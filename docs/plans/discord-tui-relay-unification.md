@@ -1,4 +1,6 @@
 # Discord / TUI-direct relay unification — design + open-incident root causes
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/session_relay_sink.rs src/services/discord/turn_bridge/mod.rs -->
 
 Tracking issue: **#2855**. Related incidents: **#2853**, **#2854**.
 Status: design / investigation plus first implementation step. Branch
@@ -35,7 +37,7 @@ Four code paths can deliver provider output to Discord today:
 | Path | File | Role today |
 |------|------|------------|
 | `spawn_turn_bridge` | `turn_bridge/mod.rs` | Owns Discord-originated turns: placeholder edits, chunking, finalization, mailbox cleanup. Sets `relay_owner_kind = Watcher` for the live turn. |
-| `tmux_watcher` | `tmux_watcher.rs` | Tails the rollout/jsonl, relays output, post-terminal suppression, heartbeat-updates inflight, and has a *direct-send* path for TUI input it detects itself. |
+| `tmux_watcher` | [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) | Tails the rollout/jsonl, relays output, post-terminal suppression, heartbeat-updates inflight, and has a *direct-send* path for TUI input it detects itself. |
 | `SessionBoundDiscordRelaySink` (idle jsonl relay) | `session_relay_sink.rs` | `run_idle_jsonl_relay_loop` tails `matched.expected_rollout_path` for sessions with **no** active inflight (scheduled wakeups / idle background output). |
 | `tui_prompt_relay` | `tui_prompt_relay.rs` | Detects TUI-direct prompts (Claude hooks, Codex rollout scan, watcher fallback), holds `external_input_relay_lease` + `prompt_anchor`, and an idle-tail path that sends the response directly. |
 
@@ -167,7 +169,7 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
 
 ### #2853 — adk-cc relay "stuck on missing expected rollout session file"
 
-- `expected_rollout_path_for(session)` (cluster `session_matcher.rs:425`) always
+- `expected_rollout_path_for(session)` (cluster `session_matcher.rs`) always
   returns `session_temp_path(session, "jsonl")` — the **codex-wrapper** rollout
   convention.
 - **claude-TUI sessions never write that `.jsonl`.** On disk the adk-cc session
@@ -181,7 +183,7 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
   `relay_frames_received = 0` for adk-cc is *expected and harmless* — that path
   was never the claude-TUI relay owner. The cluster monitor showing the session
   "active/recovering with 0 frames" is a **reporting artifact**, not the stall.
-- **Confirmed live (2026-05-29):** `GET /api/cluster/sessions` reports channel
+- **Confirmed live (2026-05-29):** `GET /api/cluster/sessions` (since removed) reported channel
   `900000000000000185` (adk-cc, claude) with
   `expected_rollout_path=…AgentDesk-claude-adk-cc.jsonl` and
   `relay_frames_received=0`, while that `.jsonl` does not exist on disk (only
@@ -193,7 +195,8 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
   (`runtime_bootstrap/queued_recovery.rs`, `restore_and_hold`), emitting
   `recovery_fired reason=restore_inflight` (`recovery_engine/restore_inflight.rs`).
 - **Note:** the filename host segment is `unknown-host` because `HOSTNAME` /
-  `COMPUTERNAME` are unset in the dcserver process (`tmux_common.rs:294`). This
+  `COMPUTERNAME` are unset in the dcserver process
+  (`src/services/session_host/source_fence.rs`, `host_temp_namespace`). This
   is *consistent* (all files use `unknown-host`), so it is **not** a host
   mismatch — the file is genuinely absent because claude-TUI never emits it.
 - **Proposed fix direction:** make the cluster matcher / health reporting
@@ -206,16 +209,16 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
 
 ### #2854 — reused live provider tmux session killed by stale cleanup
 
-- Codex wrapper path (`codex.rs:1963-2023`): `session_usable` requires a live
+- In the former Codex wrapper in `codex.rs`, `session_usable` required a live
   pane **and** `resolve_session_temp_path(…, "jsonl")` **and**
   `resolve_session_temp_path(…, "input")` **and** a pipe-input wrapper script.
-  When the pane is alive but the local jsonl/input FIFO/`.sh` files are
-  unresolvable, `session_usable = false`, so control falls to
+  When the pane was alive but the local jsonl/input FIFO/`.sh` files are
+  unresolvable, `session_usable = false` led to
   `else if session_exists { kill_session("stale local session cleanup before recreate") }`
-  (codex.rs:2008) — killing the very session the higher-level session strategy
+  — killing the very session the higher-level session strategy
   selected for reuse (`resumed=true`, `tmux_alive=true`).
 - The same shape exists in `claude.rs` via
-  `classify_local_tmux_startup_plan` → `RecreateStaleSession` (claude.rs:1987,
+  `classify_local_tmux_startup_plan` → `RecreateStaleSession` (claude.rs,
   3313) and in `qwen.rs` (removed).
 - **Why the diagnosis agent's naive gate is wrong:** gating the kill behind
   `session_id.is_none()` (or `!resumed`) would *skip the kill but still fall
@@ -240,7 +243,7 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
   relay** — the harm is watcher/pane churn plus the misleading conflation of
   *conversation-reuse* with *pane-recreate* in the logs.
 - The original incident's reason string (`stale local session cleanup before
-  recreate`) is the **wrapper** path (`codex.rs:2008`), which only kills when
+  recreate`) is the **wrapper** path (`codex.rs`), which only kills when
   `session_usable == false` (jsonl/input FIFO/`.sh` unresolvable for a live
   pane). When the files *are* resolvable the wrapper warm-follows-up with no
   kill.

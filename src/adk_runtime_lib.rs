@@ -85,9 +85,6 @@ pub mod error;
 pub mod eventbus;
 pub mod intake_consent_authority;
 pub mod logging;
-pub mod phase_gate;
-pub mod pipeline;
-pub mod queue_contract;
 pub mod receipt;
 pub mod runtime_layout;
 pub mod utils;
@@ -96,27 +93,24 @@ pub mod utils;
 pub mod services {
     pub mod agent_identity;
     pub mod agent_protocol;
-    pub mod agent_recovery;
     pub mod agy_acp;
     pub mod analytics;
     pub mod channel_roles;
     pub mod claude;
     pub mod claude_command;
     pub mod claude_compact_context;
-    pub mod claude_compact_trigger;
     pub mod claude_tui;
     pub mod cluster;
     pub mod codex;
     pub mod codex_tui;
     pub mod cswap;
+    pub mod dashboard_response;
     pub mod dcserver_singleton;
     pub mod discord_http;
     pub mod disk_monitor;
-    pub mod dispatch_gate;
     pub mod git;
     pub mod herdr_admission;
     pub mod herdr_launch;
-    pub mod legacy_body_census;
     pub mod mcp_config;
     pub mod memory;
     #[allow(dead_code)]
@@ -124,9 +118,6 @@ pub mod services {
     pub mod monitoring_store;
     pub mod observability;
     pub mod org_catalog;
-    pub mod pane_readiness;
-    pub mod pipeline_override;
-    pub mod pipeline_routes;
     pub mod platform;
     pub mod process;
     pub mod process_boot;
@@ -138,9 +129,9 @@ pub mod services {
     #[allow(dead_code)]
     pub mod provider_hosting;
     pub mod provider_output_guard;
-    pub mod provider_teardown;
+    pub mod provider_usage;
     pub mod release_source;
-    pub mod remote_stub;
+    pub mod remote_agent_mailbox;
     pub mod resident_loops;
     #[allow(dead_code)]
     pub mod session_backend;
@@ -150,13 +141,11 @@ pub mod services {
     pub mod session_host;
     pub mod session_identity_metadata;
     pub mod settings;
-    pub mod stream_json_cli;
-    pub mod task_completion_v1;
     pub mod terminal_status_formatting;
     #[allow(dead_code)]
     pub mod termination_audit;
     pub mod tmux_common;
-    pub mod tmux_diagnostics;
+
     #[allow(dead_code)]
     pub mod tui_input;
     #[allow(dead_code)]
@@ -164,12 +153,8 @@ pub mod services {
         pub mod alarm;
         pub mod channel_policy;
         pub mod cutover;
-        pub mod exact_episode;
-        pub mod exact_pg;
-        pub mod exact_submission;
-        #[cfg(all(test, unix))]
-        mod gates_m1;
         pub mod ownership;
+        mod payload;
         pub mod repost;
         pub mod shadow;
         mod size_estimate;
@@ -187,9 +172,7 @@ pub mod services {
     pub mod turn_summary_line;
 
     pub mod discord {
-        pub mod codex_absence;
         pub mod org_schema;
-        pub mod replay_policy;
         pub mod response_sanitizer;
         pub mod runtime_store;
         pub mod session_notice;
@@ -198,16 +181,9 @@ pub mod services {
 
         pub mod outbound {
             pub mod image_format;
-            pub mod notification_policy;
-        }
-
-        pub mod turn_bridge {
-            pub mod stale_resume;
         }
     }
 }
 
-#[cfg(test)]
-use crate::config::test_env::panic_probe as test_env_panic_probe;
 #[cfg(any(test, feature = "test-support"))]
 use adk_test_support::test_support;

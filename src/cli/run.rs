@@ -1,20 +1,27 @@
 use anyhow::Result;
 
-use super::args::{
-    ActivityArgs, AddmcptoolArgs, AdvanceArgs, AgentHandoffChannelKindArg, ApiArgs,
-    CherryMergeArgs, ClaudeHookRelayArgs, CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands,
-    ConfigAction, DcserverArgs, DiagArgs, DiscordSenddmArgs, DiscordSendfileArgs,
-    DiscordSendmessageArgs, DispatchAction, DocsArgs, DoctorArgs, DoctorProfileArg, ForceKillArgs,
-    IntakeOutboxAction, IsmcptoolArgs, MonitoringAction, QueryAction, QueryArgs, ReportProvider,
-    RestartDcserverArgs, SendArgs, SendToAgentArgs, ShowAction, TmuxWrapperArgs,
-};
-use crate::domain::agent_handoff::AgentHandoffChannelKind;
+use super::args::*;
 
-fn agent_handoff_channel_kind(value: AgentHandoffChannelKindArg) -> AgentHandoffChannelKind {
-    match value {
-        AgentHandoffChannelKindArg::Cc => AgentHandoffChannelKind::Cc,
-        AgentHandoffChannelKindArg::Cdx => AgentHandoffChannelKind::Cdx,
+fn semantic_event_id(delivery_id: Option<String>) -> Result<String, String> {
+    let event = delivery_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if event.trim().is_empty() {
+        return Err("--delivery-id must not be blank".into());
     }
+    Ok(event)
+}
+
+fn send(args: SendArgs) -> Result<(), String> {
+    use crate::domain::bot_role::UtilityBotRole;
+    let event = semantic_event_id(args.delivery_id)?;
+    let body = serde_json::json!({
+        "target": args.target,
+        "semantic_event_id": event,
+        "correlation_id": "cli:send",
+        "content": args.content,
+        "source": args.source.as_deref().unwrap_or("system"),
+        "bot": args.bot.as_deref().unwrap_or(UtilityBotRole::Command.alias()),
+    });
+    super::client::post_full("/api/discord/send", body, "send")
 }
 
 fn exit_for_cli(result: std::result::Result<(), String>) -> Result<()> {
@@ -48,13 +55,6 @@ fn json_cli_error_line(message: &str) -> String {
     serde_json::json!({ "error": message }).to_string()
 }
 
-/// Whether `command` has a JSON output path — either it always emits JSON
-/// (the JSON-only commands and every `direct::run_command` action, which print
-/// via `print_json`) or it accepts a `--json` toggle (the dual-mode commands).
-/// Text-only / operational commands return `false`, and [`execute`] rejects a
-/// global `--json` for them (#4372 r2) instead of silently emitting text with
-/// no machine-readable signal.
-///
 /// The match is intentionally exhaustive with **no wildcard**: adding a new
 /// `Commands` variant will fail to compile here until it is classified, so the
 /// flag's acceptance can never silently drift out of sync with its support.
@@ -63,55 +63,50 @@ fn command_supports_json(command: &Commands) -> bool {
         // JSON emitters (always print structured JSON) + dual-mode commands
         // that honour a `--json` toggle.
         Commands::Send(_)
+        | Commands::DiscordSendcard(_)
         | Commands::SendToAgent(_)
+        | Commands::AskExternal(_)
         | Commands::Docs(_)
+        | Commands::Guide(_)
         | Commands::Decision(_)
+        | Commands::Project(_)
         | Commands::ForceKill(_)
-        | Commands::TurnLease(..)
-        | Commands::Monitoring { .. }
         | Commands::Discord { .. }
-        | Commands::CherryMerge(_)
         | Commands::Status
-        | Commands::Dispatch(..)
-        | Commands::Advance(_)
-        | Commands::Query(_)
         | Commands::Agents
         | Commands::Diag(_)
         | Commands::Config { .. }
         | Commands::Api(_)
         | Commands::Doctor(_)
-        | Commands::ProviderCli(..)
         | Commands::Health
-        | Commands::MachineCompare
-        | Commands::Activity(_)
         | Commands::BuildInfo => true,
 
         // Text-only / operational commands — no JSON output path.
         Commands::Dcserver(_)
         | Commands::DevInstance(_)
         | Commands::Init
+        | Commands::Cluster { .. }
         | Commands::Reconfigure
         | Commands::EmitLaunchdPlist(..)
         | Commands::RestartDcserver(_)
         | Commands::DiscordSendfile(_)
         | Commands::DiscordSendmessage(_)
-        | Commands::DiscordSenddm(_)
         | Commands::IntakeOutbox { .. }
         | Commands::ClaudeHookRelay(_)
         | Commands::CodexHookRelay(_)
-        | Commands::Ismcptool(_)
-        | Commands::Addmcptool(_)
         | Commands::Deploy
         | Commands::ReleaseMigratePostgres
         | Commands::Herdr(..)
-        | Commands::O(..)
-        | Commands::Show { .. } => false,
-
-        Commands::TmuxWrapper(_) | Commands::CodexTmuxWrapper(_) => false,
+        | Commands::O(..) => false,
     }
 }
 
-pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
+pub(crate) fn execute(
+    command: Commands,
+    json: bool,
+    #[cfg(unix)]
+    native_clear_ports: fn() -> adk_discord::services::discord::shared_state::NativeClearPorts,
+) -> Result<()> {
     // Global `--json` is accepted by clap on every command, so reject it up
     // front for commands that have no JSON output path — otherwise a script
     // passing `--json` would get plain text and exit 0 with no signal (#4372
@@ -128,12 +123,37 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         Commands::DevInstance(args) => {
             super::dev_instance::execute(args).map_err(anyhow::Error::msg)
         }
-        Commands::Dcserver(DcserverArgs { token }) => {
+        boot @ (Commands::Dcserver(_) | Commands::Cluster { .. }) => {
             // SAFETY: Initial CLI dispatch precedes runtime threads, census and child creation.
             let decision_keys = unsafe { crate::services::decision_gate::capture_initial_keys() };
             super::dcserver::decision_boot::stage(decision_keys);
-            let token = token.or_else(|| std::env::var("AGENTDESK_TOKEN").ok());
-            super::handle_dcserver(token);
+            let local_token = || std::env::var("AGENTDESK_TOKEN").ok();
+            let (token, fresh) = match boot {
+                Commands::Dcserver(DcserverArgs { token }) => (token.or_else(local_token), false),
+                Commands::Cluster { action } => {
+                    match super::direct::prepare_runner(
+                        action,
+                        local_token(),
+                        super::dcserver::instance_agentdesk_config_path(),
+                    ) {
+                        Ok(token) => (Some(token), true),
+                        Err(error) => return exit_for_cli(Err(error)),
+                    }
+                }
+                _ => unreachable!(),
+            };
+            let start = || {
+                super::handle_dcserver(
+                    token,
+                    #[cfg(unix)]
+                    native_clear_ports,
+                )
+            };
+            if fresh {
+                super::dcserver::with_fresh_runner_start(start);
+            } else {
+                start();
+            }
             Ok(())
         }
         Commands::Init => {
@@ -167,58 +187,59 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             super::handle_discord_sendmessage(&message, channel, key.as_deref());
             Ok(())
         }
-        Commands::DiscordSenddm(DiscordSenddmArgs { user, message, key }) => {
-            super::handle_discord_senddm(&message, user, key.as_deref());
-            Ok(())
+        Commands::DiscordSendcard(args) => exit_for_cli(send_card(args)),
+        Commands::Send(args) => exit_for_cli(send(args)),
+        Commands::SendToAgent(args) => {
+            let id = super::utils::encode_url_component(&args.to_agent_id);
+            let mut body = serde_json::json!({
+                "from_agent_id": args.from_agent_id,
+                "channel_kind": args.channel_kind,
+                "prefix": !args.no_prefix,
+                "expect_reply": args.expect_reply,
+            });
+            let endpoint = if args.start_turn {
+                body["source"] = "cli:send-to-agent".into();
+                body["prompt"] = args.message.into();
+                "handoff"
+            } else {
+                let event = match semantic_event_id(args.delivery_id) {
+                    Ok(event) => event,
+                    Err(error) => return exit_for_cli(Err(error)),
+                };
+                body["message"] = args.message.into();
+                body["semantic_event_id"] = event.into();
+                body["correlation_id"] = "cli:send-to-agent".into();
+                "message"
+            };
+            exit_for_cli(super::client::post_full(
+                &format!("/api/agents/{id}/{endpoint}"),
+                body,
+                "send-to-agent",
+            ))
         }
-        Commands::Send(SendArgs {
-            target,
-            source,
-            bot,
-            content,
-        }) => exit_for_cli(super::direct::run_async(super::direct::cmd_send(
-            &target,
-            source.as_deref(),
-            bot.as_deref(),
-            &content,
-        ))),
-        Commands::SendToAgent(SendToAgentArgs {
-            from_agent_id,
-            to_agent_id,
-            message,
-            channel_kind,
-            no_prefix,
-            expect_reply,
-            start_turn,
-        }) => exit_for_cli(super::direct::run_async(super::direct::cmd_send_to_agent(
-            crate::services::discord::agent_handoff::AgentAnnounceRequest {
-                from_agent_id: &from_agent_id,
-                to_agent_id: &to_agent_id,
-                message: &message,
-                channel_kind: agent_handoff_channel_kind(channel_kind),
-                prefix: !no_prefix,
-                expect_reply: Some(expect_reply),
-            },
-            start_turn,
-        ))),
+        Commands::AskExternal(args) => exit_for_cli(super::ask_external::run(args)),
         Commands::Docs(DocsArgs { category, flat }) => exit_for_cli(super::direct::run_async(
             super::direct::cmd_docs(category.as_deref(), flat),
         )),
-        Commands::TurnLease(args) => exit_for_json_cli(super::turn_lease::run(args)),
-        Commands::ForceKill(ForceKillArgs { session_key, retry }) => exit_for_cli(
-            super::direct::run_async(super::direct::cmd_force_kill(&session_key, retry)),
-        ),
+        Commands::Guide(args) => {
+            let result = super::guide::run(args.topic.as_deref(), json);
+            if json {
+                exit_for_json_cli(result)
+            } else {
+                exit_for_cli(result)
+            }
+        }
+        Commands::ForceKill(ForceKillArgs { session_key }) => {
+            let key = super::utils::encode_url_component(&session_key);
+            exit_for_cli(super::client::post_full(
+                &format!("/api/sessions/{key}/force-kill"),
+                serde_json::json!({"reason": "CLI force-kill 명령 실행"}),
+                "request",
+            ))
+        }
         Commands::Diag(DiagArgs { identifier }) => {
             exit_for_cli(super::client::cmd_diag(&identifier, json))
         }
-        Commands::Monitoring { action } => exit_for_cli(match action {
-            MonitoringAction::Start {
-                channel,
-                key,
-                description,
-            } => super::monitoring::start(channel, &key, &description),
-            MonitoringAction::Stop { channel, key } => super::monitoring::stop(channel, &key),
-        }),
         Commands::IntakeOutbox { action } => exit_for_cli(match action {
             IntakeOutboxAction::DispatchedAudit => {
                 super::direct::run_async(super::intake_outbox::cmd_dispatched_audit())
@@ -296,80 +317,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 &expect_parent,
             )),
         }),
-        Commands::CherryMerge(CherryMergeArgs {
-            branch,
-            close_issue,
-        }) => exit_for_cli(super::direct::cmd_cherry_merge(&branch, close_issue)),
-        Commands::TmuxWrapper(TmuxWrapperArgs {
-            output_file,
-            input_fifo,
-            prompt_file,
-            cwd,
-            input_mode,
-            claude_cmd,
-        }) => {
-            let mode = match input_mode {
-                super::args::InputModeArg::Pipe => crate::services::tmux_wrapper::InputMode::Pipe,
-                #[cfg(unix)]
-                super::args::InputModeArg::Fifo => crate::services::tmux_wrapper::InputMode::Fifo,
-            };
-            crate::services::tmux_wrapper::run(
-                &output_file,
-                &input_fifo,
-                &prompt_file,
-                &cwd,
-                &claude_cmd,
-                mode,
-            );
-            Ok(())
-        }
-        Commands::CodexTmuxWrapper(CodexTmuxWrapperArgs {
-            output_file,
-            input_fifo,
-            prompt_file,
-            codex_bin,
-            codex_model,
-            reasoning_effort,
-            developer_instructions,
-            resume_session_id,
-            fast_mode_state,
-            goals_state,
-            cwd,
-            add_dirs,
-            input_mode,
-            compact_token_limit,
-        }) => {
-            let mode = match input_mode {
-                super::args::InputModeArg::Pipe => crate::services::tmux_wrapper::InputMode::Pipe,
-                #[cfg(unix)]
-                super::args::InputModeArg::Fifo => crate::services::tmux_wrapper::InputMode::Fifo,
-            };
-            let fast_mode_override = fast_mode_state.map(|state| match state {
-                super::args::FastModeStateArg::Enabled => true,
-                super::args::FastModeStateArg::Disabled => false,
-            });
-            let goals_override = goals_state.map(|state| match state {
-                super::args::FeatureStateArg::Enabled => true,
-                super::args::FeatureStateArg::Disabled => false,
-            });
-            crate::services::codex_tmux_wrapper::run(
-                &output_file,
-                &input_fifo,
-                &prompt_file,
-                &cwd,
-                &codex_bin,
-                codex_model.as_deref(),
-                reasoning_effort.as_deref(),
-                developer_instructions.as_deref(),
-                resume_session_id.as_deref(),
-                fast_mode_override,
-                goals_override,
-                mode,
-                compact_token_limit,
-                &add_dirs,
-            );
-            Ok(())
-        }
         Commands::ClaudeHookRelay(ClaudeHookRelayArgs {
             endpoint,
             provider,
@@ -392,14 +339,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             &event,
             &session_id,
         )),
-        Commands::Ismcptool(IsmcptoolArgs { tools }) => {
-            super::utils::handle_ismcptool(&tools);
-            Ok(())
-        }
-        Commands::Addmcptool(AddmcptoolArgs { tools }) => {
-            super::utils::handle_addmcptool(&tools);
-            Ok(())
-        }
         Commands::Status => {
             let invoke = super::client::cmd_status(json);
             if json {
@@ -408,55 +347,7 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 exit_for_cli(invoke)
             }
         }
-        Commands::Dispatch(args) => exit_for_cli(match args.action {
-            Some(DispatchAction::List) => super::client::cmd_dispatch_list(),
-            Some(DispatchAction::Retry { card_id }) => {
-                super::direct::run_async(super::direct::cmd_dispatch_retry(&card_id))
-            }
-            Some(DispatchAction::Redispatch { card_id }) => {
-                super::direct::run_async(super::direct::cmd_dispatch_redispatch(&card_id))
-            }
-            None => super::client::cmd_dispatch(
-                &args.issue_groups,
-                args.repo.as_deref(),
-                args.agent_id.as_deref(),
-                args.unified,
-                args.concurrent,
-                !args.no_activate,
-            ),
-        }),
         Commands::Agents => exit_for_cli(super::client::cmd_agents()),
-        Commands::Advance(AdvanceArgs { issue_number }) => {
-            let invoke = super::client::cmd_advance(&issue_number, json);
-            if json {
-                exit_for_json_cli(invoke)
-            } else {
-                exit_for_cli(invoke)
-            }
-        }
-        Commands::Query(QueryArgs {
-            action,
-            filters,
-            agent,
-            limit,
-        }) => {
-            let section = match action {
-                Some(QueryAction::Queue) => super::query::QuerySection::Queue,
-                Some(QueryAction::Dispatches) => super::query::QuerySection::Dispatches,
-                Some(QueryAction::PhaseGate) => super::query::QuerySection::PhaseGate,
-                Some(QueryAction::All) | None => super::query::QuerySection::All,
-            };
-            let opts_result = super::query::QueryOptions::from_raw(json, filters, agent, limit);
-            let invoke = match opts_result {
-                Ok(opts) => super::query::cmd_query(section, opts),
-                Err(err) => Err(err),
-            };
-            if json {
-                exit_for_json_cli(invoke)
-            } else {
-                exit_for_cli(invoke)
-            }
-        }
         Commands::Deploy => exit_for_cli(super::client::cmd_deploy()),
         Commands::BuildInfo => {
             super::build_info::handle_build_info();
@@ -465,16 +356,26 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         Commands::Config { action } => exit_for_cli(match action {
             ConfigAction::Get => super::client::cmd_config_get(),
             ConfigAction::Set { json } => super::client::cmd_config_set(&json),
-            ConfigAction::Audit { dry_run } => super::client::cmd_config_audit(dry_run),
+            ConfigAction::Audit { dry_run } => {
+                super::direct::run_async(super::client::cmd_config_audit(dry_run))
+            }
+            ConfigAction::Validate { path } => validate_config_file(&path),
             ConfigAction::SyncMcp => super::client::cmd_config_sync_mcp(),
         }),
-        Commands::Api(ApiArgs { method, path, body }) => {
-            exit_for_cli(super::client::cmd_api(&method, &path, body.as_deref()))
-        }
+        Commands::Api(ApiArgs {
+            method,
+            path,
+            body,
+            agent,
+        }) => exit_for_cli(super::client::cmd_api(
+            &method,
+            &path,
+            body.as_deref(),
+            agent.as_deref(),
+        )),
         Commands::Doctor(DoctorArgs {
             fix,
             allow_restart,
-            repair_sqlite_cache,
             allow_remote,
             profile,
         }) => {
@@ -492,7 +393,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 fix,
                 json,
                 allow_restart,
-                repair_sqlite_cache,
                 allow_remote,
                 profile,
                 run_context: super::doctor::contract::RunContext::ManualCli,
@@ -507,77 +407,20 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         Commands::ReleaseMigratePostgres => exit_for_cli(super::direct::run_async(
             super::direct::cmd_release_migrate_postgres(),
         )),
-        Commands::ProviderCli(args) => exit_for_cli(super::provider_cli::cmd_provider_cli(args)),
-        Commands::Show { action } => exit_for_cli(handle_show(action)),
         Commands::Herdr(command) => exit_for_cli(super::herdr::run(command)),
         Commands::Decision(command) => exit_for_cli(super::decision::run(command)),
+        Commands::Project(command) => {
+            exit_for_cli(super::project::run(&super::client::api_base(), command))
+        }
         Commands::O(command) => exit_for_cli(super::o::run(command)),
         Commands::Health => exit_for_cli(super::client::cmd_health(json)),
-        Commands::MachineCompare => exit_for_cli(super::client::cmd_machine_compare(json)),
-        Commands::Activity(ActivityArgs {
-            since,
-            until,
-            repo,
-            no_agentdesk,
-        }) => exit_for_cli(super::client::cmd_activity(
-            &since,
-            until.as_deref(),
-            repo.as_deref(),
-            json,
-            no_agentdesk,
-        )),
     }
 }
 
-fn handle_show(action: ShowAction) -> std::result::Result<(), String> {
-    match action {
-        ShowAction::SessionName { channel, provider } => {
-            cmd_show_session_name(&channel, provider.as_deref())
-        }
-    }
-}
-
-/// `agentdesk show session-name --channel <id> [--provider <kind>]`.
-///
-/// Prints the deterministic tmux session name AgentDesk will use for the given
-/// channel. Operator-facing: pre-create matching sessions with
-/// `tmux new -s "$(agentdesk show session-name --channel <id> --provider <kind>)"`.
-///
-/// Provider resolution is reproducible for a fixed config, without a server:
-///   1. explicit `--provider` flag — always wins;
-///   2. channel suffix from the selected YAML overlay and registry defaults;
-///      pin `AGENTDESK_CONFIG` to avoid working-directory-dependent selection;
-///   3. otherwise, error out and require the operator to pass `--provider`.
-///
-/// We do *not* consult the live agent_bindings table here. That would make
-/// the output depend on database state. A selected config must fully validate.
-/// Explicit --provider bypasses loading. Discovery and supervisor code that
-/// has the binding directory should call
-/// [`crate::services::cluster::session_matcher::expected_session_name_for`]
-/// directly.
-fn cmd_show_session_name(channel: &str, provider: Option<&str>) -> std::result::Result<(), String> {
-    use crate::services::cluster::session_matcher::expected_session_name_for;
-    use crate::services::provider::ProviderKind;
-
-    let resolved = match provider {
-        Some(raw) => ProviderKind::from_str(raw).ok_or_else(|| {
-            format!(
-                "unknown provider '{raw}'. supported: {}",
-                crate::services::provider::supported_provider_ids().join(", ")
-            )
-        })?,
-        None => super::channel_provider::from_config(channel)?.ok_or_else(|| {
-            format!(
-                "could not infer provider from channel '{channel}' \
-                 (no registered suffix). pass --provider <{}>",
-                crate::services::provider::supported_provider_ids().join("|")
-            )
-        })?,
-    };
-
-    let session = expected_session_name_for(None, &resolved, channel);
-    println!("{session}");
-    Ok(())
+fn validate_config_file(path: &std::path::Path) -> Result<(), String> {
+    crate::config::load_from_path(path)
+        .map(drop)
+        .map_err(|error| format!("{error:#}"))
 }
 
 fn build_restart_report_context(
@@ -640,23 +483,30 @@ mod exit_json_tests {
     #[test]
     fn command_supports_json_accepts_json_commands() {
         assert!(command_supports_json(&Commands::Status));
-        assert!(command_supports_json(&Commands::Advance(AdvanceArgs {
-            issue_number: "42".to_string(),
-        })));
         // A representative always-JSON command.
         assert!(command_supports_json(&Commands::Agents));
     }
 
     #[test]
     fn command_supports_json_rejects_text_only_commands() {
-        // The reviewer's repro: `show session-name … --json` printed text.
-        assert!(!command_supports_json(&Commands::Show {
-            action: ShowAction::SessionName {
-                channel: "review-cdx".to_string(),
-                provider: None,
-            },
-        }));
         assert!(!command_supports_json(&Commands::Deploy));
         assert!(!command_supports_json(&Commands::Init));
     }
+}
+
+fn send_card(args: super::args::DiscordSendcardArgs) -> Result<(), String> {
+    let source = args.source;
+    let input = if let Some(path) = source.file {
+        std::fs::read_to_string(path).map_err(|e| e.to_string())?
+    } else if source.stdin {
+        std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?
+    } else {
+        source.inline.ok_or("card required")?
+    };
+    let card: serde_json::Value = serde_json::from_str(&input).map_err(|e| e.to_string())?;
+    super::client::post_full(
+        "/api/discord/card",
+        serde_json::json!({"channel_id":args.channel.to_string(),"card":card}),
+        "discord-sendcard",
+    )
 }

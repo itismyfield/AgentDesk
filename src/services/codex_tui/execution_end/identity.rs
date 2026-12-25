@@ -32,17 +32,6 @@ impl From<String> for SourceFailure {
     }
 }
 
-/// Verifies the exact old source; a resume may retain a source born before this execution.
-#[cfg(unix)]
-pub(crate) fn verify_source(
-    context: &BindingContext,
-    source: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
-) -> Result<std::path::PathBuf, String> {
-    verify_source_detail(context, source).map_err(|failure| match failure {
-        SourceFailure::Pending(reason) | SourceFailure::Rejected(reason) => reason,
-    })
-}
-
 #[cfg(unix)]
 pub(crate) fn verify_source_detail(
     context: &BindingContext,
@@ -119,17 +108,6 @@ pub(crate) fn verify_source_for(
     }
 }
 
-/// None means incomplete source evidence; it must never become an accepted fresh launch.
-pub(crate) fn fresh_source_matches(
-    context: &BindingContext,
-    source: &VerifiedCodexHookSource,
-) -> Option<bool> {
-    match fresh_source_evidence(context, source, Some("shadow")) {
-        Ok(evidence) => evidence.map(|()| true),
-        Err(_) => Some(false),
-    }
-}
-
 fn fresh_source_evidence(
     context: &BindingContext,
     source: &VerifiedCodexHookSource,
@@ -139,7 +117,7 @@ fn fresh_source_evidence(
         return Err("source is not a fresh execution".into());
     }
     let actual_policy = context.source_policy.as_deref();
-    if actual_policy != policy {
+    if actual_policy != policy && !(policy.is_none() && context.codex_herdr_source()) {
         let actual = actual_policy.unwrap_or("absent");
         let contract = policy.unwrap_or("Herdr");
         return Err(format!("fresh policy {actual} outside {contract} contract"));

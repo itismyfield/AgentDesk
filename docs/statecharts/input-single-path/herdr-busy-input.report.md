@@ -20,8 +20,8 @@ There is no explicit `herdr && busy => hold` rule in the existing models. This i
 
 | Model action/value | Production coordinate / required design behavior |
 |---|---|
-| `HostReady`, `Drive` | `router/message_handler/intake_turn.rs:1109-1113,1751-1766` and `router/message_handler/provider_dispatch/owner_input.rs:1060-1086`: make the existing owned busy predicates/read host-aware. `intake_gate/busy_inject.rs:82-99` is the legacy offer and retains its Herdr exclusion; `owner_takes` keeps owner traffic on one path. |
-| `ObserveEarly`, `LegacyDiagnostic` | `intake_turn.rs:1551-1552`: observe an eligible common busy target before entering the legacy tmux diagnostic block. This is entry ordering, without a new host/readiness classification policy. |
+| `HostReady`, `Drive` | `router/message_handler/intake_turn.rs,1751-1766` and `router/message_handler/provider_dispatch/owner_input.rs:1060-1086`: make the existing owned busy predicates/read host-aware. `intake_gate/busy_inject.rs:82-99` is the legacy offer and retains its Herdr exclusion; `owner_takes` keeps owner traffic on one path. |
+| `ObserveEarly`, `LegacyDiagnostic` | `intake_turn.rs`: observe an eligible common busy target before entering the legacy tmux diagnostic block. This is entry ordering, without a new host/readiness classification policy. |
 | `ClearState`, `ExistingIdle` | `claude/herdr_turn.rs:295,322,367`: a verified same-execution `awaited_clear` delegates to the existing Idle/cleared-source path in both main and the proposal. It must never be fed to strict Busy source validation. |
 | `OReady` | `tui_o/turn_mode.rs:41`, `tui_o/writer/host.rs:372`: confirmed transcript turn mode and a writer that currently accepts the channel are prerequisites for the Herdr extension. Configuration alone is insufficient. |
 | No extra answer observer | `tui_prompt_dedupe/injected_steer.rs:243-249`: confirmed O owns the row's answer. The design calls the existing owned busy path with no extra `until_done`/legacy busy observer. |
@@ -41,6 +41,16 @@ There is no explicit `herdr && busy => hold` rule in the existing models. This i
 - One durable admitted front and the existing serialized owner/lease are assumed. The model has at most one crash and one pane replacement; it does not prove arbitrary concurrent queues, durable store transactions, notice delivery transport, output answer uniqueness, hook authentication or Herdr's PTY implementation.
 - People, allowed bots and person-origin synthetic inputs enter through the same admitted owner. Machine start/dispatch inputs do not obtain a new right to interrupt a native busy turn. Admission/source classification is tested by the implementation slice, not duplicated as a new owner in this model.
 - Cancel/Terminate/clear/stop retain their existing revocation/fence policies; this design adds no control operation. Their before-first-key cancellation and native stop proofs remain in `InputPath`/`InputNativeStop`. The implementation must run those adjacent contracts after sharing the busy writer.
+
+## K11 implementation mapping (#8997)
+
+| Model transition | Rust coordinate |
+|---|---|
+| `Effect` writes once and reaches sent, not settled | `Adapter::submit` in [T3 이전 tmux](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/host_input/busy/tmux.rs) and `Adapter::send` in `src/services/claude_tui/host_input/busy/herdr.rs` gate the paste and Enter. |
+| `NativeProof` needs this submission's provider row | `transcript_submission` in `src/services/claude_tui/busy_inject.rs` checks the registered attempt, current transcript file and complete exact row after the pre-send offset. `await_receipt` bounds the wait. Live and queued legacy inputs share `run_claude` in `src/services/discord/health/turn_deliver/inject.rs`. |
+| `Settle` follows proof; uncertainty cannot resend | `run_with_owner` in `src/services/discord/queue_io/input_owner/effect.rs` marks delivery only for `Completion::Submitted`. Missing or mixed evidence leaves the owner Unknown; the existing deadline retains its original without replay. The model abstracts the polling window and custody deadline. |
+
+The [Herdr owner tests](../../../src/services/discord/queue_io/input_owner/effect/herdr_tests.rs) cover both receipt outcomes. `owner_herdr_enter_without_receipt_stays_unknown_without_resending` retains the original across restart. No path reads the pane before or after the keys; the exact transcript receipt settles the input. In `queue_io/queued_head_inject_tests.rs`, `s2b_actual_router_kickoff_keeps_nonexact_receipts_unknown_without_resend_pg` covers mixed, changed and assistant-only records without consuming the legacy head.
 
 ## TLC results — initial design snapshot
 
@@ -94,7 +104,7 @@ export JAVA=/opt/homebrew/opt/openjdk/bin/java
   --out /tmp/i8114-fixed-new
 ```
 
-Raw wrapper/TLC logs: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-out-checked/<suffix>/` (`tlc.out`, rule-specific output, generated `report.md`). `run-results.json` records every cfg exit. Preliminary directories `sc-out`/`sc-out-final` are superseded by `sc-out-checked`; an early interrupted exploratory runner was stopped and left no process.
+Raw wrapper/TLC logs: `/Users/example/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-out-checked/<suffix>/` (`tlc.out`, rule-specific output, generated `report.md`). `run-results.json` records every cfg exit. Preliminary directories `sc-out`/`sc-out-final` are superseded by `sc-out-checked`; an early interrupted exploratory runner was stopped and left no process.
 
 `docs/statecharts/expected.tsv` (removed) receives exactly 22 new rows for this model; no existing row/rule/threshold changes. New rows were generated from the cfg filename list and observed invariant/property violations, then checked with `scripts/ci/statecharts_tlc.py` using an isolated root containing byte-identical copies of these 22 configs and model. The isolated root keeps this design-only check from running the whole repository model suite. Checker: exit 0, 22/22 cfg matched, 86 actual TLC runs plus 22 applied-fairness prechecks, 161.1 seconds. Result is recorded in the lane's `logs/tlc-ci-check.log`. Wrapper raw TLC output has 32 `.out` files across 22 cfg directories. Model/config/view/jar SHA256 values and selected environment are in `logs/state-model-sha256.json` (Java Homebrew OpenJDK 27.0.1.0.3; PG/cargo not run).
 
@@ -103,11 +113,11 @@ Plain checker command (the isolated root contains the exact new manifest rows an
 
 ```sh
 python3 scripts/ci/statecharts_tlc.py \
-  --root /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/tlc-ci \
+  --root /Users/example/.adk/release/lane-runs/hl-20260925/i8114/logs/tlc-ci \
   --jobs 1
 ```
 
-Manifest registration command: `python3 /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/state-model-manifest.py`; it reproduces only this model's 22 new expected rows on stdout from the observed wrapper reports. The repository manifest contains those new rows and preserves every old row byte for byte.
+Manifest registration command: `python3 /Users/example/.adk/release/lane-runs/hl-20260925/i8114/logs/state-model-manifest.py`; it reproduces only this model's 22 new expected rows on stdout from the observed wrapper reports. The repository manifest contains those new rows and preserves every old row byte for byte.
 
 
 Chart-label correction: the sent state now reads `본문·Enter 기록, 영수증 대기` (body and Enter written, receipt pending); only `NativeProof` establishes the provider receipt. Before and Cleared were regenerated with the official statechart tool into `logs/sc-out-chart-labels` (expected exits 1 and 0, respectively). The TLA module and all 22 cfg SHA256 values remain identical to the 22-cfg/86-run CI check. `logs/sc-out-chart-labels/hashes-and-runs.json` records the old/new view hashes and unchanged source hashes; the earlier SHA file remains the historical proof record. No all-cfg source recheck was needed for this display-label change.
@@ -151,8 +161,8 @@ Reproduce the final isolated checker with raw capture:
 ```sh
 export TLA2TOOLS=~/.local/share/tla2tools/tla2tools-1.7.4.jar
 export JAVA=/opt/homebrew/opt/openjdk/bin/java
-python3 /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-impl1/run-ci-with-raw.py \
-  --root /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-impl1/tlc-ci \
+python3 /Users/example/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-impl1/run-ci-with-raw.py \
+  --root /Users/example/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-impl1/tlc-ci \
   --jobs 1
 ```
 
@@ -164,28 +174,16 @@ python3 /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-impl
 
 Slice1은 기존 owner Busy route/IO를 같은 operation으로 옮기는 동작 보존 조각이며 source/identity/reobserve·early/late 신규 승인은 Slice2다. 새 상태·전이를 도입하지 않았으므로 모델의 최초 code baseline `5bcbb82297f5cc3ab8897b81ddb9891459e0321b`와 P2 입력 baseline `6e9bf145ce5f649bda77a9ffd6c071d54cc9b254` 표시는 바꾸지 않는다. 현재 구현 head의 Rust 검증을 수행했다는 뜻이 아니며, 재사용 범위는 바이트가 같은 TLA/cfg 증거뿐이다. 해시 원문은 `logs/model-impl2-hashes.json`, 담당 결과와 읽은 공식 검증 명령은 `logs/model-impl2.md`에 있다.
 
-## #8081 — wrapped busy chrome no longer gates the HTTP/queued-head Herdr effect
+## #8081 — the injection reads no pane (2026-12-24)
 
-`Mutant = "WrappedChromeGate"` is the pre-fix judge: after the entry point resolved a busy transcript turn and the Bound Herdr pane, `inject/herdr.rs::judge` also required the screen's busy chrome. A narrow pane wraps the spinner/interrupt chrome so that check fails and every retry is held.
+The HTTP and queued-head injection (`run` in `src/services/discord/health/turn_deliver/inject/herdr.rs`) used to read the
+pane under the composer lock (`judge`) for a menu, a draft and, first, the busy chrome. That read is deleted, together
+with the mutant `WrappedChromeGate` and its two configs. The transcript alone says that a turn is running, and the
+provider's own row alone proves the receipt.
 
-| Transition | Code (`file:line`) | Before (`WrappedChromeGate`) | After (`None`) |
-|---|---|---|---|
-| HTTP entry `Drive` | `health/turn_deliver.rs:510` → `turn_deliver/inject.rs:408` (transcript busy), `:425` (Bound pane) | held | `may` |
-| Queued-head entry `Drive` | `queue_io/queued_head_inject.rs:82` → `inject/queued_provider.rs:51,71` → `inject.rs:841` | held | `may` |
-| Current execution (`target = generation`) | `inject/queued_support.rs:61` | unchanged | unchanged |
-| Modal / draft (`blocked`) | `inject/herdr.rs:160,163-166` | unchanged | unchanged |
-| Live turn under the composer lock | `inject/herdr.rs:171` (transcript only) | screen and transcript | transcript |
-| `Effect` / `NativeProof` / unknown result | `inject/herdr.rs:98,118,138` | unchanged | unchanged |
+`InitialBlock` now stands for a refusal without a pane: another writer holds the composer lock, the current source is
+not readable, or the execution cannot be confirmed. The model has 34 configs, all as expected (TLC 1.7.4). The rules for
+a permission or question window, an uncertain Enter and the text it may leave behind are in
+[claude-input-signal.report.md](claude-input-signal.report.md).
 
-TLC 1.7.4, model before → after this change:
-
-| cfg | before | after |
-|---|---|---|
-| `HerdrBusyInputWrappedChromeBefore` | no error, 5 states (mutant not modeled) | `HealthyBusyEventuallyInjected` violated, 3 states (expected) |
-| `HerdrBusyInputWrappedChromeFixed` | no error, 5 states | no error, 5 states |
-| `HerdrBusyInputBlocked` / `BlockedBefore` | no error, 3 / 3 states | no error, 3 / 3 states |
-| `HerdrBusyInputRebindTarget` | `NoForeignTarget` violated (expected) | `NoForeignTarget` violated (expected) |
-| `HerdrBusyInputReplayUnknown` | `InputAtMostOnce` violated (expected) | `InputAtMostOnce` violated (expected) |
-| `HerdrBusyInputFixed` / `Cleared` / `RestartMay` / `RestartSent` / `Replace` | no error | no error |
-
-Rust proof: `herdr_busy_input_reaches_a_narrow_pane_whose_busy_chrome_wrapped_pg` (`inject/herdr_tests.rs`).
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs src/services/discord/queue_io/queued_head_inject_tests.rs src/services/discord/health/turn_deliver/inject/herdr.rs -->

@@ -24,14 +24,14 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::herdr_terminate::route_tests::{capture, results_of};
 use crate::services::discord::herdr_terminate::test_turn;
 use crate::services::herdr_launch::{
-    HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint,
-    HerdrLaunchHost, HerdrLaunchOutcome, launch_herdr_session, unset_herdr_env_before_exec,
+    HerdrCreateOutcome, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchHost,
+    HerdrLaunchOutcome, launch_herdr_session, unset_herdr_env_before_exec,
 };
 use crate::services::session_host::herdr_for_test::contract::{
     HerdrOutcome, HerdrTransport, ServerHello, ServerWitness, Witnessed,
 };
 use crate::services::session_host::herdr_for_test::model::{HerdrCall, HerdrEndpoint};
-use crate::services::session_host::herdr_for_test::observe::{CANONICAL_CONFIG, RestoreUnverified};
+use crate::services::session_host::herdr_for_test::observe::RestoreUnverified;
 use crate::services::session_host::herdr_for_test::pane_probe::start_text;
 use crate::services::session_host::herdr_for_test::provenance;
 use crate::services::session_host::herdr_for_test::transport::{
@@ -40,6 +40,7 @@ use crate::services::session_host::herdr_for_test::transport::{
 use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
 };
+use crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG;
 
 const NODE: &str = "mac-mini";
 const SESSION: &str = "adk";
@@ -96,7 +97,7 @@ impl Real {
         let dir = scratch.root.join(name);
         let _ = std::fs::remove_dir_all(&dir);
         for sub in [
-            "home/xdg",
+            "home/.config",
             "state",
             "data",
             "cache",
@@ -112,7 +113,8 @@ impl Real {
         for (tool, target) in [("git", "/usr/bin/git"), ("sh", "/bin/sh")] {
             std::os::unix::fs::symlink(target, dir.join("pathbin").join(tool)).unwrap();
         }
-        let config = dir.join("home/config.toml");
+        std::os::unix::fs::symlink(dir.join("run"), dir.join("home/.config/herdr")).unwrap();
+        let config = dir.join("home/.config/herdr/config.toml");
         std::fs::write(&config, CANONICAL_CONFIG).unwrap();
         let file = std::fs::File::options().write(true).open(&config).unwrap();
         file.set_modified(SystemTime::now() - Duration::from_secs(60))
@@ -127,7 +129,7 @@ impl Real {
             .env_clear()
             .env("PATH", at("pathbin"))
             .env("HOME", at("home"))
-            .env("XDG_CONFIG_HOME", at("home/xdg"))
+            .env("XDG_CONFIG_HOME", at("home/.config"))
             .env("XDG_DATA_HOME", at("data"))
             .env("XDG_STATE_HOME", at("state"))
             .env("XDG_CACHE_HOME", at("cache"))
@@ -216,7 +218,7 @@ impl Real {
     }
 
     fn log_path(&self) -> PathBuf {
-        self.dir.join("home/xdg/herdr/herdr-server.log")
+        self.dir.join("home/.config/herdr/herdr-server.log")
     }
 
     pub(crate) fn log(&self) -> String {
@@ -224,10 +226,7 @@ impl Real {
     }
 
     pub(crate) fn endpoint(&self) -> HerdrEndpoint {
-        HerdrEndpoint::new_for_test(NODE, &self.name, &self.socket(), SESSION)
-            .unwrap()
-            .with_herdr_home_for_test(&self.dir.join("home"))
-            .unwrap()
+        HerdrEndpoint::new_for_test(NODE, &self.name, &self.socket(), SESSION).unwrap()
     }
 
     fn launch_endpoint(&self) -> HerdrLaunchEndpoint {
@@ -545,6 +544,7 @@ pub(crate) fn boot(
         }}],
         "session_hosts": {"herdr": {
             "endpoints": {real.name.clone(): {
+                "mode": "user_default",
                 "execution_node": NODE,
                 "socket_path": real.socket(),
                 "herdr_home": real.dir.join("home"),
@@ -561,10 +561,15 @@ pub(crate) fn boot(
     live.runtime.herdr_terminate_enabled = Some(true);
     crate::config_live_reload::install(live);
     let endpoint = real.endpoint();
+    let host = crate::services::session_host::SocketHerdrLaunchHost::new(
+        vec![endpoint.clone()],
+        HerdrSocketConfig::default(),
+    );
+    let registry: &'static HerdrRegistry = Box::leak(Box::new(
+        HerdrRegistry::with_transport(endpoint, transport).with_launch_host(host),
+    ));
     let install = move || {
-        let transport: Arc<dyn HerdrTransport> = transport.clone();
-        let registry = HerdrRegistry::with_transport(endpoint.clone(), transport);
-        std::mem::forget(herdr_registry::force_for_test(registry));
+        std::mem::forget(herdr_registry::force_shared_for_test(registry));
         std::mem::forget(crate::services::herdr_launch::force_writer_accepts(Some(
             true,
         )));
@@ -612,9 +617,10 @@ pub(crate) async fn launch(
         channel_id: channel.to_string(),
         logical_key: logical.into(),
         owner_node: NODE.into(),
-        runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        runtime_root: crate::services::session_host::current_tmux_owner_marker(),
     };
     let launch = || HerdrLaunch {
+        child: None,
         endpoint: Some(real.launch_endpoint()),
         owner: owner.clone(),
         channel_id: Some(channel),
@@ -622,7 +628,6 @@ pub(crate) async fn launch(
         resume: false,
         provider_root: None,
         resume_start: None,
-        takeover_ended: crate::services::discord::HERDR_OWNER_PORT.takeover_ended,
     };
     let work = real.work("providers");
     // macOS keeps a platform binary's environment from other processes; python's is readable.
@@ -678,6 +683,16 @@ pub(crate) async fn launch(
     );
     let record = stored(pool, &key).await;
     assert_eq!(record.state, HostedState::Bound);
+    let grant = host
+        .grants()
+        .load(&real.launch_endpoint(), &execution_nonce)
+        .await
+        .unwrap()
+        .expect("durable launch grant");
+    herdr_registry::registry()
+        .launch_host()
+        .expect("registered launch host")
+        .remember_grant(grant);
     let expected = record.expected.clone().expect("launch evidence");
     let workspace = real.snapshot()["panes"]
         .as_array()
@@ -708,7 +723,7 @@ pub(crate) async fn launch(
 pub(crate) async fn stored(pool: &PgPool, key: &str) -> HostedExecution {
     match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
         HostedLookup::Found(row) => match row.record {
-            HostedRecord::Known(record) => record,
+            HostedRecord::Known(record) => *record,
             other => panic!("{other:?}"),
         },
         other => panic!("{other:?}"),
@@ -722,19 +737,21 @@ pub(crate) fn control(real: &mut Real, label: &str) -> String {
         vec![real.endpoint()],
         HerdrSocketConfig::default(),
     );
-    let witness = host
-        .restore_resume(&real.launch_endpoint())
-        .admitted_witness_for_test()
-        .expect("E7 reads off");
-    let request = HerdrCreateRequest {
+    let permit =
+        crate::services::session_host::herdr_for_test::launch_host::tests::fixture_create_permit(
+            &host,
+            &real.launch_endpoint(),
+        );
+    let request = crate::services::herdr_launch::policy::UserDefaultCreateRequest {
+        placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
         endpoint: real.launch_endpoint(),
         label: label.into(),
         nonce: "0123456789abcdef0123456789abcdef".into(),
         cwd: real.work(label),
         command: "/bin/sleep 3600".into(),
-        restore_off_witness: witness,
+        permit,
     };
-    let HerdrCreateOutcome::Created { pane_id } = host.create(&request) else {
+    let HerdrCreateOutcome::Created { pane_id } = host.create_user_default(&request) else {
         panic!("control {label} not created");
     };
     let (shell, sleep) = real.shell_and_child(&pane_id);
@@ -807,13 +824,9 @@ pub(crate) async fn serve_api(
     registry: Arc<crate::services::discord::health::HealthRegistry>,
     pool: PgPool,
 ) -> std::net::SocketAddr {
-    let mut engine_config = crate::config::Config::default();
-    engine_config.policies.hot_reload = false;
-    let engine = crate::ke_engine_test_host::policy_engine(&engine_config).unwrap();
     let tx = crate::eventbus::new_broadcast();
     let buffer = crate::eventbus::spawn_batch_flusher(tx.clone());
     let api = crate::server::routes::api_router_with_pg(
-        engine,
         crate::config::Config::default(),
         tx,
         buffer,

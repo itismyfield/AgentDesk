@@ -1,0 +1,12 @@
+stateDiagram-v2
+    [*] --> Starting
+    Starting --> Resumed: actor 재개
+    Resumed --> Accepting: writer 준비 게시
+    Starting --> Held: 로컬 입력이 준비 대기 관측
+    Resumed --> Held: 로컬 입력이 준비 대기 관측
+    Accepting --> Held: 공개 전 대기를 관측한 입력
+    Accepting --> Delivered: 준비 관측 및 소유 확인
+    Held --> Delivered: 준비 통지 또는 기존 재검문
+    [*] --> Blocked: 영구 거부 사유
+    Blocked --> [*]
+    Delivered --> [*]

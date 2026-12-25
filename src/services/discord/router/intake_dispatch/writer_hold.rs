@@ -1,5 +1,5 @@
 use super::{IntakeAdmission, IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission};
-use crate::services::tui_o::cutover::{self, intake_route};
+use crate::services::tui_o::cutover::intake_route;
 
 pub(crate) async fn admit_text_intake(
     deps: &IntakeDeps<'_>,
@@ -7,12 +7,65 @@ pub(crate) async fn admit_text_intake(
 ) -> IntakeAdmission {
     let request = &submission.request;
     let channel = request.channel_id.get();
-    // Remote ownership leaves the Discord source unread even if local consent or replay could
-    // otherwise take custody. The placement check below repeats this after asynchronous preflight.
-    if let Some(remote) = intake_route::remote_writer(submission.provider.as_str(), channel) {
-        return leave_unread(channel, remote);
-    }
-    super::admission::admit_after_remote_check(deps, submission).await
+    let routing = crate::logging::intake_stage::Span::start(request.user_msg_id.get(), "route");
+    let decision = match adk_runtime::services::remote_agent_mailbox::local_input_excluded(
+        deps.shared.pg_pool.as_ref(),
+        channel,
+        request.user_msg_id.get(),
+    )
+    .await
+    {
+        Ok(true) => IntakeAdmission::WriterBlocked {
+            cause: "local_input_excluded",
+            reason: IntakeBlockedReason::RoutingDependencyFailed {
+                detail: crate::config::remote_agents::LOCAL_BLOCKED.into(),
+            },
+        },
+        Err(_) => IntakeAdmission::Transient(
+            super::TransientIntake::Postgres("remote mailbox history"),
+            Vec::new(),
+        ),
+        Ok(false) => match intake_route::unread_writer(submission.provider.as_str(), channel) {
+            Some(remote) => leave_unread(remote),
+            None => super::admission::admit_after_remote_check(deps, submission).await,
+        },
+    };
+    let reason =
+        |value: &dyn std::fmt::Debug| Some(format!("channel_id={channel} reason={value:?}"));
+    let (result, fields) = match &decision {
+        IntakeAdmission::Local(_) => ("local", None),
+        IntakeAdmission::Forwarded {
+            target_instance_id,
+            outbox_id,
+        } => (
+            "forwarded",
+            Some(format!(
+                "channel_id={channel} target_instance_id={target_instance_id:?} outbox_id={outbox_id}"
+            )),
+        ),
+        IntakeAdmission::SkippedDuplicate => ("duplicate", None),
+        IntakeAdmission::ConsumedToHold => ("existing_custody", None),
+        IntakeAdmission::DeferredOpenRoute {
+            target_instance_id, ..
+        } => (
+            "open_route",
+            Some(format!(
+                "channel_id={channel} reason=open_route target_instance_id={target_instance_id:?}"
+            )),
+        ),
+        IntakeAdmission::DeferredWriterBoot(detail, _) => ("writer_boot_hold", reason(detail)),
+        IntakeAdmission::ReplayDeferred(defer) => ("replay_deferred", reason(defer)),
+        IntakeAdmission::Transient(wait, _) => ("transient", reason(wait)),
+        IntakeAdmission::Blocked { reason: blocked } => ("blocked", reason(blocked)),
+        IntakeAdmission::WriterBlocked { cause, reason } => (
+            "writer_blocked",
+            Some(format!(
+                "channel_id={channel} reason={cause} placement={reason:?}"
+            )),
+        ),
+    };
+    routing.finish_with_fields(result, fields.as_deref());
+    decision
 }
 
 pub(super) async fn admit(
@@ -22,39 +75,37 @@ pub(super) async fn admit(
 ) -> Option<IntakeAdmission> {
     let provider = submission.provider.as_str();
     let channel = submission.request.channel_id.get();
-    super::confirm_awaited_codex_turn(&submission.provider, channel).await;
+    if intake_route::routed_home(provider, channel).is_some() {
+        return None;
+    }
     let observed = intake_route::observe_input_placement(provider, channel).await;
     if let Ok(route) = &observed
         && let Some(reason) = intake_route::transient_placement(provider, channel, route)
     {
-        return Some(IntakeAdmission::Transient(reason));
+        return Some(IntakeAdmission::Transient(reason, Vec::new()));
     }
     match observed {
-        Err(remote) => Some(leave_unread(channel, remote)),
+        Err(_) if intake_route::routed_home(provider, channel).is_some() => None,
+        Err(remote) => Some(leave_unread(remote)),
         Ok(IntakeRoute::Hold(detail)) => {
-            if cutover::codex_turn_awaited(channel).is_some() {
-                return Some(IntakeAdmission::DeferredTurnMode(
+            Some(match intake_route::check_hold(provider, channel, &detail) {
+                Ok(()) => IntakeAdmission::DeferredWriterBoot(
+                    detail,
                     super::turn_mode_uploads(deps, submission, channel_id).await,
-                ));
-            }
-            if !intake_route::fresh_input_refused(&detail)
-                && super::boot_custody::can_hold(provider, channel)
-            {
-                return Some(IntakeAdmission::DeferredWriterBoot(
-                    super::turn_mode_uploads(deps, submission, channel_id).await,
-                ));
-            }
-            Some(IntakeAdmission::WriterBlocked {
-                reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
+                ),
+                Err(cause) => IntakeAdmission::WriterBlocked {
+                    cause,
+                    reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
+                },
             })
         }
         Ok(IntakeRoute::Unselected | IntakeRoute::Gateway) => None,
     }
 }
 
-fn leave_unread(channel: u64, remote: intake_route::RemoteWriter) -> IntakeAdmission {
-    tracing::info!(%channel, owner = %remote.owner, "O input left unread for its remote writer");
+fn leave_unread(remote: intake_route::RemoteWriter) -> IntakeAdmission {
     IntakeAdmission::WriterBlocked {
+        cause: "remote_writer",
         reason: IntakeBlockedReason::RemoteOWriter {
             owner_instance_id: remote.owner,
         },

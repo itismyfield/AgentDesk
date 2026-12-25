@@ -2,200 +2,52 @@
 //! exact value last read. Ordinary cleanup deletes a row only through [`CleanupRow::record_deletable`].
 #![cfg_attr(not(test), allow(dead_code))]
 
-use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::HashMap;
+
 use serde_json::Value;
 use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::query::Query;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityConflictKind, SessionIdentityKind,
-    resolve_session_row_pg,
+    CanonicalSessionIdentity, SessionIdentityConflictKind, SessionIdentityKind, moved_terminal,
+    open_operational_row, ordinary_legacy_row, resolve_session_row_pg,
 };
 
-#[cfg(unix)]
+#[path = "hosted_execution/derive.rs"]
+pub mod derive;
+#[path = "hosted_execution/external.rs"]
+pub mod external;
 #[path = "hosted_execution/http_force.rs"]
 pub mod http_force;
-#[path = "hosted_execution/legacy_return.rs"]
-pub mod legacy_return;
+#[path = "hosted_execution/record.rs"]
+pub mod record;
 #[path = "hosted_execution/resume_plan.rs"]
 pub mod resume_plan;
+pub use record::*;
 
-pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
-const HERDR_HOST: &str = "herdr";
+pub(super) const UNOCCUPIED: &str = "s.status IN ('idle', 'disconnected', 'aborted')
+    AND COALESCE(s.active_children, 0) = 0
+    AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = s.id AND child.closed_at IS NULL)";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HostedState {
-    Pending,
-    Bound,
-    Retired,
-}
+pub(super) const ROUTINE_THREAD_PROVENANCE: &str = "(
+    s.hosted_execution->'owner'->>'channel_id' = s.channel_id
+    AND s.thread_channel_id = s.channel_id
+    AND SUBSTRING(BTRIM(s.session_key) FROM '-t([0-9]{15,})(?:-dev)?$') = s.channel_id
+    AND EXISTS (
+        SELECT 1 FROM routines routine
+        JOIN routine_runs run ON run.routine_id = routine.id
+        WHERE routine.agent_id = s.agent_id
+          AND run.status = 'succeeded' AND run.action = 'agent'
+          AND run.result_json->>'reason' = 'input_enqueued'
+          AND run.result_json->>'agent_id' = s.agent_id
+          AND run.result_json->>'provider' = s.provider
+          AND run.result_json->>'input_thread_id' = s.channel_id
+    )
+)";
 
-/// Canonical owner; provider, token hash and channel must equal the row's identity.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HostedOwner {
-    pub provider: String,
-    pub discord_token_hash: String,
-    pub channel_id: String,
-    pub logical_key: String,
-    pub owner_node: String,
-    pub runtime_root: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HostedLocation {
-    pub host: String,
-    pub execution_node: String,
-    pub endpoint_config_key: String,
-    pub socket_addr: String,
-    pub named_session: String,
-    pub pane_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProcessStamp {
-    pub pid: u32,
-    pub start: String,
-}
-
-/// Execution evidence recorded by the launch that created the pane; later
-/// observations are compared against it and never replace it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExpectedExecution {
-    pub binding_provider: String,
-    pub binding_nonce: String,
-    pub root: ProcessStamp,
-    pub provider_process: ProcessStamp,
-    pub provenance: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SourceRef {
-    pub runtime_root: String,
-    pub channel: String,
-    pub provider: String,
-    pub logical_key: String,
-    pub execution_nonce: String,
-    #[serde(deserialize_with = "present")]
-    pub initial_source: Option<String>,
-    #[serde(deserialize_with = "present")]
-    pub baseline_event_seq: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HostedExecution {
-    pub schema: u32,
-    pub state: HostedState,
-    pub execution_nonce: String,
-    pub owner: HostedOwner,
-    #[serde(deserialize_with = "present")]
-    pub location: Option<HostedLocation>,
-    #[serde(deserialize_with = "present")]
-    pub expected: Option<ExpectedExecution>,
-    pub source_ref: SourceRef,
-}
-
-/// Optional fields must still be written as `null`; a missing key is field loss.
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<Option<T>, D::Error> {
-    Option::<T>::deserialize(de)
-}
-
-fn filled(values: &[&str]) -> bool {
-    values.iter().all(|value| !value.trim().is_empty())
-}
-
-impl HostedExecution {
-    /// A new incarnation's first record: no pane or process evidence yet.
-    pub fn pending(owner: HostedOwner, execution_nonce: String, source_ref: SourceRef) -> Self {
-        Self {
-            schema: HOSTED_EXECUTION_SCHEMA,
-            state: HostedState::Pending,
-            execution_nonce,
-            owner,
-            location: None,
-            expected: None,
-            source_ref,
-        }
-    }
-
-    fn is_consistent(&self) -> bool {
-        let owner = &self.owner;
-        let source = &self.source_ref;
-        let location_ok = self.location.as_ref().is_none_or(|l| {
-            l.host == HERDR_HOST
-                && filled(&[&l.execution_node, &l.endpoint_config_key, &l.socket_addr])
-                && filled(&[&l.named_session, &l.pane_id])
-        });
-        let expected_ok = self.expected.as_ref().is_none_or(|e| {
-            e.binding_provider == owner.provider
-                && e.binding_nonce == self.execution_nonce
-                && e.root.pid > 0
-                && e.provider_process.pid > 0
-                && filled(&[&e.root.start, &e.provider_process.start, &e.provenance])
-        });
-        let bound_ok = self.state != HostedState::Bound
-            || (self.location.is_some() && self.expected.is_some());
-        self.schema == HOSTED_EXECUTION_SCHEMA
-            && filled(&[
-                &self.execution_nonce,
-                &owner.provider,
-                &owner.discord_token_hash,
-            ])
-            && filled(&[&owner.channel_id, &owner.logical_key, &owner.owner_node])
-            && filled(&[&owner.runtime_root])
-            && source.execution_nonce == self.execution_nonce
-            && source.provider == owner.provider
-            && source.channel == owner.channel_id
-            && source.logical_key == owner.logical_key
-            && source.runtime_root == owner.runtime_root
-            && source
-                .initial_source
-                .as_deref()
-                .is_none_or(|s| filled(&[s]))
-            && location_ok
-            && expected_ok
-            && bound_ok
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum HostedRecord {
-    /// SQL NULL: the row predates hosted execution and keeps its legacy meaning.
-    Legacy,
-    Known(HostedExecution),
-    /// Future schema, lost or extra field, or inconsistent content, kept verbatim.
-    Unknown(Value),
-}
-
-impl HostedRecord {
-    pub fn decode(raw: Option<&Value>) -> Self {
-        let Some(raw) = raw else {
-            return Self::Legacy;
-        };
-        // serde reads a positional array into a struct; only an object can be a record.
-        let known = raw
-            .is_object()
-            .then(|| serde_json::from_value::<HostedExecution>(raw.clone()).ok())
-            .flatten()
-            .filter(HostedExecution::is_consistent);
-        known.map_or_else(|| Self::Unknown(raw.clone()), Self::Known)
-    }
-
-    /// Payload-only gate; the row must also pass [`CleanupRow::record_deletable`].
-    pub(crate) fn deletable(&self) -> bool {
-        match self {
-            Self::Legacy => true,
-            Self::Known(record) => record.state == HostedState::Retired,
-            Self::Unknown(_) => false,
-        }
-    }
+pub fn idle_cleanup_minutes_sql() -> String {
+    format!("CASE WHEN {ROUTINE_THREAD_PROVENANCE} THEN 60 ELSE $1::text::numeric END")
 }
 
 /// One row's record as read; the raw value is the CAS expectation for the next write.
@@ -207,8 +59,6 @@ pub struct HostedObservation {
     pub record: HostedRecord,
     /// The row's `status` from the same read; equality sees only [`Self::legacy_disconnected`].
     status: Option<String>,
-    // Launch evidence from the single-row read, independent of the hosted execution CAS.
-    claude_session_id: Option<Option<String>>,
 }
 
 impl PartialEq for HostedObservation {
@@ -234,6 +84,22 @@ impl HostedObservation {
         self.record == HostedRecord::Legacy && self.status.as_deref() == Some("disconnected")
     }
 
+    pub async fn reread_live_pg(
+        &self,
+        pool: &PgPool,
+        owner: &HostedOwner,
+        execution_nonce: &str,
+    ) -> Option<Self> {
+        let HostedLookup::Found(fresh) =
+            load_hosted_row_pg(pool, self.session_id, None, None).await
+        else {
+            return None;
+        };
+        same_execution(&fresh.record, owner, execution_nonce)
+            .is_ok_and(|current| current.state != HostedState::Retired)
+            .then_some(fresh)
+    }
+
     pub async fn provider_session_ids(
         &self,
         pool: &PgPool,
@@ -250,11 +116,6 @@ impl HostedObservation {
         .await
     }
 
-    /// The selector from this read. The outer `None` means the column was not queried.
-    pub fn claude_session_id(&self) -> Option<Option<&str>> {
-        self.claude_session_id.as_ref().map(Option::as_deref)
-    }
-
     /// Test seam: an observation as a row read would produce it, CAS value included.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(session_id: i64, raw: Option<Value>) -> Self {
@@ -265,7 +126,6 @@ impl HostedObservation {
             raw,
             record,
             status: None,
-            claude_session_id: None,
         }
     }
 }
@@ -327,6 +187,64 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
     load_hosted_row_pg(pool, session_id, None, None).await
 }
 
+pub async fn load_channel_hosted_executions_pg(
+    pool: &PgPool,
+    provider: &str,
+    token_hash: &str,
+    channels: &[u64],
+) -> HashMap<u64, HostedLookup> {
+    if channels.is_empty() {
+        return HashMap::new();
+    }
+    let all_unknown = |detail: String| {
+        let unknown = |channel: &u64| (*channel, HostedLookup::Unknown(detail.clone()));
+        channels.iter().map(unknown).collect()
+    };
+    if !filled(&[provider, token_hash]) {
+        return all_unknown("incomplete hosted execution lookup key".to_string());
+    }
+    let keys: Vec<String> = channels.iter().map(u64::to_string).collect();
+    let rows = sqlx::query(concat!(
+        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id,
+                hosted_execution, status, FALSE AS legacy
+         FROM sessions
+         WHERE identity_kind = 'discord_channel' AND provider = $1
+           AND discord_token_hash = $3 AND channel_id = ANY($2)
+         UNION ALL
+         SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id,
+                hosted_execution, status, TRUE AS legacy
+         FROM sessions
+         WHERE channel_id = ANY($2) AND ",
+        ordinary_legacy_row!(),
+        " AND ",
+        open_operational_row!(),
+    ))
+    .bind(provider)
+    .bind(&keys)
+    .bind(token_hash)
+    .fetch_all(pool)
+    .await;
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(error) => return all_unknown(format!("load channel hosted executions: {error}")),
+    };
+    let mut claims: HashMap<String, Vec<PgRow>> = HashMap::new();
+    for row in rows {
+        match row.try_get("channel_id") {
+            Ok(key) => claims.entry(key).or_default().push(row),
+            Err(error) => return all_unknown(format!("decode hosted execution: {error}")),
+        }
+    }
+    let verdict = |(channel, key): (&u64, &String)| {
+        let rows = claims.get(key).map(Vec::as_slice).unwrap_or_default();
+        let lookup = HostedLookup::from_channel_rows(rows).unwrap_or_else(|error| {
+            HostedLookup::Unknown(format!("decode hosted execution: {error}"))
+        });
+        (*channel, lookup)
+    };
+    channels.iter().zip(&keys).map(verdict).collect()
+}
+
 async fn load_hosted_row_pg(
     pool: &PgPool,
     session_id: i64,
@@ -334,8 +252,7 @@ async fn load_hosted_row_pg(
     instance_id: Option<&str>,
 ) -> HostedLookup {
     let row = sqlx::query(
-        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status,
-                claude_session_id
+        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status
          FROM sessions WHERE id = $1
            AND ($2::text IS NULL OR (session_key = $2 AND instance_id IS NOT DISTINCT FROM $3))",
     )
@@ -353,10 +270,46 @@ async fn load_hosted_row_pg(
 }
 
 impl HostedLookup {
-    /// Decode host evidence and its Claude selector from the same sessions row snapshot.
     pub fn from_session_row(row: &PgRow) -> Self {
         Self::decode_session_row(row)
             .unwrap_or_else(|error| Self::Unknown(format!("decode hosted execution: {error}")))
+    }
+
+    fn from_channel_rows(rows: &[PgRow]) -> Result<Self, sqlx::Error> {
+        const DIVERGENT: HostedLookup =
+            HostedLookup::Conflict(SessionIdentityConflictKind::EvidenceDivergence);
+        let (mut owner, mut legacy) = (None, None);
+        for row in rows {
+            let claim = if row.try_get("legacy")? {
+                &mut legacy
+            } else {
+                &mut owner
+            };
+            if claim.replace(row).is_some() {
+                return Ok(DIVERGENT);
+            }
+        }
+        let Some(live) = legacy else {
+            return owner.map_or(Ok(Self::Missing), Self::decode_session_row);
+        };
+        for row in rows {
+            if row
+                .try_get::<Option<Value>, _>("hosted_execution")?
+                .is_some()
+            {
+                return Ok(DIVERGENT);
+            }
+        }
+        if let Some(owner) = owner {
+            let status: Option<String> = owner.try_get("status")?;
+            let disconnected = status.is_some_and(|s| s.eq_ignore_ascii_case("disconnected"));
+            if !disconnected
+                || !moved_terminal(owner.try_get("session_key")?, live.try_get("session_key")?)
+            {
+                return Ok(DIVERGENT);
+            }
+        }
+        Self::decode_session_row(live)
     }
 
     fn decode_session_row(row: &PgRow) -> Result<Self, sqlx::Error> {
@@ -381,7 +334,6 @@ impl HostedLookup {
             raw,
             record,
             status: row.try_get("status")?,
-            claude_session_id: Some(row.try_get("claude_session_id")?),
         }))
     }
 }
@@ -397,7 +349,7 @@ pub async fn list_local_herdr_rows_pg(
     states: &[&str],
 ) -> Result<Vec<HostedObservation>, String> {
     let rows = sqlx::query(
-        "SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution
+        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution
          FROM sessions
          WHERE hosted_execution->'location'->>'host' = $1
            AND hosted_execution->'location'->>'execution_node' = $2
@@ -420,7 +372,7 @@ pub async fn list_local_unplaced_pending_pg(
     node: &str,
 ) -> Result<Vec<HostedObservation>, String> {
     let rows = sqlx::query(
-        "SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution
+        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution
          FROM sessions
          WHERE hosted_execution->>'state' = 'pending'
            AND jsonb_typeof(hosted_execution->'location') = 'null'
@@ -435,28 +387,29 @@ pub async fn list_local_unplaced_pending_pg(
     listed.map_err(|error| format!("decode unplaced herdr rows: {error}"))
 }
 
-/// Locks a channel's current records and dispatch markers for an idle workspace close.
 #[cfg(unix)]
 pub async fn lock_idle_workspace_channel(
     connection: &mut sqlx::PgConnection,
     channel: &str,
-) -> Result<(Vec<HostedRecord>, bool), sqlx::Error> {
-    let rows = sqlx::query(
-        "SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution,
-                active_dispatch_id IS NOT NULL AS dispatch_in_flight
-         FROM sessions WHERE channel_id = $1 OR thread_channel_id = $1
-         ORDER BY id FOR UPDATE NOWAIT",
-    )
+) -> Result<(Vec<(HostedRecord, bool)>, bool), sqlx::Error> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution,
+                {ROUTINE_THREAD_PROVENANCE} IS TRUE AS routine,
+                ({UNOCCUPIED}) IS TRUE AS unoccupied
+         FROM sessions s WHERE channel_id = $1 OR thread_channel_id = $1
+         ORDER BY id FOR UPDATE OF s NOWAIT"
+    )))
     .bind(channel)
     .fetch_all(connection)
     .await?;
-    let mut dispatch_in_flight = false;
+    let mut busy = false;
     let mut records = Vec::new();
     for row in &rows {
-        dispatch_in_flight |= row.try_get::<bool, _>("dispatch_in_flight")?;
-        records.push(observe_listed(row)?.record);
+        let routine = row.try_get("routine")?;
+        busy |= routine && !row.try_get::<bool, _>("unoccupied")?;
+        records.push((observe_listed(row)?.record, routine));
     }
-    Ok((records, dispatch_in_flight))
+    Ok((records, busy))
 }
 
 /// A listed row's record; one naming another owner than its row reads as Unknown.
@@ -476,11 +429,10 @@ fn observe_listed(row: &PgRow) -> Result<HostedObservation, sqlx::Error> {
     };
     Ok(HostedObservation {
         session_id: row.try_get("id")?,
-        session_key: None,
+        session_key: row.try_get("session_key")?,
         raw,
         record,
         status: None,
-        claude_session_id: None,
     })
 }
 
@@ -512,6 +464,7 @@ pub enum HostedTransitionError {
     OwnerMismatch,
     /// Stored location or expected execution differs from the value offered.
     ExpectedOverwrite,
+    ExternalOwned,
     Incomplete,
     Database(String),
 }
@@ -523,7 +476,7 @@ pub async fn install_pending_pg(
     next: HostedExecution,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
     let next = plan_install(&observed.record, next)?;
-    compare_and_set_pg(pool, observed, &next).await
+    compare_and_set_pg(pool, observed, &next, None).await
 }
 
 /// Fill the pane location the create call answered with, only for the same Pending nonce.
@@ -535,7 +488,7 @@ pub(crate) async fn record_pane_location_pg(
     location: HostedLocation,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
     let next = plan_fill(&observed.record, owner, execution_nonce, location, None)?;
-    compare_and_set_pg(pool, observed, &next).await
+    compare_and_set_pg(pool, observed, &next, None).await
 }
 
 /// Fill the pane location and launch evidence once, only for the same Pending nonce.
@@ -554,7 +507,7 @@ pub async fn record_launch_evidence_pg(
         location,
         Some(expected),
     )?;
-    compare_and_set_pg(pool, observed, &next).await
+    compare_and_set_pg(pool, observed, &next, None).await
 }
 
 /// Pending with complete launch evidence becomes Bound for the same nonce.
@@ -564,16 +517,57 @@ pub async fn bind_pg(
     owner: &HostedOwner,
     execution_nonce: &str,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
-    let next = plan_state_change(&observed.record, owner, execution_nonce, HostedState::Bound)?;
-    compare_and_set_pg(pool, observed, &next).await
+    bind_published_source_pg(pool, observed, owner, execution_nonce, None).await
 }
 
-/// Retire the confirmed-ended execution of this nonce; any other nonce is refused.
-pub async fn retire_pg(
+pub type BoundSource<'a> = (&'a str, &'a std::path::Path, (u64, u64));
+
+pub async fn bind_published_source_pg(
     pool: &PgPool,
     observed: &HostedObservation,
     owner: &HostedOwner,
     execution_nonce: &str,
+    source: Option<BoundSource<'_>>,
+) -> Result<HostedCasOutcome, HostedTransitionError> {
+    let next = plan_state_change(&observed.record, owner, execution_nonce, HostedState::Bound)?;
+    let (mut tx, clear) =
+        crate::db::session_transcripts::channel_clear_fence_tx(pool, &owner.channel_id)
+            .await
+            .map_err(|error| HostedTransitionError::Database(error.to_string()))?;
+    let database = |error: sqlx::Error| HostedTransitionError::Database(error.to_string());
+    if compare_and_set_pg(&mut *tx, observed, &next, None).await? != HostedCasOutcome::Written
+        || !resume_plan::complete_operator_bind_pg(
+            &mut tx,
+            observed.session_id,
+            execution_nonce,
+            clear.generation,
+            source,
+        )
+        .await
+        .map_err(database)?
+    {
+        return Ok(HostedCasOutcome::Stale);
+    }
+    tx.commit().await.map_err(database)?;
+    Ok(HostedCasOutcome::Written)
+}
+
+/// Retire the confirmed-ended execution of this nonce; any other nonce is refused.
+pub async fn retire_pg<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    observed: &HostedObservation,
+    owner: &HostedOwner,
+    execution_nonce: &str,
+) -> Result<HostedCasOutcome, HostedTransitionError> {
+    retire_turn_pg(executor, observed, owner, execution_nonce, None).await
+}
+
+pub async fn retire_turn_pg<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    observed: &HostedObservation,
+    owner: &HostedOwner,
+    execution_nonce: &str,
+    ended_dispatch: Option<Option<&str>>,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
     let next = plan_state_change(
         &observed.record,
@@ -581,7 +575,7 @@ pub async fn retire_pg(
         execution_nonce,
         HostedState::Retired,
     )?;
-    compare_and_set_pg(pool, observed, &next).await
+    compare_and_set_pg(executor, observed, &next, ended_dispatch).await
 }
 
 fn plan_install(
@@ -590,6 +584,9 @@ fn plan_install(
 ) -> Result<HostedExecution, HostedTransitionError> {
     match current {
         HostedRecord::Unknown(_) => return Err(HostedTransitionError::UnknownRecord),
+        HostedRecord::Known(old) if old.external().is_some() => {
+            return Err(HostedTransitionError::ExternalOwned);
+        }
         HostedRecord::Known(old) if old.state != HostedState::Retired => {
             return Err(HostedTransitionError::NotAllowed(Some(old.state)));
         }
@@ -662,6 +659,9 @@ fn plan_state_change(
     target: HostedState,
 ) -> Result<HostedExecution, HostedTransitionError> {
     let current = same_execution(current, owner, execution_nonce)?;
+    if current.external().is_some() {
+        return Err(HostedTransitionError::ExternalOwned);
+    }
     let allowed = match target {
         HostedState::Bound => current.state == HostedState::Pending,
         HostedState::Retired => current.state != HostedState::Retired,
@@ -686,6 +686,7 @@ async fn compare_and_set_pg<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     observed: &HostedObservation,
     next: &HostedExecution,
+    ended_dispatch: Option<Option<&str>>,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
     // A write that would decode as Unknown would strand the row, so it never lands.
     if !next.is_consistent() {
@@ -695,8 +696,13 @@ async fn compare_and_set_pg<'e>(
         HostedTransitionError::Database(format!("encode hosted execution: {error}"))
     })?;
     let updated = sqlx::query(
-        "UPDATE sessions SET hosted_execution = $2
-         WHERE id = $1
+        "UPDATE sessions SET hosted_execution = $2, (status, active_dispatch_id) = (
+            SELECT CASE WHEN terminal THEN 'disconnected' ELSE sessions.status END,
+                   CASE WHEN terminal THEN NULL ELSE sessions.active_dispatch_id END
+            FROM (SELECT $7::BOOLEAN AND (active_dispatch_id IS NULL OR active_dispatch_id = $8::TEXT)
+                AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)
+                AS terminal) AS ended_actor
+         ) WHERE id = $1
            AND hosted_execution::TEXT IS NOT DISTINCT FROM $3::JSONB::TEXT
            AND identity_kind = 'discord_channel'
            AND provider = $4
@@ -709,6 +715,8 @@ async fn compare_and_set_pg<'e>(
     .bind(&next.owner.provider)
     .bind(&next.owner.discord_token_hash)
     .bind(&next.owner.channel_id)
+    .bind(ended_dispatch.is_some())
+    .bind(ended_dispatch.flatten())
     .execute(executor)
     .await
     .map_err(|error| HostedTransitionError::Database(format!("write hosted execution: {error}")))?;
@@ -747,7 +755,7 @@ impl CleanupRow {
         })
     }
 
-    pub fn hosted_record(&self) -> Result<HostedRecord, SessionIdentityConflictKind> {
+    pub(crate) fn hosted_record(&self) -> Result<HostedRecord, SessionIdentityConflictKind> {
         let record = HostedRecord::decode(self.raw.as_ref());
         if let HostedRecord::Known(known) = &record
             && !owner_matches_row(&known.owner, &self.identity)
@@ -757,16 +765,15 @@ impl CleanupRow {
         Ok(record)
     }
 
-    /// Payload and canonical row ownership only; the service judges Legacy markers.
     pub fn record_deletable(&self) -> bool {
-        self.hosted_record().is_ok_and(|record| record.deletable())
+        !self.is_legacy() && self.hosted_record().is_ok_and(|record| record.deletable())
     }
 
     pub fn is_legacy(&self) -> bool {
         self.raw.is_none()
     }
 
-    pub fn locator_keys(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn locator_keys(&self) -> impl Iterator<Item = &str> {
         self.session_key
             .iter()
             .chain(&self.aliases)
@@ -787,53 +794,6 @@ impl CleanupRow {
             .bind(channel)
             .bind(self.session_key.clone())
     }
-}
-
-/// Candidate snapshots in the same order used by bulk cleanup.
-pub async fn load_disconnected_cleanup_rows_pg(pool: &PgPool) -> Result<Vec<CleanupRow>, String> {
-    let rows = sqlx::query(
-        "SELECT s.id, s.session_key, s.provider, s.identity_kind, s.discord_token_hash,
-                s.channel_id, s.hosted_execution,
-                ARRAY(SELECT a.session_key FROM session_key_aliases a
-                      WHERE a.session_id = s.id) AS aliases
-         FROM sessions s WHERE s.status = 'disconnected' ORDER BY s.id",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|error| format!("{error}"))?;
-    rows.iter()
-        .map(CleanupRow::read)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("{error}"))
-}
-
-/// Applies the service's judged snapshots in one transaction with the original predicates.
-pub async fn delete_disconnected_sessions_pg(
-    pool: &PgPool,
-    judged: &[CleanupRow],
-) -> Result<u64, String> {
-    let mut tx = pool.begin().await.map_err(|error| format!("{error}"))?;
-    let mut deleted = 0;
-    for row in judged {
-        let delete = sqlx::query(
-            "DELETE FROM sessions
-             WHERE id = $1 AND status = 'disconnected'
-               AND hosted_execution::TEXT IS NOT DISTINCT FROM $2::JSONB::TEXT
-               AND provider IS NOT DISTINCT FROM $3 AND identity_kind IS NOT DISTINCT FROM $4
-               AND discord_token_hash IS NOT DISTINCT FROM $5
-               AND channel_id IS NOT DISTINCT FROM $6 AND session_key IS NOT DISTINCT FROM $7
-               AND agentdesk_hosted_execution_deletable(hosted_execution)",
-        )
-        .bind(row.id);
-        deleted += row
-            .bind_recheck(delete)
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| format!("{error}"))?
-            .rows_affected();
-    }
-    tx.commit().await.map_err(|error| format!("{error}"))?;
-    Ok(deleted)
 }
 
 /// Reads one row as cleanup judges it; alias keys are ordered so two reads compare equal.

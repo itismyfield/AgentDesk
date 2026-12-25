@@ -1,0 +1,4 @@
+[
+  "validated_constraint:public.message_outbox:message_outbox_circuit_stamp_complete",
+  "validated_constraint:public.message_outbox:message_outbox_circuit_stamp_values"
+]

@@ -4,6 +4,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 
+use futures::future::BoxFuture;
+
 use super::super::new_retry_state;
 use super::*;
 use crate::services::discord::outbound::completed_turn_ledger;
@@ -46,9 +48,13 @@ type EnqueueRecord = (u64, bool, Option<EnqueueRefusalReason>);
 
 struct StrictApi {
     unowned: bool,
+    discovery_http: Option<Arc<serenity::Http>>,
     binding_http: Option<Arc<serenity::Http>>,
     fetch_failure: Option<(bool, String)>,
+    before_scan: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
     before_recent: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
+    before_fetch: Mutex<Option<(ChannelId, futures::future::BoxFuture<'static, ()>)>>,
+    bindings: Mutex<Vec<ChannelId>>,
     shared: Arc<SharedData>,
     /// Channel history as `(message, first fetch call index that can see it)`.
     channels: HashMap<ChannelId, Vec<(serenity::Message, usize)>>,
@@ -61,9 +67,13 @@ impl StrictApi {
     fn new(shared: &Arc<SharedData>) -> Self {
         Self {
             unowned: false,
+            discovery_http: None,
             binding_http: None,
             fetch_failure: None,
+            before_scan: Mutex::new(None),
             before_recent: Mutex::new(None),
+            before_fetch: Mutex::new(None),
+            bindings: Mutex::new(Vec::new()),
             shared: Arc::clone(shared),
             channels: HashMap::new(),
             hooks: Mutex::new(HashMap::new()),
@@ -102,149 +112,170 @@ impl StrictApi {
     }
 }
 
-#[async_trait::async_trait]
 impl CatchUpDiscordApi for StrictApi {
-    async fn current_user_id(&self) -> Result<Option<u64>, String> {
-        Ok(Some(CURRENT_BOT_ID))
+    fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
+        self.discovery_http.as_ref()
     }
 
-    async fn resolve_runtime_channel_binding_status(
-        &self,
-        provider: &ProviderKind,
+    fn current_user_id(&self) -> BoxFuture<'_, Result<Option<u64>, String>> {
+        Box::pin(async move {
+            let before = self.before_scan.lock().unwrap().take();
+            if let Some(before) = before {
+                before.await;
+            }
+            Ok(Some(CURRENT_BOT_ID))
+        })
+    }
+
+    fn resolve_runtime_channel_binding_status<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
         channel_id: ChannelId,
-    ) -> RuntimeChannelBindingStatus {
-        if let Some(http) = &self.binding_http {
-            return discord::resolve_runtime_channel_binding_status(http, provider, channel_id)
-                .await;
-        }
-        if self.unowned {
-            RuntimeChannelBindingStatus::Unowned
-        } else {
-            RuntimeChannelBindingStatus::Owned
-        }
+    ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
+        Box::pin(async move {
+            self.bindings.lock().unwrap().push(channel_id);
+            if let Some(http) = &self.binding_http {
+                return discord::resolve_runtime_channel_binding_status(http, provider, channel_id)
+                    .await;
+            }
+            if self.unowned {
+                RuntimeChannelBindingStatus::Unowned
+            } else {
+                RuntimeChannelBindingStatus::Owned
+            }
+        })
     }
 
-    async fn fetch_messages(
+    fn fetch_messages(
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> Result<Vec<serenity::Message>, String> {
-        if request.cursor.is_none() {
-            let before_recent = self.before_recent.lock().unwrap().take();
-            if let Some(before_recent) = before_recent {
-                before_recent.await;
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+        Box::pin(async move {
+            let before = {
+                let mut pending = self.before_fetch.lock().unwrap();
+                if pending
+                    .as_ref()
+                    .is_some_and(|(channel, _)| *channel == channel_id)
+                {
+                    pending.take()
+                } else {
+                    None
+                }
+            };
+            if let Some((_, before)) = before {
+                before.await;
             }
-        }
-        if let Some((recent_only, error)) = &self.fetch_failure
-            && (!recent_only || request.cursor.is_none())
-        {
-            return Err(error.clone());
-        }
-        let mut fetches = self.fetches.lock().unwrap();
-        let call = fetches.len();
-        let mut visible: Vec<serenity::Message> = (self.channels.get(&channel_id))
-            .into_iter()
-            .flatten()
-            .filter(|(_, from)| call >= *from)
-            .map(|(message, _)| message.clone())
-            .collect();
-        // Discord pages are newest-first; `after` selects the oldest ids past
-        // the cursor, `before` and no cursor the newest ids below it.
-        visible.sort_by_key(|message| std::cmp::Reverse(message.id.get()));
-        // Serenity's `GetMessages::limit` clamps to 100.
-        let limit = usize::from(request.limit.min(100));
-        let page: Vec<serenity::Message> = match request.cursor {
-            Some(CatchUpFetchCursor::After(after)) => {
-                let mut past: Vec<_> = visible.into_iter().filter(|m| m.id.get() > after).collect();
-                let skip = past.len().saturating_sub(limit);
-                past.drain(..skip);
-                past
+            if request.cursor.is_none() {
+                let before_recent = self.before_recent.lock().unwrap().take();
+                if let Some(before_recent) = before_recent {
+                    before_recent.await;
+                }
             }
-            Some(CatchUpFetchCursor::Before(before)) => (visible.into_iter())
-                .filter(|m| m.id.get() < before)
-                .take(limit)
-                .collect(),
-            None => visible.into_iter().take(limit).collect(),
-        };
-        fetches.push(FetchRecord {
-            channel_id,
-            request,
-            returned: page.iter().map(|message| message.id.get()).collect(),
-        });
-        Ok(page)
+            if let Some((recent_only, error)) = &self.fetch_failure
+                && (!recent_only || request.cursor.is_none())
+            {
+                return Err(error.clone());
+            }
+            let mut fetches = self.fetches.lock().unwrap();
+            let call = fetches.len();
+            let mut visible: Vec<serenity::Message> = (self.channels.get(&channel_id))
+                .into_iter()
+                .flatten()
+                .filter(|(_, from)| call >= *from)
+                .map(|(message, _)| message.clone())
+                .collect();
+            visible.sort_by_key(|message| std::cmp::Reverse(message.id.get()));
+            let limit = usize::from(request.limit.min(100));
+            let page: Vec<serenity::Message> = match request.cursor {
+                Some(CatchUpFetchCursor::After(after)) => {
+                    let mut past: Vec<_> =
+                        visible.into_iter().filter(|m| m.id.get() > after).collect();
+                    let skip = past.len().saturating_sub(limit);
+                    past.drain(..skip);
+                    past
+                }
+                Some(CatchUpFetchCursor::Before(before)) => (visible.into_iter())
+                    .filter(|m| m.id.get() < before)
+                    .take(limit)
+                    .collect(),
+                None => visible.into_iter().take(limit).collect(),
+            };
+            fetches.push(FetchRecord {
+                channel_id,
+                request,
+                returned: page.iter().map(|message| message.id.get()).collect(),
+            });
+            Ok(page)
+        })
     }
 
-    async fn cleanup_recovered_catch_up_hourglass(
-        &self,
-        _shared: &Arc<SharedData>,
-        _channel_id: ChannelId,
-        _message_id: MessageId,
-    ) {
-    }
-
-    async fn enqueue_intervention(
-        &self,
-        shared: &Arc<SharedData>,
-        provider: &ProviderKind,
+    fn enqueue_intervention<'a>(
+        &'a self,
+        shared: &'a Arc<SharedData>,
+        provider: &'a ProviderKind,
         channel_id: ChannelId,
         intervention: Intervention,
         observed: ClaimObservation,
-    ) -> MailboxEnqueueOutcome {
-        let message_id = intervention.message_id;
-        let enqueue = |intervention| {
-            let observed = Some(observed);
-            observed_enqueue(shared, provider, channel_id, intervention, observed)
-        };
-        let hook =
-            (self.hooks.lock().unwrap().get_mut(&message_id.get())).and_then(VecDeque::pop_front);
-        let outcome = match hook {
-            Some(Hook::Defer) => MailboxEnqueueOutcome {
-                enqueued: false,
-                merged: false,
-                refusal_reason: Some(EnqueueRefusalReason::ActorUnreachable),
-                persistence_error: None,
-                owner_pending: false,
-            },
-            Some(Hook::PreQueue) => {
-                queue(shared, provider, channel_id, message_id).await;
-                enqueue(intervention).await
-            }
-            Some(Hook::AbsorbInto(primary)) => {
-                let absorbed = [message_id];
-                absorbed_active_tests::absorb_and_claim(
-                    shared, provider, channel_id, &absorbed, primary,
-                )
-                .await;
-                enqueue(intervention).await
-            }
-            Some(Hook::AbsorbAndEnd { primary, delivered }) => {
-                let end = claim_cas_tests::absorb_and_end;
-                end(shared, provider, channel_id, message_id, primary, delivered).await;
-                enqueue(intervention).await
-            }
-            Some(Hook::AbsorbAndDeliverEpisode(primary)) => {
-                let nonce = absorbed_active_tests::absorb_and_claim(
-                    shared,
-                    provider,
-                    channel_id,
-                    &[message_id],
-                    primary,
-                )
-                .await;
-                completed_turn_ledger::append_completed_episode(
-                    provider,
-                    channel_id.get(),
-                    primary.get(),
-                    Some(&nonce),
-                );
-                discord::mailbox_finish_turn(shared, provider, channel_id).await;
-                enqueue(intervention).await
-            }
-            None => enqueue(intervention).await,
-        };
-        let record = (message_id.get(), outcome.enqueued, outcome.refusal_reason);
-        self.enqueues.lock().unwrap().push(record);
-        outcome
+    ) -> BoxFuture<'a, MailboxEnqueueOutcome> {
+        Box::pin(async move {
+            let message_id = intervention.message_id;
+            let enqueue = |intervention| {
+                let observed = Some(observed);
+                observed_enqueue(shared, provider, channel_id, intervention, observed)
+            };
+            let hook = (self.hooks.lock().unwrap().get_mut(&message_id.get()))
+                .and_then(VecDeque::pop_front);
+            let outcome = match hook {
+                Some(Hook::Defer) => MailboxEnqueueOutcome {
+                    enqueued: false,
+                    merged: false,
+                    refusal_reason: Some(EnqueueRefusalReason::ActorUnreachable),
+                    persistence_error: None,
+                    owner_pending: false,
+                },
+                Some(Hook::PreQueue) => {
+                    queue(shared, provider, channel_id, message_id).await;
+                    enqueue(intervention).await
+                }
+                Some(Hook::AbsorbInto(primary)) => {
+                    let absorbed = [message_id];
+                    absorbed_active_tests::absorb_and_claim(
+                        shared, provider, channel_id, &absorbed, primary,
+                    )
+                    .await;
+                    enqueue(intervention).await
+                }
+                Some(Hook::AbsorbAndEnd { primary, delivered }) => {
+                    let end = claim_cas_tests::absorb_and_end;
+                    end(shared, provider, channel_id, message_id, primary, delivered).await;
+                    enqueue(intervention).await
+                }
+                Some(Hook::AbsorbAndDeliverEpisode(primary)) => {
+                    let nonce = absorbed_active_tests::absorb_and_claim(
+                        shared,
+                        provider,
+                        channel_id,
+                        &[message_id],
+                        primary,
+                    )
+                    .await;
+                    completed_turn_ledger::append_completed_episode(
+                        provider,
+                        channel_id.get(),
+                        primary.get(),
+                        Some(&nonce),
+                    )
+                    .unwrap();
+                    discord::mailbox_finish_turn(shared, provider, channel_id).await;
+                    enqueue(intervention).await
+                }
+                None => enqueue(intervention).await,
+            };
+            let record = (message_id.get(), outcome.enqueued, outcome.refusal_reason);
+            self.enqueues.lock().unwrap().push(record);
+            outcome
+        })
     }
 }
 
@@ -605,7 +636,6 @@ pub(super) mod exhausted_recovery_tests {
         dead_letters: Mutex<Vec<crate::db::relay_dead_letter::RelayDeadLetterRecord>>,
         entry_barrier: Option<Arc<tokio::sync::Barrier>>,
         blocked_fetch: Option<(usize, Arc<tokio::sync::Notify>)>,
-        resumable_fetch: Option<(usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
         utility_ids: Option<(UtilityBotUserIdResolution, UtilityBotUserIdResolution)>,
         first_binding_unknown: std::sync::atomic::AtomicBool,
         fail_after_cursor: Option<u64>,
@@ -620,7 +650,6 @@ pub(super) mod exhausted_recovery_tests {
                 dead_letters: Mutex::new(Vec::new()),
                 entry_barrier: None,
                 blocked_fetch: None,
-                resumable_fetch: None,
                 utility_ids: None,
                 first_binding_unknown: std::sync::atomic::AtomicBool::new(false),
                 fail_after_cursor: None,
@@ -638,112 +667,106 @@ pub(super) mod exhausted_recovery_tests {
         }
     }
 
-    #[async_trait::async_trait]
     impl CatchUpDiscordApi for RecordingApi {
-        async fn current_user_id(&self) -> Result<Option<u64>, String> {
-            if let Some(barrier) = &self.entry_barrier {
-                barrier.wait().await;
-            }
-            self.strict.current_user_id().await
+        fn current_user_id(&self) -> BoxFuture<'_, Result<Option<u64>, String>> {
+            Box::pin(async move {
+                if let Some(barrier) = &self.entry_barrier {
+                    barrier.wait().await;
+                }
+                self.strict.current_user_id().await
+            })
         }
 
-        async fn resolve_runtime_channel_binding_status(
-            &self,
-            provider: &ProviderKind,
+        fn resolve_runtime_channel_binding_status<'a>(
+            &'a self,
+            provider: &'a ProviderKind,
             channel_id: ChannelId,
-        ) -> RuntimeChannelBindingStatus {
-            if self
-                .first_binding_unknown
-                .swap(false, std::sync::atomic::Ordering::SeqCst)
-            {
-                return RuntimeChannelBindingStatus::Unknown;
-            }
-            self.strict
-                .resolve_runtime_channel_binding_status(provider, channel_id)
-                .await
+        ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
+            Box::pin(async move {
+                if self
+                    .first_binding_unknown
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    return RuntimeChannelBindingStatus::Unknown;
+                }
+                self.strict
+                    .resolve_runtime_channel_binding_status(provider, channel_id)
+                    .await
+            })
         }
 
-        async fn utility_bot_user_ids(
-            &self,
-            shared: &SharedData,
-        ) -> (UtilityBotUserIdResolution, UtilityBotUserIdResolution) {
-            if let Some(ids) = self.utility_ids {
-                ids
-            } else {
-                self.strict.utility_bot_user_ids(shared).await
-            }
+        fn utility_bot_user_ids<'a>(
+            &'a self,
+            shared: &'a SharedData,
+        ) -> BoxFuture<'a, (UtilityBotUserIdResolution, UtilityBotUserIdResolution)> {
+            Box::pin(async move {
+                if let Some(ids) = self.utility_ids {
+                    ids
+                } else {
+                    self.strict.utility_bot_user_ids(shared).await
+                }
+            })
         }
 
-        async fn fetch_messages(
+        fn fetch_messages(
             &self,
             channel_id: ChannelId,
             request: CatchUpFetchRequest,
-        ) -> Result<Vec<serenity::Message>, String> {
-            if self
-                .fail_after_cursor
-                .is_some_and(|cursor| request.cursor == Some(CatchUpFetchCursor::After(cursor)))
-            {
-                self.failed_fetches.lock().unwrap().push(request);
-                return Err("temporary held-gap fetch failure".to_owned());
-            }
-            if let Some((call, entered)) = &self.blocked_fetch
-                && self.strict.fetch_log().len() == *call
-            {
-                entered.notify_one();
-                std::future::pending::<()>().await;
-            }
-            if let Some((call, entered, resume)) = &self.resumable_fetch
-                && self.strict.fetch_log().len() == *call
-            {
-                entered.notify_one();
-                resume.notified().await;
-            }
-            self.strict.fetch_messages(channel_id, request).await
+        ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+            Box::pin(async move {
+                if self
+                    .fail_after_cursor
+                    .is_some_and(|cursor| request.cursor == Some(CatchUpFetchCursor::After(cursor)))
+                {
+                    self.failed_fetches.lock().unwrap().push(request);
+                    return Err("temporary held-gap fetch failure".to_owned());
+                }
+                if let Some((call, entered)) = &self.blocked_fetch
+                    && self.strict.fetch_log().len() == *call
+                {
+                    entered.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                self.strict.fetch_messages(channel_id, request).await
+            })
         }
 
-        async fn cleanup_recovered_catch_up_hourglass(
-            &self,
-            shared: &Arc<SharedData>,
-            channel_id: ChannelId,
-            message_id: MessageId,
-        ) {
-            self.strict
-                .cleanup_recovered_catch_up_hourglass(shared, channel_id, message_id)
-                .await;
-        }
-
-        async fn enqueue_intervention(
-            &self,
-            shared: &Arc<SharedData>,
-            provider: &ProviderKind,
+        fn enqueue_intervention<'a>(
+            &'a self,
+            shared: &'a Arc<SharedData>,
+            provider: &'a ProviderKind,
             channel_id: ChannelId,
             intervention: Intervention,
             observed: ClaimObservation,
-        ) -> MailboxEnqueueOutcome {
-            let message_id = intervention.message_id.get();
-            let outcome = self
-                .strict
-                .enqueue_intervention(shared, provider, channel_id, intervention, observed)
-                .await;
-            self.outcomes.lock().unwrap().push((
-                message_id,
-                outcome.enqueued,
-                outcome.persistence_error.is_some(),
-            ));
-            outcome
+        ) -> BoxFuture<'a, MailboxEnqueueOutcome> {
+            Box::pin(async move {
+                let message_id = intervention.message_id.get();
+                let outcome = self
+                    .strict
+                    .enqueue_intervention(shared, provider, channel_id, intervention, observed)
+                    .await;
+                self.outcomes.lock().unwrap().push((
+                    message_id,
+                    outcome.enqueued,
+                    outcome.persistence_error.is_some(),
+                ));
+                outcome
+            })
         }
 
-        async fn record_too_old_dead_letter(
-            &self,
-            pool: Option<&sqlx::PgPool>,
+        fn record_too_old_dead_letter<'a>(
+            &'a self,
+            pool: Option<&'a sqlx::PgPool>,
             record: crate::db::relay_dead_letter::RelayDeadLetterRecord,
-        ) -> Option<crate::db::relay_dead_letter::TooOldRecordOutcome> {
-            self.dead_letters.lock().unwrap().push(record.clone());
-            if pool.is_some() {
-                crate::db::relay_dead_letter::record_too_old(pool, record).await
-            } else {
-                Some(crate::db::relay_dead_letter::TooOldRecordOutcome::Inserted)
-            }
+        ) -> BoxFuture<'a, Option<crate::db::relay_dead_letter::TooOldRecordOutcome>> {
+            Box::pin(async move {
+                self.dead_letters.lock().unwrap().push(record.clone());
+                if pool.is_some() {
+                    crate::db::relay_dead_letter::record_too_old(pool, record).await
+                } else {
+                    Some(crate::db::relay_dead_letter::TooOldRecordOutcome::Inserted)
+                }
+            })
         }
     }
 
@@ -753,17 +776,13 @@ pub(super) mod exhausted_recovery_tests {
         checkpoint: MessageId,
         messages: &[MessageId],
         phase2: bool,
-        isolate: bool,
     ) -> RecordingApi {
         let mut strict = StrictApi::new(shared);
         if phase2 {
             strict = strict.with_history(channel_id, vec![own_reply(channel_id, checkpoint)]);
         }
         for message_id in messages {
-            strict = strict.arriving_at(
-                usize::from(phase2 && isolate),
-                human(channel_id, *message_id),
-            );
+            strict = strict.arriving_at(usize::from(phase2), human(channel_id, *message_id));
         }
         RecordingApi::new(strict)
     }
@@ -816,7 +835,7 @@ pub(super) mod exhausted_recovery_tests {
             if attempt > 1 {
                 clock.advance(60);
             }
-            let scan = api(&fx.shared, channel_id, a, messages, phase2, true);
+            let scan = api(&fx.shared, channel_id, a, messages, phase2);
             periodic_sweep(&scan, &fx.shared, &fx.provider, clock).await;
             assert_eq!(
                 *scan.outcomes.lock().unwrap(),
@@ -897,7 +916,7 @@ pub(super) mod exhausted_recovery_tests {
         let origin = fx.pending(channel_id).unwrap().armed_at;
         let logs = LogWriter::capture();
         clock.advance(24 * 60 * 60 - 480 - 1);
-        let before = api(&fx.shared, channel_id, a, &[b], phase2, true);
+        let before = api(&fx.shared, channel_id, a, &[b], phase2);
         periodic_sweep(&before, &fx.shared, &fx.provider, &clock).await;
         assert_eq!(*before.outcomes.lock().unwrap(), [(b.get(), false, true)]);
         assert!(before.dead_letters.lock().unwrap().is_empty());
@@ -908,7 +927,7 @@ pub(super) mod exhausted_recovery_tests {
 
         clock.advance(1);
         let entered = Arc::new(tokio::sync::Notify::new());
-        let mut parked = api(&fx.shared, channel_id, a, &[b], phase2, true);
+        let mut parked = api(&fx.shared, channel_id, a, &[b], phase2);
         parked.blocked_fetch = Some((usize::from(phase2), Arc::clone(&entered)));
         let mut in_flight = Box::pin(periodic_sweep(&parked, &fx.shared, &fx.provider, &clock));
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -926,7 +945,7 @@ pub(super) mod exhausted_recovery_tests {
                 .catch_up_scan_in_progress
                 .contains_key(&channel_id)
         );
-        let busy = api(&fx.shared, channel_id, a, &[b], phase2, true);
+        let busy = api(&fx.shared, channel_id, a, &[b], phase2);
         let handed_retry = CatchUpRetryState {
             deferred_rearms: 8,
             ..held
@@ -974,8 +993,8 @@ pub(super) mod exhausted_recovery_tests {
         assert_eq!(dead_letter_count(&pool, b).await, 0);
 
         let barrier = Arc::new(tokio::sync::Barrier::new(2));
-        let mut first = api(&fx.shared, channel_id, a, &[b], phase2, true);
-        let mut second = api(&fx.shared, channel_id, a, &[b], phase2, true);
+        let mut first = api(&fx.shared, channel_id, a, &[b], phase2);
+        let mut second = api(&fx.shared, channel_id, a, &[b], phase2);
         first.entry_barrier = Some(Arc::clone(&barrier));
         second.entry_barrier = Some(barrier);
         tokio::join!(
@@ -1010,13 +1029,13 @@ pub(super) mod exhausted_recovery_tests {
         assert_eq!(first.accepted(b) + second.accepted(b), 0);
 
         clock.advance(1);
-        let after = api(&fx.shared, channel_id, a, &[b], phase2, true);
+        let after = api(&fx.shared, channel_id, a, &[b], phase2);
         periodic_sweep(&after, &fx.shared, &fx.provider, &clock).await;
         assert!(after.dead_letters.lock().unwrap().is_empty());
         assert_eq!(dead_letter_count(&pool, b).await, 1);
         assert_eq!(fx.surfaces(channel_id), (Some(b.get()), Some(b.get())));
         assert!(fx.pending(channel_id).is_none());
-        let late_drain = api(&fx.shared, channel_id, a, &[b], phase2, true);
+        let late_drain = api(&fx.shared, channel_id, a, &[b], phase2);
         let late_handed = HashMap::from([(channel_id, handed_retry)]);
         let deps = CatchUpDeps::new(&late_drain, &fx.shared, &fx.provider).with_clock(&clock);
         run_catch_up_sweep(deps.with_retry_checkpoints(&late_handed)).await;
@@ -1052,7 +1071,7 @@ pub(super) mod exhausted_recovery_tests {
         clock.advance(24 * 60 * 60 - 480);
         for offset in 0..=1 {
             clock.advance(offset);
-            let scan = api(&fx.shared, channel_id, a, &[b], phase2, true);
+            let scan = api(&fx.shared, channel_id, a, &[b], phase2);
             periodic_sweep(&scan, &fx.shared, &fx.provider, &clock).await;
             if offset == 0 {
                 assert!(

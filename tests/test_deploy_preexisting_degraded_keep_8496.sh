@@ -43,7 +43,7 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY"
+    ' "${DEPLOY%/*}/lib/deploy_rollback.sh"
 }
 # The release gate is top-level code; take it from its flag through the failure branch.
 GATE_BLOCK=$(awk '
@@ -55,7 +55,7 @@ GATE_BLOCK=$(awk '
 
 SCHEMA_A='tui_o:schema_blocked:1110000000000000000'
 SCHEMA_B='tui_o:schema_blocked:1110000000000000001'
-BEFORE="$SCHEMA_A,$SCHEMA_B,relay_verdict_idle"
+BEFORE="$SCHEMA_A,$SCHEMA_B,tui_o:released:1"
 KNOWN=$(body "[\"$SCHEMA_A\",\"$SCHEMA_B\"]")
 
 CURL_FIXTURE_BODY=""
@@ -202,15 +202,11 @@ if grep -A1 -xF '. "$(dirname "$0")/lib/deploy_allow_degraded.sh"' "$DEPLOY" \
 else
     fail "deploy-release does not source the helper"
 fi
-SUMMARY_BLOCK=$(awk '
-    /^if (\[ "\$\{DEPLOY_KEPT_PREEXISTING_DEGRADED|_health_json_unhealthy_only_no_provider_runtimes )/ { printing = 1 }
-    printing { print }
-    printing && /^fi$/ { exit }
-' "$DEPLOY")
+. "${DEPLOY%/*}/lib/deploy_assets.sh"
 summary=$(
     export REL_PORT=1 DEPLOY_KEPT_PREEXISTING_DEGRADED=1
     export WAIT_FOR_HTTP_SERVICE_LAST_HEALTH_JSON="{\"db\":true,\"server_up\":true,\"status\":\"degraded\",\"fully_recovered\":false,\"degraded_reasons\":[\"$SCHEMA_A\"]}"
-    eval "$SUMMARY_BLOCK"
+    _report_release_health
 )
 if [[ "$summary" == *"degraded only by causes present before the deploy (#8496)"* ]]; then
     pass "the kept-release warning wins over startup recovery in the summary"

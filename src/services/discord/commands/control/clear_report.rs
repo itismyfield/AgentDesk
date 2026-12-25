@@ -17,6 +17,7 @@ const STOP_UNCONFIRMED: &str = "실행 중이던 턴의 종료를 확인하지 �
 const TRANSITION_BUSY: &str = "진행 중이던 세션 작업이 끝나기를 기다리지 않고 초기화했어요.";
 const HERDR_TRANSITION_BUSY: &str = "진행 중인 세션 작업의 완료를 확인하지 못했어요.";
 const END_UNCONFIRMED: &str = "이전 세션 프로세스의 종료를 확인하지 못했어요.";
+const TURN_CONTINUES: &str = "초기화를 완료하지 못했어요. 현재 턴이 계속 실행 중이에요. 턴이 끝날 때까지 기다리거나 잠시 후 /clear를 다시 실행해 주세요.";
 const COUNT_UNKNOWN: &str = "대기 메시지 수를 확인하지 못했어요.";
 const QUEUE_READ_ONLY: &str = "입력 보관 파일은 읽기 전용이라 비우지 않았어요. 원문을 보존했으며 호환되는 복구 도구로 확인해야 해요.";
 
@@ -25,10 +26,12 @@ pub(super) enum ExecutionCleanup {
     Held(String),
     Pending(String),
     Retired,
+    Superseded,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(in crate::services::discord) struct ClearReport {
+    pub(super) channel_id: u64,
     pub(super) execution: Option<ExecutionCleanup>,
     /// The durable next-launch fence was stored, independently of the old process cleanup.
     pub(super) conversation_reset: bool,
@@ -39,16 +42,43 @@ pub(in crate::services::discord) struct ClearReport {
     /// The session transition stayed held past its wait, so the clear went ahead without it.
     pub(super) transition_busy: bool,
     pub(super) turn_removed: bool,
+    pub(super) turn_continues: bool,
     pub(super) stop_unconfirmed: bool,
     pub(super) end_unconfirmed: bool,
     pub(super) previous_session_unconfirmed: bool,
     /// The waiting messages the clear discarded; `None` when the mailbox could not say.
     pub(super) discarded: Option<BTreeSet<MessageId>>,
+    pub(super) native_completion: Option<bool>,
 }
 
 impl ClearReport {
+    #[cfg(any(unix, test))]
+    pub fn from_native(
+        progress: &crate::services::turn_orchestrator::native_settlement::ClearProgress,
+    ) -> Self {
+        use crate::services::turn_orchestrator::native_settlement::SelectorResult;
+
+        let confirmed = progress.confirmed();
+        let superseded = progress.selector_result() == Some(SelectorResult::Superseded);
+        let reset = confirmed && !superseded;
+        Self {
+            execution: superseded.then_some(ExecutionCleanup::Superseded),
+            conversation_reset: reset,
+            turn_removed: reset && progress.fence().episode.is_some(),
+            native_completion: Some(confirmed),
+            discarded: progress
+                .discarded_waiting()
+                .map(|ids| ids.into_iter().map(MessageId::new).collect()),
+            ..Default::default()
+        }
+    }
+
     pub(in crate::services::discord) fn stopped_turn(&self) -> bool {
         self.turn_removed && !self.stop_unconfirmed
+    }
+
+    pub(in crate::services::discord) fn failed_writes(&self) -> Vec<String> {
+        self.failed.iter().map(|what| what.to_string()).collect()
     }
 
     pub(in crate::services::discord) fn discarded_count(&self) -> Option<usize> {
@@ -56,15 +86,14 @@ impl ClearReport {
     }
 
     pub(in crate::services::discord) fn confirmed(&self) -> bool {
-        self.failed.is_empty()
+        self.native_completion != Some(false)
+            && !self.previous_session_unconfirmed
+            && self.failed.is_empty()
             && self.discarded.is_some()
             && !self.transition_busy
             && !self.stop_unconfirmed
             && !self.end_unconfirmed
-            && !matches!(
-                self.execution,
-                Some(ExecutionCleanup::Held(_) | ExecutionCleanup::Pending(_))
-            )
+            && matches!(self.execution, None | Some(ExecutionCleanup::Retired))
     }
 
     /// One line naming every cause, or none when the clear left nothing behind.
@@ -90,7 +119,8 @@ impl ClearReport {
         let previous = self
             .previous_session_unconfirmed
             .then_some("직전 세션 식별값을 확인하지 못했어요.");
-        let causes: Vec<&str> = [kept, saved, busy, stop, end, previous]
+        let running = self.turn_continues.then_some(TURN_CONTINUES);
+        let causes: Vec<&str> = [kept, saved, busy, stop, end, previous, running]
             .into_iter()
             .flatten()
             .collect();
@@ -107,33 +137,43 @@ impl ClearReport {
         if self.failed.contains(&"queue_read_only") {
             return self.warning().unwrap_or_default();
         }
-        let count = match &self.discarded {
-            Some(ids) => format!("대기 메시지 {}건을 비웠어요.", ids.len()),
-            None => COUNT_UNKNOWN.to_string(),
+        let mut lines: Vec<String> = match &self.discarded {
+            Some(ids) if ids.is_empty() => Vec::new(),
+            Some(ids) => vec![format!("대기 메시지 {}건을 비웠어요.", ids.len())],
+            None => vec![COUNT_UNKNOWN.into()],
         };
-        let execution = match &self.execution {
-            Some(ExecutionCleanup::Held(reason)) => {
-                format!("이전 Herdr 실행은 정리하지 못했어요. {reason}")
+        if self.turn_continues {
+            lines.push(TURN_CONTINUES.into());
+            return lines.join("\n");
+        }
+        if self.native_completion == Some(false) {
+            lines.push(
+                "세션 정리를 아직 확인하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요.".into(),
+            );
+            return lines.join("\n");
+        }
+        match &self.execution {
+            Some(ExecutionCleanup::Superseded) => {
+                lines.push("현재 세션은 이미 바뀌어 초기화하지 않았어요.".into());
             }
-            Some(ExecutionCleanup::Pending(reason)) => {
-                format!("이전 Herdr 실행은 퇴역했지만 정리가 남아 있어요. {reason}")
-            }
+            Some(ExecutionCleanup::Held(_)) => lines.push(
+                "이전 Herdr 실행을 정리하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요.".into(),
+            ),
+            Some(ExecutionCleanup::Pending(_)) => lines.push(
+                "이전 Herdr 실행은 끝났지만 정리가 남아 있어요. 잠시 후 /clear를 다시 실행해 주세요.".into(),
+            ),
             Some(ExecutionCleanup::Retired)
                 if !self.failed.is_empty() || self.discarded.is_none() =>
             {
-                "이전 Herdr 실행을 정리했어요.".into()
+                lines.push("이전 Herdr 실행을 정리했어요.".into());
             }
-            _ => SESSION_CLEARED_RESPONSE.into(),
-        };
-        let complete = self.execution == Some(ExecutionCleanup::Retired)
-            && self.failed.is_empty()
-            && self.discarded.is_some();
-        let mut lines = if self.execution.is_some() && !complete {
-            vec![count, execution]
-        } else {
-            vec![execution, count]
-        };
+            None if self.discarded.is_none() => {
+                lines.push("세션 정리를 아직 확인하지 못했어요.".into());
+            }
+            _ => lines.insert(0, SESSION_CLEARED_RESPONSE.into()),
+        }
         if self.conversation_reset
+            && self.discarded.is_some()
             && matches!(
                 self.execution,
                 Some(ExecutionCleanup::Held(_) | ExecutionCleanup::Pending(_))
@@ -153,93 +193,17 @@ impl ClearReport {
         self.turn_removed = cleared.removed_token.is_some();
         self.retried.extend_from_slice(&cleared.persistence.retried);
         self.failed.extend_from_slice(&cleared.persistence.failed);
-        self.discarded = (!cleared.persistence.count_unknown).then(|| {
+        let counted = !cleared.persistence.count_unknown && cleared.persistence.failed.is_empty();
+        self.discarded = counted.then(|| {
             let not_waiting = &cleared.persistence.not_waiting;
+            let retained = &cleared.retained_message_ids;
             cleared
                 .discarded_message_ids
                 .iter()
-                .filter(|id| !not_waiting.contains(id))
+                .filter(|id| !not_waiting.contains(id) && !retained.contains(id))
                 .copied()
                 .collect()
         });
-    }
-
-    /// Only exact, durably removed mailbox sources settle consent custody.
-    #[cfg(unix)]
-    pub(super) async fn settle_consents(
-        &mut self,
-        shared: &std::sync::Arc<super::SharedData>,
-        provider: &crate::services::provider::ProviderKind,
-        channel: poise::serenity_prelude::ChannelId,
-        cleared: &ClearChannelResult,
-    ) {
-        use crate::services::discord::router::herdr_consent;
-        use crate::services::turn_orchestrator as queue;
-        if herdr_consent::endpoint(channel.get()).is_none() || !self.failed.is_empty() {
-            return;
-        }
-        let Some(discarded) = &self.discarded else {
-            return;
-        };
-        let exact: BTreeSet<_> = cleared
-            .queue_exit_events
-            .iter()
-            .flat_map(|event| event.intervention.source_message_queued_generations())
-            .filter(|source| discarded.contains(&source.message_id))
-            .map(|source| (source.message_id.get(), source.queued_generation))
-            .collect();
-        if exact.is_empty() {
-            return;
-        }
-        let result = async {
-            let snapshot = shared
-                .mailbox(channel)
-                .try_snapshot()
-                .await
-                .map_err(|error| format!("mailbox clear settlement: {error:?}"))?;
-            let (disk, _) =
-                queue::load_channel_pending_queue_checked(provider, &shared.token_hash, channel)?;
-            let marker = queue::load_channel_pending_dispatch_marker_checked(
-                provider,
-                &shared.token_hash,
-                channel,
-            )?;
-            let mut present: BTreeSet<_> = snapshot
-                .intervention_queue
-                .iter()
-                .chain(disk.iter())
-                .chain(marker.iter().map(|(item, _)| item))
-                .flat_map(|item| {
-                    item.source_message_ids
-                        .iter()
-                        .copied()
-                        .chain([item.message_id])
-                })
-                .collect();
-            present.extend(snapshot.active_user_message_id);
-            present.extend(snapshot.active_absorbed_source_ids);
-            present.extend(snapshot.pending_user_dispatch);
-            present.extend(snapshot.pending_user_dispatch_source_ids);
-            let store = herdr_consent::store();
-            for (mut consent, intents) in store.unresolved()? {
-                for intent in intents {
-                    if intent.store == "mailbox"
-                        && intent.provider == provider.as_str()
-                        && intent.channel == channel.get()
-                        && intent.id == format!("{}:{}", intent.source_message, intent.fifo)
-                        && exact.contains(&(intent.source_message, intent.fifo))
-                        && !present.contains(&MessageId::new(intent.source_message))
-                    {
-                        consent = store.acknowledge_discard(&consent, &intent)?;
-                    }
-                }
-            }
-            Ok::<(), String>(())
-        }
-        .await;
-        if let Err(error) = result {
-            self.fail("consent_discard", &error);
-        }
     }
 
     /// The command message that asked for this clear was never waiting input.
@@ -252,7 +216,7 @@ impl ClearReport {
 
     /// A write the clear skipped or could not land; logged under `what`.
     pub(super) fn fail(&mut self, what: &'static str, error: &str) {
-        tracing::error!(what, %error, "clear write not landed; a restart may restore discarded state");
+        tracing::error!(channel_id = self.channel_id, what, %error, "clear write not landed; a restart may restore discarded state");
         self.failed.push(what);
     }
 
@@ -304,7 +268,3 @@ mod read_only_tests {
         assert!(report.reply().contains(STOP_UNCONFIRMED));
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "consent_clear_tests.rs"]
-mod consent_clear_tests;

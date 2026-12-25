@@ -1,20 +1,22 @@
 import copy
 from pathlib import Path
 import unittest
+from unittest import mock
 import json
 import subprocess
 import os
 import tempfile
 import shutil
 import re
+from scripts.ci.check_action_pins import action_pin, pinned_action
+from scripts.ci.script_check_registry import check_files, registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN = """set -o pipefail
 mkdir -p target/clippy-observation
 cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
-python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1
+python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --diff-base HEAD^1
 """
-PR_RUN = RUN.replace("--base-ref HEAD^1", '--base-ref "$CLIPPY_BASE_REF"')
 
 
 def valid(document):
@@ -22,17 +24,36 @@ def valid(document):
     steps = job["steps"]
     lint = [s for s in steps if s.get("name") == "just lint"]
     upload = [s for s in steps if s.get("name") == "Upload Clippy observation"]
-    return lint == [{"name": "just lint", "shell": "bash", "run": RUN}] and upload == [{"name": "Upload Clippy observation", "uses": "actions/upload-artifact@v4", "with": {"name": "clippy-observation-${{ github.sha }}", "path": "target/clippy-observation/", "if-no-files-found": "error"}}] and "continue-on-error" not in job and job.get("if") == "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
+    if len(upload) != 1 or not pinned_action(upload[0].get("uses"), "actions/upload-artifact"):
+        return False
+    expected_upload = {
+        "name": "Upload Clippy observation",
+        "with": {"name": "clippy-observation-${{ github.sha }}", "path": "target/clippy-observation/", "if-no-files-found": "error"},
+    }
+    return (
+        lint == [{"name": "just lint", "shell": "bash", "run": RUN}]
+        and {key: value for key, value in upload[0].items() if key != "uses"} == expected_upload
+        and "continue-on-error" not in job
+        and job.get("if") == "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
+    )
 
 
 class QualityWiringTest(unittest.TestCase):
-    def setUp(self):
-        self.document = json.loads(subprocess.check_output(["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", str(ROOT / ".github/workflows/ci-main.yml")]))
+    @classmethod
+    def setUpClass(cls):
+        cls.document = json.loads(subprocess.check_output([
+            "ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))",
+            str(ROOT / ".github/workflows/ci-main.yml"),
+        ]))
 
     def test_clean(self):
         self.assertTrue(valid(self.document))
-        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
-        self.assertIn('"$PYTHON" scripts/check_dead_code_allow_ratchet.py', aggregate)
+        registered = registry_text(ROOT).splitlines()
+        for command in (
+            "check_await_holding_lock_ratchet.py",
+            "check_dead_code_allow_ratchet.py",
+        ):
+            self.assertEqual(registered.count(f'"$PYTHON" scripts/{command}'), 1)
 
     def test_weakening_observation_fails(self):
         for replacement in ("true", RUN.replace("set -o pipefail", "true"), RUN.replace("--all-targets", ""), RUN.replace("-- -W clippy::all", "-- -A warnings")):
@@ -40,26 +61,46 @@ class QualityWiringTest(unittest.TestCase):
             next(s for s in document["jobs"]["lint"]["steps"] if s.get("name") == "just lint")["run"] = replacement
             self.assertFalse(valid(document))
 
+    def test_clean_and_weakened_checks_parse_main_once(self):
+        class MainChecks(QualityWiringTest):
+            pass
+
+        suite = unittest.TestSuite([
+            MainChecks("test_clean"),
+            MainChecks("test_weakening_observation_fails"),
+        ])
+        with mock.patch.object(subprocess, "check_output",
+                               return_value=json.dumps(self.document)) as parse:
+            result = suite.run(unittest.TestResult())
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertEqual(parse.call_count, 1)
+
     def test_strict_not_required(self):
         for filename in ("ci-pr.yml", "ci-main.yml"):
             self.assertNotIn("run: just lint-strict", (ROOT / ".github/workflows" / filename).read_text())
 
-    def test_pr_existing_lint_enforces_same_ceiling(self):
+    def test_pr_existing_lint_enforces_same_diff_gate(self):
         document = json.loads(subprocess.check_output(["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", str(ROOT / ".github/workflows/ci-pr.yml")]))
         job = document["jobs"]["lint"]
         lint = [s for s in job["steps"] if s.get("name") == "just lint"]
-        self.assertEqual(lint, [{"name": "just lint", "shell": "bash", "run": PR_RUN, "env": {"CLIPPY_BASE_REF": "${{ github.event.pull_request.base.sha }}"}}])
-        self.assertEqual(job["steps"][0], {"uses": "actions/checkout@v4", "with": {"fetch-depth": 0}})
+        self.assertEqual(lint, [{"name": "just lint", "shell": "bash", "run": RUN}])
+        self.assertEqual(job["steps"][0], {"uses": action_pin(job["steps"], "actions/checkout"), "with": {"fetch-depth": 2, "persist-credentials": False}})
 
     def test_main_step_executes_same_argv_and_preserves_failures(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "scripts").mkdir()
-            shutil.copyfile(ROOT / "scripts/check_clippy_warning_count.py", root / "scripts/check_clippy_warning_count.py")
-            shutil.copyfile(ROOT / "scripts/clippy_warning_baseline.json", root / "scripts/clippy_warning_baseline.json")
+            for helper in ("check_clippy_warning_count.py", "ci/clippy_diff.py", "ci/rust_test_sources.py",
+                           "rust_cfg.py", "rust_lex.py", "rust_production.py", "generate_inventory_docs.py"):
+                target = root / "scripts" / helper
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / "scripts" / helper, target)
             subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / "src").mkdir()
             for value in ("parent", "head"):
-                subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-qm", value], cwd=root, check=True)
+                with (root / "src/lib.rs").open("a") as source:
+                    source.write(f"pub fn {value}() {{}}\n")
+                subprocess.run(["git", "add", "src/lib.rs"], cwd=root, check=True)
+                subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", value], cwd=root, check=True)
             (root / "bin").mkdir()
             cargo = root / "bin/cargo"
             cargo.write_text('#!/bin/bash\nif [[ "$*" == "clippy -V" ]]; then\n printf "%s" "$ADK_CARGO_SLOT_HELD" > version_held\n echo "clippy 0.1.94 (e408947bf 2026-03-25)"\n exit 0\nfi\nprintf "%s" "$ADK_CARGO_SLOT_HELD" > build_held\nprintf "%s\\n" "$*" > argv\nprintf "%s\\n" "$PAYLOAD"\nexit "$RC"\n')
@@ -67,16 +108,12 @@ class QualityWiringTest(unittest.TestCase):
             rustc = root / "bin/rustc"
             rustc.write_text('#!/bin/bash\nprintf "%s" "$RUSTC_VERSION"\n')
             rustc.chmod(0o755)
-            from tests.test_clippy_warning_count import RUSTC
+            from tests.test_clippy_warning_count import RUSTC, stream, warning
             env = dict(os.environ, PATH=str(root / "bin") + ":" + os.environ["PATH"], RUSTC_VERSION=RUSTC, RUNNER_OS="Linux")
             env.pop("ADK_CARGO_SLOT_HELD", None)
-            from tests.test_clippy_warning_count import stream
-            warning = {"reason": "compiler-message", "message": {"level": "warning"}}
             finished = {"reason": "build-finished", "success": True}
-            env["CLIPPY_BASE_REF"] = "HEAD^1"
-            limit = json.loads((ROOT / "scripts/clippy_warning_baseline.json").read_text())["warnings"]
-            for run in (RUN, PR_RUN):
-                for payload, rc, expected in ((stream(*([warning] * limit), finished), 0, 0), (stream(*([warning] * (limit + 1)), finished), 0, 1), ("garbage", 0, 1), ("garbage", 17, 17)):
+            for run in (RUN,):
+                for payload, rc, expected in ((stream(warning(root, 1), finished), 0, 0), (stream(warning(root, 1), warning(root, 2), finished), 0, 1), ("garbage", 0, 1), ("garbage", 17, 17)):
                     with self.subTest(run=run, cargo_rc=rc, gate_rc=expected):
                         env.update(PAYLOAD=payload, RC=str(rc))
                         report = root / "target/clippy-observation/report.json"
@@ -111,9 +148,7 @@ class QualityWiringTest(unittest.TestCase):
         guards = next(step for step in pr["jobs"]["scripts_guards"]["steps"]
                       if step.get("name") == "Run script checks")
         entrypoint = "scripts/ci/check-rust-advisories.sh"
-        aggregate = (ROOT / guards["run"]).read_text()
-        sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
-        advisory = [block for block in sections[1:] if entrypoint in block]
+        advisory = [path for path in check_files(ROOT) if entrypoint in path.read_text()]
         self.assertEqual(len(advisory), 1, "PR guards must call the shared advisory check")
 
         weekly = yaml.safe_load((ROOT / ".github/workflows/rust-advisories.yml").read_text())
@@ -123,18 +158,18 @@ class QualityWiringTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "scripts/ci").mkdir(parents=True)
+            (root / "scripts/ci/checks.d").mkdir(parents=True)
             for filename in (entrypoint, "scripts/ci/script_check_inputs.py",
-                             "scripts/ci/script_check_timing.sh"):
-                shutil.copyfile(ROOT / filename, root / filename)
-            (root / guards["run"]).write_text(sections[0] + advisory[0])
-            (root / guards["run"]).chmod(0o755)
+                             "scripts/ci/script_check_timing.sh", guards["run"],
+                             advisory[0].relative_to(ROOT).as_posix()):
+                shutil.copy2(ROOT / filename, root / filename)
             tool = root / "cargo-deny"
             tool.write_text(
                 '#!/bin/bash\n'
                 'if [[ "$1" == --version ]]; then echo "cargo-deny 0.22.2"; exit 0; fi\n'
                 'if [[ -n "${RUSTC_WRAPPER:-}" ]]; then echo "missing wrapper: $RUSTC_WRAPPER" >&2; exit 99; fi\n'
-                'printf "%s\\n" "$@" > deny-args\n'
+                'printf "%s\\n" "$*" >> deny-args\n'
+                'if [[ "$*" != *"--manifest-path $REPORTS_ON "* ]]; then exit 0; fi\n'
                 'printf "%s\\n" "$PAYLOAD" >&2\n'
                 'exit "$RC"\n'
             )
@@ -149,6 +184,7 @@ class QualityWiringTest(unittest.TestCase):
                 (None, "warning[unmaintained]", 0),
                 ("Cargo.lock", "error[vulnerability]", 1),
                 ("crates/member/Cargo.toml", "warning[unmaintained]", 0),
+                ("fuzz/Cargo.lock", "error: cannot update the lock file fuzz/Cargo.lock", 1),
                 (".config/rust-advisories.toml", "error: advisory DB update failed", 17),
                 ("scripts/ci-script-checks.sh", "", 0),
                 (".github/workflows/ci-pr.yml", "", 0),
@@ -163,6 +199,10 @@ class QualityWiringTest(unittest.TestCase):
                             file.write("# changed\n")
                         subprocess.run(["git", "add", path], cwd=root, check=True)
                         subprocess.run(git_commit, cwd=root, check=True)
+                    reports_on = "fuzz/Cargo.toml" if path == "fuzz/Cargo.lock" else "Cargo.toml"
+                    scanned = ["Cargo.toml"]
+                    if status == 0 or reports_on != "Cargo.toml":
+                        scanned.append("fuzz/Cargo.toml")
                     argv = root / "deny-args"
                     argv.unlink(missing_ok=True)
                     command = weekly_run if path is None else guards["run"]
@@ -170,15 +210,17 @@ class QualityWiringTest(unittest.TestCase):
                         ["bash", "-e", "-c", command], cwd=root, capture_output=True, text=True,
                         env=dict(env, GITHUB_EVENT_NAME="schedule" if path is None else "pull_request",
                                  RUSTC_WRAPPER=pr["env"]["RUSTC_WRAPPER"] if path is not None else "",
-                                 PAYLOAD=diagnostic or "unexpected scan", RC=str(status)),
+                                 PAYLOAD=diagnostic or "unexpected scan", RC=str(status),
+                                 REPORTS_ON=reports_on),
                         timeout=30,
                     )
                     self.assertEqual(result.returncode, status, result.stdout + result.stderr)
                     if diagnostic:
                         self.assertIn(diagnostic, result.stderr)
                         self.assertEqual(argv.read_text().splitlines(), [
-                            "--config", ".config/rust-advisories.toml", "--workspace",
-                            "--all-features", "--locked", "check", "--warn", "unmaintained", "advisories",
+                            f"--manifest-path {manifest} --config .config/rust-advisories.toml --workspace"
+                            " --all-features --locked check --warn unmaintained advisories"
+                            for manifest in scanned
                         ])
                     else:
                         self.assertFalse(argv.exists())

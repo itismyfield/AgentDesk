@@ -10,10 +10,9 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use super::super::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
 use super::super::{
-    ChannelMailboxHandle, ChannelMailboxRegistry, GLOBAL_CHANNEL_MAILBOXES, Intervention,
-    QueuePersistenceContext, load_channel_pending_dispatch_marker,
-    load_channel_pending_queue_for_tests, save_channel_pending_dispatch_marker,
-    turn_finished_signal,
+    ChannelMailboxHandle, ChannelMailboxRegistry, Intervention, QueuePersistenceContext,
+    load_channel_pending_dispatch_marker, load_channel_pending_queue_for_tests,
+    save_channel_pending_dispatch_marker, turn_finished_signal,
 };
 use super::MailboxPurgeOutcome;
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -132,7 +131,6 @@ async fn violations(channel: ChannelId, request: Request) -> Vec<String> {
     }
     let _ = successor.hard_stop().await;
     let _ = successor.purge_queue(p(), false).await;
-    GLOBAL_CHANNEL_MAILBOXES.remove(&channel);
     broken
 }
 

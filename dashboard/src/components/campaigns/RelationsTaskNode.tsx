@@ -123,7 +123,7 @@ export function RelationsTaskNode({ data, selected }: NodeProps) {
         <div className="grid gap-1.5 py-2 px-4 text-[11px] leading-4">
           {task.ratio > 0 && !statusTone.quiet && <MeterBar ratio={task.ratio} tone={isCritical ? "accent" : "info"} className="h-1" />}
           <div className="flex min-w-0 items-center justify-between gap-2">
-            <span className="min-w-0 truncate tabular-nums">{task.summary}</span>
+            <span className="min-w-0 truncate tabular-nums" title={task.summary}>{task.summary}</span>
             {task.note ? (
               <span
                 className={`flex shrink-0 items-center gap-1 font-medium ${

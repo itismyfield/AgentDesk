@@ -1,9 +1,8 @@
 use super::*;
 
-// A TUI binding refuses an explicit `late_adopt: false` boot, so the fixture binds a pipe runtime.
 fn config(on: bool) -> Config {
     serde_json::from_value(serde_json::json!({"server": {},
-        "agents": [{"id": "fixture", "name": "Fixture", "channels": {"claude": {"id": "41", "runtime": "pipe"}}}],
+        "agents": [{"id": "fixture", "name": "Fixture", "channels": {"claude": {"id": "41", "tui_hosting": false}}}],
         "tui_o": {"writer": {"late_adopt": on}}
     })).unwrap()
 }

@@ -1,6 +1,3 @@
-//! The test-only loopback seam admits one exact registered socket on its own thread, as an
-//! operator-allowed private address: every other address and both forwarding consents still apply.
-
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
@@ -27,7 +24,6 @@ impl ForwardDnsResolver for Answers {
 
 fn cluster(origin: &str, allow_private: bool, allow_insecure_http: bool) -> ClusterConfig {
     let node = ClusterNodeConfig {
-        max_concurrent_dispatches: None,
         trusted_forward_origin: Some(origin.into()),
         allow_private_forwarding: allow_private,
         allow_insecure_http_forwarding: allow_insecure_http,
@@ -38,7 +34,6 @@ fn cluster(origin: &str, allow_private: bool, allow_insecure_http: bool) -> Clus
     }
 }
 
-/// The target for `origin`, configured and advertised alike, with both consents as given.
 async fn target(
     origin: &str,
     (allow_private, allow_insecure_http): (bool, bool),
@@ -60,14 +55,12 @@ fn origin(address: SocketAddr) -> String {
     format!("http://{address}/")
 }
 
-/// A listener on a free loopback port and its socket.
 async fn listener() -> (tokio::net::TcpListener, SocketAddr) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     (listener, address)
 }
 
-// The registered socket with both consents is a target whose pinned client reaches that socket.
 #[tokio::test]
 async fn registered_with_consent_is_pinned_and_reachable() {
     let (listener, address) = listener().await;
@@ -88,7 +81,6 @@ async fn registered_with_consent_is_pinned_and_reachable() {
     assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
     assert!(served.await.unwrap().starts_with("GET /probe HTTP/1.1"));
 
-    // A name resolving to the registered socket alone passes the same checks.
     let named = format!("http://owner.test:{}/", address.port());
     assert!(target_ok(&named, (true, true), vec![address]).await);
 }
@@ -97,7 +89,6 @@ async fn target_ok(origin: &str, consents: (bool, bool), answers: Vec<SocketAddr
     target(origin, consents, answers).await.is_ok()
 }
 
-// Without a registration the loopback owner is refused as before.
 #[tokio::test]
 async fn no_guard_keeps_loopback_refused() {
     let (_listener, address) = listener().await;
@@ -105,8 +96,6 @@ async fn no_guard_keeps_loopback_refused() {
     assert_eq!(refused.unwrap_err(), TrustedTargetError::UnsafeAddress);
 }
 
-// Only the exact registered socket passes: another port, another loopback, IPv6 loopback forms,
-// metadata, and a DNS answer mixing the registered socket with another loopback are refused.
 #[tokio::test]
 async fn other_loopbacks_stay_refused() {
     let (_listener, address) = listener().await;
@@ -133,8 +122,6 @@ async fn other_loopbacks_stay_refused() {
     assert_eq!(result.unwrap_err(), TrustedTargetError::UnsafeAddress);
 }
 
-// The registration replaces no consent: private-address consent is still required, cleartext
-// still needs both, and HTTPS keeps its own transport rule.
 #[tokio::test]
 async fn consents_still_apply_to_the_registered_socket() {
     let (_listener, address) = listener().await;
@@ -156,7 +143,6 @@ async fn consents_still_apply_to_the_registered_socket() {
     );
 }
 
-// Dropping the guard restores the refusal; while one is held a second registration panics.
 #[tokio::test]
 async fn dropping_the_guard_restores_the_refusal() {
     let (_listener, address) = listener().await;
@@ -169,7 +155,6 @@ async fn dropping_the_guard_restores_the_refusal() {
     assert_eq!(refused.unwrap_err(), TrustedTargetError::UnsafeAddress);
 }
 
-// A registration held on one thread admits nothing on another.
 #[tokio::test]
 async fn registration_is_confined_to_its_thread() {
     let (_listener, address) = listener().await;

@@ -3,8 +3,6 @@ use super::*;
 use crate::services::discord::prompt_builder::ChannelRecentContextManifestInput;
 
 pub(in crate::services::discord) struct TurnContext<'a> {
-    pub provider: &'a ProviderKind,
-    pub session_id: Option<&'a str>,
     pub uploads: &'a [String],
     pub trigger: Option<String>,
     pub reply: Option<&'a str>,
@@ -21,15 +19,20 @@ impl TurnContext<'_> {
     }
 }
 
-pub(super) fn panel_history_count(
+pub(super) fn panel_strategy(
+    session: Option<String>,
+    reason: &'static str,
     recent: Option<&ChannelRecentContextManifestInput>,
-    retry: Option<&super::super::turn_start::FormattedSessionRetryContext>,
-) -> Option<usize> {
-    recent
-        .map(|context| context.pair_count)
-        .filter(|&count| count > 0)
-        .or_else(|| retry.map(|context| context.recovery_message_count()))
-        .filter(|&count| count > 0)
+) -> (Option<String>, &'static str, Option<usize>) {
+    let pairs = recent.map(|context| context.pair_count);
+    (session, reason, pairs.filter(|&count| count > 0))
 }
 
 pub(in crate::services::discord::router) use super::input_payload::render_input_chunks;
+
+pub(in crate::services::discord) fn retired_dm_target(value: &serde_json::Value) -> bool {
+    (!value["is_dm"].is_null() && value["is_dm"] != false)
+        || !value["dm_user_id"].is_null()
+        || !value["dmUserId"].is_null()
+        || value["delivery_bot"] == "dm"
+}

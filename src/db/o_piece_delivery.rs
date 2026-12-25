@@ -64,7 +64,6 @@ impl PieceKey {
     /// `None` for what is never posted as its own message: tool calls and Codex tool results.
     pub fn new(unit: UnitKey, piece_index: u32) -> Option<Self> {
         let postable = match (unit.provider, unit.kind) {
-            (ShadowProvider::Antigravity, _) => false,
             (_, UnitKind::Body) | (ShadowProvider::Claude, UnitKind::ToolResult) => true,
             // A tool image's bytes live in the spool, so the shared text re-post cannot send it.
             (_, UnitKind::Tool | UnitKind::InputNotice | UnitKind::Recap | UnitKind::ToolImage)
@@ -124,7 +123,6 @@ pub(crate) fn provider_name(provider: ShadowProvider) -> &'static str {
     match provider {
         ShadowProvider::Claude => "claude",
         ShadowProvider::Codex => "codex",
-        ShadowProvider::Antigravity => "antigravity",
     }
 }
 
@@ -237,44 +235,17 @@ impl NewDelivery {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeliveryRow {
-    #[cfg(any(test, feature = "test-support"))]
     pub key: PieceKey,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) key: PieceKey,
     pub payload: String,
     pub payload_sha256: String,
-    #[cfg(any(test, feature = "test-support"))]
     pub identity_version: i32,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) identity_version: i32,
-    #[cfg(any(test, feature = "test-support"))]
     pub split_version: i32,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) split_version: i32,
-    #[cfg(any(test, feature = "test-support"))]
     pub original_anchor: u64,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) original_anchor: u64,
-    #[cfg(any(test, feature = "test-support"))]
     pub sender_id: u64,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) sender_id: u64,
-    #[cfg(any(test, feature = "test-support"))]
     pub admitted_by: AdmittedBy,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) admitted_by: AdmittedBy,
-    #[cfg(any(test, feature = "test-support"))]
     pub origin_serial: u64,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) origin_serial: u64,
-    #[cfg(any(test, feature = "test-support"))]
     pub origin_node: String,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) origin_node: String,
-    #[cfg(any(test, feature = "test-support"))]
     pub failure: Option<Failure>,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) failure: Option<Failure>,
     pub conflict_sha256: Option<String>,
     pub revision: i64,
 }
@@ -442,20 +413,12 @@ impl Receipt {
         }
     }
 
-    pub fn with_key_for_test(self, key: PieceKey) -> Self {
-        Self { key, ..self }
-    }
-
     pub fn key_for_test(&self) -> &PieceKey {
         &self.key
     }
 
     pub fn slot_for_test(&self) -> Option<u8> {
         self.slot
-    }
-
-    pub fn method_for_test(&self) -> ReceiptMethod {
-        self.method
     }
 }
 
@@ -521,6 +484,28 @@ pub async fn record_receipt(
     };
     tx.commit().await?;
     Ok(outcome)
+}
+
+pub(super) async fn tick_keys(
+    pool: &PgPool,
+    channel_id: u64,
+) -> Result<Vec<(PieceKey, bool)>, LedgerError> {
+    let sql = format!(
+        "SELECT {KEY_COLUMNS}, (r.channel_id IS NULL OR a.channel_id IS NOT NULL) AS needs_tick \
+         FROM o_piece_delivery d \
+         LEFT JOIN (SELECT DISTINCT {KEY_COLUMNS} FROM o_piece_receipts WHERE channel_id=$1) r \
+            USING ({KEY_COLUMNS}) \
+         LEFT JOIN (SELECT DISTINCT {KEY_COLUMNS} FROM o_piece_attempts WHERE channel_id=$1 AND result IS NULL) a \
+            USING ({KEY_COLUMNS}) \
+         WHERE d.channel_id=$1"
+    );
+    let rows = sqlx::query(AssertSqlSafe(sql))
+        .bind(channel_id.to_string())
+        .fetch_all(pool)
+        .await?;
+    rows.iter()
+        .map(|row| Ok((PieceKey::read(row)?, row.try_get("needs_tick")?)))
+        .collect()
 }
 
 /// Distinct channels with any unreceipted admitted piece or open attempt slot.

@@ -4,56 +4,6 @@
 use super::*;
 use crate::services::tui_prompt_dedupe;
 use std::fs;
-use std::time::Duration;
-
-thread_local! {
-    pub(crate) static SOURCES: std::cell::RefCell<Vec<tempfile::TempDir>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Existing submission fixtures exercise keys and custody over a completed source.
-pub(crate) fn idle_fixture(session: &str) {
-    if Source::current(session, None).is_some_and(|source| source.path.exists()) {
-        return;
-    }
-    ledger()
-        .entries
-        .retain(|source, _| source.session != session);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("fixture.jsonl");
-    fs::write(
-        &path,
-        "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
-    )
-    .unwrap();
-    ledger().entries.insert(
-        Source {
-            session: session.into(),
-            nonce: source::nonce(session).flatten(),
-            native: "fixture".into(),
-            path,
-        },
-        Entry::default(),
-    );
-    SOURCES.with(|sources| sources.borrow_mut().push(dir));
-}
-
-/// Runs `act` once the wait on `session` made its first look. That look creates the ledger entry
-/// after the wait kept its Stamp, so `act` lands inside the wait without a hook in the wait.
-pub fn after_first_look(
-    session: &str,
-    act: impl FnOnce() + Send + 'static,
-) -> std::thread::JoinHandle<()> {
-    assert_eq!(retained_sources(session), 0, "no look precedes the wait");
-    let session = session.to_owned();
-    std::thread::spawn(move || {
-        let until = std::time::Instant::now() + Duration::from_secs(30);
-        while retained_sources(&session) == 0 {
-            assert!(std::time::Instant::now() < until, "the wait never looked");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        act();
-    })
-}
 
 /// A resume accepted before start records existed: its restart finds no record to restore from.
 pub fn lose_resume_record(nonce: &str) {
@@ -65,13 +15,6 @@ pub fn daemon_restart(session: &str) {
     let mut state = ledger();
     state.entries.retain(|source, _| source.session != session);
     state.starts.retain(|(started, _), _| started != session);
-}
-
-#[cfg(unix)]
-pub fn fresh_fixture(session: &str) {
-    if let Some(path) = super::super::guarded_outcome::fresh_source_for_tests() {
-        pre_source(session, Path::new(&path));
-    }
 }
 
 pub fn pre_source(session: &str, path: &Path) {
@@ -120,26 +63,6 @@ pub fn retained_sources(session: &str) -> usize {
         .keys()
         .filter(|source| source.session == session && source.nonce == nonce)
         .count()
-}
-
-#[cfg(unix)]
-use std::cell::RefCell;
-
-// The callback the next ledger reservation runs before it returns (`reserve`, readiness/mod.rs).
-#[cfg(unix)]
-thread_local! {
-    pub(crate) static AFTER_RESERVE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
-}
-#[cfg(unix)]
-pub(crate) fn after_reserve() {
-    if let Some(callback) = AFTER_RESERVE.with(|slot| slot.take()) {
-        callback();
-    }
-}
-
-#[cfg(unix)]
-pub fn after_next_reserve(callback: impl FnOnce() + 'static) {
-    AFTER_RESERVE.with(|slot| *slot.borrow_mut() = Some(Box::new(callback)));
 }
 
 #[cfg(any(test, feature = "test-support"))]

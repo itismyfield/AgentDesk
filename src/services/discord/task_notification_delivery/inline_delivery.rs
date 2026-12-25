@@ -54,7 +54,7 @@ pub(super) async fn reconcile_legacy<T: TaskCardTransport>(
         CardPostReconcile::Ambiguous(error)
         | CardPostReconcile::Transient(error)
         | CardPostReconcile::Permanent(error) => {
-            store::mark_card_post_ambiguous(pool, claimed, &error)
+            store::mark_post_failure(pool, claimed, &error)
                 .await
                 .map_err(CardEnsureError::Store)?;
             Err(CardEnsureError::Ambiguous(format!(
@@ -68,9 +68,7 @@ pub(super) async fn deliver_claim<T: TaskCardTransport>(
     clients: &CardDeliveryClients,
     transport: &T,
     event: &TaskCardEvent,
-    _intent: EnsureIntent,
     claimed: ClaimedCard,
-    metadata: Option<&super::super::completion_footer_metadata::CompletionFooterMetadata>,
 ) -> Result<CardEnsureOutcome, CardEnsureError> {
     if matches!(claimed.action, store::ClaimAction::Post)
         && inline_delivery::needs_reconciliation(event, clients, &claimed)
@@ -92,14 +90,7 @@ pub(super) async fn deliver_claim<T: TaskCardTransport>(
         store::ClaimAction::Post if !claimed.rendered_content.is_empty() => {
             claimed.rendered_content.clone()
         }
-        _ => metadata.map_or_else(
-            || event.payload.render(claimed.update_count),
-            |metadata| {
-                event
-                    .payload
-                    .render_with_completion_metadata(claimed.update_count, metadata)
-            },
-        ),
+        _ => event.payload.render(claimed.update_count),
     };
     let hash = content_hash(&content);
 

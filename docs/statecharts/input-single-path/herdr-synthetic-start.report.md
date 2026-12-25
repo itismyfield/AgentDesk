@@ -30,9 +30,11 @@ holds the channel), `RetiredStartIsCold`, `RejectedIsFailed`, `TypeOK`, and the 
 |---|---|---|
 | Before, BeforeShell, BeforeCodex, BeforeForeign | current code, synthetic | SyntheticSettles, OwnedStartDelivered |
 | BeforePersonShell | current code, person, lone root shell | SyntheticSettles, OwnedStartDelivered |
+| BeforePersonCodexShell | #9484 baseline, Codex person's input, lone root shell | OwnedStartDelivered |
 | BeforePersonMissing | current code, person, missing pane (#8212) | - |
 | Fixed, FixedShell, FixedCodex, FixedCodexShell, FixedForeign | rev2 | - |
 | FixedPersonMissing, FixedPersonShell, FixedPersonRace | rev2, person with borrowed lease | - |
+| FixedPersonCodexShell | #9484, Codex person with borrowed lease and new execution | - |
 | FixedLive, FixedBusy, FixedUnreadable, FixedCodexLive, FixedCodexUnreadable | live or unreadable: never retired | - |
 | FixedManagedTurn, FixedExternalTurn, FixedInflightUnreadable | turn, inflight row, inflight read error | - |
 | FixedRace, FixedRaceLive | token registration race around the CAS | - |
@@ -57,6 +59,22 @@ RED 5 → GREEN 5 (Before, BeforeShell, BeforeCodex, BeforeForeign, BeforePerson
 Fixed, FixedShell, FixedCodex, FixedForeign, FixedPersonShell).
 `scripts/ci/statecharts_tlc.py --base 82b96fa94b --jobs 4`: PASS 45/45 (80.1 s total).
 impl-w2 RED → GREEN: CodexClosedRolloutUnknownOnly → FixedCodexClosedRollout (and the Shell/Live pair).
+
+### #9484: Codex person's input after the provider exits
+
+Baseline code SHA: `72bf61a575149552ca2faf64a27e49454474bc20`.
+The person path skips the synthetic pre-claim read; before the fix, its early Claude-only guard
+lets Codex claim and start a warm follow-up on the dead Bound execution. TLC's counterexample is
+`queued → claimed → rejected (failed)`: `OwnedStartDelivered` breaks (direct TLC exit 13).
+`SyntheticSettles` still holds: failure alone does not establish delivery. This abstracts the
+`owner_start_failed` retry/retention path, not literal deletion of the input.
+
+The fix checks the Bound execution, then borrows the transition lease and requires proof that the
+previous execution ended and no turn or inflight row holds the channel. The model takes
+`queued → retiring → claimed → delivered`, with `Bound → Retired → Bound` and a cold launch.
+The fixed cfg has no violations (direct TLC exit 0). The targeted check matched the expectations
+for 2/2 configs, 7 distinct states each. Launch failure, the user's separate Missing vs Exited
+settlement contract, and real host/Discord writes are not established by this model.
 
 `NoLease` shortest counterexample: front arrives → `start_waits` begins the retire without a lease →
 another start registers its token → the CAS retires a Bound that a turn holds.

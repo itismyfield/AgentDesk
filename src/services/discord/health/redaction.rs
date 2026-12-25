@@ -1,7 +1,5 @@
 use poise::serenity_prelude::MessageId;
 
-use crate::services::discord::inflight::InflightTurnState;
-
 /// Health endpoints expose Discord message IDs only when they identify a real
 /// Discord message. Rebind-origin placeholder IDs are stored as zero and must
 /// stay out of operator-facing JSON.
@@ -11,12 +9,4 @@ pub(super) fn visible_message_id(raw_id: u64) -> Option<u64> {
 
 pub(super) fn visible_serenity_message_id(message_id: Option<MessageId>) -> Option<u64> {
     message_id.and_then(|id| visible_message_id(id.get()))
-}
-
-pub(super) fn visible_inflight_user_msg_id(inflight: Option<&InflightTurnState>) -> Option<u64> {
-    inflight.and_then(|state| visible_message_id(state.user_msg_id))
-}
-
-pub(super) fn visible_inflight_current_msg_id(inflight: Option<&InflightTurnState>) -> Option<u64> {
-    inflight.and_then(|state| visible_message_id(state.current_msg_id))
 }

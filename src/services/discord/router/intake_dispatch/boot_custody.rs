@@ -1,16 +1,19 @@
 //! Only the existing O Hold branch retains input here; ordinary local execution is unchanged.
 use super::{
-    IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission, TransientIntake, intake_route,
+    IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission, SourceDisposition,
+    TransientIntake, intake_route,
 };
-use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::discord::queue_io;
 use crate::services::provider::ProviderKind;
-use crate::services::tui_o::ownership::GatewayOwnership;
-use crate::services::tui_o::{cutover, ownership, writer::host};
+use crate::services::tui_o::{cutover, cutover::intake_route::check_hold, ownership, writer::host};
 
 mod retry {
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, LazyLock};
+    use std::sync::{
+        Arc, LazyLock,
+        atomic::{AtomicU8, Ordering},
+    };
     use std::time::Duration;
 
     use dashmap::{DashMap, mapref::entry::Entry};
@@ -19,7 +22,7 @@ mod retry {
 
     use crate::services::discord::outbound::raw_output::RequestError;
     use crate::services::discord::runtime_store::{self, AtomicWriteContext, record_lock};
-    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use crate::services::turn_orchestrator::pending_queue_file_path;
     use poise::serenity_prelude::{self as serenity, ChannelId, Http, MessageId};
     use tokio::time::{Instant, sleep_until};
 
@@ -27,13 +30,16 @@ mod retry {
     use super::{ProviderKind, intake_route, ownership, queue_io};
     use crate::services::discord::{SharedData, task_supervisor};
 
-    const NOTICE_AFTER: Duration = Duration::from_secs(30);
     const NOTICE_TEXT: &str =
         "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
     const RECHECK: Duration = Duration::from_secs(2);
     const DISCORD_TIMEOUT: Duration = Duration::from_secs(5);
     type Source = (String, String, ChannelId, MessageId);
-    static WATCHING: LazyLock<DashMap<Source, AbortHandle>> = LazyLock::new(DashMap::new);
+    const GENERAL: u8 = 0;
+    const PARENT: u8 = 1;
+    const NOTICE_ONLY: u8 = 2;
+    type ActiveWatch = (AbortHandle, Arc<AtomicU8>);
+    static WATCHING: LazyLock<DashMap<Source, ActiveWatch>> = LazyLock::new(DashMap::new);
 
     #[derive(Deserialize, Serialize)]
     struct Notice {
@@ -123,7 +129,7 @@ mod retry {
             channel,
             input,
         );
-        let task = WATCHING.get(&key)?.clone();
+        let task = WATCHING.get(&key)?.0.clone();
         task.abort();
         Some(task)
     }
@@ -136,11 +142,12 @@ mod retry {
         }
     }
 
-    pub(in crate::services::discord::router::intake_dispatch) fn start(
+    pub(in crate::services::discord::router) fn start(
         (shared, http): (&Arc<SharedData>, &Arc<Http>),
         provider: ProviderKind,
         (channel, input): (ChannelId, MessageId),
         reason: Option<TransientIntake>,
+        parent_read: bool,
     ) {
         let shared = shared.clone();
         let http = http.clone();
@@ -150,8 +157,21 @@ mod retry {
             channel,
             input,
         );
-        let Entry::Vacant(entry) = WATCHING.entry(key.clone()) else {
-            return;
+        let entry = match WATCHING.entry(key.clone()) {
+            Entry::Occupied(active) => {
+                if parent_read {
+                    active.get().1.store(PARENT, Ordering::Release);
+                } else if reason.is_some() {
+                    let _ = active.get().1.compare_exchange(
+                        NOTICE_ONLY,
+                        GENERAL,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
+                return;
+            }
+            Entry::Vacant(entry) => entry,
         };
         let journal = crate::services::tui_input::input_key::is_discord_key(input.get())
             .then(|| journal_path(&shared, &provider, channel, input))
@@ -165,15 +185,23 @@ mod retry {
                 ?reason,
                 "intake_hold"
             );
-        } else if !journal.as_deref().is_some_and(Path::exists) {
+        } else if !parent_read && !journal.as_deref().is_some_and(Path::exists) {
             return;
         }
         let watch = Watch(key);
+        let parent_mode = Arc::new(AtomicU8::new(if parent_read { PARENT } else { GENERAL }));
+        let mode = parent_mode.clone();
         let task = task_supervisor::spawn_observed("transient_intake_retry", async move {
-            let _watch = watch;
-            retry(shared, provider, (channel, input), http, journal).await;
+            if parent_read {
+                tokio::time::sleep(RECHECK).await;
+            }
+            let recovered = retry(&shared, &provider, (channel, input), http, journal, &mode).await;
+            drop(watch);
+            if recovered {
+                queue_io::schedule_post_enqueue_idle_queue_kick(shared, provider, channel);
+            }
         });
-        entry.insert(task.abort_handle());
+        entry.insert((task.abort_handle(), parent_mode));
     }
 
     async fn still_pending(
@@ -236,29 +264,35 @@ mod retry {
     }
 
     async fn retry(
-        shared: Arc<SharedData>,
-        provider: ProviderKind,
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
         (channel, input): (ChannelId, MessageId),
         http: Arc<Http>,
         journal: Option<PathBuf>,
-    ) {
+        parent_mode: &AtomicU8,
+    ) -> bool {
         let mut was_ready = false;
         let mut deadline = None;
         let mut noticed = false;
         let mut failed = false;
         loop {
-            match still_pending(&shared, channel, input).await {
+            match still_pending(shared, channel, input).await {
                 Some(true) => {}
                 None => {
+                    if parent_mode.load(Ordering::Acquire) != GENERAL
+                        && shared.mailbox_peek(channel).is_none()
+                    {
+                        return false;
+                    }
                     tokio::time::sleep(RECHECK).await;
                     continue;
                 }
                 Some(false) => {
                     let Some(path) = journal.as_deref().filter(|path| path.exists()) else {
-                        return;
+                        return false;
                     };
-                    match clear_notice(path, &http, &shared, channel, input).await {
-                        Ok(true) => return,
+                    match clear_notice(path, &http, shared, channel, input).await {
+                        Ok(true) => return false,
                         Ok(false) => {}
                         Err(error) => {
                             tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice cleanup will retry")
@@ -266,6 +300,28 @@ mod retry {
                     }
                     tokio::time::sleep(RECHECK).await;
                     continue;
+                }
+            }
+            let mode = parent_mode.load(Ordering::Acquire);
+            if mode == PARENT {
+                use crate::services::discord::session_runtime::validate_queued_channel_routing;
+                let observe = async {
+                    let settings = shared.settings.read().await.clone();
+                    validate_queued_channel_routing(&http, provider, &settings, channel).await
+                };
+                if let Ok(Ok(result)) = tokio::time::timeout(RECHECK, observe).await {
+                    let recovered = result.is_ok();
+                    if !journal.as_deref().is_some_and(Path::exists) {
+                        return recovered;
+                    }
+                    parent_mode.store(NOTICE_ONLY, Ordering::Release);
+                    if recovered {
+                        queue_io::schedule_post_enqueue_idle_queue_kick(
+                            shared.clone(),
+                            provider.clone(),
+                            channel,
+                        );
+                    }
                 }
             }
             let startup_failed = intake_route::startup_failed(provider.as_str(), channel.get());
@@ -279,7 +335,7 @@ mod retry {
                 );
             }
             failed = startup_failed;
-            let available = !failed && ready(&shared, &provider, channel).await;
+            let available = mode == GENERAL && !failed && ready(shared, provider, channel).await;
             if available && !was_ready {
                 tracing::info!(
                     provider = provider.as_str(),
@@ -290,7 +346,7 @@ mod retry {
                 );
             }
             // Placement readiness does not prove that the next admission read will succeed.
-            if failed || available {
+            if mode == GENERAL && (failed || available) {
                 queue_io::schedule_writer_ready_queue_kick(
                     shared.clone(),
                     provider.clone(),
@@ -299,7 +355,8 @@ mod retry {
             }
             was_ready = available;
             let now = Instant::now();
-            if !failed
+            if mode == GENERAL
+                && !failed
                 && !noticed
                 && let Some(path) = &journal
             {
@@ -311,7 +368,8 @@ mod retry {
                                 .saturating_sub(notice.first_held_ms)
                                 .max(0) as u64;
                             deadline = Some(
-                                now + NOTICE_AFTER.saturating_sub(Duration::from_millis(elapsed)),
+                                now + super::super::custody_notice_delay::of(channel)
+                                    .saturating_sub(Duration::from_millis(elapsed)),
                             );
                             noticed = notice.delivery.settled()
                                 || matches!(notice.delivery, Delivery::Posted(_));
@@ -322,7 +380,7 @@ mod retry {
                     }
                 }
                 if !noticed && deadline.is_some_and(|deadline| now >= deadline) {
-                    match deliver_notice(path, &http, &shared, &provider, channel, input).await {
+                    match deliver_notice(path, &http, shared, provider, channel, input).await {
                         Ok(posted) => noticed = posted,
                         Err(error) => {
                             tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice remains unsettled")
@@ -530,12 +588,12 @@ mod retry {
         input: MessageId,
         marker: &str,
     ) -> serenity::Result<Option<MessageId>> {
-        let bot_id = http.get_current_user().await?.id;
+        use adk_runtime::services::discord_http::admitted;
+        let bot_id = admitted(http.get_current_user()).await?.id;
         let mut cursor = input;
         loop {
-            let messages = channel
-                .messages(http, serenity::GetMessages::new().after(cursor).limit(100))
-                .await?;
+            let page = serenity::GetMessages::new().after(cursor).limit(100);
+            let messages = admitted(channel.messages(http, page)).await?;
             if let Some(posted) = messages.iter().find(|message| {
                 message.author.id == bot_id
                     && message.content == NOTICE_TEXT
@@ -568,13 +626,16 @@ pub(super) fn watch_transient(
     reason: TransientIntake,
 ) {
     let req = &submission.request;
-    retry::start(
+    watch_source(
         (deps.shared, deps.http),
         submission.provider.clone(),
         (req.channel_id, req.user_msg_id),
         Some(reason),
+        false,
     );
 }
+
+pub(in crate::services::discord::router) use retry::start as watch_source;
 
 /// A recovered queue can drain without taking the transient branch again.
 pub(super) fn watch_queued_notices(
@@ -603,41 +664,14 @@ pub(in crate::services::discord) fn watch_notice_sources(
     sources: impl IntoIterator<Item = poise::serenity_prelude::MessageId>,
 ) {
     for input in std::iter::once(head).chain(sources) {
-        retry::start(transport, provider.clone(), (channel, input), None);
+        retry::start(transport, provider.clone(), (channel, input), None, false);
     }
 }
 
-pub(in crate::services::discord) const WRITER_HELD: &str = "NotSent(\"writer_boot_held\")";
-
-/// Gateway custody and channel execution use independent gates on managed hosts.
-pub(super) fn can_hold(provider: &str, channel: u64) -> bool {
-    let gateway = ownership::gate(provider);
-    if !matches!(gateway.current(), GatewayOwnership::Owned { .. })
-        || host::channel_startup_failure(channel).is_some()
-    {
-        return false;
-    }
-    let Some(snapshot) = cutover::boot_snapshot() else {
-        return false;
-    };
-    let kind = match provider {
-        "claude" => RuntimeHandoffKind::ClaudeTui,
-        "codex" => RuntimeHandoffKind::CodexTui,
-        _ => return false,
-    };
-    if snapshot.kind(channel) != Some(kind) {
-        return false;
-    }
-    let Some(permit) = snapshot
-        .execution(channel)
-        .and_then(|view| view.permit.ok())
-    else {
-        // Only an absent execution view, never a failed one, lets a prelaunch root take custody.
-        return snapshot.execution(channel).is_none() && intake_route::prelaunch_reserved(channel);
-    };
-    permit.identity.provider() == provider
-        && permit.identity.raw_channel_id() == channel.to_string()
-        && permit.gate().current().epoch().is_some()
+fn priority_generation(reason: TransientIntake, channel: u64) -> Option<u64> {
+    (reason == TransientIntake::WriterStarting)
+        .then(|| host::process_readiness().hosted_by(channel))
+        .flatten()
 }
 
 pub(in crate::services::discord) async fn writer_boot_held(
@@ -646,11 +680,15 @@ pub(in crate::services::discord) async fn writer_boot_held(
     channel: u64,
     input: poise::serenity_prelude::MessageId,
 ) -> bool {
-    if cutover::codex_turn_awaited(channel).is_some() {
-        return false;
-    }
     match intake_route::classify_input_placement(provider.as_str(), channel).await {
         Err(reason) => {
+            if let Some(generation) = priority_generation(reason, channel) {
+                host::prioritize_waiting_input(
+                    provider.as_str(),
+                    (channel, generation),
+                    input.get(),
+                );
+            }
             if let Some(shared) = shared
                 && let Some(transport) = queue_io::transport::QueueTransport::from_runtime(shared)
             {
@@ -660,124 +698,290 @@ pub(in crate::services::discord) async fn writer_boot_held(
                     provider.clone(),
                     (poise::serenity_prelude::ChannelId::new(channel), input),
                     Some(reason),
+                    false,
                 );
             }
             true
         }
-        Ok(IntakeRoute::Hold(detail)) => {
-            !intake_route::fresh_input_refused(&detail) && can_hold(provider.as_str(), channel)
-        }
+        Ok(IntakeRoute::Hold(detail)) => check_hold(provider.as_str(), channel, &detail).is_ok(),
         _ => false,
     }
 }
 
+enum Custody {
+    Ordinary,
+    Local(queue_io::EnqueueCustody),
+    Foreign,
+    Unconfirmed,
+    Refused(String),
+}
+
+async fn custody_authority(
+    deps: &IntakeDeps<'_>,
+    submission: &IntakeSubmission,
+    reason: Option<TransientIntake>,
+) -> Result<Custody, sqlx::Error> {
+    use crate::services::cluster::{intake_router_hook::owner_record, node_registry};
+    use crate::services::tui_o::channel_policy::Site;
+    let provider = submission.provider.as_str();
+    let channel = submission.request.channel_id.get();
+    if intake_route::unread_writer(provider, channel).is_some() {
+        return Ok(Custody::Foreign);
+    }
+    if matches!(
+        reason,
+        Some(TransientIntake::Postgres(_) | TransientIntake::ExecutionRead)
+    ) && intake_route::route(provider, channel) == IntakeRoute::Unselected
+    {
+        return Ok(Custody::Ordinary);
+    }
+    let Some(snapshot) = cutover::boot_snapshot().filter(|boot| {
+        intake_route::provider_kind(provider).is_some_and(|kind| boot.kind(channel) == Some(kind))
+    }) else {
+        return Ok(Custody::Unconfirmed);
+    };
+    let published = node_registry::SELF_INSTANCE_ID.get().map(String::as_str);
+    let Some(local) = snapshot.configured_id().or(published) else {
+        return Ok(Custody::Unconfirmed);
+    };
+    if published.is_some_and(|id| id != local) {
+        return Ok(Custody::Unconfirmed);
+    }
+    let Some(pool) = deps.shared.pg_pool.as_ref() else {
+        return Ok(Custody::Unconfirmed);
+    };
+    let id = owner_record::OwnerIdentity::new(provider, &channel.to_string());
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout='2s'")
+        .execute(&mut *tx)
+        .await?;
+    owner_record::custody::lock(&mut tx, &id).await?;
+    let owner = owner_record::read_latest_owner_in_tx(&mut tx, &id).await?;
+    if let Some(owner) = &owner {
+        if owner.status != "active" || owner.owner_instance_id.trim().is_empty() {
+            return Ok(Custody::Unconfirmed);
+        }
+        if owner.owner_instance_id != local {
+            return Ok(Custody::Foreign);
+        }
+    }
+    if intake_route::unread_writer(provider, channel).is_some() {
+        return Ok(Custody::Foreign);
+    }
+    let view = snapshot.execution(channel);
+    let permit = view.as_ref().and_then(|view| view.verified());
+    if let Some(permit) = &permit {
+        if permit.identity != id
+            || permit.executor != local
+            || owner
+                .as_ref()
+                .is_none_or(|row| row.generation != permit.generation)
+        {
+            return Ok(Custody::Unconfirmed);
+        }
+    } else if !matches!(snapshot.site(channel), Site::Home)
+        || (view.is_some()
+            && (owner.is_none() || !matches!(reason, Some(TransientIntake::ExecutionRead))))
+    {
+        return Ok(Custody::Unconfirmed);
+    }
+    let fence = queue_io::EnqueueCustody {
+        transaction: tx,
+        gateway: ownership::gate(provider),
+        execution: permit.map(|permit| permit.gate()),
+        needs_gateway: owner.is_none(),
+    };
+    if !fence.current() {
+        return Ok(Custody::Unconfirmed);
+    }
+    if host::channel_startup_failure(channel).is_some() {
+        fence.transaction.rollback().await?;
+        return Ok(Custody::Refused("local writer startup failed".into()));
+    }
+    Ok(Custody::Local(fence))
+}
+
 pub(super) async fn retain(
     deps: &IntakeDeps<'_>,
-    mut submission: IntakeSubmission,
-    prepared: Result<
-        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-        String,
-    >,
-) -> Result<(), crate::services::discord::Error> {
+    submission: IntakeSubmission,
+    prepared: Result<PendingUploads, String>,
+) -> Result<SourceDisposition, crate::services::discord::Error> {
     let provider = submission.provider.clone();
     let channel = submission.request.channel_id;
-    let uploads = match prepared {
-        Ok(uploads) if can_hold(provider.as_str(), channel.get()) => uploads,
-        Ok(_) => {
-            return refuse(
-                deps,
-                &submission,
-                "local writer ownership changed before custody".into(),
-            )
-            .await;
-        }
-        Err(detail) => return refuse(deps, &submission, detail).await,
-    };
-    submission.preloaded_uploads.extend(uploads);
-    submission.attachments.clear();
-    commit_writer_custody(deps, submission, "writer is held".into()).await?;
+    let result = commit_writer_custody(deps, submission, prepared, None).await?;
     // A ready edge before this commit saw an empty queue; this level check closes that window.
-    if host::channel_accepts(channel.get()) {
+    if result == SourceDisposition::Checkpoint && host::channel_accepts(channel.get()) {
         queue_io::schedule_writer_ready_queue_kick(deps.shared.clone(), provider, channel);
     }
-    Ok(())
+    Ok(result)
 }
 
 pub(super) async fn retain_transient(
     deps: &IntakeDeps<'_>,
-    mut submission: IntakeSubmission,
+    submission: IntakeSubmission,
     reason: TransientIntake,
-) -> Result<(), crate::services::discord::Error> {
+) -> Result<SourceDisposition, crate::services::discord::Error> {
     use crate::services::cluster::attachment_transfer::AttachmentMessageIdentity;
-    if !submission.attachments.is_empty() {
+    let priority = match submission.origin {
+        super::IntakeOrigin::LiveMessage
+        | super::IntakeOrigin::RawAttachment
+        | super::IntakeOrigin::SlashSkill => {
+            priority_generation(reason, submission.request.channel_id.get())
+        }
+        super::IntakeOrigin::QueuedDrain(_) => None,
+    };
+    let prepared = if submission.attachments.is_empty() {
+        Ok(Vec::new())
+    } else {
         let request = &submission.request;
         let identity = AttachmentMessageIdentity {
             provider: submission.provider.as_str().into(),
             channel_id: request.channel_id.to_string(),
             user_msg_id: request.user_msg_id.to_string(),
         };
-        let uploads = super::message_handler::prepare_portable_attachments(
+        super::message_handler::prepare_portable_attachments(
             None,
             identity,
             &submission.attachments,
         )
-        .await?;
-        submission.preloaded_uploads.extend(uploads);
-        submission.attachments.clear();
-    }
+        .await
+        .map_err(|error| error.to_string())
+    };
     let provider = submission.provider.clone();
     let source = (
         submission.request.channel_id,
         submission.request.user_msg_id,
     );
-    commit_writer_custody(deps, submission, format!("{reason:?}")).await?;
-    retry::start((deps.shared, deps.http), provider, source, Some(reason));
-    Ok(())
+    let result = commit_writer_custody(deps, submission, prepared, Some(reason)).await?;
+    if result == SourceDisposition::LeaveUnread {
+        return Ok(result);
+    }
+    if let Some(generation) = priority {
+        host::prioritize_waiting_input(
+            provider.as_str(),
+            (source.0.get(), generation),
+            source.1.get(),
+        );
+    }
+    retry::start(
+        (deps.shared, deps.http),
+        provider,
+        source,
+        Some(reason),
+        false,
+    );
+    Ok(result)
 }
 
 /// Preserve the checkpoint on any failed commit. Only definitive loss warrants a refusal.
 async fn commit_writer_custody(
     deps: &IntakeDeps<'_>,
-    submission: IntakeSubmission,
-    why: String,
-) -> Result<(), crate::services::discord::Error> {
+    mut submission: IntakeSubmission,
+    prepared: Result<PendingUploads, String>,
+    reason: Option<TransientIntake>,
+) -> Result<SourceDisposition, crate::services::discord::Error> {
+    use super::SourceDisposition::{Checkpoint, LeaveUnread};
+    use crate::services::discord::router::enqueue_loss::notify_if_lost;
+    use crate::services::turn_orchestrator::EnqueueRefusalReason;
+    if matches!(submission.origin, super::IntakeOrigin::QueuedDrain(_)) {
+        return Ok(LeaveUnread);
+    }
+    let channel = submission.request.channel_id.get();
+    let custody = match custody_authority(deps, &submission, reason).await {
+        Ok(Custody::Ordinary) => None,
+        Ok(Custody::Local(tx)) => Some(tx),
+        Ok(Custody::Foreign | Custody::Unconfirmed) => return Ok(LeaveUnread),
+        Ok(Custody::Refused(detail)) => return refuse(deps, &submission, detail).await,
+        Err(error) => {
+            tracing::warn!(channel, %error, "writer custody unconfirmed; leaving input unread");
+            return Ok(LeaveUnread);
+        }
+    };
+    match prepared {
+        Ok(uploads) => submission.preloaded_uploads.extend(uploads),
+        Err(detail) => {
+            if let Some(tx) = custody {
+                tx.transaction.rollback().await?;
+                return refuse(deps, &submission, detail).await;
+            }
+            return Err(detail.into());
+        }
+    }
+    submission.attachments.clear();
+    let local = custody.is_some();
     let provider = submission.provider.clone();
     let request = submission.request.clone();
-    let outcome = super::enqueue_live_submission(deps, submission, true).await;
-    let Some(outcome) = outcome.filter(|outcome| !super::live_enqueue_committed(outcome)) else {
-        return Ok(());
+    let Some(outcome) = super::enqueue_live_submission(deps, submission, true, custody).await
+    else {
+        return Ok(LeaveUnread);
     };
-    let channel = request.channel_id.get();
-    if outcome.owner_pending {
-        return Err(format!("{why}; channel {channel} awaits custody confirmation").into());
+    if local
+        && let Some(refusal) = outcome.refusal_reason
+        && refusal != EnqueueRefusalReason::SupersededByClear
+    {
+        return Ok(
+            if refusal == EnqueueRefusalReason::SourceIdAlreadyQueued
+                && outcome.persistence_error.is_none()
+                && durable_original(deps.shared, &provider, &request).await
+            {
+                Checkpoint
+            } else {
+                LeaveUnread
+            },
+        );
     }
-    let notice = IntakeSubmission {
-        provider,
-        request,
-        origin: super::IntakeOrigin::LiveMessage,
-        preserve_on_cancel: false,
-        has_nonportable_uploads: false,
-        attachments: Vec::new(),
-        preloaded_uploads: Vec::new(),
-        owner: None,
-    };
-    refuse(
-        deps,
-        &notice,
-        format!("{why}; channel {channel} refused custody"),
-    )
+    if super::live_enqueue_committed(&outcome) {
+        return Ok(Checkpoint);
+    }
+    let why = reason.map_or_else(|| "writer is held".into(), |reason| format!("{reason:?}"));
+    if outcome.owner_pending {
+        return if local {
+            Ok(LeaveUnread)
+        } else {
+            Err(format!("{why}; channel {channel} awaits custody confirmation").into())
+        };
+    }
+    let ids = (request.channel_id, request.user_msg_id);
+    let lost = notify_if_lost(deps.http, deps.shared, ids, &outcome, "writer_custody");
+    Box::pin(lost).await;
+    Err(format!("{why}; channel {channel} refused custody").into())
+}
+
+async fn durable_original(
+    shared: &crate::services::discord::SharedData,
+    provider: &ProviderKind,
+    request: &super::message_handler::IntakeRequest,
+) -> bool {
+    let provider = provider.clone();
+    let token = shared.token_hash.clone();
+    let channel = request.channel_id;
+    let author = request.request_owner;
+    let message = request.user_msg_id;
+    let sources = request.source_message_ids.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::services::turn_orchestrator::load_channel_pending_queue_checked(
+            &provider, &token, channel,
+        )
+        .is_ok_and(|(queue, _)| {
+            queue.iter().any(|item| {
+                let stored = |id| item.message_id == id || item.source_message_ids.contains(&id);
+                item.author_id == author && stored(message) && sources.iter().copied().all(stored)
+            })
+        })
+    })
     .await
+    .unwrap_or(false)
 }
 
 async fn refuse(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
     detail: String,
-) -> Result<(), crate::services::discord::Error> {
+) -> Result<SourceDisposition, crate::services::discord::Error> {
     let reason = IntakeBlockedReason::RoutingDependencyFailed {
         detail: detail.clone(),
     };
-    super::notify_blocked_intake(deps, submission, &reason).await;
+    super::notify_blocked_intake(deps, submission, &reason, None).await;
     Err(detail.into())
 }
 

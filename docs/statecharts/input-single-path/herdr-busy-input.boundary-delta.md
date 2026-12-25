@@ -24,9 +24,9 @@
 ## 지금 경계로 이미 가능한 것
 
 - [InteractiveSessionHost (조사 기준) L9–L33](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/session_host/traits.rs#L9-L33)는 kind, presence/liveness, 화면 capture, text/keys, cwd/pid IO를 제공한다. 그러나 호출 대상은 `HostSessionRef {kind,name}`뿐이다(`model.rs:8-11`). `HostedRuntimeLocator`도 nonce/generation/provider source identity를 **명시적으로 운반하지 않는다**(`model.rs:155-157`). 이 trait만 호출해 Bound incarnation·논리 세션·native source를 복원할 수 없다.
-- `session_host/resolve.rs:239-260 resolve_session_target`은 found sessions row+inflight+marker의 host-location을 fail-closed로 정규화한다. provider source 판정·Busy 여부·input gate는 아니다. 새 caller에서 raw 채널 설정으로 이 resolver를 대체하면 안 된다.
+- `session_host/resolve.rs resolve_session_target`은 found sessions row+inflight+marker의 host-location을 fail-closed로 정규화한다. provider source 판정·Busy 여부·input gate는 아니다. 새 caller에서 raw 채널 설정으로 이 resolver를 대체하면 안 된다.
 - 실제 registry의 Herdr `InteractiveSessionHost`는 `ReadOnlyHerdrHost`이고 입력을 의도적으로 거절한다(`herdr_registry.rs:49-87`). `sole_host:311`는 endpoint가 하나일 때만 host를 주므로 이를 공통 입력 factory로 오용하면 multi-endpoint와 exact target gate를 잃는다.
-- `claude_tui/host_input.rs:154-169 InputTransport`는 입력 IO와 capture/boolean alive만 제공한다. 실제 tmux/Herdr 구현이 이미 있으며, `run_plan:365-389`/`Plan::step:411-424`는 하나의 순차 paste+Enter 흐름과 매 write 전 `MutationGate`를 제공한다. **전송만** 새로 만들 필요는 없다.
+- 설계 당시 `InputTransport`의 입력 IO는 현재 `InteractiveSessionHost::submit`으로 통합됐다. `claude_tui/host_input.rs`의 `execute`와 `Plan::step`은 하나의 순차 paste+Enter 흐름과 매 write 전 `MutationGate`를 제공한다. **전송만** 새로 만들 필요는 없다.
 - `InputTarget::from_hosted_target:59-68`은 ResolvedSessionTarget+실제 HostedExecution을 받아 exact Herdr target을 만들 수 있다. `HerdrTarget::pin/send_*`의 incarnation/physical writer 계약을 유지하는 자료다.
 
 따라서 원 설계의 busy_target에서 `TurnHost`를 match해 tmux source와 Herdr source를 나누고 early helper가 같은 것을 다시 판독하는 구현은, 파일만 작아질 뿐 새 사용자 요구의 host-neutral 흐름이 아니다.
@@ -84,16 +84,16 @@ tmux의 hook-free/legacy source 승인 조건은 이번에 Herdr의 stricter non
 | `claude_tui/host_input.rs` | existing InputTarget/InputTransport capability 추가와 child glue, 다른 input caller 의미 유지 | +45 |
 | `claude_tui/host_input/interactive_session.rs` 신규 | typed capability 자료/host factory, 현재 두 host adapter의 identity/source/ownership 관측. 독립 parent 책임 추가 없음 | +300 |
 | `claude_tui/busy_inject.rs` | owned busy 공통 preflight/frame ledger/receipt 부분 재사용 가능하게 연결. legacy caller 정책은 유지 | +130 |
-| `claude_tui/busy_inject/stash.rs` | 기존 pinned/server-guarded IO를 adapter에서 재사용하는 최소 노출/연결. guard 조건 완화 0 | +75 |
+| [T3 이전 stash](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/busy_inject/stash.rs) | 기존 pinned/server-guarded IO를 adapter에서 재사용하는 최소 노출/연결. guard 조건 완화 0 | +75 |
 | 직접 합계/추정 여유 | 대략 +573, 경계 타입·관측/ownership 이동 오차 포함 | **+850 (두 조각 누적 상한)** |
 
 위 표의 이번 대상은 최대 12개이고, boundary export/factory의 최소 glue가 별도 파일에 필요할 수 있어 계획 상한 13개를 둔다. `busy_retry.rs` 적응은 이번 대상에서 제외하며 #8113 착지 뒤 델타로만 다룬다. `effect/herdr_fixture_tests.rs` 삭제를 택해도 삭제 파일은 cap에 센다. 독립 호스트/소스 메서드를 giant parent 본문에 더해 파일 수만 줄이지 않는다. 이 PLAN은 +450 이내라는 원 약속을 철회하고, 추가 4~6 prod/+250~450 비용을 명시한다. 구현 중 13파일/+850 예상 밖 책임이나 guard 재설계가 나오면 다시 DESIGN_DELTA로 멈추며 +1200 PLAN 선을 넘겨 진행하지 않는다.
 
 ### tmux safeguard 보존 좌표와 필수 RED
 
-- `busy_inject.rs:548-605`의 ledger 등록/offset/withdraw 계약은 common source transaction으로 옮겨도 바이트 의미를 유지한다. legacy busy caller에는 기존 entry를 adapter로 연결하며 별도 ledger registration을 두 번 하지 않는다.
-- `busy_inject/stash.rs:58-70`의 ready_payload→native_stop first_key, `:72-88` optional C-s+payload start, `:90-100` paste→settle→Enter 순서를 유지한다.
-- `src/services/session_host/tmux_host/input.rs:294-348`의 owner-pinned `if-shell -F` 조건과 pinned Applied/Held 결과 판독을 **그대로** 호출한다. plain run_legacy/send_keys 대체 금지. 이 현재 owner 경로는 최초 #6692의 attach guard 설명보다 나중에 pinned pane identity guard로 발전했으므로, 구현 base의 guard를 정본으로 삼는다.
+- `busy_inject.rs` 내 `inject_locked`의 ledger 등록/offset/withdraw 계약은 common source transaction으로 옮겨도 바이트 의미를 유지한다. legacy busy caller에는 기존 entry를 adapter로 연결하며 별도 ledger registration을 두 번 하지 않는다.
+- [T3 이전 stash](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/busy_inject/stash.rs#L58-L70)의 ready_payload→native_stop first_key, `:72-88` optional C-s+payload start, `:90-100` paste→settle→Enter 순서를 유지한다.
+- [T3 이전 input](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/session_host/tmux_host/input.rs#L294-L348)의 owner-pinned `if-shell -F` 조건과 pinned Applied/Held 결과 판독을 **그대로** 호출한다. plain run_legacy/send_keys 대체 금지. 이 현재 owner 경로는 최초 #6692의 attach guard 설명보다 나중에 pinned pane identity guard로 발전했으므로, 구현 base의 guard를 정본으로 삼는다.
 - Herdr는 `HerdrTarget::pin/send_paste/send_keys` 및 writer lease를 그대로 사용한다. 양쪽의 key-time target replacement·first-key stop·post-paste refusal mutant를 공통 효과를 통해 실행한다.
 
 기존 `InputTransport`의 raw operation을 이용해도 위 tmux guard를 지킬 수 있는 최소 IO hook을 먼저 source-level로 고정한다. 불가능하면 새 trait를 자동 추가하지 않고 DESIGN_DELTA에서 구체적인 누락 operation과 비용을 다시 제시한다.

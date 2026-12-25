@@ -1,10 +1,5 @@
-//! Durable channel identity, owner generations, and transfer serialization.
-//! Acquire/adopt and stamped admission remain dormant; identity, retirement, and owner reads are live.
-
-// reason: acquire/adopt and stamped admission await production activation; tests exercise them.
-#![allow(dead_code)]
-
-use crate::db::intake_outbox::{InsertPendingPayload, IntakeOutboxRow};
+use crate::db::dispatched_sessions::hosted_execution::external;
+use crate::db::intake_outbox::InsertPendingPayload;
 use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -22,27 +17,6 @@ pub mod snapshot;
 
 pub use crate::domain::intake_identity::OwnerIdentity;
 
-/// Idempotency key for an admission attempt (§3.8). Ambiguous-commit retries
-/// of the same `(provider, channel, user_msg, attempt_no)` reproduce the same
-/// key, so the unique index `intake_outbox_idempotency_key_uq` dedups them and
-/// the admission SAVEPOINT resolves the collision as an idempotent hit. The
-/// `\u{1f}` (unit separator) join keeps the components unambiguous.
-pub fn idempotency_key(
-    provider: &str,
-    raw_channel_id: &str,
-    user_message_id: &str,
-    attempt_no: i32,
-) -> String {
-    [
-        provider.trim().to_lowercase(),
-        raw_channel_id.trim().to_string(),
-        user_message_id.to_string(),
-        attempt_no.to_string(),
-    ]
-    .join("\u{1f}")
-}
-
-/// Snapshot of the latest (highest-generation) owner row for an identity.
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct OwnerRecordSnapshot {
     pub owner_instance_id: String,
@@ -50,103 +24,36 @@ pub struct OwnerRecordSnapshot {
     pub status: String,
 }
 
-/// Result of `acquire_owner_in_tx` (§3.3.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AcquireOutcome {
-    /// Ownership could not be determined safely (e.g. the index-guarded
-    /// impossible multi-active state). Caller rolls back and fails closed.
     Blocked { reason: String },
-    /// This instance owns the channel at `generation` (freshly acquired,
-    /// reused, reclaimed from a stale owner, or re-acquired after
-    /// superseded/released). Caller may proceed with local admission.
     AcquiredLocal { generation: i64 },
-    /// A live foreign instance owns the channel at `generation`. No owner row
-    /// was written; caller forwards admission to `owner_instance_id`.
-    ObservedForeign {
-        owner_instance_id: String,
-        generation: i64,
-    },
 }
 
-/// Result of `transfer_owner_in_tx` (§3.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransferOutcome {
-    /// CAS succeeded: `expected_owner@expected_generation` was superseded and a
-    /// new `active` row was inserted for `target_owner`. Caller COMMITs.
     Transferred { new_generation: i64 },
-    /// The observed owner/generation/status did not match the CAS expectation,
-    /// or an atomicity guard tripped. Caller MUST ROLL BACK the whole tx
-    /// (a partial supersede may be pending and must be undone — §3.4 Fix1).
     CasConflict,
-    /// No owner row exists, or the latest is `released`: there is nothing to
-    /// transfer. Caller ROLLs BACK.
     ChannelClosed,
 }
 
-/// Result of `adopt_owner_from_session_in_tx` (§3.6).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum AdoptOutcome {
-    Adopted {
-        generation: i64,
-    },
-    AlreadyOwned {
-        owner_instance_id: String,
-        generation: i64,
-    },
-}
-
-/// Local vs forwarded admission (§3.5.2). Drives `admission_kind` and the
-/// initial outbox status.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AdmissionKind {
-    /// The leader is both owner and executor: claim/accept collapse into the
-    /// initial `spawned` state.
-    Local,
-    /// A foreign owner will claim + execute: the row starts `pending`.
-    Forwarded,
-    Held,
-}
-
-impl AdmissionKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            AdmissionKind::Local => "local",
-            AdmissionKind::Forwarded | AdmissionKind::Held => "forwarded",
-        }
-    }
-
-    fn initial_status(self) -> IntakeOutboxStatus {
-        match self {
-            AdmissionKind::Local => IntakeOutboxStatus::Spawned,
-            AdmissionKind::Forwarded => IntakeOutboxStatus::Pending,
-            AdmissionKind::Held => IntakeOutboxStatus::Unknown,
-        }
-    }
-}
-
-/// Result of `insert_admission_savepoint` (§3.3.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdmissionOutcome {
-    /// A fresh outbox row was inserted.
-    Inserted { outbox_id: i64 },
-    /// The idempotency key already existed (ambiguous-commit retry): the prior
-    /// row is returned unchanged.
-    IdempotentHit { outbox_id: i64 },
-    /// An open route for the same channel + user message already exists.
-    SkippedDuplicate { existing_outbox_id: i64 },
-    /// A DIFFERENT open route already owns the channel; admission is deferred.
+    Inserted {
+        outbox_id: i64,
+    },
+    IdempotentHit {
+        outbox_id: i64,
+    },
+    SkippedDuplicate {
+        existing_outbox_id: i64,
+    },
     DeferredOpenRoute {
         existing_outbox_id: i64,
         existing_target_instance_id: String,
     },
 }
 
-// ---------------------------------------------------------------------------
-// Read
-// ---------------------------------------------------------------------------
-
-/// Latest (highest-generation, status-agnostic) owner row for an identity, or
-/// `None` when the channel has never been owned.
 pub async fn read_latest_owner_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -164,38 +71,26 @@ pub async fn read_latest_owner_in_tx(
     .await
 }
 
-// ---------------------------------------------------------------------------
-// Acquire (§3.3.1)
-// ---------------------------------------------------------------------------
-
 #[derive(sqlx::FromRow)]
 struct LatestOwnerAndCount {
-    owner_instance_id: String,
     generation: i64,
     status: String,
     active_count: i64,
 }
 
-/// Observe-or-acquire ownership for `id`, keying on the latest generation
-/// (§3.3.1). The caller MUST already hold `pg_advisory_xact_lock(id.advisory_key())`
-/// on `tx` so this runs serially against transfer/reclaim for the same channel.
-/// `is_instance_live` reports whether a foreign owner instance is still live
-/// (the leader's node-registry liveness in production; a fixture in tests). The
-/// local instance is always treated as live.
-///
-/// Writes an owner row only on the `AcquiredLocal` reclaim / re-acquire /
-/// fresh paths; `ObservedForeign` and same-owner reuse write nothing.
-pub async fn acquire_owner_in_tx<F>(
+pub async fn acquire_owner_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
     self_instance_id: &str,
-    is_instance_live: F,
-) -> Result<AcquireOutcome, sqlx::Error>
-where
-    F: Fn(&str) -> bool,
-{
+) -> Result<AcquireOutcome, sqlx::Error> {
+    external::lock_thread_claim(tx, id.raw_channel_id()).await?;
+    if external::thread_is_external_pg(&mut **tx, id.raw_channel_id()).await? {
+        return Ok(AcquireOutcome::Blocked {
+            reason: "external_owned".to_string(),
+        });
+    }
     let latest = sqlx::query_as::<_, LatestOwnerAndCount>(
-        "SELECT o.owner_instance_id, o.generation, o.status,
+        "SELECT o.generation, o.status,
                 (SELECT COUNT(*) FROM intake_session_owners a
                   WHERE a.provider = $1 AND a.raw_channel_id = $2 AND a.status = 'active')
                     AS active_count
@@ -210,14 +105,10 @@ where
     .await?;
 
     let Some(latest) = latest else {
-        // No history: this instance takes generation 0.
         insert_owner_row(tx, id, self_instance_id, 0, false).await?;
         return Ok(AcquireOutcome::AcquiredLocal { generation: 0 });
     };
 
-    // Index-guarded impossibility: `iso_unique_active` forbids >1 active row
-    // per identity. If it is ever violated (external corruption), fail closed
-    // rather than pick an arbitrary owner.
     if latest.active_count > 1 {
         return Ok(AcquireOutcome::Blocked {
             reason: format!(
@@ -229,40 +120,7 @@ where
     }
 
     match latest.status.as_str() {
-        "active" if latest.owner_instance_id == self_instance_id => {
-            // Already ours — reuse without writing.
-            Ok(AcquireOutcome::AcquiredLocal {
-                generation: latest.generation,
-            })
-        }
-        "active" => {
-            if is_instance_live(latest.owner_instance_id.as_str()) {
-                // Live foreign owner: forward, write nothing.
-                Ok(AcquireOutcome::ObservedForeign {
-                    owner_instance_id: latest.owner_instance_id,
-                    generation: latest.generation,
-                })
-            } else {
-                // Stale foreign owner: reclaim by superseding then advancing.
-                let superseded =
-                    supersede_active_owner(tx, id, &latest.owner_instance_id, latest.generation)
-                        .await?;
-                if superseded != 1 {
-                    // Lost the race under the advisory lock's absence — refuse.
-                    return Ok(AcquireOutcome::Blocked {
-                        reason: "stale-owner supersede raced".to_string(),
-                    });
-                }
-                let new_generation = latest.generation + 1;
-                insert_owner_row(tx, id, self_instance_id, new_generation, false).await?;
-                Ok(AcquireOutcome::AcquiredLocal {
-                    generation: new_generation,
-                })
-            }
-        }
         "superseded" | "released" => {
-            // Channel is unowned but has history: advance without resetting the
-            // generation counter.
             let new_generation = latest.generation + 1;
             insert_owner_row(tx, id, self_instance_id, new_generation, false).await?;
             Ok(AcquireOutcome::AcquiredLocal {
@@ -275,8 +133,6 @@ where
     }
 }
 
-/// Insert a fresh `active` owner row. Relies on `iso_unique_active` +
-/// `iso_unique_generation` as the schema backstop.
 async fn insert_owner_row(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -299,8 +155,6 @@ async fn insert_owner_row(
     Ok(())
 }
 
-/// Supersede the current `active` row for `(id, owner, generation)`. Returns
-/// `rows_affected` so callers can enforce the `== 1` CAS guard.
 async fn supersede_active_owner(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -322,44 +176,6 @@ async fn supersede_active_owner(
     Ok(result.rows_affected())
 }
 
-// ---------------------------------------------------------------------------
-// Adoption (§3.6)
-// ---------------------------------------------------------------------------
-
-/// Adopt a live `sessions`-observed instance as the generation-0 owner when no
-/// owner row exists yet. The caller determines liveness via
-/// `resolve_session_owner` and MUST hold the channel advisory lock. If a
-/// history row already exists, adoption is refused (`AlreadyOwned`) — the owner
-/// registry, once seeded, is authoritative over `sessions`.
-pub(crate) async fn adopt_owner_from_session_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    id: &OwnerIdentity,
-    live_owner_instance_id: &str,
-) -> Result<AdoptOutcome, sqlx::Error> {
-    if let Some(existing) = read_latest_owner_in_tx(tx, id).await? {
-        return Ok(AdoptOutcome::AlreadyOwned {
-            owner_instance_id: existing.owner_instance_id,
-            generation: existing.generation,
-        });
-    }
-    insert_owner_row(tx, id, live_owner_instance_id, 0, true).await?;
-    Ok(AdoptOutcome::Adopted { generation: 0 })
-}
-
-// ---------------------------------------------------------------------------
-// Transfer CAS (§3.4)
-// ---------------------------------------------------------------------------
-
-/// Three-way live→live ownership transfer CAS (§3.4). The caller MUST hold
-/// `pg_advisory_xact_lock(id.advisory_key())` on `tx`, and MUST COMMIT only on
-/// `Transferred`; on `CasConflict`/`ChannelClosed` it MUST ROLL BACK the whole
-/// transaction (a supersede may already be pending and has to be undone — Fix1).
-///
-/// Atomicity guards (Fix1): both the supersede AND the new-generation INSERT
-/// require `rows_affected == 1`. An `ON CONFLICT DO NOTHING` that inserts 0 rows
-/// (the target generation already exists — concurrent contention) returns
-/// `CasConflict` so the caller's rollback restores the prior `active` owner,
-/// rather than committing a channel with a superseded-but-not-replaced owner.
 pub async fn transfer_owner_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -396,6 +212,9 @@ where
 {
     let latest = read_latest_owner_in_tx(tx, id).await?;
     after_read(latest.as_ref()).await;
+    if external::thread_is_external_pg(&mut **tx, id.raw_channel_id()).await? {
+        return Ok(TransferOutcome::CasConflict);
+    }
 
     let Some(latest) = latest else {
         return Ok(TransferOutcome::ChannelClosed);
@@ -410,23 +229,12 @@ where
         return Ok(TransferOutcome::CasConflict);
     }
 
-    // Supersede the current active owner. rows_affected must be exactly 1.
     let superseded = supersede_active_owner(tx, id, expected_owner, expected_generation).await?;
     if superseded != 1 {
         return Ok(TransferOutcome::CasConflict);
     }
     before_successor_insert().await;
 
-    // Insert the successor generation. ON CONFLICT DO NOTHING guards against a
-    // racing insert of the same generation; a 0-row insert is a conflict, so
-    // the caller's rollback undoes the supersede above (Fix1 atomic restore).
-    //
-    // Reachability: with the advisory-lock contract held, this insert targets
-    // `latest.generation + 1` (the max generation was just read), which is
-    // always free, so `rows_affected` is 1 here — the != 1 branch is
-    // defense-in-depth for a contract violation / out-of-band writer and is
-    // unreachable in-helper (its SQL semantics are pinned by
-    // `transfer_insert_guard_sql_maps_conflict_to_cas_conflict`).
     let inserted = sqlx::query(
         "INSERT INTO intake_session_owners
              (provider, raw_channel_id, owner_instance_id, generation, status)
@@ -447,10 +255,6 @@ where
         new_generation: expected_generation + 1,
     })
 }
-
-// ---------------------------------------------------------------------------
-// Admission INSERT under SAVEPOINT (§3.3.2, Fix4)
-// ---------------------------------------------------------------------------
 
 const ADMISSION_INSERT_SQL: &str = r#"
 INSERT INTO intake_outbox (
@@ -481,29 +285,13 @@ struct OpenRouteRow {
     user_msg_id: String,
 }
 
-/// Insert an owner-stamped admission row wrapped in a SAVEPOINT (§3.3.2, Fix4).
-///
-/// The open-route unique index is channel-only while the advisory key is
-/// `(provider, raw_channel_id)`, so same-channel multi-provider writers are not
-/// serialized and one INSERT can hit a 23505. PostgreSQL aborts the whole
-/// transaction on a constraint violation (25P02), so a naive "INSERT then
-/// re-evaluate in the same tx" fails. Wrapping the INSERT in `SAVEPOINT
-/// admission` lets a 23505 roll back only the savepoint, keeping `tx` alive for
-/// the constraint-specific re-evaluation.
-///
-/// `target_instance_id` is stamped as the outbox target (the owner: self for
-/// local, the foreign owner for forwarded). The caller MUST hold the channel
-/// advisory lock so the acquire/observe decision and this stamp are atomic.
-#[allow(clippy::too_many_arguments)]
 pub async fn insert_admission_savepoint(
     tx: &mut Transaction<'_, Postgres>,
     payload: &InsertPendingPayload,
-    kind: AdmissionKind,
-    owner_instance_id: &str,
-    owner_generation: i64,
     target_instance_id: &str,
     idempotency_key: &str,
     attempt_no: i32,
+    owner_generation: Option<i64>,
 ) -> Result<AdmissionOutcome, sqlx::Error> {
     sqlx::query("SAVEPOINT admission")
         .execute(&mut **tx)
@@ -529,11 +317,14 @@ pub async fn insert_admission_savepoint(
         .bind(payload.preserve_on_cancel)
         .bind(&payload.agent_id)
         .bind(&payload.provider)
-        .bind((kind != AdmissionKind::Held).then_some(owner_instance_id))
-        .bind((kind != AdmissionKind::Held).then_some(owner_generation))
-        .bind(kind.as_str())
+        .bind(owner_generation.map(|_| target_instance_id))
+        .bind(owner_generation)
+        .bind("forwarded")
         .bind(idempotency_key)
-        .bind(kind.initial_status())
+        .bind(match owner_generation {
+            Some(_) => IntakeOutboxStatus::Pending,
+            None => IntakeOutboxStatus::Unknown,
+        })
         .bind(attempt_no)
         .bind(None::<i64>)
         .bind(&payload.execution_requirements)
@@ -552,13 +343,10 @@ pub async fn insert_admission_savepoint(
         Err(error) => error,
     };
 
-    // Only 23505 (unique violation) is recoverable in-tx; anything else is a
-    // genuine failure the caller must see.
     let Some(constraint) = unique_violation_constraint(&insert_error) else {
         return Err(insert_error);
     };
 
-    // Undo just the failed INSERT; `tx` stays alive (Fix4 — no 25P02).
     sqlx::query("ROLLBACK TO SAVEPOINT admission")
         .execute(&mut **tx)
         .await?;
@@ -575,8 +363,6 @@ pub async fn insert_admission_savepoint(
                     existing_outbox_id: route.id,
                     existing_target_instance_id: route.target_instance_id,
                 }),
-                // The open route vanished between INSERT and re-check (rare
-                // concurrent terminalize); surface the original error.
                 None => Err(insert_error),
             }
         }
@@ -607,9 +393,6 @@ pub async fn insert_admission_savepoint(
     }
 }
 
-/// The single open-route row for a channel, if any. The status set is defined
-/// by [`INTAKE_OUTBOX_OPEN_STATUSES_SQL`], and the channel-only open-route
-/// unique index guarantees at most one.
 async fn existing_open_route_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     channel_id: &str,
@@ -664,153 +447,6 @@ fn unique_violation_constraint(error: &sqlx::Error) -> Option<String> {
     db_error.constraint().map(str::to_string)
 }
 
-// ---------------------------------------------------------------------------
-// Claim with double owner fence (§3.5.1, Fix2)
-// ---------------------------------------------------------------------------
-
-/// Candidate selection: an oldest `pending`, forwarded row targeted at + stamped
-/// for `claimer_instance_id`, whose stamped `(owner, generation)` still matches
-/// the channel's `active` owner. Returns the row id AND its channel_id (the
-/// claim needs the channel to take that channel's advisory lock before
-/// promoting — P1-B). `$1` = claimer instance, `$2` = provider.
-const CLAIM_CANDIDATE_SQL: &str = r#"
-SELECT io.id, io.channel_id FROM intake_outbox io
- WHERE io.target_instance_id = $1
-   AND io.status = 'pending'
-   AND io.provider = $2
-   AND io.admission_kind = 'forwarded'
-   AND io.owner_instance_id = $1
-   AND EXISTS (
-        SELECT 1 FROM intake_session_owners o
-         WHERE o.provider = io.provider
-           AND o.raw_channel_id = io.channel_id
-           AND o.status = 'active'
-           AND o.owner_instance_id = $1
-           AND o.generation = io.owner_generation)
- ORDER BY io.created_at ASC
- LIMIT 1
- FOR UPDATE OF io SKIP LOCKED
-"#;
-
-/// Row shape returned by `CLAIM_CANDIDATE_SQL`.
-#[derive(sqlx::FromRow)]
-struct ClaimCandidate {
-    id: i64,
-    channel_id: String,
-}
-
-/// Promotion: re-checks the SAME owner fence in the UPDATE WHERE. This is the
-/// second (defense-in-depth) fence; the primary linearization is the channel
-/// advisory lock the claim takes before this UPDATE (P1-B), which mutually
-/// excludes an in-flight `transfer`. `$1` = row id, `$2` = claimer instance,
-/// `$3` = claim token, `$4` = Claimed, `$5` = Pending; 0 rows means ownership moved.
-const CLAIM_PROMOTE_SQL: &str = r#"
-UPDATE intake_outbox AS io
-   SET status = $4, claim_owner = $3, claimed_at = NOW()
- WHERE io.id = $1
-   AND io.status = $5
-   AND io.target_instance_id = $2
-   AND io.owner_instance_id = $2
-   AND EXISTS (
-        SELECT 1 FROM intake_session_owners o
-         WHERE o.provider = io.provider
-           AND o.raw_channel_id = io.channel_id
-           AND o.status = 'active'
-           AND o.owner_instance_id = $2
-           AND o.generation = io.owner_generation)
- RETURNING *
-"#;
-
-/// Fenced worker-side claim (§3.5.1, P1-B linearization). Node identity (who) is
-/// `claimer_instance_id` (target + stamped owner + current active owner, triple
-/// checked plus the generation fence); the lease token (which restart) is
-/// `claim_token`, stored in `claim_owner`.
-///
-/// **Linearization with transfer (P1-B):** the owner-fence EXISTS alone is NOT
-/// sufficient. Under READ COMMITTED the promote UPDATE evaluates its owner
-/// EXISTS against the statement-start snapshot, so a `transfer` that commits
-/// while the UPDATE runs (the claim holds only the outbox row lock, not the
-/// owner row) would be invisible — the UPDATE could stamp a claim on a
-/// now-superseded owner and let a stale node double-execute. To prevent that,
-/// once a candidate is found the claim takes the SAME channel advisory lock
-/// (`OwnerIdentity::advisory_key`) that `transfer` holds for its whole tx, so
-/// claim and transfer for a channel are mutually exclusive. After acquiring the
-/// lock the owner state is re-read fresh (the promote fence), so
-/// "owner the claim saw == owner at commit" holds.
-///
-/// Returns `Ok(None)` when no eligible row exists, or when ownership moved
-/// before/while the lock was acquired (promote fence 0 rows) — the row stays
-/// `pending` for the stale-claim sweep / current-owner re-stamp to reconcile.
-pub(crate) async fn claim_pending_for_target_fenced(
-    pool: &PgPool,
-    claimer_instance_id: &str,
-    claim_token: &str,
-    provider: &str,
-) -> Result<Option<IntakeOutboxRow>, sqlx::Error> {
-    claim_pending_after_candidate_fenced(
-        pool,
-        claimer_instance_id,
-        claim_token,
-        provider,
-        |_| async {},
-    )
-    .await
-}
-
-async fn claim_pending_after_candidate_fenced<F, Fut>(
-    pool: &PgPool,
-    claimer_instance_id: &str,
-    claim_token: &str,
-    provider: &str,
-    after_candidate: F,
-) -> Result<Option<IntakeOutboxRow>, sqlx::Error>
-where
-    F: FnOnce(&ClaimCandidate) -> Fut,
-    Fut: Future<Output = ()>,
-{
-    let mut tx = pool.begin().await?;
-
-    let candidate: Option<ClaimCandidate> = sqlx::query_as(CLAIM_CANDIDATE_SQL)
-        .bind(claimer_instance_id)
-        .bind(provider)
-        .fetch_optional(&mut *tx)
-        .await?;
-
-    let Some(candidate) = candidate else {
-        tx.commit().await?;
-        return Ok(None);
-    };
-    after_candidate(&candidate).await;
-
-    // Serialize with transfer for this channel BEFORE the fenced promote. Blocks
-    // until any in-flight transfer commits and releases its advisory lock; held
-    // until this tx commits so no transfer can interleave the promote (P1-B).
-    let advisory_key = OwnerIdentity::new(provider, &candidate.channel_id).advisory_key();
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(advisory_key)
-        .execute(&mut *tx)
-        .await?;
-
-    // fetch_optional yields None when the fenced UPDATE affects 0 rows: the
-    // owner changed (a transfer we just waited on), so the claim is void.
-    let row: Option<IntakeOutboxRow> = sqlx::query_as(CLAIM_PROMOTE_SQL)
-        .bind(candidate.id)
-        .bind(claimer_instance_id)
-        .bind(claim_token)
-        .bind(IntakeOutboxStatus::Claimed)
-        .bind(IntakeOutboxStatus::Pending)
-        .fetch_optional(&mut *tx)
-        .await?;
-
-    tx.commit().await?;
-    Ok(row)
-}
-
-/// Atomically retire a stale pending forwarded route before local recovery.
-/// The UPDATE's `status = 'pending'` predicate and PostgreSQL row lock
-/// serialize this transition with concurrent claims; the advisory lock is not
-/// relied on for legacy admission inserts or worker claims. A zero-row result
-/// means another actor won the race.
 pub async fn retire_stale_pending_route_for_local(
     pool: &PgPool,
     provider: &str,
@@ -854,8 +490,6 @@ mod tests {
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
     use serde_json::json;
-
-    // -- fixtures -----------------------------------------------------------
 
     fn identity(provider: &str, chan: &str) -> OwnerIdentity {
         OwnerIdentity::new(provider, chan)
@@ -908,59 +542,6 @@ mod tests {
         .expect("count active")
     }
 
-    /// Seed an intake_outbox row with explicit owner stamp + claim state.
-    /// `claimed_secs_ago = None` leaves `claimed_at` NULL.
-    #[allow(clippy::too_many_arguments)]
-    async fn insert_outbox(
-        pool: &PgPool,
-        channel: &str,
-        user_msg: &str,
-        provider: &str,
-        status: &str,
-        admission_kind: &str,
-        owner: Option<&str>,
-        owner_generation: Option<i64>,
-        claim_owner: Option<&str>,
-        claimed_secs_ago: Option<i64>,
-    ) -> i64 {
-        sqlx::query_scalar::<_, i64>(
-            "INSERT INTO intake_outbox (
-                 target_instance_id, forwarded_by_instance_id, required_labels,
-                 channel_id, user_msg_id, request_owner_id, user_text, turn_kind,
-                 agent_id, provider, status, attempt_no,
-                 admission_kind, owner_instance_id, owner_generation,
-                 claim_owner, claimed_at
-             ) VALUES (
-                 COALESCE($6, 'worker-1'), 'leader-1', '[]'::JSONB,
-                 $1, $2, 'user-1', 'hi', 'standard',
-                 'agent-x', $3, $4, 1,
-                 $5, $6, $7,
-                 $8, CASE WHEN $9::BIGINT IS NULL THEN NULL
-                          ELSE NOW() - ($9::BIGINT * INTERVAL '1 second') END
-             ) RETURNING id",
-        )
-        .bind(channel)
-        .bind(user_msg)
-        .bind(provider)
-        .bind(status)
-        .bind(admission_kind)
-        .bind(owner)
-        .bind(owner_generation)
-        .bind(claim_owner)
-        .bind(claimed_secs_ago)
-        .fetch_one(pool)
-        .await
-        .expect("seed outbox row")
-    }
-
-    async fn outbox_status(pool: &PgPool, id: i64) -> String {
-        sqlx::query_scalar::<_, String>("SELECT status FROM intake_outbox WHERE id = $1")
-            .bind(id)
-            .fetch_one(pool)
-            .await
-            .expect("read outbox status")
-    }
-
     fn admission_payload(channel: &str, msg: &str, provider: &str) -> InsertPendingPayload {
         InsertPendingPayload {
             execution_requirements: json!({}),
@@ -1002,25 +583,16 @@ mod tests {
         assert_eq!(from_old_path, canonical);
     }
 
-    // -- advisory key + idempotency key (deterministic, no DB) --------------
-
-    /// Pinned FNV-1a advisory key. Stability is load-bearing across a rolling
-    /// deploy: two binaries must derive the SAME lock for a channel or
-    /// acquire/transfer take different locks and lose serialization. Reverting
-    /// the hash (or the normalization/domain-tag byte layout) changes these
-    /// pinned values → this test fails.
     #[test]
     fn advisory_lock_key_is_stable() {
         assert_eq!(
             identity("claude", "123456789").advisory_key(),
             -2_180_495_178_205_472_121
         );
-        // Normalization: raw casing/whitespace must fold to the same key.
         assert_eq!(
             identity("  CLAUDE ", " 123456789 ").advisory_key(),
             identity("claude", "123456789").advisory_key()
         );
-        // Distinct channel and distinct provider must not collide.
         assert_ne!(
             identity("claude", "123456789").advisory_key(),
             identity("claude", "123456780").advisory_key()
@@ -1031,15 +603,6 @@ mod tests {
         );
     }
 
-    // -- acquire ------------------------------------------------------------
-
-    /// CAS atomicity: two instances race to acquire the SAME fresh channel,
-    /// each under `pg_advisory_xact_lock`. Exactly one becomes owner
-    /// (`AcquiredLocal{0}`), the other observes it (`ObservedForeign`), and
-    /// exactly one active gen0 row exists. Reverting the acquire's SELECT +
-    /// `iso_unique_active` reliance (or dropping the advisory lock) lets both
-    /// insert gen0 → the second hits `iso_unique_active` 23505 and the join
-    /// panics, or two active rows survive → the final count assert fails.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_acquire_yields_single_owner() {
         let pg = TestPostgresDb::create().await;
@@ -1054,8 +617,7 @@ mod tests {
                 .execute(&mut *tx)
                 .await
                 .unwrap();
-            let live = |_: &str| true; // both instances considered live
-            let out = acquire_owner_in_tx(&mut tx, id, me, live).await.unwrap();
+            let out = acquire_owner_in_tx(&mut tx, id, me).await.unwrap();
             tx.commit().await.unwrap();
             out
         }
@@ -1066,28 +628,22 @@ mod tests {
         );
 
         let mut acquired = 0;
-        let mut observed = 0;
+        let mut refused = 0;
         for outcome in [&a, &b] {
             match outcome {
                 AcquireOutcome::AcquiredLocal { generation: 0 } => acquired += 1,
-                AcquireOutcome::ObservedForeign { generation: 0, .. } => observed += 1,
+                AcquireOutcome::Blocked { .. } => refused += 1,
                 other => panic!("unexpected acquire outcome: {other:?}"),
             }
         }
         assert_eq!(acquired, 1, "exactly one instance acquires ownership");
-        assert_eq!(observed, 1, "the loser observes the live winner");
+        assert_eq!(refused, 1, "the loser is refused");
         assert_eq!(count_active(&pool, "claude", "race").await, 1);
 
         pool.close().await;
         pg.drop().await;
     }
 
-    /// The `iso_unique_active` partial unique index is the durable backstop the
-    /// concurrent-acquire path relies on: it forbids two `active` rows for one
-    /// identity even at DIFFERENT generations, with NO advisory lock involved.
-    /// Direct INSERTs prove it independently of the app-side serialization
-    /// (removing the index from migration 0094 makes the second INSERT succeed,
-    /// so `expect_err` panics and this test fails).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn iso_unique_active_forbids_two_active_owners() {
         let pg = TestPostgresDb::create().await;
@@ -1112,11 +668,6 @@ mod tests {
         pg.drop().await;
     }
 
-    // -- transfer 3-way -----------------------------------------------------
-
-    /// Exercise the production successor-INSERT guard against an occupied next
-    /// generation. The transfer retains A@5, an out-of-band writer adds history
-    /// generation 6, and the exact helper INSERT therefore affects 0 rows.
     async fn assert_transfer_insert_guard(pool: &PgPool, channel: &str) {
         insert_owner(pool, "claude", channel, "node-A", 5, "active").await;
         let (read_tx, read_rx) = tokio::sync::oneshot::channel();
@@ -1178,20 +729,6 @@ mod tests {
         assert_eq!(count_active(pool, "claude", channel).await, 1);
     }
 
-    /// Real-helper atomicity: two transfer calls race for the same channel
-    /// WITHOUT the advisory lock (deliberately exercising guards the lock normally
-    /// makes redundant). Both calls are stopped after reading the same `A@0`
-    /// snapshot. Writer B then supersedes A@0 but pauses before INSERT; writer C
-    /// starts its supersede and is proven blocked on B's uncommitted row update.
-    /// B commits B@1, after which C's supersede affects 0 rows and returns
-    /// `CasConflict`. This fixes the exact interleaving rather than trusting the
-    /// Tokio scheduler.
-    ///
-    /// Mutation proof: removing only the supersede rows-affected guard lets C
-    /// reach a test seam that removes committed B@1, after which C writes the now
-    /// free generation 1 and reports a second `Transferred`. The focused helper
-    /// check below exercises the INSERT guard independently on a second channel;
-    /// removing either guard alone fails this test.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn transfer_concurrent_race_preserves_single_active() {
         let pg = TestPostgresDb::create().await;
@@ -1282,17 +819,12 @@ mod tests {
                     );
                     async move {
                         loser_read.wait().await;
-                        // B is deterministically first to the UPDATE: C cannot
-                        // issue its supersede until B reports that it completed.
                         winner_superseded_rx
                             .await
                             .expect("winner must supersede before loser writes");
                     }
                 },
                 || async move {
-                    // Normally unreachable: C's supersede affected 0 rows. If the
-                    // guard is removed, free B@1 out-of-band so C's INSERT succeeds
-                    // and the final outcome asserts observe two transfers.
                     sqlx::query(
                         "DELETE FROM intake_session_owners
                           WHERE provider = 'claude' AND raw_channel_id = 'rc'
@@ -1312,9 +844,6 @@ mod tests {
             out
         });
 
-        // C has passed the common-read barrier and was released to supersede, but
-        // B still owns the row lock. Prove C is waiting specifically on B's
-        // transaction ID before allowing B to insert and commit.
         let winner_pid = winner_pid_rx.await.expect("winner backend PID");
         let loser_pid = loser_pid_rx.await.expect("loser backend PID");
         let wait_for_loser_row_lock = async {
@@ -1367,28 +896,17 @@ mod tests {
         );
         assert_eq!(count_active(&pool, "claude", "rc").await, 1);
 
-        // Removing only the INSERT guard does not bypass C's earlier supersede
-        // guard, so exercise the production INSERT branch independently inside
-        // this same mutation test. Either guard mutation now fails this test.
         assert_transfer_insert_guard(&pool, "rc-insert-guard").await;
 
         pool.close().await;
         pg.drop().await;
     }
 
-    // -- admission SAVEPOINT (§3.3.2) ---------------------------------------
-
-    /// Fix4 — an idempotency-key 23505 (ambiguous-commit retry) rolls back the
-    /// SAVEPOINT and resolves to the prior row's id. Reverting the SAVEPOINT
-    /// wrap aborts the tx and the lookup panics; reverting the IdempotentHit
-    /// branch surfaces the raw 23505.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn admission_idempotency_conflict_returns_prior_row() {
         let pg = TestPostgresDb::create().await;
         let pool = pg.connect_and_migrate().await;
-        let idem = idempotency_key("claude", "chanK1", "msg-1", 1);
-        // Prior row with the same key on a DIFFERENT, terminal (non-open)
-        // channel so only the idempotency index collides.
+        let idem = "routing:1".to_string();
         let prior: i64 = sqlx::query_scalar(
             "INSERT INTO intake_outbox (
                  target_instance_id, forwarded_by_instance_id, required_labels,
@@ -1408,22 +926,11 @@ mod tests {
         .unwrap();
 
         let mut tx = pool.begin().await.unwrap();
-        // Reuse the same key on a fresh channel → idempotency collision only.
         let payload = admission_payload("chanK2", "msg-2", "claude");
-        let out = insert_admission_savepoint(
-            &mut tx,
-            &payload,
-            AdmissionKind::Forwarded,
-            "node-A",
-            0,
-            "node-A",
-            &idem,
-            1,
-        )
-        .await
-        .unwrap();
+        let out = insert_admission_savepoint(&mut tx, &payload, "node-A", &idem, 1, None)
+            .await
+            .unwrap();
         assert_eq!(out, AdmissionOutcome::IdempotentHit { outbox_id: prior });
-        // tx still alive.
         let alive: i64 = sqlx::query_scalar("SELECT 1::BIGINT")
             .fetch_one(&mut *tx)
             .await
@@ -1434,98 +941,4 @@ mod tests {
         pool.close().await;
         pg.drop().await;
     }
-
-    // -- claim double fence (§3.5.1, Fix2) ----------------------------------
-
-    /// Fix2 — the promote UPDATE's owner fence (the SECOND, defense-in-depth
-    /// layer behind the P1-B advisory lock). Drives the two real claim SQL
-    /// constants (`CLAIM_CANDIDATE_SQL`, `CLAIM_PROMOTE_SQL`) across a transfer
-    /// FULLY COMMITTED between the candidate SELECT and the promote UPDATE: the
-    /// candidate SELECT passes (owner still `node-W@0`), ownership moves to
-    /// `node-V@1`, so the fenced UPDATE (fresh statement snapshot) sees the new
-    /// owner and affects 0 rows; the row stays `pending`. Reverting Fix2 (drop
-    /// the EXISTS fence from `CLAIM_PROMOTE_SQL`) makes the UPDATE match on
-    /// id + target + owner alone → 1 row → the 0-rows / still-pending asserts
-    /// fail. The OVERLAPPING (uncommitted-transfer) race that the plain fence
-    /// cannot catch is covered by
-    /// `claim_advisory_lock_serializes_with_inflight_transfer` (P1-B).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn claim_promote_fence_blocks_stale_claim_after_transfer() {
-        let pg = TestPostgresDb::create().await;
-        let pool = pg.connect_and_migrate().await;
-        insert_owner(&pool, "claude", "chanRace", "node-W", 0, "active").await;
-        let row_id = insert_outbox(
-            &pool,
-            "chanRace",
-            "msg-1",
-            "claude",
-            "pending",
-            "forwarded",
-            Some("node-W"),
-            Some(0),
-            None,
-            None,
-        )
-        .await;
-
-        // Claim tx: run the real candidate SELECT (locks only the outbox row).
-        let mut claim_tx = pool.begin().await.unwrap();
-        let candidate: Option<ClaimCandidate> = sqlx::query_as(CLAIM_CANDIDATE_SQL)
-            .bind("node-W")
-            .bind("claude")
-            .fetch_optional(&mut *claim_tx)
-            .await
-            .unwrap();
-        let candidate_id = candidate.map(|c| c.id);
-        assert_eq!(
-            candidate_id,
-            Some(row_id),
-            "candidate SELECT passes the fence"
-        );
-
-        // Concurrently: transfer node-W@0 → node-V@1 (touches only the owner
-        // table, so it does not block on the outbox row lock).
-        {
-            let id = identity("claude", "chanRace");
-            let mut xf = pool.begin().await.unwrap();
-            sqlx::query("SELECT pg_advisory_xact_lock($1)")
-                .bind(id.advisory_key())
-                .execute(&mut *xf)
-                .await
-                .unwrap();
-            let out = transfer_owner_in_tx(&mut xf, &id, "node-W", 0, "node-V")
-                .await
-                .unwrap();
-            assert_eq!(out, TransferOutcome::Transferred { new_generation: 1 });
-            xf.commit().await.unwrap();
-        }
-
-        let promoted: Option<IntakeOutboxRow> = sqlx::query_as(CLAIM_PROMOTE_SQL)
-            .bind(row_id)
-            .bind("node-W")
-            .bind("node-W#restart1")
-            .bind(IntakeOutboxStatus::Claimed)
-            .bind(IntakeOutboxStatus::Pending)
-            .fetch_optional(&mut *claim_tx)
-            .await
-            .unwrap();
-        claim_tx.commit().await.unwrap();
-
-        assert!(
-            promoted.is_none(),
-            "stale claim must be fenced out after transfer"
-        );
-        assert_eq!(
-            outbox_status(&pool, row_id).await,
-            "pending",
-            "row stays pending"
-        );
-
-        pool.close().await;
-        pg.drop().await;
-    }
-
-    // -- stale sweep alias fence (§3.5.3, Fix3) -----------------------------
-
-    // -- adoption (§3.6) ----------------------------------------------------
 }

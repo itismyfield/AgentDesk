@@ -16,7 +16,7 @@ A 코드 조사 기준: `2c8873381478c7179f0347d5bfc5b850d5cb90e2`. 기존 B 설
 | old End 이후 EOF | `src/services/discord/herdr_terminate.rs:589`, `:594`, `:596`, `:603` | `endConfirmed` proof가 있는 뒤에만 resume EOF 캡처. 이 proof 전달은 실제 호출자 검증 대상 |
 | offset `0/1/2` | 기존 first-input `src/services/codex/herdr_turn/first_input.rs:211`, `:216`, `:225`; tail offset 인자 `src/services/codex/herdr_turn.rs:698`, `:708` | 0=fresh 시작, 1=확인된 old End의 nonzero EOF, 2=새 startup metadata가 붙은 EOF. 바이트 길이의 작은 동치류이며 실제 파일 크기 값이 아님 |
 | O cursor와 EOF | 기존 source/offset를 소비하는 위 경로와 A capture 포트 | 캡처 시 `ACursorMatches=TRUE/FALSE`. 불일치는 A에서 resume 거절; fresh fallback은 B 정책이므로 A 모델에 없음 |
-| `Startup/Resume` cause | consumer `src/services/codex/herdr_turn.rs:319`, `:320`, `:322`; producer `src/services/tui_prompt_dedupe/binding_events/codex.rs:845`, `:857` | explicit resume의 자기 nonce/source는 Resume도 허용. ordinary fresh는 Startup. 임의 Resume 이벤트 전체 허용을 증명하지 않음 |
+| `Startup/Resume` cause | consumer `src/services/codex/herdr_turn.rs:319`, `:320`, `:322`; producer [이전 binding event 845행](https://github.com/itismyfield/AgentDesk/blob/3ff3cd9e3c346ed1bbde46b285a226433c966f71/src/services/tui_prompt_dedupe/binding_events/codex.rs#L845), [857행](https://github.com/itismyfield/AgentDesk/blob/3ff3cd9e3c346ed1bbde46b285a226433c966f71/src/services/tui_prompt_dedupe/binding_events/codex.rs#L857) | explicit resume의 자기 nonce/source는 Resume도 허용. ordinary fresh는 Startup. 임의 Resume 이벤트 전체 허용을 증명하지 않음 |
 | seed 전 crash·boot | 위 incarnation read/write와 first-input `observe(Submitted)` (`first_input.rs:185`) | launch/startup metadata 후 첫 seed 전 1회 crash. volatile offset/nonce 소실 후 durable 기록 복원. `AObserve`는 첫 seed가 제출된 뒤 Source attach·tail을 관찰하는 포트이며 seed exactly-once 자체는 B 영역 계약 |
 
 `AResumeIntent`는 검증한 explicit resume 준비 요청이다. 소스 문자열/설정 추측으로 만든 bool이 아니다. 모델은 source nonce/native session/dev·ino 검증이 끝난 포트를 입력으로 가정하며 그 검증 자체를 증명하지 않는다. EOF가 0인 resume, 반복 crash, 제출 후 ACK 불명·임의 native 키는 이번 A축 밖이다.
@@ -53,7 +53,7 @@ O cursor==EOF 검사는 **old End 직후 capture 시점**이다. boot/첫 입력
 `After`는64 states/136 steps, `Concurrent`는128 states/336 steps다. 원시 N=2 DOT에서 `RAdmit` 56개 edge의 source가 closing/retiring/preparing/creating/binding/ready 전부임을 확인했다. A의 crash/boot/tail 각16개 edge에서 durable offset1·startup 후 EOF2·crash 후 volatile0·boot 복원1·tail1을 실제 assert했다: `A_DURABLE_OFFSET_BOOT_COVERAGE_OK`.
 
 모델 SHA256: `11be1251b5e3854547c95dcecce55ffd26ee599fce748c39bc609871f5106f5d`. scratch manifest SHA256: `6c5124c779f25dd7ce8c6b8f75ac38a83df87bb2987359965b3d48f6ac3937ac`.
-원시 로그: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-a/model/checker-a-final.log`, `render-a-final/<suffix>/tlc.out`·`tlc-<rule>.out`, `concurrent-final.dot`, `concurrent-coverage-final.json`. 최종 입력 사본: `logs/impl-a/model/inputs-final/`. 저장소 모델/cfg/view와 바이트 동일하다.
+원시 로그: `/Users/example/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-a/model/checker-a-final.log`, `render-a-final/<suffix>/tlc.out`·`tlc-<rule>.out`, `concurrent-final.dot`, `concurrent-coverage-final.json`. 최종 입력 사본: `logs/impl-a/model/inputs-final/`. 저장소 모델/cfg/view와 바이트 동일하다.
 환경은 OpenJDK27.0.1.0.3 / Node26.13.0 / TLC2 2.19(tla2tools1.7.4), SHELL=/bin/zsh, TMPDIR 미설정. Rust/PG/herdr 실실행과 production PASS는 이 모델 작업에서 각각0이다.
 
 첫 DOT 관측은 wrapper action label(RestartNext/ANext) 때문에 Admit 계수를0으로 읽어 assertion 실패했다(`concurrent-dump.log` 옆 초기 진단). 최종 모델은 행동별 이름을 보존했고 위 final DOT만 coverage 근거로 쓴다. 초기 시도의 exit0/0개를 PASS로 채택하지 않았다.
@@ -189,10 +189,10 @@ session-lifecycle/HerdrRestartUnknownRow.cfg	HerdrRestart	-	-
 
 ```sh
 unset TMUX TMUX_PANE
-export TLA2TOOLS=/Users/itismyfield/.local/share/tla2tools/tla2tools-1.7.4.jar
+export TLA2TOOLS=/Users/example/.local/share/tla2tools/tla2tools-1.7.4.jar
 export JAVA=/opt/homebrew/opt/openjdk/bin/java
 python3 scripts/ci/statecharts_tlc.py --root /tmp/i8128-restart-model-a --jobs 2
-/Users/itismyfield/.codex/skills/statechart/scripts/statechart \
+/Users/example/.codex/skills/statechart/scripts/statechart \
   /tmp/i8128-restart-model-a/HerdrRestart.tla \
   --config /tmp/i8128-restart-model-a/HerdrRestartAfter.cfg \
   --view /tmp/i8128-restart-model-a/herdr-restart.view.mjs \
@@ -200,3 +200,30 @@ python3 scripts/ci/statecharts_tlc.py --root /tmp/i8128-restart-model-a --jobs 2
 ```
 
 [After Mermaid](herdr-restart-After.chart.mmd), [N=2](herdr-restart-Concurrent.chart.mmd), [offset0 mutant](herdr-restart-OldInput.chart.mmd), [boot 재캡처 mutant](herdr-restart-ReplayUnknown.chart.mmd), [ordinary fresh](herdr-restart-NoActive.chart.mmd). 각 chart는 같은 최종 모델·view의 wrapper 생성물이다. 같은 label 안의 내부 step·terminal stutter만 접었고, 개별 report가 숨긴 수를 기록한다. 두 영역을 이어 주는 production 호출자는 이 그림이 증명하지 않는다.
+
+## Refs #9299 재개 대상과 재부팅 첫 입력
+
+`HerdrRestartAfter.cfg`의 `AfterSpec`은 기존 restart 및 offset 전이와 독립적으로 한 번의 선택을 검사한다. 경로는 직접 ID, 자동 이전 세션, 재부팅 후 입력이다. 자동 이전 세션에는 8일 후보 뒤에 6일 후보가 있다. 재부팅 사례에는 교체 서버와 종료 증거가 있으며 입력 한 건을 보유한다. 종료 뒤 증거가 바뀌면 재개를 중단한다. 서버 증거 수집과 전송 성공은 모델의 가정이며 실제 환경에서는 별도 확인이 필요하다.
+
+아래 경로는 `src/services/` 기준이다. H는 `discord/commands/restart/herdr.rs`이다.
+
+| 진입점 | 호출 위치와 경계 |
+|---|---|
+| Discord 목록 | `discord/commands/session/autocomplete.rs:41` → `session_resume/catalog.rs:186,277` |
+| Discord 직접 ID와 자동 선택 | `discord/commands/session.rs:78` → `session_resume.rs:172,283` |
+| HTTP 직접 ID와 자동 선택 | `src/server/routes/dispatched_sessions.rs:200` → `session_resume.rs:172,283` |
+| 호스팅 세션 및 스레드 | `session_resume.rs:406` → `discord/health/consumer_ports.rs:287` → H:461,486,707,790. 스레드 부모와 역할을 확인한 뒤 같은 선택을 사용한다. |
+| 채널 입력 및 headless 입력 | `discord/router/message_handler/intake_turn.rs:530`, `discord/router/message_handler/headless_turn.rs:462` → `discord/previous_provider_session.rs:411,823` |
+| 교체 서버 | `discord/recovery_engine/herdr_server_replaced.rs:252,280` → `discord/herdr_terminate/root_replaced.rs:272,352` |
+
+| SelectionStep 전이 | 코드와 관찰 결과 |
+|---|---|
+| SelectTarget | H:873,943 요청 ID 또는 현재 세션을 제외한 역순 바인딩 |
+| VerifyTarget | H:1016,1051,997 및 `tui_input/human_frame/history/v2/transcript_evidence.rs:11,15`. Claude `claude/herdr_turn/handoff.rs:205`와 Codex `herdr_launch/codex_resume.rs:83`가 검증한 파일의 dev·ino를 수정 시각과 함께 확인한다. 자동 복구의 증거 수집은 `session_selector_validity/transcript.rs:262,270`이다. |
+| SkipExpired | H:943,984 이전 후보를 계속 찾는다. 직접 요청에는 만료 사유를 반환한다. |
+| EndSelected | H:556,573,402 대상 확인 후 종료한다. 재부팅 시 `discord/herdr_terminate/root_replaced.rs:436,483`에서 종료 증명과 퇴역을 처리한다. |
+| RecheckSelected | H:583,589,593 원본과 clear 세대를 다시 확인한다. `discord/previous_provider_session.rs:832`에서 만료 증거를 다시 확인한다. |
+| StartSelected | `claude/herdr_turn/handoff.rs:399,409`, `codex/herdr_turn/restart_intent.rs:105`, `herdr_launch.rs:692,766`에서 실행 계획과 새 실행을 처리한다. |
+| FirstInput | `claude/herdr_turn/dispatch.rs:65,83`에서 새 실행에 입력한다. `discord/router/message_handler/root_replaced_recovery_tests/preclaim_tests.rs:94,267,501`에서 전송 내용과 티켓 정산을 관찰한다. |
+
+수정 전 `hosted_resume_rejects_eight_day_id_and_skips_to_six_day_source` 한 건은 6일 선택 뒤 8일 ID가 Ok로 반환되어 실패했다. TLC에서 After 설정의 Mutant를 IgnoreAge로 바꾸면 초기 상태 → 직접 8일 선택 → resume 허용 → 기존 실행 종료에서 ExpiredDirectSafe 위반이 재현된다. 수정 후 TLC 2 workers 결과는 생성 5,065개, 고유 1,600개, 깊이 21, 오류 0건이다. 이 검사는 Rust GREEN과 노드별 보관 정책 실측을 대신하지 않는다.

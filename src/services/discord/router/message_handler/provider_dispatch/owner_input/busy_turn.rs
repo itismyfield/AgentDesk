@@ -10,9 +10,9 @@ pub(super) fn build<'a>(
     channel: u64,
 ) -> StreamingTurn<'a> {
     StreamingTurn {
+        #[cfg(unix)]
+        native_context: None,
         pool,
-        registration_origin: None,
-        agy_foreground: None,
         shared: runtime,
         provider,
         prompt: payload,
@@ -21,20 +21,16 @@ pub(super) fn build<'a>(
         system_prompt: None,
         allowed_tools: &[],
         cancel: std::sync::Arc::new(CancelToken::new()),
-        codex_observation: None,
+
         tmux_session_name: Some(session),
-        teardown: None,
+        session_key: None,
+
         host,
         channel_id: channel,
         model: None,
         native_fast_mode: None,
         effort: None,
-        codex_goals: None,
-        compact_percent: None,
-        compact_lower_bound_tokens: 0,
         compact_token_limit: None,
-        dispatch_type: None,
         force_fresh: false,
-        submission: None,
     }
 }

@@ -12,7 +12,6 @@ use crate::services::discord::runtime_store::durable_publish::*;
 use crate::services::discord::runtime_store::{
     AtomicWriteContext, PARENT_DIR_FSYNC_FLUSHES, rename_fault,
 };
-use crate::services::discord::{tui_direct_abort_marker as abort, tui_direct_pending_start};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
@@ -223,6 +222,33 @@ fn publication_failures_at_each_stage() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "newest");
 }
 
+#[test]
+fn nested_watch_owns_file_sync_until_dropped() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("runtime");
+    let path = root.join("store").join("1.json");
+    publish_durable_for_test(&root, &path, "old").unwrap();
+
+    let outer = Watch::new(temp.path(), Plan::default());
+    let plan = Plan {
+        fail: vec![Step::FileSync],
+        ..Plan::default()
+    };
+    let inner = Watch::new(temp.path(), plan);
+    let error = publish_durable_for_test(&root, &path, "new").unwrap_err();
+    assert_eq!(error.stage, PrePublishStage::FileSync);
+    assert_eq!(inner.count(Step::FileSync), 1);
+    assert!(inner.flushed(Step::FileSync).is_empty());
+    assert_eq!(outer.count(Step::FileSync), 0);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+
+    drop(inner);
+    publish_durable_for_test(&root, &path, "new").unwrap();
+    assert_eq!(outer.count(Step::FileSync), 1);
+    assert_eq!(outer.flushed(Step::FileSync).len(), 1);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+}
+
 /// The six recovery-critical writers flush the parent only after their rename made the new bytes
 /// visible; a real rename failure flushes nothing and stays the write failure it was.
 #[test]
@@ -286,43 +312,6 @@ fn b6_sync_only_after_successful_rename() {
         "published, then removed by the clear"
     );
     assert_eq!(marker_flushes[1].1, None);
-
-    let record = tui_direct_pending_start::TuiDirectPendingStart {
-        provider: "codex".into(),
-        channel_id: channel.get(),
-        anchor_message_id: 71_900,
-        ..Default::default()
-    };
-    tui_direct_pending_start::persist(&record).unwrap();
-    tui_direct_pending_start::delete(&record);
-    let base = tempfile::tempdir().unwrap();
-    let abort_watch = Watch::new(base.path(), Plan::default());
-    abort::set_test_root_override(Some(base.path().to_path_buf()));
-    let marker =
-        abort::AbortedAnchorMarker::for_abort("codex".into(), 9, 71_901, "t".into(), 1, None);
-    abort::record(&marker).unwrap();
-    abort::record_commit_tombstone_at(2, "codex", "t", 9, 71_902, "s");
-    abort::set_test_root_override(None);
-
-    let published_dirs = |watch: &Watch| -> Vec<PathBuf> {
-        watch
-            .events()
-            .into_iter()
-            .filter(|e| e.step == Step::ParentSync && e.ok && e.target_bytes.is_some())
-            .map(|e| e.dir)
-            .collect()
-    };
-    let dirs = published_dirs(&watch);
-    assert!(dirs.contains(&env.runtime().join("discord_tui_direct_pending_start")));
-    let dirs = published_dirs(&abort_watch);
-    assert!(dirs.contains(&base.path().join("discord_tui_direct_abort_marker")));
-    assert!(dirs.contains(&base.path().join("discord_tui_direct_commit_tombstone")));
-    let ancestors = abort_watch.flushed(Step::Ancestors);
-    assert!(!ancestors.is_empty());
-    assert!(
-        ancestors.iter().all(|dir| dir == base.path()),
-        "{ancestors:?}"
-    );
 }
 
 /// A parent flush failure after the rename keeps the enqueue accepted: no memory rollback, no
@@ -420,42 +409,6 @@ fn retirement_syncs_without_resurrecting_memory() {
         flushes_of(&watch, &marker, Step::ParentSync).last(),
         Some(&(false, None))
     );
-
-    let record = tui_direct_pending_start::TuiDirectPendingStart {
-        provider: "codex".into(),
-        channel_id: channel.get(),
-        anchor_message_id: 71_903,
-        ..Default::default()
-    };
-    tui_direct_pending_start::persist(&record).unwrap();
-    tui_direct_pending_start::delete(&record);
-    assert!(!tui_direct_pending_start::pending_synthetic_start_present(
-        "codex",
-        channel.get()
-    ));
-    let records = env.runtime().join("discord_tui_direct_pending_start");
-    let removed = watch
-        .events()
-        .into_iter()
-        .filter(|e| e.dir == records && e.target_bytes.is_none());
-    assert_eq!(removed.count(), 1);
-    assert_eq!(fs::read_dir(&records).unwrap().count(), 0);
-
-    let base = tempfile::tempdir().unwrap();
-    let abort_watch = Watch::new(base.path(), Plan::default());
-    abort::set_test_root_override(Some(base.path().to_path_buf()));
-    let marker =
-        abort::AbortedAnchorMarker::for_abort("codex".into(), 9, 71_904, "t".into(), 1, None);
-    abort::record(&marker).unwrap();
-    abort::delete(&marker);
-    assert!(abort::load_all().is_empty());
-    abort::set_test_root_override(None);
-    let markers = base.path().join("discord_tui_direct_abort_marker");
-    let removed = abort_watch
-        .events()
-        .into_iter()
-        .filter(|e| e.dir == markers && e.ok && e.target_bytes.is_none());
-    assert_eq!(removed.count(), 1);
 }
 
 /// One channel's directory flush stuck in the kernel holds no lock other channels need: their
@@ -576,6 +529,3 @@ fn existing_durable_writers_do_not_double_flush() {
         "steady appends add no flush"
     );
 }
-
-#[path = "durable_stores_tests.rs"]
-mod stores;

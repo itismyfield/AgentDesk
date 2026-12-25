@@ -3,37 +3,6 @@ use super::*;
 const CHANNEL: u64 = 69_182_001;
 const TMUX: &str = "AgentDesk-codex-binding-metadata-test";
 
-fn context() -> binding_context::BindingContext {
-    binding_context::BindingContext {
-        schema: 1,
-        provider: "codex".into(),
-        created_at: chrono::Utc::now(),
-        execution_nonce: "0123456789abcdef0123456789abcdef".into(),
-        tmux_session: TMUX.into(),
-        channel_id: Some(CHANNEL),
-        owner_runtime_root: "/private/test-runtime".into(),
-        host: Some("private-test-host".into()),
-        expected_native_session_id: None,
-        launch_mode: "fresh".into(),
-        provider_root: Some("/private/test-provider".into()),
-        first_prompt_digest: None,
-        source_policy: Some("verified".into()),
-        resume_start: None,
-    }
-}
-
-fn empty_candidates() -> Candidates {
-    Candidates {
-        channel: CHANNEL,
-        provider: ProviderKind::Codex,
-        current: None,
-        names: Vec::new(),
-        conflict: false,
-        inflight: false,
-        bound_history: Vec::new(),
-    }
-}
-
 fn pending(seq: u64) -> p5::BindingEvent {
     let now = chrono::Utc::now();
     p5::BindingEvent {
@@ -41,7 +10,7 @@ fn pending(seq: u64) -> p5::BindingEvent {
         channel_id: CHANNEL,
         provider: "codex".into(),
         tmux_session: TMUX.into(),
-        execution_nonce: Some(context().execution_nonce),
+        execution_nonce: Some("0123456789abcdef0123456789abcdef".into()),
         old: None,
         new: p5::BindingTarget::Pending {
             payload_session_id: "019e660d-4859-7522-9cee-8ba7c4e7c743".into(),
@@ -86,15 +55,9 @@ fn strict_metadata_refuses_duplicate_gap_foreign_and_unreadable_records() {
             format!("{}\n{second}\n", serde_json::to_string(&first).unwrap()),
         )
         .unwrap();
-        for needed in [true, false] {
-            let mut candidates = empty_candidates();
-            if !needed {
-                candidates.current = Some(TMUX.into());
-            }
-            assert!(
-                collect(CHANNEL, &ProviderKind::Codex, &[], &Ok(candidates)).is_err(),
-                "invalid metadata variant {variant} was accepted, needed={needed}"
-            );
-        }
+        assert!(
+            collect(CHANNEL, &ProviderKind::Codex).is_err(),
+            "invalid metadata variant {variant} was accepted"
+        );
     }
 }

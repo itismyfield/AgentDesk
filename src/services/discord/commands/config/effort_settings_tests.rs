@@ -9,6 +9,90 @@ const ASTRA: &str = "gpt-6-astra";
 const SOL: &str = "gpt-6.1-sol";
 const LUNA: &str = "gpt-6-luna";
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
+    use crate::services::discord::host_defer_gate::tests::map_channel;
+    use crate::services::discord::internal_api::with_scoped_for_tests;
+    use crate::services::discord::make_shared_data_for_tests_with_storage;
+
+    let _root = TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let public = db.connect_and_migrate().await;
+    let local = db.connect_and_migrate_with_max_connections(1).await;
+    let shared = make_shared_data_for_tests_with_storage(Some(public.clone()));
+    let fallback = make_shared_data_for_tests_with_storage(Some(local.clone()));
+    let [path, missing, blank, stale] =
+        [819101, 819102, 819103, 819104].map(serenity::ChannelId::new);
+    let key = |channel: serenity::ChannelId| {
+        format!(
+            "discord:last_session:{}:{}",
+            shared.token_hash,
+            channel.get()
+        )
+    };
+    sqlx::query(
+        "INSERT INTO public.kv_meta (key, value)
+         VALUES ($1, '/public'), ($2, '/public'), ($3, '/public'), ($4, '/public')",
+    )
+    .bind(key(path))
+    .bind(key(missing))
+    .bind(key(blank))
+    .bind(key(stale))
+    .execute(&public)
+    .await
+    .unwrap();
+    sqlx::query("CREATE TEMP TABLE kv_meta (LIKE public.kv_meta INCLUDING ALL)")
+        .execute(&local)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value, expires_at)
+         VALUES ($1, ' /local ', NULL), ($2, '   ', NULL), ($3, '/stale', NOW())",
+    )
+    .bind(key(path))
+    .bind(key(blank))
+    .bind(key(stale))
+    .execute(&local)
+    .await
+    .unwrap();
+
+    let read = |channel| {
+        with_scoped_for_tests(
+            0,
+            Some(local.clone()),
+            current_working_dir(&shared, channel),
+        )
+    };
+    let scoped = read(path).await;
+    let absent = [read(missing).await, read(blank).await, read(stale).await];
+    let explicit = with_scoped_for_tests(0, None, current_working_dir(&fallback, stale)).await;
+    let expired = {
+        let _deadline =
+            crate::utils::bridge_deadline::ScopedBridgeDeadline::install(Instant::now());
+        read(path).await
+    };
+    map_channel(&shared, path, "saved-path").await;
+    shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get_mut(&path)
+        .unwrap()
+        .current_path = Some("/memory".into());
+    let memory = read(path).await;
+    local.close().await;
+    public.close().await;
+    db.drop().await;
+
+    assert_eq!(scoped.as_deref(), Some(" /local "));
+    assert_eq!(absent, [None, None, None]);
+    assert_eq!(explicit.as_deref(), Some("/stale"));
+    assert_eq!(expired, None);
+    assert_eq!(memory.as_deref(), Some("/memory"));
+}
+
 fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
     let _hosting = crate::services::provider_hosting::TEST_CONFIG_LOCK
         .lock()
@@ -32,33 +116,24 @@ fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
              "supported_reasoning_levels": [{"effort":"low"},{"effort":"high"},{"effort":"max"}]}
         ]
     })).unwrap()).unwrap();
-    let mut config = crate::config::Config::default();
-    for provider in ["claude", "codex"] {
-        config.providers.insert(
-            provider.into(),
-            crate::config::ProviderConfig {
-                tui_hosting: Some(true),
-                ..Default::default()
-            },
-        );
-    }
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            crate::services::provider_hosting::install_provider_hosting_config(
-                &crate::config::Config::default(),
-            );
-        }
-    }
-    let _restore = Restore;
-    crate::services::provider_hosting::install_provider_hosting_config(&config);
+    let _restore =
+        crate::services::discord::health::test_support::HostingConfig::tui(&["claude", "codex"]);
     let shared = make_shared_data_for_tests();
     check(&shared, serenity::ChannelId::new(8109101), &home);
+}
+
+fn on_herdr(channel: serenity::ChannelId) -> impl Sized {
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    (
+        crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)]),
+        crate::services::turn_host::force_codex_switch_for_test(Some(true)),
+    )
 }
 
 #[test]
 fn capability_false_or_unknown_has_zero_save_stop() {
     fixture(|shared, channel, home| {
+        let _herdr = on_herdr(channel);
         runtime().block_on(async {
             for (provider, model) in [
                 (ProviderKind::Claude, "claude-opus-4-8"),
@@ -95,14 +170,135 @@ fn capability_false_or_unknown_has_zero_save_stop() {
     });
 }
 
+fn codex_channel(channel: serenity::ChannelId, model: &str, effort: &str) {
+    let yaml = format!(
+        "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channels:\n      codex: {{id: '{channel}', model: {model}, reasoning_effort: {effort}}}\n"
+    );
+    std::fs::write(crate::config::resolved_config_path(), yaml).unwrap();
+}
+
+#[test]
+fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
+    use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
+
+    fixture(|shared, channel, _| {
+        codex_channel(channel, LUNA, "low");
+        runtime().block_on(async {
+            let provider = ProviderKind::Codex;
+            let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+            let binding = resolve_role_binding(channel, None);
+            let launch = turn_launch_settings(shared, channel, channel, binding.as_ref()).await;
+            let model = launch.model_for_turn(&provider);
+            codex_channel(channel, ASTRA, "ultra");
+            let reload =
+                crate::config_live_reload::reload_from_path(&crate::config::resolved_config_path());
+            assert!(
+                matches!(
+                    reload,
+                    crate::config_live_reload::ReloadOutcome::Applied { .. }
+                ),
+                "{reload:?}"
+            );
+            let effort = channel_effort_level(launch, &provider, model.as_deref()).await;
+            assert_eq!(
+                channel_model_and_effort(shared, &provider, channel).await,
+                (Some(ASTRA.into()), Some("ultra".into()))
+            );
+            let options = CodexLaunchOptions::new("hello")
+                .with_model(model.as_deref())
+                .with_reasoning_effort(effort.as_deref());
+            let args = build_codex_tui_args(&options);
+            assert!(args.windows(2).any(|pair| pair == ["-m", LUNA]), "{args:?}");
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["-c", "model_reasoning_effort=\"low\""]),
+                "{args:?}"
+            );
+        })
+    });
+}
+
+#[test]
+fn e2e_codex_launch_uses_yaml_instead_of_persisted_model_and_effort() {
+    use crate::services::discord::e2e_control::TestControlGuard;
+
+    fixture(|shared, channel, _| {
+        let _herdr = on_herdr(channel);
+        let _ordinary = TestControlGuard::set(false, []);
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        codex_channel(channel, LUNA, "low");
+        let (config, _) = crate::config::config_path::load_runtime_config_file().unwrap();
+        crate::config_live_reload::install(config);
+        runtime().block_on(async {
+            let provider = ProviderKind::Codex;
+            assert!(
+                update_channel_model_override(
+                    shared,
+                    TOKEN,
+                    channel,
+                    &provider,
+                    Some(ASTRA.into())
+                )
+                .await
+                .unwrap()
+            );
+            assert!(
+                update_channel_effort(shared, TOKEN, channel, &provider, "ultra")
+                    .await
+                    .unwrap()
+            );
+            let saved = crate::services::discord::settings::load_bot_settings(TOKEN);
+            let key = channel.to_string();
+            assert_eq!(
+                saved.channel_model_overrides.get(&key).map(String::as_str),
+                Some(ASTRA)
+            );
+            assert_eq!(
+                saved.channel_effort_levels.get(&key).map(String::as_str),
+                Some("ultra")
+            );
+
+            let binding = resolve_role_binding(channel, None).unwrap();
+            let launch = || async {
+                turn_launch_settings(shared, channel, channel, Some(&binding))
+                    .await
+                    .model_and_effort(&provider)
+                    .await
+            };
+            assert_eq!(launch().await, (Some(ASTRA.into()), Some("ultra".into())));
+            {
+                let _e2e = TestControlGuard::set(true, [channel.get()]);
+                assert_eq!(launch().await, (Some(LUNA.into()), Some("low".into())));
+            }
+            assert_eq!(launch().await, (Some(ASTRA.into()), Some("ultra".into())));
+        });
+    });
+}
+
 #[test]
 fn codex_effort_persists_and_restores_on_its_channel() {
     fixture(|shared, channel, _| {
+        let _herdr = on_herdr(channel);
+        codex_channel(channel, LUNA, "low");
         runtime().block_on(async {
-            shared
-                .overrides
-                .model_overrides
-                .insert(channel, ASTRA.into());
+            let provider = ProviderKind::Codex;
+            assert!(
+                update_channel_model_override(
+                    shared,
+                    TOKEN,
+                    channel,
+                    &provider,
+                    Some(ASTRA.into())
+                )
+                .await
+                .unwrap()
+            );
+            assert_eq!(
+                resolve_model_for_turn(shared, channel, &provider)
+                    .await
+                    .as_deref(),
+                Some(ASTRA)
+            );
             assert!(
                 update_channel_effort(shared, TOKEN, channel, &ProviderKind::Codex, "ultra")
                     .await
@@ -117,8 +313,9 @@ fn codex_effort_persists_and_restores_on_its_channel() {
                 Some("ultra")
             );
             assert_eq!(
-                channel_effort_level(shared, &ProviderKind::Codex, channel)
+                channel_model_and_effort(shared, &ProviderKind::Codex, channel)
                     .await
+                    .1
                     .as_deref(),
                 Some("ultra")
             );
@@ -133,8 +330,9 @@ fn codex_effort_persists_and_restores_on_its_channel() {
                     .unwrap()
             );
             assert_eq!(
-                channel_effort_level(shared, &ProviderKind::Codex, channel)
+                channel_model_and_effort(shared, &ProviderKind::Codex, channel)
                     .await
+                    .1
                     .as_deref(),
                 Some("high")
             );
@@ -183,8 +381,9 @@ fn herdr_claude_offers_and_saves_ultra_for_a_supported_model() {
                 "{saved}"
             );
             assert_eq!(
-                channel_effort_level(shared, &provider, channel)
+                channel_model_and_effort(shared, &provider, channel)
                     .await
+                    .1
                     .as_deref(),
                 Some("ultra")
             );
@@ -307,6 +506,7 @@ fn ultra_saved_model_change_rejects_unsupported_model() {
 #[test]
 fn effort_rechecks_the_role_after_waiting_for_settings() {
     fixture(|shared, channel, _| {
+        let _herdr = on_herdr(channel);
         runtime().block_on(async {
             let org = crate::services::discord::runtime_store::org_schema_path_for_root(
                 &crate::config::runtime_root().unwrap(),
@@ -367,6 +567,7 @@ fn effort_rechecks_the_role_after_waiting_for_settings() {
 #[test]
 fn a_launch_drops_a_saved_level_the_current_model_lacks() {
     fixture(|shared, channel, _| {
+        let _herdr = on_herdr(channel);
         runtime().block_on(async {
             let codex = ProviderKind::Codex;
             let model = |slug: &str| {
@@ -381,7 +582,7 @@ fn a_launch_drops_a_saved_level_the_current_model_lacks() {
                     .await
                     .unwrap()
             );
-            let launched = || channel_effort_level(shared, &codex, channel);
+            let launched = || async { channel_model_and_effort(shared, &codex, channel).await.1 };
             assert_eq!(launched().await.as_deref(), Some("ultra"));
             model(LUNA);
             assert_eq!(
@@ -389,6 +590,8 @@ fn a_launch_drops_a_saved_level_the_current_model_lacks() {
                 None,
                 "luna lists its levels without ultra"
             );
+            codex_channel(channel, LUNA, "low");
+            assert_eq!(launched().await.as_deref(), Some("low"));
             model("unlisted-model");
             assert_eq!(launched().await.as_deref(), Some("ultra"));
             model(ASTRA);
@@ -401,11 +604,9 @@ fn a_launch_drops_a_saved_level_the_current_model_lacks() {
     });
 }
 
-/// A Codex thread's Bound pane on its Herdr parent's endpoint is not restarted for effort yet: the
-/// capability, the save and the restart refuse with the reason, and the pane stays Bound.
 #[cfg(unix)]
 #[test]
-fn a_bound_codex_thread_under_a_herdr_parent_keeps_its_pane_on_effort_pg() {
+fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     fixture(|_, _, _| {
@@ -420,7 +621,13 @@ fn a_bound_codex_thread_under_a_herdr_parent_keeps_its_pane_on_effort_pg() {
             let node =
                 crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
             let hosts = [(parent, node.as_str())];
-            let _hosts = crate::config::session_hosts::force_for_test(Some(&node), &hosts);
+            let rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
+            let _hosts = crate::config::session_hosts::force_at_for_test(
+                Some(&node),
+                &hosts,
+                rig.socket(),
+                None,
+            );
             let _thread = force_relation_for_test(thread, Relation::Child { parent });
             let _codex = crate::services::turn_host::force_codex_switch_for_test(Some(true));
             let mut owner = test_support::owner(&thread.to_string());
@@ -434,7 +641,10 @@ fn a_bound_codex_thread_under_a_herdr_parent_keeps_its_pane_on_effort_pg() {
             let at = bound.location.as_mut().unwrap();
             (at.execution_node, at.endpoint_config_key) =
                 (node.clone(), format!("{node}-endpoint"));
-            at.socket_addr = "/adk/herdr/agentdesk.sock".into();
+            at.socket_addr = rig.socket().display().to_string();
+            rig.show_panes(&[&at.pane_id]);
+            let _registry =
+                rig.registry_as_on_this_thread(&node, &at.endpoint_config_key, &at.named_session);
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,
                                        discord_token_hash, channel_id, hosted_execution)
@@ -459,70 +669,25 @@ fn a_bound_codex_thread_under_a_herdr_parent_keeps_its_pane_on_effort_pg() {
                 .model_overrides
                 .insert(channel, ASTRA.into());
 
-            let not_yet = "아직 /effort 변경을 적용할 수 없습니다";
-            let level = validate_effort_entry(&shared, &codex, channel, "ultra").await;
-            assert!(level.unwrap_err().contains(not_yet));
-            let saved = update_channel_effort(&shared, TOKEN, channel, &codex, "ultra").await;
-            assert!(saved.unwrap_err().to_string().contains(not_yet));
-            let notice = super::super::tui_passthrough::effort_save_notice;
-            let notice = notice(&shared, TOKEN, channel, &codex, "ultra").await;
-            assert!(notice.contains(not_yet), "{notice}");
-            let state: String = sqlx::query_scalar(
-                "SELECT hosted_execution->>'state' FROM sessions WHERE channel_id = $1",
-            )
-            .bind(thread.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            assert_eq!(state, "bound", "the pane is kept");
-            let saved = shared.settings.read().await;
+            let level = validate_effort_entry(&shared, &codex, channel, "ultra")
+                .await
+                .unwrap();
+            assert_eq!(level, "ultra");
             assert!(
-                !saved
+                update_channel_effort(&shared, TOKEN, channel, &codex, level)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                shared
+                    .settings
+                    .read()
+                    .await
                     .channel_effort_levels
                     .contains_key(&thread.to_string())
             );
-            drop(saved);
             pool.close().await;
             db.drop().await;
         })
     });
-}
-
-/// An effort restart's end spends the Codex goals reset it reflects, as it spends `/fast` and `/model`.
-#[cfg(unix)]
-#[tokio::test]
-async fn an_effort_restart_spends_the_codex_goals_reset() {
-    let shared = make_shared_data_for_tests();
-    let channel = serenity::ChannelId::new(821_742);
-    shared
-        .overrides
-        .codex_goals_session_reset_pending
-        .insert(channel);
-    shared
-        .settings
-        .write()
-        .await
-        .channel_codex_goals_reset_pending
-        .insert(channel.get().to_string());
-    sync_session_reset_pending(&shared, channel);
-    assert!(shared.overrides.session_reset_pending.contains(&channel));
-    super::super::control::consume_reflected(&shared, &ProviderKind::Codex, channel).await;
-    assert!(
-        !shared
-            .overrides
-            .codex_goals_session_reset_pending
-            .contains(&channel)
-    );
-    assert!(
-        !shared
-            .settings
-            .read()
-            .await
-            .channel_codex_goals_reset_pending
-            .contains(&channel.get().to_string())
-    );
-    assert!(
-        !shared.overrides.session_reset_pending.contains(&channel),
-        "no later turn repeats the Herdr reset refusal"
-    );
 }

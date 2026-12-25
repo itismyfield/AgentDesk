@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import cached_property
 import hashlib
 import json
 from pathlib import Path
@@ -18,6 +19,8 @@ import rust_test_sources as sources
 
 MODES = {"inherited", "null", "captured", "file", "piped"}
 ID = re.compile(r"\w+(?:::\w+)+\Z")
+MODULE_EDGE = re.compile(r"(?<![A-Za-z_])(?:mod(?=\s|/[/*])(?!\s+[A-Za-z_][A-Za-z0-9_]*\s*\{)"
+                         r"(?:\s+[A-Za-z_][A-Za-z0-9_]*\s*;)?|include\s*[!/])")
 
 
 def _object(pairs):
@@ -137,6 +140,14 @@ class SourceCache:
             self.texts[rel] = (self.root / rel).read_text()
         return self.texts[rel]
 
+    def has_ignored(self, rel: str, *, retain: bool) -> bool:
+        cached = rel in self.texts
+        if '"--ignored"' in self.text(rel):
+            return True
+        if not cached and not retain:
+            del self.texts[rel]
+        return False
+
     def functions(self, rel: str) -> tuple[dict, list[int]]:
         if rel not in self.bounds:
             self.bounds[rel] = functions(self.text(rel))
@@ -179,11 +190,12 @@ def _transport(compact: str) -> str:
     return "captured" if ".output()" in compact else "inherited"
 
 
-def source_calls(root: Path, cache: SourceCache | None = None) -> dict[tuple[str, str], dict]:
+def source_calls(root: Path, cache: SourceCache | None = None, *,
+                 retain: frozenset[str] = frozenset()) -> dict[tuple[str, str], dict]:
     cache, found = cache or SourceCache(root), {}
     for path in sorted((root / "src").rglob("*.rs")):
         rel = path.relative_to(root).as_posix()
-        if '"--ignored"' not in cache.text(rel):
+        if not cache.has_ignored(rel, retain=rel in retain):
             continue
         bounds, markers = cache.functions(rel)
         for marker in markers:
@@ -216,22 +228,49 @@ def names_child(compact: str, text: str, name: str) -> bool:
                                + re.escape(json.dumps("::" + leaf)) + r'\);', text)))
 
 
+def through_last_module_edge(text: str) -> str:
+    end = 0
+    for edge in MODULE_EDGE.finditer(text):
+        if not edge.group().endswith(";"):
+            return text
+        end = edge.end()
+    return text[:end]
+
+
+class _Library:
+    def __init__(self, root: Path, manifest: Path, lib_root: Path, declared: frozenset[Path]):
+        def read(path):
+            text = path.read_text("utf-8")
+            return text if path in declared else through_last_module_edge(text)
+
+        inventory = sources.walk(lib_root, root, manifest_dir=manifest.parent, read=read)
+        self.linux = sources.platform_split(inventory, "linux", sources.default_features(manifest.parent))[0]
+        self.tests = inventory.tests
+
+    @cached_property
+    def tests_by_site(self) -> dict[str, set[str]]:
+        index = {}
+        for test, locations in self.tests.items():
+            for site, _ in locations:
+                index.setdefault(site, set()).add(test)
+        return index
+
+
 def check(root: Path, path: Path | None = None) -> list[str]:
     children = declarations(root, path)
-    libraries = []
-    for manifest, lib_root in sources.workspace_lib_roots(root).values():
-        inventory = sources.walk(lib_root, root, manifest_dir=manifest.parent)
-        libraries.append((inventory, sources.platform_split(
-            inventory, "linux", sources.default_features(manifest.parent))[0]))
+    retain = frozenset(item["source"] for child in children for item in (child, *child["calls"]))
+    declared_files = frozenset((root / rel).resolve() for rel in retain)
+    libraries = [_Library(root, manifest, lib_root, declared_files)
+                 for manifest, lib_root in sources.workspace_lib_roots(root).values()]
     errors = []
     cache = SourceCache(root)
-    calls, declared = source_calls(root, cache), {}
+    calls, declared = source_calls(root, cache, retain=retain), {}
     for child in children:
         name = child["id"]
         bounds, _ = cache.functions(child["source"])
         owners = [lib for lib in libraries
-                  if child["source"] in {site.rsplit(":", 1)[0] for site, _ in lib[0].tests.get(name, ())}]
-        inventory, linux = owners[0] if len(owners) == 1 else libraries[0]
+                  if child["source"] in {site.rsplit(":", 1)[0] for site, _ in lib.tests.get(name, ())}]
+        library = owners[0] if len(owners) == 1 else libraries[0]
         if len(owners) != 1:
             errors.append(f"child inventory source differs from declaration: {name}")
         definitions = [item for item in bounds.values() if item["function"] == name.rsplit("::", 1)[1]]
@@ -243,7 +282,7 @@ def check(root: Path, path: Path | None = None) -> list[str]:
                 errors.append(f"child definition is not ignored: {name}")
             if child["platform"] == "windows" and ["cfg", "(", "windows", ")"] not in attributes:
                 errors.append(f"excluded child lacks cfg(windows): {name}")
-        if child["platform"] == "linux" and name not in linux:
+        if child["platform"] == "linux" and name not in library.linux:
             errors.append(f"child absent from inventory: {name}")
         actual_parents = set()
         for call in child["calls"]:
@@ -254,12 +293,11 @@ def check(root: Path, path: Path | None = None) -> list[str]:
             for owner in owners.values():
                 if owner["function"] == call["function"]:
                     site = f"{call['source']}:{call_text[:owner['start']].count(chr(10)) + 1}"
-                    actual_parents.update(test for test, found in inventory.tests.items()
-                                          if any(location == site for location, _ in found))
+                    actual_parents.update(library.tests_by_site.get(site, ()))
         if set(child["parents"]) != actual_parents:
             errors.append(f"declared parents do not match inherited test call owners: {name}")
         for parent in child["parents"]:
-            if parent not in inventory.tests:
+            if parent not in library.tests:
                 errors.append(f"parent absent from inventory: {parent}")
         for call in child["calls"]:
             key = call["source"], call["function"]

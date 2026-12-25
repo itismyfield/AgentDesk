@@ -7,6 +7,3 @@ pub(crate) mod herdr_terminate_real_tests;
 #[cfg(unix)]
 #[path = "services/session_host/herdr/launch_host_real_tests.rs"]
 mod launch_host_real;
-#[cfg(unix)]
-#[path = "services/session_host/herdr/managed_config/maintenance_tests.rs"]
-pub(crate) mod managed_config_maintenance;

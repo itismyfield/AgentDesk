@@ -12,7 +12,7 @@ extract_function() {
         printing && heredoc && /^PY$/ { heredoc=0; next }
         printing && /<<.?PY.?$/ { heredoc=1; next }
         printing && !heredoc && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "${DEPLOY_SH%/*}/lib/deploy_rollback.sh"
 }
 for fn in _binary_build_flag _binary_would_revert_o_child_store _rollback_would_revert_o_child_store _rollback_release_binary; do
     body="$(extract_function "$fn")"
@@ -74,7 +74,9 @@ PY
         fi
         : > "$TEST_ROOT/calls"
         # Execute the real common pre-stage block used by external, source and peer artifacts.
-        block="$(sed -n '/^# The binary itself reports its O ledger reader/,/^# Rebuild dashboard/{ /^# Rebuild dashboard/!p; }' "$DEPLOY_SH")"
+        grep -qx '_stage_release_dashboard' "$DEPLOY_SH"
+        block="$(sed -n '/^# The binary itself reports its O ledger reader/,/^_stage_release_dashboard$/{ /^_stage_release_dashboard$/!p; }' "$DEPLOY_SH")"
+        test -n "$block"
         if ( export SOURCE_BINARY="$REL_BINARY_BACKUP"; eval "$block"; echo artifact_stage >> "$TEST_ROOT/calls" ) > "$TEST_ROOT/stage.out" 2>&1; then rc=0; else rc=$?; fi
         if [ "$floor" != absent ] && [ "$kind" != true ]; then
             test "$rc" -ne 0

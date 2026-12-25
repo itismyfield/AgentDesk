@@ -81,10 +81,17 @@ def publish(directory: Path, comparison: Comparison, summary: str, files: dict[s
     digests = {}
     for name, data in files.items():
         target = directory / name
-        actual = target.read_bytes()
-        if actual != data:
+        digest = hashlib.sha256()
+        offset = 0
+        with target.open("rb", buffering=0) as stream:
+            while block := stream.read(16 * 1024):
+                if not data.startswith(block, offset):
+                    break
+                digest.update(block)
+                offset += len(block)
+        if block or offset != len(data):
             raise ReportError(f"{target}: artifact bytes differ from generated output")
-        digests[name] = hashlib.sha256(actual).hexdigest()
+        digests[name] = digest.hexdigest()
     manifest = {**asdict(comparison), "sha256": digests}
     (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     if destination := env.get("GITHUB_STEP_SUMMARY"):

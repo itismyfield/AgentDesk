@@ -5,32 +5,34 @@ Secrets flow only as a pipe from `agent-op read` into the credential writer's st
 Deploy, scheduled and HTTP runs share one cell input lock; a holder that died leaves its owner mark,
 and the next holder sends nothing until the instance pool lease is confirmed free.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
-from scripts.dev_instance import lease as pool_lease
+from scripts import release_source
+from scripts.dev_instance import lease as pool_lease, manifest
 from scripts.dev_instance.files import (AGY_CREDENTIAL_NAMES, AGY_PROVIDER_CREDENTIAL_NAMES, InstanceError, instance_root,
                                         safe_absolute)
-from scripts.e2e.continuous import companion, inbox
+from scripts.dev_instance.profile import validate_profile
+from scripts.e2e.continuous import channel_lock, companion, inbox, plan, runner
 from scripts.e2e.continuous.release_host import deploying
 from scripts.e2e.continuous.store import read_json, write_json
 
-from . import NOT_LIVE_BEFORE_DEADLINE
+from . import NOT_LIVE_BEFORE_DEADLINE, up_exit_reason
 
 KEYS = {"schema_version", "enabled", "state_dir", "worktree", "profile", "admission", "resources",
         "deploy_lock", "credentials"}
 # One file serves the deploy hook and the launchd tick: `runner` holds the E-66 rotation settings.
 OPTIONAL = {"runner"}
-SHA = re.compile(r"[0-9a-f]{40}")
+DEPLOYED_BINARY = ".adk/release/bin/agentdesk"
 NO_RESULT_S = 2900
 WALL_TIMEOUT_S, STOP_GRACE_S, LIVE_WAIT_S = 500, 20, 150
 
@@ -52,19 +54,39 @@ def load_config(path):
     return config
 
 
+def validate_target(config, rotation):
+    cell = plan.agy_cell(rotation)
+    if cell is None:
+        raise InstanceError("the agy deployment needs an E-66 runner cell")
+    runner.settings(rotation)
+    profile = manifest.read_json(config["profile"])
+    validate_profile(profile)
+    if (profile["name"] != cell or rotation["resource"]["parents"] != profile["channels"]
+            or profile["bots"]["antigravity"] not in rotation["resource"]["bot_set"]):
+        raise InstanceError("agy profile and runner must declare the same cell, test channel and bot")
+    if cell == "agy-acp" and not profile.get("human_user"):
+        raise InstanceError("agy-acp smoke requires a test input author")
+
+
 def enqueue(config_path, request_id, head):
     """Queue one deploy request; a missing or switched-off config queues nothing."""
     try:
         config = load_config(config_path)
-    except (OSError, ValueError, InstanceError):
-        return {"status": "REJECTED", "reason": "agy cell config unavailable or invalid"}
-    if not config["enabled"]:
-        return {"status": "DISABLED"}
+        if not config["enabled"]:
+            return {"status": "DISABLED"}
+        validate_target(config, runner.resolve_config(config_path, config))
+    except (OSError, ValueError, TypeError, channel_lock.LeaseError):
+        return {"status": "REJECTED", "reason": "agy cell config, profile or rotation unavailable or invalid"}
     return companion.submit(str(config["state_dir"]), request_id, head)
 
 
 class Busy(Exception):
     pass
+
+
+class DeployedBuildUnavailable(Exception):
+    def result(self):
+        return {"status": "SKIPPED_BUILD", "reason": str(self), "transmissions": 0}
 
 
 def pool_idle(config, base=None):
@@ -111,6 +133,8 @@ def guarded(config, action, idle=None):
             return action() if free else {"status": "DEFERRED_BUSY", "reason": "CELL_NOT_IDLE", "transmissions": 0}
     except Busy:
         return {"status": "DEFERRED_BUSY", "transmissions": 0}
+    except DeployedBuildUnavailable as skipped:
+        return skipped.result()
 
 
 def drain(config, run_request, now=None, idle=None):
@@ -139,8 +163,13 @@ def _drain(config, run_request, now, free):
     elif not free:
         return {"status": "DEFERRED_NOT_IDLE", "request_id": newest["request_id"], "transmissions": 0}
     else:
-        result = run_request(newest)
-    status = "PASS" if result.get("status") == "PASS" else f"FAIL({result.get('status')})"
+        try:
+            result = run_request(newest)
+        except DeployedBuildUnavailable as skipped:
+            result = skipped.result()
+    status = result.get("status")
+    if status not in ("PASS", "SKIPPED_BUILD"):
+        status = f"FAIL({status})"
     write_json(state / "results" / f"{newest['request_id']}.json",
                {**result, "request_id": newest["request_id"], "head": newest["deploy_sha"],
                 "verdict": status, "completed_at": now})
@@ -149,9 +178,9 @@ def _drain(config, run_request, now, free):
             "transmissions": result.get("transmissions")}
 
 
-def _execute(argv, timeout, env=None, cwd=None):
+def _execute(argv, timeout, env=None):
     result = subprocess.run([str(part) for part in argv], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                            timeout=timeout, env=env, cwd=cwd, check=False)
+                            timeout=timeout, env=env, check=False)
     if result.returncode != 0:
         raise InstanceError(f"{Path(str(argv[0])).name} {argv[1] if len(argv) > 1 else ''} failed")
     return result.stdout
@@ -159,7 +188,9 @@ def _execute(argv, timeout, env=None, cwd=None):
 
 def _pipe(source, sink, env):
     """Connect source stdout to sink stdin; this process never reads the bytes in between."""
-    producer = subprocess.Popen(source, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    path = os.pathsep.join((str(Path(env["HOME"]) / "bin"), os.environ.get("PATH") or os.defpath))
+    producer = subprocess.Popen(source, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                env={"HOME": env["HOME"], "PATH": path})
     try:
         consumer = subprocess.Popen([str(part) for part in sink], stdin=producer.stdout, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, env=env)
@@ -176,31 +207,46 @@ def instance_env(config):
     home = Path.home()
     paths = [Path(config["worktree"]) / "target/debug", Path(sys.executable).parent]
     tool_dirs = (Path("/opt/homebrew/bin"), Path("/opt/homebrew/opt/postgresql@17/bin"),
-                 home / ".local/bin", Path("/usr/local/bin"))
+                 home / ".local/bin", home / "bin", Path("/usr/local/bin"))
     paths.extend(path for path in tool_dirs if path.is_dir())
     paths.extend((Path("/usr/bin"), Path("/bin")))
-    return {"PATH": os.pathsep.join(map(str, dict.fromkeys(paths))), "HOME": str(home), "LC_ALL": "C"}
+    lease_host = {name: os.environ[name] for name in (pool_lease.HOST_ENV,) if name in os.environ}
+    return {"PATH": os.pathsep.join(map(str, dict.fromkeys(paths))), "HOME": str(home), "LC_ALL": "C", **lease_host}
+
+
+def _install_deployed(worktree, head):
+    deployed, binary = Path.home() / DEPLOYED_BINARY, worktree / "target/debug/agentdesk"
+    staged = binary.with_name("agentdesk.deployed")
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copy(deployed, staged)
+    except FileNotFoundError:
+        raise DeployedBuildUnavailable("DEPLOYED_SHA_UNVERIFIED") from None
+    proof = release_source.verified(release_source.sidecar(deployed), staged)
+    if proof is None:
+        raise DeployedBuildUnavailable("DEPLOYED_SHA_UNVERIFIED")
+    if proof["source_sha"] != head:
+        raise DeployedBuildUnavailable("DEPLOYED_SHA_MISMATCH")
+    staged.replace(binary)
 
 
 def ensure(config, head, *, execute=_execute, pipe=_pipe):
-    """Prepare the worktree, binary and a validated instance for exactly this head."""
-    if not isinstance(head, str) or not SHA.fullmatch(head):
+    """Replace the recorded instance with a freshly prepared, validated one for exactly this head."""
+    if not isinstance(head, str) or not release_source.SOURCE.fullmatch(head):
         raise InstanceError("ensure needs a full lowercase head")
     worktree, state = config["worktree"], config["state_dir"]
     script, env = worktree / "scripts/dev-instance.sh", instance_env(config)
-    # References only, never values: a changed reference set needs a freshly written instance.
-    # The profile file decides agy-headless vs agy-acp, so a changed profile also needs a new instance.
-    profile = hashlib.sha256(config["profile"].read_bytes()).hexdigest()
-    references = hashlib.sha256(json.dumps([config["credentials"], profile], sort_keys=True).encode()).hexdigest()
     current = read_json(state / "instance.json", {})
-    if current.get("head") == head and current.get("credentials") == references:
-        return current["instance_id"]
+    previous = current.get("instance_id")
+    root = previous and instance_root(Path.home() / ".adk/dev/instances", previous)
+    if root and root.exists() and not pool_idle(config):
+        raise Busy()
+    _install_deployed(worktree, head)
     execute(["git", "-C", worktree, "fetch", "origin"], 120)
     execute(["git", "-C", worktree, "checkout", "--detach", head], 60)
     if (execute(["git", "-C", worktree, "rev-parse", "HEAD"], 30).strip() != head
             or execute(["git", "-C", worktree, "status", "--porcelain"], 30).strip()):
         raise InstanceError("agy cell worktree is not the clean requested head")
-    execute(["cargo", "build", "--bin", "agentdesk"], 1800, cwd=worktree)
     instance_id = json.loads(execute([script, "prepare", worktree, "--profile", config["profile"], "--agy-login"],
                                      120, env=env))["instance_id"]
     for name in sorted(config["credentials"]):
@@ -209,10 +255,9 @@ def ensure(config, head, *, execute=_execute, pipe=_pipe):
     if json.loads(execute([script, "validate", "--instance", instance_id], 60, env=env))["status"] != "DECLARATION_VALID":
         raise InstanceError("prepared agy instance did not validate")
     stale = [item for item in current.get("stale_instances", []) if item.get("instance_id") != instance_id]
-    record = {"head": head, "instance_id": instance_id, "credentials": references}
+    record = {"head": head, "instance_id": instance_id}
     write_json(state / "instance.json", {**record, **({"stale_instances": stale} if stale else {})})
-    previous = current.get("instance_id")
-    if previous and previous != instance_id:
+    if root and root.exists():
         try:
             execute([script, "down", "--instance", previous], 120, env=env)
         except (InstanceError, subprocess.SubprocessError) as error:
@@ -234,18 +279,46 @@ def _started(record, previous):
 
 
 def up_status(output):
-    """The status of the last JSON line `up` printed, or None."""
     output.seek(0)
     for line in reversed(output.read().decode(errors="replace").splitlines()):
         try:
             value = json.loads(line)
         except ValueError:
             continue
-        return value.get("status") if isinstance(value, dict) else None
-    return None
+        if not isinstance(value, dict):
+            break
+        status, reason, code = value.get("status"), value.get("reason"), value.get("child_exit")
+        if status == "FAILED" and reason is None and type(code) is int:
+            reason = f"child_exit={code}"
+        return (status if isinstance(status, str) else None, reason if isinstance(reason, str) else None)
+    return None, None
 
 
-def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
+def _send_frame(child, frame, *, admission=False):
+    try:
+        child.stdin.write(frame)
+        child.stdin.flush()
+    except BrokenPipeError:
+        with suppress(BrokenPipeError):
+            child.stdin.close()
+        if not admission or child.poll() is None:
+            raise
+
+
+def _keep_exit_evidence(config, instance_id, status, reason):
+    log, results = Path.home() / ".adk/dev/instances" / instance_id / "logs/dcserver.stdout.log", config["state_dir"] / "results"
+    with suppress(OSError):
+        results.mkdir(mode=0o700, exist_ok=True)
+        shutil.copy(log, results / f"{instance_id}.dcserver.log")
+    return up_exit_reason(status, reason)
+
+
+def _start_failure(reason):
+    return {"status": "FAIL", "reasons": {"instance": [reason]}, "transmissions": 0}
+
+
+def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep,
+             agy_acp_restart_once=False):
     """Run `up` with the admission frame on stdin, wait for its verified run, then stop it.
 
     An `up` that exits first reports why on stdout; a busy instance pool stays a zero-input DEFERRED_BUSY.
@@ -255,27 +328,47 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
     binary = worktree / "target/debug/agentdesk"
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     frame = json.dumps(json.loads(config["admission"].read_text()), separators=(",", ":")) + "\n"
+    if agy_acp_restart_once:
+        profile = read_json(config["profile"], {})
+        agy_acp_restart_once = profile.get("name") == "agy-acp" and bool(profile.get("human_user"))
     record = Path.home() / ".adk/dev/instances" / instance_id / "runtime/instance-run.json"
     previous = read_json(record, {}).get("nonce")
     with (
         tempfile.TemporaryFile() as output,
         popen([str(worktree / "scripts/dev-instance.sh"), "up", "--instance", instance_id, "--head", head,
                "--binary-sha256", digest, "--wall-timeout", str(WALL_TIMEOUT_S), "--stop-grace", str(STOP_GRACE_S),
-               "--resources", str(config["resources"])],
+               "--resources", str(config["resources"]), *(["--agy-acp-restart-once"] if agy_acp_restart_once else [])],
               stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
               env=instance_env(config), text=True) as child,
     ):
+        requested = False
+
+        def restart(frame):
+            nonlocal requested
+            if requested:
+                raise InstanceError("restart already requested")
+            requested = True
+            _send_frame(child, json.dumps(frame, separators=(",", ":")) + "\n")
+
         try:
-            child.stdin.write(frame)
-            child.stdin.flush()
+            _send_frame(child, frame, admission=True)
             deadline = clock() + LIVE_WAIT_S
-            while not _started(record, previous):
-                if child.poll() is not None and up_status(output) == "DEFERRED_BUSY":
-                    return {"status": "DEFERRED_BUSY", "transmissions": 0}
-                if child.poll() is not None or clock() >= deadline:
-                    return {"status": "FAIL", "reasons": {"instance": [NOT_LIVE_BEFORE_DEADLINE]}, "transmissions": 0}
+            while child.poll() is None:
+                if _started(record, previous):
+                    options = {"restart": restart} if agy_acp_restart_once else {}
+                    result = scenario(instance_id, **options)
+                    if child.poll() is not None:
+                        status, reason = up_status(output)
+                        result.setdefault("reasons", {})["instance"] = [_keep_exit_evidence(config, instance_id, status, reason)]
+                        result["status"] = "FAIL"
+                    return result
+                if clock() >= deadline:
+                    return _start_failure(NOT_LIVE_BEFORE_DEADLINE)
                 sleep(1)
-            return scenario(instance_id)
+            status, reason = up_status(output)
+            if status == "DEFERRED_BUSY":
+                return {"status": "DEFERRED_BUSY", "transmissions": 0}
+            return _start_failure(_keep_exit_evidence(config, instance_id, status, reason))
         finally:
             if child.poll() is None:
                 child.terminate()

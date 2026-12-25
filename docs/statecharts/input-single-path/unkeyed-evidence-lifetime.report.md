@@ -30,4 +30,4 @@ The original can leave the queue before that mark lands: `remove_control` releas
 | Boot load | `v2.rs` `Owner::adopt` | restore then commit; records with an open native record stay |
 | Legacy migration | `v2/migration.rs` | starts empty |
 | Consumer | `v2/actor.rs` `proves_not_sent` | exact key lookup |
-| Native boot | `turn_finalizer/native_restore.rs` `owner_proves_not_sent` | settles the native record from the proof; the next commit then drops the proof |
+| Native boot | [native_restore (묶음 A 기록)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs) `owner_proves_not_sent` | settles the native record from the proof; the next commit then drops the proof |

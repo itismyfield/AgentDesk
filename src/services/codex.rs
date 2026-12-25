@@ -1,166 +1,42 @@
-mod command_streaming;
 mod effort;
 pub(crate) mod fresh_start;
-use crate::services::process::reaping::CommandReapExt;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-use effort::from_env as codex_reasoning_effort_from_env;
-mod direct_reader;
-pub use command_streaming::{CommandStreamingRequest, execute_command_streaming_observed};
-#[cfg(unix)]
-mod absence_launch;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod actual_submit_tests;
-#[cfg(unix)]
-use crate::services::codex_tui::verified_hold;
-mod process_session_launch;
-use process_session_launch::execute_streaming_local_process_codex;
-
-#[cfg(test)]
-mod c1_teardown_tests;
-#[cfg(unix)]
-mod followup_reader;
-#[cfg(test)]
-mod startup_update_tests;
-#[cfg(unix)]
-use followup_reader::send_followup_to_tmux;
 #[cfg(unix)]
 pub mod herdr_turn;
-#[cfg(unix)]
-mod launch_script;
-#[cfg(unix)]
-use launch_script::CodexTuiLaunchScript;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[path = "codex/actual_submit_tests/source_io_tests.rs"]
+pub mod source_io;
+#[cfg(test)]
+mod startup_update_tests;
 pub mod tui_session_launch;
 use tui_session_launch::launch_policy::codex_tui_option_args;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use tui_session_launch::launch_policy::isolated_herdr_path_for_test;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use tui_session_launch::prepare_codex_tui_launch_script;
-#[cfg(unix)]
-use tui_session_launch::publish_codex_tui_launch_script;
 #[cfg(unix)]
 pub use tui_session_launch::validate_herdr_fresh_argv;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use tui_session_launch::{
     CodexHerdrLaunchable,
-    first_input::{Create, Observe, Submitted, create_for_test, observe_for_test},
     launch_policy::{
         codex_tui_option_args_for_test, prepare_codex_herdr_launch_for_test,
         resolve_codex_binary_for_test,
     },
 };
-#[cfg(unix)]
-pub use tui_session_launch::{
-    CodexTuiLaunchRefused, emit_codex_tui_post_tail_handoff, successor_hooks_ready, tui_preflight,
-    verified_warm_preflight,
-};
 
 use crate::services::provider::session_prompt;
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::Value;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::Sender;
-#[cfg(unix)]
-use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::services::agent_protocol::{RuntimeHandoff, StreamMessage, is_valid_session_id};
-use crate::services::claude;
-use crate::services::claude_tui::hook_bundle::{
-    HookBundleConfig, codex_hook_config_overrides, run_codex_hook_launch_self_check_with_exec_path,
-};
+use crate::services::agent_protocol::is_valid_session_id;
+use crate::services::claude_tui::hook_bundle::{HookBundleConfig, codex_hook_config_overrides};
 use crate::services::claude_tui::hook_server::current_hook_endpoint;
-use crate::services::process::{kill_child_tree, shell_escape};
+use crate::services::process::shell_escape;
 use crate::services::provider::restart_report_env::{
     RESTART_REPORT_CHANNEL_ENV, RESTART_REPORT_PROVIDER_ENV,
 };
-use crate::services::provider::{
-    CancelToken, FollowupResult, ProviderKind, SessionProbe, cancel_requested,
-    fold_read_output_result, is_readonly_tool_policy, register_child_pid, spawn_cancel_watchdog,
-    tmux_followup_fallback_after_read_error,
-};
-use crate::services::provider_teardown::TeardownClearance;
-use crate::services::remote_stub::RemoteProfile;
-use crate::services::session_backend::{
-    insert_process_session, process_session_is_alive, process_session_probe,
-    read_output_file_until_result, read_output_file_until_result_tracked, remove_process_session,
-    send_process_session_input, terminate_process_handle,
-};
-#[cfg(unix)]
-use crate::services::{
-    provider_teardown::{report_tmux_death, teardown_tmux},
-    session_host::legacy_collapse::{tmux_live_pane_bool, tmux_present_bool},
-    tmux_diagnostics::{
-        record_tmux_exit_reason, should_recreate_session_after_followup_fifo_error,
-    },
-};
-
-const TMUX_PROMPT_B64_PREFIX: &str = "__AGENTDESK_B64__:";
-const TMUX_PROMPT_B64_CHUNK_PREFIX: &str = "__AGENTDESK_B64_CHUNK__:";
-const TMUX_PROMPT_B64_CHUNK_SIZE: usize = 700;
-pub const CODEX_BACKGROUND_TASK_NOTIFICATION_ID: &str = "codex-background-event";
-pub const CODEX_BACKGROUND_TASK_NOTIFICATION_STATUS: &str = "completed";
-
-#[cfg(unix)]
-type CodexTuiSessionTurnLock = Arc<Mutex<()>>;
-
-#[cfg(unix)]
-static CODEX_TUI_SESSION_TURN_LOCKS: LazyLock<dashmap::DashMap<String, CodexTuiSessionTurnLock>> =
-    LazyLock::new(dashmap::DashMap::new);
-
-#[cfg(unix)]
-pub(crate) fn codex_tui_session_turn_lock(tmux_session_name: &str) -> CodexTuiSessionTurnLock {
-    CODEX_TUI_SESSION_TURN_LOCKS
-        .entry(tmux_session_name.to_string())
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CodexRuntimeKind {
-    DirectTui,
-    LegacyWrapperFallback,
-    ProcessBackend,
-    // #3034: runtime-kind taxonomy variant; constructed only in tests today.
-    #[allow(dead_code)]
-    RemoteTmux,
-    DirectHeadless,
-    SimpleHeadless,
-}
-
-impl CodexRuntimeKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::DirectTui => "direct-tui",
-            Self::LegacyWrapperFallback => "legacy-wrapper-fallback",
-            Self::ProcessBackend => "process-backend",
-            Self::RemoteTmux => "remote-tmux",
-            Self::DirectHeadless => "direct-headless",
-            Self::SimpleHeadless => "simple-headless",
-        }
-    }
-
-    fn uses_codex_exec_json(self) -> bool {
-        match self {
-            Self::DirectTui | Self::RemoteTmux => false,
-            Self::LegacyWrapperFallback
-            | Self::ProcessBackend
-            | Self::DirectHeadless
-            | Self::SimpleHeadless => true,
-        }
-    }
-}
-
-fn log_codex_runtime_kind(entrypoint: &'static str, runtime_kind: CodexRuntimeKind) {
-    tracing::info!(
-        provider = "codex",
-        runtime_kind = runtime_kind.as_str(),
-        uses_codex_exec_json = runtime_kind.uses_codex_exec_json(),
-        entrypoint,
-        "codex runtime kind selected"
-    );
-}
+use crate::services::provider::{CancelToken, ProviderKind};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CodexLaunchOptions {
@@ -175,9 +51,25 @@ pub struct CodexLaunchOptions {
     pub(crate) compact_token_limit: Option<u64>,
     pub(crate) readonly_mode: bool,
     pub(crate) fast_mode_enabled: Option<bool>,
-    pub(crate) goals_enabled: Option<bool>,
     pub(crate) cwd: Option<String>,
     pub(crate) add_dirs: Vec<String>,
+}
+
+impl CodexLaunchOptions {
+    fn with_tui_settings(
+        self,
+        model: Option<&str>,
+        effort: Option<&str>,
+        compact_token_limit: Option<u64>,
+        fast_mode: Option<bool>,
+        working_dir: &str,
+    ) -> Self {
+        self.with_model(model)
+            .with_reasoning_effort(effort::resolve(effort, None).as_deref())
+            .with_compact_token_limit(compact_token_limit)
+            .with_fast_mode_enabled(fast_mode)
+            .with_cwd(Some(working_dir))
+    }
 }
 
 impl CodexLaunchOptions {
@@ -224,11 +116,6 @@ impl CodexLaunchOptions {
         self
     }
 
-    pub fn with_goals_enabled(mut self, value: Option<bool>) -> Self {
-        self.goals_enabled = value;
-        self
-    }
-
     pub fn with_cwd(mut self, value: Option<&str>) -> Self {
         self.cwd = clean_nonempty(value);
         self
@@ -251,7 +138,6 @@ fn clean_nonempty(value: Option<&str>) -> Option<String> {
 }
 
 /// Public so onboarding/health-check can use the exact same resolution contract.
-#[allow(dead_code)]
 pub fn resolve_codex_path() -> Option<String> {
     crate::services::platform::resolve_provider_binary("codex").resolved_path
 }
@@ -343,59 +229,6 @@ fn append_feature_override_args(args: &mut Vec<String>, feature: &str, enabled: 
     args.push(feature.to_string());
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_codex_wrapper_tmux_script(
-    env_lines: &str,
-    exe: &str,
-    output_path: &str,
-    input_fifo_path: &str,
-    prompt_path: &str,
-    working_dir: &str,
-    codex_bin: &str,
-    model: Option<&str>,
-    session_id: Option<&str>,
-    developer_instructions: Option<&str>,
-    compact_token_limit: Option<u64>,
-    fast_mode_enabled: Option<bool>,
-    effort: Option<&str>,
-    goals_enabled: Option<bool>,
-) -> String {
-    let reasoning_effort = effort::resolve(effort, None);
-    let wrapper_args = build_codex_wrapper_cli_args(
-        &CodexLaunchOptions::new("")
-            .with_resume_session_id(session_id)
-            .with_developer_instructions(developer_instructions)
-            .with_model(model)
-            .with_reasoning_effort(reasoning_effort.as_deref())
-            .with_compact_token_limit(compact_token_limit)
-            .with_readonly_mode(false)
-            .with_fast_mode_enabled(fast_mode_enabled)
-            .with_goals_enabled(goals_enabled)
-            .with_cwd(Some(working_dir)),
-        codex_bin,
-    )
-    .into_iter()
-    .map(|arg| format!(" \\\n  {}", shell_escape(&arg)))
-    .collect::<String>();
-    format!(
-        "#!/bin/bash\n\
-        {env}\
-        exec {exe} codex-tmux-wrapper \\\n  \
-        --output-file {output} \\\n  \
-        --input-fifo {input_fifo} \\\n  \
-        --prompt-file {prompt} \\\n  \
-        --cwd {wd} \\\n  \
-        --input-mode fifo{wrapper_args}\n",
-        env = env_lines,
-        exe = shell_escape(exe),
-        output = shell_escape(output_path),
-        input_fifo = shell_escape(input_fifo_path),
-        prompt = shell_escape(prompt_path),
-        wd = shell_escape(working_dir),
-        wrapper_args = wrapper_args,
-    )
-}
-
 fn append_codex_config_overrides(
     args: &mut Vec<String>,
     overrides: impl IntoIterator<Item = String>,
@@ -452,7 +285,6 @@ fn append_codex_common_launch_args(args: &mut Vec<String>, options: &CodexLaunch
         args.push(model.to_string());
     }
     append_feature_override_args(args, "fast_mode", options.fast_mode_enabled);
-    append_feature_override_args(args, "goals", options.goals_enabled);
     if let Some(cwd) = options.cwd.as_deref() {
         args.push("-C".to_string());
         args.push(cwd.to_string());
@@ -469,27 +301,6 @@ fn append_codex_sandbox_args(args: &mut Vec<String>, readonly_mode: bool) {
     } else {
         args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
     }
-}
-
-// #3034: exercised only by the codex arg-builder unit tests below.
-#[allow(dead_code)]
-fn base_tui_args(
-    resume_session_id: Option<&str>,
-    prompt: &str,
-    model: Option<&str>,
-    model_reasoning_effort: Option<&str>,
-    readonly_mode: bool,
-    fast_mode_enabled: Option<bool>,
-    goals_enabled: Option<bool>,
-) -> Vec<String> {
-    let options = CodexLaunchOptions::new(prompt)
-        .with_resume_session_id(resume_session_id)
-        .with_model(model)
-        .with_reasoning_effort(model_reasoning_effort)
-        .with_readonly_mode(readonly_mode)
-        .with_fast_mode_enabled(fast_mode_enabled)
-        .with_goals_enabled(goals_enabled);
-    build_codex_tui_args(&options)
 }
 
 pub fn build_codex_tui_args(options: &CodexLaunchOptions) -> Vec<String> {
@@ -512,112 +323,6 @@ pub fn build_codex_exec_args(options: &CodexLaunchOptions) -> Vec<String> {
     args
 }
 
-fn build_codex_wrapper_cli_args(options: &CodexLaunchOptions, codex_bin: &str) -> Vec<String> {
-    session_prompt::codex_options(options);
-    let mut args = vec!["--codex-bin".to_string(), codex_bin.to_string()];
-    if let Some(model) = options.model.as_deref() {
-        args.push("--codex-model".to_string());
-        args.push(model.to_string());
-    }
-    if let Some(effort) = options.reasoning_effort.as_deref() {
-        args.push("--reasoning-effort".to_string());
-        args.push(effort.to_string());
-    }
-    if let Some(instructions) = options.developer_instructions.as_deref() {
-        args.push("--developer-instructions".to_string());
-        args.push(instructions.to_string());
-    }
-    if let Some(session_id) = options.resume_session_id.as_deref() {
-        args.push("--resume-session-id".to_string());
-        args.push(session_id.to_string());
-    }
-    if let Some(limit) = options.compact_token_limit.filter(|limit| *limit > 0) {
-        args.push("--compact-token-limit".to_string());
-        args.push(limit.to_string());
-    }
-    for add_dir in &options.add_dirs {
-        args.push("--add-dir".to_string());
-        args.push(add_dir.to_string());
-    }
-    if let Some(enabled) = options.fast_mode_enabled {
-        args.push("--fast-mode-state".to_string());
-        args.push(if enabled {
-            "enabled".to_string()
-        } else {
-            "disabled".to_string()
-        });
-    }
-    if let Some(enabled) = options.goals_enabled {
-        args.push("--goals-state".to_string());
-        args.push(if enabled {
-            "enabled".to_string()
-        } else {
-            "disabled".to_string()
-        });
-    }
-    args
-}
-
-fn direct_tui_material_fallback_reason(options: &CodexLaunchOptions) -> Option<&'static str> {
-    let _ = options;
-    // The direct TUI renderer intentionally maps every current AgentDesk Codex
-    // launch option to Codex-native flags/env before tmux is started. Keep this
-    // guard as the single fallback decision point when a future option cannot
-    // be represented safely in direct TUI mode.
-    None
-}
-
-fn register_codex_tui_idle_relay_binding(
-    tmux_session_name: &str,
-    tail_result: &crate::services::codex_tui::rollout_tail::CodexTuiTailResult,
-) -> bool {
-    crate::services::codex_tui::session::install_launched_codex_tui_runtime_binding(
-        tmux_session_name,
-        None,
-        codex_tui_idle_relay_binding(tmux_session_name, tail_result),
-    )
-}
-
-fn codex_tui_idle_relay_binding(
-    tmux_session_name: &str,
-    tail_result: &crate::services::codex_tui::rollout_tail::CodexTuiTailResult,
-) -> crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-    let relay_output_path =
-        crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
-    let relay_last_offset = std::fs::metadata(&relay_output_path)
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
-    crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-        runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
-        output_path: tail_result.rollout_path.display().to_string(),
-        relay_output_path: Some(relay_output_path),
-        input_fifo_path: None,
-        session_id: tail_result.session_id.clone(),
-        last_offset: tail_result.final_offset,
-        relay_last_offset: Some(relay_last_offset),
-    }
-}
-
-fn render_codex_tui_tmux_script(env_lines: &str, codex_bin: &str, args: &[String]) -> String {
-    let rendered_args = args
-        .iter()
-        .map(|arg| shell_escape(arg))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let arg_suffix = if rendered_args.is_empty() {
-        String::new()
-    } else {
-        format!(" {rendered_args}")
-    };
-    format!(
-        "#!/bin/bash\n\
-        {env}\
-        exec {codex_bin}{arg_suffix}\n",
-        env = env_lines,
-        codex_bin = shell_escape(codex_bin),
-    )
-}
-
 #[cfg(unix)]
 fn current_agentdesk_exe_for_hook_bundle() -> String {
     std::env::current_exe()
@@ -630,8 +335,6 @@ fn current_agentdesk_exe_for_hook_bundle() -> String {
 fn prepare_codex_tui_hook_overrides(
     tmux_session_name: &str,
     session_id: Option<&str>,
-    codex_bin: &str,
-    exec_path: Option<&str>,
 ) -> Vec<String> {
     let Some(endpoint) = current_hook_endpoint() else {
         tracing::debug!(
@@ -640,15 +343,6 @@ fn prepare_codex_tui_hook_overrides(
         );
         return Vec::new();
     };
-
-    // Issue #2210: re-run the hook trust hash self-check against the binary
-    // actually selected for this session. The startup-time check in
-    // `server/mod.rs` only sees `resolve_codex_path()`; per-agent registry
-    // channels / env overrides can resolve to a different binary here. The
-    // launch-time check is deduped by (canonical_path, version-or-mtime) so
-    // an in-place upgrade is still observed, and probes run with the same
-    // PATH augmentation the launch will use so npm-shim installs probe ok.
-    let _ = run_codex_hook_launch_self_check_with_exec_path(codex_bin, exec_path);
 
     let hook_session_id = session_id
         .map(str::trim)
@@ -668,294 +362,93 @@ fn prepare_codex_tui_hook_overrides(
     codex_hook_config_overrides(&config)
 }
 
-fn should_reuse_existing_provider_session(
-    existing_session_usable: bool,
-    force_fresh_provider_session: bool,
-) -> bool {
-    existing_session_usable && !force_fresh_provider_session
-}
+#[cfg(test)]
+mod simple_timeout_2387_tests {
+    use super::CancelToken;
+    use std::time::Duration;
 
-fn should_preserve_live_reused_provider_session(
-    resume_session_id: Option<&str>,
-    has_live_pane: bool,
-    force_fresh_provider_session: bool,
-) -> bool {
-    resume_session_id
-        .map(str::trim)
-        .is_some_and(|value| !value.is_empty())
-        && has_live_pane
-        && !force_fresh_provider_session
-}
+    fn execute_command_simple_with_timeout_worker<F>(
+        timeout: Duration,
+        label: &str,
+        provider_name: &'static str,
+        run_worker: F,
+    ) -> Result<String, String>
+    where
+        F: FnOnce(std::sync::Arc<CancelToken>) -> Result<String, String> + Send + 'static,
+    {
+        let label_owned = label.to_string();
+        let cancel_token = std::sync::Arc::new(CancelToken::new());
+        let cancel_for_worker = std::sync::Arc::clone(&cancel_token);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = run_worker(std::sync::Arc::clone(&cancel_for_worker));
+            cancel_for_worker.clear_child_pid();
+            let _ = tx.send(result);
+        });
 
-/// Input transport a live Codex tmux wrapper was launched with, inferred from
-/// its launch `.sh` marker. `Unknown` covers a missing/unreadable marker (e.g.
-/// a dcserver restart that lost /tmp), which is distinct from an explicit
-/// legacy `Pipe` marker — the two must be treated differently when deciding
-/// whether to preserve a live pane.
-#[cfg(unix)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CodexWrapperInputMode {
-    Fifo,
-    Pipe,
-    Unknown,
-}
-
-#[cfg(unix)]
-fn codex_wrapper_script_input_mode(script: &str) -> CodexWrapperInputMode {
-    let mentions = |needle: &str| {
-        script
-            .lines()
-            .any(|line| line.trim() == format!("{needle} \\") || line.trim() == needle)
-    };
-    if mentions("--input-mode fifo") {
-        CodexWrapperInputMode::Fifo
-    } else if mentions("--input-mode pipe") {
-        CodexWrapperInputMode::Pipe
-    } else {
-        CodexWrapperInputMode::Unknown
-    }
-}
-
-#[cfg(unix)]
-fn codex_tmux_wrapper_session_input_mode(tmux_session_name: &str) -> CodexWrapperInputMode {
-    let Some(script_path) =
-        crate::services::tmux_common::resolve_session_temp_path(tmux_session_name, "sh")
-    else {
-        return CodexWrapperInputMode::Unknown;
-    };
-    std::fs::read_to_string(script_path)
-        .map(|script| codex_wrapper_script_input_mode(&script))
-        .unwrap_or(CodexWrapperInputMode::Unknown)
-}
-
-#[cfg(unix)]
-fn codex_fifo_wrapper_session_usable(
-    has_live_pane: bool,
-    has_output_path: bool,
-    input_mode: CodexWrapperInputMode,
-    has_input_fifo_path: bool,
-) -> bool {
-    // A reused FIFO wrapper needs the live pane / output transport, an explicit
-    // FIFO input mode this build can drive, and a resolvable input FIFO, because
-    // the follow-up path now writes the base64 sentinel line directly into that
-    // FIFO (issue #3001). Without the FIFO file there is nothing to write to, so
-    // the session is not reusable.
-    has_live_pane
-        && has_output_path
-        && input_mode == CodexWrapperInputMode::Fifo
-        && has_input_fifo_path
-}
-
-/// Whether a live, resume-eligible Codex pane should be preserved (not killed)
-/// when its I/O files are unavailable. Preserve FIFO-mode panes this build can
-/// drive and Unknown panes (missing marker after restart), but NOT an explicit
-/// legacy pipe-mode pane — that one cannot be driven here and must be recreated
-/// (which resumes the conversation via session id) instead of stranding.
-#[cfg(unix)]
-fn codex_input_mode_allows_live_session_preservation(input_mode: CodexWrapperInputMode) -> bool {
-    !matches!(input_mode, CodexWrapperInputMode::Pipe)
-}
-
-#[cfg(unix)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CodexTmuxTerminationReason {
-    reason_code: &'static str,
-    reason_text: &'static str,
-}
-
-#[cfg(unix)]
-fn codex_tui_existing_session_termination_reason(
-    force_fresh_provider_session: bool,
-    has_live_pane: bool,
-) -> CodexTmuxTerminationReason {
-    if force_fresh_provider_session {
-        CodexTmuxTerminationReason {
-            reason_code: "fresh_provider_session_requested",
-            reason_text: "codex tui fresh provider session requested",
-        }
-    } else if has_live_pane {
-        CodexTmuxTerminationReason {
-            reason_code: "session_restart_before_direct_launch",
-            reason_text: "codex tui local session restart before direct launch",
-        }
-    } else {
-        CodexTmuxTerminationReason {
-            reason_code: "stale_session_recreate",
-            reason_text: "stale codex tui local session cleanup before recreate",
-        }
-    }
-}
-
-#[cfg(unix)]
-fn codex_wrapper_existing_session_termination_reason(
-    force_fresh_provider_session: bool,
-) -> CodexTmuxTerminationReason {
-    if force_fresh_provider_session {
-        CodexTmuxTerminationReason {
-            reason_code: "fresh_provider_session_requested",
-            reason_text: "codex fresh provider session requested",
-        }
-    } else {
-        CodexTmuxTerminationReason {
-            reason_code: "stale_session_recreate",
-            reason_text: "stale local session cleanup before recreate",
-        }
-    }
-}
-
-#[cfg(unix)]
-fn record_codex_tmux_termination(
-    tmux_session_name: &str,
-    killer_component: &str,
-    reason_code: &str,
-    reason_text: &str,
-    last_offset: Option<u64>,
-) {
-    crate::services::termination_audit::record_termination_for_tmux(
-        tmux_session_name,
-        None,
-        killer_component,
-        reason_code,
-        Some(reason_text),
-        last_offset,
-    );
-}
-
-#[cfg(unix)]
-use crate::services::tmux_common::{tmux_owner_path, write_tmux_owner_marker};
-
-/// Execute a one-shot Codex CLI invocation with a hard timeout.
-///
-/// On timeout this mirrors `provider_exec::execute_simple_with_timeout`:
-/// the shared [`CancelToken`] is tripped (also triggering tmux cleanup),
-/// then `kill_pid_tree` is called on the registered child PID so the
-/// Codex CLI and its descendants receive SIGTERM (process group first,
-/// PID fallback), followed by SIGKILL after a short grace window. The
-/// Codex spawn is now placed in its own process group via
-/// `configure_child_process_group`, so the SIGTERM/SIGKILL reach
-/// grand-descendants too. Without this the orphaned Codex CLI would
-/// keep holding its working directory and rollout state long after the
-/// caller has moved on (issue #2249).
-///
-/// PID-reuse safety: before signalling we re-check the channel for a
-/// late natural completion (worker finished after `recv_timeout` returned
-/// but before we got here). On a hit we skip the kill entirely so we
-/// never SIGKILL a numeric PID that may already have been reaped and
-/// reused by the OS. We also clear `child_pid` from the CancelToken when
-/// the worker completes naturally, so any later cancel cannot fire a
-/// stale PID. Thread cleanup is bounded: we only `join()` the worker
-/// after observing it sent its result (or after the kill drained it),
-/// never on an indefinitely blocked thread.
-// #3034: retained for the #2387 timeout-drain regression test below.
-#[allow(dead_code)]
-fn execute_command_simple_with_timeout_worker<F>(
-    timeout: Duration,
-    label: &str,
-    provider_name: &'static str,
-    run_worker: F,
-) -> Result<String, String>
-where
-    F: FnOnce(std::sync::Arc<CancelToken>) -> Result<String, String> + Send + 'static,
-{
-    let label_owned = label.to_string();
-    let cancel_token = std::sync::Arc::new(CancelToken::new());
-    let cancel_for_worker = std::sync::Arc::clone(&cancel_token);
-    let (tx, rx) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        let result = run_worker(std::sync::Arc::clone(&cancel_for_worker));
-        // Clear the registered child PID *before* sending the result.
-        // The Child has already been reaped by wait_with_output() inside
-        // execute_command_simple_cancellable, so the kernel may recycle
-        // this PID at any moment. Clearing here prevents a late timeout
-        // path (timer raced ahead of recv on a different timeline) from
-        // signalling a reused, unrelated PID.
-        cancel_for_worker.clear_child_pid();
-        let _ = tx.send(result);
-    });
-
-    match rx.recv_timeout(timeout) {
-        Ok(result) => {
-            // Worker already finished and cleared child_pid; safe to join.
-            let _ = worker.join();
-            result
-        }
-        Err(_) => {
-            // Re-check the channel: the worker may have sent its result in
-            // the tiny window between recv_timeout returning Err and us
-            // getting here. If so, take the natural completion and skip
-            // the kill — child_pid was cleared by the worker, but the OS
-            // could already have reused the numeric PID, so signalling it
-            // would be a stray SIGKILL to an unrelated process.
-            if let Ok(result) = rx.try_recv() {
-                tracing::debug!(
-                    provider = provider_name,
-                    stage = %label_owned,
-                    "execute_command_simple_with_timeout completed in race with timeout; skipping kill"
-                );
+        match rx.recv_timeout(timeout) {
+            Ok(result) => {
                 let _ = worker.join();
-                return result;
+                result
             }
-
-            tracing::warn!(
-                provider = provider_name,
-                stage = %label_owned,
-                timeout_secs = timeout.as_secs(),
-                "execute_command_simple_with_timeout timed out; cancelling and killing child"
-            );
-            cancel_token.cancel_with_tmux_cleanup();
-            // request_cleanup owns signal delivery and leaves the PID visible
-            // until the worker clears it, preserving the timeout drain meaning.
-            let child_pid = cancel_token.child_pid_value();
-            let child_pid_was_none = child_pid.is_none();
-            if let Some(pid) = child_pid {
-                tracing::warn!(
-                    provider = provider_name,
-                    stage = %label_owned,
-                    child_pid = pid,
-                    "execute_command_simple_with_timeout cleanup signal dispatched for child process group"
-                );
-            } else {
-                tracing::warn!(
-                    provider = provider_name,
-                    stage = %label_owned,
-                    "execute_command_simple_with_timeout had no registered child PID at cancel time"
-                );
-            }
-            // Bounded drain: wait up to 3s for the worker to observe the
-            // kill, drop its sender, and let the channel close. Only
-            // join() if we actually saw the worker hand back a result;
-            // otherwise drop the JoinHandle and let the OS reap the
-            // thread when this process exits, rather than blocking the
-            // caller forever on a stuck wait_with_output.
-            if let Ok(result) = rx.recv_timeout(Duration::from_secs(3)) {
-                let _ = worker.join();
-                if child_pid_was_none {
+            Err(_) => {
+                if let Ok(result) = rx.try_recv() {
                     tracing::debug!(
                         provider = provider_name,
                         stage = %label_owned,
-                        "execute_command_simple_with_timeout drained natural result after no child PID snapshot"
+                        "execute_command_simple_with_timeout completed in race with timeout; skipping kill"
                     );
+                    let _ = worker.join();
                     return result;
                 }
-            } else {
+
                 tracing::warn!(
                     provider = provider_name,
                     stage = %label_owned,
-                    "execute_command_simple_with_timeout worker did not drain within 3s; abandoning join"
+                    timeout_secs = timeout.as_secs(),
+                    "execute_command_simple_with_timeout timed out; cancelling and killing child"
                 );
+                cancel_token.cancel_with_tmux_cleanup();
+                let child_pid = cancel_token.child_pid_value();
+                let child_pid_was_none = child_pid.is_none();
+                if let Some(pid) = child_pid {
+                    tracing::warn!(
+                        provider = provider_name,
+                        stage = %label_owned,
+                        child_pid = pid,
+                        "execute_command_simple_with_timeout cleanup signal dispatched for child process group"
+                    );
+                } else {
+                    tracing::warn!(
+                        provider = provider_name,
+                        stage = %label_owned,
+                        "execute_command_simple_with_timeout had no registered child PID at cancel time"
+                    );
+                }
+                if let Ok(result) = rx.recv_timeout(Duration::from_secs(3)) {
+                    let _ = worker.join();
+                    if child_pid_was_none {
+                        tracing::debug!(
+                            provider = provider_name,
+                            stage = %label_owned,
+                            "execute_command_simple_with_timeout drained natural result after no child PID snapshot"
+                        );
+                        return result;
+                    }
+                } else {
+                    tracing::warn!(
+                        provider = provider_name,
+                        stage = %label_owned,
+                        "execute_command_simple_with_timeout worker did not drain within 3s; abandoning join"
+                    );
+                }
+                Err(format!(
+                    "{label_owned} timeout after {}s",
+                    timeout.as_secs()
+                ))
             }
-            Err(format!(
-                "{label_owned} timeout after {}s",
-                timeout.as_secs()
-            ))
         }
     }
-}
-
-#[cfg(test)]
-mod simple_timeout_2387_tests {
-    use super::execute_command_simple_with_timeout_worker;
-    use std::time::Duration;
 
     #[test]
     fn timeout_drain_prefers_late_result_when_child_pid_snapshot_is_none() {
@@ -978,16 +471,18 @@ pub fn execute_command_simple_cancellable(
     prompt: &str,
     cancel_token_arc: Option<std::sync::Arc<CancelToken>>,
 ) -> Result<String, String> {
-    let cancel_token = cancel_token_arc.as_deref();
     let session_selection =
         crate::services::provider_hosting::resolve_provider_session_selection_with_capability(
             &ProviderKind::Codex,
             false,
         );
     session_selection.log_start("codex.execute_command_simple");
-    log_codex_runtime_kind(
-        "codex.execute_command_simple",
-        CodexRuntimeKind::SimpleHeadless,
+    tracing::info!(
+        provider = "codex",
+        runtime_kind = "simple-headless",
+        uses_codex_exec_json = true,
+        entrypoint = "codex.execute_command_simple",
+        "codex runtime kind selected"
     );
 
     let resolution = resolve_codex_binary();
@@ -1007,35 +502,19 @@ pub fn execute_command_simple_cancellable(
     crate::services::platform::apply_binary_resolution(&mut command, &resolution);
     // Own a process group so cancellation also terminates wrappers and grandchildren.
     crate::services::process::configure_child_process_group(&mut command);
-    let mut child = command
+    command
         .args(&args)
         .current_dir(working_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to start Codex: {}", e))?;
-
-    let child_pid = child.id();
-    register_child_pid(cancel_token, child_pid);
-    if cancel_requested(cancel_token) {
-        kill_child_tree(&mut child);
-        return Err("Codex request cancelled".to_string());
-    }
-
-    // `wait_with_output` blocks this thread, so a watcher kills the child tree when a cancel arrives mid-flight.
-    let cancel_watcher =
-        crate::services::process::spawn_simple_cancel_watcher(cancel_token_arc.clone(), child_pid);
-
-    let output_result = child.wait_with_output();
-    cancel_watcher.disarm();
-    let was_cancelled = cancel_requested(cancel_token);
-    let output = output_result.map_err(|e| format!("Failed to read Codex output: {}", e))?;
-
-    if was_cancelled {
-        return Err("Codex request cancelled".to_string());
-    }
-
+        .stderr(Stdio::piped());
+    let output = crate::services::process::run_simple_cancellable_command(
+        command,
+        cancel_token_arc,
+        None,
+        "Codex",
+        "Failed to read Codex output",
+    )?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
@@ -1084,53 +563,6 @@ pub fn execute_command_simple_cancellable(
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[allow(clippy::too_many_arguments)]
-pub fn execute_command_streaming(
-    prompt: &str,
-    session_id: Option<&str>,
-    working_dir: &str,
-    sender: Sender<StreamMessage>,
-    system_prompt: Option<&str>,
-    allowed_tools: Option<&[String]>,
-    cancel_token: Option<std::sync::Arc<CancelToken>>,
-    // Always `None` in production; clear-ticket tests use its refusal as a launch-free dispatch.
-    remote_profile: Option<&RemoteProfile>,
-    tmux_session_name: Option<&str>,
-    teardown: Option<&TeardownClearance>,
-    report_channel_id: Option<u64>,
-    report_provider: Option<ProviderKind>,
-    model: Option<&str>,
-    fast_mode_enabled: Option<bool>,
-    goals_enabled: Option<bool>,
-    compact_token_limit: Option<u64>,
-    force_fresh_provider_session: bool,
-) -> Result<(), String> {
-    execute_command_streaming_observed(
-        CommandStreamingRequest {
-            prompt,
-            session_id,
-            working_dir,
-            sender,
-            system_prompt,
-            allowed_tools,
-            cancel_token,
-            remote_profile,
-            tmux_session_name,
-            teardown,
-            report_channel_id,
-            report_provider,
-            model,
-            fast_mode_enabled,
-            effort: None,
-            goals_enabled,
-            compact_token_limit,
-            force_fresh_provider_session,
-        },
-        None,
-    )
-}
-
 pub fn compose_codex_developer_instructions(
     system_prompt: Option<&str>,
     _allowed_tools: Option<&[String]>,
@@ -1145,895 +577,6 @@ pub fn compose_codex_developer_instructions(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn execute_streaming_direct(
-    prompt: &str,
-    session_id: Option<&str>,
-    model: Option<&str>,
-    fast_mode_enabled: Option<bool>,
-    effort: Option<&str>,
-    goals_enabled: Option<bool>,
-    working_dir: &str,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<std::sync::Arc<CancelToken>>,
-    report_channel_id: Option<u64>,
-    report_provider: Option<ProviderKind>,
-    developer_instructions: Option<&str>,
-    readonly_mode: bool,
-    compact_token_limit: Option<u64>,
-) -> Result<(), String> {
-    let tap =
-        crate::services::discord::replay_policy::live::RawTap::for_codex(cancel_token.as_deref());
-    let resolution = resolve_codex_binary();
-    let codex_bin = resolution
-        .resolved_path
-        .clone()
-        .ok_or_else(|| "Codex CLI not found".to_string())?;
-    let args = build_codex_exec_args(
-        &CodexLaunchOptions::new(prompt)
-            .with_resume_session_id(session_id)
-            .with_developer_instructions(developer_instructions)
-            .with_model(model)
-            .with_reasoning_effort(effort::resolve(effort, Some("high")).as_deref())
-            .with_compact_token_limit(compact_token_limit)
-            .with_readonly_mode(readonly_mode)
-            .with_fast_mode_enabled(fast_mode_enabled)
-            .with_goals_enabled(goals_enabled)
-            .with_cwd(Some(working_dir)),
-    );
-
-    let mut command = Command::new(&codex_bin);
-    crate::services::platform::apply_binary_resolution(&mut command, &resolution);
-    command
-        .args(&args)
-        .current_dir(working_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(channel_id) = report_channel_id {
-        command.env(RESTART_REPORT_CHANNEL_ENV, channel_id.to_string());
-    }
-    if let Some(provider) = report_provider {
-        command.env(RESTART_REPORT_PROVIDER_ENV, provider.as_str());
-    }
-    let overlay = crate::services::discord::org_schema::spawn_auth_overlay(
-        ProviderKind::Codex,
-        report_channel_id,
-    )?;
-    crate::services::provider_auth_profile::apply_overlay_to_command(&mut command, &overlay)?;
-    crate::services::process::configure_child_process_group(&mut command);
-
-    let mut child = command
-        .spawn_reaping()
-        .map_err(|e| format!("Failed to start Codex: {}", e))?;
-
-    register_child_pid(cancel_token.as_deref(), child.id());
-    child.track_cancel_token(cancel_token.as_ref());
-    let _cancel_watchdog = spawn_cancel_watchdog(cancel_token.clone(), "codex-direct-stream");
-    if cancel_requested(cancel_token.as_deref()) {
-        kill_child_tree(&mut child);
-        let _ = child.wait();
-        return Ok(());
-    }
-
-    direct_reader::read(child, sender, session_id, tap, |child| {
-        if cancel_requested(cancel_token.as_deref()) {
-            kill_child_tree(child);
-            true
-        } else {
-            false
-        }
-    })
-}
-
-/// Tear down an existing tmux session before relaunching Codex Direct TUI,
-/// recording its termination and exit reason. Missing sessions are a no-op.
-#[cfg(unix)]
-fn cleanup_existing_codex_tui_session(
-    tmux_session_name: &str,
-    force_fresh_provider_session: bool,
-    has_live_pane: bool,
-    warm_fallback_reason: Option<
-        crate::services::codex_tui::warm_followup::CodexWarmFallbackReason,
-    >,
-    pane_already_stopped: bool,
-) {
-    let legacy_reason;
-    let (reason_code, reason_text) = if let Some(reason) = warm_fallback_reason {
-        (reason.reason_code(), reason.reason_text())
-    } else {
-        legacy_reason = codex_tui_existing_session_termination_reason(
-            force_fresh_provider_session,
-            has_live_pane,
-        );
-        (legacy_reason.reason_code, legacy_reason.reason_text)
-    };
-    record_codex_tmux_termination(
-        tmux_session_name,
-        "codex_tui_provider",
-        reason_code,
-        reason_text,
-        None,
-    );
-    record_tmux_exit_reason(tmux_session_name, reason_text);
-    if !pane_already_stopped {
-        crate::services::session_host::TmuxHost.kill(tmux_session_name, reason_text);
-    }
-}
-
-/// Wire the cancel token to the freshly created tmux session: record the
-/// session name and (best-effort) the pane PID so a later /stop can target it.
-#[cfg(unix)]
-pub(crate) fn wire_cancel_token_to_tmux_session(
-    cancel_token: Option<&std::sync::Arc<CancelToken>>,
-    tmux_session_name: &str,
-) {
-    if let Some(token) = cancel_token {
-        token.bind_unmanaged_session_name(tmux_session_name);
-        if let Some(pid) = crate::services::platform::tmux::pane_pid(tmux_session_name) {
-            token.store_child_pid(pid);
-        }
-    }
-}
-
-#[cfg(unix)]
-#[allow(clippy::too_many_arguments)]
-fn execute_streaming_local_tui_tmux(
-    prompt: &str,
-    session_id: Option<&str>,
-    model: Option<&str>,
-    fast_mode_enabled: Option<bool>,
-    effort: Option<&str>,
-    goals_enabled: Option<bool>,
-    working_dir: &str,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<std::sync::Arc<CancelToken>>,
-    tmux_session_name: &str,
-    teardown: Option<&TeardownClearance>,
-    report_channel_id: Option<u64>,
-    report_provider: Option<ProviderKind>,
-    developer_instructions: Option<&str>,
-    readonly_mode: bool,
-    compact_token_limit: Option<u64>,
-    force_fresh_provider_session: bool,
-) -> Result<(), String> {
-    absence_launch::execute_observed(
-        absence_launch::LocalTuiTurn {
-            prompt,
-            session_id,
-            model,
-            fast_mode_enabled,
-            effort,
-            goals_enabled,
-            working_dir,
-            sender,
-            cancel_token,
-            tmux_session_name,
-            teardown,
-            report_channel_id,
-            report_provider,
-            developer_instructions,
-            readonly_mode,
-            compact_token_limit,
-            force_fresh_provider_session,
-        },
-        None,
-    )
-}
-
-#[cfg(unix)]
-fn remove_failed_tui_launch_files(owner: &str, script: &str) {
-    let _ = std::fs::remove_file(owner);
-    let _ = std::fs::remove_file(script);
-}
-
-/// Resolve the rollout-tail result for the Codex Direct TUI launch.
-///
-/// - `Ok(Some(result))` — tail succeeded; proceed to post-tail emission.
-/// - `Ok(None)` — tail failed but a cancel was observed first; the caller
-///   must suppress the Err and return `Ok(())` (the bridge's cancel arm owns
-///   finalisation and tmux teardown).
-/// - `Err(error)` — genuine tail failure; the tmux session has been killed to
-///   avoid a leak and the error propagates.
-#[cfg(unix)]
-fn resolve_codex_tui_tail_result(
-    tail_result: Result<crate::services::codex_tui::rollout_tail::CodexTuiTailResult, String>,
-    cancel_token_for_post_tail: Option<&std::sync::Arc<CancelToken>>,
-    tmux_session_name: &str,
-) -> Result<Option<crate::services::codex_tui::rollout_tail::CodexTuiTailResult>, String> {
-    let cancel_observed =
-        || crate::services::provider::cancel_requested(cancel_token_for_post_tail.map(|t| &**t));
-
-    match tail_result {
-        Ok(result) => Ok(Some(result)),
-        Err(error) => {
-            // #2172 cancel boundary: a user /stop that arrives before the
-            // rollout file is discovered surfaces as an Err from the
-            // wait_for_* helpers ("cancelled waiting for Codex rollout
-            // transcript").
-            //
-            // Two consequences must be suppressed:
-            //   (a) Killing the tmux session here contradicts the
-            //       PreserveSession default for /stop — the pane
-            //       teardown is owned by stop_active_turn's
-            //       TmuxCleanupPolicy.
-            //   (b) Returning Err is converted into
-            //       `StreamMessage::Error` by the streaming-launch
-            //       caller (router/message_handler.rs spawn_blocking
-            //       wrapper) and would reach the bridge as a transport
-            //       error instead of a cancelled turn — letting the
-            //       bridge run its error-finalisation path on a
-            //       cancelled turn.
-            //
-            // Return Ok(None) with no StreamMessage emitted: the producer
-            // is silent post-cancel and the bridge's cancel arm drives
-            // finalisation.
-            if cancel_observed() {
-                tracing::info!(
-                    tmux_session = tmux_session_name,
-                    error = %error,
-                    "Codex rollout tail cancelled before transcript; suppressing tail Err and deferring tmux cleanup to cancel path"
-                );
-                return Ok(None);
-            }
-            if verified_hold::existing_incarnation(tmux_session_name) {
-                if crate::services::codex_tui::is_startup_dialog_error(&error) {
-                    return Err(error);
-                }
-                verified_hold::wait_for_cancel(tmux_session_name, cancel_token_for_post_tail)?;
-                return Ok(None);
-            }
-            // #2182 follow-up: rollout wait / tail failures used to leak the
-            // tmux session because `?` propagated Err without cleaning the
-            // launched session. Kill it explicitly so the worktree doesn't
-            // accumulate dangling Codex TUIs.
-            tracing::warn!(
-                tmux_session = tmux_session_name,
-                error = %error,
-                "Codex rollout tail failed; killing tmux session to avoid leak"
-            );
-            record_codex_tmux_termination(
-                tmux_session_name,
-                "codex_tui_provider",
-                "rollout_tail_failed",
-                &format!("codex rollout tail failed: {error}"),
-                None,
-            );
-            record_tmux_exit_reason(tmux_session_name, &format!("rollout tail failed: {error}"));
-            crate::services::session_host::TmuxHost
-                .kill(tmux_session_name, "codex rollout tail failed");
-            Err(error)
-        }
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    /// Runs once between a ready composer and the RuntimeReady recheck.
-    pub static AFTER_READINESS_WAIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(unix)]
-#[allow(clippy::too_many_arguments)]
-fn execute_streaming_local_tmux(
-    prompt: &str,
-    model: Option<&str>,
-    fast_mode_enabled: Option<bool>,
-    effort: Option<&str>,
-    goals_enabled: Option<bool>,
-    session_id: Option<&str>,
-    working_dir: &str,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<std::sync::Arc<CancelToken>>,
-    tmux_session_name: &str,
-    teardown: Option<&TeardownClearance>,
-    report_channel_id: Option<u64>,
-    report_provider: Option<ProviderKind>,
-    developer_instructions: Option<&str>,
-    compact_token_limit: Option<u64>,
-    force_fresh_provider_session: bool,
-) -> Result<(), String> {
-    // A Herdr channel is refused before its wrapper session is read or cleaned up.
-    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
-        return Err(crate::services::herdr_launch::HERDR_NOT_ADMITTED.to_string());
-    }
-    let publisher_observation =
-        crate::services::tmux_common::runtime_hint_fence::TmuxPublisherObservation::capture(
-            tmux_session_name,
-        )?;
-    let auth_overlay = crate::services::discord::org_schema::overlay_from_tmux_session(
-        ProviderKind::Codex,
-        tmux_session_name,
-    )?;
-    let auth_env_lines =
-        crate::services::provider_auth_profile::overlay_shell_env_lines(&auth_overlay)?;
-    let session_exists = tmux_present_bool(tmux_session_name);
-    let profile_matches = crate::services::tmux_common::tmux_session_auth_profile_matches(
-        tmux_session_name,
-        &auth_overlay.profile_id,
-    );
-    // Resume tokens are bound to the account that created them.  A profile
-    // change recreates the wrapper and deliberately begins a fresh provider
-    // session instead of leaking that token into another account.
-    let session_id = profile_matches.then_some(session_id).flatten();
-    let output_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
-    let input_fifo_path =
-        crate::services::tmux_common::session_temp_path(tmux_session_name, "input");
-    let prompt_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "prompt");
-    let owner_path = tmux_owner_path(tmux_session_name);
-
-    // Accept either the new persistent location or the legacy /tmp location
-    // so that dcserver restarts that lost /tmp files still re-attach to a
-    // live tmux pane owned by an older wrapper. See issue #892.
-    let has_live_pane = tmux_live_pane_bool(tmux_session_name) && profile_matches;
-    let resolved_output =
-        crate::services::tmux_common::resolve_session_temp_path(tmux_session_name, "jsonl");
-    let resolved_input =
-        crate::services::tmux_common::resolve_session_temp_path(tmux_session_name, "input");
-    let wrapper_input_mode = codex_tmux_wrapper_session_input_mode(tmux_session_name);
-    let session_usable = codex_fifo_wrapper_session_usable(
-        has_live_pane,
-        resolved_output.is_some(),
-        wrapper_input_mode,
-        resolved_input.is_some(),
-    );
-
-    if should_reuse_existing_provider_session(session_usable, force_fresh_provider_session) {
-        let output_path = resolved_output
-            .clone()
-            .unwrap_or_else(|| output_path.clone());
-        let input_fifo_path = resolved_input
-            .clone()
-            .unwrap_or_else(|| input_fifo_path.clone());
-        match send_followup_to_tmux(
-            prompt,
-            &output_path,
-            &input_fifo_path,
-            sender.clone(),
-            cancel_token.clone(),
-            tmux_session_name,
-        )? {
-            FollowupResult::Delivered => return Ok(()),
-            FollowupResult::RecreateSession { error } => {
-                let reason = format!("followup failed, recreating: {error}");
-                let code = "followup_failed_recreate";
-                teardown_tmux(teardown, tmux_session_name, "codex_provider", code, &reason)?;
-                // Fall through to new session creation below
-            }
-        }
-    } else if codex_input_mode_allows_live_session_preservation(wrapper_input_mode)
-        && should_preserve_live_reused_provider_session(
-            session_id,
-            has_live_pane,
-            force_fresh_provider_session,
-        )
-    {
-        // Refuse cleanup for a live wrapper whose input/output files are merely
-        // temporarily missing (e.g. a dcserver restart lost /tmp): FIFO-mode
-        // panes this build can drive, and Unknown panes whose marker is gone. A
-        // live legacy pipe-mode pane is NOT drivable here, so it must fall
-        // through to the recreate branch — which resumes the conversation via
-        // session id — instead of hard-erroring and stranding the user during a
-        // deploy rollover.
-        tracing::warn!(
-            tmux_session_name,
-            session_id = session_id.unwrap_or_default(),
-            output_path_present = resolved_output.is_some(),
-            input_path_present = resolved_input.is_some(),
-            wrapper_input_mode = ?wrapper_input_mode,
-            "refusing to kill live Codex tmux selected for provider-session reuse"
-        );
-        return Err(format!(
-            "live Codex tmux session {tmux_session_name} was selected for reuse but wrapper I/O is unavailable; refusing stale cleanup/recreate"
-        ));
-    } else if session_exists {
-        let cleanup =
-            codex_wrapper_existing_session_termination_reason(force_fresh_provider_session);
-        let (code, reason) = (cleanup.reason_code, cleanup.reason_text);
-        teardown_tmux(teardown, tmux_session_name, "codex_provider", code, reason)?;
-    }
-
-    let fence = publisher_observation.acquire()?;
-    fence.validate_tmux_publisher(tmux_session_name)?;
-    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
-        return Err(crate::services::herdr_launch::HERDR_NOT_ADMITTED.to_string());
-    }
-    crate::services::tmux_common::cleanup_session_temp_files_under_fence(
-        &fence,
-        tmux_session_name,
-    )?;
-    crate::services::codex_tui::session::CodexTuiSessionFiles::for_tmux_session(tmux_session_name)
-        .cleanup_best_effort();
-
-    let prepared =
-        crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::prepare(
-            "codex",
-            tmux_session_name,
-            report_channel_id,
-            session_id,
-            session_id.is_some(),
-        )?;
-
-    std::fs::write(&output_path, "").map_err(|e| format!("Failed to create output file: {}", e))?;
-
-    // Create the named input FIFO that the wrapper reads followups from. A FIFO
-    // has no terminal line discipline, so the base64 sentinel line we later
-    // write is delivered to the wrapper's BufReader::lines() loop unambiguously
-    // (unlike PTY paste, which stranded reused prompts — see issue #3001).
-    let _ = std::fs::remove_file(&input_fifo_path);
-    let mkfifo = Command::new("mkfifo")
-        .arg(&input_fifo_path)
-        .output()
-        .map_err(|e| format!("Failed to create input FIFO: {}", e))?;
-    if !mkfifo.status.success() {
-        let _ = std::fs::remove_file(&output_path);
-        return Err(format!(
-            "mkfifo failed: {}",
-            String::from_utf8_lossy(&mkfifo.stderr)
-        ));
-    }
-
-    std::fs::write(&prompt_path, prompt)
-        .map_err(|e| format!("Failed to write prompt file: {}", e))?;
-    write_tmux_owner_marker(tmux_session_name)?;
-    crate::services::tmux_common::write_tmux_runtime_kind_marker_under_fence(
-        &fence,
-        tmux_session_name,
-        crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper,
-    )?;
-
-    let exe =
-        std::env::current_exe().map_err(|e| format!("Failed to get executable path: {}", e))?;
-    #[cfg(any(test, feature = "test-support"))]
-    let exe = std::env::var_os("ADK_TEST_PROCESS_WRAPPER_EXE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or(exe);
-    let resolution = resolve_codex_binary();
-    let codex_bin = resolution
-        .resolved_path
-        .clone()
-        .ok_or_else(|| "Codex CLI not found".to_string())?;
-
-    // Write launch script to file to avoid tmux "command too long" errors
-    let script_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "sh");
-
-    let mut env_lines = build_tmux_launch_env_lines(
-        resolution.exec_path.as_deref(),
-        report_channel_id,
-        report_provider,
-    );
-    env_lines.push_str(&auth_env_lines);
-    env_lines.push_str(&prepared.env_lines());
-
-    let script_content = render_codex_wrapper_tmux_script(
-        &env_lines,
-        &exe.display().to_string(),
-        &output_path,
-        &input_fifo_path,
-        &prompt_path,
-        working_dir,
-        &codex_bin,
-        model,
-        session_id,
-        developer_instructions,
-        compact_token_limit,
-        fast_mode_enabled,
-        effort,
-        goals_enabled,
-    );
-
-    std::fs::write(&script_path, &script_content)
-        .map_err(|e| format!("Failed to write launch script: {}", e))?;
-
-    fence.validate_tmux_publisher(tmux_session_name)?;
-    let mut identity = prepared.tmux_identity()?;
-    identity.name_kind = "wrapper".into();
-    let tmux_result = crate::services::platform::tmux::create_session_with_identity(
-        tmux_session_name,
-        Some(working_dir),
-        &format!("bash {}", shell_escape(&script_path)),
-        &identity,
-    )?;
-
-    if !tmux_result.status.success() {
-        let stderr = String::from_utf8_lossy(&tmux_result.stderr);
-        let _ = std::fs::remove_file(&output_path);
-        let _ = std::fs::remove_file(&prompt_path);
-        let _ = std::fs::remove_file(&owner_path);
-        let _ = std::fs::remove_file(&script_path);
-        return Err(format!("tmux error: {}", stderr));
-    }
-
-    crate::services::tmux_common::write_tmux_session_auth_profile(
-        tmux_session_name,
-        &auth_overlay.profile_id,
-    )?;
-
-    // Keep tmux session alive after process exits for post-mortem analysis
-    crate::services::platform::tmux::set_option(tmux_session_name, "remain-on-exit", "on");
-
-    fence.validate_tmux_publisher(tmux_session_name)?;
-    // A wrapper publication failure stays held; completion receives only published evidence.
-    let stamped = crate::services::tmux_common::spawn_markers::stamp_spawn_markers(
-        tmux_session_name,
-        Some(&prepared),
-    )
-    .map_err(|error| format!("Held(marker_publication_failed): {error}"))?;
-    prepared.finish_spawn(Ok(stamped))?;
-
-    drop(fence);
-    if let Some(ref token) = cancel_token {
-        token.bind_unmanaged_session_name(tmux_session_name);
-    }
-
-    let read_result = read_output_file_until_result(
-        &output_path,
-        0,
-        sender.clone(),
-        cancel_token.clone(),
-        SessionProbe::tmux(tmux_session_name.to_string(), ProviderKind::Codex),
-    )?;
-
-    match read_result {
-        crate::services::provider::ReadOutputResult::Completed { offset }
-        | crate::services::provider::ReadOutputResult::Cancelled { offset } => {
-            let _ = sender.send(StreamMessage::TmuxReady {
-                output_path,
-                input_fifo_path,
-                tmux_session_name: tmux_session_name.to_string(),
-                last_offset: offset,
-            });
-        }
-        crate::services::provider::ReadOutputResult::SessionDied { offset } => {
-            let reason = "codex tmux session ended before turn completion";
-            // A kept session is not reported dead; the turn still ends with `Done`.
-            let _ = report_tmux_death(
-                teardown,
-                tmux_session_name,
-                "codex_provider",
-                "session_died",
-                reason,
-                Some(offset),
-            );
-            let _ = sender.send(StreamMessage::Done {
-                result: "⚠ 세션이 종료되었습니다. 새 메시지를 보내면 새 세션이 시작됩니다."
-                    .to_string(),
-                session_id: None,
-            });
-        }
-    }
-
-    Ok(())
-}
-
-#[cfg(unix)]
-fn codex_pipe_prompt_lines_with_id(prompt: &str, message_id: &str) -> Vec<String> {
-    let encoded = BASE64_STANDARD.encode(prompt.as_bytes());
-    if encoded.len() <= TMUX_PROMPT_B64_CHUNK_SIZE {
-        return vec![format!("{}{}", TMUX_PROMPT_B64_PREFIX, encoded)];
-    }
-
-    let chunks: Vec<&str> = encoded
-        .as_bytes()
-        .chunks(TMUX_PROMPT_B64_CHUNK_SIZE)
-        .map(|chunk| std::str::from_utf8(chunk).expect("base64 chunks are ascii"))
-        .collect();
-    let total = chunks.len();
-    chunks
-        .into_iter()
-        .enumerate()
-        .map(|(index, chunk)| {
-            format!(
-                "{}{}:{}:{}:{}",
-                TMUX_PROMPT_B64_CHUNK_PREFIX, message_id, index, total, chunk
-            )
-        })
-        .collect()
-}
-
-#[cfg(unix)]
-fn codex_pipe_prompt_lines(prompt: &str) -> Vec<String> {
-    let message_id = uuid::Uuid::new_v4().simple().to_string();
-    codex_pipe_prompt_lines_with_id(prompt, &message_id)
-}
-
-#[cfg(unix)]
-fn codex_pipe_prompt_buffer_text(prompt: &str) -> String {
-    let mut encoded = codex_pipe_prompt_lines(prompt).join("\n");
-    encoded.push('\n');
-    encoded
-}
-
-#[cfg(unix)]
-fn send_codex_pipe_prompt_to_fifo(input_fifo_path: &str, prompt: &str) -> Result<(), String> {
-    let encoded = codex_pipe_prompt_buffer_text(prompt);
-    crate::services::session_host::TmuxHost
-        .submit_wrapper_frame(
-            input_fifo_path,
-            crate::services::session_host::WrapperFrame::Encoded(&encoded),
-            true,
-        )
-        .into_wrapper()
-}
-
-fn normalize_codex_mcp_segment(value: &str) -> Option<String> {
-    let normalized = value
-        .trim()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join("_");
-    if normalized.is_empty() {
-        None
-    } else {
-        Some(normalized)
-    }
-}
-
-fn codex_mcp_invocation(json: &Value) -> Option<&Value> {
-    json.get("invocation")
-        .or_else(|| json.get("item").and_then(|item| item.get("invocation")))
-}
-
-fn codex_mcp_tool_name(invocation: &Value) -> Option<String> {
-    let server = invocation.get("server").and_then(Value::as_str)?;
-    let tool = invocation.get("tool").and_then(Value::as_str)?;
-    Some(format!(
-        "mcp__{}__{}",
-        normalize_codex_mcp_segment(server)?,
-        normalize_codex_mcp_segment(tool)?,
-    ))
-}
-
-fn codex_mcp_arguments(invocation: &Value) -> String {
-    match invocation.get("arguments") {
-        Some(Value::String(text)) => serde_json::from_str::<Value>(text)
-            .ok()
-            .and_then(|value| serde_json::to_string(&value).ok())
-            .unwrap_or_else(|| Value::String(text.clone()).to_string()),
-        Some(value) => serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string()),
-        None => "{}".to_string(),
-    }
-}
-
-fn codex_mcp_error_text(value: &Value) -> String {
-    value
-        .as_str()
-        .map(ToString::to_string)
-        .unwrap_or_else(|| serde_json::to_string(value).unwrap_or_default())
-}
-
-fn codex_mcp_payload_content(payload: &Value) -> String {
-    if let Some(structured) = payload
-        .get("structuredContent")
-        .or_else(|| payload.get("structured_content"))
-        .filter(|value| !value.is_null())
-    {
-        return serde_json::to_string(structured).unwrap_or_default();
-    }
-
-    if let Some(content_items) = payload.get("content").and_then(Value::as_array) {
-        let text_items = content_items
-            .iter()
-            .filter_map(|item| item.get("text").and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(ToString::to_string)
-            .collect::<Vec<_>>();
-
-        if text_items.len() == 1 && serde_json::from_str::<Value>(&text_items[0]).is_ok() {
-            return text_items[0].clone();
-        }
-        if !text_items.is_empty() {
-            return text_items.join("\n\n");
-        }
-        if !content_items.is_empty() {
-            return serde_json::to_string(content_items).unwrap_or_default();
-        }
-    }
-
-    serde_json::to_string(payload).unwrap_or_default()
-}
-
-fn codex_mcp_result(result: &Value) -> (String, bool) {
-    if let Some(error) = result.get("Err").or_else(|| result.get("err")) {
-        return (codex_mcp_error_text(error), true);
-    }
-
-    let payload = result
-        .get("Ok")
-        .or_else(|| result.get("ok"))
-        .unwrap_or(result);
-    let is_error = payload
-        .get("isError")
-        .or_else(|| payload.get("is_error"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    (codex_mcp_payload_content(payload), is_error)
-}
-
-pub fn codex_background_event_summary(json: &Value) -> Option<&str> {
-    if json.get("type").and_then(Value::as_str) != Some("background_event") {
-        return None;
-    }
-
-    json.get("message")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|message| !message.is_empty())
-}
-
-fn handle_codex_json_line(
-    line: &str,
-    sender: &Sender<StreamMessage>,
-    current_thread_id: &mut Option<String>,
-    final_text: &mut String,
-    started_at: std::time::Instant,
-) -> Result<Option<bool>, String> {
-    if line.trim().is_empty() {
-        return Ok(None);
-    }
-
-    let json = serde_json::from_str::<Value>(line)
-        .map_err(|e| format!("Failed to parse Codex JSON: {}", e))?;
-
-    match json.get("type").and_then(|v| v.as_str()).unwrap_or("") {
-        "thread.started" => {
-            if let Some(thread_id) = json.get("thread_id").and_then(|v| v.as_str()) {
-                *current_thread_id = Some(thread_id.to_string());
-                let _ = sender.send(StreamMessage::Init {
-                    session_id: thread_id.to_string(),
-                    raw_session_id: None,
-                });
-            }
-        }
-        "item.started" => {
-            if let Some(item) = json.get("item") {
-                match item.get("type").and_then(|v| v.as_str()).unwrap_or("") {
-                    "command_execution" => {
-                        let command = item.get("command").and_then(|v| v.as_str()).unwrap_or("");
-                        let input = serde_json::json!({ "command": command }).to_string();
-                        let tool_use_id =
-                            item.get("id").and_then(|v| v.as_str()).map(str::to_string);
-                        let _ = sender.send(StreamMessage::ToolUse {
-                            name: "Bash".to_string(),
-                            input,
-                            tool_use_id,
-                        });
-                    }
-                    "reasoning" => {
-                        let _ = sender.send(StreamMessage::redacted_thinking());
-                    }
-                    _ => {}
-                }
-            }
-        }
-        "mcp_tool_call_begin" => {
-            if let Some(invocation) = codex_mcp_invocation(&json)
-                && let Some(name) = codex_mcp_tool_name(invocation)
-            {
-                let tool_use_id = json
-                    .get("call_id")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
-                let _ = sender.send(StreamMessage::ToolUse {
-                    name,
-                    input: codex_mcp_arguments(invocation),
-                    tool_use_id,
-                });
-            }
-        }
-        "mcp_tool_call_end" => {
-            let (content, is_error) = codex_mcp_result(json.get("result").unwrap_or(&Value::Null));
-            let tool_use_id = json
-                .get("call_id")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            let _ = sender.send(StreamMessage::ToolResult {
-                content,
-                is_error,
-                tool_use_id,
-            });
-        }
-        "background_event" => {
-            if let Some(summary) = codex_background_event_summary(&json) {
-                let _ = sender.send(StreamMessage::TaskNotification {
-                    task_id: CODEX_BACKGROUND_TASK_NOTIFICATION_ID.to_string(),
-                    tool_use_id: None,
-                    status: CODEX_BACKGROUND_TASK_NOTIFICATION_STATUS.to_string(),
-                    summary: summary.to_string(),
-                    kind: crate::services::agent_protocol::TaskNotificationKind::Background,
-                });
-            }
-        }
-        "item.completed" => {
-            if let Some(item) = json.get("item") {
-                match item.get("type").and_then(|v| v.as_str()).unwrap_or("") {
-                    "agent_message" => {
-                        let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                        if !text.is_empty() {
-                            // #3431: each codex `agent_message` is a COMPLETE block
-                            // (item.completed, never a mid-token delta), so a second+
-                            // message must carry the SAME `\n\n` paragraph separator
-                            // that `final_text` uses — otherwise the bridge consumer
-                            // (`full_response.push_str`) butts two messages together
-                            // (`완료했습니다.#3089`). Mirror the separator into the
-                            // streamed `Text` so the relayed body matches `final_text`.
-                            let separated = if final_text.is_empty() {
-                                text.to_string()
-                            } else {
-                                final_text.push_str("\n\n");
-                                format!("\n\n{text}")
-                            };
-                            final_text.push_str(text);
-                            let _ = sender.send(StreamMessage::Text { content: separated });
-                        }
-                    }
-                    "command_execution" => {
-                        let content = item
-                            .get("aggregated_output")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let is_error = item
-                            .get("exit_code")
-                            .and_then(|v| v.as_i64())
-                            .map(|code| code != 0)
-                            .unwrap_or(false);
-                        let tool_use_id =
-                            item.get("id").and_then(|v| v.as_str()).map(str::to_string);
-                        let _ = sender.send(StreamMessage::ToolResult {
-                            content,
-                            is_error,
-                            tool_use_id,
-                        });
-                    }
-                    "reasoning" => {
-                        let _ = sender.send(StreamMessage::redacted_thinking());
-                    }
-                    _ => {}
-                }
-            }
-        }
-        "turn.completed" => {
-            let usage = json.get("usage").cloned().unwrap_or_default();
-            let input_tokens = usage.get("input_tokens").and_then(|v| v.as_u64());
-            let output_tokens = usage.get("output_tokens").and_then(|v| v.as_u64());
-            let _ = sender.send(StreamMessage::StatusUpdate {
-                model: Some("codex".to_string()),
-                cost_usd: None,
-                total_cost_usd: None,
-                duration_ms: Some(started_at.elapsed().as_millis() as u64),
-                num_turns: None,
-                input_tokens,
-                cache_create_tokens: None,
-                cache_read_tokens: None,
-                output_tokens,
-            });
-            let _ = sender.send(StreamMessage::Done {
-                result: final_text.clone(),
-                session_id: current_thread_id.clone(),
-            });
-            return Ok(Some(true));
-        }
-        "error" => {
-            let message = json
-                .get("message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Unknown Codex error");
-            let _ = sender.send(StreamMessage::Error {
-                message: message.to_string(),
-                stdout: String::new(),
-                stderr: String::new(),
-                exit_code: None,
-            });
-            return Ok(Some(true));
-        }
-        _ => {}
-    }
-
-    Ok(Some(false))
-}
-
 #[cfg(test)]
 mod tui_hosting_tests {
     #[cfg(unix)]
@@ -2045,38 +588,25 @@ mod tui_hosting_tests {
     }
 
     use super::{
-        CodexRuntimeKind, append_codex_config_overrides, base_tui_args,
-        codex_resume_help_mentions_hook_trust_bypass, codex_tui_idle_relay_binding,
-        render_codex_tui_tmux_script, should_preserve_live_reused_provider_session,
-        should_reuse_existing_provider_session,
+        CodexLaunchOptions, append_codex_config_overrides, build_codex_tui_args,
+        codex_resume_help_mentions_hook_trust_bypass,
     };
-    #[cfg(unix)]
-    use super::{codex_tui_existing_session_termination_reason, codex_tui_session_turn_lock};
-    use crate::services::provider::ReadOutputResult;
 
-    #[test]
-    fn codex_tui_idle_relay_binding_is_buildable_without_runtime_ready() {
-        let tmux_session_name = format!("AgentDesk-codex-idle-binding-test-{}", std::process::id());
-        let rollout_path = std::env::temp_dir().join(format!(
-            "agentdesk-codex-idle-binding-test-{}.jsonl",
-            std::process::id()
-        ));
-        let tail_result = crate::services::codex_tui::rollout_tail::CodexTuiTailResult {
-            read_result: ReadOutputResult::Completed { offset: 321 },
-            rollout_path: rollout_path.clone(),
-            final_offset: 321,
-            session_id: Some("thread-xyz".to_string()),
-        };
-
-        let binding = codex_tui_idle_relay_binding(&tmux_session_name, &tail_result);
-        assert_eq!(
-            binding.runtime_kind,
-            crate::services::agent_protocol::RuntimeHandoffKind::CodexTui
-        );
-        assert_eq!(binding.output_path, rollout_path.display().to_string());
-        assert_eq!(binding.session_id.as_deref(), Some("thread-xyz"));
-        assert_eq!(binding.last_offset, 321);
-        assert_eq!(binding.relay_last_offset, Some(0));
+    fn base_tui_args(
+        resume_session_id: Option<&str>,
+        prompt: &str,
+        model: Option<&str>,
+        model_reasoning_effort: Option<&str>,
+        readonly_mode: bool,
+        fast_mode_enabled: Option<bool>,
+    ) -> Vec<String> {
+        let options = CodexLaunchOptions::new(prompt)
+            .with_resume_session_id(resume_session_id)
+            .with_model(model)
+            .with_reasoning_effort(model_reasoning_effort)
+            .with_readonly_mode(readonly_mode)
+            .with_fast_mode_enabled(fast_mode_enabled);
+        build_codex_tui_args(&options)
     }
 
     #[test]
@@ -2088,7 +618,6 @@ mod tui_hosting_tests {
             Some("high"),
             false,
             Some(true),
-            None,
         );
 
         assert_eq!(args.first().map(String::as_str), Some("resume"));
@@ -2110,7 +639,6 @@ mod tui_hosting_tests {
             Some("high"),
             false,
             Some(true),
-            None,
         );
 
         assert!(!args.iter().any(|arg| arg == "resume"));
@@ -2126,7 +654,6 @@ mod tui_hosting_tests {
             Some("gpt-5-codex"),
             None,
             false,
-            None,
             None,
         );
 
@@ -2155,54 +682,6 @@ mod tui_hosting_tests {
     }
 
     #[test]
-    fn live_reused_provider_session_is_preserved_when_wrapper_io_is_missing() {
-        assert!(should_preserve_live_reused_provider_session(
-            Some("codex-session-1"),
-            true,
-            false
-        ));
-        assert!(!should_preserve_live_reused_provider_session(
-            Some("codex-session-1"),
-            true,
-            true
-        ));
-        assert!(!should_preserve_live_reused_provider_session(
-            Some("codex-session-1"),
-            false,
-            false
-        ));
-        assert!(!should_preserve_live_reused_provider_session(
-            Some("  "),
-            true,
-            false
-        ));
-        assert!(!should_preserve_live_reused_provider_session(
-            None, true, false
-        ));
-    }
-
-    #[test]
-    fn codex_tui_tmux_script_launches_codex_directly_without_wrapper() {
-        let args = base_tui_args(
-            None,
-            "hello from tui",
-            Some("gpt-5-codex"),
-            Some("medium"),
-            false,
-            Some(true),
-            Some(false),
-        );
-        let script = render_codex_tui_tmux_script("unset CLAUDECODE\n", "/opt/bin/codex", &args);
-
-        assert!(script.contains("exec '/opt/bin/codex' "));
-        assert!(!script.contains("codex-tmux-wrapper"));
-        assert!(!script.contains("'resume'"));
-        assert!(script.contains("'-m' 'gpt-5-codex'"));
-        assert!(script.contains("--dangerously-bypass-approvals-and-sandbox"));
-        assert!(script.contains("'--' 'hello from tui'"));
-    }
-
-    #[test]
     fn codex_tui_config_overrides_are_inserted_before_prompt_delimiter() {
         let mut args = base_tui_args(
             None,
@@ -2210,7 +689,6 @@ mod tui_hosting_tests {
             Some("gpt-5-codex"),
             None,
             false,
-            None,
             None,
         );
 
@@ -2226,592 +704,249 @@ mod tui_hosting_tests {
             .expect("expected prompt delimiter");
         assert!(override_index < delimiter_index);
     }
-
-    #[cfg(unix)]
-    #[test]
-    fn codex_tui_turn_lock_is_shared_only_by_the_same_tmux_session() {
-        let first = codex_tui_session_turn_lock("codex-warm-lock-shared");
-        let second = codex_tui_session_turn_lock("codex-warm-lock-shared");
-        let other = codex_tui_session_turn_lock("codex-warm-lock-other");
-
-        assert!(std::sync::Arc::ptr_eq(&first, &second));
-        assert!(!std::sync::Arc::ptr_eq(&first, &other));
-    }
-
-    #[test]
-    fn codex_runtime_kind_records_exec_json_policy() {
-        assert!(!CodexRuntimeKind::DirectTui.uses_codex_exec_json());
-        assert!(CodexRuntimeKind::LegacyWrapperFallback.uses_codex_exec_json());
-        assert!(CodexRuntimeKind::ProcessBackend.uses_codex_exec_json());
-        assert!(!CodexRuntimeKind::RemoteTmux.uses_codex_exec_json());
-        assert!(CodexRuntimeKind::DirectHeadless.uses_codex_exec_json());
-        assert!(CodexRuntimeKind::SimpleHeadless.uses_codex_exec_json());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn codex_tui_existing_session_audit_reasons_match_cleanup_paths() {
-        assert_eq!(
-            codex_tui_existing_session_termination_reason(true, true).reason_code,
-            "fresh_provider_session_requested"
-        );
-        assert_eq!(
-            codex_tui_existing_session_termination_reason(false, true).reason_code,
-            "session_restart_before_direct_launch"
-        );
-        assert_eq!(
-            codex_tui_existing_session_termination_reason(false, false).reason_code,
-            "stale_session_recreate"
-        );
-    }
-
-    #[test]
-    fn codex_provider_session_reuse_decision_honors_explicit_fresh_flag() {
-        assert!(should_reuse_existing_provider_session(true, false));
-        assert!(!should_reuse_existing_provider_session(true, true));
-        assert!(!should_reuse_existing_provider_session(false, false));
-        assert!(!should_reuse_existing_provider_session(false, true));
-    }
 }
 
-#[cfg(test)]
-mod codex_fifo_followup_transport_tests {
-    #[cfg(unix)]
-    #[test]
-    fn send_codex_pipe_prompt_writes_sentinel_to_fifo() {
-        use std::io::Read;
-
-        let dir = std::env::temp_dir().join(format!(
-            "agentdesk-codex-fifo-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        let fifo_path = dir.join("input");
-        let fifo_path_str = fifo_path.to_string_lossy().to_string();
-
-        let status = std::process::Command::new("mkfifo")
-            .arg(&fifo_path)
-            .status()
-            .expect("spawn mkfifo");
-        assert!(status.success(), "mkfifo should succeed");
-
-        let prompt = "[E2E:E2:TURN-2]\nreply json";
-        let expected = super::codex_pipe_prompt_buffer_text(prompt);
-
-        // In production the codex wrapper holds the input FIFO open `O_RDWR`, so
-        // the reused-wrapper write side — which opens `O_NONBLOCK` and fails fast
-        // with ENXIO when no reader is attached (see `send_codex_pipe_prompt_to_fifo`)
-        // — always finds a reader. Mirror that here by holding a reader fd open
-        // BEFORE writing; a separate reader thread races the non-blocking open and
-        // fails ENXIO. `O_RDWR` attaches a reader without blocking and without an
-        // EOF race, so read exactly the bytes we expect.
-        let mut reader = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&fifo_path)
-            .expect("open fifo O_RDWR to attach a reader");
-
-        super::send_codex_pipe_prompt_to_fifo(&fifo_path_str, prompt)
-            .expect("write follow-up sentinel to FIFO");
-
-        let mut buf = vec![0u8; expected.len()];
-        reader.read_exact(&mut buf).expect("read fifo");
-        let received = String::from_utf8(buf).expect("fifo bytes are utf-8");
-        assert_eq!(
-            received, expected,
-            "the wrapper must receive the exact newline-terminated base64 sentinel via the FIFO"
-        );
-        assert!(received.ends_with('\n'));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-#[cfg(test)]
-mod remote_dispatch_gate_tests {
-    //! `execute_command_streaming` refuses every remote profile synchronously, before any SSH
-    //! attempt, even with the removed `remote_ssh_enabled: true` key still in the yaml.
-
-    use crate::services::remote_stub::{RemoteAuth, RemoteProfile};
-    use std::sync::Mutex;
-
-    static GATE_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    fn fixture_profile() -> RemoteProfile {
-        RemoteProfile {
-            name: "test-mac-mini".to_string(),
-            host: "mac-mini.local".to_string(),
-            port: 22,
-            user: "operator".to_string(),
-            auth: RemoteAuth::KeyFile {
-                path: "/dev/null".to_string(),
-                passphrase: None,
-            },
-            default_path: "/tmp".to_string(),
-            claude_path: None,
-        }
-    }
-
-    fn run_dispatch(
-        tmux_session_name: Option<&str>,
-        remote_tmux_env: Option<&str>,
-    ) -> Result<(), String> {
-        // Lock so the AGENTDESK_CODEX_REMOTE_TMUX env mutation and the
-        // provider_hosting runtime cell can't race with other tests.
-        let _guard = GATE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-
-        // An operator may leave the removed gate key on; it must not open any remote path.
-        let mut yaml = serde_yaml::to_string(&crate::config::Config::default()).unwrap();
-        yaml.push_str("providers:\n  codex:\n    remote_ssh_enabled: true\n");
-        let config: crate::config::Config =
-            serde_yaml::from_str(&yaml).expect("retired remote SSH key parses as an ignored key");
-        crate::services::provider_hosting::install_provider_hosting_config(&config);
-
-        // Manipulate the env var the dispatch path reads.
-        match remote_tmux_env {
-            Some(v) => unsafe { std::env::set_var("AGENTDESK_CODEX_REMOTE_TMUX", v) },
-            None => unsafe { std::env::remove_var("AGENTDESK_CODEX_REMOTE_TMUX") },
-        }
-
-        let profile = fixture_profile();
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let result = super::execute_command_streaming(
-            "ignored prompt",
-            None,
-            "/tmp",
-            tx,
-            None,
-            None,
-            None,
-            Some(&profile),
-            tmux_session_name,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            false,
-        );
-
-        // Clean up the env var so we don't leak state.
-        unsafe { std::env::remove_var("AGENTDESK_CODEX_REMOTE_TMUX") };
-
-        result
-    }
-
-    /// Direct remote SSH dispatch is refused even when the yaml still says `remote_ssh_enabled: true`.
-    #[test]
-    fn remote_direct_is_refused_with_retired_gate_key_on() {
-        let err =
-            run_dispatch(None, None).expect_err("remote SSH must be refused with the old key on");
-        assert!(
-            err.contains("disabled by policy"),
-            "expected policy refusal, got: {err}"
-        );
-        assert!(err.contains("#2193"), "refusal must cite the issue: {err}");
-    }
-}
-
-#[cfg(test)]
-mod relay_separator_tests {
-    use super::handle_codex_json_line;
-    use crate::services::agent_protocol::StreamMessage;
-
-    fn agent_message_line(text: &str) -> String {
-        format!(r#"{{"type":"item.completed","item":{{"type":"agent_message","text":"{text}"}}}}"#)
-    }
-
-    #[test]
-    fn codex_second_agent_message_carries_paragraph_separator_3431() {
-        // #3431: the bridge accumulates streamed `Text` via `push_str` with NO
-        // separator, so a 2nd+ codex agent_message must itself carry the `\n\n`
-        // paragraph separator that `final_text` uses — otherwise two complete
-        // messages butt together in the relayed body (`완료했습니다.#3089`). The
-        // FIRST message emits raw text (no leading separator); the SECOND carries
-        // a `\n\n` prefix. `final_text` keeps its own joined form unchanged.
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut thread_id = None;
-        let mut final_text = String::new();
-        let started = std::time::Instant::now();
-
-        handle_codex_json_line(
-            &agent_message_line("first"),
-            &tx,
-            &mut thread_id,
-            &mut final_text,
-            started,
-        )
-        .unwrap();
-        handle_codex_json_line(
-            &agent_message_line("second"),
-            &tx,
-            &mut thread_id,
-            &mut final_text,
-            started,
-        )
-        .unwrap();
-        drop(tx);
-
-        let texts: Vec<String> = rx
-            .iter()
-            .filter_map(|m| match m {
-                StreamMessage::Text { content } => Some(content),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(texts, vec!["first".to_string(), "\n\nsecond".to_string()]);
-        assert_eq!(final_text, "first\n\nsecond");
-    }
-}
-
-#[cfg(test)]
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 mod verified_admission_tests {
-    use super::*;
-    use crate::services::tui_prompt_dedupe::{
-        self as dedupe, binding_context::PreparedIncarnation,
+    use super::herdr_turn::{
+        CodexHerdrPorts, CodexHerdrTurn, execute, verified_support::verified_read_for_test,
     };
+    use crate::db::dispatched_sessions::hosted_execution::{
+        ExpectedExecution, HostedExecution, HostedOwner, HostedRecord,
+    };
+    use crate::services::agent_protocol::StreamMessage;
+    use crate::services::claude::herdr_turn::gate;
+    use crate::services::herdr_launch::{
+        EvidenceProbe, HerdrCreateOutcome, HerdrLaunch, HerdrLaunchEndpoint, HerdrLaunchHost,
+        OwnerPort, launch_herdr_session,
+        policy::{PermitFuture, UserDefaultCreateRequest, fixture},
+    };
+    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::services::session_host::herdr_socket_rig_tests::{
+        HerdrRig, IdleCodex, KEY, NODE, SESSION,
+    };
+    use crate::services::session_host::{EvidenceGap, HerdrTarget};
+    use crate::services::tui_prompt_dedupe::binding_context;
+    use std::{path::Path, sync::Arc};
 
-    #[test]
-    fn verified_preflight_and_archive_fail_before_any_pane_effect() {
-        use crate::config::TestEnvVarGuard as Guard;
-        use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
-        use std::os::unix::fs::PermissionsExt;
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _state = dedupe::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-        let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
-        let _endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let fake = crate::services::provider_teardown::test_support::FakeTmux::install(CANARY_TMUX);
-        let binary = root.path().join("codex");
-        let _binary = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &binary);
-        let marker = crate::services::tmux_common::session_temp_path(CANARY_TMUX, "spawn_nonce");
-        std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-        let legacy = PreparedIncarnation::prepare_pinned(
-            "codex",
-            CANARY_TMUX,
-            Some(CANARY_CHANNEL),
-            None,
-            false,
-            Some(root.path().join("sessions")),
-            (None, Some("legacy".into())),
-        )
-        .unwrap();
-        let mut failures = Vec::new();
-        for (mode, hooks, help, endpoint, fault) in [
-            (CodexSourceMode::Invalid, "1", true, true, None),
-            (CodexSourceMode::Verified, "0", true, true, None),
-            (CodexSourceMode::Verified, "1", false, true, None),
-            (CodexSourceMode::Verified, "1", true, false, None),
-            (
-                CodexSourceMode::Verified,
-                "1",
-                true,
-                true,
-                Some("directory"),
-            ),
-            (CodexSourceMode::Verified, "1", true, true, Some("link")),
-            (CodexSourceMode::Verified, "1", true, true, Some("parent")),
-            (
-                CodexSourceMode::Verified,
-                "1",
-                true,
-                true,
-                Some("archive_directory"),
-            ),
-            (
-                CodexSourceMode::Verified,
-                "1",
-                true,
-                true,
-                Some("archive_link"),
-            ),
-            (
-                CodexSourceMode::Verified,
-                "1",
-                true,
-                true,
-                Some("archive_parent"),
-            ),
-            (
-                CodexSourceMode::Verified,
-                "1",
-                true,
-                true,
-                Some("policy_changed"),
-            ),
-        ] {
-            SOURCE_MODE_TEST.with(|m| m.set(Some(mode)));
-            let _hooks = Guard::set_value_after_shared_test_env_lock(
-                "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
-                std::ffi::OsStr::new(hooks),
-            );
-            let published = crate::services::claude_tui::hook_server::publish_hook_endpoint(
-                "http://127.0.0.1:9".into(),
-            );
-            let published = endpoint.then_some(published);
-            std::fs::write(&binary, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'codex-cli 0.157.1'; else echo '{}'; fi\n", if help { "--dangerously-bypass-hook-trust" } else { "unsupported" })).unwrap();
-            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-            std::fs::write(&marker, &legacy.context.execution_nonce).unwrap();
-            let _ = fake.take_calls();
-            dedupe::binding_context::CREATE_FAULT.with(|f| f.set(fault));
-            if fault == Some("policy_changed") {
-                tui_session_launch::BEFORE_PANE_EFFECT.with_borrow_mut(|slot| {
-                    *slot = Some(Box::new(|| unsafe {
-                        std::env::set_var("AGENTDESK_CODEX_DIRECT_TUI_HOOKS", "0")
-                    }));
-                });
-            }
-            let (tx, rx) = std::sync::mpsc::channel();
-            let result = execute_streaming_local_tui_tmux(
-                "private request",
-                None,
-                None,
-                None,
-                None,
-                None,
-                root.path().to_str().unwrap(),
-                tx,
-                None,
-                CANARY_TMUX,
-                None,
-                Some(CANARY_CHANNEL),
-                Some(ProviderKind::Codex),
-                None,
-                false,
-                None,
-                true,
-            );
-            dedupe::binding_context::CREATE_FAULT.with(|f| f.set(None));
-            drop(published);
-            SOURCE_MODE_TEST.with(|m| m.set(None));
-            let calls = fake.take_calls();
-            let effects = calls.iter().any(|c| {
-                ["kill-session", "new-session", "send-keys", "paste-buffer"]
-                    .iter()
-                    .any(|effect| c.starts_with(effect))
-            });
-            let marker_preserved = std::fs::read_to_string(&marker).unwrap_or_default()
-                == legacy.context.execution_nonce;
-            let error = result
-                .as_ref()
-                .err()
-                .map(String::as_str)
-                .unwrap_or_default();
-            let expected = fault.map_or_else(
-                || {
-                    if mode == CodexSourceMode::Invalid {
-                        "SourceModeInvalid".into()
-                    } else {
-                        "HooksUnavailable".into()
-                    }
-                },
-                |step| {
-                    if step == "policy_changed" {
-                        "HooksUnavailable".into()
-                    } else {
-                        format!("injected {step}")
-                    }
-                },
-            );
-            let refusal = error.starts_with("CodexTuiNotAttempted:") && error.contains(&expected);
-            if !refusal || effects || !marker_preserved || rx.try_recv().is_ok() {
-                failures.push(format!("{mode:?}/{hooks}/{help}/{endpoint}/{fault:?}: error={} effects={effects} marker_preserved={marker_preserved} calls={calls:?}", result.is_err()));
+    struct NoEffects;
+
+    impl HerdrLaunchHost for NoEffects {
+        fn create_permit<'a>(&'a self, endpoint: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
+            fixture::permit(endpoint, 1)
+        }
+
+        fn create_user_default(&self, _: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
+            panic!("refusal must precede any create")
+        }
+
+        fn launch_evidence(&self, _: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
+            panic!("refusal must precede any provider probe")
+        }
+    }
+
+    impl CodexHerdrPorts for NoEffects {
+        fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
+            panic!("cancelled turn cannot request a launch host")
+        }
+
+        fn attach(
+            &self,
+            _: &HostedOwner,
+            _: &HostedExecution,
+            _: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
+            _: &HerdrTarget,
+        ) -> Result<bool, String> {
+            panic!("cancelled turn cannot attach a transcript")
+        }
+
+        fn confirm_bound(
+            &self,
+            _: &HostedOwner,
+            _: &HostedExecution,
+            _: &HerdrTarget,
+        ) -> Result<(), String> {
+            panic!("cancelled turn cannot inspect its pane")
+        }
+
+        fn owner_port(&self) -> OwnerPort {
+            panic!("cancelled turn cannot retire a pane")
+        }
+    }
+
+    fn endpoint(rig: &HerdrRig) -> HerdrLaunchEndpoint {
+        HerdrLaunchEndpoint {
+            execution_node: NODE.into(),
+            config_key: KEY.into(),
+            socket_addr: rig.socket().display().to_string(),
+            herdr_session: SESSION.into(),
+        }
+    }
+
+    fn request<'a>(
+        pool: &'a sqlx::PgPool,
+        idle: &'a IdleCodex,
+        rig: &HerdrRig,
+        row: &'a HostedRecord,
+        cancel: Arc<CancelToken>,
+    ) -> CodexHerdrTurn<'a> {
+        CodexHerdrTurn {
+            pool,
+            owner: idle.row.owner.clone(),
+            channel_id: idle.row.owner.channel_id.parse().unwrap(),
+            endpoint: endpoint(rig),
+            row: Some(row),
+            prompt: "must not reach the pane",
+            working_dir: "/missing/verified-workspace",
+            system_prompt: None,
+            allowed_tools: &[],
+            model: None,
+            effort: None,
+            fast_mode: None,
+            compact_token_limit: None,
+            cancel: Some(cancel),
+            bootstrap: false,
+        }
+    }
+
+    fn no_pane_mutation(rig: &HerdrRig) {
+        assert!(rig.sends().is_empty());
+        assert!(!rig.requests().iter().any(|rpc| {
+            rpc["method"]
+                .as_str()
+                .is_some_and(|method| method.ends_with(".close") || method.ends_with(".create"))
+        }));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn verified_existing_ingress_holds_before_auth_lookup_cleanup_or_launch() {
+        let rig = HerdrRig::start();
+        let idle = rig.idle_codex();
+        let _registry = rig.registry_on_this_thread();
+        let token = Arc::new(CancelToken::new());
+        token
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE
+                    .set(self.0);
             }
         }
-        dedupe::reset_state_for_tests();
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        let _settle = Restore(
+            crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE
+                .replace(true),
+        );
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://fixture:fixture@127.0.0.1:1/refused")
+            .unwrap();
+        let row = HostedRecord::Known(Box::new(idle.row.clone()));
+        let before = std::fs::read(&idle.context).unwrap();
+        let calls = rig.requests().len();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let result = execute(request(&pool, &idle, &rig, &row, token), &NoEffects, sender);
+        assert_eq!(
+            result.unwrap_err(),
+            crate::services::codex_tui::input::PROMPT_READY_CANCELLED_ERROR
+        );
+        assert_eq!(rig.requests().len(), calls);
+        assert_eq!(std::fs::read(&idle.context).unwrap(), before);
+        assert!(receiver.try_recv().is_err());
     }
 
-    fn verified(f: impl FnOnce(&str, &std::path::Path)) {
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _dedupe_lock = dedupe::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-        dedupe::reset_state_for_tests();
-        let tmux = format!("verified-preflight-{}", uuid::Uuid::new_v4().simple());
-        let prepared = PreparedIncarnation::prepare_pinned(
-            "codex",
-            &tmux,
-            Some(584_533),
-            None,
-            false,
-            Some(root.path().join("sessions")),
-            (None, Some("verified".to_owned())),
-        )
-        .unwrap();
-        let nonce = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
-        std::fs::create_dir_all(std::path::Path::new(&nonce).parent().unwrap()).unwrap();
-        std::fs::write(&nonce, &prepared.context.execution_nonce).unwrap();
-        dedupe::register_tmux_channel(&tmux, 584_533);
-        f(&tmux, root.path());
-        dedupe::reset_state_for_tests();
-    }
-
-    #[test]
-    fn verified_existing_ingress_holds_before_auth_lookup_cleanup_or_launch() {
-        verified(|tmux, root| {
-            let fake = crate::services::provider_teardown::test_support::FakeTmux::install(tmux);
-            let _ = fake.take_calls();
-            let nonce = crate::services::tmux_common::session_temp_path(tmux, "spawn_nonce");
-            let before = std::fs::read(&nonce).unwrap();
-            let token = Arc::new(CancelToken::new());
-            token
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::Release);
-            let (tx, rx) = std::sync::mpsc::channel();
-            assert!(
-                execute_streaming_local_tui_tmux(
-                    "not submitted",
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    "/missing/verified-workspace",
-                    tx,
-                    Some(token),
-                    tmux,
-                    None,
-                    Some(584_533),
-                    Some(ProviderKind::Codex),
-                    None,
-                    false,
-                    None,
-                    true,
-                )
-                .is_ok()
-            );
-            assert_eq!(std::fs::read(nonce).unwrap(), before);
-            assert!(rx.try_recv().is_err());
-            assert!(
-                fake.take_calls().is_empty(),
-                "preflight must precede any pane or auth probe"
-            );
-            assert!(!root.join("sessions").exists());
-            assert!(!verified_hold::existing_incarnation(
-                "new-unpinned-incarnation"
-            ));
-        });
-    }
-
-    #[test]
-    fn verified_startup_dialog_error_returns_reason_without_teardown() {
-        verified(|tmux, _| {
-            let fake = crate::services::provider_teardown::test_support::FakeTmux::install(tmux);
-            let _ = fake.take_calls();
-            let nonce = crate::services::tmux_common::session_temp_path(tmux, "spawn_nonce");
-            let before = std::fs::read(&nonce).unwrap();
-            let token = Arc::new(CancelToken::new());
-            let delayed = token.clone();
-            let release = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(150));
-                delayed
-                    .cancelled
-                    .store(true, std::sync::atomic::Ordering::Release);
-            });
-            let error =
-                "Codex startup blocked by folder trust dialog in /fixture/work. Complete trust.";
-            let result = resolve_codex_tui_tail_result(Err(error.into()), Some(&token), tmux);
-            crate::test_support::wait::join_within(release, Duration::from_secs(2));
-            assert_eq!(result, Err(error.to_string()));
-            assert_eq!(std::fs::read(nonce).unwrap(), before);
-            assert!(
-                fake.take_calls()
-                    .iter()
-                    .all(|call| !call.starts_with("kill-session"))
-            );
-        });
-    }
-
-    #[test]
-    fn verified_tail_error_preserves_live_and_dead_panes_until_cancel() {
-        verified(|tmux, _| {
-            for alive in [false, true] {
-                let fake =
-                    crate::services::provider_teardown::test_support::FakeTmux::install(tmux);
-                let _liveness = crate::services::tmux_diagnostics::PaneLivenessOverrideGuard::set(
-                    tmux,
-                    if alive {
-                        crate::services::platform::tmux::PaneLiveness::Live
-                    } else {
-                        crate::services::platform::tmux::PaneLiveness::DeadOrAbsent
-                    },
-                );
-                if !alive {
-                    fake.mark_missing();
+    #[tokio::test(flavor = "current_thread")]
+    async fn verified_preflight_and_archive_fail_before_any_pane_effect_pg() {
+        let rig = HerdrRig::start();
+        let idle = rig.idle_codex();
+        let _registry = rig.registry_on_this_thread();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let owner = idle.row.owner.clone();
+        let channel = owner.channel_id.parse().unwrap();
+        let key = format!(
+            "codex/{}/{}:{}",
+            owner.discord_token_hash, owner.owner_node, owner.logical_key
+        );
+        sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id) VALUES ($1,'codex','idle','discord_channel',$2,$3)")
+            .bind(&key).bind(&owner.discord_token_hash).bind(&owner.channel_id)
+            .execute(&pool).await.unwrap();
+        let before = std::fs::read(&idle.context).unwrap();
+        let launch = || HerdrLaunch {
+            child: None,
+            endpoint: Some(endpoint(&rig)),
+            owner: owner.clone(),
+            channel_id: Some(channel),
+            expected_native_session_id: None,
+            resume: false,
+            provider_root: idle.rollout.parent().map(Path::to_path_buf),
+            resume_start: None,
+        };
+        for fault in ["file", "link", "parent"] {
+            struct ClearFault;
+            impl Drop for ClearFault {
+                fn drop(&mut self) {
+                    binding_context::CREATE_FAULT.set(None);
                 }
-                assert_eq!(tmux_live_pane_bool(tmux), alive);
-                let _ = fake.take_calls();
-                let token = Arc::new(CancelToken::new());
-                let delayed = token.clone();
-                let release = std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(150));
-                    delayed
-                        .cancelled
-                        .store(true, std::sync::atomic::Ordering::Release);
-                });
-                let result = resolve_codex_tui_tail_result(
-                    Err("injected verified descriptor IO race".to_owned()),
-                    Some(&token),
-                    tmux,
-                );
-                release.join().unwrap();
-                assert!(
-                    matches!(result, Ok(None)),
-                    "verified error must hold until cancellation"
-                );
-                let calls = fake.take_calls();
-                assert!(
-                    !calls.iter().any(|call| call.starts_with("kill-session")),
-                    "{calls:?}"
-                );
-                assert!(!crate::services::provider_teardown::test_support::take_exit_reason(tmux));
             }
-        });
+            let _fault = ClearFault;
+            binding_context::CREATE_FAULT.set(Some(fault));
+            let result = launch_herdr_session(
+                &pool,
+                launch(),
+                |_| panic!("durable preflight failed before rendering"),
+                Arc::new(NoEffects),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(error) if format!("{error:?}").contains(&format!("injected {fault}")))
+            );
+            let row: Option<serde_json::Value> =
+                sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE session_key = $1")
+                    .bind(&key)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert!(row.is_none());
+        }
+        assert_eq!(std::fs::read(&idle.context).unwrap(), before);
+        no_pane_mutation(&rig);
+        pool.close().await;
+        db.drop().await;
     }
 
-    #[test]
-    fn verified_warm_reuse_holds_instead_of_returning_legacy_or_destructive_fallback() {
-        verified(|tmux, _| {
+    #[tokio::test(flavor = "current_thread")]
+    async fn verified_tail_error_preserves_live_and_ended_herdr_panes() {
+        for live in [true, false] {
+            let rig = HerdrRig::start();
+            let idle = rig.idle_codex();
+            let _registry = rig.registry_on_this_thread();
+            let target = gate(&idle.row).unwrap();
+            if !live {
+                rig.provider_seen(&idle.context, false);
+            }
+            let before = std::fs::read(&idle.context).unwrap();
+            let rollout = std::fs::read(&idle.rollout).unwrap();
             let token = Arc::new(CancelToken::new());
-            token
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::Release);
-            let (tx, rx) = std::sync::mpsc::channel();
-            let selection = crate::services::codex_tui::session::CodexTuiSessionSelection {
-                requested_session_id: None,
-                selected_session_id: None,
-                resume: false,
-                reason: "unavailable verified source".to_owned(),
-                rollout_path: None,
-                rollout_start_offset: None,
-                candidate_count: 0,
-            };
-            let outcome = crate::services::codex_tui::warm_followup::try_codex_tui_warm_followup(
-                &selection,
-                &CodexLaunchOptions::new("not submitted"),
-                true,
-                true,
-                true,
-                "not submitted",
-                tx,
-                Some(token),
-                tmux,
-                Some(584_533),
+            token.prepare_herdr_interrupt(ProviderKind::Codex, &idle.row.owner);
+            let row = HostedRecord::Known(Box::new(idle.row.clone()));
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://fixture:fixture@127.0.0.1:1/refused")
+                .unwrap();
+            let turn = request(&pool, &idle, &rig, &row, token.clone());
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let unreadable = idle.rollout.parent().unwrap();
+            let error = verified_read_for_test(&turn, &target, unreadable, sender).unwrap_err();
+            assert!(error.starts_with("read Codex rollout"), "{error}");
+            assert!(
+                !receiver
+                    .try_iter()
+                    .any(|event| matches!(event, StreamMessage::RuntimeReady { .. }))
             );
-            assert!(matches!(
-                outcome,
-                crate::services::codex_tui::warm_followup::CodexWarmFollowupOutcome::Terminal(Ok(
-                    ()
-                ))
-            ));
-            assert!(rx.try_recv().is_err());
-        });
+            assert!(!token.cancelled.load(std::sync::atomic::Ordering::Acquire));
+            assert_eq!(std::fs::read(&idle.context).unwrap(), before);
+            assert_eq!(std::fs::read(&idle.rollout).unwrap(), rollout);
+            no_pane_mutation(&rig);
+        }
     }
 }

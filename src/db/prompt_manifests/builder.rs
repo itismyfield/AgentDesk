@@ -3,12 +3,11 @@ use anyhow::{Result, anyhow};
 #[cfg(test)]
 use super::model::PromptContentVisibility;
 use super::model::{PromptManifest, PromptManifestLayer};
-use super::redaction::{normalized_opt_owned, usize_to_i64};
+use super::redaction::normalized_opt_owned;
 
 pub struct PromptManifestBuilder {
     turn_id: String,
     channel_id: String,
-    dispatch_id: Option<String>,
     profile: Option<String>,
     layers: Vec<PromptManifestLayer>,
 }
@@ -18,15 +17,9 @@ impl PromptManifestBuilder {
         Self {
             turn_id: turn_id.into(),
             channel_id: channel_id.into(),
-            dispatch_id: None,
             profile: None,
             layers: Vec::new(),
         }
-    }
-
-    pub fn dispatch_id(mut self, dispatch_id: impl Into<String>) -> Self {
-        self.dispatch_id = normalized_opt_owned(Some(dispatch_id.into()));
-        self
     }
 
     pub fn profile(mut self, profile: impl Into<String>) -> Self {
@@ -73,7 +66,6 @@ impl PromptManifestBuilder {
             created_at: None,
             turn_id,
             channel_id,
-            dispatch_id: self.dispatch_id,
             profile: self.profile,
             total_input_bytes: 0,
             total_input_tokens_est: 0,
@@ -83,8 +75,4 @@ impl PromptManifestBuilder {
         manifest.recompute_totals();
         Ok(manifest)
     }
-}
-
-pub fn estimate_tokens_from_chars(chars: usize) -> i64 {
-    usize_to_i64(chars / 4)
 }

@@ -44,12 +44,12 @@ pub(crate) async fn put_kv_meta_if_absent(
     Ok(())
 }
 
-pub(crate) async fn delete_kv_meta(pool: &PgPool, key: &str) -> Result<(), String> {
-    sqlx::query("DELETE FROM kv_meta WHERE key = $1")
-        .bind(key)
+pub(crate) async fn delete_kv_meta(pool: &PgPool, keys: &[&str]) -> Result<(), String> {
+    sqlx::query("DELETE FROM kv_meta WHERE key = ANY($1)")
+        .bind(keys)
         .execute(pool)
         .await
-        .map_err(|error| format!("delete retired kv_meta {key}: {error}"))?;
+        .map_err(|error| format!("delete retired kv_meta {keys:?}: {error}"))?;
     Ok(())
 }
 
@@ -104,9 +104,7 @@ mod tests {
         for key in retired.iter().chain(&retained) {
             upsert_kv_meta(&pool, key, "7").await.unwrap();
         }
-        let mut config = Config::default();
-        config.review.max_rounds = Some(7);
-        config.kanban.manager_channel_id = Some("1234567890123456789".into());
+        let config = Config::default();
         for _ in 0..2 {
             startup_reseed(&pool, &config).await.unwrap();
             for key in retired {

@@ -50,19 +50,6 @@ fn record(channel: u64, seq: u64) -> CodexEnd {
 }
 
 #[test]
-fn codex_record_readers_share_one_field_checker() {
-    fn definition_id<F: 'static>(_: F) -> std::any::TypeId {
-        std::any::TypeId::of::<F>()
-    }
-
-    let definitions = std::collections::HashSet::from([
-        definition_id(super::known_fields),
-        definition_id(super::super::codex_provenance::known_fields),
-    ]);
-    assert_eq!(definitions.len(), 1);
-}
-
-#[test]
 fn corrupt_foreign_and_unknown_records_are_preserved_on_append_failure() {
     let root = tempfile::tempdir().unwrap();
     append(root.path(), &record(7, 1)).unwrap();
@@ -134,7 +121,6 @@ fn successor(end: &CodexEnd) -> SuccessorSeal {
     context.execution_nonce = "b".repeat(32);
     context.launch_mode = "fresh".into();
     context.expected_native_session_id = None;
-    context.source_policy = Some("shadow".into());
     SuccessorSeal {
         execution_nonce: context.execution_nonce.clone(),
         binding_seq: end.binding_seq + 1,
@@ -146,6 +132,22 @@ fn successor(end: &CodexEnd) -> SuccessorSeal {
         },
         context,
     }
+}
+
+#[test]
+fn codex_child_clear_seals_only_a_successor_under_the_same_parent() {
+    let root = tempfile::tempdir().unwrap();
+    let mut end = record(7, 1);
+    end.basis = EndBasis::HerdrClear;
+    end.context.source_policy = Some("codex_thread_writer:8".into());
+    append(root.path(), &end).unwrap();
+    let next = successor(&end);
+    let mut foreign = next.clone();
+    foreign.context.source_policy = Some("codex_thread_writer:9".into());
+    assert!(seal(root.path(), 7, &end.end_id, &foreign).is_err());
+    seal(root.path(), 7, &end.end_id, &next).unwrap();
+    end.successor = Some(next);
+    assert_eq!(read_durable(root.path(), 7).unwrap(), [end]);
 }
 
 #[test]

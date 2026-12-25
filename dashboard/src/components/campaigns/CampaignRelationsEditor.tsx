@@ -8,12 +8,11 @@ import { Badge as KitBadge } from "../../kit/free/badge-clean";
 import { Button } from "../../kit/free/button-clean";
 import { Dialog } from "../../kit/free/dialog-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
-import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { Select } from "../../kit/free/select-clean";
 import { GRAPH_DIM_OPACITY, GraphMiniMap, computeConnectedSubgraph } from "../common/graph/GraphChrome";
 import { computeCampaignCriticalPath } from "./campaignCriticalPath";
 import { campaignRawEdges, rawEdgeId, type RawEdgeKey } from "./campaignGraphRouting";
-import { campaignTaskTitle, groupCampaignNodes } from "./campaignModel";
+import { campaignTaskTitle, groupCampaignNodes, ledgerPhase } from "./campaignModel";
 import { LEDGER_STATUS_LABELS } from "./campaignOverviewModel";
 import { Badge, LABELS, type Tr } from "./campaignPresentation";
 import { warnBeforeUnload } from "./campaignSessionDrafts";
@@ -263,7 +262,7 @@ export default function CampaignRelationsEditor({ campaign, scope, onScope, onEx
       return Object.keys(remaining).length === 0;
     } catch (cause) {
       const busy = cause instanceof ApiRequestError && cause.status === 409;
-      setProblem({ text: busy ? tr("캠페인이 계속 바뀌고 있어요. 잠시 뒤 다시 저장해 보세요.", "The campaign keeps changing. Try saving again shortly.")
+      setProblem({ text: busy ? tr("프로젝트가 계속 바뀌고 있어요. 잠시 뒤 다시 저장해 보세요.", "The project keeps changing. Try saving again shortly.")
         : cause instanceof Error ? cause.message : tr("저장하지 못했어요.", "Could not save.") });
       return false;
     } finally { setSaving(false); }
@@ -336,14 +335,16 @@ export default function CampaignRelationsEditor({ campaign, scope, onScope, onEx
     const lock = lockOf(id);
     const sched = criticalActive ? draftCritical.nodes.get(id) : undefined;
     const dimmed = activeNodeId !== null ? !connected.has(id) : criticalActive ? !sched?.critical : false;
+    const ledger = ledgerPhase(node);
+    const stageInfo = tr(...ledger.caption);
     const data: TaskNodeData = {
       title: campaignTaskTitle(node),
       code: taskLabel(node),
       meta: node.group || tr("미분류", "Ungrouped"),
       status: node.status,
       statusLabel: tr(...LABELS[node.status]),
-      ...nodeMarker(node.status, node.stage),
-      summary: [tr(`수용조건 ${node.acceptance.length}`, `${node.acceptance.length} acceptance`), outside > 0 && tr(`범위 밖 선행 ${outside}`, `${outside} outside the scope`)].filter(Boolean).join(" · "),
+      ...nodeMarker(node.status, ledger.ratio),
+      summary: [stageInfo, tr(`수용조건 ${node.acceptance.length}`, `${node.acceptance.length} acceptance`), outside > 0 && tr(`범위 밖 선행 ${outside}`, `${outside} outside the scope`)].filter(Boolean).join(" · "),
       note: looped ? { tone: "err", text: tr("순환 오류", "Cycle") } : bad ? { tone: "err", text: tr("입력 오류", "Invalid field") } : lock ? { tone: "lock", text: lock } : node.status === "blocked" ? { tone: "warn", text: tr("막힘", "Blocked") } : null,
       locked: lock !== null, error: looped || bad, picked: from === id,
       critical: sched?.critical,
@@ -353,7 +354,7 @@ export default function CampaignRelationsEditor({ campaign, scope, onScope, onEx
     return {
       id, type: "relationsTask", position: positions.get(id) ?? { x: 0, y: 0 }, measured: measured[id], data, draggable: false, deletable: false,
       style: dimmed ? { opacity: GRAPH_DIM_OPACITY } : undefined,
-      selected: selectedNodeId === id, ariaLabel: `${taskName(node)}, ${tr(...LABELS[node.status])}`,
+      selected: selectedNodeId === id, ariaLabel: `${taskName(node)}, ${tr(...LABELS[node.status])}, ${stageInfo}`,
     };
   });
   // A tied line runs through its ties in stored order; its first piece keeps the plain id, so focus and checks find it.
@@ -554,13 +555,11 @@ export default function CampaignRelationsEditor({ campaign, scope, onScope, onEx
       else if (!typing && event.key === "Escape" && !wide && selection) { event.preventDefault(); event.stopPropagation(); closeInspector(); }
     }}>
     <header className="flex min-h-14 min-w-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-[var(--line-soft)] px-6 py-2">
-      <Button variant="ghost" icon={<ArrowLeft aria-hidden className="size-4" />} onClick={() => request(onExit)}>{tr("캠페인", "Campaign")}</Button>
+      <Button variant="ghost" icon={<ArrowLeft aria-hidden className="size-4" />} onClick={() => request(onExit)}>{tr("프로젝트", "Project")}</Button>
       <div className="grid min-w-0 flex-[0_1_auto] gap-0.5">
         <span className="flex min-w-0 items-center gap-2"><strong className="truncate text-[15px] text-[var(--fg)]">{base.title}</strong><Badge status={base.status} label={tr(...LEDGER_STATUS_LABELS[base.status])} tr={tr} /></span>
-        <span className="truncate text-xs text-[var(--fg-muted)] tabular-nums">{tr(`원장 · rev ${base.revision} · 작업 ${nodes.length}개 · 완료 ${finished}`, `Ledger · rev ${base.revision} · ${nodes.length} tasks · ${finished} done`)}</span>
+        <span className="truncate text-xs text-[var(--fg-muted)] tabular-nums">{tr(`작업 ${nodes.length}개 · 완료 ${finished} · rev ${base.revision}`, `${nodes.length} tasks · ${finished} done · rev ${base.revision}`)}</span>
       </div>
-      <div className="w-60 shrink-0"><SegmentedControl kind="tabs" variant="tray" aria-label={tr("편집할 관계", "Relation to edit")} value="relations"
-        options={[{ value: "relations", label: tr("작업 관계", "Task relations") }, { value: "pipeline", label: tr("파이프라인", "Pipeline"), badge: tr("준비 중", "Coming later"), disabled: true }]} /></div>
       <div className="ml-auto flex flex-wrap items-center gap-2">
         <KitBadge size="md" tone={errors ? "danger" : "success"}>{errors ? tr(`오류 ${errors}`, `${errors} errors`) : tr("검사 통과", "Checks pass")}</KitBadge>
         {cycles.length === 0 && (

@@ -17,7 +17,6 @@ gate for three consecutive nightly runs. None of them is a giant any more --
 measured production LoC against the 1000-line threshold:
   - server/worker_registry.rs                             483  (#5688)
   - services/discord/outbound/turn_output_controller.rs   996  (#5679)
-  - services/discord/tui_direct_pending_start.rs          935  (#5699)
   - services/discord/turn_finalizer.rs                    844
 (paths above are relative to src/, so that this prose is not parsed as entries)
 See the TRANSITION-LIST CLEANUP note in scripts/giant_file_registry.toml: it
@@ -52,15 +51,9 @@ src/config.rs
 src/db/postgres.rs
 src/server/mod.rs
 src/server/routes/agents.rs
-src/server/routes/agents_crud.rs
-src/server/routes/escalation.rs
-src/server/routes/health_api.rs
-src/server/routes/kanban.rs
-src/server/routes/resume.rs
 src/services/claude.rs
 src/services/claude_tui/input.rs
 src/services/codex.rs
-src/services/codex_tmux_wrapper.rs
 src/services/codex_tui/input.rs
 src/services/onboarding/mod.rs
 src/services/opencode.rs
@@ -72,25 +65,9 @@ src/services/turn_orchestrator.rs
 
 # Issue #4711 (22 entries)
 
-src/db/auto_queue/entries.rs
-src/db/auto_queue/phase_gates.rs
-src/db/dispatched_sessions.rs
-src/db/dispatches/mod.rs
-src/dispatch/dispatch_context.rs
-src/dispatch/dispatch_create.rs
-src/dispatch/dispatch_status.rs
-src/engine/loader.rs
-src/engine/mod.rs
-src/engine/ops/db_ops.rs
 src/github/sync.rs
-src/pipeline.rs
 src/receipt.rs
-src/reconcile.rs
-src/services/auto_queue.rs
-src/services/auto_queue/activate_command.rs
 src/services/dispatched_sessions.rs
-src/services/dispatches/discord_delivery/orchestration.rs
-src/services/dispatches/outbox_route.rs
 src/services/routines/agent_executor.rs
 src/services/routines/discord_log.rs
 src/services/routines/store.rs
@@ -100,13 +77,7 @@ src/services/routines/store.rs
 src/services/codex_tui/rollout_tail.rs
 src/services/discord/catch_up.rs
 src/services/discord/health/recovery.rs
-src/services/discord/outbound/delivery_record.rs
-src/services/discord/recovery_engine/restore_inflight.rs
 src/services/discord/router/intake_gate.rs
 src/services/discord/router/message_handler/intake_turn.rs
-src/services/discord/session_relay_sink.rs
-src/services/discord/tmux.rs
-src/services/discord/tmux_watcher/turn_stream_collector.rs
 src/services/discord/tui_prompt_relay/synthetic_start.rs
-src/services/discord/turn_bridge/stream_tick.rs
 src/services/tmux_common.rs

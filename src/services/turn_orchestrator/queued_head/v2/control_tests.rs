@@ -186,3 +186,358 @@ fn enqueue_keeps_one_custody_across_pending_retries() {
         );
     });
 }
+
+#[test]
+fn idle_cleanup_excludes_only_the_terminating_native_group() {
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        let registry = ChannelMailboxRegistry::default();
+        let (handle, _) = seeded(&registry, 10_184_004, &[]).await;
+        handle
+            .v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let head = owner.snapshot.head_injection.as_ref().unwrap();
+                let mut group = (
+                    AttemptRef {
+                        identity: head.identity.clone(),
+                        attempt: head.attempt.clone().unwrap(),
+                    },
+                    head.members().map(sources::identity).collect::<Vec<_>>(),
+                );
+                owner.retain_native_custody(&group.0, &group.1)?;
+                assert!(owner.holds_only_native_group(&group));
+                assert!(owner.snapshot.holds_input());
+                let original = group.0.attempt.clone();
+                group.0.attempt = attempt(200);
+                assert!(!owner.holds_only_native_group(&group));
+                group.0.attempt = original;
+                owner.enqueue_fixture(&item(200)).map_err(String::from)?;
+                assert!(!owner.holds_only_native_group(&group));
+                Ok(())
+            })
+            .await
+            .unwrap();
+    });
+}
+
+#[test]
+fn native_clear_removes_only_the_fenced_archived_cohort() {
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        let registry = ChannelMailboxRegistry::default();
+        let channel = ChannelId::new(7_272_486);
+        let (handle, path) = seeded(&registry, channel.get(), &[200]).await;
+        let persistence = ctx();
+        handle
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let head = owner.snapshot.head_injection.as_ref().unwrap();
+                let archived = (
+                    AttemptRef {
+                        identity: head.identity.clone(),
+                        attempt: head.attempt.clone().unwrap(),
+                    },
+                    head.members().map(sources::identity).collect::<Vec<_>>(),
+                );
+                owner.retain_native_custody(&archived.0, &archived.1)?;
+                let live = owner.reserve(
+                    attempt(200),
+                    PreparedPayload {
+                        frame: "live".into(),
+                        digest: "live".into(),
+                        attribution: json!({}),
+                        followers: Vec::new(),
+                    },
+                )?;
+                drop(owner.arm(&live, 0)?);
+                owner.retain_native_custody(&live, std::slice::from_ref(&live.identity))?;
+                let (fence, settled) =
+                    owner
+                        .capture_native_clear(&persistence, channel, |group| group == &archived)?;
+                let request = uuid::Uuid::new_v4();
+                {
+                    use crate::services::turn_orchestrator::native_settlement as native;
+                    let mut unproven =
+                        native::ChannelSettlement::new(channel.get(), 1, native::Budget::default());
+                    let evidence = native::ClearFence {
+                        request,
+                        epoch: unproven.epoch(),
+                        revision: unproven.revision(),
+                        episode: None,
+                        targets: native::ClearTargets {
+                            originals: fence.originals(),
+                            settled: settled.clone(),
+                            ..Default::default()
+                        },
+                        selector: native::SelectorExpectation::VerifiedAbsent,
+                        queue: Some(fence.clone()),
+                        host: None,
+                    };
+                    assert_eq!(
+                        unproven.apply(
+                            1,
+                            native::SettlementEvent::Clear(native::ClearEvent::Fence(Box::new(
+                                evidence
+                            )))
+                        ),
+                        Err(native::Refusal::ControlMismatch)
+                    );
+                    assert!(unproven.clear_fence().is_none());
+                }
+                let original = owner.snapshot.clone();
+                for changed_attempt in [true, false] {
+                    let mut changed = original.clone();
+                    let input = &mut changed.retained_inputs[0].input;
+                    if changed_attempt {
+                        input.attempt.as_mut().unwrap().nonce.push_str("-successor");
+                    } else {
+                        input.payload.as_mut().unwrap().followers.push(item(300));
+                    }
+                    owner.commit(changed)?;
+                    let before = owner.json()?;
+                    assert!(
+                        owner
+                            .remove_native_clear(&persistence, channel, request, &fence, &settled)
+                            .is_err()
+                    );
+                    assert_eq!(owner.json()?, before);
+                }
+                owner.commit(original)?;
+                owner.remove_native_clear(&persistence, channel, request, &fence, &settled)?;
+                owner.remove_native_clear(&persistence, channel, request, &fence, &settled)?;
+                assert!(!owner.snapshot.holds_source(100));
+                assert!(owner.snapshot.holds_source(200));
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let after = single_writer(&handle, &path, "fenced clear").await;
+        assert_eq!(after["retained_inputs"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            after["retained_inputs"][0]["input"]["identity"]["primary"],
+            200
+        );
+        assert_eq!(after["retained_inputs"][0]["disposition"], "native_held");
+    });
+}
+
+fn unit() -> PreparedPayload {
+    PreparedPayload {
+        frame: "frame".into(),
+        digest: "digest".into(),
+        attribution: json!({}),
+        followers: Vec::new(),
+    }
+}
+
+async fn queued(channel: ChannelId, items: Vec<PendingQueueItem>) -> ChannelMailboxHandle {
+    let path =
+        super::super::super::pending_queue_file_path(&ctx().provider, &ctx().token_hash, channel)
+            .unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let handle = ChannelMailboxRegistry::default().handle(channel);
+    handle.v2_adopt(path, "control".into()).await.unwrap();
+    let enqueue = handle.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("no owner")?;
+        for item in &items {
+            assert!(owner.enqueue_fixture(item).map_err(String::from)?);
+        }
+        Ok(())
+    });
+    enqueue.await.unwrap();
+    handle
+}
+
+#[test]
+fn a_clear_removes_the_reservation_it_captured_or_met_and_refuses_its_replay_for_a_day() {
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    let _root = TestRuntimeRootGuard::new();
+    let automatic = SYNTHETIC_KEY_BASE + 9_054;
+    run(async {
+        for (n, case) in ["captured", "released", "late", "restarted"]
+            .into_iter()
+            .enumerate()
+        {
+            let channel = ChannelId::new(7_272_810 + n as u64);
+            let handle = queued(channel, vec![item(automatic)]).await;
+            let cleared = handle.v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let reserved = match case {
+                    "late" => None,
+                    _ => Some(owner.reserve(attempt(300), unit())?),
+                };
+                let (fence, settled) = owner.capture_native_clear(&ctx(), channel, |_| false)?;
+                match (case, reserved) {
+                    ("released", Some(key)) => assert!(owner.release_reserved(&key)?),
+                    ("late", _) => drop(owner.reserve(attempt(300), unit())?),
+                    ("restarted", _) => {
+                        *owner = Owner::adopt(owner.path.clone(), "control".into())?
+                    }
+                    _ => {}
+                }
+                let request = uuid::Uuid::new_v4();
+                owner.remove_native_clear(&ctx(), channel, request, &fence, &settled)?;
+                assert!(owner.snapshot.head_injection.is_none(), "{case}");
+                assert!(owner.snapshot.items.is_empty(), "{case}");
+                let now = chrono::Utc::now().timestamp_millis() as u64;
+                let refused = |owner: &mut Owner, at| {
+                    Ok::<_, String>(owner.replay_evidence(at)?.held.contains(&automatic))
+                };
+                assert!(refused(owner, now)?, "{case}");
+                assert!(!refused(owner, now + 86_460_000)?, "{case}");
+                Ok(())
+            });
+            cleared
+                .await
+                .unwrap_or_else(|error| panic!("{case}: {error}"));
+        }
+    });
+}
+
+#[test]
+fn a_front_reserved_but_never_sent_waits_and_is_cancelled_alone() {
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        let handle = queued(ChannelId::new(7_272_820), vec![item(300), item(301)]).await;
+        let released = handle.v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            owner.reserve(attempt(300), unit())?;
+            assert_eq!((owner.waiting(), owner.cancelable().len()), (2, 2));
+            owner.release_cancelled(Some(300))
+        });
+        released.await.unwrap();
+        let cancelled = handle.cancel_queued_primary_message(MessageId::new(300), ctx());
+        assert_eq!(cancelled.await.removed.unwrap().message_id.get(), 300);
+        assert_eq!(ids(&v2(&handle).await), [301]);
+    });
+}
+
+#[test]
+fn a_reservation_whose_save_was_unconfirmed_returns_to_the_queue() {
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        let handle = queued(ChannelId::new(7_272_821), vec![item(300)]).await;
+        let released = handle.v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            owner.fault = Fault::Sync;
+            assert!(owner.reserve(attempt(300), unit()).is_err());
+            owner.fault = Fault::None;
+            owner.release_unconfirmed("nonce-other")?;
+            assert!(owner.pending.is_some());
+            owner.release_unconfirmed("nonce-300")?;
+            let disk = std::fs::read_to_string(&owner.path).map_err(|e| e.to_string())?;
+            assert!(!disk.contains("nonce-300"), "{disk}");
+            assert!(owner.front().is_some());
+            Ok(())
+        });
+        released.await.unwrap();
+    });
+}
+
+#[test]
+fn a_cleared_input_owes_nothing_and_frees_its_number_a_day_later() {
+    use crate::services::claude_tui::owner_input::{capture_scope, vetoed};
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    use crate::services::turn_orchestrator::{Waiting, waiting_origin};
+    use std::sync::Arc;
+    let _root = TestRuntimeRootGuard::new();
+    let automatic = SYNTHETIC_KEY_BASE + 9_055;
+    let cases = ["answered", "opaque", "unsent"];
+    run(async {
+        let mut left = Vec::new();
+        for (n, case) in cases.into_iter().enumerate() {
+            let channel = ChannelId::new(7_272_830 + n as u64);
+            let first = if case == "opaque" { 300 } else { automatic };
+            let handle = queued(channel, vec![item(first)]).await;
+            if case == "opaque" {
+                let mut bundle = item(automatic);
+                bundle.source_message_ids.push(300);
+                bundle.pending_uploads.push("upload".into());
+                let context = json!({"origin":"headless",
+                    "metadata":{"human_input":{"origin_id":"o-cleared"}}});
+                let admitted =
+                    handle.v2_admit_ticket_with_context(bundle, "opaque".into(), context);
+                admitted.await.unwrap();
+            }
+            let cleared = handle.v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let now = super::super::origin::now_ms();
+                if case == "unsent" {
+                    let key = owner.reserve(attempt(300), unit())?;
+                    drop(owner.arm(&key, 0)?);
+                    let (_, proof) = capture_scope(
+                        "claude".into(),
+                        json!({"host":"none","_attempt":key}),
+                        channel.get(),
+                        Arc::new(|_| Ok(())),
+                        Arc::new(|_, _| Ok(())),
+                        Arc::new(|_| Ok(())),
+                        || vetoed("pane_busy"),
+                    );
+                    owner.retain_not_sent(&key, proof.ok_or("no proof")?)?;
+                    let (fence, settled) =
+                        owner.capture_native_clear(&ctx(), channel, |_| false)?;
+                    let request = uuid::Uuid::new_v4();
+                    owner.remove_native_clear(&ctx(), channel, request, &fence, &settled)?;
+                } else {
+                    if case == "answered" {
+                        let key = owner.reserve(attempt(300), unit())?;
+                        owner.retain_settled(&key, &[(automatic, "BelowFloor".into())], now)?;
+                    }
+                    let told = owner.snapshot.retained_inputs[0].input.identity.clone();
+                    owner.attemptless_notice_enqueued(told)?;
+                    owner.clear_waiting()?;
+                }
+                let kept = owner.replay_evidence(now + 86_460_000)?.held;
+                Ok((owner.snapshot.holds_input(), kept.contains(&automatic)))
+            });
+            let (input, number) = cleared.await.unwrap();
+            let origin = waiting_origin("claude", channel.get(), "o-cleared").unwrap();
+            left.push((case, input, number, origin == Some(Waiting::Accepted)));
+        }
+        assert_eq!(left, cases.map(|case| (case, false, false, false)));
+    });
+}
+
+#[test]
+fn a_clear_refuses_the_replay_of_a_number_its_dispatch_marker_held() {
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    use crate::services::turn_orchestrator::save_channel_pending_dispatch_marker;
+    let _root = TestRuntimeRootGuard::new();
+    let automatic = SYNTHETIC_KEY_BASE + 9_056;
+    let cases = ["marker", "queued", "delivered", "answered"];
+    run(async {
+        let mut left = Vec::new();
+        for (n, case) in cases.into_iter().enumerate() {
+            let channel = ChannelId::new(7_272_840 + n as u64);
+            let handle = queued(channel, vec![item(automatic); n.min(1)]).await;
+            let (at, marker) = (ctx(), intervention(automatic));
+            let (provider, token) = (&at.provider, &at.token_hash);
+            save_channel_pending_dispatch_marker(provider, token, channel, &marker, None).unwrap();
+            let cleared = handle.v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let now = super::super::origin::now_ms();
+                if case == "delivered" {
+                    let key = owner.reserve(attempt(300), unit())?;
+                    drop(owner.arm(&key, now)?);
+                    owner.settle(&key, true, now)?;
+                } else if case == "answered" {
+                    let key = owner.reserve(attempt(300), unit())?;
+                    owner.retain_settled(&key, &[(automatic, "BelowFloor".into())], now)?;
+                    owner.clear_waiting()?;
+                }
+                let (fence, settled) = owner.capture_native_clear(&at, channel, |_| false)?;
+                let request = uuid::Uuid::new_v4();
+                owner.remove_native_clear(&at, channel, request, &fence, &settled)?;
+                let refused = owner.snapshot.closed.refusals();
+                let records = refused.filter(|r| r.names(automatic)).count();
+                let today = owner.replay_evidence(now)?.held.contains(&automatic);
+                let later = owner.replay_evidence(now + 86_460_000)?.held;
+                Ok((records, today, later.contains(&automatic)))
+            });
+            left.push((case, cleared.await.unwrap()));
+        }
+        let records = |case| usize::from(case != "delivered");
+        assert_eq!(left, cases.map(|case| (case, (records(case), true, false))));
+    });
+}

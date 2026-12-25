@@ -1,6 +1,7 @@
 //! End the stored incarnation under its local transition, without clear's queue mutations.
 use crate::services::cluster::intake_router_hook::owner_record::cleanup::{self, Record, Response};
 use crate::services::discord::{self as discord, SharedData};
+use crate::services::session_host::{current_tmux_owner_marker, try_with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
 use poise::serenity_prelude::ChannelId;
 use std::{future::Future, sync::Arc};
@@ -48,6 +49,9 @@ where
             _ => return Response::NeedsOperator,
         }
     } else {
+        if original["host"] != "process" {
+            return Response::NeedsOperator;
+        }
         match validate_native(row, original) {
             Ok(()) => true,
             Err(Response::IdentityChanged)
@@ -68,19 +72,12 @@ where
         };
     };
     let mailbox = discord::mailbox_snapshot(shared, channel_id).await;
-    if mailbox.cancel_token.is_some()
-        || mailbox.pending_user_dispatch.is_some()
-        || shared.relay_emission_in_flight(channel_id)
-        || discord::terminal_delivery_custody::retains_channel(channel) != Ok(false)
-    {
+    if mailbox.cancel_token.is_some() || mailbox.pending_user_dispatch.is_some() {
         return if proven {
             Response::Busy
         } else {
             Response::Retry
         };
-    }
-    if let Err(response) = inflight_ready(shared, row).await {
-        return response;
     }
     let Some(native) = row.routing_cleanup.native.as_ref() else {
         return Response::NeedsOperator;
@@ -140,11 +137,10 @@ where
             return Response::NeedsOperator;
         }
     }
-    if !matches!(native["host"].as_str(), Some("tmux" | "process")) {
+    if native["host"] != "process" {
         return Response::NeedsOperator;
     }
-    if native["root"] != crate::services::tmux_common::current_tmux_owner_marker()
-        || native["endpoint"] != row.owner_instance_id
+    if native["root"] != current_tmux_owner_marker() || native["endpoint"] != row.owner_instance_id
     {
         return Response::IdentityChanged;
     }
@@ -156,11 +152,8 @@ where
         SpawnNonceMarker::Absent => {
             #[cfg(unix)]
             {
-                use crate::services::platform::tmux::{self, SessionPresence};
-                return if tmux::session_presence(owner) == SessionPresence::Missing
-                    && crate::services::session_backend::process_session_pid(owner).is_none()
-                {
-                    archive_completed(shared, row).await
+                return if crate::services::session_backend::process_session_pid(owner).is_none() {
+                    Response::Ended
                 } else {
                     Response::IdentityChanged
                 };
@@ -174,17 +167,6 @@ where
     }
     if let Err(response) = validate_native(row, native) {
         return response;
-    }
-    if super::super::managed_reset::verified_codex_reset_refusal_for_target(
-        shared,
-        &shared.provider,
-        channel_id,
-        Some(owner),
-    )
-    .await
-    .is_some()
-    {
-        return Response::NeedsOperator;
     }
     let Some(pool) = &shared.pg_pool else {
         return Response::Retry;
@@ -221,7 +203,7 @@ async fn finish_herdr(
         || original.owner.discord_token_hash != shared.token_hash
         || original.execution_nonce != nonce
         || binding["endpoint"] != row.owner_instance_id
-        || binding["root"] != crate::services::tmux_common::current_tmux_owner_marker()
+        || binding["root"] != current_tmux_owner_marker()
         || crate::config::runtime_root()
             .is_none_or(|root| root.to_string_lossy() != original.owner.runtime_root)
     {
@@ -233,28 +215,10 @@ async fn finish_herdr(
     let mut expected = original.clone();
     expected.state = HostedState::Retired;
     match hosted_execution::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
-        HostedLookup::Found(current) if matches!(current.record, HostedRecord::Known(ref record) if record == &expected) =>
+        HostedLookup::Found(current) if matches!(current.record, HostedRecord::Known(ref record) if **record == expected) =>
             {}
         HostedLookup::Unknown(_) => return Response::Retry,
         _ => return Response::IdentityChanged,
-    }
-    let (response, original_session) = archive_completed_identity(shared, row).await;
-    if response != Response::Ended {
-        return response;
-    }
-    if let Some(session) = shared
-        .core
-        .lock()
-        .await
-        .sessions
-        .get_mut(&exclusion.channel())
-    {
-        let matches_original = original_session
-            .as_ref()
-            .is_some_and(|id| session.session_id.as_ref() == Some(id));
-        if matches_original {
-            session.clear_provider_session();
-        }
     }
     Response::Ended
 }
@@ -267,37 +231,13 @@ async fn normal_end(
 ) -> Response {
     let transition = Some(transition);
     #[cfg(unix)]
-    let channel: u64 = row.raw_channel_id.parse().unwrap();
-    #[cfg(unix)]
-    let herdr = crate::services::discord::admin_host_guard::host_decision_of(
-        shared,
-        &shared.provider,
-        channel,
-    )
-    .await
-    .is_herdr();
-    #[cfg(unix)]
-    let claude = super::clear_end_record::capture_for(
-        &shared.provider,
-        (channel, herdr),
-        owner,
-        &transition,
-    );
-    #[cfg(unix)]
-    let codex = super::codex_end_record::capture_for(
-        &shared.provider,
-        (channel, herdr),
-        owner,
-        &transition,
-    );
-    #[cfg(unix)]
     let fence =
         match crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence::try_acquire(owner)
         {
             Ok(Some(fence)) => fence,
             Ok(None) | Err(_) => return Response::Retry,
         };
-    let ended = crate::services::tmux_common::try_with_tmux_source_authority(owner, |authority| {
+    let ended = try_with_tmux_source_authority(owner, |authority| {
         #[cfg(unix)]
         fence.validate(owner).map_err(|_| Response::Retry)?;
         let validation = validate_native(
@@ -308,16 +248,8 @@ async fn normal_end(
                 .ok_or(Response::NeedsOperator)?,
         );
         validation?;
-        let ended = super::super::managed_reset::end_under_source(
-            authority,
-            #[cfg(unix)]
-            &fence,
-        );
-        // A confirmed vacant slot still carries the exact old launch files after a host restart.
-        if !ended.tmux_unconfirmed
-            && !ended.reset
-            && crate::services::session_backend::process_session_pid(owner).is_none()
-        {
+        let removed = super::super::managed_reset::end_process(authority.session());
+        if !removed && crate::services::session_backend::process_session_pid(owner).is_none() {
             crate::services::tmux_common::cleanup_session_temp_files_under_source_authority(
                 authority,
                 owner,
@@ -326,173 +258,21 @@ async fn normal_end(
             )
             .map_err(|_| Response::Retry)?;
         }
-        Ok(ended)
+        Ok(())
     });
-    let ended = match ended {
-        Some(Ok(ended)) => ended,
+    match ended {
+        Some(Ok(())) => (),
         Some(Err(response)) => return response,
         None => return Response::Retry,
     };
     #[cfg(unix)]
     drop(fence);
-    if ended.tmux_unconfirmed {
-        return Response::Retry;
-    }
-    #[cfg(unix)]
-    super::clear_end_record::commit_confirmed(claude, (ended.reset, ended.tmux_unconfirmed)).await;
-    #[cfg(unix)]
-    super::codex_end_record::commit_confirmed(codex, (ended.reset, ended.tmux_unconfirmed)).await;
-    let archived = archive_completed(shared, row).await;
-    if archived != Response::Ended {
-        return archived;
-    }
     let channel = ChannelId::new(row.raw_channel_id.parse().unwrap());
     if let Some(session) = shared.core.lock().await.sessions.get_mut(&channel) {
         session.clear_provider_session();
     }
     drop(transition);
     Response::Ended
-}
-
-// A completed sidecar can survive a crash; its original receipt and native binding remain authority.
-async fn inflight_ready(
-    shared: &Arc<SharedData>,
-    row: &Record,
-) -> Result<Option<discord::inflight::InflightTurnState>, Response> {
-    let channel = row
-        .raw_channel_id
-        .parse()
-        .map_err(|_| Response::NeedsOperator)?;
-    let state = discord::inflight::load_inflight_state_read_only_result(&shared.provider, channel)
-        .map_err(|_| Response::Retry)?;
-    let Some(state) = state else { return Ok(None) };
-    let Some(native) = row.routing_cleanup.native.as_ref() else {
-        return Err(Response::NeedsOperator);
-    };
-    if state.provider != row.provider
-        || state.channel_id != channel
-        || state.tmux_session_name.as_deref() != native["owner"].as_str()
-    {
-        return Err(Response::IdentityChanged);
-    }
-    let pool = shared.pg_pool.as_ref().ok_or(Response::Retry)?;
-    let authority: Option<(String, bool)> = sqlx::query_as("SELECT r.replay_disposition, o.status<>'active' FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation WHERE r.id=$1 AND d.provider=$2 AND d.channel_id=$3 AND d.owner_instance_id=$4 AND d.owner_generation=$5 AND r.user_msg_id=$6 AND r.replay_preserved #> '{projection,binding}'=$7")
-        .bind(state.replay_receipt_id).bind(&row.provider).bind(&row.raw_channel_id)
-        .bind(&row.owner_instance_id).bind(row.generation).bind(state.user_msg_id.to_string()).bind(native)
-        .fetch_optional(pool).await.map_err(|_| Response::Retry)?;
-    let Some((disposition, fenced)) = authority else {
-        return Err(Response::NeedsOperator);
-    };
-    if state.terminal_delivery_completed() {
-        return Ok(Some(state));
-    }
-    #[cfg(unix)]
-    let gone = crate::services::platform::tmux::session_presence(native["owner"].as_str().unwrap())
-        == crate::services::platform::tmux::SessionPresence::Missing
-        && crate::services::session_backend::process_session_pid(native["owner"].as_str().unwrap())
-            .is_none();
-    #[cfg(not(unix))]
-    let gone = false;
-    if fenced && disposition == "withheld" && (gone || native_completed(shared, &state)?) {
-        return Ok(Some(state));
-    }
-    Err(Response::Busy)
-}
-
-fn native_completed(
-    shared: &Arc<SharedData>,
-    state: &discord::inflight::InflightTurnState,
-) -> Result<bool, Response> {
-    read_native_completion(shared, state, 64)
-}
-
-fn read_native_completion(
-    shared: &Arc<SharedData>,
-    state: &discord::inflight::InflightTurnState,
-    max_chunks: usize,
-) -> Result<bool, Response> {
-    use crate::services::tui_o::{
-        shadow::{SourceBinding, SourceId},
-        writer::input_facts::{InputFacts, TurnState},
-    };
-    let (Some(path), Some(session), Some(offset), Some((dev, ino))) = (
-        &state.output_path,
-        &state.session_id,
-        state.turn_start_offset,
-        state.tui_terminal_source_file_identity,
-    ) else {
-        return Ok(false);
-    };
-    let source = SourceId {
-        session_id: session.clone(),
-        path: path.into(),
-        dev,
-        ino,
-    };
-    let provider = match shared.provider {
-        crate::services::provider::ProviderKind::Claude => {
-            crate::services::tui_o::shadow::ShadowProvider::Claude
-        }
-        crate::services::provider::ProviderKind::Codex => {
-            crate::services::tui_o::shadow::ShadowProvider::Codex
-        }
-        _ => return Ok(false),
-    };
-    let Ok(mut facts) = InputFacts::open_at(
-        SourceBinding {
-            channel_id: state.channel_id,
-            provider,
-            source,
-        },
-        offset,
-    ) else {
-        return Err(Response::Retry);
-    };
-    for _ in 0..max_chunks {
-        let fact = facts.poll(1024 * 1024).map_err(|_| Response::Retry)?;
-        if facts.caught_up().map_err(|_| Response::Retry)? {
-            return Ok(fact.state == TurnState::Idle
-                && shared.turn_finalizer.completion_signal_state(
-                    &shared.provider,
-                    Some(state.runtime_kind_for_recovery()),
-                    std::path::Path::new(path),
-                ) == discord::turn_finalizer::CompletionSignal::Done);
-        }
-    }
-    Err(Response::Retry)
-}
-
-async fn archive_completed(shared: &Arc<SharedData>, row: &Record) -> Response {
-    archive_completed_identity(shared, row).await.0
-}
-
-// Only the exact archived sidecar supplies authority to clear its in-memory selector.
-async fn archive_completed_identity(
-    shared: &Arc<SharedData>,
-    row: &Record,
-) -> (Response, Option<String>) {
-    use discord::inflight::{self, GuardedClearOutcome, InflightTurnIdentity};
-    let state = match inflight_ready(shared, row).await {
-        Ok(None) => return (Response::Ended, None),
-        Ok(Some(state)) => state,
-        Err(response) => return (response, None),
-    };
-    let channel = row.raw_channel_id.parse().unwrap();
-    match inflight::archive_inflight_state_if_matches_identity_generation(
-        &shared.provider,
-        channel,
-        &InflightTurnIdentity::from_state(&state),
-        &state.updated_at,
-        state.save_generation,
-        "owner-normal-end",
-    ) {
-        GuardedClearOutcome::Cleared => (
-            Response::Ended,
-            state.session_id.filter(|id| !id.trim().is_empty()),
-        ),
-        GuardedClearOutcome::Missing => (Response::Ended, None),
-        _ => (Response::Retry, None),
-    }
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ and a clear separation between two superficially similar surfaces:
 - `/api/agents/setup` — **per-agent** wizard, called every time a new agent is
   added or duplicated after ADK is already installed.
 
-Tracking issue: [#1111](https://github.com/itismyfield-org/agentdesk/issues/1111)
+Tracking issue: [#1111](https://github.com/itismyfield/AgentDesk/issues/1111)
 ("docs/agent-onboarding.md + E2E smoke test + 2-week report template", 912-6).
 
 Cross-references:
@@ -58,8 +58,8 @@ validation/body builders in `setupWizardHelpers.ts`. The step IDs are stable
 | Field        | Required | Notes                                                                          |
 |--------------|----------|--------------------------------------------------------------------------------|
 | `channel_id` | yes      | Existing Discord channel snowflake (10–32 digits). The wizard does **not** create channels — see §7. |
-| `provider`   | yes      | `claude` / `codex` / `copilot` / `antigravity` / `api`. |
-| Suffix hint  | auto     | `setupWizardHelpers.detectProviderSuffix` auto-fills the provider when `channel_id`'s human name ends with `-cc` / `-cdx` / `-gem` / etc. |
+| `provider`   | yes      | `claude` / `codex` / `antigravity` (alias `agy`). |
+| Suffix hint  | auto     | `setupWizardHelpers.detectProviderSuffix` auto-fills the provider when the channel name (or `agent_id`) ends with `-cc` (`claude`), `-cdx` (`codex`), or `-ag` (`antigravity`). |
 
 The provider determines which DB column the channel lands in
 (`discord_channel_id` for primary, `discord_channel_alt` for secondary, or one
@@ -114,7 +114,7 @@ questions:
 |-------------------------------------------------------|--------------------------|
 | "Is ADK installed on this host?"                      | `/api/onboarding/status` |
 | "Validate the discord bot token"                      | `/api/onboarding/validate-token` |
-| "Pick which command bots own which channels"          | `/api/onboarding/channels`, `/api/onboarding/draft` |
+| "Pick which provider bots own which channels"          | `/api/onboarding/channels`, `/api/onboarding/draft` |
 | "Run the one-shot installer to materialize `agentdesk.yaml` for the first time" | `/api/onboarding/complete` |
 | "Add a new agent now that ADK is installed"           | `/api/agents/setup`      |
 | "Duplicate an agent into a new id + channel"          | `/api/agents/{id}/duplicate` (calls setup under the hood, sensitive fields stripped) |
@@ -122,7 +122,8 @@ questions:
 Operationally:
 
 - `/api/onboarding/*` writes to `~/.adk/release/config/agentdesk.yaml`'s
-  global `discord:` section and seeds command-bot state. It is expected to
+  global `discord:` section and writes the provider bot slots
+  `discord.bots.provider` and `discord.bots.provider_2`. It is expected to
   run **once** per host and is idempotent only across re-runs of the same
   installer state machine; it is *not* designed to be re-invoked to add
   agents.
@@ -192,9 +193,8 @@ failure.
 2. **Remove the agent block from `agentdesk.yaml`**: open the file, delete
    the entry under `agents:` whose `id:` matches the new agent. (Validated
    by `agentdesk config audit --dry-run`.)
-   The audit checks TUI host coverage. For a tmux-only installation, list
-   each remaining Claude or Codex TUI channel in `session_hosts.tmux_channels`.
-   For a mixed installation, see the [Herdr host selection runbook](agent-maintenance/herdr-runbook.md#11-실행-선택).
+   The audit checks TUI host coverage: every remaining Claude or Codex TUI
+   channel needs a Herdr endpoint. See the [Herdr host selection runbook](agent-maintenance/herdr-runbook.md#11-실행-선택).
 3. **Remove the prompt destination**:
    `rm -rf config/agents/<agent_id>/`
 4. **Remove the workspace seed**:
@@ -210,13 +210,21 @@ failure.
 7. **Re-run the wizard**. The dry-run preview should now show all six steps
    as `planned`, confirming the rollback is clean.
 
-### 5.3 Failure injection in tests
+### 5.3 Automated rollback coverage
 
-No test injects a step failure today. The `AGENTDESK_TEST_AGENT_SETUP_FAIL_AFTER`
-hook and the E2E smoke test that used it to verify rollback were removed with
-the legacy integration harness, so the rollback path (`finalize_failed_setup`
-in `src/server/routes/agents_setup.rs`) has no automated coverage. Use §5.2 to
-check a rollback by hand.
+Automatic rollback runs inside `execute_setup` via `RollbackAction::apply` on
+the `POST /api/agents/setup` path. Automated coverage lives in the lib test
+suite:
+
+- `setup_dry_run_returns_ordered_plan_without_writing_pg` verifies dry-run
+  planning without writing to disk or Postgres.
+- `setup_failures_report_created_skipped_and_rollback_order_pg` injects failures
+  across all five setup steps (config, prompt, workspace, DB, and skills)
+  against Postgres and asserts `created`, `skipped`, reverse `rolled_back`
+  ordering, audit log output, and clean filesystem/DB state.
+
+Use §5.2 for manual recovery when the server cannot self-heal (for example, a
+process crash mid-mutation).
 
 ---
 
@@ -242,8 +250,6 @@ caller tries to inject them:
   never the source row.
 - `token`, `api_key`, `system_prompt` — never copied. The new agent's prompt
   comes from the *source's `IDENTITY.md`*, not from any body parameter.
-
-The smoke test in §8 asserts every one of these.
 
 ---
 
@@ -273,44 +279,25 @@ legacy CLI to unblock; otherwise fix the wizard.
 
 ---
 
-## 8. End-to-End Smoke Test
+## 8. Automated Test Coverage
 
-`src/integration_tests/tests/agents_setup_e2e.rs` (removed) exercised the full
-chain through the public HTTP surface:
+Lib tests for agent setup and CRUD cover:
 
-1. Boot an axum router on top of an in-memory DB and a tempdir runtime root.
-2. Seed a fake skill (`memory-read`) and a shared prompt template.
-3. **Mock Discord channel creation**: wire `MockDiscord` from the
-   `discord_flow` harness as the outbound transport; the test pre-records a
-   "channel exists" snowflake the wizard will bind to.
-4. **Dry-run** `POST /api/agents/setup` — assert nothing on disk changed,
-   `planned[]` lists all 6 steps.
-5. **Execute** the same body — assert
-   `agentdesk.yaml` / `IDENTITY.md` / workspace dir / DB row / skills
-   manifest are all present.
-6. **Discord delivery check** — relay a message via
-   `OutboundDeduper::deliver_outbound` to the bound channel and assert the
-   mock saw exactly one POST.
-7. **Failure injection**: re-run with
-   `AGENTDESK_TEST_AGENT_SETUP_FAIL_AFTER=prompt_file` against a fresh
-   tempdir. Assert HTTP 500 and a non-empty `rolled_back[]` containing both
-   `prompt_file` and the earlier `agentdesk_yaml` step.
-8. **Duplicate without sensitive fields**: send `id`, `agent_id`,
-   `discord_channel_id` (source), `token`, `api_key`, `system_prompt` in
-   the duplicate body; assert the new row uses `new_agent_id` /
-   `new_channel`, source channel does not appear in any of the four channel
-   columns, and `system_prompt` is **not** populated from the body.
-
-That end-to-end harness went away with `src/integration_tests/` (removed). The
-remaining lib tests cover only the setup and duplicate paths' config-secret
-handling:
+- Prompt template path validation, dry-run planning
+  (`setup_dry_run_returns_ordered_plan_without_writing_pg`), and 5-step
+  failure-injected rollback
+  (`setup_failures_report_created_skipped_and_rollback_order_pg`) against
+  Postgres.
+- Config-secret handling (`config_secret_tests`) across setup and duplicate
+  paths.
 
 ```bash
-cargo test --lib -- server::routes::agents_setup:: server::routes::agents_crud::
+cargo test --lib -- setup_dry_run_returns_ordered_plan_without_writing_pg setup_failures_report_created_skipped_and_rollback_order_pg config_secret_tests
 ```
 
-All tests live in the lib target. A run that reports `running 0 tests` is a
-failure, not a pass.
+The Postgres-backed tests (`*_pg`) require the test Postgres database
+environment. All tests live in the lib target. A run that reports
+`running 0 tests` is a failure, not a pass.
 
 ---
 

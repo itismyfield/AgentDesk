@@ -154,11 +154,15 @@ impl BoundedTransport for Io {
         envelope: &RepostEnvelope,
         guard: AttemptGuard,
     ) -> impl Future<Output = WireOutcome> + Send + 'static {
-        let body = serde_json::to_value(envelope.message()).unwrap();
+        let body = serde_json::to_value(
+            envelope.message(poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS),
+        )
+        .unwrap();
         self.bodies.lock().unwrap().push(body.clone());
-        let footer = body["embeds"][0]["footer"]["text"]
-            .as_str()
-            .map(str::to_owned);
+        let footer = crate::services::tui_o::repost::send::component_footer(
+            &body["components"],
+            body["nonce"].as_str(),
+        );
         let content = body["content"].as_str().unwrap_or_default().to_owned();
         let (wire, active) = (Arc::clone(&self.wire), Arc::clone(&self.active));
         let (waiting, release) = (Arc::clone(&self.waiting), Arc::clone(&self.release));
@@ -179,8 +183,8 @@ impl BoundedTransport for Io {
             }
             if throttle {
                 guard.throttled();
-                if outcome == Some(WireOutcome::Throttled) {
-                    return WireOutcome::Throttled;
+                if outcome == Some(WireOutcome::Throttled(None)) {
+                    return WireOutcome::Throttled(None);
                 }
                 waiting.notify_one();
                 release.notified().await;
@@ -221,7 +225,7 @@ async fn evidence(pool: &PgPool, key: &PieceKey) -> DispatchIntent<'static> {
 #[tokio::test(flavor = "current_thread")]
 async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
     use crate::services::provider::ProviderKind;
-    use crate::services::turn_host::{self, TurnHost};
+    use crate::services::turn_host::{self, ExecutionMode, HerdrRefusal, TurnHost};
 
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -259,19 +263,46 @@ async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
     let posted = writer
         .deliver(&piece("poison-home", "ignored-home-row"))
         .await;
-    let judge = turn_host::refusal_before_turn;
+    let provider = ProviderKind::Claude;
     let key = || async { None };
-    let refusal = judge(Some(&pool), &ProviderKind::Claude, CHANNEL, key, true).await;
-    let host = turn_host::for_turn(Some(&pool), &ProviderKind::Claude, CHANNEL, None).await;
+    assert_eq!(posted, Step::Done);
     assert_eq!(
-        (
-            posted == Step::Done,
-            refusal.is_none(),
-            matches!(host, TurnHost::Tmux)
-        ),
-        (true, true, true),
-        "writer and TurnHost ignore residual home authority",
+        turn_host::refusal_before_turn(
+            Some(&pool),
+            &provider,
+            CHANNEL,
+            key,
+            ExecutionMode::NonTerminal
+        )
+        .await,
+        Some(turn_host::HerdrRefusal::HostUnconfigured)
     );
+    assert!(matches!(
+        turn_host::for_key(
+            Some(&pool),
+            &provider,
+            CHANNEL,
+            None,
+            ExecutionMode::NonTerminal
+        )
+        .await,
+        TurnHost::NonTerminal
+    ));
+    assert!(matches!(
+        turn_host::refusal_before_turn(
+            Some(&pool),
+            &provider,
+            CHANNEL,
+            key,
+            ExecutionMode::Interactive
+        )
+        .await,
+        Some(HerdrRefusal::HostUnconfigured)
+    ));
+    assert!(matches!(
+        turn_host::for_turn(Some(&pool), &provider, CHANNEL, None).await,
+        TurnHost::Refused(HerdrRefusal::HostUnconfigured)
+    ));
     assert_eq!(harness.port.posts(), ["ignored-home-row"]);
     assert_eq!(read().await, before, "residual home row is untouched");
     pool.close().await;
@@ -307,19 +338,22 @@ mod activation {
                 for (label, outcome) in [
                     ("withdrawn", None),
                     ("refused", Some(WireOutcome::Refused(403))),
-                    ("throttled", Some(WireOutcome::Throttled)),
+                    ("throttled", Some(WireOutcome::Throttled(None))),
                     ("timed_out", Some(WireOutcome::TimedOut)),
                 ] {
                     let key = admitted(&pool, &format!("dispatch-warn-{label}"), PAYLOAD).await;
                     let harness = Harness::new();
+                    harness.port.use_fast_settlement();
                     harness.gate.acquired();
                     let (stop, stopped) = watch::channel(false);
                     let mut writer = harness.writer().with_repost_stop(stopped);
                     writer.set_live(true);
                     let io = Io::over(&harness.port);
                     let withdrawn = outcome.is_none();
-                    io.throttle_first
-                        .store(outcome == Some(WireOutcome::Throttled), Ordering::SeqCst);
+                    io.throttle_first.store(
+                        outcome == Some(WireOutcome::Throttled(None)),
+                        Ordering::SeqCst,
+                    );
                     *io.outcome.lock().unwrap() = outcome;
                     let mut runner = Runner::new(pool.clone(), BOT, run_scope());
                     let admission =

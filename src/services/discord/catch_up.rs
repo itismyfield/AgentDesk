@@ -1,7 +1,7 @@
 //! Startup and restart-gap recovery from Discord history.
 //! Sweep phases preserve retry origins and unresolved message frontiers.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,44 +14,15 @@ use crate::services::channel_roles::{RegisteredChannelBinding, channels_owned_by
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
-use super::shared_state::PortFuture;
 #[cfg(test)]
 use super::shared_state::catch_up_retry::take_catch_up_retry_checkpoint_after_queue_drain;
 use super::shared_state::catch_up_retry::{
     CATCH_UP_RETRY_DEFERRED_REARM_LIMIT, CATCH_UP_RETRY_FETCH_FAILURE_LIMIT, CatchUpRetryState,
 };
+use super::shared_state::{PortFuture, RestartWork};
 use super::*;
 
-fn catch_up_source_generation(
-    message_id: MessageId,
-    queued_generation: u64,
-    author_id: u64,
-    author_is_bot: bool,
-    allowed_bot_ids: &[u64],
-    announce_resolution: health::UtilityBotUserIdResolution,
-) -> SourceMessageQueuedGeneration {
-    let announce_identity_excludes_human = match announce_resolution {
-        health::UtilityBotUserIdResolution::Resolved(announce_bot_id) => {
-            announce_bot_id == author_id
-        }
-        health::UtilityBotUserIdResolution::Unconfigured => false,
-        health::UtilityBotUserIdResolution::Unavailable => true,
-    };
-    let is_genuine_human = !author_is_bot
-        && !allowed_bot_ids.contains(&author_id)
-        && !announce_identity_excludes_human;
-
-    if is_genuine_human {
-        SourceMessageQueuedGeneration::user_instruction(message_id, queued_generation)
-    } else {
-        SourceMessageQueuedGeneration::new(message_id, queued_generation)
-    }
-}
-
-fn catch_up_intervention_text(text: &str, author_is_bot: bool) -> String {
-    if author_is_bot {
-        return text.to_string();
-    }
+fn catch_up_intervention_text(text: &str) -> String {
     let (without_operational_alert_origin, _) =
         crate::domain::outbound::alert_origin::strip_operational_alert_origin(text);
     without_operational_alert_origin.trim().to_string()
@@ -69,6 +40,8 @@ mod o_threads;
 mod phase1_sweep;
 mod phase2;
 mod phase2_sweep;
+mod recovery;
+mod restart_notice;
 pub(in crate::services::discord) mod retry_state;
 mod scan_progress;
 use crate::services::maintenance::checkpoint_retention::prune_stale_checkpoint_files;
@@ -81,26 +54,26 @@ pub(in crate::services::discord) mod tenure_gate;
 pub(in crate::services::discord) mod classification_order_tests;
 
 use api::{CatchUpDiscordApi, CatchUpFetchRequest, SerenityCatchUpDiscordApi};
+#[cfg(test)]
+use classification::classify_catch_up_message;
 use classification::{
     CatchUpClassification, CatchUpClassificationDecision, CatchUpMessageView, CatchUpScanStats,
-    classify_catch_up_message_with_utility_resolution, too_old_is_actionable,
+    classify_catch_up_message_with_utility_resolution,
 };
 #[cfg(test)]
-use classification::{classify_catch_up_message, is_restart_gap_notice};
-#[cfg(test)]
 use clock::SystemClock;
-use deps::CatchUpDeps;
+use deps::{CatchUpDeps, RegisterCandidates};
 use handled_command::{TextCommandEvidence, defer_unrecognized_command};
 #[cfg(test)]
 use phase2::catch_up_enqueue_accepted;
 use phase2::{
     Phase2EnqueueCommit, Phase2Frontier, Phase2PreGate, Phase2RecoveryStats,
     advance_phase2_checkpoint, catch_up_last_item_dedup_is_checkpoint_safe,
-    catch_up_remaining_queue_capacity, classify_phase2_enqueue_commit,
-    log_catch_up_enqueue_not_accepted, log_catch_up_phase2_age_out, phase2_pre_gate,
+    classify_phase2_enqueue_commit, log_catch_up_enqueue_not_accepted, log_catch_up_phase2_age_out,
+    phase2_pre_gate,
 };
 #[cfg(test)]
-use retry_state::arm_catch_up_retry_state;
+use restart_notice::is_restart_gap_notice;
 use retry_state::{
     CatchUpRetryScanDecision, arm_catch_up_retry_preserving_prior,
     catch_up_message_age_reference_time, catch_up_retry_prior,
@@ -141,6 +114,7 @@ fn catch_up_fetch_mode_for_scan(progress: Option<u64>, retry: Option<u64>) -> Ca
 #[derive(Debug, Clone)]
 struct CatchUpChannelCandidate {
     channel_id: ChannelId,
+    thread_created_at: Option<serenity::Timestamp>,
     fallback_name: Option<String>,
     checkpoint_path: Option<PathBuf>,
     disk_checkpoint: Option<u64>,
@@ -167,6 +141,7 @@ fn insert_configured_catch_up_candidate(
         }
         Entry::Vacant(entry) => {
             entry.insert(CatchUpChannelCandidate {
+                thread_created_at: None,
                 channel_id: ChannelId::new(channel_id),
                 fallback_name,
                 checkpoint_path: None,
@@ -241,6 +216,7 @@ fn collect_catch_up_channel_candidates_with_bindings(
             candidates.insert(
                 channel_id_raw,
                 CatchUpChannelCandidate {
+                    thread_created_at: None,
                     channel_id: ChannelId::new(channel_id_raw),
                     fallback_name: None,
                     checkpoint_path: Some(path),
@@ -371,9 +347,6 @@ async fn catch_up_scan_pace_gap() {
     }
 }
 
-// Historical restart-gap notices must never be recollected as user input.
-const CATCH_UP_TOO_OLD_NOTICE_PREFIX: &str = "⚠️ 재시작 공백으로";
-
 fn catch_up_intervention_created_at(
     scan_wall_time: chrono::DateTime<chrono::Utc>,
     scan_instant: Instant,
@@ -421,6 +394,96 @@ async fn catch_up_missed_messages_with_api<A: CatchUpDiscordApi + ?Sized>(
     .await;
 }
 
+async fn register_boot_catch_up_candidates(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    foreign: &HashSet<u64>,
+    candidates: &BTreeMap<u64, CatchUpChannelCandidate>,
+    active: &HashSet<ChannelId>,
+    register_candidates: RegisterCandidates,
+) {
+    let settings = shared.settings.read().await;
+    let history = candidates
+        .values()
+        .filter(|candidate| o_threads::candidate_allowed(&settings, provider, candidate, foreign))
+        .map(|candidate| {
+            let channel = candidate.channel_id;
+            let has_history = candidate.disk_checkpoint.is_some()
+                || scan_progress::has_file(provider, channel)
+                || shared.catch_up_retry_pending.contains_key(&channel)
+                || shared
+                    .catch_up_scan_in_progress
+                    .get(&channel)
+                    .is_some_and(|slot| slot.1.is_some())
+                || active.contains(&channel);
+            (channel, has_history)
+        })
+        .collect();
+    drop(settings);
+    register_candidates(shared, provider, history);
+}
+
+fn finish_boot_history(shared: &Arc<SharedData>) {
+    for channel in shared.remaining_restart_work(RestartWork::History) {
+        shared.finish_restart_work(channel, RestartWork::History);
+    }
+}
+
+async fn boot_catch_up<R: Future>(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    register_candidates: RegisterCandidates,
+    restore: R,
+) -> R::Output {
+    let api = SerenityCatchUpDiscordApi { http };
+    boot_catch_up_with_api(http, shared, provider, register_candidates, &api, restore).await
+}
+
+async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    register_candidates: RegisterCandidates,
+    api: &A,
+    restore: R,
+) -> R::Output {
+    use super::gateway_tenure::{history_allowed, system_sample, tenure_sequence};
+    match history_allowed(shared, provider, system_sample()).await {
+        Ok(()) => {
+            let pending = collect_catch_up_retry_pending_channels(shared);
+            let mut deps =
+                CatchUpDeps::new(api, shared, provider).with_pending_retry_channels(&pending);
+            deps.boot = Some(register_candidates);
+            let restored = run_catch_up_sweep_after_registration(deps, restore).await;
+            finish_boot_history(shared);
+            return restored;
+        }
+        Err(Some(wait)) => {
+            if let Some(seq) = tenure_sequence(shared) {
+                let (http, shared, provider) = (http.clone(), shared.clone(), provider.clone());
+                crate::services::discord::task_supervisor::spawn_observed(
+                    "catch_up_after_provisional_tenure",
+                    async move {
+                        tokio::time::sleep(wait).await;
+                        let current = tenure_sequence(&shared);
+                        let stopping = shared
+                            .restart
+                            .shutting_down
+                            .load(std::sync::atomic::Ordering::Acquire);
+                        if current == Some(seq) && !stopping {
+                            catch_up_missed_messages(&http, &shared, &provider).await;
+                        }
+                    },
+                );
+            }
+        }
+        Err(None) => {}
+    }
+    register_candidates(shared, provider, HashMap::new());
+    restore.await
+}
+
 /// #4165 queue-drain retry entry: the same sweep as [`catch_up_missed_messages`]
 /// but seeded with caller-owned retry checkpoints (and no pending-channel
 /// collection) so a single channel can be re-scanned after its queue drains.
@@ -446,6 +509,42 @@ struct SweepContext<'a, A: CatchUpDiscordApi + ?Sized> {
     max_age: std::time::Duration,
     current_bot_user_id: Option<u64>,
     foreign_channels: HashSet<u64>,
+}
+
+struct SweepBotIds {
+    allowed: Vec<u64>,
+    command: health::UtilityBotUserIdResolution,
+    notify: health::UtilityBotUserIdResolution,
+}
+
+impl SweepBotIds {
+    async fn resolve<A: CatchUpDiscordApi + ?Sized>(context: &SweepContext<'_, A>) -> Self {
+        let shared = context.deps.shared;
+        let allowed = shared.settings.read().await.allowed_bot_ids.clone();
+        let (command, notify) = context.deps.api.utility_bot_user_ids(shared).await;
+        Self {
+            allowed,
+            command,
+            notify,
+        }
+    }
+}
+
+async fn resolve_scan_binding<A: CatchUpDiscordApi + ?Sized>(
+    context: &SweepContext<'_, A>,
+    channel: ChannelId,
+    binding: &mut Option<RuntimeChannelBindingStatus>,
+) -> RuntimeChannelBindingStatus {
+    if let Some(status) = *binding {
+        return status;
+    }
+    let status = context
+        .deps
+        .api
+        .resolve_runtime_channel_binding_status(context.deps.provider, channel)
+        .await;
+    *binding = Some(status);
+    status
 }
 
 #[derive(Default)]
@@ -497,6 +596,7 @@ fn insert_retry_candidates<A: CatchUpDiscordApi + ?Sized>(
         candidates
             .entry(channel_id.get())
             .or_insert_with(|| CatchUpChannelCandidate {
+                thread_created_at: None,
                 channel_id,
                 fallback_name: None,
                 checkpoint_path: None,
@@ -529,45 +629,128 @@ fn retire_unowned_candidate(
     }
 }
 
+async fn boot_active_channels(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+) -> HashSet<ChannelId> {
+    #[cfg(unix)]
+    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        let shared = Arc::clone(shared);
+        return tokio::task::spawn_blocking(move || {
+            shared
+                .restart
+                .native_channel_owners
+                .get()
+                .into_iter()
+                .flat_map(|owners| owners.active_turn_channels())
+                .collect()
+        })
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "boot catch-up priority scan unavailable");
+            HashSet::new()
+        });
+    }
+    let _ = (shared, provider);
+    HashSet::new()
+}
+
+async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
+    deps: &CatchUpDeps<'_, A>,
+    candidates: BTreeMap<u64, CatchUpChannelCandidate>,
+    active: &HashSet<ChannelId>,
+) -> VecDeque<CatchUpChannelCandidate> {
+    use std::cmp::Reverse;
+    if deps.boot.is_none() {
+        return candidates.into_values().collect();
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
+    let mut ranked =
+        futures::future::join_all(candidates.into_values().map(|candidate| async move {
+            let channel = candidate.channel_id;
+            let busy = if active.contains(&channel) {
+                true
+            } else if let Some(mailbox) = deps.shared.mailbox_peek(channel) {
+                tokio::time::timeout_at(deadline, mailbox.try_snapshot())
+                    .await
+                    .is_ok_and(|reply| {
+                        reply.is_ok_and(|s| {
+                            s.cancel_token.is_some()
+                                || s.pending_user_dispatch.is_some()
+                                || s.queue_depth() != 0
+                                || s.v2_queue.is_some_and(|(_, held)| held)
+                        })
+                    })
+            } else {
+                false
+            };
+            let recent = [
+                deps.shared.last_message_ids.get(&channel).map(|id| *id),
+                candidate.disk_checkpoint,
+                scan_progress::read(deps.provider, channel),
+                deps.shared
+                    .catch_up_retry_pending
+                    .get(&channel)
+                    .map(|state| state.checkpoint),
+                deps.retry_checkpoints
+                    .get(&channel)
+                    .map(|state| state.checkpoint),
+                deps.shared
+                    .catch_up_scan_in_progress
+                    .get(&channel)
+                    .and_then(|slot| slot.1.map(|state| state.checkpoint)),
+            ]
+            .into_iter()
+            .flatten()
+            .max();
+            ((Reverse(busy), Reverse(recent), channel), candidate)
+        }))
+        .await;
+    ranked.sort_unstable_by_key(|(key, _)| *key);
+    ranked.into_iter().map(|(_, candidate)| candidate).collect()
+}
+
 async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_, A>) {
+    run_catch_up_sweep_after_registration(deps, std::future::ready(())).await;
+}
+
+async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R: Future>(
+    deps: CatchUpDeps<'_, A>,
+    restore: R,
+) -> R::Output {
     let CatchUpDeps {
+        boot,
         api,
         shared,
         provider,
-        retry_checkpoints,
-        pending_retry_channels,
         clock,
+        ..
     } = deps;
     let (scan_wall_time, scan_instant) = clock.sample();
-    if !tenure_gate::sweep_allowed_at(shared, provider, (scan_wall_time, scan_instant)).await {
-        return;
-    }
-    let Some(root) = runtime_store::last_message_root() else {
-        return;
+    let root = runtime_store::last_message_root();
+    let allowed =
+        tenure_gate::sweep_allowed_at(shared, provider, (scan_wall_time, scan_instant)).await;
+    let Some(root) = root.filter(|_| allowed) else {
+        if let Some(register) = boot {
+            register(shared, provider, HashMap::new());
+        }
+        return restore.await;
     };
     let dir = root.join(provider.as_str());
 
-    let max_age = std::time::Duration::from_secs(300); // Only catch up messages within 5 minutes
-    let current_bot_user_id = match api.current_user_id().await {
-        Ok(user_id) => user_id,
-        Err(err) => {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!("  [{ts}] ⚠ catch-up: failed to resolve current bot user id: {err}");
-            None
-        }
-    };
-
-    // #429: prune stale checkpoints before iterating — files older than
-    // max_checkpoint_age were written by sessions that ended long before this
-    // restart, so catch-up is pointless and the API calls are wasted.
+    let max_age = std::time::Duration::from_secs(300);
     let max_checkpoint_age = std::time::Duration::from_secs(600); // 10 minutes
-    let pruned = prune_stale_checkpoint_files(&dir, max_checkpoint_age);
+    let (bindings, complete) = crate::services::channel_roles::registered_channel_snapshot();
+    let pruned = prune_stale_checkpoint_files(
+        &dir,
+        max_checkpoint_age,
+        complete.then_some(bindings.as_slice()),
+    );
     if pruned > 0 {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!("  [{ts}] 🧹 catch-up: pruned {pruned} stale checkpoint(s) (>10min old)");
     }
 
-    let bindings = settings::list_registered_channel_bindings();
     let foreign_channels = channels_owned_by_other_providers(&bindings, provider.as_str());
     let mut candidates = collect_catch_up_channel_candidates(&dir, provider, bindings);
     insert_retry_candidates(&deps, &foreign_channels, &mut candidates);
@@ -580,49 +763,146 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
         }
         false
     });
+    let boot_tenure = super::gateway_tenure::tenure_sequence(shared);
+    let active = if boot.is_some() {
+        let active = boot_active_channels(shared, provider).await;
+        for &channel in &active {
+            if !o_threads::has_foreign_owner(&foreign_channels, channel) {
+                insert_configured_catch_up_candidate(
+                    &mut candidates,
+                    provider,
+                    provider,
+                    channel.get(),
+                    None,
+                );
+            }
+        }
+        active
+    } else {
+        HashSet::new()
+    };
     o_threads::collect(api, shared, provider, &foreign_channels, &mut candidates).await;
+    if let Some(register) = boot {
+        register_boot_catch_up_candidates(
+            shared,
+            provider,
+            &foreign_channels,
+            &candidates,
+            &active,
+            register,
+        )
+        .await;
+    }
+    let restored = restore.await;
+    if boot.is_some()
+        && (boot_tenure != super::gateway_tenure::tenure_sequence(shared)
+            || !tenure_gate::sweep_allowed_at(shared, provider, clock.sample()).await)
+    {
+        return restored;
+    }
+    let current_bot_user_id = match api.current_user_id().await {
+        Ok(user_id) => user_id,
+        Err(err) => {
+            let ts = chrono::Local::now().format("%H:%M:%S");
+            tracing::warn!("  [{ts}] ⚠ catch-up: failed to resolve current bot user id: {err}");
+            None
+        }
+    };
+
     if candidates.is_empty() {
-        return;
+        return restored;
     }
 
     let context = SweepContext {
-        deps: CatchUpDeps {
-            api,
-            shared,
-            provider,
-            retry_checkpoints,
-            pending_retry_channels,
-            clock,
-        },
+        deps,
         scan_wall_time,
         scan_instant,
         max_age,
         current_bot_user_id,
         foreign_channels,
     };
-    let mut state = SweepState::default();
-    phase1_sweep::run(&context, &candidates, &mut state).await;
-    phase2_sweep::run(&context, &candidates, &mut state).await;
-    let SweepState {
-        open_barriers,
-        consumed_retry_states_this_cycle,
-        ..
-    } = state;
-
-    // An open barrier must be reread next sweep; waiting on membership spends
-    // no budget, and an exhausted budget is not reset by a fresh arm.
-    for (channel_id, retained) in open_barriers {
-        if retained.exhausted {
+    let bots = SweepBotIds::resolve(&context).await;
+    let mut total_recovered = 0;
+    let mut phase2_recovered = 0;
+    let mut scanned = false;
+    let mut pending = prioritize_candidates(&context.deps, candidates, &active).await;
+    while !pending.is_empty() {
+        let mut next = 0;
+        if boot.is_some() && should_pace_before_scan(scanned) {
+            catch_up_scan_pace_gap().await;
+            scanned = false;
+            let mut hints = shared.restart.live_history_waiters();
+            next = std::iter::from_fn(|| hints.pop_front())
+                .find_map(|id| pending.iter().position(|c| c.channel_id == id))
+                .unwrap_or(0);
+        }
+        let Some(candidate) = pending.remove(next) else {
+            break;
+        };
+        let channel = candidate.channel_id;
+        if boot.is_none()
+            && shared.restart.channel_recovery.get().is_some()
+            && shared.restart_work_in_scope(channel, RestartWork::History)
+        {
             continue;
         }
-        arm_catch_up_retry_preserving_prior(
-            shared,
-            channel_id,
-            retained.retry_after,
-            consumed_retry_states_this_cycle.get(&channel_id).copied(),
-            clock,
+        let _finished = boot
+            .is_some()
+            .then(|| shared.finishing_restart(channel, RestartWork::History));
+        if !o_threads::candidate_allowed(
+            &*shared.settings.read().await,
+            provider,
+            &candidate,
+            &context.foreign_channels,
+        ) {
+            continue;
+        }
+        if boot.is_none() && should_pace_before_scan(scanned) {
+            catch_up_scan_pace_gap().await;
+        }
+        scanned = true;
+        let mut state = SweepState::default();
+        let mut binding = None;
+        let first =
+            phase1_sweep::scan_channel(&context, &candidate, &mut state, &mut binding, &bots).await;
+        total_recovered += first.recovered;
+        phase2_recovered += phase2_sweep::scan_channel(
+            &context,
+            &candidate,
+            &mut state,
+            &mut binding,
+            &bots,
+            first.recent,
+        )
+        .await;
+        if let Some(retained) = state.open_barriers.get(&channel)
+            && !retained.exhausted
+        {
+            arm_catch_up_retry_preserving_prior(
+                shared,
+                channel,
+                retained.retry_after,
+                state
+                    .consumed_retry_states_this_cycle
+                    .get(&channel)
+                    .copied(),
+                clock,
+            );
+        }
+    }
+    if total_recovered > 0 {
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        tracing::info!(target: "agentdesk::services::discord::catch_up",
+            "  [{ts}] 🔍 CATCH-UP: total {total_recovered} message(s) recovered across channels"
         );
     }
+    if phase2_recovered > 0 {
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        tracing::info!(target: "agentdesk::services::discord::catch_up",
+            "  [{ts}] 🔍 CATCH-UP phase2: total {phase2_recovered} unanswered message(s) recovered"
+        );
+    }
+    restored
 }
 
 #[cfg(test)]
@@ -651,6 +931,7 @@ mod catch_up_recovery_tests {
     use crate::services::turn_orchestrator::{
         Intervention, InterventionMode, MAX_INTERVENTIONS_PER_CHANNEL,
     };
+    use futures::future::BoxFuture;
     use poise::serenity_prelude as serenity;
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::sync::Arc;
@@ -691,47 +972,51 @@ mod catch_up_recovery_tests {
         }
     }
 
-    #[async_trait::async_trait]
     impl CatchUpDiscordApi for TestCatchUpDiscordApi {
-        async fn current_user_id(&self) -> Result<Option<u64>, String> {
-            Ok(self.current_user_id)
+        fn current_user_id(&self) -> BoxFuture<'_, Result<Option<u64>, String>> {
+            Box::pin(async move { Ok(self.current_user_id) })
         }
 
-        async fn resolve_runtime_channel_binding_status(
+        fn resolve_runtime_channel_binding_status<'a>(
+            &'a self,
+            _provider: &'a ProviderKind,
+            channel_id: ChannelId,
+        ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
+            Box::pin(async move {
+                let _ = (channel_id,);
+                self.binding_status
+            })
+        }
+
+        fn fetch_messages(
             &self,
-            _provider: &ProviderKind,
-            _channel_id: ChannelId,
-        ) -> RuntimeChannelBindingStatus {
-            self.binding_status
+            channel_id: ChannelId,
+            request: super::CatchUpFetchRequest,
+        ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+            Box::pin(async move {
+                let _ = (channel_id, request);
+                let fetch_attempt = self
+                    .fetch_attempts
+                    .as_ref()
+                    .map(|attempts| attempts.fetch_add(1, Ordering::SeqCst))
+                    .unwrap_or_default();
+                if self.empty_after_first_fetch && fetch_attempt > 0 {
+                    return Ok(Vec::new());
+                }
+                match self.fetch_error {
+                    Some(error) => Err(error.to_string()),
+                    None => Ok(self.messages.clone()),
+                }
+            })
         }
 
-        async fn fetch_messages(
-            &self,
-            _channel_id: ChannelId,
-            _request: super::CatchUpFetchRequest,
-        ) -> Result<Vec<serenity::Message>, String> {
-            let fetch_attempt = self
-                .fetch_attempts
-                .as_ref()
-                .map(|attempts| attempts.fetch_add(1, Ordering::SeqCst))
-                .unwrap_or_default();
-            if self.empty_after_first_fetch && fetch_attempt > 0 {
-                return Ok(Vec::new());
-            }
-            match self.fetch_error {
-                Some(error) => Err(error.to_string()),
-                None => Ok(self.messages.clone()),
-            }
-        }
-
-        async fn cleanup_recovered_catch_up_hourglass(
+        fn cleanup_recovered_catch_up_hourglass(
             &self,
             shared: &Arc<super::super::SharedData>,
-            channel_id: ChannelId,
-            message_id: MessageId,
+            msg: &serenity::Message,
         ) {
             if let Some(hook) = &self.cleanup_hook {
-                hook(shared, channel_id, message_id);
+                hook(shared, msg.channel_id, msg.id);
             }
         }
     }
@@ -791,8 +1076,8 @@ mod catch_up_recovery_tests {
     #[test]
     fn retry_checkpoint_overrides_live_cursor_for_recent_scan_retry() {
         assert_eq!(
-            catch_up_fetch_mode_for_scan(Some(1504812094456070999), Some(1504812094456070000)),
-            CatchUpFetchMode::After(1504812094456070000)
+            catch_up_fetch_mode_for_scan(Some(1508467034483000000), Some(1505210482759000000)),
+            CatchUpFetchMode::After(1505210482759000000)
         );
     }
 
@@ -801,7 +1086,7 @@ mod catch_up_recovery_tests {
         let root = scoped_runtime_root();
         let provider = ProviderKind::Codex;
         let channel_id = ChannelId::new(990000000000000101);
-        write_last_message_checkpoint(root.path(), &provider, channel_id, 1504812094456070174);
+        write_last_message_checkpoint(root.path(), &provider, channel_id, 1506513103449000000);
 
         let dir = root
             .path()
@@ -818,7 +1103,7 @@ mod catch_up_recovery_tests {
         filetime::set_file_mtime(&checkpoint_path, old_mtime).expect("age checkpoint");
         filetime::set_file_mtime(&lock_path, old_mtime).expect("age lock sidecar");
 
-        let pruned = prune_stale_checkpoint_files(&dir, Duration::from_secs(600));
+        let pruned = prune_stale_checkpoint_files(&dir, Duration::from_secs(600), Some(&[]));
 
         assert_eq!(pruned, 1, "only the stale .txt checkpoint is pruned");
         assert!(
@@ -838,11 +1123,12 @@ mod catch_up_recovery_tests {
         for has_checkpoint in [false, true] {
             let mut candidates = BTreeMap::new();
             let expected_path = has_checkpoint.then(|| path.clone());
-            let expected_checkpoint = has_checkpoint.then_some(1504812094456070174);
+            let expected_checkpoint = has_checkpoint.then_some(1506513103449000000);
             if has_checkpoint {
                 candidates.insert(
                     channel_id.get(),
                     super::CatchUpChannelCandidate {
+                        thread_created_at: None,
                         channel_id,
                         fallback_name: None,
                         checkpoint_path: expected_path.clone(),
@@ -948,10 +1234,10 @@ mod catch_up_recovery_tests {
     #[test]
     fn restart_gap_notice_from_allowed_bot_is_never_recollected() {
         // Historical notices from allowed bots remain terminal at every age.
-        let notice_bot_id = 1481522187197218816;
+        let notice_bot_id = 1481946848290000000;
         let notice_text = "⚠️ 재시작 공백으로 1건이 5분 초과로 미처리되었습니다. 필요하면 다시 보내주세요:\n• `42`: 예전 요청".to_string();
         let mut view = CatchUpMessageView {
-            message_id: 1504813049431724099,
+            message_id: 1509769655180000000,
             author_id: notice_bot_id,
             author_is_bot: true,
             deferred_human_rejection: Default::default(),
@@ -988,21 +1274,11 @@ mod catch_up_recovery_tests {
             "young notice must not be recovered as a turn input either"
         );
 
-        // Shared predicate (also wired into the phase2 enqueue loop):
-        assert!(is_restart_gap_notice(true, &view.trimmed_text));
-        assert!(
-            !is_restart_gap_notice(false, &view.trimmed_text),
-            "human-authored text is never a notice"
-        );
-        assert!(
-            !is_restart_gap_notice(true, "PM triage: pick up #42"),
-            "ordinary allowed-bot traffic must stay recoverable"
-        );
-
+        assert!(is_restart_gap_notice(&view.trimmed_text));
         // A human message that merely mentions the marker mid-text still
         // recovers — the guard is prefix + bot-author scoped.
         let human = CatchUpMessageView {
-            message_id: 1504813049431724100,
+            message_id: 1509769655180000001,
             author_id: 990000000000000102,
             author_is_bot: false,
             deferred_human_rejection: Default::default(),
@@ -1016,13 +1292,24 @@ mod catch_up_recovery_tests {
     }
 
     #[test]
+    fn expiry_notice_is_recognized_without_hiding_a_users_quoted_or_similar_text() {
+        for agy in [true, false] {
+            let notice = super::restart_notice::expired(agy, 2);
+            assert!(is_restart_gap_notice(&notice));
+            assert!(!is_restart_gap_notice(&format!("지난 안내: {notice}")));
+            assert!(!is_restart_gap_notice(&format!("{notice} 왜 그런가요?")));
+            assert!(!is_restart_gap_notice(&notice.replace("2건", "무슨 일")));
+        }
+    }
+
+    #[test]
     fn announce_bot_message_recovers_without_dispatch_marker() {
         // #3576: a catch-up scan must recover announce-authored trigger
         // traffic even without the DISPATCH:/monitor marker.
-        let announce_id = 7777;
+        let command_id = 7777;
         let view = CatchUpMessageView {
-            message_id: 1504813049431724054,
-            author_id: announce_id,
+            message_id: 1509118344830000001,
+            author_id: command_id,
             author_is_bot: true,
             deferred_human_rejection: Default::default(),
             age_secs: 60,
@@ -1030,13 +1317,10 @@ mod catch_up_recovery_tests {
         };
         let existing = HashSet::new();
 
-        // Without the announce_bot_id hint the bot message is NotAllowed
-        // (no marker), proving the parameter is load-bearing.
         assert_eq!(
             classify_catch_up_message(&view, &existing, &HashSet::new(), 300, &[], None, None),
             CatchUpClassification::NotAllowed
         );
-        // With the announce_bot_id hint it recovers.
         assert_eq!(
             classify_catch_up_message(
                 &view,
@@ -1044,7 +1328,7 @@ mod catch_up_recovery_tests {
                 &HashSet::new(),
                 300,
                 &[],
-                Some(announce_id),
+                Some(command_id),
                 None,
             ),
             CatchUpClassification::Recover
@@ -1099,7 +1383,7 @@ mod catch_up_recovery_tests {
         shared.catch_up_retry_pending.insert(
             channel_id,
             CatchUpRetryState {
-                checkpoint: 1504812094456070200,
+                checkpoint: 1507164413794000000,
                 fetch_failures: 2,
                 deferred_rearms: 0,
                 armed_at: older_armed_at,
@@ -1110,7 +1394,7 @@ mod catch_up_recovery_tests {
         let retry_checkpoints = HashMap::from([(
             channel_id,
             CatchUpRetryState {
-                checkpoint: 1504812094456070300,
+                checkpoint: 1507815724138000000,
                 fetch_failures: 1,
                 deferred_rearms: 0,
                 armed_at: newer_armed_at,
@@ -1132,7 +1416,7 @@ mod catch_up_recovery_tests {
             other => panic!("expected pending retry to be consumed for scan, got {other:?}"),
         };
         assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-        assert_eq!(merged.checkpoint, 1504812094456070200);
+        assert_eq!(merged.checkpoint, 1507164413794000000);
         assert_eq!(merged.fetch_failures, 2);
         assert_eq!(merged.armed_at, older_armed_at);
     }
@@ -1381,18 +1665,19 @@ mod catch_up_recovery_tests {
             assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
 
             let snapshot = super::super::mailbox_snapshot(&shared, channel_id).await;
-            assert_eq!(snapshot.intervention_queue.len(), 1);
-            let queued = &snapshot.intervention_queue[0];
+            let queued: Vec<_> = snapshot
+                .intervention_queue
+                .iter()
+                .flat_map(|item| item.source_message_ids.iter().copied())
+                .collect();
             if rapid {
-                assert_eq!(queued.message_id, first_id);
+                assert_eq!(queued, vec![first_id]);
                 assert!(catch_up_last_item_dedup_is_checkpoint_safe(
-                    Some(queued),
+                    snapshot.intervention_queue.last(),
                     resent_id
                 ));
             } else {
-                assert_eq!(queued.message_id, resent_id);
-                assert_eq!(queued.source_message_ids, vec![first_id, resent_id]);
-                assert_eq!(queued.text, "진행해줘\n진행해줘");
+                assert_eq!(queued, vec![first_id, resent_id]);
             }
         }
     }
@@ -1410,7 +1695,7 @@ mod catch_up_recovery_tests {
             let shared = super::super::make_shared_data_for_tests();
             let provider = ProviderKind::Claude;
             let channel_id = ChannelId::new(990000000000000101);
-            let checkpoint = 1504812094456070130;
+            let checkpoint = 1505861793104000000;
             write_last_message_checkpoint(root.path(), &provider, channel_id, checkpoint);
             let armed_at = Instant::now()
                 .checked_sub(Duration::from_secs(20))
@@ -1450,7 +1735,7 @@ mod catch_up_recovery_tests {
     fn deferred_rearm_gives_up_after_bounded_attempts_and_preserves_arm_time() {
         let shared = super::super::make_shared_data_for_tests();
         let channel_id = ChannelId::new(990000000000000101);
-        let checkpoint = 1504812094456070130;
+        let checkpoint = 1505861793104000000;
         let armed_at = Instant::now();
 
         // At the cap, the original arm remains held but cannot trigger a retry.

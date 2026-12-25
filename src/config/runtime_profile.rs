@@ -41,18 +41,6 @@ impl RuntimeProfile {
     }
 
     pub(super) fn validate(self, cluster: &ClusterConfig) -> anyhow::Result<()> {
-        if let Some(slots) = cluster.execution_slots {
-            anyhow::ensure!(
-                cluster.enabled && (1..=1024).contains(&slots),
-                "execution_slots requires enabled cluster and a value from 1 to 1024"
-            );
-        }
-        if cluster.intake_routing.capacity_aware {
-            anyhow::ensure!(
-                cluster.enabled && cluster.intake_routing.enabled,
-                "capacity_aware requires cluster and intake routing"
-            );
-        }
         if self == Self::Runner {
             anyhow::ensure!(
                 cluster.enabled && cluster.role == ClusterRole::Runner,
@@ -136,63 +124,38 @@ impl Default for GatewayHandbackBreakerConfig {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ClusterConfig {
-    #[serde(default)]
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
-    #[serde(default)]
     pub role: ClusterRole,
-    #[serde(default, skip_serializing_if = "RuntimeProfile::is_full")]
+    #[serde(skip_serializing_if = "is_default")]
     pub runtime_profile: RuntimeProfile,
-    /// Maximum simultaneous provider turns on this node; restart to change.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub execution_slots: Option<u32>,
-    #[serde(default = "default_cluster_heartbeat_interval_secs")]
     pub heartbeat_interval_secs: u64,
-    #[serde(default = "default_cluster_lease_ttl_secs")]
     pub lease_ttl_secs: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub api_base_url: Option<String>,
     /// #4351: instance that should own the Discord gateway singleton lease — in
     /// practice, the node every conversational tmux session runs on. `None` keeps
     /// the pre-#4351 first-come behavior. Yield protocol and failover semantics:
     /// `discord::runtime_bootstrap::gateway_lease`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gateway_preferred_instance_id: Option<String>,
     /// #4351: how long a non-preferred node stands by for the preferred node
     /// before taking the lease itself. Only consulted while the preferred node is
     /// online and advertising gateway intent.
-    #[serde(default = "default_gateway_yield_grace_secs")]
     pub gateway_yield_grace_secs: u64,
     /// Seconds a gateway lease session may sit idle before PostgreSQL ends it and
     /// frees the lock; `0` disables the expiry. Keep it well above the 15s keepalive.
-    #[serde(default = "default_gateway_lease_idle_expiry_secs")]
     pub gateway_lease_idle_expiry_secs: u64,
     pub gateway_handback_breaker: GatewayHandbackBreakerConfig,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
-    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
     pub capabilities: serde_json::Map<String, serde_json::Value>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub nodes: BTreeMap<String, ClusterNodeConfig>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub blackout_windows: BTreeMap<String, Vec<ClusterBlackoutWindowConfig>>,
-    #[serde(
-        default,
-        skip_serializing_if = "ClusterDispatchRoutingConfig::is_default"
-    )]
-    pub dispatch_routing: ClusterDispatchRoutingConfig,
-    #[serde(
-        default,
-        skip_serializing_if = "ClusterIntakeRoutingConfig::is_default"
-    )]
+    #[serde(skip_serializing_if = "is_default")]
     pub intake_routing: ClusterIntakeRoutingConfig,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub semaphores: BTreeMap<String, ClusterSemaphoreConfig>,
-}
-
-fn default_gateway_lease_idle_expiry_secs() -> u64 {
-    300
 }
 
 impl Default for ClusterConfig {
@@ -202,63 +165,51 @@ impl Default for ClusterConfig {
             instance_id: None,
             role: ClusterRole::default(),
             runtime_profile: RuntimeProfile::default(),
-            execution_slots: None,
             heartbeat_interval_secs: default_cluster_heartbeat_interval_secs(),
             lease_ttl_secs: default_cluster_lease_ttl_secs(),
             api_base_url: None,
             gateway_preferred_instance_id: None,
             gateway_yield_grace_secs: default_gateway_yield_grace_secs(),
-            gateway_lease_idle_expiry_secs: default_gateway_lease_idle_expiry_secs(),
+            gateway_lease_idle_expiry_secs: 300,
             gateway_handback_breaker: GatewayHandbackBreakerConfig::default(),
             labels: Vec::new(),
             capabilities: serde_json::Map::new(),
             nodes: BTreeMap::new(),
-            blackout_windows: BTreeMap::new(),
-            dispatch_routing: ClusterDispatchRoutingConfig::default(),
             intake_routing: ClusterIntakeRoutingConfig::default(),
-            semaphores: BTreeMap::new(),
         }
-    }
-}
-
-impl ClusterConfig {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
     }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClusterIntakeRoutingConfig {
-    #[serde(default)]
-    pub capacity_aware: bool,
-    #[serde(default)]
+    #[serde(
+        rename = "capacity_aware",
+        deserialize_with = "ignore_retired_capacity_aware",
+        skip_serializing
+    )]
+    pub retired_capacity_aware: (),
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "ClusterIntakeRoutingMode::is_default")]
+    #[serde(skip_serializing_if = "is_default")]
     pub mode: ClusterIntakeRoutingMode,
     /// Raw top-level Discord channel IDs opted into owner-authority planning.
     /// A valid loaded config with an empty list is an explicit known-empty
     /// opt-out scope; a config that failed to load is represented as unknown by
     /// the effective routing snapshot instead of by this field.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub owner_authority_channel_ids: Vec<String>,
-    #[serde(default = "default_intake_forward_pre_claim_timeout_secs")]
     pub forward_pre_claim_timeout_secs: u64,
-    #[serde(default = "default_intake_stale_claim_recovery_secs")]
     pub stale_claim_recovery_secs: u64,
-    #[serde(default = "default_intake_max_attempts_per_message")]
     pub max_attempts_per_message: u32,
-    #[serde(default = "default_intake_retry_authorization_secs")]
     pub retry_authorization_secs: u64,
     /// Global kill switch for new home/peer fallback selection.
-    #[serde(default)]
     pub input_fallback_enabled: bool,
-    #[serde(default, skip_serializing_if = "InputFallbackScope::is_default")]
+    #[serde(skip_serializing_if = "is_default")]
     pub input_fallback_scope: InputFallbackScope,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub input_fallback_pilot_channel_ids: Vec<String>,
     /// The two approved Mac instance IDs; anything else leaves fallback off.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub input_fallback_pair_instance_ids: Vec<String>,
 }
 
@@ -270,16 +221,16 @@ pub enum InputFallbackScope {
     Derived,
 }
 
-impl InputFallbackScope {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
+fn ignore_retired_capacity_aware<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(drop)
 }
 
 impl Default for ClusterIntakeRoutingConfig {
     fn default() -> Self {
         Self {
-            capacity_aware: false,
+            retired_capacity_aware: (),
             enabled: false,
             mode: ClusterIntakeRoutingMode::default(),
             owner_authority_channel_ids: Vec::new(),

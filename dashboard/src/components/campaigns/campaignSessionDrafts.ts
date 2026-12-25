@@ -4,7 +4,7 @@ export const warnBeforeUnload = (event: BeforeUnloadEvent) => { event.preventDef
 
 /** The memory copy also backs editors when session storage is blocked or full. */
 export function campaignSessionDrafts<Draft>(
-  editor: "relations" | "pipeline",
+  editor: "relations",
   decode: (value: unknown, id: string) => Draft | null,
   encode: (draft: Draft) => unknown = (draft) => draft,
 ) {

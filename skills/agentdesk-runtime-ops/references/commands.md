@@ -16,7 +16,13 @@ export AGENTDESK_REPO_DIR
 "${AGENTDESK_REPO_DIR:?}/skills/agentdesk-restart/scripts/restart_agentdesk.sh" release
 ```
 
-래퍼가 배수 확인 또는 기동에 실패하면 아래 조회와 [복구 절차](recovery-playbook.md)로 원인을 확인한다. 즉시 강제 재시작하지 않는다. 레거시 preview는 별도로 설치된 preview에 한해 `AGENTDESK_PREVIEW_LAUNCHD_LABEL`로 대상 라벨을 명시해야 한다.
+외부 `agentdesk-restart` 스킬은 저장소의 래퍼와 같은 버전의 재시작 함수를 사용하도록 아래 명령으로 위임한다. 저장소 갱신 전에 외부 스킬과 설치본 모두 위임하는지 확인한다.
+
+```bash
+exec "${AGENTDESK_REPO_DIR:-$HOME/.adk/release/workspaces/agentdesk}/skills/agentdesk-restart/scripts/restart_agentdesk.sh" "$@"
+```
+
+래퍼는 새 입력을 보류하고 큐·체크포인트 저장을 요청한다. 수동 재시작은 저장 확인 시간이 지나면 경고 후 계속하므로, 이 경우 기동 뒤 응답 재연결을 확인한다. 핸드오프나 기동에 실패하면 아래 조회와 [복구 절차](recovery-playbook.md)로 원인을 확인한다. 즉시 강제 재시작하지 않는다. 레거시 preview는 별도로 설치된 preview에 한해 `AGENTDESK_PREVIEW_LAUNCHD_LABEL`로 대상 라벨을 명시해야 한다.
 
 ## 상태 조회
 

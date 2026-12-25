@@ -4,21 +4,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use crate::services::discord::bot_runtime::saturating_decrement_global_active;
-use crate::services::discord::queue_io::backstop::{
-    BackstopSlot, DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY,
-};
-use crate::services::discord::queue_io::*;
+use crate::services::discord::queue_io::{BackstopSlotForTests as BackstopSlot, *};
 use crate::services::discord::{
-    SharedData, increment_global_active, make_shared_data_for_tests, queue_persistence_context,
+    IdleQueueKickoffChannelOutcome, SharedData, increment_global_active,
+    make_shared_data_for_tests, queue_persistence_context,
 };
 use crate::services::provider::ProviderKind;
 
 use crate::services::discord::health::{HealthRegistry, schedule_pending_queue_drain_after_cancel};
-use crate::services::discord::inflight::{
-    InflightTurnState, inflight_runtime_root, inflight_state_path, save_inflight_state,
+use crate::services::discord::turn_finalizer::test_support::{
+    end_process, register_ended_process, register_running_process,
 };
-use crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture;
 use crate::services::provider::CancelToken;
+use crate::services::turn_orchestrator::QueuedCancelTarget;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
 fn queued(message: MessageId) -> Intervention {
@@ -46,78 +44,46 @@ async fn yield_tasks() {
     }
 }
 
+fn capture_dispatch(
+    channel: ChannelId,
+) -> (
+    tokio::sync::mpsc::UnboundedReceiver<MessageId>,
+    IdleQueueKickHookResetForTests,
+) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let hook = set_idle_queue_kick_hook_for_tests(Arc::new(move |shared, provider, at, _| {
+        let tx = tx.clone();
+        Box::pin(async move {
+            if at != channel {
+                return None;
+            }
+            let taken = crate::services::discord::idle_queue_take_next_soft_if_ready(
+                &shared, &provider, at,
+            )
+            .await;
+            let started = taken.intervention.is_some();
+            if let Some(input) = taken.intervention {
+                tx.send(input.message_id).unwrap();
+            }
+            Some(IdleQueueKickoffChannelOutcome { started })
+        })
+    }));
+    (rx, hook)
+}
+
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
     let root = tempfile::tempdir().expect("isolated runtime root");
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let _tmux = missing_tmux_fixture(&root);
     let channel = ChannelId::new(6_016_201_000);
-    let provider = ProviderKind::Claude;
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some("node-a"), &[(channel.get(), "node-a")]);
     let shared = make_shared_data_for_tests();
     let registry = HealthRegistry::new();
     registry.register("claude".into(), shared.clone()).await;
-    let token = Arc::new(CancelToken::new());
-    token.bind_unmanaged_session_name("AgentDesk-claude-cancel-backstop-terminal");
-    assert!(
-        shared
-            .mailbox(channel)
-            .try_start_turn(
-                token.clone(),
-                UserId::new(7),
-                MessageId::new(channel.get() + 1)
-            )
-            .await
-    );
-    token.cancelled.store(true, Ordering::Relaxed);
-    increment_global_active(&shared, "cancel_backstop_fixture");
-    shared
-        .mailbox(channel)
-        .replace_queue(
-            vec![queued(MessageId::new(channel.get() + 2))],
-            queue_persistence_context(&shared, &provider, channel),
-        )
-        .await;
-    let mut inflight = InflightTurnState::new(
-        provider.clone(),
-        channel.get(),
-        None,
-        7,
-        channel.get() + 1,
-        0,
-        "source owner still holds its row".into(),
-        None,
-        token.tmux_session_name(),
-        None,
-        None,
-        0,
-    );
-    inflight.turn_nonce = token.turn_nonce().map(str::to_owned);
-    save_inflight_state(&inflight).expect("persist isolated source owner");
-    let row_path = inflight_state_path(
-        &inflight_runtime_root().expect("isolated inflight root"),
-        &provider,
-        channel.get(),
-    );
-    let row_before = std::fs::read(&row_path).unwrap();
-    let kicks_after_release = Arc::new(AtomicUsize::new(0));
-    let witnessed_kicks = kicks_after_release.clone();
-    let _hook = set_idle_queue_kick_hook_for_tests(Arc::new(move |runtime, _, candidate, _| {
-        let witnessed_kicks = witnessed_kicks.clone();
-        Box::pin(async move {
-            if candidate == channel
-                && runtime
-                    .mailbox(candidate)
-                    .snapshot()
-                    .await
-                    .cancel_token
-                    .is_none()
-            {
-                witnessed_kicks.fetch_add(1, Ordering::SeqCst);
-            }
-            None
-        })
-    }));
-
+    let token = anchor_fixture(&shared, channel, true).await;
+    let process = register_running_process(&token);
+    let (mut dispatched, _hook) = capture_dispatch(channel);
     let drain = schedule_pending_queue_drain_after_cancel(
         &registry,
         "claude",
@@ -125,15 +91,7 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
         "cancel_backstop_fixture",
     )
     .await;
-    assert!(
-        drain.scheduled,
-        "the real cancellation drain owns the queued backlog"
-    );
     assert_eq!(drain.queue_depth_after, Some(1));
-    let queue_before = format!(
-        "{:?}",
-        shared.mailbox(channel).snapshot().await.intervention_queue
-    );
     yield_tasks().await;
     tokio::time::advance(DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY).await;
     wait_observation("the real initial cancellation kickoff completed", || {
@@ -146,38 +104,25 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
         held.cancel_token
             .as_ref()
             .is_some_and(|active| Arc::ptr_eq(active, &token)),
-        "the first slow cycle cannot bypass the inflight source owner"
+        "the first slow cycle cannot bypass the live process"
     );
-    assert_eq!(std::fs::read(&row_path).unwrap(), row_before);
-    assert_eq!(format!("{:?}", held.intervention_queue), queue_before);
-    assert_eq!(kicks_after_release.load(Ordering::SeqCst), 0);
-
-    // Only the isolated source owner's record disappears; the measured pane is still missing.
-    std::fs::remove_file(&row_path).expect("remove isolated source-owner fixture row");
+    let original = MessageId::new(channel.get() + 2);
+    assert_eq!(held.intervention_queue.len(), 1);
+    assert_eq!(held.intervention_queue[0].message_id, original);
+    assert!(dispatched.is_empty());
+    end_process(process);
     fire(channel).await;
     let after = shared.mailbox(channel).snapshot().await;
     assert!(
         after.cancel_token.is_none(),
-        "a later slow cycle must re-evaluate and release the cancelled anchor after its inflight owner disappears"
+        "a later slow cycle must re-evaluate and release the cancelled anchor after its process ends"
     );
-    assert_eq!(format!("{:?}", after.intervention_queue), queue_before);
-    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-    assert!(
-        kicks_after_release.load(Ordering::SeqCst) > 0,
-        "the existing kickoff path is reached only after the guarded anchor release"
-    );
-    assert!(
-        std::fs::read_to_string(root.path().join("tmux.calls"))
-            .unwrap()
-            .contains("has-session"),
-        "terminal evidence came from a measured local tmux probe"
-    );
+    assert_eq!(dispatched.try_recv().unwrap(), original);
+    assert!(dispatched.is_empty());
+    assert!(after.intervention_queue.is_empty());
 }
 
-use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::queue_io::cancel_backstop_test_support as support;
-use crate::services::discord::turn_finalizer::{GuardedFinishResidue, TurnKey};
-use crate::services::discord::zombie_foreground_release::cancel_backstop_test_support as release_support;
 use std::time::Duration;
 
 async fn wait_observation(label: &str, mut ready: impl FnMut() -> bool) {
@@ -191,31 +136,13 @@ async fn wait_observation(label: &str, mut ready: impl FnMut() -> bool) {
     }
 }
 
-async fn wait_idle(shared: &Arc<SharedData>, channel: ChannelId) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while shared
-        .mailbox(channel)
-        .snapshot()
-        .await
-        .cancel_token
-        .is_some()
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for guarded mailbox release"
-        );
-        tokio::task::yield_now().await;
-    }
-}
-
 async fn anchor_fixture(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     cancelled: bool,
-    inflight: bool,
-) -> (Arc<CancelToken>, Option<std::path::PathBuf>) {
+) -> Arc<CancelToken> {
     let token = Arc::new(CancelToken::new());
-    token.bind_unmanaged_session_name(&format!("AgentDesk-claude-cancel-unit-{}", channel.get()));
+    register_ended_process(&token);
     assert!(
         shared
             .mailbox(channel)
@@ -235,32 +162,7 @@ async fn anchor_fixture(
             queue_persistence_context(shared, &ProviderKind::Claude, channel),
         )
         .await;
-    let row = if inflight {
-        let mut row = InflightTurnState::new(
-            ProviderKind::Claude,
-            channel.get(),
-            None,
-            7,
-            channel.get() + 1,
-            0,
-            "held source owner".into(),
-            None,
-            token.tmux_session_name(),
-            None,
-            None,
-            0,
-        );
-        row.turn_nonce = token.turn_nonce().map(str::to_owned);
-        save_inflight_state(&row).unwrap();
-        Some(inflight_state_path(
-            &inflight_runtime_root().unwrap(),
-            &ProviderKind::Claude,
-            channel.get(),
-        ))
-    } else {
-        None
-    };
-    (token, row)
+    token
 }
 
 async fn arm(shared: &Arc<SharedData>, channel: ChannelId) -> Arc<BackstopSlot> {
@@ -331,15 +233,13 @@ fn record_kicks(channel: ChannelId) -> (Arc<AtomicUsize>, IdleQueueKickHookReset
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn cancelled_live_inflight_is_preserved_for_five_actual_slow_cycles() {
+async fn cancelled_live_process_is_preserved_for_five_actual_slow_cycles() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let _tmux = missing_tmux_fixture(&root);
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(6_016_202_200);
-    let (token, row) = anchor_fixture(&shared, channel, true, true).await;
-    let row = row.unwrap();
-    let row_before = std::fs::read(&row).unwrap();
+    let token = anchor_fixture(&shared, channel, true).await;
+    let process = register_running_process(&token);
     let queue_before = format!(
         "{:?}",
         shared.mailbox(channel).snapshot().await.intervention_queue
@@ -355,7 +255,6 @@ async fn cancelled_live_inflight_is_preserved_for_five_actual_slow_cycles() {
         .await;
         assert_eq!(support::completed_fires(channel), before + index);
         assert_owner_kept(&shared, channel, &token, &queue_before).await;
-        assert_eq!(std::fs::read(&row).unwrap(), row_before);
         assert!(Arc::ptr_eq(
             shared
                 .restart
@@ -372,171 +271,10 @@ async fn cancelled_live_inflight_is_preserved_for_five_actual_slow_cycles() {
         assert_eq!(
             kicks.load(Ordering::SeqCst),
             0,
-            "a retained inflight owner cannot reach kickoff"
+            "a live process cannot reach kickoff"
         );
     }
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn matching_residue_keeps_release_priority_over_the_cancel_backstop() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let _tmux = missing_tmux_fixture(&root);
-    let shared = make_shared_data_for_tests();
-    let channel = ChannelId::new(6_016_205_000);
-    let (token, _) = anchor_fixture(&shared, channel, true, false).await;
-    let snapshot = shared.mailbox(channel).snapshot().await;
-    let queue_before = format!("{:?}", snapshot.intervention_queue);
-    let residue = GuardedFinishResidue {
-        expected_user_msg_id: channel.get() + 1,
-        active_user_msg_id: channel.get() + 1,
-        generation: 0,
-        provider: ProviderKind::Claude,
-        terminal_turn_nonce: snapshot.active_turn_nonce.clone(),
-        active_turn_nonce: snapshot.active_turn_nonce.clone(),
-        observed_before: std::time::Instant::now(),
-        allow_completion_cleanup: false,
-        terminal_was_cancel: true,
-    };
-    assert!(residue.matches_observed_owner(&snapshot));
-    shared
-        .turn_finalizer
-        .guarded_finish_residues()
-        .insert(channel, residue);
-    let (kicks, _hook) = record_kicks(channel);
-    arm(&shared, channel).await;
-    fire(channel).await;
-    assert_owner_kept(&shared, channel, &token, &queue_before).await;
-    assert!(
-        shared
-            .turn_finalizer
-            .guarded_finish_residues()
-            .contains_key(&channel)
-    );
-    assert_eq!(kicks.load(Ordering::SeqCst), 0);
-    assert!(
-        !root.path().join("tmux.calls").exists(),
-        "matching residue is judged before zombie terminal probes"
-    );
-
-    shared.turn_finalizer.register_start(
-        TurnKey::new(channel, channel.get() + 1, 0).with_episode_nonce(token.turn_nonce()),
-        ProviderKind::Claude,
-        RelayOwnerKind::None,
-        &shared,
-    );
-    yield_tasks().await;
-    tokio::time::advance(Duration::from_secs(1)).await;
-    wait_idle(&shared, channel).await;
-    wait_observation("existing reconciler consumed its matching residue", || {
-        !shared
-            .turn_finalizer
-            .guarded_finish_residues()
-            .contains_key(&channel)
-    })
-    .await;
-    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-    assert_eq!(
-        format!(
-            "{:?}",
-            shared.mailbox(channel).snapshot().await.intervention_queue
-        ),
-        queue_before
-    );
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn matching_residue_inserted_after_terminal_evidence_preserves_its_owner() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let _tmux = missing_tmux_fixture(&root);
-    let shared = make_shared_data_for_tests();
-    let channel = ChannelId::new(6_016_205_100);
-    let (token, _) = anchor_fixture(&shared, channel, true, false).await;
-    let queue_before = format!(
-        "{:?}",
-        shared.mailbox(channel).snapshot().await.intervention_queue
-    );
-    assert!(
-        !shared
-            .turn_finalizer
-            .guarded_finish_residues()
-            .contains_key(&channel),
-        "no earlier residue check can mask the mutation boundary"
-    );
-    let barrier = release_support::install_release_pause(channel);
-    let (kicks, _hook) = record_kicks(channel);
-    let slot = arm(&shared, channel).await;
-    let before = support::completed_fires(channel);
-    tokio::time::advance(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY).await;
-    barrier.wait(Duration::from_secs(10)).await;
-    assert!(
-        std::fs::read_to_string(root.path().join("tmux.calls"))
-            .unwrap()
-            .contains("has-session"),
-        "the residue arrives only after the actual terminal Release evidence"
-    );
-    let observed = shared.mailbox(channel).snapshot().await;
-    assert!(
-        observed
-            .cancel_token
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, &token))
-    );
-    let residue = GuardedFinishResidue {
-        expected_user_msg_id: channel.get() + 1,
-        active_user_msg_id: channel.get() + 1,
-        generation: 0,
-        provider: ProviderKind::Claude,
-        terminal_turn_nonce: observed.active_turn_nonce.clone(),
-        active_turn_nonce: observed.active_turn_nonce.clone(),
-        observed_before: std::time::Instant::now(),
-        allow_completion_cleanup: false,
-        terminal_was_cancel: true,
-    };
-    assert!(residue.matches_observed_owner(&observed));
-    let residue_before = format!("{residue:?}");
-    shared
-        .turn_finalizer
-        .guarded_finish_residues()
-        .insert(channel, residue);
-    barrier.release();
-    wait_observation("late-residue candidate completed", || {
-        support::completed_fires(channel) > before
-    })
-    .await;
-    wait_observation("late residue retained the recovery owner", || {
-        support::backstop_waiting(channel)
-    })
-    .await;
-    assert_owner_kept(&shared, channel, &token, &queue_before).await;
-    assert_eq!(release_support::finish_status(channel), None);
-    assert_eq!(kicks.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        format!(
-            "{:?}",
-            shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .get(&channel)
-                .expect("the existing residue retains release responsibility")
-                .value()
-        ),
-        residue_before
-    );
-    assert!(Arc::ptr_eq(
-        shared
-            .restart
-            .deferred_hook_channels
-            .get(&channel)
-            .unwrap()
-            .value(),
-        &slot
-    ));
-    assert_eq!(
-        shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-        1
-    );
+    end_process(process);
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
@@ -545,22 +283,17 @@ async fn external_arm_at_shutdown_is_inherited_by_the_original_backstop_task() {
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(6_016_215_000);
-    let (token, _) = anchor_fixture(&shared, channel, false, false).await;
-    let queue_before = format!(
-        "{:?}",
-        shared.mailbox(channel).snapshot().await.intervention_queue
-    );
-    let (kicks, _hook) = record_kicks(channel);
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some("node-a"), &[(channel.get(), "node-a")]);
+    let token = anchor_fixture(&shared, channel, false).await;
+    let (mut dispatched, _hook) = capture_dispatch(channel);
     let barrier = support::ShutdownRace::install(channel);
-    let slot = arm(&shared, channel).await;
+    arm(&shared, channel).await;
     tokio::time::advance(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY).await;
     assert!(
         barrier.wait(Duration::from_secs(10)).await,
         "the live-owner cycle reached its actual shutdown boundary"
     );
-    let before = support::completed_fires(channel);
-    assert_eq!(before, 1);
-    assert!(!slot.pending_request.load(Ordering::Acquire));
     let finished = crate::services::discord::mailbox_finish::mailbox_finish_judged_turn(
         &shared,
         &ProviderKind::Claude,
@@ -574,66 +307,30 @@ async fn external_arm_at_shutdown_is_inherited_by_the_original_backstop_task() {
         crate::services::turn_orchestrator::TokenFinish::Finished(_)
     ));
     saturating_decrement_global_active(&shared);
-    assert!(
-        !arm_slow_idle_queue_backstop_if_queue_nonempty(
-            &shared,
-            &ProviderKind::Claude,
-            channel,
-            "external_shutdown_arm_fixture"
-        )
-        .await,
-        "external arm coalesces into the task that has not shut down yet"
-    );
-    assert!(slot.pending_request.load(Ordering::Acquire));
-    barrier.release();
-    wait_observation(
-        "inherited request evaluated without another 60s delay",
-        || support::completed_fires(channel) > before,
+    arm_slow_idle_queue_backstop_if_queue_nonempty(
+        &shared,
+        &ProviderKind::Claude,
+        channel,
+        "external_shutdown_arm_fixture",
     )
     .await;
-    wait_observation("inherited request retained queued work", || {
-        support::backstop_waiting(channel)
+    barrier.release();
+    wait_observation("queued input dispatched without another slow cycle", || {
+        !dispatched.is_empty()
     })
     .await;
-    assert!(Arc::ptr_eq(
+    assert_eq!(
+        dispatched.try_recv().unwrap(),
+        MessageId::new(channel.get() + 2)
+    );
+    assert!(dispatched.is_empty());
+    assert!(
         shared
-            .restart
-            .deferred_hook_channels
-            .get(&channel)
-            .unwrap()
-            .value(),
-        &slot
-    ));
-    assert!(!slot.pending_request.load(Ordering::Acquire));
-    assert_eq!(
-        shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-        1
-    );
-    assert!(kicks.load(Ordering::SeqCst) > 0);
-    assert_eq!(
-        format!(
-            "{:?}",
-            shared.mailbox(channel).snapshot().await.intervention_queue
-        ),
-        queue_before
-    );
-    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-
-    shared
-        .mailbox(channel)
-        .replace_queue(
-            Vec::new(),
-            queue_persistence_context(&shared, &ProviderKind::Claude, channel),
-        )
-        .await;
-    slot.wake.notify_one();
-    wait_observation("empty queue retired original task", || {
-        !shared.restart.deferred_hook_channels.contains_key(&channel)
-    })
-    .await;
-    assert_eq!(
-        shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-        0
+            .mailbox(channel)
+            .snapshot()
+            .await
+            .intervention_queue
+            .is_empty()
     );
 }
 
@@ -645,9 +342,15 @@ mod waiting_input_cancel {
     use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::queued_head::v2::Owner;
     use crate::services::turn_orchestrator::{
-        ActiveTurnKind, QueueExitKind, pending_queue_item_to_intervention, v2_queue,
+        ActiveTurnKind, pending_queue_item_to_intervention, v2_queue,
     };
     use axum::http::StatusCode;
+
+    async fn database() -> (crate::db::test_postgres_db::TestPostgresDb, sqlx::PgPool) {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        (db, pool)
+    }
 
     const ACTIVE: u64 = 1_000_000_000_000_849_700;
     const ITEMS: [(u64, u64, bool); 3] = [
@@ -721,7 +424,7 @@ mod waiting_input_cancel {
         }
 
         async fn cancel(&self, target: Option<u64>) -> WaitingCancelReport {
-            let target = target.map(MessageId::new);
+            let target = target.map(|id| QueuedCancelTarget::SingleSelection(MessageId::new(id)));
             let report = self
                 .registry
                 .cancel_waiting_inputs(self.channel, None, target)
@@ -770,14 +473,10 @@ mod waiting_input_cancel {
                 .unwrap();
             assert_eq!(provider.as_deref(), Some("claude"));
             let listed: Vec<_> = (listed.iter())
-                .map(|input| (input.message_id, input.author_kind, input.source))
+                .map(|input| (input.message_id, input.source))
                 .collect();
-            let expected = [(synthetic, "synthetic"), (bot, "bot"), (user, "user")];
-            assert_eq!(
-                listed,
-                expected.map(|(id, kind)| (id, kind, "queued")),
-                "herdr={herdr}"
-            );
+            let expected = [synthetic, bot, user];
+            assert_eq!(listed, expected.map(|id| (id, "queued")), "herdr={herdr}");
 
             let one = api.cancel(Some(bot)).await;
             assert_eq!(
@@ -830,8 +529,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn queued_input_cancel_records_cancel_queue_discard_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = database().await;
         let rig = busy_rig(7_849_730, Some(pool.clone())).await;
         rig.cancel(Some(ITEMS[0].1)).await;
         rig.cancel(None).await;
@@ -961,88 +659,19 @@ mod waiting_input_cancel {
             .collect()
     }
 
-    /// A body-less clear through the protected router gives each original of a merged input on a
-    /// queue without a V2 owner its 🚫 and audit row, and the running turn goes on.
-    #[tokio::test(flavor = "current_thread")]
-    async fn http_clear_marks_each_merged_original_on_a_legacy_queue_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let legacy = legacy_rig(7_849_760, Some(pool.clone())).await;
-        let (status, body) = legacy.post(&pool, "{}").await;
+    fn assert_cancelled(
+        (status, body): (StatusCode, serde_json::Value),
+        ids: &[u64],
+    ) -> serde_json::Value {
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["outcome"], "cancelled", "{body}");
         assert_eq!(
-            (status, &body["outcome"], &body["removed_count"]),
-            (
-                StatusCode::OK,
-                &serde_json::json!("cancelled"),
-                &serde_json::json!(2)
-            ),
+            body["removed_count"],
+            serde_json::json!(ids.len()),
             "{body}"
         );
-        assert_eq!(removed_ids(&body), MERGED);
-        assert!(legacy.queued().await.is_empty());
-        let mut banned = legacy.banned();
-        banned.sort_unstable();
-        assert_eq!(banned, MERGED);
-        assert_eq!(legacy.discarded_rows(&pool).await, MERGED);
-        legacy.assert_turn_runs().await;
-        pool.close().await;
-        db.drop().await;
-    }
-
-    /// A body-less clear through the protected router gives each input of a V2 file the mailbox has
-    /// not adopted its 🚫 and audit row, and the running turn goes on.
-    #[tokio::test(flavor = "current_thread")]
-    async fn http_clear_marks_each_input_of_an_unadopted_v2_queue_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let v2 = busy_rig(7_849_770, Some(pool.clone())).await;
-        let handle = v2.shared.mailbox(v2.channel);
-        let detached = handle.v2_request(|slot| Ok(slot.take().is_some()));
-        assert!(
-            detached.await.unwrap(),
-            "fixture must leave the V2 file unadopted"
-        );
-        let (status, body) = v2.post(&pool, "{}").await;
-        let ids = ITEMS.map(|item| item.1);
-        assert_eq!(
-            (status, &body["outcome"], &body["removed_count"]),
-            (
-                StatusCode::OK,
-                &serde_json::json!("cancelled"),
-                &serde_json::json!(3)
-            ),
-            "{body}"
-        );
-        assert_eq!(removed_ids(&body), ids);
-        let mut banned = v2.banned();
-        banned.sort_unstable();
-        assert_eq!(
-            banned,
-            [ids[0], ids[1]],
-            "a synthetic author gets no reaction"
-        );
-        assert_eq!(v2.discarded_rows(&pool).await, ids);
-        v2.assert_turn_runs().await;
-        pool.close().await;
-        db.drop().await;
-    }
-
-    /// An explicit `null` ID is refused instead of clearing, and the queue keeps every input.
-    #[tokio::test(flavor = "current_thread")]
-    async fn http_cancel_refuses_a_null_message_id_and_keeps_the_queue_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let legacy = legacy_rig(7_849_780, Some(pool.clone())).await;
-        let (status, refused) = legacy.post(&pool, r#"{"message_id":null}"#).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
-        assert_eq!(legacy.queued().await, [MERGED.to_vec()]);
-        assert!(legacy.banned().is_empty());
-        legacy.assert_turn_runs().await;
-        pool.close().await;
-        db.drop().await;
+        assert_eq!(removed_ids(&body).as_slice(), ids, "{body}");
+        body
     }
 
     /// A legacy clear answered through the protected router: every merged original removed, each
@@ -1052,17 +681,7 @@ mod waiting_input_cancel {
         pool: &sqlx::PgPool,
         reply: (StatusCode, serde_json::Value),
     ) {
-        let (status, body) = reply;
-        assert_eq!(
-            (status, &body["outcome"], &body["removed_count"]),
-            (
-                StatusCode::OK,
-                &serde_json::json!("cancelled"),
-                &serde_json::json!(2)
-            ),
-            "{body}"
-        );
-        assert_eq!(removed_ids(&body), MERGED);
+        assert_cancelled(reply, &MERGED);
         assert!(rig.queued().await.is_empty());
         let mut banned = rig.banned();
         banned.sort_unstable();
@@ -1076,8 +695,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_accepts_an_empty_or_blank_body_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = database().await;
         let cases = [
             (7_849_790, "", None),
             (7_849_791, " \n\t", Some("application/json")),
@@ -1176,8 +794,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_lists_and_cancels_one_input_of_a_queue_kept_only_on_disk_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = database().await;
         let (before, after, _) = kept_on_disk(7_849_800, &pool, |_| Ok(())).await;
         let [(_, user, _), (_, bot, _), (_, synthetic, _)] = ITEMS;
         let (status, listed) = after.get(&pool).await;
@@ -1188,17 +805,7 @@ mod waiting_input_cancel {
         );
         assert_eq!(Rig::listed(&listed), [synthetic, bot, user]);
         let one = format!(r#"{{"message_id":"{bot}"}}"#);
-        let (status, body) = after.post(&pool, &one).await;
-        assert_eq!(
-            (status, &body["outcome"], &body["removed_count"]),
-            (
-                StatusCode::OK,
-                &serde_json::json!("cancelled"),
-                &serde_json::json!(1)
-            ),
-            "{body}"
-        );
-        assert_eq!(removed_ids(&body), [bot]);
+        let body = assert_cancelled(after.post(&pool, &one).await, &[bot]);
         assert_eq!(body["remaining"], serde_json::json!(2), "{body}");
         assert_eq!(after.banned(), [bot]);
         assert_eq!(after.discarded_rows(&pool).await, [bot]);
@@ -1216,27 +823,37 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_cancels_a_queue_kept_only_on_disk_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let (before, after, _) = kept_on_disk(7_849_805, &pool, |_| Ok(())).await;
-        let (status, body) = after.post(&pool, "{}").await;
-        let ids = ITEMS.map(|item| item.1);
-        assert_eq!(
-            (status, &body["outcome"], &body["removed_count"]),
-            (
-                StatusCode::OK,
-                &serde_json::json!("cancelled"),
-                &serde_json::json!(3)
-            ),
-            "{body}"
-        );
-        assert_eq!(removed_ids(&body), ids);
-        assert_eq!(body["remaining"], serde_json::json!(0), "{body}");
-        let mut banned = after.banned();
-        banned.sort_unstable();
-        assert_eq!(banned, [ids[0], ids[1]]);
-        assert_eq!(after.discarded_rows(&pool).await, ids);
-        drop(before);
+        let (db, pool) = database().await;
+        for (channel, restart) in [(7_849_770, false), (7_849_805, true)] {
+            let before = busy_rig(channel, Some(pool.clone())).await;
+            let detached = before
+                .shared
+                .mailbox(before.channel)
+                .v2_request(|slot| Ok(slot.take().is_some()))
+                .await
+                .unwrap();
+            assert!(detached, "fixture must leave the V2 file unadopted");
+            let after = if restart {
+                Some(restarted(&before, &pool).await)
+            } else {
+                None
+            };
+            let rig = after.as_ref().unwrap_or(&before);
+            let ids = ITEMS.map(|item| item.1);
+            let body = assert_cancelled(rig.post(&pool, "{}").await, &ids);
+            assert_eq!(body["remaining"], serde_json::json!(0), "{body}");
+            let mut banned = rig.banned();
+            banned.sort_unstable();
+            assert_eq!(
+                banned,
+                [ids[0], ids[1]],
+                "a synthetic author gets no reaction"
+            );
+            assert_eq!(rig.discarded_rows(&pool).await, ids);
+            if !restart {
+                rig.assert_turn_runs().await;
+            }
+        }
         pool.close().await;
         db.drop().await;
     }
@@ -1246,8 +863,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_skips_retained_inputs_an_earlier_clear_cancelled_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = database().await;
         let (before, after, left) = kept_on_disk(7_849_806, &pool, |owner| {
             arm_user_input(owner, "cancel-pane-retained")?;
             owner.tick(u64::MAX / 4)?;
@@ -1285,8 +901,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_keeps_the_armed_head_of_an_unadopted_queue_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = database().await;
         let (before, after, left) = kept_on_disk(7_849_807, &pool, |owner| {
             arm_user_input(owner, "cancel-pane-armed")
         })
@@ -1296,17 +911,7 @@ mod waiting_input_cancel {
             left["head_injection"]["original"]["message_id"], user,
             "{left}"
         );
-        let (status, body) = after.post(&pool, "{}").await;
-        assert_eq!(
-            (status, &body["outcome"], &body["removed_count"]),
-            (
-                StatusCode::OK,
-                &serde_json::json!("cancelled"),
-                &serde_json::json!(2)
-            ),
-            "{body}"
-        );
-        assert_eq!(removed_ids(&body), [bot, synthetic]);
+        assert_cancelled(after.post(&pool, "{}").await, &[bot, synthetic]);
         assert_eq!(after.banned(), [bot]);
         let kept = after.owner_json().await;
         assert_eq!(kept["head_injection"], left["head_injection"], "{kept}");
@@ -1321,8 +926,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_list_picks_the_provider_with_an_input_over_an_empty_queue_file_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = database().await;
         let registry = Arc::new(HealthRegistry::new());
         let channel = 7_849_808;
         let codex = crate::services::discord::health::register_inject_runtime_for_provider(
@@ -1367,11 +971,10 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_clear_closes_unsubmitted_effort_continuation_pg() {
-        use crate::services::turn_orchestrator::queued_head::effort_intent::Request;
+        use crate::services::turn_orchestrator::effort_intent::Request;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = database().await;
         let rig = busy_rig_of(7_849_840, Some(pool.clone()), &[]).await;
         let mailbox = rig.shared.mailbox(rig.channel);
         let request = Request {
@@ -1416,8 +1019,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_owner_conflict_is_visible_on_get_and_post_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = database().await;
         let rig = legacy_rig(7_849_841, Some(pool.clone())).await;
         let _other =
             register_inject_runtime(&rig.registry, &[rig.channel.get()], Some(pool.clone())).await;
@@ -1440,8 +1042,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_clear_reports_failed_audit_insert_for_one_and_all_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = database().await;
         sqlx::query("ALTER TABLE relay_dead_letter ADD CHECK (kind <> 'cancel_queue_discard')")
             .execute(&pool)
             .await
@@ -1473,7 +1074,7 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_slash_clear_can_replace_corrupt_v1_queue() {
-        use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+        use crate::services::turn_orchestrator::pending_queue_file_path;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
         let rig = legacy_rig(7_849_843, None).await;
@@ -1496,8 +1097,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_picks_the_owning_runtime_of_two_with_one_name_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = database().await;
         let registry = Arc::new(HealthRegistry::new());
         let other = register_inject_runtime(&registry, &[7_849_811], Some(pool.clone())).await;
         let rig = legacy_rig_in(registry, 7_849_810, Some(pool.clone())).await;
@@ -1518,17 +1118,7 @@ mod waiting_input_cancel {
         pool: &sqlx::PgPool,
         expected: &[u64],
     ) -> (serde_json::Value, serde_json::Value) {
-        let (status, body) = api.post(pool, "{}").await;
-        assert_eq!(
-            (status, &body["outcome"], &body["removed_count"]),
-            (
-                StatusCode::OK,
-                &serde_json::json!("cancelled"),
-                &serde_json::json!(expected.len())
-            ),
-            "{body}"
-        );
-        assert_eq!(removed_ids(&body), expected);
+        assert_cancelled(api.post(pool, "{}").await, expected);
         let cleared =
             mailbox_cancel_all_waiting(&slash.shared, &ProviderKind::Claude, slash.channel);
         let cleared = cleared.await;
@@ -1590,8 +1180,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_takes_an_unconfirmed_retained_input_like_the_slash_clear_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = database().await;
         let only_user = [ITEMS[0]];
         let api = busy_rig_of(7_849_820, Some(pool.clone()), &only_user).await;
         let slash = busy_rig_of(7_849_821, Some(pool.clone()), &only_user).await;
@@ -1622,8 +1211,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_takes_inputs_sharing_one_primary_id_like_the_slash_clear_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = database().await;
         let shared_id = crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 849_721;
         let twice = [(7, shared_id, false), (7, shared_id, false)];
         let api = busy_rig_of(7_849_822, Some(pool.clone()), &twice).await;
@@ -1652,8 +1240,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_clear_takes_v1_marker_during_restore_grace_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = database().await;
         let (rig, lease) = reserved_rig(7_849_844, Some(pool.clone())).await;
         let marker = dispatch_marker_path(&rig);
         assert!(marker.is_file());
@@ -1688,8 +1275,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_clear_reports_unreadable_v1_marker_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = database().await;
         let (mut rig, lease) = reserved_rig(7_849_845, Some(pool.clone())).await;
         let marker = dispatch_marker_path(&rig);
         assert!(marker.is_file());
@@ -1712,7 +1298,7 @@ mod waiting_input_cancel {
     }
 
     fn dispatch_marker_path(rig: &Rig) -> std::path::PathBuf {
-        use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+        use crate::services::turn_orchestrator::pending_queue_file_path;
         pending_queue_file_path(&rig.shared.provider, &rig.shared.token_hash, rig.channel)
             .unwrap()
             .with_extension("dispatch")
@@ -1767,8 +1353,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_takes_a_dequeued_unclaimed_input_like_the_slash_clear_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let (db, pool) = database().await;
         let (api, api_lease) = reserved_rig(7_849_825, Some(pool.clone())).await;
         let (slash, slash_lease) = reserved_rig(7_849_826, Some(pool.clone())).await;
         clear_like_the_slash_command_v1(&api, &slash, &pool).await;
@@ -1787,17 +1372,7 @@ mod waiting_input_cancel {
 
     /// `clear_like_the_slash_command` for a V1 mailbox, which has no V2 owner snapshot to return.
     async fn clear_like_the_slash_command_v1(api: &Rig, slash: &Rig, pool: &sqlx::PgPool) {
-        let (status, body) = api.post(pool, "{}").await;
-        assert_eq!(
-            (status, &body["outcome"], &body["removed_count"]),
-            (
-                StatusCode::OK,
-                &serde_json::json!("cancelled"),
-                &serde_json::json!(1)
-            ),
-            "{body}"
-        );
-        assert_eq!(removed_ids(&body), [RESERVED]);
+        assert_cancelled(api.post(pool, "{}").await, &[RESERVED]);
         let cleared =
             mailbox_cancel_all_waiting(&slash.shared, &ProviderKind::Claude, slash.channel);
         let cleared = cleared.await;
@@ -1827,186 +1402,18 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_cancel_refuses_an_unknown_key_and_keeps_the_queue_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let rig = legacy_rig(7_849_824, Some(pool.clone())).await;
-        let (status, refused) = rig.post(&pool, r#"{"messageId":"42"}"#).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
-        assert_eq!(rig.queued().await, [MERGED.to_vec()]);
-        assert!(rig.banned().is_empty());
-        assert!(rig.discarded_rows(&pool).await.is_empty());
-        rig.assert_turn_runs().await;
-        pool.close().await;
-        db.drop().await;
-    }
-
-    const INJECTED: u64 = 1_000_000_000_000_849_741;
-
-    /// A V1 mailbox holding only a busy-injection reservation, named for `message` or unnamed, the
-    /// way an inject reserves the mailbox order before its paste; the reservation is returned.
-    async fn injection_rig(
-        channel: u64,
-        pool: Option<sqlx::PgPool>,
-        message: Option<MessageId>,
-    ) -> (Rig, crate::services::turn_orchestrator::ReserveOutcome) {
-        let registry = Arc::new(HealthRegistry::new());
-        let shared = register_inject_runtime(&registry, &[channel], pool).await;
-        let _ = shared.http.cached_bot_token.set("Bot test-token".into());
-        let channel = ChannelId::new(channel);
-        let persistence = queue_persistence_context(&shared, &ProviderKind::Claude, channel);
-        let mailbox = shared.mailbox(channel);
-        let reserved = mailbox.reserve_injection(message, None, persistence);
-        let reserved = reserved.await;
-        assert!(
-            matches!(
-                reserved,
-                crate::services::turn_orchestrator::ReserveOutcome::Reserved(_)
-            ),
-            "fixture must hold an actual reservation: {reserved:?}"
-        );
-        let snapshot = shared.mailbox(channel).snapshot().await;
-        assert!(snapshot.intervention_queue.is_empty() && snapshot.pending_user_dispatch.is_none());
-        let rig = Rig {
-            registry,
-            shared,
-            channel,
-            token: Arc::new(CancelToken::new()),
-        };
-        (rig, reserved)
-    }
-
-    /// A pane that refused the paste hands the input back after the clear; the clear's discard
-    /// supersedes it and the queue stays empty.
-    async fn hand_back_late(
-        rig: &Rig,
-        reserved: crate::services::turn_orchestrator::ReserveOutcome,
-        named: bool,
-    ) {
-        use crate::services::turn_orchestrator::{
-            InjectionSettlement, ReserveOutcome, SettleOutcome,
-        };
-        let ReserveOutcome::Reserved(ticket) = reserved else {
-            panic!("fixture holds a reservation")
-        };
-        let item = serde_json::from_value(serde_json::json!({"author_id": 7,
-            "message_id": INJECTED, "source_message_ids": [INJECTED],
-            "channel_id": rig.channel.get(), "queued_generation": 5, "text": "late handback"}));
-        let (now, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
-        let input = pending_queue_item_to_intervention(item.unwrap(), now, instant);
-        let persistence =
-            queue_persistence_context(&rig.shared, &ProviderKind::Claude, rig.channel);
-        let handle = rig.shared.mailbox(rig.channel);
-        let settled = handle.settle_injected_input(
-            ticket,
-            InjectionSettlement::HandBack(Box::new(input)),
-            persistence,
-        );
-        let SettleOutcome::Committed { queue_exit_events } = settled.await else {
-            panic!("a superseded handback ends without retrying")
-        };
-        let kinds: Vec<_> = queue_exit_events.iter().map(|event| event.kind).collect();
-        let expected = if named {
-            QueueExitKind::Cancelled
-        } else {
-            QueueExitKind::Superseded
-        };
-        assert_eq!(kinds, [expected]);
-        assert!(handle.snapshot().await.intervention_queue.is_empty());
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn waiting_input_clear_does_not_count_injection_that_was_delivered_pg() {
-        use crate::services::discord::inject_disposition::InjectionOutcome;
-        use crate::services::turn_orchestrator::{
-            InjectionSettlement, ReserveOutcome, SettleOutcome,
-        };
-
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let (rig, ReserveOutcome::Reserved(ticket)) = injection_rig(
-            7_849_846,
-            Some(pool.clone()),
-            Some(MessageId::new(INJECTED)),
-        )
-        .await
-        else {
-            panic!("the paste needs a reservation");
-        };
-        let (status, body) = rig.post(&pool, "{}").await;
-        let persistence = queue_persistence_context(&rig.shared, &rig.shared.provider, rig.channel);
-        let mailbox = rig.shared.mailbox(rig.channel);
-        let settle = mailbox.settle_injected_input(
-            ticket,
-            InjectionSettlement::Delivered(InjectionOutcome::Observed),
-            persistence,
-        );
-        assert!(matches!(settle.await, SettleOutcome::Committed { .. }));
-        assert!(
-            removed_ids(&body).is_empty(),
-            "delivered input was counted: {status} {body}"
-        );
-        assert_eq!(body["removed_count"], 0);
-        assert!(rig.discarded_rows(&pool).await.is_empty());
-        pool.close().await;
-        db.drop().await;
-    }
-
-    /// HTTP and slash both release a busy-injection reservation. A named reservation stays
-    /// unconfirmed in the HTTP response until the paste settles.
-    #[tokio::test(flavor = "current_thread")]
-    async fn http_clear_takes_a_busy_injection_reservation_like_the_slash_clear_pg() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        for (channel, message) in [
-            (7_849_830, Some(MessageId::new(INJECTED))),
-            (7_849_832, None),
+        let (db, pool) = database().await;
+        for (channel, request) in [
+            (7_849_824, r#"{"messageId":"42"}"#),
+            (7_849_780, r#"{"message_id":null}"#),
         ] {
-            let (api, api_reserved) = injection_rig(channel, Some(pool.clone()), message).await;
-            let (slash, slash_reserved) =
-                injection_rig(channel + 1, Some(pool.clone()), message).await;
-            let (status, body) = api.post(&pool, "{}").await;
-            let cleared =
-                mailbox_cancel_all_waiting(&slash.shared, &ProviderKind::Claude, slash.channel);
-            let cleared = cleared.await;
-            let slash_ids: Vec<u64> = cleared.queued.iter().map(|input| input.id).collect();
-            if message.is_some() {
-                assert_eq!(
-                    (status, &body["outcome"], &body["removed_count"]),
-                    (
-                        StatusCode::OK,
-                        &serde_json::json!("not_waiting"),
-                        &serde_json::json!(0)
-                    ),
-                    "{body}"
-                );
-                assert!(removed_ids(&body).is_empty());
-                assert_eq!(
-                    body["unconfirmed_reservations"],
-                    serde_json::json!([INJECTED.to_string()])
-                );
-                assert_eq!((slash_ids, cleared.count_unknown), (vec![INJECTED], false));
-            } else {
-                assert_eq!(
-                    (status, &body["outcome"], &body["removed_count"]),
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        &serde_json::json!("unconfirmed"),
-                        &serde_json::json!(0)
-                    ),
-                    "an unnamed reservation leaves the count unknown: {body}"
-                );
-                assert_eq!(body["error"], "waiting input count is unknown");
-                assert_eq!((slash_ids, cleared.count_unknown), (Vec::new(), true));
-            }
-            hand_back_late(&api, api_reserved, message.is_some()).await;
-            hand_back_late(&slash, slash_reserved, message.is_some()).await;
-            assert_eq!(api.banned(), slash.banned());
-            assert_eq!(
-                api.discarded_rows(&pool).await,
-                slash.discarded_rows(&pool).await
-            );
+            let rig = legacy_rig(channel, Some(pool.clone())).await;
+            let (status, refused) = rig.post(&pool, request).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{request}: {refused}");
+            assert_eq!(rig.queued().await, [MERGED.to_vec()]);
+            assert!(rig.banned().is_empty());
+            assert!(rig.discarded_rows(&pool).await.is_empty());
+            rig.assert_turn_runs().await;
         }
         pool.close().await;
         db.drop().await;

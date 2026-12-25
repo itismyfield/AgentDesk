@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use crate::domain::human_input::native_source::TranscriptRange;
 use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::anchor_bindings::AnchorBinding;
@@ -42,12 +43,53 @@ pub(crate) struct RunAnchor {
     /// Each joined anchor with the start of the record that placed it, in record order.
     pub(crate) joined: Vec<(u64, u64)>,
     pub(crate) contested: bool,
+    pub(crate) pieces: Vec<(u64, PieceOwner)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PieceOwner {
+    Direct,
+    Registered,
+    Discord(u64, String, String, u64),
 }
 
 impl RunAnchor {
+    pub(crate) fn answers(&self) -> impl Iterator<Item = TranscriptRange> + '_ {
+        let ends = self
+            .pieces
+            .iter()
+            .skip(1)
+            .map(|next| next.0)
+            .chain(self.end);
+        self.pieces
+            .iter()
+            .zip(ends)
+            .filter_map(move |((at, owner), end)| {
+                if *at >= end || self.end.is_none() {
+                    return None;
+                }
+                let (start, run, discord) = match owner {
+                    PieceOwner::Registered => return None,
+                    PieceOwner::Direct => (*at, *at, None),
+                    PieceOwner::Discord(message, row, nonce, input) => (
+                        *input,
+                        self.start,
+                        Some((*message, row.clone(), nonce.clone())),
+                    ),
+                };
+                Some(TranscriptRange {
+                    start,
+                    end,
+                    run,
+                    discord,
+                })
+            })
+    }
+
     pub(crate) fn opened(start: u64) -> Self {
         Self {
             start,
+            pieces: vec![(start, PieceOwner::Direct)],
             ..Self::default()
         }
     }
@@ -55,9 +97,10 @@ impl RunAnchor {
 
 /// The Discord message an admitted ticket names.
 pub(crate) fn anchor_of(ticket: &Ticket) -> Option<u64> {
-    ticket.key["identity"]["primary"]
-        .as_u64()
-        .filter(|id| *id != 0)
+    ticket
+        .key
+        .primary()
+        .filter(|id| crate::services::tui_input::input_key::is_discord_key(*id))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -144,6 +187,14 @@ impl Anchors {
         };
         self.state().views.insert(source.clone(), view);
         true
+    }
+
+    pub(crate) fn ticketless(&self, source: &SourceId) -> Vec<TranscriptRange> {
+        let state = self.state();
+        let runs = state.views.get(source).into_iter().flat_map(|v| &v.runs);
+        let mut saves: Vec<_> = runs.flat_map(RunAnchor::answers).collect();
+        saves.sort_by_key(|s| s.end);
+        saves
     }
 
     /// Durable bindings, read back at start; a later line for the same run wins.

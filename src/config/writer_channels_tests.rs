@@ -4,22 +4,32 @@ const BINDINGS: &str = "claude: {id: '41', runtime: tui}\n      codex: {id: '42'
 
 #[test]
 fn agent_channel_binding_preserves_yaml_contract() {
-    use crate::config::AgentChannel;
+    use crate::config::{AgentChannelConfig, AgentChannels};
 
-    let scalar_yaml = "' review '";
-    let scalar: AgentChannel = serde_yaml::from_str(scalar_yaml).unwrap();
+    let targets: AgentChannels =
+        serde_yaml::from_str("qwen: 원창-qw\ncodex: ' 42 '\nclaude: {id: '43'}").unwrap();
+    let saved = serde_yaml::to_string(&targets).unwrap();
     assert_eq!(
-        serde_yaml::to_value(&scalar).unwrap(),
-        serde_yaml::from_str::<serde_yaml::Value>(scalar_yaml).unwrap()
+        serde_yaml::from_str::<AgentChannels>(&saved).unwrap(),
+        targets
     );
-    assert_eq!(scalar.target().as_deref(), Some("review"));
-    assert_eq!(scalar.channel_id(), None);
-    assert_eq!(scalar.aliases(), ["review"]);
-    assert_eq!(scalar.runtime_mode_raw(), None);
+    let named = targets.get("qwen").unwrap();
+    assert_eq!(named.target().as_deref(), Some("원창-qw"));
+    assert_eq!(named.channel_id(), None);
+    assert_eq!(named.aliases(), ["원창-qw"]);
+    assert_eq!(named.runtime_mode_raw(), None);
+    assert!(named.thread_inherit);
+    let numeric = targets.get("codex").unwrap();
+    assert_eq!(numeric.channel_id().as_deref(), Some("42"));
+    assert_eq!(numeric.channel_name(), None);
+    assert_eq!(
+        targets.get("claude").unwrap().channel_id().as_deref(),
+        Some("43")
+    );
 
     let detailed_yaml = "id: ' 42 '\nname: review\naliases: [' review ', ' triage ', ' ']\n\
                          runtime: ' tui '";
-    let detailed: AgentChannel = serde_yaml::from_str(detailed_yaml).unwrap();
+    let detailed: AgentChannelConfig = serde_yaml::from_str(detailed_yaml).unwrap();
     assert_eq!(
         serde_yaml::to_value(&detailed).unwrap(),
         serde_yaml::from_str::<serde_yaml::Value>(detailed_yaml).unwrap()
@@ -72,7 +82,7 @@ fn writer_channels_disk_loader_rejects_invalid_membership_and_identity() {
         (
             "non_tui_runtime",
             "[41]",
-            "claude: {id: '41', runtime: pipe}",
+            "claude: {id: '41', tui_hosting: false}",
             "{}",
         ),
         (
@@ -103,13 +113,13 @@ fn writer_channels_disk_loader_rejects_invalid_membership_and_identity() {
             "normalized_provider_non_tui",
             "[41]",
             "claude: {id: '41'}",
-            "{' CLAUDE ': {runtime: pipe}}",
+            "{' CLAUDE ': {tui_hosting: false}}",
         ),
         (
             "ambiguous_provider_aliases",
             "[41]",
             "claude: {id: '41', runtime: tui}",
-            "{claude: {runtime: tui}, ' CLAUDE ': {runtime: pipe}}",
+            "{claude: {runtime: tui}, ' CLAUDE ': {tui_hosting: false}}",
         ),
     ];
     let mut accepted = Vec::new();
@@ -145,7 +155,7 @@ fn writer_all_tui_selects_only_tui_bindings_and_applies_on_restart() {
         let agents = "agents:\n  - id: tui\n    name: TUI\n    channels:\n      \
             claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui}\n      \
             gemini: {id: '43'}\n  - id: pipe\n    name: Pipe\n    channels:\n      \
-            claude: {id: '44', runtime: pipe}\n      codex: {id: '45'}\n";
+            claude: {id: '44', tui_hosting: false}\n      codex: {id: '45', tui_hosting: false}\n";
         let yaml = format!("server: {{}}\ndata:\n  dir: {data_dir}\n{cluster}{agents}{writer}\n");
         std::fs::write(&path, yaml).unwrap();
         load_from_path(&path)
@@ -231,7 +241,7 @@ fn readers_s1b_dormant_disk_loader_rejects_zero_invalid_and_unselected_ids() {
 #[test]
 fn readers_s1b_dormant_disk_loader_validates_actual_all_tui_selection() {
     let root = tempfile::tempdir_in(crate::runtime_layout::REPO_ROOT).unwrap();
-    let bindings = "claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: pipe}";
+    let bindings = "claude: {id: '41', runtime: tui}\n      codex: {id: '42', tui_hosting: false}";
     let config = load_fixture(
         root.path(),
         "tui_o: {writer: {all_tui: true, dormant_channels: [41, 41]}}",
@@ -256,23 +266,18 @@ fn readers_s1b_dormant_disk_loader_validates_actual_all_tui_selection() {
 /// What the boot selection hands the writer and turn mode: selected channels, late adoption, and
 /// the owned channels turn confirmation would offer to retirement.
 fn boot_selection(config: &Config) -> (Vec<u64>, bool, Vec<u64>) {
-    use crate::services::tui_o::{channel_policy::BootChannels, turn_mode};
+    use crate::services::tui_o::channel_policy::BootChannels;
     let boot = BootChannels::validate(config).unwrap();
     let channels: Vec<u64> = boot.channels().iter().copied().collect();
-    let mut offered = Vec::new();
     let turn = crate::services::tui_o::channel_policy::tui_o_of(config)
         .turn
         .clone();
     assert_eq!(&turn, boot.turn());
-    turn_mode::confirm_selected(
-        Some(&turn),
-        || channels.clone(),
-        |channel| channel,
-        |channel| {
-            offered.push(channel);
-            false
-        },
-    );
+    let offered = channels
+        .iter()
+        .copied()
+        .filter(|&id| turn.selects(id))
+        .collect();
     (channels, boot.late_adopt_capable(), offered)
 }
 

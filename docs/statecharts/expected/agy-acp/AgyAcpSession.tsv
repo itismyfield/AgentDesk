@@ -1,4 +1,5 @@
 agy-acp/AgyAcpClearKeeps.cfg	AgyAcpSession	NoPromptToClearedSession	-
+agy-acp/AgyAcpCutoverSession.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpDesign.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpDesignLoad.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpForceCancelFirst.cfg	AgyAcpSession	-	ForceEndsChild

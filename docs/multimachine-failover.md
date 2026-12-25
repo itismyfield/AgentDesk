@@ -22,6 +22,16 @@ layer to manage.
    the singleton lease key, so any drift will cause both hosts to think they are
    running different bots and both will run gateways for whichever side is
    misconfigured.
+   A cluster deploy copies `agents`, `session_hosts`, `agy_acp`, and `discord`
+   from the deploying node to each peer, which checks the merged file with its
+   newly staged binary and applies it before restarting. A guide-only deploy
+   does not copy them. When
+   `config/deploy-builder.txt` names a host, only that host's file is copied.
+   Secrets, every other section, and the peer's own Herdr endpoints stay as they
+   are on the peer. The previous file is kept beside it as
+   `agentdesk.yaml.pre-sync-<UTC time>`; to undo a sync, copy it back and restart.
+   Comments inside the four copied sections are not kept. Set bot tokens and
+   `mcp_servers` on each node by hand.
 3. **`dcserver` installed on each machine** through the canonical deploy flow
    (`scripts/deploy-release.sh`). Each host runs its own LaunchAgent; the
    release plist is generated with `agentdesk emit-launchd-plist`.
@@ -274,9 +284,9 @@ running on *some* host; cross-reference `client_addr` to find which.
   - Network-drop recovery time under realistic Postgres TCP keepalive
     settings on the production DB.
   - Outbox dual-drain throughput and audit (no double-send under load).
-- **Active-host loss may lose in-flight relay work.** Relay inflight files,
-  pending queues, delivery frontiers, mailbox handles, parser buffers, and tmux
-  sessions are host-local; the standby does not adopt them. This is an accepted
+- **Active-host loss may lose in-flight relay work.** The writer's O store,
+  pending queues, mailbox handles, parser buffers, and terminal sessions are
+  host-local; the standby does not adopt them. This is an accepted
   limitation until #4414 decides the residual authoritative state and the
   multinode track (#876–#884) approves a cross-node ownership contract. See
   [`relay-live-state-taxonomy.md`](relay-live-state-taxonomy.md).

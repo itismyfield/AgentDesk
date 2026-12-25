@@ -5,7 +5,7 @@ import type { CampaignNode } from "../../api/campaigns";
 import { Cap, Chip, Num, RowButton } from "../common/KitPrimitives";
 import { getGraphStatusTone } from "../common/graph/GraphChrome";
 import { rawEdgeId } from "./campaignGraphRouting";
-import { campaignTaskTitle, dependencyNeighborhood } from "./campaignModel";
+import { campaignTaskTitle, dependencyNeighborhood, ledgerPhase } from "./campaignModel";
 import { LABELS, type Tr } from "./campaignPresentation";
 import { ZoomTools } from "./RelationsCanvasChrome";
 import { StatusMarker, nodeMarker } from "./StatusMarker";
@@ -25,7 +25,9 @@ export default function CampaignNeighborhood({ nodes: allNodes, selectedId, visi
     const selected = node.id === selectedId;
     const outside = context.externalDependencies.get(node.id)?.length ?? 0;
     const statusTone = getGraphStatusTone(node.status);
-    const marker = nodeMarker(node.status, node.stage);
+    const ledger = ledgerPhase(node);
+    const stageInfo = tr(...ledger.caption);
+    const marker = nodeMarker(node.status, ledger.ratio);
     const shadow = [
       `inset 3px 0 0 ${statusTone.accent}`,
       selected ? "0 0 0 3px var(--accent-soft)" : !statusTone.quiet ? "var(--shadow-sm)" : "",
@@ -35,7 +37,7 @@ export default function CampaignNeighborhood({ nodes: allNodes, selectedId, visi
       position: { x: selected ? 280 : upstreamIndex >= 0 ? 0 : 560, y: selected ? (rows - 1) * 52 : Math.max(upstreamIndex, downstreamIndex) * 104 },
       sourcePosition: Position.Right,
       targetPosition: Position.Left,
-      ariaLabel: `${node.title}, ${tr(...LABELS[node.status])}`,
+      ariaLabel: `${node.title}, ${tr(...LABELS[node.status])}, ${stageInfo}`,
       data: {
         label: (
           <div className="campaign-graph-node" title={`${node.title} · ${node.group || tr("미분류", "Ungrouped")}`}>
@@ -46,8 +48,8 @@ export default function CampaignNeighborhood({ nodes: allNodes, selectedId, visi
               <Chip tone={statusTone.chipTone} className="h-[19px] px-1.5 text-[10.5px]">{tr(...LABELS[node.status])}</Chip>
             </div>
             <strong className={statusTone.quiet ? "text-[var(--fg-dim)]" : "text-[var(--fg)]"}>{campaignTaskTitle(node)}</strong>
-            <span className="truncate text-xs leading-4 text-[var(--fg-muted)] tabular-nums">
-              {[node.stage, `R${node.round}`, (outside > 0 || !visibleIds.has(node.id)) && (outside > 0 ? tr(`외부 선행 ${outside}`, `${outside} external dependencies`) : tr("필터 밖 작업", "Outside filters"))].filter(Boolean).join(" · ")}
+            <span className="truncate text-xs leading-4 text-[var(--fg-muted)] tabular-nums" title={`${stageInfo} · ${node.stage}`}>
+              {[stageInfo, node.stage, `R${node.round}`, (outside > 0 || !visibleIds.has(node.id)) && (outside > 0 ? tr(`외부 선행 ${outside}`, `${outside} external dependencies`) : tr("필터 밖 작업", "Outside filters"))].filter(Boolean).join(" · ")}
             </span>
           </div>
         ),

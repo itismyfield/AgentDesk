@@ -11,7 +11,6 @@ import os
 import re
 import subprocess
 import sys
-from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -84,13 +83,11 @@ class RepoIndex:
         self.root = root
         self.files = set(files)
         self.dirs: set[str] = set()
-        self.suffixes: dict[str, list[str]] = defaultdict(list)
+        self.by_basename: dict[str, list[str]] = {}
         for path in files:
             parts = path.split("/")
-            for i in range(1, len(parts)):
-                self.dirs.add("/".join(parts[:i]))
-            for i in range(len(parts)):
-                self.suffixes["/".join(parts[i:])].append(path)
+            self.dirs.update("/".join(parts[:i]) for i in range(1, len(parts)))
+            self.by_basename.setdefault(parts[-1], []).append(path)
         self._lines: dict[str, int] = {}
 
     def exists(self, path: str) -> bool:
@@ -106,14 +103,17 @@ class RepoIndex:
             self._lines[path] = count
         return self._lines[path]
 
+    def suffix_matches(self, path: str) -> list[str]:
+        candidates = self.by_basename.get(path.rpartition("/")[2], ())
+        return [p for p in candidates if p == path or p.endswith("/" + path)]
+
     def resolve(self, doc: str, path: str) -> list[str]:
-        """Exact, doc-relative, then suffix candidates for a file reference."""
         stripped = re.sub(r"^(?:\./|\.\./)+", "", path)
         relative = os.path.normpath(os.path.join(os.path.dirname(doc), path))
         for candidate in (relative, stripped):
             if candidate in self.files:
                 return [candidate]
-        return list(self.suffixes.get(stripped, ()))
+        return self.suffix_matches(stripped)
 
 
 def tracked_files(root: Path) -> list[str]:
@@ -139,12 +139,12 @@ def _declared_removed(path: str, removed: list[str]) -> bool:
 
 def _check_line_refs(doc, lineno, line, index, findings, seen, removed) -> None:
     """Check `path:N` refs and the bare `:N` refs that continue the last one."""
-    events = [(m.start(), m) for m in LINE_REF_RE.finditer(line)]
-    events += [(m.start(), m) for m in CONT_REF_RE.finditer(line)]
+    events = [(m.start(), True, m) for m in LINE_REF_RE.finditer(line)]
+    events += [(m.start(), False, m) for m in CONT_REF_RE.finditer(line)]
     candidates: list[str] = []
     label = ""
-    for _, match in sorted(events, key=lambda e: e[0]):
-        if match.re is LINE_REF_RE:
+    for _, is_path_ref, match in sorted(events, key=lambda e: e[0]):
+        if is_path_ref:
             seen.add(match.start(1))
             path, first, last = match.group(1), int(match.group(2)), match.group(3)
             candidates, label = [], match.group(0)
@@ -218,7 +218,7 @@ def _absent_declarations(doc, lines, index, findings) -> list[str]:
                 path = path.strip("`").rstrip("/")
                 if not path:
                     continue
-                if index.exists(path) or index.suffixes.get(path):
+                if index.exists(path) or index.suffix_matches(path):
                     findings.append(Finding(doc, lineno, path, "declared removed/proposed but exists"))
                 removed.append(path)
     return removed
@@ -247,9 +247,10 @@ def scan_doc(doc: str, text: str, index: RepoIndex) -> list[Finding]:
         _check_links(doc, lineno, raw, index, findings)
         if links_only:
             continue
-        _check_line_refs(doc, lineno, line, index, findings, seen, removed)
+        if ":" in line or "#L" in line:
+            _check_line_refs(doc, lineno, line, index, findings, seen, removed)
 
-        for match in ANCHORED_RE.finditer(line):
+        for match in ANCHORED_RE.finditer(line) if "/" in line else ():
             token = _clean(match.group(1))
             end = match.start(1) + len(token)
             if match.start(1) in seen or "/" not in token or _marked_removed(line, end):
@@ -269,7 +270,7 @@ def scan_doc(doc: str, text: str, index: RepoIndex) -> list[Finding]:
             if not local and not index.exists(token):
                 findings.append(Finding(doc, lineno, token, "path missing"))
 
-        for match in RUST_PARTIAL_RE.finditer(line):
+        for match in RUST_PARTIAL_RE.finditer(line) if ".rs" in line else ():
             token = match.group(1)
             if match.start(1) in seen or _marked_removed(line, match.end()):
                 continue

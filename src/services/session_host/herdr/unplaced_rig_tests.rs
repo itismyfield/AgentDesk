@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
-use crate::config::{TestEnvVarGuard, session_hosts::EndpointMode};
+use crate::config::TestEnvVarGuard;
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState,
 };
@@ -23,10 +23,14 @@ use crate::services::claude_tui::hook_server::HookEvent;
 use crate::services::discord::herdr_terminate::route_tests::{current_thread, in_child, switch};
 use crate::services::discord::make_shared_data_for_tests;
 use crate::services::discord::session_transition::UnplacedLease;
+use crate::services::herdr_launch::policy::{
+    LaunchGrantStore, PermitFuture, UserDefaultCreateRequest,
+};
 use crate::services::herdr_launch::unplaced::{ChannelPane, Residue};
 use crate::services::herdr_launch::unplaced::{Resolution, Unplaced, resolve_unplaced};
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, HerdrPlacement,
+    OwnerPort,
 };
 use crate::services::herdr_launch::{
     HerdrLaunch, HerdrLaunchCommand, HerdrLaunchOutcome, launch_herdr_session, workspace_marker,
@@ -36,9 +40,7 @@ use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::herdr_for_test::contract::{HerdrTransport, ServerWitness};
 use crate::services::session_host::herdr_for_test::launch_host::tests::*;
 use crate::services::session_host::herdr_for_test::model::HerdrEndpoint;
-use crate::services::session_host::herdr_for_test::observe::{
-    RestoreResume, RestoreUnverified, read_restore_resume_with,
-};
+use crate::services::session_host::herdr_for_test::observe::RestoreUnverified;
 use crate::services::session_host::herdr_for_test::pane_probe::{EvidenceGap, ProcessOs};
 use crate::services::session_host::herdr_for_test::provenance::{ProcessStart, StartIdentity};
 use crate::services::session_host::herdr_registry_for_test::{
@@ -58,6 +60,86 @@ const READS: [&str; 4] = [
     "pane.process_info",
     "session.snapshot",
 ];
+
+#[derive(Default)]
+struct Tabs {
+    child: HashMap<String, (String, String)>,
+    duplicate: bool,
+    missing: bool,
+}
+
+impl Herdr {
+    fn snapshot(&self) -> Value {
+        let (mut panes, mut tabs, mut spaces) = (vec![], vec![], vec![]);
+        for w in &self.workspaces {
+            let mut space = w.info();
+            let root = format!("{}:t1", w.id);
+            let mut root_count = 0;
+            let start = tabs.len();
+            for p in &w.panes {
+                let (tab, cwd) = match self.tabs.child.get(p) {
+                    None => {
+                        root_count += 1;
+                        (root.clone(), "/tmp")
+                    }
+                    Some((label, cwd)) => {
+                        let tab = format!("{p}:child");
+                        tabs.push(
+                            json!({"workspace_id":w.id,"tab_id":tab,"label":label,"pane_count":1}),
+                        );
+                        (tab, cwd.as_str())
+                    }
+                };
+                panes.push(
+                    json!({"pane_id":p,"workspace_id":w.id,"tab_id":tab,"revision":0,"cwd":cwd}),
+                );
+            }
+            if root_count > 0 {
+                tabs.push(json!({"workspace_id":w.id,"tab_id":root,"label":"parent","pane_count":root_count}));
+            }
+            space["tab_count"] = json!(tabs.len() - start);
+            spaces.push(space);
+        }
+        json!({"type":"session_snapshot","snapshot":{"version":"0.9.3","protocol":22,
+            "panes":panes,"workspaces":spaces,"tabs":tabs}})
+    }
+
+    fn tab_create(&mut self, params: &Value) -> Value {
+        assert_eq!(params["focus"], false);
+        let parent = self
+            .workspaces
+            .iter()
+            .find(|w| params["workspace_id"] == w.id)
+            .map(|w| w.panes[0].clone());
+        let Some(parent) = parent.filter(|_| !self.tabs.missing) else {
+            return json!({"error":{"code":"workspace_not_found","message":"missing workspace"}});
+        };
+        let label = params["label"].as_str().unwrap();
+        let cwd = params["cwd"].as_str().unwrap();
+        let child = self.split(&parent);
+        self.tabs
+            .child
+            .insert(child.clone(), (label.into(), cwd.into()));
+        if self.tabs.duplicate {
+            let other = self.split(&parent);
+            self.tabs.child.insert(other, (label.into(), cwd.into()));
+        }
+        let snapshot = self.snapshot();
+        let pane = snapshot["snapshot"]["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["pane_id"] == child)
+            .unwrap();
+        let tab = snapshot["snapshot"]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["tab_id"] == pane["tab_id"])
+            .unwrap();
+        json!({"type":"tab_created","tab":tab,"root_pane":pane})
+    }
+}
 
 struct Proc {
     parent: u32,
@@ -83,6 +165,7 @@ impl Workspace {
 /// What the server holds; a pane write other than input removes its pane.
 #[derive(Default)]
 struct Herdr {
+    tabs: Tabs,
     workspaces: Vec<Workspace>,
     shells: HashMap<String, u32>,
     procs: HashMap<u32, Proc>,
@@ -209,21 +292,8 @@ impl Herdr {
         let params = &request["params"];
         let pane = params["pane_id"].as_str().unwrap_or("").to_owned();
         match method {
-            "session.snapshot" => {
-                let panes: Vec<Value> = self
-                    .workspaces
-                    .iter()
-                    .flat_map(|w| {
-                        w.panes.iter().map(|p| {
-                            json!({"pane_id": p, "workspace_id": w.id,
-                        "tab_id": format!("{}:t1", w.id), "revision": 0, "cwd": "/tmp"})
-                        })
-                    })
-                    .collect();
-                let workspaces: Vec<_> = self.workspaces.iter().map(Workspace::info).collect();
-                json!({"type": "session_snapshot", "snapshot": {"version": "0.9.3", "protocol": 22,
-                    "panes": panes, "workspaces": workspaces}})
-            }
+            "session.snapshot" => self.snapshot(),
+            "tab.create" => self.tab_create(params),
             "pane.process_info" => {
                 let foreground: Vec<Value> = self
                     .foreground(&pane)
@@ -268,7 +338,8 @@ impl Herdr {
                     self.run(&pane, Path::new(context));
                 } else if let Some(script) = text
                     .strip_prefix("bash '")
-                    .and_then(|s| s.strip_suffix('\''))
+                    .and_then(|s| s.split_once("'; (adk_rc=$?;"))
+                    .map(|(script, _)| script)
                 {
                     let script = std::fs::read_to_string(script.replace("'\\''", "'")).unwrap();
                     let context = script
@@ -327,6 +398,15 @@ impl ProcessOs for RigOs {
         let herdr = self.0.lock().unwrap();
         let found = herdr.procs.get(&pid).map(|p| p.environ.clone());
         found.ok_or(RestoreUnverified::ProcessUnreadable)
+    }
+    fn has_children(&self, pid: u32) -> Result<bool, RestoreUnverified> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .procs
+            .values()
+            .any(|p| p.alive && p.parent == pid))
     }
     fn exec_path(&self, _pid: u32) -> Option<String> {
         None
@@ -439,14 +519,14 @@ impl Rig {
     ) -> Result<HerdrLaunchOutcome, crate::services::herdr_launch::HerdrLaunchError> {
         let (_dir, cwd) = workdir();
         let launch = HerdrLaunch {
+            child: None,
             endpoint: Some(endpoint),
+            channel_id: owner.channel_id.parse().ok(),
             owner,
-            channel_id: Some(CHANNEL),
             expected_native_session_id: None,
             resume: false,
             provider_root: None,
             resume_start: None,
-            takeover_ended: crate::services::discord::HERDR_OWNER_PORT.takeover_ended,
         };
         let prepare = |prepared: &PreparedIncarnation| {
             Ok(HerdrLaunchCommand {
@@ -461,6 +541,9 @@ impl Rig {
         let shared = make_shared_data_for_tests();
         let lease = UnplacedLease::try_acquire(shared.as_ref(), ChannelId::new(CHANNEL)).unwrap();
         let endpoint = launch_endpoint(&self.server);
+        if let Some(grant) = host.grants().load(&endpoint, nonce).await.unwrap() {
+            host.remember_grant(grant);
+        }
         let target = Unplaced {
             pool: &self.pool,
             owner: &self.owner,
@@ -481,7 +564,7 @@ impl Rig {
                 .await
                 .unwrap();
         match HostedRecord::decode(raw.as_ref()) {
-            HostedRecord::Known(record) => record,
+            HostedRecord::Known(record) => *record,
             other => panic!("{other:?}"),
         }
     }
@@ -546,7 +629,29 @@ impl Rig {
 }
 
 /// Another execution of this channel, launched earlier, with its own context file.
+fn parent_identity(
+    rig: &Rig,
+    pane: &str,
+) -> crate::services::herdr_launch::policy::ParentExecutionIdentity {
+    use crate::services::session_host::herdr_for_test::pane_probe::start_text;
+    let (nonce, path) = other_execution(rig);
+    let mut state = rig.state();
+    state.run(pane, &path);
+    let stamp = |pid: u32| (pid, start_text(state.procs[&pid].start.identity));
+    crate::services::herdr_launch::policy::ParentExecutionIdentity {
+        pane: pane.into(),
+        provider: "claude".into(),
+        nonce,
+        root: stamp(state.shells[pane]),
+        process: stamp(state.foreground(pane)[0]),
+    }
+}
+
 fn other_execution(rig: &Rig) -> (String, PathBuf) {
+    fresh_execution(rig, None)
+}
+
+fn fresh_execution(rig: &Rig, parent: Option<u64>) -> (String, PathBuf) {
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let context = BindingContext {
         schema: 1,
@@ -557,11 +662,11 @@ fn other_execution(rig: &Rig) -> (String, PathBuf) {
         channel_id: Some(CHANNEL),
         owner_runtime_root: rig.owner.runtime_root.clone(),
         host: None,
-        expected_native_session_id: None,
+        expected_native_session_id: parent.map(|_| uuid::Uuid::new_v4().to_string()),
         launch_mode: "fresh".into(),
         provider_root: None,
         first_prompt_digest: None,
-        source_policy: None,
+        source_policy: parent.map(|id| format!("claude_thread_writer:{id}")),
         resume_start: None,
     };
     (nonce, PreparedIncarnation::create(context).unwrap().path)
@@ -631,6 +736,14 @@ struct TurnPorts<'a> {
 }
 
 impl HerdrTurnPorts for TurnPorts<'_> {
+    fn child(
+        &self,
+        turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<Option<Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>, String> {
+        crate::services::claude::herdr_turn::child::of(turn, nonce)
+    }
+
     fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
         Some(self.host.clone())
     }
@@ -702,7 +815,7 @@ fn unplaced_workspace_setup_reply_loss_recovers_on_the_next_turn_pg() {
             before_launch: RefCell::new(HostedRecord::Legacy),
         };
         let turn = |row: Option<&HostedRecord>| {
-            herdr_turn::execute(
+            herdr_turn::dispatch::execute(
                 HerdrTurn {
                     pool: &rig.pool,
                     owner: rig.owner.clone(),
@@ -716,6 +829,7 @@ fn unplaced_workspace_setup_reply_loss_recovers_on_the_next_turn_pg() {
                     system_prompt: None,
                     model: None,
                     effort: None,
+                    fast_mode: None,
                     hook_endpoint: Some("http://127.0.0.1:1".into()),
                     cancel: None,
                 },
@@ -743,7 +857,7 @@ fn unplaced_workspace_setup_reply_loss_recovers_on_the_next_turn_pg() {
             assert_eq!(herdr.foreground(&pane), [shell]);
             (pane, shell)
         };
-        let row = HostedRecord::Known(pending.clone());
+        let row = HostedRecord::Known(Box::new(pending.clone()));
         let outcome = turn(Some(&row));
         if !outcome.contains("hook events closed") {
             failures.push((method, outcome));
@@ -837,11 +951,10 @@ fn registry(rig: &Rig) -> HerdrRegistry {
     let mut host = launch_host(&rig.server);
     let (endpoint, transport) = host.pop_endpoint_for_test().unwrap();
     let os: Arc<dyn ProcessOs> = Arc::new(RigOs(rig.herdr.clone()));
-    HerdrRegistry::with_transport(endpoint, transport).with_reads((bootstrapped_e7, os))
-}
-
-fn bootstrapped_e7(transport: &dyn HerdrTransport, endpoint: &HerdrEndpoint) -> RestoreResume {
-    read_restore_resume_with(transport, endpoint, &Bootstrapped)
+    let witness = transport
+        .server_witness()
+        .map_err(|_| crate::services::session_host::policy::Unverified::Peer);
+    HerdrRegistry::with_transport(endpoint, transport).with_reads((witness, os))
 }
 
 /// Requests that named `pane`.
@@ -990,17 +1103,23 @@ struct Paused {
 }
 
 impl HerdrLaunchHost for Paused {
-    fn mode(&self, endpoint: &HerdrLaunchEndpoint) -> EndpointMode {
-        self.inner.mode(endpoint)
+    fn create_permit<'a>(&'a self, endpoint: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
+        self.inner.create_permit(endpoint)
     }
-    fn restore_resume(&self, endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
-        self.inner.restore_resume(endpoint)
+    fn grants(&self) -> &dyn LaunchGrantStore {
+        self.inner.grants()
     }
-    fn create(
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        self.inner.current_witness(endpoint)
+    }
+    fn remember_grant(
         &self,
-        request: &crate::services::herdr_launch::HerdrCreateRequest,
-    ) -> HerdrCreateOutcome {
-        self.inner.create(request)
+        grant: crate::services::session_host::policy::permit::LaunchAdmissionGrant,
+    ) {
+        self.inner.remember_grant(grant);
+    }
+    fn create_user_default(&self, request: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
+        self.inner.create_user_default(request)
     }
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
         self.inner.launch_evidence(probe)
@@ -1030,8 +1149,10 @@ impl HerdrLaunchHost for Paused {
         endpoint: &HerdrLaunchEndpoint,
         nonce: &str,
         residue: &Residue,
+        admission: Option<&crate::services::session_host::herdr_for_test::WriteAdmission>,
     ) -> Result<(), String> {
-        self.inner.dispose_residue(endpoint, nonce, residue)
+        self.inner
+            .dispose_residue(endpoint, nonce, residue, admission)
     }
 }
 
@@ -1119,5 +1240,391 @@ async fn a_resolver_that_holds_the_lease_excludes_the_next_until_it_retires_pg()
             "M lives"
         );
     }
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg() {
+    for (lost, missing, duplicate) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, false, true),
+    ] {
+        let rig = Rig::new().await;
+        let host = rig.host();
+        let parent = rig.state().workspace("parent");
+        let endpoint = launch_endpoint(&rig.server);
+        let witness = host.current_witness(&endpoint).unwrap();
+        let identity = parent_identity(&rig, &parent);
+        let workspace_id = host
+            .parent_workspace(&endpoint, &identity, &witness)
+            .unwrap()
+            .unwrap();
+        let (nonce, context) = other_execution(&rig);
+        let marker = workspace_marker(KEY, &nonce);
+        let (dir, cwd) = workdir();
+        {
+            let mut state = rig.state();
+            state.lose_reply = lost.then_some("tab.create");
+            state.tabs.missing = missing;
+            state.tabs.duplicate = duplicate;
+        }
+        let outcome = host.create_user_default(&UserDefaultCreateRequest {
+            endpoint: endpoint.clone(),
+            label: KEY.into(),
+            nonce,
+            cwd,
+            placement: HerdrPlacement::ParentTab {
+                workspace_id,
+                parent: identity,
+            },
+            command: format!("provider {}", context.display()),
+            permit: host.create_permit(&endpoint).await.unwrap(),
+        });
+        let panes = host.child_panes(&endpoint, &marker, &witness);
+        if missing || duplicate {
+            assert!(!matches!(outcome, HerdrCreateOutcome::Created { .. }));
+            if missing {
+                assert!(panes.unwrap().is_empty());
+            } else {
+                assert!(panes.is_err());
+            }
+            assert_eq!(rig.state().inputs, 0);
+        } else {
+            let HerdrCreateOutcome::Created { pane_id } = outcome else {
+                panic!("{outcome:?}")
+            };
+            assert_ne!(pane_id, parent);
+            let panes = panes.unwrap();
+            assert_eq!(panes.len(), 1);
+            assert_eq!(panes[0].pane_id, pane_id);
+            assert_eq!(rig.state().inputs, 1);
+        }
+        assert_eq!(rig.state().labels(), ["parent"]);
+        assert_eq!(
+            rig.state().workspaces[0].panes.len(),
+            if missing {
+                1
+            } else if duplicate {
+                3
+            } else {
+                2
+            }
+        );
+        assert!(rig.state().shells.contains_key(&parent));
+        if lost && !duplicate {
+            rig.state().drop_pane(&parent);
+            let recovered = host.child_panes(&endpoint, &marker, &witness).unwrap();
+            assert!(
+                matches!(recovered.as_slice(), [pane] if pane.label == marker && pane.pane_id != parent)
+            );
+        }
+        drop(dir);
+        rig.end().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unplaced_child_without_a_created_tab_retires_pg() {
+    unplaced_child(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unplaced_child_adopts_its_independent_workspace_pg() {
+    unplaced_child(true).await;
+}
+
+async fn unplaced_child(created: bool) {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, install_pending_pg, test_support,
+    };
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+
+    let rig = Rig::new().await;
+    let parent = CHANNEL - 1;
+    let endpoint = launch_endpoint(&rig.server);
+    let config = serde_json::from_value(json!({
+        "server": {},
+        "cluster": {"instance_id": endpoint.execution_node},
+        "agents": [{"id":"a","name":"A","channels":{"claude":{"id":parent.to_string(),"runtime":"tui"}}}],
+        "session_hosts": {"herdr": {
+            "endpoints": {(endpoint.config_key.clone()): {
+                "mode": "user_default",
+                "execution_node": endpoint.execution_node,
+                "socket_path": endpoint.socket_addr,
+                "herdr_home": rig.owner.runtime_root,
+                "herdr_session": endpoint.herdr_session
+            }},
+            "channels": {(parent.to_string()): endpoint.config_key}
+        }}
+    })).unwrap();
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let _relation = force_relation_for_test(CHANNEL, Relation::Child { parent });
+    let parent_pane = rig.state().workspace("parent");
+    let (nonce, context) = fresh_execution(&rig, Some(parent));
+    let HostedLookup::Found(row) = herdr_turn::load(&rig.pool, &rig.owner).await else {
+        panic!("missing child session");
+    };
+    let pending = test_support::pending(&rig.owner, &nonce);
+    assert_eq!(
+        install_pending_pg(&rig.pool, &row, pending).await.unwrap(),
+        HostedCasOutcome::Written
+    );
+    let host = rig.host();
+    let permit = host.create_permit(&endpoint).await.unwrap();
+    host.grants()
+        .save(permit.grant_for_test(&nonce))
+        .await
+        .unwrap();
+    if created {
+        let pane = rig.state().workspace(&workspace_marker(KEY, &nonce));
+        rig.state().run(&pane, &context);
+        assert_eq!(rig.resolve(&host, &nonce).await, Resolution::Adopted);
+        assert_eq!(rig.record().await.location.unwrap().pane_id, pane);
+    } else {
+        assert_eq!(rig.resolve(&host, &nonce).await, Resolution::Retired);
+        let record = rig.record().await;
+        assert_eq!(record.execution_nonce, nonce);
+        assert_eq!(record.state, HostedState::Retired);
+    }
+    assert!(rig.state().shells.contains_key(&parent_pane));
+    rig.end().await;
+}
+
+#[test]
+fn fresh_claude_turn_launches_in_the_verified_parent_workspace_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, HostedLookupKey, bind_pg, load_hosted_execution_pg,
+    };
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::tui_o::cutover;
+    use crate::services::turn_host::{TurnHost, for_turn};
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let rig = rt.block_on(Rig::new());
+    let endpoint = launch_endpoint(&rig.server);
+    let parent = CHANNEL - 1;
+    let parent_owner = HostedOwner {
+        channel_id: parent.to_string(),
+        logical_key: "AgentDesk-claude-parent-tab-fixture".into(),
+        ..rig.owner.clone()
+    };
+    let session_key = |owner: &HostedOwner| {
+        format!(
+            "claude/{}/mac-mini:{}",
+            owner.discord_token_hash, owner.logical_key
+        )
+    };
+    let parent_key = session_key(&parent_owner);
+    let key = session_key(&rig.owner);
+    let config: crate::config::Config = serde_json::from_value(json!({
+        "server": {},
+        "cluster": {"instance_id": endpoint.execution_node},
+        "agents": [{"id":"a","name":"A","channels":{"claude":{"id":parent.to_string(),"runtime":"tui"}}}],
+        "session_hosts": {"herdr": {
+            "endpoints": {(endpoint.config_key.clone()): {
+                "mode": "user_default",
+                "execution_node": endpoint.execution_node,
+                "socket_path": endpoint.socket_addr,
+                "herdr_home": rig.owner.runtime_root,
+                "herdr_session": endpoint.herdr_session
+            }},
+            "channels": {(parent.to_string()): endpoint.config_key}
+        }}
+    })).unwrap();
+    let _boot = cutover::test_override::force_channels(&[(parent, ClaudeTui)]);
+    let guild_thread = serde_json::from_value(json!({
+        "id": CHANNEL.to_string(), "parent_id": parent.to_string(),
+        "type": 11, "name": "verified-parent"
+    }))
+    .unwrap();
+    assert!(cutover::record_thread_child(&guild_thread, false));
+    let boot = cutover::boot_snapshot().unwrap();
+    let (store, era) = crate::services::herdr_launch::o_store_for_test(rig._root.path(), &[parent]);
+    store
+        .open_channel(&era, parent)
+        .unwrap()
+        .unwrap()
+        .set_binding_checkpoint(1)
+        .unwrap();
+    let install = move || {
+        let root = crate::config::runtime_root().unwrap();
+        (
+            crate::config::session_hosts::force_config_for_test(&config),
+            cutover::test_override::force_boot(boot.clone()),
+            crate::services::herdr_launch::force_writer_accepts(Some(true)),
+            crate::services::herdr_admission::force_for_test(
+                crate::services::herdr_admission::Admission::new(
+                    true,
+                    Some(root.join("herdr/admission-off")),
+                ),
+            ),
+        )
+    };
+    let _guards = install();
+    thread_local! {
+        static SCOPE: RefCell<Option<Box<dyn std::any::Any>>> = const { RefCell::new(None) };
+    }
+    let launch_runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(1)
+        .on_thread_start(move || {
+            SCOPE.with(|scope| *scope.borrow_mut() = Some(Box::new(install())))
+        })
+        .on_thread_stop(|| SCOPE.with(|scope| *scope.borrow_mut() = None))
+        .build()
+        .unwrap();
+    launch_runtime.block_on(async {
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, identity_kind,
+                                   discord_token_hash, channel_id)
+             VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3)",
+        )
+        .bind(&parent_key)
+        .bind(&parent_owner.discord_token_hash)
+        .bind(&parent_owner.channel_id)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+        let host = rig.host();
+        let HerdrLaunchOutcome::Launched {
+            execution_nonce,
+            location: parent_location,
+            evidence: Ok(()),
+        } = Rig::start(
+            &rig.pool,
+            parent_owner.clone(),
+            endpoint.clone(),
+            host.clone(),
+        )
+        .await
+        .unwrap()
+        else {
+            panic!("parent did not start with a verified pane");
+        };
+        let HostedLookup::Found(row) =
+            load_hosted_execution_pg(&rig.pool, HostedLookupKey::SessionKey(&parent_key)).await
+        else {
+            panic!("parent row missing");
+        };
+        assert_eq!(
+            bind_pg(&rig.pool, &row, &parent_owner, &execution_nonce)
+                .await
+                .unwrap(),
+            HostedCasOutcome::Written
+        );
+        let TurnHost::Herdr(plan) =
+            for_turn(Some(&rig.pool), &ProviderKind::Claude, CHANNEL, Some(&key)).await
+        else {
+            panic!("fresh child of the live writer parent did not select Herdr");
+        };
+        let (_dir, cwd) = workdir();
+        let turn = HerdrTurn {
+            pool: &rig.pool,
+            owner: rig.owner.clone(),
+            channel_id: CHANNEL,
+            endpoint: endpoint.clone(),
+            row: None,
+            prompt: "first input",
+            working_dir: cwd.to_str().unwrap(),
+            session_id: None,
+            force_fresh: false,
+            system_prompt: None,
+            model: None,
+            effort: None,
+            fast_mode: None,
+            hook_endpoint: None,
+            cancel: None,
+        };
+        let child = turn
+            .plan_child(&plan, Some(&key))
+            .unwrap()
+            .expect("verified parent grants a child plan");
+        let HerdrLaunchOutcome::Launched {
+            location: child_location,
+            evidence: Ok(()),
+            ..
+        } = launch_herdr_session(
+            &rig.pool,
+            HerdrLaunch {
+                child: Some(child),
+                endpoint: Some(endpoint),
+                owner: rig.owner.clone(),
+                channel_id: Some(CHANNEL),
+                expected_native_session_id: Some(uuid::Uuid::new_v4().to_string()),
+                resume: false,
+                provider_root: None,
+                resume_start: None,
+            },
+            |prepared| {
+                Ok(HerdrLaunchCommand {
+                    cwd: cwd.clone(),
+                    command: format!("provider {}", prepared.path.display()),
+                })
+            },
+            host,
+        )
+        .await
+        .unwrap()
+        else {
+            panic!("fresh child did not start");
+        };
+        let herdr = rig.state();
+        assert_eq!(herdr.workspaces.len(), 1);
+        assert_ne!(child_location.pane_id, parent_location.pane_id);
+        assert_eq!(
+            herdr.workspaces[0].panes,
+            [parent_location.pane_id, child_location.pane_id],
+        );
+        assert_eq!(herdr.inputs, 2);
+    });
+    rt.block_on(rig.end());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reused_parent_pane_cannot_receive_a_child_tab_pg() {
+    let rig = Rig::new().await;
+    let host = rig.host();
+    let parent = rig.state().workspace("parent");
+
+    let endpoint = launch_endpoint(&rig.server);
+    let witness = host.current_witness(&endpoint).unwrap();
+    let identity = parent_identity(&rig, &parent);
+    let workspace_id = host
+        .parent_workspace(&endpoint, &identity, &witness)
+        .unwrap()
+        .unwrap();
+    let (_, replacement) = other_execution(&rig);
+    {
+        let mut state = rig.state();
+        let shell = state.spawn(1, vec!["HOME=/x".into()]);
+        state.shells.insert(parent.clone(), shell);
+        state.run(&parent, &replacement);
+    }
+    let rejected = host
+        .parent_workspace(&endpoint, &identity, &witness)
+        .is_err();
+    let (nonce, context) = other_execution(&rig);
+    let (_dir, cwd) = workdir();
+    let outcome = host.create_user_default(&UserDefaultCreateRequest {
+        endpoint: endpoint.clone(),
+        label: KEY.into(),
+        nonce,
+        cwd,
+        placement: HerdrPlacement::ParentTab {
+            workspace_id,
+            parent: identity,
+        },
+        command: format!("provider {}", context.display()),
+        permit: host.create_permit(&endpoint).await.unwrap(),
+    });
+    assert_eq!(rig.state().workspaces[0].panes.len(), 1);
+    assert_eq!(rig.state().inputs, 0);
+    assert!(rejected && !matches!(outcome, HerdrCreateOutcome::Created { .. }));
     rig.end().await;
 }

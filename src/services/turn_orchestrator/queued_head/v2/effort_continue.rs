@@ -13,6 +13,11 @@ impl ChannelMailboxHandle {
 }
 
 impl Owner {
+    pub fn stored_effort(&mut self) -> Result<Option<EffortRestart<PendingQueueItem>>, String> {
+        self.recover()?;
+        Ok(self.snapshot.effort_restart.clone())
+    }
+
     /// A verified caller updates the intent; ingress may only restore it with `None`.
     pub fn prepare_effort(
         &mut self,
@@ -20,14 +25,10 @@ impl Owner {
         channel: u64,
         generation: u64,
     ) -> Result<EffortRestart<PendingQueueItem>, String> {
-        self.recover()?;
         let Some(request) = request else {
-            return self
-                .snapshot
-                .effort_restart
-                .clone()
-                .ok_or("effort intent missing".into());
+            return self.stored_effort()?.ok_or("effort intent missing".into());
         };
+        self.recover()?;
         if request.operation.is_empty()
             || request.native_session.is_empty()
             || request
@@ -280,13 +281,7 @@ pub(super) fn close_dropped(next: &mut SnapshotV2, dropped: Dropped<'_>) -> bool
 }
 
 pub(super) fn prepend(next: &mut SnapshotV2) {
-    let last = next.items.len() - 1;
     next.items.rotate_right(1);
-    for bind in &mut next.admission_binds {
-        if let BindAt::Queued { index, .. } = &mut bind.at {
-            *index = if *index == last { 0 } else { *index + 1 };
-        }
-    }
 }
 
 pub(super) fn submitted(snapshot: &mut SnapshotV2, members: &[QueueIdentity]) {

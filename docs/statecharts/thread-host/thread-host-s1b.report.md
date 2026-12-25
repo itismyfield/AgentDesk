@@ -1,3 +1,9 @@
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/host_recovery_guard.rs -->
+
+Historical S1/S2 review evidence. The active model and T3 results are in [the T3 report](thread-host-t3.report.md).
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs -->
+<!-- doc-path-refs: removed src/dispatch/dispatch_context.rs src/services/auto_queue/runtime.rs -->
 # Thread host decision consumers, S1b (#8118)
 
 Model `ThreadHostS1b.tla`, written against `2668bdeefd` (S1a head) plus the S1b change.
@@ -25,16 +31,16 @@ Placement, launch, the first input and Herdr fresh threads are S2 and are not mo
 | `ProbeFail` | Thread under a Herdr parent, legacy row, tmux probe failed |
 | `HerdrBound` | Thread under a Herdr parent, Bound row at the parent's endpoint (no production path before S2) |
 | `Unresolved` | Thread whose parent the boot view holds unresolved |
-| `SlotGc` | Slot thread under a Herdr parent whose `sessions` rows `thread_gc` deleted (`db/dispatched_sessions/thread_gc.rs:92-118`); `thread_id_map` still names it |
+| `SlotGc` | Slot thread under a Herdr parent whose `sessions` rows `thread_gc` deleted (`db/dispatched_sessions/thread_gc.rs`); `thread_id_map` still names it |
 | `LegacyKey` | Thread under a Herdr parent, live tmux, a legacy `host:tmux` key that `SessionIdentity::parse` reads with no token (`domain/session_identity.rs:59-64`) |
 
-`SlotGc` and `LegacyKey` come from the key holders in the entry table: A2 `session_resume.rs:408`, A6 `inflight/host_recovery_guard.rs:105`, A9 `auto_queue/runtime.rs:487`. At `9e28c137ae` the `token_hash_of` callers were `session_resume.rs:406`, `host_recovery_guard.rs:104` and `auto_queue/runtime.rs:552`.
+`SlotGc` and `LegacyKey` come from the key holders in the entry table: A2 `session_resume.rs:408`, A6 [pre-T3 host recovery guard L105](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/inflight/host_recovery_guard.rs#L105), A9 `auto_queue/runtime.rs:487`. At `9e28c137ae` the `token_hash_of` callers were `session_resume.rs:406`, [pre-T3 host recovery guard L104](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/inflight/host_recovery_guard.rs#L104) and `auto_queue/runtime.rs:552`.
 
 | Transition | Code |
 |---|---|
 | `CmdRestart` | `discord/commands/restart.rs` `restart_channel` (A1, matches all three decisions) |
-| `CmdTmuxOp` (key holders) | `S1bFirst`: `auto_queue/runtime.rs:552` gave `token_hash_of(None)`, then `host_decision.rs:119` `ProviderUnknown` (SlotGc); a legacy key gave no token, then `host_decision.rs:152` "no database or token" (LegacyKey). After: `host_decision.rs:105-117` reads every row of the thread, and none at all means `:203` Nothing, so Tmux; `:86` uses the key in hand, `:250` finds the row by key, and the tmux probe gives Tmux. The slot binding is released at `auto_queue/runtime.rs:380` |
-| `CmdTmuxOp` | A2 `session_resume.rs`, A3/A4 `admin_host_guard.rs`, A5 `session_locator.rs`, A6 `inflight/host_recovery_guard.rs`, A7 `session_idle_cleanup.rs`, A8 `tmux_watcher/host_gate.rs`, A9 `auto_queue/runtime.rs`: `HostDecision::tmux_refusal` |
+| `CmdTmuxOp` (key holders) | `host_decision.rs:91` reads the thread rows. A missing row follows parent policy. `host_decision.rs` reads a known key. Neither grants thread tmux creation. |
+| `CmdTmuxOp` | A2 `session_resume.rs`, A3/A4 `admin_host_guard.rs`, A5 `session_locator.rs`, A6 `inflight/host_recovery_guard.rs`, A7 `session_idle_cleanup.rs`, A8 [pre-T3 host gate](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/host_gate.rs), A9 `auto_queue/runtime.rs`: `HostDecision::tmux_refusal` |
 | `CmdRelaunch` | `commands/config/provider_settings.rs` `claude_local_tui_relaunch_applies` via R1-R4 |
 | `Input` | `router/herdr_consent/admission.rs` `check` (W2) |
 | `Turn` | `turn_host.rs` `for_turn` → `recorded_execution` → `thread_host::record_judged` |
@@ -120,7 +126,7 @@ It models where a thread's new execution under a Herdr parent runs, and what res
 
 | Transition | Code |
 |---|---|
-| `Launch` | `intake_turn.rs:1940` `for_turn` → `turn_host.rs:200` `resolve`. Main answers Tmux at `:239-242`, then `provider_dispatch.rs:360-362`, `claude.rs:1799` and the tmux guards `tui_session_launch.rs:91-94,106-108` (own boot entry only), and `claude_tui/session.rs:499` logs the launch. Herdr: `herdr_launch.rs:550` Pending row. `S2Naive` without a permit: `turn_host.rs:446-458` `OWriterNotReady` |
+| `Launch` | [pre-T3 intake turn L1643](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/intake_turn.rs#L1643) `for_turn` → `turn_host.rs:200` `resolve`. Main answers Tmux at `:239-242`, then `provider_dispatch.rs:360-362`, [pre-T3 claude L1799](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude.rs#L1799) and the tmux guards `tui_session_launch.rs:91-94,106-108` (own boot entry only), and `claude_tui/session.rs:499` logs the launch. Herdr: `herdr_launch.rs:550` Pending row. `S2Naive` without a permit: `turn_host.rs:446-458` `OWriterNotReady` |
 | `Create` | `session_host/herdr/launch_host.rs:619` create; the answer may be lost |
 | `Resolve` | In process: `herdr_launch/unplaced.rs` via `claude/herdr_turn/pending.rs:108`. After a restart: `recovery_engine/herdr_reader.rs:363`, which reads the channel's own boot entry only, so main and `S2Naive` skip a thread |
 | `Rejudge` | A replayed input meets an unresolved Pending row: `turn_host.rs:239-241` `HostedHerdrUnconfigured` |
@@ -160,7 +166,7 @@ It models where a thread's new execution under a Herdr parent runs, and what res
 | `MutS2SelectorIgnored` | RED | `ExistingTmuxStaysTmux` |
 | `MutS2ReplayResubmit` | RED | `SingleSubmit` (a contract mutant: whether a replay path really resubmits is open) |
 
-The chart `thread-host-s2.chart.mmd` draws `S2Replay` (one new thread under the S2 contract, every step of its life) with the view `thread-host-s2.view.mjs`; `S2All` and `S2ExecAll` now exceed the 500-state chart budget.
+The chart `thread-host-s2.chart.mmd` draws `S2Replay` (new threads with and without a bound parent, every step of its life) with the view `thread-host-s2.view.mjs`; `S2All` and `S2ExecAll` now exceed the 500-state chart budget.
 
 ### Outside the S2 section
 
@@ -177,13 +183,13 @@ The configs of §7.1 keep their results; the new entries and rules live in new c
 
 | Refinement | Model | Code |
 |---|---|---|
-| Execution facts | Entries `LiveTmuxNoSel` (legacy row, tmux Present, no selector), `SelUnknown` (row read fails), `RetiredNative` (own Retired Herdr row); states `Unread`, `Placed` | `host_decision.rs:283-289` presence; `turn_host.rs:233-238` row read refusal; `turn_host.rs:94-104` a Retired trace is no Herdr trace, so main answers Tmux at `:242` |
+| Execution facts | `LiveTmuxNoSel`, `Unread`, `RetiredNative` | `thread_launch.rs:92` holds unreadable observations and selects ChildFresh for a legacy or verified retired child of a Herdr parent. |
 | turn_host has no tmux probe | `LiveTmuxSeenDead`: activation alone treats a live tmux without a selector as dead | `turn_host.rs:200-252` (only `return_plan`'s marker at `:133`) |
 | Fresh intent vs permit | `late`: an ordinary fresh adoption waits in the owner's WRITER_HELD hold and goes on at `OrdinaryReady`; a late child needs the permit | `channel_policy/children.rs:205-212`; `tui_o/cutover/claude_thread.rs:14-22`; `provider_dispatch/owner_input.rs:192-224`; `tui_o/writer/host/first_init.rs:282` |
 | Unsent successor | `unsent`: an unplaced run retired before its create lets the next nonce take a permit | `herdr_launch.rs:684-715` (design Q3) |
 | Resolve split | `Resolve` adopts to `Placed`; `Bind` binds after own SessionStart and source | `herdr_launch/unplaced.rs:229-311`; `tui_prompt_relay/herdr_source.rs:185,267` |
 | Current seed vs plan | `judged`: set only at `Bind`, cleared at release and restart (S2 seeds a Bound row at boot) | `thread_host.rs:87-97`; `turn_host.rs:165,171-187`; design C9 `runtime_bootstrap.rs:302-311` |
-| Slot reads the release state | A Retired row is reset whatever its next host | `auto_queue/runtime.rs:498-507,553-595`, `host_teardown_gate.rs:223-251` (main admits a confirmed legacy row only) |
+| Slot reads the release state | A Retired row is reset whatever its next host | `auto_queue/runtime.rs:498-507,553-595`, [pre-T3 host teardown gate L223–251](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/host_teardown_gate.rs#L223-L251) (main admits a confirmed legacy row only) |
 | Replay unknown | `receipt`: a restart between the key and the receipt keeps the input Unconfirmed; `Settle` | `queued_head/v2/retained.rs:77,122-146` |
 
 New rules: `LiveTmuxStaysTmux`, `RetiredFollowsHerdr`, `SeedMatchesBound`; liveness `FirstInputClassified`, `FirstInputSettles`.
@@ -214,9 +220,9 @@ The new entries and rules live in new configs only, and every earlier config kee
 | P1 | Model | Code |
 |---|---|---|
 | 1 first key before Bind | `Reserve` then `SubmitHerdr` from `Placed`; `Bind` needs the key (`hkey`). `MutW1BindFirst` keys only a Bound pane | `claude/herdr_turn/first_input.rs:534-601` (bind after the transcript's first record), `claude/herdr_turn.rs:752-777`, `tui_prompt_relay/herdr_source.rs:177-190` |
-| 2 exact retry reservation | Entry `RetryNew`; the reservation is required in the common write. `MutW1RetrySkipsReserve` keys without it | `intake_turn/worker_entry.rs:182`, `queue_io/input_owner/ingress.rs:415-417`, `claude/herdr_turn.rs:770` |
+| 2 exact retry reservation | Entry `RetryNew`; the reservation is required in the common write. `MutW1RetrySkipsReserve` keys without it | `intake_turn/worker_entry.rs`, `queue_io/input_owner/ingress.rs:415-417`, `claude/herdr_turn.rs:770` |
 | 3 default dispatch reset | Entry `DispatchNew`; `DispatchReset` reads a confirmed vacant child's reset as fresh intent. `MutW1ResetRefuses` (and activation alone) refuse it and end the turn | `src/dispatch/dispatch_context.rs:205-212`, `intake_turn.rs:867-888`, `admin_host_guard.rs:96-142` |
-| 5 boot gate and stale Bound | Entry `StaleBound` (a Bound row whose pane is gone, right after a restart) and one other channel's work. `BootNoGate` (main), `BootRetireDead` (w2), `RelayRetire`, `OtherServe`. `MutW1BootGateBlocks` waits on the Bound forever | `discord/runtime_bootstrap.rs:298-340`, `tui_prompt_relay/rehydration.rs:270-274`, `recovery_engine/herdr_reader.rs:436-470` |
+| 5 boot gate and stale Bound | Entry `StaleBound` (a Bound row whose pane is gone, right after a restart) and one other channel's work. `BootNoGate` (main), `BootRetireDead` (w2), `RelayRetire`, `OtherServe`. `MutW1BootGateBlocks` waits on the Bound forever | `discord/runtime_bootstrap.rs:298-340`, [pre-T3 rehydration L270–274](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tui_prompt_relay/rehydration.rs#L270-L274), `recovery_engine/herdr_reader.rs:436-470` |
 | 7 restart seed | Entry `RestartVacant`; `CmdRestartVacant` adopts the V2 owner then seeds. `MutW1RestartNoSeed` has no owner, so `Seed::of` fails | `commands/restart/herdr.rs:279-310`, `queue_io/input_owner/restart_seed.rs:56-58` |
 
 New rules: `KeyAfterReservation` (no first key before its output reservation) and liveness `BootServesOthers` (a stale Bound child never stops other channels' work at boot).
@@ -235,27 +241,24 @@ New rules: `KeyAfterReservation` (no first key before its output reservation) an
 
 Each w1 counterexample was checked against the code coordinates in the table above. The other three P1 (4 command unsent after a tab create, 6 slot archive before settlement, 8 per-provider current execution) are covered by production tests in the design, not by this model.
 
-### S2-J launch judgement
+### S2 launch and placement at b57f404f437ee0d996564e78a009e62f24a92758
 
-The `S2ExecAll` and `S2ExecMain` results above describe the model. The Rust regression `thread_launch_decision_table_pg` exercises the seven entries and compares the policy with the flag off against the existing keyed decision. It also checks the synchronous base answers for cached Herdr executions at the parent's endpoint and at a different endpoint. The cached decision on the base returns Tmux when the execution row is unreadable.
+The earlier S1b, design and mutation results above describe their historical modes.
+The active S2 contract supersedes the live tmux and selector retention assumptions.
+The chart combines the two creation outcomes. The model records the created placement
+in `made` across a lost reply and restart. `tabs` counts child panes in either placement.
 
-| Model entry or transition | Code and result |
+| Entry or transition | Code and observation |
 |---|---|
-| `NewThread` and `FreshAfterKill` → `Launch` | `src/services/session_host/thread_launch.rs:90,122,134` selects Herdr Fresh for a Claude thread with tmux and selector both absent when enabled. The flag-off result is Tmux. |
-| `ResumeTmux` → `LaunchHost` | `src/db/dispatched_sessions/hosted_execution.rs:296,318` reads the selector with the hosted record. `src/services/session_host/thread_launch.rs:122,134` keeps Tmux when the selector is present. |
-| `LiveTmuxNoSel` → `LiveTmuxStaysTmux` | `src/services/session_host/tmux_host.rs:218` supplies presence. `src/services/session_host/thread_launch.rs:134` keeps a live session on Tmux even without a selector. |
-| `TmuxParentThread` → `LaunchHost` | `src/services/session_host/thread_host.rs:24` resolves the policy. `src/services/session_host/thread_launch.rs:70` selects Tmux. |
-| `SelUnknown` → `ReadRecovers` | `src/services/turn_host.rs:153` distinguishes missing and unread. `src/services/session_host/thread_launch.rs:86,123,135` holds on an unread row, an unqueried selector required for launch, or a failed tmux probe. |
-| `RetiredNative` → `LaunchHost` | `src/services/session_host/thread_launch.rs:106,134` checks the owner before selecting Herdr Fresh and checks the endpoint when the row has a stored location. A Retired row without a location still goes through the tmux presence check. `src/services/turn_host.rs:142` supplies the completed return evidence that lets a retained selector keep Tmux. |
-| `Pending` and `Placed` → `Bound` | `src/services/session_host/thread_launch.rs:95,154` holds Pending and observes the verified Bound pane when enabled. `src/services/session_host/herdr_registry.rs:370` uses the registered read-only host. The flag-off Bound result follows the row verification in `src/services/turn_host.rs:349`. |
+| NewThread, FreshAfterKill, ResumeTmux, LiveTmuxNoSel, RetiredNative | `src/services/session_host/thread_launch.rs:92` selects ChildFresh after verifying the row. Old tmux presence and selectors grant no launch. |
+| TmuxParentThread | `src/services/session_host/thread_host.rs:26` holds the input without a parent endpoint. ThreadHostOnly excludes both creation and submission here. |
+| SelUnknown | `src/services/session_host/host_decision.rs` propagates read errors. ReadRecovers permits another judgement after a successful read. |
+| Q14Record | `src/services/tui_o/cutover.rs:246` records the checked relationship independently of writer selection. |
+| Create, parent Bound | `src/services/herdr_launch.rs:1191` verifies the endpoint and parent workspace for ParentTab. |
+| Create, UnboundParent | `src/services/herdr_launch.rs:1140` and `src/services/herdr_launch.rs:1229` select Workspace without creating a parent session. |
+| Resolve, RecoverThread | `src/services/herdr_launch/unplaced.rs:333` verifies placement evidence. `src/services/session_host/thread_host.rs:138` records a verified reconnect. |
+| Close | `src/services/session_host/herdr_gate/placed_pending.rs:48` verifies the independent workspace or the child tab before termination. |
 
-| Entry point | S2-J path |
-|---|---|
-| `src/services/session_host/thread_host.rs:137,142,147` | The cached next-host decision delegates to `src/services/session_host/thread_launch.rs:175`. |
-| `src/services/discord/queue_io/input_owner/claude_handoff.rs:273` | Uses `next_is_herdr`. |
-| `src/services/discord/router/intake_gate/busy_inject.rs:110` | Uses `next_is_herdr`. |
-| `src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs:162` | Uses `next_is_herdr`. |
-| `src/services/discord/router/message_handler/headless_turn/isolated_context_thread_tests.rs:376` | Exercises `next_is_herdr` for a thread. |
-| `src/services/turn_host.rs:167,177,214,384,409,673` | Turn selection, read-only observation and admission retain the existing policy. |
-| `src/services/session_host/host_decision.rs:75,86,105,151` | Command, cleanup and input query the current execution. |
-| `src/services/session_host/thread_launch.rs:46,60` | Observation-based launch judgement exercised in `src/services/session_host/host_decision_tests.rs:57`. S2-W owns the operational connection. |
+S2All and S2ExecAll exercise both placements and the held input. EligibleInputResolves
+requires submission for every entry except the one held by missing endpoint policy.
+The older S2Replay receipt counterexample remains outside this placement change.

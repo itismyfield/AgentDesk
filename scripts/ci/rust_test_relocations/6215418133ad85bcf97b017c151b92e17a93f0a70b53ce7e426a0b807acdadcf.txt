@@ -1,0 +1,1 @@
+adk-engine src/db/server_campaigns/storage_tests.rs services::krx_db_tests::server_campaigns_storage::migration_upgrades_main_schema_and_preserves_legacy_records_pg adk-engine src/db/status_check_migration_tests.rs services::krx_db_b_tests::status_check_migration::migration_upgrades_main_schema_and_preserves_legacy_records_pg

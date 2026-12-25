@@ -7,8 +7,10 @@ fn seed_approval(harness: &Harness, provider: ShadowProvider) {
     key.provider = provider;
     channel
         .append_ledger(LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
+            nonce: None,
             local_retry: None,
             serial: 0,
             unit_key: key,
@@ -56,7 +58,6 @@ fn native(provider: ShadowProvider, id: &str, text: &str) -> Vec<u8> {
             .concat()
             .into_bytes()
         }
-        ShadowProvider::Antigravity => unreachable!("pane fixture"),
     }
 }
 
@@ -91,4 +92,20 @@ async fn operator_resume_projection_does_not_overtake_a_real_schema_blocked_reco
             .consumed_serial,
         None
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_approved_post_that_never_left_is_sent_after_restarts_and_posts_once() {
+    let (harness, _path, _) = switched_over(b"");
+    seed_approval(&harness, ShadowProvider::Claude);
+    harness.gate.acquired();
+    (harness.port.replies.lock().unwrap()).extend([Reply::NotSent, Reply::NotSent]);
+    for _ in 0..4 {
+        let (stop, task) = spawn(harness.writer());
+        polls(3).await;
+        halt(stop, task).await;
+        age_ledger_past_resend_wait(&harness);
+    }
+    assert_eq!(harness.port.posts(), ["ledger-only payload"; 3]);
+    assert_eq!(harness.port.history.lock().unwrap().len(), 1);
 }

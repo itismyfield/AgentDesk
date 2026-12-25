@@ -1,5 +1,6 @@
 //! A discovered Pending source must yield to its later explicit re-pin.
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_o::store::rotation::SourceLink;
 
 fn hook_request(f: &Fixture, cause: &str) -> impl FnOnce() + Send + 'static {
@@ -7,11 +8,9 @@ fn hook_request(f: &Fixture, cause: &str) -> impl FnOnce() + Send + 'static {
         IngressOutcome, observe_binding_hook,
     };
     use crate::services::tui_prompt_dedupe::binding_context::*;
-    let nonce = std::fs::read_to_string(crate::services::tmux_common::session_temp_path(
-        &f.pane.tmux,
-        "spawn_nonce",
-    ))
-    .unwrap();
+    let nonce =
+        std::fs::read_to_string(session_host::session_temp_path(&f.pane.tmux, "spawn_nonce"))
+            .unwrap();
     let envelope = HookBindingEnvelope {
         context: CapturedContext::Captured(execution_context("claude", &nonce).unwrap().into()),
         observed: ObservedHookProcess::default(),
@@ -46,13 +45,13 @@ fn link(f: &Fixture) -> SourceLink {
         .unwrap()
         .clone()
 }
-async fn provisional(f: &Fixture, e: &mut Engine, copied: bool) {
+fn provisional(f: &Fixture, e: &mut Engine, copied: bool) {
     let bytes = format!(
         "{}{}",
         if copied { prefix(f) } else { String::new() },
         novel(f, "N_BODY")
     );
-    f.discover(&bytes).await;
+    f.publish_provisional(&bytes);
     e.capture().unwrap();
     pending(f);
     assert_eq!(link(f).hot_candidate.unwrap().parent, f.a());
@@ -86,7 +85,7 @@ fn refinement_survives_restart_before_checkpoint_and_duplicate_hook() {
             f.initialize(0);
             let mut e = f.engine();
             e.capture().unwrap();
-            provisional(&f, &mut e, cause != "clear").await;
+            provisional(&f, &mut e, cause != "clear");
             let checkpoint = f
                 .root
                 .join("o_store")

@@ -6,7 +6,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// Both existence sources are empty, so every id would look dead.
@@ -126,59 +126,53 @@ pub(crate) enum SkillRootKind {
     MarkdownFile,
 }
 
-fn push_skill_root(
-    roots: &mut Vec<(PathBuf, SkillRootKind)>,
-    seen: &mut HashSet<PathBuf>,
-    path: PathBuf,
-    kind: SkillRootKind,
-) {
-    if seen.insert(path.clone()) {
-        roots.push((path, kind));
-    }
-}
-
 /// List roots in discovery order, keeping the first kind for duplicate paths.
 pub(crate) fn skill_roots(
     runtime_root: Option<PathBuf>,
     home: Option<PathBuf>,
 ) -> Vec<(PathBuf, SkillRootKind)> {
-    let mut roots = Vec::new();
-    let mut seen_roots = HashSet::new();
-    if let Some(runtime_root) = runtime_root {
-        push_skill_root(
-            &mut roots,
-            &mut seen_roots,
-            crate::runtime_layout::managed_skills_root(&runtime_root),
+    skill_roots_with_source(runtime_root, home, configured_obsidian_skill_root())
+}
+
+fn configured_obsidian_skill_root() -> Option<PathBuf> {
+    std::env::var_os("AGENTDESK_OBSIDIAN_SKILL_ROOT")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn skill_roots_with_source(
+    runtime_root: Option<PathBuf>,
+    home: Option<PathBuf>,
+    obsidian_source: Option<PathBuf>,
+) -> Vec<(PathBuf, SkillRootKind)> {
+    let mut roots: Vec<(PathBuf, SkillRootKind)> = Vec::new();
+    let runtime = runtime_root.map(|root| crate::runtime_layout::managed_skills_root(&root));
+    let in_home = |segments: &[&str]| {
+        let home = home.as_ref()?;
+        Some(
+            segments
+                .iter()
+                .fold(home.clone(), |path, segment| path.join(segment)),
+        )
+    };
+    for (path, kind) in [
+        (runtime, SkillRootKind::CachedDirectory),
+        (obsidian_source, SkillRootKind::ManagedDirectory),
+        (
+            in_home(&[".adk", "release", "skills"]),
             SkillRootKind::CachedDirectory,
-        );
-    }
-    if let Some(home) = home {
-        push_skill_root(
-            &mut roots,
-            &mut seen_roots,
-            home.join("ObsidianVault")
-                .join("RemoteVault")
-                .join("99_Skills"),
-            SkillRootKind::ManagedDirectory,
-        );
-        push_skill_root(
-            &mut roots,
-            &mut seen_roots,
-            home.join(".adk").join("release").join("skills"),
-            SkillRootKind::CachedDirectory,
-        );
-        push_skill_root(
-            &mut roots,
-            &mut seen_roots,
-            home.join(".codex").join("skills"),
-            SkillRootKind::Directory,
-        );
-        push_skill_root(
-            &mut roots,
-            &mut seen_roots,
-            home.join(".claude").join("commands"),
+        ),
+        (in_home(&[".codex", "skills"]), SkillRootKind::Directory),
+        (
+            in_home(&[".claude", "commands"]),
             SkillRootKind::MarkdownFile,
-        );
+        ),
+    ] {
+        if let Some(path) = path
+            && !roots.iter().any(|(seen, _)| *seen == path)
+        {
+            roots.push((path, kind));
+        }
     }
     roots
 }
@@ -188,11 +182,12 @@ pub(crate) fn skill_roots(
 pub(crate) fn skill_manifest_paths(
     runtime_root: Option<PathBuf>,
     home: Option<PathBuf>,
+    obsidian_source: Option<PathBuf>,
 ) -> Vec<(PathBuf, DirectoryScope)> {
     let required = runtime_root
         .as_ref()
         .map(|root| crate::runtime_layout::managed_skills_manifest_path(root));
-    skill_roots(runtime_root, home)
+    skill_roots_with_source(runtime_root, home, obsidian_source)
         .into_iter()
         .filter(|(_, kind)| *kind != SkillRootKind::MarkdownFile)
         .filter_map(|(root, kind)| {
@@ -220,7 +215,7 @@ fn manifest_path_sources() -> (Option<PathBuf>, Option<PathBuf>) {
 
 fn default_manifest_paths() -> Vec<(PathBuf, DirectoryScope)> {
     let (runtime_root, home) = manifest_path_sources();
-    skill_manifest_paths(runtime_root, home)
+    skill_manifest_paths(runtime_root, home, configured_obsidian_skill_root())
 }
 
 /// Union of both "an agent by this id exists" authorities, split from the async

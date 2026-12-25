@@ -8,8 +8,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from unittest import mock
+import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_nextest_ci import SHA, Fixture, junit, nci  # noqa: E402
@@ -19,27 +21,29 @@ nreq = sys.modules["nextest_required"]
 # Written from the old *_required_context mirrors and design section 1.5, not from the implementation:
 # context -> (N gate, {own job: gate}). A gate lists changes outputs that make the job expected; "!x" means x false.
 EXPECTED = {
+    "Fake Discord E2E": (None, {"fake_e2e": ["rust_tests"]}),
     "Lint": (["rust_tests"], {"lint": ["rust_or_policy", "relay_contract"]}),
-    "Script checks": (["rust_tests"], {"scripts": [], "scripts_guards": [], "scripts_census": [],
-                                       "scripts_contracts": [], "scripts_contracts2": [], "scripts_contracts3": []}),
+    "Script checks": (["rust_tests"], {job: [] for job in nreq.SCRIPT_JOBS}),
     "Fast check (ubuntu-latest)": (["rust_tests"], {"lint": ["rust_or_policy", "relay_contract"]}),
     "High-risk recovery": (["rust_tests", "high_risk_recovery"], {}),
     "Dashboard (Node 22)": (["rust_tests"], {"dashboard": ["dashboard"]}),
     "Fast targeted tests (ubuntu-latest)": (["rust_tests"], {"pg15_owner_proof": ["rust_tests"]}),
-    "relay-authority-contract": (["rust_tests"], {"relay_authority_mutations": ["!rust_tests_skip"]}),
+    "relay-authority-contract": (["rust_tests"], {"relay_authority_mutations": ["relay_authority_mutations"]}),
     "Library test sweep (ubuntu-latest)": (["rust_tests"], {}),
     "Fast check cross OS required context (ubuntu-latest)": (
         ["rust_tests"], {"check_fast_cross_os": ["cross_os_rust"], "check_fast_cross_os_targets": ["cross_os_rust"]}),
 }
 ON = {"rust_build": "true", "rust_tests": "true", "rust_or_policy": "true", "relay_contract": "true", "high_risk_recovery": "true",
-      "dashboard": "true", "cross_os_rust": "true", "rust_tests_skip": "false"}
+      "dashboard": "true", "cross_os_rust": "true", "relay_authority_mutations": "true"}
 
 
 def jobs_of(name):
     n_gate, own = EXPECTED[name]
+    if n_gate is None:
+        return own
     build_gate = ["rust_build", *[term for term in n_gate if term != "rust_tests"]]
     return {"rust_build": build_gate, "test_evidence": build_gate,
-            "base_compare": n_gate, "rust_tests": n_gate, "test_non_lib": n_gate, **own}
+            "base_compare": n_gate, "rust_tests": n_gate, **own}
 
 
 def off(outputs, terms):
@@ -55,7 +59,6 @@ ALL_JOBS = sorted({job for name in EXPECTED for job in jobs_of(name)})
 
 
 class RequiredGate(unittest.TestCase):
-    """`CI required`: the nine contexts, each N AND its own jobs, failing closed like the old mirror."""
 
     def gate(self, outputs, results, changes="success", pins="success", extra=None):
         """(rc, stdout, summary) of `required-gate`; results override all-success, None drops a need."""
@@ -79,7 +82,7 @@ class RequiredGate(unittest.TestCase):
     def all_success(self, name):
         return {job: "success" for job in jobs_of(name)}
 
-    def test_the_gate_passes_only_with_all_nine_and_reports_each_in_log_and_summary(self):
+    def test_the_gate_passes_only_with_all_contexts_and_reports_each_in_log_and_summary(self):
         self.assertEqual(sorted(nreq.CONTEXTS), sorted(EXPECTED))
         rc, out, summary = self.gate(ON, {})
         self.assertEqual(rc, 0, out)
@@ -140,12 +143,13 @@ class RequiredGate(unittest.TestCase):
             self.assertEqual(nci.main(["required-gate", "--needs-json", "{", "--summary-out", ""]), 1)
 
     def test_reuse_only_waives_the_jobs_covered_by_its_proof(self):
-        partial = dict.fromkeys(("rust_tests", "test_non_lib", "test_evidence"), "skipped")
+        partial = dict.fromkeys(("rust_tests", "test_evidence", "fake_e2e"), "skipped")
         full = dict.fromkeys(ALL_JOBS, "skipped")
         cases = (
             ("sweep", partial, "success", 0),
             ("sweep", {**partial, "base_compare": "skipped"}, "success", 1),
             ("full", full, "success", 0),
+            ("full", {**full, "fake_e2e": "failure"}, "success", 1),
             ("full", {**full, "scripts": "cancelled"}, "success", 1),
             ("full", full, "failure", 1),
             ("unexpected", {}, "success", 1),
@@ -193,6 +197,14 @@ class ComparisonBase(Fixture):
         self.assertEqual(self.base(self.m), (0, {"base_sha": self.b, "mode": "merge"}))
         self.assertEqual(self.base(self.p), (0, {"base_sha": self.a, "mode": "head"}))
         self.assertEqual(self.base(self.b)[0], 1)
+
+    def test_only_merge_candidates_require_parent_lookup(self):
+        with mock.patch.object(nreq, "_git", wraps=nreq._git) as git:
+            self.assertEqual(self.base(self.p), (0, {"base_sha": self.a, "mode": "head"}))
+            self.assertNotIn("rev-list", [call.args[1] for call in git.call_args_list])
+            self.assertEqual(self.base(self.m), (0, {"base_sha": self.b, "mode": "merge"}))
+            git.assert_any_call(str(self.dir / "repo"), "rev-list", "--parents", "-n", "1", self.m)
+        self.assertEqual(self.base(self.m, "--pr-head-sha", self.b), (1, {}))
 
     def test_baseline_must_exist_and_belong_to_the_base_and_scope(self):
         self.assertEqual(self.base(self.p, "--baseline", self.dir / "none.json", "--scope", "linux-lib")[0], 2)
@@ -320,6 +332,85 @@ class CollectAndSelectors(Fixture):
             self.write("sel.txt", text)
             got = self.run_cli("selector-audit", "--plan", self.dir / "plan/plan.json", "--selectors", self.dir / "sel.txt")
             self.assertEqual(got[0], rc, text)
+
+    def test_exact_selector_is_looked_up_once_not_compared_with_every_planned_name(self):
+        compared = []
+
+        class Name(str):
+            __hash__ = str.__hash__
+
+            def __eq__(self, other):
+                compared.append(self)
+                return str.__eq__(self, other)
+
+        load = nci.load_plan
+
+        def counted(path):
+            plan = load(path)
+            for w in plan["workers"]:
+                w["tests"] = [(binary, Name(name)) for binary, name in w["tests"]]
+            return plan
+
+        self.write("sel.txt", "[s]\n=m::a\nm::\n=m::gone\n")
+        with mock.patch.object(nci._SELF, "load_plan", counted):
+            got = self.run_cli("selector-audit", "--plan", self.dir / "plan/plan.json", "--selectors", self.dir / "sel.txt")
+        self.assertEqual(got[0], 1)
+        self.assertEqual(self.out.getvalue(), "::error::targeted selector '=m::gone' (s) matches no planned test\n"
+                                              "2/3 targeted selectors match planned tests\n")
+        self.assertLessEqual(len(compared), 1)
+
+
+class WorkerJUnit(Fixture):
+    def test_archive_reports_merge_with_bounded_allocations_and_complete_evidence(self):
+        reports, names, suite_order = [], [], []
+        stdout = "nextest &lt;output&gt; &amp; " + "x" * 256
+        failure = '<failure message="boom">failed</failure>'
+        retry = '<flakyFailure time="0.2" message="retry"><system-err>retry stderr</system-err></flakyFailure>'
+        for archive in range(16):
+            suite_names = [f"archive_{archive}::case_{case}" for case in range(256)]
+            names.extend(suite_names)
+            suite_order.append(suite_names[0])
+            outcome = {0: failure, 15: retry}.get(archive, "")
+            cases = [(name, f"<system-out>{stdout}</system-out>", 0.1) for name in suite_names]
+            name, body, seconds = cases[0]
+            cases[0] = (name, outcome + body, seconds)
+            counts = 'failures="1" skipped="0"' if archive == 0 else 'failures="0" errors="0"'
+            report = junit(cases).replace('<testsuites name="nextest-run">',
+                                          f'<testsuites name="archive-{archive}" tests="256" {counts}>')
+            reports.append(self.write(f"archive-{archive}.xml", report))
+
+        plan = self.plan_ok(names, workers=1, mode="all-once")
+        self.worker_artifacts(plan)
+        merged = self.dir / "results/worker-0/junit.xml"
+        peaks = []
+        for sample in (reports[:2], reports):
+            tracemalloc.start()
+            try:
+                nci.nextest_archives.merge_junit(sample, merged)
+                peaks.append(tracemalloc.get_traced_memory()[1])
+            finally:
+                tracemalloc.stop()
+        self.assertLess(peaks[1], 3 * peaks[0], f"2 vs 16 reports, peak bytes {peaks}")
+
+        root = ET.parse(merged).getroot()
+        self.assertEqual(root.attrib, {"name": "archive-0", "tests": str(len(names)), "failures": "1",
+                                       "errors": "0", "skipped": "0"})
+        suites = root.findall("testsuite")
+        self.assertEqual([suite.find("testcase").get("name") for suite in suites], suite_order)
+        self.assertEqual(suites[0].findtext("testcase/failure"), "failed")
+        self.assertEqual(suites[-1].findtext("testcase/flakyFailure/system-err"), "retry stderr")
+        self.assertEqual(suites[-1].findtext("testcase/system-out"), "nextest <output> & " + "x" * 256)
+        rc, verdict, err = self.audit()
+        self.assertEqual(rc, 1, err)
+        self.assertEqual(verdict["totals"], {"planned": len(names), "executed": len(names),
+                                             "passed": len(names) - 1, "failed": 1, "retry_pass": 1})
+        self.assertEqual([problem["kind"] for problem in verdict["problems"]], ["failed"])
+
+        truncated = self.write("truncated.xml", "<testsuites><testsuite/>")
+        unpublished = self.dir / "junit.xml"
+        with self.assertRaises(ET.ParseError):
+            nci.nextest_archives.merge_junit([reports[0], truncated], unpublished)
+        self.assertFalse(unpublished.exists())
 
 
 if __name__ == "__main__":

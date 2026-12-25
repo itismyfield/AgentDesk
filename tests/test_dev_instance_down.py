@@ -11,12 +11,13 @@ import subprocess
 import sys
 import time
 import tempfile
+import urllib.error
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tests import test_dev_instance as fixture
-from scripts.dev_instance import __main__ as cli, identity, discord_rest, keeper
+from tests import test_dev_instance as fixture, test_dev_instance_lifecycle as supervisor
+from scripts.dev_instance import __main__ as cli, identity, discord_rest, keeper, lifecycle
 from scripts.dev_instance.files import write_private_json
 
 
@@ -102,6 +103,69 @@ class InstanceDownTests(unittest.TestCase):
         self.assertEqual(self.down()[0], 2)
         self.assertEqual(outside.read_text(), 'retained')
         self.assertTrue((self.root/'manifest.json').exists())
+
+    def test_down_unlinks_codex_arg0_links_and_preserves_external_cli(self):
+        import uuid
+        from scripts.dev_instance.config import codex_slot_dir, host_codex_login
+
+        home = self.fixture.home
+        slot = codex_slot_dir(home, 1)
+        slot.mkdir(mode=0o700, parents=True)
+        (slot / "auth.json").write_text("synthetic login")
+        (slot / "auth.json").chmod(0o600)
+        binary = home / "codex"
+        binary.write_bytes(bytes.fromhex("cffaedfe"))
+        binary.chmod(0o755)
+        before = binary.stat()
+        self.fixture.instance_id = str(uuid.uuid4())
+        self.root = self.fixture.base / self.fixture.instance_id
+        with patch("scripts.dev_instance.config.discover_codex_cli", return_value=str(binary)):
+            login = host_codex_login(home, 1, self.root)
+        self.fixture.prepare(codex_login=login)
+        for platform, names in (("macos", ("applypatch", "apply_patch")),
+                                ("linux", ("applypatch", "apply_patch", "codex-linux-sandbox"))):
+            directory = Path(login["codex_home"]) / f"tmp/arg0-{platform}/codex-arg0A9"
+            directory.mkdir(parents=True)
+            for name in names:
+                (directory / name).symlink_to(binary)
+        code, result = self.down()
+        self.assertEqual((code, result["status"]), (0, "REMOVED"), result)
+        self.assertFalse(self.root.exists())
+        self.assertTrue(os.path.samestat(before, binary.stat()))
+        self.assertEqual(binary.read_bytes(), bytes.fromhex("cffaedfe"))
+
+    def test_down_unlinks_the_agy_log_alias_before_its_target(self):
+        from scripts.dev_instance import down
+
+        link = self.root / "home/.gemini/antigravity-cli/cli.log"
+        log = link.parent / "log/cli-20261215_114603.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("synthetic rotated log")
+        link.symlink_to(f"log/{log.name}")
+        identity = link.parent.stat().st_ino
+        log_identity = log.parent.stat().st_ino
+        original_listdir, original_unlink = os.listdir, os.unlink
+        removed = []
+
+        def target_first(directory):
+            names = original_listdir(directory)
+            if isinstance(directory, int) and os.fstat(directory).st_ino == identity:
+                return sorted(names, key=lambda name: name != "log")
+            return names
+
+        def capture(name, *args, **kwargs):
+            if name in (link.name, log.name):
+                removed.append((name, os.fstat(kwargs["dir_fd"]).st_ino))
+            return original_unlink(name, *args, **kwargs)
+
+        with (
+            patch.object(down.os, "listdir", side_effect=target_first),
+            patch.object(down.os, "unlink", side_effect=capture),
+        ):
+            code, result = self.down()
+        self.assertEqual((code, result["status"]), (0, "REMOVED"), result)
+        self.assertEqual(removed, [(link.name, identity), (log.name, log_identity)])
+        self.assertFalse(self.root.exists())
 
     def test_rejection_reason_names_the_refused_symlink(self):
         log = self.root/'home/.gemini/antigravity-cli/cli.log'
@@ -351,6 +415,28 @@ class InstanceDownTests(unittest.TestCase):
         linked.unlink()
         alias.unlink()
 
+    def test_down_accepts_retired_config_key_only_with_intact_ownership(self):
+        path = self.root / 'config/agentdesk.yaml'
+        config = json.loads(path.read_text())
+        config['routines']['headless_fresh_agents'] = False
+        path.write_text(json.dumps(config))
+        result = self.fixture.cli('up', '--instance', self.root.name, '--head', self.manifest['head'],
+                                  '--binary-sha256', '0' * 64, '--wall-timeout', '1', '--stop-grace', '1')
+        self.assertEqual((result.returncode, json.loads(result.stdout)['reason']),
+                         (2, 'explicit config differs from its declaration'))
+        for name in ('manifest.json', 'receipt.json'):
+            with self.subTest(declaration=name):
+                proof = self.root / name
+                original = proof.read_text()
+                proof.write_text(json.dumps({**json.loads(original), 'execution_node_id': 'not-this-instance'}))
+                code, result = self.down()
+                self.assertEqual((code, result['reason']), (2, 'manifest or receipt differs from its declaration'))
+                self.assertTrue(path.exists())
+                proof.write_text(original)
+        code, result = self.down()
+        self.assertEqual((code, result['status']), (0, 'REMOVED'), result)
+        self.assertFalse(self.root.exists())
+
     def test_down_removes_unchanged_declaration_after_worktree_head_advances(self):
         config_path = self.root / 'config/agentdesk.yaml'
         config = json.loads(config_path.read_text())
@@ -365,6 +451,59 @@ class InstanceDownTests(unittest.TestCase):
             validate(self.fixture.base, self.root.name, {}, check_head=False)
         self.assertEqual(self.down()[0],0)
         self.assertFalse(self.root.exists())
+
+    def test_down_reclaims_crashed_keeper_with_live_resources_and_sockets(self):
+        from scripts.dev_instance.manifest import child_environment, resource_plan
+        process, parent = self._fixture_keeper(r'''
+import os, socket, sys, uuid
+from pathlib import Path
+from scripts.dev_instance import keeper, resources
+from scripts.dev_instance.manifest import read_json
+SERVE = ("import os,socket,sys,time\n"
+         "s=socket.socket(socket.AF_UNIX);s.bind(sys.argv[1])\n"
+         "[os.link(sys.argv[1],alias) for alias in sys.argv[3:]]\n"
+         "os.chmod(sys.argv[1],int(sys.argv[2],8));s.listen(8);time.sleep(60)\n")
+class Owner(resources.ResourceOwner):
+    def start(self):
+        self._startup, self._started = self.deadline, True
+        pg, hosts = self.manifest['postgres'], self.manifest['hosts']
+        name = '.s.PGSQL.' + str(pg['port'])
+        herdr = Path(hosts['herdr']['socket'])
+        for kind, cwd, path, mode, aliases in (
+                ('postgres', Path(pg['data_dir']), Path(pg['socket_dir'])/name, '777', [self.root/name]),
+                ('tmux', self.root, Path(hosts['tmux']['socket']), '750', []),
+                ('herdr', herdr.parent, herdr, '755', [])):
+            if kind == 'tmux' and self.tmux_bin is None:
+                continue
+            child = self._spawn(kind, [sys.executable, '-c', SERVE, os.path.relpath(path, cwd), mode,
+                                       *map(str, aliases)], cwd=str(cwd))
+            for each in (path, *aliases):
+                self._listener(each, child)
+        return self
+resources.ResourceOwner = Owner
+with socket.socket(fileno=int(sys.argv[1])) as lifeline:
+    root = Path(sys.argv[2])
+    keeper.serve(lifeline, read_json(root/'manifest.json'), read_json(Path(sys.argv[3])), str(uuid.uuid4()))
+''')
+        ready = keeper.receive(parent)
+        self.assertEqual(ready['state'], 'RUNNING', ready)
+        pids = [child['pid'] for child in ready['resources']]
+        expected = ['postgres', 'herdr']
+        if resource_plan(child_environment(self.manifest, {}))[1] is not None:
+            expected.append('tmux')
+        self.assertCountEqual((child['kind'] for child in ready['resources']), expected)
+        def reap():
+            for pid in pids:
+                with contextlib.suppress(ProcessLookupError): os.kill(pid, 9)
+        self.addCleanup(reap)
+        process.kill()
+        process.wait(timeout=5)
+        code, result = self.down()
+        self.assertEqual((code, result['status']), (0, 'REMOVED'), result)
+        for pid in pids:
+            with self.assertRaises(ProcessLookupError): os.kill(pid, 0)
+        self.assertFalse(self.root.exists())
+        self.assertFalse((self.root.parent / keeper.MARKER_NAME).exists())
 
     def test_stale_full_owner_is_removed_only_after_all_pids_and_lease_are_gone(self):
         import uuid
@@ -528,11 +667,61 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         for pid in (server, claude):
             with self.assertRaises(ProcessLookupError): os.kill(pid, 0)
 
+    def test_herdr_pane_socket_survives_validation_and_is_removed_at_shutdown(self):
+        process, parent = self._fixture_keeper(r'''
+import select, socket, subprocess, sys
+from pathlib import Path
+from scripts.dev_instance import host, keeper, resources
+from scripts.dev_instance.manifest import read_json
+PANE = """
+import os, signal, socket
+os.makedirs('tmp/cc-socks', mode=0o700, exist_ok=True)
+os.chdir('tmp/cc-socks')
+with socket.socket(socket.AF_UNIX) as pane:
+    pane.bind(f'{os.getpid()}.sock')
+    print(os.getpid(), flush=True)
+    signal.pause()
+"""
+SERVER = """
+import signal, subprocess, sys
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+with subprocess.Popen([sys.executable, '-c', sys.argv[1]]) as child:
+    try:
+        signal.pause()
+    finally:
+        child.terminate()
+"""
+class Owner(resources.ResourceOwner):
+    def start(self):
+        self._startup = self.deadline
+        def spawn(*args, **kwargs):
+            return self._spawn('herdr', [sys.executable, '-c', SERVER, PANE], stdout=subprocess.PIPE)
+        self._herdr = host.start_herdr(self.root.parent, self.root.name, self.spec['herdr_bin'], {},
+            deadline=self.deadline, live_sockets=self.sockets, spawn=spawn)
+        with self._herdr.child.stdout as ready:
+            if not select.select([ready], [], [], self._remaining())[0] or not ready.readline():
+                raise TimeoutError()
+        return self
+resources.ResourceOwner = Owner
+with socket.socket(fileno=int(sys.argv[1])) as lifeline:
+    root = Path(sys.argv[2])
+    keeper.serve(lifeline, read_json(root/'manifest.json'), read_json(Path(sys.argv[3])), 'fixture')
+''')
+        ready = keeper.receive(parent)
+        self.assertEqual(ready['state'], 'RUNNING', ready)
+        pane, = (self.root/'tmp/cc-socks').glob('*.sock')
+        self.assertTrue(pane.is_socket())
+        self._acknowledge_and_down(process, parent)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pane.stem), 0)
+
     def _fixture_spec(self):
+        from scripts.dev_instance.manifest import child_environment, resource_plan
+        max_aux, _ = resource_plan(child_environment(self.manifest, {}))
         binary = self.fixture.home/'fixture-bin'
         binary.write_text('#!/bin/sh\nexit 0\n')
         binary.chmod(0o700)
-        return dict(postgres_bin=str(binary),initdb_bin=str(binary),psql_bin=str(binary),herdr_bin=str(binary),startup_timeout=5,stop_grace=2,max_aux=3,pg_pool=4,pg_reserve=1)
+        return dict(postgres_bin=str(binary),initdb_bin=str(binary),psql_bin=str(binary),herdr_bin=str(binary),startup_timeout=5,stop_grace=2,max_aux=max_aux,pg_pool=4,pg_reserve=1)
 
     def _stale_pane_socket(self):
         import socket
@@ -661,6 +850,201 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         child_pid = ready['resources'][0]['pid']
         self._acknowledge_and_down(process, parent)
         with self.assertRaises(ProcessLookupError): os.kill(child_pid,0)
+
+
+class FakeDiscord:
+    def __init__(self):
+        self.threads, self.messages, self.requests, self.limited, self.unreadable = {}, {}, [], False, False
+
+    def __enter__(self): return self
+
+    def __exit__(self, *args): pass
+
+    def archived(self):
+        return [thread for thread, row in self.threads.items() if row['thread_metadata']['archived']]
+
+    def open(self, request, timeout):
+        method, path = request.get_method(), request.full_url.removeprefix('https://discord.com/api/v10/channels/')
+        self.requests.append((method, path))
+        if self.limited:
+            raise urllib.error.HTTPError(request.full_url, 429, 'limited', {}, io.BytesIO(b'{}'))
+        target, _, rest = path.partition('/')
+        if method == 'POST':
+            thread = str(910000 + len(self.threads))
+            result = self.threads[thread] = {'id':thread, 'type':11, 'parent_id':target, 'owner_id':'900003',
+                                            'name':json.loads(request.data)['name'],
+                                            'thread_metadata':{'archived':False}}
+            self.messages[thread] = [{'id':'920000', 'channel_id':thread, 'author':{'id':'900003', 'bot':True}}]
+        elif method == 'PATCH':
+            assert json.loads(request.data) == {'archived':True}
+            result = self.threads[target]
+            result['thread_metadata']['archived'] = True
+        elif rest:
+            before = rest.partition('before=')[2]
+            result = [] if self.unreadable else [row for row in self.messages[target] if not before or int(row['id']) < int(before)][:100]
+        else:
+            rows = self.messages.get(target, [])
+            result = {**self.threads[target], 'message_count':len(rows),
+                      'last_message_id':max((row['id'] for row in rows), default=None)}
+        response = io.BytesIO(json.dumps(result).encode())
+        response.status = 200
+        return response
+
+
+class CreatedThreadArchiveTests(unittest.TestCase):
+    def setUp(self):
+        self.supervisor = supervisor.InstanceSupervisorTests(methodName='runTest')
+        self.supervisor.setUp()
+        self.addCleanup(self.supervisor.doCleanups)
+        self.fixture, self.manifest, self.root = self.supervisor.fixture, self.supervisor.manifest, self.supervisor.root
+        self.ids = {'claude_bot_token':'900001', 'codex_bot_token':'900002',
+                    'command_bot_token':'900006', 'notify_bot_token':'900003'}
+        for name in self.ids:
+            path = self.root/'credential'/name
+            path.write_text('synthetic-'+name)
+            path.chmod(0o600)
+        self.observed = [{'name':name, 'application_id':value, **identity._credential(self.root, name)[0]}
+                         for name, value in self.ids.items()]
+        self.discord = FakeDiscord()
+        transport = patch.object(discord_rest, '_transport', return_value=self.discord)
+        transport.start()
+        self.addCleanup(transport.stop)
+
+    def create_threads(self, count, manifest=None):
+        manifest = manifest or self.manifest
+        admitted = SimpleNamespace(manifest=manifest, observed=self.observed)
+        client = discord_rest.Client(admitted, time.monotonic()+10)
+        return [client.create_thread('900004') for _ in range(count)]
+
+    def record_run(self):
+        dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+        dead.wait(timeout=5)
+        write_private_json(self.root, 'runtime/instance-run.json',
+            {'instance_id':self.root.name, 'pid':dead.pid, 'supervisor_pid':dead.pid, 'nonce':'fixture',
+             'identities':self.observed})
+        return dead.pid
+
+    down = InstanceDownTests.down
+
+    def test_down_archives_only_its_own_threads_without_human_messages(self):
+        own, human, foreign = self.create_threads(3)
+        self.discord.messages[human] = [
+            {'id':str(920200-index), 'channel_id':human, 'author':{'id':'900001', 'bot':True}} for index in range(100)
+        ] + [{'id':'920001', 'channel_id':human, 'author':{'id':'930000'}}]
+        self.discord.threads[foreign]['owner_id'] = '930000'
+        self.discord.threads['940000'] = {**self.discord.threads[own], 'id':'940000', 'thread_metadata':{'archived':False}}
+        self.record_run()
+        code, result = self.down()
+        self.assertEqual((code, result['status']), (0, 'REMOVED'), result)
+        self.assertEqual(self.discord.archived(), [own])
+        self.assertEqual([row for row in self.discord.requests if row[0] not in ('GET', 'POST')], [('PATCH', own)])
+        self.assertEqual(result['threads'], {'archived':[own], 'kept':{human:'human_message', foreign:'not_owned'}})
+
+    def test_unreadable_history_is_not_empty_history(self):
+        thread, = self.create_threads(1)
+        self.discord.messages[thread].append({'id':'920001', 'channel_id':thread, 'author':{'id':'930000'}})
+        self.discord.unreadable = True
+        self.record_run()
+        result = self.down()[1]
+        self.assertEqual(self.discord.archived(), [])
+        self.assertEqual(result['threads'], {'archived':[], 'kept':{thread:'unconfirmed'}})
+
+    def test_foreign_instance_record_cannot_authorize_archive(self):
+        foreign, = self.create_threads(1, {**self.manifest, 'instance_id':'other-instance'})
+        own, = self.create_threads(1)
+        self.discord.threads['940000'] = {**self.discord.threads[own], 'id':'940000', 'thread_metadata':{'archived':False}}
+        self.discord.messages['940000'] = []
+        (self.root/'outputs/created-thread-940000').write_text('940000\n')
+        self.record_run()
+        self.assertEqual(self.down()[0], 0)
+        self.assertEqual(self.discord.archived(), [own])
+        self.assertNotIn(('PATCH', foreign), self.discord.requests)
+
+    def test_mixed_instance_record_cannot_authorize_archive(self):
+        foreign, = self.create_threads(1, {**self.manifest, 'instance_id':'other-instance'})
+        path, = (self.root/'outputs').glob('created-thread-*.json')
+        path.write_text(json.dumps({**json.loads(path.read_text()), 'instance_id':self.manifest['instance_id']}))
+        self.record_run()
+        self.assertEqual(self.down()[0], 0)
+        self.assertNotIn(('PATCH', foreign), self.discord.requests)
+
+    def test_down_during_thread_creation_does_not_lose_the_thread(self):
+        self.record_run()
+        respond, interrupted = self.discord.open, []
+
+        def interleave(request, timeout):
+            response = respond(request, timeout)
+            if request.get_method() == 'POST':
+                interrupted.append(self.down())
+            return response
+
+        with patch.object(self.discord, 'open', side_effect=interleave), \
+                patch.object(lifecycle, 'MAX_STOP_GRACE_SECONDS', 1):
+            thread, = self.create_threads(1)
+        self.assertEqual(len(interrupted), 1)
+        self.down()
+        self.assertEqual(self.discord.archived(), [thread], interrupted)
+        self.assertFalse(self.root.exists())
+
+    def test_nested_record_does_not_stop_the_shutdown(self):
+        own, = self.create_threads(1)
+        (self.root/'outputs/created-thread-nested.json').write_text('['*100000+']'*100000)
+        self.record_run()
+        self.assertEqual(self.down()[0], 0)
+        self.assertEqual(self.discord.archived(), [own])
+
+    def test_unrecordable_thread_is_never_created(self):
+        (self.root/'outputs').chmod(0o755)
+        with contextlib.suppress(discord_rest.InstanceError):
+            self.create_threads(1)
+        self.assertEqual(self.discord.threads, {})
+
+    def test_unconfirmed_shutdown_still_archives_the_threads(self):
+        own, = self.create_threads(1)
+        pid = self.record_run()
+        write_private_json(self.root, keeper.OWNER_FILE,
+            {'root':str(self.root), 'nonce':'fixture', 'keeper_pid':pid, 'sockets':{},
+             'known_resources_closed':True, 'gateway_exit_confirmed':False, 'resources':[]})
+        self.assertEqual(self.down()[0], 6)
+        self.assertEqual(self.discord.archived(), [own])
+
+    def test_failed_up_archives_the_threads(self):
+        digest = self.supervisor.binary_fixture()
+        frame = json.dumps({'kind':'admission', 'schema':1, 'identities':self.ids})+'\n'
+
+        def admission():
+            read, write = os.pipe()
+            os.write(write, frame.encode())
+            os.close(write)
+            stream = os.fdopen(read)
+            self.addCleanup(stream.close)
+            return stream
+
+        for outcome in ({'status':'TIMEOUT'}, lifecycle.CleanupPending(None)):
+            created = []
+
+            def failing(*args, **kwargs):
+                created.extend(self.create_threads(1))
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+
+            with self.subTest(outcome=outcome), patch.object(identity, 'probe', return_value=self.observed), \
+                    patch.object(lifecycle, '_supervise_resources', side_effect=failing), \
+                    contextlib.suppress(lifecycle.CleanupPending):
+                self.supervisor.supervise(digest, resources={}, control_stream=admission())
+            self.assertEqual(len(created), 1)
+            self.assertIn(created[0], self.discord.archived())
+
+    def test_rate_limit_stops_archiving_and_is_reported(self):
+        threads = self.create_threads(3)
+        self.record_run()
+        self.discord.limited = True
+        self.discord.requests.clear()
+        code, result = self.down()
+        self.assertEqual((code, result['status']), (0, 'REMOVED'), result)
+        self.assertEqual(len(self.discord.requests), 1)
+        self.assertEqual(result['threads'], {'archived':[], 'kept':dict.fromkeys(threads, 'rate_limited')})
 
 
 class DiscordUserAgentTests(unittest.TestCase):

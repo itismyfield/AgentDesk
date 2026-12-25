@@ -259,7 +259,17 @@ async fn decision_forum_pg_unknown_create_is_never_resent() {
     );
     // The lost create lands late: the next call adopts it instead of creating another.
     d.add(950, serenity::ChannelType::Forum, CATEGORY, "decision");
-    let adopted = resolve(&pool, &http, &config).await.unwrap();
+    let adopted = resolve_or_create(
+        &pool,
+        &http,
+        &config,
+        serenity::GuildId::new(GUILD),
+        serenity::ChannelId::new(CATEGORY),
+        "게임-결정",
+        None,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         (adopted.id, adopted.created, d.posts.load(SeqCst)),
         (950, false, 1)

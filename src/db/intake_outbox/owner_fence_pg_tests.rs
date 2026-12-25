@@ -107,6 +107,58 @@ async fn write(pool: &PgPool, id: i64, action: usize) -> Result<bool, sqlx::Erro
 }
 
 #[tokio::test]
+async fn pending_insert_metadata_and_operator_retry_preserve_payload_pg() {
+    use crate::db::intake_outbox_force_fail::force_fail_and_retry_as_new;
+    use sqlx::{Column, Executor, SqlSafeStr, Statement};
+
+    let pg = TestPostgresDb::create().await;
+    let pool = pg.connect_and_migrate().await;
+    let statement = pool
+        .prepare(INSERT_PENDING_SQL.into_sql_str())
+        .await
+        .unwrap();
+    assert!(matches!(statement.parameters(), Some(sqlx::Either::Left(types)) if types.len() == 25));
+    assert_eq!(statement.columns().len(), 1);
+    assert_eq!(statement.columns()[0].name(), "id");
+
+    let id = seed(&pool, "pending-retry", "accepted", false).await;
+    sqlx::query(
+        r#"UPDATE intake_outbox
+           SET request_owner_name='Tester', reply_context='previous reply', dm_hint=true,
+               execution_requirements='{"version":1}', attachment_refs='[{"bundle_id":"upload"}]',
+               replay_source_message_ids=ARRAY[user_msg_id, 'earlier']
+           WHERE id=$1"#,
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let source = snapshot(&pool, id).await;
+    let retry = force_fail_and_retry_as_new(&pool, id, "operator retry")
+        .await
+        .unwrap();
+    assert_eq!(snapshot(&pool, id).await["status"], "failed_post_accept");
+    let child = snapshot(&pool, retry).await;
+    assert_eq!(child["status"], "pending");
+    assert_eq!(child["parent_outbox_id"], id);
+    assert_eq!(child["attempt_no"], 2);
+    for field in [
+        "provider",
+        "request_owner_name",
+        "reply_context",
+        "dm_hint",
+        "preserve_on_cancel",
+        "execution_requirements",
+        "attachment_refs",
+        "replay_source_message_ids",
+    ] {
+        assert_eq!(child[field], source[field], "{field}");
+    }
+    pool.close().await;
+    pg.drop().await;
+}
+
+#[tokio::test]
 async fn owner_fence_all_writers_reject_transferred_and_same_instance_generation_pg() {
     let pg = TestPostgresDb::create().await;
     let pool = pg.connect_and_migrate().await;
@@ -237,7 +289,7 @@ async fn owner_fence_fresh_snapshot_after_transfer_wait_in_repeatable_read_sessi
 
 #[tokio::test]
 async fn owner_fence_sweep_transfer_wait_revalidates_in_repeatable_read_session_pg() {
-    transfer_wait(&[8, 9]).await;
+    transfer_wait(&[8]).await;
 }
 
 #[cfg(test)]
@@ -275,7 +327,6 @@ async fn transfer_wait(actions: &[usize]) {
         let future = async {
             match action {
                 8 => Ok(sweep_stale_pre_accept_claims(&rr, 1).await? != 0),
-                9 => Ok(sweep_stamped_claims(&rr, 1).await? != 0),
                 _ => write(&rr, id, action).await,
             }
         };
@@ -411,10 +462,8 @@ async fn owner_fence_sweeps_and_partial_progress_pg() {
         .await
         .unwrap();
     let before = (snapshot(&pool, stale).await, snapshot(&pool, partial).await);
-    assert_eq!(sweep_stamped_claims(&pool, 1).await.unwrap(), 1);
-    assert_eq!(snapshot(&pool, legacy).await["status"], "claimed");
+    assert_eq!(sweep_stale_pre_accept_claims(&pool, 1).await.unwrap(), 2);
     assert_eq!(snapshot(&pool, current).await["status"], "pending");
-    assert_eq!(sweep_stale_pre_accept_claims(&pool, 1).await.unwrap(), 1);
     assert_eq!(snapshot(&pool, legacy).await["status"], "pending");
     assert_eq!(
         (snapshot(&pool, stale).await, snapshot(&pool, partial).await),
@@ -428,7 +477,7 @@ async fn owner_fence_sweeps_and_partial_progress_pg() {
         RETURN NEW; END $$;
         CREATE TRIGGER refuse_sweep_fixture BEFORE UPDATE ON intake_outbox
         FOR EACH ROW EXECUTE FUNCTION refuse_sweep_fixture();").execute(&pool).await.unwrap();
-    assert!(sweep_stamped_claims(&pool, 1).await.is_err());
+    assert!(sweep_stale_pre_accept_claims(&pool, 1).await.is_err());
     assert_eq!(
         snapshot(&pool, first).await["status"],
         "pending",
@@ -442,16 +491,9 @@ async fn owner_fence_sweeps_and_partial_progress_pg() {
 }
 
 #[tokio::test]
-async fn owner_fence_capacity_and_replay_projection_pg() {
+async fn owner_fence_replay_projection_pg() {
     let pg = TestPostgresDb::create().await;
     let pool = pg.connect_and_migrate().await;
-    sqlx::query(
-        "INSERT INTO worker_nodes (instance_id, capabilities)
-        VALUES ('fence-worker', '{\"execution_capacity\":{\"version\":1,\"slots\":1}}')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
     let normal = seed(&pool, "normal-done", "spawned", true).await;
     sqlx::query(
         "UPDATE intake_outbox SET replay_disposition='started_unclassified',
@@ -464,9 +506,7 @@ async fn owner_fence_capacity_and_replay_projection_pg() {
     .await
     .unwrap();
     let before = snapshot(&pool, normal).await;
-    assert_eq!(occupancy(&pool).await, 1);
     assert!(mark_done(&pool, normal, "token").await.unwrap());
-    assert_eq!(occupancy(&pool).await, 0);
     let after = snapshot(&pool, normal).await;
     for column in [
         "replay_episode_nonce",
@@ -477,45 +517,17 @@ async fn owner_fence_capacity_and_replay_projection_pg() {
         assert_eq!(after[column], before[column]);
     }
     for (channel, state, action) in [
-        ("capacity-done", "spawned", 3),
-        ("capacity-rearm", "claimed", 7),
+        ("fenced-done", "spawned", 3),
+        ("fenced-rearm", "claimed", 7),
     ] {
         let id = seed(&pool, channel, state, true).await;
         move_owner(&pool, channel, "successor").await;
         let before = snapshot(&pool, id).await;
         assert!(!write(&pool, id, action).await.unwrap());
         assert_eq!(snapshot(&pool, id).await, before);
-        assert_eq!(occupancy(&pool).await, 1);
-        let error = sqlx::query(
-            "INSERT INTO intake_outbox
-            (target_instance_id, forwarded_by_instance_id, channel_id, user_msg_id,
-             request_owner_id, user_text, turn_kind, agent_id, provider)
-            VALUES ('fence-worker', 'leader', 'other-channel', 'other-message', '100', 'hello',
-                    'standard', 'fence-agent', 'claude')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap_err();
-        assert_eq!(
-            error.as_database_error().unwrap().constraint(),
-            Some("node_execution_capacity_available")
-        );
-        sqlx::query("UPDATE intake_outbox SET status='unknown' WHERE id=$1")
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
     }
     pool.close().await;
     pg.drop().await;
-}
-
-#[cfg(test)]
-async fn occupancy(pool: &PgPool) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM node_execution_occupancy('fence-worker')")
-        .fetch_one(pool)
-        .await
-        .unwrap()
 }
 
 #[tokio::test]
@@ -594,7 +606,7 @@ async fn owner_fence_snapshot_cas_and_sweep_token_age_revalidation_pg() {
             if mode == 0 {
                 mark_done(&pool, id, "token").await
             } else {
-                Ok(sweep_stamped_claims(&pool, 1).await? != 0)
+                Ok(sweep_stale_pre_accept_claims(&pool, 1).await? != 0)
             }
         };
         tokio::pin!(writer);
@@ -681,4 +693,42 @@ async fn owner_fence_legacy_read_cannot_overwrite_new_stamp_pg() {
     }
     pool.close().await;
     pg.drop().await;
+}
+
+#[cfg(test)]
+pub(super) async fn order_rows(pool: &PgPool, oldest_first: &[i64]) {
+    let updated = sqlx::query(
+        "UPDATE intake_outbox AS row_to_order
+         SET created_at = TIMESTAMPTZ '2025-01-01 00:00:00+00' + fixture.position * INTERVAL '1 second'
+         FROM unnest($1::bigint[]) WITH ORDINALITY AS fixture(id, position)
+         WHERE row_to_order.id = fixture.id",
+    )
+    .bind(oldest_first)
+    .execute(pool)
+    .await
+    .expect("set fixture timestamps");
+    assert_eq!(updated.rows_affected(), oldest_first.len() as u64);
+}
+
+#[cfg(test)]
+pub(super) async fn sweep_during_transfer(
+    pool: &PgPool,
+    mut transfer: Transaction<'_, Postgres>,
+) -> FailedPreAcceptSweepOutcome {
+    let holder = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *transfer)
+        .await
+        .expect("transfer PID");
+    let sweep = sweep_failed_pre_accept_once(pool, 5, 5, Some(300));
+    tokio::pin!(sweep);
+    tokio::select! {
+        biased;
+        outcome = &mut sweep => panic!("sweep completed before transfer lock wait: {outcome:?}"),
+        () = wait_for_lock(pool, holder) => {}
+    }
+    transfer.commit().await.expect("commit transfer");
+    tokio::time::timeout(Duration::from_secs(10), sweep)
+        .await
+        .expect("sweep after transfer")
+        .expect("sweep")
 }

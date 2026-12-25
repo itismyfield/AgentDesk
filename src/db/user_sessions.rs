@@ -1,0 +1,388 @@
+use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::dashboard_users::{OWNER, seat_owner};
+
+const PAIRING_LIMIT: i64 = 3;
+
+pub struct Secret {
+    pub token: String,
+    pub hash: String,
+}
+
+impl Secret {
+    pub fn generate() -> Self {
+        let token = hex::encode(rand::random::<[u8; 32]>());
+        let hash = hash(&token);
+        Self { token, hash }
+    }
+}
+
+pub fn hash(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+pub enum PairingState {
+    Pending,
+    Approved,
+    Rejected,
+    Expired,
+    Consumed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+pub enum DmState {
+    Pending,
+    Sent,
+    Failed,
+}
+
+#[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+pub struct Pairing {
+    pub pairing_id: Uuid,
+    pub display_code: String,
+    pub state: PairingState,
+    pub dm_state: DmState,
+    pub expires_at: DateTime<Utc>,
+}
+
+macro_rules! pairing_columns {
+    () => {
+        "pairing_id, display_code::TEXT AS display_code,
+         CASE WHEN state IN ('pending', 'approved') AND expires_at <= NOW() THEN 'expired'
+              ELSE state END AS state,
+         CASE WHEN dm_state = 'pending' AND dm_claimed_at <= NOW() - INTERVAL '30 seconds'
+              THEN 'failed' ELSE dm_state END AS dm_state,
+         expires_at"
+    };
+}
+
+pub enum Opened {
+    Created(Pairing),
+    Waiting(Pairing),
+    Limited { retry_after: i64 },
+    UnknownUser,
+}
+
+pub async fn open_pairing(
+    pool: &PgPool,
+    owner: u64,
+    user_id: Option<&str>,
+    held: Option<&str>,
+    binding_hash: &str,
+    browser: &str,
+) -> Result<Opened, sqlx::Error> {
+    let user_id = user_id.unwrap_or(OWNER);
+    let mut tx = pool.begin().await?;
+    seat_owner(&mut tx, &owner.to_string()).await?;
+    let approver: Option<String> =
+        sqlx::query_scalar("SELECT discord_user_id FROM dashboard_users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(approver) = approver else {
+        return Ok(Opened::UnknownUser);
+    };
+    sqlx::query("DELETE FROM user_sessions WHERE expires_at <= NOW()")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM user_session_pairings
+         WHERE expires_at <= NOW() AND created_at <= NOW() - INTERVAL '10 minutes'",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE user_session_pairings SET state = 'expired'
+         WHERE state IN ('pending', 'approved') AND expires_at <= NOW()",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let waiting: Option<Pairing> = sqlx::query_as(concat!(
+        "SELECT ",
+        pairing_columns!(),
+        " FROM user_session_pairings
+         WHERE binding_hash = $1 AND discord_user_id = $2 AND state IN ('pending', 'approved') FOR UPDATE"
+    ))
+    .bind(held)
+    .bind(&approver)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(waiting) = waiting {
+        if waiting.state == PairingState::Approved || waiting.dm_state != DmState::Failed {
+            tx.commit().await?;
+            return Ok(Opened::Waiting(waiting));
+        }
+        sqlx::query("UPDATE user_session_pairings SET state = 'expired' WHERE pairing_id = $1")
+            .bind(waiting.pairing_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let (recent, retry_after): (i64, Option<i64>) = sqlx::query_as(
+        "SELECT COUNT(*),
+                CEIL(EXTRACT(EPOCH FROM MIN(created_at) + INTERVAL '10 minutes' - NOW()))::BIGINT
+         FROM (SELECT created_at FROM user_session_pairings
+               WHERE discord_user_id = $1 AND created_at > NOW() - INTERVAL '10 minutes'
+               ORDER BY created_at DESC LIMIT $2) recent",
+    )
+    .bind(&approver)
+    .bind(PAIRING_LIMIT)
+    .fetch_one(&mut *tx)
+    .await?;
+    if recent >= PAIRING_LIMIT {
+        let retry_after = retry_after.unwrap_or(1).max(1);
+        return Ok(Opened::Limited { retry_after });
+    }
+    let created: Pairing = sqlx::query_as(concat!(
+        "INSERT INTO user_session_pairings
+             (pairing_id, binding_hash, display_code, browser, user_id, discord_user_id, expires_at)
+         SELECT $1, $2, code, $3, $4, $5, NOW() + INTERVAL '5 minutes'
+         FROM generate_series(10, 99) code
+         WHERE NOT EXISTS (SELECT 1 FROM user_session_pairings other
+                           WHERE other.state = 'pending' AND other.display_code = code)
+         ORDER BY RANDOM() LIMIT 1 RETURNING ",
+        pairing_columns!()
+    ))
+    .bind(Uuid::new_v4())
+    .bind(binding_hash)
+    .bind(browser)
+    .bind(user_id)
+    .bind(&approver)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("SELECT pg_notify('adk_user_pairing', '')")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Opened::Created(created))
+}
+
+pub async fn pairing(
+    pool: &PgPool,
+    pairing_id: Uuid,
+    binding_hash: &str,
+) -> Result<Option<Pairing>, sqlx::Error> {
+    sqlx::query_as(concat!(
+        "SELECT ",
+        pairing_columns!(),
+        " FROM user_session_pairings WHERE pairing_id = $1 AND binding_hash = $2"
+    ))
+    .bind(pairing_id)
+    .bind(binding_hash)
+    .fetch_optional(pool)
+    .await
+}
+
+#[derive(sqlx::FromRow)]
+pub struct ClaimedPairing {
+    pub pairing_id: Uuid,
+    pub display_code: String,
+    pub browser: String,
+    pub created_at: DateTime<Utc>,
+    pub discord_user_id: String,
+}
+
+pub async fn claim_dm(
+    pool: &PgPool,
+    owner: u64,
+    button_hash: &str,
+) -> Result<Option<ClaimedPairing>, sqlx::Error> {
+    sqlx::query_as(
+        "UPDATE user_session_pairings SET button_hash = $2, dm_claimed_at = NOW()
+         WHERE pairing_id = (
+             SELECT pairing_id FROM user_session_pairings
+             WHERE (user_id <> $3 OR discord_user_id = $1) AND state = 'pending' AND dm_claimed_at IS NULL
+               AND expires_at > NOW()
+             ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+         RETURNING pairing_id, display_code::TEXT AS display_code, browser, created_at,
+                   discord_user_id",
+    )
+    .bind(owner.to_string())
+    .bind(button_hash)
+    .bind(OWNER)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn settle_dm(pool: &PgPool, pairing_id: Uuid, sent: bool) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE user_session_pairings SET dm_state = $2 WHERE pairing_id = $1")
+        .bind(pairing_id)
+        .bind(if sent { DmState::Sent } else { DmState::Failed })
+        .execute(pool)
+        .await
+        .map(drop)
+}
+
+pub async fn may_press(
+    pool: &PgPool,
+    button_hash: &str,
+    owner: u64,
+    presser: u64,
+) -> Result<Option<bool>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT discord_user_id = $2 AND (user_id <> $3 OR discord_user_id = $4)
+         FROM user_session_pairings WHERE button_hash = $1",
+    )
+    .bind(button_hash)
+    .bind(presser.to_string())
+    .bind(OWNER)
+    .bind(owner.to_string())
+    .fetch_optional(pool)
+    .await
+}
+
+pub enum Press {
+    Decided,
+    Late(PairingState),
+    Unknown,
+}
+
+pub async fn press(
+    pool: &PgPool,
+    button_hash: &str,
+    presser: u64,
+    approve: bool,
+) -> Result<Press, sqlx::Error> {
+    let presser = presser.to_string();
+    let decided = sqlx::query(
+        "UPDATE user_session_pairings
+         SET state = CASE WHEN $3 THEN 'approved' ELSE 'rejected' END, decided_at = NOW(),
+             expires_at = CASE WHEN $3 THEN NOW() + INTERVAL '5 minutes' ELSE expires_at END
+         WHERE button_hash = $1 AND discord_user_id = $2 AND state = 'pending'
+           AND expires_at > NOW()",
+    )
+    .bind(button_hash)
+    .bind(&presser)
+    .bind(approve)
+    .execute(pool)
+    .await?;
+    if decided.rows_affected() == 1 {
+        return Ok(Press::Decided);
+    }
+    let late: Option<Pairing> = sqlx::query_as(concat!(
+        "SELECT ",
+        pairing_columns!(),
+        " FROM user_session_pairings WHERE button_hash = $1 AND discord_user_id = $2"
+    ))
+    .bind(button_hash)
+    .bind(&presser)
+    .fetch_optional(pool)
+    .await?;
+    Ok(late.map_or(Press::Unknown, |pairing| Press::Late(pairing.state)))
+}
+
+pub enum Redemption {
+    Issued(UserSession),
+    BrowserMismatch,
+    OwnerChanged,
+    Unfinished(PairingState),
+}
+
+pub async fn redeem(
+    pool: &PgPool,
+    (pairing_id, binding_hash): (Uuid, &str),
+    owner: u64,
+    (token_hash, secure): (&str, bool),
+) -> Result<Redemption, sqlx::Error> {
+    let owner = owner.to_string();
+    let issued = sqlx::query_as(
+        "WITH consumed AS (
+             UPDATE user_session_pairings p SET state = 'consumed'
+             FROM dashboard_users u
+             WHERE p.pairing_id = $1 AND p.binding_hash = $2 AND u.id = p.user_id
+               AND p.discord_user_id = CASE u.role WHEN 'owner' THEN $3 ELSE u.discord_user_id END
+               AND p.state = 'approved' AND p.expires_at > NOW()
+             RETURNING p.user_id, p.discord_user_id
+         ), issued AS (
+             INSERT INTO user_sessions (token_hash, user_id, discord_user_id, secure, expires_at)
+             SELECT $4, user_id, discord_user_id, $5, NOW() + INTERVAL '90 days' FROM consumed
+             RETURNING user_id, discord_user_id, secure, expires_at
+         )
+         SELECT s.*, u.name, u.role, u.color, FALSE AS renewal_due
+         FROM issued s JOIN dashboard_users u ON u.id = s.user_id",
+    )
+    .bind(pairing_id)
+    .bind(binding_hash)
+    .bind(&owner)
+    .bind(token_hash)
+    .bind(secure)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(user) = issued {
+        return Ok(Redemption::Issued(user));
+    }
+    let Some(held) = pairing(pool, pairing_id, binding_hash).await? else {
+        return Ok(Redemption::BrowserMismatch);
+    };
+    let same_person: Option<bool> = sqlx::query_scalar(
+        "SELECT p.discord_user_id = CASE u.role WHEN 'owner' THEN $2 ELSE u.discord_user_id END
+         FROM user_session_pairings p JOIN dashboard_users u ON u.id = p.user_id
+         WHERE p.pairing_id = $1",
+    )
+    .bind(pairing_id)
+    .bind(&owner)
+    .fetch_optional(pool)
+    .await?;
+    let live = matches!(held.state, PairingState::Pending | PairingState::Approved);
+    Ok(if live && same_person != Some(true) {
+        Redemption::OwnerChanged
+    } else {
+        Redemption::Unfinished(held.state)
+    })
+}
+
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct UserSession {
+    pub user_id: String,
+    pub name: String,
+    pub role: String,
+    pub color: String,
+    pub discord_user_id: String,
+    pub secure: bool,
+    pub expires_at: DateTime<Utc>,
+    pub renewal_due: bool,
+}
+
+pub async fn session(pool: &PgPool, token_hash: &str) -> Result<Option<UserSession>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT s.user_id, u.name, u.role, u.color, s.discord_user_id, s.secure, s.expires_at,
+                s.renewed_at <= NOW() - INTERVAL '24 hours' AS renewal_due
+         FROM user_sessions s JOIN dashboard_users u ON u.id = s.user_id
+         WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > NOW()",
+    )
+    .bind(token_hash)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn renew(pool: &PgPool, token_hash: &str) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    sqlx::query_scalar(
+        "UPDATE user_sessions SET renewed_at = NOW(), expires_at = NOW() + INTERVAL '90 days'
+         WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > NOW()
+           AND renewed_at <= NOW() - INTERVAL '24 hours'
+         RETURNING expires_at",
+    )
+    .bind(token_hash)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn revoke(pool: &PgPool, token_hash: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE user_sessions SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL",
+    )
+    .bind(token_hash)
+    .execute(pool)
+    .await
+    .map(drop)
+}

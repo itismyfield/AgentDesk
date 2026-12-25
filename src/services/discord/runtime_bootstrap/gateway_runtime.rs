@@ -16,13 +16,7 @@ pub(super) async fn run_bot_start_gateway_runtime(
     provider: ProviderKind,
     provider_for_error: ProviderKind,
     provider_for_framework: ProviderKind,
-    startup_reconcile_remaining: Arc<std::sync::atomic::AtomicUsize>,
-    startup_doctor_started: Arc<std::sync::atomic::AtomicBool>,
-    health_registry: Arc<health::HealthRegistry>,
-    startup_reconcile_remaining_for_client_start: Arc<std::sync::atomic::AtomicUsize>,
-    startup_doctor_started_for_client_start: Arc<std::sync::atomic::AtomicBool>,
-    health_registry_for_client_start: Arc<health::HealthRegistry>,
-    api_port: u16,
+    reconcile: Arc<ReconcileBarrier>,
     shared: Arc<SharedData>,
     gateway_lease: Option<crate::db::postgres::AdvisoryLockLease>,
     gateway_waiter: Option<GatewayWaiterGuard>,
@@ -52,59 +46,69 @@ pub(super) async fn run_bot_start_gateway_runtime(
 
     let token_owned = token.to_string();
     let shared_clone = shared.clone();
+    let reconcile_for_setup = reconcile.clone();
 
     let slash_commands = run_bot_build_slash_commands();
     let framework = poise::Framework::builder()
         .options(run_bot_framework_options(slash_commands))
         .setup(move |ctx, _ready, framework| {
             let shared_for_migrate = shared_clone.clone();
-            let health_registry_for_setup = health_registry.clone();
             let provider_for_setup = provider_for_framework.clone();
-            let token_for_ready = token_owned.clone();
             Box::pin(run_bot_framework_setup(
                 ctx,
                 _ready,
                 framework,
                 shared_for_migrate,
                 shared_clone,
-                health_registry_for_setup,
                 provider_for_setup,
-                token_for_ready,
                 token_owned,
-                startup_reconcile_remaining,
-                startup_doctor_started,
-                api_port,
+                reconcile_for_setup,
             ))
         })
         .build();
 
     let intents = discord_gateway_intents();
 
-    let client = serenity::ClientBuilder::new(token, intents)
+    let http = adk_runtime::services::discord_http::build_serenity_http(token);
+    let loopback = http.proxy.is_some();
+    let client = serenity::ClientBuilder::new_with_http(http, intents)
         .framework(framework)
         .await
         .expect("Failed to create Discord client");
 
-    let gateway_lease_task = gateway_lease.map(|lease| {
-        run_bot_spawn_gateway_lease_keepalive(
+    if loopback {
+        let mut url = client.ws_url.lock().await;
+        *url = adk_runtime::services::discord_http::validated_gateway_url(&url).unwrap_or_else(
+            |reason| {
+                eprintln!("Discord loopback Gateway rejected: {reason}");
+                std::process::exit(1);
+            },
+        );
+    }
+
+    let gateway_lease_task = if let Some(lease) = gateway_lease {
+        let Some(task) = run_bot_spawn_gateway_lease_keepalive(
             lease,
             &shared,
             &provider,
             crate::utils::discord::discord_token_hash(token),
             client.shard_manager.clone(),
             handback_breaker,
-        )
-    });
+        ) else {
+            GatewayLeaseOutcome::Failed.release_boot_slot(&shared);
+            return;
+        };
+        Some(task)
+    } else {
+        None
+    };
 
     run_bot_run_gateway_backend(
         client,
         &provider_for_error,
         gateway_waiter,
         gateway_lease_task,
-        startup_reconcile_remaining_for_client_start,
-        startup_doctor_started_for_client_start,
-        health_registry_for_client_start,
-        api_port,
+        reconcile,
     )
     .await;
 }
@@ -115,6 +119,7 @@ pub(in crate::services::discord) fn run_bot_framework_options(
 ) -> poise::FrameworkOptions<Data, Error> {
     poise::FrameworkOptions {
         commands,
+        on_error: |error| Box::pin(command_guard::on_error(error)),
         command_check: Some(|ctx| Box::pin(command_guard::check(ctx))),
         event_handler: |framework, event| {
             let ctx = framework.serenity_context;

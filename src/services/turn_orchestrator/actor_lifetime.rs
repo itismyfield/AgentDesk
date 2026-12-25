@@ -2,7 +2,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ActorEpoch(u64);
@@ -45,16 +45,14 @@ impl Drop for RetireOnDrop {
 
 /// Incarnation-local latch for recovery completion and the separate retirement signal.
 pub struct RecoveryDoneSignal {
-    notify: Notify,
-    latched: std::sync::atomic::AtomicBool,
+    latch: super::TurnFinishedSignal,
     pub(super) retirement: Retirement,
 }
 
 impl RecoveryDoneSignal {
     pub(super) fn new() -> Self {
         Self {
-            notify: Notify::new(),
-            latched: std::sync::atomic::AtomicBool::new(false),
+            latch: super::TurnFinishedSignal::new(),
             retirement: Retirement::new(),
         }
     }
@@ -73,32 +71,23 @@ impl RecoveryDoneSignal {
     /// Mark recovery as finished. Wakes all current waiters and latches the
     /// signal so subsequent `wait()` calls return immediately until `reset()`.
     pub fn mark_done(&self) {
-        self.latched.store(true, Ordering::Release);
-        self.notify.notify_waiters();
+        self.latch.mark_done();
     }
 
     /// Reset the latch so the next recovery cycle starts clean. Should be
     /// called at recovery kickoff so an old "done" flag does not satisfy a
     /// watcher waiting for the new run.
     pub fn reset(&self) {
-        self.latched.store(false, Ordering::Release);
+        self.latch.reset();
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn is_latched_for_tests(&self) -> bool {
-        self.latched.load(Ordering::Acquire)
+        self.latch.is_latched()
     }
 
     /// Wait for completion, including a mark that arrived before subscription.
     pub async fn wait(&self) {
-        if self.latched.load(Ordering::Acquire) {
-            return;
-        }
-        let notified = self.notify.notified();
-        tokio::pin!(notified);
-        if self.latched.load(Ordering::Acquire) {
-            return;
-        }
-        notified.await;
+        self.latch.wait().await;
     }
 }

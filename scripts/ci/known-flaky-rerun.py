@@ -9,7 +9,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from nextest_required import CONTEXTS, GATE
+from nextest_required import CONTEXTS, GATE, SCRIPT_JOBS
 from pr_head_current import pr_head_is_current
 
 
@@ -31,14 +31,11 @@ OTHER_FAILURE = re.compile(
 JUDGE_STEP = "Judge required checks"
 JOB_NAMES = {
     "rust_build": r"Rust tests build and plan", "base_compare": r"Rust tests base comparison",
-    "rust_tests": r"Rust tests \(worker \d+\)", "test_non_lib": r"Non-lib tests",
+    "rust_tests": r"Rust tests \(worker \d+\)",
     "test_evidence": r"Rust tests evidence", "lint": r"Lint runner",
     "dashboard": r"Dashboard \(Node 22\) runner", "pg15_owner_proof": r"PostgreSQL 15 owner proof",
-    "scripts": r"Script checks runner", "scripts_guards": r"Script checks runner \(guards\)",
-    "scripts_census": r"Script checks runner \(census\)",
-    "scripts_contracts": r"Script checks runner \(contracts\)",
-    "scripts_contracts2": r"Script checks runner \(contracts2\)",
-    "scripts_contracts3": r"Script checks runner \(contracts3\)",
+    **{job: "Script checks runner" if shard == "cargo" else rf"Script checks runner \({shard}\)"
+       for job, shard in SCRIPT_JOBS.items()},
     "relay_authority_mutations": r"Relay authority mutations \(\d+\)",
     "check_fast_cross_os": r"Fast check \+ non-PG tests \(windows-latest\)",
     "check_fast_cross_os_targets": r"Windows exact targets \(windows-latest\)",
@@ -122,7 +119,7 @@ def judged_failure(context: str, errors: list[str], sources: list[dict]) -> bool
         if verdict in ("success (expected to run: true)", "success (expected to run: false)",
                        "skipped (expected to run: false)") and verdict != error:
             continue
-        if verdict != "'failure' but expected to run: true" or not any(
+        if job not in JOB_NAMES or verdict != "'failure' but expected to run: true" or not any(
                 re.fullmatch(JOB_NAMES[job], source.get("name", "")) for source in sources):
             return False
         failed += 1

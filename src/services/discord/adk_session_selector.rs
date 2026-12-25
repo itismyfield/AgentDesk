@@ -15,18 +15,27 @@ pub async fn clear_provider_session_id(session_key: &str, _api_port: u16) {
     }
 }
 
-/// The same selector clear written straight to PostgreSQL, the store the route itself writes, so
-/// a clear learns whether it landed without a running API.
-pub async fn clear_provider_session_id_pg(
-    pool: &sqlx::PgPool,
-    session_key: &str,
-) -> Result<(), String> {
-    let clear = crate::db::dispatched_sessions::clear_session_id_by_key_pg;
-    clear(pool, session_key).await?;
-    if let Some(legacy_key) = legacy_session_key_from_namespaced(session_key) {
-        clear(pool, &legacy_key).await?;
+pub async fn finish_provider_reset(
+    pool: Option<&sqlx::PgPool>,
+    api_port: u16,
+    key: &str,
+    close_row: bool,
+) -> Result<Option<String>, String> {
+    let Some(pool) = pool else {
+        clear_provider_session_id(key, api_port).await;
+        return Ok(None);
+    };
+    let clear = crate::db::dispatched_sessions::reset_provider_session_pg;
+    let affected = clear(pool, key, close_row).await?;
+    let cleared = |row: crate::db::dispatched_sessions::SelectorClear| row.shared.or(row.raw);
+    let found = affected.is_some();
+    let previous = affected.and_then(cleared);
+    if (!close_row || !found)
+        && let Some(legacy_key) = legacy_session_key_from_namespaced(key)
+    {
+        return Ok(previous.or(clear(pool, &legacy_key, close_row).await?.and_then(cleared)));
     }
-    Ok(())
+    Ok(previous)
 }
 
 /// Save a provider session selector to DB so it survives dcserver restarts.
@@ -71,7 +80,6 @@ fn provider_session_body(
         model: None,
         tokens: None,
         cwd: None,
-        dispatch_id: None,
         thread_channel_id: None,
         claude_session_id: Some(session_id.to_string()),
         session_id: raw_provider_session_id.map(str::to_string),

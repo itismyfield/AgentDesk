@@ -1,0 +1,8 @@
+schema_version = 1
+issue = 8705
+summary = "기존 사용량 판정 참조 4곳의 대상 모듈을 provider_usage로 이전한다."
+move = [
+  { section = "reverse_dependencies", old_id = "8c734ab3edd978e80a2dfabd51e242ad9a0cf176cf8eef3a2e8f5552591ef832", new_id = "db5d21938a9c8ec2f654cf62d76ed068be0145982462ffb62ba3ce1e61843b14", reason = "analytics의 stale 기준 조회 두 곳을 policy로 옮긴다." },
+  { section = "reverse_dependencies", old_id = "5569b314259a644c462eb95b864fabf0d4c979879865a89041986daed7ccfc4c", new_id = "db8d0986298fcbb52ec68bccb07f590ed5deb8c39641071cfa21f4c25ed6056c", reason = "org_schema의 프로필 보류 판정을 auth_profiles로 옮긴다." },
+  { section = "reverse_dependencies", old_id = "5826ca172680f6037fa5af308c6fc646ddb3cc52236b3e8d8345139880cc5f93", new_id = "bedc32f699de8525b757fbf905937676d9cf7b9c5faa5ce0ee5bc43398653dbe", reason = "health_diagnostics의 저장된 설정 조회를 policy로 옮긴다." },
+]

@@ -5,24 +5,30 @@ pub mod agy;
 mod attachment;
 
 use std::future::Future;
-use std::sync::Arc;
-#[cfg(any(test, feature = "test-support"))]
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, GetMessages, MessageId};
+use tokio::time::Instant;
 
-use super::super::{DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, SharedData, lease_now_ms};
-use crate::services::tui_o::repost::io::{RepostHttp, Unsupported};
+use super::super::SharedData;
+use super::super::health::relay_state::lease::{DeliveryLeaseCell, LeaseToken};
+use crate::services::tui_o::repost::io::{
+    RepostHttp, UNSENT_LIMIT, Unsupported, acquire_output, create_message, wire_client,
+};
+use crate::services::tui_o::repost::send::{AttemptGuard, WireOutcome};
 use crate::services::tui_o::writer::deliver::POST_TIMEOUT;
 use crate::services::tui_o::writer::{
     DeliveryLease, DiscordPort, PostOutcome, SeenMessage, confirm,
 };
 
 /// Covers a POST and its settlement, each under its own timeout.
-const O_LEASE_DEADLINE_MS: u64 = 180_000;
+const O_LEASE_TTL: Duration = Duration::from_secs(180);
+const _: () = assert!(UNSENT_LIMIT.as_millis() < POST_TIMEOUT.as_millis());
 const _: () = assert!(
-    POST_TIMEOUT.as_millis() + confirm::SETTLE_DEADLINE.as_millis() < O_LEASE_DEADLINE_MS as u128
+    POST_TIMEOUT.as_millis() + confirm::SETTLE_DEADLINE.as_millis() < O_LEASE_TTL.as_millis()
 );
 
 /// Uses the gateway's cached client, so O shares Legacy's rate limiter and route buckets.
@@ -32,8 +38,11 @@ pub struct GatewayPort {
     bot_id: u64,
     owner: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
     agy_correlation: Option<agy::Correlation>,
+    preview_source: Option<ChannelId>,
     /// The message a POST replies to; set only on a per-unit copy of the port.
     reply_to: Option<u64>,
+    nonce: Option<String>,
+    client: Arc<OnceLock<reqwest::Client>>,
     #[cfg(any(test, feature = "test-support"))]
     repost_base: Option<String>,
     #[cfg(any(test, feature = "test-support"))]
@@ -47,7 +56,10 @@ impl GatewayPort {
             bot_id,
             owner: None,
             agy_correlation: None,
+            preview_source: None,
             reply_to: None,
+            nonce: None,
+            client: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             repost_base: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -61,6 +73,28 @@ impl GatewayPort {
     ) -> Self {
         self.owner = Some(scope);
         self
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services::discord) async fn for_agy_boot(
+        http: &Arc<serenity::Http>,
+        pool: &sqlx::PgPool,
+        provider: &str,
+    ) -> Option<Self> {
+        let Ok(Ok(bot)) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            admitted(http.get_current_user()),
+        )
+        .await
+        else {
+            return None;
+        };
+        Some(Self::new(http.clone(), bot.id.get()).with_owner_scope(
+            crate::services::cluster::intake_router_hook::owner_record::output::Scope {
+                pool: pool.clone(),
+                provider: provider.to_owned(),
+            },
+        ))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -77,13 +111,32 @@ impl GatewayPort {
 
     /// The re-post transport over this port's client, so both share its route buckets.
     pub fn repost_http(&self) -> Result<RepostHttp, Unsupported> {
+        let configure = |port: RepostHttp| {
+            port.with_owner_scope(self.owner.clone())
+                .with_link_preview_flags(crate::services::discord::http::link_preview_flags)
+        };
         #[cfg(any(test, feature = "test-support"))]
         if let Some(base) = &self.repost_base {
-            return RepostHttp::at(Arc::clone(&self.http), base.clone())
-                .map(|port| port.with_owner_scope(self.owner.clone()));
+            return RepostHttp::at(Arc::clone(&self.http), base.clone()).map(configure);
         }
-        RepostHttp::new(Arc::clone(&self.http))
-            .map(|port| port.with_owner_scope(self.owner.clone()))
+        RepostHttp::new(Arc::clone(&self.http)).map(configure)
+    }
+
+    fn wire_base(&self) -> Option<String> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(base) = &self.repost_base {
+            return Some(base.clone());
+        }
+        let direct = self.http.ratelimiter.is_some();
+        (!direct).then(|| self.http.proxy.clone()).flatten()
+    }
+
+    fn wire_client(&self) -> Result<reqwest::Client, String> {
+        if let Some(client) = self.client.get() {
+            return Ok(client.clone());
+        }
+        let built = wire_client(self.wire_base().is_some())?;
+        Ok(self.client.get_or_init(|| built).clone())
     }
 
     /// The credentials that transport reads with, named without building it.
@@ -114,34 +167,39 @@ fn refusal(status: Option<u16>) -> Option<u16> {
 }
 
 /// Starts `request` only under the execution owner's guard for `content`.
-fn owner_guarded(
+async fn owner_guarded(
     scope: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
     channel: u64,
     content: String,
     origin: Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     request: impl Future<Output = PostOutcome> + Send + 'static,
-) -> impl Future<Output = PostOutcome> + Send + 'static {
-    async move {
-        use crate::services::cluster::intake_router_hook::owner_record::output;
-        let guard = match output::acquire(
-            scope.as_ref(),
-            &channel.to_string(),
-            &content,
-            origin.as_ref(),
-        )
+) -> PostOutcome {
+    let guard = match acquire_output(scope.as_ref(), channel, &content, origin.as_ref()).await {
+        Ok(guard) => guard,
+        Err(WireOutcome::Withheld(reason)) => return PostOutcome::Withheld(reason),
+        Err(WireOutcome::Unsent(reason)) => return PostOutcome::NotSent(reason, None),
+        Err(outcome) => return PostOutcome::Uncertain(format!("{outcome:?}")),
+    };
+    guard
+        .run(request)
         .await
-        {
-            Ok(guard) => guard,
-            Err(error) => return PostOutcome::Withheld(error.to_string()),
-        };
-        guard
-            .run(request)
-            .await
-            .unwrap_or_else(PostOutcome::Uncertain)
-    }
+        .unwrap_or_else(PostOutcome::Uncertain)
 }
 
 impl DiscordPort for GatewayPort {
+    fn claude_turn_posted(&self, channel: u64, refusal: Option<&str>) {
+        use super::super::safety_refusal_card;
+        if let Some(key) = refusal {
+            safety_refusal_card::refused(channel, key, Some(self.http.clone()));
+        } else if let Some(retire) = safety_refusal_card::reset(channel, None) {
+            tokio::spawn(retire);
+        }
+    }
+
+    fn enforces_nonce(&self) -> bool {
+        self.agy_correlation.is_none()
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     fn settlement_look_delays(&self) -> (Duration, Duration) {
         self.settlement_look_delays
@@ -151,8 +209,49 @@ impl DiscordPort for GatewayPort {
         self.owner.as_ref().map(|scope| &scope.pool)
     }
 
+    fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {
+        adk_runtime::services::provider_auth_profile::codex_profile_for_sessions
+    }
+
+    fn codex_subscription_check(&self) -> fn(&str) -> bool {
+        adk_runtime::services::provider_auth_profile::queries::codex_subscription_profile
+    }
+
     fn bot_id(&self) -> u64 {
         self.bot_id
+    }
+
+    fn edit_tool_card(
+        &self,
+        channel: u64,
+        message: u64,
+        content: String,
+        original: String,
+        origin: Option<
+            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
+        >,
+    ) -> impl Future<Output = PostOutcome> + Send + 'static {
+        let http = Arc::clone(&self.http);
+        let request = async move {
+            let edit = serenity::EditMessage::new()
+                .content(content)
+                .allowed_mentions(serenity::CreateAllowedMentions::new());
+            match crate::services::discord::http::dispatch_channel_edit(
+                &http,
+                ChannelId::new(channel),
+                MessageId::new(message),
+                edit,
+            )
+            .await
+            {
+                Ok(message) => PostOutcome::Created(seen(message)),
+                Err(error) => refusal(http_status(&error)).map_or_else(
+                    || PostOutcome::Uncertain(error.to_string()),
+                    PostOutcome::Refused,
+                ),
+            }
+        };
+        owner_guarded(self.owner.clone(), channel, original, origin, request)
     }
 
     fn post(
@@ -162,9 +261,13 @@ impl DiscordPort for GatewayPort {
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let http = Arc::clone(&self.http);
         let agy = self.agy_correlation.clone();
+        let nonce = self.nonce.clone();
         let (bot_id, reply_to) = (self.bot_id, self.reply_to);
+        let source = self.preview_source;
+        let (client, base) = (self.wire_client(), self.wire_base());
+        let deadline = agy.is_none().then(|| Instant::now() + UNSENT_LIMIT);
         async move {
-            let message = serenity::CreateMessage::new()
+            let message = crate::services::discord::http::text_message(source)
                 .content(content)
                 .allowed_mentions(
                     crate::services::message_outbox::mentions::relay_allowed_mentions(),
@@ -177,16 +280,47 @@ impl DiscordPort for GatewayPort {
                 ),
                 None => message,
             };
-            let message = match &agy {
-                Some(correlation) => correlation.attach(message),
-                None => message,
+            let message = match (&agy, nonce) {
+                (Some(correlation), _) => correlation.attach(message),
+                (_, Some(nonce)) => message
+                    .nonce(serenity::Nonce::String(nonce))
+                    .enforce_nonce(true),
+                _ => message,
             };
-            match crate::services::legacy_body_census::request_context::census_scope(
-                None,
-                ChannelId::new(channel).send_message(&*http, message),
-            )
-            .await
-            {
+            let body = match serde_json::to_vec(&message) {
+                Ok(body) => body,
+                Err(error) => return PostOutcome::Uncertain(error.to_string()),
+            };
+            let client = match client {
+                Ok(client) => client,
+                Err(error) => return PostOutcome::NotSent(error, None),
+            };
+            let guard = AttemptGuard::until(deadline);
+            let sent = create_message(
+                (&http, &client, base.as_deref()),
+                ChannelId::new(channel),
+                body,
+                &guard,
+                deadline,
+            );
+            let response = match sent.await {
+                Ok(response) => response,
+                Err(WireOutcome::Throttled(retry_at)) if agy.is_none() => {
+                    return PostOutcome::NotSent("only 429 answers".into(), retry_at);
+                }
+                Err(WireOutcome::Unsent(reason)) if agy.is_none() => {
+                    return PostOutcome::NotSent(reason, None);
+                }
+                Err(outcome) => return PostOutcome::Uncertain(format!("{outcome:?}")),
+            };
+            let status = response.status();
+            if !status.is_success() {
+                return refusal(Some(status.as_u16())).map_or_else(
+                    || PostOutcome::Uncertain(format!("HTTP {status}")),
+                    PostOutcome::Refused,
+                );
+            }
+            match response.json::<serenity::Message>().await {
                 Ok(message)
                     if agy.as_ref().is_some_and(|correlation| {
                         !correlation.matches(&message, channel, bot_id)
@@ -196,18 +330,8 @@ impl DiscordPort for GatewayPort {
                         "agy Discord response lacks exact receipt evidence".into(),
                     )
                 }
-                Ok(message) => {
-                    crate::services::legacy_body_census::transport::record_o_created(
-                        channel,
-                        message.id.get(),
-                        None,
-                    );
-                    PostOutcome::Created(seen(message))
-                }
-                Err(error) => refusal(http_status(&error)).map_or_else(
-                    || PostOutcome::Uncertain(error.to_string()),
-                    PostOutcome::Refused,
-                ),
+                Ok(message) => PostOutcome::Created(seen(message)),
+                Err(error) => PostOutcome::Uncertain(error.to_string()),
             }
         }
     }
@@ -232,30 +356,17 @@ impl DiscordPort for GatewayPort {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         reply_to: Option<u64>,
+        nonce: Option<String>,
+        body: bool,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         // A copy carries the reply, so `post` stays the sole request and Created response.
         let port = Self {
             reply_to,
+            nonce,
+            preview_source: body.then(|| ChannelId::new(channel)),
             ..self.clone()
         };
         async move { port.post_origin(channel, content, origin).await }
-    }
-
-    fn mark_joined(&self, channel: u64, message: u64) -> impl Future<Output = ()> + Send + 'static {
-        let http = Arc::clone(&self.http);
-        async move {
-            let (channel_id, message_id) = (ChannelId::new(channel), MessageId::new(message));
-            let added = super::super::reaction_lifecycle::try_add_reaction_raw_detailed(
-                &http,
-                channel_id,
-                message_id,
-                '➕',
-                "tui_o_joined",
-            );
-            if let Err(error) = added.await {
-                tracing::warn!(channel, message, %error, "[tui_o] joined mark not added");
-            }
-        }
     }
 
     fn post_unit_attachment(
@@ -297,7 +408,7 @@ impl DiscordPort for GatewayPort {
             let page = GetMessages::new()
                 .after(MessageId::new(after.max(1)))
                 .limit(limit);
-            let messages = ChannelId::new(channel).messages(&*http, page).await;
+            let messages = admitted(ChannelId::new(channel).messages(&*http, page)).await;
             Ok(messages
                 .map_err(|error| error.to_string())?
                 .into_iter()
@@ -316,7 +427,7 @@ impl DiscordPort for GatewayPort {
             let Some(id) = std::num::NonZeroU64::new(id) else {
                 return Ok(None);
             };
-            match http.get_message(ChannelId::new(channel), id.into()).await {
+            match admitted(http.get_message(ChannelId::new(channel), id.into())).await {
                 Ok(message) => Ok(Some(seen(message))),
                 Err(error) if http_status(&error) == Some(404) => Ok(None),
                 Err(error) => Err(error.to_string()),
@@ -325,7 +436,6 @@ impl DiscordPort for GatewayPort {
     }
 }
 
-/// The per-channel delivery lease cells Legacy's watcher and sink contend on.
 pub struct ChannelLeases {
     cell_for: Box<dyn Fn(ChannelId) -> Arc<DeliveryLeaseCell> + Send + Sync>,
 }
@@ -341,45 +451,108 @@ impl ChannelLeases {
 /// Releases the lease when the piece's result is recorded or the writer gives up on it.
 pub struct OLeaseHold {
     cell: Arc<DeliveryLeaseCell>,
-    key: DeliveryLeaseKey,
-    serial: u64,
+    token: LeaseToken,
 }
 
 impl Drop for OLeaseHold {
     fn drop(&mut self) {
-        let (holder, serial) = (
-            LeaseHolder::OWriter {
-                serial: self.serial,
-            },
-            self.serial,
-        );
-        self.cell
-            .release(holder, self.key.clone(), serial, serial + 1);
+        self.cell.release(self.token);
     }
 }
 
 impl DeliveryLease for ChannelLeases {
     type Held = OLeaseHold;
 
-    fn try_acquire(&self, channel: u64, serial: u64) -> Option<OLeaseHold> {
-        let channel_id = ChannelId::new(channel);
-        let cell = (self.cell_for)(channel_id);
-        let key = DeliveryLeaseKey::new(channel_id, 0, 0, Some("o_writer"), Some(serial));
-        let deadline = lease_now_ms().saturating_add(O_LEASE_DEADLINE_MS);
-        let holder = LeaseHolder::OWriter { serial };
-        let won = cell.try_acquire(key.clone(), holder, serial, serial + 1, deadline);
-        won.then(|| OLeaseHold { cell, key, serial })
-    }
-
-    fn writer_unavailable(&self, channel: u64) {
-        use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
-        admission::revoke_channel(channel, "o_unavailable");
+    fn try_acquire(&self, channel: u64, _serial: u64) -> Option<OLeaseHold> {
+        let cell = (self.cell_for)(ChannelId::new(channel));
+        let token = cell.acquire(O_LEASE_TTL)?;
+        Some(OLeaseHold { cell, token })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn link_previews_are_enabled_only_for_writer_bodies_including_agy() {
+        use crate::services::discord::krx_tui_o_test_host::repost_io::{Mock, reply};
+        use crate::services::tui_o::writer::agy_delivery::{
+            LiveTransport, Piece, Post, Transport, hash,
+        };
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+        use std::num::NonZeroU64;
+
+        let live = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        let channel = 91427102;
+        let content = "https://example.org/";
+        let mut config = crate::config::Config::default();
+        let agent = serde_yaml::from_str(&format!(
+            "id: previews\nname: Previews\nlink_previews: true\nchannels:\n  agy: '{channel}'"
+        ))
+        .unwrap();
+        config.agents.push(agent);
+        crate::config_live_reload::install(config);
+
+        let mock = Mock::start(
+            (0..5)
+                .map(|_| {
+                    reply(
+                        "400 Bad Request",
+                        &[],
+                        r#"{"code":50035,"message":"fixture refusal"}"#,
+                    )
+                })
+                .collect(),
+        )
+        .await;
+        let http = serenity::HttpBuilder::new("fixture-token")
+            .proxy(mock.base.clone())
+            .ratelimiter_disabled(true)
+            .build();
+        let port = GatewayPort::new(Arc::new(http), 42);
+
+        for body in [true, false] {
+            let outcome = await_within(
+                port.post_origin_reply(channel, content.into(), None, None, None, body),
+                WAIT_CAP,
+            )
+            .await;
+            assert!(matches!(outcome, PostOutcome::Refused(400)));
+        }
+
+        let piece = |source| Piece {
+            source,
+            payload: content.into(),
+            payload_hash: hash(content),
+            nonce: "agy:preview-test".into(),
+            output_origin: None,
+        };
+        let card = piece(0..0);
+        for p in [piece(0..content.len()), piece(0..0)] {
+            let outcome = await_within(Transport::post(&port, channel, &p), WAIT_CAP).await;
+            assert!(matches!(outcome, Post::NotSent(_)));
+        }
+        let outcome = await_within(
+            port.edit_activity(channel, NonZeroU64::MIN, &card, &card),
+            WAIT_CAP,
+        )
+        .await;
+        assert!(matches!(outcome, Post::NotSent(_)));
+        let flags: Vec<_> = mock
+            .requests()
+            .iter()
+            .map(|(_, body)| {
+                let payload: serde_json::Value = serde_json::from_slice(body).unwrap();
+                payload["flags"].as_u64().unwrap()
+            })
+            .collect();
+        assert_eq!(flags, [0, 4, 0, 4, 4]);
+        drop(live);
+    }
 
     #[tokio::test]
     async fn tool_image_post_attachment_429_sends_one_request() {
@@ -419,6 +592,7 @@ mod tests {
         assert_eq!(path, &format!("/api/v10/channels/{CHANNEL}/messages"));
         for expected in [
             b"payload_json".as_slice(),
+            br#""flags":4"#,
             b"caption",
             b"files[0]",
             b"sample.png",
@@ -433,107 +607,30 @@ mod tests {
     }
 
     #[test]
-    fn o_holds_the_same_cell_legacy_contends_on_and_releases_it_after_each_piece() {
-        let channel = ChannelId::new(7);
-        let cell = Arc::new(DeliveryLeaseCell::new(channel));
+    fn one_piece_holds_the_channel_lease_until_its_hold_drops() {
+        let cell = Arc::new(DeliveryLeaseCell::default());
         let shared_cell = Arc::clone(&cell);
         let leases = ChannelLeases {
             cell_for: Box::new(move |_| Arc::clone(&shared_cell)),
         };
-        let watcher = LeaseHolder::Watcher { instance_id: 1 };
-        let legacy_key = DeliveryLeaseKey::new(channel, 1, 99, None, None);
         let held = leases.try_acquire(7, 3).expect("the cell starts unleased");
-        assert!(
-            leases.try_acquire(7, 4).is_none(),
-            "a second O piece shares the one lease"
-        );
-        assert!(
-            !cell.try_acquire(legacy_key.clone(), watcher, 0, 10, u64::MAX),
-            "Legacy got in while O held it"
-        );
+        assert!(cell.is_held() && leases.try_acquire(7, 4).is_none());
         drop(held);
-        assert!(cell.try_acquire(legacy_key, watcher, 0, 10, u64::MAX));
-        assert!(
-            leases.try_acquire(7, 5).is_none(),
-            "O got in while Legacy held it"
-        );
+        assert!(!cell.is_held() && leases.try_acquire(7, 5).is_some());
     }
+}
 
-    /// Posts to Discord. Run only on an approved test channel, with `ADK_O_ROUND_TRIP_TOKEN`
-    /// (that bot's token) and `ADK_O_ROUND_TRIP_CHANNEL` set.
-    #[tokio::test]
-    #[ignore = "posts to Discord; run only against an approved test channel"]
-    async fn round_trip_on_an_approved_test_channel() {
-        use crate::services::tui_o::writer::round_trip::{RoundTrip, round_trip};
-        let token = std::env::var("ADK_O_ROUND_TRIP_TOKEN").expect("ADK_O_ROUND_TRIP_TOKEN");
-        let channel = std::env::var("ADK_O_ROUND_TRIP_CHANNEL").expect("ADK_O_ROUND_TRIP_CHANNEL");
-        let channel: u64 = channel.parse().expect("a channel id");
-        let http = Arc::new(serenity::Http::new(&token));
-        let bot_id = http.get_current_user().await.expect("bot user").id.get();
-        let trips = round_trip(&GatewayPort::new(http, bot_id), channel).await;
-        for trip in &trips {
-            let (case, posted, matched) = (&trip.case, trip.posted, trip.matched());
-            eprintln!(
-                "{case}: posted={posted:?} matched={matched} error={:?}",
-                trip.error
-            );
-        }
-        assert!(trips.iter().all(RoundTrip::matched));
-    }
-
-    /// A writer stopped for good leaves the channel's issued episode records refusing admission.
+#[cfg(test)]
+mod relay_state_contract_refs {
     #[test]
-    fn a_writer_reported_unavailable_revokes_its_channels_episode_records() {
-        use crate::services::provider::CancelToken;
-        use crate::services::tui_o::shadow::SourceId;
-        use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
-        use crate::services::tui_prompt_dedupe::codex_verified::provenance::dormant::OwedOrigin;
-        use crate::services::tui_prompt_dedupe::codex_verified::provenance::{
-            CodexEpisodeSpan, ExecutionProofRef, TurnEpisodeRef,
-        };
-        let channel = 584_631;
-        let source = SourceId {
-            session_id: "native".into(),
-            path: "/native".into(),
-            dev: 1,
-            ino: 2,
-        };
-        let execution = ExecutionProofRef {
-            owner_runtime_root: "/runtime".into(),
-            tmux_session: "pane".into(),
-            execution_nonce: "execution".into(),
-            proof_seq: 3,
-            source,
-        };
-        let episode = TurnEpisodeRef {
-            channel_id: channel,
-            user_message_id: 10,
-            request_owner_id: 8,
-            turn_nonce: "turn".into(),
-            native_turn_id: "n1".into(),
-        };
-        let token =
-            std::sync::Arc::new(CancelToken::from_persisted_turn_nonce(Some("turn".into())));
-        let record =
-            admission::issue_for_tests(execution.clone(), episode.clone(), &token).unwrap();
-        let span = CodexEpisodeSpan {
-            execution,
-            episode,
-            delivery_channel_id: channel,
-            offset_authority_channel_id: channel,
-            generation_mtime_ns: 1,
-            start: 0,
-            end: Some(9),
-        };
-        let origin = OwedOrigin { span, range: 0..4 };
-        admission::set_ready_for_tests(channel, true);
-        assert_eq!(record.admit_for_test(&origin, || ()), Ok(()));
-        let leases = ChannelLeases {
-            cell_for: Box::new(move |_| Arc::new(DeliveryLeaseCell::new(ChannelId::new(channel)))),
-        };
-        leases.writer_unavailable(channel);
-        assert_eq!(record.admit_for_test(&origin, || ()), Err("o_unavailable"));
-        admission::set_ready_for_tests(channel, false);
-        admission::forget_channel_for_tests(channel);
+    fn contract_symbols_exist() {
+        let _ = super::ChannelLeases::from_shared;
+        let _ = crate::services::tui_o::cutover::owns_output;
+        let _ = crate::services::tui_o::cutover::cleanup_reach;
+        let _ = crate::services::tui_o::writer::PostOutcome::Created;
+        let _ = crate::services::tui_o::writer::PostOutcome::Refused;
+        let _ = crate::services::tui_o::writer::PostOutcome::Withheld;
+        let _ = crate::services::tui_o::writer::PostOutcome::NotSent;
+        let _ = crate::services::tui_o::writer::PostOutcome::Uncertain;
     }
 }

@@ -705,7 +705,7 @@ else
 fi
 
 # --- wiring: the self-test that carries these guards must run on CI --------
-if grep -q 'scripts/ci/infra-failure-rerun.sh --self-test' "$ROOT_DIR/scripts/ci-script-checks.sh"; then
+if grep -q 'scripts/ci/infra-failure-rerun.sh --self-test' "$ROOT_DIR"/scripts/ci/checks.d/*.sh; then
   pass "classifier self-test is wired into scripts/ci-script-checks.sh"
 else
   fail "classifier self-test is wired into scripts/ci-script-checks.sh"

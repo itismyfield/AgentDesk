@@ -101,9 +101,10 @@ fn run_plans(after: After, plans: &[&[TuiInputAction]]) -> (InputRun, Vec<Value>
     let socket = (Duration::from_millis(900), Duration::from_secs(2));
     let transport = transport_with(&rig.server, peers, socket.0, socket.1);
     let registry = HerdrRegistry::with_transport(endpoint(&rig.server), transport);
-    let _registry = herdr_registry::force_for_test(registry.with_reads((off_where_dialled, os)));
+    let _registry =
+        herdr_registry::force_for_test(registry.with_reads((Ok(admitted_witness(&rig)), os)));
     let stored = stored(&rig.server, HostedState::Bound);
-    let target = InputTarget::from_hosted_target_for_test(&resolved(PANE), &stored);
+    let target = InputTarget::from_record_for_test(&stored);
     let other = herdr(&target).clone();
     let _watch = watch_actions(other.clone(), move |action| {
         if let TuiInputAction::PasteBuffer(_) = action {
@@ -179,7 +180,10 @@ fn enter_readmit_forbidden_gap_witness_change_or_late_judgment_sends_no_enter() 
             after(0, Some(herdr_env), SERVER),
             Why::PaneUnverified { transient: false },
         ),
-        (after(1, None, 8), Why::ServerChanged),
+        (
+            after(1, None, 8),
+            Why::PolicyUnverified(Unverified::Identity),
+        ),
         (late, Why::PaneUnverified { transient: true }),
     ];
     for (after, why) in cases {
@@ -195,7 +199,7 @@ fn enter_readmit_forbidden_gap_witness_change_or_late_judgment_sends_no_enter() 
 fn enter_readmit_stands_only_on_its_own_plans_latest_write() {
     let other = After {
         other_write: true,
-        ..after(1, None, 8)
+        ..after(1, None, SERVER)
     };
     let (run, sends, _) = paste_then_enter(other);
     let escape = json!({"pane_id": PANE, "keys": ["esc"]});

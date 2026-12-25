@@ -18,22 +18,27 @@ use tokio::time::Instant;
 /// Busy types at once, refreshes at each deadline, and stops when the channel reads idle.
 #[tokio::test(start_paused = true)]
 async fn busy_types_at_once_then_at_refresh_interval_and_idle_stops_it() {
-    let channel = 6_200_001;
-    let _confirmed = TestConfirmation::new(channel);
-    let fake = Fake::new(&[channel], BUSY);
-    let run = supervise(&fake);
-    wait(TYPING_EVERY.as_secs() * 4 + 1).await;
-    let expected = (0..=4)
-        .map(|n| TYPING_EVERY.as_secs() * n)
-        .collect::<Vec<_>>();
-    assert_eq!(fake.typed_secs(channel), expected);
-    fake.set(channel, IDLE);
-    wait(TICK.as_secs()).await;
-    assert_eq!(status(channel).unwrap()["activity"], "idle");
-    wait(40).await;
-    run.abort();
-    assert_eq!(fake.typed_secs(channel), expected);
-    assert_eq!(typing_counts(channel), (5, 0));
+    let interval = TYPING_EVERY.as_secs();
+    for (channel, has_token, refreshes, after_idle) in [
+        (6_200_001, false, 4, 40),
+        (6_200_003, true, 2, interval * 5),
+    ] {
+        let _confirmed = TestConfirmation::new(channel);
+        let fake = Fake::new(&[channel], BUSY);
+        fake.token.store(has_token, Ordering::SeqCst);
+        let run = supervise(&fake);
+        wait(interval * refreshes + 1).await;
+        let expected = (0..=refreshes).map(|n| interval * n).collect::<Vec<_>>();
+        assert_eq!(fake.typed_secs(channel), expected);
+        fake.set(channel, IDLE);
+        wait(TICK.as_secs()).await;
+        assert_eq!(status(channel).unwrap()["activity"], "idle");
+        wait(after_idle).await;
+        run.abort();
+        assert_eq!(fake.typed_secs(channel), expected);
+        assert_eq!(typing_counts(channel), (refreshes + 1, 0));
+        assert_eq!(fake.token.load(Ordering::SeqCst), has_token);
+    }
 }
 
 /// A send still in flight when the channel turns idle is aborted: it counts nothing and leaves
@@ -194,10 +199,8 @@ async fn a_new_supervisor_over_an_idle_channel_stays_silent() {
     assert_eq!(typing_counts(channel), (0, 0));
 }
 
-/// An idle channel with a queue and no token is woken at once on the transition and every 30
-/// seconds while the queue stays; a token or an empty queue wakes nothing.
 #[tokio::test(start_paused = true)]
-async fn an_idle_queue_is_woken_on_the_transition_and_every_half_minute() {
+async fn an_idle_queue_is_woken_only_on_the_transition() {
     let channel = 6_200_006;
     let _confirmed = TestConfirmation::new(channel);
     let fake = Fake::new(&[channel], BUSY);
@@ -207,21 +210,19 @@ async fn an_idle_queue_is_woken_on_the_transition_and_every_half_minute() {
     assert_eq!(fake.kick_secs(), Vec::<u64>::new(), "busy holds the queue");
     fake.set(channel, IDLE);
     wait(65).await;
-    assert_eq!(fake.kick_secs(), [12, 42, 72]);
+    assert_eq!(fake.kick_secs(), [12]);
     fake.token.store(true, Ordering::SeqCst);
     wait(40).await;
     fake.token.store(false, Ordering::SeqCst);
     *lock(&fake.head) = None;
     wait(40).await;
     run.abort();
-    assert_eq!(fake.kick_secs(), [12, 42, 72]);
-    assert_eq!(status(channel).unwrap()["kickoffs_total"], 3);
+    assert_eq!(fake.kick_secs(), [12]);
+    assert_eq!(status(channel).unwrap()["kickoffs_total"], 1);
 }
 
-/// A head two wakes did not move is looked into once, named after the Legacy gate only when
-/// that gate blocks, and noticed after two more minutes.
 #[tokio::test(start_paused = true)]
-async fn a_queue_two_wakes_did_not_move_is_held_and_noticed_with_its_cause() {
+async fn an_unchanged_head_is_noticed_without_a_second_wake() {
     for (channel, blocked, words) in [
         (6_200_007, true, "Legacy TUI 판정에 막혀"),
         (6_200_008, false, "확인이 필요합니다"),
@@ -241,6 +242,7 @@ async fn a_queue_two_wakes_did_not_move_is_held_and_noticed_with_its_cause() {
         assert_eq!(status(channel).unwrap()["queue_held"]["reason"], reason);
         wait(125).await;
         run.abort();
+        assert_eq!(fake.kick_secs().len(), 1);
         let notices = fake.notices();
         assert_eq!(notices.len(), 1, "{reason}");
         assert!(notices[0].1.contains(words), "{}", notices[0].1);
@@ -253,15 +255,13 @@ async fn a_queue_two_wakes_did_not_move_is_held_and_noticed_with_its_cause() {
     }
 }
 
-/// A pending marker left on disk alone, with no queue or reservation in memory, is woken from
-/// the real mailbox and store at the idle transition and every 30 seconds after.
 #[tokio::test(start_paused = true)]
-async fn a_marker_left_on_disk_alone_is_woken_at_once_and_every_half_minute() {
-    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+async fn a_marker_left_on_disk_alone_is_woken_on_transition() {
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let channel = 6_200_016;
     let _confirmed = TestConfirmation::new(channel);
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let marker = crate::services::discord::relay_recovery::tests::orphan_token_finish::queued(31);
+    let marker = crate::services::discord::health::test_support::queued(31);
     let save = crate::services::turn_orchestrator::save_channel_pending_dispatch_marker;
     let (provider, id) = (ProviderKind::Claude, ChannelId::new(channel));
     save(&provider, &shared.token_hash, id, &marker, None).unwrap();
@@ -273,7 +273,7 @@ async fn a_marker_left_on_disk_alone_is_woken_at_once_and_every_half_minute() {
     fake.set(channel, IDLE);
     wait(65).await;
     run.abort();
-    assert_eq!(fake.kick_secs(), [12, 42, 72]);
+    assert_eq!(fake.kick_secs(), [12]);
 }
 
 /// A front only an input owner holds is read from that owner: the busy spell and the idle transition
@@ -284,7 +284,7 @@ async fn an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by
     use crate::services::discord::queue_io::input_owner::admission::{
         Admission, AdmissionTicket, admit,
     };
-    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let channel = 6_200_017;
     let _confirmed = TestConfirmation::new(channel);
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -325,7 +325,7 @@ async fn an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by
 #[tokio::test(start_paused = true)]
 async fn an_owned_front_joins_consecutive_self_started_turns_at_each_busy_spell() {
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
-    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let channel = 6_200_019;
     let _confirmed = TestConfirmation::new(channel);
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -362,10 +362,10 @@ async fn an_owned_front_joins_consecutive_self_started_turns_at_each_busy_spell(
 #[tokio::test(flavor = "current_thread")]
 async fn the_live_presence_read_never_mints_a_mailbox_for_an_absent_channel() {
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
-    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let (bare, marked, owned) = (6_200_031_u64, 6_200_032_u64, 6_200_033_u64);
-    let marker = crate::services::discord::relay_recovery::tests::orphan_token_finish::queued(41);
+    let marker = crate::services::discord::health::test_support::queued(41);
     let save = crate::services::turn_orchestrator::save_channel_pending_dispatch_marker;
     let provider = ProviderKind::Claude;
     save(
@@ -412,7 +412,7 @@ async fn the_live_presence_read_never_mints_a_mailbox_for_an_absent_channel() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_live_owner_wake_hands_the_queued_front_to_the_owner_drive() {
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
-    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let channel = ChannelId::new(6_200_018);
     let shared = crate::services::discord::make_shared_data_for_tests();
     let mailbox = shared.mailbox(channel);

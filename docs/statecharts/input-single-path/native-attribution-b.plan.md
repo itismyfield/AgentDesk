@@ -1,4 +1,6 @@
 # B 활성화 범위 재산정
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick.rs src/services/discord/turn_finalizer/completion_admission.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/finalize_context.rs -->
 
 기준 A `6acfb9f6d88ff1a4304a0d8bcbb5ff1d3ab5d619`, P2 첫 커밋 `9e0459bbdfdc12f6e1fe5320ec08698785cabe20`.
 P2 두 건만 구현·검증했고 운영 ticket/result producer와 native 완료 actor는 아직 활성화하지 않았다.
@@ -9,7 +11,7 @@ P2 두 건만 구현·검증했고 운영 ticket/result producer와 native 완�
 | A 리뷰 | 구현 | 실행 증거 |
 |---|---|---|
 | 손상 v3 fail-open | `history/v2/native.rs::boot_records`는 migration decode 오류를 그대로 반환한다. 완전히 해석된 V1/V2만 예외이며 native ticket을 담은 v2는 거절한다. | 공백/줄바꿈/필드 순서가 다른 손상3종에서 기존 코드 RED. 수정 뒤 incomplete1·row 유지·동일 guard 재시도. fail_open 뮤턴트 RED |
-| custody 전체 보존 | `inflight/removal/native_input_tests.rs`가 reap 전에 raw registration으로 예상 namespace/settlement/registration을 만들고 custody 전체와 비교한다. pending/Executed 두 경우에 warned 및 추가 proof도 넣었다. | 정상 copy GREEN. custody outcome 또는 proof 삭제 뮤턴트 각각 RED |
+| custody 전체 보존 | [native_input_tests (묶음 A 기록)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/inflight/removal/native_input_tests.rs)가 reap 전에 raw registration으로 예상 namespace/settlement/registration을 만들고 custody 전체와 비교한다. pending/Executed 두 경우에 warned 및 추가 proof도 넣었다. | 정상 copy GREEN. custody outcome 또는 proof 삭제 뮤턴트 각각 RED |
 
 임시 뮤턴트 분기는 커밋하지 않았다. 기존 결과 CAS·cleanup 권한·source 복원 계약을 바꾸지 않는다.
 

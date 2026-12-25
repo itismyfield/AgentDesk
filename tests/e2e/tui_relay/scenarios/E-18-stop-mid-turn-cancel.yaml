@@ -3,8 +3,7 @@ title: cancel_turn 중단 후 late marker 미전송 보장
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-# Herdr: HTTP force=false: HostOwned follow-up (not P10-3); text !stop: P10-3; durable hold and legacy idle checks are not_applicable.
-cells: [claude-pipe, claude-tui, codex-pipe, codex-tui, claude-herdr, codex-herdr]
+cells: [claude-herdr, codex-herdr]
 herdr_text_stop: true  # Separate mid-turn !stop subcase; never an HTTP substitute.
 isolation: required
 feature_coverage:
@@ -19,13 +18,13 @@ acceptance_criteria:
   - Observe [E2E:E18:OK] in the current turn's durable provider hold state.
   - Execute cancel_turn while the turn is still active.
   - Assert [E2E:E18:LATE] is absent from relay output after cancellation.
-  - Assert health counters drain to global_active=0 and global_finalizing=0.
+  - Assert the resolved cell mailbox is idle.
 notes: |
   #2937 coverage. This remains destructive-gated and tests the relay-backed
   pipe/TUI turn lifecycle. The send_provider_hold_prompt fixture asks the
   provider to emit the early marker, block in a shell sleep, and emit the late
   marker only if cancellation fails to stop the turn. The driver waits on the
-  durable inflight row, not the Discord relay surface, because TUI relays can
+  provider's own transcript, not the Discord relay surface, because TUI relays can
   batch pre-tool and post-tool assistant text into one terminal replacement.
   Since cancel happens as soon as the durable hold witness appears, relay
   surface delivery of the OK marker is intentionally not required.
@@ -46,10 +45,6 @@ steps:
   - assert_health:
       timeout_s: 45
       poll_interval_s: 2
-      forbid_degraded_reasons:
-        - global_active_counter_out_of_bounds
-      global_active_max: 0
-      global_finalizing_max: 0
 assertions:
   - raw_message_count_between_markers:
       min: 0

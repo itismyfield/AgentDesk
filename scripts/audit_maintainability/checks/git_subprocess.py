@@ -18,7 +18,6 @@ ALLOWED_PARENTS = (
     "src/services/git.rs",
     "src/services/git_runner.rs",
 )
-
 PATTERN = re.compile(
     r"Command::new\(\s*\"git\"\s*\)"
     r"|\.new\(\s*\"git\"\s*\)\s*\.\s*args",
@@ -31,11 +30,12 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
     findings: list[Finding] = []
     for path in production_rust_files():
         rel = rel_posix(path)
-        if any(rel.startswith(parent) for parent in ALLOWED_PARENTS):
+        if rel.startswith(ALLOWED_PARENTS) or rel in allowlist:
             continue
-        if rel in allowlist:
+        raw = read_text(path)
+        if "git" not in raw and "/*" not in raw:
             continue
-        text = strip_rust_comments(read_text(path))
+        text = strip_rust_comments(raw)
         for match in PATTERN.finditer(text):
             line = line_of(text, match.start())
             if is_allowlisted(allowlist, rel, line):

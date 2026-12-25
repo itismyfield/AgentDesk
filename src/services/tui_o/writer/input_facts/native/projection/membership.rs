@@ -2,7 +2,7 @@
 //! ticket-to-run membership so reply anchors bind exactly where receipts and evidence do.
 
 use super::*;
-use crate::services::tui_o::writer::reply_anchor::{RunAnchor, anchor_of};
+use crate::services::tui_o::writer::reply_anchor::{PieceOwner, RunAnchor, anchor_of};
 
 impl Projection {
     /// Every run so far with its opener and joined anchors, as the reduction's uniqueness rules
@@ -25,6 +25,7 @@ impl Projection {
             .filter_map(|f| f.receipt.as_ref())
             .collect();
         let mut members: Vec<(String, Ticket, Option<u64>)> = Vec::new();
+        let mut ticketed = std::collections::HashSet::new();
         // A membership without a row id is evidence only when its record is the absorption.
         let absorptions: std::collections::HashSet<(u64, u64)> = self
             .facts
@@ -33,12 +34,13 @@ impl Projection {
             .map(|f| f.range)
             .collect();
         let absorbed = |range: (u64, u64)| absorptions.contains(&range);
-        reduce(
+        let mut analysis = reduce(
             &self.binding,
             (&self.facts, None),
             &scoped,
             self.through,
             Some(&mut |registration, range, row| {
+                ticketed.insert(range.0);
                 let known = members.iter().any(|(namespace, ticket, _)| {
                     *namespace == registration.namespace && *ticket == registration.ticket
                 });
@@ -59,11 +61,101 @@ impl Projection {
         for edge in self.facts.iter().flat_map(|fact| &fact.boundaries) {
             match edge {
                 Edge::Opened { range, .. } => runs.push(RunAnchor::opened(range.0)),
+                Edge::Closed {
+                    partial_refusal: Some(_),
+                    ..
+                } => {}
                 Edge::Closed { range, .. } => {
                     if let Some(run) = runs.last_mut().filter(|run| run.end.is_none()) {
                         run.end = Some(range.1);
                     }
                 }
+            }
+        }
+        let known: std::collections::HashSet<&String> =
+            registrations.iter().flat_map(|r| &r.receipts).collect();
+        for fact in &self.facts {
+            let at = fact.range.0;
+            let ours =
+                ticketed.contains(&at) || fact.row.as_ref().is_some_and(|row| known.contains(row));
+            let next = runs.partition_point(|run| run.start <= at);
+            let inside = next > 0 && runs[next - 1].end.is_none_or(|end| at < end);
+            let Some(run) = runs.get_mut(next - usize::from(inside)) else {
+                continue;
+            };
+            let covered = matches!(fact.event, Some(Event::Human(_)))
+                && matches!(run.pieces.last(), Some((_, PieceOwner::Registered)));
+            if ours || (fact.typed && inside && run.start < at && !covered) {
+                run.pieces.push((
+                    at.max(run.start),
+                    if ours {
+                        PieceOwner::Registered
+                    } else {
+                        PieceOwner::Direct
+                    },
+                ));
+            }
+        }
+        if self.binding.provider == ShadowProvider::Codex {
+            analysis = self.rollout.analyze(&self.binding, &scoped, self.through);
+        }
+        let mut executed = analysis.evidence;
+        executed.retain(|e| {
+            e.disposition.ran()
+                && e.membership_row.as_ref().is_some_and(|row| {
+                    scoped.iter().any(|r| {
+                        r.namespace == e.namespace
+                            && r.ticket == e.ticket
+                            && r.receipts.contains(row)
+                    })
+                })
+        });
+        for e in &executed {
+            let (Some(run), Some((start, _)), Some(row)) =
+                (&e.run, e.membership_range, &e.membership_row)
+            else {
+                continue;
+            };
+            if self.binding.provider == ShadowProvider::Codex {
+                if runs.last().is_none_or(|r| r.start != run.start) {
+                    runs.push(RunAnchor {
+                        start: run.start,
+                        end: Some(e.range.1),
+                        ..Default::default()
+                    });
+                }
+                if let Some(anchor) = runs.last_mut() {
+                    anchor.pieces.push((start, PieceOwner::Registered));
+                }
+            }
+            let Some(message) = e.ticket.key.primary().filter(|id| {
+                crate::services::tui_input::input_key::is_real_discord_message_id_value(*id)
+            }) else {
+                continue;
+            };
+            if executed.iter().any(|p| {
+                p.run == e.run
+                    && p.closer_range == e.closer_range
+                    && p.namespace == e.namespace
+                    && p.ticket.key.same_target(&e.ticket.key)
+                    && p.ticket.owning_episode.is_some()
+                    && p.range.0 <= e.range.0
+            }) {
+                continue;
+            }
+            if let Some(anchor) = runs.iter_mut().find(|r| r.start == run.start)
+                && let Some(piece) = anchor
+                    .pieces
+                    .iter_mut()
+                    .rev()
+                    .find(|p| p.0 == start.max(run.start))
+            {
+                piece.1 = PieceOwner::Discord(
+                    message,
+                    row.clone(),
+                    e.ticket.key.nonce().unwrap_or_default().to_owned(),
+                    start,
+                );
             }
         }
         let mut placed: Vec<(usize, bool, u64, u64)> = Vec::new();

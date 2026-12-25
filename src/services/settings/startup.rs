@@ -1,7 +1,6 @@
-//! Leader-owned startup configuration synchronization, separate from schema migration.
-//! Runners validate the shared baseline without applying local configuration.
-
-use super::{KvSeedAction, RETIRED_CONFIG_KEY_PREFIXES, config_default_seed_actions};
+use super::{
+    KvSeedAction, RETIRED_CONFIG_KEY_PREFIXES, RETIRED_CONFIG_KEYS, config_default_seed_actions,
+};
 use crate::config::{ClusterRole, Config};
 use crate::db::postgres::shared_config::{
     delete_kv_meta, delete_kv_meta_prefix, put_kv_meta_if_absent, shared_config_initialized,
@@ -12,7 +11,6 @@ use sqlx::PgPool;
 use std::collections::BTreeSet;
 
 pub(crate) async fn startup_reseed(pool: &PgPool, config: &Config) -> Result<(), String> {
-    // Startup precedes leader election; runner-local values cannot seed shared configuration.
     if !shared_config_sync_enabled(config) {
         if !shared_config_initialized(pool).await? {
             return Err(
@@ -30,6 +28,7 @@ pub(crate) async fn startup_reseed(pool: &PgPool, config: &Config) -> Result<(),
     }
 
     apply_kv_seed_actions(pool, &config_default_seed_actions(config)).await?;
+    delete_kv_meta(pool, RETIRED_CONFIG_KEYS).await?;
     for prefix in RETIRED_CONFIG_KEY_PREFIXES {
         delete_kv_meta_prefix(pool, prefix).await?;
     }
@@ -66,7 +65,6 @@ pub async fn startup_reseed_with_warmup_pool(
     Ok(())
 }
 
-/// Single-node and hub configurations own shared reseeding, including pre-seed config audit.
 pub fn shared_config_sync_enabled(config: &Config) -> bool {
     !config.cluster.enabled || config.cluster.role == ClusterRole::Hub
 }
@@ -78,7 +76,7 @@ async fn apply_kv_seed_actions(pool: &PgPool, actions: &[KvSeedAction]) -> Resul
             KvSeedAction::PutIfAbsent { key, value } => {
                 put_kv_meta_if_absent(pool, key, value).await?;
             }
-            KvSeedAction::Delete { key } => delete_kv_meta(pool, key).await?,
+            KvSeedAction::Delete { key } => delete_kv_meta(pool, &[key]).await?,
         }
     }
     Ok(())

@@ -29,7 +29,7 @@ class MatrixConfig(unittest.TestCase):
                 path.write_text(json.dumps({"id": thread, "kind": "thread", "parent_channel_id": "100",
                                             "name": f"leg-7--{thread}", "created": created}))
                 paths.extend(["--receipt", str(path)])
-            args = ["run_tui_relay.py", "cell-release", "--cell", "codex-tui", "--run-id", "leg-7",
+            args = ["run_tui_relay.py", "cell-release", "--cell", "codex-herdr", "--run-id", "leg-7",
                     "--parent-channel-id", "100", "--event-writer", "/fixture/ev.sh", *paths]
             routine = Path(tmp) / "routine.json"
             routine.write_text(json.dumps({"routine": {"id": "routine-7", "name": "leg-7--probe",
@@ -41,7 +41,7 @@ class MatrixConfig(unittest.TestCase):
             args.extend(["--routine-receipt", str(routine), str(runs)])
             archives = [["agentdesk", "discord", "thread-archive", thread, "--expect-parent", "100", "--json"]
                         for thread in ("301", "302", "303")]
-            emit = ["bash", "/fixture/ev.sh", "CELL_RELEASE codex-tui leg-7"]
+            emit = ["bash", "/fixture/ev.sh", "CELL_RELEASE codex-herdr leg-7"]
 
             def run(command, **kwargs):
                 if command in archives:
@@ -84,46 +84,48 @@ class MatrixConfig(unittest.TestCase):
     def test_load_channel_ids_from_agentdesk_yaml_shape(self):
         yaml = """
 agents:
-  - id: adk-claude-pipe-e2e
-    channels:
-      claude: {id: "111"}
   - id: adk-claude-tui-e2e
     channels:
-      claude: {id: "221"}
-  - id: adk-claude-tui-2-e2e
-    channels:
       claude: {id: "222"}
-  - id: adk-codex-pipe-e2e
-    channels:
-      codex: {id: "444"}
   - id: adk-codex-tui-e2e
     channels:
       codex: {id: "555"}
 """
-        # Ignore obsolete workers that have no supported cell mapping.
-        legacy_extra = """
-  - id: adk-obsolete-worker-e2e
-    channels:
-      claude: {id: "333"}
-"""
-        expected = {"claude-pipe": "111", "claude-tui": "222",
-                    "codex-pipe": "444", "codex-tui": "555"}
+        legacy_extra = "".join(
+            f'  - id: adk-{provider}-{runtime}-e2e\n    channels:\n      {provider}: {{id: "{channel}"}}\n'
+            for provider, runtime, channel in (("claude", "pipe", "111"), ("codex", "pipe", "444"),
+                                                ("claude", "tui-2", "333"))
+        )
+        expected = {"claude-herdr": "222", "codex-herdr": "555"}
         for extra in ("", legacy_extra):
             with self.subTest(legacy_extra=bool(extra)), tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / "agentdesk.yaml"
+                path = Path(tmp) / "fixture.yaml"
                 path.write_text(yaml + extra, encoding="utf-8")
                 self.assertEqual(matrix.load_channel_ids(path), expected)
 
-    def test_default_cells_are_the_four_supported_workers(self):
+    def test_default_cells_are_the_two_supported_workers(self):
         self.assertEqual(
             matrix.parse_cells(",".join(matrix.DEFAULT_CELLS)),
-            ["claude-pipe", "claude-tui", "codex-pipe", "codex-tui"],
+            ["claude-herdr", "codex-herdr"],
         )
 
     def test_parse_cells_rejects_unknown_cell(self):
-        for raw in ("unknown", "claude-pipe,unknown"):
-            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "unknown"):
+        for raw in ("unknown", "claude-herdr,unknown",
+                    "-".join(("claude", "pipe")), "-".join(("codex", "pipe")),
+                    "claude-tui", "codex-tui"):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "unsupported cell"):
                 matrix.parse_cells(raw)
+
+    def test_retired_cells_never_reach_config_resolution_or_launch(self):
+        for provider in ("claude", "codex"):
+            with self.subTest(provider=provider), patch.object(matrix, "parse_args", return_value=Namespace(
+                scenarios=str(ROOT / "tests/e2e/tui_relay/scenarios"), filter=None,
+                cells=f"claude-herdr,{provider}-{'pipe'}", config="unused",
+            )), patch.object(matrix, "load_channel_ids") as resolve, patch.object(matrix, "run_cell") as launch:
+                with self.assertRaisesRegex(ValueError, "unsupported cell"):
+                    matrix.main()
+                resolve.assert_not_called()
+                launch.assert_not_called()
 
     def test_reset_before_each_boolean_flags(self):
         with patch("run_multi_provider_matrix.sys.argv", ["matrix"]):
@@ -149,7 +151,6 @@ agents:
             required_coverage_class="live",
             allow_destructive=False,
             reset_before_each=True,
-            hard_reset_session_each=False,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
             turn_start_timeout_s=5,
         )
@@ -160,14 +161,14 @@ agents:
             out_index = cmd.index("--output") + 1
             report_dir = Path(cmd[out_index])
             report_dir.mkdir(parents=True, exist_ok=True)
-            (report_dir / "report.codex-tui.json").write_text(
+            (report_dir / "report.codex-herdr.json").write_text(
                 """
 {
   "totals": {"pass": 0, "fail": 1, "skipped": 0},
   "agent_mode_totals": {"none": 1, "controlled": 0, "real_live": 0},
   "coverage_class_totals": {"live": 0, "fixture": 1, "unsupported-known-gap": 0},
   "coverage_class_violations": [
-    {"id": "E-25", "cell": "codex-tui", "coverage_class": "fixture"}
+    {"id": "E-25", "cell": "codex-herdr", "coverage_class": "fixture"}
   ],
   "real_provider_contacted": false
 }
@@ -181,7 +182,7 @@ agents:
             side_effect=fake_run,
         ):
             result = matrix.run_cell(
-                cell="codex-tui",
+                cell="codex-herdr",
                 channel_id="555",
                 args=args,
                 output_dir=Path(tmp),
@@ -206,7 +207,7 @@ agents:
                     "unsupported-known-gap": 0,
                 },
                 "coverage_class_violations": [
-                    {"id": "E-24", "cell": "claude-pipe"}
+                    {"id": "E-24", "cell": "claude-herdr"}
                 ],
             },
             {
@@ -251,12 +252,10 @@ def _idle_mailbox(channel_id: str = "42", provider: str = "codex") -> dict:
         "queue_depth": 0,
         "recovery_started": False,
         "active_user_message_id": None,
-        "inflight_state_present": False,
-        "active_dispatch_present": False,
         "relay_stall_state": "healthy",
         "relay_health": {
             "active_turn": "none",
-            "bridge_inflight_present": False,
+            "delivery_active": False,
             "mailbox_has_cancel_token": False,
             "mailbox_active_user_msg_id": None,
             "queue_depth": 0,
@@ -275,19 +274,18 @@ def _busy_mailbox(channel_id: str = "99", provider: str = "claude") -> dict:
             "agent_turn_status": "active",
             "has_cancel_token": True,
             "queue_depth": 1,
-            "active_user_message_id": 1510404747188768880,
-            "inflight_state_present": True,
+            "active_user_message_id": 1513677517250000000,
             "relay_stall_state": "tmux_alive_relay_dead",
         }
     )
     mailbox["relay_health"].update(
         {
             "active_turn": "foreground",
-            "bridge_inflight_present": True,
+            "delivery_active": True,
             "mailbox_has_cancel_token": True,
-            "mailbox_active_user_msg_id": 1510404747188768880,
+            "mailbox_active_user_msg_id": 1513677517250000000,
             "queue_depth": 1,
-            "pending_discord_callback_msg_id": 1510408165194203269,
+            "pending_discord_callback_msg_id": 1514328827587000000,
             "desynced": True,
         }
     )
@@ -303,10 +301,8 @@ class CrossChannelMatrix(unittest.TestCase):
             if scenario.get("id") == "E-11"
         )
         self.channel_ids = {
-            "claude-pipe": "101",
-            "claude-tui": "111",
-            "codex-pipe": "201",
-            "codex-tui": "222",
+            "claude-herdr": "111",
+            "codex-herdr": "222",
         }
 
     def test_loads_e11_as_cross_channel_not_cell_scenario(self):
@@ -317,14 +313,14 @@ class CrossChannelMatrix(unittest.TestCase):
         participants = matrix.resolve_cross_channel_participants(
             self.e11,
             channel_ids=self.channel_ids,
-            selected_cells=["claude-tui", "codex-tui"],
+            selected_cells=["claude-herdr", "codex-herdr"],
         )
 
         self.assertEqual(
             [(p["cell"], p["channel_id"], p["handoff_to_agent"]) for p in participants],
             [
-                ("claude-tui", "111", "adk-claude-tui-2-e2e"),
-                ("codex-tui", "222", "adk-codex-tui-e2e"),
+                ("claude-herdr", "111", "adk-claude-tui-e2e"),
+                ("codex-herdr", "222", "adk-codex-tui-e2e"),
             ],
         )
 
@@ -332,7 +328,7 @@ class CrossChannelMatrix(unittest.TestCase):
         participants = matrix.resolve_cross_channel_participants(
             self.e11,
             channel_ids=self.channel_ids,
-            selected_cells=["claude-tui", "codex-tui"],
+            selected_cells=["claude-herdr", "codex-herdr"],
         )
         detail = {
             "status": "unhealthy",
@@ -374,19 +370,19 @@ class CrossChannelMatrix(unittest.TestCase):
             args=args,
             run_id="run-1",
             channel_ids=self.channel_ids,
-            selected_cells=["claude-tui"],
+            selected_cells=["claude-herdr"],
             pass_index=1,
         )
 
         self.assertEqual(result["status"], "skipped")
         self.assertTrue(result["ok"])
-        self.assertIn("codex-tui", result["reason"])
+        self.assertIn("codex-herdr", result["reason"])
 
     def test_cross_channel_non_leak_aggregates_bidirectional_failures(self):
         participants = matrix.resolve_cross_channel_participants(
             self.e11,
             channel_ids=self.channel_ids,
-            selected_cells=["claude-tui", "codex-tui"],
+            selected_cells=["claude-herdr", "codex-herdr"],
         )
         windows = {}
         for participant in participants:
@@ -412,14 +408,14 @@ class CrossChannelMatrix(unittest.TestCase):
             )
 
         message = str(ctx.exception)
-        self.assertIn("claude-tui:111", message)
-        self.assertIn("codex-tui:222", message)
+        self.assertIn("claude-herdr:111", message)
+        self.assertIn("codex-herdr:222", message)
         failed_by_channel = {
             key: [record for record in records if not record["passed"]]
             for key, records in ctx.exception.records.items()
         }
-        self.assertGreaterEqual(len(failed_by_channel["claude-tui:111"]), 1)
-        self.assertGreaterEqual(len(failed_by_channel["codex-tui:222"]), 1)
+        self.assertGreaterEqual(len(failed_by_channel["claude-herdr:111"]), 1)
+        self.assertGreaterEqual(len(failed_by_channel["codex-herdr:222"]), 1)
 
     def test_cross_channel_dispatch_is_concurrent_and_asserts_non_leak(self):
         class FakeClient:
@@ -513,7 +509,7 @@ class CrossChannelMatrix(unittest.TestCase):
                 args=args,
                 run_id="run-1",
                 channel_ids=self.channel_ids,
-                selected_cells=["claude-tui", "codex-tui"],
+                selected_cells=["claude-herdr", "codex-herdr"],
                 pass_index=1,
             )
 
@@ -526,7 +522,7 @@ class CrossChannelMatrix(unittest.TestCase):
         self.assertEqual(FakeClient.max_active, 2)
         self.assertIn(
             (
-                "adk-claude-tui-2-e2e",
+                "adk-claude-tui-e2e",
                 "111",
                 "cc",
                 "응답에 정확히 한 줄로 [E2E:E11:CC-MARKER] 만 출력해줘.",
@@ -594,7 +590,7 @@ class CrossChannelMatrix(unittest.TestCase):
                 args=args,
                 run_id="run-1",
                 channel_ids=self.channel_ids,
-                selected_cells=["claude-tui", "codex-tui"],
+                selected_cells=["claude-herdr", "codex-herdr"],
                 pass_index=1,
             )
 
@@ -621,7 +617,7 @@ class CrossChannelMatrix(unittest.TestCase):
             args=args,
             run_id="run-1",
             channel_ids=self.channel_ids,
-            selected_cells=["claude-tui"],
+            selected_cells=["claude-herdr"],
             pass_index=1,
         )
 
@@ -650,7 +646,7 @@ class CrossChannelMatrix(unittest.TestCase):
             args=args,
             run_id="run-1",
             channel_ids=self.channel_ids,
-            selected_cells=["claude-tui", "codex-tui"],
+            selected_cells=["claude-herdr", "codex-herdr"],
             pass_index=1,
         )
 
@@ -718,7 +714,7 @@ class CrossChannelMatrix(unittest.TestCase):
                 args=args,
                 run_id="run-1",
                 channel_ids=self.channel_ids,
-                selected_cells=["claude-tui", "codex-tui"],
+                selected_cells=["claude-herdr", "codex-herdr"],
                 pass_index=1,
             )
 
@@ -758,10 +754,8 @@ class RestartGuardOrchestration(unittest.TestCase):
             if scenario.get("id") == "E-17"
         )
         self.channel_ids = {
-            "claude-pipe": "101",
-            "claude-tui": "111",
-            "codex-pipe": "201",
-            "codex-tui": "222",
+            "claude-herdr": "111",
+            "codex-herdr": "222",
         }
 
     def _args(self, **overrides):
@@ -858,7 +852,7 @@ class RestartGuardOrchestration(unittest.TestCase):
                 args=args or self._args(),
                 run_id="run-1",
                 channel_ids=self.channel_ids,
-                selected_cells=selected_cells or ["claude-tui", "codex-tui"],
+                selected_cells=selected_cells or ["claude-herdr", "codex-herdr"],
                 pass_index=1,
             )
         return result, fake_client, cancel, restart
@@ -866,9 +860,9 @@ class RestartGuardOrchestration(unittest.TestCase):
     @staticmethod
     def _refuse_naming_foreign(*_args, **_kwargs):
         raise assertions.AssertionError(
-            "refusing to restart dcserver: live mailbox state outside cell codex-tui "
+            "refusing to restart dcserver: live mailbox state outside cell codex-herdr "
             "(channel=222). Active: ['claude:111 [agent_turn_status=active, "
-            "has_cancel_token=true, inflight_state_present=true]']."
+            "has_cancel_token=true]']."
         )
 
     def test_loads_e17_as_restart_guard_scenario(self):
@@ -885,12 +879,12 @@ class RestartGuardOrchestration(unittest.TestCase):
         roles = matrix.resolve_restart_guard_roles(
             self.e17,
             channel_ids=self.channel_ids,
-            selected_cells=["claude-tui", "codex-tui"],
+            selected_cells=["claude-herdr", "codex-herdr"],
         )
-        self.assertEqual(roles["foreign_hold"]["cell"], "claude-tui")
+        self.assertEqual(roles["foreign_hold"]["cell"], "claude-herdr")
         self.assertEqual(roles["foreign_hold"]["channel_id"], "111")
         self.assertEqual(roles["foreign_hold"]["provider"], "claude")
-        self.assertEqual(roles["restart_attempt"]["cell"], "codex-tui")
+        self.assertEqual(roles["restart_attempt"]["cell"], "codex-herdr")
         self.assertEqual(roles["restart_attempt"]["channel_id"], "222")
         self.assertEqual(roles["restart_attempt"]["provider"], "codex")
 
@@ -898,8 +892,8 @@ class RestartGuardOrchestration(unittest.TestCase):
         scenario = {
             "id": "E-X",
             "restart_guard": {
-                "foreign_hold": {"cell": "codex-tui"},
-                "restart_attempt": {"cell": "codex-tui"},
+                "foreign_hold": {"cell": "codex-herdr"},
+                "restart_attempt": {"cell": "codex-herdr"},
             },
         }
         with self.assertRaises(ValueError):
@@ -915,7 +909,6 @@ class RestartGuardOrchestration(unittest.TestCase):
         self.assertTrue(result["real_provider_contacted"])
         self.assertEqual(result["agent_mode_actual"], "real_live")
         self.assertEqual(result["coverage_class_actual"], "live")
-        # The foreign hold prompt was dispatched to the claude-tui channel.
         self.assertEqual(len(fake_client.sends), 1)
         self.assertEqual(fake_client.sends[0][0], "111")
         self.assertIn("[E2E:E17:HOLD-OK]", fake_client.sends[0][2])
@@ -988,12 +981,12 @@ class RestartGuardOrchestration(unittest.TestCase):
             args=args,
             run_id="run-1",
             channel_ids=self.channel_ids,
-            selected_cells=["claude-tui"],
+            selected_cells=["claude-herdr"],
             pass_index=1,
         )
         self.assertEqual(result["status"], "skipped")
         self.assertTrue(result["ok"])
-        self.assertIn("codex-tui", result["reason"])
+        self.assertIn("codex-herdr", result["reason"])
 
     def test_dry_run_reports_pass_without_contacting_provider(self):
         fake_client = self._fake_client_class()
@@ -1008,7 +1001,7 @@ class RestartGuardOrchestration(unittest.TestCase):
                 args=self._args(dry_run=True),
                 run_id="run-1",
                 channel_ids=self.channel_ids,
-                selected_cells=["claude-tui", "codex-tui"],
+                selected_cells=["claude-herdr", "codex-herdr"],
                 pass_index=1,
             )
         self.assertEqual(result["status"], "pass")
@@ -1023,9 +1016,8 @@ if __name__ == "__main__":
 
 
 class HerdrMatrix(unittest.TestCase):
-    def test_herdr_cells_are_opt_in_and_reuse_tui_channels(self):
+    def test_herdr_cells_use_the_tui_worker_channels(self):
         self.assertEqual(matrix.parse_cells('claude-herdr,codex-herdr'), ['claude-herdr', 'codex-herdr'])
-        self.assertNotIn('claude-herdr', matrix.DEFAULT_CELLS)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'test-config.yaml'
             path.write_text('agents:\n  - id: adk-claude-tui-e2e\n    channels:\n      claude: {id: "41"}\n')
@@ -1035,7 +1027,7 @@ class HerdrMatrix(unittest.TestCase):
         import json
         args = Namespace(base_url='http://unused.test', scenarios='unused', filter='E-19', dry_run=True,
                          required_agent_mode=None, required_coverage_class=None, allow_destructive=False,
-                         reset_before_each=False, hard_reset_session_each=False, queue_runtime_root='/unused',
+                         reset_before_each=False, queue_runtime_root='/unused',
                          turn_start_timeout_s=5, herdr_endpoint='local', herdr_status_bin='/test/agentdesk',
                          herdr_isolated_server=True)
         def fake_run(cmd, **kwargs):
@@ -1050,22 +1042,13 @@ class HerdrMatrix(unittest.TestCase):
             result = matrix.run_cell(cell='claude-herdr', channel_id='41', args=args, output_dir=Path(tmp), pass_index=1)
         self.assertEqual(result['totals'], {'not_applicable': 1, 'pass': 0})
 
-    def test_same_channel_tui_herdr_mix_rejected_before_config_read(self):
-        args = Namespace(scenarios=str(ROOT / 'tests/e2e/tui_relay/scenarios'), filter='E-1',
-                         cells='claude-tui,claude-herdr')
-        with patch.object(matrix, 'parse_args', return_value=args), patch.object(matrix, 'load_channel_ids') as config:
-            with self.assertRaisesRegex(ValueError, 'share one channel'):
-                matrix.main()
-        config.assert_not_called()
-
-
 class MatrixEvidenceRepairs(unittest.TestCase):
     def test_twice_passes_distinct_run_ids_and_partial_is_not_ok(self):
         import json
         args = Namespace(base_url='http://unused.test', scenarios='tests/e2e/tui_relay/scenarios',
                          queue_runtime_root='unused', turn_start_timeout_s=5, filter=None, dry_run=False,
                          required_agent_mode=None, required_coverage_class=None, allow_destructive=False,
-                         reset_before_each=False, hard_reset_session_each=False, matrix_run_id='matrix-a')
+                         reset_before_each=False, matrix_run_id='matrix-a')
         calls = []
         def run(cmd, **kw):
             calls.append(cmd)
@@ -1079,9 +1062,9 @@ class MatrixEvidenceRepairs(unittest.TestCase):
 
     def test_actual_channel_alias_is_rejected_before_cell_launch(self):
         args = Namespace(scenarios=str(ROOT / 'tests/e2e/tui_relay/scenarios'), filter=None,
-                         cells='claude-tui,codex-herdr', config='unused')
+                         cells='claude-herdr,codex-herdr', config='unused')
         with patch.object(matrix, 'parse_args', return_value=args), \
-             patch.object(matrix, 'load_channel_ids', return_value={'claude-tui': '41', 'codex-herdr': '41'}), \
+             patch.object(matrix, 'load_channel_ids', return_value={'claude-herdr': '41', 'codex-herdr': '41'}), \
              patch.object(matrix, 'run_cell') as launch:
             with self.assertRaisesRegex(ValueError, 'same actual channel'):
                 matrix.main()

@@ -1,5 +1,3 @@
-//! Same-provider account routing. Prefer healthy accounts, but keep session launch
-//! possible when none are eligible. Automatic retries still require a healthy account.
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock};
 
@@ -100,22 +98,52 @@ impl FallbackPolicyRuntime for FallbackPolicy {
 struct Route {
     candidates: Vec<String>,
     selected: String,
-    request: u64,
-    attempted: BTreeSet<String>,
     touched_at: i64,
 }
 
 #[derive(Default)]
 struct Router {
     routes: HashMap<(String, u64), Route>,
-    cooldowns: HashMap<(String, String), i64>,
 }
+
+const ROUTE_TTL_SECONDS: i64 = 86400;
 
 impl Router {
     fn prune(&mut self, now: i64) {
-        self.cooldowns.retain(|_, until| *until > now);
         self.routes
-            .retain(|_, route| now.saturating_sub(route.touched_at) < 86400);
+            .retain(|_, route| now.saturating_sub(route.touched_at) < ROUTE_TTL_SECONDS);
+    }
+
+    fn preferred(
+        &self,
+        provider: &str,
+        channel: u64,
+        candidates: &[String],
+        now: i64,
+        available: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        self.routes
+            .get(&(provider.to_string(), channel))
+            .filter(|route| {
+                route.candidates == candidates
+                    && now.saturating_sub(route.touched_at) < ROUTE_TTL_SECONDS
+            })
+            .map(|route| &route.selected)
+            .filter(|selected| candidates.contains(selected) && available(selected))
+            .cloned()
+            .or_else(|| candidates.iter().find(|id| available(id)).cloned())
+    }
+
+    fn preview_for_launch(
+        &self,
+        provider: &str,
+        channel: u64,
+        candidates: &[String],
+        now: i64,
+        available: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        self.preferred(provider, channel, candidates, now, available)
+            .or_else(|| candidates.first().cloned())
     }
 
     fn select(
@@ -127,6 +155,7 @@ impl Router {
         available: impl Fn(&str) -> bool,
     ) -> Option<String> {
         self.prune(now);
+        let selected = self.preferred(provider, channel, candidates, now, available);
         let route = self
             .routes
             .entry((provider.to_string(), channel))
@@ -137,18 +166,7 @@ impl Router {
                 ..Route::default()
             };
         }
-        let eligible = |id: &str| {
-            !self
-                .cooldowns
-                .contains_key(&(provider.to_string(), id.to_string()))
-                && available(id)
-        };
-        // Keep a healthy selected account to preserve its warm session.
-        let selected = if candidates.contains(&route.selected) && eligible(&route.selected) {
-            route.selected.clone()
-        } else {
-            candidates.iter().find(|id| eligible(id)).cloned()?
-        };
+        let selected = selected?;
         route.selected = selected.clone();
         route.touched_at = now;
         Some(selected)
@@ -166,7 +184,6 @@ impl Router {
             return Some(selected);
         }
         // Cached usage must not prevent opening a CLI to use another model or tool.
-        // Record the actual launch account without resetting cooldowns or attempts.
         let primary = candidates.first()?.clone();
         let route = self.routes.get_mut(&(provider.to_string(), channel))?;
         route.selected = primary.clone();
@@ -175,51 +192,32 @@ impl Router {
             "no healthy auth profile; allowing session launch with configured primary");
         Some(primary)
     }
-
-    fn fail(
-        &mut self,
-        provider: &str,
-        channel: u64,
-        request: u64,
-        cooldown_secs: u32,
-        now: i64,
-        available: impl Fn(&str) -> bool,
-    ) -> Option<(String, String)> {
-        self.prune(now);
-        let route = self.routes.get_mut(&(provider.to_string(), channel))?;
-        if request == 0 || route.candidates.len() < 2 {
-            return None;
-        }
-        if route.request != request {
-            route.request = request;
-            route.attempted.clear();
-        }
-        let failed = route.selected.clone();
-        route.attempted.insert(failed.clone());
-        route.touched_at = now;
-        self.cooldowns.insert(
-            (provider.to_string(), failed.clone()),
-            now + i64::from(cooldown_secs),
-        );
-        let next = route
-            .candidates
-            .iter()
-            .find(|id| {
-                !route.attempted.contains(*id)
-                    && !self
-                        .cooldowns
-                        .contains_key(&(provider.to_string(), (*id).clone()))
-                    && available(id)
-            })?
-            .clone();
-        route.selected = next.clone();
-        Some((failed, next))
-    }
 }
 
+static ROUTER: OnceLock<Mutex<Router>> = OnceLock::new();
+
 fn router() -> &'static Mutex<Router> {
-    static ROUTER: OnceLock<Mutex<Router>> = OnceLock::new();
     ROUTER.get_or_init(|| Mutex::new(Router::default()))
+}
+
+pub(crate) fn launch_account(
+    provider: &ProviderKind,
+    channel: u64,
+    candidates: &[String],
+    available: impl Fn(&str) -> bool,
+    preview: bool,
+) -> Option<String> {
+    if !preview {
+        return select_for_launch(provider, channel, candidates, available);
+    }
+    let now = chrono::Utc::now().timestamp();
+    let snapshot = ROUTER
+        .get()
+        .map(|router| router.lock().unwrap_or_else(|p| p.into_inner()));
+    snapshot
+        .as_deref()
+        .unwrap_or(&Router::default())
+        .preview_for_launch(provider.as_str(), channel, candidates, now, available)
 }
 
 pub fn select_for_launch(
@@ -231,27 +229,6 @@ pub fn select_for_launch(
     let now = chrono::Utc::now().timestamp();
     let mut router = router().lock().unwrap_or_else(|p| p.into_inner());
     router.select_for_launch(provider.as_str(), channel, candidates, now, available)
-}
-
-pub(crate) fn fail(
-    provider: &ProviderKind,
-    channel: u64,
-    request: u64,
-    policy: &FallbackPolicy,
-    catalog: &HashMap<String, ProviderAuthProfileDef>,
-    available: impl Fn(&str) -> bool,
-) -> Option<(String, String)> {
-    if !policy.enabled {
-        return None;
-    }
-    let mut router = router().lock().unwrap_or_else(|p| p.into_inner());
-    let id = provider.as_str();
-    let route = router.routes.get_mut(&(id.to_string(), channel))?;
-    let primary = route.candidates.first()?.clone();
-    route.candidates = policy.candidates(provider, &primary, catalog);
-    let now = chrono::Utc::now().timestamp();
-    let cooldown = policy.cooldown_secs;
-    router.fail(id, channel, request, cooldown, now, available)
 }
 
 #[cfg(test)]

@@ -1,5 +1,7 @@
 //! One mailbox/token admission boundary shared by chat, headless and routine turns.
 use super::*;
+#[cfg(any(test, feature = "test-support"))]
+use crate::services::turn_orchestrator::RecoveryKickoffResult;
 use crate::services::turn_orchestrator::{
     ClaimObservation, TryStartTurnResult, TurnAdmissionOrder,
 };
@@ -53,57 +55,10 @@ pub async fn mailbox_try_start_turn_behind_queue(
     .started
 }
 
-/// Recovery re-mint of a persisted episode: refused by the mailbox actor, in
-/// the same step as the claim, when that episode did not start after the last
-/// exact release.
-pub async fn mailbox_try_start_turn_unless_released(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    cancel_token: Arc<CancelToken>,
-    request_owner: UserId,
-    user_message_id: MessageId,
-) -> TryStartTurnResult {
-    let episode_nonce = cancel_token.turn_nonce().map(str::to_owned);
-    mailbox_try_start_turn_adopting(
-        shared,
-        channel_id,
-        cancel_token,
-        request_owner,
-        user_message_id,
-        ActiveTurnKind::UserOrAgent,
-        episode_nonce,
-    )
-    .await
-}
-
-/// Row -> lease re-adoption: the claim's own step refuses the ROW's episode unless it
-/// started after the last exact release, and records the installed token as started.
-pub async fn mailbox_try_start_turn_adopting(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    cancel_token: Arc<CancelToken>,
-    request_owner: UserId,
-    user_message_id: MessageId,
-    kind: ActiveTurnKind,
-    episode_nonce: Option<String>,
-) -> TryStartTurnResult {
-    mailbox_try_start_turn_ordered(
-        shared,
-        channel_id,
-        cancel_token,
-        request_owner,
-        user_message_id,
-        AdmissionClaim::Adopt(kind, episode_nonce),
-    )
-    .await
-}
-
 /// The mailbox claim an admitted turn issues.
 #[derive(Clone)]
 enum AdmissionClaim {
     Kinded(ActiveTurnKind, TurnAdmissionOrder),
-    /// An immediate claim the actor's recovery fence may refuse for the named episode.
-    Adopt(ActiveTurnKind, Option<String>),
     /// The owner's claimed front, which only that exact front passes.
     Owner(crate::services::turn_orchestrator::OwnerFront),
 }
@@ -116,28 +71,10 @@ async fn mailbox_try_start_turn_ordered(
     user_message_id: MessageId,
     claim: AdmissionClaim,
 ) -> TryStartTurnResult {
-    let _recovery_admission = match crate::services::agent_recovery::admission::admit(
-        &channel_id.get().to_string(),
-        &shared.provider,
-    )
-    .await
-    {
-        Ok(guard) => guard,
-        Err(error) => {
-            tracing::warn!(
-                channel_id = channel_id.get(),
-                provider = shared.provider.as_str(),
-                error,
-                "recovery mailbox admission refused"
-            );
-            return TryStartTurnResult::default();
-        }
-    };
     let persistence = queue_persistence_context(shared, &shared.provider, channel_id);
     let turn_nonce = cancel_token.turn_nonce().map(str::to_owned);
     let logged = match &claim {
         AdmissionClaim::Kinded(kind, order) => format!("Kinded({kind:?}, {order:?})"),
-        AdmissionClaim::Adopt(kind, episode) => format!("Adopt({kind:?}, {episode:?})"),
         AdmissionClaim::Owner(_) => "Owner".to_string(),
     };
     let result = shared
@@ -158,18 +95,6 @@ async fn mailbox_try_start_turn_ordered(
                             user_message_id,
                             turn_kind,
                             admission_order,
-                            persistence,
-                        )
-                        .await
-                }
-                AdmissionClaim::Adopt(kind, episode_nonce) => {
-                    mailbox
-                        .try_start_turn_adopting(
-                            cancel_token,
-                            request_owner,
-                            user_message_id,
-                            kind,
-                            episode_nonce,
                             persistence,
                         )
                         .await
@@ -220,6 +145,7 @@ async fn mailbox_try_start_turn_ordered(
     result
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn mailbox_recovery_kickoff(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -227,14 +153,6 @@ pub async fn mailbox_recovery_kickoff(
     request_owner: UserId,
     user_message_id: Option<MessageId>,
 ) -> RecoveryKickoffResult {
-    let Ok(_admission) = crate::services::agent_recovery::admission::admit(
-        &channel_id.get().to_string(),
-        &shared.provider,
-    )
-    .await
-    else {
-        return RecoveryKickoffResult::Unavailable;
-    };
     let result = shared
         .mailboxes
         .with_current_mailbox(channel_id, |mailbox| async move {
@@ -244,10 +162,8 @@ pub async fn mailbox_recovery_kickoff(
         })
         .await;
     if result.activated_turn() {
-        increment_global_active(shared, "recovery_kickoff");
+        crate::services::discord::bot_runtime::increment_global_active(shared, "recovery_kickoff");
     } else {
-        // Only `Activated` gives the caller a slot to drive; the occupant keeps
-        // its lease and the recovered inflight row is not adopted.
         tracing::warn!(
             channel_id = channel_id.get(),
             outcome = ?result,
@@ -272,7 +188,7 @@ pub async fn input_persistence_refusal_notice(
     };
     let text = "입력을 저장하지 못했습니다. 원본을 유지하고 다시 시도해 주세요.";
     for source in sources {
-        if super::super::http::send_channel_message_with_reference(
+        if super::super::http::send_notice_with_reference(
             &http,
             channel,
             text,
@@ -300,20 +216,69 @@ pub async fn mailbox_enqueue_observed_intervention(
     intervention: Intervention,
     observed: Option<ClaimObservation>,
 ) -> MailboxEnqueueOutcome {
-    if let Some(outcome) =
-        super::input_owner::ingress::enqueue(shared, provider, channel_id, &intervention).await
+    enqueue_intervention(shared, provider, channel_id, intervention, observed, None).await
+}
+
+pub async fn mailbox_enqueue_live_intervention(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    intervention: Intervention,
+    custody: Option<EnqueueCustody>,
+) -> MailboxEnqueueOutcome {
+    let message_id = intervention.message_id.get();
+    let outcome =
+        enqueue_intervention(shared, provider, channel_id, intervention, None, custody).await;
+    if outcome.enqueued && outcome.persistence_error.is_none() {
+        crate::logging::intake_stage::mark(message_id, "queued", None);
+    }
+    outcome
+}
+
+async fn enqueue_intervention(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    intervention: Intervention,
+    observed: Option<ClaimObservation>,
+    mut custody: Option<EnqueueCustody>,
+) -> MailboxEnqueueOutcome {
+    let history = observed.is_some() && shared.channel_restart_recovery_pending(channel_id);
+    if let Some(outcome) = super::input_owner::ingress::enqueue_ordered(
+        shared,
+        provider,
+        channel_id,
+        &intervention,
+        history,
+        &mut custody,
+    )
+    .await
     {
+        if let Some(tx) = custody {
+            tx.release().await;
+        }
         return outcome;
     }
     let persistence = queue_persistence_context(shared, provider, channel_id);
     let result = shared
         .mailboxes
-        .with_current_mailbox(channel_id, |mailbox| async move {
-            mailbox
-                .enqueue_observed(intervention, persistence, observed)
-                .await
+        .with_current_mailbox(channel_id, |mailbox| {
+            commit_in_custody(custody, async move {
+                mailbox
+                    .enqueue_ordered(intervention, persistence, observed, history)
+                    .await
+            })
         })
         .await;
+    let Ok(result) = result else {
+        return MailboxEnqueueOutcome {
+            enqueued: false,
+            merged: false,
+            refusal_reason: None,
+            persistence_error: Some("writer custody enqueue unconfirmed".into()),
+            owner_pending: true,
+        };
+    };
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
     if let Some(error) = result.persistence_error.as_ref() {
         tracing::error!(

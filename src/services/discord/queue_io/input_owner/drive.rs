@@ -5,15 +5,18 @@ use std::collections::HashMap;
 use std::future::{Future, pending};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 
 use super::hold_once;
-use crate::logging::observation::Change;
-use crate::services::turn_orchestrator::queued_head::v2::DriveBlock;
+use super::refusal::{Attempt, Cause, Refusal};
+use crate::logging::observation::{Change, Observations};
+use crate::services::discord::grant_fence::GrantFence;
+use crate::services::turn_orchestrator::queued_head::v2_types::{DriveBlock, FrontState};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
+use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
 
 /// The owner's granted front: its slot's ticket and the original.
 pub type Front = (Option<String>, PendingQueueItem);
@@ -54,12 +57,13 @@ pub async fn claim_turn(
 
 /// Runs one granted front to its local settlement; the AI's completion is not awaited.
 pub type Handoff =
-    Arc<dyn Fn(Front) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
+    Arc<dyn Fn(Front) -> Pin<Box<dyn Future<Output = Attempt> + Send>> + Send + Sync>;
 
 /// Runs once a pass found no front left to hand; the notices the owner owes post here.
 pub type Settled = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 pub struct Drive {
+    pub shutdown: Option<GrantFence>,
     pub mailbox: ChannelMailboxHandle,
     pub channel: u64,
     pub handoff: Handoff,
@@ -70,6 +74,7 @@ pub struct Drive {
 
 /// A failed tick is tried again this long after it, never at once for a due already past.
 const TICK_RETRY_MS: u64 = 5_000;
+const TICK_FAILURE_CAP: u32 = 12;
 
 /// Whether the staged pre-key hold policy governs this drive's channel.
 fn staged(drive: &Drive) -> bool {
@@ -86,19 +91,6 @@ pub(super) fn wall_ms(channel: u64) -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 
-/// The runtime's hold check, connected by the intake owner.
-pub struct HoldBoundHooks {
-    pub sync_front: fn(u64, &ChannelMailboxHandle, Option<&Front>),
-    pub due: fn(&Drive) -> Option<Instant>,
-    pub check: fn(Arc<Drive>) -> Pin<Box<dyn Future<Output = ()> + Send>>,
-}
-
-static HOLD_BOUND: OnceLock<HoldBoundHooks> = OnceLock::new();
-
-pub fn install_hold_bound(hooks: HoldBoundHooks) {
-    HOLD_BOUND.get_or_init(|| hooks);
-}
-
 #[derive(Default)]
 struct Lane {
     request: Mutex<Option<Request>>,
@@ -108,7 +100,7 @@ struct Lane {
 
 struct Request {
     drive: Arc<Drive>,
-    wake: bool,
+    pass: Option<Pass>,
     arm: bool,
     changed: bool,
 }
@@ -152,6 +144,26 @@ pub(crate) fn arm_deadline(drive: Arc<Drive>) {
     request(drive, false);
 }
 
+pub(super) fn notify_follower(channel: u64, mailbox: &ChannelMailboxHandle) -> bool {
+    let lane = lane(channel);
+    let mut slot = lane.request();
+    let Some(active) = slot
+        .as_mut()
+        .filter(|r| r.drive.mailbox.same_actor(mailbox))
+    else {
+        return false;
+    };
+    if mailbox.is_closed() || mailbox.recovery_done().is_retired() {
+        return false;
+    }
+    active.pass = active.pass.max(Some(Pass::Follower));
+    active.changed = true;
+    lane.changed.notify_one();
+    drop(slot);
+    crate::services::tui_o::store::wake_writer(channel);
+    true
+}
+
 fn request(drive: Arc<Drive>, wake: bool) {
     let lane = lane(drive.channel);
     let mut slot = lane.request();
@@ -168,14 +180,16 @@ fn request(drive: Arc<Drive>, wake: bool) {
         } else if wake && !lane.passing.load(Ordering::Relaxed) {
             active.drive = drive;
         }
-        active.wake |= wake;
+        if wake {
+            active.pass = Some(Pass::Wake);
+        }
         active.arm |= !wake;
         active.changed = true;
         lane.changed.notify_one();
     } else {
         *slot = Some(Request {
             drive,
-            wake,
+            pass: wake.then_some(Pass::Wake),
             arm: !wake,
             changed: true,
         });
@@ -210,6 +224,7 @@ const WARN_AFTER: Duration = Duration::from_secs(120);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Pass {
     Recheck,
+    Follower,
     Due,
     Wake,
 }
@@ -246,14 +261,61 @@ impl Recheck {
     }
 }
 
+fn log_block(channel: u64, source: Source, reason: DriveBlock) {
+    static BLOCKS: LazyLock<Observations<u64, (Source, DriveBlock)>> =
+        LazyLock::new(Observations::default);
+    if BLOCKS.record(channel, (source, reason)) != Change::Repeated {
+        tracing::info!(
+            channel_id = channel,
+            message_id = source.0,
+            queued_generation = source.1,
+            ?reason,
+            "owner front blocked"
+        );
+    }
+}
+
+struct DeadlineRetry {
+    due_ms: u64,
+    failures: u32,
+    wake: Option<Instant>,
+}
+
+impl DeadlineRetry {
+    fn failed(due_ms: u64, previous_failures: u32, alarm: impl FnOnce(Alarm)) -> Self {
+        let failures = previous_failures + 1;
+        let disposition = resolve(
+            Failure::Transient(RetryBudget::Attempts {
+                used: failures,
+                cap: TICK_FAILURE_CAP,
+            }),
+            alarm,
+        );
+        Self {
+            due_ms,
+            failures,
+            wake: (disposition == Disposition::RetryWithCap)
+                .then(|| Instant::now() + Duration::from_millis(TICK_RETRY_MS)),
+        }
+    }
+
+    fn next_at(&self, due_ms: u64, delivery_due: Instant) -> Option<Instant> {
+        if self.due_ms == due_ms {
+            self.wake.map(|retry| delivery_due.max(retry))
+        } else {
+            Some(delivery_due)
+        }
+    }
+}
+
 async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
     let mut recheck = Recheck::default();
     let mut held: Option<Held> = None;
     let mut pass: Option<RunningPass> = None;
     let mut next_pass = None;
-    let mut deadline_retry: Option<(u64, Instant)> = None;
+    let mut deadline_retry: Option<DeadlineRetry> = None;
     let mut armed_during_pass = false;
-    let mut bound_check = None;
+    let mut shutdown_changes = drive.shutdown.as_ref().map(|reader| reader.changes());
 
     loop {
         let request = {
@@ -265,39 +327,33 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 request.changed = false;
                 (
                     request.drive.clone(),
-                    std::mem::take(&mut request.wake),
+                    request.pass.take(),
                     std::mem::take(&mut request.arm),
                 )
             })
         };
-        let Some((latest, wake, arm)) = request else {
+        let Some((latest, requested, arm)) = request else {
             super::held_watch::discard(&drive, super::held_watch::Verdict::End);
             if let Some(work) = pass {
                 work.await;
             }
-            if let Some(check) = bound_check {
-                check.await;
-            }
             return;
         };
-        if pass.is_none() {
+        if pass.is_none() && !Arc::ptr_eq(&drive, &latest) {
             drive = latest;
+            shutdown_changes = drive.shutdown.as_ref().map(|reader| reader.changes());
         }
         armed_during_pass |= arm;
-        if wake {
+        if requested == Some(Pass::Wake) {
             recheck.step = 0;
             recheck.at = None;
-            next_pass = Some(Pass::Wake);
         }
+        next_pass = next_pass.max(requested);
 
         let notices = staged(&drive) && drive.notice.is_some();
         let mut state = super::recovery::drive_state(&drive.mailbox, notices).await;
-        let source = state.as_ref().map(|state| state.source);
-        let hooks = HOLD_BOUND.get();
+        let source = state.as_ref().and_then(|state| state.source);
         if source.is_none() {
-            if let Some(hooks) = hooks {
-                (hooks.sync_front)(drive.channel, &drive.mailbox, None);
-            }
             use super::held_watch::{self, Verdict};
             let expired = if let Some((message, generation)) = recheck.source {
                 held_watch::readiness_refused(&drive, message, Some(generation)).await
@@ -325,67 +381,73 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             deadline_retry = None;
         }
 
+        let shutdown = shutting_down(drive.shutdown.as_ref());
+        if shutdown {
+            recheck.at = None;
+        }
         let custody_retry = held.as_ref().is_some_and(|(front, reason)| {
             Some(*front) == source && reason.waits_for_custody_retry()
         });
-        if pass.is_none()
+        if !shutdown
+            && pass.is_none()
             && let Some(kind) = next_pass.take()
         {
-            recheck.at = None;
-            let covered = state
-                .as_ref()
-                .is_some_and(|state| super::held_watch::covers(&drive, state.source));
-            if kind != Pass::Recheck || !(covered || custody_retry) {
+            let covered = source.is_some_and(|source| super::held_watch::covers(&drive, source));
+            let allowed = match kind {
+                Pass::Follower => !covered,
+                Pass::Recheck => !covered && !custody_retry,
+                Pass::Due | Pass::Wake => true,
+            };
+            if allowed {
+                recheck.at = None;
                 lane.passing.store(true, Ordering::Relaxed);
                 pass = Some(Box::pin(run_pass(drive.clone(), kind)));
             }
         }
         if pass.is_none() {
-            if source.is_none() {
-                if bound_check.is_none() {
-                    return;
-                }
-            } else if !custody_retry {
+            if state.is_none() {
+                return;
+            } else if !shutdown && source.is_some() && !custody_retry {
                 recheck.at.get_or_insert_with(|| {
                     Instant::now() + Duration::from_secs(RECHECK_SECONDS[recheck.step])
                 });
             }
         }
 
-        let warn = state.as_ref().and_then(|state| {
-            if Some(state.source) != recheck.source {
+        let warn = state.as_ref().zip(source).and_then(|(state, source)| {
+            if Some(source) != recheck.source {
                 return None;
             }
             let reason: &dyn std::fmt::Debug = match (state.blocked, &held) {
-                (Some(DriveBlock::HeadInjection), _) => return None,
+                (Some(DriveBlock::HeadInjection), _) => {
+                    if pass.is_none() {
+                        log_block(drive.channel, source, DriveBlock::HeadInjection);
+                    }
+                    return None;
+                }
                 (Some(DriveBlock::OutstandingClaim), _) if pass.is_some() => return None,
-                (_, Some((front, reason))) if *front == state.source => reason,
+                (_, Some((front, reason))) if *front == source => reason,
                 (Some(ref blocked), _) => {
-                    return recheck.warn_at(drive.channel, state.source, blocked);
+                    return recheck.warn_at(drive.channel, source, blocked);
                 }
                 _ => return None,
             };
-            recheck.warn_at(drive.channel, state.source, reason)
+            recheck.warn_at(drive.channel, source, reason)
         });
         // An in-flight handoff owns its new head until it asks the drive to time it.
         let due_ms = state
             .as_ref()
             .filter(|_| pass.is_none() || armed_during_pass)
+            .filter(|state| state.source.is_none() || !shutdown)
             .and_then(|state| state.due);
-        let due = due_ms.map(|ms| {
+        let due = due_ms.and_then(|ms| {
             let at =
                 Instant::now() + Duration::from_millis(ms.saturating_sub(wall_ms(drive.channel)));
             deadline_retry
-                .filter(|(previous, _)| *previous == ms)
-                .map_or(at, |(_, retry)| at.max(retry))
+                .as_ref()
+                .map_or(Some(at), |retry| retry.next_at(ms, at))
         });
-        let bound_due = hooks
-            .filter(|_| source.is_some() && bound_check.is_none())
-            .and_then(|hooks| (hooks.due)(&drive));
-        let next_timer = [due, recheck.at, warn, bound_due]
-            .into_iter()
-            .flatten()
-            .min();
+        let next_timer = [due, recheck.at, warn].into_iter().flatten().min();
         tokio::select! {
             biased;
             _ = drive.mailbox.recovery_done().wait_for_retirement() => {}
@@ -401,27 +463,34 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 lane.passing.store(false, Ordering::Relaxed);
             }
             _ = async {
-                match bound_check.as_mut() {
-                    Some(check) => check.await,
-                    None => pending().await,
-                }
-            } => {
-                bound_check = None;
-            }
-            _ = async {
                 match next_timer {
                     Some(at) => sleep_until(at).await,
                     None => pending().await,
                 }
             } => {
                 if let Some(ms) = due_ms.filter(|_| due == next_timer) {
-                    let retried = deadline_retry.is_some_and(|(previous, _)| previous == ms);
-                    deadline_retry = settle_due(&drive, notices, retried).await.map(|at| (ms, at));
-                    if deadline_retry.is_none() {
-                        next_pass = next_pass.max(Some(Pass::Due));
+                    match settle_due(&drive, notices).await {
+                        Ok(regrant) => {
+                            deadline_retry = None;
+                            if regrant {
+                                next_pass = next_pass.max(Some(Pass::Due));
+                            }
+                        }
+                        Err(error) => {
+                            let previous_failures = deadline_retry.as_ref()
+                                .filter(|retry| retry.due_ms == ms)
+                                .map_or(0, |retry| retry.failures);
+                            if previous_failures == 0 {
+                                tracing::warn!(channel_id = drive.channel, %error, "owner deadline unsettled");
+                            }
+                            deadline_retry = Some(DeadlineRetry::failed(ms, previous_failures, |alarm| {
+                                tracing::error!(
+                                    channel_id = drive.channel, due_ms = ms, %error, ?alarm,
+                                    "owner deadline settlement retry cap reached; custody retained"
+                                );
+                            }));
+                        }
                     }
-                } else if let Some(hooks) = hooks.filter(|_| bound_due == next_timer) {
-                    bound_check = Some((hooks.check)(drive.clone()));
                 } else if recheck.at == next_timer {
                     recheck.step = (recheck.step + 1).min(RECHECK_SECONDS.len() - 1);
                     next_pass = next_pass.max(Some(Pass::Recheck));
@@ -429,6 +498,19 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 }
             }
             _ = lane.changed.notified() => {}
+            _ = async {
+                if let Some(changes) = &mut shutdown_changes {
+                    let _ = changes.changed().await;
+                } else {
+                    pending().await
+                }
+            } => {
+                if !shutting_down(drive.shutdown.as_ref()) {
+                    next_pass = Some(Pass::Wake);
+                    recheck.at = None;
+                    recheck.step = 0;
+                }
+            }
             _ = async {
                 if let Some(state) = &mut state {
                     let _ = state.changes.changed().await;
@@ -460,9 +542,9 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
         let mut is_held = result.is_err() && held(&drive, message).await;
         if !is_held
             && let Err(error) = &result
-            && error.starts_with("NotSent(")
+            && let Refusal::BeforeKey(cause) = error.proof()
         {
-            let retry = error == crate::domain::retry_wait::IDLE_UNOBSERVED;
+            let retry = cause == Cause::IdleUnobserved;
             if timed || retry {
                 let now = wall_ms(drive.channel);
                 let front = judged.clone();
@@ -484,6 +566,27 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
                 }
             }
         }
+        if !is_held
+            && let Err(error) = &result
+            && error.proof().no_key()
+        {
+            let front = judged.clone();
+            let kept = drive.mailbox.v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                Ok(!owner.front_outstanding()
+                    && owner.hold_front(&front).is_ok()
+                    && owner.take_held(message))
+            });
+            is_held = kept.await.unwrap_or(false);
+        }
+        tracing::info!(
+            channel_id = drive.channel,
+            message_id = message,
+            delivered = result.is_ok(),
+            held = is_held,
+            at_ms = chrono::Utc::now().timestamp_millis(),
+            "owner front handoff"
+        );
         let episode = match &result {
             Err(error) if is_held => {
                 held_front = Some((
@@ -521,7 +624,10 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
                     .await;
             break;
         }
-        crate::logging::intake_timing::finish_message(message, &result);
+        crate::logging::intake_timing::finish_message(
+            message,
+            &result.clone().map_err(String::from),
+        );
         stalled = result.is_err();
     }
     if settle && let Some(settled) = &drive.settled {
@@ -530,35 +636,39 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
     held_front
 }
 
-async fn settle_due(drive: &Arc<Drive>, notices: bool, retried: bool) -> Option<Instant> {
+async fn settle_due(drive: &Arc<Drive>, notices: bool) -> Result<bool, String> {
     let now = wall_ms(drive.channel);
-    let ticked = drive.mailbox.v2_request(move |slot| {
-        let owner = slot.as_mut().ok_or("V2 not adopted")?;
-        if owner.drive_due(notices).is_none_or(|due| now < due) {
-            return Ok(None);
-        }
-        owner.tick(now)?;
-        if notices {
-            owner.claim_hold_notice(now)
-        } else {
-            Ok(None)
-        }
-    });
-    match ticked.await {
-        Ok(claimed) => {
-            if let Some(claimed) = claimed {
-                super::delay_notice::spawn(drive.clone(), claimed);
+    let shutdown = drive.shutdown.clone();
+    let (claimed, regrant) = drive
+        .mailbox
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("V2 not adopted")?;
+            if (shutting_down(shutdown.as_ref())
+                && owner
+                    .drive_state(notices)
+                    .is_some_and(|state| state.source.is_some()))
+                || owner.drive_due(notices).is_none_or(|due| now < due)
+            {
+                return Ok((None, false));
             }
-            crate::services::tui_o::store::wake_writer(drive.channel);
-            None
-        }
-        Err(error) => {
-            if !retried {
-                tracing::warn!(channel_id = drive.channel, %error, "owner deadline unsettled");
-            }
-            Some(Instant::now() + Duration::from_millis(TICK_RETRY_MS))
-        }
+            let deadline = owner.deadline_due().is_some_and(|due| now >= due);
+            owner.tick(now)?;
+            let claimed = if notices {
+                owner.claim_hold_notice(now)?
+            } else {
+                None
+            };
+            let regrant = deadline || claimed.as_ref().is_none_or(|claim| !claim.delivered);
+            Ok((claimed, regrant))
+        })
+        .await?;
+    if let Some(claimed) = claimed {
+        super::delay_notice::spawn(drive.clone(), claimed);
     }
+    if regrant {
+        crate::services::tui_o::store::wake_writer(drive.channel);
+    }
+    Ok(regrant)
 }
 
 /// Whether the owner held `message` at the front after its handoff refused before any key.
@@ -570,44 +680,114 @@ async fn held(drive: &Drive, message: u64) -> bool {
     held.await.unwrap_or(false)
 }
 
-/// The owner's unattempted front, granted in the same actor turn that read it. After a failed
-/// handoff whose right the queue neither spent nor revoked the front has not moved: none is.
+pub fn shutting_down(reader: Option<&GrantFence>) -> bool {
+    reader.is_some_and(|reader| reader.closed())
+}
+
+pub fn during_grant<T>(reader: Option<&GrantFence>, f: impl FnOnce() -> T) -> Option<T> {
+    match reader {
+        Some(reader) => reader.while_running(f),
+        None => Some(f()),
+    }
+}
+
 async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)> {
+    if shutting_down(drive.shutdown.as_ref()) {
+        return None;
+    }
     // The staged pre-key hold policy times a front's wait from its grant; off, no clock is read.
     let episode = staged(drive).then(|| wall_ms(drive.channel));
     let recheck = pass == Pass::Recheck;
-    let (channel, mailbox) = (drive.channel, drive.mailbox.clone());
+    let running = drive.mailbox.has_active_turn().await.unwrap_or(true);
+    let shutdown = drive.shutdown.clone();
     let granted = drive
         .mailbox
         .v2_request(move |slot| {
+            if shutting_down(shutdown.as_ref()) {
+                return Ok(Err(None));
+            }
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            let front = owner.front();
-            if let Some(hooks) = HOLD_BOUND.get() {
-                (hooks.sync_front)(channel, &mailbox, front.as_ref());
-            }
+            let mut front = owner.front();
             if (stalled || recheck) && owner.front_outstanding() {
-                return Ok(None);
+                return Ok(Err(owner.front_state()));
             }
-            // A front in an armed retry wait waits for its due or a read of its cause.
-            if let Some(front) = &front
-                && ((recheck && owner.retry_waiting_for_recheck(front))
-                    || !owner.grant_front(front)?)
+            if running
+                && let Some(waiting) = front.as_ref().filter(|_| owner.front_waits_for_turn())
             {
-                return Ok(None);
+                if !owner.prefer_person(waiting)? {
+                    return Ok(Err(Some(FrontState {
+                        source: (waiting.1.message_id, waiting.1.queued_generation),
+                        blocked: Some(DriveBlock::TurnRunning),
+                    })));
+                }
+                front = owner.front();
             }
-            let Some(front) = front else {
-                return Ok(None);
-            };
-            if let Some(now) = episode {
-                owner.open_episode(&front, now);
-            }
-            Ok(Some((front, episode.is_some())))
+            during_grant(shutdown.as_ref(), || {
+                let Some(front) = front else {
+                    return Ok(Err(owner.front_state()));
+                };
+                if (recheck && owner.retry_waiting_for_recheck(&front))
+                    || !owner.grant_front(&front)?
+                {
+                    return Ok(Err(Some(FrontState {
+                        source: (front.1.message_id, front.1.queued_generation),
+                        blocked: Some(DriveBlock::RetryWait),
+                    })));
+                }
+                if let Some(now) = episode {
+                    owner.open_episode(&front, now);
+                }
+                let number = owner.grant_number_of(&front);
+                Ok(Ok((front, number)))
+            })
+            .unwrap_or(Ok(Err(None)))
         })
         .await;
-    granted.unwrap_or_else(|error| {
-        tracing::warn!(channel_id = drive.channel, %error, "owner front unavailable");
-        None
-    })
+    let (front, number) = match granted {
+        Ok(Ok(granted)) => granted,
+        Ok(Err(refused)) => {
+            if let Some(FrontState {
+                source,
+                blocked: Some(reason),
+            }) = refused
+            {
+                log_block(drive.channel, source, reason);
+            }
+            return None;
+        }
+        Err(error) => {
+            tracing::warn!(channel_id = drive.channel, %error, "owner front unavailable");
+            return None;
+        }
+    };
+    if withdraw_on_shutdown(&drive.mailbox, drive.shutdown.as_ref(), &front, number).await {
+        return None;
+    }
+    Some((front, episode.is_some()))
+}
+
+pub async fn withdraw_on_shutdown(
+    mailbox: &ChannelMailboxHandle,
+    shutdown: Option<&GrantFence>,
+    front: &Front,
+    number: Option<u64>,
+) -> bool {
+    if !shutting_down(shutdown) {
+        return false;
+    }
+    if let Some(number) = number {
+        let front = front.clone();
+        let _ = mailbox
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                if owner.grant_number_of(&front) == Some(number) {
+                    owner.hold_front(&front)?;
+                }
+                Ok(())
+            })
+            .await;
+    }
+    true
 }
 
 #[cfg(test)]
@@ -618,6 +798,7 @@ mod tests;
 pub async fn grant_stalled_for_tests(mailbox: ChannelMailboxHandle, channel: u64) -> Option<Front> {
     grant(
         &Drive {
+            shutdown: None,
             mailbox,
             channel,
             handoff: Arc::new(|_| Box::pin(async { Ok(()) })),
@@ -636,92 +817,21 @@ pub async fn grant_stalled_for_tests(mailbox: ChannelMailboxHandle, channel: u64
 pub mod test_clock {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
-    use tokio::sync::{mpsc, watch};
 
-    enum Clock {
-        Tokio(u64, tokio::time::Instant),
-        Handoff {
-            time: watch::Receiver<u64>,
-            armed: mpsc::UnboundedSender<u64>,
-        },
-    }
-
-    static CLOCKS: LazyLock<Mutex<HashMap<u64, Clock>>> = LazyLock::new(Mutex::default);
+    static CLOCKS: LazyLock<Mutex<HashMap<u64, (u64, tokio::time::Instant)>>> =
+        LazyLock::new(Mutex::default);
 
     /// Pins this channel's owner wall clock to the paused Tokio clock.
     pub fn pin(channel: u64, start_ms: u64) {
         CLOCKS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(channel, Clock::Tokio(start_ms, tokio::time::Instant::now()));
+            .insert(channel, (start_ms, tokio::time::Instant::now()));
     }
 
     pub(super) fn now(channel: u64) -> Option<u64> {
         let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
-        let Clock::Tokio(start, at) = clocks.get(&channel)? else {
-            return None;
-        };
+        let (start, at) = clocks.get(&channel)?;
         Some(start + at.elapsed().as_millis() as u64)
-    }
-
-    pub(in crate::services::discord::queue_io::input_owner) fn handoff_now(
-        channel: u64,
-    ) -> Option<u64> {
-        let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
-        let Clock::Handoff { time, .. } = clocks.get(&channel)? else {
-            return None;
-        };
-        Some(*time.borrow())
-    }
-
-    pub struct HandoffClock {
-        channel: u64,
-        time: watch::Sender<u64>,
-        pub armed: mpsc::UnboundedReceiver<u64>,
-    }
-
-    impl HandoffClock {
-        pub fn advance_to(&self, now: u64) {
-            self.time.send_replace(now);
-        }
-    }
-
-    impl Drop for HandoffClock {
-        fn drop(&mut self) {
-            CLOCKS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&self.channel);
-        }
-    }
-
-    /// Advances handoff retries independently of the runtime clock used for PostgreSQL I/O.
-    pub fn handoff(channel: u64, start_ms: u64) -> HandoffClock {
-        let (time, clock) = watch::channel(start_ms);
-        let (armed, registration) = mpsc::unbounded_channel();
-        CLOCKS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(channel, Clock::Handoff { time: clock, armed });
-        HandoffClock {
-            channel,
-            time,
-            armed: registration,
-        }
-    }
-
-    pub(in crate::services::discord::queue_io::input_owner) fn handoff_wait(
-        channel: u64,
-        deadline: u64,
-    ) -> Option<impl Future<Output = bool>> {
-        let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
-        let Clock::Handoff { time, armed } = clocks.get(&channel)? else {
-            return None;
-        };
-        let (mut time, armed) = (time.clone(), armed.clone());
-        Some(async move {
-            let _ = armed.send(deadline);
-            time.wait_for(|now| *now >= deadline).await.is_ok()
-        })
     }
 }

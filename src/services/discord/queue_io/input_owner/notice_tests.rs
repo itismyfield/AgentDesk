@@ -5,7 +5,6 @@ use super::super::effect::{Completion, Leaf, PreparedPayload};
 use super::super::pump::submit_front;
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use poise::serenity_prelude::{ChannelId, MessageId};
 use std::sync::{Arc, Mutex};
@@ -81,7 +80,12 @@ async fn owed_notices_post_once_by_kind_and_a_local_submit_owes_none_pg() {
     admit(&handle, item(3, &[3], None), "notice-3").await;
     attempt(&handle, "submitted", Some(true)).await;
 
-    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await.unwrap(), 2);
+    assert_eq!(
+        drain(&pool, &handle, "claude", CHANNEL, None)
+            .await
+            .unwrap(),
+        2
+    );
     let posted = posts(&pool).await;
     assert_eq!(
         posted.len(),
@@ -110,7 +114,9 @@ async fn owed_notices_post_once_by_kind_and_a_local_submit_owes_none_pg() {
     assert!(opaque_unsent["input"]["attempt"].is_null());
     assert_eq!(opaque_unsent["notice"]["enqueued"], true);
     assert_eq!(
-        drain(&pool, &handle, "claude", CHANNEL).await.unwrap(),
+        drain(&pool, &handle, "claude", CHANNEL, None)
+            .await
+            .unwrap(),
         0,
         "both retained originals have acknowledged notices"
     );
@@ -141,19 +147,16 @@ async fn owed_notices_post_once_by_kind_and_a_local_submit_owes_none_pg() {
         restored_opaque, opaque_unsent,
         "adoption preserves the receipt"
     );
-    std::fs::write(dir.path().join("blocker"), "a file, not a directory").unwrap();
-    let broken = Registry::at(dir.path().join("blocker").join("history.json"));
-    let recovered = super::super::recovery::recover(
+    let recovered = super::super::recovery::recover_owner(
         &handle,
         (file, "notice".into()),
-        broken,
-        Some(&pool),
+        Some((&pool, None)),
         ("claude", CHANNEL, 10_000),
     );
     assert_eq!(
         recovered.await,
         Ok(0),
-        "recovery preserves acknowledged notices despite the failed projection"
+        "recovery preserves acknowledged notices"
     );
     assert_eq!(posts(&pool).await, posted, "a restart posts nothing twice");
     pool.close().await;
@@ -185,12 +188,10 @@ async fn a_restart_retains_an_expired_unsettled_head_and_posts_its_notice_pg() {
 
     let restarted = ChannelMailboxRegistry::default();
     let handle = restarted.handle(ChannelId::new(CHANNEL));
-    let history = Registry::at(dir.path().join("history.json"));
-    let recovered = super::super::recovery::recover(
+    let recovered = super::super::recovery::recover_owner(
         &handle,
         (file, "expired".into()),
-        history,
-        Some(&pool),
+        Some((&pool, None)),
         ("claude", CHANNEL, 40_000),
     );
     assert_eq!(recovered.await, Ok(1));
@@ -225,7 +226,8 @@ async fn a_refusal_notice_enqueued_before_a_crash_is_reused_after_restart_pg() {
     let before = ChannelMailboxRegistry::default();
     let handle = before.handle(ChannelId::new(CHANNEL));
     handle.v2_adopt(file.clone(), "held".into()).await.unwrap();
-    let context = json!({"origin":"headless","metadata":{"human_input":{"origin_id":"o-held"}}});
+    let context = json!({"origin":"headless","source":"imessage",
+        "metadata":{"human_input":{"origin_id":"o-held"}}});
     let ticket = handle.v2_admit_ticket_with_context(item(1, &[1], None), "held-1".into(), context);
     ticket.await.unwrap();
     let refused = handle.v2_request(|slot| {
@@ -243,19 +245,17 @@ async fn a_refusal_notice_enqueued_before_a_crash_is_reused_after_restart_pg() {
     });
     let refused = refused.await.unwrap();
     let enqueue = crate::services::discord::queue_io::retained_notice::enqueue;
-    enqueue(&pool, "claude", CHANNEL, "held", &refused)
+    enqueue(&pool, "claude", CHANNEL, "held", &refused, None)
         .await
         .unwrap();
     drop((handle, before));
 
     let restarted = ChannelMailboxRegistry::default();
     let handle = restarted.handle(ChannelId::new(CHANNEL));
-    let history = Registry::at(dir.path().join("history.json"));
-    let recovered = super::super::recovery::recover(
+    let recovered = super::super::recovery::recover_owner(
         &handle,
         (file, "held".into()),
-        history,
-        Some(&pool),
+        Some((&pool, None)),
         ("claude", CHANNEL, 12_000),
     );
     assert_eq!(recovered.await, Ok(1));
@@ -276,7 +276,12 @@ async fn a_refusal_notice_enqueued_before_a_crash_is_reused_after_restart_pg() {
         !snapshot.to_string().contains("input 1"),
         "no body is kept or requeued"
     );
-    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await.unwrap(), 0);
+    assert_eq!(
+        drain(&pool, &handle, "claude", CHANNEL, None)
+            .await
+            .unwrap(),
+        0
+    );
     pool.close().await;
     db.drop().await;
 }
@@ -299,13 +304,13 @@ fn delivering(mailbox: &ChannelMailboxHandle, handed: Arc<Mutex<Vec<u64>>>) -> A
                         "expected_transcript":null,"binding_watermark":null}}),
             };
             let leaf: Leaf = Box::new(|_| Ok(Completion::Submitted));
-            match submit_front(&mailbox, claim, prepared, Arc::new(|| 10_000), leaf).await? {
-                Completion::Submitted => Ok(()),
-                other => Err(format!("{other:?}")),
-            }
+            submit_front(&mailbox, claim, prepared, Arc::new(|| 10_000), leaf)
+                .await?
+                .for_handoff()
         })
     });
     Arc::new(Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel: CHANNEL,
@@ -350,7 +355,7 @@ async fn expired_unattempted_input_leaves_boot_idle_and_the_next_input_delivers_
         .unwrap();
     admit(&handle, item(1, &[1], None), "expired-1").await;
     expire_unattempted_start_wait(&handle).await;
-    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await, Ok(1));
+    assert_eq!(drain(&pool, &handle, "claude", CHANNEL, None).await, Ok(1));
     drop((handle, registry));
 
     assert!(!v2_channels(&provider, token).contains(&channel));
@@ -358,13 +363,11 @@ async fn expired_unattempted_input_leaves_boot_idle_and_the_next_input_delivers_
     let restart = ChannelMailboxRegistry::default();
     let handle = restart.handle(channel);
     let dir = tempfile::tempdir().unwrap();
-    let history = Registry::at(dir.path().join("history.json"));
     assert_eq!(
-        super::super::recovery::recover(
+        super::super::recovery::recover_owner(
             &handle,
             queue,
-            history,
-            Some(&pool),
+            Some((&pool, None)),
             ("claude", CHANNEL, 602_000)
         )
         .await,
@@ -420,6 +423,7 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
         .await
         .unwrap();
     let origin = "expiry-wake-watch";
+    let reason = "readiness_cap: start_unproven";
     let context = json!({"origin":"headless","source":"wake-watch",
         "metadata":{"human_input":{"origin_id":origin}}});
     let mut wake_watch = item(1, &[1], None);
@@ -432,8 +436,10 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
     let owed = waiting_origin("claude", CHANNEL, origin).unwrap();
     assert!(matches!(owed, Some(Waiting::Owed(ref receipt))
         if receipt.message_id == wake_watch.message_id
-        && receipt.outcome == crate::db::turns::TerminalOutcome::Failed));
-    drain(&pool, &handle, "claude", CHANNEL).await.unwrap();
+        && receipt.retained_reason.as_deref() == Some(reason)));
+    drain(&pool, &handle, "claude", CHANNEL, None)
+        .await
+        .unwrap();
     assert!(
         posts(&pool).await.is_empty(),
         "an HTTP start did not ask a person to resend"
@@ -446,9 +452,9 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
     let receipt = lookup(&pool, "expired-origin", origin, &channels)
         .await
         .unwrap();
-    assert!(matches!(receipt, Some(InputResult::Terminal(receipt))
+    assert!(matches!(receipt, Some(InputResult::Retained(receipt))
         if receipt.turn_id == format!("discord:{CHANNEL}:{}", wake_watch.message_id)
-        && receipt.terminal_outcome == "failed"));
+        && receipt.retained_reason.as_deref() == Some(reason)));
     assert_eq!(
         handle
             .v2_admission_context(wake_watch, "expiry-auto".into())
@@ -459,7 +465,7 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
 
     admit(&handle, item(2, &[2], None), "expiry-person").await;
     expire_unattempted_start_wait(&handle).await;
-    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await, Ok(1));
+    assert_eq!(drain(&pool, &handle, "claude", CHANNEL, None).await, Ok(1));
     let posted = posts(&pool).await;
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert!(
@@ -481,6 +487,63 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
         assert!(entry["input"]["attempt"].is_null());
         assert_eq!(entry["disposition"], "known_not_sent");
     }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn expired_unattempted_http_without_origin_owes_one_retained_notice_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _policy = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(CHANNEL);
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+        .unwrap()
+        .join("claude/expired-http")
+        .join(format!("{CHANNEL}.json"));
+    let registry = ChannelMailboxRegistry::default();
+    let handle = registry.handle(ChannelId::new(CHANNEL));
+    handle.v2_adopt(path, "expired-http".into()).await.unwrap();
+    let context = json!({"origin":"headless","source":"ha"});
+    let mut input = item(1, &[1], None);
+    input.author_is_bot = true;
+    handle
+        .v2_admit_ticket_with_context(input.clone(), "expired-http-ticket".into(), context)
+        .await
+        .unwrap();
+
+    expire_unattempted_start_wait(&handle).await;
+    assert!(
+        handle
+            .v2_request(|slot| Ok(slot.as_ref().ok_or("no owner")?.owed_drops().is_empty()))
+            .await
+            .unwrap()
+    );
+    assert_eq!(drain(&pool, &handle, "claude", CHANNEL, None).await, Ok(1));
+    assert_eq!(drain(&pool, &handle, "claude", CHANNEL, None).await, Ok(0));
+    let posted = posts(&pool).await;
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert_eq!(posted[0].2, "retained_input_notice");
+    assert!(
+        posted[0]
+            .0
+            .contains("전달되지 않은 것을 확인해 원문을 보관했습니다")
+    );
+    assert!(!posted[0].0.contains(input.text.as_str()));
+    let snapshot = handle
+        .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())
+        .await
+        .unwrap();
+    assert_eq!(snapshot["items"].as_array().unwrap().len(), 0);
+    let retained = snapshot["retained_inputs"].as_array().unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(
+        retained[0]["input"]["original"]["text"],
+        input.text.as_str()
+    );
+    assert_eq!(retained[0]["disposition"], "known_not_sent");
+    assert_eq!(retained[0]["notice"]["enqueued"], true);
+
     pool.close().await;
     db.drop().await;
 }
@@ -555,13 +618,11 @@ async fn told_retained_inputs_stay_and_an_untold_one_is_handed_on_once_pg() {
     let mut last = None;
     for (boot, now) in [(0, 10_000_u64), (1, 10_000 + 86_400_000)] {
         let (registry, handle) = adopt().await;
-        let history = Registry::at(dir.path().join("history.json"));
         let queue = (file.clone(), "requeue".into());
-        let recovered = super::super::recovery::recover(
+        let recovered = super::super::recovery::recover_owner(
             &handle,
             queue,
-            history,
-            Some(&pool),
+            Some((&pool, None)),
             ("claude", CHANNEL, now),
         );
         assert_eq!(recovered.await, Ok(0), "boot {boot}: nothing owed");
@@ -607,7 +668,7 @@ async fn told_retained_inputs_stay_and_an_untold_one_is_handed_on_once_pg() {
     assert_eq!(*handed.lock().unwrap(), [BASE + 5]);
     let snapshot = handle.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
     assert_eq!(told(&snapshot.await.unwrap()), before);
-    let notified = super::super::notice::drain(&pool, &handle, "claude", CHANNEL).await;
+    let notified = super::super::notice::drain(&pool, &handle, "claude", CHANNEL, None).await;
     assert_eq!(notified, Ok(0));
     assert_eq!(
         posts(&pool).await,

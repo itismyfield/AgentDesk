@@ -15,17 +15,16 @@ from unittest.mock import patch
 
 from scripts import check_durable_frontier_writer_call_sites as durable
 from scripts import skip_pin_registry
+from scripts.ci.script_check_registry import registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/check_intake_outbox_done_writer_call_sites.py"
-PROOF_OWNER = "src/services/discord/runtime_bootstrap/intake_delivery_reconciler.rs"
 SPEC = importlib.util.spec_from_file_location("intake_outbox_done_writer_guard", SCRIPT)
 guard = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(guard)
 
 CURRENT_EXPECTED_CALL_SITES = {
     "mark_done": {"src/services/cluster/intake_worker.rs": 1},
-    "mark_done_from_delivery_proof": {PROOF_OWNER: 1},
 }
 
 
@@ -47,7 +46,7 @@ class SourceContractTests(unittest.TestCase):
 
     def test_ci_script_checks_runs_the_gate(self):
         """Check the gate command's wiring; this module's own invocation is not checkable here."""
-        wiring = (ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        wiring = registry_text(ROOT)
         self.assertIn("scripts/check_intake_outbox_done_writer_call_sites.py", wiring)
 
     def test_allowlisted_symbol_is_imported_by_its_owner_function_file(self):
@@ -57,7 +56,7 @@ class SourceContractTests(unittest.TestCase):
 
 
 class DiscriminationTests(unittest.TestCase):
-    def fixture(self, proof: bool = False) -> Path:
+    def fixture(self) -> Path:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -79,25 +78,6 @@ class DiscriminationTests(unittest.TestCase):
             "    Ok(TickOutcome::Processed)\n"
             "}\n",
         )
-        if proof:
-            write(
-                root,
-                PROOF_OWNER,
-                "use crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof;\n"
-                "async fn reconcile_in_tx(\n"
-                "    connection: &mut PgConnection,\n"
-                "    outbox_id: i64,\n"
-                "    cutoff: DateTime<Utc>,\n"
-                ") -> Result<ReconcileOutcome, sqlx::Error> {\n"
-                "    Ok(\n"
-                "        if mark_done_from_delivery_proof(connection, outbox_id).await? {\n"
-                "            ReconcileOutcome::Done\n"
-                "        } else {\n"
-                "            ReconcileOutcome::Unchanged\n"
-                "        },\n"
-                "    )\n"
-                "}\n",
-            )
         return root
 
     def run_guard(self, root: Path, expected=None) -> tuple[bool, str]:
@@ -106,6 +86,35 @@ class DiscriminationTests(unittest.TestCase):
     def test_baseline_fixture_is_green(self):
         ok, message = self.run_guard(self.fixture())
         self.assertTrue(ok, message)
+
+    def test_only_writer_candidates_are_lexed_and_report_production_calls(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            write(root, "src/main.rs", "fn main() {}\n")
+            write(root, "src/tests.rs", "fn probe() { intake_outbox::mark_done(); }\n")
+            with patch.object(guard, "strip_source", wraps=guard.strip_source) as lex:
+                ok, message = self.run_guard(root, {})
+                self.assertTrue(ok, message)
+                self.assertIn("scanned 1 Rust files under src/, skipped 1 test files", message)
+
+            write(
+                root,
+                "src/receipt.rs",
+                "// intake_outbox::mark_done();\n"
+                'const EXAMPLE: &str = "intake_outbox::mark_done();";\n'
+                "#[cfg(test)]\nfn probe() { intake_outbox::mark_done(); }\n"
+                "fn receipt() { intake_outbox::mark_done(); }\n",
+            )
+            ok, message = self.run_guard(root, {})
+            self.assertFalse(ok)
+            self.assertEqual(
+                message.splitlines()[:2],
+                [
+                    "FAIL: intake-outbox done writer call sites moved (expected 0, found 1).",
+                    "  mark_done: UNLISTED call site in src/receipt.rs (1x)",
+                ],
+            )
+            lex.assert_not_called()
 
     def test_script_process_exit_code_maps_failure(self):
         root = self.fixture()
@@ -199,14 +208,14 @@ class DiscriminationTests(unittest.TestCase):
 
     def test_production_possible_cfg_forms_are_scanned(self):
         for body in (
-            "#[cfg(any(test, unix))] fn x(){crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof();}",
-            "#[cfg_attr(test, allow(dead_code))] fn x(){crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof();}",
+            "#[cfg(any(test, unix))] fn x(){crate::db::intake_outbox::mark_done();}",
+            "#[cfg_attr(test, allow(dead_code))] fn x(){crate::db::intake_outbox::mark_done();}",
         ):
             root = self.fixture()
             write(root, "src/services/discord/cfg_writer.rs", body)
             ok, message = self.run_guard(root)
             self.assertFalse(ok)
-            self.assertIn("mark_done_from_delivery_proof: UNLISTED call site", message)
+            self.assertIn("mark_done: UNLISTED call site", message)
 
     def test_test_support_gate_is_judged_on_the_composed_cfg(self):
         F = 'feature = "test-support"'
@@ -266,81 +275,6 @@ class DiscriminationTests(unittest.TestCase):
             message,
         )
 
-    def test_future_proof_writer_activates_and_mutations_fail_closed(self):
-        root = self.fixture(proof=True)
-        ok, message = self.run_guard(root)
-        self.assertTrue(ok, message)
-        self.assertIn("2 production sites across 2 symbols", message)
-
-        write(
-            root,
-            PROOF_OWNER,
-            "use crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof;\n"
-            "fn reconcile() {}\n",
-        )
-        ok, message = self.run_guard(root)
-        self.assertFalse(ok)
-        self.assertIn("mark_done_from_delivery_proof: call site GONE", message)
-
-        for body in (
-            "use crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof; fn x(){mark_done_from_delivery_proof();}",
-            "fn x(){crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof();}",
-        ):
-            root = self.fixture(proof=True)
-            write(root, "src/services/discord/unlisted.rs", body)
-            ok, message = self.run_guard(root)
-            self.assertFalse(ok)
-            self.assertIn("mark_done_from_delivery_proof: UNLISTED call site", message)
-
-        root = self.fixture(proof=True)
-        source = root / PROOF_OWNER
-        moved = source.with_name("intake_delivery_reconciler_typo.rs")
-        source.rename(moved)
-        ok, message = self.run_guard(root)
-        self.assertFalse(ok)
-        self.assertIn("mark_done_from_delivery_proof: UNLISTED call site", message)
-
-    def test_proof_import_without_call_and_aliases_fail_closed(self):
-        for body, problem in (
-            (
-                "use crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof; fn x(){}",
-                "UNLISTED protected import",
-            ),
-            (
-                "use crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof as finish; fn x(){finish();}",
-                "ALIASED protected import",
-            ),
-        ):
-            root = self.fixture()
-            write(root, "src/services/discord/unlisted.rs", body)
-            ok, message = self.run_guard(root)
-            self.assertFalse(ok)
-            self.assertIn(problem, message)
-
-        root = self.fixture(proof=True)
-        write(
-            root,
-            PROOF_OWNER,
-            "use crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof as finish; fn x(){finish();}",
-        )
-        ok, message = self.run_guard(root)
-        self.assertFalse(ok)
-        self.assertIn("ALIASED protected import", message)
-
-    def test_proof_owner_constant_mutation_is_not_followed_by_fixture(self):
-        root = self.fixture(proof=True)
-        original = guard.PROOF_OWNER
-        guard.PROOF_OWNER = "src/services/discord/runtime_bootstrap/alternate_absent.rs"
-        try:
-            ok, message = self.run_guard(root)
-        finally:
-            guard.PROOF_OWNER = original
-        self.assertFalse(ok)
-        self.assertIn(
-            f"mark_done_from_delivery_proof: UNLISTED protected import in {PROOF_OWNER}",
-            message,
-        )
-
 
 class TransportLegacyInventoryTests(unittest.TestCase):
     """#5485 S2a: read-only shutdown transport + seven legacy writer adapters.
@@ -387,11 +321,22 @@ class TransportLegacyInventoryTests(unittest.TestCase):
         start = text.index(signature)
         return text[start : text.index("\n}\n", start)]
 
+    def has_raw_writer_clone(self, path: Path) -> bool:
+        text = path.read_text(encoding="utf-8")
+        return "restart.shutting_down" in text and self.RAW_WRITER_CLONE.search(text) is not None
+
     def test_transport_legacy_lexical_inventory(self):
         worker = self.WORKER.read_text(encoding="utf-8")
         owner = self.OWNER.read_text(encoding="utf-8")
 
-        tick = self.item(worker, "pub async fn run_intake_worker_tick<S: IntakeHost>(")
+        entry = self.item(worker, "pub async fn run_intake_worker_tick<S: IntakeHost>(")
+        self.assertIn("cancelled: &(dyn Fn() -> bool + Sync),", entry)
+        self.assertRegex(
+            entry,
+            r"worker_tick\(\s*pool,\s*shared,\s*target_instance_id,"
+            r"\s*provider,\s*claim_owner,\s*cancelled,\s*port,",
+        )
+        tick = self.item(worker, "async fn worker_tick<S: IntakeHost, T: From<WorkerTurn>>(")
         self.assertIn("cancelled: &(dyn Fn() -> bool + Sync),", tick)
         self.assertEqual(
             self.CHECKPOINT.findall(tick),
@@ -421,12 +366,52 @@ class TransportLegacyInventoryTests(unittest.TestCase):
         self.assertIn("let reader = self.restart.shutdown_reader();", probe)
         self.assertIn("Box::new(move || reader.load(Ordering::Acquire))", probe)
         self.assertNotIn("shutting_down", host)
-        self.assertEqual(loop_body.count("if cancelled() {"), 2)
-        self.assertIn("&cancelled,", loop_body)
+        code = guard.strip_source(loop_body)
+        self.assertRegex(
+            code,
+            r"\bloop\s*\{\s*if cancelled\(\)\s*\{[^{}]*\breturn;\s*\}\s*"
+            r"let tick = worker_tick\(\s*&pool,\s*&shared,\s*&target_instance_id,"
+            r"\s*&provider,\s*&claim_owner,\s*&cancelled,",
+        )
+        self.assertRegex(code, r"Ok\(TickOutcome::Cancelled\) => \{[^{}]*\breturn;\s*\}")
+        self.assertRegex(
+            code,
+            r"if accept_wake\s*\{\s*wait_for_intake_work\(\s*wakeup\.changed\(\),\s*"
+            r"&cancelled,\s*config\.busy_poll_interval,\s*sleep_for,\s*\)\s*\.await;\s*\}"
+            r"\s*else\s*\{\s*wait_for_retry\(&cancelled, config\.busy_poll_interval, sleep_for\)"
+            r"\.await;\s*\}\s*\}\s*$",
+            "both waits must return to the loop's pre-tick cancellation check",
+        )
+        wake_wait = self.item(worker, "async fn wait_for_intake_work(")
+        self.assertRegex(
+            guard.strip_source(wake_wait),
+            r"tokio::select!\s*\{\s*\(\) = wakeup => \{\},\s*"
+            r"\(\) = wait_for_retry\(cancelled, cancel_interval, sleep_for\) => \{\},\s*\}\s*$",
+        )
+        retry_wait = self.item(worker, "async fn wait_for_retry(")
+        self.assertIn("cancel_interval.max(MIN_SLICE).min(sleep_for)", retry_wait)
+        self.assertRegex(
+            guard.strip_source(retry_wait),
+            r"while !cancelled\(\)\s*\{[\s\S]*?"
+            r"tokio::time::sleep_until\(\(now \+ slice\)\.min\(deadline\)\)\.await;\s*\}\s*$",
+        )
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            self, "RAW_WRITER_CLONE", wraps=self.RAW_WRITER_CLONE
+        ) as pattern:
+            path = Path(directory) / "writer.rs"
+            path.write_text("restart.shutting_up.clone()", encoding="utf-8")
+            self.assertFalse(self.has_raw_writer_clone(path))
+            pattern.search.assert_not_called()
+            path.write_text("restart.shutting_down_flag.clone()", encoding="utf-8")
+            self.assertFalse(self.has_raw_writer_clone(path))
+            for source in ("restart.shutting_down.clone()", "Arc::clone(&shared.restart.shutting_down)"):
+                path.write_text(source, encoding="utf-8")
+                self.assertTrue(self.has_raw_writer_clone(path), source)
 
         escapes = [
             str(path) for path in sorted((ROOT / "src").rglob("*.rs"))
-            if self.RAW_WRITER_CLONE.search(path.read_text(encoding="utf-8"))
+            if self.has_raw_writer_clone(path)
         ]
         self.assertEqual(escapes, [], "four raw writer-capability escapes stay replaced")
 
@@ -526,12 +511,8 @@ class SharedSkipRuleTests(unittest.TestCase):
         self.assertFalse(hasattr(guard._SKIP_PIN, "PINNED_BASENAME_TEST_FILES"))
 
     def run_both_skip_gates(self, root, pinned):
-        names = ("EXPECTED_CALL_SITES", "EXPECTED_RAW_ATOMIC_MUTATIONS",
-                 "EXPECTED_BARE_REFERENCES", "EXPECTED_PINNED_USE_ALIASES",
-                 "EXPECTED_DEFINITION_FILE_COUNTS")
-        expected = {name: {} for name in names}
-        expected["EXPECTED_CALL_SITES"] = {symbol: {} for symbol in durable.EXPECTED_CALL_SITES}
-        with patch.multiple(durable, **expected):
+        zero = {symbol: {} for symbol in durable.EXPECTED_CALL_SITES}
+        with patch.object(durable, "EXPECTED_CALL_SITES", zero):
             return (durable.check(root, pinned_test_only_files=pinned),
                     guard.check(root, {}, pinned_test_only_files=pinned))
 
@@ -540,7 +521,7 @@ class SharedSkipRuleTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root)
         write(root, "src/main.rs", "#[cfg(test)] mod new_tests;\nfn main() {}\n")
         body = (
-            "fn probe() { crate::write_delivered_frontier(); "
+            "fn probe() { crate::record_merged_alias(); "
             "crate::db::intake_outbox::mark_done(); }\n"
         )
         for rel in ("src/new_tests.rs", "src/nested/tests.rs"):
@@ -579,6 +560,25 @@ class SharedSkipRuleTests(unittest.TestCase):
                 write(root, "src/hidden_tests.rs", "pub fn probe() {}\n")
                 for ok, message in self.run_both_skip_gates(root, frozenset()):
                     self.assertTrue(ok, message)
+
+    def test_scan_resolves_each_lexical_file_once(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        write(root, "src/main.rs", "#[cfg(test)] mod hidden_tests;\nfn main() {}\n")
+        write(root, "src/hidden_tests.rs", "pub fn probe() {}\n")
+        pin = guard._SKIP_PIN
+        with (
+            patch.object(pin._INVENTORY, "test_only_module_files", return_value=set()),
+            patch.object(pin._INVENTORY, "_module_file_declarations", return_value=[]),
+            patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve,
+        ):
+            files, skips = pin.validated_scan_files(
+                root, guard.SCAN_ROOT, guard.is_test_file, pinned_paths=()
+            )
+        hidden = root / "src/hidden_tests.rs"
+        self.assertEqual(files, [hidden, root / "src/main.rs"])
+        self.assertEqual(skips, frozenset({hidden}))
+        self.assertCountEqual([call.args[0] for call in resolve.call_args_list], files)
 
     def test_basename_classifier_widening_is_rejected(self):
         root = Path(tempfile.mkdtemp())

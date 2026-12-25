@@ -1,11 +1,11 @@
-use super::super::queued_head::compat::{self, SnapshotRead};
+use super::super::queued_head::compat::{self, SnapshotRead, V2HeldSources};
 use super::{
-    ChannelId, Instant, MessageId, PendingQueueRecovery, ProviderKind, RECOVERY_LOG_TARGET,
+    ChannelId, Instant, PendingQueueRecovery, ProviderKind, RECOVERY_LOG_TARGET,
     STALE_PENDING_QUEUE_TMP_AGE, SystemTime, cleanup_stale_pending_queue_tmp_files_in_dir, fs,
     pending_dispatch_marker_channel_id, pending_queue_items_to_interventions, pending_queue_root,
 };
 use crate::logging::observation::{Change, Observations, log_observation};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::sync::LazyLock;
 
@@ -21,7 +21,7 @@ pub struct SnapshotCatalog {
 }
 
 pub(crate) enum QuarantineReason {
-    ReadOnlyV2(usize),
+    ReadOnlyV2(String),
     FileError(String),
 }
 
@@ -59,11 +59,16 @@ pub fn load_pending_queues_checked(
                 }
                 items
             }
+            SnapshotRead::ReadOnlyV2(snapshot)
+                if compat::ownerless_v2_writable(provider, &snapshot) =>
+            {
+                snapshot.items
+            }
             SnapshotRead::ReadOnlyV2(snapshot) => {
                 if snapshot.holds_input() {
                     recovery.quarantined.push((
                         channel,
-                        QuarantineReason::ReadOnlyV2(snapshot.retained_inputs.len()),
+                        QuarantineReason::ReadOnlyV2(snapshot.held_input_summary()),
                     ));
                 } else {
                     recovery.v2_idle.push(channel);
@@ -85,28 +90,43 @@ pub fn load_pending_queues_checked(
     recovery
 }
 
-/// Channels whose V2 queue file still holds an input, or for Claude a pre-key source pin, for the
-/// boot recovery that re-adopts them. Any other file stays untouched until the channel's next input.
+#[cfg(unix)]
+fn recover_v2(provider: &ProviderKind, snapshot: &SnapshotRead) -> bool {
+    !compat::ownerless(provider)
+        && (snapshot.v2_holds_input()
+            || snapshot.v2_owes_delay_notice()
+            || (*provider == ProviderKind::Claude
+                && (snapshot.unfinished_claude_handoff() || snapshot.v2_owes_source_ack())))
+}
+
+pub fn boot_queue_channels(
+    provider: &ProviderKind,
+    token_hash: &str,
+) -> (Vec<ChannelId>, Vec<ChannelId>) {
+    let catalog = read_catalog(provider, token_hash);
+    let mut queues = (Vec::new(), Vec::new());
+    for (channel, snapshot) in catalog.snapshots {
+        #[cfg(unix)]
+        if recover_v2(provider, &snapshot) {
+            queues.1.push(channel);
+            continue;
+        }
+        if snapshot.holds_input() {
+            queues.0.push(channel);
+        }
+    }
+    queues
+        .0
+        .extend(catalog.quarantined.into_iter().map(|(channel, _)| channel));
+    queues
+}
+
 #[cfg(unix)]
 pub fn v2_channels(provider: &ProviderKind, token_hash: &str) -> Vec<ChannelId> {
     let snapshots = read_catalog(provider, token_hash).snapshots.into_iter();
     // Receipts and the admission sequence are history the untouched file keeps for that owner.
-    let v2 = snapshots.filter(|(_, snapshot)| {
-        snapshot.v2_holds_input()
-            || (*provider == ProviderKind::Claude
-                && (snapshot.unfinished_claude_handoff() || snapshot.v2_owes_source_ack()))
-    });
+    let v2 = snapshots.filter(|(_, snapshot)| recover_v2(provider, snapshot));
     v2.map(|(channel, _)| channel).collect()
-}
-
-/// Source ids a read-only V2 queue file keeps, so a binary that cannot write V2 never takes them
-/// again; a legacy, missing or unreadable file keeps none.
-#[derive(Default)]
-pub struct V2HeldSources {
-    /// Queued, attempted or retained inputs the owner still owes a delivery.
-    pub owed: Vec<u64>,
-    /// Inputs settled, refused for good, or retained after the owner's delivery obligation ended.
-    pub delivered: Vec<u64>,
 }
 
 pub fn v2_held_sources(
@@ -114,67 +134,38 @@ pub fn v2_held_sources(
     token_hash: &str,
     channel: ChannelId,
 ) -> V2HeldSources {
-    let read = super::pending_queue_file_path(provider, token_hash, channel)
-        .and_then(|path| fs::read_to_string(path).ok())
-        .and_then(|content| compat::inspect(&content).ok());
-    let Some(SnapshotRead::ReadOnlyV2(snapshot)) = read else {
-        return V2HeldSources::default();
-    };
-    let ids = |item: &super::PendingQueueItem| match item.source_message_ids.as_slice() {
-        [] => vec![item.message_id],
-        ids => ids.to_vec(),
-    };
-    let attempted = snapshot
-        .head_injection
-        .iter()
-        .flat_map(|input| input.members());
-    let mut owed: Vec<u64> = snapshot
-        .items
-        .iter()
-        .chain(attempted)
-        .flat_map(ids)
-        .collect();
-    let mut delivered = Vec::new();
-    for entry in &snapshot.retained_inputs {
-        let held = if entry.owed_to_owner() {
-            &mut owed
-        } else {
-            &mut delivered
-        };
-        held.extend(entry.input.members().flat_map(ids));
+    match read_channel_queue(provider, token_hash, channel) {
+        Ok(Some(SnapshotRead::ReadOnlyV2(snapshot))) => snapshot.held_sources(),
+        _ => V2HeldSources::default(),
     }
-    let settled = snapshot.terminal_identities.iter();
-    let refused = (snapshot.refused_inputs.iter().flat_map(|r| &r.members))
-        .chain(snapshot.refused_fronts.iter().flat_map(|r| &r.members));
-    let settled = (settled.map(|terminal| &terminal.identity))
-        .chain(refused.map(|member| &member.identity))
-        .flat_map(|identity| identity.sources.iter().map(|s| s.message_id));
-    // An id still owed stays owed even when an earlier delivery of it settled.
-    delivered.extend(settled);
-    delivered.retain(|id| !owed.contains(id));
-    V2HeldSources { owed, delivered }
 }
 
-pub fn queue_holds_source(
+pub fn read_channel_queue(
     provider: &ProviderKind,
     token_hash: &str,
     channel: ChannelId,
-    message: MessageId,
-) -> Result<bool, String> {
+) -> Result<Option<SnapshotRead>, String> {
     let path = super::pending_queue_file_path(provider, token_hash, channel)
         .ok_or_else(|| "pending queue root unavailable".to_owned())?;
-    let content = match fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(format!("read {}: {error}", path.display())),
-    };
-    let snapshot = compat::inspect(&content)?;
-    Ok(match snapshot {
-        SnapshotRead::Legacy(items, _) => items.iter().any(|item| {
-            item.message_id == message.get() || item.source_message_ids.contains(&message.get())
-        }),
-        SnapshotRead::ReadOnlyV2(v2) => v2.holds_source(message.get()),
-    })
+    compat::read(&path)
+}
+
+pub fn persisted_holds_input(
+    provider: &ProviderKind,
+    token_hash: &str,
+) -> Option<BTreeMap<u64, Option<bool>>> {
+    pending_queue_root()?;
+    let catalog = read_catalog(provider, token_hash);
+    if !catalog.scan_errors.is_empty() {
+        return None;
+    }
+    let held =
+        (catalog.snapshots.iter()).map(|(channel, read)| (channel.get(), Some(read.holds_input())));
+    let unreadable = catalog
+        .quarantined
+        .iter()
+        .map(|(channel, _)| (channel.get(), None));
+    Some(held.chain(unreadable).collect())
 }
 
 pub fn read_catalog(provider: &ProviderKind, token_hash: &str) -> SnapshotCatalog {
@@ -218,11 +209,9 @@ pub fn read_catalog(provider: &ProviderKind, token_hash: &str) -> SnapshotCatalo
             Some(id) => id,
             None => continue,
         };
-        let items = match fs::read_to_string(&path)
-            .map_err(|error| format!("read {}: {error}", path.display()))
-            .and_then(|content| compat::inspect(&content))
-        {
-            Ok(items) => items,
+        let items = match compat::read(&path) {
+            Ok(Some(items)) => items,
+            Ok(None) => continue,
             Err(error) => {
                 recovery
                     .quarantined
@@ -257,7 +246,7 @@ pub(super) fn report_recovery(
 
 fn report_quarantines(provider: &ProviderKind, token_hash: &str, loaded: &PendingQueueRecovery) {
     type Queue = (ProviderKind, String, ChannelId);
-    static OBSERVATIONS: LazyLock<Observations<Queue, usize>> =
+    static OBSERVATIONS: LazyLock<Observations<Queue, String>> =
         LazyLock::new(Observations::default);
 
     let mut readonly = Vec::new();
@@ -266,9 +255,7 @@ fn report_quarantines(provider: &ProviderKind, token_hash: &str, loaded: &Pendin
     for &(channel, ref reason) in &loaded.quarantined {
         quarantined.insert(channel);
         match reason {
-            QuarantineReason::ReadOnlyV2(retained_inputs) => {
-                readonly.push((channel, *retained_inputs))
-            }
+            QuarantineReason::ReadOnlyV2(reason) => readonly.push((channel, reason.as_str())),
             QuarantineReason::FileError(error) => file_errors.push((channel, error)),
         }
     }
@@ -281,10 +268,10 @@ fn report_quarantines(provider: &ProviderKind, token_hash: &str, loaded: &Pendin
                 || seen_hash != token_hash
                 || quarantined.contains(channel)
         },
-        readonly.iter().map(|&(channel, retained_inputs)| {
+        readonly.iter().map(|&(channel, reason)| {
             (
                 (provider.clone(), token_hash.to_owned(), channel),
-                retained_inputs,
+                reason.to_owned(),
             )
         }),
     );
@@ -307,11 +294,11 @@ fn report_quarantines(provider: &ProviderKind, token_hash: &str, loaded: &Pendin
     for (channel, error) in file_errors {
         tracing::warn!(target: RECOVERY_LOG_TARGET, channel_id = channel.get(), %error, "pending queue recovery quarantined channel");
     }
-    for ((channel, retained_inputs), change) in readonly.into_iter().zip(changes) {
+    for ((channel, reason), change) in readonly.into_iter().zip(changes) {
         log_observation!(
             change, WARN, target: RECOVERY_LOG_TARGET,
             channel_id = channel.get(),
-            error = %format_args!("queue V2 is read-only: {retained_inputs} retained inputs"),
+            error = %format_args!("queue V2 is read-only: {reason}"),
             "pending queue recovery quarantined channel"
         );
     }

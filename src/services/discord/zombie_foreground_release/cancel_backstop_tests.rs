@@ -6,9 +6,9 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use super::cancel_backstop_test_support as release_support;
 use super::{ZombieForegroundVerdict, release_zombie_foreground_turn};
+use crate::services::discord;
 use crate::services::discord::mailbox_finish::MailboxLookup;
-use crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture;
-use crate::services::discord::{self as discord, inflight};
+use crate::services::discord::turn_finalizer::test_support::register_ended_process;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::{
     Intervention, InterventionMode, SourceMessageQueuedGeneration, SourceMessageTextSegment,
@@ -46,7 +46,6 @@ fn preserved_queue_item(message: u64) -> Intervention {
 async fn stale_cancel_probe_preserves_successor(cancelled_successor: bool) {
     let temp = tempfile::tempdir().expect("isolated runtime root");
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-    let _tmux = missing_tmux_fixture(&temp);
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(if cancelled_successor {
         6_016_142
@@ -57,14 +56,14 @@ async fn stale_cancel_probe_preserves_successor(cancelled_successor: bool) {
     let actor = shared.mailbox(channel);
     let old_token = Arc::new(CancelToken::new());
     old_token.cancelled.store(true, Ordering::Relaxed);
-    old_token.bind_unmanaged_session_name("AgentDesk-claude-cancel-backstop-old");
+    register_ended_process(&old_token);
     assert!(
         actor
             .try_start_turn(old_token.clone(), UserId::new(7), MessageId::new(70))
             .await,
         "A must hold the actual mailbox actor"
     );
-    discord::increment_global_active(&shared, "cancel backstop fixture A");
+    discord::bot_runtime::increment_global_active(&shared, "cancel backstop fixture A");
     actor
         .replace_queue(
             vec![preserved_queue_item(channel.get() + 10)],
@@ -106,47 +105,15 @@ async fn stale_cancel_probe_preserves_successor(cancelled_successor: bool) {
     next_token
         .cancelled
         .store(cancelled_successor, Ordering::Relaxed);
-    next_token.bind_unmanaged_session_name("AgentDesk-claude-cancel-backstop-next");
+    register_ended_process(&next_token);
     assert!(
         actor
             .try_start_turn(next_token.clone(), UserId::new(8), MessageId::new(80))
             .await,
         "the actor must actually admit successor B"
     );
-    discord::increment_global_active(&shared, "cancel backstop fixture B");
+    discord::bot_runtime::increment_global_active(&shared, "cancel backstop fixture B");
 
-    let inflight_root = inflight::inflight_runtime_root().expect("isolated inflight root");
-    assert!(inflight_root.starts_with(temp.path()));
-    let row_path = inflight::inflight_state_path(&inflight_root, &provider, channel.get());
-    let row_before = if cancelled_successor {
-        let row = inflight::InflightTurnState::new(
-            provider.clone(),
-            channel.get(),
-            Some("adk-cc".to_string()),
-            8,
-            80,
-            81,
-            "successor B owns this inflight row".to_string(),
-            Some("successor-session".to_string()),
-            Some("AgentDesk-claude-cancel-backstop-next".to_string()),
-            Some(
-                temp.path()
-                    .join("successor.jsonl")
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-            None,
-            0,
-        );
-        inflight::save_inflight_state(&row).expect("persist successor B inflight row");
-        Some(std::fs::read(&row_path).expect("read successor B row bytes"))
-    } else {
-        assert!(
-            !row_path.exists(),
-            "uncancelled successor needs no inflight fixture"
-        );
-        None
-    };
     let before = actor.snapshot().await;
     assert!(
         before
@@ -183,7 +150,6 @@ async fn stale_cancel_probe_preserves_successor(cancelled_successor: bool) {
     assert_eq!(after.active_turn_nonce, before.active_turn_nonce);
     assert_eq!(after.active_turn_kind, before.active_turn_kind);
     assert_eq!(format!("{:?}", after.intervention_queue), queue_before);
-    assert_eq!(std::fs::read(&row_path).ok(), row_before);
     assert_eq!(
         shared.restart.global_active.load(Ordering::Relaxed),
         active_before
@@ -204,7 +170,7 @@ async fn stale_cancel_probe_preserves_uncancelled_successor() {
 }
 
 #[tokio::test]
-async fn stale_cancel_probe_preserves_cancelled_successor_with_inflight() {
+async fn stale_cancel_probe_preserves_cancelled_successor() {
     stale_cancel_probe_preserves_successor(true).await;
 }
 
@@ -214,21 +180,18 @@ async fn stale_cancel_probe_preserves_cancelled_successor_with_inflight() {
 async fn zombie_release_answers_report_the_v2_owner_waiting_depth() {
     let temp = tempfile::tempdir().expect("isolated runtime root");
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-    let _tmux = missing_tmux_fixture(&temp);
     let provider = ProviderKind::Claude;
     let shared = discord::make_shared_data_for_tests();
     let seed = discord::test_fixtures::v2_attempted_front;
-    // (channel, cancelled, authority kept, V2 input waiting, released)
-    for (channel, cancelled, kept, waiting, released) in [
-        (6_016_151, false, true, true, false),
-        (6_016_152, true, false, true, false),
-        (6_016_153, true, true, true, true),
-        (6_016_154, true, true, false, true),
+    for (channel, cancelled, waiting) in [
+        (6_016_151, false, true),
+        (6_016_153, true, true),
+        (6_016_154, true, false),
     ] {
         let channel = ChannelId::new(channel);
         let token = Arc::new(CancelToken::new());
         token.cancelled.store(cancelled, Ordering::Relaxed);
-        token.bind_unmanaged_session_name(&format!("AgentDesk-claude-v2-depth-{channel}"));
+        register_ended_process(&token);
         let actor = shared.mailbox(channel);
         assert!(
             actor
@@ -236,15 +199,9 @@ async fn zombie_release_answers_report_the_v2_owner_waiting_depth() {
                 .await
         );
         seed(&shared, &provider, channel, waiting).await;
-        let outcome = super::release_zombie_foreground_turn_guarded(
-            &shared,
-            &provider,
-            channel,
-            "test/v2_depth",
-            move |_| kept,
-        )
-        .await;
-        assert_eq!(outcome.released, released, "{channel}");
+        let outcome =
+            release_zombie_foreground_turn(&shared, &provider, channel, "test/v2_depth").await;
+        assert_eq!(outcome.released, cancelled, "{channel}");
         assert_eq!(outcome.queue_depth_after, usize::from(waiting), "{channel}");
     }
 }

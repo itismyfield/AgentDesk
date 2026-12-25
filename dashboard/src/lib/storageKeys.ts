@@ -3,19 +3,13 @@ export type DashboardAccentId = "indigo" | "violet" | "amber" | "rose" | "cyan" 
 
 export const STORAGE_KEYS = {
   language: "climpire.language",
-  languageUserSet: "climpire.language.user_set",
   theme: "agentdesk.theme",
   accent: "agentdesk.accent",
   sidebarCollapsed: "agentdesk.sidebar.collapsed",
   fsmDraft: "agentdesk.fsm.v2",
-  kanbanDrawerLastId: "agentdesk.kanban.drawer.lastId",
-  kanbanScopeOpen: "agentdesk.kanban.scope.open",
-  kanbanHeaderOpen: "agentdesk.kanban.header.open",
   dashboardBottleneckThresholds: "agentdesk:dashboard:bottleneck-thresholds",
   dashboardActiveTab: "agentdesk.dashboard.active-tab",
   dashboardActiveCampaign: "agentdesk.dashboard.active-campaign",
-  settingsPipelineRepoCache: "agentdesk.settings.pipeline.repo-cache.v1",
-  settingsPipelineAgentCache: "agentdesk.settings.pipeline.agent-cache.v1",
-  settingsPipelineVisualCache: "agentdesk.settings.pipeline.visual-cache.v1",
+  dashboardWorkspace: "agentdesk.dashboard.workspace",
   onboardingDraft: "agentdesk.onboarding.draft.v1",
 } as const;

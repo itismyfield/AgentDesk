@@ -6,8 +6,6 @@ use std::sync::{Arc, Mutex};
 
 use poise::serenity_prelude as serenity;
 
-use crate::services::tui_o::channel_policy::BodyCheck;
-
 use axum::{
     Json, Router,
     body::Bytes,
@@ -56,37 +54,10 @@ pub async fn start(channel_id: u64) -> DiscordRecorder {
     start_with(channel_id, false).await
 }
 
-/// Also hands each request's content to `check` as it arrives.
-pub async fn start_watching(
-    channel_id: u64,
-    check: BodyCheck,
-    gone_messages: bool,
-) -> DiscordRecorder {
-    serve(channel_id, gone_messages, None, Some(check)).await
-}
-
-/// Answers every PATCH with 404 Unknown Message, as Discord does for a deleted message.
-pub(in crate::services::discord) async fn start_rejecting_edits(
-    channel_id: u64,
-) -> DiscordRecorder {
-    serve(channel_id, false, Some(UNKNOWN_MESSAGE), None).await
-}
-
-/// Answers every PATCH with 403/50005, as Discord does for another author's message.
-pub(in crate::services::discord) async fn start_rejecting_foreign_edits(
-    channel_id: u64,
-) -> DiscordRecorder {
-    serve(channel_id, false, Some(FOREIGN_AUTHOR), None).await
-}
-
 type Rejection = (StatusCode, &'static str);
 const UNKNOWN_MESSAGE: Rejection = (
     StatusCode::NOT_FOUND,
     r#"{"message":"Unknown Message","code":10008}"#,
-);
-const FOREIGN_AUTHOR: Rejection = (
-    StatusCode::FORBIDDEN,
-    r#"{"message":"Cannot edit a message authored by another user","code":50005}"#,
 );
 
 /// `gone_messages` answers every GET with 404, so a probed anchor reads as deleted.
@@ -94,27 +65,14 @@ pub(in crate::services::discord) async fn start_with(
     channel_id: u64,
     gone_messages: bool,
 ) -> DiscordRecorder {
-    serve(channel_id, gone_messages, None, None).await
-}
-
-async fn serve(
-    channel_id: u64,
-    gone_messages: bool,
-    edit_rejection: Option<Rejection>,
-    watched: Option<BodyCheck>,
-) -> DiscordRecorder {
     let calls: Arc<Mutex<Vec<Call>>> = Arc::default();
     let next_id = Arc::new(std::sync::atomic::AtomicU64::new(900_001));
     let recorded = calls.clone();
     let app = Router::new().fallback(any(move |method: Method, uri: Uri, body: Bytes| {
         let (recorded, next_id) = (recorded.clone(), next_id.clone());
-        let check = watched.clone();
         async move {
             let payload: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
             let content = payload["content"].as_str().map(str::to_owned);
-            if let (Some(check), Some(content)) = (&check, &content) {
-                check.sink_request(method.as_str(), uri.path(), content);
-            }
             let reply_to = payload["message_reference"]["message_id"].as_str();
             recorded.lock().unwrap().push(Call {
                 content: content.clone(),
@@ -127,9 +85,6 @@ async fn serve(
             }
             if gone_messages && method == Method::GET {
                 return (UNKNOWN_MESSAGE.0, UNKNOWN_MESSAGE.1).into_response();
-            }
-            if let (Some((status, body)), &Method::PATCH) = (edit_rejection, &method) {
-                return (status, body).into_response();
             }
             let path_id = uri.path().rsplit('/').next().and_then(|id| id.parse().ok());
             let id = match method {
@@ -147,14 +102,14 @@ async fn serve(
             .into_response()
         }
     }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (base, server) =
+        crate::services::discord::test_fixtures::discord_http::serve_recording_rest(app).await;
     let http = Arc::new(
         serenity::HttpBuilder::new("test-token")
-            .proxy(format!("http://{}", listener.local_addr().unwrap()))
+            .proxy(base)
             .ratelimiter_disabled(true)
             .build(),
     );
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     DiscordRecorder {
         http,
         calls,

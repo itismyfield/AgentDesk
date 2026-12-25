@@ -1,22 +1,82 @@
 //! Gateway IO fixtures for the real writer host.
+pub use super::missing::read_missing_producer;
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::binding::{
-    BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget,
+    BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget, ChannelBindingLog,
 };
 use crate::services::tui_o::writer::{PostOutcome, SeenMessage};
 
-pub async fn wait_metadata(
-    store: &ChannelStore,
-    alarms: &impl AlarmSink,
-    stopping: &watch::Receiver<bool>,
-) -> bool {
-    match super::fresh_input::wait_metadata(store, alarms, stopping).await {
-        Ok(ready) => ready,
-        Err(reason) => {
-            super::hold(alarms, store.init().channel, reason);
-            false
-        }
+pub async fn wait_for_missing_evidence(
+    io: &impl HostIo,
+    channel: u64,
+    root: &Path,
+    source: &SourceId,
+) {
+    let provider = ShadowProvider::Claude;
+    let claim = Arc::new(Readiness::default()).claim(channel).unwrap();
+    let host = Hosted {
+        boot: super::super::boot::Trace::new(channel, Some(provider), claim.generation, 0),
+        io,
+        channel,
+        provider,
+        runtime_root: root,
+        gate: &crate::services::tui_o::ownership::gate("claude"),
+        claim: &claim,
+        port: io.port().await,
+        bindings: io.bindings(channel, provider),
+        alarms: io.alarms(),
+        stopping: watch::channel(false).1,
+    };
+    let mut observation = missing::Observation::read(&host).await;
+    observation
+        .wait_for_evidence(&host, source, &[], None)
+        .await;
+    claim.release();
+}
+
+#[derive(Default)]
+pub struct BindingLogHost {
+    pub posts: Arc<Posts>,
+    pub alarms: Alarms,
+}
+
+impl HostIo for BindingLogHost {
+    type Port = Posts;
+    type Lease = AnyLease;
+    type Alarms = Alarms;
+    type Bindings = ChannelBindingLog;
+
+    fn port(&self) -> impl Future<Output = Arc<Posts>> + Send {
+        std::future::ready(Arc::clone(&self.posts))
+    }
+
+    fn lease(&self) -> AnyLease {
+        AnyLease
+    }
+
+    fn alarms(&self) -> Alarms {
+        self.alarms.clone()
+    }
+
+    fn bindings(&self, channel: u64, provider: ShadowProvider) -> Arc<ChannelBindingLog> {
+        Arc::new(ChannelBindingLog::new(channel, provider))
+    }
+
+    fn activation_facts(
+        &self,
+        _: u64,
+        _: ShadowProvider,
+    ) -> impl Future<Output = Result<ActivationFacts, String>> + Send {
+        std::future::ready(Ok(Default::default()))
+    }
+
+    fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
+        Ok(Custody::Free)
+    }
+
+    fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
     }
 }
 
@@ -131,7 +191,7 @@ impl BindingEvents for Startup {
 }
 
 type FactsHook = Option<Box<dyn FnOnce() + Send>>;
-type CustodyProbe = Option<fn(u64) -> bool>;
+type CustodyProbe = Option<fn(u64, ShadowProvider) -> Result<Custody, String>>;
 
 /// Reports `facts` for every channel (none blocking by default); the store's own checks and
 /// the adoption still apply. `on_facts` runs once as the next facts are read.
@@ -141,30 +201,33 @@ pub struct TestHost {
     sources: BTreeMap<u64, SourceId>,
     pub facts: Mutex<ActivationFacts>,
     pub on_facts: Mutex<FactsHook>,
-    /// Legacy's relay state for channels that already hold output; fails closed when unset.
-    pub legacy: Mutex<Option<Arc<dyn LegacyView>>>,
     /// The tmux session each channel's binding names, `host-<channel>` when unset.
     pub sessions: Mutex<BTreeMap<u64, String>>,
     /// Legacy's custody of a channel as the gateway reads it, as an inflight row; none when unset.
     pub custody: Mutex<CustodyProbe>,
-    /// Legacy's mailbox work and watcher emission for every channel; idle by default.
     pub(crate) busy: std::sync::atomic::AtomicBool,
-    pub(crate) relaying: std::sync::atomic::AtomicBool,
+    pub permit: Mutex<Option<Arc<crate::services::tui_o::ownership::execution::OwnerPermit>>>,
 }
 
 impl TestHost {
     pub fn new(sources: impl IntoIterator<Item = (u64, SourceId)>) -> Arc<Self> {
+        Self::with_posts(sources, Arc::default())
+    }
+
+    pub fn with_posts(
+        sources: impl IntoIterator<Item = (u64, SourceId)>,
+        posts: Arc<Posts>,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            posts: Arc::default(),
+            posts,
             alarms: Alarms::default(),
             sources: sources.into_iter().collect(),
             facts: Mutex::default(),
             on_facts: Mutex::default(),
-            legacy: Mutex::default(),
             sessions: Mutex::default(),
             custody: Mutex::default(),
             busy: Default::default(),
-            relaying: Default::default(),
+            permit: Mutex::default(),
         })
     }
 }
@@ -177,6 +240,14 @@ impl HostIo for TestHost {
 
     fn port(&self) -> impl Future<Output = Arc<Posts>> + Send {
         std::future::ready(Arc::clone(&self.posts))
+    }
+
+    fn execution_permit(
+        &self,
+        _: u64,
+    ) -> Option<Result<Arc<crate::services::tui_o::ownership::execution::OwnerPermit>, String>>
+    {
+        locked(&self.permit).clone().map(Ok)
     }
 
     fn lease(&self) -> AnyLease {
@@ -219,6 +290,11 @@ impl HostIo for TestHost {
         Arc::new(Startup { event, notice })
     }
 
+    fn late_adopt_enabled(&self) -> bool {
+        crate::services::tui_o::cutover::boot_snapshot()
+            .is_some_and(|boot| boot.late_adopt_capable())
+    }
+
     fn activation_facts(
         &self,
         _: u64,
@@ -243,22 +319,64 @@ impl HostIo for TestHost {
         })
     }
 
-    fn local_custody(&self, channel: u64, _: ShadowProvider) -> Result<Custody, String> {
+    fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         let custody = *locked(&self.custody);
-        let row = custody.is_some_and(|custody| custody(channel));
-        Ok(if row { Custody::Row } else { Custody::Free })
+        custody.map_or(Ok(Custody::Free), |read| read(channel, provider))
     }
 
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        let set = locked(&self.legacy).clone();
-        set.unwrap_or_else(|| Arc::new(crate::services::tui_o::writer::adoption::NoLegacy))
-    }
-
-    fn legacy_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
+    fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
         std::future::ready(self.busy.load(std::sync::atomic::Ordering::SeqCst))
     }
+}
 
-    fn relaying(&self, _: u64) -> bool {
-        self.relaying.load(std::sync::atomic::Ordering::SeqCst)
+#[cfg(unix)]
+#[tokio::test]
+async fn first_claude_activation_alarms_if_adoption_was_already_decided() {
+    use crate::services::tui_o::shadow::binding_reader::source_id_for;
+    use crate::services::tui_o::store::{OStore, StoreConfig, no_channel_store};
+    use crate::services::tui_o::writer::adoption;
+    use futures::FutureExt;
+
+    let (channel, provider) = (82_705, ShadowProvider::Claude);
+    for state in [Adoption::Held, Adoption::Released] {
+        let runtime = tempfile::tempdir().unwrap();
+        let root = runtime.path();
+        let path = root.join("bound.jsonl");
+        std::fs::write(&path, b"{\"type\":\"assistant\"}\n").unwrap();
+        let source = source_id_for("s1", &path).unwrap();
+        let io = TestHost::new([(channel, source)]);
+        assert!(adoption::holds_output(
+            &*io.bindings(channel, provider),
+            channel
+        ));
+
+        let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root)
+            .unwrap()
+            .unwrap();
+        let candidate = Candidate::new(state);
+        let gate = Arc::new(OwnershipGate::default());
+        gate.acquired();
+        let claim = Arc::new(Readiness::default()).claim(channel).unwrap();
+        let (signal, stopping) = watch::channel(false);
+        let start = first_init::start(
+            &io,
+            (channel, provider),
+            root,
+            store,
+            &candidate,
+            (&gate, &stopping, &claim),
+        );
+        assert!(matches!(start.now_or_never(), Some(None)), "{state:?}");
+        let detail = format!("writer host: first activation: adoption is already {state:?}");
+        let alarm = if state == Adoption::Held {
+            WriterAlarm::Halted { detail }
+        } else {
+            WriterAlarm::Released { detail }
+        };
+        assert_eq!(*locked(&io.alarms.0), [(channel, alarm)]);
+        assert_eq!(candidate.peek(), state);
+        assert!(no_channel_store(root, channel));
+        drop(signal);
+        claim.release();
     }
 }

@@ -2,7 +2,7 @@
 pub(in crate::services::discord) mod missing_marker {
     //! An exact marker-loss refusal is a candidate, never proof that its provider ended.
     use super::*;
-    use crate::services::session_host::HerdrUnknown;
+    use adk_runtime::services::session_host::HerdrUnknown;
 
     pub(in crate::services::discord) struct MissingMarkerCandidate(HostedObservation);
     impl MissingMarkerCandidate {
@@ -13,7 +13,7 @@ pub(in crate::services::discord) mod missing_marker {
             matches!((&row.record, attach),
                 (HostedRecord::Known(record), HerdrSourceAttach::Refused(HostReconcile::Herdr(
                     HerdrExecutionMatch::Unknown(HerdrUnknown::MarkerLost))))
-                    if record.state == HostedState::Bound
+                    if record.state == HostedState::Bound && record.external().is_none()
             )
             .then(|| Self(row.clone()))
         }
@@ -23,7 +23,7 @@ pub(in crate::services::discord) mod missing_marker {
         shared: &Arc<SharedData>,
         pool: &PgPool,
         candidate: &MissingMarkerCandidate,
-        transition: &SessionTransitionLease<'_, SharedData>,
+        transition: &ChannelTransition<'_>,
     ) -> Recovery {
         recover_report(shared, pool, &candidate.0, Some(transition), true).await
     }
@@ -38,9 +38,11 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
 use crate::services::discord::recovery_engine::host_reconcile::HostReconcile;
 use crate::services::discord::session_transition::SessionTransitionLease;
+pub(in crate::services::discord) type ChannelTransition<'a> =
+    SessionTransitionLease<'a, SharedData>;
 use crate::services::herdr_launch::retired_hold::{self, RetiredHoldOutcome};
-use crate::services::session_host::{HerdrExecutionMatch, HerdrMismatch};
 use crate::services::tui_prompt_dedupe as dedupe;
+use adk_runtime::services::session_host::{HerdrExecutionMatch, HerdrMismatch};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,20 +55,23 @@ pub enum Recovery {
 #[derive(Clone, Debug)]
 pub struct RootReplacedCandidate(HostedObservation);
 impl RootReplacedCandidate {
-    pub fn from_refusal(row: &HostedObservation, attach: &HerdrSourceAttach) -> Option<Self> {
+    pub(in crate::services::discord) fn from_refusal(
+        row: &HostedObservation,
+        attach: &HerdrSourceAttach,
+    ) -> Option<Self> {
         matches!((&row.record, attach),
             (HostedRecord::Known(record), HerdrSourceAttach::Refused(HostReconcile::Herdr(
-                HerdrExecutionMatch::Mismatch(HerdrMismatch::RootReplaced)))) if record.state == HostedState::Bound
+                HerdrExecutionMatch::Mismatch(HerdrMismatch::RootReplaced)))) if record.state == HostedState::Bound && record.external().is_none()
         ).then(|| Self(row.clone()))
     }
     /// A Bound row on a server that replaced the one its grant admitted and has startup proof;
     /// the strict proof still requires its pane gone or left to a lone shell.
     pub(in crate::services::discord) fn from_replaced_server(
         row: &HostedObservation,
-        server: &crate::services::session_host::ReplacedServer,
+        server: &adk_runtime::services::session_host::ReplacedServer,
     ) -> Option<Self> {
         matches!(&row.record, HostedRecord::Known(record)
-            if record.state == HostedState::Bound && server.startup)
+            if record.state == HostedState::Bound && record.external().is_none() && server.startup)
         .then(|| Self(row.clone()))
     }
     pub(crate) fn matches(&self, row: &HostedObservation) -> bool {
@@ -81,14 +86,16 @@ struct Cached {
     // Preserve the existing root-replaced queue wake without granting one to marker loss.
     wake_queue: bool,
 }
+type Cache = std::sync::Mutex<BTreeMap<i64, Cached>>;
+
 #[cfg(not(any(test, feature = "test-support")))]
-static CACHE: std::sync::LazyLock<std::sync::Mutex<BTreeMap<i64, Cached>>> =
-    std::sync::LazyLock::new(Default::default);
+fn cache_store() -> &'static Cache {
+    static CACHE: Cache = std::sync::Mutex::new(BTreeMap::new());
+    &CACHE
+}
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    static CACHE: std::cell::RefCell<BTreeMap<i64, Cached>> = const { std::cell::RefCell::new(BTreeMap::new()) };
     pub static BEFORE_CAS: terminate_hook_tests::ProbeSlot = const { std::cell::RefCell::new(None) };
-    pub static CURRENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static TRANSITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static AFTER_CAS: terminate_hook_tests::ProbeSlot = const { std::cell::RefCell::new(None) };
     pub static CLEANUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -97,21 +104,16 @@ thread_local! {
 #[path = "root_replaced_hook_test_support.rs"]
 mod root_replaced_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub use root_replaced_hook_tests::{AFTER_FINAL_PROOF, CAS_ATTEMPTS};
+use root_replaced_hook_tests::cache_store;
+#[cfg(any(test, feature = "test-support"))]
+pub use root_replaced_hook_tests::{AFTER_FINAL_PROOF, CAS_ATTEMPTS, fixture_cache};
 
 fn cache<R>(use_it: impl FnOnce(&mut BTreeMap<i64, Cached>) -> R) -> R {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        CACHE.with_borrow_mut(use_it)
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        use_it(
-            &mut CACHE
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
-    }
+    use_it(
+        &mut cache_store()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
 }
 pub fn prune(rows: &[HostedObservation]) {
     cache(|entries| {
@@ -157,7 +159,7 @@ pub(in crate::services::discord) fn candidate_for(
 }
 /// Whether this process saw unfinished recovery for this same, now retired execution.
 #[cfg(unix)]
-pub fn incomplete_for(row: &HostedObservation) -> bool {
+pub(in crate::services::discord) fn incomplete_for(row: &HostedObservation) -> bool {
     cache(|entries| {
         entries
             .get(&row.session_id())
@@ -227,94 +229,17 @@ pub fn result_for_test(row: &HostedObservation) -> Option<Recovery> {
             .map(|entry| entry.result.clone())
     })
 }
-fn local(
+#[cfg(any(test, feature = "test-support"))]
+pub use super::authority::CURRENT_READS;
+pub use super::authority::{check_child_clear, current, supports_recovery};
+pub fn local(
     shared: &SharedData,
     record: &HostedExecution,
 ) -> Result<(ProviderKind, ChannelId), String> {
-    let owner = &record.owner;
-    let provider = ProviderKind::from_str(&owner.provider).ok_or("provider unavailable")?;
-    if provider != ProviderKind::Claude && provider != ProviderKind::Codex {
-        return Err("provider has no supported Herdr recovery".into());
-    }
-    let channel = owner
-        .channel_id
-        .parse::<u64>()
-        .ok()
-        .filter(|id| *id != 0)
-        .ok_or("channel unavailable")?;
-    let node = crate::config::session_hosts::local_node().ok_or("local node unavailable")?;
-    let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
-    // A thread's execution is compared with its parent's endpoint, where it runs.
-    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
-    let PolicyHost::Herdr { endpoint, .. } = parent_policy(channel) else {
-        return Err("endpoint unavailable".into());
-    };
-    if owner.discord_token_hash != shared.token_hash
-        || owner.owner_node != node
-        || owner.runtime_root != root.display().to_string()
-        || record.location.as_ref().is_none_or(|at| {
-            at.host != "herdr"
-                || at.execution_node != node
-                || endpoint.execution_node != node
-                || at.endpoint_config_key != endpoint.key
-                || std::path::Path::new(&at.socket_addr) != endpoint.socket_path
-                || at.named_session != endpoint.herdr_session
-                || at.pane_id.is_empty()
-        })
-    {
-        return Err("local owner or endpoint differs".into());
-    }
-    Ok((provider, ChannelId::new(channel)))
+    super::authority::local(&shared.token_hash, record)
 }
-pub async fn current(pool: &PgPool, row: &HostedObservation) -> Result<(), String> {
-    #[cfg(any(test, feature = "test-support"))]
-    CURRENT_READS.with(|count| count.set(count.get() + 1));
-    let HostedRecord::Known(record) = &row.record else {
-        return Err("unknown record".into());
-    };
-    let owner = &record.owner;
-    let canonical = HostedLookupKey::Canonical {
-        provider: &owner.provider,
-        identity: CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &owner.discord_token_hash,
-            channel_id: &owner.channel_id,
-        },
-    };
-    if hosted_execution::load_hosted_execution_pg(pool, canonical).await
-        != HostedLookup::Found(row.clone())
-    {
-        return Err("canonical execution changed or unreadable".into());
-    }
-    let (id, key) = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-        pool,
-        None,
-        Some(&owner.provider),
-        Some(CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &owner.discord_token_hash,
-            channel_id: &owner.channel_id,
-        }),
-    )
-    .await
-    .map_err(|e| format!("exact session key: {e:?}"))?
-    .ok_or("exact session key unavailable")?;
-    if id != row.session_id() {
-        return Err("exact session id differs".into());
-    }
-    if hosted_execution::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key)).await
-        != HostedLookup::Found(row.clone())
-    {
-        return Err("exact execution changed or unreadable".into());
-    }
-    Ok(())
-}
-async fn quiet(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    logical: &str,
-) -> Result<(), String> {
+
+async fn quiet(shared: &SharedData, channel: ChannelId, logical: &str) -> Result<(), String> {
     if let Some(mailbox) = shared.mailbox_peek(channel) {
         let state = mailbox
             .try_snapshot()
@@ -331,11 +256,6 @@ async fn quiet(
             return Err("actor or dispatch is active".into());
         }
     }
-    if super::super::inflight::load_inflight_state_read_only_result(provider, channel.get())?
-        .is_some()
-    {
-        return Err("inflight execution exists".into());
-    }
     if dedupe::herdr_claim_admission(logical, true).is_ok() {
         return Err("Herdr execution is admitted".into());
     }
@@ -345,7 +265,7 @@ pub async fn recover(
     shared: &Arc<SharedData>,
     pool: &PgPool,
     candidate: &RootReplacedCandidate,
-    transition: Option<&SessionTransitionLease<'_, SharedData>>,
+    transition: Option<&ChannelTransition<'_>>,
 ) -> Recovery {
     remember_candidate(candidate);
     recover_report(shared, pool, &candidate.0, transition, false).await
@@ -354,7 +274,7 @@ pub async fn recover_retired(
     shared: &Arc<SharedData>,
     pool: &PgPool,
     row: &HostedObservation,
-    transition: Option<&SessionTransitionLease<'_, SharedData>>,
+    transition: Option<&ChannelTransition<'_>>,
 ) -> Recovery {
     let HostedRecord::Known(record) = &row.record else {
         return Recovery::Held("unknown retired execution".into());
@@ -381,8 +301,8 @@ pub async fn recover_retired(
 fn transition<'a>(
     shared: &'a SharedData,
     channel: ChannelId,
-    borrowed: Option<&SessionTransitionLease<'_, SharedData>>,
-) -> Result<Option<SessionTransitionLease<'a, SharedData>>, String> {
+    borrowed: Option<&ChannelTransition<'_>>,
+) -> Result<Option<ChannelTransition<'a>>, String> {
     #[cfg(any(test, feature = "test-support"))]
     TRANSITIONS.with(|count| count.set(count.get() + 1));
     if let Some(lease) = borrowed {
@@ -391,7 +311,7 @@ fn transition<'a>(
             .then_some(None)
             .ok_or("borrowed transition differs".into());
     }
-    SessionTransitionLease::try_acquire(shared, channel)
+    ChannelTransition::try_acquire(shared, channel)
         .map(Some)
         .map_err(|_| "transition busy".into())
 }
@@ -399,7 +319,7 @@ async fn recover_report(
     shared: &Arc<SharedData>,
     pool: &PgPool,
     row: &HostedObservation,
-    transition: Option<&SessionTransitionLease<'_, SharedData>>,
+    transition: Option<&ChannelTransition<'_>>,
     marker_missing: bool,
 ) -> Recovery {
     let result = recover_inner(shared, pool, row, transition, marker_missing).await;
@@ -425,7 +345,7 @@ async fn recover_inner(
     shared: &Arc<SharedData>,
     pool: &PgPool,
     row: &HostedObservation,
-    borrowed: Option<&SessionTransitionLease<'_, SharedData>>,
+    borrowed: Option<&ChannelTransition<'_>>,
     marker_missing: bool,
 ) -> Recovery {
     let held = Recovery::Held;
@@ -451,10 +371,26 @@ async fn recover_inner(
             Ok(lease) => lease,
             Err(why) => return held(why),
         };
+        use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+        if matches!(
+            parent_policy(channel.get()),
+            PolicyHost::Herdr {
+                via_parent: Some(_),
+                ..
+            }
+        ) {
+            let Some(probe) = herdr_endpoints().retired_probe(record) else {
+                return held("missing retired child endpoint".into());
+            };
+            let proof = tokio::task::spawn_blocking(move || probe.observe()).await;
+            if !matches!(proof, Ok(Ok(proof)) if proof.matches(record)) {
+                return held("retired child end unconfirmed".into());
+            }
+        }
         if let Err(e) = current(pool, row).await {
             return held(e);
         }
-        if let Err(e) = quiet(shared, &provider, channel, &record.owner.logical_key).await {
+        if let Err(e) = quiet(shared, channel, &record.owner.logical_key).await {
             return held(e);
         }
         return cleanup(shared, &provider, row, record).await;
@@ -510,7 +446,7 @@ async fn recover_inner(
     let checks = async {
         local(shared, record)?;
         current(pool, row).await?;
-        quiet(shared, &provider, channel, &record.owner.logical_key).await?;
+        quiet(shared, channel, &record.owner.logical_key).await?;
         let proof_target = target.clone();
         let proof_record = record.clone();
         tokio::task::spawn_blocking(move || {
@@ -525,7 +461,7 @@ async fn recover_inner(
         #[cfg(any(test, feature = "test-support"))]
         run_probe(&AFTER_FINAL_PROOF).await;
         current(pool, row).await?;
-        quiet(shared, &provider, channel, &record.owner.logical_key).await
+        quiet(shared, channel, &record.owner.logical_key).await
     }
     .await;
     if let Err(e) = checks {
@@ -562,7 +498,7 @@ async fn recover_inner(
     if let Err(e) = current(pool, &retired).await {
         return Recovery::RetiredCleanupPending(e);
     }
-    if let Err(e) = quiet(shared, &provider, channel, &record.owner.logical_key).await {
+    if let Err(e) = quiet(shared, channel, &record.owner.logical_key).await {
         return Recovery::RetiredCleanupPending(e);
     }
     cleanup(shared, &provider, &retired, &expected).await
@@ -588,4 +524,37 @@ async fn cleanup(
         other => Recovery::RetiredCleanupPending(format!("hold release: {other:?}")),
     };
     report(row, result)
+}
+
+pub async fn close_expired_bound(
+    shared: &SharedData,
+    channel: ChannelId,
+    row: &HostedObservation,
+    transition: &tokio::sync::OwnedMutexGuard<()>,
+    holds: impl std::future::Future<Output = bool>,
+) -> Result<(), &'static str> {
+    let not_closed = "expired_herdr_not_closed";
+    let HostedRecord::Known(record) = &row.record else {
+        return Err(not_closed);
+    };
+    if record.state != HostedState::Bound
+        || record.owner.discord_token_hash != shared.token_hash
+        || record.owner.channel_id != channel.get().to_string()
+        || SessionTransitionLease::borrow(shared, channel, transition).is_err()
+    {
+        return Err(not_closed);
+    }
+    let pool = shared.pg_pool.as_ref().ok_or(not_closed)?;
+    let (authority, target) = CloseAuthority::for_expired_bound(record).ok_or(not_closed)?;
+    if !authority.enabled() {
+        return Err("expired_herdr_termination_disabled");
+    }
+    guard_child_close(pool, row).await.map_err(|_| not_closed)?;
+    let row_held = async { current(pool, row).await.is_ok() && holds.await };
+    let fence = close_target_execution(record, target, row_held, authority)
+        .await
+        .map_err(|_| not_closed)?;
+    let retirement = retire_confirmed(pool, row, record).await;
+    drop(fence);
+    retirement.map_err(|_| "expired_herdr_retirement_changed")
 }

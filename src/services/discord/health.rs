@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -12,7 +13,7 @@ use super::SharedData;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::ProviderKind;
 
-pub(crate) use adk_engine::services::discord::health::{health_port, relay_state, state};
+pub(crate) use adk_engine::services::discord::health::{health_port, state};
 
 // #3038 Phase A: `health.rs` is the module root — the `HealthRegistry` core
 // (provider/bot-HTTP registration, token rotation, channel-aware runtime
@@ -23,178 +24,97 @@ pub(crate) use adk_engine::services::discord::health::{health_port, relay_state,
 //   * `outbound::{send_target,send_gate,manual_delivery,send_api}` — manual
 //     send-to-agent/outbound dispatch, re-exported here for compatibility
 pub(in crate::services::discord) mod boot_hold;
+mod channel_clear;
 mod consumer_ports;
 mod e2e_cells;
 pub(super) use consumer_ports::registry_for;
 pub(crate) use consumer_ports::resume_ports;
 mod headless_turn;
-pub(in crate::services::discord) mod liveness_authority;
 pub(in crate::services::discord) mod mailbox;
-mod managed_reset_port;
-pub(crate) use managed_reset_port::slot_row_host_refusal;
-pub(crate) mod o_transition;
 mod provider_probe;
-pub(crate) mod runtime_registry;
-// #5071 T4-B2c (4987 S1): the relay-reachability observation library and
-// task. Unix-gated because its transcript coordinate is the `(dev, ino)`
-// file identity of 4987 §-1.3, and no stable Windows equivalent exists through
-// `std::fs::Metadata`; the relay transport it observes (`session_relay_sink`)
-// is `#[cfg(unix)]` already. It records facts only: the B2c observation task
-// writes obligations to the ledger, and `snapshot.rs` calls
-// `reachability::divergence::observe_row_coordinate_divergence` on the
-// production `cfg(unix)` health-poll path (T4-B4) for a descriptive record.
-// B6 remains the first slice allowed to compose any of it into a production
-// verdict, so production verdicts are unchanged.
-#[cfg(unix)]
-pub(in crate::services::discord) mod reachability;
-#[path = "health/rebind_request.rs"]
-mod rebind_request;
+mod provider_reasons;
+pub(crate) use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
 mod recovery;
 mod redaction;
-mod relay_auto_heal;
-// Await the existing periodic pass without spawning an unowned test task.
-#[cfg(test)]
-#[cfg(unix)]
-pub(crate) async fn run_orphan_token_auto_heal_pass_for_tests(
-    registry: &HealthRegistry,
-    provider: &ProviderKind,
-    runtimes: &[Arc<SharedData>],
-) -> usize {
-    let tick = tick_mailboxes::TickMailboxes::enumerate(provider, runtimes.to_vec()).await;
-    relay_auto_heal::run_orphan_token_auto_heal_pass(registry, provider, &tick).await
-}
-mod relay_dead_reattach;
-mod relay_progress;
+mod reply_bots;
 pub(crate) mod role_expected;
-mod routine_process;
-mod routine_reset;
-pub(crate) use super::queue_io::input_owner::closed::repair_cleared_row;
-pub(crate) use routine_process::cancel_routine_process_turn;
-mod channel_clear;
+pub(crate) mod runtime_registry;
 pub(crate) use channel_clear::ChannelClearError;
-mod channel_home_seed;
 mod runtime_resolve;
-pub(crate) mod waiting_inputs;
-pub(crate) use channel_home_seed::inspect_at_boot as inspect_channel_home_seed_at_boot;
 mod session_enrichment;
 mod snapshot;
-mod stall_liveness;
-mod stall_verdict;
-pub(in crate::services::discord) mod tail_evidence;
 #[cfg(test)]
 pub(crate) mod test_support;
-#[path = "health/recovery/tick_mailboxes.rs"]
-mod tick_mailboxes;
-pub(in crate::services::discord) use tail_evidence::TailObservation;
+mod thread_turn;
+pub(crate) mod waiting_inputs;
 // #5188 (R5/R6): a delivery binding pointed at a transcript Claude abandoned.
 mod transcript_binding_stall;
-#[cfg(test)]
-pub(in crate::services::discord) use recovery::run_stall_watchdog_pass;
-pub(in crate::services::discord) use transcript_binding_stall::o_owns;
-#[cfg(test)]
-pub(in crate::services::discord) use transcript_binding_stall::o_witness_backdate_for_tests;
-mod thread_turn;
 pub(crate) use thread_turn::ThreadTurnRuntime;
+mod relay_snapshot;
 pub(in crate::services) mod turn_deliver;
 mod unbound_owners;
-mod unpaired_active_token;
 pub(in crate::services::discord) use super::shared_state::health_ports::UnboundRuntimeSnapshot;
-pub(in crate::services::discord) mod watcher_respawn;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use watcher_respawn::lock_watcher_absence_for_test;
 
 // Keep the reservation type re-exported for the reserve/start API surface.
 #[cfg(all(test, unix))]
-pub(crate) use super::turn_presence::activity::tests::{
-    BindingRoot, ReadyPane, bind_turn_mode_transcript, settled_reason,
-};
+pub(crate) use super::turn_presence::activity::tests::settled_reason;
 mod presence_unknown;
-#[cfg(unix)]
-pub(crate) use super::turn_presence::supervisor::observe_operator_notice;
-pub(crate) use super::turn_presence::supervisor::status as turn_presence_status;
 #[cfg(all(test, unix))]
 pub(crate) use super::turn_presence::supervisor::tests::seed_long_unknown_for_tests;
 #[cfg(test)]
 pub(crate) use super::turn_presence::supervisor::tests::seed_presence_for_tests;
-#[cfg(all(test, unix))]
-pub(crate) use super::turn_presence::supervisor::{
-    restart_operator_notice_for_test, send_operator_notices_on_this_thread,
-};
+pub(crate) use super::turn_presence::supervisor::{status as turn_presence_status, turn_busy};
 #[cfg(test)]
-pub use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputError};
-pub(crate) use crate::services::discord::outbound::send_api::{handle_send, handle_senddm};
-use crate::services::discord::outbound::send_gate::dm_default_agent_authorizes_unmapped_private_channel;
+pub use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
+pub(crate) use crate::services::discord::outbound::send_api::handle_send;
+pub(crate) use crate::services::discord::outbound::send_gate::ManualOutboundOptions;
 #[allow(unused_imports)]
 pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_for;
-pub(crate) use crate::services::discord::outbound::send_gate::{
-    ManualOutboundOptions, send_message_with_backends_and_delivery_options,
-};
-#[allow(unused_imports)]
-pub use headless_turn::HeadlessAgentTurnReservation;
-pub use headless_turn::{
-    reserve_headless_agent_turn, reserve_headless_agent_turn_in_dm, start_headless_agent_turn,
-    start_headless_agent_turn_in_dm, start_reserved_headless_agent_turn_in_dm,
-    start_reserved_headless_agent_turn_with_owner_channel,
-};
+pub(crate) use headless_turn::HttpStart;
+pub use headless_turn::start_headless_agent_turn;
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;
 pub(crate) use presence_unknown::attach_turn_presence_unknown;
-pub(crate) use transcript_binding_stall::attach_o_stall_reasons;
 #[cfg(all(test, unix))]
 pub(crate) use transcript_binding_stall::o_verdict_for_tests;
-pub(in crate::services::discord) use turn_deliver::CodexLedger;
-pub(crate) use turn_deliver::decision_target;
 #[cfg(test)]
 #[cfg(unix)]
 pub(crate) use turn_deliver::inject::first_input::v2_cold_bootstrap;
 #[cfg(all(test, unix))]
 pub(crate) use turn_deliver::inject_tests::{
-    InjectPane, claim_kinded, end_turn, inject_hook, queue_texts, register_inject_runtime,
-    register_inject_runtime_for_provider, send_meanwhile, start_without_gateway,
+    BusyChannel, HerdrReadyChannel, claim_kinded, end_turn, hold_busy_channel, inject_hook,
+    queue_texts, register_inject_runtime, register_inject_runtime_for_provider,
+    start_without_gateway,
 };
-pub use turn_deliver::{HumanInputRequest, deliver_human_input, external_turn_hold_for_start};
-pub(crate) use turn_deliver::{InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_human_input};
+pub use turn_deliver::{HumanInputRequest, deliver_human_input};
 pub(crate) use turn_deliver::{deliver_with_reply, preflight_human_input};
 #[cfg(test)]
-pub(crate) use turn_deliver::{
-    inflight_rows_for_tests, register_bot_auth_for_tests, seed_external_turn_row_for_tests,
-    set_human_input_auth_for_tests,
-};
+pub(crate) use turn_deliver::{register_bot_auth_for_tests, set_human_input_auth_for_tests};
 // #5147: re-exported as a module (not as loose constants) so a consumer reads
 // `self_watchdog::TCP_TIMEOUT` — a name that says which timeout — rather than a
 // bare `TCP_TIMEOUT` at the health root.
 #[cfg(test)]
-pub(crate) use recovery::STALL_WATCHDOG_INTERVAL_SECS;
-#[cfg(all(test, unix))]
-pub(crate) use recovery::StaleSweepWarrantFixture;
-#[cfg(test)]
 pub(crate) use recovery::TOKEN_SUPERSEDED_PATH;
 #[allow(unused_imports)]
 pub(crate) use recovery::self_watchdog;
-#[cfg(test)]
-pub(crate) use recovery::stop_provider_channel_runtime_with_policy;
 #[allow(unused_imports)]
 pub use recovery::{
-    HardStopRuntimeResult, IdleTmuxStaleTurnRepairResult, PendingQueueSnapshot,
-    PostCancelDrainOutcome, ProviderMailboxState, RuntimeTurnStopResult,
-    clear_idle_tmux_stale_turn, clear_provider_channel_runtime,
-    finish_cancelled_provider_channel_mailbox, force_kill_provider_channel_runtime,
-    handle_rebind_inflight, handle_relay_recovery, provider_channel_mailbox_state,
-    resolve_tmux_session_for_cancel, schedule_pending_queue_drain_after_cancel,
-    snapshot_pending_queue_state, spawn_stall_watchdog, spawn_watchdog,
+    HardStopRuntimeResult, PendingQueueSnapshot, PostCancelDrainOutcome, ProviderMailboxState,
+    RuntimeTurnStopResult, finish_cancelled_provider_channel_mailbox,
+    provider_channel_mailbox_state, schedule_pending_queue_drain_after_cancel,
+    snapshot_pending_queue_state, spawn_watchdog,
     stop_providerless_runtime_turn_preserving_watcher_strict_ownership,
     stop_runtime_turn_preserving_watcher,
 };
 pub(crate) use recovery::{
-    channel_has_active_turn, clear_resume_runtime_owner_after_death,
-    rebind_channel_provider_session, release_zombie_foreground_turn_by_tmux_name,
-    resume_runtime_for_channel, retain_resume_runtime_owner_before_teardown, stop_channel_runtime,
+    channel_has_active_turn, resume_runtime_for_channel, stop_channel_runtime,
 };
 pub(crate) use recovery::{judge_provider_channel_stop, stop_judged_provider_channel};
 #[cfg(test)]
 pub(crate) use runtime_resolve::owner_runtime_for_tests;
+mod routine_delivery;
 pub(crate) mod routine_ports;
 pub use runtime_resolve::resolve_bot_http;
-use runtime_resolve::{resolve_direct_channel_runtime, resolve_direct_channel_shared};
+use runtime_resolve::resolve_direct_channel_shared;
 pub(crate) use runtime_resolve::{resolve_intake_worker_runtime, resolve_utility_bot_http};
 #[allow(unused_imports)]
 pub use snapshot::{
@@ -221,88 +141,6 @@ pub(super) enum ProviderRuntimeRole {
 impl ProviderRuntimeRole {
     pub(super) fn requires_gateway_connection(self) -> bool {
         matches!(self, Self::Gateway)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BotTokenReloadStatus {
-    Reloaded,
-    MissingOrInvalid,
-    RuntimeRootUnavailable,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BotTokenReloadScopeStatus {
-    ReloadSupported,
-    RestartRequired,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BotTokenReloadScope {
-    pub scope: &'static str,
-    pub status: BotTokenReloadScopeStatus,
-    pub live_reload_supported: bool,
-    pub restart_required: bool,
-    pub token_source: &'static str,
-    pub detail: &'static str,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BotTokenReloadScopes {
-    pub utility_rest_clients: BotTokenReloadScope,
-    pub provider_runtime_cached_token: BotTokenReloadScope,
-    pub provider_gateway_session: BotTokenReloadScope,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BotTokenReloadEntry {
-    pub bot: &'static str,
-    pub credential: &'static str,
-    pub status: BotTokenReloadStatus,
-    pub reloaded: bool,
-    pub previous_client_kept: bool,
-    pub user_id_cache_invalidated: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BotTokenReloadReport {
-    pub announce: BotTokenReloadEntry,
-    pub notify: BotTokenReloadEntry,
-    pub runtime_root_available: bool,
-    pub any_reloaded: bool,
-    pub utility_bot_user_ids_invalidated: bool,
-    pub scopes: BotTokenReloadScopes,
-    pub provider_cached_bot_token_scope: &'static str,
-}
-
-pub fn bot_token_reload_scopes() -> BotTokenReloadScopes {
-    BotTokenReloadScopes {
-        utility_rest_clients: BotTokenReloadScope {
-            scope: "utility_rest_clients",
-            status: BotTokenReloadScopeStatus::ReloadSupported,
-            live_reload_supported: true,
-            restart_required: false,
-            token_source: "credential/announce_bot_token and credential/notify_bot_token",
-            detail: "POST /api/discord/bot-tokens/reload rebuilds announce/notify HealthRegistry REST clients in place.",
-        },
-        provider_runtime_cached_token: BotTokenReloadScope {
-            scope: "provider_runtime_cached_token",
-            status: BotTokenReloadScopeStatus::RestartRequired,
-            live_reload_supported: false,
-            restart_required: true,
-            token_source: "discord.bots.<name>.token or credential/<name>_bot_token selected at provider runtime startup",
-            detail: "SharedData.cached_bot_token is a OnceCell per provider runtime, so rotated provider REST fallback credentials are not adopted until dcserver restarts.",
-        },
-        provider_gateway_session: BotTokenReloadScope {
-            scope: "provider_gateway_session",
-            status: BotTokenReloadScopeStatus::RestartRequired,
-            live_reload_supported: false,
-            restart_required: true,
-            token_source: "discord.bots.<name>.token or credential/<name>_bot_token selected at provider runtime startup",
-            detail: "Discord gateway sessions are created by provider runtimes at startup; reconnecting them with a rotated token requires a dcserver restart.",
-        },
     }
 }
 
@@ -359,8 +197,7 @@ pub(in crate::services::discord) fn startup_doctor_saw_empty_registry() -> bool 
 /// Registry that providers register with so the unified axum API can query all of them.
 /// Also holds Discord HTTP clients for agent-to-agent message routing.
 pub struct HealthRegistry {
-    channel_home_seed_issues: tokio::sync::Mutex<Vec<channel_home_seed::Issue>>,
-    providers: tokio::sync::Mutex<Vec<ProviderEntry>>,
+    providers: Arc<tokio::sync::Mutex<Vec<ProviderEntry>>>,
     /// Monotonic count of accepted provider registrations. `providers` has no
     /// notify/watch channel and every one of its observers is a pull-mode
     /// reader, so the startup doctor polls this counter to notice a
@@ -368,47 +205,79 @@ pub struct HealthRegistry {
     /// to diagnose (#5449). Duplicate-ignored registrations do not advance it.
     registrations: AtomicU64,
     started_at: Instant,
-    /// Wall-clock (Unix seconds) at which this dcserver process booted.
-    /// `started_at` is a monotonic `Instant` and cannot be compared against
-    /// the Unix timestamps parsed from inflight `updated_at` strings, so the
-    /// stall watchdog uses this field to grant a post-restart grace window:
-    /// an inflight row that went stale *before* the restart must not be
-    /// force-cleaned until the watcher has had a full staleness window after
-    /// boot to re-sync (#3041).
-    started_at_unix: i64,
     /// Discord HTTP clients keyed by provider name (for sending messages via correct bot)
     discord_http: tokio::sync::Mutex<Vec<(String, Arc<serenity::Http>)>>,
     /// HTTP clients and identity caches keyed by stable utility-bot role.
     utility_bots: [UtilityBotRuntime; UtilityBotRole::ALL.len()],
+    reply_bots: std::sync::OnceLock<std::collections::BTreeMap<String, Arc<UtilityBotClient>>>,
 }
 
 struct UtilityBotRuntime {
     role: UtilityBotRole,
-    http: tokio::sync::Mutex<Option<Arc<serenity::Http>>>,
-    user_id: tokio::sync::Mutex<Option<(u64, u64)>>,
-    token_generation: AtomicU64,
+    client: std::sync::Mutex<Arc<UtilityBotClient>>,
+}
+
+#[derive(Default)]
+struct UtilityBotClient {
+    http: Option<Arc<serenity::Http>>,
+    user_id: tokio::sync::OnceCell<u64>,
+}
+
+impl UtilityBotClient {
+    fn with_http(http: Arc<serenity::Http>) -> Arc<Self> {
+        Arc::new(Self {
+            http: Some(http),
+            ..Default::default()
+        })
+    }
+
+    fn for_token(clients: &mut HashMap<String, Arc<Self>>, token: String) -> Arc<Self> {
+        clients
+            .entry(format!("Bot {token}"))
+            .or_insert_with_key(|token| {
+                let http = adk_runtime::services::discord_http::build_serenity_http(token);
+                Self::with_http(Arc::new(http))
+            })
+            .clone()
+    }
+
+    async fn resolve_id(&self) -> UtilityBotUserIdResolution {
+        match self
+            .user_id
+            .get_or_try_init(|| async {
+                let http = self
+                    .http
+                    .as_ref()
+                    .ok_or(UtilityBotUserIdResolution::Unconfigured)?;
+                adk_runtime::services::discord_http::admitted(http.get_current_user())
+                    .await
+                    .map(|user| user.id.get())
+                    .map_err(|_| UtilityBotUserIdResolution::Unavailable)
+            })
+            .await
+        {
+            Ok(id) => UtilityBotUserIdResolution::Resolved(*id),
+            Err(reason) => reason,
+        }
+    }
 }
 
 impl UtilityBotRuntime {
+    fn client(&self) -> std::sync::MutexGuard<'_, Arc<UtilityBotClient>> {
+        self.client
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
     fn new(role: UtilityBotRole) -> Self {
         Self {
             role,
-            http: tokio::sync::Mutex::new(None),
-            user_id: tokio::sync::Mutex::new(None),
-            token_generation: AtomicU64::new(0),
+            client: Default::default(),
         }
     }
 }
 
 /// Result of resolving one utility bot's Discord user id.
-///
-/// `Unconfigured` is a stable absence: there is no HTTP client for that bot, so
-/// catch-up does not need to wait for an identity that this runtime cannot
-/// produce. `Unavailable` is deliberately distinct: a configured/current HTTP
-/// client exists, but Discord could not resolve its user id (or token rotation
-/// kept changing underneath the lookup). Callers that would make an irreversible
-/// sender-identity decision must defer rather than treating that transient miss
-/// as "not this utility bot".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UtilityBotUserIdResolution {
     Resolved(u64),
@@ -425,36 +294,23 @@ impl UtilityBotUserIdResolution {
     }
 }
 
+fn agy_gateway_restarting(shared: &SharedData) -> bool {
+    shared.restart.shutting_down.load(Ordering::Acquire)
+        || shared.restart.restart_pending.load(Ordering::Acquire)
+}
+
 impl HealthRegistry {
-    #[cfg(test)]
-    pub(in crate::services::discord) fn age_for_tests(&mut self, seconds: i64) {
-        self.started_at_unix = chrono::Utc::now().timestamp() - seconds;
-    }
     pub fn new() -> Self {
-        runtime_registry::install_owner_actor();
         // A live registry implies the observer hook, so every registry install path publishes.
         super::tui_prompt_relay::install_observer_publication();
-        // Recorded Herdr turn starts reach their durable rows through this writer.
-        super::inflight::install_turn_start_sink();
-        // Runtime readers below Discord reach custody and the strict journal through these hooks.
-        super::terminal_delivery_custody::install_runtime_reads();
-        #[cfg(unix)]
-        super::session_relay_sink::journal::install_exact_append();
         Self {
-            channel_home_seed_issues: tokio::sync::Mutex::new(Vec::new()),
-            providers: tokio::sync::Mutex::new(Vec::new()),
+            providers: Arc::default(),
             registrations: AtomicU64::new(0),
             started_at: Instant::now(),
-            started_at_unix: chrono::Utc::now().timestamp(),
             discord_http: tokio::sync::Mutex::new(Vec::new()),
             utility_bots: UtilityBotRole::ALL.map(UtilityBotRuntime::new),
+            reply_bots: Default::default(),
         }
-    }
-
-    /// Wall-clock Unix seconds at which this dcserver process booted. Used by
-    /// the stall watchdog to anchor its post-restart grace window (#3041).
-    pub(crate) fn started_at_unix(&self) -> i64 {
-        self.started_at_unix
     }
 
     fn utility_bot(&self, role: UtilityBotRole) -> &UtilityBotRuntime {
@@ -466,7 +322,7 @@ impl HealthRegistry {
         &self,
         role: UtilityBotRole,
     ) -> Option<Arc<serenity::Http>> {
-        self.utility_bot(role).http.lock().await.clone()
+        self.utility_bot(role).client().http.clone()
     }
 
     /// Test-only: installs a utility-bot client pointed at a mock Discord.
@@ -476,22 +332,20 @@ impl HealthRegistry {
         role: UtilityBotRole,
         http: Arc<serenity::Http>,
     ) {
-        *self.utility_bot(role).http.lock().await = Some(http);
+        *self.utility_bot(role).client() = UtilityBotClient::with_http(http);
     }
 
     /// Test-only: resolves a utility bot to `id` for its current token without a Discord lookup.
     #[cfg(test)]
     pub(crate) async fn set_utility_bot_user_id_for_tests(&self, role: UtilityBotRole, id: u64) {
-        let runtime = self.utility_bot(role);
-        let generation = runtime.token_generation.load(Ordering::SeqCst);
-        *runtime.user_id.lock().await = Some((id, generation));
+        self.utility_bot(role).client().user_id.set(id).unwrap();
     }
 
     /// Snapshot the announce-role HTTP client. This role is where `Manage
     /// Messages` permissions are concentrated, so pin/unpin lifecycle code
     /// prefers it over per-provider HTTP clients.
-    pub(crate) async fn announce_http_clone(&self) -> Option<Arc<serenity::Http>> {
-        self.utility_bot_http_clone(UtilityBotRole::Announce).await
+    pub(crate) async fn command_http_clone(&self) -> Option<Arc<serenity::Http>> {
+        self.utility_bot_http_clone(UtilityBotRole::Command).await
     }
 
     pub(crate) async fn register_standby(&self, name: String, shared: Arc<SharedData>) {
@@ -557,43 +411,6 @@ impl HealthRegistry {
         self.registrations.fetch_add(1, Ordering::AcqRel);
     }
 
-    pub(in crate::services::discord) async fn dm_default_agent_authorizes_private_channel(
-        &self,
-        channel_id: ChannelId,
-        is_private_channel: bool,
-        source: &str,
-    ) -> bool {
-        if !is_private_channel {
-            return false;
-        }
-
-        let shared_runtimes: Vec<Arc<SharedData>> = self
-            .providers
-            .lock()
-            .await
-            .iter()
-            .map(|entry| entry.shared.clone())
-            .collect();
-
-        for shared in shared_runtimes {
-            let provider = { shared.settings.read().await.provider.clone() };
-            let session_bound = {
-                let data = shared.core.lock().await;
-                data.sessions.contains_key(&channel_id)
-            };
-            if dm_default_agent_authorizes_unmapped_private_channel(
-                is_private_channel,
-                source,
-                &provider,
-                session_bound,
-            ) {
-                return true;
-            }
-        }
-
-        false
-    }
-
     /// Owned view of the registered providers, with the mutex RELEASED before
     /// the caller probes them (#5736).
     ///
@@ -621,32 +438,6 @@ impl HealthRegistry {
         self.registrations.load(Ordering::Acquire)
     }
 
-    pub(in crate::services::discord) async fn shared_for_provider(
-        &self,
-        provider: &ProviderKind,
-    ) -> Option<Arc<SharedData>> {
-        self.providers
-            .lock()
-            .await
-            .iter()
-            .find(|entry| entry.name.eq_ignore_ascii_case(provider.as_str()))
-            .map(|entry| entry.shared.clone())
-    }
-
-    /// Channel-aware variant of [`Self::shared_for_provider`].
-    ///
-    /// Once `register` stopped deduping by provider name (multi-bot
-    /// deployments register several runtimes under the same provider),
-    /// the name-only lookup above resolves whichever runtime registered
-    /// first. Recovery/relay paths that are scoped to a single channel
-    /// would then stop, drain, or relay against the *wrong* runtime's
-    /// mailbox/inflight for that channel — the turn looks cut off and
-    /// progress stops updating for the other bot.
-    ///
-    /// This disambiguates by the runtime's allowed/live channel set via
-    /// the same selection logic `resolve_direct_channel_shared` uses. For
-    /// a single registered runtime it returns that runtime regardless of
-    /// channel, so single-bot deployments behave exactly as before.
     pub(crate) async fn shared_for_provider_on_channel(
         &self,
         provider: &ProviderKind,
@@ -655,6 +446,49 @@ impl HealthRegistry {
         resolve_direct_channel_shared(self, channel_id, provider)
             .await
             .ok()
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn agy_recorded_input_readiness_by(
+        &self,
+        channels: &[u64],
+        deadline: tokio::time::Instant,
+    ) -> HashMap<u64, Result<(), &'static str>> {
+        use tokio::time::{Instant, timeout_at};
+        let expired = Err("ACP readiness deadline exceeded");
+        let timed_out = || channels.iter().map(|&channel| (channel, expired)).collect();
+        if channels.is_empty() || Instant::now() >= deadline {
+            return timed_out();
+        }
+        let Ok(entries) = timeout_at(deadline, self.provider_entries_snapshot()).await else {
+            return timed_out();
+        };
+        let entries = &entries;
+        let checks = channels.iter().copied().map(|id| async move {
+            let check = async {
+                if id == 0 {
+                    return Err("ACP channel is invalid");
+                }
+                let channel = ChannelId::new(id);
+                let shared = runtime_resolve::resolve_confirmed_gateway_channel_shared(
+                    entries,
+                    channel,
+                    &ProviderKind::Antigravity,
+                )
+                .await
+                .ok_or("ACP channel owner is unconfirmed")?;
+                Self::live_delivery_runtime(&shared)?;
+                if agy_gateway_restarting(&shared) {
+                    return Err("ACP gateway is restarting");
+                }
+                super::router::agy_recorded_input_readiness(&shared, channel)
+            };
+            (id, timeout_at(deadline, check).await.unwrap_or(expired))
+        });
+        futures::future::join_all(checks)
+            .await
+            .into_iter()
+            .collect()
     }
 
     /// Every runtime registered under `provider`'s name.
@@ -671,13 +505,35 @@ impl HealthRegistry {
         &self,
         provider: &ProviderKind,
     ) -> Vec<Arc<SharedData>> {
-        self.providers
-            .lock()
-            .await
-            .iter()
-            .filter(|entry| entry.name.eq_ignore_ascii_case(provider.as_str()))
-            .map(|entry| entry.shared.clone())
-            .collect()
+        consumer_ports::provider_runtimes_named(&self.providers, provider).await
+    }
+
+    pub async fn live_turns(
+        &self,
+        provider: &ProviderKind,
+        channel: u64,
+        after: Option<u64>,
+    ) -> (
+        Vec<adk_runtime::services::transcript_view::LiveTranscriptView>,
+        Option<String>,
+    ) {
+        #[cfg(unix)]
+        {
+            use crate::services::discord::turn_finalizer::live_turn;
+            let (mut turns, mut unreadable) = (Vec::new(), None);
+            for shared in self.all_shared_for_provider(provider).await {
+                match live_turn::read(&shared, channel, after).await {
+                    Ok(live) => turns.extend(live),
+                    Err(detail) => unreadable = Some(detail),
+                }
+            }
+            (turns, unreadable)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (provider, channel, after);
+            (Vec::new(), None)
+        }
     }
 
     /// Bot token hashes of the runtimes registered under `provider`, sorted and deduplicated.
@@ -699,200 +555,18 @@ impl HealthRegistry {
         self.discord_http.lock().await.push((provider, http));
     }
 
-    /// #896: Rebind a live tmux session to a freshly-created inflight state
-    /// for the given provider/channel, routing through the provider's
-    /// registered `SharedData` and Discord HTTP. Returns `None` when the
-    /// provider is not registered with this dcserver (standalone mode or
-    /// cross-runtime target); the HTTP handler maps that to 503. The inner
-    /// `Result` carries typed failures from `rebind_inflight_for_channel`
-    /// so the handler can pick the right HTTP status.
-    ///
-    /// Kept on the registry (rather than exposing `SharedData` directly via
-    /// an accessor) so this crate does not leak the `pub(in crate::services)`
-    /// `SharedData` type across the service boundary.
-    pub(in crate::services::discord) async fn rebind_inflight(
-        &self,
-        provider: &crate::services::provider::ProviderKind,
-        channel_id: u64,
-        tmux_override: Option<String>,
-        overrides: super::recovery_engine::ManualRebindOverrides,
-        expected_episode: Option<&super::inflight::InflightEpisodePin>,
-    ) -> Option<Result<super::recovery_engine::RebindOutcome, super::recovery_engine::RebindError>>
-    {
-        // Channel-aware: multi-bot deployments register several runtimes
-        // under one provider name, so a first-match-by-name lookup would
-        // rebind whichever runtime registered first instead of the one
-        // that actually owns `channel_id`, leaving the real runtime's
-        // orphan inflight untouched (turn stuck, no progress). This reuses
-        // the same selection logic as the direct channel resolver and
-        // falls back to the single registered runtime when only one
-        // exists, so single-bot behaviour is unchanged.
-        let (http, shared) =
-            resolve_direct_channel_runtime(self, ChannelId::new(channel_id), provider)
-                .await
-                .ok()?;
-        Some(
-            super::recovery_engine::rebind_inflight_for_channel(
-                &http,
-                &shared,
-                provider,
-                channel_id,
-                tmux_override,
-                overrides,
-                expected_episode,
-            )
-            .await,
-        )
-    }
-
-    /// `expected_episode` pins the inflight row the absence sweep observed, so
-    /// the rebind adopts that row instead of clearing and re-minting it.
-    pub(in crate::services::discord) async fn rebind_inflight_after_force_clean(
-        &self,
-        provider: &crate::services::provider::ProviderKind,
-        channel_id: u64,
-        tmux_override: Option<String>,
-        minimum_initial_offset: Option<u64>,
-        expected_episode: Option<&super::inflight::InflightEpisodePin>,
-    ) -> Option<Result<super::recovery_engine::RebindOutcome, super::recovery_engine::RebindError>>
-    {
-        let (http, shared) =
-            resolve_direct_channel_runtime(self, ChannelId::new(channel_id), provider)
-                .await
-                .ok()?;
-        Some(
-            super::recovery_engine::rebind_inflight_for_channel_with_minimum_start_offset(
-                &http,
-                &shared,
-                provider,
-                channel_id,
-                tmux_override,
-                minimum_initial_offset,
-                expected_episode,
-            )
-            .await,
-        )
-    }
-
-    /// Load announce + notify bot tokens from the canonical runtime credential path.
     /// Call once at startup before the axum server begins accepting requests.
     pub async fn init_bot_tokens(&self) {
-        self.reload_bot_tokens_inner(false).await;
-    }
-
-    /// Issue #2047 Finding 11 — operator-triggered token rotation.
-    ///
-    /// Re-read the utility-bot credential files and rebuild the role-keyed
-    /// `serenity::Http` clients in place. Clients are replaced atomically
-    /// (per-mutex), and cached user ids are cleared so the next
-    /// `utility_bot_user_id` call re-derives them against the new token.
-    ///
-    /// Returns a structured report so operator surfaces can distinguish
-    /// "reloaded", "credential missing/invalid, kept prior client", and
-    /// "runtime root unavailable" without ever exposing token material.
-    pub async fn reload_bot_tokens(&self) -> BotTokenReloadReport {
-        self.reload_bot_tokens_inner(true).await
-    }
-
-    async fn reload_bot_tokens_inner(&self, rotation: bool) -> BotTokenReloadReport {
-        let runtime_root_available = super::runtime_store::agentdesk_root().is_some();
-        let announce_runtime = self.utility_bot(UtilityBotRole::Announce);
-        let notify_runtime = self.utility_bot(UtilityBotRole::Notify);
-        let (announce, notify) = if runtime_root_available {
-            (
-                self.reload_utility_bot_token(announce_runtime, rotation)
-                    .await,
-                self.reload_utility_bot_token(notify_runtime, rotation)
-                    .await,
-            )
-        } else {
-            let announce = self
-                .runtime_root_unavailable_reload_entry(announce_runtime)
-                .await;
-            let notify = self
-                .runtime_root_unavailable_reload_entry(notify_runtime)
-                .await;
-            if rotation {
-                tracing::warn!(
-                    "reload_bot_tokens called before agentdesk runtime root is initialised"
-                );
-            }
-            (announce, notify)
-        };
-
-        BotTokenReloadReport {
-            runtime_root_available,
-            any_reloaded: announce.reloaded || notify.reloaded,
-            utility_bot_user_ids_invalidated: announce.user_id_cache_invalidated
-                || notify.user_id_cache_invalidated,
-            scopes: bot_token_reload_scopes(),
-            provider_cached_bot_token_scope: "announce/notify HealthRegistry clients are reloaded; provider runtime SharedData.cached_bot_token is restart-only",
-            announce,
-            notify,
-        }
-    }
-
-    async fn reload_utility_bot_token(
-        &self,
-        runtime: &UtilityBotRuntime,
-        rotation: bool,
-    ) -> BotTokenReloadEntry {
-        let role = runtime.role;
-        let bot_name = role.alias();
-        let credential = role.credential_label();
-        if let Some(token) = crate::credential::read_bot_token(bot_name) {
-            let http = Arc::new(serenity::Http::new(&format!("Bot {token}")));
-            *runtime.http.lock().await = Some(http);
-            // Invalidate the cached user-id so the next utility call re-resolves
-            // it via the rotated token; otherwise a stale id from a revoked bot
-            // account could leak into routing.
-            let mut user_id = runtime.user_id.lock().await;
-            *user_id = None;
-            runtime.token_generation.fetch_add(1, Ordering::SeqCst);
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            let emoji = role.log_emoji();
-            let action = if rotation { "reloaded" } else { "loaded" };
-            tracing::info!(
-                "  [{ts}] {emoji} {bot_name} bot {action} for /api/discord/send routing"
-            );
-            return BotTokenReloadEntry {
-                bot: bot_name,
-                credential,
-                status: BotTokenReloadStatus::Reloaded,
-                reloaded: true,
-                previous_client_kept: false,
-                user_id_cache_invalidated: true,
+        let mut clients = HashMap::new();
+        for runtime in &self.utility_bots {
+            let bot_name = runtime.role.alias();
+            let Some(token) = crate::credential::read_utility_bot_token(runtime.role) else {
+                continue;
             };
-        }
-
-        let previous_client_kept = runtime.http.lock().await.is_some();
-        if rotation {
-            tracing::warn!(
-                bot = bot_name,
-                "reload_bot_tokens: credential file missing or invalid; keeping previous client"
-            );
-        }
-        BotTokenReloadEntry {
-            bot: bot_name,
-            credential,
-            status: BotTokenReloadStatus::MissingOrInvalid,
-            reloaded: false,
-            previous_client_kept,
-            user_id_cache_invalidated: false,
-        }
-    }
-
-    async fn runtime_root_unavailable_reload_entry(
-        &self,
-        runtime: &UtilityBotRuntime,
-    ) -> BotTokenReloadEntry {
-        BotTokenReloadEntry {
-            bot: runtime.role.alias(),
-            credential: runtime.role.credential_label(),
-            status: BotTokenReloadStatus::RuntimeRootUnavailable,
-            reloaded: false,
-            previous_client_kept: runtime.http.lock().await.is_some(),
-            user_id_cache_invalidated: false,
+            *runtime.client() = UtilityBotClient::for_token(&mut clients, token);
+            let ts = chrono::Local::now().format("%H:%M:%S");
+            let emoji = runtime.role.log_emoji();
+            tracing::info!("  [{ts}] {emoji} {bot_name} bot loaded for /api/discord/send routing");
         }
     }
 
@@ -904,99 +578,11 @@ impl HealthRegistry {
         &self,
         role: UtilityBotRole,
     ) -> UtilityBotUserIdResolution {
-        let runtime = self.utility_bot(role);
-        Self::utility_bot_user_id_resolution_from(
-            &runtime.http,
-            &runtime.user_id,
-            &runtime.token_generation,
-        )
-        .await
-    }
-
-    async fn utility_bot_user_id_resolution_from(
-        http_field: &tokio::sync::Mutex<Option<Arc<serenity::Http>>>,
-        user_id_field: &tokio::sync::Mutex<Option<(u64, u64)>>,
-        token_generation: &AtomicU64,
-    ) -> UtilityBotUserIdResolution {
-        for _ in 0..3 {
-            let current_generation = token_generation.load(Ordering::SeqCst);
-            if let Some((id, cached_generation)) = *user_id_field.lock().await
-                && cached_generation == current_generation
-            {
-                return UtilityBotUserIdResolution::Resolved(id);
-            }
-            let Some(http) = http_field.lock().await.clone() else {
-                return UtilityBotUserIdResolution::Unconfigured;
-            };
-            let observed_generation = token_generation.load(Ordering::SeqCst);
-            let user = match http.get_current_user().await {
-                Ok(user) => user,
-                Err(_) => {
-                    if Self::utility_bot_http_matches_current(http_field, &http).await {
-                        return UtilityBotUserIdResolution::Unavailable;
-                    }
-                    continue;
-                }
-            };
-            let id = user.id.get();
-            if Self::cache_utility_bot_user_id_if_current(
-                http_field,
-                user_id_field,
-                token_generation,
-                observed_generation,
-                &http,
-                id,
-            )
-            .await
-            {
-                return UtilityBotUserIdResolution::Resolved(id);
-            }
-        }
-        UtilityBotUserIdResolution::Unavailable
-    }
-
-    async fn utility_bot_http_matches_current(
-        http_field: &tokio::sync::Mutex<Option<Arc<serenity::Http>>>,
-        expected_http: &Arc<serenity::Http>,
-    ) -> bool {
-        http_field
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, expected_http))
-    }
-
-    async fn cache_utility_bot_user_id_if_current(
-        http_field: &tokio::sync::Mutex<Option<Arc<serenity::Http>>>,
-        user_id_field: &tokio::sync::Mutex<Option<(u64, u64)>>,
-        token_generation: &AtomicU64,
-        expected_generation: u64,
-        expected_http: &Arc<serenity::Http>,
-        id: u64,
-    ) -> bool {
-        if token_generation.load(Ordering::SeqCst) != expected_generation {
-            return false;
-        }
-        if !Self::utility_bot_http_matches_current(http_field, expected_http).await {
-            return false;
-        }
-        let mut cached_user_id = user_id_field.lock().await;
-        if token_generation.load(Ordering::SeqCst) != expected_generation {
-            return false;
-        }
-        if cached_user_id
-            .as_ref()
-            .is_none_or(|(_, cached_generation)| *cached_generation != expected_generation)
-        {
-            *cached_user_id = Some((id, expected_generation));
-        }
-        true
+        let client = self.utility_bot(role).client().clone();
+        client.resolve_id().await
     }
 }
 
 #[cfg(test)]
 #[path = "health/registry_tests.rs"]
 mod tests;
-
-#[cfg(all(test, unix))]
-pub(crate) use recovery::before_carried_archive_for_tests;

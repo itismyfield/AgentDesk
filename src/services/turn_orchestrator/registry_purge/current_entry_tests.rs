@@ -23,12 +23,6 @@ fn assert_registered(
             .is_some_and(|current| current.same_actor(expected))
     );
     assert!(
-        registry
-            .recovery_done
-            .get(&channel)
-            .is_some_and(|signal| Arc::ptr_eq(signal.value(), expected.recovery_done()))
-    );
-    assert!(
         ChannelMailboxRegistry::global_recovery_done(channel)
             .is_some_and(|signal| Arc::ptr_eq(&signal, expected.recovery_done()))
     );
@@ -60,7 +54,6 @@ async fn stale_actor_cannot_retire_replacement() {
     let registry = ChannelMailboxRegistry::default();
     let channel = ChannelId::new(93_293_203);
     let old = registry.handle(channel);
-    let observed = old.snapshot().await.claim_observation;
     assert_eq!(
         registry.remove_idle_entry(channel).await,
         MailboxPurgeOutcome::Removed
@@ -70,9 +63,7 @@ async fn stale_actor_cannot_retire_replacement() {
     let epoch = purge_epoch(channel);
 
     assert_eq!(
-        registry
-            .remove_idle_entry_if_current(channel, &old, observed)
-            .await,
+        registry.remove_idle_handle(channel, &old).await,
         MailboxPurgeOutcome::RefusedLiveWork("actor_changed")
     );
 

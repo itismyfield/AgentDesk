@@ -6,12 +6,17 @@ use sqlx::{PgPool, Postgres, Transaction};
 use super::health::{self, HealthRegistry};
 use super::router::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
 use crate::db::agents::AgentChannelBindings;
-use crate::domain::agent_handoff::AgentHandoffChannelKind;
+use crate::domain::agent_handoff::{AgentHandoffChannelKind, HandoffMessageKind, InterruptPolicy};
+use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::outbound::key::ManualOutboundDeliveryId;
+use crate::services::agents::delegation::DelegationTerms;
+use crate::services::discord::command_audit::CommandActor;
+use crate::services::discord::outbound::send_gate::{
+    ManualOutboundOptions, send_message_with_backends_and_delivery_options,
+};
 use crate::services::provider::ProviderKind;
 
-mod announce;
-pub(crate) use announce::{AgentAnnounceRequest, send_agent_handoff};
-mod js_handoff;
+mod thread_worker;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct AgentHandoffResponse {
@@ -66,10 +71,10 @@ impl AgentHandoffError {
         }
     }
 
-    fn announce_bot_not_configured() -> Self {
+    fn command_bot_not_configured() -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
-            body: json!({"error": "announce bot not configured"}),
+            body: json!({"error": "command bot not configured"}),
         }
     }
 
@@ -126,48 +131,12 @@ impl AgentHandoffError {
     }
 
     pub(crate) fn one_line(&self) -> String {
-        let error = self
-            .body
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("send-to-agent failed");
-        match error {
-            "agent not found" => {
-                let to_agent_id = self
-                    .body
-                    .get("to_agent_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                format!("agent not found: {to_agent_id}")
-            }
-            "channel_kind unset" => {
-                let channel_kind = self
-                    .body
-                    .get("channel_kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                let available = self
-                    .body
-                    .get("available_kinds")
-                    .and_then(Value::as_array)
-                    .map(|values| {
-                        values
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    })
-                    .unwrap_or_default();
-                format!("channel_kind unset: {channel_kind}; available_kinds=[{available}]")
-            }
-            "Discord send failed" => self
-                .body
-                .get("detail")
-                .and_then(Value::as_str)
-                .map(|detail| format!("Discord send failed: {detail}"))
-                .unwrap_or_else(|| "Discord send failed".to_string()),
-            other => other.to_string(),
-        }
+        crate::domain::agent_handoff::one_line(&self.body).unwrap_or_else(|| {
+            self.body["error"]
+                .as_str()
+                .unwrap_or("send-to-agent failed")
+                .to_owned()
+        })
     }
 }
 
@@ -183,6 +152,7 @@ pub(crate) enum ReplyRoute {
     Mailbox,
     /// Requester has no mailbox — report into the handoff's own channel.
     ChannelOnly,
+    Requester(u64),
 }
 
 /// Whether `agent_id` is a routable reply target: registered *and* resolving to
@@ -222,6 +192,9 @@ fn reply_expectation_contract(
     reply_route: ReplyRoute,
 ) -> String {
     match (expect_reply, reply_route) {
+        (true, ReplyRoute::Requester(channel)) => format!(
+            "──────────\n📨 **회신 필수 계약**: 작업 결과와 상세 결론을 원 요청 채널 <#{channel}>에 `agentdesk send --target channel:{channel} --content \"...\"`로 직접 게시하세요."
+        ),
         (true, ReplyRoute::Mailbox) => format!(
             "──────────\n📨 **회신 필수 계약**: 이 핸드오프는 회신을 요구합니다. 작업/검토를 마치면 결과·결론을 요청자 `{from_agent_id}`에게 반드시 회신하세요. 회신은 `agentdesk send-to-agent --from <self> --to {from_agent_id} --message \"...\" --expect-reply false` 로 보냅니다(현재 요청의 callback 정보·채널 규칙 우선)."
         ),
@@ -240,14 +213,17 @@ pub(crate) fn build_agent_handoff_content(
     from_agent_id: &str,
     to_agent_id: &str,
     message: &str,
-    prefix: bool,
+    header: Option<HandoffMessageKind>,
     expect_reply: Option<bool>,
     reply_route: ReplyRoute,
 ) -> String {
-    let mut content = if prefix {
-        format!("[{from_agent_id} → {to_agent_id} 핸드오프]\n\n{message}")
-    } else {
-        message.to_string()
+    let mut content = match header {
+        Some(kind) => format!(
+            "↪ {from_agent_id} → {to_agent_id} · {}\n\n> {}",
+            kind.label(),
+            message.replace('\n', "\n> ")
+        ),
+        None => message.to_string(),
     };
     if let Some(expect_reply) = expect_reply {
         content.push_str("\n\n");
@@ -258,6 +234,20 @@ pub(crate) fn build_agent_handoff_content(
         ));
     }
     content
+}
+
+pub(crate) struct ThreadWorkerHandoff<'a> {
+    pub(crate) agent_id: &'a str,
+    pub(crate) prompt: &'a str,
+    pub(crate) header: Option<HandoffMessageKind>,
+    pub(crate) expect_reply: Option<bool>,
+    pub(crate) source: Option<String>,
+    pub(crate) metadata: Option<Value>,
+    pub(crate) terms: DelegationTerms,
+    pub(crate) delegation: &'a crate::services::agents::delegation::Delegation,
+    pub(crate) parent: u64,
+    pub(crate) private: bool,
+    pub(crate) reused: Option<crate::services::agents::delegation::thread_worker::ThreadWorker>,
 }
 
 /// Successful outcome of a turn-trigger handoff (#3556). Unlike
@@ -318,7 +308,7 @@ fn resolve_agent_handoff_turn_target(
     to_agent_id: &str,
     prompt: &str,
     channel_kind: AgentHandoffChannelKind,
-    prefix: bool,
+    header: Option<HandoffMessageKind>,
     expect_reply: Option<bool>,
     reply_route: ReplyRoute,
 ) -> Result<AgentHandoffTurnTarget, AgentHandoffError> {
@@ -369,7 +359,7 @@ fn resolve_agent_handoff_turn_target(
         from_agent_id,
         to_agent_id,
         prompt,
-        prefix,
+        header,
         expect_reply,
         reply_route,
     );
@@ -409,6 +399,33 @@ fn map_turn_start_result(
     }
 }
 
+struct HandoffInput {
+    metadata: Option<Value>,
+    expect_reply: Option<bool>,
+}
+
+impl HandoffInput {
+    fn admit(
+        source: Option<&str>,
+        metadata: Option<Value>,
+        expect_reply: Option<bool>,
+        terms: &DelegationTerms,
+    ) -> Result<Self, AgentHandoffError> {
+        super::queue_io::decision_drain::reject_handoff_source(source, metadata.as_ref())
+            .map_err(AgentHandoffError::bad_request)?;
+        let expect_reply = terms
+            .expect_reply(expect_reply)
+            .map_err(AgentHandoffError::bad_request)?;
+        let metadata = InterruptPolicy::next_turn_unless_set(metadata)
+            .map(Some)
+            .map_err(AgentHandoffError::bad_request)?;
+        Ok(Self {
+            metadata,
+            expect_reply,
+        })
+    }
+}
+
 /// Turn-trigger handoff (#3556). Resolves the cc/cdx binding and reserves a
 /// headless turn directly on that mailbox — never posts an announce message —
 /// so the handoff is an authoritative, synchronous turn reservation rather than
@@ -422,14 +439,17 @@ pub(crate) async fn start_agent_handoff_turn(
     to_agent_id: &str,
     prompt: &str,
     channel_kind: AgentHandoffChannelKind,
-    prefix: bool,
+    header: Option<HandoffMessageKind>,
     expect_reply: Option<bool>,
     source: Option<String>,
     metadata: Option<Value>,
+    terms: &DelegationTerms,
     delegation_route: Option<&mut Transaction<'_, Postgres>>,
 ) -> Result<AgentHandoffTurnResponse, AgentHandoffError> {
-    super::queue_io::decision_drain::reject_handoff_source(source.as_deref(), metadata.as_ref())
-        .map_err(AgentHandoffError::bad_request)?;
+    let HandoffInput {
+        metadata,
+        expect_reply,
+    } = HandoffInput::admit(source.as_deref(), metadata, expect_reply, terms)?;
     let to_agent_id_trimmed = to_agent_id.trim();
     let bindings = crate::db::agents::load_agent_channel_bindings_pg(pg_pool, to_agent_id_trimmed)
         .await
@@ -448,7 +468,7 @@ pub(crate) async fn start_agent_handoff_turn(
         to_agent_id,
         prompt,
         channel_kind,
-        prefix,
+        header,
         expect_reply,
         reply_route,
     )?;
@@ -458,6 +478,7 @@ pub(crate) async fn start_agent_handoff_turn(
         pg_pool,
         metadata.as_ref(),
         target.channel_id_num,
+        terms,
         delegation_route,
     )
     .await
@@ -474,6 +495,109 @@ pub(crate) async fn start_agent_handoff_turn(
     .await;
 
     map_turn_start_result(&target, result)
+}
+
+pub(crate) struct AgentCommandRequest<'a> {
+    pub(crate) from_agent_id: &'a str,
+    pub(crate) to_agent_id: &'a str,
+    pub(crate) message: &'a str,
+    pub(crate) channel_kind: AgentHandoffChannelKind,
+    pub(crate) prefix: bool,
+    pub(crate) expect_reply: Option<bool>,
+    pub(crate) delivery_id: Option<ManualOutboundDeliveryId<'a>>,
+}
+
+pub(crate) async fn send_agent_handoff(
+    registry: &HealthRegistry,
+    pg_pool: &PgPool,
+    request: AgentCommandRequest<'_>,
+    audit_actor: CommandActor,
+) -> Result<AgentHandoffResponse, AgentHandoffError> {
+    let AgentCommandRequest {
+        from_agent_id,
+        to_agent_id,
+        message,
+        channel_kind,
+        prefix,
+        expect_reply,
+        delivery_id,
+    } = request;
+    let from_agent_id = from_agent_id.trim();
+    if from_agent_id.is_empty() {
+        return Err(AgentHandoffError::bad_request("from_agent_id is required"));
+    }
+    let to_agent_id = to_agent_id.trim();
+    if to_agent_id.is_empty() {
+        return Err(AgentHandoffError::bad_request("to_agent_id is required"));
+    }
+    if message.is_empty() {
+        return Err(AgentHandoffError::bad_request("message is required"));
+    }
+
+    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pg_pool, to_agent_id)
+        .await
+        .map_err(|error| AgentHandoffError::internal(format!("query agent channels: {error}")))?
+        .ok_or_else(|| AgentHandoffError::agent_not_found(to_agent_id))?;
+
+    let Some(channel_id) =
+        channel_for_kind(&bindings, channel_kind).or_else(|| bindings.primary_channel())
+    else {
+        return Err(AgentHandoffError::channel_kind_unset(
+            to_agent_id,
+            channel_kind,
+            available_channel_kinds(&bindings),
+        ));
+    };
+
+    let reply_route = if expect_reply == Some(true) {
+        resolve_reply_route(pg_pool, from_agent_id).await?
+    } else {
+        ReplyRoute::Mailbox
+    };
+    let content = build_agent_handoff_content(
+        from_agent_id,
+        to_agent_id,
+        message,
+        prefix.then_some(HandoffMessageKind::Request),
+        expect_reply,
+        reply_route,
+    );
+    let target = format!("channel:{channel_id}");
+    let (status, response_body) = send_message_with_backends_and_delivery_options(
+        registry,
+        Some(pg_pool),
+        &target,
+        &content,
+        from_agent_id,
+        UtilityBotRole::Command.alias(),
+        None,
+        delivery_id,
+        ManualOutboundOptions {
+            command_audit_actor: Some(audit_actor),
+            ..Default::default()
+        },
+    )
+    .await;
+    let status = crate::utils::http_status::parse_health_status_code(status);
+    let response_json: Value = serde_json::from_str(&response_body)
+        .unwrap_or_else(|_| json!({"error": response_body.clone()}));
+
+    if !status.is_success() {
+        return Err(map_send_failure(status, response_json));
+    }
+
+    Ok(AgentHandoffResponse {
+        to_agent_id: to_agent_id.to_string(),
+        channel_id,
+        channel_kind: channel_kind.as_str(),
+        message_id: response_json
+            .get("message_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        bot: UtilityBotRole::Command.alias(),
+        prefixed: prefix,
+    })
 }
 
 fn channel_for_kind(
@@ -504,7 +628,7 @@ fn normalized_channel(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-fn map_send_failure(status: StatusCode, body: Value) -> AgentHandoffError {
+fn map_send_failure(status: StatusCode, mut body: Value) -> AgentHandoffError {
     let error = body
         .get("error")
         .and_then(Value::as_str)
@@ -512,14 +636,18 @@ fn map_send_failure(status: StatusCode, body: Value) -> AgentHandoffError {
         .to_string();
     let lowered = error.to_ascii_lowercase();
 
-    if lowered.contains("announce bot not configured") {
-        return AgentHandoffError::announce_bot_not_configured();
-    }
-    if lowered.contains("discord send failed") {
+    let detail = error.strip_prefix("Discord send failed:").map(str::trim);
+    if status == StatusCode::CONFLICT {
+        if let Some(detail) = detail {
+            body["error"] = json!(detail);
+        }
+    } else if lowered.contains("command bot not configured") {
+        return AgentHandoffError::command_bot_not_configured();
+    } else if (status.is_server_error() || status == StatusCode::UNPROCESSABLE_ENTITY)
+        && lowered.contains("discord send failed")
+    {
         return AgentHandoffError::discord_send_failed(
-            error
-                .strip_prefix("Discord send failed:")
-                .map(str::trim)
+            detail
                 .filter(|value| !value.is_empty())
                 .unwrap_or(&error)
                 .to_string(),
@@ -579,27 +707,36 @@ mod tests {
 
     #[test]
     fn handoff_prefix_can_be_enabled_or_disabled() {
+        assert_eq!(HandoffMessageKind::default(), HandoffMessageKind::Request);
+        for (wire, label) in [
+            ("request", "요청"),
+            ("proposal", "제안"),
+            ("user_decision", "사용자 결정"),
+            ("reply", "회신"),
+        ] {
+            let kind: HandoffMessageKind = serde_json::from_value(json!(wire)).unwrap();
+            assert_eq!(
+                build_agent_handoff_content(
+                    "sender",
+                    "recipient",
+                    "one\n\ntwo",
+                    Some(kind),
+                    None,
+                    ReplyRoute::Mailbox
+                ),
+                format!("↪ sender → recipient · {label}\n\n> one\n> \n> two"),
+            );
+        }
         assert_eq!(
             build_agent_handoff_content(
-                "project-agentdesk",
-                "adk-dashboard",
-                "hello",
-                true,
+                "sender",
+                "recipient",
+                "one\n\ntwo",
+                None,
                 None,
                 ReplyRoute::Mailbox
             ),
-            "[project-agentdesk → adk-dashboard 핸드오프]\n\nhello"
-        );
-        assert_eq!(
-            build_agent_handoff_content(
-                "project-agentdesk",
-                "adk-dashboard",
-                "hello",
-                false,
-                None,
-                ReplyRoute::Mailbox
-            ),
-            "hello"
+            "one\n\ntwo"
         );
     }
 
@@ -607,24 +744,30 @@ mod tests {
     fn handoff_reply_expectation_appends_contract() {
         // None → no contract (backward compatible).
         assert_eq!(
-            build_agent_handoff_content("a", "b", "hi", false, None, ReplyRoute::Mailbox),
+            build_agent_handoff_content("a", "b", "hi", None, None, ReplyRoute::Mailbox),
             "hi"
         );
         // Some(true) → 회신 필수 contract referencing the requester.
         let required =
-            build_agent_handoff_content("a", "b", "hi", false, Some(true), ReplyRoute::Mailbox);
+            build_agent_handoff_content("a", "b", "hi", None, Some(true), ReplyRoute::Mailbox);
         assert!(required.starts_with("hi\n\n"));
         assert!(required.contains("회신 필수 계약"));
         assert!(required.contains("`a`"));
         // Some(false) → 회신 불필요 contract.
         let not_required =
-            build_agent_handoff_content("a", "b", "hi", false, Some(false), ReplyRoute::Mailbox);
+            build_agent_handoff_content("a", "b", "hi", None, Some(false), ReplyRoute::Mailbox);
         assert!(not_required.starts_with("hi\n\n"));
         assert!(not_required.contains("회신 불필요 계약"));
         // Contract appends after the prefix envelope too.
-        let prefixed =
-            build_agent_handoff_content("a", "b", "hi", true, Some(true), ReplyRoute::Mailbox);
-        assert!(prefixed.starts_with("[a → b 핸드오프]\n\nhi\n\n"));
+        let prefixed = build_agent_handoff_content(
+            "a",
+            "b",
+            "hi",
+            Some(HandoffMessageKind::Request),
+            Some(true),
+            ReplyRoute::Mailbox,
+        );
+        assert!(prefixed.starts_with("↪ a → b · 요청\n\n> hi\n\n"));
         assert!(prefixed.contains("회신 필수 계약"));
     }
 
@@ -637,7 +780,7 @@ mod tests {
             "system",
             "project-agentdesk",
             "check the relay",
-            false,
+            None,
             Some(true),
             ReplyRoute::ChannelOnly,
         );
@@ -657,7 +800,7 @@ mod tests {
             "project-agentdesk",
             "adk-dashboard",
             "review this",
-            false,
+            None,
             Some(true),
             ReplyRoute::Mailbox,
         );
@@ -705,12 +848,54 @@ mod tests {
 
     #[test]
     fn discord_failure_maps_to_bad_gateway_with_status_when_available() {
-        let error = map_send_failure(
+        let detail = r#"HTTP 403 {"message":"Missing Permissions"}"#;
+        for status in [
+            StatusCode::UNPROCESSABLE_ENTITY,
             StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"error": "Discord send failed: HTTP 403 {\"message\":\"Missing Permissions\"}"}),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            let error = map_send_failure(
+                status,
+                json!({"ok": false, "error": format!("Discord send failed: {detail}")}),
+            );
+            assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
+            assert_eq!(
+                error.body(),
+                json!({"error":"Discord send failed","detail":detail,"discord_status":403})
+            );
+            assert_eq!(error.one_line(), "Discord send failed: HTTP 403");
+        }
+        let reason = "delivery ID already bound to another plan";
+        let error = map_send_failure(
+            crate::utils::http_status::parse_health_status_code("409 Conflict"),
+            json!({"ok":false,"error":format!("Discord send failed: {reason}")}),
         );
-        assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
-        assert_eq!(error.body()["discord_status"], 403);
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        assert_eq!(error.body(), json!({"ok":false,"error":reason}));
+        for (status, body) in [
+            (
+                StatusCode::FORBIDDEN,
+                json!({"error":"source not allowed for this caller","ok":false}),
+            ),
+            (
+                StatusCode::CONFLICT,
+                json!({"error":"withheld","status":"conflict"}),
+            ),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({"error":"channel_kind unset","available_kinds":["cc"]}),
+            ),
+        ] {
+            let error = map_send_failure(status, body.clone());
+            assert_eq!(error.status(), status);
+            assert_eq!(error.body(), body);
+        }
+        let error = map_send_failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"ok":false,"error":"command bot not configured"}),
+        );
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error.body(), json!({"error":"command bot not configured"}));
     }
 
     // ── #3556 turn-trigger handoff ────────────────────────────────────────
@@ -735,7 +920,7 @@ mod tests {
             "adk-dashboard",
             "리뷰 반영해줘",
             AgentHandoffChannelKind::Cdx,
-            true,
+            Some(HandoffMessageKind::Proposal),
             None,
             ReplyRoute::Mailbox,
         )
@@ -747,7 +932,7 @@ mod tests {
         assert_eq!(target.provider, ProviderKind::Codex);
         assert_eq!(
             target.content,
-            "[project-agentdesk → adk-dashboard 핸드오프]\n\n리뷰 반영해줘"
+            "↪ project-agentdesk → adk-dashboard · 제안\n\n> 리뷰 반영해줘"
         );
     }
 
@@ -759,7 +944,7 @@ mod tests {
             "to",
             "raw prompt",
             AgentHandoffChannelKind::Cc,
-            false,
+            None,
             None,
             ReplyRoute::Mailbox,
         )
@@ -778,7 +963,7 @@ mod tests {
             "to",
             "prompt",
             AgentHandoffChannelKind::Cc,
-            true,
+            Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
         )
@@ -796,7 +981,7 @@ mod tests {
         // channel — reserving a Claude turn on a Codex mailbox.
         let codex = AgentChannelBindings {
             provider: Some("codex".to_string()),
-            discord_channel_id: Some("1495040912361914399".to_string()),
+            discord_channel_id: Some("1496250000080000001".to_string()),
             ..AgentChannelBindings::default()
         };
         let target = resolve_agent_handoff_turn_target(
@@ -805,12 +990,12 @@ mod tests {
             "to",
             "prompt",
             AgentHandoffChannelKind::Cc,
-            true,
+            Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
         )
         .expect("codex primary-only binding resolves");
-        assert_eq!(target.channel_id, "1495040912361914399");
+        assert_eq!(target.channel_id, "1496250000080000001");
         assert_eq!(target.provider, ProviderKind::Codex);
     }
 
@@ -820,8 +1005,8 @@ mod tests {
         // a missing cdx request must not reserve a Codex turn on that mailbox.
         let codex_cc_only = AgentChannelBindings {
             provider: Some("codex".to_string()),
-            discord_channel_id: Some("1495040912361914400".to_string()),
-            discord_channel_cc: Some("1495040912361914400".to_string()),
+            discord_channel_id: Some("1496250000080000002".to_string()),
+            discord_channel_cc: Some("1496250000080000002".to_string()),
             ..AgentChannelBindings::default()
         };
         let target = resolve_agent_handoff_turn_target(
@@ -830,12 +1015,12 @@ mod tests {
             "to",
             "prompt",
             AgentHandoffChannelKind::Cdx,
-            true,
+            Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
         )
         .expect("explicit cc-only fallback resolves via Claude");
-        assert_eq!(target.channel_id, "1495040912361914400");
+        assert_eq!(target.channel_id, "1496250000080000002");
         assert_eq!(target.provider, ProviderKind::Claude);
     }
 
@@ -846,7 +1031,7 @@ mod tests {
         // agent's real provider so monitoring (antigravity) stays reachable.
         let antigravity = AgentChannelBindings {
             provider: Some("antigravity".to_string()),
-            discord_channel_id: Some("1495040912361914398".to_string()),
+            discord_channel_id: Some("1496250000080000000".to_string()),
             ..AgentChannelBindings::default()
         };
         let target = resolve_agent_handoff_turn_target(
@@ -855,12 +1040,12 @@ mod tests {
             "monitoring",
             "prompt",
             AgentHandoffChannelKind::Cdx,
-            true,
+            Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
         )
         .expect("antigravity mailbox resolves via primary channel");
-        assert_eq!(target.channel_id, "1495040912361914398");
+        assert_eq!(target.channel_id, "1496250000080000000");
         assert_eq!(target.provider, ProviderKind::Antigravity);
     }
 
@@ -873,7 +1058,7 @@ mod tests {
             "to",
             "prompt",
             AgentHandoffChannelKind::Cc,
-            true,
+            Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
         )
@@ -889,7 +1074,7 @@ mod tests {
             "to",
             "   ",
             AgentHandoffChannelKind::Cc,
-            true,
+            Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
         )
@@ -906,7 +1091,7 @@ mod tests {
             "to",
             "prompt",
             AgentHandoffChannelKind::Cc,
-            true,
+            Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
         )
@@ -977,25 +1162,44 @@ mod tests {
             metadata,
             delegation,
             ..
-        } = handoff_origin(&pool, "sec", "worker", true, None, None)
+        } = handoff_origin(&pool, "sec", "worker", true, None, None, None)
             .await
             .unwrap();
         let origin = delegation.unwrap().origin.id();
         let registry = HealthRegistry::new();
         let cdx = AgentHandoffChannelKind::Cdx;
+        let terms = DelegationTerms::default().with_parent(Some("discord:7100001:31"));
         let start = start_agent_handoff_turn(
-            &registry, &pool, "sec", "worker", "prompt", cdx, true, None, None, metadata, None,
+            &registry,
+            &pool,
+            "sec",
+            "worker",
+            "prompt",
+            cdx,
+            Some(HandoffMessageKind::Request),
+            None,
+            None,
+            metadata,
+            &terms,
+            None,
         );
         let _ = start.await;
-        let recorded: Vec<(String, String)> = sqlx::query_as(
-            "SELECT entity_id, action FROM audit_logs WHERE entity_type = 'delegation_target'",
+        let recorded: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT entity_id, action, detail->>'parent_turn_id' FROM audit_logs WHERE entity_type = 'delegation_target'",
         )
         .fetch_all(&pool)
         .await
         .unwrap();
         pool.close().await;
         db.drop().await;
-        assert_eq!(recorded, [(origin, "channel=7100012".to_string())]);
+        assert_eq!(
+            recorded,
+            [(
+                origin,
+                "channel=7100012".to_string(),
+                "discord:7100001:31".to_string()
+            )]
+        );
     }
 
     #[test]

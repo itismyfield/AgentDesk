@@ -1,0 +1,5 @@
+remote-agent/RemoteMailbox.cfg	RemoteMailbox	-	-
+remote-agent/RemoteMailboxRetry.cfg	RemoteMailbox	NoResend	-
+remote-agent/RemoteMailboxSplit.cfg	RemoteMailbox	AtomicNotice	-
+remote-agent/RemoteMailboxForeign.cfg	RemoteMailbox	HomeOnly	-
+remote-agent/RemoteMailboxDuplicate.cfg	RemoteMailbox	OneAnswer	-

@@ -11,15 +11,13 @@
 | --- | --- | --- | --- |
 | `unit` | 직렬화, 저장, mailbox state 같은 로컬 불변식 검증 | `src/services/discord/*` 개별 테스트 모듈 | 모듈별 `cargo test --lib <module::path>` |
 | `state-transition integration` | DB + policy + dispatch 상태 전이 검증 | PostgreSQL이 필요한 lib 시험(`scripts/ci/pg_test_classifier.py`가 분류) | `just test-postgres` (lib 시험 전체를 PG 시험 서버에 대고 실행, `POSTGRES_TEST_DATABASE_URL_BASE` 필요) |
-| `failure-recovery` | restart / reconcile / outbox / delayed-worker 복구 경계 검증 | `src/high_risk_recovery.rs` | `cargo test --lib high_risk_recovery::` |
+| `failure-recovery` | restart / reconcile / outbox / delayed-worker 복구 경계 검증 | `scripts/ci/targeted-test-selectors.txt`의 `High-risk recovery` 절 | `cargo test --lib <선택자>` |
 
 ### 현재 고정 실행 경로
 
 - broad regression: `cargo test --all-targets`
-- high-risk recovery gate: `cargo test --lib high_risk_recovery::`
-- restart / boot reconcile만 재현: `cargo test --lib -- high_risk_recovery::boot_reconcile high_risk_recovery::restart_recovery`
-- outbox boundary만 재현: `cargo test --lib -- high_risk_recovery::runtime_reconcile_auto_queue_pending_delivery_orphans_requeues_notify_outbox_pg services::dispatches::outbox_queue:: services::dispatches::outbox_claiming::`
-- delayed worker / watchdog만 재현: `cargo test --lib -- services::discord::health::recovery::self_watchdog services::hang_forensics::tests services::dispatch_watchdog::tests`
+- high-risk recovery gate: `cargo test --lib <선택자>`
+- 세부 영역별 CI 선택자는 `scripts/ci/targeted-test-selectors.txt`의 `High-risk recovery` 절을 정본으로 조회한다.
 - 테스트는 모두 lib에 있다. 실행 수가 0이면(`running 0 tests`) 통과가 아니라 실패로 본다.
 
 고위험 coverage inventory와 `existing vs missing` 매핑은 `docs/high-risk-recovery-lane.md`가 기준 문서다.
@@ -29,21 +27,10 @@
 ## P0: 재시작/복구 시나리오 (반드시 통과)
 
 ### Restart During Active Turn
-- `restart_during_turn_saves_inflight_state` — turn 진행 중 재시작 → inflight JSON 저장됨
 - `restart_recovery_resumes_completed_turn` — 재시작 후 완료된 turn 출력 Discord에 전달
-- `restart_recovery_reattaches_watcher_if_tmux_alive` — tmux 살아있으면 watcher 재연결
-- `restart_generation_gating_skips_old_state` — 이전 generation inflight 건너뛰기
 - `restart_pending_drains_all_turns_first` — restart 대기 중 모든 turn 완료 후 재시작
 - `restart_report_saved_on_graceful_shutdown` — graceful shutdown 시 report 저장
 - `restart_deferred_until_active_turn_completes` — 활성 turn 완료까지 재시작 지연
-
-### Inflight State Lifecycle
-- `inflight_save_atomic_write` — temp 파일 → rename으로 atomic write
-- `inflight_serialization_all_fields` — 모든 필수 필드 직렬화 (channel_id, provider, generation, offset, placeholder_id)
-- `inflight_load_by_provider_and_channel` — provider + channel_id로 정확한 파일 로드
-- `inflight_stale_cleanup_over_5min` — 5분 이상 오래된 inflight 파일 자동 제거
-- `inflight_malformed_json_graceful_skip` — 손상된 JSON → 건너뛰기 (crash 안 함)
-- `inflight_provider_mismatch_skip` — 다른 provider의 inflight 무시
 
 ### Handoff State
 - `handoff_save_and_load_roundtrip` — 저장 → 로드 일관성
@@ -87,13 +74,11 @@
 
 ---
 
-## P0: Turn Bridge (메시지 → AI → 응답)
+## P0: 턴 실행 (메시지 → AI → 응답)
 
 ### Turn Lifecycle
 - `turn_creates_cancel_token` — turn 시작 시 cancel token 생성
 - `turn_increments_global_active_counter` — 활성 카운터 +1
-- `turn_creates_placeholder_in_discord` — Discord에 "..." placeholder 생성
-- `turn_edits_placeholder_with_final_response` — 완료 후 placeholder 수정
 - `turn_decrements_counter_on_completion` — 완료 시 카운터 -1
 
 ### CLI Execution
@@ -241,7 +226,6 @@
 
 ## P2: PCD Integration
 
-- `parse_dispatch_id_from_message` — `DISPATCH:uuid` 추출
 - `build_session_key_hostname_tmux` — `hostname:tmux-session` 형식
 - `derive_session_info_max_60_chars` — 60자 제한
 - `post_session_status_graceful_on_failure` — PCD 다운 시 경고만
@@ -281,4 +265,4 @@ tests/
 └── test_*.py, test_*.sh  ← Python·셸 시험(주로 scripts/ 검사기의 자기 시험)
 ```
 
-단위·통합 Rust 시험은 `tests/`가 아니라 lib 안(`src/**`의 `#[cfg(test)]` 모듈과 `*_tests.rs`)에 있다. recovery lane 모듈 경계는 `src/high_risk_recovery.rs`다.
+단위·통합 Rust 시험은 `tests/`가 아니라 lib 안(`src/**`의 `#[cfg(test)]` 모듈과 `*_tests.rs`)에 있다. recovery lane 모듈 경계는 [T3 이전 high risk recovery](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/high_risk_recovery.rs)다.

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::tui_prompt_dedupe::binding_events::refreshes_source;
 
 impl BindingEvent {
     pub fn source_refresh(&self) -> Option<(&SourceId, &SourceId)> {
@@ -12,7 +13,7 @@ impl BindingEvent {
             } if self.provider == ShadowProvider::Claude
                 && !self.tmux_session.is_empty()
                 && !self.execution_nonce.is_empty()
-                && matches!(evidence.hook_event.as_str(), "user_prompt_submit" | "stop") =>
+                && refreshes_source(&evidence.hook_event) =>
             {
                 Some((old.as_ref().unwrap_or(new), new))
             }
@@ -26,6 +27,7 @@ impl<B: BindingEvents> Sources<B> {
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
         event: &BindingEvent,
+        history: &mut [BindingEvent],
     ) -> Result<(), WriterAlarm> {
         let Some((_, new)) = event.source_refresh() else {
             return Ok(());
@@ -68,7 +70,7 @@ impl<B: BindingEvents> Sources<B> {
             self.lineage.insert(new_key.clone(), lineage);
         }
         if self.prefix_seen.remove(&old_key) {
-            self.prefix_seen.insert(new_key);
+            self.prefix_seen.insert(new_key.clone());
         }
         for source in &mut self.refined {
             if *source == old {
@@ -83,6 +85,7 @@ impl<B: BindingEvents> Sources<B> {
             self.validation = None;
         }
         reader.source.clone_from(new);
+        reader.key = new_key;
         reader.capture = Some(capture);
         reader.pending = None;
         reader.dormant = None;
@@ -93,7 +96,11 @@ impl<B: BindingEvents> Sources<B> {
         if matches!(&self.current, Current::Known(source) if *source == old) {
             self.current = Current::Known(new.clone());
         }
-        self.replaced = None;
+        for event in history {
+            renumbered::map_sources(event, |source| {
+                (if source == &old { new } else { source }).clone()
+            });
+        }
         self.refreshed.push((old, new.clone()));
         Ok(())
     }

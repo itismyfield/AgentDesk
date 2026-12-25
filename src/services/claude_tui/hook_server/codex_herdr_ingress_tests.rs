@@ -63,26 +63,25 @@ fn registered_herdr_native_start_records_startup_for_its_logical_key() {
 
 #[test]
 fn unregistered_tmux_native_start_preserves_binding_and_history() {
-    let h = native_start();
-    assert_eq!(
-        dedupe::herdr_listed_execution(&h.context.tmux_session),
-        None
-    );
-    assert_proceeds_unchanged(&h);
-}
-
-#[test]
-fn replaced_herdr_nonce_cannot_route_even_while_its_spawn_marker_still_matches() {
-    let h = native_start();
-    let _listed = ListedExecution::new(&h, "replacement-execution");
-    assert_proceeds_unchanged(&h);
-}
-
-#[test]
-fn released_herdr_execution_leaves_late_native_start_unchanged() {
-    let h = native_start();
-    drop(ListedExecution::new(&h, &h.context.execution_nonce));
-    assert_proceeds_unchanged(&h);
+    for (replacement, release) in [
+        (None, false),
+        (None, true),
+        (Some("replacement-execution"), false),
+    ] {
+        let h = native_start();
+        if release {
+            drop(ListedExecution::new(&h, &h.context.execution_nonce));
+        }
+        let guard = replacement.map(|nonce| ListedExecution::new(&h, nonce));
+        if guard.is_none() {
+            assert_eq!(
+                dedupe::herdr_listed_execution(&h.context.tmux_session),
+                None
+            );
+        }
+        assert_proceeds_unchanged(&h);
+        drop(guard);
+    }
 }
 
 #[test]

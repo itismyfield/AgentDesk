@@ -10,7 +10,7 @@ pub struct NativePort {
 #[cfg(unix)]
 pub struct Snapshot {
     pub generation: u64,
-    pub registrations: Vec<super::super::input_facts::native::Registration>,
+    pub registrations: Arc<[super::super::input_facts::native::Registration]>,
     pub registry_revisions: Vec<u64>,
     pub has_open_barrier: bool,
 }
@@ -19,7 +19,53 @@ pub struct Snapshot {
 pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitness, String>;
 
 #[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceiptReply {
+    Recorded,
+    Contested,
+    Unbound,
+}
+
+#[cfg(unix)]
+pub use super::super::input_notices::ownership::NoticeOwner;
+
+#[cfg(unix)]
+impl NativePort {
+    pub(super) fn notice_lookup(
+        &self,
+    ) -> super::super::input_notices::ownership::Lookup<super::super::input_notices::NoticeOrigin>
+    {
+        let port = Arc::clone(&self.inner);
+        Arc::new(move |origin, prompt, input_uuid, command_uuid| {
+            port.notice_owner(origin, prompt, input_uuid, command_uuid)
+        })
+    }
+}
+
+#[cfg(unix)]
 pub trait EvidencePort: Send + Sync {
+    fn notice_owner(
+        &self,
+        _origin: &super::super::input_notices::NoticeOrigin,
+        _prompt: &str,
+        _input_uuid: &str,
+        _command_uuid: Option<&str>,
+    ) -> Result<NoticeOwner, String> {
+        Ok(NoticeOwner::Other)
+    }
+
+    fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
+        std::task::Poll::Ready(None)
+    }
+    fn quiet_revisions(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<u64>>> + Send + '_>> {
+        Box::pin(async { None })
+    }
+    fn retry_pending(&self) -> bool {
+        false
+    }
+    fn running(&self, _observed: &super::super::input_facts::native::Observation) {}
     fn snapshot(
         &self,
         origin: super::super::input_notices::NoticeOrigin,
@@ -58,9 +104,10 @@ pub trait EvidencePort: Send + Sync {
         &self,
         _observed: super::super::input_facts::native::Observation,
         _current: super::super::input_facts::native::Observation,
-        _index: usize,
         _origin: super::super::input_notices::NoticeOrigin,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ReceiptReply, String>> + Send + '_>,
+    > {
         Box::pin(async { Err("native receipt unavailable".into()) })
     }
     /// Proves the unterminated `tail` is the ended execution's whole strict closer for `ticket`.
@@ -73,38 +120,15 @@ pub trait EvidencePort: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Terminal> + Send + '_>> {
         Box::pin(async { Err("native terminal proof unavailable".into()) })
     }
+    fn save_ticketless(
+        &self,
+        _origin: &super::super::input_notices::NoticeOrigin,
+        _runs: Vec<crate::domain::human_input::native_source::TranscriptRange>,
+        _saved: &Arc<tokio::sync::Mutex<u64>>,
+    ) -> bool {
+        true
+    }
     fn retry(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>;
-}
-
-/// Publishes [`Unsettled`] and [`Owing`]; `None` keeps legacy readers without cleanup policy.
-pub fn spawn_projecting<P, L, A, B>(
-    config: &WriterConfig,
-    readers: Option<ReaderConfig>,
-    writer: ChannelWriter<P, L, A>,
-    provider: ShadowProvider,
-    bindings: Arc<B>,
-    (stop, resumed, unsettled, owing): (
-        watch::Receiver<bool>,
-        watch::Sender<bool>,
-        Unsettled,
-        Owing,
-    ),
-) -> Option<JoinHandle<Option<StopCause>>>
-where
-    P: DiscordPort,
-    L: DeliveryLease + 'static,
-    A: AlarmSink + 'static,
-    B: BindingEvents,
-{
-    spawn_native(
-        config,
-        readers,
-        writer,
-        provider,
-        bindings,
-        (stop, resumed, unsettled, owing),
-        None,
-    )
 }
 
 pub fn spawn_native<P, L, A, B>(
@@ -128,8 +152,6 @@ where
     B: BindingEvents,
 {
     let run = || {
-        let commands = codex_submission::take_spawn_receiver();
-        let transitions = transition_port::take_spawn_receiver();
         let projections = (unsettled, owing);
         tokio::spawn(run_publishing(
             writer,
@@ -138,7 +160,6 @@ where
             (stop, resumed),
             projections,
             (None, readers, config.producer_absent, native),
-            (commands, transitions),
         ))
     };
     config.enabled.then(run)
@@ -157,7 +178,24 @@ pub(in crate::services::tui_o::writer) fn hold(
     channel: u64,
     detail: &str,
 ) {
-    tracing::error!(channel, detail, "[tui_o] writer host held the channel");
+    use adk_failure_policy::{Failure, resolve};
+    let _ = resolve(Failure::IntegrityUnproved, |policy_alarm| {
+        hold_after_policy(alarms, channel, detail, policy_alarm);
+    });
+}
+
+pub(in crate::services::tui_o::writer) fn hold_after_policy(
+    alarms: &impl AlarmSink,
+    channel: u64,
+    detail: &str,
+    policy_alarm: adk_failure_policy::Alarm,
+) {
+    tracing::error!(
+        channel,
+        detail,
+        ?policy_alarm,
+        "[tui_o] writer host held the channel"
+    );
     let detail = format!("writer host: {detail}");
     alarms.raise(channel, WriterAlarm::Halted { detail });
 }

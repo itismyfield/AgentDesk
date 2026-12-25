@@ -16,7 +16,6 @@ Nothing here runs cargo.
 
 import argparse
 from bisect import bisect_right
-from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -31,7 +30,12 @@ TEST_ATTRS = {("test",), ("tokio", "test"), ("async_std", "test"), ("actix_rt", 
 PLATFORMS = {"linux": "linux", "macos": "macos", "windows": "windows"}
 RAW_STRING = re.compile(r'b?r(#{0,255})"')
 CHAR_LITERAL = re.compile(r"'(?:\\u\{[0-9A-Fa-f_]{1,6}\}|\\x[0-9A-Fa-f]{2}|\\.|[^\\'\n])'")
+QUOTED_END = re.compile(r'\\.|"', re.S)
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+PLAIN_TOKEN = re.compile(r'(?!b?r#{0,255}"|b"|r#)[A-Za-z_][A-Za-z0-9_]*|[#!\[\]{}();=:]')
+TRIVIA = re.compile(r"(?:\s+|//[^\n]*|[0-9&|+\-?@%^~`\\,*$<>.]+)+")
+EXTENDED_TRIVIA = re.compile(r"(?:\s+|//[^\n]*|[0-9&|+\-?@%^~`\\]+)+")
+WALK_TOKENS = {"#", "{", "}", ";", "fn", "mod", "include"}
 # cfg_attr payload attributes that change which files compile or which fns are tests.
 GATING_CFG_ATTR = {"path", "test", "cfg"}
 MANIFEST_DIR_INCLUDE = ("concat", "!", "(", "env", "!", "(", "CARGO_MANIFEST_DIR", ")")
@@ -53,7 +57,7 @@ BLOCK_WORDS = {"fn", "mod", "impl", "struct", "enum", "union", "trait", "type", 
 INERT_MACROS = {"stringify"}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RustToken:
     value: str
     line: int
@@ -62,18 +66,23 @@ class RustToken:
     start: int = field(default=-1, compare=False)
 
 
+def quoted_end(text, start):
+    return next((m.start() for m in QUOTED_END.finditer(text, start) if m[0] == '"'), len(text))
+
+
 def rust_tokens(text, *, extended=False):
     """Tokenize the Rust subset needed for attributes, items, macros and brace scopes."""
-    tokens, index, line = [], 0, 1
+    tokens, index, line, trivia_pattern = [], 0, 1, EXTENDED_TRIVIA if extended else TRIVIA
     while index < len(text):
-        char = text[index]
-        if char.isspace():
-            line += char == "\n"
-            index += 1
+        trivia = trivia_pattern.match(text, index)
+        if trivia:
+            line, index = line + trivia.group().count("\n"), trivia.end()
             continue
-        if text.startswith("//", index):
-            end = text.find("\n", index)
-            index = len(text) if end < 0 else end
+        char = text[index]
+        plain = PLAIN_TOKEN.match(text, index)
+        if plain:
+            tokens.append(RustToken(plain.group(), line, "ident" if char == "_" or char.isalpha() else "punct", index))
+            index = plain.end()
             continue
         if text.startswith("/*", index):
             depth, index = 1, index + 2
@@ -97,40 +106,31 @@ def rust_tokens(text, *, extended=False):
             index = min(len(text), end + len(marker))
             continue
         if char == '"' or text.startswith('b"', index):
-            opening = index
-            start_line, index = line, index + (2 if char == "b" else 1)
-            value = []
-            while index < len(text) and text[index] != '"':
-                step = 2 if text[index] == "\\" else 1
-                value.append(text[index:index + step])
-                line += text[index:index + step].count("\n")
-                index += step
-            tokens.append(RustToken("".join(value), start_line, "string", opening))
-            index += 1
+            start = index + (2 if char == "b" else 1)
+            end = quoted_end(text, start)
+            tokens.append(RustToken(text[start:end], line, "string", index))
+            line += text.count("\n", start, end)
+            index = end + 1
             continue
         if char == "'":
             literal = CHAR_LITERAL.match(text, index)
             if literal:
                 index = literal.end()
                 continue
-        if extended and text.startswith("r#", index):
-            raw_ident = IDENT.match(text, index + 2)
-            if raw_ident:
-                tokens.append(RustToken(raw_ident.group(), line, "ident", index))
-                index = raw_ident.end()
-                continue
-        ident = IDENT.match(text, index)
+        raw_ident = (IDENT.match(text, index + 2)
+                     if extended and text.startswith("r#", index) else None)
+        ident = raw_ident or IDENT.match(text, index)
         if ident:
             tokens.append(RustToken(ident.group(), line, "ident", index))
             index = ident.end()
             continue
-        if char in "#![]{}();=:" or extended and char in ",*$<>.'":
+        if extended and char in ",*$<>.'":
             tokens.append(RustToken(char, line, "punct", index))
         index += 1
     return tokens
 
 
-def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None):
+def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None, test_ranges=None):
     """Return production tokens, or None when a file-level test gate excludes the file."""
     try:
         from rust_production import _production_text, production_lines
@@ -153,6 +153,8 @@ def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None):
     for token in tokens:
         if token.start in inner:
             if not braces:
+                if test_ranges is not None:
+                    test_ranges.append((0, len(raw)))
                 return None
             containers[token.start] = braces[-1]
         if token.kind == "punct" and token.value == "{":
@@ -201,9 +203,7 @@ def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None):
                         unreadable.append(f"{diagnostic_path if diagnostic_path is not None else path}:"
                                           f"{raw.count(chr(10), 0, start) + 1} uncertain test-only range: closure parameter boundary is uncertain")
                     continue
-                end = cfg_item_end(code, start, scan_balanced)
-                if code[end - 1:end] == "," and "<" in code[start:end]:
-                    raise ValueError("generic field boundary is uncertain")
+                end = cfg_item_end(raw, start)
         except ValueError as exc:
             exact = False
             if unreadable is not None:
@@ -214,6 +214,8 @@ def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None):
             ranges[-1] = (ranges[-1][0], max(ranges[-1][1], end))
         else:
             ranges.append((start, end))
+    if test_ranges is not None:
+        test_ranges.extend(ranges)
     range_starts = [start for start, _ in ranges]
     masked = _production_text(path, handled_gates=handled_gates).splitlines() if not exact else ()
     starts, offset = [], 0
@@ -285,19 +287,15 @@ class Inventory:
     # Test ID -> every (site, cfg chain) that declares it; cfg-disjoint duplicates keep one entry each.
     tests: dict = field(default_factory=dict)
     reached: set = field(default_factory=set)
-    # Reached file -> every cfg chain it is reached under.
     file_cfgs: dict = field(default_factory=dict)
     # Reached file -> each chain's cfg source texts (`_cfg_text`); all test-only means the whole file is test code.
     file_cfg_texts: dict = field(default_factory=dict)
     # Reached file -> every module path its items live in; more than one means one file, several modules.
     modules: dict = field(default_factory=dict)
-    # A file can own different child directories under plain mod and #[path] loads.
     module_dirs: dict = field(default_factory=dict)
     errors: list = field(default_factory=list)
-    # The subset of errors that name a mod or include! target file that does not exist.
     missing_files: list = field(default_factory=list)
     unreadable: list = field(default_factory=list)
-    # Declaration site -> its ignore conditions: () for a plain #[ignore], else a cfg_attr predicate.
     ignores: dict = field(default_factory=dict)
     # Test declaration site -> its outer attributes in order, as (kind, value) tokens.
     attrs: dict = field(default_factory=dict)
@@ -327,7 +325,7 @@ def module_directory(source, *, explicit_path=False, crate_root=False):
     return source.parent if owns_dir else source.parent / source.stem
 
 
-def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None):
+def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None, read=None):
     """Add every test the crate root reaches to the inventory, following mod, #[path] and include!."""
     root, repo_root = root.resolve(), repo_root.resolve()
     inv = inventory if inventory is not None else Inventory()
@@ -339,34 +337,35 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
     seen = set()
     while queue:
         source, outer, base_dir, path_dir, file_cfgs, file_texts = queue.pop()
-        identity = (source.resolve(), outer, file_cfgs, file_texts)
+        resolved = source.resolve()
+        identity = (resolved, outer, file_cfgs, file_texts)
         if identity in seen:
             continue
         seen.add(identity)
         if production and any(_cfg_requires_test_text(cfg) for cfg in file_texts):
             continue
-        if production and not source.resolve().is_relative_to(repo_root.resolve()):
+        if production and not resolved.is_relative_to(repo_root):
             inv.errors.append(f"{source}: source is outside repository root")
             continue
         if not source.is_file():
             if production:
                 inv.read_failures.append(f"{source}: source is missing or not a file")
             continue
-        inv.reached.add(source.resolve())
-        inv.file_cfgs.setdefault(source.resolve(), set()).add(file_cfgs)
-        inv.file_cfg_texts.setdefault(source.resolve(), set()).add(file_texts)
-        inv.modules.setdefault(source.resolve(), set()).add(outer)
-        inv.module_dirs.setdefault(source.resolve(), set()).add(base_dir)
+        inv.reached.add(resolved)
+        inv.file_cfgs.setdefault(resolved, set()).add(file_cfgs)
+        inv.file_cfg_texts.setdefault(resolved, set()).add(file_texts)
+        inv.modules.setdefault(resolved, set()).add(outer)
+        inv.module_dirs.setdefault(resolved, set()).add(base_dir)
         try:
             if production:
-                if source.resolve() not in inv.source_tokens:
-                    inv.source_texts[source.resolve()] = source.read_text("utf-8")
-                    inv.source_tokens[source.resolve()] = production_tokens(
-                        source, raw=inv.source_texts[source.resolve()], unreadable=inv.unreadable,
+                if resolved not in inv.source_tokens:
+                    inv.source_texts[resolved] = source.read_text("utf-8")
+                    inv.source_tokens[resolved] = production_tokens(
+                        source, raw=inv.source_texts[resolved], unreadable=inv.unreadable,
                         diagnostic_path=source.relative_to(repo_root).as_posix())
-                text, tokens = inv.source_texts[source.resolve()], inv.source_tokens[source.resolve()]
+                text, tokens = inv.source_texts[resolved], inv.source_tokens[resolved]
             else:
-                text = source.read_text("utf-8")
+                text = source.read_text("utf-8") if read is None else read(resolved)
                 tokens = rust_tokens(text)
         except (OSError, UnicodeError) as exc:
             if not production:
@@ -376,10 +375,8 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
         if production and tokens is None:
             continue
         if production:
-            inv.sources.append((source.resolve(), outer, file_cfgs))
+            inv.sources.append((resolved, outer, file_cfgs))
             inv.logical_modules.add(outer)
-        # A `#[path = "../x.rs"]` load must name the file the same way as a plain `mod` does.
-        resolved = source.resolve()
         rel = resolved.relative_to(repo_root) if resolved.is_relative_to(repo_root) else source.relative_to(repo_root)
         scopes, cfg_stack = [], [(0, file_cfgs, file_texts)]
         depth, pending_path, pending_test, pending_cfgs, pending_ignore, pending_attrs = 0, None, False, (), (), ()
@@ -387,9 +384,11 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
         index = 0
         while index < len(tokens):
             token = tokens[index]
+            if token.value not in WALK_TOKENS or token.kind == "string":
+                index += 1
+                continue
             names = outer + tuple(s[1] for s in scopes)
             directory = scopes[-1][2] if scopes else base_dir
-            # A #[path] in an inline module resolves under that module; at file level, beside the file.
             redirect_dir = scopes[-1][2] if scopes else path_dir
             cfgs, texts = cfg_stack[-1][1], cfg_stack[-1][2]
             site = f"{rel}:{token.line}"
@@ -470,7 +469,6 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
                     inv.errors.append(f"{site} include! names missing file {target}")
                     inv.missing_files.append(inv.errors[-1])
                 else:
-                    # Included text keeps this module's names, but rustc resolves its mod and #[path] beside the included file.
                     queue.append((target, names, target.parent, target.parent, cfgs + pending_cfgs, texts + pending_texts))
             if token.kind == "punct" and token.value == "{":
                 depth += 1
@@ -478,7 +476,6 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
                     cfg_stack.append((depth, cfgs + pending_cfgs, texts + pending_texts))
                 pending_cfgs, pending_attrs, pending_texts = (), (), ()
             elif token.kind == "punct" and token.value == "}":
-                # A tail-expression attribute ends with its block; it must not reach the next item.
                 depth, pending_cfgs, pending_attrs, pending_texts = depth - 1, (), (), ()
                 while scopes and scopes[-1][0] > depth:
                     scopes.pop()
@@ -569,22 +566,21 @@ def has_test_attr(path):
     return False
 
 
-def lib_inventory(repo_root):
-    """Lib-target tests plus every file any crate root reaches (for the orphan check)."""
-    manifests = {root: manifest.parent for manifest, root in workspace_lib_roots(repo_root).values()}
+def lib_inventory(repo_root, packages=None, libraries=None):
+    packages = workspace_packages(repo_root.resolve()) if packages is None else packages
+    libraries = workspace_lib_roots(repo_root, packages) if libraries is None else libraries
+    manifests = {root: manifest.parent for manifest, root in libraries.values()}
     root = next(iter(manifests), repo_root / "src/lib.rs")
     lib = walk(root, repo_root, manifest_dir=manifests.get(root))
     reached = Inventory(reached=set(lib.reached))
-    for other in crate_roots(repo_root):
+    for other in crate_roots(repo_root, packages, libraries):
         if other != root:
             walk(other, repo_root, reached, manifest_dir=manifests.get(other))
     lib.reached = reached.reached
-    for path, chains in reached.file_cfgs.items():
-        lib.file_cfgs.setdefault(path, set()).update(chains)
-    for path, chains in reached.file_cfg_texts.items():
-        lib.file_cfg_texts.setdefault(path, set()).update(chains)
-    for path, directories in reached.module_dirs.items():
-        lib.module_dirs.setdefault(path, set()).update(directories)
+    for current, extra in ((lib.file_cfgs, reached.file_cfgs), (lib.file_cfg_texts, reached.file_cfg_texts),
+                           (lib.module_dirs, reached.module_dirs)):
+        for path, values in extra.items():
+            current.setdefault(path, set()).update(values)
     lib.errors += [e for e in reached.errors if e not in lib.errors]
     lib.missing_files += [e for e in reached.missing_files if e not in lib.missing_files]
     lib.unreadable += [u for u in reached.unreadable if u not in lib.unreadable]
@@ -592,10 +588,11 @@ def lib_inventory(repo_root):
 
 
 def lib_tests_by_binary(repo_root):
-    """Binary ID -> (manifest directory, library-local inventory)."""
-    return {binary: (manifest.parent, lib_inventory(repo_root) if index == 0 else
+    packages = workspace_packages(repo_root.resolve())
+    libraries = workspace_lib_roots(repo_root, packages)
+    return {binary: (manifest.parent, lib_inventory(repo_root, packages, libraries) if index == 0 else
                      walk(root, repo_root, manifest_dir=manifest.parent))
-            for index, (binary, (manifest, root)) in enumerate(workspace_lib_roots(repo_root).items())}
+            for index, (binary, (manifest, root)) in enumerate(libraries.items())}
 
 
 def orphans(repo_root, inventory):
@@ -768,74 +765,12 @@ def canonical_cfg(predicate):
     return tuple(out)
 
 
-def _declarations(repo_root, libraries, same_binary=False):
-    """Unambiguous declaration key -> (binary, test ID); same_binary keys also hold every test attribute."""
-    owners = defaultdict(set)
-    declarations = defaultdict(list)
-    for binary, (manifest_dir, inventory) in libraries.items():
-        features = default_features(manifest_dir)
-        for file in inventory.modules:
-            owners[file].add(binary)
-        for name, sites in inventory.tests.items():
-            # A complementary non-test module declaration cannot declare a second lib test.
-            sites = [(site, cfg) for site, cfg in sites
-                     if any(all(cfg_holds(predicate, target, features) is not False for predicate in cfg)
-                            for target in PLATFORMS.values())]
-            if len(sites) != 1:
-                continue
-            site, cfg = sites[0]
-            # A cfg chain is a conjunction: order and repeats do not change when the test compiles.
-            cfg = tuple(sorted({canonical_cfg(p) for p in cfg}))
-            filename = site.rsplit(":", 1)[0]
-            key = (filename, name.rsplit("::", 1)[-1], cfg, tuple(inventory.ignores.get(site, ())))
-            if same_binary:
-                key = (*key, inventory.attrs.get(site, ()))
-            declarations[key].append((binary, name))
-    return {key: ids[0] for key, ids in declarations.items()
-            if len(ids) == 1 and owners[(repo_root / key[0]).resolve()] == {ids[0][0]}}
-
-
-def explicit_relocations(head_root):
-    """RELOCATIONS rows as ((binary, file, ID) before, (binary, file, ID) after)."""
-    if __package__:
-        from .rust_test_relocations import read_relocations
-    else:
-        from rust_test_relocations import read_relocations
-    return read_relocations(head_root)
-
-
-def _explicit_moves(head_root, base_libs, head_libs):
-    """Listed moves whose two sides each declare the test once, at the listed file, with equal name, cfg,
-    ignore and test attributes."""
-    moves = {}
-    for before, after in explicit_relocations(head_root):
-        declared = []
-        for libs, (binary, filename, name) in ((base_libs, before), (head_libs, after)):
-            inventory = libs[binary][1] if binary in libs else Inventory()
-            sites = inventory.tests.get(name, ())
-            if len(sites) == 1 and sites[0][0].rsplit(":", 1)[0] == filename:
-                site, cfg = sites[0]
-                declared.append((name.rsplit("::", 1)[-1], tuple(sorted({canonical_cfg(p) for p in cfg})),
-                                 tuple(inventory.ignores.get(site, ())), inventory.attrs.get(site, ())))
-        if len(declared) == 2 and declared[0] == declared[1]:
-            moves[before[0::2]] = (after[0::2], (before[1], declared[0][0], after[1]))
-    return moves
-
-
 def _source_losses(base_root, head_root, base, head, base_libs, head_libs):
-    before = _declarations(base_root, base_libs)
-    after = _declarations(head_root, head_libs)
-    moves = {origin: (after[key], key) for key, origin in before.items()
-             if key in after and origin[0] != after[key][0]}
-    # Within one binary only the module path may change: same file, name, cfg conjunction and test attributes.
-    before, after = _declarations(base_root, base_libs, True), _declarations(head_root, head_libs, True)
-    moves.update((origin, (after[key], key)) for key, origin in before.items()
-                 if key in after and origin[0] == after[key][0])
-    # A move that also changes the file counts only when RELOCATIONS names both sides.
-    moves.update(_explicit_moves(head_root, base_libs, head_libs))
-    # Two origins claiming one head test would hide a deletion, so neither counts.
-    targets = Counter(target for target, _ in moves.values())
-    moves = {origin: move for origin, move in moves.items() if targets[move[0]] == 1}
+    if __package__:
+        from .rust_test_relocations import relocation_moves
+    else:
+        from rust_test_relocations import relocation_moves
+    moves = relocation_moves(base_root, head_root, base_libs, head_libs, PLATFORMS.values(), default_features, cfg_holds, canonical_cfg)
     by_binary = {key: {} for key in ("removed", "runnable_to_ignored", "present_tests")}
     relocated = {}
     for platform in PLATFORMS:
@@ -1123,6 +1058,7 @@ def main(argv=None):
             print(f"ERROR base sources: {exc}", file=sys.stderr)
             return 1
         lost = _source_losses(base_root, root, base, head, base_libs, head_libs)
+        lost.update(base_linux=sorted(base["linux"][0]), base_linux_ignored=sorted(base["linux"][1]))
         if missing:
             lost["base_missing_files"] = missing
         Path(args.json_out).write_text(json.dumps(lost, indent=1, sort_keys=True) + "\n")

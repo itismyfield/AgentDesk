@@ -1,0 +1,10 @@
+[
+  "column:routines.execution_mode",
+  "column:routines.runner",
+  "column:routines.headless_failure_notice_limit",
+  "constraint:routines_execution_mode_check",
+  "constraint:routines_runner_shape_check",
+  "constraint:routines_explicit_mode_fresh_check",
+  "constraint:routines_headless_failure_notice_limit_check",
+  "column:routine_runs.run_spec"
+]

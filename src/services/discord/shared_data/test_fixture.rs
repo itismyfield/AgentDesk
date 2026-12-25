@@ -10,17 +10,10 @@ fn unexpected_port(port: &str) -> ! {
 pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
     owner_wake: |_, _| unexpected_port("owner_wake"),
-    checkpoint_waits: |_| unexpected_port("checkpoint_waits"),
-    promote_readiness_blocked: |_, _, _| unexpected_port("promote_readiness_blocked"),
+    promote_readiness_blocked: |_, _, _| Box::pin(async { false }),
     admit_and_finish_queued: |_, _, _| unexpected_port("admit_and_finish_queued"),
-    start_exact_retry: |_, _, _, _| unexpected_port("start_exact_retry"),
-    defer_promoted_dispatch: |_, _, _, _, _| unexpected_port("defer_promoted_dispatch"),
-    queued_head_inject_covers: |_, _| unexpected_port("queued_head_inject_covers"),
-    queued_head_ready: |_, _| unexpected_port("queued_head_ready"),
-    inject_queued_head: |_, _, _, _, _| unexpected_port("inject_queued_head"),
+    watch_queued_parent: |_, _, _, _| unexpected_port("watch_queued_parent"),
     owned_original: |_, _, _, _| unexpected_port("owned_original"),
-    #[cfg(unix)]
-    capture_dormant_partial: |_, _, _| unexpected_port("capture_dormant_partial"),
     #[cfg(unix)]
     attach_restarted_herdr_source: |_, _, _, _| unexpected_port("attach_restarted_herdr_source"),
     #[cfg(unix)]
@@ -39,11 +32,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
 
 pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     catch_up_retry_sweep: |_, _, _, _| unexpected_port("catch_up_retry_sweep"),
-    clear_restart_report_for_orphan: |_, _| unexpected_port("clear_restart_report_for_orphan"),
-    load_restart_report: |_, _| unexpected_port("load_restart_report"),
-    clear_loaded_restart_report: |_| unexpected_port("clear_loaded_restart_report"),
-    idle_tmux_repair_ready_for_input:
-        super::super::destructive_cancel_gate::idle_tmux_readiness::idle_tmux_repair_ready_for_input,
     #[cfg(unix)]
     consent_endpoint: super::super::recovery_engine::consent_endpoint::endpoint,
 };

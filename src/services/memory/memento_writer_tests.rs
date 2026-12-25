@@ -32,8 +32,6 @@ impl MockMemento {
                 assert_eq!(body["params"]["name"], "remember");
                 writes.fetch_add(1, Ordering::SeqCst);
                 if !status.is_success() {
-                    // An upstream may have committed before returning a misleading
-                    // session error. A mutation must not be blindly replayed.
                     (status, Json(json!({"error": "session expired after write"})))
                 } else {
                     (StatusCode::OK, Json(json!({"jsonrpc":"2.0", "id":2, "result":{"content":[{"type":"text","text":"{\"success\":true}"}]}})))
@@ -85,7 +83,6 @@ async fn repeated_fact_and_metadata_only_turns_write_once_across_backend_recreat
         .unwrap();
     let (restarted, config) = mock.backend();
     let mut repeated = family_fact();
-    // The public remember adapter normalizes before this transport seam.
     repeated["content"] = json!(normalize_whitespace(
         "  윤호는  매주 화요일 수영 수업에 간다.\n"
     ));
@@ -231,12 +228,8 @@ async fn observed_amend_or_forget_allows_backend_to_restore_previously_stored_fa
         .remember_guarded(&config, family_fact(), dir.path())
         .await
         .unwrap();
-    super::super::memento_writer_guard::invalidate_writer_receipts(
-        dir.path(),
-        &config.endpoint,
-        &config.access_key,
-    )
-    .unwrap();
+    super::super::memento_writer_guard::invalidate_writer_receipts(dir.path(), &config.endpoint)
+        .unwrap();
     backend
         .remember_guarded(&config, family_fact(), dir.path())
         .await

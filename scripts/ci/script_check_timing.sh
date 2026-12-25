@@ -26,6 +26,11 @@ script_check_timing_start() {
   script_check_timing_started="$(script_check_timing_now)"
 }
 
+script_check_timing_skip() {
+  script_check_timing_started=""
+  printf 'skipped: %s (%s)\n' "$1" "$script_check_timing_title"
+}
+
 # Closes the open check once; later calls are no-ops until the next start.
 script_check_timing_end() {
   [ -n "$script_check_timing_started" ] || return 0

@@ -1,0 +1,127 @@
+use std::io::Read;
+use std::time::{Duration, Instant};
+
+use clap::Args;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::client::{LocalPostError, api_base, post_local};
+
+const POLL: Duration = Duration::from_secs(3);
+const MAX_READ: Duration = Duration::from_secs(10);
+const UNFINISHED_EXIT: i32 = 75;
+
+#[derive(Args)]
+pub(crate) struct AskExternalArgs {
+    #[arg(long, help = "Calling agent id, listed in remote_agents.callers")]
+    from: String,
+    #[arg(long, default_value = "dot", help = "External service to ask")]
+    service: String,
+    #[arg(
+        long,
+        required_unless_present = "request_id",
+        help = "Question text, or - to read it from stdin and keep it out of the process list"
+    )]
+    message: Option<String>,
+    #[arg(
+        long,
+        help = "Request to keep waiting for. Add the same --message if the server never stored it"
+    )]
+    request_id: Option<Uuid>,
+    #[arg(
+        long,
+        default_value_t = 90,
+        value_parser = clap::value_parser!(u64).range(0..=600),
+        help = "Seconds to wait for the final answer"
+    )]
+    wait: u64,
+}
+
+enum Outcome {
+    Final,
+    Unfinished,
+}
+
+pub(crate) fn run(args: AskExternalArgs) -> Result<(), String> {
+    match wait_for_answer(args)? {
+        Outcome::Final => Ok(()),
+        Outcome::Unfinished => std::process::exit(UNFINISHED_EXIT),
+    }
+}
+
+fn question_text(message: String) -> Result<String, String> {
+    if message != "-" {
+        return Ok(message);
+    }
+    let mut text = String::new();
+    std::io::stdin()
+        .read_to_string(&mut text)
+        .map_err(|error| format!("cannot read the question from stdin: {error}"))?;
+    Ok(text)
+}
+
+fn wait_for_answer(args: AskExternalArgs) -> Result<Outcome, String> {
+    let base = api_base();
+    let agent = super::utils::encode_url_component(&args.from);
+    let path = format!("/api/agents/{agent}/remote-requests");
+    let request_id = args.request_id.unwrap_or_else(Uuid::new_v4);
+    let mut body = json!({"request_id": request_id});
+    if let Some(message) = args.message {
+        body["service"] = args.service.into();
+        body["text"] = question_text(message)?.into();
+    }
+    eprintln!("request_id={request_id}");
+    let until = Instant::now() + Duration::from_secs(args.wait);
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let read = left.clamp(Duration::from_secs(1), MAX_READ);
+        let seen = match post_local(&base, &path, &body, read) {
+            Ok((200, call)) => {
+                if body["request_id"] != call["request_id"] {
+                    let joined = call["request_id"].as_str().unwrap_or_default();
+                    eprintln!("joined open request_id={joined}");
+                }
+                body = json!({"request_id": call["request_id"]});
+                Ok(call)
+            }
+            Ok((503, reply)) => Err(super::utils::reply_error(&reply, "ask-external", 503)),
+            Ok((status, reply)) => {
+                return Err(super::utils::reply_error(&reply, "ask-external", status));
+            }
+            Err(LocalPostError::Transport(error) | LocalPostError::Body(error)) => Err(error),
+            Err(LocalPostError::NotLoopback) => {
+                return Err("loopback Full server required".into());
+            }
+            Err(LocalPostError::Redirect(_)) => {
+                return Err("loopback API redirect rejected".into());
+            }
+        };
+        if let Ok(call) = &seen
+            && let Some(outcome) = settled(call)
+        {
+            super::client::print_json(call);
+            return outcome;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            match seen {
+                Ok(call) => super::client::print_json(&call),
+                Err(error) => eprintln!("no usable answer from the server: {error}"),
+            }
+            return Ok(Outcome::Unfinished);
+        }
+        std::thread::sleep(left.min(POLL));
+    }
+}
+
+fn settled(call: &Value) -> Option<Result<Outcome, String>> {
+    match call["state"].as_str() {
+        Some("registered" | "progress") => None,
+        Some("final") if call["reply"].is_string() => Some(Ok(Outcome::Final)),
+        Some("final") => Some(Err("the answer is no longer stored".into())),
+        state => Some(Err(format!(
+            "the external agent did not answer: {}",
+            state.unwrap_or("unknown state")
+        ))),
+    }
+}

@@ -67,7 +67,9 @@ async function showRoute(...loads: (() => Promise<{ default: ComponentType }>)[]
   };
   const routes = loads.map((load) => createElement(Suspense, null, createElement(lazyRoute(load))));
   const open = (index: number) =>
-    step(() => root.render(createElement(RouteErrorBoundary, { resetKey: `/${index}`, isKo: false, onGoHome() {} }, routes[index])));
+    step(() => root.render(createElement(RouteErrorBoundary, {
+      resetKey: `/${index}`, isKo: false, onGoHome() {}, children: routes[index],
+    })));
   await open(0);
   const retry = () => step(() => container.querySelector<HTMLButtonElement>('[data-testid="route-error-retry"]')!.click());
   return { container, retry, open, unmount: () => act(async () => root.unmount()) };

@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import importlib.util
 import copy
+import functools
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
+from scripts.ci.script_check_registry import registry_text
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,32 +29,35 @@ def write(root: Path, rel: str, body: str) -> None:
     path.write_text(body, encoding="utf-8")
 
 
-COMMITTED_CLEANUP_CALL = "fn settle() { cleanup::reconcile_already_committed_after_edit_failure(ctx).await; }\n"
-
-
-def write_committed_cleanup_callers(root: Path) -> None:
-    for rel in ratchet.COMMITTED_CLEANUP_CALLERS:
-        write(root, rel, COMMITTED_CLEANUP_CALL)
-
-
 def empty_counts() -> dict[str, dict[str, int]]:
     return {category: {} for category in ratchet.CATEGORIES}
+
+
+@functools.lru_cache(maxsize=None)
+def scan_baseline_listed_files() -> tuple[dict[str, dict[str, int]], dict[str, int]]:
+    baseline, _payload = ratchet.load_baseline(ROOT / ratchet.BASELINE_PATH)
+    listed = set(ratchet.MANAGED_TMUX_KILL_ALLOWED)
+    for category in ("registry_remove", *ratchet.FENCE_PAIR, *ratchet.WARRANT_PAIR):
+        listed.update(baseline.get(category, {}))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for rel in listed:
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / rel, root / rel)
+        return ratchet.scan(root)
 
 
 class SourceContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.actual, cls.registry_subcounts = ratchet.scan(ROOT)
+        cls.actual, cls.registry_subcounts = scan_baseline_listed_files()
         cls.baseline, cls.payload = ratchet.load_baseline(ROOT / ratchet.BASELINE_PATH)
 
     def test_input_executors_have_no_direct_tmux_primitive_calls(self) -> None:
         paths = [
             "src/services/claude_tui/host_input.rs",
             "src/services/codex_tui/host_input.rs",
-            "src/services/tui_input/actor/pane.rs",
-            "src/services/tui_input/submission_tmux.rs",
             "src/services/claude_tui/busy_inject.rs",
-            "src/services/claude_tui/busy_inject/stash.rs",
             "src/services/codex_tui/busy_inject.rs",
             "src/services/discord/queue_io/input_owner/effect/codex.rs",
         ]
@@ -62,65 +68,19 @@ class SourceContractTests(unittest.TestCase):
                     self.assertNotRegex(code, pattern)
             self.assertNotRegex(code, r"\b(?:Command\s*::\s*new|runtime_command)\s*\(")
 
-    def test_registry_remeasurement_and_p2_1_classification_are_explicit(self) -> None:
-        # #5504 Stack A moved five channel-only handoff cleanup spellings behind
-        # exact cleanup helpers, so 8/3/3/2 became 3/5/4/2. The baseline
-        # comment stays at the historical no-growth ceiling; this assertion pins
-        # the safer checked-in tree without relaxing that ceiling.
-        self.assertEqual(
-            self.registry_subcounts,
-            {
-                "direct_channel_remove": 3,
-                "remove_if_current": 5,
-                "cancel_and_remove_if_current": 4,
-                "remove_locked_helper": 2,
-            },
-        )
-        watcher_backstop = ROOT / "src/services/discord/turn_finalizer/watcher_backstop.rs"
-        production = ratchet.RUST_LEXER._production_text(watcher_backstop)
-        self.assertNotRegex(production, ratchet.REGISTRY_PATTERNS["direct_channel_remove"])
-
-    def test_fenced_binders_are_exactly_the_two_production_call_sites(self) -> None:
-        # #5071 relay-tail S4: the fence rides on `under_identity_fence`, and the
-        # design claims exactly two production binders. Pin the set, not just a
-        # total, so moving one file to another still shows up as a diff.
-        self.assertEqual(
-            self.actual["identity_fence_bind"],
-            {
-                "src/services/discord/relay_recovery/apply.rs": 1,
-                "src/services/discord/tui_direct_pending_start/foreign_recovery.rs": 1,
-            },
-        )
-        # The owner file both defines and re-spells the binder; counting it would
-        # make the category track the implementation instead of its callers.
-        self.assertNotIn(ratchet.REGISTRY_OWNER, self.actual["identity_fence_bind"])
-        owner_production = ratchet.RUST_LEXER._production_text(ROOT / ratchet.REGISTRY_OWNER)
-        self.assertRegex(owner_production, ratchet.IDENTITY_FENCE_PATTERN)
-
-    def test_every_fenced_site_binds_both_s4_conjuncts(self) -> None:
-        # #5071 relay-tail S4 r2 (P1-2 ①): the delivery conjunct rides on a
-        # SECOND binder, and the growth ratchet cannot see it disappear — losing
-        # `.with_terminal_delivery_fence(..)` is a decrease, which this ratchet
-        # allows by design. The pairing pass is what makes the two move together.
-        self.assertEqual(
-            self.actual["delivery_fence_bind"],
-            {
-                "src/services/discord/relay_recovery/apply.rs": 1,
-                "src/services/discord/tui_direct_pending_start/foreign_recovery.rs": 1,
-            },
-        )
-        self.assertEqual(self.actual["delivery_fence_bind"], self.actual["identity_fence_bind"])
-        self.assertNotIn(ratchet.REGISTRY_OWNER, self.actual["delivery_fence_bind"])
-        owner_production = ratchet.RUST_LEXER._production_text(ROOT / ratchet.REGISTRY_OWNER)
-        self.assertRegex(owner_production, ratchet.DELIVERY_FENCE_PATTERN)
+    def test_retired_watcher_registry_has_no_baseline_or_fence_callers(self) -> None:
+        self.assertEqual(self.registry_subcounts, dict.fromkeys(ratchet.REGISTRY_PATTERNS, 0))
+        for category in ("registry_remove", *ratchet.FENCE_PAIR):
+            self.assertEqual(self.baseline[category], {})
+            self.assertEqual(self.actual[category], {})
         self.assertEqual(ratchet.pairing_errors(self.actual), [])
 
     def test_ci_wiring_runs_scanner(self) -> None:
-        wiring = (ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        wiring = registry_text(ROOT)
         self.assertIn("check_destructive_call_site_ratchet.py --check", wiring)
 
     def test_ci_wiring_checks_baseline_against_head(self) -> None:
-        wiring = (ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        wiring = registry_text(ROOT)
         self.assertIn(
             '"$PYTHON" scripts/check_destructive_call_site_ratchet.py --check\n'
             "git diff --exit-code HEAD -- scripts/destructive_call_site_baseline.json\n",
@@ -166,9 +126,7 @@ class SourceContractTests(unittest.TestCase):
         for category in self.payload["categories"].values():
             category["comment"] = "Updated explanation."
         try:
-            self.test_registry_remeasurement_and_p2_1_classification_are_explicit()
-            self.test_fenced_binders_are_exactly_the_two_production_call_sites()
-            self.test_every_fenced_site_binds_both_s4_conjuncts()
+            self.test_retired_watcher_registry_has_no_baseline_or_fence_callers()
         finally:
             self.payload = original
 
@@ -194,22 +152,22 @@ class RatchetDiscriminationTests(unittest.TestCase):
                     self.assertEqual(len(ratchet.growth_errors(actual, empty_counts())), 3)
                     self.assertEqual(ratchet.pairing_errors(actual), [])
 
-    def test_registry_owner_exclusions_are_exact_files(self) -> None:
+    def test_retired_registry_owner_paths_are_no_longer_exempt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             body = ("fn probe() { state.remove_tmux_session_locked(guard, name); "
                     "state.under_identity_fence(identity).with_terminal_delivery_fence(delivery); }")
-            for owner in (
+            paths = (
                 "src/services/discord/tmux_watcher_registry.rs",
                 "src/services/discord/health/relay_state.rs",
-            ):
-                write(root, owner, body)
-            child = "src/services/discord/health/relay_state/probe.rs"
-            write(root, child, body)
+                "src/services/discord/health/relay_state/probe.rs",
+            )
+            for path in paths:
+                write(root, path, body)
             actual, subcounts = ratchet.scan(root)
             for category in ("registry_remove", "identity_fence_bind", "delivery_fence_bind"):
-                self.assertEqual(actual[category], {child: 1})
-            self.assertEqual(subcounts["remove_locked_helper"], 1)
+                self.assertEqual(actual[category], dict.fromkeys(paths, 1))
+            self.assertEqual(subcounts["remove_locked_helper"], len(paths))
 
     DECLARED_CLOSE_SITES = {
         "src/services/discord/fixtures/herdr_termination_rig_socket.rs": 1,
@@ -297,10 +255,6 @@ class RatchetDiscriminationTests(unittest.TestCase):
             "src/services/discord/t3a4_probe.rs",
             "view.with_terminal_delivery_fence(delivery);\n",
         ),
-        "inflight_row_clear_call": (
-            "src/services/discord/t3a4_probe.rs",
-            "inflight::clear_inflight_state(&provider, channel_id);\n",
-        ),
         "fs_unlink": (
             "src/services/probe.rs",
             "std::fs::remove_file(path);\n",
@@ -368,56 +322,6 @@ class RatchetDiscriminationTests(unittest.TestCase):
         self.assertIn("fence_pairing", errors[0])
         self.assertIn(rel, errors[0])
         self.assertIn("must carry both S4 conjuncts", errors[0])
-
-    INFLIGHT_ROW_CLEAR_ENTRY_POINTS = {
-        "clear_inflight_state_for_channel": (
-            "crate::services::discord::clear_inflight_state_for_channel(&provider, channel);\n"
-        ),
-        "archive_inflight_state_if_matches_identity_generation": (
-            "inflight::archive_inflight_state_if_matches_identity_generation(\n"
-            "    &provider, channel, &identity, generation,\n"
-            ");\n"
-        ),
-        "clear_lifecycle_inflight_state_if_matches_identity_after_death_evidence": (
-            "inflight::clear_lifecycle_inflight_state_if_matches_identity_after_death_evidence(\n"
-            "    &provider, channel, &identity,\n"
-            ");\n"
-        ),
-    }
-
-    def test_inflight_row_clear_catches_the_three_named_entry_points(self) -> None:
-        """#5462 S5 r2 (E1.4): the entry points §4.5's enumeration left out.
-
-        Each already has a production consumer, so while they were outside the
-        pattern a brand-new file could call them and the ratchet stayed green —
-        the opposite of the adoption contract, which is that a new file reaching
-        a destruction helper is rejected as UNLISTED.
-        """
-        rel = "src/services/discord/t3a4_inflight_clear_probe.rs"
-        for name, body in self.INFLIGHT_ROW_CLEAR_ENTRY_POINTS.items():
-            with self.subTest(entry_point=name), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                write(root, rel, body)
-                actual, _subcounts = ratchet.scan(root)
-                self.assertEqual(actual["inflight_row_clear_call"], {rel: 1})
-                errors = ratchet.growth_errors(actual, empty_counts())
-                self.assertEqual(len(errors), 1)
-                self.assertIn("inflight_row_clear_call: UNLISTED call site", errors[0])
-                self.assertIn(rel, errors[0])
-
-    def test_inflight_row_clear_excludes_the_owner_module(self) -> None:
-        # The category counts CONSUMERS. Definitions and helper-to-helper
-        # composition live under the owner prefix; counting them would pin the
-        # implementation instead of the call sites it exists to bound.
-        owner = ratchet.INFLIGHT_ROW_CLEAR_OWNER_PREFIX + "probe.rs"
-        outside = "src/services/discord/t3a4_inflight_clear_probe.rs"
-        body = "inflight::clear_inflight_state(&provider, channel);\n"
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            write(root, owner, body)
-            write(root, outside, body)
-            actual, _subcounts = ratchet.scan(root)
-        self.assertEqual(actual["inflight_row_clear_call"], {outside: 1})
 
     HOST_TERMINATE_SPELLINGS = {
         "pane_close_literal": ('send("pane.close");\n', 1),
@@ -578,32 +482,6 @@ class RatchetDiscriminationTests(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertIn("structural_candidate_apply 0x", errors[0])
 
-    def test_stale_sweep_consumers_are_inside_the_warrant_pairing_gate(self) -> None:
-        rel = "src/services/stale_turn_reconciler.rs"
-        actual, _subcounts = ratchet.scan(ROOT)
-        self.assertEqual(actual["structural_candidate_apply"].get(rel), 1)
-        self.assertEqual(actual["destructive_warrant_bind"].get(rel), 1)
-        production = ratchet.RUST_LEXER._production_text(ROOT / rel)
-        dropped = production.replace(
-            "                destructive_warrant_bind(\n",
-            "                unpaired_warrant(\n",
-            1,
-        )
-        self.assertEqual(
-            len(ratchet.STRUCTURAL_CANDIDATE_PATTERN.findall(dropped)),
-            1,
-        )
-        self.assertEqual(
-            len(ratchet.DESTRUCTIVE_WARRANT_PATTERN.findall(dropped)),
-            0,
-        )
-        mutated = empty_counts()
-        mutated["structural_candidate_apply"] = {rel: 1}
-        errors = ratchet.pairing_errors(mutated)
-        self.assertEqual(len(errors), 1)
-        self.assertIn("warrant_pairing", errors[0])
-        self.assertIn(rel, errors[0])
-
     def test_existing_file_growth_is_red_but_deletion_is_allowed(self) -> None:
         baseline = empty_counts()
         baseline["tmux_kill"] = {"src/a.rs": 2, "src/deleted.rs": 3}
@@ -739,10 +617,7 @@ fn probe() {
 
     def test_repin_preserves_registry_context_without_changing_counts(self) -> None:
         expected = (
-            "Measured production external removals are 3/5/4/2 (total 14). "
-            "The design's 10/2/3/2=17 counted turn_finalizer/watcher_backstop.rs:252, "
-            "which is inside #[cfg(test)] at this SHA. health/recovery.rs remove_locked "
-            "is classified as direct channel remove, not remove_tmux_session_locked."
+            "T3 removed managed watcher registry storage and demotion; pin production registry removal at zero."
         )
         for values in ((10, 2, 3, 2), (1, 0, 0, 0)):
             with self.subTest(subcounts=values), tempfile.TemporaryDirectory() as tmp:
@@ -867,8 +742,6 @@ mod tests {
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write(root, self.KICKOFF, "fn drain() { gate(card); }\n")
-            write(root, ratchet.CONTROLLER_PATH, "")
-            write_committed_cleanup_callers(root)
             self._write_baseline_cli(root, "a" * 40)
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(ratchet.main(["--check"], repo_root=root), 0)
@@ -885,39 +758,6 @@ mod tests {
             f"discord_message_delete: UNLISTED call site in {self.KICKOFF} (1x)",
             stderr.getvalue(),
         )
-
-    def test_controller_detach_by_message_fails_whatever_the_baseline(self) -> None:
-        controller = ratchet.CONTROLLER_PATH
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            write(
-                root,
-                controller,
-                "pub fn detach_by_message(&self) {}\n// .detach_by_message( is gated\n",
-            )
-            write_committed_cleanup_callers(root)
-            self._write_baseline_cli(root, "a" * 40)
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(ratchet.main(["--check"], repo_root=root), 0)
-            write(root, controller, "fn teardown(c: &C) { c.detach_by_message(channel, card); }\n")
-            self._write_baseline_cli(root, "b" * 40)
-            stderr = io.StringIO()
-            with redirect_stderr(stderr):
-                result = ratchet.main(["--check"], repo_root=root)
-        self.assertEqual(result, 1)
-        self.assertIn(f"{controller} calls .detach_by_message( 1x", stderr.getvalue())
-
-
-    def test_missing_controller_file_fails_the_check(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            write(root, "src/services/discord/placeholder_controller/mod.rs", "c.detach_by_message(a, b);\n")
-            self._write_baseline_cli(root, "a" * 40)
-            stderr = io.StringIO()
-            with redirect_stderr(stderr):
-                result = ratchet.main(["--check"], repo_root=root)
-        self.assertEqual(result, 1)
-        self.assertIn(f"{ratchet.CONTROLLER_PATH} is missing", stderr.getvalue())
 
 
 class ManagedTmuxKillTests(unittest.TestCase):
@@ -950,7 +790,7 @@ class ManagedTmuxKillTests(unittest.TestCase):
                 "src/services/platform/tmux.rs",
                 "src/services/platform/tmux/cleanup.rs",
                 "src/services/probe_tests.rs",
-                "src/services/discord/relay_recovery/tests/unread_tail_seed.rs",
+                "src/services/discord/test_fixtures/discord_http.rs",
             ):
                 write(root, rel, self.CALL)
             write(root, "src/services/probe.rs", "#[cfg(test)]\nmod tests {\n" + self.CALL + "}\n")
@@ -958,11 +798,10 @@ class ManagedTmuxKillTests(unittest.TestCase):
             lookalike = "src/services/platform/tmux_extra.rs"
             write(root, lookalike, self.CALL)
             actual, subcounts = ratchet.scan(root)
-        self.assertEqual(actual[self.CATEGORY], {lookalike: 1})
+        self.assertEqual(actual[self.CATEGORY], {lookalike: 1, "src/services/session_host/tmux_host.rs": 1})
 
     def test_fixed_non_managed_limits_allow_decreases_and_refuse_growth(self) -> None:
         allowed = {
-            "src/cli/dcserver.rs": 1,
             "src/server/routes/provider_auth_profiles.rs": 2,
         }
         self.assertEqual(ratchet.MANAGED_TMUX_KILL_ALLOWED, allowed)
@@ -976,8 +815,6 @@ class ManagedTmuxKillTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             rel = "src/services/probe.rs"
-            write(root, ratchet.CONTROLLER_PATH, "")
-            write_committed_cleanup_callers(root)
             write(root, rel, "fn clean() {}\n")
             git = mock.Mock(stdout="a" * 40 + "\n")
             with mock.patch.object(ratchet.subprocess, "run", return_value=git):
@@ -996,10 +833,9 @@ class ManagedTmuxKillTests(unittest.TestCase):
                     self.assertEqual(ratchet.main(["--check"], repo_root=root), 1)
                 self.assertIn(f"{self.CATEGORY}: {rel} has 1x", stderr.getvalue())
 
-    def test_current_tree_contains_only_the_three_non_managed_calls(self) -> None:
-        actual, subcounts = ratchet.scan(ROOT)
+    def test_current_tree_contains_only_the_two_non_managed_calls(self) -> None:
+        actual, _subcounts = scan_baseline_listed_files()
         self.assertEqual(actual[self.CATEGORY], {
-            "src/cli/dcserver.rs": 1,
             "src/server/routes/provider_auth_profiles.rs": 2,
         })
         self.assertEqual(ratchet.managed_tmux_kill_errors(actual), [])
@@ -1025,15 +861,46 @@ class TmuxBoundaryTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(ratchet.main(["--write-baseline"], repo_root=root), 0)
 
-    def tree(self, root: Path) -> None:
-        write(root, ratchet.CONTROLLER_PATH, "")
-        write_committed_cleanup_callers(root)
+    def test_tmux_census_reports_production_observations_at_source_coordinates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rel = "src/services/probe.rs"
+            body = (
+                '#[cfg(test)]\nfn omitted() { tmux::capture_pane("test"); }\n'
+                'fn first() {\n  platform::tmux::capture_pane("a");\n}\n'
+                'fn second() {\n  tmux::\n    capture_pane("b");\n}\n'
+                'fn commands() { let sample = r#"예시\ntmux capture-pane; tmux list-panes"#; }\n'
+            )
+            write(root, rel, body)
+            retired = "src/services/session_host/tmux_host/probe.rs"
+            write(root, retired, body)
+            write(root, "src/services/probe_tests.rs", body)
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(ratchet.main(["--tmux-census"], repo_root=root), 0)
+            sites = json.loads(output.getvalue())
+            observe = "tmux_observe_outside_adapter"
+            command = "tmux_command_args_outside_adapter"
+            expected = [
+                (path, line, column, category, target)
+                for path in (rel, retired)
+                for line, column, category, target in (
+                    (4, 19, observe, "capture_pane"), (8, 5, observe, "capture_pane"),
+                    (11, 6, command, "capture-pane"), (11, 25, command, "list-panes"),
+                )
+            ]
+            self.assertEqual(
+                [(s["path"], s["line"], s["column"], s["category"], s["target"]) for s in sites],
+                expected,
+            )
+            counts, _ = ratchet.scan(root)
+            self.assertEqual((counts[observe], counts[command]), ({rel: 2, retired: 2}, {rel: 2, retired: 2}))
+            self.assertFalse((root / ratchet.BASELINE_PATH).exists())
 
     def test_each_boundary_rejects_new_files_and_growth_but_allows_decreases(self) -> None:
         for category, body in self.CASES.items():
             with self.subTest(category=category), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                self.tree(root)
                 rel = "src/services/probe.rs"
                 write(root, rel, body)
                 self.repin(root)
@@ -1053,7 +920,7 @@ class TmuxBoundaryTests(unittest.TestCase):
     def test_review_has_session_fixture_fails_the_actual_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self.tree(root)
+            write(root, "src/lib.rs", "")
             self.repin(root)
             write(root, "src/new_probe.rs", 'fn inspect() { crate::services::platform::tmux::has_session("AgentDesk-probe"); }')
             rc, stderr = self.check(root)
@@ -1069,7 +936,7 @@ class TmuxBoundaryTests(unittest.TestCase):
         for body in bodies:
             with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                self.tree(root)
+                write(root, "src/lib.rs", "")
                 self.repin(root)
                 self.assertEqual(self.check(root), (0, ""))
                 write(root, "src/reintroduced_stop.rs", body)
@@ -1103,12 +970,15 @@ class TmuxBoundaryTests(unittest.TestCase):
             ]))
             actual, subcounts = ratchet.scan(root)
         for category in self.CASES:
-            self.assertEqual(actual[category], {rel: 3 if category == "tmux_command_args_outside_adapter" else 2})
+            self.assertEqual(actual[category], {
+                rel: 3 if category == "tmux_command_args_outside_adapter" else 2,
+                "src/services/session_host/tmux_host.rs": 1,
+                "src/services/session_host/tmux_host/input.rs": 1,
+            })
 
     def test_scoped_refresh_preserves_every_other_baseline_category(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self.tree(root)
             write(root, "src/services/probe.rs", "cancel.store(true, Ordering::Release);")
             self.repin(root)
             path = root / ratchet.BASELINE_PATH
@@ -1122,74 +992,6 @@ class TmuxBoundaryTests(unittest.TestCase):
             if category not in ratchet.TMUX_BOUNDARY_CATEGORIES:
                 self.assertEqual(before["categories"][category], after["categories"][category])
         self.assertEqual(after["categories"]["tmux_observe_outside_adapter"]["files"], {"src/services/probe.rs": 1})
-
-
-class CommittedCleanupParityTests(unittest.TestCase):
-    """Both terminal paths keep calling the shared committed-placeholder helper."""
-
-    # A comment and a cfg(test) call keep the spelling but no longer settle the placeholder.
-    UNCALLED = (
-        "// reconcile_already_committed_after_edit_failure( used to run here\n"
-        "pub(crate) async fn reconcile_already_committed_after_edit_failure(ctx: Ctx) {}\n"
-        "#[cfg(test)]\nmod tests {\n    fn t() { reconcile_already_committed_after_edit_failure(ctx); }\n}\n"
-    )
-
-    def _tree(self, root: Path) -> None:
-        write(root, ratchet.CONTROLLER_PATH, "")
-        write_committed_cleanup_callers(root)
-        git = mock.Mock(stdout="a" * 40 + "\n")
-        with mock.patch.object(ratchet.subprocess, "run", return_value=git):
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(ratchet.main(["--write-baseline"], repo_root=root), 0)
-
-    def _check(self, root: Path) -> tuple[int, str]:
-        stderr = io.StringIO()
-        with redirect_stderr(stderr), redirect_stdout(io.StringIO()):
-            result = ratchet.main(["--check"], repo_root=root)
-        return result, stderr.getvalue()
-
-    def test_both_terminal_paths_calling_the_helper_pass(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            self._tree(root)
-            self.assertEqual(self._check(root), (0, ""))
-
-    def test_either_terminal_path_dropping_the_call_fails_alone(self) -> None:
-        for dropped in ratchet.COMMITTED_CLEANUP_CALLERS:
-            with self.subTest(dropped=dropped), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                self._tree(root)
-                write(root, dropped, self.UNCALLED)
-                result, stderr = self._check(root)
-                self.assertEqual(result, 1)
-                self.assertIn(f"{dropped} no longer calls", stderr)
-                (kept,) = set(ratchet.COMMITTED_CLEANUP_CALLERS) - {dropped}
-                self.assertNotIn(kept, stderr)
-
-    def test_a_missing_terminal_path_fails_the_check(self) -> None:
-        for missing in ratchet.COMMITTED_CLEANUP_CALLERS:
-            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                self._tree(root)
-                (root / missing).unlink()
-                result, stderr = self._check(root)
-                self.assertEqual(result, 1)
-                self.assertIn(f"{missing} is missing", stderr)
-
-    def test_a_rewritten_baseline_does_not_relax_a_dropped_call(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            self._tree(root)
-            for rel in ratchet.COMMITTED_CLEANUP_CALLERS:
-                write(root, rel, self.UNCALLED)
-            git = mock.Mock(stdout="b" * 40 + "\n")
-            with mock.patch.object(ratchet.subprocess, "run", return_value=git):
-                with redirect_stdout(io.StringIO()):
-                    self.assertEqual(ratchet.main(["--write-baseline"], repo_root=root), 0)
-            result, stderr = self._check(root)
-        self.assertEqual(result, 1)
-        for rel in ratchet.COMMITTED_CLEANUP_CALLERS:
-            self.assertIn(f"{rel} no longer calls", stderr)
 
 
 if __name__ == "__main__":

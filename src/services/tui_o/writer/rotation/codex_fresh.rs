@@ -3,9 +3,8 @@
 
 use super::*;
 use crate::services::codex_tui::execution_end::identity::{self, SourceFailure};
-use crate::services::tmux_common::current_tmux_owner_marker;
-use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
+use crate::services::{session_host::current_tmux_owner_marker, tui_o::store::ChannelStore};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Fresh {
@@ -238,14 +237,7 @@ impl<B: BindingEvents> Sources<B> {
                 "[tui_o] fresh Codex source owed from 0"
             );
             if replay {
-                writer
-                    .store()
-                    .for_each_frame(&link.source, |frame, identity_version| {
-                        if let SpoolFrame::Record(record) = frame {
-                            self.owe(deriver, owed, &link.source, &record, identity_version);
-                        }
-                    })
-                    .map_err(halted("Codex fresh boundary replay"))?;
+                self.replay_boundary(writer, deriver, owed, &link.source)?;
             }
         }
         Ok(())

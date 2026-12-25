@@ -13,10 +13,9 @@ pub(super) enum HistoryRead {
     ReadOnlyV2(HistoryV2),
 }
 
-/// What the V2 writer always opens with (`v2::Snapshot::encode`); a V1 store opens with
-/// `entries`, and any other version or spacing takes the full read.
 const V2_PREFIX: &[u8] = b"{\"version\":2,";
 const V3_PREFIX: &[u8] = b"{\"version\":3,";
+const JOURNAL_PREFIX: &[u8] = b"{\"version\":4,";
 
 /// The one place history text becomes a value.
 pub(super) fn parse(raw: &[u8]) -> Result<serde_json::Value, String> {
@@ -69,7 +68,7 @@ pub(super) fn v2_prefix(path: &Path) -> std::io::Result<bool> {
 
 /// Whether `head` opens with the V2 writer's envelope.
 pub(super) fn v2_head(head: &[u8]) -> bool {
-    head.starts_with(V2_PREFIX) || head.starts_with(V3_PREFIX)
+    head.starts_with(V2_PREFIX) || head.starts_with(V3_PREFIX) || head.starts_with(JOURNAL_PREFIX)
 }
 
 pub(super) fn read_legacy(path: &Path) -> Result<Store, String> {

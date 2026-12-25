@@ -71,25 +71,17 @@ fn private_file(path: &Path, write: bool, fresh: bool) -> io::Result<File> {
 }
 
 #[cfg(unix)]
-fn lock_sidecar(path: &Path, write: bool, opened: impl Fn(&File)) -> io::Result<Option<File>> {
+fn lock_sidecar(path: &Path, opened: impl Fn(&File)) -> io::Result<File> {
     for _ in 0..SIDECAR_ATTEMPTS {
-        let lock = match private_file(path, write, false) {
-            Ok(lock) => lock,
-            Err(error) if !write && error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
+        let lock = private_file(path, true, false)?;
         opened(&lock);
-        if write {
-            lock.lock()?;
-        } else {
-            lock.lock_shared()?;
-        }
+        lock.lock()?;
 
         // A waiter can acquire the old lock after the sidecar has been replaced.
         let held = lock.metadata()?;
         match fs::symlink_metadata(path) {
             Ok(current) if (held.dev(), held.ino()) == (current.dev(), current.ino()) => {
-                return Ok(Some(lock));
+                return Ok(lock);
             }
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -277,22 +269,6 @@ impl Directory {
         Ok(result)
     }
 
-    // A live writer's marker is transient; abandoned markers still fail after its lock is released.
-    #[cfg(unix)]
-    pub fn read_stable(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
-        self.read_stable_after_open(key, |_| {})
-    }
-
-    fn read_stable_after_open(
-        &self,
-        key: &str,
-        opened: impl Fn(&File),
-    ) -> Result<Option<Vec<u8>>, String> {
-        let path = self.path(key, "lock")?;
-        let _lock = lock_sidecar(&path, false, opened).map_err(|error| self.failure(key, error))?;
-        self.read(key)
-    }
-
     pub fn change(
         &self,
         key: &str,
@@ -312,7 +288,7 @@ impl Directory {
             ensure_dir(path.parent().ok_or("missing store parent")?)?;
             self.root()?;
             let lock_path = self.path(key, "lock")?;
-            let _lock = lock_sidecar(&lock_path, true, opened).map_err(|e| e.to_string())?;
+            let _lock = lock_sidecar(&lock_path, opened).map_err(|e| e.to_string())?;
             let previous = self.read(key)?;
             let next = update(previous.clone())?;
             if next.len() > LIMIT {

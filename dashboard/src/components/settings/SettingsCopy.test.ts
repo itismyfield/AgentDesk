@@ -28,8 +28,6 @@ describe("settings copy", () => {
       translated: true,
     });
     expect(connectorSetupSteps(folder, false)).toEqual({ steps: folder.setup_actions, translated: false });
-    const kakao = { id: "kakao_scheduled_delivery", state: "invalid_config", reason: "consent_required", env_var: "AGENTDESK_KAKAO_ENABLED", source: null, setup_actions: ["Check …"] };
-    expect(connectorSetupSteps(kakao, true).steps[1]).toBe("고친 뒤 AgentDesk를 다시 시작하세요.");
     const unknown = { ...folder, reason: "something_new" };
     expect(connectorSetupSteps(unknown, true)).toEqual({ steps: folder.setup_actions, translated: false });
   });

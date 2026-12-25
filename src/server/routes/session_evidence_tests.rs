@@ -14,7 +14,6 @@ fn state(pool: sqlx::PgPool) -> AppState {
     let broadcast_tx = crate::eventbus::new_broadcast();
     AppState {
         pg_pool: Some(pool),
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
@@ -27,42 +26,15 @@ async fn seed(pool: &sqlx::PgPool) {
     sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('evidence-agent', 'evidence', 'claude', $1)")
         .bind(SYNTHETIC_CHANNEL_ID)
         .execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ('evidence-dispatch', 'pending')")
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, active_dispatch_id, last_heartbeat, claude_session_id, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'claude/evidence/host:AgentDesk-claude-evidence', $1, 'turn_active', 'evidence-dispatch', NOW() - INTERVAL '7 hours', 'legacy-selector', 'native-selector')")
+    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, last_heartbeat, claude_session_id, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'claude/evidence/host:AgentDesk-claude-evidence', $1, 'turn_active', NOW() - INTERVAL '7 hours', 'legacy-selector', 'native-selector')")
         .bind(SYNTHETIC_CHANNEL_ID)
         .execute(pool).await.unwrap();
 }
 
-async fn statuses(pool: &sqlx::PgPool) -> (String, Option<String>, String) {
-    let row = sqlx::query("SELECT s.status, s.active_dispatch_id, d.status AS dispatch_status FROM sessions s CROSS JOIN task_dispatches d WHERE s.session_key = 'claude/evidence/host:AgentDesk-claude-evidence' AND d.id = 'evidence-dispatch'")
+async fn statuses(pool: &sqlx::PgPool) -> (String, chrono::DateTime<chrono::Utc>) {
+    let row = sqlx::query("SELECT status, last_heartbeat FROM sessions WHERE session_key = 'claude/evidence/host:AgentDesk-claude-evidence'")
         .fetch_one(pool).await.unwrap();
-    (
-        row.get("status"),
-        row.get("active_dispatch_id"),
-        row.get("dispatch_status"),
-    )
-}
-
-#[tokio::test]
-async fn session_evidence_fixture_resolves_synthetic_channel_pg() {
-    let (db, pool) = postgres().await;
-    seed(&pool).await;
-    let result = get(
-        State(state(pool.clone())),
-        Path(SYNTHETIC_CHANNEL_ID.into()),
-    )
-    .await;
-    pool.close().await;
-    db.drop().await;
-
-    let body = result
-        .expect("fixture should resolve the synthetic channel")
-        .0;
-    assert_eq!(body.agent_id, "evidence-agent");
-    assert_eq!(body.channel_id.as_deref(), Some(SYNTHETIC_CHANNEL_ID));
+    (row.get("status"), row.get("last_heartbeat"))
 }
 
 #[tokio::test]
@@ -71,7 +43,7 @@ async fn session_evidence_stale_working_pending_is_observation_only_pg() {
     let tmux = ScriptedTmux::install();
     tmux.fail_probes(true);
     assert!(
-        crate::services::platform::tmux::version().is_err(),
+        !crate::services::platform::tmux::has_session("AgentDesk-claude-evidence"),
         "poisoned executable must fail"
     );
     tmux.take_calls();
@@ -147,23 +119,16 @@ async fn session_evidence_ambiguous_owner_and_sessions_fail_closed_pg() {
     db.drop().await;
 }
 
-// Manual rebind restores evidence before the next turn. If every row has ended,
-// the response has no identity. Two live rows still return a conflict.
 #[tokio::test]
 async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
-    use crate::services::discord::{
-        host_teardown_fixture_test_host::runtime, rest_for_test, session_locator,
-        test_fixtures::discord_http::MockDiscord,
-    };
+    use crate::services::discord::{host_teardown_fixture_test_host::runtime, session_locator};
     use crate::services::provider::ProviderKind;
-    use axum::{body::to_bytes, extract::ConnectInfo, http::HeaderMap};
 
     let root = crate::config::TestRuntimeRootGuard::new();
     let _claude_config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "CLAUDE_CONFIG_DIR",
         root.path(),
     );
-    let tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
     seed(&pool).await;
     let mut state = state(pool.clone());
@@ -171,17 +136,14 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
     let pane = "AgentDesk-claude-evidence-cc";
     let [key, _] =
         session_locator::candidates(None, &shared.token_hash, &ProviderKind::Claude, pane, None)
+            .await
             .expect("local rebind key");
     sqlx::query("UPDATE sessions SET session_key = $1, last_heartbeat = NOW()")
         .bind(&key)
         .execute(&pool)
         .await
         .unwrap();
-    tmux.live(pane);
-    let (status, stop) =
-        super::super::agents::stop_agent_turn(State(state.clone()), Path("evidence-agent".into()))
-            .await;
-    assert_eq!(status, StatusCode::OK, "{}", stop.0);
+    crate::services::agents::query::mark_session_disconnected_pg(&pool, &key).await;
     let body = get(State(state.clone()), Path("evidence-agent".into()))
         .await
         .unwrap()
@@ -189,34 +151,9 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
     assert!(body.session_key.is_none() && body.raw_provider_session_id.is_none());
 
     let native_id = "48fdb7f3-5340-4000-8000-000000008519";
-    let projects = root.path().join("projects");
-    std::fs::create_dir(&projects).unwrap();
-    let transcript = projects.join(format!("{native_id}.jsonl"));
-    std::fs::write(
-        &transcript,
-        format!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{native_id}\"}}\n"),
-    )
-    .unwrap();
-    let discord = MockDiscord::start().await;
-    let _rest = rest_for_test(discord.http.clone());
+    sqlx::query("UPDATE sessions SET raw_provider_session_id = $1, status = 'idle', last_heartbeat = NOW() WHERE session_key = $2")
+        .bind(native_id).bind(&key).execute(&pool).await.unwrap();
     state.health_registry = Some(registry);
-    let rebind = super::super::health_api::rebind_inflight_handler(
-        State(state.clone()),
-        ConnectInfo("127.0.0.1:1234".parse().unwrap()),
-        HeaderMap::new(),
-        serde_json::json!({
-            "provider": "claude", "channel_id": SYNTHETIC_CHANNEL_ID,
-            "tmux_session": pane, "output_path": transcript, "session_id": native_id,
-        })
-        .to_string()
-        .into(),
-    )
-    .await;
-    let status = rebind.status();
-    let bytes = to_bytes(rebind.into_body(), 1 << 20).await.unwrap();
-    let response: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(status, StatusCode::OK, "{response}");
-    assert_eq!(response["watcher_spawned"], true);
     let body = get(State(state.clone()), Path("evidence-agent".into()))
         .await
         .unwrap()

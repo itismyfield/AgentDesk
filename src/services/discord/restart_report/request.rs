@@ -1,35 +1,21 @@
 use super::*;
-use crate::domain::lifecycle::InflightRestartMode;
-use crate::services::discord::inflight::load_inflight_state_read_only;
-
-pub(crate) fn requesting_turn_nonce(context: &RestartReportContext) -> Option<String> {
-    load_inflight_state_read_only(&context.provider, context.channel_id)
-        .filter(|row| {
-            context
-                .current_msg_id
-                .is_none_or(|id| row.current_msg_id == id)
-        })
-        .and_then(|row| row.turn_nonce)
-        .filter(|nonce| {
-            nonce
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
+fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let mut values = text
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter_map(|(name, value)| (name == key).then_some(value));
+    let first = values.next()?;
+    values.next().is_none().then_some(first)
 }
 
-pub(in crate::services::discord) fn record_committed_handoff(
+pub(in crate::services::discord) fn prepare_handoff(
     request: &str,
     nonce: &str,
-) -> Result<(), RestartReportError> {
-    let field = |key| {
-        request
-            .lines()
-            .filter_map(|line| line.split_once('='))
-            .find_map(|(name, value)| (name == key).then_some(value))
-    };
+) -> Result<String, RestartReportError> {
+    let field = |key| field(request, key);
     let generation = super::super::runtime_store::process_generation();
     if field("report_generation").and_then(|value| value.parse().ok()) != Some(generation) {
-        return Ok(());
+        return Ok(String::new());
     }
     let (Some(provider), Some(channel_id)) = (
         field("report_provider").and_then(ProviderKind::from_str),
@@ -37,7 +23,7 @@ pub(in crate::services::discord) fn record_committed_handoff(
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|id| *id != 0),
     ) else {
-        return Ok(());
+        return Ok(String::new());
     };
     let context = RestartReportContext {
         provider,
@@ -47,21 +33,25 @@ pub(in crate::services::discord) fn record_committed_handoff(
             .filter(|id| *id != 0),
         channel_name: None,
     };
-    let reports = restart_reports_root().ok_or("restart report unavailable")?;
     let attempt = RestartAttempt(nonce.to_owned());
-    let path = restart_attempt_report_path(&reports, &context, &attempt);
+    let path =
+        bound_path(&context.provider, channel_id, nonce).ok_or("restart report unavailable")?;
     let _lock = lock_restart_report_path(&path)?;
-    if load_report(&path)?.is_none() {
-        let turn = field("report_turn")
-            .filter(|turn| !turn.is_empty())
-            .and_then(|turn| {
-                load_inflight_state_read_only(&context.provider, context.channel_id).filter(|row| {
-                    row.restart_mode == Some(InflightRestartMode::DrainRestart)
-                        && row.restart_generation == Some(generation)
-                        && row.turn_nonce.as_deref() == Some(turn)
-                })
-            });
-        write_restart_report(&path, &context, None, &attempt, None, turn.as_ref())?;
+    if let Some(report) = load_report(&path)? {
+        if report.attempt != attempt
+            || report.generation != generation
+            || report.provider_kind().as_ref() != Some(&context.provider)
+            || report.channel_id != context.channel_id
+            || report.current_msg_id != context.current_msg_id
+        {
+            return Err("restart handoff changed".into());
+        }
+    } else {
+        write_restart_report(&path, &context, None, &attempt, None)?;
     }
-    Ok(())
+    Ok(format!(
+        "report_provider={}\nreport_channel={channel_id}\nreport_generation={generation}\nreport_message={}\n",
+        context.provider.as_str(),
+        context.current_msg_id.unwrap_or_default()
+    ))
 }

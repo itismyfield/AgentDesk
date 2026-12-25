@@ -152,6 +152,10 @@ pub(super) fn classify_injected_prompt_with(
     }
 }
 
+pub(super) fn is_agent_message_prompt(prompt: &str) -> bool {
+    starts_with_xmlish_tag(prompt, "agent-message")
+}
+
 /// The same classification, told whether the transcript marks the prompt's row as a scheduled
 /// fire. Only a prompt that would otherwise be a typed input becomes scheduled.
 pub fn classify_injected_prompt_with_origin(
@@ -216,24 +220,9 @@ pub(in crate::services::discord) fn is_task_notification_prompt(prompt: &str) ->
     is_start_anchored_task_notification(prompt)
 }
 
-/// #3393 finding 2: START-ANCHORED gate for the live-panel terminal BRIDGE only.
-/// A REAL machine `<task-notification>` user-record begins with the tag after the
-/// shared normalization pipeline (strip_terminal_controls → trim →
-/// strip_leading_injection_wrapper → trim, mirroring #3100/#3388). A human direct
-/// prompt that merely QUOTES a notification mid-message must NOT push terminal
-/// StatusEvents — combined with finding 1's id requirement this closes the
-/// false-close attack where a quoted live tool-use-id would otherwise finalize a
-/// real running slot.
 pub fn is_start_anchored_task_notification(prompt: &str) -> bool {
     let normalized = normalized_start_anchored_injection(prompt);
     starts_with_xmlish_tag(&normalized, "task-notification")
-}
-
-/// Detects Codex `<subagent_notification>` envelopes as neutral machine events.
-/// This is deliberately START-ANCHORED: a human prompt that quotes the XML-ish
-/// tag mid-body remains a normal TUI-direct prompt.
-pub fn is_start_anchored_subagent_notification(prompt: &str) -> bool {
-    subagent_notification_card::is_start_anchored_subagent_notification(prompt)
 }
 
 fn normalized_start_anchored_injection(prompt: &str) -> String {

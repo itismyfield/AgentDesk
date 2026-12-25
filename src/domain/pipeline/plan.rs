@@ -1,0 +1,686 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{DateTime, Duration, Utc};
+use serde::Serialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::board::{Board, Case, Slot};
+use super::definition::{
+    BUDGET_STAGE, Candidate, LimitChoice, RETRY_OR_STOP, Stage, Work, option, stop,
+};
+use super::run::{Ask, Executor, Failure, Input, ItemStatus, Kind, Outcome, Owner, Run, State};
+
+const RETRY_MINUTES: [i64; 3] = [1, 5, 15];
+const REPOST_MINUTES: i64 = 60;
+const RECENT_ROUNDS: usize = 3;
+const NO_CANDIDATE: &str = "no_candidate";
+
+pub struct Desk<'a> {
+    pub owner: Owner,
+    pub owners: &'a BTreeMap<String, Owner>,
+    pub only: Option<(&'a str, &'a str)>,
+    pub seat: bool,
+    pub load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, &'static str>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Plan {
+    pub reserved: Vec<Uuid>,
+    pub cancel: Vec<Uuid>,
+    pub waiting: Vec<Waiting>,
+    pub shadow: Vec<(String, String)>,
+    pub status: ItemStatus,
+    pub released: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Waiting {
+    pub stage: String,
+    pub key: String,
+    pub reason: &'static str,
+    pub until: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemStage"))]
+pub struct StageView {
+    pub id: String,
+    pub key: String,
+    pub state: Value,
+    pub attempt: usize,
+    pub run_id: Option<Uuid>,
+    pub thread: Option<Value>,
+}
+
+#[derive(Default)]
+pub(super) struct Step {
+    pub kind: Kind,
+    pub ask: Option<Ask>,
+    pub target: Option<Uuid>,
+    pub people: bool,
+}
+
+type Place<'a> = (&'a str, &'a str);
+
+impl Plan {
+    fn wait(&mut self, (stage, key): Place, reason: &'static str, until: Option<DateTime<Utc>>) {
+        self.waiting.push(Waiting {
+            stage: stage.to_owned(),
+            key: key.to_owned(),
+            reason,
+            until,
+        });
+    }
+}
+
+impl Case {
+    pub fn plan(&mut self, desk: &Desk) -> Plan {
+        let mut board = self.apply();
+        let stopped = |run: &Run| run.ended(Outcome::Stopped) && run.revoked_at.is_none();
+        let failed = self.runs.iter().any(stopped);
+        while !failed && self.take_best(&board) {
+            board = self.apply();
+        }
+        let mut plan = Plan::default();
+        for index in 0..self.runs.len() {
+            let run = &self.runs[index];
+            if !run.open() || !(failed || self.stale(&board, run)) {
+                continue;
+            }
+            if run.state == State::Reserved || run.executor == Executor::Decision {
+                self.close(index, Outcome::Superseded);
+            } else {
+                plan.cancel.push(run.id);
+            }
+        }
+        if !failed {
+            let reserved = self.starts(&board, desk, &mut plan);
+            plan.reserved = reserved.iter().map(|run| run.id).collect();
+            self.runs.extend(reserved);
+        }
+        self.sum_up(&board, failed, &mut plan);
+        plan
+    }
+
+    fn take_best(&mut self, board: &Board) -> bool {
+        let mut best = Vec::new();
+        let stages = self.definition.stages.iter();
+        for stage in stages.filter(|stage| stage.takes_best()) {
+            for (key, slot) in board.slots(&stage.id).into_iter().flatten() {
+                let open = |run: &Run| run.at(&stage.id, key) && run.open();
+                if self.runs.iter().any(open) || self.judging(stage, key) {
+                    continue;
+                }
+                let found = match slot.appeal {
+                    Some(_) => {
+                        let made = self.chosen(board, stage, key);
+                        made.map(|(made, draft)| (made.id, draft.name.clone()))
+                    }
+                    None => self.best_round(stage, key, slot),
+                };
+                let judges = self.definition.judges_of(stage);
+                let missed = judges.filter_map(|judge| board.slot(&judge.id, key)?.failing);
+                let missed = missed.flat_map(|judge| self.runs[judge].failures.iter().flatten());
+                let missed: Vec<_> = missed.cloned().collect();
+                best.extend(found.map(|(id, draft)| (id, draft, missed)));
+            }
+        }
+        for run in &mut self.runs {
+            if let Some((id, draft, missed)) = best.iter().find(|(id, ..)| *id == run.id) {
+                run.accept(*id, draft.clone());
+                run.failures
+                    .get_or_insert_default()
+                    .extend_from_slice(missed);
+            }
+        }
+        !best.is_empty()
+    }
+
+    fn best_round(&self, stage: &Stage, key: &str, slot: &Slot) -> Option<(Uuid, String)> {
+        if slot.made.is_some() || slot.input.is_none() {
+            return None;
+        }
+        let current = |run: &&Run| run.at(&stage.id, key) && run.fits(&slot.digest);
+        let history: Vec<_> = self.runs.iter().filter(current).collect();
+        self.over_limit(stage, key, &history)?;
+        let reset = self.reset(&stage.id, key);
+        let decided = |id: Uuid| {
+            let mut runs = self.runs.iter();
+            runs.any(|by| by.id == id && by.executor == Executor::Decision)
+        };
+        let refused = |failure: &Failure| failure.from.is_none_or(decided);
+        let sent_back = |run: &Run| {
+            let twins = self.runs.iter().filter(|old| old.beside(run));
+            let mut twins = twins.filter(|old| old.products().eq(run.products()));
+            twins.any(|old| old.failures.iter().flatten().any(refused))
+        };
+        let rejected = history.iter().filter(|run| {
+            let judged = run.attempt > reset && run.ended(Outcome::Rejected);
+            judged && !sent_back(run)
+        });
+        let scored = rejected.filter_map(|run| {
+            let (name, score) = self.best_draft(run)?;
+            Some((score, run.id, name))
+        });
+        let (_, id, name) = scored.max_by_key(|(score, ..)| *score)?;
+        Some((id, name.to_owned()))
+    }
+
+    fn judging(&self, stage: &Stage, key: &str) -> bool {
+        let mut judges = self.definition.judges_of(stage);
+        judges.any(|judge| {
+            let mut runs = self.runs.iter();
+            runs.any(|run| run.at(&judge.id, key) && run.open())
+        })
+    }
+
+    pub fn taken_as_best(&self, input: &Input) -> Vec<(&Stage, Vec<&Run>)> {
+        let seen = self.ancestors(input);
+        let stages = self.definition.stages.iter().map(|stage| {
+            let runs = seen.iter().map(|index| &self.runs[*index]);
+            let runs = runs.filter(|run| run.stage_id == stage.id && run.taken_as_best());
+            let mut runs: Vec<_> = runs.collect();
+            runs.sort_by(|left, right| left.instance_key.cmp(&right.instance_key));
+            (stage, runs)
+        });
+        stages.filter(|(_, runs)| !runs.is_empty()).collect()
+    }
+
+    pub fn place(&self, run: &Run) -> String {
+        let place = format!("{} {}회차", run.instance_key, self.round(run));
+        place.trim_start().to_owned()
+    }
+
+    pub fn posted(
+        &self,
+        run: &Run,
+        reasons: Vec<String>,
+        link: &str,
+        fits: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let asked = &run.input.ask.as_ref()?.question;
+        let decides = run.kind == Kind::Work;
+        let taken = decides.then(|| self.taken_as_best(&run.input));
+        let taken = taken.unwrap_or_default();
+        let listed = |whole: bool| {
+            let stages = taken.iter().map(|(stage, runs)| {
+                let places = runs.iter().map(|run| self.place(run));
+                let shown = match whole {
+                    true => places.collect::<Vec<_>>().join(", "),
+                    false => format!("{}곳", runs.len()),
+                };
+                format!("\n- {}: {shown}", stage.name)
+            });
+            stages.collect::<String>()
+        };
+        let text = |question: &str, whole: bool, kept: usize| {
+            let mut text = question.to_owned();
+            if !taken.is_empty() {
+                text += "\n\n기준에 못 미쳤지만 가장 나은 결과로 채운 곳:";
+                text += &listed(whole);
+            }
+            text += "\n\n";
+            text.extend(reasons[..kept].iter().map(|by| format!("- {by}\n")));
+            if !whole || kept < reasons.len() || question.len() < asked.len() {
+                let id = run.id;
+                text += &format!("줄인 내용 전체: `agentdesk project run show {id}`\n");
+            }
+            text + link
+        };
+        let every = reasons.len();
+        let whole = fits(&text(asked, true, every)) || fits(&text(asked, true, 0));
+        let mut kept = (0..=every).rev().map(|kept| text(asked, whole, kept));
+        kept.find(|text| fits(text)).or_else(|| {
+            let cuts = asked.char_indices().rev();
+            let mut cut = cuts.map(|(end, _)| text(&asked[..end], whole, 0));
+            cut.find(|text| fits(text))
+        })
+    }
+
+    pub(super) fn stale(&self, board: &Board, run: &Run) -> bool {
+        if run.stage_id == BUDGET_STAGE {
+            return self.budget(board).is_none();
+        }
+        let target = |by: &Run| by.open() && run.target_run_id == Some(by.id);
+        if self.runs.iter().any(target) {
+            return false;
+        }
+        let acted = |by: &Run| {
+            let watched = by.target_run_id == Some(run.id) && by.ended(Outcome::Granted);
+            watched && !by.chose("wait")
+        };
+        let stage = self.definition.stage(&run.stage_id);
+        let stage = stage.filter(|stage| !self.skipped(stage));
+        let Some(stage) = stage.filter(|_| !self.runs.iter().any(acted)) else {
+            return true;
+        };
+        let Some(slots) = board.slots(&stage.id) else {
+            return false;
+        };
+        let targets = run.input.ask.as_ref().and_then(|ask| ask.targets.as_ref());
+        slots.get(&run.instance_key).is_none_or(|slot| {
+            let moved = slot.input.is_some() && !run.fits(&slot.digest);
+            moved || slot.exempt || targets.is_some() && targets != slot.appeal.as_ref()
+        })
+    }
+
+    fn starts(&self, board: &Board, desk: &Desk, plan: &mut Plan) -> Vec<Run> {
+        let question = self.budget(board);
+        let mut runs = Vec::new();
+        for stage in &self.definition.stages {
+            let owner = desk.owners.get(&stage.id).copied().unwrap_or_default();
+            for (key, slot) in board.slots(&stage.id).into_iter().flatten() {
+                let place = (&*stage.id, &**key);
+                let Some(step) = self.next(board, stage, key, slot, plan) else {
+                    continue;
+                };
+                if owner != desk.owner || desk.only.is_some_and(|only| only != place) {
+                    plan.shadow.push((stage.id.clone(), key.clone()));
+                    continue;
+                }
+                let paid = step.kind == Kind::Work && self.paid(stage).is_some();
+                let run = match question.is_some() && paid {
+                    true => Err("budget"),
+                    false => self.begin(stage, key, slot, step, desk),
+                };
+                match run {
+                    Ok(run) => runs.push(run),
+                    Err(reason) => plan.wait(place, reason, None),
+                }
+            }
+        }
+        let place = (BUDGET_STAGE, "");
+        let asked = self.runs.iter().filter(|run| run.at(BUDGET_STAGE, ""));
+        let asked: Vec<_> = asked.collect();
+        let unfunded = plan.waiting.iter().any(|by| by.reason == "budget");
+        if unfunded && !asked.iter().any(|run| run.open()) {
+            let step = self.pace(place, &asked, Kind::Ask, question, plan);
+            let ask = |step| self.reserve(place, step, "", Input::default(), Executor::Decision);
+            runs.extend(step.map(ask));
+        }
+        runs
+    }
+
+    fn sum_up(&self, board: &Board, failed: bool, plan: &mut Plan) {
+        let left = self.board_stage(board).filter(|_| !failed);
+        let release = self.definition.release_after.as_ref();
+        let release = release.and_then(|id| self.definition.stage(id));
+        plan.released = release.map_or(left.is_none() && !failed, |stage| {
+            self.complete(board, stage)
+        });
+        let open = |people: bool| {
+            let mut open = self.runs.iter().filter(|run| run.open());
+            open.any(|run| (run.executor == Executor::Decision || run.flagged()) == people)
+        };
+        let mut waiting = plan.waiting.iter();
+        let alone = waiting.all(|waiting| matches!(waiting.reason, "budget" | "judging"));
+        plan.status = match left {
+            _ if failed => ItemStatus::Failed,
+            None => ItemStatus::Done,
+            Some(_) if open(true) && !open(false) && alone => ItemStatus::NeedsDecision,
+            Some(_) => ItemStatus::Running,
+        };
+        let quiet =
+            !open(true) && !open(false) && plan.waiting.is_empty() && plan.shadow.is_empty();
+        if let Some(stage) = left.filter(|_| quiet) {
+            plan.wait((&stage.id, ""), "stuck", None);
+        }
+        let idle = |run: &&Run| run.state == State::Reserved && run.evidence["idle"] == true;
+        for run in self.runs.iter().filter(idle) {
+            plan.wait((&run.stage_id, &run.instance_key), "no_node", None);
+        }
+    }
+
+    fn next(
+        &self,
+        board: &Board,
+        stage: &Stage,
+        key: &str,
+        slot: &Slot,
+        plan: &mut Plan,
+    ) -> Option<Step> {
+        let place = (&*stage.id, key);
+        let open = |id: &str| self.runs.iter().find(|run| run.at(id, key) && run.open());
+        let current = |run: &Run| run.at(&stage.id, key) && run.fits(&slot.digest);
+        let history: Vec<_> = self.runs.iter().filter(|run| current(run)).collect();
+        if let Some(run) = open(&stage.id) {
+            let watches = |by: &Run| by.open() && by.target_run_id == Some(run.id);
+            let alone = run.flagged() && current(run) && !self.runs.iter().any(watches);
+            let watch = alone.then(|| self.pace(place, &history, Kind::Triage, None, plan));
+            return watch.flatten();
+        }
+        let judging = self.judging(stage, key);
+        if let Some(targets) = &slot.appeal {
+            if judging && stage.takes_best() {
+                plan.wait(place, "judging", None);
+                return None;
+            }
+            let ask = self.appeal(board, stage, key, targets);
+            return self.pace(place, &history, Kind::Limit, Some(ask), plan);
+        }
+        let judged = stage.judges().and_then(|id| board.slot(id, key));
+        let judged = judged.filter(|_| slot.failing.is_some());
+        let appealed = judged.is_some_and(|judged| judged.appeal.is_some());
+        if slot.made.is_some() || slot.input.is_none() || appealed {
+            return None;
+        }
+        let asks = |run: &Run| run.kind == Kind::Ask || run.ended(Outcome::NeedsDecision);
+        let asked = history.iter().rev().find(|run| asks(run));
+        if let Some(asked) = asked.filter(|run| !run.ended(Outcome::Granted)) {
+            return self.pace(place, &history, Kind::Ask, asked.input.ask.clone(), plan);
+        }
+        let last = history.iter().rev().find(|run| run.worked());
+        if judging && last.is_some_and(|run| run.ended(Outcome::Rejected)) {
+            plan.wait(place, "judging", None);
+            return None;
+        }
+        if let Some((class, count)) = self.over_limit(stage, key, &history) {
+            let ask = self.limit_ask(stage, class, count, &history);
+            return self.pace(place, &history, Kind::Limit, Some(ask), plan);
+        }
+        let ask = match &stage.run {
+            Work::Decision { decision } => {
+                let several = self.definition.by_draft(stage);
+                let names = slot.input.iter().flat_map(|input| &input.candidates);
+                let options = decision.options(names.filter(|_| several));
+                Some(Ask::new(decision.ask.clone(), options))
+            }
+            _ => None,
+        };
+        let skip_if = stage.judge().and_then(|judge| judge.skip_if.as_ref());
+        let tool = skip_if.and_then(|call| self.tools.get(&call.tool));
+        let free = tool.is_some_and(|tool| tool.paid.is_none());
+        let asked = history.iter().any(|run| run.ended(Outcome::NotSkipped));
+        let kind = [Kind::Work, Kind::Skip][usize::from(free && !asked)];
+        self.pace(place, &history, kind, ask, plan)
+    }
+
+    fn pace(
+        &self,
+        place: Place,
+        history: &[&Run],
+        kind: Kind,
+        ask: Option<Ask>,
+        plan: &mut Plan,
+    ) -> Option<Step> {
+        let mut watched = history.iter().rev().filter(|run| run.kind != Kind::Triage);
+        let target = watched.find(|run| run.open() || run.ended(Outcome::Errored));
+        let target = target.map(|run| run.id);
+        let errored =
+            |run: &Run| run.ended(Outcome::Errored) && [kind, Kind::Triage].contains(&run.kind);
+        let moot = |run: &Run| errored(run) && ![None, target].contains(&run.target_run_id);
+        let past = history.iter().rev().filter(|run| !run.voided());
+        let past = past.filter(|run| !moot(run));
+        let errors: Vec<_> = past.take_while(|run| errored(run)).collect();
+        let triages = errors.iter().filter(|run| run.kind == Kind::Triage).count();
+        let stuck = kind == Kind::Triage || triages > 0 || errors.len() > RETRY_MINUTES.len();
+        let target = target.filter(|_| ask.is_none() && stuck);
+        let (kind, streak) = match target {
+            Some(_) => (Kind::Triage, triages),
+            None => (kind, errors.len()),
+        };
+        let last = errors.first().filter(|_| streak > 0);
+        if let Some(at) = last.and_then(|run| run.settled_at) {
+            let minutes = RETRY_MINUTES.get(streak - 1).unwrap_or(&REPOST_MINUTES);
+            let until = at + Duration::minutes(*minutes);
+            if self.now < until {
+                plan.wait(place, "retry_after", Some(until));
+                return None;
+            }
+        }
+        Some(Step {
+            kind,
+            ask,
+            target,
+            people: streak > RETRY_MINUTES.len(),
+        })
+    }
+
+    fn begin(
+        &self,
+        stage: &Stage,
+        key: &str,
+        slot: &Slot,
+        mut step: Step,
+        desk: &Desk,
+    ) -> Result<Run, &'static str> {
+        let skip_if = stage.judge().and_then(|judge| judge.skip_if.as_ref());
+        let executor = match (step.kind, &stage.run, skip_if) {
+            _ if step.ask.is_some() || step.people => Executor::Decision,
+            _ if !desk.seat => return Err("seat"),
+            (Kind::Skip, _, Some(call)) => Executor::Tool(call.clone()),
+            (Kind::Work, Work::Tool(call), _) => Executor::Tool(call.clone()),
+            (Kind::Work, Work::Agent { agent, .. }, _) => {
+                Executor::Agent(self.candidate(stage, key, slot, agent, desk)?)
+            }
+            _ => match self.candidate(stage, key, slot, "triage", desk) {
+                Ok(by) => Executor::Agent(by),
+                Err(NO_CANDIDATE | "judge_not_evaluated") => Executor::Decision,
+                Err(reason) => return Err(reason),
+            },
+        };
+        if executor == Executor::Decision {
+            step.ask.get_or_insert_with(|| triage_ask(stage));
+        }
+        let input = slot.input.clone().unwrap_or_default();
+        let mut run = self.reserve((&stage.id, key), step, &slot.digest, input, executor);
+        run.owner = desk.owner;
+        Ok(run)
+    }
+
+    fn candidate(
+        &self,
+        stage: &Stage,
+        key: &str,
+        slot: &Slot,
+        role: &str,
+        desk: &Desk,
+    ) -> Result<Candidate, &'static str> {
+        let works = stage.role() == Some(role);
+        let blamed = stage.blames();
+        let seen = slot.input.iter().flat_map(|input| self.ancestors(input));
+        let seen = seen.map(|index| &self.runs[index]);
+        let seen = seen.filter(|run| works && blamed.contains(&*run.stage_id));
+        let makers: Vec<_> = seen.filter_map(Run::agent).collect();
+        let past = || self.runs.iter().rev().filter(|run| run.at(&stage.id, key));
+        let mut rounds = past().filter(|run| works && run.worked());
+        let previous = rounds.find(|run| !run.ended(Outcome::Errored));
+        let previous = previous.and_then(Run::agent);
+        let mut reason = NO_CANDIDATE;
+        let mut ranked = Vec::new();
+        for by in self.definition.pool(role, self.level.as_deref()) {
+            let mine = || past().filter(|run| run.agent() == Some(by));
+            let full =
+                |run: &Run| run.ended(Outcome::NotStarted) && run.check_after > Some(self.now);
+            let own = makers.iter().any(|maker| maker.subject() == by.subject());
+            if own || previous.is_some() && by.rework == Some(false) {
+                continue;
+            }
+            let failed = |run: &Run| run.ended(Outcome::Errored) && run.input_digest == slot.digest;
+            let other = previous.is_some_and(|previous| previous != by);
+            let near = makers.iter().any(|maker| maker.provider == by.provider);
+            match (desk.load)(stage, role, by) {
+                _ if mine().any(full) => reason = "lane_full",
+                Ok(load) => ranked.push(((mine().any(failed), other, near, load), by)),
+                Err(blocked) => reason = blocked,
+            }
+        }
+        let best = ranked.into_iter().min_by_key(|(rank, _)| *rank);
+        best.map(|(_, by)| by.clone()).ok_or(reason)
+    }
+
+    pub(super) fn reserve(
+        &self,
+        (stage, key): Place,
+        step: Step,
+        digest: &str,
+        input: Input,
+        executor: Executor,
+    ) -> Run {
+        let tool = executor.tool().and_then(|name| self.tools.get(name));
+        let work = self.definition.stage(stage);
+        let work = work.filter(|_| step.kind == Kind::Work);
+        Run {
+            id: Uuid::new_v4(),
+            item_uid: self.item_uid,
+            pipeline_revision_id: self.revision_id,
+            stage_id: stage.to_owned(),
+            instance_key: key.to_owned(),
+            attempt: self.last(stage, key) + 1,
+            kind: step.kind,
+            target_run_id: step.target,
+            input_digest: digest.to_owned(),
+            estimate_usd: work.and_then(|stage| self.price(stage, input.element.as_ref())),
+            input: Input {
+                ask: step.ask,
+                ..input
+            },
+            resource: tool.and_then(|tool| tool.resource.clone()),
+            executor,
+            control_epoch: self.control_epoch,
+            evidence: json!({}),
+            reserved_at: self.now,
+            ..Run::default()
+        }
+    }
+
+    fn over_limit<'a>(
+        &self,
+        stage: &Stage,
+        key: &str,
+        history: &[&'a Run],
+    ) -> Option<(&'a str, usize)> {
+        let reset = self.reset(&stage.id, key);
+        let mut missed: BTreeMap<&str, BTreeSet<i32>> = BTreeMap::new();
+        for run in history.iter().filter(|run| run.attempt > reset) {
+            let judged = run.failures.iter().flatten();
+            for failure in judged.filter(|failure| failure.from.is_some()) {
+                let own = stage.on_fail.get(&failure.class) == Some(&stage.id);
+                if run.ended(Outcome::Rejected) || own && run.ended(Outcome::Failed) {
+                    let rounds = missed.entry(&failure.class).or_default();
+                    rounds.insert(run.attempt);
+                }
+            }
+        }
+        let mut missed = missed.into_iter().map(|(class, by)| (class, by.len()));
+        missed.find(|(class, count)| *count >= stage.limit(class))
+    }
+
+    fn limit_ask(&self, stage: &Stage, class: &str, count: usize, history: &[&Run]) -> Ask {
+        let name = &stage.name;
+        let question = format!("{name} 단계가 같은 종류의 문제로 {count}회 떨어졌습니다.");
+        let mut ask = Ask::new(question, Vec::new());
+        let maker = stage.maker();
+        for choice in maker.map_or(&RETRY_OR_STOP[..], |maker| maker.on_limit.choices()) {
+            match choice {
+                LimitChoice::Retry => {
+                    let limit = stage.limit(class);
+                    let detail = format!(
+                        "이 단계를 다시 실행합니다. 같은 종류의 문제로 {limit}회 더 떨어지면 다시 묻습니다."
+                    );
+                    ask.options.push(option("retry", "다시 시도", detail));
+                }
+                LimitChoice::Stop => ask.options.push(stop()),
+                LimitChoice::Accept => {
+                    let rounds = history.iter().rev();
+                    let rejected = rounds.filter(|run| run.ended(Outcome::Rejected));
+                    for run in rejected.take(RECENT_ROUNDS) {
+                        let Some((name, _)) = self.best_draft(run) else {
+                            continue;
+                        };
+                        let key = format!("accept-{}-{name}", run.attempt);
+                        let label = format!("{}회차 {name}", self.round(run));
+                        let detail = "이 결과를 그대로 받아들이고 다음 단계로 넘어갑니다.";
+                        ask.options.push(option(&key, label, detail));
+                        ask.accepts.insert(key, (run.id, name.to_owned()));
+                    }
+                }
+            }
+        }
+        ask
+    }
+
+    fn best_draft<'a>(&self, run: &'a Run) -> Option<(&'a str, Option<usize>)> {
+        let saw = |by: &&Run| by.input.refs.iter().any(|r| r.run_id == run.id);
+        let judges = self.runs.iter().filter(saw);
+        let judged = judges.filter_map(|by| Some((&by.stage_id, &by.verdict.as_ref()?.scores)));
+        let latest: BTreeMap<_, _> = judged.filter(|(_, scores)| !scores.is_empty()).collect();
+        let score = |name: &str| {
+            let scores = latest.values().filter_map(|scores| scores.get(name));
+            scores.copied().reduce(|left, right| left + right)
+        };
+        let names = run.outputs.iter().flatten().rev().map(|draft| &*draft.name);
+        let scored = names.map(|name| (name, score(name)));
+        scored.max_by_key(|(_, score)| *score)
+    }
+
+    fn appeal(&self, board: &Board, stage: &Stage, key: &str, targets: &BTreeSet<Uuid>) -> Ask {
+        let name = &stage.name;
+        let question = format!("{name} 단계의 판정이 다시 만들 수 없는 결과를 지목했습니다.");
+        let detail = "지목된 결과는 그대로 두고 이 단계만 다시 실행합니다.";
+        let retry = option("retry", "이 단계만 다시", detail);
+        let mut ask = Ask::new(question, vec![retry]);
+        ask.targets = Some(targets.clone());
+        if !targets.is_empty() {
+            let detail = "받아들였던 결과를 취소하고 그 결과를 만든 단계부터 다시 실행합니다.";
+            let remake = option("remake", "받아들인 것을 거두고 다시", detail);
+            ask.options.push(remake);
+        }
+        let mut limits = stage
+            .maker()
+            .into_iter()
+            .flat_map(|maker| maker.on_limit.choices());
+        let accept = limits.find(|by| **by == LimitChoice::Accept);
+        if let Some((made, draft)) = accept.and_then(|_| self.chosen(board, stage, key)) {
+            let accepted = (made.id, draft.name.clone());
+            let detail = "지적을 받아들이지 않고 이 단계의 지금 결과로 다음 단계로 넘어갑니다.";
+            ask.options.push(option("accept", "그대로 쓰기", detail));
+            ask.accepts.insert("accept".to_owned(), accepted);
+        }
+        ask.options.push(stop());
+        ask
+    }
+
+    pub fn round(&self, run: &Run) -> usize {
+        let earlier = |old: &&Run| old.beside(run) && old.attempt <= run.attempt && old.worked();
+        self.runs.iter().filter(earlier).count()
+    }
+
+    pub fn board_stage(&self, board: &Board) -> Option<&Stage> {
+        let mut stages = self.definition.stages.iter();
+        stages.find(|stage| !self.complete(board, stage))
+    }
+
+    pub fn stages(&self, board: &Board) -> Vec<StageView> {
+        let mut views = Vec::new();
+        for stage in &self.definition.stages {
+            for key in board.slots(&stage.id).into_iter().flat_map(BTreeMap::keys) {
+                let latest = self.runs.iter().rev().find(|run| run.at(&stage.id, key));
+                let state = match latest {
+                    _ if self.passed(board, stage, key) => json!("passed"),
+                    Some(run) => run
+                        .outcome
+                        .map_or(json!(run.state), |outcome| json!(outcome)),
+                    None => json!("waiting"),
+                };
+                views.push(StageView {
+                    id: stage.id.clone(),
+                    key: key.clone(),
+                    state,
+                    attempt: latest.map_or(0, |run| self.round(run)),
+                    run_id: latest.map(|run| run.id),
+                    thread: latest.and_then(|run| run.evidence.get("thread_id").cloned()),
+                });
+            }
+        }
+        views
+    }
+}
+
+fn triage_ask(stage: &Stage) -> Ask {
+    let question = format!("{} 실행이 멈췄습니다. 어떻게 할까요?", stage.name);
+    let detail = "멈춘 실행을 거두고 이 단계를 다시 실행합니다.";
+    Ask::new(question, vec![option("retry", "다시 시도", detail), stop()])
+}

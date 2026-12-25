@@ -12,13 +12,9 @@ use std::sync::Arc;
 use poise::serenity_prelude::{self as serenity, ChannelId, UserId};
 
 #[cfg(unix)]
-use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
+use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::cluster::intake_turn::{IntakeExecution, IntakeRequest};
-#[cfg(unix)]
-use crate::services::discord::inflight::{
-    InflightTurnState, synthetic_claim::DormantSyntheticClaim,
-};
 #[cfg(unix)]
 use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
 #[cfg(unix)]
@@ -26,11 +22,9 @@ use crate::services::session_host::HerdrExecutionReader;
 #[cfg(unix)]
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
 
-use crate::services::discord::queue_io::human_input::{HumanInputRequest, InjectAttempt};
 use crate::services::discord::queue_io::transport::IntakeDeps;
-use crate::services::discord::replay_policy::{ExactHandoff, ExactRetry};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{DispatchLease, Intervention, QueueIdentity};
+use crate::services::turn_orchestrator::{DispatchLease, Intervention};
 
 use super::super::{Error, SharedData};
 
@@ -41,30 +35,15 @@ pub type PromoteBlockedFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + '
 pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[cfg(unix)]
-type CaptureDormantPartial = for<'a> fn(
-    &'a Arc<SharedData>,
-    &'a InflightTurnState,
-    &'a Path,
-) -> PortFuture<'a, Option<DormantSyntheticClaim>>;
+type AttachRestartedHerdrSource = for<'a> fn(
+    &'a sqlx::PgPool,
+    &'a HostedObservation,
+    u64,
+    &'a (dyn HerdrExecutionReader + Sync),
+) -> PortFuture<'a, HerdrSourceAttach>;
 
-#[cfg(unix)]
-type AttachRestartedHerdrSource =
-    for<'a> fn(
-        &'a sqlx::PgPool,
-        &'a HostedOwner,
-        u64,
-        &'a dyn HerdrExecutionReader,
-    ) -> Pin<Box<dyn Future<Output = HerdrSourceAttach> + 'a>>;
-
-type QueuedHeadGate = fn(ChannelId, Option<ChannelId>) -> bool;
-
-type InjectQueuedHead = for<'a> fn(
-    &'a Arc<SharedData>,
-    &'a HumanInputRequest,
-    QueueIdentity,
-    Option<ChannelId>,
-    QueuedHeadGate,
-) -> PortFuture<'a, InjectAttempt>;
+type QueuedParentWatch =
+    fn(&Arc<SharedData>, &Arc<serenity::Http>, ProviderKind, (ChannelId, serenity::MessageId));
 
 /// One dequeued intervention's queued admission request, as the router's admission takes it.
 pub struct QueuedAdmission<'a> {
@@ -85,11 +64,7 @@ pub enum QueuedRun {
     NotAdmitted,
     /// Admission could not restore the dequeued head.
     RejectedRestore,
-    /// The value the caller's post-admission step returned, then the finished intake's result.
-    Finished {
-        after_admission: bool,
-        result: Result<IntakeExecution, Error>,
-    },
+    Finished(Result<IntakeExecution, Error>),
 }
 
 #[derive(Clone, Copy)]
@@ -97,8 +72,6 @@ pub struct RouterPorts {
     /// Wakes the channel's owner drive.
     #[cfg(unix)]
     pub owner_wake: fn(&Arc<SharedData>, ChannelId),
-    /// Whether a late admission settles the channel's queued markers after dispatch.
-    pub checkpoint_waits: fn(ChannelId) -> bool,
     /// Whether the hosted TUI must defer a queued turn's promotion.
     pub promote_readiness_blocked:
         for<'a> fn(&'a Arc<SharedData>, &'a ProviderKind, ChannelId) -> PromoteBlockedFuture<'a>,
@@ -106,32 +79,11 @@ pub struct RouterPorts {
     pub admit_and_finish_queued: for<'a> fn(
         &'a IntakeDeps<'a>,
         QueuedAdmission<'a>,
-        PortFuture<'a, bool>,
+        PortFuture<'a, ()>,
     ) -> PortFuture<'a, QueuedRun>,
-    /// Starts an exact retry once the channel's mailbox is free.
-    pub start_exact_retry: for<'a> fn(
-        &'a Arc<serenity::http::Http>,
-        &'a Arc<SharedData>,
-        ChannelId,
-        ExactRetry,
-    ) -> PortFuture<'a, ExactHandoff>,
-    /// Defers a promoted queued dispatch while the hosted TUI is busy.
-    pub defer_promoted_dispatch: for<'a> fn(
-        &'a Arc<SharedData>,
-        &'a ProviderKind,
-        ChannelId,
-        &'a Intervention,
-        Arc<DispatchLease>,
-    ) -> PortFuture<'a, bool>,
-    /// Whether the queued head may be offered to the running pane.
-    pub queued_head_inject_covers: QueuedHeadGate,
-    pub queued_head_ready: fn(&ProviderKind, ChannelId) -> bool,
-    pub inject_queued_head: InjectQueuedHead,
+    pub watch_queued_parent: QueuedParentWatch,
     /// The intervention an intake request becomes when the input owner admits it.
     pub owned_original: fn(&IntakeRequest, bool, PendingUploads, bool) -> Intervention,
-    /// Captures the admitted actor and holds its leases through partial delivery.
-    #[cfg(unix)]
-    pub capture_dormant_partial: CaptureDormantPartial,
     /// Proves the logged source before reconnecting an existing Herdr execution.
     #[cfg(unix)]
     pub attach_restarted_herdr_source: AttachRestartedHerdrSource,

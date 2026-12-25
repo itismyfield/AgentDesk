@@ -123,7 +123,7 @@ export default function CampaignGroupOverview({ campaignId, nodes, live, chosen,
   }, [overview, chosen, onOpenGroup, criticalPath, tr]);
   const cycleText = useCallback((path: string[]) => groupCycleText(overview, path, tr), [overview, tr]);
   const lineLabel = useCallback((line: ViewLine) => tr(`그룹 간 의존성 ${line.count}개`, `${line.count} dependencies between groups`), [tr]);
-  return <RelationsViewCanvas label={tr("그룹별 전체 관계", "All campaign group relationships")} nodes={graphNodes} lines={overview.connections} ties={overview.ties}
+  return <RelationsViewCanvas label={tr("그룹별 전체 관계", "All project group relationships")} nodes={graphNodes} lines={overview.connections} ties={overview.ties}
     cycles={overview.cycles} components={overview.components} cycleText={cycleText} lineLabel={lineLabel} height={canvasHeight}
     criticalEdgeKeys={criticalPath?.criticalEdgeKeys} showCriticalLegend={!!criticalPath}
     onSelect={(id) => onChoose(id === null ? null : keyOf(id) ?? null)} onOpen={(id) => { const key = keyOf(id); if (key !== undefined) onOpenGroup(key); }} tr={tr}

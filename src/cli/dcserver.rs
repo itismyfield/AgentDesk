@@ -1,18 +1,20 @@
+use crate::services::session_host::ensure_sessions_dir_on_startup;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::config;
-use crate::engine::PolicyEngine;
 use crate::server;
 use crate::services;
 
 use super::VERSION;
 pub(crate) const AGENTDESK_DCSERVER_LAUNCHD_LABEL: &str = "com.agentdesk.release";
+#[cfg(target_os = "macos")]
 pub(crate) const AGENTDESK_DCSERVER_TMUX_FALLBACK_SESSION: &str =
     "AgentDesk-dcserver-release-manual";
 pub(crate) const AGENTDESK_DCSERVER_LABEL_ENV: &str = "AGENTDESK_DCSERVER_LABEL";
+#[cfg(target_os = "macos")]
 const AGENTDESK_RELEASE_TMUX_SESSION_ENV: &str = "AGENTDESK_RELEASE_TMUX_SESSION";
 const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
 
@@ -40,7 +42,7 @@ pub fn current_launchd_domain() -> Option<String> {
     Some(format!("gui/{uid}"))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(test, unix, not(target_os = "macos")))]
 pub fn current_launchd_domain() -> Option<String> {
     None
 }
@@ -93,14 +95,20 @@ pub fn is_launchd_job_loaded(_label: &str) -> bool {
     false
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn current_dcserver_tmux_fallback_session() -> String {
-    env::var(AGENTDESK_RELEASE_TMUX_SESSION_ENV)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    trimmed_env(AGENTDESK_RELEASE_TMUX_SESSION_ENV)
         .unwrap_or_else(|| AGENTDESK_DCSERVER_TMUX_FALLBACK_SESSION.to_string())
 }
 
+fn trimmed_env(name: &str) -> Option<String> {
+    env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
 pub(crate) fn is_tmux_fallback_session_loaded(session_name: &str) -> bool {
     if config::test_instance::environment::refuse_service_management().is_err() {
         return false;
@@ -133,67 +141,51 @@ pub fn kickstart_launchd_job(_label: &str) -> bool {
 
 const SYSTEMD_SERVICE_NAME: &str = "agentdesk-dcserver";
 
-#[cfg(target_os = "linux")]
+fn systemctl_user(args: &[&str]) -> bool {
+    if config::test_instance::environment::refuse_service_management().is_err() {
+        return false;
+    }
+    std::process::Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .arg(SYSTEMD_SERVICE_NAME)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 pub fn is_systemd_service_active() -> bool {
-    if config::test_instance::environment::refuse_service_management().is_err() {
-        return false;
-    }
-    std::process::Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", SYSTEMD_SERVICE_NAME])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    cfg!(target_os = "linux") && systemctl_user(&["is-active", "--quiet"])
 }
 
-#[cfg(not(target_os = "linux"))]
-pub fn is_systemd_service_active() -> bool {
-    false
-}
-
-#[cfg(target_os = "linux")]
 pub fn is_systemd_service_enabled() -> bool {
-    if config::test_instance::environment::refuse_service_management().is_err() {
-        return false;
-    }
-    std::process::Command::new("systemctl")
-        .args(["--user", "is-enabled", "--quiet", SYSTEMD_SERVICE_NAME])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    cfg!(target_os = "linux") && systemctl_user(&["is-enabled", "--quiet"])
 }
 
-#[cfg(not(target_os = "linux"))]
-pub fn is_systemd_service_enabled() -> bool {
-    false
-}
-
-#[cfg(target_os = "linux")]
 pub fn restart_systemd_service() -> bool {
-    if config::test_instance::environment::refuse_service_management().is_err() {
-        return false;
-    }
-    std::process::Command::new("systemctl")
-        .args(["--user", "restart", SYSTEMD_SERVICE_NAME])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn restart_systemd_service() -> bool {
-    false
+    cfg!(target_os = "linux") && systemctl_user(&["restart"])
 }
 
 pub fn restart_systemd_dcserver_and_verify(timeout: Duration) -> Result<(), String> {
+    restart_and_verify(
+        restart_systemd_service,
+        "systemctl --user restart failed",
+        timeout,
+    )
+}
+
+fn restart_and_verify(
+    restart: impl FnOnce() -> bool,
+    failure: &str,
+    timeout: Duration,
+) -> Result<(), String> {
     config::test_instance::environment::refuse_service_management()?;
     let stdout_path =
         dcserver_stdout_log_path().ok_or_else(|| "dcserver stdout log path missing".to_string())?;
     let start_offset = fs::metadata(&stdout_path).map(|m| m.len()).unwrap_or(0);
-
-    if !restart_systemd_service() {
-        return Err("systemctl --user restart failed".to_string());
+    if !restart() {
+        return Err(failure.to_string());
     }
-
     verify_dcserver_ready_since(start_offset, timeout)
 }
 
@@ -201,48 +193,33 @@ pub fn restart_systemd_dcserver_and_verify(timeout: Duration) -> Result<(), Stri
 
 const WINDOWS_SERVICE_NAME: &str = "AgentDeskDcserver";
 
-#[cfg(target_os = "windows")]
-pub fn is_windows_service_installed() -> bool {
-    if config::test_instance::environment::refuse_service_management().is_err() {
-        return false;
+fn windows_service_query() -> Option<std::process::Output> {
+    if !cfg!(target_os = "windows")
+        || config::test_instance::environment::refuse_service_management().is_err()
+    {
+        return None;
     }
     std::process::Command::new("sc")
         .args(["query", WINDOWS_SERVICE_NAME])
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+        .ok()
+        .filter(|output| output.status.success())
 }
 
-#[cfg(not(target_os = "windows"))]
 pub fn is_windows_service_installed() -> bool {
-    false
+    windows_service_query().is_some()
 }
 
-#[cfg(target_os = "windows")]
-pub fn is_windows_service_running() -> bool {
-    if config::test_instance::environment::refuse_service_management().is_err() {
-        return false;
-    }
-    let output = match std::process::Command::new("sc")
-        .args(["query", WINDOWS_SERVICE_NAME])
-        .output()
-    {
-        Ok(output) if output.status.success() => output,
-        _ => return false,
-    };
-
-    String::from_utf8_lossy(&output.stdout).contains("RUNNING")
-}
-
-#[cfg(not(target_os = "windows"))]
 #[allow(dead_code)]
 pub fn is_windows_service_running() -> bool {
-    false
+    windows_service_query()
+        .is_some_and(|output| String::from_utf8_lossy(&output.stdout).contains("RUNNING"))
 }
 
-#[cfg(target_os = "windows")]
 pub fn restart_windows_service() -> bool {
-    if config::test_instance::environment::refuse_service_management().is_err() {
+    if !cfg!(target_os = "windows")
+        || config::test_instance::environment::refuse_service_management().is_err()
+    {
         return false;
     }
     // Try NSSM first, fall back to sc.exe
@@ -264,41 +241,27 @@ pub fn restart_windows_service() -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(not(target_os = "windows"))]
-pub fn restart_windows_service() -> bool {
-    false
-}
-
 pub fn restart_windows_dcserver_and_verify(timeout: Duration) -> Result<(), String> {
-    config::test_instance::environment::refuse_service_management()?;
-    let stdout_path =
-        dcserver_stdout_log_path().ok_or_else(|| "dcserver stdout log path missing".to_string())?;
-    let start_offset = fs::metadata(&stdout_path).map(|m| m.len()).unwrap_or(0);
-
-    if !restart_windows_service() {
-        return Err("Windows service restart failed".to_string());
-    }
-
-    verify_dcserver_ready_since(start_offset, timeout)
+    restart_and_verify(
+        restart_windows_service,
+        "Windows service restart failed",
+        timeout,
+    )
 }
 
 pub fn current_dcserver_launchd_label() -> String {
-    env::var(AGENTDESK_DCSERVER_LABEL_ENV)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    trimmed_env(AGENTDESK_DCSERVER_LABEL_ENV)
         .unwrap_or_else(|| AGENTDESK_DCSERVER_LAUNCHD_LABEL.to_string())
 }
 
 pub fn current_dcserver_root_marker() -> Option<String> {
-    env::var(AGENTDESK_ROOT_DIR_ENV)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    trimmed_env(AGENTDESK_ROOT_DIR_ENV)
 }
 
-#[cfg(unix)]
 pub fn dcserver_process_command(pid: u32) -> Option<String> {
+    if !cfg!(unix) {
+        return None;
+    }
     let output = std::process::Command::new("ps")
         .args(["eww", "-o", "command=", "-p", &pid.to_string()])
         .output()
@@ -313,11 +276,6 @@ pub fn dcserver_process_command(pid: u32) -> Option<String> {
     Some(command)
 }
 
-#[cfg(not(unix))]
-pub fn dcserver_process_command(_pid: u32) -> Option<String> {
-    None
-}
-
 pub fn dcserver_process_matches_instance(command: &str) -> bool {
     let is_dcserver = command.contains("agentdesk dcserver");
     if !is_dcserver {
@@ -330,8 +288,10 @@ pub fn dcserver_process_matches_instance(command: &str) -> bool {
     }
 }
 
-#[cfg(unix)]
 pub fn dcserver_instance_pids() -> Vec<u32> {
+    if !cfg!(unix) {
+        return Vec::new();
+    }
     let output = match std::process::Command::new("pgrep")
         .args(["-f", "agentdesk.*dcserver"])
         .output()
@@ -350,11 +310,6 @@ pub fn dcserver_instance_pids() -> Vec<u32> {
                 .unwrap_or(false)
         })
         .collect()
-}
-
-#[cfg(not(unix))]
-pub fn dcserver_instance_pids() -> Vec<u32> {
-    Vec::new()
 }
 
 pub fn instance_agentdesk_config_path() -> Option<PathBuf> {
@@ -446,16 +401,11 @@ pub fn verify_dcserver_ready_since(start_offset: u64, timeout: Duration) -> Resu
 }
 
 pub fn restart_launchd_dcserver_and_verify(label: &str, timeout: Duration) -> Result<(), String> {
-    config::test_instance::environment::refuse_service_management()?;
-    let stdout_path =
-        dcserver_stdout_log_path().ok_or_else(|| "dcserver stdout log path missing".to_string())?;
-    let start_offset = fs::metadata(&stdout_path).map(|m| m.len()).unwrap_or(0);
-
-    if !kickstart_launchd_job(label) {
-        return Err("launchd kickstart failed".to_string());
-    }
-
-    verify_dcserver_ready_since(start_offset, timeout)
+    restart_and_verify(
+        || kickstart_launchd_job(label),
+        "launchd kickstart failed",
+        timeout,
+    )
 }
 
 pub fn rollback_to_previous_release(label: &str, timeout: Duration) -> Result<PathBuf, String> {
@@ -479,8 +429,23 @@ pub fn rollback_to_previous_release(label: &str, timeout: Duration) -> Result<Pa
     Ok(previous_target)
 }
 
+thread_local! {
+    static FRESH_RUNNER_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn with_fresh_runner_start(start: impl FnOnce()) {
+    FRESH_RUNNER_START.with(|fresh| {
+        let prior = fresh.replace(true);
+        start();
+        fresh.set(prior);
+    });
+}
+
 /// Kill all existing dcserver processes (prevents duplicates from different paths).
 pub fn kill_existing_dcserver_processes() {
+    if FRESH_RUNNER_START.get() {
+        return;
+    }
     let my_pid = std::process::id();
     let mut killed = 0;
     for pid in dcserver_instance_pids() {
@@ -635,103 +600,17 @@ pub fn handle_restart_dcserver(
         return Ok(());
     }
 
-    // NOTE: We intentionally do NOT kill AgentDesk-* work sessions here.
-    // They will be reconnected by restore_tmux_watchers() after the new dcserver starts.
-    let runtime_root =
-        crate::config::runtime_root().ok_or_else(|| "Cannot determine runtime root".to_string())?;
-    let scripts_dir = runtime_root.join("scripts");
-    std::fs::create_dir_all(&scripts_dir)
-        .map_err(|error| format!("Failed to create scripts directory: {error}"))?;
-    let launcher_path = scripts_dir.join("_launch_dcserver.sh");
-
-    let prod_bin = runtime_root.join("bin").join("agentdesk");
-    let exe = if prod_bin.exists() {
-        prod_bin.display().to_string()
-    } else {
-        let project_exe = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("release")
-            .join("agentdesk");
-        if project_exe.exists() {
-            project_exe.display().to_string()
-        } else {
-            std::env::current_exe()
-                .map_err(|error| format!("Cannot determine executable path: {error}"))?
-                .display()
-                .to_string()
-        }
-    };
-
-    let root_env = current_dcserver_root_marker()
-        .map(|root| {
-            format!(
-                "export {AGENTDESK_ROOT_DIR_ENV}='{}'\n",
-                root.replace('\'', "'\\''")
-            )
-        })
-        .unwrap_or_default();
-    let label_env = env::var(AGENTDESK_DCSERVER_LABEL_ENV)
-        .ok()
-        .map(|label| label.trim().to_string())
-        .filter(|label| !label.is_empty())
-        .map(|label| {
-            format!(
-                "export {AGENTDESK_DCSERVER_LABEL_ENV}='{}'\n",
-                label.replace('\'', "'\\''")
-            )
-        })
-        .unwrap_or_default();
-    let script = format!(
-        "#!/bin/bash\nunset CLAUDECODE\n{root_env}{label_env}exec {} dcserver\n",
-        exe
-    );
-    std::fs::write(&launcher_path, &script)
-        .map_err(|error| format!("Failed to write launcher script: {error}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&launcher_path, std::fs::Permissions::from_mode(0o700))
-            .map_err(|error| format!("Failed to set script permissions: {error}"))?;
-    }
-
-    let tmux_session = current_dcserver_tmux_fallback_session();
-    let tmux_session = tmux_session.as_str();
-    crate::services::platform::tmux::kill_session(
-        tmux_session,
-        "dcserver tmux launcher restart: replace existing doctor-recognized fallback session",
-    );
-    std::thread::sleep(std::time::Duration::from_millis(500));
-
-    let launcher_str = launcher_path.to_string_lossy();
-    let output =
-        crate::services::platform::tmux::create_session(tmux_session, None, launcher_str.as_ref())
-            .map_err(|error| format!("Failed to start tmux session: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "tmux new-session failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    if !crate::services::platform::tmux::has_session(tmux_session) {
-        return Err(format!("tmux session '{tmux_session}' failed to start"));
-    }
-
-    let log_offset = dcserver_stdout_log_path()
-        .and_then(|path| fs::metadata(&path).ok())
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
-    verify_dcserver_ready_since(log_offset, READY_TIMEOUT)?;
-    println!(
-        "✅ Discord bot started in tmux session '{}' and passed ready check",
-        tmux_session
-    );
-    Ok(())
+    Err("Cannot determine runtime root".to_string())
 }
 
 pub(crate) mod startup;
 use startup::raise_fd_soft_limit;
 
-pub fn handle_dcserver(token: Option<String>) {
+pub fn handle_dcserver(
+    token: Option<String>,
+    #[cfg(unix)]
+    native_clear_ports: fn() -> adk_discord::services::discord::shared_state::NativeClearPorts,
+) {
     let _test_lease =
         crate::config::test_instance::lifecycle::admit_dcserver().unwrap_or_else(|error| {
             eprintln!("  ✗ {error}");
@@ -772,7 +651,7 @@ pub fn handle_dcserver(token: Option<String>) {
         std::process::exit(1)
     });
     #[cfg(unix)]
-    let replay_restart = startup::initialize_agy_ownership(&singleton);
+    let replay_restart = singleton.recovery_root();
     #[cfg(not(unix))]
     let replay_restart = None;
 
@@ -782,25 +661,11 @@ pub fn handle_dcserver(token: Option<String>) {
     );
 
     let runtime_root = crate::config::runtime_root();
-    if let Some(root) = runtime_root.as_ref() {
-        match crate::runtime_layout::ensure_runtime_layout(&root) {
-            Ok(report) => {
-                if report.migrated {
-                    if let Some(backup) = report.backup_path {
-                        println!(
-                            "  ▸ Config migration : v2 complete (backup: {})",
-                            backup.display()
-                        );
-                    } else {
-                        println!("  ▸ Config migration : v2 complete");
-                    }
-                }
-            }
-            Err(error) => {
-                eprintln!("  ✖ Failed to prepare runtime layout: {error}");
-                std::process::exit(1);
-            }
-        }
+    if let Some(root) = runtime_root.as_ref()
+        && let Err(error) = crate::runtime_layout::ensure_runtime_layout(root)
+    {
+        eprintln!("  ✖ Failed to prepare runtime layout: {error}");
+        std::process::exit(1);
     }
 
     // Write PID/version files
@@ -816,7 +681,7 @@ pub fn handle_dcserver(token: Option<String>) {
     // Ensure the persistent session temp-file directory exists so wrappers
     // spawned after this point write into the canonical location rather
     // than falling back into /tmp. See issue #892.
-    if let Err(e) = crate::services::tmux_common::ensure_sessions_dir_on_startup() {
+    if let Err(e) = ensure_sessions_dir_on_startup() {
         eprintln!("  ⚠ Failed to prepare sessions dir: {e}");
     }
 
@@ -825,7 +690,6 @@ pub fn handle_dcserver(token: Option<String>) {
     unsafe {
         std::env::remove_var("CLAUDECODE");
     }
-    crate::services::legacy_body_census::start();
     // Before any launch or recovery worker: an incarnation created after this instant is new.
     crate::services::claude_tui::readiness::initialize();
 
@@ -871,63 +735,7 @@ pub fn handle_dcserver(token: Option<String>) {
         };
         let mut ad_config = loaded.config;
 
-        // ── Workspace branch guard (#181) ──────────────────────────
-        // Ensure no workspace repo is checked out on a wt/* worktree branch.
-        // This can happen when an agent checks out a worktree branch on the main repo,
-        // and the worktree directory is later cleaned up by the policy merge cleaner.
-        {
-            use std::collections::HashSet;
-            let mut workspaces = HashSet::new();
-
-            for workspace in crate::services::discord::agentdesk_config::configured_workspaces() {
-                workspaces.insert(workspace);
-            }
-
-            for ws in &workspaces {
-                let ws_path = std::path::Path::new(ws);
-                if !ws_path.join(".git").exists() {
-                    continue;
-                }
-                if let Ok(output) = crate::services::git::GitCommand::new()
-                    .repo(ws)
-                    .args(["branch", "--show-current"])
-                    .run_output()
-                {
-                    let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    if branch.starts_with("wt/") {
-                        eprintln!(
-                            "  ⚠ [branch-guard] Workspace {} on worktree branch '{}' — recovering to main",
-                            ws, branch
-                        );
-                        let _ = crate::services::git::GitCommand::new()
-                            .repo(ws)
-                            .args([
-                                "stash",
-                                "--include-untracked",
-                                "-m",
-                                "auto-stash before branch-guard recovery",
-                            ])
-                            .run_output();
-                        let _ = crate::services::git::GitCommand::new()
-                            .repo(ws)
-                            .args(["checkout", "main"])
-                            .run_output();
-                        let _ = crate::services::git::GitCommand::new()
-                            .repo(ws)
-                            .args(["pull", "--ff-only"])
-                            .run_output();
-                        let _ = crate::services::git::GitCommand::new()
-                            .repo(ws)
-                            .args(["worktree", "prune"])
-                            .run_output();
-                        eprintln!(
-                            "  ✓ [branch-guard] Recovered {} to main (was: {})",
-                            ws, branch
-                        );
-                    }
-                }
-            }
-        }
+        startup::recover_worktree_branch_workspaces();
 
         // ── Discord bot setup (before HTTP server so registry is available) ──
         // Process-global counters shared across all providers for deferred restart barrier
@@ -949,10 +757,7 @@ pub fn handle_dcserver(token: Option<String>) {
             eprintln!("  ✖ Runner profile requires a configured provider bot for intake execution");
             std::process::exit(1);
         }
-        let startup_reconcile_remaining =
-            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(startup_provider_count));
-        let startup_doctor_started =
-            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
         if onboarding_mode
             && ad_config
                 .server
@@ -967,20 +772,6 @@ pub fn handle_dcserver(token: Option<String>) {
                     "  ⚠ No auth token configured during onboarding; restricting HTTP server to loopback ({loopback})"
                 );
                 ad_config.server.host = loopback;
-            }
-        }
-
-        let mut discord_engine: Option<PolicyEngine> = None;
-        // Load data-driven pipeline definition (#106) — fail-fast on error
-        let pipeline_path = ad_config.policies.dir.join("default-pipeline.yaml");
-        if pipeline_path.exists() {
-            match crate::pipeline::load(&pipeline_path) {
-                Ok(()) => println!("  ▸ Pipeline : loaded {}", pipeline_path.display()),
-                Err(e) => {
-                    eprintln!("  ✖ Failed to load pipeline definition: {e}");
-                    eprintln!("    path: {}", pipeline_path.display());
-                    std::process::exit(1);
-                }
             }
         }
 
@@ -1049,26 +840,14 @@ pub fn handle_dcserver(token: Option<String>) {
             crate::bootstrap::prepare_dcserver_boot(&ad_config, &discord_pg_pool).await;
         crate::services::termination_audit::init_audit_db(Some(discord_pg_pool.clone()));
 
-        // Start axum HTTP server (background task) — now serves all API
-        // endpoints including /api/discord/send, /api/discord/send-dm, /api/health
         let http_port = ad_config.server.port;
-        match PolicyEngine::new_with_pg(&ad_config, Some(discord_pg_pool.clone()), crate::services::discord::health::slot_row_host_refusal) {
-            Ok(engine) => {
-                discord_engine = Some(engine.clone());
                 crate::services::discord::health::runtime_registry::publish_runtime_registry(&health_registry);
-                // #3587: capture the main runtime handle so the policy thread
-                // drives turn-start on the durable runtime (a throwaway runtime
-                // would abort the turn's spawned streaming/bridge tasks).
-                crate::engine::ops::turn_ops::set_global_runtime_handle(
-                    tokio::runtime::Handle::current(),
-                );
                 let http_config = ad_config.clone();
                 let registry_for_http = health_registry.clone();
                 let http_pg_pool = Some(discord_pg_pool.clone());
                 tokio::spawn(async move {
                     if let Err(e) = server::run(
                         http_config,
-                        engine,
                         Some(registry_for_http),
                         http_pg_pool,
                     )
@@ -1081,16 +860,11 @@ pub fn handle_dcserver(token: Option<String>) {
                     "  ▸ HTTP    : listening on {}:{} (unified API + health)",
                     ad_config.server.host, http_port
                 );
-            }
-            Err(e) => {
-                eprintln!("  ⚠ Policy engine init failed: {e} — HTTP server not started");
-            }
-        }
         // HTTP API port for self-referencing requests (dcserver → own HTTP server)
         let api_port = ad_config.server.port;
-        // #3805 P2: two-message panel rollout gate (default OFF). Scaffolding —
-        // copied into shared UI state at boot; no path reads it yet.
-        let two_message_panel_enabled = ad_config.placeholder.two_message_panel_enabled;
+        let reconcile = services::discord::ReconcileBarrier::new(
+            startup_provider_count, health_registry.clone(), api_port,
+        );
 
         // The watchdog probes /api/health and arms the runtime liveness beacon.
         // Start it inside Tokio so the beacon can distinguish a runtime stall from a blocked handler.
@@ -1113,16 +887,13 @@ pub fn handle_dcserver(token: Option<String>) {
                     &token,
                     provider,
                     services::discord::RunBotContext {
+                        #[cfg(unix)]
+                        native_clear_ports,
                         global_active,
                         global_finalizing,
                         shutdown_remaining,
-                        startup_reconcile_remaining,
-                        startup_doctor_started,
-                        health_registry,
-                        api_port,
+                        reconcile,
                         pg_pool: Some(discord_pg_pool),
-                        engine: discord_engine,
-                        two_message_panel_enabled,
                         replay_restart: replay_restart.clone(),
                     },
                 )
@@ -1145,34 +916,7 @@ pub fn handle_dcserver(token: Option<String>) {
                         "  ⚠ No configured Discord bots found in {} — waiting for HTTP server...",
                         settings_display
                     );
-                    // Gate onboarding-ready signal on actual /api/health success.
-                    // The HTTP server is spawned async above; probe until it
-                    // responds or give up so the watchdog can trigger rollback.
-                    let health_url =
-                        config::local_api_url(api_port, "/api/health");
-                    let mut http_ok = false;
-                    for _ in 0..15 {
-                        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
-                        if let Ok(resp) = reqwest::get(&health_url).await
-                            && resp.status().is_success()
-                        {
-                            http_ok = true;
-                            break;
-                        }
-                    }
-                    if http_ok {
-                        // Emit to stdout — verify_dcserver_ready_since() reads
-                        // dcserver.stdout.log for this substring.
-                        println!(
-                            "  ⚠ continuing in onboarding mode (HTTP only) — {}",
-                            settings_display
-                        );
-                    } else {
-                        eprintln!(
-                            "  ✗ HTTP server not reachable at {} — onboarding mode unavailable",
-                            health_url
-                        );
-                    }
+                    startup::announce_onboarding_once_http_ready(api_port, &settings_display).await;
                     std::future::pending::<()>().await;
                     return;
                 }
@@ -1193,29 +937,21 @@ pub fn handle_dcserver(token: Option<String>) {
                     let ga = global_active.clone();
                     let gf = global_finalizing.clone();
                     let sr = shutdown_remaining.clone();
-                    let startup_remaining = startup_reconcile_remaining.clone();
-                    let startup_started = startup_doctor_started.clone();
-                    let hr = health_registry.clone();
-                    let port = api_port;
+                    let reconcile = reconcile.clone();
                     let pg_pool_clone = Some(discord_pg_pool.clone());
-                    let engine_clone = discord_engine.clone();
-                    let two_message_panel = two_message_panel_enabled;
                     let replay_restart = replay_restart.clone();
                     tasks.push(tokio::spawn(async move {
                         services::discord::run_bot(
                             &config.token,
                             config.provider,
                             services::discord::RunBotContext {
+                                #[cfg(unix)]
+                                native_clear_ports,
                                 global_active: ga,
                                 global_finalizing: gf,
                                 shutdown_remaining: sr,
-                                startup_reconcile_remaining: startup_remaining,
-                                startup_doctor_started: startup_started,
-                                health_registry: hr,
-                                api_port: port,
+                                reconcile,
                                 pg_pool: pg_pool_clone,
-                                engine: engine_clone,
-                                two_message_panel_enabled: two_message_panel,
                                 replay_restart,
                             },
                         )

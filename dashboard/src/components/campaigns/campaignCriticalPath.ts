@@ -7,8 +7,6 @@ export type CriticalPathMode = "remaining" | "structural";
 
 export interface TaskScheduleNode {
   id: string;
-  baseDuration: number;
-  delta: number;
   duration: number;
   earliestStart: number;
   earliestFinish: number;
@@ -31,15 +29,6 @@ export interface CampaignCriticalPath {
   cyclicIds: Set<string>;
 }
 
-export interface CriticalPathComparison {
-  baseline: CampaignCriticalPath;
-  simulated: CampaignCriticalPath;
-  durationDelta: number;
-  pathShifted: boolean;
-  newlyCriticalIds: string[];
-  hasWhatIf: boolean;
-}
-
 export type SchedulableTaskNode = Pick<CampaignNode, "id" | "status"> & {
   dependencies?: readonly string[];
   group?: string | null;
@@ -47,10 +36,9 @@ export type SchedulableTaskNode = Pick<CampaignNode, "id" | "status"> & {
 
 export function computeCampaignCriticalPath(
   nodes: ReadonlyArray<SchedulableTaskNode>,
-  options?: { mode?: CriticalPathMode; whatIfDeltas?: Readonly<Record<string, number>> },
+  options?: { mode?: CriticalPathMode },
 ): CampaignCriticalPath {
   const mode: CriticalPathMode = options?.mode ?? "remaining";
-  const deltas = options?.whatIfDeltas;
   const normalized = nodes.map((node) => ({ id: node.id, dependencies: node.dependencies ?? [] }));
   const cyclicIds = new Set<string>();
   for (const part of cycleComponents(normalized)) {
@@ -83,16 +71,9 @@ export function computeCampaignCriticalPath(
     }
   }
 
-  const baseDur = new Map<string, number>();
-  const deltaOf = new Map<string, number>();
   const durOf = new Map<string, number>();
   for (const node of nodes) {
-    const base = mode === "remaining" && (node.status === "completed" || node.status === "skipped") ? 0 : 1;
-    const rawDelta = deltas?.[node.id] ?? 0;
-    const d = Number.isFinite(rawDelta) ? Math.trunc(rawDelta) : 0;
-    baseDur.set(node.id, base);
-    deltaOf.set(node.id, d);
-    durOf.set(node.id, Math.max(0, base + d));
+    durOf.set(node.id, mode === "remaining" && (node.status === "completed" || node.status === "skipped") ? 0 : 1);
   }
 
   const es = new Map<string, number>();
@@ -124,14 +105,10 @@ export function computeCampaignCriticalPath(
 
   for (const node of nodes) {
     const id = node.id;
-    const baseDuration = baseDur.get(id)!;
-    const delta = deltaOf.get(id)!;
     const duration = durOf.get(id)!;
     if (cyclicIds.has(id)) {
       scheduleNodes.set(id, {
         id,
-        baseDuration,
-        delta,
         duration,
         earliestStart: 0,
         earliestFinish: duration,
@@ -159,8 +136,6 @@ export function computeCampaignCriticalPath(
     }
     scheduleNodes.set(id, {
       id,
-      baseDuration,
-      delta,
       duration,
       earliestStart,
       earliestFinish,
@@ -216,35 +191,5 @@ export function computeCampaignCriticalPath(
     criticalEdgeKeys,
     criticalGroups,
     cyclicIds,
-  };
-}
-
-export function compareCampaignCriticalPath(
-  nodes: ReadonlyArray<SchedulableTaskNode>,
-  mode: CriticalPathMode = "remaining",
-  whatIfDeltas?: Readonly<Record<string, number>>,
-): CriticalPathComparison {
-  const normalized: Record<string, number> = {};
-  for (const [id, raw] of Object.entries(whatIfDeltas ?? {})) {
-    const d = Number.isFinite(raw) ? Math.trunc(raw) : 0;
-    if (d !== 0) normalized[id] = d;
-  }
-  const hasWhatIf = Object.keys(normalized).length > 0;
-  const baseline = computeCampaignCriticalPath(nodes, { mode });
-  const simulated = hasWhatIf
-    ? computeCampaignCriticalPath(nodes, { mode, whatIfDeltas: normalized })
-    : computeCampaignCriticalPath(nodes, { mode });
-  const durationDelta = simulated.totalDuration - baseline.totalDuration;
-  const newlyCriticalIds = [...simulated.criticalNodeIds].filter((id) => !baseline.criticalNodeIds.has(id));
-  const pathShifted =
-    hasWhatIf &&
-    (newlyCriticalIds.length > 0 || [...baseline.criticalNodeIds].some((id) => !simulated.criticalNodeIds.has(id)));
-  return {
-    baseline,
-    simulated,
-    durationDelta,
-    pathShifted,
-    newlyCriticalIds,
-    hasWhatIf,
   };
 }

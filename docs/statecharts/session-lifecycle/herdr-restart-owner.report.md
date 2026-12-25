@@ -50,7 +50,7 @@
 3. **live effect permission:** 같은 mutex에서 begin_clear가 즉시 epoch++/clearing on하고 BeginEffect가 live epoch/clearing을 재검사한다. clear 전에 발급한 EffectPermit을 blocking backend 호출 반환까지 보유한다. clear는 이후 새 grant를 막고 기존 effect/startup 배수 뒤 exact teardown한다. CheckEpoch bool 전달만으로는 이 계약이 안 된다.
 4. **startup registration:** clearing 중 신규 launch 등록은 같은 mutex에서 거절/보류하고 counter를 늘리지 않는다. 모델 OwnerFree/LaunchBegin의 clearing gate가 이 선형화의 추상화다. clear 완료 뒤 새 입력은 정상 허용한다. 새 giant owner 동작이 이미 존재한다는 주장이 아니다.
 5. **exact successor/dispatch:** SeedJoin은 ticket/attempt가 소유한 successor nonce만 허용한다. 복원 Bound도 submit permission을 소비한다. disconnect는 restart postlude 또는 같은 seed permit만 하고, 일반 입력은 old dispatch를 지우지 않는다. dispatch status/history는 PG snapshot 시험이 필요하다.
-6. **실제 effect 경계:** headless_turn.rs:147~165는 claim/reset 전이다. seed 설치 뒤 전체 terminate를 재호출하지 않는다. leaf는 queue_io/input_owner/effect.rs:96, receipt :130; Pending CAS는 herdr_launch.rs:500, registry 연결 :508, prepared create :531이다. TLA의 historical :482 주석은 실행 증거 좌표로 쓰지 않는다. TUI claim은 synthetic_start/claim.rs:54 및 wiring :618이다.
+6. **실제 effect 경계:** headless_turn.rs:147~165는 claim/reset 전이다. seed 설치 뒤 전체 terminate를 재호출하지 않는다. leaf는 queue_io/input_owner/effect.rs:96, receipt :130; Pending CAS는 herdr_launch.rs:500, registry 연결 :508, prepared create :531이다. TLA의 historical :482 주석은 실행 증거 좌표로 쓰지 않는다. TUI claim은 [T3 이전 claim](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tui_prompt_relay/synthetic_start/claim.rs#L54) 및 wiring :618이다.
 7. **sticky startup/followers:** clear가 관측한 startup은 먼저 끝나도 sticky해야 한다. 실제 PreparedPayload.followers(queued_head/v2_types.rs:147)의 snapshot/claim/clear receipt/upload/bind index는 B1 Rust 시험이 검증한다. 모델은 head+follower 단위이며 임의 merge payload 직렬화는 증명하지 않는다.
 
 ## 값 범위·가정과 한계
@@ -72,7 +72,7 @@ A immutable offset·Resume cause·ordinary fresh TLA SHA256 `11be1251b5e3854547c
 - After/ClearAny/ClearDuringLaunch/ClearOvertake/ClearSerial positive5: 45 TLC, exit0, 46.9초. 체크가 끝나지 않은 규칙0.
 - old0f 모델607 runs와 이전 repo e2e는 historical 계약 진단으로 보존한다. 새 source의 최종 성공으로 재사용하지 않는다. 첫 clear-grant 진단 실패도 최종 증거가 아니다.
 
-새 로그 root는 `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b/model/clear-grant/`다. `checker-grant-v2-all.log`, `checker-grant-v2-delta3.log`, `checker-grant-v2-positive.log`, `witness/{old,new}-result.json`·`assert_grant_alignment.py`, wrapper `render-v2-final/`, 최종 입력 `inputs-final/`로 구별한다. old 아카이브 `../inputs-final/`는 덮어쓰지 않았다.
+새 로그 root는 `/Users/example/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b/model/clear-grant/`다. `checker-grant-v2-all.log`, `checker-grant-v2-delta3.log`, `checker-grant-v2-positive.log`, `witness/{old,new}-result.json`·`assert_grant_alignment.py`, wrapper `render-v2-final/`, 최종 입력 `inputs-final/`로 구별한다. old 아카이브 `../inputs-final/`는 덮어쓰지 않았다.
 
 환경 OpenJDK27.0.1.0.3/Node26.13.0/TLC2 2.19(tla2tools1.7.4), SHELL=/bin/zsh. Cargo/PG/운영 실행0. 모델 반례는 제안 guard를 제거한 추상 경로이며 생산 mutation/실재현이 아니다. 코드 추적은 위 좌표의 포트 공백 확인이고 B1/B2 실제 진입·PG·원인 mutation13시험을 대체하지 않는다.
 
@@ -174,10 +174,10 @@ GapClearCloseFailure/GapClearCreateUnknown/GapSeedlessDispatchCrash의 기대 RE
 
 ```sh
 unset TMUX TMUX_PANE
-export TLA2TOOLS=/Users/itismyfield/.local/share/tla2tools/tla2tools-1.7.4.jar
+export TLA2TOOLS=/Users/example/.local/share/tla2tools/tla2tools-1.7.4.jar
 export JAVA=/opt/homebrew/opt/openjdk/bin/java
 python3 scripts/ci/statecharts_tlc.py --root /tmp/i8128-owner-cleargrant-v2 --jobs 2
-/Users/itismyfield/.codex/skills/statechart/scripts/statechart \
+/Users/example/.codex/skills/statechart/scripts/statechart \
   /tmp/i8128-owner-cleargrant-v2/HerdrRestartOwner.tla \
   --config /tmp/i8128-owner-cleargrant-v2/HerdrRestartOwnerAfter.cfg \
   --view /tmp/i8128-owner-cleargrant-v2/herdr-restart-owner.view.mjs \

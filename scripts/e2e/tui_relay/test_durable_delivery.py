@@ -319,7 +319,6 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
             reset_before_each=True,
             dry_run=False,
             queue_runtime_root=root,
-            hard_reset_session_each=False,
             allow_destructive=False,
             required_agent_mode=None,
             required_coverage_class=None,
@@ -342,6 +341,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
             "provider": "claude",
             "channel_id": "99",
             "agent_turn_status": "active",
+            "queue_holds_input": False,
             "relay_stall_state": "healthy",
             "relay_health": {"active_turn": "none"},
         }
@@ -385,6 +385,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
             "provider": "claude",
             "channel_id": "99",
             "agent_turn_status": "idle",
+            "queue_holds_input": False,
             "relay_stall_state": "healthy",
             "relay_health": {"active_turn": "none"},
         }
@@ -400,13 +401,28 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         ), patch.object(driver.lease, "_read_lease", return_value=None):
             result = driver.durable_probe_safety_gate(
                 base_url="http://agentdesk.test",
-                cell="claude-tui",
+                cell="claude-herdr",
                 channel_id="99",
                 runtime_root=Path(root),
-                lease_run_id="claude-tui-fixture",
+                lease_run_id="claude-herdr-fixture",
             )
         self.assertEqual(result["status"], "unevaluable", result)
         self.assertIn("E2E cell lease is not held by this probe", result["reasons"])
+
+    def test_explicit_foreign_session_does_not_alias_target_workspace(self):
+        mailbox = {"provider":"claude","channel_id":"99","agent_turn_status":"idle","queue_holds_input":False}
+        for channel, provider, blocked in (("100","claude",False),("99","codex",False),
+                                           ("99","claude",True),(None,"claude",True)):
+            row = {"channel_id":channel,"provider":provider,
+                   "session_key":driver.cell_workspace_substring("claude-herdr"),"status":"active"}
+            with self.subTest(channel=channel,provider=provider), tempfile.TemporaryDirectory() as root, \
+                    patch.object(driver,"_read_api_json",side_effect=[(200,{"cluster_standby":False}),(200,{"sessions":[row]})]), \
+                    patch.object(driver,"_read_health_detail",return_value={"mailboxes":[mailbox]}), \
+                    patch.object(driver,"_runtime_queue_violations",return_value=[]), \
+                    patch.object(driver.lease,"_read_lease",return_value={"run_id":"fixture"}):
+                result = driver.durable_probe_safety_gate(base_url="http://offline.invalid",cell="claude-herdr",
+                    channel_id="99",runtime_root=Path(root),lease_run_id="fixture")
+                self.assertEqual(result["status"],"unevaluable" if blocked else "idle",result)
 
     def test_idle_gate_pass_never_enters_reset_for_durable_probe(self):
         with tempfile.TemporaryDirectory() as root, patch.object(
@@ -462,6 +478,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
             base_url = "http://agentdesk.test"
             def send_control(self, _channel, _content): return {"message_id": "100"}
             def fetch_messages(self, _channel, **_kwargs): return []
+            def wait_for_message(self, _channel, **_kwargs): return {"id": "222"}, []
 
             def send(self, _channel, _content):
                 state["prompt_sent_after_recheck_race"] = True
@@ -479,10 +496,6 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, patch.object(
             driver, "durable_probe_safety_gate", return_value=idle
         ) as gate, patch.object(driver.time, "sleep"), patch.object(
-            driver,
-            "wait_for_discord_text_with_tui_idle_draft_guard",
-            return_value=({"id": "222"}, []),
-        ), patch.object(
             driver.durable_delivery,
             "poll_records",
             return_value={"status": "evaluated", "reason": "fixture"},
@@ -507,24 +520,37 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         finally:
             driver._disarm_phase_deadline(previous)  # noqa: SLF001
 
-    @unittest.skipUnless(hasattr(signal, "setitimer"), "POSIX wall-clock timer required")
-    def test_phase_deadline_reports_selected_scenario(self):
+    def _expired_smoke_report(self, cell, deadline_option, seconds):
+        scenario_id = "E-50" if driver.cell_provider(cell) == "claude" else "E-51"
         def expire_during_lease(*_args, **_kwargs):
             signal.raise_signal(signal.SIGALRM)
 
         with tempfile.TemporaryDirectory() as output, patch.object(driver.lease, "acquire", side_effect=expire_during_lease):
             argv = [
-                "run_tui_relay.py", "--cell", "claude-tui", "--channel-id", "99",
+                "run_tui_relay.py", "--cell", cell, "--channel-id", "99",
                 "--scenarios", str(ROOT / "tests/e2e/tui_relay/scenarios"),
-                "--filter", "E-50", "--phase-deadline-s", "120", "--output", output,
+                "--filter", scenario_id, deadline_option, str(seconds), "--output", output,
             ]
             with patch.object(sys, "argv", argv):
                 self.assertEqual(driver.main(), 1)
-            report = json.loads((Path(output) / "report.claude-tui.json").read_text())
+            report = json.loads((Path(output) / f"report.{cell}.json").read_text())
         row, = report["scenarios"]
+        self.assertEqual(row["id"], scenario_id)
+        return row
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "POSIX wall-clock timer required")
+    def test_phase_deadline_reports_selected_scenario(self):
+        row = self._expired_smoke_report("claude-herdr", "--phase-deadline-s", 120)
         self.assertIn("E-50 phase exceeded", row["reason"])
         self.assertNotIn("E-35", row["reason"])
         self.assertEqual(row["id"], "E-50")
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "POSIX wall-clock timer required")
+    def test_e50_phase_deadline_is_sixty_seconds_per_scenario_turn(self):
+        for cell in driver.SUPPORTED_CELLS:
+            with self.subTest(cell=cell):
+                row = self._expired_smoke_report(cell, "--phase-deadline-per-turn-s", 60)
+                self.assertEqual(row["reason"], f"{row['id']} phase exceeded 240s")
 
 
 if __name__ == "__main__":

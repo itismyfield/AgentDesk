@@ -29,12 +29,8 @@ pub fn fixture() -> (tempfile::TempDir, PathBuf) {
         "fixture-worktree/target/debug",
     ] {
         std::fs::create_dir_all(root.join(directory)).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(root.join(directory), std::fs::Permissions::from_mode(0o700))
-                .unwrap();
-        }
+        std::fs::set_permissions(root.join(directory), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
     }
     let id = root.file_name().unwrap().to_str().unwrap();
     let manifest = json!({
@@ -130,7 +126,7 @@ pub fn agy_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     std::fs::write(
         &cli,
         format!(
-            "#!/bin/sh\n{{ echo \"ADK_CHILD $1\"; /usr/bin/env; }} >> {}\n[ \"$1\" = --version ] && echo 1.0.0\nexit 0\n",
+            "#!/bin/sh\n{{ echo \"ADK_CHILD $1\"; /usr/bin/env; }} >> {}\n[ \"$1\" = --version ] && {{ echo 1.0.0 > \"$HOME/agy-probe.log\"; echo 1.0.0; }}\nexit 0\n",
             crate::services::process::shell_escape(&capture.to_string_lossy())
         ),
     )

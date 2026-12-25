@@ -1,5 +1,3 @@
-//! Test builds may stand in for the external TUI turn; every outbox transition around it stays real.
-//! The stand-in executor and its port live with the discord-layer tests; these hooks stay beside the worker.
 use std::cell::RefCell;
 
 thread_local! {
@@ -10,7 +8,6 @@ thread_local! {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Checkpoint {
-    /// The claim picked its row and has not confirmed it yet.
     ClaimSelected,
     AfterClaim,
     PreAccept,
@@ -38,15 +35,31 @@ pub(super) async fn checkpoint(point: Checkpoint) {
         pending.await;
     }
 }
-/// The claim's checkpoint between its SELECT and its confirming UPDATE.
 pub(crate) async fn claim_selected() {
     checkpoint(Checkpoint::ClaimSelected).await;
 }
+
+pub async fn has_pending_worker_candidate(
+    pool: &sqlx::PgPool,
+    target: &str,
+    provider: &str,
+) -> Result<bool, sqlx::Error> {
+    super::has_pending_worker_candidate(pool, target, provider).await
+}
+
+pub async fn wait_for_intake_work(
+    wakeup: impl std::future::Future<Output = ()>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    cancel_interval: std::time::Duration,
+    sleep_for: std::time::Duration,
+) {
+    super::wait_for_intake_work(wakeup, cancelled, cancel_interval, sleep_for).await;
+}
+
 pub fn fail_execution() {
     FAIL.with(|fail| *fail.borrow_mut() = true);
 }
 
-/// While alive, each executed turn records its channel instead of starting a TUI turn.
 pub struct Recorder;
 
 pub fn record() -> Recorder {
@@ -66,7 +79,3 @@ impl Drop for Recorder {
         FAIL.with(|fail| *fail.borrow_mut() = false);
     }
 }
-
-/// No channel's checkpoint waits in the worker's own unit tests: they read rows as a dormant
-/// channel's worker does, which is what the router's check answers until a channel is activated.
-pub(crate) const CHECKPOINT_WAITS: super::CheckpointWaits = |_| false;

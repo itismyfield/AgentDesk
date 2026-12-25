@@ -1,13 +1,8 @@
-//! Child ownership that keeps natural exit cleanup alive after an early return.
-
 use std::io::{self, Read};
 use std::ops::{Deref, DerefMut};
 use std::process::{Child, Command, ExitStatus, Output};
-use std::sync::{Arc, Condvar, Mutex, Weak};
-use std::thread::ScopedJoinHandle;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
-
-use crate::services::provider::CancelToken;
 
 #[cfg(unix)]
 pub(crate) fn wait_for_group_exit(
@@ -29,6 +24,57 @@ pub(crate) fn wait_for_group_exit(
     Ok(())
 }
 
+fn spawn_pipe_reader<R: Read + Send + 'static>(
+    pipe: Option<R>,
+) -> std::sync::mpsc::Receiver<io::Result<Vec<u8>>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(pipe.map_or(Ok(Vec::new()), read_pipe));
+    });
+    rx
+}
+
+pub fn output_within(
+    mut child: Child,
+    timeout: Duration,
+    label: &str,
+    kill: impl FnOnce(&mut Child),
+) -> io::Result<Output> {
+    let deadline = std::time::Instant::now() + timeout;
+    let remaining = || deadline.saturating_duration_since(std::time::Instant::now());
+    drop(child.stdin.take());
+    let stdout = spawn_pipe_reader(child.stdout.take());
+    let stderr = spawn_pipe_reader(child.stderr.take());
+    let collected = (|| {
+        let stdout = stdout.recv_timeout(remaining()).ok()?;
+        let stderr = stderr.recv_timeout(remaining()).ok()?;
+        loop {
+            match child.try_wait() {
+                Ok(None) if remaining().is_zero() => return None,
+                Ok(None) => std::thread::sleep(POLL.min(remaining())),
+                exited => return Some((stdout, stderr, exited)),
+            }
+        }
+    })();
+    let Some((stdout, stderr, exited)) = collected else {
+        kill(&mut child);
+        let _ = child.wait();
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{label} timed out after {}s", timeout.as_secs()),
+        ));
+    };
+    let collect = || -> io::Result<Output> {
+        let status = exited?.ok_or(io::ErrorKind::WouldBlock)?;
+        Ok(Output {
+            status,
+            stdout: stdout?,
+            stderr: stderr?,
+        })
+    };
+    collect().map_err(|error| io::Error::other(format!("Failed to read output: {error}")))
+}
+
 type Pending = Arc<PendingQueue>;
 const POLL: Duration = Duration::from_millis(20);
 
@@ -40,20 +86,15 @@ struct PendingQueue {
 
 struct PendingChild {
     child: Child,
-    cancel: Option<CancelRegistration>,
+    reap_wait: Option<ReapWait>,
 }
 
-struct CancelRegistration {
-    token: Weak<CancelToken>,
-    generation: u64,
-}
+type ReapWait = Box<dyn Fn(&mut Child) -> io::Result<Option<ExitStatus>> + Send + Sync>;
 
 impl PendingChild {
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        if let Some(registration) = &self.cancel
-            && let Some(token) = registration.token.upgrade()
-        {
-            return token.try_reap_child(&mut self.child, registration.generation);
+        if let Some(wait) = &self.reap_wait {
+            return wait(&mut self.child);
         }
         self.child.try_wait()
     }
@@ -112,11 +153,10 @@ fn pending() -> io::Result<Pending> {
     Ok(pending)
 }
 
-/// Dropping this owner closes its pipes and schedules a wait, without killing the child.
 pub struct ReapingChild {
     child: Option<Child>,
     pending: Pending,
-    cancel: Option<CancelRegistration>,
+    reap_wait: Option<ReapWait>,
 }
 
 pub trait CommandReapExt {
@@ -125,12 +165,11 @@ pub trait CommandReapExt {
 
 impl CommandReapExt for Command {
     fn spawn_reaping(&mut self) -> io::Result<ReapingChild> {
-        // Establish the reaper before creating a child, so thread exhaustion cannot orphan it.
         let pending = pending()?;
         Ok(ReapingChild {
             child: Some(self.spawn()?),
             pending,
-            cancel: None,
+            reap_wait: None,
         })
     }
 }
@@ -156,40 +195,11 @@ impl DerefMut for ReapingChild {
 }
 
 impl ReapingChild {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(crate) fn mark_reaped(&mut self) {
-        // A raw wait consumed this PID; never poll the numeric PID again after reuse.
-        drop(self.child.take());
-    }
-
-    pub fn track_cancel_token(&mut self, token: Option<&Arc<CancelToken>>) {
-        self.cancel = token.map(|token| CancelRegistration {
-            token: Arc::downgrade(token),
-            generation: token.child_reap_generation(),
-        });
-    }
-
-    pub(crate) fn wait_with_output(mut self) -> io::Result<Output> {
-        drop(self.stdin.take());
-        let stdout = self.stdout.take();
-        let stderr = self.stderr.take();
-        // Drain both pipes concurrently and keep ownership through read/wait errors.
-        std::thread::scope(|scope| {
-            let stdout = stdout.map(|pipe| scope.spawn(|| read_pipe(pipe)));
-            let stderr = stderr.map(|pipe| scope.spawn(|| read_pipe(pipe)));
-            #[cfg(all(test, target_os = "linux"))]
-            tests::output_join_started();
-            let stdout = join_pipe(stdout, "stdout");
-            let stderr = join_pipe(stderr, "stderr");
-            let stdout = stdout?;
-            let stderr = stderr?;
-            let status = self.wait()?;
-            Ok(Output {
-                status,
-                stdout,
-                stderr,
-            })
-        })
+    pub(crate) fn track_reap(
+        &mut self,
+        wait: Option<impl Fn(&mut Child) -> io::Result<Option<ExitStatus>> + Send + Sync + 'static>,
+    ) {
+        self.reap_wait = wait.map(|wait| Box::new(wait) as ReapWait);
     }
 }
 
@@ -199,22 +209,10 @@ fn read_pipe(mut pipe: impl Read) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn join_pipe(
-    reader: Option<ScopedJoinHandle<'_, io::Result<Vec<u8>>>>,
-    name: &str,
-) -> io::Result<Vec<u8>> {
-    match reader {
-        Some(reader) => reader
-            .join()
-            .map_err(|_| io::Error::other(format!("{name} reader panicked")))?,
-        None => Ok(Vec::new()),
-    }
-}
-
 impl Drop for ReapingChild {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            if self.cancel.is_none() && matches!(child.try_wait(), Ok(Some(_))) {
+            if self.reap_wait.is_none() && matches!(child.try_wait(), Ok(Some(_))) {
                 return;
             }
             drop(child.stdin.take());
@@ -226,7 +224,7 @@ impl Drop for ReapingChild {
                 .unwrap_or_else(|error| error.into_inner())
                 .push(PendingChild {
                     child,
-                    cancel: self.cancel.take(),
+                    reap_wait: self.reap_wait.take(),
                 });
             self.pending.ready.notify_one();
         }

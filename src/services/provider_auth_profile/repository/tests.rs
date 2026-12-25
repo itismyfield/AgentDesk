@@ -23,7 +23,7 @@ fn repository_preserves_org_extensions_and_rejects_unknown_profiles_without_writ
         ..Default::default()
     };
     append_provider_auth_profile_at(&path, "work", profile).unwrap();
-    set_channel_auth_profile_at(&path, "42", Some(" work ")).unwrap();
+    set_agent_auth_profile_at(&path, "coder", Some(" work ")).unwrap();
     set_provider_primary_profile_at(&path, "codex", "work").unwrap();
     let loaded = read_org_schema(&path).unwrap().unwrap();
     assert_eq!(
@@ -32,7 +32,7 @@ fn repository_preserves_org_extensions_and_rejects_unknown_profiles_without_writ
             .iter()
             .find(|binding| binding.channel_id.as_deref() == Some("42"))
             .unwrap()
-            .channel_profile
+            .agent_profile
             .as_deref(),
         Some("work")
     );
@@ -53,14 +53,14 @@ fn repository_preserves_org_extensions_and_rejects_unknown_profiles_without_writ
         "default"
     );
     assert!(
-        set_channel_auth_profile_at(&path, "42", Some("missing"))
+        set_agent_auth_profile_at(&path, "coder", Some("missing"))
             .unwrap_err()
             .contains("unknown auth_profile")
     );
     assert_eq!(fs::read(&path).unwrap(), content);
     assert!(remove_provider_auth_profile_at(&path, "work", "codex").is_err());
     assert_eq!(fs::read(&path).unwrap(), content);
-    set_channel_auth_profile_at(&path, "42", Some(" default ")).unwrap();
+    set_agent_auth_profile_at(&path, "coder", Some(" default ")).unwrap();
     set_provider_primary_profile_at(&path, "codex", "default").unwrap();
     remove_provider_auth_profile_at(&path, "work", "codex").unwrap();
     let loaded = read_org_schema(&path).unwrap().unwrap();
@@ -71,7 +71,7 @@ fn repository_preserves_org_extensions_and_rejects_unknown_profiles_without_writ
             .iter()
             .find(|binding| binding.channel_id.as_deref() == Some("42"))
             .unwrap()
-            .channel_profile
+            .agent_profile
             .as_deref(),
         Some("default")
     );
@@ -105,7 +105,7 @@ fn auth_projection_has_no_document_escape_or_recovery_publication() {
         .split("fn read_document_at(")
         .nth(1)
         .unwrap()
-        .split("trait RecoveryEffects")
+        .split("fn load_runtime_document_at(")
         .next()
         .unwrap();
     for forbidden in ["load_runtime", "install_catalog", "clear_catalog"] {
@@ -136,8 +136,6 @@ fn auth_projection_has_no_document_escape_or_recovery_publication() {
             "{path} delegates back to Discord"
         );
     }
-    let queries = source("src/services/provider_auth_profile/queries.rs");
-    assert_eq!(queries.matches("load_runtime_auth_catalog()").count(), 4);
 }
 
 #[test]
@@ -179,13 +177,13 @@ fn projected_bindings_preserve_primary_overrides_unknown_providers_and_dangling_
 }
 
 #[test]
-fn runtime_queries_reject_recovery_invalid_while_auth_read_keeps_the_projection() {
+fn runtime_queries_reject_an_unknown_channel_agent_while_auth_read_keeps_the_projection() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let path = crate::runtime_layout::org_schema_path(runtime.path());
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).unwrap();
     }
-    let content = "version: 1\nagents:\n  coder:\n    display_name: Coder\n    provider: codex\n    recovery: {enabled: true, fallback_agent_id: absent}\nchannels:\n  by_id:\n    '42': {agent: coder}\nprovider_auth_primary_profiles: {codex: default}\nprovider_auth_fallbacks:\n  codex: {enabled: false}\n";
+    let content = "version: 1\nagents:\n  coder:\n    display_name: Coder\n    provider: codex\nchannels:\n  by_id:\n    '42': {agent: absent}\nprovider_auth_primary_profiles: {codex: default}\nprovider_auth_fallbacks:\n  codex: {enabled: false}\n";
     fs::write(&path, content).unwrap();
     let auth = read_org_schema(&path).unwrap().unwrap();
     assert_eq!(auth.bindings.len(), 2);
@@ -194,17 +192,11 @@ fn runtime_queries_reject_recovery_invalid_while_auth_read_keeps_the_projection(
     use crate::services::provider_auth_profile::queries;
     assert!(queries::provider_auth_catalog().is_empty());
     assert!(queries::provider_auth_primary_profiles().is_empty());
-    assert!(queries::provider_auth_fallback_policies().is_empty());
     assert!(queries::list_profile_bindings().is_empty());
-    fs::write(
-        &path,
-        content.replace("enabled: true, fallback_agent_id: absent", "enabled: false"),
-    )
-    .unwrap();
+    fs::write(&path, content.replace("absent", "coder")).unwrap();
     assert_eq!(
         queries::provider_auth_primary_profiles()["codex"],
         "default"
     );
-    assert!(!queries::provider_auth_fallback_policies()["codex"].enabled);
     assert_eq!(queries::list_profile_bindings().len(), 2);
 }

@@ -1,4 +1,17 @@
 use super::*;
+use crate::services::agents::turn::find_agent_turn_session_pg;
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(crate) struct AgentTurnStopResponse {
+    #[cfg_attr(test, ts(skip))]
+    #[serde(flatten)]
+    details: Value,
+    ok: bool,
+    agent_id: String,
+    session_key: String,
+    status: &'static str,
+}
 
 /// POST /api/agents/:id/turn/stop
 pub async fn stop_agent_turn(
@@ -6,7 +19,7 @@ pub async fn stop_agent_turn(
     Path(id): Path<String>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let Some(pool) = state.pg_pool_ref() else {
-        return pg_required_response();
+        return super::super::respond::pool_unavailable();
     };
     let session = {
         match agent_exists_pg(pool, &id).await {
@@ -25,8 +38,7 @@ pub async fn stop_agent_turn(
             }
         }
 
-        let refusal = crate::services::discord::admin_host_guard::row_refusal_port;
-        match find_agent_turn_session_pg(pool, &id, refusal).await {
+        match find_agent_turn_session_pg(pool, &id).await {
             Ok(session) => session,
             Err(e) => {
                 return (
@@ -48,10 +60,6 @@ pub async fn stop_agent_turn(
                 body["intent"].as_str(),
                 Some("recorded" | "already_recorded")
             );
-            body["ok"] = json!(accepted);
-            body["agent_id"] = json!(id);
-            body["session_key"] = json!(session.session_key);
-            body["status"] = json!(if accepted { "stopping" } else { "refused" });
             body["queue_preserved"] = json!(true);
             body["turn_completed_at"] = serde_json::Value::Null;
             return (
@@ -60,7 +68,13 @@ pub async fn stop_agent_turn(
                 } else {
                     StatusCode::CONFLICT
                 },
-                Json(body),
+                Json(json!(AgentTurnStopResponse {
+                    details: body,
+                    ok: accepted,
+                    agent_id: id,
+                    session_key: session.session_key.clone(),
+                    status: if accepted { "stopping" } else { "refused" },
+                })),
             );
         }
     }
@@ -74,7 +88,7 @@ pub async fn stop_agent_turn(
             .as_ref()
             .map(|_| "no matching Herdr holder turn"));
         if let Some(reason) = reason {
-            let (unsupported, key) = ("session_host_not_tmux", &session.session_key);
+            let (unsupported, key) = ("session_host_unverified", &session.session_key);
             let body = json!({"error": reason, "unsupported": unsupported, "session_key": key});
             return (StatusCode::CONFLICT, Json(body));
         }
@@ -97,59 +111,30 @@ pub async fn stop_agent_turn(
         );
     }
 
-    {
-        let session_key = session.session_key.clone();
-        let tmux_name = extract_tmux_name(&session_key).unwrap_or_else(|| session_key.clone());
-        let lifecycle = stop_turn_preserving_queue(
-            state.health_registry.as_deref(),
-            &TurnLifecycleTarget {
-                provider: session.provider.as_deref().and_then(ProviderKind::from_str),
-                channel_id: session
-                    .runtime_channel_id
-                    .as_deref()
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .map(poise::serenity_prelude::ChannelId::new),
-                tmux_name: tmux_name.clone(),
-            },
-            &format!("사용자가 {id} 에이전트 턴 수동 중단 (POST /api/agents/{id}/turn/stop)"),
-        )
-        .await;
-        // A turn the host guard kept is running on: its session is not marked disconnected.
-        if lifecycle.host_guard_kept() {
-            let reason = lifecycle.refusal_reason();
-            if reason.starts_with("native_stop_") {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(json!({
-                        "error": reason, "stop_disposition": reason, "session_key": session_key,
-                    })),
-                );
-            }
-            let (error, unsupported) = ("session host is not legacy tmux", "session_host_not_tmux");
-            let body =
-                json!({"error": error, "unsupported": unsupported, "session_key": session_key});
-            return (StatusCode::CONFLICT, Json(body));
-        }
-
-        mark_session_disconnected_pg(pool, &session_key).await;
-
-        let status = StatusCode::OK;
-        let Json(mut body) = Json(json!({
-            "ok": true,
-            "session_key": session_key,
-            "tmux_session": tmux_name,
-            "tmux_killed": lifecycle.tmux_killed,
-            "lifecycle_path": lifecycle.lifecycle_path,
-            "queued_remaining": lifecycle.queue_depth,
-            "queue_preserved": lifecycle.queue_preserved,
-        }));
-        body["agent_id"] = json!(id);
-        body["session_key"] = json!(session_key);
-        body["status"] = json!(if status == StatusCode::OK {
-            "stopped"
-        } else {
-            "error"
-        });
-        (status, Json(body))
-    }
+    let Some(nonce) = session.turn_nonce.as_deref() else {
+        return (
+            StatusCode::CONFLICT,
+            Json(
+                json!({"error": "no verified active execution", "session_key": session.session_key}),
+            ),
+        );
+    };
+    let (status, Json(details)) = crate::services::dispatched_sessions::stop_agent_process(
+        &state,
+        &session.session_key,
+        nonce,
+        &format!("사용자가 {id} 에이전트 턴 수동 중단"),
+    )
+    .await;
+    let ok = status.is_success();
+    (
+        status,
+        Json(json!(AgentTurnStopResponse {
+            details,
+            ok,
+            agent_id: id,
+            session_key: session.session_key,
+            status: if ok { "stopped" } else { "refused" },
+        })),
+    )
 }

@@ -174,10 +174,6 @@ fn session_metadata_never_uncovers_an_idle_or_submitted_turn() {
                 Some(len / 2),
             );
             assert_eq!(strict, Some(TuiReadyState::Ready), "{name}");
-            assert!(
-                jsonl_completion_scan_idle(&ProviderKind::Claude, file.path()),
-                "{name}"
-            );
         }
     }
     let empty = transcript(&[]);
@@ -229,7 +225,7 @@ fn a_closed_reply_survives_route_and_data_flow_metadata() {
     for (extra, expected) in [
         (&[][..], Idle),
         (&[incomplete][..], Idle),
-        (&[r#"{"type":"unlisted-test-metadata"}"#][..], Unknown),
+        (&[r#"{"type":"unlisted-test-metadata"}"#][..], Idle),
         (&[r#"{"type":"api-request"}"#][..], Unknown),
     ] {
         let tail = [META[4], route, flow, recap];
@@ -242,6 +238,30 @@ fn a_closed_reply_survives_route_and_data_flow_metadata() {
         ]
         .concat();
         assert_eq!(read_both(&rows), (expected, expected), "{extra:?}");
+    }
+}
+
+#[test]
+fn a_resumed_stop_must_be_quiet_and_still_close_the_current_session() {
+    use TuiTurnState::{Idle, Unknown, UserSubmitted};
+    let summary = |session: &str, context: &[&str]| {
+        serde_json::json!({"type":"system","subtype":"stop_hook_summary","sessionId":session,
+            "toolUseID":"stop1","preventedContinuation":false,"hookErrors":[],
+            "hookAdditionalContext":context})
+        .to_string()
+    };
+    let stop = summary("s1", &[]);
+    for (records, expected) in [
+        (&[TEXT, &stop][..], (Idle, Idle)),
+        (&[TEXT, &summary("s1", &["more"])][..], (Unknown, Unknown)),
+        (&[TEXT, &summary("s2", &[])][..], (Unknown, Unknown)),
+        (&[TEXT, &stop, PROMPT][..], (Unknown, UserSubmitted)),
+    ] {
+        assert_eq!(
+            read_both(&[records, &META].concat()),
+            expected,
+            "{records:?}"
+        );
     }
 }
 
@@ -392,5 +412,104 @@ fn a_decisive_record_in_the_first_window_is_answered_from_those_bytes() {
         std::fs::write(file.path(), [&b"\n\xff"[..], tail.as_bytes()].concat()).unwrap();
         let read = (observe(file.path()), observe_running(file.path()));
         assert_eq!(read, (expected, expected), "{record}");
+    }
+}
+
+#[test]
+fn classified_records_keep_user_tool_and_terminal_evidence_separate() {
+    use TuiTurnState::{Idle, Streaming, Unknown, UserSubmitted};
+    use serde_json::json;
+
+    let mixed = json!({"type":"user","uuid":"mixed","message":{"role":"user","content":[
+        {"type":"text","text":"still working"}, {"type":"tool_result","tool_use_id":"toolu_1"}
+    ]}})
+    .to_string();
+    let meta = json!({"type":"user","isMeta":true,"origin":{"kind":"task-notification"},"message":{"content":"ready"}}).to_string();
+    let notice = meta.replace("\"isMeta\":true,", "");
+    let sidechain = TURN_DURATION.replace("\"type\"", "\"isSidechain\":true,\"type\"");
+    let compact = PROMPT.replace("\"type\"", "\"isCompactSummary\":true,\"type\"");
+    let tool_end = TOOL_USE.replace(
+        "\"stop_reason\":\"tool_use\"",
+        "\"stop_reason\":\"end_turn\"",
+    );
+    for (wire, state, prompt, completed, metadata) in [
+        (PROMPT, Some(UserSubmitted), true, false, false),
+        (TOOL_RESULT, Some(UserSubmitted), false, false, false),
+        (&mixed, Some(UserSubmitted), false, false, false),
+        (&meta, Some(UserSubmitted), false, false, false),
+        (&notice, Some(UserSubmitted), true, false, false),
+        (&compact, Some(UserSubmitted), false, false, false),
+        (TOOL_USE, Some(Streaming), false, false, false),
+        (&tool_end, Some(Streaming), false, false, false),
+        (END_TURN, Some(Streaming), false, true, false),
+        (INTERRUPTED, Some(Idle), false, false, false),
+        (&sidechain, None, false, false, false),
+        (PERMISSION_MODE, Some(Unknown), false, false, true),
+        (META[2], None, false, false, true),
+    ] {
+        let value = serde_json::from_str(wire).unwrap();
+        let row = ClaudeRecord::new(&value);
+        assert_eq!(row.turn_state(), state, "{wire}");
+        assert_eq!(row.root_prompt(), prompt, "{wire}");
+        assert_eq!(row.completed_reply(), completed, "{wire}");
+        assert_eq!(row.idle_metadata(), metadata, "{wire}");
+    }
+}
+
+#[test]
+fn prompt_extractors_keep_role_checks_and_scheduled_meta_exception() {
+    use crate::services::tui_prompt_dedupe::{
+        extract_claude_transcript_user_prompt, extract_claude_writer_input_with_entry_id,
+    };
+    use serde_json::json;
+
+    let mut row: Value = serde_json::from_str(PROMPT).unwrap();
+    row["message"]["role"] = json!("assistant");
+    assert!(extract_claude_transcript_user_prompt(&row).is_none());
+    assert!(extract_claude_writer_input_with_entry_id(&row).is_none());
+
+    row["message"]["role"] = Value::Null;
+    assert!(extract_claude_transcript_user_prompt(&row).is_some());
+    assert!(
+        !extract_claude_writer_input_with_entry_id(&row)
+            .unwrap()
+            .scheduled
+    );
+    row["isMeta"] = json!(true);
+    row["scheduledTaskId"] = json!("fixture");
+    assert!(extract_claude_transcript_user_prompt(&row).is_none());
+    assert!(
+        extract_claude_writer_input_with_entry_id(&row)
+            .unwrap()
+            .scheduled
+    );
+    row["isCompactSummary"] = json!(true);
+    assert!(extract_claude_writer_input_with_entry_id(&row).is_none());
+}
+
+#[test]
+fn provider_drift_suffix_preserves_only_completed_turns() {
+    use TuiTurnState::{Idle, Streaming, Unknown, UserSubmitted};
+    let suffix: Vec<_> =
+        include_str!("../../../tests/fixtures/claude_closed_bookkeeping_suffix.jsonl")
+            .lines()
+            .collect();
+    let read = |prefix: &[&str], tail: &[&str]| read_both(&[prefix, tail].concat());
+    assert_eq!(read(&[END_TURN], &suffix), (Idle, Idle));
+    let unknown_system = r#"{"type":"system","subtype":"future-bookkeeping"}"#;
+    assert_eq!(read(&[END_TURN, unknown_system], &suffix), (Idle, Idle));
+    let metadata = &suffix[1..];
+    assert_eq!(read(&[], metadata), (Unknown, Unknown));
+    assert_eq!(read(&[END_TURN], metadata), (Idle, Unknown));
+    let old = [&[END_TURN], suffix.as_slice()].concat();
+    for (opener, expected) in [
+        (PROMPT, (Unknown, UserSubmitted)),
+        (TEXT, (Unknown, Unknown)),
+        (TOOL_USE, (Streaming, Streaming)),
+        (TOOL_RESULT, (Unknown, UserSubmitted)),
+        (r#"{"type":"api-request"}"#, (Unknown, Unknown)),
+    ] {
+        let rows = [old.as_slice(), &[opener], metadata].concat();
+        assert_eq!(read_both(&rows), expected, "{opener}");
     }
 }

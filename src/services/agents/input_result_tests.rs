@@ -60,8 +60,6 @@ fn only_a_carried_origin_names_one() {
     }
 }
 
-/// The contract's bound is 256 bytes on both the start body and the metadata it carries; the
-/// literals pin it independently of the constant.
 #[test]
 fn an_origin_of_256_bytes_is_carried_and_257_is_refused() {
     let edge = "x".repeat(256);
@@ -84,14 +82,17 @@ fn only_a_single_verified_result_record_is_a_final_answer() {
         |provider: Option<&str>, events: Value| final_answer_in("discord:1:2", provider, &events);
     assert_eq!(
         read(Some("antigravity"), json!([note, result("done")])),
-        Some(FinalAnswer {
+        Ok(FinalAnswer {
             text: "done".into(),
             boundary: json!({"turn_id": "discord:1:2", "result_event_index": 1}),
             source: "agy_terminal_result",
         })
     );
     for (provider, events) in [
-        (Some("claude"), json!([result("done")])),
+        (
+            Some("claude"),
+            json!([{"kind": "result", "content": "no success status"}]),
+        ),
         (Some("codex"), json!([result("done")])),
         (None, json!([result("done")])),
         (Some("antigravity"), json!([note])),
@@ -104,7 +105,7 @@ fn only_a_single_verified_result_record_is_a_final_answer() {
         (Some("antigravity"), json!({"kind": "result"})),
     ] {
         assert_eq!(
-            read(provider, events.clone()),
+            read(provider, events.clone()).ok(),
             None,
             "{provider:?} {events}"
         );

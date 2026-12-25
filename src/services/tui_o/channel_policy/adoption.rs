@@ -7,30 +7,18 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) mod body_check;
-
 use crate::services::tui_o::store::OStore;
 
-mod child_run;
-pub use child_run::LegacyRun;
 mod first_turn;
-pub use first_turn::{
-    FirstAdmission, FirstPause, FirstProof, digest as first_prompt_digest,
-    nonce_id as first_nonce_id,
-};
-mod send_stage;
-pub use send_stage::SendStage;
+pub use first_turn::FirstPause;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Adoption {
-    /// Undecided: a Legacy body or placement releases it, a first `init` commits it.
     Pending,
     /// The channel's store exists, so O owns its output.
     Committed,
     /// Store state is damaged or may be public unconfirmed: O keeps the output and holds it.
     Held,
-    /// Legacy keeps an ordinary channel for this process; a verified late child can retry at a boundary.
     Released,
     /// Legacy keeps the channel while its writer host waits for a turn to close and retries;
     /// only that host sets or leaves it, and a Legacy body does not.
@@ -43,124 +31,21 @@ impl Adoption {
     }
 }
 
-/// Legacy body sends a candidate let through: `started` moves under the candidate lock as a body
-/// claim passes, `finished` as that send's guard drops; `stages` follows each one in between.
-#[derive(Debug, Default)]
-struct LegacySends {
-    started: AtomicU64,
-    finished: AtomicU64,
-    stages: send_stage::OpenSends,
-    thread_body_fence: Mutex<()>,
-}
-
-/// A Legacy body send under way on its channel, held until its transport is done; `seq` is its
-/// claim order on that channel.
-#[derive(Debug)]
-pub struct LegacySend {
-    sends: Arc<LegacySends>,
-    seq: u64,
-}
-
-impl LegacySend {
-    /// Reports how far this send got. Only the drop finishes it, whatever stage it reached.
-    pub(crate) fn reached(&self, stage: SendStage) {
-        self.sends.stages.reach(self.seq, stage);
-    }
-}
-
-impl Drop for LegacySend {
-    fn drop(&mut self) {
-        self.sends.stages.end(self.seq);
-        self.sends.finished.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ClaimReason {
-    EmptySelection,
-    NonMember,
-    NoCandidate,
-    PendingReleased,
-    Released,
-    Deferred,
-    NoClaim,
-    OwnedByO,
-    OwnedHeld,
-    IdentityHeld,
-}
-
-impl Adoption {
-    pub(crate) fn claim_reason(self) -> ClaimReason {
-        match self {
-            Self::Pending => ClaimReason::PendingReleased,
-            Self::Released => ClaimReason::Released,
-            Self::Deferred => ClaimReason::Deferred,
-            Self::Committed => ClaimReason::OwnedByO,
-            Self::Held => ClaimReason::OwnedHeld,
-        }
-    }
-}
-
-/// A body claim's answer: whether O owns the channel and, when Legacy sends, that send.
-#[derive(Debug)]
-pub struct BodyClaimed {
-    pub owned: bool,
-    pub send: Option<LegacySend>,
-    pub reason: ClaimReason,
-}
-
-/// A sends snapshot taken before reading the binding log; order is local to this candidate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TurnMark {
-    #[cfg(any(test, feature = "test-support"))]
-    pub sends: (u64, u64),
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) sends: (u64, u64),
-    #[cfg(any(test, feature = "test-support"))]
-    pub seq: u64,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) seq: u64,
-    #[cfg(any(test, feature = "test-support"))]
-    pub order: u64,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) order: u64,
-}
-
-/// A late reservation's floors from its first read: the deferred `baseline` (0 unless clean), and
-/// `takeover_after` with the Legacy sends read before it, the floor a takeover judges from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LateBoundary {
-    pub baseline: u64,
-    #[cfg(any(test, feature = "test-support"))]
-    pub takeover_after: u64,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) takeover_after: u64,
-    pub(crate) sends: (u64, u64),
-}
-
 /// One selected channel's adoption and the lock every transition of it takes.
 #[derive(Clone, Debug)]
 pub struct Candidate {
     init_scope: Option<Arc<crate::services::session_host::surface_policy::InitScope>>,
     state: Arc<Mutex<Adoption>>,
     late_adoption_reason: Arc<Mutex<Option<&'static str>>>,
-    sends: Arc<LegacySends>,
     /// Immutable boot origin, shared by every clone, distinct from ordinary Deferred retries.
     late_origin: bool,
     /// Fixed by the reservation's first host's first read and kept for every host that takes the
     /// reservation over.
-    late_boundary: Arc<OnceLock<LateBoundary>>,
-    child_run: Arc<Mutex<child_run::RunState>>,
-    turn_mark: Arc<Mutex<Option<TurnMark>>>,
-    baseline_order: Arc<AtomicU64>,
-    first_turn: tokio::sync::watch::Sender<Option<first_turn::FirstTurn>>,
+    late_boundary: Arc<OnceLock<u64>>,
+    first_changes: tokio::sync::watch::Sender<()>,
     first_pauses: Arc<AtomicU64>,
     /// A thread child's verified relationship, set once and read by its first init.
     child: Arc<OnceLock<crate::services::session_host::surface_policy::VerifiedSurface>>,
-    /// Test builds: set when a claim released a pending adoption, cleared once a sink saw a body.
-    #[cfg(any(test, feature = "test-support"))]
-    bodiless: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Candidate {
@@ -204,17 +89,11 @@ impl Candidate {
             init_scope: None,
             state: Arc::new(Mutex::new(state)),
             late_adoption_reason: Arc::default(),
-            sends: Arc::default(),
             late_origin: false,
             late_boundary: Arc::default(),
-            child_run: Arc::default(),
-            turn_mark: Arc::default(),
-            baseline_order: Arc::default(),
-            first_turn: tokio::sync::watch::channel(None).0,
+            first_changes: tokio::sync::watch::channel(()).0,
             first_pauses: Arc::default(),
             child: Arc::default(),
-            #[cfg(any(test, feature = "test-support"))]
-            bodiless: Arc::default(),
         }
     }
 
@@ -248,68 +127,9 @@ impl Candidate {
         self.late_origin
     }
 
-    /// Callers hold the adoption lock, so a body claim and its baseline have a fixed order.
-    pub(crate) fn baseline_sends(&self) -> ((u64, u64), u64) {
-        let order = self.baseline_order.fetch_add(1, Ordering::SeqCst) + 1;
-        (self.sends(), order)
-    }
-
-    pub fn turn_mark(&self) -> Option<TurnMark> {
-        *self
-            .turn_mark
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Admission never waits for adoption; a failed log read leaves the host's baseline in use.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn mark_turn_admitted(
-        &self,
-        channel: u64,
-        read_seq: impl FnOnce() -> Result<u64, String>,
-    ) -> bool {
-        let (sends, order) = {
-            let state = self.lock();
-            if *state != Adoption::Deferred || !self.late_origin {
-                return false;
-            }
-            *self
-                .turn_mark
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = None;
-            self.baseline_sends()
-        };
-        // The log may bind a rollout during this read; that rollout is already behind the mark.
-        let seq = match read_seq() {
-            Ok(seq) => seq,
-            Err(detail) => {
-                tracing::warn!(channel, order, detail, "[tui_o] Codex turn mark discarded");
-                return false;
-            }
-        };
-        let state = self.lock();
-        if *state != Adoption::Deferred || self.baseline_order.load(Ordering::SeqCst) != order {
-            return false;
-        }
-        let mark = TurnMark { sends, seq, order };
-        *self
-            .turn_mark
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(mark);
-        tracing::info!(channel, ?mark, "[tui_o] Codex fresh turn admitted");
-        true
-    }
-
-    /// The late reservation's binding boundary, once fixed.
-    pub fn late_boundary(&self) -> Option<LateBoundary> {
-        self.child_retry_boundary()
-            .or_else(|| self.late_boundary.get().copied())
-    }
-
     /// Fixes the boundary `judge` returns unless one is fixed already, and returns the fixed one.
-    pub(crate) fn fix_late_boundary(&self, judge: impl FnOnce() -> LateBoundary) -> LateBoundary {
-        self.child_retry_boundary()
-            .unwrap_or_else(|| *self.late_boundary.get_or_init(judge))
+    pub(crate) fn fix_late_boundary(&self, judge: impl FnOnce() -> u64) -> u64 {
+        *self.late_boundary.get_or_init(judge)
     }
 
     pub(crate) fn late_cleanup_guard(
@@ -321,7 +141,6 @@ impl Candidate {
             candidate: self.clone(),
             channel,
             runtime_root,
-            child_boundary: self.child_boundary_epoch(),
             keep: Arc::default(),
         })
     }
@@ -333,21 +152,6 @@ impl Candidate {
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, Adoption> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(in crate::services::tui_o) fn lock_thread_body(&self) -> MutexGuard<'_, ()> {
-        self.sends
-            .thread_body_fence
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn locked_for_test(&self) -> bool {
-        matches!(
-            self.state.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        )
     }
 
     /// Read without deciding anything, for callers that carry no body.
@@ -377,140 +181,13 @@ impl Candidate {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether O owns the channel for a placement, which carries no body; a pending adoption is
-    /// released first. A placement is not a Legacy send, so it is not counted.
     pub(in crate::services) fn claim(&self, channel: u64) -> bool {
-        self.take(channel).0.owned()
-    }
-
-    /// Whether O owns the channel for a body Legacy would otherwise send, releasing a pending
-    /// adoption first; a Legacy send is counted under this lock until its guard drops.
-    #[track_caller]
-    pub fn claim_body(&self, channel: u64) -> BodyClaimed {
-        self.claim_body_from(channel, std::panic::Location::caller())
-    }
-
-    pub(in crate::services::tui_o) fn claim_body_from(
-        &self,
-        channel: u64,
-        origin: &'static std::panic::Location<'static>,
-    ) -> BodyClaimed {
-        let (state, reason) = self.take(channel);
-        let owned = state.owned();
-        let send = (!owned).then(|| {
-            #[cfg(any(test, feature = "test-support"))]
-            Self::before_legacy_started(channel);
-            let seq = self.sends.started.fetch_add(1, Ordering::SeqCst) + 1;
-            self.begin_body_send(seq, origin)
-        });
-        self.record_body_claim(channel, origin, owned, reason);
-        drop(state);
-        BodyClaimed {
-            owned,
-            send,
-            reason,
-        }
-    }
-
-    /// Why Legacy may post a routine process result here: O reads no process output, so a thread it
-    /// adopted, parked or may still adopt stays open. A pending one is not released by it.
-    pub(in crate::services::tui_o) fn process_body_reason(
-        &self,
-        state: Adoption,
-    ) -> Option<ClaimReason> {
-        let open = match state {
-            Adoption::Committed => true,
-            Adoption::Deferred => self.late_adopt_origin(),
-            Adoption::Released => self.child_parked_in(state),
-            Adoption::Pending | Adoption::Held => false,
-        };
-        open.then(|| state.claim_reason())
-    }
-
-    pub(in crate::services::tui_o) fn claim_process_body(
-        &self,
-        channel: u64,
-        origin: &'static std::panic::Location<'static>,
-    ) -> Option<BodyClaimed> {
-        let state = self.lock();
-        let reason = self.process_body_reason(*state)?;
-        #[cfg(any(test, feature = "test-support"))]
-        Self::before_legacy_started(channel);
-        let seq = self.sends.started.fetch_add(1, Ordering::SeqCst) + 1;
-        let send = self.begin_body_send(seq, origin);
-        self.record_body_claim(channel, origin, false, reason);
-        drop(state);
-        Some(BodyClaimed {
-            owned: false,
-            send: Some(send),
-            reason,
-        })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn before_legacy_started(channel: u64) {
-        crate::services::tui_o::writer::activation::test_hook::run(
-            channel,
-            crate::services::tui_o::writer::activation::test_hook::Step::BeforeLegacyStarted,
-        )
-        .expect("Legacy start hook");
-    }
-
-    fn begin_body_send(
-        &self,
-        seq: u64,
-        origin: &'static std::panic::Location<'static>,
-    ) -> LegacySend {
-        self.sends.stages.begin(seq, origin);
-        let sends = Arc::clone(&self.sends);
-        LegacySend { sends, seq }
-    }
-
-    fn record_body_claim(
-        &self,
-        channel: u64,
-        origin: &'static std::panic::Location<'static>,
-        owned: bool,
-        reason: ClaimReason,
-    ) {
-        let (started, finished) = self.sends();
-        let (sent, settled) = self.sends.stages.counts();
-        let mark = self.turn_mark();
-        tracing::info!(channel, owned, started, finished, sent, settled, ?reason, %origin,
-            mark_present = mark.is_some(), mark_order = mark.map(|m| m.order),
-            mark_used = mark.is_some_and(|m| m.order == self.baseline_order.load(Ordering::SeqCst)),
-            mark_seq = mark.map(|m| m.seq), mark_sends = ?mark.map(|m| m.sends),
-            "[tui_o] body claim");
-    }
-
-    fn take(&self, channel: u64) -> (MutexGuard<'_, Adoption>, ClaimReason) {
         let mut state = self.lock();
-        let reason = state.claim_reason();
         if *state == Adoption::Pending {
             *state = Adoption::Released;
-            #[cfg(any(test, feature = "test-support"))]
-            body_check::note_release(self);
             tracing::info!(channel, "[tui_o] Legacy took the channel before O adoption");
         }
-        (state, reason)
-    }
-
-    /// Legacy body sends this channel started and finished so far; callers hold the state lock.
-    pub fn sends(&self) -> (u64, u64) {
-        let sends = &self.sends;
-        let started = sends.started.load(Ordering::SeqCst);
-        (started, sends.finished.load(Ordering::SeqCst))
-    }
-
-    /// For a stuck report: the send counters and the oldest open send's claim order, claiming
-    /// caller, last reported stage and age.
-    pub(crate) fn sends_report(&self) -> String {
-        let (started, finished) = self.sends();
-        let (sent, settled) = self.sends.stages.counts();
-        let oldest = self.sends.stages.oldest();
-        format!(
-            "started={started} sent={sent} settled={settled} finished={finished} oldest_open={oldest}"
-        )
+        state.owned()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -571,7 +248,6 @@ impl Candidate {
 /// Owned by the sole claimed host before its future is spawned.
 pub(crate) struct LateReservationGuard {
     candidate: Candidate,
-    child_boundary: u64,
     channel: u64,
     runtime_root: Option<PathBuf>,
     /// Set before a stop whose successor host takes the reservation over, so this one keeps it.
@@ -593,9 +269,7 @@ impl Drop for LateReservationGuard {
             return;
         }
         let mut state = self.candidate.lock();
-        if !matches!(*state, Adoption::Pending | Adoption::Deferred)
-            || self.child_boundary != self.candidate.child_boundary_epoch()
-        {
+        if !matches!(*state, Adoption::Pending | Adoption::Deferred) {
             return;
         }
         let settled = self
@@ -614,6 +288,7 @@ impl Drop for LateReservationGuard {
 /// Where this node stands for the selected channels: only the O home hosts or adopts them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Site {
+    Unassigned,
     #[default]
     Home,
     Foreign {
@@ -658,7 +333,7 @@ pub fn stored(runtime_root: Option<&Path>, channels: &BTreeSet<u64>) -> BTreeMap
             Err(_) => Adoption::Held,
             Ok(None) => match &era {
                 Ok(Some(era)) if era.initial_channels.contains(&channel) => Adoption::Held,
-                Ok(_) if !store.has_pane_artifacts(channel) => Adoption::Pending,
+                Ok(_) if !store.has_channel_dir(channel) => Adoption::Pending,
                 _ => Adoption::Held,
             },
         };
@@ -666,7 +341,3 @@ pub fn stored(runtime_root: Option<&Path>, channels: &BTreeSet<u64>) -> BTreeMap
     };
     channels.iter().map(judged).collect()
 }
-
-#[cfg(test)]
-#[path = "adoption/first_turn_tests.rs"]
-mod first_turn_tests;

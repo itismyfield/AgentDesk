@@ -8,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAuthSnapshot, requireAuthentication, resolveAuthentication } from "../api/authState";
 import { OverlayProvider } from "../components/common/overlay";
 import { Step1BotConnection } from "../components/onboarding/Step1BotConnection";
-import { KanbanProvider } from "../contexts/KanbanContext";
 import { SettingsProvider, useSettings } from "../contexts/SettingsContext";
 import { WorkspaceProvider } from "../contexts/WorkspaceContext";
 import { I18nProvider } from "../i18n";
@@ -218,7 +217,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
 
     const breadcrumb = container.querySelector('[data-testid="topbar-breadcrumb"]')!;
     expect(breadcrumb.querySelector(".sr-only")?.textContent).toBe("에이전트");
-    expect(breadcrumb.textContent).toContain("에이전트와 스킬, 연결 세션을 관리해요.");
+    expect(breadcrumb.textContent).toContain("AgentDesk/에이전트");
 
     const trigger = container.querySelector<HTMLButtonElement>('[data-testid="topbar-running-now"] .aui-running-now-trigger')!;
     await act(async () => {
@@ -237,24 +236,24 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
       root.render(
         <Step1BotConnection
           actionRow=""
-          announceBotInfo={null}
-          announceReady={false}
-          announceToken=""
+          commandBotInfo={null}
+          commandReady={false}
+          commandToken=""
           borderInput=""
           borderLight=""
           btnPrimary=""
           btnSecondary=""
           btnSmall=""
-          commandBots={[{ provider: "claude", token: "", botInfo: null }]}
-          commandBotsReady={false}
+          providerBots={[{ provider: "claude", token: "", botInfo: null }]}
+          providerBotsReady={false}
           goToStep={() => {}}
           inputStyle=""
           makeInviteUrl={() => ""}
           notifyBotInfo={null}
           notifyToken=""
-          permissions={{ announce: "", command: "", notify: "" }}
-          setAnnounceToken={() => {}}
-          setCommandBots={() => {}}
+          permissions={{ command: "", provider: "", notify: "" }}
+          setCommandToken={() => {}}
+          setProviderBots={() => {}}
           setNotifyToken={() => {}}
           step1Checklist={[]}
           stepBox=""
@@ -270,7 +269,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
     expect(flowWrap.className).not.toContain("max-h-48");
     expect(flowWrap.className).toContain("max-w-[440px]");
     expect(flowWrap.textContent).toContain("AgentDesk 허브");
-    expect(flowWrap.textContent).toContain("Discord 실행·통신 봇 오케스트레이션");
+    expect(flowWrap.textContent).toContain("Discord 프로바이더·커맨드 봇 오케스트레이션");
     expect(flowWrap.textContent).not.toContain("Data Analysis");
     expect(flowWrap.textContent).toContain("Antigravity");
   });
@@ -299,16 +298,13 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
               >
                 <SettingsProvider initialSettings={DEFAULT_SETTINGS} initialStats={null}>
                   <HydrateServerLightTheme />
-                  <KanbanProvider initialCards={[]} initialDispatches={[]}>
                     <AppShell
                       wsConnected={true}
-                      wsLastEventTs={null}
                       notifications={[]}
                       pushNotification={() => ""}
                       updateNotification={() => {}}
                       dismissNotification={() => {}}
                     />
-                  </KanbanProvider>
                 </SettingsProvider>
               </WorkspaceProvider>
             </OverlayProvider>
@@ -369,7 +365,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
     const form = container.querySelector("form")!;
     expect(main.className).toContain("bg-[var(--bg)]");
     expect(form.className).toContain("bg-[var(--bg-2)]");
-    expect(form.className).toContain("border-[var(--line)]");
+    expect(form.className).toContain("border-[var(--line-soft)]");
     expect(container.innerHTML).not.toMatch(/bg-gray-|text-gray-|border-gray-/);
   });
 
@@ -430,7 +426,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
       await act(async () => {
         root.render(
           <QueryClientProvider client={client}>
-            <MemoryRouter initialEntries={["/audit"]}>
+            <MemoryRouter initialEntries={["/routines"]}>
               <OverlayProvider>
                 <WorkspaceProvider
                   initialAgents={[]}
@@ -438,16 +434,13 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
                   pushNotification={() => ""}
                 >
                   <SettingsProvider initialSettings={DEFAULT_SETTINGS} initialStats={null}>
-                    <KanbanProvider initialCards={[]} initialDispatches={[]}>
                       <AppShell
                         wsConnected={true}
-                        wsLastEventTs={null}
                         notifications={[]}
                         pushNotification={() => ""}
                         updateNotification={() => {}}
                         dismissNotification={() => {}}
                       />
-                    </KanbanProvider>
                   </SettingsProvider>
                 </WorkspaceProvider>
               </OverlayProvider>
@@ -463,9 +456,9 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
 
       const sheet = container.querySelector<HTMLElement>("#app-mobile-more-menu")!;
       const closeBtn = sheet.querySelector<HTMLButtonElement>('[aria-label="더 보기 닫기"]')!;
-      const auditItem = sheet.querySelector<HTMLButtonElement>('[data-testid="app-mobile-more-audit"]')!;
-      expect(auditItem.hasAttribute("data-autofocus")).toBe(true);
-      expect(document.activeElement).toBe(auditItem);
+      const currentItem = sheet.querySelector<HTMLButtonElement>('[data-testid="app-mobile-more-routines"]')!;
+      expect(currentItem.hasAttribute("data-autofocus")).toBe(true);
+      expect(document.activeElement).toBe(currentItem);
       expect(document.activeElement).not.toBe(closeBtn);
 
       const homeTab = container.querySelector<HTMLButtonElement>('[data-testid="app-mobile-tab-home"]')!;
@@ -477,9 +470,9 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
       });
 
       const reopenedSheet = container.querySelector<HTMLElement>("#app-mobile-more-menu")!;
-      const routinesItem = reopenedSheet.querySelector<HTMLButtonElement>('[data-testid="app-mobile-more-routines"]')!;
-      expect(routinesItem.hasAttribute("data-autofocus")).toBe(true);
-      expect(document.activeElement).toBe(routinesItem);
+      const firstItem = reopenedSheet.querySelector<HTMLButtonElement>('[data-testid="app-mobile-more-my-tasks"]')!;
+      expect(firstItem.hasAttribute("data-autofocus")).toBe(true);
+      expect(document.activeElement).toBe(firstItem);
       expect(document.activeElement).not.toBe(reopenedSheet.querySelector('[aria-label="더 보기 닫기"]'));
     } finally {
       window.matchMedia = originalMatchMedia;

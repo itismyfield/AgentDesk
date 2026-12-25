@@ -8,11 +8,14 @@
 //! announce credential/runtime failure. Informational rows never enter this
 //! fallback path.
 
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 
 use super::PendingMessageOutboxRow;
 use crate::domain::outbound::outbox::source::RETIRED_SEND_SOURCES;
 use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::outbound::send_gate::{
+    ManualDeliveryAttempt, attempt_manual_delivery,
+};
 
 #[path = "outbox_actionable_delivery/routine_incident.rs"]
 pub(super) mod routine_incident;
@@ -23,6 +26,40 @@ mod routine_incident_pg_tests;
 mod routing_notice;
 #[path = "outbox_actionable_delivery/session_notice.rs"]
 mod session_notice;
+
+pub(super) enum DeliveryAttempt {
+    BeforePost(String, String),
+    Attempted(String, String),
+}
+
+impl From<(String, String)> for DeliveryAttempt {
+    fn from((status, body): (String, String)) -> Self {
+        Self::Attempted(status, body)
+    }
+}
+
+impl From<ManualDeliveryAttempt> for DeliveryAttempt {
+    fn from(attempt: ManualDeliveryAttempt) -> Self {
+        match attempt {
+            Ok((status, body)) => Self::Attempted(status.into(), body),
+            Err((status, body)) => Self::BeforePost(status.into(), body),
+        }
+    }
+}
+
+impl DeliveryAttempt {
+    pub(super) fn response(&self) -> (&str, &str) {
+        match self {
+            Self::BeforePost(status, body) | Self::Attempted(status, body) => (status, body),
+        }
+    }
+
+    pub(super) fn into_response(self) -> (String, String) {
+        match self {
+            Self::BeforePost(status, body) | Self::Attempted(status, body) => (status, body),
+        }
+    }
+}
 
 fn should_fallback_to_notify(
     status: &str,
@@ -71,68 +108,42 @@ async fn deliver_with_bot(
     pg_pool: &PgPool,
     row: &PendingMessageOutboxRow,
     bot: &str,
-) -> (&'static str, String) {
+) -> ManualDeliveryAttempt {
     let mut options = match delivery_options(row) {
         Ok(options) => options,
-        Err(error) => return ("400 Bad Request", error.to_string()),
+        Err(error) => return Err(("400 Bad Request", error.to_string())),
     };
     if row.source == "headless_turn" {
-        let stored = sqlx::query(
-            "SELECT output_origin, to_jsonb(m)->'body_census' AS body_census
-             FROM message_outbox m WHERE id=$1 AND target=$2 AND content=$3",
+        let stored = sqlx::query_scalar::<_, Option<serde_json::Value>>(
+            "SELECT output_origin FROM message_outbox WHERE id=$1 AND target=$2 AND content=$3",
         )
         .bind(row.id)
         .bind(&row.target)
         .bind(&row.content)
         .fetch_one(pg_pool)
         .await;
-        let stored = match stored {
-            Ok(row) => row,
-            Err(_) => {
-                // Observation projection failure must not replace the original authority lookup.
-                match sqlx::query("SELECT output_origin FROM message_outbox WHERE id=$1 AND target=$2 AND content=$3")
-                    .bind(row.id).bind(&row.target).bind(&row.content).fetch_one(pg_pool).await {
-                    Ok(row) => row,
-                    Err(error) => return ("503 Service Unavailable", error.to_string()),
-                }
-            }
-        };
-        options.body_census = stored.try_get("body_census").ok().flatten();
-        let stored = stored.try_get::<Option<serde_json::Value>, _>("output_origin");
         options.output_origin = match stored {
             Ok(Some(stamp)) => match serde_json::from_value(stamp) {
                 Ok(origin) => Some(origin),
-                Err(error) => return ("409 Conflict", error.to_string()),
+                Err(error) => return Err(("409 Conflict", error.to_string())),
             },
             Ok(None) => None,
-            Err(error) => return ("503 Service Unavailable", error.to_string()),
+            Err(error) => return Err(("503 Service Unavailable", error.to_string())),
         };
-    } else {
-        options.body_census = sqlx::query_scalar::<_, Option<serde_json::Value>>(
-            "SELECT to_jsonb(m)->'body_census' FROM message_outbox m WHERE id=$1 AND target=$2 AND content=$3",
-        )
-        .bind(row.id)
-        .bind(&row.target)
-        .bind(&row.content)
-        .fetch_one(pg_pool)
-        .await
-        .ok()
-        .flatten();
     }
     let (correlation_id, semantic_event_id) = row.delivery_ids();
     let content = delivery_content(&row.content, &row.source, row.reason_code.as_deref());
-    crate::services::discord::health::send_message_with_backends_and_delivery_options(
+    attempt_manual_delivery(
         registry,
         Some(pg_pool),
-        &row.target,
-        &content,
-        &row.source,
-        bot,
-        None,
-        Some(crate::domain::outbound::key::ManualOutboundDeliveryId {
-            correlation_id: &correlation_id,
-            semantic_event_id: &semantic_event_id,
-        }),
+        (&row.target, &content, &row.source, bot),
+        (
+            None,
+            Some(crate::domain::outbound::key::ManualOutboundDeliveryId {
+                correlation_id: &correlation_id,
+                semantic_event_id: &semantic_event_id,
+            }),
+        ),
         options,
     )
     .await
@@ -142,9 +153,39 @@ pub(super) async fn deliver(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
     row: &PendingMessageOutboxRow,
-) -> (String, String) {
+) -> DeliveryAttempt {
+    if row
+        .reason_code
+        .as_deref()
+        .is_some_and(|reason| reason.starts_with("remote_agent."))
+    {
+        match adk_runtime::services::remote_agent_mailbox::destination(
+            pg_pool,
+            row.id,
+            &row.content,
+        )
+        .await
+        {
+            Ok(Some(owner)) => {
+                return routing_notice::deliver_owned(registry, pg_pool, row, owner)
+                    .await
+                    .into();
+            }
+            Ok(None) => (),
+            Err(error) => {
+                return DeliveryAttempt::BeforePost(
+                    "503 Service Unavailable".into(),
+                    error.to_string(),
+                );
+            }
+        }
+    }
     if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) {
-        return ("retired_source".into(), "retired_source".into());
+        return DeliveryAttempt::BeforePost("retired_source".into(), "retired_source".into());
+    }
+    if row.source == crate::services::message_outbox::routine_incident::DECISION_FOLLOWUP {
+        let send = crate::services::discord::decisions::followup::send;
+        return send(registry, pg_pool, row.id, &row.content).await.into();
     }
     if let Some(result) = crate::services::discord::outbound::recovery_notice::deliver(
         registry,
@@ -154,27 +195,36 @@ pub(super) async fn deliver(
     )
     .await
     {
-        return result;
+        return result.into();
     }
     let routing =
         row.source == crate::services::cluster::intake_router_hook::owner_record::event::SOURCE;
     if routing {
-        return routing_notice::deliver(registry, pg_pool, row).await;
+        return routing_notice::deliver(registry, pg_pool, row).await.into();
     }
     if let Some(result) = session_notice::deliver(registry, pg_pool, row).await {
-        return result;
+        return result.into();
     }
-    let primary_bot = crate::services::message_outbox::delivery_bot_for_target_session(
-        &row.target,
-        &row.bot,
-        row.session_key.as_deref(),
-    );
-    let (status, error) = deliver_with_bot(registry, pg_pool, row, primary_bot.as_ref()).await;
+    let thread_owner = match routine_thread_owner(registry, pg_pool, row).await {
+        Ok(owner) => owner,
+        Err((status, body)) => return DeliveryAttempt::BeforePost(status, body),
+    };
+    let primary_bot = match thread_owner {
+        Some(owner) => std::borrow::Cow::Owned(owner),
+        None => crate::services::message_outbox::delivery_bot_for_target_session(
+            &row.target,
+            &row.bot,
+            row.session_key.as_deref(),
+        ),
+    };
+    let attempt =
+        DeliveryAttempt::from(deliver_with_bot(registry, pg_pool, row, primary_bot.as_ref()).await);
+    let (status, error) = attempt.response();
     if row.source == "headless_turn" && status == "409 Conflict" {
         if let Err(error) = sqlx::query("UPDATE message_outbox SET status='held',error=$2,claim_owner=NULL,claimed_at=NULL WHERE id=$1 AND status='processing' AND claim_owner=$3 AND claimed_at=$4")
             .bind(row.id).bind(format!("output origin withheld: {error}")).bind(&row.claim_owner).bind(row.claimed_at)
             .execute(pg_pool).await {
-            return ("503 Service Unavailable".into(), error.to_string());
+            return DeliveryAttempt::Attempted("503 Service Unavailable".into(), error.to_string());
         }
     }
     if !should_fallback_to_notify(
@@ -183,7 +233,7 @@ pub(super) async fn deliver(
         &row.source,
         row.reason_code.as_deref(),
     ) {
-        return (status.to_string(), error);
+        return attempt;
     }
 
     tracing::warn!(
@@ -192,24 +242,55 @@ pub(super) async fn deliver(
         reason_code = row.reason_code.as_deref(),
         primary_status = status,
         primary_error = %error,
-        "actionable ops alert announce delivery failed; falling back to notify bot"
+        "actionable ops alert command delivery failed; falling back to notify bot"
     );
-    let (fallback_status, fallback_error) = deliver_with_bot(
+    deliver_with_bot(
         registry,
         pg_pool,
         row,
         crate::domain::bot_role::UtilityBotRole::Notify.alias(),
     )
-    .await;
-    (fallback_status.to_string(), fallback_error)
+    .await
+    .into()
+}
+
+async fn routine_thread_owner(
+    registry: &HealthRegistry,
+    pg_pool: &PgPool,
+    row: &PendingMessageOutboxRow,
+) -> Result<Option<String>, (String, String)> {
+    if row.source != "routine-runtime"
+        || row.bot == crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT
+    {
+        return Ok(None);
+    }
+    let Some(thread) = row
+        .target
+        .strip_prefix("channel:")
+        .and_then(|id| id.parse::<u64>().ok())
+    else {
+        return Ok(None);
+    };
+    match crate::services::routines::discord_log::routine_thread_delivery_bot(
+        pg_pool, registry, thread,
+    )
+    .await
+    {
+        None => Ok(None),
+        Some(Ok(owner)) => Ok(Some(owner)),
+        Some(Err(unread)) if unread.transient => {
+            Err(("503 Service Unavailable".into(), unread.message))
+        }
+        Some(Err(unread)) => Err(("422 Unprocessable Entity".into(), unread.message)),
+    }
 }
 
 pub(super) fn failure_action(
     row: &PendingMessageOutboxRow,
     status: &str,
 ) -> super::MessageOutboxFailureAction {
-    // A permission rejection never heals on its own, so retrying only delays the operator alert.
     if status.starts_with("403 ")
+        || status.starts_with("422 ")
         || row.attachment.is_err()
         || (row.attachment.as_ref().is_ok_and(Option::is_some) && status == "400 Bad Request")
         || RETIRED_SEND_SOURCES.contains(&row.source.as_str())
@@ -240,6 +321,35 @@ pub(super) fn failure_action(
 #[cfg(test)]
 mod tests {
     use super::{delivery_content, should_fallback_to_notify};
+
+    #[tokio::test]
+    async fn non_mailbox_outbox_skips_remote_ownership_lookup() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/unused").unwrap();
+        pool.close().await;
+        let registry = super::HealthRegistry::new();
+        let mut row = super::PendingMessageOutboxRow {
+            id: 1,
+            target: "channel:42".into(),
+            content: "test".into(),
+            bot: "notify".into(),
+            source: "merge-automation".into(),
+            reason_code: None,
+            session_key: None,
+            retry_count: 0,
+            attachment: Ok(None),
+            claim_owner: "fixture".into(),
+            claimed_at: chrono::Utc::now(),
+        };
+        assert_eq!(
+            super::deliver(&registry, &pool, &row).await.response().0,
+            "retired_source"
+        );
+        row.reason_code = Some("remote_agent.reply".into());
+        assert_eq!(
+            super::deliver(&registry, &pool, &row).await.response().0,
+            "503 Service Unavailable"
+        );
+    }
 
     #[test]
     fn background_notice_selects_provider_owner_and_defers_without_notify_fallback() {
@@ -280,6 +390,10 @@ mod tests {
             super::failure_action(&row, "403 Forbidden"),
             super::super::MessageOutboxFailureAction::Fail { retry_count: 0 }
         ));
+        assert!(matches!(
+            super::failure_action(&row, "422 Unprocessable Entity"),
+            super::super::MessageOutboxFailureAction::Fail { retry_count: 0 }
+        ));
         row.bot = "notify".into();
         assert!(super::delivery_options(&row).is_err());
         row.reason_code = Some("runtime_started".into());
@@ -295,13 +409,13 @@ mod tests {
     fn notify_fallback_requires_a_failed_actionable_announce_delivery() {
         assert!(should_fallback_to_notify(
             "500 Internal Server Error",
-            "announce",
+            crate::domain::bot_role::UtilityBotRole::canonical_alias("announce"),
             "dispatch_watchdog",
             Some("dispatch_stuck"),
         ));
         assert!(!should_fallback_to_notify(
             "200 OK",
-            "announce",
+            "command",
             "dispatch_watchdog",
             Some("dispatch_stuck"),
         ));
@@ -313,7 +427,7 @@ mod tests {
         ));
         assert!(!should_fallback_to_notify(
             "500 Internal Server Error",
-            "announce",
+            "command",
             "auto-queue-monitor",
             Some("auto_queue.monitor_recovery"),
         ));
@@ -326,13 +440,13 @@ mod tests {
             "routine-runtime",
             Some("routine_run_attention"),
         );
-        assert!(crate::services::discord::dispatch_policy::has_non_turn_provenance(&routine));
+        assert!(crate::services::discord::turn_admission::has_non_turn_provenance(&routine));
         let marked = delivery_content(
             "watchdog alert",
             "dispatch_watchdog",
             Some("dispatch_stuck"),
         );
-        assert!(crate::services::discord::dispatch_policy::has_non_turn_provenance(&marked));
+        assert!(crate::services::discord::turn_admission::has_non_turn_provenance(&marked));
         assert_eq!(
             delivery_content("handoff", "lifecycle_notifier", Some("runtime_started")),
             "handoff"

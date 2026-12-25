@@ -2,7 +2,7 @@
 
 Baseline: `79bebdd4eaa29b289bf88412825baa7d70a6ac77`.
 Independent design review: CLEAN; the four P2 decisions are reflected in the implementation and model.
-Model SHA256: `b058b67402884898041dd8a66fb5d6d7617fcd3c1caeb09bfdae3fe19141122c`.
+Model SHA256: `81650dfe9027d46a9378e66925f63b0a635afb156007527761da46b2c7084988`.
 [설계와 진입점 전수표](../../notice-settle.design.md).
 
 NoticeEvidence EXTENDS the existing WriterWake Route model. Notice transitions leave bootAll
@@ -46,6 +46,30 @@ RED가 예상대로 나온 것은 checker 성공이며 production의 liveness PA
 - 증거가 영구히 사라지는 Unavailable은 여전히 RED이다. no-obligation proof 없는 직접 입력을
   만료시키지 않으면서 무조건 pending0을 보장한다고 주장하지 않는다.
 
+## 7일 만료 (#10394)
+
+코드 SHA: 수정 전 `181d01422ba627ced0bbe37ac4465af8d20d7929`, 수정 후 `b858c5811c7a5d38a2a6cc0b0de115ac87248931`.
+`RowAges`는 행이 7일을 넘기는 일, `SourceQuiets`는 원본의 마지막 사본 기록이 7일을 넘기는 일이다. `retention`으로 시작하는
+모드에서만 일어나므로 위 구성의 `NoExpireOwedDirect`, `NoQuietLoss`, `DirectEventuallyPosted`는 그 7일 안의 규칙이다.
+만료는 의무가 없다는 증명(`expired`)과 구분하려고 `lapsed`라는 별도 종결로 둔다.
+
+| 모델 동작 | 제품 코드 |
+|---|---|
+| `Prepare`의 `~aged` | `writer/input_notices/admission.rs`. 7일이 지난 행은 게시만 거절하고 장부에 남긴다. |
+| `Lapse` | `writer/actor/expiry.rs`의 `expire_sources`가 끝난 원본의 미정산 기록을 `Settled::Retention`으로 닫는다. |
+
+| cfg | 조건 | 결과 |
+|---|---|---|
+| NoticeEvidenceRetention.cfg | 끝난 원본, UUID가 끝내 오지 않음 | GREEN |
+| NoticeEvidenceRetentionLate.cfg | 끝난 원본, UUID가 종결 전에 늦게 옴 | GREEN |
+| NoticeEvidenceRetentionKeyed.cfg | UUID가 있어야만 닫음(수정 전) | EveryPendingTerminates RED |
+| NoticeEvidenceRetentionRow.cfg | 행의 나이만 보고 닫음(수정 전) | LapseNeedsEndedSource RED |
+| NoticeEvidenceRetentionLatest.cfg | 최신 원본의 7일 지난 행 | EveryPendingTerminates RED |
+
+`RetentionLatest`의 RED는 받아들인 한계다. 최신 원본의 오래된 행은 게시되지 않고, 그 원본이 끝나 7일이 지날 때까지 장부에 남는다.
+TLC 1.7.4, 이 모델의 구성만: **22/22 일치, 미완료 0, STEP_RC=0**. 기존 17개 구성의 결과는 바뀌지 않았다.
+바인딩 적용 순서, 조각 회수, 종결 뒤에 온 UUID는 [끝난 세션 출력 사본 정리](spool-gc.report.md)의 모델이 확인한다.
+
 ## Counterexample 대응과 증명 범위
 
 Before/NoSettle은 retained mismatch/incomplete record의 종결 연결 부재를 나타낸다.
@@ -61,18 +85,18 @@ Prepared/history confirmation은 기존 계약의 추상화이며 네트워크 �
 
 ## 재현과 원문
 
-TLA2TOOLS `/home/adk/.cache/tla2tools/tla2tools.jar`, SHA256
+TLA2TOOLS `/home/example/.cache/tla2tools/tla2tools.jar`, SHA256
 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`.
 Java21.0.13, jar1.7.4(TLC banner2.19), worker1/config, 동시 config2.
 
     unset TMUX TMUX_PANE
-    python3 /home/adk/adk/lane-runs/i8112/logs/impl-b1/check_models.py
+    python3 /home/example/adk/lane-runs/i8112/logs/impl-b1/check_models.py
 
 이 wrapper는 repository check_cfg/check_fairness를 호출하며 각 raw stdout와 PROCESS_EXIT를 보존한다.
-`/home/adk/adk/lane-runs/i8112/logs/impl-b1/model-matrix.log`, `model-results.json`,
+`/home/example/adk/lane-runs/i8112/logs/impl-b1/model-matrix.log`, `model-results.json`,
 `*_NoticeEvidence*-NN.log`가 위17-config 결과의 정본이다. commit 뒤 변경 선택을 검증하는 공식 명령:
 
-    TLA2TOOLS=/home/adk/.cache/tla2tools/tla2tools.jar python3 scripts/ci/statecharts_tlc.py --base origin/main --jobs 2
+    TLA2TOOLS=/home/example/.cache/tla2tools/tla2tools.jar python3 scripts/ci/statecharts_tlc.py --base origin/main --jobs 2
 
 최종 Rust 바이너리·선택 모듈·PG·뮤턴트·clippy/static/source-scan 증거는 외부 report-impl-b1.md에 기록한다.
 
@@ -92,7 +116,7 @@ present/missing 관측이며 NoticeEvidence에 `LoseOtherContext`를 추가했�
 ContextSpec만 WF(LoseOtherContext)를 사용해 실제 B 소실을 검사한다. 정상 NoticeSpec의 source 경계
 fairness는 추가하지 않았다. 기존13 NoticeEvidence cfg의 기대 결과는 위 표 그대로 유지되며,
 이번에는 변경 모델을 사용하는15 cfg 전체를 재실행해 예상과 다른 실패0을 확인했다.
-원문: `/home/adk/adk/lane-runs/i8112/logs/impl-b1r1/model-results.json`, `model-matrix.log`, 각 TLC trace.
+원문: `/home/example/adk/lane-runs/i8112/logs/impl-b1r1/model-results.json`, `model-matrix.log`, 각 TLC trace.
 기존4 boot/input-single-path cfg는 전이가 변하지 않아 앞선 결과를 재사용한다(전체 모델 집합은 이제19 cfg).
 
 ## Retained legacy source retry debt

@@ -1,6 +1,3 @@
-//! Queue effects a turn cancel applies after its lifecycle stop: the preserved-queue drain, the
-//! forced purge and, for a Herdr execution, the effects that run under the terminate's exclusion.
-
 use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
@@ -43,7 +40,6 @@ type PrePurgeProbe = Box<dyn FnOnce() -> futures::future::BoxFuture<'static, ()>
 static PRE_PURGE_PROBE_FOR_TESTS: LazyLock<Mutex<HashMap<ChannelId, PrePurgeProbe>>> =
     LazyLock::new(Default::default);
 
-/// Runs `probe` once when a purge of `channel` is about to reach its actor.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn set_pre_purge_probe_for_test(channel: ChannelId, probe: PrePurgeProbe) {
     PRE_PURGE_PROBE_FOR_TESTS
@@ -70,7 +66,6 @@ async fn run_pre_purge_hook_for_test(
     }
 }
 
-/// Schedule preserved work and return only the depth observed after the drain attempt.
 pub(crate) async fn schedule_post_cancel_queue_drain<R: QueueCancelPort>(
     health_registry: Option<&Arc<R>>,
     target: &TurnLifecycleTarget,
@@ -85,8 +80,6 @@ pub(crate) async fn schedule_post_cancel_queue_drain<R: QueueCancelPort>(
         .await
 }
 
-/// Purge through the actor and retain its measured removal counts and post-rollback depth.
-/// Without a global mirror, sweep files only; another registry's actor may still hold a queue.
 pub async fn force_purge_channel_mailbox<R: QueueCancelPort>(
     health_registry: Option<&Arc<R>>,
     target: &TurnLifecycleTarget,
@@ -115,11 +108,6 @@ pub async fn force_purge_channel_mailbox<R: QueueCancelPort>(
             refused_reason: None,
         });
     };
-    // #3029(D): force purge must also release the active-turn anchor so the
-    // next dispatch is not blocked by a stale `cancel_token` /
-    // `active_user_message_id`. The handler only clears an anchor whose token
-    // is already `cancelled` (the force-kill above flipped it), so a fresh
-    // turn that raced in after the kill keeps its anchor (#2706).
     let (purge, refused_reason) = purge_on(
         &handle,
         provider,
@@ -152,7 +140,6 @@ pub async fn force_purge_channel_mailbox<R: QueueCancelPort>(
     })
 }
 
-/// The forced purge, then the receipts its owner owes for each removed origin.
 pub async fn force_purge_and_settle<R: QueueCancelPort>(
     health_registry: Option<&Arc<R>>,
     target: &TurnLifecycleTarget,
@@ -169,8 +156,6 @@ pub async fn force_purge_and_settle<R: QueueCancelPort>(
     purged
 }
 
-/// Purges `handle`'s queue; `None` when the actor did not answer or refused for a queued head.
-/// A V2 owner's refusal answers with nothing drained, the depth it kept and why it kept it.
 async fn purge_on<R: QueueCancelPort>(
     handle: &ChannelMailboxHandle,
     provider: &ProviderKind,
@@ -183,7 +168,6 @@ async fn purge_on<R: QueueCancelPort>(
         .and_then(SessionIdentity::parse)
         .and_then(|identity| identity.token_hash)
         .unwrap_or_default();
-    // Resolve only a sessionless request; the actor still checks the actual owner's file and CAS.
     if session_key.is_none()
         && let Some(registry) = health_registry
         && let Some(channel_token_hash) = registry.channel_token_hash(provider, channel_id).await
@@ -193,7 +177,6 @@ async fn purge_on<R: QueueCancelPort>(
     let persistence = QueuePersistenceContext::new(provider, &token_hash, None);
     #[cfg(any(test, feature = "test-support"))]
     run_pre_purge_hook_for_test(provider, channel_id, handle).await;
-    // A V2 owner's queue purges only as captured; the head it already attempted stays.
     #[cfg(unix)]
     if let Some(purge) = purge_v2(handle, persistence.clone(), || std::future::ready(())).await {
         return purge;
@@ -222,8 +205,6 @@ async fn purge_on<R: QueueCancelPort>(
     Some((purge, None))
 }
 
-/// `None` without a V2 owner; a kept queue answers the owner's depth and reason, nothing drained,
-/// an unanswered, unknown or unmeasured one no purge. `captured` runs between capture and purge.
 #[cfg(unix)]
 pub async fn purge_v2<F: std::future::Future<Output = ()>>(
     handle: &ChannelMailboxHandle,
@@ -241,7 +222,6 @@ pub async fn purge_v2<F: std::future::Future<Output = ()>>(
     captured().await;
     let purge = handle.try_purge_queue_if_unchanged(persistence, expected);
     Some(purge.await.ok().and_then(|purge| {
-        // A kept queue is exactly what the owner measured in that actor turn, so the depth stands.
         let kept = purge.queue_preserved() == Some(true);
         if purge.failed.is_some() && !kept {
             return None;
@@ -256,13 +236,11 @@ pub async fn purge_v2<F: std::future::Future<Output = ()>>(
     }))
 }
 
-/// The forced Herdr cancel's effects; the terminate service they run under is unix-only.
 #[cfg(unix)]
 pub(super) mod herdr {
     use sqlx::PgPool;
 
     use super::{QueuePersistenceContext, SessionIdentity, TurnLifecycleTarget};
-    use crate::dispatch::cancel_dispatch_and_reset_auto_queue_on_pg;
     use futures::FutureExt;
     use futures::future::BoxFuture;
 
@@ -277,36 +255,27 @@ pub(super) mod herdr {
 
     pub(in crate::services::queue) const HERDR_TERMINATE: &str = "herdr-terminate";
 
-    /// What a forced Herdr cancel applied under the terminate's exclusion. `failed` names the first
-    /// step that did not apply; nothing after it ran but the record of what the purge removed.
-    /// `loss` is `None` when the channel had no actor.
     pub(in crate::services::queue) struct HerdrForceEffects {
         pub(in crate::services::queue) failed: Option<String>,
-        /// The dispatch cancel and the session disconnect both applied.
         pub(in crate::services::queue) disconnected: bool,
         pub(in crate::services::queue) purge: Option<QueuePurge>,
         pub(in crate::services::queue) loss: Option<CancelQueueLoss>,
         pub(in crate::services::queue) cancelled: FinalizedTurnCancel,
     }
 
-    /// The actor's answer to the checked purge.
     #[derive(Clone, Copy)]
     pub(in crate::services::queue) struct QueuePurge {
         pub(in crate::services::queue) removed: usize,
-        /// True only when the actor kept its queue unchanged; `None` when that is unknown.
         pub(in crate::services::queue) preserved: Option<bool>,
         pub(in crate::services::queue) queue_len_after: Option<usize>,
     }
 
-    /// A forced cancel purged its queue under the exclusion, so nothing is left to release.
     impl Released for HerdrForceEffects {
         fn released(self) -> BoxFuture<'static, Self> {
             futures::future::ready(self).boxed()
         }
     }
 
-    /// Cancels the bound dispatch, disconnects the retired row, then captures, purges and records
-    /// the queue of the exclusion's own actor; the exclusion is held throughout.
     pub(in crate::services::queue) async fn herdr_force_effects(
         exclusion: &RetiredExclusion,
         pool: PgPool,
@@ -321,7 +290,6 @@ pub(super) mod herdr {
             correlation: TurnCancelCorrelation {
                 provider: Some(exclusion.provider().clone()),
                 channel_id: Some(exclusion.channel()),
-                dispatch_id: exclusion.dispatch().map(str::to_string),
                 session_key: Some(session_key),
                 turn_id: turn_id.map(str::to_string),
             },
@@ -359,12 +327,6 @@ pub(super) mod herdr {
         pool: &PgPool,
         session_key: &str,
     ) -> Steps {
-        if let Some(dispatch) = exclusion.dispatch()
-            && let Err(error) =
-                cancel_dispatch_and_reset_auto_queue_on_pg(pool, dispatch, None).await
-        {
-            return (Some(format!("dispatch cancel: {error}")), false, None, None);
-        }
         match exclusion.disconnect_session(pool).await {
             Ok(true) => {}
             Ok(false) => return (Some("session row moved on".into()), false, None, None),
@@ -379,12 +341,9 @@ pub(super) mod herdr {
             channel_id: Some(channel),
             tmux_name: String::new(),
         };
-        // The capture, the purge it conditions and the record of its receipt all address the
-        // exclusion's actor; a queue the actor no longer holds as captured is refused, not purged.
         let token = SessionIdentity::parse(session_key).and_then(|identity| identity.token_hash);
         let persistence =
             QueuePersistenceContext::new(provider, token.as_deref().unwrap_or_default(), None);
-        // Only the runtime's own namespace is absorbed first; another one is captured as held.
         let captured = actor.try_capture_v2().await;
         let v2 = matches!(captured, Ok(Some(_)));
         let capture = match (captured, token.as_deref() == exclusion.owner_token()) {
@@ -423,8 +382,6 @@ pub(super) mod herdr {
         let complete = failed.is_none();
         let loss = record_purge_receipt_on(actor, &target, receipt, complete, Some(pool), reason);
         let mut loss = loss.await;
-        // A V2 owner's queue is not in the legacy snapshot the receipt measured: the depth is what
-        // the owner measured in its purge turn, or none.
         if v2 {
             loss.queue_depth_after =
                 (checked.as_ref().ok()).and_then(|purge| purge.queue_len_after);
@@ -440,15 +397,12 @@ pub(super) mod herdr {
     }
 }
 
-/// A removed input's receipt commit is retried twice before it stays owed.
 const RECORD_RETRY_DELAYS: [std::time::Duration; 3] = [
     std::time::Duration::ZERO,
     std::time::Duration::from_millis(250),
     std::time::Duration::from_secs(1),
 ];
 
-/// Commits each receipt `channel`'s V2 owner owes for an input it removed unrun, at its removal
-/// instant, then acks exactly the committed ones; the rest stay owed for the next settle or boot.
 pub async fn settle_v2_drops(
     pool: Option<&sqlx::PgPool>,
     mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
@@ -511,7 +465,7 @@ async fn record_drop(
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
-        match commit_drop(pool, &receipt).await {
+        match commit_drop(pool, &receipt, owed.retained_reason.as_deref()).await {
             Ok(()) => return true,
             Err(error) => tracing::warn!(%error, turn_id, "dropped input receipt not committed"),
         }
@@ -519,15 +473,43 @@ async fn record_drop(
     false
 }
 
-/// Commits a removed input's receipt in one statement: the first terminal wins and origins
-/// accumulate, and a row an unrun attempt left without a terminal takes the removal's shape.
 async fn commit_drop(
     pool: &sqlx::PgPool,
     receipt: &crate::db::turns::TurnReceipt<'_>,
+    retained_reason: Option<&str>,
 ) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    if receipt.provider == "antigravity" {
+        adk_runtime::services::agy_acp::steering::input_fence(&mut tx, receipt.channel_id).await?;
+    }
     let sql = "INSERT INTO turns (turn_id, channel_id, provider, started_at, finished_at,
-                   consumed_origin_ids, terminal_outcome, terminal_confirmed_at)
-               VALUES ($1, $2, $3, $4, $4, $5, $6, $4)
+                   consumed_origin_ids, terminal_outcome, terminal_confirmed_at, retained_reason)
+               SELECT $1, $2, $3, $4, $4, kept.origins, $6, $4, $7
+               FROM (SELECT ARRAY(
+                   SELECT DISTINCT source FROM unnest($5::TEXT[]) AS source
+                    WHERE $3 <> 'antigravity' OR (NOT EXISTS (
+                       SELECT 1 FROM agy_acp_steering s
+                        WHERE s.channel_id=$2 AND source='discord:' || $2 || ':' || s.message_id
+                    ) AND NOT EXISTS (
+                       SELECT 1 FROM turns t WHERE t.turn_id<>$1
+                        AND t.consumed_origin_ids @> ARRAY['dlg:' || source || '#delivered']::TEXT[]
+                    ) AND NOT EXISTS (
+                       SELECT 1 FROM turns_archive t WHERE t.turn_id<>$1
+                        AND t.consumed_origin_ids @> ARRAY['dlg:' || source || '#delivered']::TEXT[]
+                    ))
+               ) AS origins) kept
+               WHERE cardinality(kept.origins)>0 AND ($3 <> 'antigravity' OR (
+                   NOT EXISTS (
+                       SELECT 1 FROM agy_acp_steering s
+                        WHERE s.channel_id=$2 AND $1='discord:' || $2 || ':' || s.message_id
+                   ) AND NOT EXISTS (
+                       SELECT 1 FROM turns WHERE turn_id<>$1
+                        AND consumed_origin_ids @> ARRAY['dlg:' || $1 || '#delivered']::TEXT[]
+                   ) AND NOT EXISTS (
+                       SELECT 1 FROM turns_archive WHERE turn_id<>$1
+                        AND consumed_origin_ids @> ARRAY['dlg:' || $1 || '#delivered']::TEXT[]
+                   )
+               ))
                ON CONFLICT(turn_id) DO UPDATE SET
                    consumed_origin_ids = ARRAY(
                        SELECT DISTINCT origin
@@ -541,6 +523,8 @@ async fn commit_drop(
                        THEN NULL ELSE turns.session_id END,
                    duration_ms = CASE WHEN turns.terminal_outcome IS NULL
                        THEN NULL ELSE turns.duration_ms END,
+                   retained_reason = CASE WHEN turns.terminal_outcome IS NULL
+                       THEN EXCLUDED.retained_reason ELSE turns.retained_reason END,
                    terminal_outcome = COALESCE(turns.terminal_outcome, EXCLUDED.terminal_outcome),
                    terminal_confirmed_at =
                        COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at)";
@@ -551,7 +535,17 @@ async fn commit_drop(
         .bind(receipt.confirmed_at)
         .bind(receipt.consumed_origin_ids)
         .bind(receipt.outcome.as_str())
-        .execute(pool)
+        .bind(retained_reason)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn commit_drop_for_test(
+    pool: &sqlx::PgPool,
+    receipt: &crate::db::turns::TurnReceipt<'_>,
+) -> Result<(), sqlx::Error> {
+    commit_drop(pool, receipt, None).await
 }

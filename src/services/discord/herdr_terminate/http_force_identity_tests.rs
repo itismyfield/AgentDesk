@@ -7,10 +7,10 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::discord::herdr_terminate::http_force::Expected;
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunch, HerdrLaunchCommand,
-    HerdrLaunchEndpoint, HerdrLaunchHost, HerdrLaunchOutcome, launch_herdr_session,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint,
+    HerdrLaunchHost, HerdrLaunchOutcome, launch_herdr_session,
 };
-use crate::services::session_host::{EvidenceGap, RestoreResume, ServerWitness};
+use crate::services::session_host::{EvidenceGap, ServerWitness};
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
 use super::super::Node;
@@ -30,21 +30,6 @@ const EDITS: [(&str, &str, &str); 2] = [
     (NONCE_SWAP, SUCCESSOR_NONCE, ""),
     (OWNER_MOVE, herdr::EXECUTION, MOVED_ROOT),
 ];
-
-/// The rig for test `name` in its own child, on a current-thread runtime so every probe runs.
-fn rig(name: &str) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
-    if !herdr::in_child(&format!("{}::{name}", module_path!()), CHANNEL) {
-        return None;
-    }
-    let rig = herdr::P11TerminationRig::boot_with(CHANNEL, false);
-    rig.thread_installer()();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .on_thread_start(rig.thread_installer())
-        .build()
-        .unwrap();
-    Some((rig, runtime))
-}
 
 /// A probe applying `edit` to the selected row right after the selection read.
 fn rewrite(node: &Node, edit: &'static str, flag: Arc<AtomicBool>) -> SettlementWindowProbe {
@@ -103,7 +88,8 @@ async fn forwarded(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, V
 // is refused before any close, and the running turn, session, dispatches and queue stay.
 #[test]
 fn e07_initial_execution_identity_is_immutable_pg() {
-    let Some((rig, runtime)) = rig("e07_initial_execution_identity_is_immutable_pg") else {
+    let name = "e07_initial_execution_identity_is_immutable_pg";
+    let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -112,7 +98,7 @@ fn e07_initial_execution_identity_is_immutable_pg() {
         for dispatch in [Some(DISPATCH), None] {
             for (edit, nonce, root) in EDITS {
                 node = rebind(node, &rig, dispatch).await;
-                node.start(51, "turn-a", dispatch).await;
+                node.start(51, "turn-a").await;
                 test_queue::queue_original(&node.shared, channel()).await;
                 let untouched = node.effects(&rig).await;
                 let flag = ran();
@@ -137,7 +123,7 @@ fn e07_initial_execution_identity_is_immutable_pg() {
             owner,
         )
         .await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        node.start(51, "turn-a").await;
         let untouched = node.effects(&rig).await;
         let flag = ran();
         probe_before_selection(rewrite(&node, NONCE_SWAP, flag.clone()));
@@ -155,13 +141,13 @@ fn e07_initial_execution_identity_is_immutable_pg() {
 
         // No dispatch selected is an expectation too: a dispatched successor turn is refused.
         node = rebind(node, &rig, None).await;
-        node.start(51, "turn-a", None).await;
+        node.start(51, "turn-a").await;
         let untouched = node.effects(&rig).await;
         let flag = ran();
         probe_before_selection(successor_takes_over(&node, flag.clone()));
         let (status, reply) = node.cancel().await;
         assert!(flag.load(Ordering::SeqCst));
-        let refused = result("refused", "captured turn runs another dispatch");
+        let refused = result("refused", "row changed under fence");
         assert_eq!(
             termination(status, &reply),
             (StatusCode::CONFLICT, refused),
@@ -179,7 +165,7 @@ fn e07_initial_execution_identity_is_immutable_pg() {
 
         // The production order: A's turn ends, A retires, B launches fresh and runs a turn.
         node = rebind(node, &rig, None).await;
-        node.start(51, "turn-a", None).await;
+        node.start(51, "turn-a").await;
         let untouched = node.effects(&rig).await;
         let (flag, launched) = (ran(), Arc::new(Mutex::new(None)));
         probe_before_selection(successor_launched(&node, flag.clone(), launched.clone()));
@@ -207,7 +193,8 @@ fn e07_initial_execution_identity_is_immutable_pg() {
 // the row is refused before any close, with no retry and the running turn kept.
 #[test]
 fn e08_initial_execution_identity_is_immutable_pg() {
-    let Some((rig, runtime)) = rig("e08_initial_execution_identity_is_immutable_pg") else {
+    let name = "e08_initial_execution_identity_is_immutable_pg";
+    let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -218,11 +205,11 @@ fn e08_initial_execution_identity_is_immutable_pg() {
             for (edit, nonce, root) in EDITS {
                 node = Node::again_e08(node, &rig).await;
                 node.sql(undispatched, dispatch).await;
-                node.start(51, "turn-a", dispatch).await;
+                node.start(51, "turn-a").await;
                 let untouched = node.killed(&rig).await;
                 let flag = ran();
                 probe_before_selection(rewrite(&node, edit, flag.clone()));
-                let (status, reply) = node.kill(true).await;
+                let (status, reply) = node.kill().await;
                 assert!(flag.load(Ordering::SeqCst));
                 let refused = (StatusCode::CONFLICT, result("refused", IDENTITY));
                 let answered = (status, reply["termination"].clone());
@@ -243,7 +230,7 @@ fn e08_initial_execution_identity_is_immutable_pg() {
             owner,
         )
         .await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        node.start(51, "turn-a").await;
         let untouched = node.killed(&rig).await;
         let flag = ran();
         probe_before_selection(rewrite(&node, NONCE_SWAP, flag.clone()));
@@ -262,13 +249,13 @@ fn e08_initial_execution_identity_is_immutable_pg() {
         // No dispatch selected is an expectation too: a dispatched successor turn is refused.
         node = Node::again_e08(node, &rig).await;
         node.sql(undispatched, None).await;
-        node.start(51, "turn-a", None).await;
+        node.start(51, "turn-a").await;
         let untouched = node.killed(&rig).await;
         let flag = ran();
         probe_before_selection(successor_takes_over(&node, flag.clone()));
-        let (status, reply) = node.kill(true).await;
+        let (status, reply) = node.kill().await;
         assert!(flag.load(Ordering::SeqCst));
-        let refused = result("refused", "captured turn runs another dispatch");
+        let refused = result("refused", "row changed under fence");
         let answered = (status, reply["termination"].clone());
         assert_eq!(answered, (StatusCode::CONFLICT, refused), "{reply}");
         let session = kept("turn_active", Some(SUCCESSOR));
@@ -280,6 +267,63 @@ fn e08_initial_execution_identity_is_immutable_pg() {
             }
         );
         runs(&node, "turn-b").await;
+        node.finish().await;
+    });
+}
+
+#[test]
+fn agy_http_forced_cancel_retires_only_selected_execution_pg() {
+    agy_http_force(
+        "agy_http_forced_cancel_retires_only_selected_execution_pg",
+        false,
+    );
+}
+
+#[test]
+fn agy_http_force_kill_retires_only_selected_execution_pg() {
+    agy_http_force(
+        "agy_http_force_kill_retires_only_selected_execution_pg",
+        true,
+    );
+}
+
+fn agy_http_force(name: &str, kill: bool) {
+    let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
+        return;
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    runtime.block_on(async {
+        let node = Node::bind_for(
+            &rig,
+            Some(herdr::HostedState::Bound),
+            None,
+            &ProviderKind::Antigravity,
+        ).await;
+        node.sql("UPDATE sessions SET claude_session_id = $2 WHERE session_key = $1", Some("agy-selector")).await;
+        let before = node.killed(&rig).await;
+        let original_root = recorded_root(&node, herdr::EXECUTION).await;
+        let flag = ran();
+        probe_before_selection(rewrite(&node, OWNER_MOVE, flag.clone()));
+        let (status, reply) = if kill { node.kill().await } else { node.cancel().await };
+        let answered = if kill {
+            (status, reply["termination"].clone())
+        } else {
+            termination(status, &reply)
+        };
+        assert_eq!(answered, (StatusCode::CONFLICT, result("refused", IDENTITY)), "{reply}");
+        assert!(flag.load(Ordering::SeqCst));
+        assert_eq!(node.killed(&rig).await, before);
+        assert_eq!(recorded_root(&node, herdr::EXECUTION).await, MOVED_ROOT);
+        node.sql("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,runtime_root}', to_jsonb($2::text)), '{source_ref,runtime_root}', to_jsonb($2::text)) WHERE session_key = $1", Some(&original_root)).await;
+        let (status, reply) = if kill { node.kill().await } else { node.cancel().await };
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["lifecycle_path"], "herdr-terminate", "{reply}");
+        assert_eq!(reply["tmux_killed"], false, "{reply}");
+        let after = node.killed(&rig).await;
+        assert_eq!(after.closes(), before.closes() + 1);
+        assert_eq!(after.row, Some((herdr::HostedState::Retired, herdr::EXECUTION.into())));
+        assert_eq!(after.session.0, "disconnected");
+        assert_eq!(after.session.2.as_deref(), kill.then_some("agy-selector"));
         node.finish().await;
     });
 }
@@ -303,7 +347,7 @@ async fn observed(pool: &sqlx::PgPool, key: &str) -> (HostedObservation, HostedE
     let HostedRecord::Known(record) = observed.record.clone() else {
         panic!("{observed:?}");
     };
-    (observed, record)
+    (observed, *record)
 }
 
 /// A probe in which A's turn ends, its execution retires, B launches fresh on the row through the
@@ -355,7 +399,13 @@ async fn launch_successor(pool: &sqlx::PgPool, a: &HostedExecution) -> String {
         socket_addr: location.socket_addr.clone(),
         herdr_session: location.named_session.clone(),
     };
-    launch_fresh(pool, endpoint, a.owner.clone(), Arc::new(Successor)).await
+    launch_fresh(
+        pool,
+        endpoint,
+        a.owner.clone(),
+        Arc::new(Successor(Default::default())),
+    )
+    .await
 }
 
 /// A fresh production launch of `owner`'s row on `endpoint` through `host`; its nonce.
@@ -372,7 +422,7 @@ async fn launch_fresh(
         let config = crate::services::claude_tui::session::ClaudeTuiLaunchConfig {
             tmux_session_name: prepared.context.tmux_session.clone(),
             working_dir: cwd.clone(),
-            claude_bin: crate::services::claude_command::ClaudeBinary::from_tmux_wrapper_argv(
+            claude_bin: crate::services::claude_command::ClaudeBinary::from_fixture_path(
                 "/usr/local/bin/claude",
             ),
             agentdesk_exe: std::path::PathBuf::from("/usr/local/bin/agentdesk"),
@@ -389,6 +439,7 @@ async fn launch_fresh(
         })
     };
     let launch = HerdrLaunch {
+        child: None,
         endpoint: Some(endpoint),
         owner,
         channel_id: Some(CHANNEL),
@@ -396,7 +447,6 @@ async fn launch_fresh(
         resume: false,
         provider_root: None,
         resume_start: None,
-        takeover_ended: crate::services::discord::HERDR_OWNER_PORT.takeover_ended,
     };
     let outcome = launch_herdr_session(pool, launch, prepare, host).await;
     let Ok(HerdrLaunchOutcome::Launched {
@@ -411,20 +461,28 @@ async fn launch_fresh(
 }
 
 /// B's launch host: resume-on-restore off, one created pane and its evidence.
-struct Successor;
+struct Successor(crate::services::herdr_launch::policy::fixture::Grants);
 
 impl HerdrLaunchHost for Successor {
-    fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        crate::config::session_hosts::EndpointMode::LegacyDedicated
+    fn create_permit<'a>(
+        &'a self,
+        endpoint: &'a HerdrLaunchEndpoint,
+    ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+        crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
+    }
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        Ok(crate::services::herdr_launch::policy::fixture::witness(
+            endpoint, 1,
+        ))
+    }
+    fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+        &self.0
     }
 
-    fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
-        RestoreResume::Off {
-            witness: ServerWitness::for_test(1),
-        }
-    }
-
-    fn create(&self, _: &HerdrCreateRequest) -> HerdrCreateOutcome {
+    fn create_user_default(
+        &self,
+        _: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
+    ) -> HerdrCreateOutcome {
         HerdrCreateOutcome::Created {
             pane_id: herdr::LAUNCHED_PANE.into(),
         }

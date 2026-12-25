@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host::{TmuxSourceAuthority, try_with_tmux_source_authority};
 
 impl TuiPromptDedupeState {
     pub(super) fn record_recent_observed_prompt(
@@ -18,15 +19,6 @@ impl TuiPromptDedupeState {
 
     pub(super) fn purge_expired(&mut self) {
         let now = Instant::now();
-        self.pending_by_tmux.retain(|_, queue| {
-            while queue
-                .front()
-                .is_some_and(|entry| now.duration_since(entry.recorded_at) > PENDING_PROMPT_TTL)
-            {
-                queue.pop_front();
-            }
-            !queue.is_empty()
-        });
         self.recent_observed_by_tmux.retain(|_, queue| {
             while queue
                 .front()
@@ -42,24 +34,10 @@ impl TuiPromptDedupeState {
         let expired = self.runtime_by_tmux.iter().filter(|(_, entry)| now.duration_since(entry.recorded_at) > SESSION_MAPPING_TTL).map(|(tmux, _)| tmux.clone()).collect::<Vec<_>>();
         for tmux in expired {
             #[rustfmt::skip]
-            let _ = crate::services::tmux_common::try_with_tmux_source_authority(&tmux, |authority| { authority.invalidate(); self.runtime_by_tmux.remove(&tmux) });
+            let _ = try_with_tmux_source_authority(&tmux, |authority| { authority.invalidate(); self.runtime_by_tmux.remove(&tmux) });
         }
-        // #3885 follow-up: anchors live `PROMPT_ANCHOR_SUBMIT_TTL` (4h) so a long
-        // streaming turn's anchor is not purged mid-stream (see the constant). The
-        // relayed-entry ledger below intentionally keeps the 30min
-        // `PROMPT_ANCHOR_TTL`.
-        self.prompt_anchor_by_tmux
-            .retain(|_, entry| now.duration_since(entry.recorded_at) <= PROMPT_ANCHOR_SUBMIT_TTL);
         self.native_turn_by_tmux
             .retain(|_, entry| now.duration_since(entry.recorded_at) <= PROMPT_ANCHOR_SUBMIT_TTL);
-        self.ssh_direct_observation_by_tmux
-            .retain(|_, entry| now.duration_since(entry.recorded_at) <= SSH_DIRECT_OBSERVATION_TTL);
-        self.external_input_relay_lease_by_tmux.retain(|_, entry| {
-            now.duration_since(entry.recorded_at) <= EXTERNAL_INPUT_RELAY_LEASE_TTL
-        });
-        self.deferred_anchor_completion_by_tmux.retain(|_, entry| {
-            now.duration_since(entry.recorded_at) <= DEFERRED_ANCHOR_COMPLETION_TTL
-        });
         // #3540: relayed-entry-id ledger — purge ids older than PROMPT_ANCHOR_TTL
         // (30min), long enough to span a watermark-reset / jsonl-rotation +
         // self-loop window while bounding memory growth.
@@ -73,22 +51,11 @@ impl TuiPromptDedupeState {
             !queue.is_empty()
         });
         self.purge_expired_injected_steers(now);
-        self.expire_handoffs(now);
-        // Prompt ids wait for the scanner, which reaches a row only after the turn
-        // ends; 4h is the observation-delay budget, not a guaranteed turn bound.
-        self.relayed_prompt_ids_by_tmux.retain(|_, queue| {
-            while queue.front().is_some_and(|entry| {
-                now.duration_since(entry.recorded_at) > PROMPT_ANCHOR_SUBMIT_TTL
-            }) {
-                queue.pop_front();
-            }
-            !queue.is_empty()
-        });
     }
 
     pub(super) fn purge_expired_runtime_binding_under_authority(
         &mut self,
-        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+        authority: &TmuxSourceAuthority<'_>,
     ) {
         let tmux_session_name = authority.session();
         if self
@@ -111,18 +78,6 @@ impl TuiPromptDedupeState {
             .retain(|_, entry| entry.value != tmux_session_name);
         before != self.tmux_by_provider_session.len()
     }
-}
-
-/// Whether a live response-anchor slot of `provider` names this exact channel message.
-pub fn prompt_anchor_names(provider: &str, channel_id: u64, message_id: u64) -> bool {
-    let provider = normalize_provider(provider);
-    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.prompt_anchor_by_tmux.iter().any(|(key, entry)| {
-        key.provider == provider
-            && entry.value.channel_id == channel_id
-            && entry.value.message_id == message_id
-            && entry.recorded_at.elapsed() <= PROMPT_ANCHOR_SUBMIT_TTL
-    })
 }
 
 #[cfg(test)]

@@ -2,12 +2,12 @@ name: CI PR
 on:
   # PR-only: drafts defer runners; the always() judge rejects drafts and cancelled needs.
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
 concurrency:
   # A PR number is unique inside the base repository, unlike `head_ref`: two
   # forks can use the same source branch name and must never cancel each other.
   # Manual dispatch has no PR payload, so isolate it by the selected ref.
-  group: ci-pr-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-pr-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'ci-retest' && format('-ignore-{0}', github.run_id) || '' }}
   # A newer push makes every result from the older SHA stale, so release its
   # hosted runners immediately. The required-context judge remains
   # fail-closed: cancellation may leave failed/cancelled contexts on the OLD
@@ -20,18 +20,21 @@ env:
   CARGO_TERM_COLOR: always
   RUSTC_WRAPPER: sccache
   SCCACHE_CACHE_SIZE: 10G
-  SCCACHE_GHA_ENABLED: "true"
   SCCACHE_IDLE_TIMEOUT: "0"
   # Pull requests may restore default-branch sccache entries but never write
   # branch-local shards into the repository-wide 10GB cache budget.
   SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}
   POSTGRES_SERVICE_IMAGE: ${{ vars.AGENTDESK_POSTGRES_SERVICE_IMAGE }}
 
+permissions:
+  contents: read
+
 jobs:
   changes:
     name: Changed paths
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       actions: read
       contents: read
@@ -56,14 +59,15 @@ jobs:
       # (`lint`, whose clippy compiles the `relay_state_contract_refs` blocks)
       # even for doc-only contract changes (#4268).
       relay_contract: ${{ steps.filter.outputs.relay_contract }}
+      relay_authority_mutations: ${{ ((steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true' && steps.comment_only.outputs.rust_tests_skip == 'true') || (steps.filter.outputs.relay_authority_mutation_sources == 'false' && steps.mutation_wiring.outputs.wiring_changed == 'false')) && 'false' || 'true' }}
       landing_platform_deferred: ${{ steps.landing_platform.outputs.deferred }}
       # True when a Rust-compile change touches a source surface that needs
       # native Windows verification. Most relay-only PRs leave this false, but
-      # the cross-platform inflight lock primitive is an explicit exception.
+      # the cross-platform record lock primitive is an explicit exception.
       # The judge permits unrelated-path skips and rejects unexpected skips.
       cross_os_rust: ${{ (steps.landing_platform.outputs.deferred == 'true' || (steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true')) && 'false' || steps.filter.outputs.cross_os_rust }}
       win32_build_token: ${{ steps.landing_platform.outputs.deferred == 'true' && 'false' || steps.filter.outputs.win32_build_token }}
-      script_check_files: ${{ steps.filter.outputs.script_check_files_files }}
+      script_check_files: ${{ fromJSON(steps.filter.outputs.script_check_files_count || '0') > 500 && '[]' || steps.filter.outputs.script_check_files_files }}
     steps:
       - name: Defer platform checks for same-repository landing batches
         id: landing_platform
@@ -76,40 +80,63 @@ jobs:
             deferred=true
           fi
           printf 'deferred=%s\n' "$deferred" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          persist-credentials: false
+          fetch-depth: 2
+          filter: blob:none
       - name: Detect changed areas
         id: filter
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           list-files: json
           filters: |
             script_check_files: ['*', '*/**']
             dashboard:
               - '.nvmrc'
+              - 'defaults.json'
               - 'dashboard/**'
+              - '.github/workflows/**'
+              - 'scripts/ci-script-checks.sh'
+              - 'scripts/ci/checks.d/**'
+              - 'scripts/ci/script_check_inputs.py'
+              - 'scripts/ci/script_check_gate.py'
+              - 'scripts/ci/script_check_timing.sh'
+              - 'scripts/ci/generated_artifact_report.py'
+              - 'tests/test_script_check_inputs.py'
               - 'scripts/check-dashboard-install-state.mjs'
               - 'scripts/check-dashboard-toolchain.sh'
               - 'scripts/install-dashboard-dependencies.sh'
               - 'scripts/verify-dashboard.sh'
+              - 'src/server/routes/agent_input_tests.rs'
+              - 'scripts/check_dashboard_parser_ratchet.py'
+              - 'tests/test_dashboard_parser_ratchet.py'
+              - 'src/server/routes/health_api.rs'
+              - 'src/server/routes/health_api/**'
+              - 'src/services/discord/health/snapshot.rs'
+              - 'src/services/discord/health/provider_probe.rs'
+              - 'scripts/rust_lex.py'
+              - 'src/server/routes/agents_crud.rs'
+              - 'src/server/routes/agents_crud/**'
+              - 'src/server/routes/dispatched_sessions.rs'
+              - 'src/services/dispatched_sessions/**'
+              - 'src/services/agent_identity.rs'
+              - 'src/services/cluster/session_routing.rs'
+              - 'src/server/routes/campaigns.rs'
+              - 'src/server/routes/campaigns/**'
+              - 'src/db/campaigns.rs'
+              - 'src/db/campaigns/**'
             high_risk_recovery:
               - '.github/workflows/**'
               # #5147: the self-watchdog's kill-time forensics and the `[profile.release]` guard
               # against `strip = true` live in this lane, so their sources are listed beside the tests.
               # dorny/paths-filter@v3 ORs one picomatch matcher per pattern, so a leading `!` is just
               # another positive matcher; nothing here subtracts and this list is the whole rule, a
-              # deliberate superset. `migrations/**`, `policies/**` and `Cargo.toml` (read by
-              # `hang_forensics.rs` through `include_str!`) are real inputs of these tests.
               # `tests/test_high_risk_recovery_path_filter.py` pins the result and rejects any `!`.
               - 'Cargo.toml'
               - 'migrations/**'
-              - 'policies/**'
               - 'scripts/ci/postgres-service.sh'
               - 'src/db/**'
-              - 'src/dispatch/**'
-              - 'src/engine/**'
-              - 'src/services/codex_tmux_wrapper.rs'
               - 'src/services/gemini.rs'
               # Provider launch trees and session-host boundaries used by recovery.
               - 'src/services/claude.rs'
@@ -122,26 +149,16 @@ jobs:
               - 'src/services/provider/**'
               - 'src/services/process.rs'
               - 'src/services/process/**'
-              - 'src/services/stream_json_cli/**'
-              - 'src/high_risk_recovery.rs'
-              - 'src/kanban/**'
-              - 'src/reconcile.rs'
+              - 'src/services/agy_acp/**'
               - 'src/server/routes/auto_queue.rs'
               - 'src/server/routes/dispatched_sessions.rs'
               - 'src/server/routes/dispatches/**'
               - 'src/server/outbox_actionable_delivery.rs'
               - 'src/server/outbox_worker.rs'
               - 'src/server/outbox_worker/**'
-              - 'src/server/routes/message_outbox.rs'
-              - 'src/server/routes/scheduled_messages.rs'
-              - 'src/server/routes/scheduled_messages/**'
               - 'src/server/worker_registry.rs'
               - 'src/server/mod.rs'
               - 'src/server/policy_tick_logging.rs'
-              - 'src/services/auto_queue.rs'
-              - 'src/services/auto_queue/**'
-              - 'src/services/scheduled_messages.rs'
-              - 'src/services/scheduled_messages/**'
               - 'src/services/discord/outbound/source_registry.rs'
               - 'src/services/discord/**'
               - 'src/services/tui_prompt_dedupe/**'
@@ -156,20 +173,10 @@ jobs:
               - 'src/services/health_diagnostics.rs'
               - 'src/services/message_outbox.rs'
               - 'src/services/message_outbox/**'
-              # #5232 R3: part of the deliberate superset rather than a test target of their own.
-              - 'src/services/message_outbox_recovery.rs'
-              - 'src/services/message_outbox_recovery_support.rs'
-              - 'src/services/message_outbox_recovery_tests.rs'
               - 'src/services/platform/tmux.rs'
               - 'src/services/tmux_common.rs'
-              # #5232 R2: 1-hop imports this list missed -- `src/pipeline.rs`
-              # reads the tracked `policies/**`, `Config::default` is in
-              # `src/config.rs` (`include_str!`s `defaults.json`), and
-              # `platform::git_head_commit` re-exports `src/services/git/**`.
               - 'defaults.json'
               - 'src/config.rs'
-              - 'src/pipeline.rs'
-              - 'src/services/dispatches/**'
               - 'src/services/git/**'
               - 'src/services/observability/**'
               - 'Cargo.lock'
@@ -177,16 +184,18 @@ jobs:
               # #5232 R3: 1-hop imports that `services::hang_forensics::tests` and
               # `services::health_diagnostics::tests` reach from their production path.
               - 'src/config_live_reload.rs'
-              - 'src/services/dispatch_gate.rs'
+              - 'src/services/provider_usage/**'
               - 'src/services/platform/mod.rs'
               - 'src/services/session_activity.rs'
             rust_or_policy:
+              - 'docs/statecharts/input-single-path/PersonOriginQueue.trace.json'
+              - 'dashboard/src/api/generated/**'
               - 'src/**'
               - 'crates/**'
               - 'tests/**'
+              - 'native/**'
               - 'migrations/**'
               - 'justfile'
-              - 'policies/**'
               - 'scripts/**'
               - '.github/workflows/**'
               - '.github/actions/**'
@@ -218,14 +227,12 @@ jobs:
               - 'docs/relay-state-contract.md'
               - 'scripts/check_contract_symbol_refs.py'
               - 'tests/test_contract_symbol_refs.py'
-              - 'src/services/discord/inflight/store.rs'
-              - 'src/services/discord/turn_bridge/terminal_delivery.rs'
-              - 'src/services/discord/tmux_watcher/liveness.rs'
-              - 'src/services/discord/router/message_handler/watchdog.rs'
+              - 'src/services/discord/turn_finalizer.rs'
               - 'src/services/discord/mailbox_finish.rs'
-              - 'src/services/discord/session_relay_sink.rs'
-              - 'src/services/discord/formatting.rs'
-              - 'src/services/discord/outbound/delivery_record.rs'
+              - 'src/services/discord/recovery_known_ids.rs'
+              - 'src/services/discord/receipt_settle.rs'
+              - 'src/services/discord/health/relay_state/lease.rs'
+              - 'src/services/discord/outbound/o_writer_io.rs'
             # rust_compile is a narrower subset of rust_or_policy: only paths
             # whose change can plausibly alter Rust binary output (and therefore
             # require cross-OS verification on macOS/Windows). Pure JS policy,
@@ -238,9 +245,11 @@ jobs:
             # new `include_str!`/`include_bytes!`/`sqlx::migrate!`/`build.rs`
             # tracked paths.
             rust_compile:
+              - 'docs/statecharts/input-single-path/PersonOriginQueue.trace.json'
               - 'src/**'
               - 'crates/**'
               - 'tests/**'
+              - 'native/**'
               - 'migrations/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -276,20 +285,14 @@ jobs:
               - 'src/compat/**'
               - 'src/config/**'
               - 'src/domain/file_sync.rs'
-              - 'src/domain/intake_consent.rs'
               - 'src/domain/retry_wait.rs'
-              # domain/mod.rs re-exports the unix-only adk-base intake_consent behind cfg(unix).
               - 'src/domain/mod.rs'
               - 'src/db/**'
-              - 'src/dispatch/**'
-              - 'src/engine/**'
               - 'src/github/**'
-              - 'src/kanban/**'
               - 'src/krx_config_tests/**'
               - 'src/launch/**'
               - 'src/runtime_layout/**'
               - 'src/server/**'
-              - 'src/supervisor/**'
               - 'src/ui/**'
               - 'src/utils/**'
               - 'src/services/*'
@@ -298,20 +301,18 @@ jobs:
               - 'src/services/agy_acp/**'
               - 'src/services/analytics/**'
               - 'src/services/api_friction/**'
-              - 'src/services/auto_queue/**'
               # The campaign phase runner signals its process group behind cfg(unix) with a Windows fallback.
-              - 'src/services/campaign_execution/**'
               - 'src/services/claude/**'
               - 'src/services/claude_e/**'
               - 'src/services/claude_tui/**'
               - 'src/services/cluster/**'
               - 'src/services/codex_tui/**'
               - 'src/services/codex/**'
-              - 'src/services/dispatch_gate/auth_profiles.rs'
+              - 'src/services/provider_usage/**'
               - 'src/services/dispatched_sessions/**'
-              - 'src/services/dispatches/**'
+              - 'src/services/reminders/**'
               - 'src/services/krx_config_tests/**'
-              - 'src/services/legacy_body_census/**'
+              - 'src/services/mcp_config/antigravity*.rs'
               # queue/ and the cancel lookup wire the forced Herdr cancel behind cfg(unix).
               - 'src/services/queue/**'
               - 'src/services/session_forwarding/acp_cancel.rs'
@@ -321,12 +322,13 @@ jobs:
               - 'src/services/replay_evidence/root_issuer.rs'
               - 'src/services/session_host/**'
               - 'src/services/session_resume/background.rs'
-              - 'src/services/session_resume/host_rebind_tests.rs'
-              - 'src/services/stale_turn_reconciler/root_lookup_tests.rs'
+              - 'src/services/session_selector_validity/transcript.rs'
+              - 'src/services/session_resume/catalog/tests.rs'
               # The Herdr close owner is unix-gated production code.
               - 'src/services/termination_audit/**'
               - 'src/services/tmux_common/runtime_hint_fence.rs'
               - 'src/services/tmux_common/session_markers.rs'
+              - 'src/services/turn_summary_line/quota/antigravity.rs'
               - 'src/services/turn_summary_line/quota_tests.rs'
               # DERIVED BLOCK (#5832) -- do not hand-edit. cross_os_rust does
               # not select 'src/services/discord/**' wholesale, so every file in
@@ -339,121 +341,81 @@ jobs:
               # stops matching. Unix-only trees (tmux.rs and its tmux_watcher/
               # watchers subtrees) are deliberately absent -- Windows never
               # compiles them, so they cannot break the lane. This block also
-              # covers the inflight std::fs::File advisory-lock owners and the
+              # covers the runtime_store advisory-lock owners and the
               # restart-v2 per-platform fs backend, listed by hand until now.
               - 'src/services/discord/admin_host_guard.rs'
+              - 'src/services/discord/agent_handoff/**'
               - 'src/services/discord/agentdesk_config.rs'
-              - 'src/services/discord/announce_audit.rs'
               - 'src/services/discord/bot_runtime.rs'
-              - 'src/services/discord/busy_followup_retry_store/**'
+              - 'src/services/discord/catch_up.rs'
               - 'src/services/discord/catch_up/**'
-              - 'src/services/discord/codex_absence.rs'
-              - 'src/services/discord/codex_absence/**'
+              - 'src/services/discord/chat_cards/**'
               - 'src/services/discord/commands/**'
+              - 'src/services/discord/decisions/**'
               - 'src/services/discord/delegation_card.rs'
-              - 'src/services/discord/delivery_lease_cell.rs'
-              - 'src/services/discord/destructive_cancel_gate.rs'
               - 'src/services/discord/dl_herdr_terminate_test_host.rs'
               - 'src/services/discord/dl_misc_test_host.rs'
               - 'src/services/discord/dl_recovery_engine_test_host.rs'
-              - 'src/services/discord/dl_tmux_watcher_test_host.rs'
               - 'src/services/discord/dl_turn_bridge_test_host.rs'
-              - 'src/services/discord/dl_turn_finalizer_test_host.rs'
               - 'src/services/discord/dl_turn_presence_test_host.rs'
-              - 'src/services/discord/formatting/**'
-              - 'src/services/discord/gateway/**'
               - 'src/services/discord/health.rs'
               - 'src/services/discord/health/**'
-              - 'src/services/discord/host_defer_gate.rs'
               - 'src/services/discord/host_key_derivation/**'
               - 'src/services/discord/host_liveness.rs'
               - 'src/services/discord/host_teardown_fixture_test_host.rs'
               - 'src/services/discord/host_teardown_gate/**'
-              - 'src/services/discord/idle_relay_drift.rs'
-              - 'src/services/discord/inflight.rs'
-              - 'src/services/discord/inflight/**'
               - 'src/services/discord/inject_disposition_test_support.rs'
               - 'src/services/discord/inject_disposition_tests.rs'
-              - 'src/services/discord/jsonl_watcher.rs'
               - 'src/services/discord/krx_claude_tests.rs'
               - 'src/services/discord/krx_config_tests.rs'
-              - 'src/services/discord/krx_config_tests/**'
               - 'src/services/discord/krx_session_host_test_host.rs'
               - 'src/services/discord/krx_tui_o_test_host.rs'
-              - 'src/services/discord/live_bridge.rs'
-              - 'src/services/discord/mailbox_ops.rs'
               - 'src/services/discord/mailbox_probe.rs'
-              - 'src/services/discord/mcp_credential_watcher.rs'
               - 'src/services/discord/mod.rs'
               - 'src/services/discord/model_catalog/**'
               - 'src/services/discord/model_picker_interaction.rs'
               - 'src/services/discord/monitoring_status_inline_tests.rs'
-              - 'src/services/discord/org_writer.rs'
               - 'src/services/discord/outbound/**'
-              - 'src/services/discord/placeholder_live_events/**'
-              - 'src/services/discord/placeholder_sweeper/**'
+              - 'src/services/discord/pg_wakeup.rs'
               - 'src/services/discord/previous_provider_session.rs'
               - 'src/services/discord/queue_dispatch.rs'
               - 'src/services/discord/queue_dispatch/**'
               - 'src/services/discord/queue_io.rs'
               - 'src/services/discord/queue_io/**'
               - 'src/services/discord/receipt_settle.rs'
-              - 'src/services/discord/receipt_settle_tests.rs'
               - 'src/services/discord/recovery_engine.rs'
-              - 'src/services/discord/recovery_engine/**'
-              - 'src/services/discord/recovery_paths/**'
-              - 'src/services/discord/relay_coord.rs'
-              - 'src/services/discord/relay_health.rs'
-              - 'src/services/discord/relay_health/**'
-              - 'src/services/discord/relay_recovery.rs'
-              - 'src/services/discord/relay_recovery/**'
-              - 'src/services/discord/relay_recovery_circuit_breaker.rs'
-              - 'src/services/discord/relay_recovery_leaked_row_sweep.rs'
-              - 'src/services/discord/replace_outcome_policy.rs'
-              - 'src/services/discord/replay_policy.rs'
-              - 'src/services/discord/replay_policy/**'
+              - 'src/services/discord/recovery_engine/o_cut_recorder.rs'
               - 'src/services/discord/router/**'
               - 'src/services/discord/router_ports.rs'
               - 'src/services/discord/runtime_bootstrap.rs'
               - 'src/services/discord/runtime_bootstrap/**'
               - 'src/services/discord/runtime_store.rs'
               - 'src/services/discord/runtime_store/**'
+              - 'src/services/discord/safety_refusal.rs'
+              - 'src/services/discord/session_idle_cleanup.rs'
               - 'src/services/discord/session_locator.rs'
               - 'src/services/discord/settings/**'
               - 'src/services/discord/shared_data.rs'
               - 'src/services/discord/shared_data/**'
               - 'src/services/discord/shared_state.rs'
+              - 'src/services/discord/shared_state/**'
               - 'src/services/discord/sidecar_interaction.rs'
-              - 'src/services/discord/stall_recovery.rs'
-              - 'src/services/discord/startup_reclaim.rs'
-              - 'src/services/discord/status_panel_orphan_store_tests.rs'
-              - 'src/services/discord/status_panel_singleton_store.rs'
+              - 'src/services/discord/skills_scan.rs'
               - 'src/services/discord/task_notification_delivery/**'
-              - 'src/services/discord/task_supervisor.rs'
-              - 'src/services/discord/terminal_delivery_custody/**'
               - 'src/services/discord/test_fixtures.rs'
-              - 'src/services/discord/tmux_watcher_registry.rs'
-              - 'src/services/discord/tmux_watcher_registry/**'
-              - 'src/services/discord/tmux_watcher_registry_restore_tests.rs'
-              - 'src/services/discord/tui_direct_abort_marker/**'
-              - 'src/services/discord/tui_direct_pending_start/**'
+              - 'src/services/discord/thread_api.rs'
+              - 'src/services/discord/turn_retirement.rs'
               - 'src/services/discord/tui_prompt_relay.rs'
-              - 'src/services/discord/tui_prompt_relay/bridge_completion.rs'
-              - 'src/services/discord/tui_prompt_relay/headless.rs'
-              - 'src/services/discord/tui_prompt_relay/relay_ownership.rs'
               - 'src/services/discord/tui_prompt_relay/session_rotation_settle.rs'
-              - 'src/services/discord/tui_prompt_relay/synthetic_orphan_reclaim.rs'
-              - 'src/services/discord/tui_prompt_relay/synthetic_start.rs'
-              - 'src/services/discord/tui_prompt_relay/synthetic_start/**'
               - 'src/services/discord/tui_prompt_relay/tests.rs'
-              - 'src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs'
-              - 'src/services/discord/turn_bridge/**'
-              - 'src/services/discord/turn_end_summary.rs'
-              - 'src/services/discord/turn_end_summary_tests.rs'
               - 'src/services/discord/turn_finalizer.rs'
-              - 'src/services/discord/turn_finalizer/**'
-              - 'src/services/discord/turn_lease.rs'
-              - 'src/services/discord/turn_lease_tests.rs'
+              - 'src/services/discord/turn_finalizer/channel_lanes.rs'
+              - 'src/services/discord/turn_finalizer/episode.rs'
+              - 'src/services/discord/turn_finalizer/execution_context.rs'
+              - 'src/services/discord/turn_finalizer/finalize.rs'
+              - 'src/services/discord/turn_finalizer/terminal_handler.rs'
+              - 'src/services/discord/turn_finalizer/test_support.rs'
+              - 'src/services/discord/turn_finalizer/transcript_lines/**'
               - 'src/services/discord/turn_presence/activity.rs'
               - 'src/services/discord/turn_presence/activity/claude_activity.rs'
               - 'src/services/discord/turn_presence/activity/effort_restart.rs'
@@ -463,7 +425,7 @@ jobs:
               - 'src/services/discord/turn_presence/supervisor_fixture_test_support.rs'
               - 'src/services/discord/turn_presence/supervisor_injected_tests.rs'
               - 'src/services/discord/turn_presence/supervisor_tests.rs'
-              - 'src/services/discord/turn_presence/unknown_notice.rs'
+              - 'src/services/discord/turn_stop/**'
               - 'src/services/discord/turn_view_reconciler.rs'
               - 'src/services/discord/turn_view_reconciler/**'
               - 'src/services/discord/zombie_foreground_release.rs'
@@ -471,7 +433,6 @@ jobs:
               # Cover Windows-compiled cfg consumers outside the relay tree;
               # the source-wide derivation test rejects newly uncovered owners.
               - 'src/services/herdr_launch/**'
-              - 'src/services/kakao/**'
               - 'src/services/maintenance/**'
               - 'src/services/memory/**'
               - 'src/services/observability/**'
@@ -482,11 +443,8 @@ jobs:
               - 'src/services/provider_cli/**'
               - 'src/services/review_decision/**'
               - 'src/services/routines/**'
-              - 'src/services/scheduled_messages/owner_input.rs'
-              - 'src/services/scheduled_messages/owner_input_tests.rs'
               - 'src/services/session_backend/**'
               - 'src/services/slo/**'
-              - 'src/services/stream_json_cli/**'
               - 'src/services/tui_input/**'
               - 'src/services/tui_o/**'
               - 'src/services/tui_prompt_dedupe/**'
@@ -505,6 +463,24 @@ jobs:
               - 'defaults.json'
               - 'routines/**'
             win32_build_token: ['scripts/build_token.py', 'scripts/build_token_win32.py', 'tests/test_build_token_win32_5663.py', '.github/workflows/ci-pr.yml']
+            relay_authority_mutation_sources:
+              - 'src/services/discord/health/relay_state/lease.rs'
+              - 'src/services/tui_o/writer/deliver/prepared.rs'
+              - 'src/services/tui_o/writer/actor_tests.rs'
+              - 'src/services/tui_o/writer/mod.rs'
+              - 'src/services/discord/turn_finalizer.rs'
+              - 'src/services/discord/turn_finalizer/episode.rs'
+              - 'scripts/run_relay_authority_mutations.sh'
+              - 'scripts/relay_mutation_wiring_digest.py'
+      - name: Fetch comparison history
+        id: comparison_history
+        timeout-minutes: 2
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci/pr_comparison_history.py
       - name: Comment-only gate
         id: comment_only
         if: github.event_name == 'pull_request'
@@ -518,6 +494,11 @@ jobs:
         run: |
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyyaml
           python3 scripts/ci/comment_only_gate.py
+      - name: Detect relay-authority mutation wiring
+        id: mutation_wiring
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyyaml || echo "::warning::PyYAML unavailable; the wiring digest reports true"
+          python3 scripts/relay_mutation_wiring_digest.py
       - name: Select sweep and evidence policy
         id: sweep_policy
         shell: bash
@@ -554,10 +535,9 @@ jobs:
         timeout-minutes: 2
         shell: bash
         env:
-          PR_CAP_CI: "1"
           PR_CAP_MODE: ${{ vars.PR_CAP_MODE || 'enforce' }}
           BASH_ENV: /dev/null
-        run: bash scripts/pr_cap_check.sh
+        run: ./scripts/ci-script-checks.sh --check "Production PR cap"
 
   # The required `Dashboard (Node 22)` context is published by dashboard_required_context.
   dashboard:
@@ -565,18 +545,24 @@ jobs:
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: ".nvmrc"
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
 
       - name: dashboard build/test
-        run: ./scripts/verify-dashboard.sh
+        env:
+          TEST_LANE_BASELINE_REF: HEAD^1
+        run: ./scripts/ci-script-checks.sh --check "dashboard build/test"
 
   # Type-check the root and split-crate test harnesses on macOS (#8632).
   check_macos_tests:
@@ -590,15 +576,17 @@ jobs:
       RUSTC_WRAPPER: ""
       SCCACHE_GHA_ENABLED: ""
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.94.1"
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
           cache-bin: false
@@ -621,7 +609,9 @@ jobs:
     # explicitly selected and enforced through the required-context judge.
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     env:
+      SCCACHE_GHA_ENABLED: "true"
       # Cross-OS failures need compiler/test diagnostics, not native debug
       # symbols. Windows spends most of this lane compiling and linking test
       # harnesses; stripping debuginfo preserves every target and test while
@@ -634,15 +624,17 @@ jobs:
         # The macOS workspace compile has its own job with a separate path gate.
         os: [windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Provision Python 3.11 (tomllib owner for rust_test_sources)
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.94.1"
 
@@ -665,7 +657,7 @@ jobs:
       # Rust hit-rate collapse: 99.80% → 0.00% within hours of merges). See
       # docs/ci/sccache-setup.md §4.2.
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
           cache-bin: false
@@ -695,7 +687,9 @@ jobs:
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 95
     env:
+      SCCACHE_GHA_ENABLED: "true"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     strategy:
@@ -703,15 +697,17 @@ jobs:
       matrix:
         os: [windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Provision Python 3.11 (tomllib owner for rust_test_sources)
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.94.1"
 
@@ -729,7 +725,7 @@ jobs:
         uses: ./.github/actions/sccache-or-nothing
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
           cache-bin: false
@@ -738,7 +734,7 @@ jobs:
 
       - name: Install cargo-nextest
         if: runner.os == 'Windows'
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.149
 
@@ -774,9 +770,12 @@ jobs:
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.win32_build_token == 'true' }}
     runs-on: windows-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with: {python-version: "3.11"}
       - shell: pwsh
         run: git cat-file -e "HEAD:scripts/build_token_win32.py" && git cat-file -e "HEAD:tests/test_build_token_win32_5663.py" && python -m unittest -v tests.test_build_token_win32_5663
@@ -790,12 +789,10 @@ jobs:
       full_workers: ${{ steps.plan.outputs.full_workers }}
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}
     runs-on: >-
-      ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
-      (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' ||
-      '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) &&
+      vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["ubuntu-24.04"]') }}
     # Timeout, permissions and checkout depth stay equal to CI Main's rust_build, which hardening compares.
     timeout-minutes: 100
     permissions:
@@ -806,8 +803,9 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 2
       - name: Start runner memory sampler
         continue-on-error: true
@@ -816,7 +814,7 @@ jobs:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh start
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.94.1"
       - name: Check preinstalled cargo-nextest
@@ -829,7 +827,7 @@ jobs:
         run: bash scripts/ci/preinstalled-tool.sh "$TOOL"
       - name: Install cargo-nextest
         if: steps.preinstalled_nextest.outputs.found != 'true'
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.149
       - name: Setup sccache
@@ -837,12 +835,12 @@ jobs:
         uses: ./.github/actions/sccache-or-nothing
       - name: Cache Cargo dependencies
         if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
       - name: Ensure swap for the lib test build
         if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
@@ -871,26 +869,23 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_FULL_SWEEP: ${{ needs.changes.outputs.single_wave }}
           ADK_CI_PR_WORKERS: ${{ vars.ADK_CI_PR_WORKERS }}
-          ADK_CI_WORKER_MODE: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (vars.ADK_CI_WORKER_MODE || 'mixed') || 'hosted' }}
+          ADK_CI_WORKER_MODE: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && (vars.ADK_CI_WORKER_MODE || 'mixed') || 'hosted' }}
           ADK_CI_HOSTED_WORKERS: ${{ vars.ADK_CI_HOSTED_WORKERS }}
           ADK_CI_WSL_WORKERS: ${{ vars.ADK_CI_WSL_WORKERS }}
         run: |
-          set -euo pipefail
-          NEXTEST_DIR="$RUNNER_TEMP/nextest"
+          source scripts/ci/nextest-timing-prefetch.sh "$RUNNER_TEMP"
+          export NEXTEST_DIR="$RUNNER_TEMP/nextest"
           mkdir -p "$NEXTEST_DIR" "$RUNNER_TEMP/nextest-census"
-          python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \
+          nextest_phase archive-list python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \
             --extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list, compare and plan"
           mapfile -t archives < "$NEXTEST_DIR/archive-args"
-          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
-          python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
-            --json-out "$NEXTEST_DIR/compare.json"
-          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings")
-          python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \
+          nextest_timing_join
+          nextest_phase plan python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \
             "${archives[@]}" --workers 12 --sha "$GITHUB_SHA" --scope linux-lib \
             --rust-version 1.94.1 --nextest-version "$(${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}cargo nextest --version | awk 'NR==1 {print $2}')" \
             --target x86_64-unknown-linux-gnu --build-option CARGO_PROFILE_DEV_DEBUG=0 \
             --build-option CARGO_PROFILE_TEST_DEBUG=0 --retry-mode all-once --pr-scope "$GITHUB_OUTPUT" --output "$NEXTEST_DIR/plan" "${timings[@]}"
-          python3 scripts/ci/nextest_ci.py selector-audit --plan "$NEXTEST_DIR/plan/plan.json"
+          nextest_phase selector python3 scripts/ci/nextest_ci.py selector-audit --plan "$NEXTEST_DIR/plan/plan.json"
       - name: End runner memory step
         if: always()
         continue-on-error: true
@@ -898,13 +893,27 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
+      - name: sccache stats
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: if command -v sccache >/dev/null; then sccache --show-stats; fi
       - name: Upload nextest plan
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
           if-no-files-found: error
           compression-level: 0
+          retention-days: 1
+      - name: Upload nextest plan metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nextest-plan-meta
+          path: |
+            ${{ runner.temp }}/nextest/plan/plan.json
+            ${{ runner.temp }}/nextest/universe.json
+          if-no-files-found: error
           retention-days: 1
 
   # Lost tests against the comparison base fail unless scripts/ci/test-removal-justifications.txt names them.
@@ -921,7 +930,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
@@ -940,8 +949,10 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v4
-        with: {fetch-depth: 2}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - name: Start runner memory sampler
         continue-on-error: true
         shell: bash
@@ -949,15 +960,15 @@ jobs:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh start
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with: {toolchain: "1.94.1"}
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with: {tool: cargo-nextest@0.9.149}
       - name: Setup sccache
         uses: ./.github/actions/sccache-or-nothing
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
           cache-bin: false
@@ -967,9 +978,19 @@ jobs:
         uses: ./.github/actions/ensure-swap
         # The comparison fallback compiles the same lib tests, which peak near 16G RAM + 19G swap.
         with: {size-gb: "24"}
-      - name: Download nextest plan
-        uses: actions/download-artifact@v4
-        with: {name: nextest-plan, path: "${{ runner.temp }}/nextest"}
+      - name: Download nextest plan metadata
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: nextest-plan-meta, path: "${{ runner.temp }}/nextest"}
+      - name: Verify compiled Rust test inventory
+        timeout-minutes: 5
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: |
+          NEXTEST_DIR="$RUNNER_TEMP/nextest"
+          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
+          python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
+            --json-out "$NEXTEST_DIR/compare.json"
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
@@ -1005,7 +1026,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
@@ -1017,10 +1038,11 @@ jobs:
     needs: [changes, rust_build]
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}
     runs-on: >-
-      ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' &&
       (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
       matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-24.04"]') }}
     timeout-minutes: 75
+    permissions: {contents: read, actions: read}
     strategy:
       fail-fast: false
       matrix:
@@ -1034,9 +1056,12 @@ jobs:
       AGENTDESK_REQUIRE_PG: "1"
       CI: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
       - name: Download nextest plan
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
@@ -1057,6 +1082,8 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
           ADK_TEST_HERDR_BIN: ${{ steps.setup.outputs.herdr-bin }}
         run: bash scripts/ci/nextest-pr-worker.sh ${{ matrix.worker }} scope
       - name: Stop PostgreSQL service
@@ -1066,7 +1093,7 @@ jobs:
       - name: Upload worker results
         if: always()
         timeout-minutes: 10
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/nextest-result
@@ -1075,16 +1102,14 @@ jobs:
 
   rust_tests:
     name: Rust tests (worker ${{ matrix.worker }})
-    needs: [changes, rust_build, rust_scope]
-    if: >-
-      ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' &&
-      (needs.rust_scope.result == 'success' ||
-      (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}
+    needs: [changes, rust_build]
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}
     runs-on: >-
-      ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' &&
       (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
       matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-24.04"]') }}
     timeout-minutes: 75
+    permissions: {contents: read, actions: read}
     strategy:
       fail-fast: false
       matrix:
@@ -1098,9 +1123,12 @@ jobs:
       AGENTDESK_REQUIRE_PG: "1"
       CI: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
       - name: Download nextest plan
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
@@ -1121,6 +1149,8 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
           ADK_TEST_HERDR_BIN: ${{ steps.setup.outputs.herdr-bin }}
         run: bash scripts/ci/nextest-pr-worker.sh ${{ matrix.worker }}
       - name: Stop PostgreSQL service
@@ -1130,32 +1160,33 @@ jobs:
       - name: Upload worker results
         if: always()
         timeout-minutes: 10
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/nextest-result
           if-no-files-found: warn
           retention-days: 7
 
-  # The audit still requires the full universe, including the exact IDs proved by the first wave.
   test_evidence:
     name: Rust tests evidence
     needs: [changes, rust_build, rust_scope, rust_tests]
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - name: Download nextest plan
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download nextest plan metadata
         id: plan
         if: needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: nextest-plan
+          name: nextest-plan-meta
           path: ${{ runner.temp }}/nextest
       - name: Download worker results
         if: steps.plan.outcome == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: nextest-worker-*
           path: ${{ runner.temp }}/nextest-artifacts
@@ -1165,6 +1196,7 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           SCOPE_RESULT: ${{ needs.rust_scope.result }}
           FULL_RESULT: ${{ needs.rust_tests.result }}
         run: |
@@ -1198,21 +1230,12 @@ jobs:
           python3 scripts/ci/nextest_ci.py pr-scope-unavailable --reason "$reason" --output "$RUNNER_TEMP/scope-observation.json"
       - name: Upload PR scope observation
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nextest-pr-scope-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/scope-observation.json
           if-no-files-found: error
           retention-days: 14
-      - name: Upload census execution evidence
-        if: ${{ steps.audit.outputs.census_evidence_dir != '' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: legacy-body-census-test-evidence-${{ github.run_attempt }}
-          path: ${{ steps.audit.outputs.census_evidence_dir }}
-          if-no-files-found: warn
-          retention-days: 7
       - name: Bind reusable evidence to the checkout
         id: sweep_proof
         if: steps.audit.outcome == 'success' && needs.changes.outputs.sweep_proof == 'true'
@@ -1225,7 +1248,7 @@ jobs:
         if: steps.sweep_proof.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 1
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nextest-reuse-${{ steps.sweep_proof.outputs.tree }}
           path: |
@@ -1240,27 +1263,25 @@ jobs:
   # The one branch-protection check: every context nextest_required.py judges over these needs.
   # always(): a failed or cancelled need fails it; under success() it would skip, and a skip passes.
   required_contexts:
-    name: CI required
+    name: ${{ (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') && 'CI required' || 'CI required (label ignored)' }}
     needs:
       - changes
       - rust_build
       - base_compare
       - rust_tests
-      - test_non_lib
       - test_evidence
       - lint
       - scripts
       - scripts_guards
-      - scripts_census
       - scripts_contracts
-      - scripts_contracts2
-      - scripts_contracts3
+      - scripts_windows
       - dashboard
       - pg15_owner_proof
       - relay_authority_mutations
       - check_fast_cross_os
       - check_fast_cross_os_targets
-    if: ${{ always() }}
+      - fake_e2e
+    if: ${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -1274,7 +1295,9 @@ jobs:
         run: |
           echo "draft PR: CI runs when the PR is marked ready for review"
           exit 1
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Script checks and relay-authority-contract fold this outcome in, so every verdict still prints.
       - name: Verify pinned judge and CI structure
         id: pins
@@ -1290,8 +1313,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py 370f0a8bf6bd5c25c0efe68d0e8b0354c515bb0b6784628f190d679592bd0468
-          pin scripts/check-ci-runner-hardening.sh f15dc9d49c16a3215e53e32342ead1ec44e29547c4f8f02b75b406bd44c970d6
+          pin scripts/ci/nextest_required.py bffa2392abe9ff00531454a0417eb4a89eeaf7ee18b8f0f8a339de647128c9a5
+          pin scripts/check-ci-runner-hardening.sh 63a041f5eb2eae427d0b57f7287746acfc926f777e353cbcf6272a0b0d26a950
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1327,7 +1350,9 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Start runner memory sampler
         continue-on-error: true
@@ -1349,17 +1374,17 @@ jobs:
           esac
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.94.1"
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.149
 
       - name: Download nextest plan
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
@@ -1368,7 +1393,7 @@ jobs:
         uses: ./.github/actions/sccache-or-nothing
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
           cache-bin: false
@@ -1387,7 +1412,7 @@ jobs:
       - name: Upload runner memory checkpoint
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}-before-build
           path: ${{ runner.temp }}/runner-memory-checkpoint
@@ -1420,39 +1445,11 @@ jobs:
           BASH_ENV: /dev/null
         run: >-
           python3 scripts/run_test_lane.py --lane pg --max-summaries 4
-          --expected-ids scripts/ci/pg15_required_ids.txt --
-          env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact --
-          cargo test --lib -- --exact
-          krx_db_tests::run_owner_guard_pg_tests::cancel_rereads_dispatch_claimed_mid_cancel_pg
-          krx_db_tests::run_owner_guard_pg_tests::concurrent_phase_gate_saves_serialize_on_dispatch_row_pg
-          krx_db_tests::run_owner_guard_pg_tests::force_pause_cleanup_waits_for_run_token_pg
-          krx_db_tests::run_owner_guard_pg_tests::legacy_context_only_retry_cannot_escape_cancel_pg
-          krx_db_tests::run_owner_guard_pg_tests::legacy_context_only_retry_waits_on_run_token_not_origin_row_pg
-          krx_db_tests::run_owner_guard_pg_tests::phase_gate_context_create_refused_after_cancel_pg
-          krx_db_tests::run_owner_guard_pg_tests::phase_gate_transfer_foreign_to_target_refused_after_cancel_pg
-          krx_db_tests::run_owner_guard_pg_tests::phase_gate_transfer_target_to_foreign_serializes_with_cancel_pg
-          krx_db_tests::run_owner_guard_pg_tests::rest_revival_refused_for_cancelled_owner_pg
-          krx_db_tests::run_owner_guard_pg_tests::review_recovery_cas_rejects_direct_cancel_pg
-          krx_db_tests::run_owner_guard_pg_tests::review_recovery_refuses_failed_dispatch_of_cancelled_run_pg
-          krx_db_tests::run_owner_guard_pg_tests::review_recovery_waits_for_run_cancel_and_refuses_pg
-          krx_db_tests::run_owner_guard_pg_tests::verdict_rollback_revival_refused_for_cancelled_owner_pg
-          ke_auto_queue_test_host::malformed_context_pg_tests::owner_context_extract_matrix_pg
-          ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_census_failure_rolls_back_pg
-          ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_counts_surviving_associated_dispatch_pg
-          ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_ignores_unrelated_malformed_context_pg
-          ke_auto_queue_test_host::malformed_context_pg_tests::public_end_ignores_unrelated_malformed_context_pg
-
-          python3 scripts/run_test_lane.py --lane pg --max-summaries 4
-          --expected-ids scripts/ci/pg15_required_engine_ids.txt --
-          env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact --
-          cargo test -p adk-engine --lib -- --exact
-          dispatch::dispatch_cancel::pg_observability_tests::cancel_run_lookup_ignores_malformed_legacy_context
-
-          python3 scripts/run_test_lane.py --lane pg --max-summaries 4
           --expected-ids scripts/ci/pg15_required_runtime_ids.txt --
           env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact --
           cargo test -p adk-runtime --lib -- --exact
           db::postgres::tests::postgres_json_extract_0058_up_and_down_preserve_array_path_behavior
+          db::postgres::tests::production_literal_sql_prepares_against_migrated_schema_pg
 
       - name: End runner memory step
         if: always()
@@ -1476,107 +1473,17 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
           if-no-files-found: warn
           retention-days: 7
 
-  test_non_lib:
-    name: Non-lib tests
+  fake_e2e:
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}
-    runs-on: >-
-      ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
-      (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-lint"]' ||
-      '["self-hosted","linux","x64","adk-wsl-lint","gcp"]') || '["ubuntu-24.04"]') }}
-    env:
-      CARGO_BUILD_JOBS: "2"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-      - name: Start runner memory sampler
-        continue-on-error: true
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: bash scripts/ci/runner-memory.sh start
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.94.1"
-      - name: Setup sccache
-        if: runner.environment == 'github-hosted'
-        uses: ./.github/actions/sccache-or-nothing
-      - name: Cache Cargo dependencies
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-targets: false
-          cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Ensure swap for non-lib tests
-        if: runner.environment == 'github-hosted'
-        uses: ./.github/actions/ensure-swap
-      - name: Disable remote compiler cache
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
-
-      # The nextest workers run every lib test; this runs every non-lib test once, unfiltered,
-      # and the ClaudeBinary compile-fail doctests.
-      - name: Begin runner memory step
-        continue-on-error: true
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-          MEMORY_STEP: "Non-lib tests and doctests"
-        run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
-      - name: Non-lib tests and doctests
-        shell: bash
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-        run: |
-          cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres
-          cargo test --doc ClaudeBinary
-
-      - name: End runner memory step
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: bash scripts/ci/runner-memory.sh end
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats || true
-      - name: Summarize runner memory
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: bash scripts/ci/runner-memory.sh finish
-      - name: Upload runner memory
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/upload-artifact@v4
-        with:
-          name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/runner-memory
-          if-no-files-found: warn
-          retention-days: 7
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && needs.changes.outputs.rust_tests == 'true' }}
+    uses: ./.github/workflows/fake-e2e.yml
 
   lint:
     name: Lint runner
@@ -1585,13 +1492,17 @@ jobs:
     # compile is the existence proof for the `relay_state_contract_refs` blocks.
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 27
     env:
       # Limit simultaneous workspace target checks.
       CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          persist-credentials: false
+          fetch-depth: 2
 
       - name: Start runner memory sampler
         continue-on-error: true
@@ -1600,42 +1511,29 @@ jobs:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh start
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.94.1"
           components: clippy, rustfmt
 
       - name: Install just
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: just@1.51.0
 
       - name: Setup sccache
         uses: ./.github/actions/sccache-or-nothing
 
-      # `target/` is intentionally NOT cached — sccache (GHA-backed) handles
-      # compiled rustc output, and caching multi-GB `target/` directories
-      # starves the 10GB GHA cache quota, evicting sccache shards (observed
-      # Rust hit-rate collapse: 99.80% → 0.00% within hours of merges). See
-      # docs/ci/sccache-setup.md §4.2.
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
 
       - name: just fmt-check
         run: just fmt-check
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: ".nvmrc"
-
-      - name: Policy JS unit tests
-        run: npm run test:policies
 
       # Workspace clippy can exhaust hosted-runner memory; swap pages it instead of killing the runner.
       - name: Ensure swap for clippy
@@ -1650,7 +1548,7 @@ jobs:
       - name: Upload runner memory checkpoint
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}-before-build
           path: ${{ runner.temp }}/runner-memory-checkpoint
@@ -1666,13 +1564,11 @@ jobs:
         run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
       - name: just lint
         shell: bash
-        env:
-          CLIPPY_BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
           set -o pipefail
           mkdir -p target/clippy-observation
           cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
-          python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref "$CLIPPY_BASE_REF"
+          python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --diff-base HEAD^1
 
       - name: End runner memory step
         if: always()
@@ -1696,7 +1592,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
@@ -1706,24 +1602,27 @@ jobs:
   win32_build_token_required_context:
     name: Win32 build-token required context
     needs: [changes, win32_build_token]
-    if: ${{ !github.event.pull_request.draft && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - env: {CHANGED_PATHS_RESULT: '${{ needs.changes.result }}', FILTER_NAME: win32_build_token, FILTER_OUTPUT: '${{ needs.changes.outputs.win32_build_token }}', UPSTREAM_JOB_NAME: win32_build_token, UPSTREAM_RESULT: '${{ needs.win32_build_token.result }}'}
         run: ./scripts/required-check-mirror.sh
 
   scripts:
     name: Script checks runner
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
+    timeout-minutes: 22
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-      # Keep Rust available for the lib inventory fallback.
-
+          persist-credentials: false
+          fetch-depth: 2
       - name: Start runner memory sampler
         continue-on-error: true
         shell: bash
@@ -1731,54 +1630,36 @@ jobs:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh start
       - name: Install Rust toolchain for lib inventory
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.94.1"
           components: clippy
-
       - name: Setup sccache for lib inventory
         uses: ./.github/actions/sccache-or-nothing
         with:
           enabled: ${{ runner.environment == 'github-hosted' }}
-
       - name: Cache Cargo dependencies for lib inventory
-        uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+        id: cargo_cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          CARGO_BUILD_JOBS: "2"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         with:
-          cache-targets: false
+          cmd-format: env -u RUSTC_WRAPPER {0}
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
+          shared-key: cargo-target-debug0-v1
+          save-if: false
+      - name: Enable remote sccache on exact archive hit
+        if: steps.cargo_cache.outputs.cache-hit == 'true' && env.RUSTC_WRAPPER == 'sccache'
+        run: echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
       - name: Ensure swap for the lib test build
         if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      # Install PyYAML for independent workflow-shape test oracles.
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-      - name: Large file guard
-        shell: bash
-        run: |
-          set -euo pipefail
-          limit=$((10 * 1024 * 1024))
-          failed=0
-          while IFS= read -r -d '' path; do
-            [ -f "$path" ] || continue
-            size=$(git cat-file -s "HEAD:$path")
-            if [ "$size" -gt "$limit" ]; then
-              printf 'ERROR: tracked file exceeds 10 MiB: %s (%s bytes)\n' "$path" "$size"
-              failed=1
-            fi
-          done < <(git ls-files -z)
-          exit "$failed"
-      - name: Install shellcheck
-        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi
-      # Check aggregate wiring independently so deleting an aggregate gate still fails.
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
@@ -1786,19 +1667,11 @@ jobs:
           BASH_ENV: /dev/null
           MEMORY_STEP: "Run script checks"
         run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
-      - name: Protect writer gate aggregate wiring (#5308)
-        timeout-minutes: 10
-        shell: bash
-        run: |
-          python3 scripts/check_writer_gate_ci_wiring.py
-          python3 -m unittest tests.test_writer_gate_ci_wiring
       - name: Run script checks
         shell: bash
         run: ./scripts/ci-script-checks.sh
         env:
           ADK_LIB_TEST_ARTIFACT: ${{ runner.temp }}/lib-test-artifact
-          # Keep the aggregate interpreter and non-interactive Bash startup
-          # behavior explicit at the protected step boundary.
           BASH_ENV: /dev/null
           PYTHON: python3
           GFP_EVENT_NAME: ${{ github.event_name }}
@@ -1807,21 +1680,12 @@ jobs:
           GFP_CANDIDATE_SHA: ${{ github.sha }}
           GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          # Required Script checks only run on protected PR candidates. Their
-          # synthetic merge first parent is the exact immutable base snapshot.
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: cargo
           SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
-      - name: Production PR cap
-        shell: bash
-        run: bash scripts/pr_cap_check.sh
-        env:
-          PR_CAP_CI: "1"
-          PR_CAP_MODE: ${{ vars.PR_CAP_MODE || 'enforce' }}
-          BASH_ENV: /dev/null
       - name: End runner memory step
         if: always()
         continue-on-error: true
@@ -1829,57 +1693,6 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
-      - name: Check generated documentation at PR head
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          worktree="$RUNNER_TEMP/landing-regen-head"
-          if [[ ! -e "$worktree" && ! -L "$worktree" ]] &&
-             git worktree list --porcelain | grep -Fx "worktree $worktree" >/dev/null; then
-            git worktree remove "$worktree"
-          fi
-          git worktree add --detach "$worktree" "$PR_HEAD_SHA"
-          trap 'git worktree remove "$worktree"' EXIT
-          python3 scripts/landing/regen_after_merge.py --check --pr-head \
-            --worktree "$worktree" --artifact-dir target/landing-regen
-      - name: Upload landing regeneration diff
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 10
-        uses: actions/upload-artifact@v4
-        with:
-          name: landing-regeneration-${{ github.run_attempt }}
-          path: target/landing-regen/
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload giant-file progress evidence
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 10
-        uses: actions/upload-artifact@v4
-        with:
-          path: target/giant-file-progress/evidence.json
-      # Verify documented contract anchors against compiled symbol references.
-      - name: Contract symbol-ref sync gate (always, #4268)
-        run: |
-          python3 scripts/check_contract_symbol_refs.py
-
-      - name: Upload maintainability audit artifact
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 10
-        uses: actions/upload-artifact@v4
-        with:
-          name: maintainability-audit
-          path: target/maintainability-audit.yaml
-          if-no-files-found: ignore
-          retention-days: 14
-
-  # Parallel Script checks shards without cargo. ci-script-checks.sh assigns
-  # every check to one shard, and the required-context judge requires all of them.
       - name: Summarize runner memory
         if: always()
         continue-on-error: true
@@ -1892,34 +1705,94 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
           if-no-files-found: warn
           retention-days: 7
+
+  scripts_windows:
+    name: Script checks runner (windows)
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: mingw_image
+        if: runner.environment == 'github-hosted'
+        uses: ./.github/actions/runner-image
+      - name: Cache MinGW packages
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/mingw-apt/*.deb
+          restore-keys: mingw-ubuntu-24.04-
+          key: mingw-ubuntu-24.04-${{ steps.mingw_image.outputs.version }}-${{ runner.arch }}-${{ hashFiles('scripts/ci/windows_cross_check.py') }}
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.94.1"
+      - name: Setup sccache
+        uses: ./.github/actions/sccache-or-nothing
+        with:
+          enabled: ${{ runner.environment == 'github-hosted' }}
+      - name: Cache Cargo dependencies
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          CARGO_BUILD_JOBS: "2"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        with:
+          cache-targets: true
+          cache-bin: false
+          shared-key: cargo-target-debug0-v1
+          save-if: false
+      - name: Ensure swap
+        if: runner.environment == 'github-hosted'
+        uses: ./.github/actions/ensure-swap
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
+      - name: Run script checks
+        shell: bash
+        run: ./scripts/ci-script-checks.sh
+        env:
+          BASH_ENV: /dev/null
+          PYTHON: python3
+          GFP_EVENT_NAME: ${{ github.event_name }}
+          GFP_REPOSITORY: ${{ github.repository }}
+          GFP_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          GFP_CANDIDATE_SHA: ${{ github.sha }}
+          GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TEST_LANE_BASELINE_REF: HEAD^1
+          SCRIPT_CHECK_SHARD: windows
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
+          SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+
   scripts_guards:
     name: Script checks runner (guards)
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
         with:
-          python-version: "3.11"
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
-      - name: Install shellcheck
-        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi
-
+          quality-tools: "true"
+          apt-tool: shellcheck
       - name: Run script checks
         shell: bash
         run: ./scripts/ci-script-checks.sh
@@ -1933,71 +1806,43 @@ jobs:
           GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
+          PR_CAP_MODE: ${{ vars.PR_CAP_MODE || 'enforce' }}
           SCRIPT_CHECK_SHARD: guards
           SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
-
-  scripts_census:
-    name: Script checks runner (census)
-    needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
+      - name: Upload giant-file progress evidence
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+          path: target/giant-file-progress/evidence.json
+      - name: Upload landing regeneration diff
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          python-version: "3.11"
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
-      - name: Install shellcheck
-        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi
-
-      - name: Run script checks
-        shell: bash
-        run: ./scripts/ci-script-checks.sh
-        env:
-          BASH_ENV: /dev/null
-          PYTHON: python3
-          GFP_EVENT_NAME: ${{ github.event_name }}
-          GFP_REPOSITORY: ${{ github.repository }}
-          GFP_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-          GFP_CANDIDATE_SHA: ${{ github.sha }}
-          GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          TEST_LANE_BASELINE_REF: HEAD^1
-          SCRIPT_CHECK_SHARD: census
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
-          SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
+          name: landing-regeneration-${{ github.run_attempt }}
+          path: target/landing-regen/
+          if-no-files-found: error
+          retention-days: 14
 
   scripts_contracts:
     name: Script checks runner (contracts)
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
         with:
-          python-version: "3.11"
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
-      - name: Install shellcheck
-        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi
-
+          apt-tool: zsh
       - name: Run script checks
         shell: bash
         run: ./scripts/ci-script-checks.sh
@@ -2015,112 +1860,42 @@ jobs:
           GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts
           SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
-
       - name: Upload statechart index
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: statechart-index-pr-${{ github.run_attempt }}
           path: target/generated-contracts/statechart-index/
           if-no-files-found: error
           retention-days: 14
-
       - name: Upload user feature map
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: user-feature-map-pr-${{ github.run_attempt }}
           path: target/generated-contracts/user-feature-map/
           if-no-files-found: error
           retention-days: 14
-
-  scripts_contracts2:
-    name: Script checks runner (contracts2)
-    needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
+      - name: Upload maintainability audit artifact
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
-      - name: Install shellcheck
-        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi
-
-      - name: Run script checks
-        shell: bash
-        run: ./scripts/ci-script-checks.sh
-        env:
-          BASH_ENV: /dev/null
-          PYTHON: python3
-          GFP_EVENT_NAME: ${{ github.event_name }}
-          GFP_REPOSITORY: ${{ github.repository }}
-          GFP_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-          GFP_CANDIDATE_SHA: ${{ github.sha }}
-          GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          TEST_LANE_BASELINE_REF: HEAD^1
-          SCRIPT_CHECK_SHARD: contracts2
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
-          SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
-
-  scripts_contracts3:
-    name: Script checks runner (contracts3)
-    needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
-      - name: Install shellcheck
-        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi
-
-      - name: Run script checks
-        shell: bash
-        run: ./scripts/ci-script-checks.sh
-        env:
-          BASH_ENV: /dev/null
-          PYTHON: python3
-          GFP_EVENT_NAME: ${{ github.event_name }}
-          GFP_REPOSITORY: ${{ github.repository }}
-          GFP_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-          GFP_CANDIDATE_SHA: ${{ github.sha }}
-          GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          TEST_LANE_BASELINE_REF: HEAD^1
-          SCRIPT_CHECK_SHARD: contracts3
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
-          SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
+          name: maintainability-audit
+          path: target/maintainability-audit.yaml
+          if-no-files-found: ignore
+          retention-days: 14
 
   relay_authority_mutations:
     name: Relay authority mutations (${{ matrix.shard }})
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 80
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       RELAY_AUTHORITY_MUTATION_SHARD_INDEX: ${{ matrix.shard }}
-      RELAY_AUTHORITY_MUTATION_SHARD_TOTAL: "7"
+      RELAY_AUTHORITY_MUTATION_SHARD_TOTAL: "4"
       # A lost runner skips the always() upload, so the sampler uploads copies at these build-step minutes.
       RUNNER_MEMORY_EXPORT_MINUTES: "15 30 45 50 55 58 60"
       RUNNER_MEMORY_EXPORT_NAME: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
@@ -2128,12 +1903,11 @@ jobs:
       fail-fast: false
       matrix:
         # #8162: one mutant per shard, so no runner rebuilds incrementally under swap pressure.
-        shard: [0, 1, 2, 3, 4, 5, 6]
+        shard: [0, 1, 2, 3]
     steps:
-      # Depth 2 keeps HEAD^1, the base side the wiring digest compares against.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          persist-credentials: false
 
       # A lost runner skips the always() upload below; only the mid-build copies of RUNNER_MEMORY_EXPORT_* remain.
       - name: Start runner memory sampler
@@ -2143,47 +1917,16 @@ jobs:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh start
 
-      # Filter mutation setup and execution; a missing output still runs the gate.
-      - name: Detect relay-authority mutation sources
-        id: mutation_paths
-        uses: dorny/paths-filter@v3
-        with:
-          filters: |
-            mutation_sources:
-              - 'src/services/discord/session_relay_sink.rs'
-              - 'src/services/discord/session_relay_sink/terminal_handoff.rs'
-              - 'src/services/discord/session_relay_sink/delivery_orchestration_tests.rs'
-              - 'src/services/discord/session_relay_sink/tests.rs'
-              - 'src/services/discord/health/relay_state.rs'
-              - 'src/services/discord/tmux_watcher_registry.rs'
-              - 'src/services/discord/tmux_watcher_registry_restore_tests.rs'
-              - 'src/services/discord/destructive_cancel_gate.rs'
-              - 'src/services/discord/relay_recovery.rs'
-              - 'src/services/discord/relay_recovery/tests.rs'
-              - 'scripts/run_relay_authority_mutations.sh'
-              - 'scripts/relay_mutation_wiring_digest.py'
-
-      # ci-pr.yml counts only when the relay jobs' resolved YAML changed; doubt reports true.
-      # PyYAML is installed only if missing, and a failed install leaves the digest to report true.
-      - name: Detect relay-authority mutation wiring
-        id: mutation_wiring
-        run: |
-          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyyaml || echo "::warning::PyYAML unavailable; the wiring digest reports true"
-          python3 scripts/relay_mutation_wiring_digest.py
-
       - name: Install Rust toolchain
-        if: steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.94.1"
 
       - name: Setup sccache
-        if: steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'
         uses: ./.github/actions/sccache-or-nothing
 
       - name: Cache Cargo dependencies
-        if: steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
           cache-bin: false
@@ -2191,13 +1934,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Ensure swap for the lib test build
-        if: steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'
         uses: ./.github/actions/ensure-swap
         # #8162: lib test builds peak near 16G RAM + 19G swap; rebuilding per mutant lost the runner twice.
         with: {size-gb: "24"}
 
       - name: Fetch Cargo dependencies
-        if: steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'
         env:
           BASH_ENV: /dev/null
           CARGO_PROFILE_DEV_DEBUG: "0"
@@ -2207,7 +1948,6 @@ jobs:
         run: cargo fetch --locked
 
       - name: Begin runner memory step
-        if: steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'
         continue-on-error: true
         shell: bash
         env:
@@ -2216,7 +1956,6 @@ jobs:
         run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
 
       - name: Require relay-authority mutations to be killed
-        if: steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'
         env:
           BASH_ENV: /dev/null
           CARGO_PROFILE_DEV_DEBUG: "0"
@@ -2233,7 +1972,7 @@ jobs:
         run: bash scripts/ci/runner-memory.sh end
 
       - name: sccache stats
-        if: always() && (steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false')
+        if: always()
         run: sccache --show-stats || true
       - name: Summarize runner memory
         if: always()
@@ -2247,7 +1986,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory

@@ -1,0 +1,28 @@
+---
+title: "agy thought card translation"
+---
+stateDiagram-v2
+  [*] --> EnglishPending: completed visible thought
+  EnglishPending --> EnglishPosted: original POST confirmed
+  EnglishPending --> KoreanDesired: valid result before confirmation
+  KoreanDesired --> KoreanEditPending: original POST confirmed
+  EnglishPosted --> KoreanEditPending: save valid result while open
+  KoreanEditPending --> KoreanPosted: same message PATCH confirmed
+  KoreanPosted --> KoreanPosted: recapture or restart
+
+  state "Optional translation" as Translation {
+    [*] --> RequestNeeded: configured and eligible
+    RequestNeeded --> RequestInFlight: live capture or terminal observation
+    RequestInFlight --> RequestNeeded: restart before result was saved
+    RequestInFlight --> TranslationReceived: translation completes
+    RequestInFlight --> EnglishUnchanged: failure or timeout
+    TranslationReceived --> EnglishUnchanged: invalid result
+    TranslationReceived --> ExistingCardEdit: turn open
+    TranslationReceived --> CheckReceipt: turn completed normally
+    CheckReceipt --> ExistingCardEdit: original message and owner still match
+    CheckReceipt --> EnglishUnchanged: guard fails
+  }
+
+  Open --> Sealed: enroll pending and posted thoughts without waiting
+  Sealed --> Delivered: settle original cards and deliver body and footer
+  Delivered --> Delivered: optional late edit outside the sealed journal

@@ -4,13 +4,10 @@ use std::path::{Path, PathBuf};
 use poise::serenity_prelude::ChannelId;
 
 use super::DispatchProfile;
-use super::settings::{PeerAgentInfo, RoleBinding, resolve_agent_memory_settings};
-use crate::config::{AgentChannel, AgentChannelConfig, AgentChannels, AgentDef, Config};
+use super::settings::PeerAgentInfo;
+use crate::config::{AgentChannelConfig, AgentChannels, AgentDef, Config};
 use crate::services::agent_identity::{identity_from_parts, identity_label};
-use crate::services::channel_roles::config_projection::default_prompt_path;
-use crate::services::channel_roles::config_projection::{
-    binding_provider, default_workspace, find_channel_binding, role_projection_from_channel,
-};
+use crate::services::channel_roles::config_projection::find_channel_binding;
 use crate::services::provider::ProviderKind;
 use crate::utils::format::expand_tilde_string as expand_tilde;
 
@@ -75,16 +72,17 @@ pub fn ensure_agent_setup_config(
     let mut next_agents = config.agents.clone();
     next_agents.push(AgentDef {
         id: input.agent_id.clone(),
+        kind: None,
         name: input.agent_id.clone(),
         name_ko: None,
         provider: input.provider.clone(),
         channels,
         peer_keywords: Vec::new(),
         peer_directory: true,
-        keywords: Vec::new(),
-        department: None,
+        link_previews: false,
         avatar_emoji: None,
         preferred_intake_node_labels: None,
+        o_home: None,
         memory_group: None,
         claude: Default::default(),
     });
@@ -94,15 +92,15 @@ pub fn ensure_agent_setup_config(
     AgentSetupConfigMutation::Created
 }
 
-fn agent_channel_for_setup(input: &AgentSetupConfigInput) -> Option<AgentChannel> {
+fn agent_channel_for_setup(input: &AgentSetupConfigInput) -> Option<AgentChannelConfig> {
     ProviderKind::from_str(&input.provider)?;
-    Some(AgentChannel::Detailed(Box::new(AgentChannelConfig {
+    Some(AgentChannelConfig {
         id: Some(input.channel_id.clone()),
         prompt_file: Some(input.prompt_file.clone()),
         workspace: Some(input.workspace.clone()),
         provider: Some(input.provider.clone()),
         ..AgentChannelConfig::default()
-    })))
+    })
 }
 
 fn agent_setup_config_matches(agent: &AgentDef, input: &AgentSetupConfigInput) -> bool {
@@ -131,14 +129,7 @@ pub struct ResolvedDiscordBotConfig {
     pub provider: Option<ProviderKind>,
     pub agent: Option<String>,
     pub auth: crate::config::DiscordBotAuthConfig,
-    pub description: Option<String>,
     pub owner_id: Option<u64>,
-}
-
-#[derive(Clone, Debug)]
-pub struct ResolvedDmDefaultAgent {
-    pub role_binding: RoleBinding,
-    pub workspace: String,
 }
 
 pub(super) fn shared_prompt_fallback_path() -> Option<String> {
@@ -166,24 +157,13 @@ pub fn thread_inheritance_enabled(channel_id: ChannelId, channel_name: Option<&s
         return true;
     };
     find_channel_binding(&config, channel_id, channel_name)
-        .map(|(_, _, channel)| match channel {
-            AgentChannel::Detailed(channel) => channel.thread_inherit,
-            AgentChannel::Legacy(_) => true,
-        })
-        .unwrap_or(true)
+        .is_none_or(|(_, _, channel)| channel.thread_inherit)
 }
 
-pub fn channel_a2ui_enabled(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
-    let Some(config) = load_agentdesk_config() else {
-        return false;
-    };
-    match find_channel_binding(&config, channel_id, channel_name) {
-        Some((_, _, AgentChannel::Detailed(channel))) => channel.a2ui_enabled,
-        _ => false,
-    }
-}
-
-fn effective_channel_provider(provider_key: &str, channel: &AgentChannel) -> Option<ProviderKind> {
+fn effective_channel_provider(
+    provider_key: &str,
+    channel: &AgentChannelConfig,
+) -> Option<ProviderKind> {
     let raw = channel
         .provider()
         .unwrap_or_else(|| provider_key.to_string());
@@ -201,114 +181,6 @@ pub struct ChannelWorktreeIsolationPolicy {
 #[cfg(test)]
 #[path = "agentdesk_memory_tests.rs"]
 mod memory_tests;
-
-fn role_binding_from_channel(
-    agent: &crate::config::AgentDef,
-    provider_key: &str,
-    channel: &AgentChannel,
-) -> RoleBinding {
-    role_projection_from_channel(agent, provider_key, channel).into()
-}
-
-fn role_binding_from_agent(agent: &crate::config::AgentDef, provider: ProviderKind) -> RoleBinding {
-    RoleBinding {
-        role_id: agent.id.clone(),
-        prompt_file: default_prompt_path(&agent.id).unwrap_or_default(),
-        provider: Some(provider),
-        model: None,
-        reasoning_effort: None,
-        peer_agents_enabled: true,
-        memory: resolve_agent_memory_settings(Some(agent)),
-    }
-}
-
-fn find_agent_channel_for_provider<'a>(
-    agent: &'a crate::config::AgentDef,
-    provider: &ProviderKind,
-) -> Option<(&'a str, &'a AgentChannel)> {
-    agent.channels.iter().find_map(|(provider_key, channel)| {
-        let runs = crate::config::retired_providers::binding_runs(provider_key, channel);
-        (runs && binding_provider(agent, provider_key, channel).as_ref() == Some(provider))
-            .then_some((provider_key, channel))
-    })
-}
-
-pub fn resolve_dm_default_agent(provider: &ProviderKind) -> Option<ResolvedDmDefaultAgent> {
-    let config = load_agentdesk_config()?;
-    let agent_id = config
-        .discord
-        .dm_default_agent
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    let agent = match config.agents.iter().find(|agent| agent.id == agent_id) {
-        Some(agent) => agent,
-        None => {
-            tracing::warn!("  [dm-default] configured agent '{}' not found", agent_id);
-            return None;
-        }
-    };
-
-    if let Some((provider_key, channel)) = find_agent_channel_for_provider(agent, provider) {
-        let role_binding = role_binding_from_channel(agent, provider_key, channel);
-        let workspace = channel
-            .workspace()
-            .map(|value| expand_tilde(&value))
-            .or_else(|| default_workspace(&agent.id))?;
-        return Some(ResolvedDmDefaultAgent {
-            role_binding,
-            workspace,
-        });
-    }
-
-    let agent_provider = match ProviderKind::from_str(&agent.provider) {
-        Some(agent_provider) => agent_provider,
-        None => {
-            tracing::warn!(
-                "  [dm-default] agent '{}' has unsupported provider '{}'",
-                agent.id,
-                agent.provider
-            );
-            return None;
-        }
-    };
-    if &agent_provider != provider {
-        tracing::info!(
-            "  [dm-default] skipping agent '{}' for provider {} (configured provider {})",
-            agent.id,
-            provider.as_str(),
-            agent_provider.as_str()
-        );
-        return None;
-    }
-
-    let workspace = match default_workspace(&agent.id) {
-        Some(workspace) => workspace,
-        None => {
-            tracing::warn!(
-                "  [dm-default] agent '{}' has no default workspace",
-                agent.id
-            );
-            return None;
-        }
-    };
-
-    Some(ResolvedDmDefaultAgent {
-        role_binding: role_binding_from_agent(agent, agent_provider),
-        workspace,
-    })
-}
-
-pub(super) fn dm_default_agent_allows_outbound_source(
-    provider: &ProviderKind,
-    source: &str,
-) -> bool {
-    let source = source.trim();
-    !source.is_empty()
-        && resolve_dm_default_agent(provider)
-            .map(|resolved| resolved.role_binding.role_id == source)
-            .unwrap_or(false)
-}
 
 pub fn resolve_worktree_isolation_policy(
     channel_id: ChannelId,
@@ -371,7 +243,6 @@ pub(super) fn resolve_discord_bot_configs(config: &Config) -> Vec<ResolvedDiscor
                     .and_then(crate::services::provider::ProviderKind::from_str),
                 agent: bot.agent.clone(),
                 auth: bot.auth.clone(),
-                description: bot.description.clone(),
                 owner_id,
             })
         })
@@ -393,7 +264,6 @@ pub fn find_discord_bot_by_token(token: &str) -> Option<ResolvedDiscordBotConfig
 ///
 /// Supported launchable shapes:
 /// - legacy provider-named bots (`claude`, `codex`, ...)
-/// - onboarding-managed alias bots (`command`, `command_2`, ...)
 /// - bots explicitly scoped to agent channel IDs
 /// - bots explicitly pinned to a concrete agent id
 pub fn collect_agent_bot_names() -> HashSet<String> {
@@ -403,7 +273,7 @@ pub fn collect_agent_bot_names() -> HashSet<String> {
         .unwrap_or_default()
 }
 
-pub(super) fn agent_bot_names(config: &Config) -> HashSet<String> {
+pub fn agent_bot_names(config: &Config) -> HashSet<String> {
     let mut provider_keys = HashSet::new();
     let mut agent_ids = HashSet::new();
     let mut concrete_channel_ids = HashSet::new();
@@ -445,11 +315,11 @@ pub(super) fn agent_bot_names(config: &Config) -> HashSet<String> {
                 .as_deref()
                 .map(|value| value.trim().to_ascii_lowercase());
             let is_provider_named_bot = provider_keys.contains(&normalized_name);
-            let is_command_alias = matches!(
-                normalized_provider.as_deref(),
-                Some(provider) if provider_keys.contains(provider)
-            ) && (normalized_name == "command"
-                || normalized_name.starts_with("command_"));
+            let is_provider_alias =
+                matches!(
+                    normalized_provider.as_deref(),
+                    Some(provider) if provider_keys.contains(provider)
+                ) && matches!(normalized_name.as_str(), "provider" | "provider_2");
             let has_explicit_agent = normalized_agent
                 .as_deref()
                 .is_some_and(|agent_id| agent_ids.contains(agent_id));
@@ -460,7 +330,7 @@ pub(super) fn agent_bot_names(config: &Config) -> HashSet<String> {
                 .is_some_and(|ids| ids.iter().any(|id| concrete_channel_ids.contains(id)));
 
             (is_provider_named_bot
-                || is_command_alias
+                || is_provider_alias
                 || has_explicit_agent
                 || has_agent_channel_allowlist)
                 .then(|| name.clone())
@@ -503,30 +373,6 @@ pub(super) fn peer_agents_from_config(config: &Config) -> Vec<PeerAgentInfo> {
     peers
 }
 
-pub fn configured_workspaces() -> Vec<String> {
-    let Some(config) = load_agentdesk_config() else {
-        return Vec::new();
-    };
-
-    let mut seen = HashSet::new();
-    let mut workspaces = Vec::new();
-    for agent in &config.agents {
-        for (_provider_key, channel) in agent.channels.iter() {
-            let Some(workspace) = channel
-                .workspace()
-                .map(|value| expand_tilde(&value))
-                .or_else(|| default_workspace(&agent.id))
-            else {
-                continue;
-            };
-            if seen.insert(workspace.clone()) {
-                workspaces.push(workspace);
-            }
-        }
-    }
-    workspaces
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::config::test_env::write_bindings_for_test;
 
@@ -538,6 +384,29 @@ mod worktree_isolation_policy_tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn only_provider_slots_launch_for_a_bound_provider() {
+        let mut config: Config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "discord": {"bots": {
+                "provider": {"provider":"claude"},
+                "provider_2": {"provider":"codex"},
+                "command": {"provider":"claude"},
+                "command_2": {"provider":"codex"},
+                "announce": {"provider":"claude"},
+                "notify": {"provider":"codex"}
+            }},
+            "agents": [{"id":"sample", "name":"Sample",
+                "channels":{"claude":{"id":"100000000000000041"}, "codex":{"id":"100000000000000042"}}}]
+        })).unwrap();
+        assert_eq!(
+            agent_bot_names(&config),
+            HashSet::from(["provider".to_owned(), "provider_2".to_owned()])
+        );
+        config.agents.clear();
+        assert!(agent_bot_names(&config).is_empty());
+    }
 
     #[test]
     fn bindings_fixture_preserves_inherited_external_config_bytes() {
@@ -580,14 +449,11 @@ mod worktree_isolation_policy_tests {
         for layout in ["canonical", "legacy", "explicit"] {
             let root = TempDir::new().unwrap();
             let path = match layout {
-                "legacy" => crate::runtime_layout::legacy_config_file_path(root.path()),
+                "legacy" => root.path().join("agentdesk.yaml"),
                 "explicit" => root.path().join("nested/fixture.yaml"),
                 _ => crate::runtime_layout::config_file_path(root.path()),
             };
-            if layout == "legacy" {
-                fs::write(&path, b"server: {}\n").unwrap();
-            }
-            let _config = (layout == "explicit").then(|| {
+            let _config = (layout != "canonical").then(|| {
                 crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
                     "AGENTDESK_CONFIG",
                     &path,

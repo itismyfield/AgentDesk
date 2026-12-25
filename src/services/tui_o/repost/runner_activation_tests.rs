@@ -32,6 +32,7 @@ struct Writer {
     live: Arc<AtomicBool>,
     source_allowed: Arc<AtomicBool>,
     prepared: usize,
+    guards: AtomicUsize,
 }
 
 impl Writer {
@@ -63,15 +64,33 @@ impl Writer {
             live: Arc::new(AtomicBool::new(true)),
             source_allowed: Arc::new(AtomicBool::new(true)),
             prepared: 0,
+            guards: AtomicUsize::new(0),
         }
+    }
+
+    fn posted(&mut self, native: &str, payload: &str, msg_id: u64) {
+        let serial = self.store.ledger().next_serial();
+        self.settled(
+            native,
+            payload,
+            LedgerEntry::Posted {
+                serial,
+                msg_id,
+                tool_card_members: Vec::new(),
+                confirmation: None,
+                settled_coord: None,
+            },
+        );
     }
 
     fn settled(&mut self, native: &str, payload: &str, outcome: LedgerEntry) {
         let serial = self.store.ledger().next_serial();
         self.store
             .append_ledger(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 reply_to: None,
                 notice_origin: None,
+                nonce: None,
                 local_retry: None,
                 serial,
                 unit_key: unit(native),
@@ -93,6 +112,7 @@ impl RepostWriter for Writer {
     }
 
     fn guard(&self) -> Result<(), String> {
+        self.guards.fetch_add(1, Ordering::SeqCst);
         if self.live.load(Ordering::SeqCst) && self.source_allowed.load(Ordering::SeqCst) {
             Ok(())
         } else {
@@ -184,11 +204,15 @@ impl BoundedTransport for Io {
         guard: AttemptGuard,
     ) -> impl Future<Output = WireOutcome> + Send + 'static {
         let posts = Arc::clone(&self.posts);
-        let body = serde_json::to_value(envelope.message()).unwrap();
-        let footer = body["embeds"][0]["footer"]["text"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let body = serde_json::to_value(
+            envelope.message(poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS),
+        )
+        .unwrap();
+        let footer = crate::services::tui_o::repost::send::component_footer(
+            &body["components"],
+            body["nonce"].as_str(),
+        )
+        .unwrap();
         async move {
             if let Err(reason) = guard.begin() {
                 return WireOutcome::Unsent(reason);

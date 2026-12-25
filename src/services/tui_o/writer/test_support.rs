@@ -7,7 +7,8 @@ use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
@@ -31,27 +32,10 @@ use crate::services::tui_o::store::ledger::PieceOutcome;
 use crate::services::tui_o::store::{ChannelStore, InitSource, Initialized, OStore, StoreConfig};
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 
-pub mod codex_ready;
 pub mod transition;
 
 pub const BOT: u64 = 42;
 pub const CHANNEL: u64 = 7;
-
-thread_local! {
-    pub static RESTART_POLICY_CALLS: std::cell::Cell<Option<(u64, usize)>> = const {
-        std::cell::Cell::new(None)
-    };
-}
-
-pub(crate) fn restart_policy_call(channel: u64) {
-    RESTART_POLICY_CALLS.with(|calls| {
-        if let Some((selected, count)) = calls.get()
-            && selected == channel
-        {
-            calls.set(Some((selected, count + 1)));
-        }
-    });
-}
 
 #[derive(Clone, Copy)]
 pub enum Reply {
@@ -61,6 +45,7 @@ pub enum Reply {
     /// The request never reached Discord and the response was lost.
     Unsent,
     Refused(u16),
+    NotSent,
     /// Created, but Discord stored different content.
     Transformed,
     /// A created message whose author is not this bot.
@@ -75,8 +60,11 @@ type PostHook = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 
 #[derive(Default)]
 pub struct FakePort {
-    usage_footer_pool: std::sync::OnceLock<sqlx::PgPool>,
-    pub history: Mutex<Vec<SeenMessage>>,
+    usage_footer_pool: OnceLock<sqlx::PgPool>,
+    settlement_look_delays: OnceLock<(Duration, Duration)>,
+    pub history: Arc<Mutex<Vec<SeenMessage>>>,
+    pub(super) edits: Arc<Mutex<Vec<(u64, String)>>>,
+    pub(super) edit_refusal: Mutex<Option<u16>>,
     pub replies: Mutex<VecDeque<Reply>>,
     pub(super) posts: Mutex<Vec<String>>,
     pub(super) prepared_before_post: Mutex<Vec<bool>>,
@@ -94,12 +82,18 @@ pub struct FakePort {
     pub on_construct: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// Each POST answers only after this long.
     pub delay: Mutex<Option<std::time::Duration>>,
-    pub(crate) reply_to: Mutex<Vec<Option<u64>>>,
+    pub reply_to: Mutex<Vec<Option<u64>>>,
     pub(crate) joined: Mutex<Vec<u64>>,
     pub(super) attachments: Mutex<Vec<(String, Vec<u8>)>>,
 }
 
 impl FakePort {
+    pub fn use_fast_settlement(&self) {
+        self.settlement_look_delays
+            .set((Duration::from_millis(10), Duration::from_millis(30)))
+            .unwrap();
+    }
+
     pub fn say(&self, author_id: u64, content: &str) -> SeenMessage {
         let mut history = self.history.lock().unwrap();
         let id = 1000 + history.len() as u64;
@@ -119,6 +113,38 @@ impl FakePort {
 }
 
 impl DiscordPort for FakePort {
+    fn edit_tool_card(
+        &self,
+        _: u64,
+        id: u64,
+        content: String,
+        _: String,
+        _: Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
+    ) -> impl Future<Output = PostOutcome> + Send + 'static {
+        let history = Arc::clone(&self.history);
+        let edits = Arc::clone(&self.edits);
+        let refusal = *self.edit_refusal.lock().unwrap();
+        async move {
+            if let Some(status) = refusal {
+                return PostOutcome::Refused(status);
+            }
+            let mut history = history.lock().unwrap();
+            let Some(message) = history.iter_mut().find(|message| message.id == id) else {
+                return PostOutcome::Refused(404);
+            };
+            message.content.clone_from(&content);
+            edits.lock().unwrap().push((id, content));
+            PostOutcome::Created(message.clone())
+        }
+    }
+
+    fn settlement_look_delays(&self) -> (Duration, Duration) {
+        self.settlement_look_delays
+            .get()
+            .copied()
+            .unwrap_or((confirm::FIRST_LOOK, confirm::LAST_LOOK))
+    }
+
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
         self.usage_footer_pool.get()
     }
@@ -131,6 +157,8 @@ impl DiscordPort for FakePort {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         reply_to: Option<u64>,
+        _nonce: Option<String>,
+        _: bool,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         self.reply_to.lock().unwrap().push(reply_to);
         self.post_origin(channel, content, origin)
@@ -194,6 +222,7 @@ impl DiscordPort for FakePort {
             }
             Reply::Unsent => PostOutcome::Uncertain("connection reset".into()),
             Reply::Refused(status) => PostOutcome::Refused(status),
+            Reply::NotSent => PostOutcome::NotSent("postgres unavailable".into(), None),
             Reply::Transformed => PostOutcome::Created(self.say(BOT, &content.to_uppercase())),
             Reply::CreatedByOther => PostOutcome::Created(self.say(BOT + 1, &content)),
             Reply::CreatedBehind => PostOutcome::Created(SeenMessage {
@@ -435,15 +464,12 @@ impl Harness {
             .unwrap()
     }
 
+    pub fn recovered_spool_records(&self) -> u64 {
+        self.channel().recovery_costs().spool_records
+    }
+
     pub fn writer(&self) -> Writer {
-        let (gate, port) = (Arc::clone(&self.gate), Arc::clone(&self.port));
-        ChannelWriter::new(
-            self.channel(),
-            gate,
-            port,
-            Arc::clone(&self.lease),
-            self.alarms.clone(),
-        )
+        writer_over(self, self.channel())
     }
 }
 
@@ -472,43 +498,20 @@ pub fn unit(native_key: &str) -> UnitKey {
     }
 }
 
-pub async fn post_codex_records_for_test(channel: u64, raw: &str) -> (Vec<String>, String) {
-    let harness = Harness::build_channel(channel, |_| Vec::new());
-    harness.gate.acquired();
-    let mut writer = harness.writer();
-    let mut deriver =
-        UnitDeriver::new(channel, ShadowProvider::Codex).with_turn_summary(pieces::SummaryInputs {
-            turn_marks: Default::default(),
-            disposed: Default::default(),
-            context_window: None,
-        });
-    let mut start = 0;
-    for line in raw.lines() {
-        let end = start + line.len() as u64 + 1;
-        let record = CapturedRecord {
-            start,
-            end,
-            line: line.as_bytes().to_vec(),
-        };
-        for item in deriver.derive(&record) {
-            assert_eq!(writer.deliver(&item).await, Step::Done);
-        }
-        start = end;
-    }
-    let ledger = std::fs::read_to_string(
-        harness
-            ._runtime
-            .path()
-            .join("o_store")
-            .join(channel.to_string())
-            .join("ledger.jsonl"),
-    )
-    .unwrap();
-    (harness.port.posts(), ledger)
+pub fn codex_summary_deriver(
+    channel: u64,
+    inputs: pieces::SummaryInputs,
+    profile: fn(&Path) -> Option<String>,
+    is_subscription: fn(&str) -> bool,
+) -> UnitDeriver {
+    UnitDeriver::new(channel, ShadowProvider::Codex)
+        .with_turn_summary(inputs)
+        .with_codex_quota_profile(profile, is_subscription)
 }
 
 pub fn piece(native_key: &str, payload: &str) -> Derived {
     Derived::Piece(PieceWork {
+        tool_card_members: Vec::new(),
         output_origin: None,
         unit_key: unit(native_key),
         index: 0,
@@ -533,6 +536,22 @@ pub fn ledger_path(harness: &Harness) -> PathBuf {
         .join("o_store")
         .join(harness.channel_id.to_string());
     dir.join("ledger.jsonl")
+}
+
+pub fn age_ledger_past_resend_wait(harness: &Harness) {
+    let path = ledger_path(harness);
+    let earlier =
+        Utc::now() - chrono::Duration::from_std(super::local_retry::LOCAL_RETRY_DELAY).unwrap();
+    let aged: String = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut line: serde_json::Value = serde_json::from_str(line).unwrap();
+            line["at"] = serde_json::to_value(earlier).unwrap();
+            format!("{line}\n")
+        })
+        .collect();
+    std::fs::write(&path, aged).unwrap();
 }
 
 pub fn row(id: &str, text: &str) -> Vec<u8> {
@@ -712,6 +731,10 @@ impl Default for ODrive {
 }
 
 impl ODrive {
+    pub fn root(&self) -> &std::path::Path {
+        self.harness._runtime.path()
+    }
+
     pub fn store(&self) -> &OStore {
         &self.harness.store
     }

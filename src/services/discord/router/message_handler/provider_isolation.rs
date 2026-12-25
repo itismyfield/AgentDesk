@@ -1,7 +1,8 @@
 use super::*;
-use crate::services::discord::session_runtime::reconstruct_managed_worktree_metadata;
-
-pub(super) const ROUTINE_EXECUTION_MODE: &str = "scheduled_routine";
+use crate::services::discord::session_runtime::{
+    reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
+    restore_cwd::persist_session_cwd_to_db,
+};
 
 pub(super) fn execution_context(
     provider: &ProviderKind,
@@ -96,358 +97,17 @@ pub(super) fn metadata_delivery_bot(metadata: Option<&serde_json::Value>) -> Opt
         .and_then(normalize_delivery_bot_name)
 }
 
-#[cfg(unix)]
-pub(super) fn prelaunch_runtime_kind_for_managed_session(
+pub(super) fn prelaunch_runtime_kind(
     provider: &ProviderKind,
-    has_tmux_session_name: bool,
-    channel_id: Option<u64>,
+    channel: u64,
+    logical: Option<&str>,
 ) -> Option<RuntimeHandoffKind> {
-    if !has_tmux_session_name
-        || !provider.uses_managed_tmux_backend()
-        || !claude::is_tmux_available()
-    {
-        return None;
-    }
-    let selection =
-        crate::services::provider_hosting::resolve_provider_session_selection_with_channel(
-            provider, true, channel_id,
-        );
-    if selection.driver == crate::services::provider_hosting::ProviderSessionDriver::TuiHosting {
-        return match provider {
-            ProviderKind::Claude
-                if crate::services::claude_tui::hook_server::current_hook_endpoint().is_some() =>
-            {
-                Some(RuntimeHandoffKind::ClaudeTui)
-            }
-            ProviderKind::Codex => Some(RuntimeHandoffKind::CodexTui),
-            _ => Some(RuntimeHandoffKind::LegacyTmuxWrapper),
-        };
-    }
-    Some(RuntimeHandoffKind::LegacyTmuxWrapper)
-}
-
-#[cfg(not(unix))]
-pub(super) fn prelaunch_runtime_kind_for_managed_session(
-    _provider: &ProviderKind,
-    _has_tmux_session_name: bool,
-    _channel_id: Option<u64>,
-) -> Option<RuntimeHandoffKind> {
-    None
-}
-
-/// Tmux name, output path, input FIFO and start offset seeded into a new inflight row.
-pub(super) type RuntimeSeed = (Option<String>, Option<String>, Option<String>, u64);
-
-/// Seeds the durable inflight runtime fields before runtime handoff binds the
-/// provider-owned transcript path.
-fn prelaunch_inflight_runtime_seed_from_paths(
-    tmux_name: &str,
-    output_path: String,
-    input_fifo_path: String,
-    session_exists: bool,
-    prelaunch_runtime_kind: Option<RuntimeHandoffKind>,
-    codex_raw_seed: Option<(String, u64)>,
-) -> (Option<String>, Option<String>, Option<String>, u64) {
-    if prelaunch_runtime_kind == Some(RuntimeHandoffKind::CodexTui) {
-        // Without exact raw-seed evidence, fall back to what the general branch below
-        // would have produced for this wrapper transcript, session_exists gate included.
-        // Seeding 0 unconditionally makes an existing wrapper transcript look entirely
-        // unrelayed, which replays it to Discord. `codex_raw_seed` is absent whenever the
-        // binding lags the rollout EOF or the process-local binding map is empty, e.g.
-        // after a dcserver restart with the Codex tmux session still alive.
-        let (path, end) = match codex_raw_seed {
-            Some(seed) => seed,
-            None => {
-                let end = std::fs::metadata(&output_path)
-                    .map(|metadata| metadata.len())
-                    .unwrap_or(0);
-                (output_path, session_exists.then_some(end).unwrap_or(0))
-            }
-        };
-        return (
-            Some(tmux_name.to_string()),
-            session_exists.then_some(path),
-            Some(input_fifo_path),
-            end,
-        );
-    }
-    let is_claude_tui = prelaunch_runtime_kind == Some(RuntimeHandoffKind::ClaudeTui);
-    let last_offset = (!is_claude_tui)
-        .then(|| {
-            std::fs::metadata(&output_path)
-                .map(|metadata| metadata.len())
-                .unwrap_or(0)
-        })
-        .unwrap_or(0);
-    (
-        Some(tmux_name.to_string()),
-        (!is_claude_tui && session_exists).then_some(output_path),
-        Some(input_fifo_path),
-        session_exists.then_some(last_offset).unwrap_or(0),
-    )
-}
-
-fn exact_codex_tui_raw_seed(
-    marker: &crate::services::codex_tui::session::CodexTuiRolloutMarker,
-    binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-) -> Option<(String, u64)> {
-    let session = marker.session_id.as_deref()?.trim();
-    if session.is_empty()
-        || binding.session_id.as_deref()?.trim() != session
-        || binding.runtime_kind != RuntimeHandoffKind::CodexTui
-    {
-        return None;
-    }
-    let marker_path = std::fs::canonicalize(&marker.rollout_path).ok()?;
-    let metadata = std::fs::metadata(&marker_path).ok()?;
-    let end = metadata.len();
-    let binding_path = std::fs::canonicalize(&binding.output_path).ok()?;
-    (metadata.is_file()
-        && marker_path == binding_path
-        && binding.last_offset == end
-        && marker
-            .rollout_start_offset
-            .is_some_and(|start| start <= end))
-    .then(|| (marker_path.display().to_string(), end))
-}
-
-/// An exact Codex raw seed and the rollout source it was read from, rechecked before the row is saved.
-#[derive(Debug, Clone)]
-pub(super) struct CodexRawSeed {
-    tmux: String,
-    path: String,
-    end: u64,
-    session_id: String,
-}
-
-fn codex_seed_inputs(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
-) -> Option<(
-    crate::services::codex_tui::session::CodexTuiRolloutMarker,
-    crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-)> {
-    let marker =
-        crate::services::codex_tui::session::read_codex_tui_rollout_marker(authority.session())?;
-    let binding =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(
-            authority,
-        )?;
-    Some((marker, binding))
-}
-
-/// Reads marker, binding and file length under one source-authority hold, so the seed never mixes
-/// two installs; `save_intake_inflight` rechecks that source before the row is written.
-fn observed_codex_tui_raw_seed(tmux_name: &str) -> Option<CodexRawSeed> {
-    crate::services::tmux_common::with_tmux_source_authority(tmux_name, |authority| {
-        let (marker, binding) = codex_seed_inputs(authority)?;
-        let (path, end) = exact_codex_tui_raw_seed(&marker, &binding)?;
-        Some(CodexRawSeed {
-            tmux: tmux_name.to_string(),
-            path,
-            end,
-            session_id: marker.session_id?.trim().to_string(),
-        })
-    })
-}
-
-/// Whether the marker and binding still name the seed's rollout and session; offsets may advance.
-fn codex_seed_still_installed(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
-    seed: &CodexRawSeed,
-) -> bool {
-    let Some((marker, binding)) = codex_seed_inputs(authority) else {
-        return false;
-    };
-    let names_seed = |path: &std::path::Path| {
-        std::fs::canonicalize(path).is_ok_and(|path| path.display().to_string() == seed.path)
-    };
-    let same_session = |id: Option<&str>| id.map(str::trim) == Some(seed.session_id.as_str());
-    binding.runtime_kind == RuntimeHandoffKind::CodexTui
-        && same_session(marker.session_id.as_deref())
-        && same_session(binding.session_id.as_deref())
-        && names_seed(&marker.rollout_path)
-        && names_seed(std::path::Path::new(&binding.output_path))
-}
-
-/// Saves the intake row. A Codex raw seed is rechecked under the source authority, taken inside
-/// the row's sidecar lock as terminal admission does; a replaced source falls back to the wrapper end.
-pub(super) fn save_intake_inflight(
-    seed: Option<&CodexRawSeed>,
-    state: &mut InflightTurnState,
-) -> Result<(), super::super::super::inflight::CreateNewInflightError> {
-    use super::super::super::inflight;
-    let Some(seed) = seed else {
-        return inflight::save_inflight_state_create_new(state);
-    };
-    inflight::save_inflight_state_create_new_fenced(state, |state, publish| {
-        crate::services::tmux_common::with_tmux_source_authority(&seed.tmux, |authority| {
-            if !codex_seed_still_installed(authority, seed) {
-                fall_back_to_wrapper_end(state, seed);
-            }
-            publish(state)
-        })
-    })
-}
-
-fn fall_back_to_wrapper_end(state: &mut InflightTurnState, seed: &CodexRawSeed) {
-    let (output_path, input_fifo_path) = tmux_runtime_paths(&seed.tmux);
-    let (_, path, _, end) = prelaunch_inflight_runtime_seed_from_paths(
-        &seed.tmux,
-        output_path,
-        input_fifo_path,
-        true,
-        Some(RuntimeHandoffKind::CodexTui),
-        None,
-    );
-    tracing::warn!(
-        tmux_session_name = %seed.tmux,
-        replaced_rollout = %seed.path,
-        "codex raw seed source was replaced before the inflight row was saved; seeding the wrapper end"
-    );
-    state.output_path = path;
-    state.last_offset = end;
-    state.turn_start_offset = Some(end);
-}
-
-pub(super) fn prelaunch_inflight_runtime_seed(
-    provider: &ProviderKind,
-    tmux_session_name: Option<&str>,
-    prelaunch_runtime_kind: Option<RuntimeHandoffKind>,
-) -> (RuntimeSeed, Option<CodexRawSeed>) {
-    seed_runtime(provider, tmux_session_name, prelaunch_runtime_kind, true)
-}
-
-pub(super) fn prelaunch_watcher_output_path(
-    tmux_session_name: Option<&str>,
-    inflight_output_path: Option<&str>,
-    runtime_kind: Option<RuntimeHandoffKind>,
-) -> Option<String> {
-    if runtime_kind == Some(RuntimeHandoffKind::ClaudeTui) {
-        None
-    } else {
-        inflight_output_path
-            .map(str::to_owned)
-            .or_else(|| tmux_session_name.map(|name| tmux_runtime_paths(name).0))
-    }
-}
-
-pub(super) fn prelaunch_inflight_runtime_seed_without_codex_raw(
-    provider: &ProviderKind,
-    tmux_session_name: Option<&str>,
-    prelaunch_runtime_kind: Option<RuntimeHandoffKind>,
-) -> (Option<String>, Option<String>, Option<String>, u64) {
-    seed_runtime(provider, tmux_session_name, prelaunch_runtime_kind, false).0
-}
-
-fn seed_runtime(
-    provider: &ProviderKind,
-    tmux_session_name: Option<&str>,
-    prelaunch_runtime_kind: Option<RuntimeHandoffKind>,
-    allow_codex_raw: bool,
-) -> (RuntimeSeed, Option<CodexRawSeed>) {
-    #[cfg(unix)]
-    {
-        if provider.uses_managed_tmux_backend()
-            && claude::is_tmux_available()
-            && let Some(tmux_name) = tmux_session_name
-        {
-            let (output_path, input_fifo_path) = tmux_runtime_paths(tmux_name);
-            let session_exists =
-                crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_name);
-            let codex_raw_seed = (allow_codex_raw
-                && session_exists
-                && prelaunch_runtime_kind == Some(RuntimeHandoffKind::CodexTui))
-            .then_some(tmux_name)
-            .and_then(observed_codex_tui_raw_seed);
-            let seed = prelaunch_inflight_runtime_seed_from_paths(
-                tmux_name,
-                output_path,
-                input_fifo_path,
-                session_exists,
-                prelaunch_runtime_kind,
-                codex_raw_seed
-                    .as_ref()
-                    .map(|raw| (raw.path.clone(), raw.end)),
-            );
-            return (seed, codex_raw_seed);
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (
-            provider,
-            tmux_session_name,
-            prelaunch_runtime_kind,
-            allow_codex_raw,
-        );
-    }
-    ((None, None, None, 0), None)
-}
-
-#[cfg(unix)]
-pub(super) fn observed_runtime_kind_for_managed_tmux(
-    provider: &ProviderKind,
-    tmux_session_name: &str,
-) -> Option<RuntimeHandoffKind> {
-    if let Some(binding) =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name)
-    {
-        return Some(binding.runtime_kind);
-    }
-    if let Some(marker) =
-        crate::services::tmux_common::resolve_tmux_runtime_kind_marker(tmux_session_name)
-    {
-        return Some(marker);
-    }
-    if crate::services::tmux_common::resolve_session_temp_path(tmux_session_name, "input").is_some()
-    {
-        return Some(RuntimeHandoffKind::LegacyTmuxWrapper);
-    }
-    match provider {
-        ProviderKind::Claude => Some(RuntimeHandoffKind::ClaudeTui),
-        ProviderKind::Codex => Some(RuntimeHandoffKind::CodexTui),
-        _ => None,
-    }
-}
-
-#[cfg(unix)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LiveTuiProviderSessionRecovery {
-    session_id: String,
-    output_path: String,
-}
-
-#[cfg(unix)]
-pub(super) fn live_tui_provider_session_recovery(
-    provider: &ProviderKind,
-    tmux_session_name: Option<&str>,
-) -> Option<LiveTuiProviderSessionRecovery> {
-    if !matches!(provider, ProviderKind::Claude) {
-        return None;
-    }
-    let tmux_session_name = tmux_session_name
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    if !crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_session_name) {
-        return None;
-    }
-    let binding =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name)?;
-    if binding.runtime_kind != RuntimeHandoffKind::ClaudeTui {
-        return None;
-    }
-    let session_id = binding
-        .session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    if !std::path::Path::new(&binding.output_path).exists() {
-        return None;
-    }
-    Some(LiveTuiProviderSessionRecovery {
-        session_id: session_id.to_string(),
-        output_path: binding.output_path,
-    })
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    use crate::services::turn_host::ExecutionMode;
+    (ExecutionMode::for_request(provider, channel, logical) == ExecutionMode::Interactive
+        && matches!(parent_policy(channel), PolicyHost::Herdr { .. }))
+    .then(|| crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str()))
+    .flatten()
 }
 
 #[cfg(unix)]
@@ -457,12 +117,26 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
     provider: &ProviderKind,
     tmux_session_name: Option<&str>,
     adk_session_key: Option<&str>,
+    generation: Option<u64>,
 ) -> Option<(String, bool)> {
-    let recovery = live_tui_provider_session_recovery(provider, tmux_session_name)?;
+    let (path, id) = super::live_tui_binding::verified_session(
+        provider,
+        channel_id.get(),
+        tmux_session_name,
+        shared
+            .pg_pool
+            .as_ref()
+            .zip(adk_session_key)
+            .map(|(pool, key)| (pool, key, shared.token_hash.as_str())),
+    )
+    .await?;
     let memento_context_loaded = {
         let mut data = shared.core.lock().await;
         if let Some(session) = data.sessions.get_mut(&channel_id) {
-            session.restore_provider_session(Some(recovery.session_id.clone()));
+            if generation.is_some_and(|g| g != session.selector_generation) {
+                return None;
+            }
+            session.restore_provider_session(Some(id.clone()));
             session.memento_context_loaded
         } else {
             false
@@ -471,8 +145,8 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
     if let Some(session_key) = adk_session_key {
         super::super::super::adk_session::save_provider_session_id(
             session_key,
-            &recovery.session_id,
-            Some(&recovery.session_id),
+            &id,
+            Some(&id),
             provider,
             channel_id,
             shared.api_port,
@@ -484,9 +158,9 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
         "  [{ts}] ↻ Recovered provider session_id from live TUI runtime binding for channel {}: tmux={} transcript={}",
         channel_id.get(),
         tmux_session_name.unwrap_or("(none)"),
-        recovery.output_path
+        path.display()
     );
-    Some((recovery.session_id, memento_context_loaded))
+    Some((id, memento_context_loaded))
 }
 
 #[cfg(not(unix))]
@@ -496,120 +170,9 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
     _provider: &ProviderKind,
     _tmux_session_name: Option<&str>,
     _adk_session_key: Option<&str>,
+    _generation: Option<u64>,
 ) -> Option<(String, bool)> {
     None
-}
-
-/// Kills a live session of the wrong runtime kind so the turn recreates it, only when
-/// the turn's own key reads a legacy row or no row yet with no trace of another host.
-#[cfg(unix)]
-pub(super) async fn reconcile_managed_tmux_runtime_kind_for_config(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-    session_key: Option<&str>,
-    tmux_session_name: Option<&str>,
-    expected_runtime_kind: Option<RuntimeHandoffKind>,
-) {
-    let (Some(tmux_session_name), Some(expected_runtime_kind)) =
-        (tmux_session_name, expected_runtime_kind)
-    else {
-        return;
-    };
-    if !provider.uses_managed_tmux_backend()
-        || !crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_session_name)
-    {
-        return;
-    }
-    let Some(observed_runtime_kind) =
-        observed_runtime_kind_for_managed_tmux(provider, tmux_session_name)
-    else {
-        return;
-    };
-    if observed_runtime_kind == expected_runtime_kind {
-        return;
-    }
-    let caller = "runtime_kind_mismatch_recreate";
-    let deferred = super::super::super::host_defer_gate::turn_session_deferred(
-        shared,
-        provider,
-        channel_id.get(),
-        session_key,
-        tmux_session_name,
-        caller,
-    );
-    if deferred.await {
-        return;
-    }
-
-    let reason = format!(
-        "tui_hosting config changed: expected {}, found {}; recreating tmux session",
-        expected_runtime_kind.as_str(),
-        observed_runtime_kind.as_str()
-    );
-    tracing::warn!(
-        provider = provider.as_str(),
-        channel_id = channel_id.get(),
-        tmux_session_name,
-        expected_runtime_kind = expected_runtime_kind.as_str(),
-        observed_runtime_kind = observed_runtime_kind.as_str(),
-        "managed tmux runtime kind mismatch detected; killing stale session before dispatch"
-    );
-    crate::services::termination_audit::record_termination_for_tmux(
-        tmux_session_name,
-        None,
-        "discord_dispatch",
-        "runtime_kind_mismatch_recreate",
-        Some(&reason),
-        None,
-    );
-    crate::services::tmux_diagnostics::record_tmux_exit_reason(tmux_session_name, &reason);
-    crate::services::session_host::TmuxHost.kill(tmux_session_name, &reason);
-    crate::services::tmux_common::cleanup_session_temp_files(tmux_session_name);
-    let cleared_runtime_binding =
-        crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(tmux_session_name);
-    tracing::debug!(
-        provider = provider.as_str(),
-        channel_id = channel_id.get(),
-        tmux_session_name,
-        cleared_runtime_binding,
-        "cleared stale tmux runtime binding after runtime kind mismatch"
-    );
-}
-
-#[cfg(test)]
-#[allow(dead_code)] // #3034: test-only runtime-kind mismatch classifier (no live caller).
-pub(super) fn runtime_kind_mismatch_requires_recreate(
-    observed_runtime_kind: Option<RuntimeHandoffKind>,
-    expected_runtime_kind: Option<RuntimeHandoffKind>,
-) -> bool {
-    matches!(
-        (observed_runtime_kind, expected_runtime_kind),
-        (Some(observed), Some(expected)) if observed != expected
-    )
-}
-
-pub(super) fn apply_prelaunch_runtime_kind(
-    state: &mut InflightTurnState,
-    runtime_kind: Option<RuntimeHandoffKind>,
-) {
-    if let Some(kind) = runtime_kind {
-        state.runtime_kind = Some(kind);
-        // #2235 compat window (one release): keep the synthesized
-        // `input_fifo_path` populated when stamping ClaudeTui so that an old
-        // (pre-#2213) binary rolling back over inflight rows written by this
-        // binary can still satisfy its FIFO-required recovery branch. The new
-        // recovery path treats the FIFO as optional for ClaudeTui, so leaving
-        // it set has no behavioural cost on the new code. For CodexTui and
-        // ProcessBackend we still clear, since neither legacy nor current
-        // recovery uses a FIFO for those backends.
-        match kind {
-            RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::LegacyTmuxWrapper => {}
-            RuntimeHandoffKind::CodexTui | RuntimeHandoffKind::ProcessBackend => {
-                state.input_fifo_path = None;
-            }
-        }
-    }
 }
 
 pub(super) fn metadata_silent_flag(metadata: Option<&serde_json::Value>) -> bool {
@@ -638,64 +201,20 @@ pub(super) fn resolve_headless_workspace(
     thread_parent: Option<&(ChannelId, Option<String>)>,
     metadata: Option<&serde_json::Value>,
 ) -> Option<String> {
-    crate::services::agent_recovery::inherit_workspace(&channel_id.get().to_string())
-        .or_else(|| resolve_thread_workspace(channel_id, channel_name_hint, thread_parent))
-        .or_else(|| {
-            thread_parent.is_none().then(|| {
-                metadata_parent_channel_id(metadata)
-                    .and_then(|parent_id| settings::resolve_workspace(parent_id, None))
-            })?
-        })
+    resolve_thread_workspace(channel_id, channel_name_hint, thread_parent).or_else(|| {
+        thread_parent.is_none().then(|| {
+            metadata_parent_channel_id(metadata)
+                .and_then(|parent_id| settings::resolve_workspace(parent_id, None))
+        })?
+    })
 }
 mod feature_settings;
-pub(super) use feature_settings::{
-    codex_goals_override_for_turn, feature_key, native_fast_mode_override_for_turn,
-};
-
-pub(super) fn select_final_path<'a>(
-    dispatch: &'a str,
-    workspace: Option<&'a str>,
-    authoritative: bool,
-) -> &'a str {
-    workspace.filter(|_| !authoritative).unwrap_or(dispatch)
-}
-
-pub(super) async fn apply_final_thread_workspace(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    thread_parent: Option<&(ChannelId, Option<String>)>,
-    selection: (&mut String, bool),
-) -> bool {
-    let (dispatch_path, authoritative) = selection;
-    let data = shared.core.lock().await;
-    let channel_name = data
-        .sessions
-        .get(&channel_id)
-        .and_then(|session| session.channel_name.as_deref());
-    let workspace = resolve_thread_workspace(channel_id, channel_name, thread_parent);
-    let has_workspace = workspace.is_some();
-    *dispatch_path =
-        select_final_path(dispatch_path, workspace.as_deref(), authoritative).to_owned();
-    has_workspace
-}
-
-pub(super) fn dispatch_type_bypasses_provider_worktree_isolation(
-    dispatch_type: Option<&str>,
-) -> bool {
-    dispatch_type
-        .map(str::trim)
-        .map(|value| value.to_ascii_lowercase())
-        .is_some_and(|value| matches!(value.as_str(), "review" | "e2e-test" | "consultation"))
-}
+pub(super) use feature_settings::{feature_key, native_fast_mode_override_for_turn};
 
 pub(super) fn should_force_provider_worktree_isolation(
     non_main_provider_channel: bool,
     isolate_override: Option<bool>,
-    dispatch_type: Option<&str>,
 ) -> bool {
-    if dispatch_type_bypasses_provider_worktree_isolation(dispatch_type) {
-        return false;
-    }
     isolate_override.unwrap_or(non_main_provider_channel)
 }
 
@@ -708,14 +227,12 @@ pub(super) struct ProviderWorktreeIsolationOutcome {
 fn reconstruct_unowned_managed_worktree(
     session: &mut DiscordSession,
     conflict: Option<&str>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
     canonical: &str,
 ) -> bool {
     if conflict.is_some() {
         return false;
     }
-    reconstruct_managed_worktree_metadata(session, provider, channel_id, canonical);
+    reconstruct_managed_worktree_metadata(session, canonical);
     session.worktree.is_some()
 }
 
@@ -725,16 +242,8 @@ pub(super) async fn ensure_provider_worktree_isolation(
     current_path: &mut String,
     provider: &ProviderKind,
     channel_name: Option<&str>,
-    dispatch_type: Option<&str>,
 ) -> ProviderWorktreeIsolationOutcome {
-    if let Some(workspace) =
-        crate::services::agent_recovery::inherit_workspace(&channel_id.get().to_string())
-    {
-        // Preserve the frozen owner worktree, even if this runtime had another session.
-        *current_path = workspace.clone();
-        if let Some(session) = shared.core.lock().await.sessions.get_mut(&channel_id) {
-            session.current_path = Some(workspace);
-        }
+    if crate::services::session_host::adopted::by_channel(channel_id.get()).is_some() {
         return ProviderWorktreeIsolationOutcome::default();
     }
     let Some(policy) = super::super::super::agentdesk_config::resolve_worktree_isolation_policy(
@@ -746,7 +255,6 @@ pub(super) async fn ensure_provider_worktree_isolation(
     if !should_force_provider_worktree_isolation(
         policy.non_main_provider_channel,
         policy.isolate_override,
-        dispatch_type,
     ) {
         return ProviderWorktreeIsolationOutcome::default();
     }
@@ -769,13 +277,7 @@ pub(super) async fn ensure_provider_worktree_isolation(
             .and_then(|session| session.worktree.as_ref())
             .is_some();
         let reconstructed = data.sessions.get_mut(&channel_id).is_some_and(|session| {
-            reconstruct_unowned_managed_worktree(
-                session,
-                conflict.as_deref(),
-                provider,
-                channel_id,
-                &canonical,
-            )
+            reconstruct_unowned_managed_worktree(session, conflict.as_deref(), &canonical)
         });
         let session_channel_name = data
             .sessions
@@ -796,13 +298,44 @@ pub(super) async fn ensure_provider_worktree_isolation(
         .as_deref()
         .or(channel_name)
         .unwrap_or("unknown");
+    let reusable = resolve_reusable_worktree(
+        shared.pg_pool.as_ref(),
+        &shared.token_hash,
+        provider,
+        worktree_channel_name,
+        channel_id.get(),
+        &canonical,
+        crate::utils::bridge_deadline::current(),
+    )
+    .await;
+    let reusable = match reusable {
+        Some((worktree, true)) => Some(worktree),
+        Some((worktree, false)) if conflict.is_none() => {
+            let sessions = &shared.core.lock().await.sessions;
+            detect_worktree_conflict(sessions, &worktree.worktree_path, channel_id)
+                .is_none()
+                .then_some(worktree)
+        }
+        _ => None,
+    };
+    if let Some(worktree) = reusable {
+        let mut data = shared.core.lock().await;
+        if let Some(session) = data.sessions.get_mut(&channel_id)
+            && session.worktree.is_none()
+            && session.current_path.as_deref() == Some(current_path.as_str())
+        {
+            current_path.clone_from(&worktree.worktree_path);
+            session.current_path = Some(current_path.clone());
+            session.worktree = Some(worktree);
+        }
+        return ProviderWorktreeIsolationOutcome::default();
+    }
     let Ok((worktree_path, branch_name)) =
         create_git_worktree(&canonical, worktree_channel_name, provider.as_str())
     else {
         return ProviderWorktreeIsolationOutcome::default();
     };
 
-    let base_commit = crate::services::platform::git_head_commit(&canonical);
     let mut stale_session_id = None;
     {
         let mut data = shared.core.lock().await;
@@ -817,20 +350,6 @@ pub(super) async fn ensure_provider_worktree_isolation(
             });
         }
     }
-    if let Some(mut inflight) =
-        super::super::super::inflight::load_inflight_state(provider, channel_id.get())
-    {
-        inflight.set_worktree_context(
-            Some(worktree_path.clone()),
-            Some(branch_name.clone()),
-            base_commit,
-        );
-        let _ = super::super::super::inflight::save_inflight_state_if_identity_unchanged(
-            &inflight,
-            "provider_worktree_isolation",
-        );
-    }
-
     let ts = chrono::Local::now().format("%H:%M:%S");
     if let Some(conflict) = conflict {
         tracing::info!(
@@ -844,6 +363,17 @@ pub(super) async fn ensure_provider_worktree_isolation(
             canonical,
             worktree_path
         );
+    }
+    if let Some(key) = build_adk_session_key(shared, channel_id, provider, None).await {
+        persist_session_cwd_to_db(
+            shared,
+            provider,
+            &key,
+            channel_id,
+            &worktree_path,
+            crate::utils::bridge_deadline::current(),
+        )
+        .await;
     }
     *current_path = worktree_path;
     ProviderWorktreeIsolationOutcome {
@@ -882,151 +412,6 @@ mod host_tests;
 mod thread_role_inheritance_tests {
     use super::*;
 
-    #[test]
-    fn prelaunch_claude_tui_seed_omits_wrapper_output_but_preserves_fifo() {
-        let seed = prelaunch_inflight_runtime_seed_from_paths(
-            "AgentDesk-claude-seed",
-            "/runtime/wrapper-stream.log".to_string(),
-            "/runtime/input.fifo".to_string(),
-            true,
-            Some(RuntimeHandoffKind::ClaudeTui),
-            None,
-        );
-        assert_eq!(seed.0.as_deref(), Some("AgentDesk-claude-seed"));
-        assert_eq!(
-            seed.1, None,
-            "ClaudeTui must wait for RuntimeReady transcript binding"
-        );
-        assert_eq!(seed.2.as_deref(), Some("/runtime/input.fifo"));
-        assert_eq!(seed.3, 0);
-    }
-
-    // #5264 PR-B: absent exact raw-seed evidence, a CodexTui prelaunch must still seed the
-    // wrapper transcript's end offset under the same `session_exists` gate the general
-    // branch applies. Seeding 0 for a live session makes the whole existing transcript look
-    // unrelayed, and the watcher replays it to Discord. The sibling test above cannot catch
-    // this: it passes a path that does not exist, where both 0 and the file length agree.
-    #[test]
-    fn codex_tui_prelaunch_without_raw_seed_keeps_the_wrapper_end_offset() {
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let root = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        let session = "AgentDesk-codex-fallback";
-        let wrapper_path = tmux_runtime_paths(session).0;
-        std::fs::create_dir_all(std::path::Path::new(&wrapper_path).parent().unwrap()).unwrap();
-        std::fs::write(&wrapper_path, b"0123456789").unwrap();
-        let seed = |session_exists| {
-            prelaunch_inflight_runtime_seed_from_paths(
-                session,
-                wrapper_path.clone(),
-                "/runtime/input".into(),
-                session_exists,
-                Some(RuntimeHandoffKind::CodexTui),
-                None,
-            )
-        };
-        let live = seed(true);
-        assert_eq!(
-            (live.1.as_deref(), live.3),
-            (Some(wrapper_path.as_str()), 10),
-            "a live session must keep the wrapper end offset, not restart from 0"
-        );
-        let dead = seed(false);
-        assert_eq!((dead.1.as_deref(), dead.3), (None, 0));
-        assert_eq!(
-            prelaunch_watcher_output_path(
-                dead.0.as_deref(),
-                dead.1.as_deref(),
-                Some(RuntimeHandoffKind::CodexTui),
-            ),
-            Some(wrapper_path),
-            "the dead-row watcher fallback must reconstruct exactly the prelaunch wrapper path",
-        );
-    }
-
-    #[test]
-    fn managed_linked_worktree_skips_provider_reisolation_without_session_state() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let repo = root.path().join("repo");
-        std::fs::create_dir(&repo).unwrap();
-
-        let git = |args: &[&str]| {
-            crate::services::git::GitCommand::new()
-                .repo(&repo)
-                .args(args)
-                .run_output()
-                .unwrap();
-        };
-        git(&["init", "-b", "main"]);
-        git(&["config", "user.email", "provider-isolation@test.invalid"]);
-        git(&["config", "user.name", "Provider Isolation Test"]);
-        std::fs::write(repo.join("README"), "test").unwrap();
-        git(&["add", "README"]);
-        git(&["commit", "-m", "initial"]);
-
-        let (worktree_path, _) = create_git_worktree(
-            repo.to_str().unwrap(),
-            "restart-reisolation",
-            "test-provider",
-        )
-        .unwrap();
-
-        let mut session = DiscordSession {
-            session_id: Some("preserved-session".to_string()),
-            memento_context_loaded: true,
-            memento_reflected: false,
-            current_path: Some(worktree_path.clone()),
-            history: Vec::new(),
-            pending_uploads: Vec::new(),
-            cleared: false,
-            channel_id: Some(43_170_001),
-            channel_name: Some("restart-reisolation".to_string()),
-            category_name: None,
-            last_active: tokio::time::Instant::now(),
-            worktree: None,
-            born_generation: 0,
-        };
-        reconstruct_managed_worktree_metadata(
-            &mut session,
-            &ProviderKind::Claude,
-            ChannelId::new(43_170_001),
-            &worktree_path,
-        );
-
-        assert!(session.worktree.is_some());
-        assert_eq!(session.session_id.as_deref(), Some("preserved-session"));
-
-        let mut conflicted_session = DiscordSession {
-            worktree: None,
-            ..session.clone()
-        };
-        assert!(!reconstruct_unowned_managed_worktree(
-            &mut conflicted_session,
-            Some("owner-channel"),
-            &ProviderKind::Claude,
-            ChannelId::new(43_170_003),
-            &worktree_path,
-        ));
-        assert!(conflicted_session.worktree.is_none());
-
-        git(&["-C", &worktree_path, "checkout", "--detach"]);
-        let mut detached_session = DiscordSession {
-            worktree: None,
-            ..session.clone()
-        };
-        reconstruct_managed_worktree_metadata(
-            &mut detached_session,
-            &ProviderKind::Claude,
-            ChannelId::new(43_170_002),
-            &worktree_path,
-        );
-        assert!(detached_session.worktree.is_none());
-    }
-
     fn bind_parent(
         root: &std::path::Path,
         id: ChannelId,
@@ -1047,9 +432,59 @@ mod thread_role_inheritance_tests {
         );
     }
     #[test]
+    fn explicit_thread_binding_precedes_its_explicit_parent() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let parent = (ChannelId::new(43_170_201), Some("parent".into()));
+        let child = ChannelId::new(43_170_202);
+        let agent = |id: &str, channel: ChannelId| {
+            serde_json::json!({
+                "id": id, "name": id, "provider": "claude",
+                "channels": {"claude": {"id": channel.to_string(), "thread_inherit": true,
+                    "prompt_file": root.path().join(format!("{id}.md")), "workspace": root.path().join(id)}}
+            })
+        };
+        let agents =
+            serde_json::json!([agent("parent-role", parent.0), agent("child-role", child)]);
+        let mut config = crate::config::Config::default();
+        config.agents = serde_json::from_value(agents).unwrap();
+        crate::config_live_reload::install(config);
+
+        let inherited =
+            resolve_thread_role_binding(ChannelId::new(43_170_203), None, Some(&parent));
+        assert_eq!(inherited.role_binding.unwrap().role_id, "parent-role");
+        let direct = resolve_thread_role_binding(child, None, Some(&parent));
+        assert_eq!(direct.memory_channel_id(child), child);
+        let binding = direct.role_binding.unwrap();
+        assert_eq!(binding.role_id, "child-role");
+        assert_eq!(
+            std::path::Path::new(&binding.prompt_file),
+            root.path().join("child-role.md")
+        );
+        assert_eq!(
+            resolve_thread_workspace(child, None, Some(&parent)).as_deref(),
+            root.path().join("child-role").to_str()
+        );
+    }
+
+    #[test]
     fn thread_inherits_parent_role_workspace_and_memory_scope_by_default() {
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
+        let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            root.path(),
+        );
+        let _config =
+            crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let memory_prompt = "prompts/proactive-memory-guidance.md";
+        std::fs::create_dir_all(root.path().join("prompts")).unwrap();
+        std::fs::copy(
+            std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(memory_prompt),
+            root.path().join(memory_prompt),
+        )
+        .unwrap();
         let prompt = root.path().join("parent-role.md");
         let workspace = root.path().join("parent-memory-workspace");
         std::fs::write(&prompt, "PARENT ROLE PROMPT").unwrap();
@@ -1057,6 +492,8 @@ mod thread_role_inheritance_tests {
         let child = ChannelId::new(43_170_101);
         let parent = (ChannelId::new(43_170_102), Some("parent".to_string()));
         bind_parent(root.path(), parent.0, &prompt, &workspace, None);
+        let (config, _) = crate::config::config_path::load_runtime_config_file().unwrap();
+        crate::config_live_reload::install(config);
         let resolved = resolve_thread_role_binding(child, Some("thread"), Some(&parent));
         let binding = resolved.role_binding.as_ref().expect("parent role");
         assert_eq!(binding.role_id, "parent-role");
@@ -1077,18 +514,14 @@ mod thread_role_inheritance_tests {
             parent.0,
             "token",
             Some(binding),
-            false,
             super::super::super::super::prompt_builder::PromptProfiles::foreground(
                 DispatchProfile::Full,
             ),
             None,
             None,
-            None,
-            None,
             Some(&memory),
             true,
             true,
-            None,
             None,
             None,
         );
@@ -1102,51 +535,5 @@ mod thread_role_inheritance_tests {
         let unbound = resolve_thread_role_binding(child, Some("thread"), Some(&unbound_parent));
         assert!(unbound.role_binding.is_none());
         assert_eq!(unbound.memory_channel_id(child), child);
-    }
-    #[test]
-    fn redirect_uses_final_parent_for_inheritance_and_fast_mode_key() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let prompt = std::path::Path::new("/tmp/final-parent-role.md");
-        let workspace = std::path::Path::new("/tmp/final-parent-workspace");
-        let incoming_channel = ChannelId::new(43_170_401);
-        let final_thread = ChannelId::new(43_170_402);
-        let final_parent = (ChannelId::new(43_170_403), Some("final-parent".to_string()));
-        bind_parent(root.path(), final_parent.0, prompt, workspace, None);
-
-        let resolved =
-            resolve_thread_role_binding(final_thread, Some("dispatch-thread"), Some(&final_parent));
-        assert_eq!(
-            resolved
-                .role_binding
-                .as_ref()
-                .map(|binding| binding.role_id.as_str()),
-            Some("parent-role")
-        );
-        assert_eq!(resolved.memory_channel_id(final_thread), final_parent.0);
-        assert_eq!(
-            resolve_thread_workspace(final_thread, Some("dispatch-thread"), Some(&final_parent))
-                .as_deref(),
-            workspace.to_str()
-        );
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let fast_mode_key = rt.block_on(feature_key(
-            &shared,
-            &ProviderKind::Claude,
-            final_thread,
-            Some(&final_parent),
-        ));
-        assert_eq!(fast_mode_key, final_parent.0);
-        assert_ne!(fast_mode_key, incoming_channel);
-        let workspace = workspace.to_str();
-        let inherited = select_final_path("/default", workspace, false);
-        assert_eq!(inherited, workspace.unwrap());
-        let should_update = dispatch_session_path_should_update;
-        assert!(should_update(true, None, false, false, "/in", inherited));
-        assert_eq!(select_final_path("/explicit", workspace, true), "/explicit");
     }
 }

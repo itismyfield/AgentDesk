@@ -17,8 +17,6 @@ use url::Url;
 #[derive(Clone, Debug)]
 pub(super) struct ParsedFixtureUrl {
     pub(super) options: PgConnectOptions,
-    pub(super) password: Option<String>,
-    pub(super) url: Url,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +122,13 @@ pub(super) fn parse_fixture_url(
     database_url: &str,
     label: &str,
 ) -> Result<ParsedFixtureUrl, String> {
+    parse_fixture_url_parts(database_url, label).map(|(parsed, _, _)| parsed)
+}
+
+pub(super) fn parse_fixture_url_parts(
+    database_url: &str,
+    label: &str,
+) -> Result<(ParsedFixtureUrl, Option<String>, Url), String> {
     let url = Url::parse(database_url).map_err(|error| format!("{label} parse URL: {error}"))?;
     let host = url
         .host_str()
@@ -145,11 +150,7 @@ pub(super) fn parse_fixture_url(
     }
     let options = PgConnectOptions::from_str(database_url)
         .map_err(|error| format!("{label} parse postgres URL: {error}"))?;
-    Ok(ParsedFixtureUrl {
-        options,
-        password,
-        url,
-    })
+    Ok((ParsedFixtureUrl { options }, password, url))
 }
 
 /// `hostaddr` (URL or ambient `PGHOSTADDR`) is dialed instead of `host` and has no getter.

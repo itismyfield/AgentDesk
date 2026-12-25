@@ -1,8 +1,9 @@
 # Reserved id enqueue and owner return
+<!-- doc-path-refs: removed src/services/discord/router/message_handler/foreign_row.rs -->
 
 Model base and review base: `0b9af5833990e6ee41d3428fa2d37ba5289c22e9`, including
 #8077 `08d5ac88be45e5e1af7d46696c69b2ee02def1b6`. Native execution evidence is
-recorded in `/home/adk/adk/lane-runs/i8091/report-4.md` for the containing commit.
+recorded in `/home/example/adk/lane-runs/i8091/report-4.md` for the containing commit.
 Held custody, existing restore calls and wake policy retain their existing behavior.
 
 ## Contract and model
@@ -51,23 +52,23 @@ RED configuration rather than describing the fixed production path.
 ## Entry-point inventory
 
 Paths below are relative to `src/services/`. Raw `git grep` output is retained in
-`/home/adk/adk/lane-runs/i8091/logs/entrypoints-3.txt`. Calls inside test modules
+`/home/example/adk/lane-runs/i8091/logs/entrypoints-3.txt`. Calls inside test modules
 are omitted: `foreign_row.rs:90`, `catch_up.rs:631`, `queue_effects.rs:320` and
 `discord/mod_tests/followup_retry_requeue_tests.rs` (module `followup_retry_requeue_tests`)
 begin relevant test modules.
 
 | Production code coordinate | Model action / role |
 |---|---|
-| `discord/catch_up/phase1_sweep.rs:689`, `phase2_sweep.rs:458` | Replay through the catch-up API. |
+| `discord/catch_up/recovery.rs` `recover_messages`, `discord/catch_up/o_threads.rs` `enqueue_recovered_message` | Both sweep phases replay through the catch-up API. |
 | `discord/catch_up/api.rs:95` | Replay with the classifying snapshot's claim observation. |
 | `discord/health/turn_deliver.rs:373` | Ordinary receipt through the shared adapter. |
-| `discord/queue_exit.rs:308` | Replay of the same original id for internal history recovery. |
+| `discord/queue_exit.rs` | Replay of the same original id for internal history recovery. |
 | `discord/router/intake_dispatch.rs` | Deferred live input, including absorbed sources; refusal leaves checkpoint unread. |
 | `discord/router/intake_gate/queue_effects.rs:121` | Replay of a soft intake input. |
 | `discord/router/message_handler/intake_turn/race_loss.rs:51,62` | Ordinary receipt; refusal no longer abandons the pending owner. |
 | `discord/router/message_handler/intake_turn.rs:1081` | A legacy queued claim loser hands uploads to its existing restore owner. |
 | `discord/router/intake_dispatch/queued.rs:361`, `queued/race_loss.rs:30` | Authorized owner return; reuse original and lease, then existing race-loss wake. |
-| `discord/mailbox_ops.rs:224`, `queue_io/turn_admission.rs:312` | Shared adapters preserving the refusal reason. |
+| `discord/mailbox_ops.rs:224`, `queue_io/turn_admission.rs` | Shared adapters preserving the refusal reason. |
 | `turn_orchestrator/registry_purge.rs:260,270` | Enqueue through resolved actor; retry only a closed actor. |
 | `turn_orchestrator/claim_observation.rs:214` | Send the actor Enqueue command. |
 | `turn_orchestrator.rs:2093,2100`, `claim_observation.rs:176` | Replay guard before hydrate; refuse a reserved primary or absorbed id. |
@@ -99,3 +100,5 @@ The existing catch-up known-id union (`recovery_known_ids.rs:98`), queue backsto
 wakeup/injection rather than only enqueue admission, so they are not redundant
 with the new guard. No cleanup authority, retry timer, format or Held transition
 was added or removed.
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject/catch_up_race.rs -->

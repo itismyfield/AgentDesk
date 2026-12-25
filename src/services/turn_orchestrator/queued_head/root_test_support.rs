@@ -49,27 +49,32 @@ pub fn bytes(channel: ChannelId) -> Vec<u8> {
     std::fs::read(path(channel)).unwrap()
 }
 
-pub(super) async fn reserve(
-    handle: &ChannelMailboxHandle,
-    head: &Intervention,
-) -> claim::HeadTicket {
-    match handle
-        .claim_queued_head(QueueIdentity::of(head), ctx())
-        .await
-    {
-        QueuedHeadClaim::Reserved(ticket) => ticket,
-        _ => panic!("expected durable head reservation"),
-    }
+pub fn plant_head(
+    persistence: &QueuePersistenceContext,
+    channel: ChannelId,
+    items: &[Intervention],
+    phase: HeadPhase,
+    submitted: &[Intervention],
+) {
+    let (provider, token) = (&persistence.provider, &persistence.token_hash);
+    save_channel_queue(provider, token, channel, items, None).unwrap();
+    let file = pending_queue_file_path(provider, token, channel).unwrap();
+    let saved = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let meta = SnapshotMeta {
+        head_injection: Some(PersistedHeadInjection {
+            identity: QueueIdentity::of(&items[0]),
+            original: canonical_item(&items[0], channel),
+            phase,
+            attempt: None,
+        }),
+        terminal_identities: submitted.iter().map(QueueIdentity::of).collect(),
+    };
+    std::fs::write(file, snapshot_json(saved, Some(&meta)).unwrap()).unwrap();
 }
 
-pub async fn reserve_unknown(handle: &ChannelMailboxHandle, head: &Intervention) {
-    let ticket = reserve(handle, head).await;
-    assert!(matches!(
-        handle
-            .settle_queued_head(ticket, HeadOutcome::Unconfirmed, ctx())
-            .await,
-        HeadSettle::Unknown
-    ));
+pub async fn hydrate(handle: &ChannelMailboxHandle, persistence: QueuePersistenceContext) {
+    let hydrated = handle.hydrate_pending_queue_from_disk(persistence).await;
+    assert_eq!(hydrated.persistence_error, None);
 }
 
 pub async fn queue(handle: &ChannelMailboxHandle) -> Vec<(u64, String)> {
@@ -85,7 +90,7 @@ pub async fn queue(handle: &ChannelMailboxHandle) -> Vec<(u64, String)> {
 impl ChannelMailboxRegistry {
     pub fn remove_fixture_for_test(&self, channel: ChannelId) {
         if let Some((_, handle)) = self.handles.remove(&channel) {
-            GLOBAL_CHANNEL_MAILBOXES.remove_if(&channel, |_, h| h.same_actor(&handle));
+            handle.unregister(channel);
         }
     }
 }

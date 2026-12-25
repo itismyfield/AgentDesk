@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use std::os::unix::fs::PermissionsExt;
 
 #[test]
@@ -9,7 +10,7 @@ fn a2_missing_owner_nonce_probe_creates_no_runtime_storage_or_permission_changes
     let name = format!("a2-missing-nonce-{}", uuid::Uuid::new_v4());
     let canonical = marker_path(&name, "spawn_nonce");
     let legacy =
-        std::path::PathBuf::from(tmux_common::legacy_tmp_session_path(&name, "spawn_nonce"));
+        std::path::PathBuf::from(session_host::legacy_tmp_session_path(&name, "spawn_nonce"));
     assert!(canonical.starts_with(&root));
     assert!(legacy.starts_with(&tmp));
     let permissions = (
@@ -51,7 +52,7 @@ fn a2_owner_nonce_uses_legacy_only_for_missing_canonical_and_keeps_opaque_bytes(
     let name = format!("a2-present-nonce-{}", uuid::Uuid::new_v4());
     let canonical = marker_path(&name, "spawn_nonce");
     let legacy =
-        std::path::PathBuf::from(tmux_common::legacy_tmp_session_path(&name, "spawn_nonce"));
+        std::path::PathBuf::from(session_host::legacy_tmp_session_path(&name, "spawn_nonce"));
     assert!(canonical.starts_with(&root));
     assert!(legacy.starts_with(&tmp));
     std::fs::write(&legacy, b"legacy-opaque").unwrap();

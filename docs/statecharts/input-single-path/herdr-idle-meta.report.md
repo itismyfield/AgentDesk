@@ -1,4 +1,5 @@
 # 유휴 압축 꼬리의 입력 진행성
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/state_extractors.rs -->
 
 기준 코드 `984d802d9f`. 기존 `HerdrBusyReobserve`는 source 발행·writer 회복을 다루며 마지막 대화와 비대화 꼬리를 구별하지 않는다. 작은 `HerdrIdleMeta` 모델을 같은 입력 단일 경로 폴더에 추가했다. 운영 transcript를 사용하지 않고 합성된 기록 종류만 표현한다.
 
@@ -160,12 +161,12 @@ stateDiagram-v2
 | `ContinuationOpener` | `tui_turn_state/claude_meta.rs:346`의 `hook_additional_context`가 다음 턴을 연다. |
 | `ContinuationFinishes` | `tui_turn_state/claude_meta.rs:375`, `claude_tui/readiness/evidence.rs:197`에서 다음 완료 응답을 증명한다. |
 | `OwnerInput` | `discord/queue_io/input_owner/drive.rs:126`, `:146`에서 front를 handoff한다. |
-| `CheckAdmits` | 표준 관측은 `tui_turn_state/claude_meta.rs:9`, `:25`, `:128`과 `tool_open.rs:72`를 거친다. Herdr는 `claude_tui/host_input/busy/herdr/observation.rs:9`, `:62`에서 readiness와 running 관측을 읽고 `claude_tui/host_input/busy.rs:309`에서 source와 admission을 재검사한다. |
+| `CheckAdmits` | 표준 관측은 `tui_turn_state/claude_meta.rs:9`, `:25`, `:128`과 `tool_open.rs`의 `widen`를 거친다. Herdr는 `claude_tui/host_input/busy/herdr/observation.rs:9`, `:62`에서 readiness와 running 관측을 읽고 `claude_tui/host_input/busy.rs:309`에서 source와 admission을 재검사한다. |
 | `HeldWatch` | `claude_tui/host_input/busy.rs:270`의 probe와 `discord/queue_io/input_owner/held_watch.rs:119`, `:214`의 동일 front `Keep`/`Wake`다. |
 | `OwnerRetry` | `discord/queue_io/input_owner/held_watch.rs:227`에서 drive를 깨우고 `discord/router/message_handler/intake_turn/owned_busy.rs:123`, `:135`에서 재관측 후 Idle 경로를 선택한다. |
-| `IdlePaste` | `claude/herdr_turn/composer.rs:183`, `:217`, `:249`, `:253`에서 proof 예약과 현재성 검사 뒤 보낸다. |
+| `IdlePaste` | `claude/herdr_turn/composer.rs`의 `when_idle`이 proof를 예약하고 `submit_reserved`가 현재성 검사 뒤 보낸다. |
 | `BusyFrame` | `claude_tui/host_input/busy/herdr.rs:137`, `:148`, `:152`의 기존 프레임 전달이다. |
-| `RevalidateIdle` | `claude/herdr_turn/composer.rs:249`의 첫 키 전 예약 검사 실패다. |
+| `RevalidateIdle` | `claude/herdr_turn/composer.rs`의 `submit_reserved`에서 첫 키 전 `reservation.current()` 검사가 실패한 경우다. |
 | `RevalidateBusy` | `claude_tui/host_input/busy/herdr.rs:96`, `:137`의 source 재검사 실패다. |
 | `Done` | `discord/queue_io/input_owner/effect.rs:182`의 정산 뒤 상태를 유지한다. |
 
@@ -176,16 +177,16 @@ stateDiagram-v2
 | 흐름 | 호출 위치 | 완료 판정의 사용 |
 |---|---|---|
 | 표준 관측 진입점 | `tui_turn_state.rs:356`, `:157`, `:153`, `:341`; `claude_tui/transcript_tail.rs:403` | Claude 직접·provider·probe·binding·transcript 래퍼가 표준 `observe()`로 이어진다. |
-| provider 표준 관측 소비자 | `dispatched_sessions.rs:561`; `tmux_turn_liveness.rs:145`; `discord/turn_presence/activity.rs:443`; `discord/tui_prompt_relay/rehydration.rs:465`; `discord/router/message_handler/tui_followup.rs:295` | 세션 상태, 턴 활성, rehydration, follow-up probe에서 사용한다. |
-| Claude 표준 직접 소비자 | `claude_tui/hosting/warm_followup.rs:239`; `tui_prompt_dedupe/binding_events/claude_fold.rs:648`; `discord/turn_bridge/tmux_runtime/claude_stop_delivery.rs:301`, `:406` | warm follow-up, binding 복구, Stop 전달 판정이다. Stop의 binding 경로는 같은 파일 `:398`, `:556`, `:704`에 있다. |
-| Claude transcript 래퍼 소비자 | `claude.rs:2090`; `claude_tui/hosting/followup_support.rs:86`, `:161`; `discord/turn_bridge/tmux_runtime/native_stop.rs:368`; `src/server/routes/agents.rs:557` | CLI 턴 상태·follow-up 사전 확인·draft 복구·Stop·세션 표시다. |
-| 공용 JSONL readiness | `tui_turn_state.rs:270`, `:320`; `provider/session_probe.rs:69`; `claude/host_gate.rs:161`; `tmux_turn_liveness.rs:391`; `session_activity.rs:85`; `discord/turn_bridge/tmux_runtime.rs:98`; `discord/destructive_cancel_gate/idle_tmux_readiness.rs:85`; `discord/recovery_engine/state_extractors.rs:70`; `discord/tmux_watcher/terminal_readiness.rs:577` | 소비 offset이 따라왔으면 표준 `Idle`을 `Ready`로 변환한다. 뒤처진 offset은 `tui_turn_state.rs:308`의 strict terminator 판독을 쓴다. Codex 전용 호출은 `codex/followup_reader.rs:55`, 전용 Stop은 `discord/turn_bridge/tmux_runtime/codex_stop_delivery.rs:799`다. |
-| Claude readiness proof | `claude_tui/readiness/mod.rs:135`, `:140`, `:145`, `:151`, `:179`, `:316`, `:404`; `claude_tui/readiness/evidence.rs:79`; `claude_tui/readiness/watched.rs:84`, `:201` | 표준 판정으로 `native_idle`과 만료 결과를 읽고, terminal·floor·stamp로 제출 증명을 확인한다. |
-| Claude readiness의 제출 소비자 | `claude_tui/input.rs:415`; `claude_tui/input/submission.rs:171`, `:175`; `claude/herdr_turn/composer.rs:183`, `:217`; `claude/herdr_turn/first_input.rs:344`, `:389` | 일반 제출과 Herdr composer의 예약·재확인 경로다. |
-| 표준 관측의 owner 준비와 wake | `discord/router/message_handler/provider_dispatch/owner_input.rs:910`, `:1335`; `claude_tui/input/submission.rs:267`, `:284` | native를 `Ready`/`ActiveTurn`/`Unknown`으로 읽고, running transcript와 draft wake를 판단한다. |
-| 표준 관측의 busy 주입 | `claude_tui/busy_inject.rs:558`; `discord/health/turn_deliver/inject.rs:309`; `discord/health/turn_deliver/inject/herdr.rs:172` | `BusyOnly`와 진단 주입은 표준 판정의 `is_busy()`를 조건으로 쓴다. |
+| provider 표준 관측 소비자 | `dispatched_sessions.rs:561`; [T3 이전 tmux turn liveness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tmux_turn_liveness.rs#L145); `discord/turn_presence/activity.rs:443`; `discord/tui_prompt_relay/rehydration.rs`; `discord/router/message_handler/tui_followup.rs` (T3 이전 295행) | 세션 상태, 턴 활성, rehydration, follow-up probe에서 사용한다. |
+| Claude 표준 직접 소비자 | [T3 이전 warm followup](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/warm_followup.rs#L239); `tui_prompt_dedupe/binding_events/claude_fold.rs:648`; `discord/turn_stop/claude_stop_delivery.rs` (T3 이전 320행) | warm follow-up, binding 복구, Stop 전달 판정이다. Stop의 binding 경로는 같은 파일 T3 이전 284행, T3 이전 537행에 있다. |
+| Claude transcript 래퍼 소비자 | `claude.rs`; [당시 후속 입력 사전 확인](https://github.com/itismyfield/AgentDesk/blob/6ed2f5e760f6b5785c6c6f7bd992696e71ffb42a/src/services/claude_tui/hosting/followup_support.rs#L80-L89), [당시 초안 복구](https://github.com/itismyfield/AgentDesk/blob/6ed2f5e760f6b5785c6c6f7bd992696e71ffb42a/src/services/claude_tui/hosting/followup_support.rs#L156-L166); [T3 이전 native stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/native_stop.rs#L358); `src/server/routes/agents.rs:557` | CLI 턴 상태·follow-up 사전 확인·draft 복구·Stop·세션 표시다. |
+| 공용 JSONL readiness | `tui_turn_state.rs:270`, `:320`; `provider/session_probe.rs`; [T3 이전 host gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/host_gate.rs#L161); [T3 이전 tmux turn liveness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tmux_turn_liveness.rs#L391); `session_activity.rs:85`; `discord/turn_stop/mod.rs:80`; [T3 이전 idle tmux readiness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/destructive_cancel_gate/idle_tmux_readiness.rs#L85); `discord/recovery_engine/state_extractors.rs:70`; [T3 이전 terminal readiness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_readiness.rs#L577) | 소비 offset이 따라왔으면 표준 `Idle`을 `Ready`로 변환한다. 뒤처진 offset은 `tui_turn_state.rs:308`의 strict terminator 판독을 쓴다. Codex 전용 호출은 `codex/followup_reader.rs` (removed), 전용 Stop은 `discord/turn_stop/codex_stop_delivery.rs:760`다. |
+| Claude readiness proof | `claude_tui/readiness/mod.rs:135`, `:140`, `:145`, `:151`, `:179`, `:316`, `:404`; `claude_tui/readiness/evidence.rs:79`; `claude_tui/readiness/watched.rs` `WaitCause`·`Watched::expired` | 표준 판정으로 `native_idle`과 만료 결과를 읽고, terminal·floor·stamp로 제출 증명을 확인한다. |
+| Claude readiness의 제출 소비자 | `claude_tui/input.rs`; [T3 이전 submission](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/input/submission.rs#L171), `:175`; `claude/herdr_turn/composer.rs`의 `when_idle`, `submit_reserved`; `claude/herdr_turn/first_input.rs:344`, `:389` | 일반 제출과 Herdr composer의 예약·재확인 경로다. |
+| 표준 관측의 owner 준비와 wake | `discord/router/message_handler/provider_dispatch/owner_input.rs:910`, `:1335`, [당시 `wake_hint_observed`](https://github.com/itismyfield/AgentDesk/blob/2488d5e507cb5c9f498a9a9dab14f029a43d576c/src/services/claude_tui/input/submission.rs#L257-L290) | native를 `Ready`/`ActiveTurn`/`Unknown`으로 읽는다. #9791에서 초안 해제 감시를 제거했다. #9284 이후 `claude_tui/readiness/mod.rs`의 `watch_current`는 후속 입력에서 현재 대상과 모달을 확인한다. |
+| 표준 관측의 busy 주입 | `claude_tui/busy_inject.rs`의 `inject_locked`; `discord/health/turn_deliver/inject.rs:309`; `discord/health/turn_deliver/inject/herdr.rs`의 `judge` | `BusyOnly`와 진단 주입은 표준 판정의 `is_busy()`를 조건으로 쓴다. |
 | Herdr running 관측과 재검사 | `tui_turn_state.rs:361`; `tui_turn_state/claude_meta.rs:446`; `claude_tui/host_input/busy/herdr/observation.rs:54`, `:62`, `:99`; `claude_tui/host_input/busy.rs:270`, `:309` | running 경로의 `Unknown`은 `jsonl_unknown` Held다. readiness 예약이 먼저 성공하면 Idle 위임, 실패하면 source와 running 관측으로 admission을 결정한다. |
-| Herdr busy 진입점 | `discord/queue_io/input_owner/claude_handoff.rs:581`; `discord/router/message_handler/intake_turn/owned_busy.rs:42`, `:123`, `:289`, `:335`; `discord/router/message_handler/provider_dispatch/owner_input_start_wait.rs:151` | intake와 시작 대기에서 공용 busy 관측을 부르고, 기존 watch와 writer가 같은 관측을 재사용한다. |
+| Herdr busy 진입점 | `discord/queue_io/input_owner/claude_handoff.rs`; `discord/router/message_handler/intake_turn/owned_busy.rs:42`, `:123`, `:289`, `:335`; `discord/router/message_handler/provider_dispatch/owner_input_start_wait.rs:151` | intake와 시작 대기에서 공용 busy 관측을 부르고, 기존 watch와 writer가 같은 관측을 재사용한다. |
 
 ### 시험 결과
 
@@ -226,20 +227,20 @@ stateDiagram-v2
 | `AppendStopOutput` | `src/services/claude_tui/readiness/mod.rs:560` `note_hook`와 `src/services/tui_turn_state/claude_meta.rs:187` `quiet_stop_summary`가 Stop 증거를 받는다. |
 | `ContinuationOpener` | `src/services/tui_turn_state/claude_meta.rs:388` `opens_turn`이 Stop의 추가 문맥을 인식한다. |
 | `ContinuationFinishes` | `src/services/tui_turn_state/claude_meta.rs:441` `completed_reply`와 `src/services/claude_tui/readiness/mod.rs:141` `observe_terminal_completion`으로 후속 답을 확인한다. |
-| `AppendMonitorCall` | `src/services/tui_turn_state/claude_meta.rs:620` `monitor_launched_in_parent`가 바인딩된 root assistant의 Monitor 호출을 확인한다. |
-| `AppendMonitorResult` | `src/services/tui_turn_state/claude_meta.rs:635`의 root user 결과와 `src/services/tui_turn_state/claude_meta.rs:663` `monitor_launch_id`가 동일 도구 ID와 실행 결과를 증명한다. |
+| `AppendMonitorCall` | 모델은 현재 source에 바인딩된 root assistant의 Monitor 호출을 기록한다. |
+| `AppendMonitorResult` | 모델은 root user의 도구 결과가 같은 Monitor 호출 ID에 속하고 실행을 확인할 때만 인정한다. |
 | `AppendMonitorClose` | `src/services/claude_tui/host_input/busy/herdr.rs:369` `background_parent_completed`가 현재 source의 `observe_terminal_completion`을 요구한다. |
 | `OwnerInput` | `src/services/discord/queue_io/input_owner/admission.rs:47` `admit`이 원본을 받고 `src/services/discord/queue_io/input_owner/drive.rs:443` `run_pass`가 front를 처리한다. |
-| `CheckAdmits` | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:435` `hand_busy` → `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:38` `running` → `src/services/discord/queue_io/input_owner/claude_handoff.rs:670` `observe_busy` → `src/services/claude_tui/host_input/busy/herdr.rs:332` `observe`. 유휴·source 없음이면 `turn_completion_pending`을 반환한다. |
+| `CheckAdmits` | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:435` `hand_busy` → `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:38` `running` → `src/services/discord/queue_io/input_owner/claude_handoff.rs` `observe_busy` → `src/services/claude_tui/host_input/busy/herdr.rs:332` `observe`. 유휴·source 없음이면 `turn_completion_pending`을 반환한다. |
 | `HeldWatch` | `src/services/discord/queue_io/input_owner/held_watch.rs:112` `watch_observed`의 Keep/Wake를 모델링한다. Monitor lease의 직접 보류는 `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:57`의 `hold_start`로 표현한다. |
 | `OwnerRetry` | `src/services/discord/queue_io/input_owner/drive.rs:145` `wake`가 owner를 재호출한다. |
-| `IdlePaste` | `src/services/claude/herdr_turn/composer.rs:137` `run_ready`가 `when_idle`과 Herdr 키 전달을 호출한다. |
-| `BusyFrame` | `src/services/claude_tui/host_input/busy/herdr.rs:41` `submit` → `prepare` → `send`가 영수증 프레임을 전달한다. |
-| `RevalidateIdle` | `src/services/claude/herdr_turn/composer.rs:220` `when_idle`이 키 전에 예약을 확인한다. |
-| `RevalidateBusy` | `src/services/claude_tui/host_input/busy.rs:299` `admits` → `src/services/claude_tui/host_input/busy/herdr.rs:389` `source_matches_before_key`가 현재 파일·source와 writer를 재확인한다. |
+| `IdlePaste` | `src/services/claude/herdr_turn/composer.rs` `run_ready`가 `when_idle`과 Herdr 키 전달을 호출한다. |
+| `BusyFrame` | `src/services/claude_tui/host_input/busy/herdr.rs` `submit` → `prepare` → `send`가 영수증 프레임을 전달한다. |
+| `RevalidateIdle` | `src/services/claude/herdr_turn/composer.rs` `when_idle`이 예약하고 `submit_reserved`가 키 전에 예약을 확인한다. |
+| `RevalidateBusy` | `src/services/claude_tui/host_input/busy.rs` `admits` → `src/services/claude_tui/host_input/busy/herdr.rs` `source_matches_before_key`가 현재 파일·source와 writer를 재확인한다. |
 | `Done` | `src/services/discord/queue_io/input_owner/drive.rs:443` `run_pass`가 상태가 반영된 뒤 현재 front의 처리를 끝낸다. |
 
-`observe_busy`의 다른 caller는 `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:143`의 early 재관측, `:313`의 legacy 진단, `:359`의 late 재관측, `src/services/discord/router/message_handler/provider_dispatch/owner_input_start_wait.rs:255`의 시작 보류 재관측이다. 기존 host 선택과 nonce 검증은 `src/services/discord/queue_io/input_owner/claude_handoff.rs:670`, 현재 source 바인딩 확인은 `src/services/claude_tui/host_input/busy/herdr.rs:418`, native writer의 terminal·영수증 정산은 `src/services/tui_o/writer/rotation/owe.rs:714`에서 진입한다.
+`observe_busy`의 다른 caller는 `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:143`의 early 재관측, `:313`의 legacy 진단, `:359`의 late 재관측, `src/services/discord/router/message_handler/provider_dispatch/owner_input_start_wait.rs:255`의 시작 보류 재관측이다. 기존 host 선택과 nonce 검증은 `src/services/discord/queue_io/input_owner/claude_handoff.rs`, 현재 source 바인딩 확인은 `src/services/claude_tui/host_input/busy/herdr.rs`의 `Context::current_source`, native writer의 terminal·영수증 정산은 `src/services/tui_o/writer/rotation/owe.rs:714`에서 진입한다.
 
 | 시험 | 범주 | TLC 1.7.4 |
 |---|---|---|
@@ -249,4 +250,36 @@ stateDiagram-v2
 | `HerdrIdleMetaMonitorForeign.cfg` | ⑥ | GREEN. 이전 턴, 다른 source, 다른 도구 ID, 결과 누락 분기에서 모두 보류된다. |
 | `monitor_parent_settles_before_followup_pg` | ①·② | Herdr 캡처 실패 중 Stop 직후부터 첫 owner pass의 전달 결과, 원본별 paste·Enter, native `Executed`와 응답 게시 횟수를 확인한다. |
 
-Monitor 판독은 `src/services/tui_turn_state/claude_meta.rs:573`에서 첫 64 KiB를 읽고 증거가 미결이면 `src/services/tui_turn_state/tool_open.rs:69`의 `widen`으로 최대 4 MiB까지 다시 읽는다. 턴 또는 source 경계에 닿으면 판독을 끝낸다. Rust 회귀는 Monitor 결과 뒤 같은 턴에 64 KiB보다 큰 Read 결과를 추가한다. #3277 경고는 watcher reconciler의 terminal probe 경로에서 발생한다. 이 회귀는 native writer 정산을 실행하므로, 운영 watcher의 경고 미발생은 배포 검증 항목이다.
+Monitor 판독은 [claude_meta (Monitor 구현 당시 L573-586)](https://github.com/itismyfield/AgentDesk/blob/7d373887f520bcf166c118d5c49b51cc7cd104bd/src/services/tui_turn_state/claude_meta.rs#L573-L586)에서 첫 64 KiB를 읽고 증거가 미결이면 [tool_open (Monitor 구현 당시 L69)](https://github.com/itismyfield/AgentDesk/blob/7d373887f520bcf166c118d5c49b51cc7cd104bd/src/services/tui_turn_state/tool_open.rs#L69)의 `widen`으로 최대 4 MiB까지 다시 읽는다. 턴 또는 source 경계에 닿으면 판독을 끝낸다. Rust 회귀는 Monitor 결과 뒤 같은 턴에 64 KiB보다 큰 Read 결과를 추가한다. #3277 경고는 watcher reconciler의 terminal probe 경로에서 발생한다. 이 회귀는 native writer 정산을 실행하므로, 운영 watcher의 경고 미발생은 배포 검증 항목이다.
+
+## #8512 재개 꼬리와 유휴 입력의 전달
+
+[12월 7일 원창-cc 기록](https://github.com/itismyfield/AgentDesk/issues/8512#issuecomment-7471761696)의 여섯 줄을 [재개 차트](herdr-idle-meta.resume.chart.mmd)의 `AppendResumeTail` 한 단계로 묶었다. 순서는 `ai-title` → `mode` → `permission-mode` → `session-owner` → `atis-latch` → `api-request-route`다. 당시 기록은 이 꼬리 아래의 답변 형식까지 특정하지 않는다. Rust 시험은 `stop_reason: null`인 답변 뒤에 같은 세션의 측정된 `turn_duration`이 있는 경우를 재구성했다.
+
+`4fd27898eb`에서 출발한 시험 커밋 `199369f2cc`의 GCP 공통 컴파일은 성공했다. 범주 ① `a_resumed_herdr_turn_stays_idle_and_delivers_the_next_input_once_pg` 단독 실행은 1건 중 1건 실패했다(exit 101). 실제 소유자 경로에서 원본 한 번 전달과 정산은 성공했다. 입력 직전에 저장한 표준·running 판독이 둘 다 `Idle`이어야 하는 마지막 단언에서 둘 다 `Unknown`이었다. `c9fda79f00`에서 검증된 소스의 미결 판정을 Busy로 바꿨으므로 이번 Rust RED는 당시의 영구 보류까지 재현하지 않는다.
+
+| 전이 | 코드 및 범위 |
+|---|---|
+| `ResumeTerminal`, `InterveningPrompt`, `AppendResumeTail` | `src/services/tui_turn_state/claude_meta.rs`의 `completed_tail`이 정리 기록을 역순으로 읽는다. 세션 ID가 일치하는 마커와 마지막 종결 기록 사이에 새 입력이 없어야 한다. `confirmed_terminal`이 측정된 duration과 후속 문맥 없는 quiet Stop을 확인한다. `claude_tui/readiness/evidence.rs`도 이 함수를 써서 완료된 답변 뒤의 종결을 판별한다. 다른 세션, 계속되는 Stop, 이전 `result`와 중간 사용자 입력은 이 근거를 제공하지 않는다. 범주 ② `a_resumed_stop_must_be_quiet_and_still_close_the_current_session`에서 이 중 Stop과 세션·입력 경계를 확인한다. |
+| `Observed`, `WriterObserved` | `tui_turn_state.rs`의 `claude_envelope_turn_state`는 마커만으로는 여전히 Unknown이다. `claude_meta.rs`의 `observe`와 `observe_running`이 공통 꼬리 근거를 읽는다. 모델은 새 입력이 있으면 running의 UserSubmitted를 Busy로 표시한다. `claude_tui/host_input/busy/herdr/observation.rs`의 `Context::read`가 `idle_ready`로 제출 예약을 확인한다. 실패하면 `Context::transcript`는 같은 `direct_state` 판독에서 마커를 넘어가기 전의 결과를 사용한다. 재개 마커로 미결인 소스는 앞뒤로 동일한 바인딩이 확인돼야 Busy 프레임을 쓸 수 있다. |
+| `OwnerInput`, `CheckAdmits`, `HeldWatch` | `discord/router/message_handler/intake_turn/owned_busy.rs`의 `early`와 `late`, `discord/queue_io/input_owner/held_watch.rs`의 재관측이다. 과거 판정은 `c9fda79f00^`의 `HeldReason::JsonlUnknown`에 대응한다. 현재 생성되지 않는 이 사유의 보류 예외는 제거했다. |
+| `IdlePaste`, `BusyFrame` | `claude/herdr_turn/composer.rs`의 `when_idle`과 `claude_tui/host_input/busy/herdr.rs`의 `submit` 경로다. 모델은 유효한 소스, 정상 출력, 모달 없는 실행, 약한 공정성을 가정한다. `LoseSubmitProof`는 원본 수락 전에 제출 증명만 사라지는 경우를 추가한다. 화면 판독이나 전송 시한을 모델로 보장하지 않는다. |
+
+### P1-1 재시작 뒤 quiet Stop
+
+`5e7c27d695`에서 빠진 경우를 시험 커밋 `4ecc866c8d`로 재현했다. 범주 ① `a_resumed_quiet_stop_without_a_live_proof_delivers_once_after_restart_pg`는 `turn_duration` 없이 quiet Stop과 재개 기록을 붙이고 기존 재시작 fixture로 휘발성 준비 증명을 잃는다. 이 답변에는 마지막 Stop을 인증하는 훅 증거가 없다. GCP 공통 컴파일 성공 후 단독 1건이 `NotSent`로 실패했다(exit 101). 첫 키 전에 `herdr_composer_not_ready`와 `Unproven(Retained)`가 관측됐다. `front_delivers_once`가 원본 정산, 거절·보관 없음, paste와 Enter 각 1회를 검사한다.
+
+`readiness/mod.rs`의 `End::Summary`에는 현재 턴을 덮는 final Stop이 필요하다. 재시작 뒤에도 현재 실행의 고정된 완료 답변과 quiet relay 출력·요약 ID가 맞으면 기존 `RestoredReply`로 예약할 수 있다. 범주 ② `a_pinned_reply_with_matching_quiet_stop_reserves_once_after_resume`가 이를 확인한다. 재개 꼬리의 Idle만으로 예약을 발급하지 않는다. 제출 증명이 없으면 기존 Busy 경로에서 소스를 첫 키 전에 다시 검증한다. `idle_reading`의 별도 Hard 판정은 세션 ID와 측정값이 없는 과거 형식에서도 표준 Unknown과 제출 준비를 구분하는 기존 `tmux_owned_start_delivers_after_permission_mode` 계약에 필요하다.
+
+`IdleInputEventuallyDelivered`는 유휴 입력 수락 뒤 실제 전달을 요구한다. 거절이나 사유 통지로는 만족할 수 없다. `ResumeIdleEventuallyObserved`는 판독 자체도 Idle에 도달하는지 확인한다. `ResumeNeedsTerminal`과 `AtMostOneDelivery`는 잘못된 유휴 위임과 중복 전달을 검사한다.
+
+| 범주 ⑥ TLC 1.7.4 설정 | 관측한 위반과 경로 |
+|---|---|
+| `HerdrIdleMetaResumeBefore.cfg` | `IdleInputEventuallyDelivered` 위반. 종결 → 재개 → 입력 → Unknown → Held → Keep 반복. |
+| `HerdrIdleMetaResumeVerified.cfg` | `ResumeIdleEventuallyObserved`만 위반. #8691 이후 검증된 소스에서는 Unknown이어도 Busy 프레임으로 전달한다. |
+| `HerdrIdleMetaResumeTranscriptOnly.cfg` | `IdleInputEventuallyDelivered` 위반. 리뷰 전 동작에서 제출 증명 소실 → Idle 위임 → 예약 실패 → 미전송으로 끝난다. |
+| `HerdrIdleMetaResumeFixed.cfg` | 위반 없음. `ResumeRouteNeedsProof`는 독립적인 제출 증명이 있으면 Idle로, 사라지면 검증된 소스의 Busy 프레임으로 한 번 전달하는지 확인한다. |
+
+`scripts/ci/statecharts_tlc.py`에 이 모델과 재개 cfg 네 개 및 해당 기대 행만 담은 임시 root를 지정했다. 4/4 기대집합 일치, TLC 15회, 미완료 0건, STEP_RC=0.
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs src/services/discord/health/turn_deliver/inject/herdr.rs -->

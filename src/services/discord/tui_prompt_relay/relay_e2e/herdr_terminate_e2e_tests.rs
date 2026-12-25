@@ -1,6 +1,7 @@
 //! A registered Herdr channel whose execution was retired starts its queued input once
 //! through the real kickoff.
 
+use crate::services::session_host;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
 const ORIGINAL: &str = "input arriving inside the settlement window [5340-m2a]";
 
 /// The launch's one input typed, with Enter, the launch script prepared for session `tmux`.
-fn assert_launch_typed_its_script(rig: &herdr::P11TerminationRig, tmux: &str) {
+fn assert_launch_typed_its_script(rig: &herdr::P11TerminationRig, tmux: &str, nonce: &str) {
     let writes = rig.writes_with_params();
     let typed: Vec<_> = writes
         .iter()
@@ -31,9 +32,15 @@ fn assert_launch_typed_its_script(rig: &herdr::P11TerminationRig, tmux: &str) {
     };
     assert_eq!(params["keys"], serde_json::json!(["enter"]), "{params}");
     let ext = crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT;
-    let script = crate::services::tmux_common::session_temp_path(tmux, ext);
-    let typed = format!("bash {}", crate::services::process::shell_escape(&script));
-    assert_eq!(params["text"], typed.as_str(), "{params}");
+    let script = session_host::session_temp_path(tmux, ext);
+    let context =
+        crate::services::tui_prompt_dedupe::binding_context::context_path("claude", nonce).unwrap();
+    let typed = crate::services::herdr_launch::HerdrLaunchCommand {
+        cwd: std::path::PathBuf::new(),
+        command: format!("bash {}", crate::services::process::shell_escape(&script)),
+    }
+    .with_exit_status(&context);
+    assert_eq!(params["text"], typed.command.as_str(), "{params}");
     let body = std::fs::read_to_string(&script).unwrap_or_default();
     assert!(
         body.contains("\nexec "),
@@ -91,7 +98,6 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
     let pool = harness.shared.pg_pool.clone().expect("PG-backed runtime");
     let (shared, channel) = (harness.shared.clone(), harness.channel_id);
     register_channel(&harness);
-    harness.answer_placeholders_immediately();
     std::mem::forget(
         crate::services::claude_tui::hook_server::publish_hook_endpoint(
             "http://127.0.0.1:1".into(),
@@ -164,15 +170,10 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
     );
     release_projection.send(()).unwrap();
     let settled = wait_until(WAIT_CAP, || {
-        let anchored = harness
-            .messages()
-            .iter()
-            .any(|(reply_to, _)| *reply_to == Some(id));
         let durable_empty = harness.durable_queue().is_empty();
         let (shared, pool, session_key) = (shared.clone(), pool.clone(), session_key.clone());
         Box::pin(async move {
-            anchored
-                && durable_empty
+            durable_empty
                 && super::mailbox_snapshot(&shared, channel)
                     .await
                     .intervention_queue
@@ -194,15 +195,6 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
         ],
         "{writes:?}"
     );
-    assert_launch_typed_its_script(&rig, &tmux);
-    assert!(
-        harness
-            .messages()
-            .iter()
-            .any(|(reply_to, _)| *reply_to == Some(id)),
-        "the started turn answers the input: {:?}",
-        harness.messages()
-    );
     assert!(
         harness.mailbox().await.intervention_queue.is_empty(),
         "consumed from the queue"
@@ -217,11 +209,7 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
             .is_some_and(|(_, nonce)| nonce != herdr::EXECUTION),
         "the launch installed a new execution: {row:?}"
     );
-    assert_eq!(
-        harness.provider_starts(),
-        0,
-        "no other driver took the turn"
-    );
+    assert_launch_typed_its_script(&rig, &tmux, &row.unwrap().1);
     drop(harness);
     pool.close().await;
     database.drop().await;

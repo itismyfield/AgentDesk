@@ -7,29 +7,27 @@
 
 | 층 | 책임 | 대표 근거 |
 |---|---|---|
-| vocabulary (0) | 순수 값·정적 계약 | `domain::lifecycle`, `queue_contract`, `phase_gate`, Discord `bot_role`, `domain::session_identity` |
+| vocabulary (0) | 순수 값·정적 계약 | `domain::lifecycle`, `domain::outbound`, `domain::provider`, Discord `bot_role`, `domain::session_identity` |
 | foundation (1) | 순수 계산·경로·문자열 구현 | `runtime_layout::paths`, `cli::restart_terminal_proof`, 검토된 `utils` leaf |
 | adapter (2) | 저장·provider·process/platform 실행 | `db`, `services::provider`, `services::platform` |
-| application (3) | 업무 정책·상태 전이 orchestration | `engine`, `kanban`, `dispatch`, `services::auto_queue` |
+| application (3) | 업무 정책·상태 전이 orchestration | `services::cluster`, `services::routines` |
 | discord (4) | Discord 입력·출력·세션 제어면 | `services::discord`, TUI O writer/repost |
-| assembly (5) | HTTP handler·최종 조립 | `app_state`, `server`, `cli`, HTTP 성격의 `auto_queue::route` |
+| assembly (5) | HTTP handler·최종 조립 | `app_state`, `server`, `cli` |
 
 같거나 낮은 rank로의 의존은 이 층 검사에서 허용한다. 낮은 rank에서 높은
 rank로 가는 정본 edge는 역방향 의존으로 기록한다. 미분류 endpoint의 edge는
 판정 불가로 따로 센다. 미해석 참조·cfg·읽기/모듈 오류가 남아 있는 경계를
 역의존 0 또는 추출 가능으로 선언하지 않는다.
 
-`services` 전체를 한 층으로 묶지 않는다. `provider`는 실행 adapter이고
-HTTP extractor·AppState·응답 변환을 소유한 `auto_queue::route`는 assembly다.
-그 아래 `fsm`과 업무 command는 application으로 다시 구분한다.
-이름이 `pipeline_routes`여도 HTTP extractor 없이 저장·검증·locking 업무를
-수행하므로 application이다. TUI O repost 아래 `#[path]`로 연결된 DB repository는
+`services` 전체를 한 층으로 묶지 않는다. `services::provider`는 실행 adapter이고
+`services::routines`는 루틴 실행을 조율하는 application이다.
+`services::tui_o`는 discord 층이지만 TUI O repost 아래 `#[path]`로 연결된 DB repository는
 논리 위치와 무관하게 adapter다. 혼재 모듈도 본체의 책임을 검토하고,
 책임이 다른 하위 모듈은 긴 prefix로 구분한다. 아직 검토하지 않았거나
 책임을 정하지 못한 모듈은 사유와 함께 미분류로 남긴다.
-`domain::lifecycle`이 재시작 mode enum·정적 변환을 소유하며 vocabulary다.
+`domain::lifecycle`은 stale turn 유예 시간 상수만 소유하며 vocabulary다.
 `domain::memory`(vocabulary)가 memory backend 값·기본값을, `utils::discord`(foundation)가 token hash 계산을 소유하고 `services::discord::settings`는 둘을 재노출한다.
-`services::discord::restart_mode`는 같은 타입을 재노출하는 vocabulary 호환 shim이고,
+`services::discord::session_identity`는 domain의 같은 타입을 재노출하는 vocabulary 호환 경계이고,
 `cli::restart_terminal_proof`의 nonce·경로·파일 증거 판정은 foundation이다.
 두 leaf는 부모의 Discord/최종 조립 책임보다 긴 prefix 규칙으로 분류한다.
 모든 규칙의 이유와 `file:line` 근거는 TOML에 있으며, 미분류 모듈의 전체 목록은
@@ -47,13 +45,13 @@ python3 scripts/audit_maintainability.py --check
 `module_layers`는 main(base)과 후보를 같은 실행에서 각각 재고, base에 없던 역방향 부채와
 기존 역방향 부채의 증가를 `error`로 보고한다. 판정 불가·불확실성·미분류 합계의 증가는
 기본 `warning`이며 역방향 부채를 숨기면 `error`다. 커밋된 기준선 파일은 없다.
-`--check`는 이 error가 있으면 실패한다. 다른 감사 검사의 severity는 바꾸지 않는다.
+`--check`는 이 error가 있으면 실패한다.
 `checks.module_layers.findings[0].extra.measurement`는 0A의 node·edge·coverage 계약을
 그대로 유지한다. `extra.layer_analysis`가 별도의 분류·층별 edge 집계·역방향 의존·
 판정 불가·SCC·분류 coverage를 제공한다. 0A coverage의 `classification`은 소스
 분석기의 기존 값이고, 층 분류 현황은 `layer_analysis`에서 확인한다.
 두 결과가 모두 불완전성을 표시하며 미해석 참조를 외부 잡음이라는 이유만으로
-제거하지 않는다. `--check`의 성공은 차단하는 역방향 부채가 늘지 않았다는 뜻이며, 판정 불가가
+제거하지 않는다. `--check`의 성공은 차단 오류가 없다는 뜻이다. 구조 경고나 판정 불가가
 남은 경계의 의존이 모두 해석됐다는 뜻은 아니다.
 
 ## 차단 규칙과 실패 해석
@@ -79,6 +77,25 @@ base의 역방향 부채가 판정 불가나 미해석 참조로 숨겨지는 �
 | `reverse_dependencies` | error | 신규·증가를 차단한다. |
 | `indeterminate_dependencies` | warning | 기존 역방향 부채를 숨기거나 역방향 부채가 줄어든 source에서 늘면 error다. |
 | `uncertainties` | warning | 기존 역방향 부채를 숨기거나 역방향 부채가 줄어든 source에서 늘면 error다. |
+
+## 구조 증가 판정 (#9283, #9426)
+
+층 판정과 같은 base 및 프로덕션 모듈 그래프를 사용한다. 크기나 전체 합계가
+같아도 새 순환 edge를 기존 순환의 감소로 상쇄할 수 없다. 기존 층 승인
+절차는 역방향 판정에만 적용되며 아래 구조 증가는 승인 파일이나 감사
+allowlist로 덮지 않는다. 구조 경고는 기존 수치와 문구를 유지하고 `module_layers` 요약의
+`warnings=N`에 포함된다. JSON의 `severity`는 `warn`이며 경고만으로는 `--check`가 실패하지 않는다.
+
+| 규칙 | 판정 | 증가 판단 |
+|---|---|---|
+| 순환 | error | 두 개 이상 모듈의 SCC 안에 속하게 된 새 방향 edge를 차단한다. |
+| 허브 | warning | `config`, `services::discord`, `services::provider`, `services::session_host`의 각 크레이트 인스턴스에서 직접 및 두 단계 이내의 고유 인접 모듈을 유입·유출별로 잰다. 재수출 경유 이름은 허브 측정에도 반영한다. |
+| 공개 표면 | warning | `src/`의 크레이트 루트, 공개 최상위 모듈 및 핵심 경계 모듈별로 제한 없는 `pub` 선언과 재수출을 센다. 해석되는 glob은 전이 대상을 센다. 테스트 전용·제한 공개는 제외한다. 매크로가 생성하는 API까지 컴파일해서 확인하는 검사는 아니다. |
+| 미해석 공개 glob | error | base에 없던 미해석 공개 glob은 공개 심볼 수가 늘지 않아도 차단한다. |
+| 거대 파일 | warning | base에서 기존 giant가 아닌 파일이 프로덕션 모듈 그래프에 연결되며 제품 코드 1,000줄 이상이면 경고한다. 파일 이름이 시험처럼 보여도 프로덕션에 연결되면 잰다. 기존 1,000줄 이상 파일은 #6930의 경고·등록 정책을 그대로 따른다. |
+
+구조의 후보 측정은 `extra.measurement.structure`, 비교값은 `extra.base_structure`에 있다.
+거대 파일은 기존 감사와 같은 제품/시험 줄 계산을 사용하며, `giant_file_ratchet`의 기존 경고는 유지한다.
 
 ## base 선택과 측정
 
@@ -162,10 +179,10 @@ PR마다 새 파일 하나(`<이슈>-<slug>.toml`)로 적는다. 효력은 base�
 기록하고, 이후 미분류 편입의 이전 매핑은 이 갱신을 담은 commit으로 고정한다.
 
 `services::tmux_common` 본체와 `host_marker`·`session_markers`는 adapter다.
-본체는 pane capture(`src/services/tmux_common.rs:539`), lazy 디렉터리 보장(:1061),
-source authority 아래 파일 정리(:1183), JSONL 기록(:1315)을 실행한다.
-`claude_footer`는 문자열과 task count만 판독하므로 foundation override를 함께 둔다.
-두 규칙으로 논리 모듈 4개를 분류하고, `services`의 상위 미분류 규칙은 유지한다.
+본체는 source authority 아래 파일 정리(`cleanup_session_temp_files_under_source_authority`)와
+채널 기록 파일의 쓰기·읽기(`write_tmux_channel_binding`, `read_tmux_channel_binding`)를 실행한다.
+이 규칙으로 논리 모듈 3개를 분류하고, `services`의 상위 미분류 규칙은 유지한다.
+편입 당시 foundation override였던 `claude_footer`(footer 문자열 판독)는 #8081이 Claude 화면 판독과 함께 삭제했다.
 같은 source에서 K commit의 매핑을 이전 매핑으로 고정해 `--admit-classification`으로
 기록한다. 새 역방향 편입은 0 ID·0회이며 기존 역방향 130 ID·316회 한도는 유지한다.
 
@@ -176,7 +193,6 @@ Claude/Codex TUI 본체와 tmux wrappers는 provider 입력 transport·세션 �
 foundation leaf의 상위 실행 모듈 참조는 배치 부채로 기록하며 추출 가능으로 선언하지 않는다.
 `services::claude_tui::hook_server`와 그 하위는 provider hook 수신 transport·event bus·값 계약인
 adapter다. `src/server/web_surface.rs:36`이 router를 장착하므로 assembly→adapter 정방향이다.
-HTTP handler를 조립하는 `services::claude_tui::tui_relay`만 assembly로 둔다.
 `services::claude_tui::owner_input`은 C6에서 함께 분류(진행 중 입력 레인이 이 모듈을 만짐)한다.
 이 모듈은 명시적 미분류로 남기고 `services` 상위 미분류 규칙도 유지한다.
 
@@ -190,9 +206,7 @@ HTTP handler를 조립하는 `services::claude_tui::tui_relay`만 assembly로 �
 
 `services::tui_prompt_dedupe`는 prompt 상관 cache·binding log·runtime binding과
 source custody를 소유하는 adapter다. `synthetic_prompt`는 foundation,
-`binding_events::log_record`와 `runtime_binding::codex_verified::provenance`의 값 계약은
-vocabulary다. provenance 아래 admission·permission·live_grant와
-`dormant::construction`의 registry·파일·capability 실행은 adapter override로 함께 둔다.
+`binding_events::log_record`의 값 계약은 vocabulary다.
 값 계약이 상위 실행 모듈의 타입을 참조하는 부분도 정확한 역방향 한도로 기록한다.
 
 `services::tui_input`의 pane 관측·tmux·submission 실행은 adapter다.
@@ -205,8 +219,7 @@ vocabulary다. 진행 중인 `fix/i7755-owned-input-stop`과 겹치는
 `services::tui_o`의 channel 선택·cutover·turn admission·alarm 제어는 discord다.
 기존 writer·repost·store 규칙은 유지한다. shadow 값·설정 계약은 vocabulary,
 파일 capture·binding reader는 adapter, identity·seal·unit plan 계산은 foundation이다.
-`exact_episode`는 DTO뿐 아니라 `resolve_strict`의 authority·settlement 업무 정책을
-소유하므로 application이다. exact_pg·exact_submission·ownership 실행은 adapter로 둔다.
+ownership 실행은 adapter로 둔다.
 `services::tui_prompt_control`의 문자열 판독은 foundation이고, 실제 입력을 실행하는
 `tui_steering`과 JSONL 파일을 관측하는 `tui_turn_state` 및 두 자식은 adapter다.
 
@@ -226,9 +239,9 @@ stream frame·terminal resolution은 vocabulary 값 계약이며, 상위 실행 
 `owner_record::fallback`의 입력 배치 정책(application)도 구분한다.
 
 `cluster::session_matcher`는 adapter다. rollout path를 만드는
-`src/services/cluster/session_matcher.rs:409`·:436이
-`src/services/tmux_common.rs:1131`의 `session_temp_path`를 거쳐
-같은 파일 :1068·:1076의 lazy 디렉터리 보장 I/O로 이어진다.
+`src/services/cluster/session_matcher.rs`의 `expected_rollout_path_for`는
+`src/services/session_host/source_fence.rs`의 `session_temp_path`를 호출한다.
+이 함수는 `agentdesk_temp_dir`을 통해 필요할 때 `ensure_sessions_dir_once`로 디렉터리를 만든다.
 주석의 순수 함수 표현이나 문자열 계산만으로 모듈 전체를 foundation으로 내리지 않는다.
 stream relay의 `source_read_proof`와 metadata·enqueue가 섞인 identity도 adapter다.
 
@@ -249,16 +262,9 @@ C3 squash 결과는 검토한 C3 accepted의 매핑·부채 records·zero-rule�
 
 ### Lifecycle 값 소유권 이동
 
-`InflightRestartMode`의 실제 소유는 `domain::lifecycle`이다. 두 variant와 serde 이름,
-수치 1/2, invalid→None, label은 기존 정의와 동일하다. Discord root와
-`services::discord::restart_mode`는 같은 타입을 위에서 아래로 재노출한다.
-domain은 services 실행 타입을 참조하지 않으며 기존 known 층과 rank는 유지한다.
-
-`services::provider`의 4참조, `services::queue`의 2참조,
-`services::turn_lifecycle`의 1참조만 정본 경로로 바꿨다.
-시작 소스 e285a5cff1의 W595/G878에서 W588/G871로 줄었고,
-각 source의 canonical target도 restart_mode에서 domain::lifecycle로 이동했다.
-내부 legacy 소비자 경로와 CancelToken의 AtomicU8·0 sentinel·Relaxed ordering은 유지한다.
+재시작 mode enum `InflightRestartMode`는 정본을 `domain::lifecycle`로 옮긴 뒤,
+#7651에서 옛 중계와 함께 enum·재노출 모듈·CancelToken 필드를 모두 지웠다.
+`domain::lifecycle`에는 stale turn 유예 시간 상수만 남았고 층과 rank는 그대로다.
 동일하면 검토된 C4 canonical과 C3·C4 기록을 보존하여 충돌을 풀고, 다르면 `DESIGN_DELTA`로 멈춘다.
 새 병합 source anchor에서 `--update-reductions`와 일반 `--check`를 실행하며, 과거 C3 매핑으로 C4 편입을 다시 승인하지 않는다.
 C5·C6도 이전 조각의 실제 squash와 검토한 accepted를 대조하는 같은 착지 절차를 적용한다.
@@ -340,7 +346,7 @@ transcript catalog 탐색은 adapter override로 둔다.
 그 후손을 포함한 15개 논리 모듈을 각각 명시적 미분류로 유지한다. 그 아래 새 known
 규칙을 두지 않는다. Claude owner_input은 live owner/writer lease/payload callback의
 adapter로 분류하며, 기존 Discord·Codex owner_input 분류와 history 7개 보류는 유지한다.
-C2 hook_server adapter, C3 exact_episode application 및 C4·C5 분류도 유지한다.
+C2 hook_server adapter 및 C4·C5 분류도 유지한다.
 
 M1 뒤 논리 모듈 105개를 규칙 42개로 편입한 증거는
 [`module-layer-c6-admission.tsv`](module-layer-c6-admission.tsv)에 기록한다.
@@ -352,7 +358,7 @@ M1 accepted에 없으므로 accepted count는 기본값 0이며, 기존 zero-rul
 같은 source의 이전 매핑에서는 판정 불가 1회이고 새 매핑에서 역방향 1회가 된다.
 이전 source에 있던 참조의 도입은 #7783 commit
 `bfa5c7171c223e7ad3c09f299ee72f749c17f582`의
-`src/services/routines/legacy_body_census.rs:61`이다. accepted에 없던 ID의 exact 편입도
+[`routines::legacy_body_census` L61](https://github.com/itismyfield/AgentDesk/blob/bfa5c7171c223e7ad3c09f299ee72f749c17f582/src/services/routines/legacy_body_census.rs#L61)이다. accepted에 없던 ID의 exact 편입도
 TSV에 드러내며 기존 역방향 양수·zero 한도와 나머지 경고 증가를 흡수하지 않는다.
 
 ### 나머지 서비스 가족
@@ -389,7 +395,7 @@ services namespace 1개와 위 보류 23개를 합친 24개다. 새 병합 뒤�
 ### 보류된 history·owner/V2 queue 편입
 
 C8은 C7에서 보류한 23개와 같은 history 가족에 새로 생긴 3개를 함께 검토한다.
-history의 native_row·notice_owner·v2::carried는 파일·metadata·registry 실행을
+history의 notice_owner는 파일·metadata·registry 실행을
 소유하므로 adapter다. history 저장 본체와 실행 자식도 adapter이며, 주어진 snapshot을
 비교하는 collision과 raw 문자열을 decode·변환하는 migration은 foundation으로 둔다.
 이 두 leaf의 파일·lock 실행은 부모 registry가 소유한다.
@@ -472,7 +478,7 @@ section이 달라도 같은 목적지를 중복 지정할 수 없다. 이동은 
 `domain::file_sync`는 parent directory fsync·flush 판정과 시험 probe의 adapter 소유자이며, Discord runtime_store는 같은 함수를 재수출한다. S07의 13 consumer 파일만 정본 경로를 사용하고 syscall 순서·오류·Windows의 unflushed 성공·상위 ENOSPC 관측은 유지한다.
 `domain::tool_text`는 foundation에서 민감값 마스킹과 allowed-tools 정규화의 실제 구현·정적 tool catalog를 소유하며, 기존 Discord formatting 경로는 같은 함수·catalog를 재노출한다.
 `domain::dispatch_summary`가 dispatch result·context JSON의 상태별 요약 문구와 160자 절단을 실제 소유하며 foundation이다. `dispatch`는 재수출하지 않고 DB kanban·dispatch 조회·HTTP 소비자가 정본 경로를 직접 쓴다.
-`utils::bridge_deadline`이 동기 bridge op의 thread-local deadline 저장·중첩 복원·잔여 계산을 소유하며 adapter다. `engine::loader`의 `ArmedDeadline`은 interrupt slot과 무장 순서만 남기고, `utils::async_bridge`와 engine ops는 이 정본을 직접 읽는다.
+유틸리티 `utils::bridge_deadline`이 thread-local deadline의 저장·중첩 복원·잔여 시간 계산을 소유한다. PostgreSQL은 공유 풀에서 비동기로 실행하고, 기존 제한 시간이 있는 경계는 await 전에 읽은 마감시간을 작업에 넘긴다.
 `domain::fix_safety`가 FixSafety enum과 6개 wire 값·parse·제한 순위를 실제 소유하며 vocabulary다. `cli::doctor::contract`는 같은 타입을 재노출하고 `services::health_diagnostics`는 정본 경로를 직접 쓴다.
 `domain::human_input`이 HumanInputDelivery·HumanInputError·ExternalHold와 정적 hold 사유를 실제 소유하며 vocabulary다. 기존 health 경로는 같은 타입을 재노출하고 Registry·HumanInputRequest·전달 실행은 기존 Discord owner에 유지한다.
 
@@ -488,7 +494,7 @@ S04에서 정적 catalog helper의 실제 구현은 `domain::provider`로, 문�
 
 `domain::atomic_write`는 temp 생성·write·file sync와 rename을 소유하는 adapter다.
 `prepare`가 반환한 synced temp와 원본 I/O 오류를 상위로 돌려주며,
-`runtime_store::atomic_write`가 rename 전 inflight 진단과 ENOSPC 기록을 수행한다.
+`runtime_store::atomic_write`가 ENOSPC 기록을 수행한다.
 외부 consumer는 기존 관측 함수 경로를 유지하고, plain atomic write는 parent sync를 추가하지 않는다.
 S07 `domain::file_sync`의 Windows unflushed 성공 계약과 durable publication은 유지한다.
 `domain::process_incarnation`은 process당 한 번 만드는 owner incarnation UUID의 adapter 소유자이며, Discord replay_policy·replay_admission은 같은 함수를 재노출한다. replay hold notice의 db 소비자만 정본 경로를 쓰고 UUID 생성 시점·횟수와 admission·recovery 비교는 유지한다.

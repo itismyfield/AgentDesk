@@ -1,3 +1,6 @@
+<!-- doc-path-refs: removed kanban.rs policies/auto-queue.js policies/lib src/db/kanban_cards src/db/kanban_cards/mod.rs src/dispatch/dispatch_context.rs src/dispatch/dispatch_create.rs src/engine/mod.rs -->
+<!-- doc-path-refs: removed src/pipeline.rs src/server/routes/escalation.rs src/supervisor/mod.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/mod.rs src/services/discord/turn_finalizer/reconcile.rs -->
 # AgentDesk 기술부채 종합 감사 — 2026-05-12
 
 <!-- doc-path-refs: removed src/server/routes/routes_tests.rs src/integration_tests.rs src/services/onboarding.rs src/server/auth.rs policies/merge-automation.js -->
@@ -22,7 +25,7 @@
 | `src/integration_tests.rs` (12,628) | Tests |
 | `src/services/discord/router/message_handler.rs` (7,873) | Discord |
 | `src/services/discord/mod.rs` (6,181) | Discord |
-| `src/services/discord/tmux.rs` (5,996) | Discord |
+| [T3 이전 tmux](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux.rs) (5,996) | Discord |
 | `src/server/routes/docs.rs` (5,587) | Server |
 | `src/services/onboarding.rs` (5,287) | Services |
 | `src/services/discord/health.rs` (5,110) | Discord |
@@ -55,9 +58,9 @@
 |---|---|---|---|---|
 | 5 | `dispatch_context.rs` 4,033줄 → `ReviewContextBuilder` trait + `WorktreeResolver`/`TargetRepoResolver` 추출 | Dispatch | `src/dispatch/dispatch_context.rs` | L |
 | 6 | `dispatch_create.rs:739-950` 170줄 mega 함수 4단계 분할 (`validate`/`resolve`/`build`/`persist`) | Dispatch | `src/dispatch/dispatch_create.rs:739` | M |
-| 7 | `router/message_handler.rs:228-310` watchdog deadlock 로직 → `watchdog_prealert.rs` 추출 | Discord | `src/services/discord/router/message_handler.rs:228` | M |
-| 8 | `discord/queue_exit.rs:261`, `discord/mailbox_ops.rs:309` mailbox 보일러플레이트(140줄) 매크로/trait로 통합 | Discord | `src/services/discord/queue_exit.rs:261` | M |
-| 9 | High-Risk Recovery 상태 머신 명시화 (`enum RecoveryPhase { Pending, Investigating, Claimed, Resolved, Orphaned }`) | Voice/Recovery | `src/high_risk_recovery.rs` | L |
+| 7 | `router/message_handler.rs` (T3 이전 228–310행) watchdog deadlock 로직 → `watchdog_prealert.rs` 추출 | Discord | `src/services/discord/router/message_handler.rs:228` | M |
+| 8 | `discord/queue_exit.rs`, `discord/mailbox_ops.rs:309` mailbox 보일러플레이트(140줄) 매크로/trait로 통합 | Discord | `src/services/discord/queue_exit.rs` | M |
+| 9 | High-Risk Recovery 상태 머신 명시화 (`enum RecoveryPhase { Pending, Investigating, Claimed, Resolved, Orphaned }`) | Voice/Recovery | [T3 이전 high risk recovery](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/high_risk_recovery.rs) | L |
 | 10 | Voice Receiver 모듈 분리 (EventHandler / WavWriter / SessionManager) | Voice | `src/voice/receiver.rs:286` | L |
 | 11 | Voice provider 매핑 가드(#2054 v6) 분산 lock 기반 전환 | Voice | `src/voice/...` | M |
 | 12 | Server `compose_api_router` `.nest()` 그룹화 + `AppError → StructuredError{code,message,context}` | Server | `src/server/routes/mod.rs:253` | M |
@@ -81,7 +84,7 @@
 | 25 | `_sqlite_test`/`_pg` 이중 경로 통합 (dispatch_context.rs:1600-1800) | Dispatch |
 | 26 | 환경변수 중앙 registry (`envvars.rs`) — `AGENTDESK_ROOT_DIR`, `AGENTDESK_CONFIG` 등 산개 통합 | Config |
 | 27 | Scripts: `_http-client.sh`(retry/timeout) + `_service-manager.sh`(launchctl wrapper) | Scripts |
-| 28 | `scripts/deploy-release.sh` 하드코딩 제거 (`com.itismyfield.agentdesk`, `$HOME/ObsidianVault/...`) | Scripts |
+| 28 | `scripts/deploy-release.sh` 하드코딩 제거 (`com.example.agentdesk`, `$HOME/example-vault/...`) | Scripts |
 | 29 | OpenAPI: `routes/docs.rs` 5,587줄 OpenAPI spec 전용 파일로 분리 | Server |
 | 30 | turn_bridge `json_has_bool_key` → `serde_json::pointer()` 사용 | Discord |
 
@@ -205,7 +208,7 @@
 | `dashboard/src/components/agent-manager/KanbanTab.tsx` (removed) | 3,882 | Kanban + card + dispatch + timeline + auto-queue panel | `KanbanBoardController` / `CardEditor` / `DispatchTracker` / `TimelineRenderer` | P1 |
 | `scripts/deploy-release.sh` | 1,048 | Build + sign + copy + health-check + cluster + manifest + cleanup | `binary-signer` / `artifact-promoter` / `health-verifier` / `cluster-deployer` | P1 |
 
-**핵심 부채:** 정책 파일 26개에서 `agentdesk.db.query()` 126회 직접 호출 (DB facade 부재), `deploy.sh`/`deploy-release.sh` 중복 로직, 하드코딩 (`com.itismyfield.agentdesk`, `$HOME/ObsidianVault/...`), e2e 테스트가 정책/대시보드 배포 검증 안 함.
+**핵심 부채:** 정책 파일 26개에서 `agentdesk.db.query()` 126회 직접 호출 (DB facade 부재), `deploy.sh`/`deploy-release.sh` 중복 로직, 하드코딩 (`com.example.agentdesk`, `$HOME/example-vault/...`), e2e 테스트가 정책/대시보드 배포 검증 안 함.
 
 ---
 

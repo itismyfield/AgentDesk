@@ -53,32 +53,30 @@ pub(super) fn check_server_api_exposure(cfg: &config::Config) -> Check {
 mod tests {
     use super::*;
 
-    fn tokenless_non_loopback_config(opted_in: bool) -> config::Config {
+    #[test]
+    fn tokenless_non_loopback_bind_reports_opt_in_or_fallback() {
         let mut cfg = config::Config::default();
         cfg.server.host = "0.0.0.0".into();
         cfg.server.auth_token = None;
-        cfg.server.allow_insecure_nonloopback_bind = opted_in;
-        cfg
-    }
-
-    #[test]
-    fn intentional_tokenless_non_loopback_bind_is_informational() {
-        let check = check_server_api_exposure(&tokenless_non_loopback_config(true));
-        assert_eq!(check.status, CheckStatus::Pass);
-        assert_eq!(check.severity, Severity::Info);
-        assert_eq!(
-            check.path.as_deref(),
-            Some("docs/operational-api-trust-boundary.md")
-        );
-        assert_eq!(check.next_steps.len(), 1);
-        assert!(check.detail.contains("intentionally exposed"));
-    }
-
-    #[test]
-    fn rejected_tokenless_non_loopback_bind_is_informational_too() {
-        let check = check_server_api_exposure(&tokenless_non_loopback_config(false));
-        assert_eq!(check.status, CheckStatus::Pass);
-        assert_eq!(check.severity, Severity::Info);
-        assert!(check.detail.contains("will bind to loopback"));
+        for (opted_in, detail) in [
+            (true, "intentionally exposed"),
+            (false, "will bind to loopback"),
+        ] {
+            cfg.server.allow_insecure_nonloopback_bind = opted_in;
+            let check = check_server_api_exposure(&cfg);
+            assert_eq!(check.status, CheckStatus::Pass, "{opted_in}");
+            assert_eq!(check.severity, Severity::Info, "{opted_in}");
+            assert_eq!(
+                check.path.as_deref(),
+                Some("docs/operational-api-trust-boundary.md"),
+                "{opted_in}"
+            );
+            assert_eq!(check.next_steps.len(), 1, "{opted_in}");
+            assert!(
+                check.detail.contains(detail),
+                "{opted_in}: {}",
+                check.detail
+            );
+        }
     }
 }

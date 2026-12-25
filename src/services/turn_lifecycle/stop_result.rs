@@ -24,11 +24,6 @@ impl TurnLifecycleStopResult {
             _ => "session host is not legacy tmux",
         }
     }
-
-    pub(crate) fn queue_depth_if_observed(&self) -> Option<usize> {
-        self.queue_depth
-            .filter(|_| self.queue_depth_after.is_some())
-    }
 }
 
 pub(super) fn native_preserved(

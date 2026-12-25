@@ -28,10 +28,10 @@ impl PromptContentVisibility {
     }
 }
 
-impl TryFrom<&str> for PromptContentVisibility {
+impl TryFrom<String> for PromptContentVisibility {
     type Error = anyhow::Error;
 
-    fn try_from(value: &str) -> Result<Self> {
+    fn try_from(value: String) -> Result<Self> {
         match value.trim() {
             "adk_provided" => Ok(Self::AdkProvided),
             "user_derived" => Ok(Self::UserDerived),
@@ -46,18 +46,18 @@ impl std::fmt::Display for PromptContentVisibility {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct PromptManifest {
     pub id: Option<i64>,
     pub created_at: Option<DateTime<Utc>>,
     pub turn_id: String,
     pub channel_id: String,
-    pub dispatch_id: Option<String>,
     pub profile: Option<String>,
     #[serde(default)]
     pub total_input_bytes: i64,
     pub total_input_tokens_est: i64,
     pub layer_count: i64,
+    #[sqlx(skip)]
     pub layers: Vec<PromptManifestLayer>,
 }
 
@@ -68,7 +68,7 @@ impl PromptManifest {
             .iter()
             .filter(|layer| layer.enabled)
             .fold(0_i64, |sum, layer| {
-                sum.saturating_add(layer.original_bytes.unwrap_or(layer.chars).max(0))
+                sum.saturating_add(layer.original_bytes.max(0))
             });
         self.total_input_tokens_est = self
             .layers
@@ -79,7 +79,7 @@ impl PromptManifest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct PromptManifestLayer {
     pub id: Option<i64>,
     pub manifest_id: Option<i64>,
@@ -90,6 +90,7 @@ pub struct PromptManifestLayer {
     pub chars: i64,
     pub tokens_est: i64,
     pub content_sha256: String,
+    #[sqlx(try_from = "String")]
     pub content_visibility: PromptContentVisibility,
     pub full_content: Option<String>,
     pub redacted_preview: Option<String>,
@@ -100,8 +101,7 @@ pub struct PromptManifestLayer {
     pub is_truncated: bool,
     /// Byte length of the original content. Lets the dashboard report the true
     /// storage cost of a manifest even after retention trim.
-    #[serde(default)]
-    pub original_bytes: Option<i64>,
+    pub original_bytes: i64,
 }
 
 impl PromptManifestLayer {
@@ -140,7 +140,7 @@ impl PromptManifestLayer {
         let chars = usize_to_i64(content.chars().count());
         let tokens_est = estimate_tokens_from_chars_i64(chars);
         let content_sha256 = sha256_hex(&content);
-        let original_bytes = Some(usize_to_i64(content.len()));
+        let original_bytes = usize_to_i64(content.len());
 
         let cap = retention
             .filter(|cfg| cfg.enabled)

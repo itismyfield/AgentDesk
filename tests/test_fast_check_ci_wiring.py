@@ -2,35 +2,44 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import functools
 import hashlib
+import itertools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path, PurePosixPath
+from unittest import mock
+from pathlib import Path
 
 import yaml
+
+from scripts.ci.check_action_pins import action_pin, audit_pins, pinned_action
+from scripts.ci.nextest_required import SCRIPT_JOBS
+from scripts.ci.script_check_registry import registry_text
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PR_WORKFLOW = REPO_ROOT / ".github/workflows/ci-pr.yml"
 # PG15 exact-proof ids file -> the workspace package whose lib binary runs it (None: the root package).
-PG15_LANES = {"scripts/ci/pg15_required_ids.txt": None, "scripts/ci/pg15_required_engine_ids.txt": "adk-engine",
-              "scripts/ci/pg15_required_runtime_ids.txt": "adk-runtime"}
+PG15_LANES = {"scripts/ci/pg15_required_runtime_ids.txt": "adk-runtime"}
 # The gate pin as the workflow holds it; fixtures that edit the gate swap this value for the edited hash.
 CI_RUNNER_HARDENING_SHA256 = re.search(
     r"pin scripts/check-ci-runner-hardening\.sh ([0-9a-f]{64})", PR_WORKFLOW.read_text(encoding="utf-8")
 ).group(1)
 NESTED_CHECKER_STUB = "import sys\nassert sys.argv[1:] == ['check'], 'nested checker must receive check'\n"
 
-MIRROR_IF = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}"
-JUDGE_IF = "${{ always() }}"
+LABEL_GATE = "github.event.action != 'labeled' || github.event.label.name == 'ci-retest'"
+CHANGES_IF = f"${{{{ !github.event.pull_request.draft && ({LABEL_GATE}) }}}}"
+MIRROR_IF = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}"
+JUDGE_IF = f"${{{{ always() && ({LABEL_GATE}) }}}}"
 JUDGE_IF_LINE = f"    if: {JUDGE_IF}\n"
-RUST_REQUIRED_IF = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}"
+RUST_REQUIRED_IF = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}"
 _LINT_FILTER = (
     "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || "
     "needs.changes.outputs.relay_contract == 'true') }}"
@@ -38,56 +47,42 @@ _LINT_FILTER = (
 FILTER_BLOCK_HEADER = re.compile(r"^            \w+:$", re.M)
 CROSS_OS_CONSUMER_SCRIPT = REPO_ROOT / "scripts/cross_os_consumer_paths.py"
 CFG_SHIM_CONSUMERS = (
-    "src/services/discord/turn_bridge/mod.rs",
-    "src/services/discord/health/watcher_respawn.rs",
-    "src/services/discord/outbound/delivery_record.rs",
-    "src/services/discord/recovery_engine/restore_inflight.rs",
-    "src/services/discord/recovery_engine/completion_delivery.rs",
-    "src/services/discord/recovery_engine/manual_rebind/mod.rs",
-    "src/services/discord/recovery_paths/restart.rs",
+    "src/services/discord/catch_up.rs",
     "src/services/discord/router/message_handler.rs",
-    "src/services/discord/router/message_handler/watchdog.rs",
     "src/services/discord/router/intake_dispatch/tests.rs",
     "src/services/discord/runtime_bootstrap/recovery_flush.rs",
     "src/services/discord/turn_finalizer.rs",
-    "src/services/discord/turn_finalizer/delivery_lease.rs",
-    "src/services/discord/destructive_cancel_gate.rs",
-    "src/services/discord/placeholder_live_events/tests.rs",
     "src/services/discord/tui_prompt_relay/tests.rs",
-    "src/services/discord/tui_prompt_relay/relay_ownership.rs",
-    "src/services/discord/tui_prompt_relay/synthetic_start/claim.rs",
-)
-UNREACHABLE_RUST_FILES = (
-    ("src/dispatch/dispatch_context/completed_work.rs",
-     "src/dispatch/dispatch_context.rs"),
-    ("src/dispatch/dispatch_context/fallback_targets.rs",
-     "src/dispatch/dispatch_context.rs"),
-    ("src/dispatch/dispatch_context/issue_scope.rs",
-     "src/dispatch/dispatch_context.rs"),
-    ("src/services/discord/tmux/monitor_auto_turn_inflight_tests.rs",
-     "src/services/discord/tmux/monitor_auto_turn_inflight.rs"),
-    ("src/services/discord/tmux/task_notification_kind_restart_roundtrip_tests.rs",
-     "src/services/discord/tmux.rs"),
-    ("src/services/discord/tmux_output_stream/provider_output_guard_tests.rs",
-     "src/services/discord/tmux_output_stream.rs"),
-    ("src/services/discord/tmux_watcher/terminal_direct_fallback_tests.rs",
-     "src/services/discord/tmux_watcher/terminal_direct_fallback.rs"),
 )
 MAIN_WORKFLOW = REPO_ROOT / ".github/workflows/ci-main.yml"
+FAKE_WORKFLOW = MAIN_WORKFLOW.with_name("fake-e2e.yml")
 WARM_WORKFLOW = REPO_ROOT / ".github/workflows/ci-windows-cache-warm.yml"
+LINUX_WARM_WORKFLOW = WARM_WORKFLOW.with_name("ci-linux-cache-warm.yml")
 NIGHTLY_WORKFLOW = REPO_ROOT / ".github/workflows/ci-nightly.yml"
 SCCACHE_ACTION = Path(".github/actions/sccache-or-nothing/action.yml")
 PR_NEXTEST_SETUP = Path(".github/actions/pr-nextest-setup/action.yml")
+SCRIPT_CHECKS_SETUP = Path(".github/actions/script-checks-setup/action.yml")
 PR_SCRIPTS_RUNNER = (
     "${{ fromJSON(github.event_name == 'pull_request' && "
     "github.event.pull_request.head.repo.full_name == github.repository && "
+    "github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && "
     "vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && "
     "'[\"self-hosted\",\"linux\",\"x64\",\"adk-test\"]' || '[\"ubuntu-24.04\"]') }}"
 )
-PR_SCRIPT_TOOLS_SETUP = (
-    "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; "
-    "then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi"
-)
+def _pr_script_tool_setup(tool: str) -> str:
+    return (
+        f"if ! command -v {tool} >/dev/null; "
+        'then sources=(); if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then '
+        'sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; '
+        '(sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && '
+        f'sudo apt-get install "${{sources[@]}}" -y {tool}; fi'
+    )
+
+
+PR_SCRIPT_TOOLS_SETUP = {
+    "scripts_guards": _pr_script_tool_setup("shellcheck"),
+    "scripts_contracts": _pr_script_tool_setup("zsh"),
+}
 PR_NEXTEST_WIRING = "scripts/ci/pr_nextest_wiring.rb"
 PR_NEXTEST_WORKER = "scripts/ci/nextest-pr-worker.sh"
 RUNNER_MEMORY_OBSERVER_NAMES = {
@@ -193,7 +188,7 @@ def comment_out_in_filter(workflow: str, block: str, selector: str) -> str:
 
 @functools.cache  # pure in pattern; selector mutants rematch every consumer (#8475)
 def glob_matcher(pattern: str) -> re.Pattern[str]:
-    """Reproduce picomatch `{dot: true}` for the shapes dorny/paths-filter@v3 resolves.
+    """Reproduce picomatch `{dot: true}` for the shapes dorny/paths-filter resolves.
 
     Cross-checked against picomatch 2.3.2 over every tracked file and every
     ci-pr.yml filter pattern: identical selection for all 191 non-negated
@@ -228,28 +223,16 @@ def selects(patterns: list[str], path: str) -> bool:
     return any(glob_matcher(pattern).match(path) for pattern in patterns)
 
 
-def derived_cross_os_consumers(
-    output_format: str = "paths", scope: str = "src/services/discord"
-) -> tuple[str, ...]:
+@functools.cache
+def cross_os_walk() -> dict[str, tuple[str, ...]]:
     completed = subprocess.run(
-        [sys.executable, str(CROSS_OS_CONSUMER_SCRIPT), "--format", output_format, "--scope", scope],
+        [sys.executable, str(CROSS_OS_CONSUMER_SCRIPT), "--format", "combined"],
         capture_output=True,
         text=True,
         check=True,
         cwd=REPO_ROOT,
     )
-    return tuple(completed.stdout.split())
-
-
-def unreachable_rust_files() -> tuple[str, ...]:
-    completed = subprocess.run(
-        [sys.executable, str(CROSS_OS_CONSUMER_SCRIPT), "--format", "unreachable", "--scope", "src"],
-        capture_output=True,
-        text=True,
-        check=True,
-        cwd=REPO_ROOT,
-    )
-    return tuple(completed.stdout.split())
+    return {key: tuple(value) for key, value in json.loads(completed.stdout).items()}
 
 
 def workflow_paths(root: Path = REPO_ROOT) -> tuple[Path, ...]:
@@ -263,7 +246,7 @@ def paths_filter_definitions(workflow: str) -> dict[str, list[str]]:
     parsed = yaml.safe_load(workflow)
     steps = parsed["jobs"]["changes"]["steps"]
     filter_step = next(
-        step for step in steps if step.get("uses") == "dorny/paths-filter@v3"
+        step for step in steps if pinned_action(step.get("uses"), "dorny/paths-filter")
     )
     return yaml.safe_load(filter_step["with"]["filters"])
 
@@ -284,16 +267,40 @@ def just_recipe_commands(justfile: str, recipe_name: str) -> tuple[str, ...]:
     return tuple(commands)
 
 
+def rust_test_sources_module():
+    sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
+    import rust_test_sources
+    return rust_test_sources
+
+
+@functools.cache
+def linux_lib_tests(package: str) -> frozenset[str]:
+    return frozenset(rust_test_sources_module().compiled_lib_tests(REPO_ROOT, "linux", package))
+
+
 class FastCheckCiWiringTests(unittest.TestCase):
+    def test_python_quality_install_is_mandatory_on_pr_and_main(self) -> None:
+        for workflow, diagnostic in ((PR_WORKFLOW, "shard job scripts_guards"),
+                                     (MAIN_WORKFLOW, "must use exact script-checks setup action")):
+            self.assert_hardening_workflow_edits_rejected(workflow, (
+                ("scripts_guards", "Setup script checks environment", '          quality-tools: "true"\n', "", diagnostic),
+                ("scripts_guards", "Setup script checks environment", '          quality-tools: "true"\n', '          quality-tools: "false"\n', diagnostic),
+            ))
+
     def test_pr_script_tool_install_retries_apt_update_once(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2", "scripts_contracts3"):
+        expected_tools = {"scripts_guards": "shellcheck", "scripts_contracts": "zsh"}
+        for job_id in SCRIPT_JOBS:
             with self.subTest(job=job_id):
-                commands = [
-                    step["run"] for step in jobs[job_id]["steps"]
-                    if step.get("name") == "Install shellcheck"
+                setup = [
+                    step for step in jobs[job_id]["steps"]
+                    if step.get("uses") == "./.github/actions/script-checks-setup"
                 ]
-                self.assertEqual(commands, [PR_SCRIPT_TOOLS_SETUP])
+                self.assertEqual(len(setup), 1)
+                self.assertEqual(setup[0].get("with", {}).get("apt-tool"), expected_tools.get(job_id))
+        action = yaml.safe_load((REPO_ROOT / SCRIPT_CHECKS_SETUP).read_text(encoding="utf-8"))
+        apt_step = next(step for step in action["runs"]["steps"] if step.get("name") == "Install apt tool")
+        self.assertIn('(sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}")', apt_step["run"])
 
     def test_pr_runner_variables_keep_fork_pull_requests_hosted(self) -> None:
         pr = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -302,13 +309,19 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "github.event_name": "pull_request",
             "github.repository": "owner/repo",
             "github.event.pull_request.head.repo.full_name": "fork/repo",
+            "github.event.pull_request.user.login": "contributor",
+            "github.actor": "contributor",
         }
         trusted = {**context, "github.event.pull_request.head.repo.full_name": "owner/repo"}
-        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2", "scripts_contracts3"):
+        dependabot = {**trusted, "github.event.pull_request.user.login": "dependabot[bot]"}
+        bot_actor = {**trusted, "github.actor": "dependabot[bot]"}
+        for job_id in SCRIPT_JOBS:
             with self.subTest(job=job_id):
                 expression = pr[job_id]["runs-on"].removeprefix("${{ fromJSON(").removesuffix(") }}")
                 for event, toggle, expected in (
                     (context, "self-hosted", hosted),
+                    (dependabot, "self-hosted", hosted),
+                    (bot_actor, "self-hosted", hosted),
                     (trusted, "", hosted),
                     (trusted, "self-hosted", ["self-hosted", "linux", "x64", "adk-test"]),
                 ):
@@ -319,14 +332,115 @@ class FastCheckCiWiringTests(unittest.TestCase):
         mode = plan["env"]["ADK_CI_WORKER_MODE"]
         self.assertEqual(eval_expression(mode, {**context, "vars.ADK_CI_WORKER_MODE": "wsl"}), "hosted")
         self.assertEqual(eval_expression(mode, {**trusted, "vars.ADK_CI_WORKER_MODE": ""}), "mixed")
+        for event in (dependabot, bot_actor):
+            self.assertEqual(eval_expression(mode, {**event, "vars.ADK_CI_WORKER_MODE": "wsl"}), "hosted")
+
+    def test_main_push_runs_fake_discord_unless_a_sweep_was_reused(self) -> None:
+        main = yaml.safe_load(MAIN_WORKFLOW.read_text(encoding="utf-8"))
+        self.assertIn("main", main[True]["push"]["branches"])
+        call = main["jobs"]["fake_e2e"]
+        self.assertEqual(call, {
+            "needs": "reuse_pr_sweep",
+            "if": "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}",
+            "uses": "./.github/workflows/fake-e2e.yml",
+        })
+        for reused in ("true", "false", ""):
+            with self.subTest(reused=reused):
+                self.assertEqual(eval_step_if(call["if"], {
+                    "cancelled()": False, "needs.reuse_pr_sweep.outputs.reused": reused,
+                }), reused != "true")
+        jobs = yaml.safe_load(FAKE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        self.assertEqual(list(jobs), ["test"])
+        job = jobs["test"]
+        for key in ("needs", "if", "continue-on-error"):
+            self.assertNotIn(key, job)
+        steps = job["steps"]
+        self.assertFalse([step for step in steps if "artifact" in step.get("uses", "") and "download" in step["uses"]])
+        built = next(i for i, step in enumerate(steps) if step.get("run") == "bash scripts/ci/prepare-fake-e2e.sh")
+        run = next(i for i, step in enumerate(steps) if "smoke_test::fake_discord::" in step.get("run", ""))
+        self.assertLess(built, run)
+        self.assertEqual(steps[run]["timeout-minutes"], 5)
+
+    def test_fake_discord_gates_on_rust_changes_and_caches_cargo_and_previous_binary(self) -> None:
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        call = jobs["fake_e2e"]
+        self.assertEqual(call["needs"], "changes")
+        self.assertEqual(call["uses"], "./.github/workflows/fake-e2e.yml")
+        self.assertFalse(eval_step_if(call["if"], {
+            "github.event.pull_request.draft": False,
+            "needs.changes.outputs.sweep_cache": "",
+            "needs.changes.outputs.rust_tests": "false",
+        }))
+        self.assertFalse(eval_step_if(call["if"], {
+            "github.event.pull_request.draft": False,
+            "needs.changes.outputs.sweep_cache": "full",
+            "needs.changes.outputs.rust_tests": "true",
+        }))
+        self.assertFalse(eval_step_if(call["if"], {
+            "github.event.pull_request.draft": False,
+            "needs.changes.outputs.sweep_cache": "sweep",
+            "needs.changes.outputs.rust_tests": "true",
+        }))
+        self.assertTrue(eval_step_if(call["if"], {
+            "github.event.pull_request.draft": False,
+            "needs.changes.outputs.sweep_cache": "",
+            "needs.changes.outputs.rust_tests": "true",
+        }))
+        self.assertIn("fake_e2e", jobs["required_contexts"]["needs"])
+        fake_jobs = yaml.safe_load(FAKE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        for job in fake_jobs.values():
+            self.assertNotIn("continue-on-error", job)
+        steps = fake_jobs["test"]["steps"]
+        rust_cache = next(step for step in steps if pinned_action(step.get("uses"), "Swatinem/rust-cache"))
+        self.assertEqual(rust_cache["with"], {
+            "cmd-format": "env -u RUSTC_WRAPPER {0}",
+            "cache-targets": True,
+            "cache-bin": False,
+            "shared-key": "cargo-target-debug0-v1",
+            "save-if": False,
+        })
+        built = next(i for i, step in enumerate(steps) if step.get("run") == "bash scripts/ci/prepare-fake-e2e.sh")
+        self.assertEqual(steps[built + 1]["name"], "Non-lib tests and doctests")
+        upload = steps[built + 2]
+        self.assertTrue(pinned_action(upload.get("uses"), "actions/upload-artifact"))
+        for event, uploads in (("pull_request", True), ("push", False)):
+            self.assertEqual(eval_step_if(upload["if"], {"github.event_name": event}), uploads)
+        self.assertEqual(upload["with"], {
+            "name": "fake-e2e-agentdesk",
+            "path": "${{ runner.temp }}/fake-e2e-bin/agentdesk",
+            "if-no-files-found": "error",
+            "retention-days": 1,
+            "overwrite": True,
+        })
+        prev_cache = next(step for step in steps if step.get("id") == "prev_bin_cache")
+        self.assertTrue(pinned_action(prev_cache.get("uses"), "actions/cache"))
+        self.assertEqual(prev_cache["with"], {
+            "path": "${{ runner.temp }}/fake-e2e-bin/previous/agentdesk",
+            "key": "fake-e2e-prev-ubuntu-24.04-rust-1.94.1-9bbeae3e597b78b03e495d9a227dfdac708e8da8",
+        })
+        prev_checkout = next(step for step in steps if step.get("with", {}).get("path") == "previous")
+        prev_build = next(step for step in steps if step.get("working-directory") == "previous")
+        for step in (prev_checkout, prev_build):
+            self.assertEqual(step["if"], "steps.prev_bin_cache.outputs.cache-hit != 'true'")
+            self.assertFalse(eval_step_if(step["if"], {"steps.prev_bin_cache.outputs.cache-hit": "true"}))
+            self.assertTrue(eval_step_if(step["if"], {"steps.prev_bin_cache.outputs.cache-hit": ""}))
 
     def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
         steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]
         upload = next(step for step in steps if step.get("name") == "Upload nextest plan")
-        self.assertEqual(upload["uses"], "actions/upload-artifact@v4")
+        self.assertTrue(pinned_action(upload["uses"], "actions/upload-artifact"))
         self.assertEqual(upload["with"]["name"], "nextest-plan")
         self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/nextest")
         self.assertEqual(upload["with"].get("compression-level"), 0)
+
+    def test_rust_test_jobs_do_not_install_or_require_ripgrep(self) -> None:
+        setup = yaml.safe_load((REPO_ROOT / PR_NEXTEST_SETUP).read_text())["runs"]["steps"]
+        self.assertNotRegex(json.dumps(setup), r"\b(?:rg|ripgrep)\b")
+        for path, names in ((MAIN_WORKFLOW, ("rust_tests",)), (NIGHTLY_WORKFLOW, ("full_macos", "full_windows", "rust_tests"))):
+            jobs = yaml.safe_load(path.read_text())["jobs"]
+            for name in names:
+                with self.subTest(workflow=path.name, job=name):
+                    self.assertNotRegex(json.dumps(jobs[name]["steps"]), r"\b(?:rg|ripgrep)\b")
 
     def test_pr_nextest_connection_matches_the_runner_postgres_port(self) -> None:
         action = yaml.safe_load((REPO_ROOT / PR_NEXTEST_SETUP).read_text(encoding="utf-8"))
@@ -347,7 +461,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
     def test_draft_pr_defers_every_runner_except_the_required_judge(self) -> None:
         document = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))
         self.assertEqual(document[True]["pull_request"], {
-            "types": ["opened", "synchronize", "reopened", "ready_for_review"],
+            "types": ["opened", "synchronize", "reopened", "ready_for_review", "labeled"],
         })
         for job_id, job in document["jobs"].items():
             if job_id == "required_contexts":
@@ -357,8 +471,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             for cancelled in (False, True):
                 for output in ("true", "false", ""):
                     context = {name: output for name in re.findall(r"needs\.changes\.outputs\.\w+", condition)}
-                    context.update({"cancelled()": cancelled, "needs.rust_build.result": "success",
-                                    "needs.rust_build.outputs.scope_workers": "[0]", "needs.rust_scope.result": "success",
+                    context.update({name: "success" for name in re.findall(r"needs\.\w+\.result", condition)})
+                    context.update({"cancelled()": cancelled,
+                                    "needs.rust_build.outputs.scope_workers": "[0]",
+                                    "github.event.action": "opened", "github.event.label.name": "",
                                     "github.event.pull_request.draft": True})
                     self.assertFalse(eval_step_if(condition, context), job_id)
                     context["github.event.pull_request.draft"] = False
@@ -366,13 +482,39 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     original = original.removeprefix(" && ") or "true"
                     self.assertEqual(eval_step_if(condition, context), eval_step_if(original, context), job_id)
 
+    def test_only_the_ci_retest_label_runs_the_workflow(self) -> None:
+        document = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))
+        jobs = document["jobs"]
+
+        def group(context: dict[str, object]) -> str:
+            source = document["concurrency"]["group"].replace("format('-ignore-{0}', github.run_id)", "'-ignore-77'")
+            return re.sub(r"\$\{\{.*?\}\}", lambda match: str(eval_expression(match[0], context)), source)
+
+        for action, label, runs in (("opened", "", True), ("synchronize", "", True), ("reopened", "", True),
+                                    ("ready_for_review", "", True), ("labeled", "ci-retest", True), ("labeled", "bug", False)):
+            with self.subTest(action=action, label=label):
+                context = {"github.repository": "o/r", "github.event.pull_request.number": 7, "github.ref": "refs/pull/7/merge",
+                           "github.event.pull_request.draft": False, "github.event.action": action,
+                           "github.event.label.name": label, "cancelled()": False}
+                self.assertEqual(group(context), "ci-pr-o/r-7" + ("" if runs else "-ignore-77"))
+                self.assertEqual(eval_step_if(jobs["changes"]["if"], context), runs)
+                self.assertEqual(eval_step_if(jobs["required_contexts"]["if"], context), runs)
+                self.assertEqual(eval_expression(jobs["required_contexts"]["name"], context) == "CI required", runs)
+                if runs:
+                    continue
+                for job_id, job in jobs.items():
+                    if re.search(r"\b(?:always|cancelled)\(\)", job["if"]):
+                        skipped = {name: "" if ".outputs." in name else "skipped" for name in re.findall(r"needs\.[\w.]+", job["if"])}
+                        self.assertFalse(eval_step_if(job["if"], {**context, **skipped}), job_id)
+
     def test_draft_judge_fails_before_checkout_and_leaves_ready_judgment_intact(self) -> None:
         judge = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["required_contexts"]
         self.assertEqual(judge["if"], JUDGE_IF)
         draft, checkout = judge["steps"][:2]
         self.assertEqual(draft["name"], "Reject draft PR")
         self.assertEqual(draft["if"], "github.event.pull_request.draft")
-        self.assertEqual(checkout, {"uses": "actions/checkout@v4"})
+        self.assertTrue(pinned_action(checkout.get("uses"), "actions/checkout"))
+        self.assertEqual(checkout, {"uses": checkout["uses"], "with": {"persist-credentials": False}})
         self.assertNotIn("continue-on-error", draft)
         for is_draft in (True, False):
             self.assertEqual(eval_step_if(draft["if"], {"github.event.pull_request.draft": is_draft}), is_draft)
@@ -389,24 +531,48 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 changed = job.replace(step_block(job, "Reject draft PR"), "", 1)
             else:
                 changed = job.replace("!github.event.pull_request.draft && ", "", 1)
-                if changed == job:
-                    changed = job.replace("    if: ${{ !github.event.pull_request.draft }}\n", "", 1)
             with self.subTest(job=job_id):
                 self.assertNotEqual(job, changed)
                 result = self.run_hardening_fixture(workflow.replace(job, changed, 1))
                 self.assertNotEqual(result.returncode, 0, result.stderr)
 
     def test_large_file_guard_uses_nul_delimited_tracked_paths(self) -> None:
-        scripts_job = job_block(PR_WORKFLOW.read_text(encoding="utf-8"), "scripts")
-        guard = scripts_job.split("- name: Large file guard", 1)[1].split(
-            "- name: Install shellcheck", 1
-        )[0]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "scripts").symlink_to(REPO_ROOT / "scripts", target_is_directory=True)
+            env = {"PATH": os.environ["PATH"], "HOME": temp}
 
-        self.assertIn("shell: bash", guard)
-        self.assertIn("while IFS= read -r -d '' path; do", guard)
-        self.assertIn("done < <(git ls-files -z)", guard)
-        self.assertNotIn("while IFS= read -r path; do", guard)
-        self.assertNotIn("done < <(git ls-files)\n", guard)
+            def git(*args: str) -> None:
+                subprocess.run(["git", *args], cwd=root, env=env, check=True)
+
+            def run_guard(label: str) -> subprocess.CompletedProcess[str]:
+                trace = root / f"{label}.json"
+                result = subprocess.run(
+                    ["./scripts/ci-script-checks.sh", "--check", "Large file guard"],
+                    cwd=root, capture_output=True, text=True,
+                    env={**env, "GIT_TRACE2_EVENT": str(trace)},
+                )
+                events = map(json.loads, trace.read_bytes().splitlines())
+                with self.subTest(label=label):
+                    self.assertEqual(sum(event["event"] == "start" for event in events), 1)
+                return result
+
+            limit = 10 * 1024 * 1024
+            exact, large = root / "at limit", root / "over limit\nwith\ttab"
+            exact.write_bytes(bytes(limit))
+            large.write_bytes(bytes(limit + 1))
+            (root / "untracked").write_bytes(bytes(limit + 1))
+            git("init", "-q")
+            git("add", exact.name, large.name)
+            self.assertNotEqual(run_guard("missing-head").returncode, 0)
+            git("-c", "user.name=CI", "-c", "user.email=ci@example.org", "commit", "-qm", "fixture")
+            large.write_bytes(b"smaller checkout")
+            rejected = run_guard("oversize")
+            self.assertEqual(rejected.returncode, 1, rejected.stderr)
+            self.assertIn(f"ERROR: tracked file exceeds 10 MiB: {large.name} ({limit + 1} bytes)\n", rejected.stdout)
+            large.unlink()
+            accepted = run_guard("at-limit")
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
 
     def test_verified_skip_is_shared_by_independent_rust_jobs_and_mirrors(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -422,10 +588,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertEqual(jobs[name]["needs"], needs)
                 self.assertEqual(jobs[name]["if"], RUST_REQUIRED_IF)
-                for skip in ("true", "false", "", None):
+                for selected in ("true", "false", "", None):
                     self.assertEqual(eval_step_if(jobs[name]["if"], {
-                        "cancelled()": False, "github.event.pull_request.draft": False, "needs.changes.outputs.rust_tests_skip": skip,
-                    }), skip != "true")
+                        "cancelled()": False, "github.event.pull_request.draft": False, "needs.changes.outputs.relay_authority_mutations": selected,
+                    }), selected == "true")
 
     def test_rust_comment_skip_retains_compile_and_lint_checks(self) -> None:
         outputs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["changes"]["outputs"]
@@ -462,11 +628,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
              for line in str(step.get("run", "")).splitlines() if line.strip()],
             [
                 "just fmt-check",
-                "npm run test:policies",
                 "set -o pipefail",
                 "mkdir -p target/clippy-observation",
                 "cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl",
-                'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref "$CLIPPY_BASE_REF"',
+                'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --diff-base HEAD^1',
                 "sccache --show-stats || true",
             ],
         )
@@ -477,27 +642,45 @@ class FastCheckCiWiringTests(unittest.TestCase):
             else:
                 self.assertNotIn("continue-on-error", step)
 
+    def test_failed_test_replay_is_pr_only_and_uses_read_only_actions(self):
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text())["jobs"]
+        for job_id in ("rust_tests", "rust_scope"):
+            job = jobs[job_id]
+            self.assertEqual(job.get("permissions"), {"contents": "read", "actions": "read"})
+            step = next(s for s in job["steps"] if s.get("name") == "Run planned tests")
+            self.assertEqual(step["env"]["BASE_SHA"], "${{ github.event.pull_request.base.sha }}")
+            self.assertEqual(step["env"]["GH_TOKEN"], "${{ github.token }}")
+        self.assertNotIn("nextest-pr-worker.sh", MAIN_WORKFLOW.read_text())
+
     def test_nextest_jobs_reject_fail_open_and_artifact_mutants_after_repin(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         hardening = (REPO_ROOT / "scripts/check-ci-runner-hardening.sh").read_text()
         mutants = (
             ("rust_build", "if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}", "if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}", "required needs closure"),
-            ("rust_build", "          python3 scripts/ci/nextest_ci.py selector-audit --plan \"$NEXTEST_DIR/plan/plan.json\"\n", "", "exact cargo/test command list"),
+            ("rust_build", "          nextest_phase selector python3 scripts/ci/nextest_ci.py selector-audit --plan \"$NEXTEST_DIR/plan/plan.json\"\n", "", "exact cargo/test command list"),
             ("rust_build", "          name: nextest-plan\n", "          name: nextest-plan-copy\n", "artifact uploads"),
+            ("rust_scope", "BASE_SHA: ${{ github.event.pull_request.base.sha }}", "BASE_SHA: ${{ github.sha }}", "step env"),
+            ("rust_tests", "actions: read", "actions: write", "read-only"),
             ("rust_scope", "fail-fast: false", "fail-fast: true", "matrix"),
             ("rust_tests", "include: ${{ fromJSON(needs.rust_build.outputs.full_workers) }}", "worker: [0, 1, 2, 3, 4]", "matrix"),
             ("rust_tests", "-attempt-${{ github.run_attempt }}", "", "artifact uploads"),
             ("test_evidence", "python3 scripts/ci/nextest_ci.py collect-results", "python3 scripts/ci/nextest_ci.py --help", "exact cargo/test command list"),
-            ("test_evidence", "    needs: [changes, rust_build, rust_scope, rust_tests]\n", "    needs: [changes, rust_build, rust_tests]\n", "exact needs"),
+            ("test_evidence", "    needs: [changes, rust_build, rust_scope, rust_tests]\n", "    needs: [changes, rust_build, rust_tests]\n", "required needs closure"),
             ("base_compare", step_block(job_block(workflow, "base_compare"), "Compare tests with the comparison base"), "", 'exactly one "Compare tests with the comparison base"'),
             ("base_compare", " && needs.changes.outputs.rust_tests == 'true'", "", "required needs closure"),
-            # The workers start at the plan upload; waiting for the base comparison again is red.
-            ("rust_scope", "    needs: [changes, rust_build]\n", "    needs: [changes, rust_build, base_compare]\n", "exact needs"),
+            ("base_compare", step_block(job_block(workflow, "base_compare"), "Verify compiled Rust test inventory"), "", 'exactly one "Verify compiled Rust test inventory"'),
+            ("base_compare", '          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"\n', "", "exact cargo/test command list"),
+            ("rust_scope", "needs: [changes, rust_build]", "needs: [changes, rust_build, base_compare]", "exact needs"),
+            ("rust_tests", "needs: [changes, rust_build]", "needs: [changes, rust_build, rust_scope]", "exact needs"),
             ("rust_build", "--retry-mode all-once", "--retry-mode policy", "exact cargo/test command list"),
             ("rust_build", "--workers 12", "--workers 6", "exact cargo/test command list"),
             # Without CI Main's JUnit times the plan silently splits by test count again.
             ("rust_build", ' "${timings[@]}"\n', "\n", "exact cargo/test command list"),
-            ("rust_build", '          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings")\n', "", "exact cargo/test command list"),
+            ("rust_build", '          source scripts/ci/nextest-timing-prefetch.sh "$RUNNER_TEMP"\n', "", "exact cargo/test command list"),
+            ("rust_build", "          nextest_timing_join\n", "", "exact cargo/test command list"),
+            ("rust_build", ' --sha "$GITHUB_SHA" --scope', ' --sha "$PR_HEAD_SHA" --scope', "exact cargo/test command list"),
+            ("rust_build", '          mapfile -t archives < "$NEXTEST_DIR/archive-args"\n', "", "exact cargo/test command list"),
+            ("rust_build", '"${archives[@]}" --workers', '--archive "$NEXTEST_DIR/lib-tests.tar.zst" --workers', "exact cargo/test command list"),
         )
         for job_id, old, new, reason in mutants:
             with self.subTest(job=job_id, mutation=old):
@@ -508,6 +691,14 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 result = self._run_hardening_with_repinned_pr_nextest_job(hardening, mutated, job_id)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
+        prefetch_path = "scripts/ci/nextest-timing-prefetch.sh"
+        prefetch = (REPO_ROOT / prefetch_path).read_text(encoding="utf-8")
+        changed_prefetch = prefetch.replace('wait "$_nextest_fetch_pid" || status=$?', "true", 1)
+        self.assertNotEqual(prefetch, changed_prefetch)
+        result = self.run_hardening_fixture(workflow, extra_files={prefetch_path: changed_prefetch})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"{prefetch_path} content hash mismatch", result.stderr)
+
         worker = (REPO_ROOT / PR_NEXTEST_WORKER).read_text(encoding="utf-8")
         changed_worker = worker.replace(" || code=$?", " || true", 1)
         self.assertNotEqual(worker, changed_worker)
@@ -555,11 +746,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for selector in (
             "services::session_forwarding",
             "task_notification",
-            "services::discord::tmux::tmux_watcher::discrete_trigger_marker::tests",
-            "inflight::terminal_delivery_evidence_loss::tests",
-            "services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests",
-            "watcher_terminal_commit_identity_mismatch_skips_without_clobbering_newer_row",
-            "identity_guarded_save_rejects_stale_write_against_newer_turn",
         ):
             self.assertIn(selector, selectors)
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -591,7 +777,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         }
         for (rust_tests, outcome), expected_red in red.items():
             n_result = "success" if rust_tests == "true" else "skipped"
-            needs = {job: {"result": n_result} for job in ("rust_build", "base_compare", "rust_tests", "test_non_lib", "test_evidence")}
+            needs = {job: {"result": n_result} for job in ("rust_build", "base_compare", "rust_tests", "test_evidence")}
             needs.update(changes={"result": "success", "outputs": {"rust_build": rust_tests, "rust_tests": rust_tests}},
                          pg15_owner_proof={"result": outcome})
             with self.subTest(rust_tests=rust_tests, outcome=outcome):
@@ -647,7 +833,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         job = jobs["pg15_owner_proof"]
         self.assertEqual(job["needs"], ["changes", "rust_build"])
         downloads = [s for s in job["steps"] if s.get("uses", "").startswith("actions/download-artifact")]
-        self.assertEqual(downloads, [{"name": "Download nextest plan", "uses": "actions/download-artifact@v4",
+        download = action_pin(downloads, "actions/download-artifact")
+        self.assertEqual(downloads, [{"name": "Download nextest plan", "uses": download,
                                      "with": {"name": "nextest-plan", "path": "${{ runner.temp }}/nextest"}}])
         names = [s.get("name") for s in job["steps"]]
         prepare = next(s for s in job["steps"] if s.get("name") == "Reuse archived lib test binary")
@@ -679,13 +866,11 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertEqual((Path(temp) / "limit").read_text(), "2\n")
 
     def test_pg15_required_ids_are_inventoried_and_never_ledgered(self) -> None:
-        sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
-        import rust_test_sources
         ids = []
         for path, package in PG15_LANES.items():
             lane = (REPO_ROOT / path).read_text(encoding="utf-8").split()
             self.assertTrue(lane, path)
-            inventoried = rust_test_sources.compiled_lib_tests(REPO_ROOT, package=package)
+            inventoried = linux_lib_tests(package or "agentdesk")
             self.assertEqual([test_id for test_id in lane if test_id not in inventoried], [], path)
             ids += lane
         self.assertEqual(len(ids), len(set(ids)))
@@ -721,7 +906,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(check["steps"][: len(setup)], targets["steps"][: len(setup)])
         self.assertLess(setup.index(python_step_name), setup.index("Install Rust toolchain"))
         python_step = check["steps"][setup.index(python_step_name)]
-        self.assertEqual(python_step["uses"], "actions/setup-python@v5")
+        self.assertTrue(pinned_action(python_step["uses"], "actions/setup-python"))
         self.assertEqual(python_step["with"]["python-version"], "3.11")
 
         runs = [
@@ -734,7 +919,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             runs,
             [
                 ("check_fast_cross_os", "cargo check --workspace --all-targets"),
-                ("check_fast_cross_os_targets", "taiki-e/install-action@v2"),
+                ("check_fast_cross_os_targets", action_pin(targets["steps"], "taiki-e/install-action")),
                 ("check_fast_cross_os_targets", "./scripts/ci/run-writer-namespace-windows-targets.sh"),
                 ("check_fast_cross_os_targets",
                  "set -euo pipefail\n"
@@ -796,6 +981,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "src/services/discord/health/relay_state.rs",
             "src/services/discord/health/relay_state/coord.rs",
             "src/services/discord/health/relay_state/lease.rs",
+            "src/services/provider_usage/pressure.rs",
         ):
             with self.subTest(path=path):
                 context = {"github.event.pull_request.draft": False}
@@ -806,44 +992,28 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 for job in ("check_fast_cross_os", "check_fast_cross_os_targets"):
                     self.assertTrue(eval_step_if(jobs[job]["if"], context), job)
 
-    def test_cross_os_derived_selectors_match_source(self) -> None:
-        workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        selectors = paths_filter_definitions(workflow)["cross_os_rust"]
-        self.assertEqual(
-            tuple(path for path in selectors if path.startswith("src/services/discord/")),
-            derived_cross_os_consumers("globs"),
-        )
-
     def test_cfg_consumers_across_src_select_windows(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         filters = paths_filter_definitions(workflow)
-        consumers = derived_cross_os_consumers(scope="src")
+        consumers = cross_os_walk()["src_paths"]
         self.assertTrue(consumers)
         for selector in ("rust_compile", "cross_os_rust"):
             with self.subTest(filter=selector):
                 self.assertEqual([path for path in consumers if not selects(filters[selector], path)], [])
 
-    def test_turn_bridge_and_historical_diff_select_windows(self) -> None:
+    def test_historical_diff_selects_windows(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         filters = paths_filter_definitions(workflow)
         fixture = json.loads(
             (REPO_ROOT / "tests/fixtures/ci_cross_os_5813.json").read_text(encoding="utf-8")
         )
         self.assertEqual(fixture["commit"], "d91d59d1d5fb4bcdd1602e29b7e2c980f0cece25")
-        turn_bridge = REPO_ROOT / "src/services/discord/turn_bridge"
-        paths = [path.relative_to(REPO_ROOT).as_posix() for path in turn_bridge.rglob("*.rs")]
-        self.assertTrue(paths)
-        cases = [(path, [path]) for path in paths]
-        cases.append(("new turn_bridge module", ["src/services/discord/turn_bridge/new/module.rs"]))
-        cases.append(("historical diff", fixture["paths"]))
         self.assertTrue(fixture["paths"])
-        for name, changed_paths in cases:
-            with self.subTest(diff=name):
-                selected = {
-                    key: any(selects(filters[key], path) for path in changed_paths)
-                    for key in ("rust_compile", "cross_os_rust")
-                }
-                self.assertEqual(selected, {"rust_compile": True, "cross_os_rust": True})
+        selected = {
+            key: any(selects(filters[key], path) for path in fixture["paths"])
+            for key in ("rust_compile", "cross_os_rust")
+        }
+        self.assertEqual(selected, {"rust_compile": True, "cross_os_rust": True})
 
     def test_cfg_gated_relay_consumers_select_windows(self) -> None:
         """cross_os_rust must select every derived cfg-shim consumer (#5832).
@@ -859,25 +1029,13 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertNotIn("src/services/discord/**", paths)
         self.assertEqual([pattern for pattern in paths if pattern.startswith("!")], [])
 
-        consumers = derived_cross_os_consumers()
+        consumers = cross_os_walk()["relay_paths"]
         self.assertGreater(len(consumers), 100)
         self.assertEqual([path for path in consumers if not selects(paths, path)], [])
         for path in CFG_SHIM_CONSUMERS:
             with self.subTest(consumer=path):
                 self.assertIn(path, consumers)
                 self.assertTrue(selects(paths, path))
-
-        derived = [path for path in paths if path.startswith("src/services/discord/")]
-        self.assertGreater(len(derived), 30)
-        for selector in derived:
-            with self.subTest(selector=selector):
-                survivors = paths_filter_definitions(
-                    comment_out_in_filter(workflow, "cross_os_rust", selector)
-                )["cross_os_rust"]
-                self.assertNotIn(selector, survivors)
-                self.assertTrue(
-                    [path for path in consumers if not selects(survivors, path)]
-                )
 
     def test_module_walk_has_no_unaudited_blind_spots(self) -> None:
         """A file the walk never reaches cannot be derived (#5834 r3 P1-1).
@@ -888,29 +1046,19 @@ class FastCheckCiWiringTests(unittest.TestCase):
         is its own oracle. Pinning the unreached set turns the next resolver gap
         into a failure here rather than a green lane that proves nothing.
         """
-        unreached = unreachable_rust_files()
-        self.assertEqual(unreached, tuple(path for path, _ in UNREACHABLE_RUST_FILES))
-        for path, includer in UNREACHABLE_RUST_FILES:
-            with self.subTest(unreachable=path):
-                self.assertTrue((REPO_ROOT / path).is_file())
-                self.assertNotIn(includer, unreached)
-                spliced = PurePosixPath(path).relative_to(PurePosixPath(includer).parent)
-                self.assertIn(
-                    f'include!("{spliced}")',
-                    (REPO_ROOT / includer).read_text(encoding="utf-8"),
-                )
+        self.assertEqual(cross_os_walk()["src_unreachable"], ())
 
-    def test_inflight_lock_primitive_triggers_required_native_windows_lane(self) -> None:
+    def test_record_lock_primitive_triggers_required_native_windows_lane(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         jobs = yaml.safe_load(workflow)["jobs"]
         cross_os = jobs["check_fast_cross_os"]
         owner_paths = (
-            "src/services/discord/inflight/store.rs",
-            "src/services/discord/inflight/save_store.rs",
+            "src/services/discord/runtime_store/record_lock.rs",
+            "src/services/discord/runtime_store/checkpoint_lock.rs",
         )
 
         cross_os_paths = paths_filter_definitions(workflow)["cross_os_rust"]
-        owner_selector = "src/services/discord/inflight/**"
+        owner_selector = "src/services/discord/runtime_store/**"
         self.assertEqual(cross_os_paths.count(owner_selector), 1)
         for owner_path in owner_paths:
             self.assertTrue(selects(cross_os_paths, owner_path))
@@ -946,7 +1094,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         cross_os_paths = paths_filter_definitions(workflow)["cross_os_rust"]
         owners = {
             "src/services/claude/**": "src/services/claude/tui_session_launch.rs",
-            "src/services/session_host/**": "src/services/session_host/tmux_host.rs",
+            "src/services/session_host/**": "src/services/session_host/herdr_registry.rs",
         }
         self.assertTrue(selects(cross_os_paths, "src/services/session_host.rs"))
         for selector, sample in owners.items():
@@ -959,26 +1107,33 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertFalse(selects(survivors, sample))
 
     def test_herdr_macos_ids_file_matches_the_macos_source_inventory(self) -> None:
-        # Local Mac evidence reads this list as --expected-ids; no PR job compiles these tests.
-        sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
-        import rust_test_sources
+        rust_test_sources = rust_test_sources_module()
         ids = (REPO_ROOT / "scripts/ci/herdr_loaded_image_macos_ids.txt").read_text(encoding="utf-8").split()
-        # The documented Mac command runs one package; the list must match that package's inventory.
         docs = (REPO_ROOT / "docs/ci/rust-quality-gates.md").read_text(encoding="utf-8")
         package = re.search(r"--expected-ids scripts/ci/herdr_loaded_image_macos_ids\.txt -- .*?cargo test -p (\S+) --lib",
                             docs)[1]
         macos = rust_test_sources.compiled_lib_tests(REPO_ROOT, "macos", package)
-        linux = set().union(*(rust_test_sources.compiled_lib_tests(REPO_ROOT, "linux", name)
-                              for name in rust_test_sources.workspace_lib_roots(REPO_ROOT)))
+        linux = set().union(*map(linux_lib_tests, rust_test_sources.workspace_lib_roots(REPO_ROOT)))
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(set(ids), {t for t in macos if "herdr_loaded_image_macos_" in t})
         self.assertFalse(set(ids) & linux)
+
+    def test_pg15_and_macos_inventory_checks_walk_each_linux_package_once(self) -> None:
+        rust_test_sources = rust_test_sources_module()
+        with mock.patch.object(rust_test_sources, "compiled_lib_tests",
+                               wraps=rust_test_sources.compiled_lib_tests) as compiled:
+            self.test_pg15_required_ids_are_inventoried_and_never_ledgered()
+            self.test_herdr_macos_ids_file_matches_the_macos_source_inventory()
+        linux_walks = [args[2] if len(args) > 2 else kwargs.get("package") or "agentdesk"
+                       for args, kwargs in compiled.call_args_list
+                       if (args[1] if len(args) > 1 else kwargs.get("platform", "linux")) == "linux"]
+        for package in ("agentdesk", "adk-engine", "adk-runtime"):
+            self.assertLessEqual(linux_walks.count(package), 1, package)
 
     def test_main_and_nightly_retain_non_pg_test_coverage(self) -> None:
         justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
         self.assertIn("check: fmt-check lint cargo-check test", justfile)
         self.assertEqual(just_recipe_commands(justfile, "test"), ("cargo nextest run --lib --workspace --profile ci",))
-        # Local non-PG lib tests take the native CI path; the other commands equal CI Main's non-lib step.
         recipe = just_recipe_commands(justfile, "test-non-pg")
         self.assertTrue(any(command.startswith('RUNNER_TEMP="$PWD/target/nextest-local" GITHUB_WORKSPACE="$PWD" '
                                                "bash scripts/ci/nextest-native.sh") for command in recipe))
@@ -1002,17 +1157,15 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 if line.strip()
             ],
             [
-                "npm run test:policies",
                 "just fmt-check",
                 "set -o pipefail",
                 "mkdir -p target/clippy-observation",
                 "cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl",
-                "python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1",
+                "python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --diff-base HEAD^1",
                 "sccache --show-stats || true",
             ],
         )
-        test_job = main_jobs["test_non_lib"]
-        self.assertEqual(test_job["needs"], "reuse_pr_sweep")
+        test_job = yaml.safe_load(FAKE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["test"]
         non_lib_step, = [step for step in test_job["steps"] if step.get("name") == "Non-lib tests and doctests"]
         self.assertEqual(non_lib_step, {
             "name": "Non-lib tests and doctests",
@@ -1075,17 +1228,15 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(mutation["timeout-minutes"], 80)
         self.assertEqual(mutation["env"]["CARGO_PROFILE_DEV_DEBUG"], "0")
         self.assertEqual(mutation["env"]["CARGO_PROFILE_TEST_DEBUG"], "0")
-        setup = [step for step in mutation["steps"] if "uses" in step and step.get("id") != "mutation_paths"]
-        self.assertEqual(setup[0], {"uses": "actions/checkout@v4", "with": {"fetch-depth": 2}})
+        setup = [step for step in mutation["steps"] if "uses" in step]
+        self.assertEqual(setup[0], {"uses": action_pin(setup, "actions/checkout"), "with": {"persist-credentials": False}})
         self.assertEqual(setup[1]["with"]["toolchain"], "1.94.1")
-        self.assertEqual(mutation["strategy"], {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3, 4, 5, 6]}})
+        self.assertEqual(mutation["strategy"], {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3]}})
         self.assertEqual(mutation["env"]["RELAY_AUTHORITY_MUTATION_SHARD_INDEX"], "${{ matrix.shard }}")
-        self.assertEqual(mutation["env"]["RELAY_AUTHORITY_MUTATION_SHARD_TOTAL"], "7")
+        self.assertEqual(mutation["env"]["RELAY_AUTHORITY_MUTATION_SHARD_TOTAL"], "4")
         self.assertRegex(
             job_block(workflow, "relay_authority_mutations"),
             r"(?m)^      - name: Require relay-authority mutations to be killed\n"
-            r"        if: steps\.mutation_paths\.outputs\.mutation_sources != 'false'"
-            r" \|\| steps\.mutation_wiring\.outputs\.wiring_changed != 'false'\n"
             r"        env:\n"
             r"          BASH_ENV: /dev/null\n"
             r'          CARGO_PROFILE_DEV_DEBUG: "0"\n'
@@ -1096,24 +1247,14 @@ class FastCheckCiWiringTests(unittest.TestCase):
         )
 
     def assert_mutation_dependency_preparation(self, job: dict) -> None:
-        condition = (
-            "steps.mutation_paths.outputs.mutation_sources != 'false'"
-            " || steps.mutation_wiring.outputs.wiring_changed != 'false'"
-        )
         self.assertEqual(job["if"], RUST_REQUIRED_IF)
         self.assertEqual(job["needs"], "changes")
         self.assertNotIn("continue-on-error", job)
         steps = job["steps"]
-        self.assertEqual(steps[0], {"uses": "actions/checkout@v4", "with": {"fetch-depth": 2}})
-        path_filter_index = next(i for i, step in enumerate(steps) if step.get("id") == "mutation_paths")
-        path_filter = steps[path_filter_index]
-        self.assertEqual(path_filter.get("id"), "mutation_paths")
-        self.assertEqual(path_filter.get("uses"), "dorny/paths-filter@v3")
-        self.assertNotIn("if", path_filter)
-        self.assertNotIn("continue-on-error", path_filter)
+        self.assertEqual(steps[0], {"uses": action_pin(steps, "actions/checkout"), "with": {"persist-credentials": False}})
         names = [step.get("name") for step in steps]
         mutation_index = names.index("Require relay-authority mutations to be killed")
-        self.assertEqual(steps[mutation_index].get("if"), condition)
+        self.assertNotIn("if", steps[mutation_index])
         preparation = (
             "Install Rust toolchain",
             "Setup sccache",
@@ -1123,9 +1264,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for name in preparation:
             self.assertIn(name, names, f"missing mutation preparation step: {name}")
             index = names.index(name)
-            self.assertGreater(index, path_filter_index, f"{name} must follow the path filter")
             self.assertLess(index, mutation_index, f"{name} must precede mutations")
-            self.assertEqual(steps[index].get("if"), condition, name)
+            self.assertNotIn("if", steps[index], name)
             self.assertNotIn("continue-on-error", steps[index], name)
         fetch = steps[names.index("Fetch Cargo dependencies")]
         self.assertEqual(fetch.get("run", "").strip(), "cargo fetch --locked")
@@ -1241,7 +1381,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_giant_file_progress_selector_wiring(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        aggregate = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        aggregate = registry_text(REPO_ROOT)
         self.assertIn('GFP_REFRESH_DOCS=1 "$PYTHON" scripts/giant_file_progress.py', aggregate)
         self.assertNotIn('"$PYTHON" scripts/generate_inventory_docs.py\n', aggregate)
         self.assertIn("tests.test_giant_file_progress tests.test_inventory_giant_split", aggregate)
@@ -1255,15 +1395,16 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "GFP_BASE_SHA": "${{ github.event.pull_request.base.sha }}",
             "GFP_HEAD_SHA": "${{ github.event.pull_request.head.sha }}"}
         self.assertLessEqual(expected_pr_env.items(), run_step["env"].items())
-        upload = next(step for step in parsed_pr["jobs"]["scripts"]["steps"] if step.get("name") == "Upload giant-file progress evidence")
+        upload = next(step for step in parsed_pr["jobs"]["scripts_guards"]["steps"] if step.get("name") == "Upload giant-file progress evidence")
         self.assertEqual(upload["if"], "always()")
         self.assertEqual(upload["with"]["path"], "target/giant-file-progress/evidence.json")
-        main_steps = yaml.safe_load(MAIN_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["scripts"]["steps"]
+        main_jobs = yaml.safe_load(MAIN_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        main_steps = main_jobs["scripts"]["steps"]
         main_run = next(step for step in main_steps if step.get("name") == "Run script checks")
         self.assertEqual(main_run["env"]["GFP_CANDIDATE_SHA"], "${{ github.sha }}")
         self.assertEqual(main_run["env"]["GFP_REF"], "${{ github.ref }}")
         self.assertEqual(main_run["env"]["GFP_REF_PROTECTED"], "${{ github.ref_protected }}")
-        self.assertTrue(any(step.get("name") == "Upload giant-file progress evidence" for step in main_steps))
+        self.assertTrue(any(step.get("name") == "Upload giant-file progress evidence" for step in main_jobs["scripts_guards"]["steps"]))
         mutated = workflow.replace(f"          GFP_BASE_SHA: {expected_pr_env['GFP_BASE_SHA']}\n", "", 1)
         self.assertNotEqual(self.run_hardening_fixture(mutated).returncode, 0)
         main = MAIN_WORKFLOW.read_text()
@@ -1291,16 +1432,16 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 1,
             ),
             "previous GITHUB_ENV write": workflow.replace(
-                "      - name: Install shellcheck\n"
-                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
-                "      - name: Install shellcheck\n"
+                "      - name: Setup script checks environment\n"
+                "        uses: ./.github/actions/script-checks-setup\n",
+                "      - name: Setup script checks environment\n"
                 "        run: echo \"PYTHON=/bin/true\" >> \"$GITHUB_ENV\"\n",
                 1,
             ),
             "previous GITHUB_PATH write": workflow.replace(
-                "      - name: Install shellcheck\n"
-                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
-                "      - name: Install shellcheck\n"
+                "      - name: Setup script checks environment\n"
+                "        uses: ./.github/actions/script-checks-setup\n",
+                "      - name: Setup script checks environment\n"
                 "        run: echo \"/tmp/injected\" >> \"$GITHUB_PATH\"\n",
                 1,
             ),
@@ -1354,7 +1495,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 result = self.run_hardening_fixture(mutated)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    "protected step inventory changed; expected indices [11, 12]",
+                    "protected step inventory changed; expected index [9]",
                     result.stderr,
                 )
 
@@ -1400,7 +1541,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for cross_os_rust in ("true", "false"):
             for check in outcomes:
                 for targets in outcomes:
-                    needs = {job: {"result": "success"} for job in ("rust_build", "base_compare", "rust_tests", "test_non_lib", "test_evidence")}
+                    needs = {job: {"result": "success"} for job in ("rust_build", "base_compare", "rust_tests", "test_evidence")}
                     needs.update(changes={"result": "success", "outputs": {"rust_build": "true", "rust_tests": "true", "cross_os_rust": cross_os_rust}},
                                  check_fast_cross_os={"result": check}, check_fast_cross_os_targets={"result": targets})
                     with self.subTest(cross_os_rust=cross_os_rust, check=check, targets=targets):
@@ -1424,6 +1565,16 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(diagnostic, result.stderr)
 
+    def test_failed_lint_does_not_hold_workers_or_pass_the_required_gate(self) -> None:
+        from tests.test_comment_only_ci_gate import HEAVY_RAW, WorkflowSimulation
+
+        run = WorkflowSimulation(HEAVY_RAW, "false", scope_workers="[0]", forced={"lint": "failure"})
+        for worker in ("rust_scope", "rust_tests"):
+            self.assertEqual(run.jobs[worker]["needs"], ["changes", "rust_build"])
+            self.assertEqual(run.results[worker], "success")
+        self.assertTrue(run.verdicts()["Library test sweep (ubuntu-latest)"][0])
+        self.assertEqual(run.gate(), "failure")
+
     def test_required_job_needs_closure_has_role_specific_scheduling_policy(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         jobs = yaml.safe_load(workflow)["jobs"]
@@ -1434,16 +1585,15 @@ class FastCheckCiWiringTests(unittest.TestCase):
         rust_gate = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}"
         cross_os = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}"
         expected_if = {
-            "changes": "${{ !github.event.pull_request.draft }}", "required_contexts": JUDGE_IF, "scripts": MIRROR_IF, "scripts_guards": MIRROR_IF, "scripts_census": MIRROR_IF, "scripts_contracts": MIRROR_IF,
-            "scripts_contracts2": MIRROR_IF, "scripts_contracts3": MIRROR_IF,
+            "changes": CHANGES_IF, "required_contexts": JUDGE_IF,
+            **dict.fromkeys(SCRIPT_JOBS, MIRROR_IF),
             "rust_build": rust_gate, "pg15_owner_proof": n_gate, "base_compare": n_gate, "test_evidence": uncached_gate,
-            "test_non_lib": uncached_gate.replace(" }}", " && needs.changes.outputs.rust_tests == 'true' }}"),
             "rust_scope": uncached_build + " && needs.rust_build.outputs.scope_workers != '[]' }}",
-            "rust_tests": (uncached_build + " && (needs.rust_scope.result == 'success' || "
-                           "(needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}"),
+            "rust_tests": uncached_build + " }}",
             "relay_authority_mutations": RUST_REQUIRED_IF,
             "lint": _LINT_FILTER, "dashboard": "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}",
             "check_fast_cross_os": cross_os, "check_fast_cross_os_targets": cross_os,
+            "fake_e2e": "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && needs.changes.outputs.rust_tests == 'true' }}",
         }
         closure: set[str] = set()
         frontier = ["required_contexts"]
@@ -1459,25 +1609,22 @@ class FastCheckCiWiringTests(unittest.TestCase):
             self.assertEqual(jobs[job_id].get("if"), condition, job_id)
         context = {"github.event.pull_request.draft": False, "cancelled()": False, "needs.changes.outputs.rust_tests": "true",
                    "needs.rust_build.result": "success"}
-        for workers, scope_result, sweep in (("[0]", "success", True), ("[0]", "failure", False),
-                                             ("[0]", "skipped", False), ("[]", "skipped", True)):
-            case = {**context, "needs.rust_build.outputs.scope_workers": workers,
-                    "needs.rust_scope.result": scope_result}
-            with self.subTest(workers=workers, scope_result=scope_result):
-                self.assertEqual(eval_step_if(jobs["rust_scope"]["if"], case), workers != "[]")
-                self.assertEqual(eval_step_if(jobs["rust_tests"]["if"], case), sweep)
-        for job_id in ("base_compare", "test_non_lib"):
-            job = job_block(workflow, job_id)
-            marker = f"    name: {jobs[job_id]['name']}\n"
-            self.assertIn(marker, job)
-            injected_if = "${{ github.event_name == 'push' }}"
-            for key, mutated_job in (
-                ("continue-on-error", job.replace(marker, f"{marker}    continue-on-error: true\n", 1)),
-                ("if", replace_job_if(job, injected_if) if "if" in jobs[job_id] else job.replace(marker, f"{marker}    if: {injected_if}\n", 1)),
-            ):
-                with self.subTest(job=job_id, key=key):
-                    result = self.run_hardening_fixture(workflow.replace(job, mutated_job, 1))
-                    self.assertNotEqual(result.returncode, 0, result.stderr)
+        for workers in ("[0]", "[]"):
+            case = {**context, "needs.rust_build.outputs.scope_workers": workers}
+            self.assertEqual(eval_step_if(jobs["rust_scope"]["if"], case), workers != "[]")
+            self.assertTrue(eval_step_if(jobs["rust_tests"]["if"], case))
+        job_id = "base_compare"
+        job = job_block(workflow, job_id)
+        marker = f"    name: {jobs[job_id]['name']}\n"
+        self.assertIn(marker, job)
+        injected_if = "${{ github.event_name == 'push' }}"
+        for key, mutated_job in (
+            ("continue-on-error", job.replace(marker, f"{marker}    continue-on-error: true\n", 1)),
+            ("if", replace_job_if(job, injected_if) if "if" in jobs[job_id] else job.replace(marker, f"{marker}    if: {injected_if}\n", 1)),
+        ):
+            with self.subTest(job=job_id, key=key):
+                result = self.run_hardening_fixture(workflow.replace(job, mutated_job, 1))
+                self.assertNotEqual(result.returncode, 0, result.stderr)
 
     def test_change_surfaces_wiring_table_is_the_exact_judge_closure(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -1499,7 +1646,16 @@ class FastCheckCiWiringTests(unittest.TestCase):
             f"| `{job_id}` | {cell(needs)} | {cell([jobs[job_id]['if']] if 'if' in jobs[job_id] else [])} |"
             for job_id, needs in sorted(rows.items())
         ]
-        self.assertEqual([line.strip() for line in blocks[0].splitlines()], expected)
+        shards = SCRIPT_JOBS.keys() - {"scripts"}
+        ordered = [name for name in rows["required_contexts"] if name in shards]
+        self.assertCountEqual(ordered, shards)
+        documented = []
+        for line in blocks[0].splitlines():
+            if line.strip().startswith("| `scripts_*` |"):
+                documented.extend(line.strip().replace("scripts_*", name) for name in sorted(shards))
+            else:
+                documented.append(line.strip().replace("`scripts_*`", cell(ordered)))
+        self.assertEqual(documented, expected)
 
     def test_duplicate_required_job_id_is_rejected_before_last_wins_resolution(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
@@ -1576,7 +1732,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         gh_post = "gh api -X POST repos/o/r/check-runs -f name=Lint -f head_sha=x\n"
         cases = (
             ("PR lint job checks: write", workflow.replace(lint, lint.replace("    runs-on:", "    permissions:\n      checks: write\n    runs-on:", 1), 1), {}, {}, "lint must not grant checks: write"),
-            ("PR top-level write-all", workflow.replace("\njobs:\n", "\npermissions: write-all\n\njobs:\n", 1), {}, {}, "<workflow> must not grant checks: write"),
+            ("PR top-level write-all", workflow.replace("\npermissions:\n  contents: read\n", "\npermissions: write-all\n", 1), {}, {}, "<workflow> must not grant checks: write"),
             ("workflow step calls check-runs", workflow, {"ci-extra.yml": "name: extra\non: push\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: " + gh_post}, {}, "ci-extra.yml: no CI file may call the check-runs API"),
             ("another script calls the check run endpoint", workflow, {}, {"scripts/ci/rogue_publish.sh": gh_post}, "rogue_publish.sh: no CI file may call the check-runs API"),
         )
@@ -1635,14 +1791,16 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 if code:
                     self.assertIn("content hash mismatch", result.stdout + result.stderr)
 
-    def test_warning_ceiling_and_cap_adjacency_reject_bypass(self) -> None:
+    def test_clippy_diff_and_cap_mode_reject_bypass(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         main = MAIN_WORKFLOW.read_text(encoding="utf-8")
-        command = 'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref '
+        command = 'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --diff-base '
         variants = (
-            (workflow.replace("      - name: Production PR cap\n", '      - run: echo PR_CAP_CI=0 >> "$GITHUB_ENV"\n\n      - name: Production PR cap\n', 1), main, "production PR cap"),
-            (workflow.replace(command + '"$CLIPPY_BASE_REF"', 'true', 1), main, "PR warning ceiling"),
+            (workflow.replace("          SCRIPT_CHECK_SHARD: cargo", "          SCRIPT_CHECK_SHARD: cargo\n          PR_CAP_CI: '0'", 1), main, "aggregate effective execution changed"),
+            (workflow.replace(command + "HEAD^1", 'true', 1), main, "PR Clippy diff gate"),
             (workflow, main.replace(command + "HEAD^1", "true", 1), "main Clippy observation"),
+            (workflow.replace(" --diff-base HEAD^1", "", 1), main, "PR Clippy diff gate"),
+            (workflow, main.replace(" --diff-base HEAD^1", "", 1), "main Clippy observation"),
         )
         for pr, altered_main, expected in variants:
             with self.subTest(expected=expected):
@@ -1657,20 +1815,20 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "step after protected pair": workflow.replace(
                 scripts,
                 scripts.replace(
-                    "      - name: Contract symbol-ref sync gate (always, #4268)\n",
+                    "      - name: Summarize runner memory\n",
                     "      - name: Harmless post-protection setup\n"
                     "        run: true\n\n"
-                    "      - name: Contract symbol-ref sync gate (always, #4268)\n",
+                    "      - name: Summarize runner memory\n",
                     1,
                 ),
                 1,
             ),
             "GITHUB_ENV prose without redirection": workflow.replace(
-                "      - name: Install shellcheck\n"
-                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
-                "      - name: Install shellcheck\n"
+                "      - name: Setup script checks environment\n"
+                "        uses: ./.github/actions/script-checks-setup\n",
+                "      - name: Setup script checks environment\n"
                 "        # This prose mentions GITHUB_ENV but performs no write.\n"
-                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
+                "        uses: ./.github/actions/script-checks-setup\n",
                 1,
             ),
             "aggregate timeout": workflow.replace(
@@ -1710,8 +1868,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         relay_job = job_block(workflow, "relay_authority_mutations")
         mutated_relay_job = relay_job.replace(
-            "          fetch-depth: 2\n\n",
-            "          fetch-depth: 2\n\n"
+            "          persist-credentials: false\n\n",
+            "          persist-credentials: false\n\n"
             "      - name: Unregistered forbidden env\n"
             "        env:\n"
             '          CARGO_PROFILE_DEV_DEBUG: "1"\n'
@@ -1772,47 +1930,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(expected_error, result.stderr)
 
-    def test_writer_gate_wiring_step_is_direct_and_exact(self) -> None:
-        workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        step = (
-            "      - name: Protect writer gate aggregate wiring (#5308)\n"
-            "        timeout-minutes: 10\n"
-            "        shell: bash\n"
-            "        run: |\n"
-            "          python3 scripts/check_writer_gate_ci_wiring.py\n"
-            "          python3 -m unittest tests.test_writer_gate_ci_wiring\n"
-        )
-        self.assertEqual(workflow.count(step), 1)
-
-        for label, mutated_step, expected_error in (
-            (
-                "deleted",
-                "",
-                "must retain exactly one writer gate aggregate wiring step",
-            ),
-            (
-                "conditional",
-                step.replace(
-                    "        run: |\n", "        if: ${{ false }}\n        run: |\n"
-                ),
-                "writer gate aggregate wiring step must not define if",
-            ),
-            (
-                "command drift",
-                step.replace(
-                    "python3 scripts/check_writer_gate_ci_wiring.py",
-                    "python3 scripts/check_writer_gate_ci_wiring.py --help",
-                ),
-                "must retain the exact external protection command list",
-            ),
-        ):
-            with self.subTest(mutation=label):
-                mutated = workflow.replace(step, mutated_step, 1)
-                self.assertNotEqual(mutated, workflow)
-                result = self.run_hardening_fixture(mutated)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(expected_error, result.stderr)
-
     def test_registered_step_continue_policy_is_typed_and_exact(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         step_name = "Archive, list, compare and plan"
@@ -1833,36 +1950,26 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     "must retain exact continue-on-error policy", result.stderr
                 )
 
-    def test_hardening_rejects_a_cargo_test_name_filter_in_main(self) -> None:
-        main = MAIN_WORKFLOW.read_text(encoding="utf-8")
+    def test_hardening_rejects_a_cargo_test_name_filter_in_fake_e2e(self) -> None:
+        fake = FAKE_WORKFLOW.read_text(encoding="utf-8")
         whole = "cargo test --bins --test '*' -- --skip _pg"
-        self.assertEqual(main.count(whole), 1)
+        self.assertEqual(fake.count(whole), 1)
         result = self.run_hardening_fixture(
             PR_WORKFLOW.read_text(encoding="utf-8"),
-            {"ci-main.yml": main.replace(whole, "cargo test --bins --test '*' transition -- --skip _pg")},
+            {FAKE_WORKFLOW.name: fake.replace(whole, "cargo test --bins --test '*' transition -- --skip _pg")},
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("carries a name filter ['transition']", result.stderr)
         self.assertIn("must not carry a name filter", result.stderr)
 
-    def test_hardening_enforces_main_non_lib_runner_and_independence(self) -> None:
-        main = MAIN_WORKFLOW.read_text(encoding="utf-8")
+    def test_hardening_enforces_fake_non_lib_failure_propagation(self) -> None:
+        fake = FAKE_WORKFLOW.read_text(encoding="utf-8")
         pr = PR_WORKFLOW.read_text(encoding="utf-8")
-        job = job_block(main, "test_non_lib")
-        for changed, message in (
-            (re.sub(r"    runs-on: >-\n(?:      .*\n)+?(?=    \S)", "    runs-on: ubuntu-24.04\n", job),
-             "jobs.test_non_lib.runs-on violates repository hosted runner policy"),
-            (job.replace("    needs: reuse_pr_sweep\n", "    needs: lint\n"),
-             "job test_non_lib must run when no PR sweep was reused"),
-            (job.replace("      - name: Non-lib tests and doctests\n",
-                         "      - name: Non-lib tests and doctests\n        continue-on-error: true\n"),
-             "job test_non_lib step \"Non-lib tests and doctests\" must not set continue-on-error"),
-        ):
-            with self.subTest(expected=message):
-                self.assertNotEqual(changed, job)
-                result = self.run_hardening_fixture(pr, {"ci-main.yml": main.replace(job, changed, 1)})
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(message, result.stderr)
+        marker = "      - name: Non-lib tests and doctests\n"
+        changed = fake.replace(marker, marker + "        continue-on-error: true\n")
+        result = self.run_hardening_fixture(pr, {FAKE_WORKFLOW.name: changed})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("fake E2E must retain its build and test contract", result.stderr)
 
     def test_registered_step_continue_policy_accepts_absent_and_boolean_false(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
@@ -1989,7 +2096,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         action = (REPO_ROOT / SCCACHE_ACTION).read_text(encoding="utf-8")
         fallback_step = action[action.index("    # RUSTC_WRAPPER=sccache"):]
         warning_line = next(line for line in action.splitlines(keepends=True) if "::warning" in line)
-        direct = "        uses: mozilla-actions/sccache-action@v0.0.10\n"
+        steps = yaml.safe_load((REPO_ROOT / SCCACHE_ACTION).read_text(encoding="utf-8"))["runs"]["steps"]
+        direct = f'        uses: {action_pin(steps, "mozilla-actions/sccache-action")}\n'
         cases = (
             ("invalid sccache action", workflow, "runs: [\n", "cannot read the sccache fallback action"),
             ("disabled by default", workflow, action.replace('    default: "true"\n', '    default: "false"\n'),
@@ -2018,10 +2126,9 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
         worker_setup = (REPO_ROOT / PR_NEXTEST_SETUP).read_text(encoding="utf-8")
-        no_ripgrep_fallback = re.sub(r"(?ms)^    - name: Install ripgrep from the OS package manager\n.*?(?=^    - name:)",
-                                    "", worker_setup, count=1)
-        self.assertNotEqual(no_ripgrep_fallback, worker_setup)
-        rejected = self.run_hardening_fixture(workflow, extra_files={str(PR_NEXTEST_SETUP): no_ripgrep_fallback})
+        no_pg_start = worker_setup.replace("./scripts/ci/postgres-service.sh start", "true")
+        self.assertNotEqual(no_pg_start, worker_setup)
+        rejected = self.run_hardening_fixture(workflow, extra_files={str(PR_NEXTEST_SETUP): no_pg_start})
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn(f"{PR_NEXTEST_SETUP} content hash mismatch", rejected.stderr)
 
@@ -2035,42 +2142,203 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ("lint", "Setup sccache", None, "", 'job lint must retain exactly one "Setup sccache" step using'),
         ))
 
-        # Exercise the workflow fallback independently of the pinned worker setup action.
-        main_worker = job_block(MAIN_WORKFLOW.read_text(encoding="utf-8"), "rust_tests")
-        install = step_block(main_worker, "Install ripgrep")
-        fallback = step_block(main_worker, "Install ripgrep from the OS package manager")
-        require = step_block(main_worker, "Require ripgrep")
-        prefix = (
-            "\n  ripgrep_probe:\n"
-            "    runs-on: ubuntu-24.04\n"
-            "    if: ${{ !github.event.pull_request.draft }}\n"
-            "    steps:\n"
-        )
-        for steps, reason in (
-            (install.replace("        id: ripgrep\n", "") + fallback + require, "must set an id and continue-on-error"),
-            (install + require, "must be followed by a warning package-manager fallback"),
-            (install + fallback, "must be followed by an unconditional rg --version step"),
-        ):
-            with self.subTest(diagnostic=reason):
-                self.assert_hardening_fixture_rejected(reason, workflow.rstrip() + "\n" + prefix + steps)
-
     def test_hardening_requires_main_hosted_sccache_fallback(self) -> None:
-        main = MAIN_WORKFLOW.read_text(encoding="utf-8")
-        pr = PR_WORKFLOW.read_text(encoding="utf-8")
-        local = "        uses: ./.github/actions/sccache-or-nothing\n"
-        direct = "        uses: mozilla-actions/sccache-action@v0.0.10\n"
-        for job_id, name in (("lint", "Setup sccache"), ("test_non_lib", "Setup sccache"),
-                             ("scripts", "Setup sccache for lib inventory")):
-            job = job_block(main, job_id)
-            step = step_block(job, name)
-            self.assertIn(local, step)
-            for changed, message in ((step.replace(local, direct, 1), "must install sccache through"),
-                                     ("", f"job {job_id} must retain exactly one")):
-                with self.subTest(job=job_id, expected=message):
-                    mutated = main.replace(job, job.replace(step, changed, 1), 1)
-                    result = self.run_hardening_fixture(pr, {"ci-main.yml": mutated})
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(message, result.stderr)
+        jobs = yaml.safe_load(MAIN_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        retry_name = "Retry checkout"
+        retry_if = "steps.checkout.outcome != 'success'"
+        checkout_error = "must retain the exact bounded checkout and fail-closed retry"
+        for job_id, job in jobs.items():
+            steps = job.get("steps", [])
+            if job_id == "reuse_pr_sweep" or not any(pinned_action(s.get("uses"), "actions/checkout") for s in steps):
+                continue
+            with self.subTest(job=job_id):
+                checkout, retry = steps[:2]
+                self.assertTrue(pinned_action(checkout["uses"], "actions/checkout"))
+                self.assertEqual(checkout["id"], "checkout")
+                self.assertIs(checkout["continue-on-error"], True)
+                self.assertIs(checkout["with"]["persist-credentials"], False)
+                self.assertEqual(checkout["timeout-minutes"], 3 if checkout["with"].get("fetch-depth") == 0 else 2)
+                self.assertEqual(retry, {"name": retry_name, "uses": checkout["uses"], "with": checkout["with"],
+                                         "if": retry_if, "timeout-minutes": 3})
+                for outcome in ("success", "failure"):
+                    self.assertEqual(eval_step_if(retry["if"], {"steps.checkout.outcome": outcome}), outcome == "failure")
+
+        local = "./.github/actions/sccache-or-nothing"
+        inner_setup, clear = yaml.safe_load((REPO_ROOT / SCCACHE_ACTION).read_text())["runs"]["steps"]
+        disabled = {"inputs.enabled": "false", "steps.sccache.outcome": "skipped"}
+        self.assertFalse(eval_step_if(inner_setup["if"], disabled))
+        self.assertTrue(eval_step_if(clear["if"], disabled))
+        self.assert_hosted_sccache_reset(clear["run"])
+        for job_id in ("rust_build", "lint", "scripts", "scripts_windows"):
+            name = "Setup sccache for lib inventory" if job_id == "scripts" else "Setup sccache"
+            steps = jobs[job_id]["steps"]
+            index = next(i for i, step in enumerate(steps) if step.get("name") == name)
+            setup, fallback = steps[index:index + 2]
+            with self.subTest(job=job_id):
+                self.assertEqual((setup["uses"], setup["id"], setup["timeout-minutes"]), (local, "sccache", 3))
+                self.assertEqual(setup.get("if"), "runner.environment == 'github-hosted'" if job_id == "rust_build" else None)
+                self.assertIs(setup["continue-on-error"], True)
+                self.assertEqual(fallback, {"name": "Build uncached after setup timeout", "uses": local,
+                                            "if": "steps.sccache.outcome == 'failure'", "with": {"enabled": "false"}})
+            if job_id != "rust_build":
+                self.assert_hardening_workflow_edits_rejected(MAIN_WORKFLOW, (
+                    (job_id, name, f"        uses: {local}\n", f"        uses: {inner_setup['uses']}\n", "must install sccache through"),
+                    (job_id, name, None, "", "must retain exactly one"),
+                ))
+        self.assert_hardening_workflow_edits_rejected(MAIN_WORKFLOW, (
+            ("rust_build", "Setup sccache", "        timeout-minutes: 3\n", "", "must retain exactly one"),
+            ("reuse_pr_sweep", None, "        timeout-minutes: 2\n", "", "main must retain the exact PR sweep verifier"),
+            ("rust_tests", "Verify archive and plan", "          BASH_ENV: /dev/null\n", "", "main rust_tests must retain the full sweep job"),
+        ))
+        self.assert_hardening_workflow_edits_rejected(MAIN_WORKFLOW, (
+            ("scripts_guards", None, "        timeout-minutes: 3\n", "", checkout_error),
+            ("scripts_guards", retry_name, "        timeout-minutes: 3\n",
+             "        timeout-minutes: 3\n        continue-on-error: true\n", checkout_error),
+        ))
+
+    @staticmethod
+    def shared_target_archive_steps():
+        for path in workflow_paths():
+            workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for job_id, job in workflow["jobs"].items():
+                for step in job.get("steps", []):
+                    if (pinned_action(step.get("uses"), "Swatinem/rust-cache")
+                            and step.get("with", {}).get("shared-key") == "cargo-target-debug0-v1"):
+                        yield path.name, job_id, workflow, job, step
+
+    def test_linux_jobs_restore_one_target_archive_under_one_key(self) -> None:
+        users, key_envs = set(), set()
+        for name, job_id, workflow, job, step in self.shared_target_archive_steps():
+            users.add((name, job_id))
+            self.assertIs(step["with"]["cache-targets"], True)
+            env = {**workflow["env"], **job.get("env", {}), **step.get("env", {})}
+            prefixes = ("CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST")
+            key_envs.add(tuple(sorted((k, str(v)) for k, v in env.items() if k.startswith(prefixes))))
+        shared = {"rust_build", "lint", "scripts", "scripts_windows"}
+        self.assertEqual(users, {(path.name, job) for path in (PR_WORKFLOW, MAIN_WORKFLOW) for job in shared}
+                         | {(FAKE_WORKFLOW.name, "test"), (LINUX_WARM_WORKFLOW.name, "linux_cache_warm")})
+        self.assertEqual(len(key_envs), 1, "a differing CARGO/RUST env changes the rust-cache key and misses silently")
+
+    def test_shared_target_archive_is_saved_whatever_main_reuses_or_runs_on(self) -> None:
+        def saved_by(context):
+            for name, job_id, _, job, step in self.shared_target_archive_steps():
+                save = step["with"]["save-if"]
+                if save is False or (isinstance(save, str) and not eval_expression(save, context)):
+                    continue
+                labels = [job["runs-on"]]
+                if labels[0].startswith("${{"):
+                    expression = re.fullmatch(r"\$\{\{ fromJSON\((.*)\) \}\}", " ".join(labels[0].split()))
+                    labels = json.loads(eval_expression(expression[1], context))
+                hosted = {**context, "runner.environment": "self-hosted" if "self-hosted" in labels else "github-hosted"}
+                if eval_step_if(job.get("if"), hosted) and eval_step_if(step.get("if"), hosted):
+                    yield name, job_id, labels
+
+        for reused, runner, cold in itertools.product(("true", ""), ("wsl", ""), ("1", "")):
+            context = dict.fromkeys((
+                "github.event.pull_request.head.repo.full_name", "github.repository", "github.actor",
+                "github.event.pull_request.user.login"), "")
+            context |= {"github.event_name": "push", "github.ref": "refs/heads/main", "cancelled()": False,
+                        "needs.reuse_pr_sweep.outputs.reused": reused, "vars.ADK_CI_BUILD_RUNNER": runner,
+                        "env.ADK_CI_COLD_BUILD": cold}
+            with self.subTest(reused=reused, runner=runner, cold=cold):
+                self.assertEqual(list(saved_by(context)),
+                                 [(LINUX_WARM_WORKFLOW.name, "linux_cache_warm", ["ubuntu-24.04"])])
+                self.assertEqual(list(saved_by({**context, "github.ref": "refs/pull/1/merge"})), [])
+
+    def test_linux_cache_warm_builds_the_archive_for_every_key_change(self) -> None:
+        workflow = yaml.safe_load(LINUX_WARM_WORKFLOW.read_text(encoding="utf-8"))
+        triggers = workflow[True]
+        self.assertEqual(set(triggers), {"push", "schedule", "workflow_dispatch"})
+        self.assertEqual(set(triggers["push"]), {"branches", "paths"})
+        self.assertEqual(triggers["push"]["branches"], ["main"])
+        self.assertEqual(triggers["schedule"], [{"cron": "45 16 * * *"}])
+        tracked = subprocess.run(["git", "ls-files", "Cargo.toml", "crates/*/Cargo.toml", "Cargo.lock", "rust-toolchain*", ".cargo/*"],
+                                 cwd=REPO_ROOT, capture_output=True, text=True, check=True).stdout.split()
+        self.assertIn("crates/adk-base/Cargo.toml", tracked)
+        for path in (*tracked, f".github/workflows/{LINUX_WARM_WORKFLOW.name}"):
+            self.assertTrue(selects(triggers["push"]["paths"], path), path)
+        job = workflow["jobs"]["linux_cache_warm"]
+        self.assertFalse({"needs", "if"} & set(job))
+        self.assertIs(job["continue-on-error"], True)
+        steps = {step.get("name"): step for step in job["steps"]}
+        build = steps["Build lib test dependencies"]
+        self.assertEqual(build["if"], f"steps.{steps['Cache Cargo dependencies']['id']}.outputs.cache-hit != 'true'")
+        self.assertEqual(build["run"], "cargo test --workspace --exclude adk-upper-relay --lib --no-run")
+        self.assertGreaterEqual(job["timeout-minutes"], build["timeout-minutes"] + 30)
+        pr_steps = {step.get("name"): step for step in yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]}
+        for name in ("Install Rust toolchain", "Setup sccache", "Ensure swap for the lib test build"):
+            self.assertEqual({k: v for k, v in steps[name].items() if k != "if"}, {k: v for k, v in pr_steps[name].items() if k != "if"})
+
+    def test_remote_sccache_is_off_by_default_on_linux_and_preserved_on_windows(self) -> None:
+        for path in (PR_WORKFLOW, MAIN_WORKFLOW, FAKE_WORKFLOW, LINUX_WARM_WORKFLOW):
+            workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for job_id, job in workflow["jobs"].items():
+                if not any(step.get("uses") == "./.github/actions/sccache-or-nothing" for step in job.get("steps", [])):
+                    continue
+                env = {**workflow["env"], **job.get("env", {})}
+                if job.get("strategy", {}).get("matrix", {}).get("os") == ["windows-latest"]:
+                    self.assertEqual(env.get("SCCACHE_GHA_ENABLED"), "true")
+                    continue
+                for step in job.get("steps", []):
+                    effective = {**env, **step.get("env", {})}
+                    self.assertFalse(effective.get("SCCACHE_GHA_ENABLED"),
+                                     (path.name, job_id, step.get("name")))
+
+    def test_remote_sccache_requires_an_exact_shared_target_hit_and_a_working_wrapper(self) -> None:
+        targets = {(path.name, "scripts") for path in (PR_WORKFLOW, MAIN_WORKFLOW)}
+        targets.add((FAKE_WORKFLOW.name, "test"))
+        seen = set()
+        for name, job_id, workflow, job, cache in self.shared_target_archive_steps():
+            steps = job["steps"]
+            enable = [step for step in steps if "SCCACHE_GHA_ENABLED=true" in step.get("run", "")]
+            with self.subTest(workflow=name, job=job_id):
+                if (name, job_id) not in targets:
+                    self.assertEqual(enable, [])
+                    continue
+                self.assertEqual(len(enable), 1)
+                gate = enable[0]
+                self.assertEqual(steps.index(gate), steps.index(cache) + 1)
+                self.assertEqual(cache["with"]["cmd-format"], "env -u RUSTC_WRAPPER {0}")
+                self.assertEqual(gate["run"], 'echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"')
+                for hit, wrapper in itertools.product(("true", "false", ""), ("sccache", "")):
+                    context = {f"steps.{cache['id']}.outputs.cache-hit": hit, "env.RUSTC_WRAPPER": wrapper}
+                    self.assertEqual(eval_step_if(gate["if"], context), hit == "true" and bool(wrapper))
+                mode = workflow["env"]["SCCACHE_GHA_RW_MODE"]
+                for event, ref in (("pull_request", "refs/pull/1/merge"), ("pull_request", "refs/heads/main"),
+                                   ("push", "refs/heads/main"), ("workflow_dispatch", "refs/heads/topic")):
+                    if name == PR_WORKFLOW.name and event != "pull_request":
+                        continue
+                    self.assertEqual(eval_expression(mode, {"github.event_name": event, "github.ref": ref}),
+                                     "READ_WRITE" if event != "pull_request" and ref == "refs/heads/main" else "READ_ONLY")
+                seen.add((name, job_id))
+        self.assertEqual(seen, targets)
+
+    def test_windows_cross_check_avoids_per_crate_gha_reads(self) -> None:
+        cross_check = "scripts/ci/windows_cross_check.py"
+        self.assertIn(f'"$PYTHON" {cross_check}', registry_text(REPO_ROOT))
+        target = subprocess.run([sys.executable, cross_check, "--print-target"], cwd=REPO_ROOT,
+                                capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(target, "x86_64-pc-windows-gnu")
+        warm = yaml.safe_load(LINUX_WARM_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["linux_cache_warm"]
+        cross = [step for step in warm["steps"] if cross_check in step.get("run", "")]
+        self.assertEqual([step["run"] for step in cross], [f"python3 {cross_check}"],
+                         "without the Windows GNU crates every dependency is a separate GHA cache read")
+        self.assertEqual(cross[0]["if"], "steps.cargo_cache.outputs.cache-hit != 'true'")
+        self.assertNotIn("continue-on-error", cross[0], "a partial archive would be saved under the full key")
+        budget = sum(step.get("timeout-minutes", 0) for step in warm["steps"])
+        self.assertGreaterEqual(warm["timeout-minutes"], budget + 30)
+        for path in (PR_WORKFLOW, MAIN_WORKFLOW):
+            job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["scripts_windows"]
+            run = next(step for step in job["steps"] if step.get("name") == "Run script checks")
+            for name in ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"):
+                self.assertEqual(run["env"][name], warm["env"][name])
+
+    def test_pr_script_checks_restore_the_archive_only_on_github_hosted_runners(self) -> None:
+        for name, job_id, _, _, step in self.shared_target_archive_steps():
+            if name == PR_WORKFLOW.name and job_id in ("rust_build", "scripts", "scripts_windows"):
+                with self.subTest(job=job_id):
+                    for environment in ("github-hosted", "self-hosted"):
+                        self.assertEqual(eval_step_if(step.get("if"), {"runner.environment": environment}), environment == "github-hosted")
 
     def test_ci_sccache_server_outlives_the_uncached_lib_test_rustc(self) -> None:
         # The lib-test rustc runs 20+ minutes after the last cached request; hardening pins only the PR env.
@@ -2086,7 +2354,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         main_job = job_block(main_workflow, "scripts")
 
         for job in (pr_job, main_job):
-            self.assertIn("fetch-depth: 0", job)
+            self.assertIn("fetch-depth: 2", job)
             self.assertNotIn("origin/main", job)
         self.assertNotIn("workflow_dispatch:", pr_workflow)
         self.assertRegex(
@@ -2094,9 +2362,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
         )
         self.assertNotIn("inputs.", pr_job)
         self.assertRegex(
-            main_job, r"(?m)^          TEST_LANE_BASELINE_REF: HEAD$"
-        )
-        self.assertNotRegex(
             main_job, r"(?m)^          TEST_LANE_BASELINE_REF: HEAD\^1$"
         )
 
@@ -2108,7 +2373,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
         import nextest_required
         self.assertIn("Script checks", nextest_required.CONTEXTS)
-        self.assertEqual(yaml.safe_load(pr_workflow)["jobs"]["required_contexts"]["name"], nextest_required.GATE)
+        self.assertEqual(yaml.safe_load(pr_workflow)["jobs"]["required_contexts"]["name"],
+                         f"${{{{ ({LABEL_GATE}) && '{nextest_required.GATE}' || 'CI required (label ignored)' }}}}")
         self.assertRegex(
             job_block(pr_workflow, "scripts"),
             r"(?m)^          TEST_LANE_BASELINE_REF: HEAD\^1$",
@@ -2127,27 +2393,76 @@ class FastCheckCiWiringTests(unittest.TestCase):
             (REPO_ROOT / ".github/workflows/test-lane-baseline-main.yml").exists()
         )
 
+    def test_dependabot_rotation_preserves_exact_artifact_and_python_wiring(self):
+        pins, errors = audit_pins(REPO_ROOT)
+        self.assertEqual(errors, [])
+        covered = set()
+        uses = re.compile(
+            r"(?m)^([ \t]*(?:-[ \t]+)?uses:[ \t]*)([^@\s]+)@([0-9a-fA-F]{40})"
+            r"(?:([ \t]+#[ \t]+)v[0-9]+(?:\.[0-9]+){0,2}(?=[ \t]*$))?"
+        )
+
+        def rotate(path):
+            def replace(match):
+                indent, action, sha, version_comment = match.groups()
+                self.assertEqual(pins[action], sha.lower())
+                covered.add(action)
+                rotated = hashlib.sha256(f"rotation:{action.lower()}".encode()).hexdigest()[:40]
+                self.assertNotEqual(rotated, sha.lower())
+                return f"{indent}{action}@{rotated}" + (f"{version_comment}v99.1.2" if version_comment else "")
+
+            return uses.sub(replace, path.read_text(encoding="utf-8"))
+
+        workflows = {path.name: rotate(path) for path in PR_WORKFLOW.parent.glob("*.y*ml")}
+        actions = {str(path.relative_to(REPO_ROOT)): rotate(path)
+                   for path in (REPO_ROOT / ".github/actions").rglob("action.y*ml")}
+        self.assertEqual(covered, set(pins))
+        result = self.run_hardening_fixture(workflows.pop(PR_WORKFLOW.name), extra_workflows=workflows, extra_files=actions)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_hardening_rejects_mutable_external_job_and_step_pins(self):
+        ruby = """
+require ARGV.fetch(0)
+shapes = [
+  {"uses" => "other/repo/.github/workflows/build.yml@release"},
+  {"steps" => [{"uses" => "actions/cache/restore@v4"}]},
+]
+shapes.each do |shape|
+  begin
+    PrNextestWiring.job_fingerprint(shape)
+  rescue ArgumentError => error
+    raise unless error.message.include?("full 40-character commit SHA")
+    next
+  end
+  abort "mutable use accepted: #{shape}"
+end
+"""
+        result = subprocess.run(["ruby", "-e", ruby, str(REPO_ROOT / PR_NEXTEST_WIRING)],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_lint_does_not_setup_node(self):
+        for workflow in (PR_WORKFLOW, MAIN_WORKFLOW):
+            lint = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["lint"]
+            self.assertFalse(
+                any(pinned_action(step.get("uses"), "actions/setup-node") for step in lint["steps"]),
+                workflow,
+            )
+
     def _repin_job_hash(
         self, hardening: str, workflow: str, job_id: str
     ) -> str:
         ruby = r"""
-require "yaml"; require "json"; require "digest"
-def canonical_yaml(v)
-  case v
-  when Hash then v.keys.sort_by(&:to_s).each_with_object({}) { |k, h| h[k.to_s] = canonical_yaml(v[k]) unless k.to_s == "continue-on-error" && (v[k].nil? || v[k] == false) }
-  when Array then v.map { |x| canonical_yaml(x) }
-  else v
-  end
-end
-workflow, job_id = ARGV
-canonical = canonical_yaml(YAML.load_file(workflow).fetch("jobs").fetch(job_id))
-puts Digest::SHA256.hexdigest(JSON.generate(canonical))
+require "yaml"
+workflow, job_id, wiring = ARGV
+require wiring
+puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetch(job_id))
 """
         with tempfile.TemporaryDirectory() as temp:
             workflow_path = Path(temp) / "ci-pr.yml"
             workflow_path.write_text(workflow, encoding="utf-8")
             digest = subprocess.run(
-                ["ruby", "-e", ruby, str(workflow_path), job_id],
+                ["ruby", "-e", ruby, str(workflow_path), job_id, str(REPO_ROOT / PR_NEXTEST_WIRING)],
                 text=True,
                 capture_output=True,
                 check=False,
@@ -2209,12 +2524,11 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (root / "scripts").mkdir()
             (workflows / "ci-pr.yml").write_text(pr_workflow, encoding="utf-8")
             (workflows / "ci-main.yml").write_text(MAIN_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
+            for path in (FAKE_WORKFLOW, LINUX_WARM_WORKFLOW):
+                shutil.copyfile(path, workflows / path.name)
             (workflows / WARM_WORKFLOW.name).write_text(WARM_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
             (workflows / "ci-nightly.yml").write_text(NIGHTLY_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
-            (root / SCCACHE_ACTION).parent.mkdir(parents=True)
-            (root / SCCACHE_ACTION).write_bytes((REPO_ROOT / SCCACHE_ACTION).read_bytes())
-            (root / PR_NEXTEST_SETUP).parent.mkdir(parents=True)
-            (root / PR_NEXTEST_SETUP).write_bytes((REPO_ROOT / PR_NEXTEST_SETUP).read_bytes())
+            shutil.copytree(REPO_ROOT / ".github/actions", root / ".github/actions")
             for name, content in (extra_workflows or {}).items():
                 (workflows / name).write_text(content, encoding="utf-8")
             script = hardening_script or (
@@ -2229,10 +2543,11 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (root / "scripts/required-check-mirror.sh").write_text(
                 helper, encoding="utf-8"
             )
-            (root / "scripts/ci").mkdir()
-            for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb",
+            shutil.copytree(REPO_ROOT / "scripts/ci/checks.d", root / "scripts/ci/checks.d")
+            for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb", "actions_supply_chain.rb",
                            "main_script_check_shards.rb", "reuse_pr_sweep.py", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
-                           "preinstalled_tools_wiring.rb", "nextest_archives.py", "runner-memory.sh"):
+                           "preinstalled_tools_wiring.rb", "nextest_archives.py", "nextest_base_rerun.py", "runner-memory.sh", "nextest-timing-prefetch.sh",
+                           "prepare-fake-e2e.sh"):
                 (root / "scripts/ci" / helper).write_bytes((REPO_ROOT / "scripts/ci" / helper).read_bytes())
             # Workflow fixtures isolate wiring; the real checker has its own declaration tests.
             if nested_checker is not None:
@@ -2267,17 +2582,24 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
 
     def assert_hardening_workflow_edits_rejected(self, path: Path, cases) -> None:
         workflow = path.read_text(encoding="utf-8")
-        for job_name, step_name, old, new, diagnostic in cases:
-            with self.subTest(workflow=path.name, job=job_name, step=step_name, diagnostic=diagnostic):
-                job = job_block(workflow, job_name) if job_name else workflow
-                source = step_block(job, step_name) if step_name else job
-                edited = source.replace(old, new, 1) if old is not None else new
-                self.assertTrue(edited != source, f"fixture edit did not change {old!r}")
-                candidate = workflow.replace(job, job.replace(source, edited, 1), 1)
-                if path == PR_WORKFLOW:
-                    self.assert_hardening_fixture_rejected(diagnostic, candidate)
-                else:
-                    self.assert_hardening_fixture_rejected(diagnostic, extra_workflows={path.name: candidate})
+
+        def run(case):
+            job_name, step_name, old, new, diagnostic = case
+            job = job_block(workflow, job_name) if job_name else workflow
+            source = step_block(job, step_name) if step_name else job
+            edited = source.replace(old, new, 1) if old is not None else new
+            self.assertTrue(edited != source, f"fixture edit did not change {old!r}")
+            candidate = workflow.replace(job, job.replace(source, edited, 1), 1)
+            if path == PR_WORKFLOW:
+                self.assert_hardening_fixture_rejected(diagnostic, candidate)
+            else:
+                self.assert_hardening_fixture_rejected(diagnostic, extra_workflows={path.name: candidate})
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            pending = [(case, pool.submit(run, case)) for case in cases]
+            for (job_name, step_name, _, _, diagnostic), future in pending:
+                with self.subTest(workflow=path.name, job=job_name, step=step_name, diagnostic=diagnostic):
+                    future.result()
 
     def test_hardening_rejection_catalog_repository_inputs(self) -> None:
         helper = "scripts/ci/generated_artifact_steps.rb"
@@ -2286,7 +2608,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             ("nested declarations", "nested libtest declarations must pass validation",
              {"nested_checker": None}),
             ("filtered cargo command", "cargo test commands must not carry a name filter",
-             {"extra_workflows": {MAIN_WORKFLOW.name: MAIN_WORKFLOW.read_text().replace(
+             {"extra_workflows": {FAKE_WORKFLOW.name: FAKE_WORKFLOW.read_text().replace(
                  "cargo test --doc ClaudeBinary", "cargo test --doc ClaudeBinary\n          cargo test --lib ignored", 1)}}),
             ("missing pinned helper", f"missing {helper}", {"missing_file": helper}),
             ("changed pinned helper", f"{helper} content hash mismatch", {"extra_files": {helper: "# changed\n"}}),
@@ -2352,14 +2674,20 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (None, None, changes, changes * 2, "ci-pr.yml: duplicate job IDs are forbidden: changes"),
             (None, None, "  cancel-in-progress: true\n", "  cancel-in-progress: false\n", "exact fork-safe cancellation policy"),
             (None, None, "  pull_request:\n", "  workflow_dispatch:\n  pull_request:\n", "required PR contexts must be triggered only by pull_request"),
-            (None, None, ", ready_for_review]", "]", "pull_request must retain the default events plus ready_for_review"),
+            (None, None, ", ready_for_review, labeled]", ", labeled]", "pull_request must retain the default events plus ready_for_review"),
+            (None, None, ", labeled]", "]", "pull_request must retain the default events plus ready_for_review and labeled"),
+            (None, None, " != 'ci-retest' && format(", " == '' && format(", "exact fork-safe cancellation policy"),
+            ("changes", None, f" && ({LABEL_GATE})", "", 'required needs closure job "changes" must exist with its exact if'),
+            ("required_contexts", None, f" && ({LABEL_GATE})", "", 'required needs closure job "required_contexts" must exist with its exact if'),
+            ("required_contexts", None, " || 'CI required (label ignored)'", " || 'CI required'", "required_contexts must retain its exact judge, pins and needs"),
+            ("test_evidence", None, " && needs.changes.result != 'skipped'", "", 'required needs closure job "test_evidence" must exist with its exact if'),
             (scripts, None, None, "", "Script checks runner job (scripts) must be a YAML mapping"),
             (scripts, None, "&& !cancelled()", "&& success()", "Script checks runner job must use !cancelled()"),
             (scripts, None, "    needs: changes\n", "    needs: changes\n    continue-on-error: true\n", "Script checks runner job must not be allowed to continue on error"),
             (scripts, None, "    needs: changes\n", "    needs: [changes]\n", "Script checks runner job must retain exact needs"),
-            ("changes", None, "    if: ${{ !github.event.pull_request.draft }}", "    if: always()", 'required needs closure job "changes" must exist with its exact if'),
+            ("changes", None, f"    if: {CHANGES_IF}", "    if: always()", 'required needs closure job "changes" must exist with its exact if'),
             ("rust_build", None, "    needs: changes\n", "    needs: {job: changes}\n", "required needs closure job rust_build has unsupported needs shape"),
-            ("rust_build", None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER == 'gcp'", "hosted runner policy"),
+            ("rust_build", None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER != 'hosted'", "hosted runner policy"),
             ("required_contexts", None, "      - check_fast_cross_os_targets\n", "", "required needs closure changed"),
             ("required_contexts", "Reject draft PR", "          exit 1\n", "          exit 0\n", "required_contexts must retain its exact judge, pins and needs"),
             ("required_contexts", "Reject draft PR", "        shell: bash\n", '        shell: "bash"\n', "required_contexts source bytes changed"),
@@ -2370,37 +2698,33 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
     def test_hardening_rejection_catalog_pr_aggregate(self) -> None:
         scripts = "scripts"
         aggregate = "Run script checks"
-        writer = "Protect writer gate aggregate wiring (#5308)"
-        cap = "Production PR cap"
         evidence = "Upload giant-file progress evidence"
         cases = (
             (scripts, aggregate, None, "", 'must retain exactly one "Run script checks" step'),
             (scripts, aggregate, "        shell: bash\n", "        shell: bash\n        if: false\n", '"Run script checks" step must not define if'),
             (scripts, aggregate, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", '"Run script checks" step must not continue on error'),
             (scripts, aggregate, "./scripts/ci-script-checks.sh", "true", '"Run script checks" step must run exactly'),
-            (scripts, writer, None, "", "must retain exactly one writer gate aggregate wiring step"),
-            (scripts, writer, "        shell: bash\n", "        shell: bash\n        if: false\n", "writer gate aggregate wiring step must not define if"),
-            (scripts, writer, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", "writer gate aggregate wiring step must not continue on error"),
-            (scripts, writer, "          python3 -m unittest tests.test_writer_gate_ci_wiring\n", "", "writer gate aggregate wiring step must retain the exact external protection command list"),
-            (scripts, writer, "      - name: Protect", "      - run: true\n      - name: Protect", "Script checks protected step inventory changed"),
             (scripts, aggregate, "        shell: bash\n", "        shell: sh\n", "Script checks aggregate effective execution changed"),
-            (scripts, cap, "        shell: bash\n", "        shell: bash\n        if: false\n", "production PR cap must retain its unconditional exact post-aggregate execution"),
-            (scripts, evidence, "        if: always()\n", "        if: success()\n", "giant-file progress evidence upload must remain exact and unconditional"),
+            ("scripts_guards", aggregate, "vars.PR_CAP_MODE || 'enforce'", "'off'", "Script checks shard job scripts_guards must retain the exact fixed job surface"),
+            ("scripts_guards", evidence, "        if: always()\n", "        if: success()\n", "giant-file progress evidence upload must remain exact and unconditional"),
             ("scripts_guards", None, "    timeout-minutes: 45\n", "    timeout-minutes: 46\n", "Script checks shard job scripts_guards must retain the exact fixed job surface"),
             # Raw YAML sees the last spelling of shell. Psych treats the tagged key as distinct.
             ("scripts_guards", aggregate, "        shell: bash\n", "        shell: sh\n        !!binary shell: bash\n", "Script checks shard scripts_guards effective execution changed"),
-            (scripts, writer, "        shell: bash\n", "        shell: sh\n", "writer gate aggregate wiring effective execution changed"),
         )
         self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, cases)
 
     def test_hardening_rejection_catalog_pr_setup(self) -> None:
         scripts = "scripts"
         toolchain = "Install Rust toolchain for lib inventory"
+        job = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"][scripts]
+        rust_action = action_pin(job["steps"], "dtolnay/rust-toolchain")
         cases = (
             (scripts, "Ensure swap for the lib test build", "        if: runner.environment == 'github-hosted'\n", "", "Script checks must retain the hosted-only swap step"),
             (scripts, toolchain, "      - name: Install Rust", "      - name: Provision Rust", 'Script checks must retain exactly one "Install Rust toolchain for lib inventory"'),
-            (scripts, toolchain, "dtolnay/rust-toolchain@master", "dtolnay/rust-toolchain@stable", 'Script checks "Install Rust toolchain for lib inventory" must use'),
+            (scripts, toolchain, rust_action, "dtolnay/rust-toolchain@stable", 'Script checks "Install Rust toolchain for lib inventory" must use'),
             (scripts, toolchain, '"1.94.1"', '"1.94.0"', 'Script checks "Install Rust toolchain for lib inventory" must pin Rust'),
+            (scripts, "Enable remote sccache on exact archive hit", "== 'true' && env.RUSTC_WRAPPER", "!= '' && env.RUSTC_WRAPPER",
+             "must enable remote sccache only on the exact shared archive hit"),
             (scripts, "Cache Cargo dependencies for lib inventory", "          cache-bin: false\n", "          cache-bin: true\n", 'Script checks "Cache Cargo dependencies for lib inventory" must retain cache-bin'),
             ("rust_build", "Upload nextest plan", "          name: nextest-plan\n", "          name: nextest-copy\n", "artifact uploads must stay in approved jobs with their exact names"),
         )
@@ -2434,7 +2758,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         cases = (
             (relay, fetch, "        run: cargo fetch --locked\n", "        run: false\n", '"Fetch Cargo dependencies" must use a shell run block'),
             (relay, fetch, "        shell: bash\n", "        shell: sh\n", '"Fetch Cargo dependencies" must use explicit bash'),
-            (relay, fetch, "        if: steps.mutation_paths", "        if: false # steps.mutation_paths", '"Fetch Cargo dependencies" must retain exact if policy'),
+            (relay, fetch, "        shell: bash\n", "        shell: bash\n        if: false\n", '"Fetch Cargo dependencies" must retain exact if policy'),
             (relay, fetch, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", '"Fetch Cargo dependencies" must retain exact continue-on-error policy'),
             (relay, fetch, "        timeout-minutes: 10\n", "        timeout-minutes: 11\n", '"Fetch Cargo dependencies" must retain exact timeout policy'),
             (relay, fetch, "        timeout-minutes: 10\n", "        timeout-minutes: 012\n", '"Fetch Cargo dependencies" must retain exact raw timeout policy'),
@@ -2462,35 +2786,28 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, cases)
 
     def test_hardening_rejection_catalog_main_lint(self) -> None:
-        main_lint = "Main lint and non-lib tests"
-        test_non_lib = "test_non_lib"
+        main_lint = "Main lint"
         cases = (
-            (None, None, "  cancel-in-progress: false\n", "  cancel-in-progress: true\n", "main must retain its per-ref concurrency"),
-            (test_non_lib, None, None, "", "job test_non_lib is missing"),
+            (None, None, "ci-main-${{ github.ref }}-${{ github.sha }}", "ci-main-${{ github.ref }}", "main must retain its per-SHA concurrency"),
+            (None, None, "  cancel-in-progress: false\n", "  cancel-in-progress: true\n", "main must retain its per-SHA concurrency"),
             ("lint", None, f"    name: {main_lint}\n", "    name: Renamed lint\n", f'job lint must be named "{main_lint}"'),
-            (test_non_lib, None, "    needs: reuse_pr_sweep\n", "    needs: lint\n", "job test_non_lib must run when no PR sweep was reused"),
             ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        continue-on-error: false\n", 'job lint step "just fmt-check" must not set continue-on-error'),
             ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        if: false\n", 'job lint step "just fmt-check" must retain if'),
-            ("lint", "Policy JS unit tests", None, "", 'job lint must have exactly one "Policy JS unit tests" step'),
             ("lint", "just lint", "          set -o pipefail\n", "", "main Clippy observation must retain exact argv and fail-closed compilation"),
             ("lint", "Upload Clippy observation", None, "", "main Clippy observation upload must remain exact"),
             ("lint", None, "    runs-on: ubuntu-24.04\n", "    runs-on: macos-latest\n", "main lint must run on ubuntu-24.04"),
             ("lint", None, '      CARGO_BUILD_JOBS: "2"\n', '      CARGO_BUILD_JOBS: "3"\n', "main lint must cap concurrent Cargo builds at two"),
             ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        env: {CARGO_BUILD_JOBS: '3'}\n", "main lint steps must not override the Cargo build cap"),
-            ("lint", "just lint", "        shell: bash\n", "        shell: sh\n", "main warning ceiling must retain exact fail-closed execution"),
-            ("lint", None, "          fetch-depth: 2\n", "          fetch-depth: 1\n", "main warning baseline comparison requires the base commit checkout"),
-            ("lint", "Install Rust toolchain", '"1.94.1"', '"1.94.0"', "main warning ceiling requires the measured toolchain"),
+            ("lint", "just lint", "        shell: bash\n", "        shell: sh\n", "main Clippy diff gate must retain exact fail-closed execution"),
+            ("lint", None, "          fetch-depth: 2\n", "          fetch-depth: 1\n", "main Clippy diff gate requires the base commit checkout"),
+            ("lint", "Install Rust toolchain", '"1.94.1"', '"1.94.0"', "main Clippy diff gate requires the pinned toolchain"),
         )
         self.assert_hardening_workflow_edits_rejected(MAIN_WORKFLOW, cases)
 
     def test_hardening_rejection_catalog_main_and_nightly_tests(self) -> None:
-        test_non_lib = "test_non_lib"
         cases = (
-            ("rust_build", None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER == 'gcp'", "hosted runner policy"),
-            (test_non_lib, None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER == 'gcp'", "hosted runner policy"),
-            (test_non_lib, "Non-lib tests and doctests", "        shell: bash\n", "        shell: sh\n", "job test_non_lib must retain the exact non-lib tests and doctests step"),
-            (test_non_lib, None, '      CARGO_BUILD_JOBS: "2"\n', '      CARGO_BUILD_JOBS: "3"\n', "job test_non_lib must cap concurrent Cargo builds at two"),
-            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: cargo test --bins\n", "lint must keep non-lib tests and doctests in the dedicated job"),
+            ("rust_build", None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER != 'hosted'", "hosted runner policy"),
+            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: cargo test --bins\n", "lint must keep non-lib tests and doctests in fake E2E"),
             ("rust_tests", None, None, "", "job rust_tests must exist in both workflows"),
             ("rust_tests", None, "    needs: rust_build\n", "    needs: [rust_build]\n", "main rust_tests must keep needs"),
             ("rust_build", None, "--retry-mode all-once", "--retry-mode policy", "main rust_build must retain the full sweep job"),
@@ -2540,7 +2857,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
 
     def test_hardening_rejects_routing_outside_repository_hosted_runner_policy(self) -> None:
         pr_workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        probe = "name: Runner probe\non: push\njobs:\n  probe:\n    runs-on: macos-15\n    steps:\n      - run: echo ok\n"
+        probe = "name: Runner probe\non: push\npermissions: {contents: read}\njobs:\n  probe:\n    runs-on: macos-15\n    steps:\n      - run: echo ok\n"
         variants = {
             "scalar": "    runs-on: self-hosted\n",
             "matrix-custom-candidate": (
@@ -2585,7 +2902,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         })
         for name, runner in variants.items():
             with self.subTest(runner=name):
-                workflow = "name: Runner probe\non: push\njobs:\n  probe:\n" + runner
+                workflow = "name: Runner probe\non: push\npermissions: {contents: read}\njobs:\n  probe:\n" + runner
                 workflow += "    steps:\n      - run: echo ok\n"
                 result = self.run_hardening_fixture(
                     PR_WORKFLOW.read_text(encoding="utf-8"), {"runner-probe.yaml": workflow}
@@ -2599,7 +2916,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         }
         for name, (key, value, accepted) in variants.items():
             with self.subTest(case=name):
-                workflow = {"name": "Runner probe", "on": "push", "jobs": {"probe": {
+                workflow = {"name": "Runner probe", "on": "push", "permissions": {"contents": "read"}, "jobs": {"probe": {
                     "runs-on": "ubuntu-24.04", "steps": [{"run": "echo ok", key: value}],
                 }}}
                 result = self.run_hardening_fixture(
@@ -2690,6 +3007,7 @@ jobs:
         workflow = """\
 name: Clean workflow
 on: push
+permissions: {contents: read}
 jobs:
   clean:
     name: Documentation check
@@ -2707,6 +3025,7 @@ jobs:
         workflow = """\
 name: Matrix workflow
 on: push
+permissions: {contents: read}
 jobs:
   matrix:
     name: Build (${{ matrix.os }})
@@ -2897,7 +3216,7 @@ jobs:
                 self.assertEqual(result.returncode, 1, result.stderr)
 
     def test_nightly_notification_suite_is_executable_and_failure_is_fatal(self) -> None:
-        aggregate = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(REPO_ROOT)
         start = aggregate.index("# Nightly notification contract (#6006).")
         end = aggregate.index("# End nightly notification contract.", start)
         block = aggregate[start:end]
@@ -2924,7 +3243,7 @@ jobs:
             env={**env, "SCRIPT_CHECK_LIST": "1", "SCRIPT_CHECK_SHARD": "contracts"},
         )
         self.assertIn(f"contracts\t{title}", listing.stdout.splitlines(), listing.stderr)
-        lines = script.read_text(encoding="utf-8").splitlines()
+        lines = registry_text(REPO_ROOT).splitlines()
         start = lines.index(f'if run_check contracts "{title}"; then') + 1
         after = next(i for i in range(start, len(lines)) if lines[i].startswith("if run_check "))
         block = "\n".join(lines[start:max(i for i in range(start, after) if lines[i] == "fi")])
@@ -2956,21 +3275,23 @@ jobs:
         placed = [job_id for job_id, job in jobs.items() for step in job.get("steps", [])
                   if "rust_test_sources.py check" in str(step.get("run", ""))]
         self.assertEqual(placed, [])
-        self.assertEqual(script.read_text(encoding="utf-8").count("rust_test_sources.py check"), 1)
+        self.assertEqual(registry_text(REPO_ROOT).count("rust_test_sources.py check"), 1)
         contracts = jobs["scripts_contracts"]
-        self.assertEqual(contracts["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
+        self.assertEqual(contracts["if"], MIRROR_IF)
         self.assertEqual(next(s for s in contracts["steps"] if s.get("name") == "Run script checks")["env"]["SCRIPT_CHECK_SHARD"], "contracts")
         self.assertIn("scripts_contracts", jobs["required_contexts"]["needs"])
-        self.assertNotIn(title, script_check_inputs.SELF_TEST_INPUTS)
+        for source in ("src/**", "tests/**.rs", "Cargo.toml", "crates/**",
+                       "scripts/ci/rust_test_sources.py", "scripts/ci/pg_test_classifier.py"):
+            self.assertIn(source, script_check_inputs.SOURCE_SCAN_INPUTS[title])
         judged = {job for gates in nextest_required.CONTEXTS.values() for group, _ in gates for job in group}
         for sweep_cache, outcome, expected in (("", "success", True), ("", "failure", False), ("", "skipped", False),
                                                ("full", "skipped", True)):
-            needs = {job: {"result": "skipped" if sweep_cache or job.startswith(("rust", "base", "test")) else "success"}
+            needs = {job: {"result": "skipped" if sweep_cache or job.startswith(("rust", "base", "test", "fake")) else "success"}
                      for job in judged}
             needs["scripts_contracts"] = {"result": outcome}
             needs["changes"] = {"result": "success", "outputs": {
                 "sweep_cache": sweep_cache, **dict.fromkeys(("rust_build", "rust_tests", "rust_or_policy", "relay_contract",
-                    "high_risk_recovery", "dashboard", "cross_os_rust"), "false"), "rust_tests_skip": "true"}}
+                    "high_risk_recovery", "dashboard", "cross_os_rust", "relay_authority_mutations"), "false"), "rust_tests_skip": "true"}}
             with self.subTest(sweep_cache=sweep_cache, contracts=outcome):
                 self.assertEqual(nextest_required.gate_verdict(needs, "success")[0], expected)
 
@@ -2983,6 +3304,10 @@ class StatechartsMatrixWorkflowTests(unittest.TestCase):
 
     def step(self, job, name):
         return next(step for step in job["steps"] if step.get("name") == name)
+
+    def test_java_setup_preserves_tlc_jdk_and_diagnostics(self) -> None:
+        java = next(step for step in self.tlc["steps"] if pinned_action(step.get("uses"), "actions/setup-java"))
+        self.assertEqual(java["with"], {"distribution": "temurin", "java-version": "17", "problem-matcher": True})
 
     def test_matrix_covers_every_shard_and_does_not_cancel_siblings(self) -> None:
         strategy = self.tlc["strategy"]
@@ -3020,7 +3345,7 @@ class StatechartsMatrixWorkflowTests(unittest.TestCase):
         self.assertEqual(aggregate["env"]["TLC_RESULT"], "${{ needs.tlc.result }}")
         self.assertIn('--upstream-result "$TLC_RESULT"', aggregate["run"])
         for job in (self.tlc, self.summary):
-            checkout = next(s for s in job["steps"] if s.get("uses") == "actions/checkout@v4")
+            checkout = next(s for s in job["steps"] if pinned_action(s.get("uses"), "actions/checkout"))
             self.assertEqual(checkout["with"]["ref"], "${{ github.event.pull_request.head.sha || github.sha }}")
         for key in ("BASE_SHA", "HEAD_SHA"):
             self.assertEqual(aggregate["env"][key], self.step(self.tlc, "Check models against per-model expectations")["env"][key])

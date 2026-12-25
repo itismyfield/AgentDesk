@@ -1,10 +1,9 @@
 //! The effort command through exact sessions lookup, the Input gate and a recording Herdr socket.
 #![cfg(unix)]
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use crate::services::session_host;
+use std::sync::{Arc, atomic::Ordering};
+use std::time::Duration;
 
 use poise::serenity_prelude::ChannelId;
 use serde_json::{Value, json};
@@ -13,35 +12,46 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
 };
-use crate::services::claude_tui::{
-    composer_lock,
-    hook_bundle::statusline,
-    host_input::{SpyGuard, SpyState},
-};
+use crate::services::claude_tui::hook_bundle::statusline;
 use crate::services::discord::host_defer_gate::tests::map_channel;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
 
 const CHANNEL: u64 = 7_940_001;
+
+async fn short_wait<F: Future>(command: F) -> F::Output {
+    herdr_settings::COMMAND_WAIT
+        .scope(Duration::from_millis(250), command)
+        .await
+}
+
+#[tokio::test]
+async fn herdr_settings_wait_is_scoped_to_the_command() {
+    use herdr_settings::command_wait;
+    let default = Duration::from_secs(45);
+    assert_eq!(command_wait(), default);
+    short_wait(async {
+        assert_eq!(command_wait(), Duration::from_millis(250));
+        let concurrent = tokio::spawn(async { command_wait() });
+        assert_eq!(concurrent.await.unwrap(), default);
+        assert_eq!(command_wait(), Duration::from_millis(250));
+    })
+    .await;
+    assert_eq!(command_wait(), default);
+}
+
 /// The pane's native session, unique per test process: its statusline record lives in a
 /// directory every test process shares, so a fixed id would read another test's record.
 fn native() -> &'static str {
     static NATIVE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NATIVE.get_or_init(|| uuid::Uuid::new_v4().to_string())
 }
-const READY: &str = "────────────────────────────────────────────────────────────\n❯\u{a0}\n────────────────────────────────────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)";
-const OVERLAY: &str =
-    "Effort\n  low    medium    high    xhigh    max\n←/→ to adjust · Enter to confirm";
-/// Claude Code 2.1.319's effort selector as the pane showed it: a slider and hints share the rows.
-const OVERLAY_2_1_319: &str = "   Effort
-                             Faster                             Smarter
-                             ──────────▲───────────────────────────────      Ultracode  off
-                             low     medium     high     xhigh      max      Tab to toggle
-                                           The default effort for this model
-   ←/→ to adjust · Enter to confirm · s for this session only · Esc to cancel";
+const NEXT_STEP: &str = "같은 명령을 다시 실행해 주세요.";
 
-fn screen(text: &str) -> Value {
-    json!({"type":"pane_read", "read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":text,"revision":1,"truncated":false}})
+fn configured_endpoint() -> crate::services::herdr_launch::HerdrLaunchEndpoint {
+    use crate::config::session_hosts;
+    let endpoint = session_hosts::herdr_endpoint(CHANNEL).unwrap();
+    crate::services::turn_host::launch_endpoint(endpoint)
 }
 
 struct Fixture {
@@ -50,6 +60,7 @@ struct Fixture {
     logical: String,
     bound: HostedExecution,
     db: crate::db::test_postgres_db::TestPostgresDb,
+    source_root: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -68,31 +79,51 @@ impl Fixture {
         shared.settings.write().await.agent = Some("settings-agent".into());
         let logical = ProviderKind::Claude.build_tmux_session_name("herdr-effort");
         std::fs::write(
-            crate::services::tmux_common::session_temp_path(&logical, "host_kind"),
+            session_host::session_temp_path(&logical, "host_kind"),
             "herdr",
         )
         .unwrap();
         let nonce = uuid::Uuid::new_v4().simple().to_string();
-        rig.run_provider(&rig.context(&nonce), false);
+        let source_root = tempfile::tempdir().unwrap();
+        use crate::services::tui_prompt_dedupe::binding_context::{
+            BindingContext, PreparedIncarnation,
+        };
+        let ctx: BindingContext = serde_json::from_value(json!({
+            "schema":1,"provider":"claude","created_at":chrono::Utc::now(),"execution_nonce":nonce,
+            "tmux_session":logical,"channel_id":CHANNEL,"owner_runtime_root":"test",
+            "host":"herdr","expected_native_session_id":native(),"launch_mode":"fresh",
+            "provider_root":source_root.path()
+        }))
+        .unwrap();
+        let prepared = PreparedIncarnation::create(ctx).unwrap();
+        std::fs::write(
+            session_host::session_temp_path(&logical, "spawn_nonce"),
+            &nonce,
+        )
+        .unwrap();
+        rig.run_provider(&prepared.path, false);
+        rig.show_panes(&[PANE]);
         let owner = HostedOwner {
             provider: "claude".into(),
             discord_token_hash: shared.token_hash.clone(),
             channel_id: CHANNEL.to_string(),
             logical_key: logical.clone(),
             owner_node: NODE.into(),
-            runtime_root: "/adk/runtime".into(),
+            runtime_root: crate::config::runtime_root().unwrap().display().to_string(),
         };
+        let at = configured_endpoint();
         let bound = HostedExecution {
+            ownership: Default::default(),
             schema: 1,
             state: HostedState::Bound,
             execution_nonce: nonce.clone(),
             expected: Some(rig.expected(&nonce)),
             location: Some(HostedLocation {
                 host: "herdr".into(),
-                execution_node: NODE.into(),
-                endpoint_config_key: KEY.into(),
-                socket_addr: rig.socket().display().to_string(),
-                named_session: SESSION.into(),
+                execution_node: at.execution_node,
+                endpoint_config_key: at.config_key,
+                socket_addr: at.socket_addr,
+                named_session: at.herdr_session,
                 pane_id: PANE.into(),
             }),
             source_ref: SourceRef {
@@ -115,27 +146,32 @@ impl Fixture {
         sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,agent_id,claude_session_id,hosted_execution) VALUES ($1,'claude','idle','discord_channel',$2,$3,'/work','settings-agent',$4,$5)")
             .bind(key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(native()).bind(serde_json::to_value(&bound).unwrap()).execute(&pool).await.unwrap();
         rig.answer("pane.get", json!({"type":"pane_info","pane":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":1,"cwd":"/work","foreground_cwd":"/work"}}));
-        rig.answer("pane.read", screen(READY));
-        rig.answer_after_send("pane.read", screen(OVERLAY));
         let record = statusline::record_path(&statusline::record_dir(), native());
         let _ = std::fs::remove_file(&record);
+        let source = source_root.path().join(format!("{}.jsonl", native()));
+        crate::services::claude_tui::readiness::test_support::pre_source(&logical, &source);
         Self {
             shared,
             record,
             logical,
             bound,
             db,
+            source_root,
         }
     }
 
     async fn command(&self) -> String {
+        self.command_level("high").await
+    }
+
+    async fn command_level(&self, level: &str) -> String {
         await_within(
             effort_save_notice(
                 &self.shared,
                 "test-token",
                 ChannelId::new(CHANNEL),
                 &ProviderKind::Claude,
-                "high",
+                level,
             ),
             WAIT_CAP,
         )
@@ -144,18 +180,14 @@ impl Fixture {
 
     fn record_on_confirm(&self, rig: &HerdrRig, value: Value) {
         let path = self.record.clone();
-        let mut enters = 0;
         rig.on_send(move |params| {
             if params["keys"] == json!(["enter"]) {
-                enters += 1;
-                if enters == 2 {
-                    let mut value = value.clone();
-                    if value["written_at"] == "fresh" {
-                        value["written_at"] = json!(now());
-                    }
-                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                    std::fs::write(&path, value.to_string()).unwrap();
+                let mut value = value.clone();
+                if value["written_at"] == "fresh" {
+                    value["written_at"] = json!(now());
                 }
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, value.to_string()).unwrap();
             }
         });
     }
@@ -167,6 +199,20 @@ impl Fixture {
     }
 }
 
+fn typed(sends: &[Value]) -> Vec<&str> {
+    sends
+        .iter()
+        .map(|p| {
+            if p["text"].is_string() {
+                &p["text"]
+            } else {
+                &p["keys"][0]
+            }
+        })
+        .map(|v| v.as_str().unwrap())
+        .collect()
+}
+
 fn now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -174,13 +220,16 @@ fn now() -> f64 {
         .as_secs_f64()
 }
 
-fn runtime(rig: &HerdrRig, tmux_keys: Arc<AtomicUsize>) -> tokio::runtime::Runtime {
-    let registry = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
+fn runtime(rig: &HerdrRig) -> tokio::runtime::Runtime {
+    let socket = rig.socket().to_owned();
+    let registry = rig.thread_installer(NODE, KEY, SESSION);
     let install = move || {
         registry();
-        std::mem::forget(crate::config::session_hosts::force_for_test(
+        std::mem::forget(crate::config::session_hosts::force_at_for_test(
             Some(NODE),
             &[(CHANNEL, NODE)],
+            &socket,
+            Some(KEY),
         ));
         std::mem::forget(crate::services::herdr_admission::force_for_test(
             crate::services::herdr_admission::Admission::new(
@@ -188,13 +237,6 @@ fn runtime(rig: &HerdrRig, tmux_keys: Arc<AtomicUsize>) -> tokio::runtime::Runti
                 Some(std::env::temp_dir().join("adk-i7940-no-stop")),
             ),
         ));
-        let count = tmux_keys.clone();
-        std::mem::forget(SpyGuard::install(SpyState {
-            on_send: Some(Box::new(move |_| {
-                count.fetch_add(1, Ordering::SeqCst);
-            })),
-            ..Default::default()
-        }));
     };
     install();
     tokio::runtime::Builder::new_current_thread()
@@ -204,93 +246,93 @@ fn runtime(rig: &HerdrRig, tmux_keys: Arc<AtomicUsize>) -> tokio::runtime::Runti
         .unwrap()
 }
 
-fn hosting() -> impl Drop {
-    let mut config = crate::config::Config::default();
-    config.providers.insert(
-        "claude".into(),
-        crate::config::ProviderConfig {
-            tui_hosting: Some(true),
-            ..Default::default()
-        },
+fn settings_env() -> (
+    crate::config::TestEnvVarGuard,
+    crate::config::TestEnvVarGuard,
+) {
+    let node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "AGENTDESK_INSTANCE_ID",
+        std::ffi::OsStr::new(NODE),
     );
-    crate::services::provider_hosting::install_provider_hosting_config(&config);
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            crate::services::provider_hosting::install_provider_hosting_config(
-                &crate::config::Config::default(),
-            );
+    let config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_CONFIG",
+        &crate::config::runtime_root().unwrap().join("missing.yaml"),
+    );
+    (config, node)
+}
+
+struct SettingsFixture {
+    _hosting: crate::services::discord::health::test_support::HostingConfig,
+    _hosts: Option<crate::config::session_hosts::ForcedSessionHosts>,
+    _env: (
+        crate::config::TestEnvVarGuard,
+        crate::config::TestEnvVarGuard,
+    ),
+    _temp: Option<crate::config::TestEnvVarGuard>,
+    _root: crate::config::TestRuntimeRootGuard,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl SettingsFixture {
+    fn new(fast: bool) -> Self {
+        let lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let temp = fast.then(|| {
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "TMPDIR",
+                root.path(),
+            )
+        });
+        let env = settings_env();
+        let hosts = (!fast)
+            .then(|| crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]));
+        let hosting =
+            crate::services::discord::health::test_support::HostingConfig::tui(&["claude"]);
+        Self {
+            _hosting: hosting,
+            _hosts: hosts,
+            _env: env,
+            _temp: temp,
+            _root: root,
+            _lock: lock,
         }
     }
-    Restore
 }
 
 #[test]
 fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
+    let _settings = SettingsFixture::new(false);
     let rig = HerdrRig::start();
-    let keys = Arc::new(AtomicUsize::new(0));
-    runtime(&rig, keys.clone()).block_on(async {
+    runtime(&rig).block_on(async {
         let fx = Fixture::new(&rig).await;
+        {
+            let _e2e =
+                crate::services::discord::e2e_control::TestControlGuard::set(true, [CHANNEL]);
+            assert!(fx.command().await.contains("E2E"));
+            assert!(rig.sends().is_empty());
+        }
         fx.record_on_confirm(
             &rig,
             json!({"session_id":native(),"written_at":"fresh","effort":{"level":"high"}}),
         );
         let notice = fx.command().await;
-        let reads: Vec<Value> = rig
-            .requests()
-            .into_iter()
-            .filter(|r| r["method"] == "pane.read")
-            .collect();
-        assert!(
-            !reads.is_empty() && reads.iter().all(|r| r["params"]["strip_ansi"] == true),
-            "readiness requires plain pane text: {reads:?}"
-        );
-        assert_eq!(
-            keys.load(Ordering::SeqCst),
-            0,
-            "Herdr never sends tmux keys"
-        );
+        assert!(!rig.requests().iter().any(|r| r["method"] == "pane.read"));
         assert!(
             notice.contains("effort를 `high`로 적용했습니다"),
             "{notice}"
         );
         let sends = rig.sends();
         assert!(sends.iter().all(|p| p["pane_id"] == PANE));
-        let navigation: Vec<&str> = sends[2..]
-            .iter()
-            .flat_map(|p| p["keys"].as_array().unwrap())
-            .map(|k| k.as_str().unwrap())
-            .collect();
-        assert_eq!(
-            navigation,
-            ["left", "left", "left", "left", "right", "right", "enter"]
-        );
-        assert_eq!(sends[0]["text"], "/effort");
-        assert_eq!(sends[1]["keys"], json!(["enter"]));
-        assert_eq!(sends.last().unwrap()["keys"], json!(["enter"]));
-        assert!(sends.iter().any(|p| {
-            p["keys"]
-                .as_array()
-                .is_some_and(|k| k.contains(&json!("left")))
-        }));
+        assert_eq!(typed(&sends), ["ctrl+s", "/effort high", "enter"]);
         let settings = fx.shared.settings.read().await;
         assert!(settings.channel_relaunch_pending.is_empty());
         assert_eq!(
-            settings.channel_effort_levels.get(&CHANNEL.to_string()).map(String::as_str),
+            settings
+                .channel_effort_levels
+                .get(&CHANNEL.to_string())
+                .map(String::as_str),
             Some("high"),
             "the channel's settings name the level its live pane runs"
         );
@@ -301,20 +343,9 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
                 .session_reset_pending
                 .contains(&ChannelId::new(CHANNEL))
         );
-        rig.answer("pane.read", screen(READY));
-        rig.answer_after_send("pane.read", screen("  Effort   low ─ medium ─ [high] ─ xhigh ─ max\n  ←/→ to adjust · Enter to confirm · Esc to cancel"));
-        fx.record_on_confirm(&rig, json!({"session_id":native(),"written_at":"fresh","effort":{"level":"high"}}));
-        assert!(fx.command().await.contains("적용했습니다"), "decorated known layout");
-        rig.answer("pane.read", screen(READY));
-        rig.answer_after_send("pane.read", screen(OVERLAY_2_1_319));
-        fx.record_on_confirm(&rig, json!({"session_id":native(),"written_at":"fresh","effort":{"level":"high"}}));
-        let notice = fx.command().await;
-        assert!(notice.contains("적용했습니다"), "Claude Code 2.1.319 layout: {notice}");
         std::fs::remove_file(&fx.record).unwrap();
         rig.on_send(|_| {});
-        rig.answer("pane.read", screen(READY));
-        rig.answer_after_send("pane.read", screen(OVERLAY));
-        let without_receipt = fx.command().await;
+        let without_receipt = short_wait(fx.command()).await;
         assert!(
             !without_receipt.contains("적용했습니다"),
             "ACK is not application: {without_receipt}"
@@ -324,21 +355,48 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
 }
 
 #[test]
+fn herdr_effort_waits_for_the_turn_end_in_the_transcript_pg() {
+    with_fast_rig(|rig, rt| {
+        rt.block_on(async {
+            let fx = Fixture::new(rig).await;
+            let source = fx.source_root.path().join(format!("{}.jsonl", native()));
+            std::fs::write(&source, format!("{}\n", json!({
+                "type":"user","sessionId":native(),"message":{"role":"user","content":"running"}
+            }))).unwrap();
+            let notice = short_wait(fx.command()).await;
+            assert!(!notice.contains("적용했습니다"), "{notice}");
+            assert!(rig.sends().is_empty());
+
+            std::fs::write(
+                &source,
+                format!(
+                    "{}\n",
+                    json!({
+                        "type":"system","subtype":"turn_duration","sessionId":native()
+                    })
+                ),
+            )
+            .unwrap();
+            fx.record_on_confirm(
+                rig,
+                json!({
+                    "session_id":native(),"written_at":"fresh","effort":{"level":"high"}
+                }),
+            );
+            let notice = fx.command().await;
+            assert!(
+                notice.contains("effort를 `high`로 적용했습니다"),
+                "{notice}"
+            );
+            assert_eq!(typed(&rig.sends()), ["ctrl+s", "/effort high", "enter"]);
+            fx.finish().await;
+        })
+    });
+}
+
+#[test]
 fn herdr_effort_mismatch_or_stale_record_never_reports_success_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
+    let _settings = SettingsFixture::new(false);
     for record in [
         Some(json!({"session_id":native(),"written_at":"fresh","effort":{"level":"low"}})),
         Some(json!({"session_id":native(),"written_at":0.0,"effort":{"level":"high"}})),
@@ -347,20 +405,20 @@ fn herdr_effort_mismatch_or_stale_record_never_reports_success_pg() {
         None,
     ] {
         let rig = HerdrRig::start();
-        let keys = Arc::new(AtomicUsize::new(0));
-        runtime(&rig, keys.clone()).block_on(async {
+        runtime(&rig).block_on(async {
             let fx = Fixture::new(&rig).await;
             if let Some(value) = record {
                 fx.record_on_confirm(&rig, value);
             }
-            let notice = fx.command().await;
+            let notice = short_wait(fx.command()).await;
             assert!(!notice.contains("적용했습니다"), "{notice}");
             assert!(notice.contains("적용 미확인"), "{notice}");
-            assert!(
-                rig.sends().len() >= 3,
-                "the command reached the pane: {notice}"
+            assert!(notice.ends_with(NEXT_STEP), "{notice}");
+            assert_eq!(
+                typed(&rig.sends()),
+                ["ctrl+s", "/effort high", "enter"],
+                "{notice}"
             );
-            assert_eq!(keys.load(Ordering::SeqCst), 0);
             fx.finish().await;
         });
     }
@@ -368,26 +426,10 @@ fn herdr_effort_mismatch_or_stale_record_never_reports_success_pg() {
 
 #[test]
 fn herdr_settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
-    for case in [
-        "channel", "cwd", "agent", "pane-cwd", "pending", "gate", "modal",
-    ] {
+    let _settings = SettingsFixture::new(false);
+    for case in ["channel", "cwd", "agent", "pane-cwd", "pending", "gate"] {
         let rig = HerdrRig::start();
-        let keys = Arc::new(AtomicUsize::new(0));
-        runtime(&rig,keys.clone()).block_on(async {
+        runtime(&rig).block_on(async {
             let mut fx = Fixture::new(&rig).await;
             let pool = fx.shared.pg_pool.as_ref().unwrap();
             match case {
@@ -397,13 +439,11 @@ fn herdr_settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
                 "agent" => {sqlx::query("UPDATE sessions SET agent_id='other-agent'").execute(pool).await.unwrap();},
                 "pane-cwd" => rig.answer("pane.get",json!({"type":"pane_info","pane":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":1,"cwd":"/other","foreground_cwd":"/other"}})),
                 "gate" => {rig.run_provider(&rig.context(&uuid::Uuid::new_v4().simple().to_string()),false);},
-                "modal" => rig.answer("pane.read", screen(&format!("{READY}\nAllow / Deny\nEnter to confirm · Esc to cancel"))),
                 _ => unreachable!(),
             }
             if matches!(case,"channel"|"pending") {sqlx::query("UPDATE sessions SET hosted_execution=$1").bind(serde_json::to_value(&fx.bound).unwrap()).execute(pool).await.unwrap();}
-            let notice = fx.command().await;
+            let notice = short_wait(fx.command()).await;
             assert!(rig.sends().is_empty(),"{case}: {:?}",rig.sends());
-            assert_eq!(keys.load(Ordering::SeqCst),0);
             assert!(!notice.contains("적용했습니다"),"{case}: {notice}");
             assert!(notice.to_ascii_lowercase().contains("pane") || notice.contains("cwd") || notice.contains("agent") || notice.contains("입력") || notice.contains("refused"),"{case}: {notice}");
             fx.finish().await;
@@ -441,7 +481,7 @@ impl Fixture {
         after: Option<Value>,
         command: impl std::future::Future<Output = std::io::Result<String>> + Send + 'static,
     ) -> String {
-        rig.answer_after_send("pane.read", screen(READY));
+        let confirms = after.is_some();
         let path = self.record.clone();
         rig.on_send(move |params| {
             if params["keys"] == json!(["enter"]) {
@@ -454,21 +494,21 @@ impl Fixture {
                 }
             }
         });
-        self.run_with_before(rig, before, command).await
+        self.run_with_before(rig, before, confirms, command).await
     }
 
-    /// Publishes the pre-command record before the first pane read returns to its consumer.
     async fn run_with_before(
         &self,
         rig: &HerdrRig,
         before: Option<Value>,
+        confirms: bool,
         command: impl std::future::Future<Output = std::io::Result<String>> + Send + 'static,
     ) -> String {
         use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;
         let path = self.record.clone();
         let written = std::sync::atomic::AtomicBool::new(false);
         rig.on_reply(move |call| {
-            if matches!(call.request, HerdrRequest::PaneRead { .. })
+            if matches!(call.request, HerdrRequest::PaneGet { .. })
                 && !written.swap(true, Ordering::SeqCst)
                 && let Some(mut value) = before.clone()
             {
@@ -479,7 +519,12 @@ impl Fixture {
                 std::fs::write(&path, value.to_string()).unwrap();
             }
         });
-        let result = await_within(tokio::spawn(command), WAIT_CAP)
+        let task = if confirms {
+            tokio::spawn(command)
+        } else {
+            tokio::spawn(short_wait(command))
+        };
+        let result = await_within(task, WAIT_CAP)
             .await
             .unwrap()
             .unwrap_or_else(|e| e.to_string());
@@ -487,13 +532,7 @@ impl Fixture {
         result
     }
 
-    async fn assert_fast_preserved(
-        &self,
-        rig: &HerdrRig,
-        keys: &AtomicUsize,
-        runtime: u64,
-        saved: bool,
-    ) {
+    async fn assert_fast_preserved(&self, rig: &HerdrRig, runtime: u64, saved: bool) {
         let settings = self.shared.settings.read().await;
         assert!(
             settings.channel_fast_mode_reset_pending.is_empty(),
@@ -520,7 +559,6 @@ impl Fixture {
                 || settings.channel_fast_modes.get(&CHANNEL.to_string()) == Some(&true),
             "a thread pane leaves its parent's mode"
         );
-        assert_eq!(keys.load(Ordering::SeqCst), 0, "no tmux input");
         assert_eq!(
             self.shared.core.lock().await.sessions[&ChannelId::new(runtime)]
                 .session_id
@@ -549,32 +587,16 @@ impl Fixture {
     }
 }
 
-fn with_fast_rig(run: impl FnOnce(&HerdrRig, &Arc<AtomicUsize>, &tokio::runtime::Runtime)) {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    // Statusline records use temp_dir and must not collide with another worker's fixture.
-    let _temp =
-        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("TMPDIR", _root.path());
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
-    let _hosting = hosting();
+fn with_fast_rig(run: impl FnOnce(&HerdrRig, &tokio::runtime::Runtime)) {
+    let _settings = SettingsFixture::new(true);
     let rig = HerdrRig::start();
-    let keys = Arc::new(AtomicUsize::new(0));
-    let rt = runtime(&rig, keys.clone());
-    run(&rig, &keys, &rt);
+    let rt = runtime(&rig);
+    run(&rig, &rt);
 }
 
 #[test]
 fn herdr_fast_toggles_native_once_without_reset_pg() {
-    with_fast_rig(|rig, keys, rt| {
+    with_fast_rig(|rig, rt| {
         rt.block_on(async {
             let fx = Fixture::new(rig).await;
             fx.shared
@@ -598,19 +620,14 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
                         ),
                     )
                     .await;
-                fx.assert_fast_preserved(rig, keys, CHANNEL, !enabled).await;
+                fx.assert_fast_preserved(rig, CHANNEL, !enabled).await;
                 assert!(
                     notice.contains(&format!("fast mode를 `{}`로 적용했습니다", !enabled)),
                     "{notice}"
                 );
                 let sends = rig.sends();
-                assert_eq!(
-                    sends.len() - sent,
-                    2,
-                    "one native /fast and Enter: {sends:?}"
-                );
-                assert_eq!(sends[sent]["text"], "/fast");
-                assert_eq!(sends[sent + 1]["keys"], json!(["enter"]));
+                let command = if enabled { "/fast off" } else { "/fast on" };
+                assert_eq!(typed(&sends[sent..]), ["ctrl+s", command, "enter"]);
                 assert!(sends[sent..].iter().all(|p| p["pane_id"] == PANE));
             }
             // Direct settings callers use the same runtime pane and also stop before reset storage.
@@ -636,8 +653,8 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
                 )
                 .await;
             assert_eq!(changed, "true");
-            assert_eq!(rig.sends().len() - sent, 2);
-            fx.assert_fast_preserved(rig, keys, CHANNEL, true).await;
+            assert_eq!(typed(&rig.sends()[sent..]), ["ctrl+s", "/fast on", "enter"]);
+            fx.assert_fast_preserved(rig, CHANNEL, true).await;
             // The initial fresh receipt is not a post-toggle confirmation, even when ACK succeeds.
             let sent = rig.sends().len();
             let notice = fx
@@ -653,86 +670,148 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
                 !notice.contains("적용했습니다"),
                 "ACK is not application: {notice}"
             );
+            assert!(notice.ends_with(NEXT_STEP), "{notice}");
             assert_eq!(
-                rig.sends().len() - sent,
-                2,
-                "no retry after unconfirmed ACK"
+                typed(&rig.sends()[sent..]),
+                ["ctrl+s", "/fast on", "enter"]
             );
-            fx.assert_fast_preserved(rig, keys, CHANNEL, true).await;
+            fx.assert_fast_preserved(rig, CHANNEL, true).await;
             fx.finish().await;
         })
     });
 }
 
-/// Claude Code 2.1.319's `/fast` overlay, which applies only on Space and then Enter.
-fn fast_overlay(state: &str) -> Value {
-    screen(&format!(
-        "↯ Fast mode\nHigh-speed mode for Opus 5.5. Draws from usage credits at a higher rate. Separate rate limits apply.\n  Fast mode  {state}  $8/$40 per Mtok\nLearn more: https://code.claude.com/docs/en/fast-mode\nSpace to toggle · Enter to confirm · Esc to cancel"
-    ))
+impl Fixture {
+    async fn restart_dcserver(&self) {
+        self.shared.core.lock().await.sessions.clear();
+    }
+
+    async fn record_execution(&self, state: HostedState) {
+        let mut record = self.bound.clone();
+        record.state = state;
+        sqlx::query("UPDATE sessions SET hosted_execution=$1")
+            .bind(serde_json::to_value(&record).unwrap())
+            .execute(self.shared.pg_pool.as_ref().unwrap())
+            .await
+            .unwrap();
+    }
+
+    async fn next_launch(&self) -> (Option<String>, Option<bool>) {
+        use super::super::config::{channel_fast_mode_setting, channel_model_and_effort};
+        let channel = ChannelId::new(CHANNEL);
+        let (_, effort) =
+            channel_model_and_effort(&self.shared, &ProviderKind::Claude, channel).await;
+        (
+            effort,
+            channel_fast_mode_setting(&self.shared, channel).await,
+        )
+    }
 }
 
 #[test]
-fn herdr_fast_overlay_toggles_only_from_its_shown_state_and_closes_on_failure_pg() {
-    with_fast_rig(|rig, keys, rt| {
+fn herdr_effort_on_a_dormant_channel_runs_from_the_next_message_pg() {
+    with_fast_rig(|rig, rt| {
         rt.block_on(async {
             let fx = Fixture::new(rig).await;
-            for (shown, confirms, expected) in [
-                ("OFF", true, &["/fast", "enter", " ", "enter"][..]),
-                ("OFF", false, &["/fast", "enter", " ", "enter", "esc"][..]),
-                ("ON", false, &["/fast", "enter", "esc"][..]),
-            ] {
-                let _ = std::fs::remove_file(&fx.record);
+            fx.record_execution(HostedState::Retired).await;
+            for (level, restarted) in [("medium", false), ("high", true)] {
+                if restarted {
+                    fx.restart_dcserver().await;
+                }
+                let notice = short_wait(fx.command_level(level)).await;
+                assert_eq!(
+                    notice,
+                    format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다.")
+                );
+                assert_eq!(fx.next_launch().await.0.as_deref(), Some(level));
+            }
+            assert!(rig.sends().is_empty());
+            assert!(
                 fx.shared
                     .settings
-                    .write()
+                    .read()
                     .await
-                    .channel_fast_modes
-                    .insert(CHANNEL.to_string(), false);
-                rig.answer("pane.read", screen(READY));
-                rig.answer_after_send("pane.read", fast_overlay(shown));
-                rig.answer_after_key("esc", "pane.read", screen(READY));
-                let (path, mut toggled) = (fx.record.clone(), false);
-                // Only an Enter after Space applies; the opening Enter just shows the overlay.
-                rig.on_send(move |p| {
-                    toggled |= p["text"] == " ";
-                    if confirms && toggled && p["keys"] == json!(["enter"]) {
-                        let fresh =
-                            json!({"session_id":native(),"written_at":now(),"fast_mode":true});
-                        std::fs::write(&path, fresh.to_string()).unwrap();
-                    }
-                });
-                let (sent, shared) = (rig.sends().len(), fx.shared.clone());
-                let before = json!({"session_id":native(),"written_at":"fresh","fast_mode":false});
-                let notice = fx
-                    .run_with_before(rig, Some(before), async move {
-                        let parent = async { ChannelId::new(CHANNEL) };
-                        super::super::fast_mode::fast_save_notice(
-                            &shared,
-                            "test-token",
-                            ChannelId::new(CHANNEL),
-                            &ProviderKind::Claude,
-                            parent,
-                        )
-                        .await
-                    })
-                    .await;
-                let sends: Vec<String> = rig.sends()[sent..]
-                    .iter()
-                    .map(|p| {
-                        p["text"]
-                            .as_str()
-                            .unwrap_or_else(|| p["keys"][0].as_str().unwrap())
-                            .to_string()
-                    })
-                    .collect();
-                assert_eq!(sends, expected, "{shown}: {notice}");
+                    .channel_relaunch_pending
+                    .is_empty()
+            );
+
+            fx.record_execution(HostedState::Bound).await;
+            fx.record_on_confirm(
+                rig,
+                json!({"session_id":native(),"written_at":"fresh","effort":{"level":"low"}}),
+            );
+            let notice = fx.command_level("low").await;
+            assert!(notice.contains("effort를 `low`로 적용했습니다"), "{notice}");
+            assert_eq!(typed(&rig.sends()), ["ctrl+s", "/effort low", "enter"]);
+            fx.record_execution(HostedState::Retired).await;
+            assert_eq!(fx.next_launch().await.0.as_deref(), Some("low"));
+            fx.finish().await;
+        })
+    });
+}
+
+#[test]
+fn herdr_fast_on_a_dormant_channel_runs_from_the_next_message_pg() {
+    with_fast_rig(|rig, rt| {
+        rt.block_on(async {
+            let fx = Fixture::new(rig).await;
+            fx.record_execution(HostedState::Retired).await;
+            fx.restart_dcserver().await;
+            for enabled in [true, false] {
+                let notice = fx.fast(rig, CHANNEL, CHANNEL, None, None).await;
                 assert_eq!(
-                    notice.contains("fast mode를 `true`로 적용했습니다"),
-                    confirms,
-                    "{shown}: {notice}"
+                    notice,
+                    format!("fast mode를 `{enabled}`로 저장했습니다. 다음 글부터 적용됩니다.")
                 );
-                fx.assert_fast_preserved(rig, keys, CHANNEL, confirms).await;
+                assert_eq!(fx.next_launch().await.1, Some(enabled));
             }
+            assert!(rig.sends().is_empty());
+            assert!(fx.shared.overrides.session_reset_pending.is_empty());
+            assert!(
+                fx.shared
+                    .settings
+                    .read()
+                    .await
+                    .channel_fast_mode_reset_pending
+                    .is_empty()
+            );
+            fx.finish().await;
+        })
+    });
+}
+
+#[test]
+fn herdr_settings_on_a_bound_channel_whose_pane_is_gone_run_from_the_next_message_pg() {
+    with_fast_rig(|rig, rt| {
+        rt.block_on(async {
+            let mut fx = Fixture::new(rig).await;
+            rig.show_panes(&[]);
+            let ours = fx.bound.clone();
+            fx.bound.owner.runtime_root = "/adk/other-runtime".into();
+            fx.bound.source_ref.runtime_root = "/adk/other-runtime".into();
+            fx.record_execution(HostedState::Bound).await;
+            let notice = short_wait(fx.command_level("high")).await;
+            assert!(notice.contains("effort 적용 미확인"), "{notice}");
+            assert_eq!(fx.next_launch().await, (None, None));
+            fx.bound = ours;
+            fx.record_execution(HostedState::Bound).await;
+            for (level, restarted) in [("medium", false), ("high", true)] {
+                if restarted {
+                    fx.restart_dcserver().await;
+                }
+                let notice = short_wait(fx.command_level(level)).await;
+                assert_eq!(
+                    notice,
+                    format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다.")
+                );
+            }
+            let notice = fx.fast(rig, CHANNEL, CHANNEL, None, None).await;
+            assert_eq!(
+                notice,
+                "fast mode를 `true`로 저장했습니다. 다음 글부터 적용됩니다."
+            );
+            assert_eq!(fx.next_launch().await, (Some("high".into()), Some(true)));
+            assert!(rig.sends().is_empty());
             fx.finish().await;
         })
     });
@@ -740,32 +819,19 @@ fn herdr_fast_overlay_toggles_only_from_its_shown_state_and_closes_on_failure_pg
 
 #[test]
 fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
+    let _settings = SettingsFixture::new(false);
     let rig = HerdrRig::start();
-    runtime(&rig, Arc::new(AtomicUsize::new(0))).block_on(async {
+    runtime(&rig).block_on(async {
         use crate::services::claude::herdr_turn::{HerdrTurn, owned_prompt_for_tests};
         use crate::services::claude_tui::owner_input::{self, Lineage};
         use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;
         let fx = Fixture::new(&rig).await;
         crate::services::claude_tui::readiness::test_support::pre_source(
             &fx.logical,
-            &crate::config::runtime_root().unwrap().join("not-created.jsonl"),
+            &crate::config::runtime_root()
+                .unwrap()
+                .join("not-created.jsonl"),
         );
-        // Normal submission must leave a ready composer; only /effort opens the overlay.
-        rig.answer_after_send("pane.read", screen(READY));
         let submitted = Arc::new(std::sync::Mutex::new((String::new(), Vec::<String>::new())));
         let seen = submitted.clone();
         rig.on_send(move |params| {
@@ -781,31 +847,16 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
                 state.1.push(text);
             }
         });
-        let (captured_tx, captured_rx) = std::sync::mpsc::channel();
+        let (pasted_tx, pasted_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let (literal_tx, literal_rx) = std::sync::mpsc::channel();
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
         let release_rx = std::sync::Mutex::new(release_rx);
-        let captured = std::sync::atomic::AtomicBool::new(false);
+        let pasted = std::sync::atomic::AtomicBool::new(false);
         rig.on_reply(move |call| {
-            if matches!(
-                call.request,
-                HerdrRequest::PaneRead {
-                    strip_ansi: false,
-                    ..
-                }
-            ) && !captured.swap(true, Ordering::SeqCst)
+            if matches!(call.request, HerdrRequest::PaneSendText { .. })
+                && !pasted.swap(true, Ordering::SeqCst)
             {
-                captured_tx.send(()).unwrap();
+                pasted_tx.send(()).unwrap();
                 recv_within(&release_rx.lock().unwrap(), WAIT_CAP);
-            }
-        });
-        let done_rx = std::sync::Mutex::new(done_rx);
-        let target = crate::services::session_host::herdr_endpoints().target(&fx.bound).unwrap();
-        let _actions = crate::services::claude_tui::host_input::watch_actions(target, move |action| {
-            if matches!(action, crate::services::claude_tui::input::TuiInputAction::Literal(text) if text == "/effort") {
-                literal_tx.send(()).unwrap();
-                recv_within(&done_rx.lock().unwrap(), WAIT_CAP);
             }
         });
         let record = fx.bound.clone();
@@ -815,17 +866,11 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
             let _launch = owner_input::install_launch(Box::new(move |_, _, _, _, send| {
                 send(prompt.into()).map_err(|e| e.into_legacy())
             }));
-            let loc = record.location.as_ref().unwrap();
             let turn = HerdrTurn {
                 pool: &pool,
                 owner: record.owner.clone(),
                 channel_id: CHANNEL,
-                endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
-                    execution_node: NODE.into(),
-                    config_key: KEY.into(),
-                    socket_addr: loc.socket_addr.clone(),
-                    herdr_session: SESSION.into(),
-                },
+                endpoint: configured_endpoint(),
                 row: None,
                 prompt,
                 working_dir: "/work",
@@ -834,10 +879,11 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
                 system_prompt: None,
                 model: None,
                 effort: None,
+                fast_mode: None,
                 hook_endpoint: None,
                 cancel: None,
             };
-            let result = owned_prompt_for_tests(
+            owned_prompt_for_tests(
                 &turn,
                 &record,
                 (
@@ -847,137 +893,22 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
                         .join("not-created.jsonl"),
                 ),
                 Lineage::Existing,
-            );
-            done_tx.send(()).unwrap();
-            result
-        });
-        recv_within(&captured_rx, WAIT_CAP);
-        let normal_holds_composer =
-            composer_lock::try_with_composer_mutation_lock(&fx.logical, || ()).is_none();
-        let shared = fx.shared.clone();
-        let command = tokio::task::spawn_blocking(move || {
-            tokio::runtime::Handle::current().block_on(effort_save_notice(
-                &shared,
-                "test-token",
-                ChannelId::new(CHANNEL),
-                &ProviderKind::Claude,
-                "high",
-            ))
+            )
         });
         await_within(
-            async {
-                while rig
-                    .requests()
-                    .iter()
-                    .filter(|r| r["method"] == "pane.read")
-                    .count()
-                    < 2
-                {
-                    tokio::task::yield_now().await;
-                }
-            },
+            tokio::task::spawn_blocking(move || recv_within(&pasted_rx, WAIT_CAP)),
             WAIT_CAP,
         )
-        .await;
-        // With the fence removed, force the reported stale-capture interleaving before releasing.
-        if !normal_holds_composer {
-            await_within(
-                tokio::task::spawn_blocking(move || recv_within(&literal_rx, WAIT_CAP)),
-                WAIT_CAP,
-            )
-            .await
-            .unwrap();
-        }
+        .await
+        .unwrap();
+        let notice = short_wait(fx.command()).await;
         release_tx.send(()).unwrap();
         await_within(normal, WAIT_CAP).await.unwrap().unwrap();
-        let notice = await_within(command, WAIT_CAP).await.unwrap();
-        assert!(notice.contains("overlay"), "{notice}");
+        assert!(notice.contains("적용 미확인"), "{notice}");
         assert_eq!(
             submitted.lock().unwrap().1,
-            [prompt, "/effort"],
-            "first-input Paste/Enter and effort Literal/Enter must stay separate"
-        );
-        fx.finish().await;
-    });
-}
-
-/// What Herdr answers for a pane whose history outgrew the read: its newest 80 rows, `truncated`.
-fn long_history(text: &str) -> Value {
-    let mut read = screen(&format!(
-        "{}{text}",
-        "history\n".repeat(80 - text.lines().count())
-    ));
-    read["read"]["truncated"] = json!(true);
-    read
-}
-
-#[test]
-fn herdr_effort_on_long_history_names_read_failure_and_closes_selector_pg() {
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-    let _hosting = hosting();
-    let rig = HerdrRig::start();
-    runtime(&rig, Arc::new(AtomicUsize::new(0))).block_on(async {
-        let fx = Fixture::new(&rig).await;
-        let mut refused = screen(READY);
-        refused["read"]["source"] = json!("visible");
-        rig.answer("pane.read", refused);
-        let notice = fx.command().await;
-        assert!(
-            notice.contains("pane 읽기 실패") && notice.contains("read source"),
-            "{notice}"
-        );
-        assert!(rig.sends().is_empty());
-        rig.answer("pane.read", long_history(READY));
-        rig.answer_after_send(
-            "pane.read",
-            long_history("Effort\nlow medium high max\n←/→ to adjust · Enter to confirm"),
-        );
-        rig.answer_after_key("esc", "pane.read", long_history(READY));
-        let notice = fx.command().await;
-        assert!(
-            notice.contains("배치 미확인") && !notice.contains("선택창"),
-            "{notice}"
-        );
-        assert_eq!(
-            rig.sends().last().unwrap()["keys"],
-            json!(["esc"]),
-            "{notice}"
-        );
-        // The next first input reaches the composer instead of answering a selector.
-        let target = crate::services::session_host::herdr_endpoints()
-            .target(&fx.bound)
-            .unwrap();
-        use crate::services::claude_tui::input::TuiInputAction::{Enter, Literal};
-        let plan = [Literal("next prompt".into()), Enter];
-        let logical = fx.logical.clone();
-        let source = crate::config::runtime_root()
-            .unwrap()
-            .join("next-input.jsonl");
-        crate::services::claude_tui::readiness::test_support::pre_source(&logical, &source);
-        let next = tokio::task::spawn_blocking(move || {
-            crate::services::claude::herdr_turn::composer::run_ready(
-                &logical, &source, &target, &plan, None,
-            )
-        });
-        let next = await_within(next, WAIT_CAP).await.unwrap();
-        assert!(
-            matches!(
-                next,
-                crate::services::claude_tui::host_input::InputRun::Applied
-            ),
-            "{next:?}"
+            [prompt],
+            "a pasted first input keeps every settings command out of its composer"
         );
         fx.finish().await;
     });

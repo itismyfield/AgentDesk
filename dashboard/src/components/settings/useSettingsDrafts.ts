@@ -70,19 +70,17 @@ export function useRuntimeConfigDraft() {
     setExplicit(new Set(saved.explicit));
   }, [saved]);
 
-  // The PUT replaces the stored document, so re-read it and change only these keys: another screen may have saved since.
   // Drafts outside this save and edits typed while it was in flight go back on top of the new server values.
   const persist = useCallback(async (updates: RuntimeConfigMap, explicitByKey: Record<string, boolean>) => {
     const start = { values, explicit };
     const unsaved = new Set([...changedKeys].filter((key) => !(key in updates)));
-    const fresh = await api.getRuntimeConfig();
-    const nextValues = { ...(fresh?.current ?? {}), ...updates };
-    const nextExplicit = new Set(fresh?.explicit_keys ?? []);
-    for (const [key, on] of Object.entries(explicitByKey)) {
-      if (on) nextExplicit.add(key);
-      else nextExplicit.delete(key);
-    }
-    await api.saveRuntimeConfig({ ...nextValues, __runtimeConfigExplicitKeys: Array.from(nextExplicit).sort() });
+    const patch = Object.fromEntries(Object.entries(updates).map(([key, value]) => [
+      key, explicitByKey[key] ? value : null,
+    ]));
+    const snapshot = await api.patchRuntimeConfig(patch);
+    const nextValues = snapshot.current;
+    const nextExplicit = new Set(snapshot.explicit_keys);
+    setDefaults(snapshot.defaults);
     setSaved({ values: nextValues, explicit: nextExplicit });
     setValues((current) => {
       const next = { ...nextValues };

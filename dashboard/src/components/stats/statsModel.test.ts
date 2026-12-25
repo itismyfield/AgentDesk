@@ -34,6 +34,7 @@ function analyticsFixture(): TokenAnalyticsResponse {
       peak_day: null,
     },
     receipt: {
+      generated_at: "2026-05-16T00:00:00Z",
       period_label: "7d",
       period_start: "2026-05-10",
       period_end: "2026-05-16",
@@ -62,7 +63,7 @@ function analyticsFixture(): TokenAnalyticsResponse {
           cache_read_tokens: 0,
           cache_creation_tokens: 0,
           percentage: 30,
-        },
+        } as TokenAnalyticsResponse["receipt"]["agents"][number],
       ],
     },
     daily: [],
@@ -105,6 +106,14 @@ describe("statsModel", () => {
     ).toEqual({ value: "+100%", tone: "up" });
   });
 
+  it("gives no change rate once usage is ten times the earlier half", () => {
+    const window = (later: number) => [100, 100, later, later].map((total_tokens, index) => ({
+      date: `2026-05-1${index}`, total_tokens, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, cost: 0,
+    }));
+    expect(buildWindowDelta(window(1_090))).toEqual({ value: "+990%", tone: "up" });
+    expect(buildWindowDelta(window(1_100))).toBeNull();
+  });
+
   it("ranks agents by tokens and keeps their prompt volume, cache hit rate and savings", () => {
     const items = buildAgentItems(analyticsFixture());
     expect(items.map((row) => row.id)).toEqual(["pm", "qa"]);
@@ -120,19 +129,16 @@ describe("statsModel", () => {
     expect(items[1]).toMatchObject({ id: "qa", savedCost: null, share: 30, cacheHitRate: 0 });
   });
 
-  it("colors agents and token kinds with distinct data series, never status or provider colors", () => {
-    const data = analyticsFixture();
-    data.receipt.agents = ["a", "b", "c", "d", "e"].map((agent, index) => ({ agent, tokens: 10 - index, cost: 0, percentage: 20 }));
-    const agents = buildAgentItems(data).map((item) => item.color);
+  it("colors token kinds with distinct data series, never status or provider colors", () => {
     const kinds = dailySeries((messages) => messages.en).map((item) => item.color);
     const banned = /--(?:aui-)?(?:ok|warn|err|danger|info|provider-\w+|claude|codex|gemini|qwen|opencode|copilot|antigravity|api)\b/;
-    expect([...agents, ...kinds].filter((color) => banned.test(color))).toEqual([]);
-    expect([new Set(agents).size, new Set(kinds).size]).toEqual([5, 4]);
+    expect(kinds.filter((color) => banned.test(color))).toEqual([]);
+    expect(new Set(kinds).size).toBe(4);
   });
 
   it("leaves agent prompt detail empty when the receipt has no token split", () => {
     const data = analyticsFixture();
-    data.receipt.agents = [{ agent: "solo", tokens: 50, cost: 1, percentage: 100 }];
+    data.receipt.agents = [{ agent: "solo", tokens: 50, cost: 1, percentage: 100 } as TokenAnalyticsResponse["receipt"]["agents"][number]];
     expect(buildAgentItems(data)[0]).toMatchObject({ composition: null, promptTokens: null, cacheHitRate: null, share: 100 });
   });
 
@@ -151,7 +157,7 @@ describe("statsModel", () => {
 
   it("matches agent skill pairs by role id or name and preserves entries past index 8", () => {
     const ranking: SkillRankingResponse = {
-      window: "7d",
+      include_stale: false, window: "7d",
       overall: [],
       byAgent: [
         ...Array.from({ length: 9 }, (_, i) => ({
@@ -160,9 +166,9 @@ describe("statsModel", () => {
           skill_name: `skill-${i + 1}`,
           skill_desc_ko: "기타",
           calls: 20 - i,
-          last_used_at: 0,
+          disk_present: true, last_used_at: 0,
         })),
-        { agent_role_id: "qa", agent_name: "QA", skill_name: "tenth-skill", skill_desc_ko: "테스트", calls: 2, last_used_at: 0 },
+        { agent_role_id: "qa", agent_name: "QA", skill_name: "tenth-skill", skill_desc_ko: "테스트", calls: 2, disk_present: true, last_used_at: 0 },
       ],
     };
     const rows = buildAgentSkillRows(ranking, [], "ko");
@@ -174,9 +180,9 @@ describe("statsModel", () => {
 
   it("prefers catalog descriptions for skill rows", () => {
     const ranking: SkillRankingResponse = {
-      window: "7d",
+      include_stale: false, window: "7d",
       overall: [
-        { skill_name: "deploy", skill_desc_ko: "배포 기본", calls: 12, last_used_at: 0 },
+        { skill_name: "deploy", skill_desc_ko: "배포 기본", calls: 12, disk_present: true, last_used_at: 0 },
       ],
       byAgent: [],
     };
@@ -188,7 +194,7 @@ describe("statsModel", () => {
           description: "Deploy",
           description_ko: "배포",
           total_calls: 12,
-          last_used_at: null,
+          disk_present: true, last_used_at: null,
         }],
         "ko",
       )[0],

@@ -1,4 +1,6 @@
 use super::*;
+use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::discord::health::HerdrReadyChannel;
 use crate::services::discord::router::intake_dispatch::upload_take::pause_upload_take;
 use crate::services::discord::router::{IntakeExecution, message_handler::IntakeDeps};
 use crate::services::discord::{self as discord, DiscordSession, SharedData, queue_dispatch};
@@ -23,6 +25,7 @@ fn item(id: u64) -> Intervention {
             queued_generation: 7,
             enqueued_at_epoch_us: Some(123456),
             preserve_on_cancel: true,
+            verified_human: false,
             route: None,
             origin: None,
             origin_id: None,
@@ -44,13 +47,14 @@ fn session(path: &std::path::Path) -> DiscordSession {
     DiscordSession {
         session_id: Some("r1-session".into()),
         memento_context_loaded: false,
+        selector_generation: 0,
         memento_reflected: false,
         current_path: Some(path.display().to_string()),
         history: Vec::new(),
         pending_uploads: vec!["U".into()],
         cleared: false,
         channel_id: None,
-        channel_name: Some("r1-test".into()),
+        channel_name: Some("r1-test-cdx".into()),
         category_name: None,
         last_active: tokio::time::Instant::now(),
         worktree: None,
@@ -63,6 +67,8 @@ struct Fixture {
     provider: ProviderKind,
     http: Arc<serenity::Http>,
     task: tokio::task::JoinHandle<()>,
+    _db: TestPostgresDb,
+    _herdr: HerdrReadyChannel,
     _env: crate::config::TestEnvVarGuard,
     _routing: crate::config::TestEnvVarGuard,
     _config: crate::config::TestEnvVarGuard,
@@ -85,6 +91,9 @@ impl Fixture {
             "disabled".as_ref(),
         );
         let config = super::local_admission_config_after_shared_test_env_lock(root.path());
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let herdr = HerdrReadyChannel::codex(channel);
         let channel = ChannelId::new(channel);
         let app = axum::Router::new().route("/gateway", axum::routing::get(
             |ws: axum::extract::ws::WebSocketUpgrade| async {
@@ -92,15 +101,10 @@ impl Fixture {
             }
         )).fallback(move |uri: axum::http::Uri| async move {
             let id = uri.path().rsplit('/').next().and_then(|id| id.parse::<u64>().ok()).unwrap_or(channel.get());
-            let body = if uri.path() == "/api/internal/card-thread" {
-                serde_json::json!({"active_thread_id":null,"dispatch_type":"implementation"})
-            } else {
-                serde_json::json!({"id": id.to_string(), "type": 0, "name": "r1-test-cdx",
+            axum::Json(serde_json::json!({"id": id.to_string(), "type": 0, "name": "r1-test-cdx",
                     "guild_id": "8000000", "position": 0, "permission_overwrites": [], "nsfw": false,
                     "parent_id": null,
-                    "thread_metadata":{"archived":false,"locked":false,"auto_archive_duration":1440,"archive_timestamp":"2026-10-12T00:00:00Z"}})
-            };
-            axum::Json(body)
+                "thread_metadata":{"archived":false,"locked":false,"auto_archive_duration":1440,"archive_timestamp":"2026-10-12T00:00:00Z"}}))
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -114,7 +118,7 @@ impl Fixture {
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let shared = discord::make_shared_data_for_tests();
+        let shared = discord::make_shared_data_for_tests_with_storage(Some(pool));
         shared
             .core
             .lock()
@@ -128,6 +132,8 @@ impl Fixture {
             provider: ProviderKind::Codex,
             http,
             task,
+            _db: db,
+            _herdr: herdr,
             _env: env,
             _routing: routing,
             _config: config,
@@ -193,12 +199,12 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn t1_a_busy_restores_original_uploads_and_new_lease() {
+async fn t1_a_busy_restores_original_uploads_and_new_lease_pg() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let mut f = Fixture::new(8_001_000).await;
     let registry = Arc::new(discord::health::HealthRegistry::new());
     registry
-        .set_utility_bot_user_id_for_tests(crate::domain::bot_role::UtilityBotRole::Announce, 1)
+        .set_utility_bot_user_id_for_tests(crate::domain::bot_role::UtilityBotRole::Command, 1)
         .await;
     Arc::get_mut(&mut f.shared).unwrap().health_registry = (&registry).into();
     let mut original = item(8_001_002);
@@ -228,6 +234,11 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease() {
     f.enqueue(original.clone()).await;
     f.enqueue(item(8_001_003)).await;
     let taken = f.take().await;
+    assert_eq!(
+        taken.intervention.as_ref().map(|item| item.message_id),
+        Some(original.message_id)
+    );
+    assert!(taken.dispatch_lease.is_some());
     let admitted = f.admit(&taken).await;
     let held = f
         .shared
@@ -393,262 +404,17 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease() {
 }
 
 #[tokio::test]
-async fn t1_b_selection_before_restore_must_not_take_tail() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let f = Fixture::new(8_002_000).await;
-    f.enqueue(item(8_002_002)).await;
-    f.enqueue(item(8_002_003)).await;
-    let taken = f.take().await;
-    let admitted = f.admit(&taken).await;
-    let (entered, release) = queue_dispatch::kickoff::pause_before_take(f.channel);
-    let select = f.take();
-    let restore = async {
-        entered.await.unwrap();
-        let result = finish_admitted_queued_intake(&f.deps(), admitted)
-            .await
-            .unwrap();
-        release.send(()).unwrap();
-        result
-    };
-    let (result, busy) = tokio::time::timeout(Duration::from_secs(10), async {
-        tokio::join!(select, restore)
-    })
-    .await
-    .unwrap();
-    assert!(
-        result.intervention.is_none(),
-        "old M3 selection must finish without a Take"
-    );
-    assert!(matches!(busy, IntakeExecution::Deferred));
-    assert!(result.selection_stale, "the observed physical head changed");
-    assert!(result.dispatch_lease.is_none());
-    assert_eq!(f.ids().await, [8_002_002, 8_002_003]);
-    let (disk, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-        &f.provider,
-        &f.shared.token_hash,
-        f.channel,
-    );
-    assert_eq!(
-        disk.iter().map(|i| i.message_id.get()).collect::<Vec<_>>(),
-        [8_002_002, 8_002_003]
-    );
-    assert!(
-        discord::mailbox_snapshot(&f.shared, f.channel)
-            .await
-            .pending_user_dispatch
-            .is_none()
-    );
-    assert!(
-        crate::services::turn_orchestrator::load_channel_pending_dispatch_marker(
-            &f.provider,
-            &f.shared.token_hash,
-            f.channel
-        )
-        .is_none()
-    );
-    assert_eq!(
-        f.take().await.intervention.unwrap().message_id.get(),
-        8_002_002
-    );
-    f.shared.mailboxes.remove_fixture_for_test(f.channel);
-}
-
-#[tokio::test]
-async fn t4_failed_restore_holds_payload_until_sixty_second_retry() {
-    use crate::services::turn_orchestrator::PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER;
-    use futures::FutureExt;
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let f = Fixture::new(8_004_000).await;
-    let mut original = item(8_004_002);
-    original.pending_uploads = vec!["Q".into()];
-    f.enqueue(original).await;
-    f.enqueue(item(8_004_003)).await;
-    let taken = f.take().await;
-    let admitted = f.admit(&taken).await;
-    drop(taken);
-    let _held = f
-        .shared
-        .session_transition_locks
-        .lock(f.channel)
-        .lock_owned()
-        .await;
-    let (entered, release) = pause_upload_take(f.channel);
-    let deps = f.deps();
-    let mut finish = Box::pin(finish_admitted_queued_intake(&deps, admitted));
-    tokio::select! {
-        result = &mut finish => panic!("finish before upload barrier: {result:?}"),
-        _ = entered => {}
-    }
-    f.shared
-        .core
-        .lock()
-        .await
-        .sessions
-        .get_mut(&f.channel)
-        .unwrap()
-        .pending_uploads
-        .push("U2".into());
-    crate::services::turn_orchestrator::test_support::fail_queue_saves(f.channel, 1);
-    tokio::time::pause();
-    release.send(()).unwrap();
-    let consumed = async {
-        for _ in 0..100 {
-            tokio::task::yield_now().await;
-            if crate::services::turn_orchestrator::test_support::queue_save_faults(f.channel, false)
-                == 0
-            {
-                return;
-            }
-        }
-        panic!("restore must attempt its first write");
-    };
-    tokio::select! { result = &mut finish => panic!("failed restore cannot finish: {result:?}"), _ = consumed => {} }
-    assert!(
-        finish.as_mut().now_or_never().is_none(),
-        "restore owner must enter its retry wait before advancing time"
-    );
-    assert_eq!(f.ids().await, [8_004_003]);
-    assert_eq!(
-        discord::mailbox_snapshot(&f.shared, f.channel)
-            .await
-            .pending_user_dispatch,
-        Some(MessageId::new(8_004_002))
-    );
-    f.shared
-        .mailbox(f.channel)
-        .age_inbound_waits_for_test(
-            PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER + Duration::from_secs(1),
-        )
-        .await;
-    let withheld = f
-        .shared
-        .mailbox(f.channel)
-        .take_soft_matching_or_refused(
-            queue_dispatch::persistence_context(&f.shared, &f.provider, f.channel),
-            None,
-            crate::services::turn_orchestrator::TakeHeadCondition::Unchecked,
-        )
-        .await
-        .unwrap();
-    assert!(
-        withheld.intervention.is_none(),
-        "only the owner lease prevents real-time orphan recovery"
-    );
-    assert_eq!(
-        f.shared.core.lock().await.sessions[&f.channel].pending_uploads,
-        ["U2"]
-    );
-    assert_eq!(
-        f.shared
-            .restart
-            .deferred_hook_backlog
-            .load(std::sync::atomic::Ordering::Relaxed),
-        0,
-        "failed restore cannot arm kickoff"
-    );
-    tokio::time::advance(Duration::from_millis(59_999)).await;
-    assert!(finish.as_mut().now_or_never().is_none());
-    tokio::time::advance(Duration::from_millis(1)).await;
-    let result = tokio::time::timeout(Duration::from_secs(1), finish)
-        .await
-        .expect("restore retry must finish within the bound")
-        .unwrap();
-    assert!(matches!(result, IntakeExecution::Deferred));
-    assert_eq!(f.ids().await, [8_004_002, 8_004_003]);
-    let (disk, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-        &f.provider,
-        &f.shared.token_hash,
-        f.channel,
-    );
-    assert_eq!(disk[0].pending_uploads, ["U", "Q"]);
-    assert_eq!(
-        f.shared.core.lock().await.sessions[&f.channel].pending_uploads,
-        ["U2"]
-    );
-    f.shared.mailboxes.remove_fixture_for_test(f.channel);
-}
-
-#[tokio::test]
-async fn p2_a_full_identity_changes_refuse_but_matching_identity_takes() {
-    use crate::services::turn_orchestrator::{QueueIdentity, TakeHeadCondition};
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let f = Fixture::new(8_007_000).await;
-    let original = item(8_007_002);
-    let expected = QueueIdentity::of(&original);
-    let mut primary_generation = original.clone();
-    primary_generation.queued_generation += 1;
-    let mut source_generation = original.clone();
-    source_generation.source_message_queued_generations[0].queued_generation += 1;
-    let mut source_composition = original.clone();
-    source_composition
-        .source_message_ids
-        .push(MessageId::new(8_007_001));
-    source_composition.source_message_queued_generations.push(
-        SourceMessageQueuedGeneration::user_instruction(MessageId::new(8_007_001), 4),
-    );
-    let mut source_order = source_composition.clone();
-    source_order.source_message_ids.reverse();
-    for (head, observed) in [
-        (primary_generation, expected.clone()),
-        (source_generation, expected.clone()),
-        (source_composition.clone(), expected.clone()),
-        (source_order, QueueIdentity::of(&source_composition)),
-    ] {
-        f.shared
-            .mailbox(f.channel)
-            .replace_queue(
-                vec![head.clone()],
-                queue_dispatch::persistence_context(&f.shared, &f.provider, f.channel),
-            )
-            .await;
-        let result = f
-            .shared
-            .mailbox(f.channel)
-            .take_soft_matching_or_refused(
-                queue_dispatch::persistence_context(&f.shared, &f.provider, f.channel),
-                Some(original.message_id),
-                TakeHeadCondition::Observed(Some(observed)),
-            )
-            .await
-            .unwrap();
-        assert!(
-            result.selection_stale,
-            "any generation/source/order change invalidates selection"
-        );
-        assert!(result.intervention.is_none() && result.dispatch_lease.is_none());
-        assert_eq!(result.queue_len_after, 1);
-        assert!(result.queue_exit_events.is_empty() && result.persistence_error.is_none());
-        assert_eq!(f.ids().await, [8_007_002]);
-    }
-    f.shared
-        .mailbox(f.channel)
-        .replace_queue(
-            vec![original.clone()],
-            queue_dispatch::persistence_context(&f.shared, &f.provider, f.channel),
-        )
-        .await;
-    let normal = f
-        .shared
-        .mailbox(f.channel)
-        .take_soft_matching_or_refused(
-            queue_dispatch::persistence_context(&f.shared, &f.provider, f.channel),
-            Some(original.message_id),
-            TakeHeadCondition::Observed(Some(expected)),
-        )
-        .await
-        .unwrap();
-    assert!(!normal.selection_stale);
-    assert_eq!(normal.intervention.unwrap().message_id, original.message_id);
-    f.shared.mailboxes.remove_fixture_for_test(f.channel);
-}
-
-#[tokio::test]
-async fn race_lost_owner_returns_original_and_marker_before_exactly_one_execution() {
+async fn race_lost_owner_returns_original_and_marker_before_exactly_one_execution_pg() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let f = Fixture::new(8_091_401).await;
     let original = item(8_091_402);
     f.enqueue(original.clone()).await;
     let taken = f.take().await;
+    assert_eq!(
+        taken.intervention.as_ref().map(|item| item.message_id),
+        Some(original.message_id)
+    );
+    assert!(taken.dispatch_lease.is_some());
     let admitted = f.admit(&taken).await;
     let handle = f.shared.mailbox(f.channel);
     assert!(

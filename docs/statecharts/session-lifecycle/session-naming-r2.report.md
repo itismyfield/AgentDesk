@@ -1,5 +1,7 @@
 # 이름 이전 등록 트랜잭션 모델 — r2
 
+<!-- doc-path-refs: removed src/services/tui_prompt_dedupe/binding_context/registration.rs -->
+
 r2 설계 시점의 이 모델은 **당시 아직 구현하지 않은 A 승격 계약의 별도 유한 projection**이다. 현재 구현과 실행 증거는 아래 S2 절에 기록한다. 기존 수명 모델 전체와 naming을 합성 탐색한 결과가 아니다. TmuxSession은 `msg`, HerdrSession은 `handoff`에 Naming record를 넣고 나머지 기존 lifecycle 변수는 고정한다. 기존 `Init`/`Next` 본문과 기존 cfg는 바이트 동일하게 보존했다. 따라서 기존 model의 알려진 수명 위반을 고쳤거나 재검증했다고 주장하지 않는다.
 
 ## 범위와 계약
@@ -35,7 +37,7 @@ r2 설계 시점의 이 모델은 **당시 아직 구현하지 않은 A 승격 �
 
 Skill pipeline으로 차트도 추출했다. fixed 각각 52 states/76 steps, 도식은 8 states/7 arrows이며 같은 도식 상태 안의 48 steps를 숨긴다. 별도 view는 probe·nonce 재확인·late hook/retry의 같은 상태 전이를 접는다. 승격 제거 도식은 반례를 표시한다. wrapper의 janitor shell에 금지된 `rm -rf`가 있어 wrapper를 실행하지 않고 같은 skill의 `worker.ts` pipeline을 직접 실행했다. skill 파일은 변경하지 않았다.
 
-- [tmux 도식](tmux-naming.chart.mmd)
+- [당시 tmux 도식](https://github.com/itismyfield/AgentDesk/blob/01053c2be0/docs/statecharts/session-lifecycle/tmux-naming.chart.mmd)
 - [Herdr 도식](herdr-naming.chart.mmd)
 - [승격 제거 반례 도식](tmux-naming-without-promotion.chart.mmd)
 
@@ -50,10 +52,9 @@ Skill pipeline으로 차트도 추출했다. fixed 각각 52 states/76 steps, �
 저장소 모델·관련 cfg·SessionNaming 모듈·view를 새 scratch로 복사한 뒤 직접 TLC를 실행한다. 전체 cfg 실행 명령은 외부 로그의 `run_all.py`에 있고 cfg마다 stdout에 명령 원문이 남아 있다. 차트는 다음과 같이 같은 skill worker로 새 stage에 만든다(stage는 먼저 빈 디렉터리로 생성):
 
 ```sh
-TLA2TOOLS=/tmp/i8119-r2-models/tla2tools.jar JAVA=/opt/homebrew/opt/openjdk@25/bin/java node --disable-warning=ExperimentalWarning /Users/itismyfield/.codex/skills/statechart/scripts/worker.ts /tmp/i8119-new-chart-stage /tmp/i8119-r2-models/TmuxSession.tla /tmp/i8119-r2-models/TmuxSessionNamingFixed.cfg /tmp/i8119-r2-models/session-naming.view.mjs
 ```
 
-원시 증거: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8119/logs/r2-statechart/`의 `results.json`, `model-sha256.json`, cfg별 `.out`, `tmux-chart/`, `herdr-chart/`, `mutant-chart/`. 초기 36-state 시도와 view 라벨 수정 전 산출물은 scratch에 남았지만 최종 acceptance 증거로 쓰지 않았다. chart extraction은 최종 모델의 같은 cfg를 도식화하기 위한 추가 실행이며 전체 Rust 시험 수에 합산하지 않는다.
+원시 증거: `/Users/example/.adk/release/lane-runs/hl-20260925/i8119/logs/r2-statechart/`의 `results.json`, `model-sha256.json`, cfg별 `.out`, `tmux-chart/`, `herdr-chart/`, `mutant-chart/`. 초기 36-state 시도와 view 라벨 수정 전 산출물은 scratch에 남았지만 최종 acceptance 증거로 쓰지 않았다. chart extraction은 최종 모델의 같은 cfg를 도식화하기 위한 추가 실행이며 전체 Rust 시험 수에 합산하지 않는다.
 
 ## 리뷰 집중 항목
 
@@ -83,7 +84,7 @@ TLA2TOOLS=/tmp/i8119-r2-models/tla2tools.jar JAVA=/opt/homebrew/opt/openjdk@25/b
 | WithoutPromotion | PrimaryTailIsCurrentPhysical, PrimaryNotAlias, NoDeadlock | PrimaryNamesCurrentLogical, PrimaryNotAlias, NoDeadlock |
 | WithoutPromotionNonceGuard | PromotionNonceWasCurrent | PromotionNonceWasCurrent |
 
-명령: `JAVA=/opt/homebrew/opt/openjdk/bin/java TLA2TOOLS=~/.local/share/tla2tools/tla2tools-1.7.4.jar python3 scripts/ci/statecharts_tlc.py --root <naming 모델/12 cfg/12 expected 행만 복사한 scratch> --timeout 60`. 원시 로그는 `/Users/itismyfield/.adk/lane-runs/i8119/logs/s2-tlc-import.log`다.
+명령: `JAVA=/opt/homebrew/opt/openjdk/bin/java TLA2TOOLS=~/.local/share/tla2tools/tla2tools-1.7.4.jar python3 scripts/ci/statecharts_tlc.py --root <naming 모델/12 cfg/12 expected 행만 복사한 scratch> --timeout 60`. 원시 로그는 `/Users/example/.adk/lane-runs/i8119/logs/s2-tlc-import.log`다.
 
 이번 커밋은 승인된 설계 산출물 이식이다. 실제 SQL의 witness/CAS/rollback interleaving과 liveness PROPERTY 추가는 S2 본체 단계이며, 위 safety 검사로 증명했다고 주장하지 않는다.
 
@@ -95,15 +96,15 @@ TLA2TOOLS=/tmp/i8119-r2-models/tla2tools.jar JAVA=/opt/homebrew/opt/openjdk@25/b
 
 | 코드 진입점 | 모델 행동/값 |
 |---|---|
-| `src/services/dispatched_sessions/hook.rs:101,107` → `src/db/dispatched_sessions/canonical_identity.rs:178,191,220` | LateOldNonceHook; nonce CAS 없는 old alias의 UPDATE 거절 |
-| `src/db/dispatched_sessions/canonical_identity.rs:144` 및 `src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs:650` | snapshotNonce/nonceContested; 명시 witness가 없으면 primary 승격 없음 |
+| `src/services/dispatched_sessions/hook.rs:101,107` → `src/db/dispatched_sessions/canonical_identity.rs:174,187,216` | LateOldNonceHook; nonce CAS 없는 old alias의 UPDATE 거절 |
+| `src/db/dispatched_sessions/canonical_identity.rs`의 `upsert_hook_session_with_actor_pin_pg` 및 [당시 idle bridge의 actor pin upsert 호출](https://github.com/itismyfield/AgentDesk/blob/f8b9727289b6534dd992efab3379c3b349329894/src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs#L648-L658) (삭제된 호출부) | snapshotNonce/nonceContested; 명시 witness가 없으면 primary 승격 없음 |
 | `src/db/dispatched_sessions/key_promotion.rs:26,79,100` (discovery/locator/validation) | TxDiscover → TxLocatorLocks → TxIdentityLock → TxRows; 비권한 snapshot과 under-lock CAS |
-| `src/db/dispatched_sessions/key_promotion.rs:183` (promote_primary) | PromotePrimary → TxPreserveAlias → TxCommit; 충돌은 TxRollback |
+| `src/db/dispatched_sessions/key_promotion.rs` (promote_primary) | PromotePrimary → TxPreserveAlias → TxCommit; 충돌은 TxRollback |
 | `src/services/discord/session_locator.rs:130,219` (channel_key/observe_old) | RequestNewName / ObserveOldHost; live old의 관측 namespace만 재사용, 미관측 namespace는 Unknown |
 | `src/services/discord/router/message_handler/provider_dispatch.rs:353` (registration_origin) | 명시 canonical 등록만; synthetic/process/routine/scheduled의 override는 범위 밖 |
-| `src/services/tui_prompt_dedupe/binding_context.rs:467` → scoped completion → `src/services/discord/session_locator.rs:362` | 실제 새 incarnation과 spawn marker 게시 뒤 fresh registration witness 생산 |
+| `src/services/tui_prompt_dedupe/binding_context.rs:467` → scoped completion → [pre-T3 session locator L362](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/session_locator.rs#L362) | 실제 새 incarnation과 spawn marker 게시 뒤 fresh registration witness 생산 |
 
-file:line 전수 결과는 `/Users/itismyfield/.adk/lane-runs/i8119/logs/s2-registration-entrypoints.log`다. 이름의 suffix로 입력 kind/provider/channel을 새로 추론하는 진입점을 모델에 추가하지 않았다.
+file:line 전수 결과는 `/Users/example/.adk/lane-runs/i8119/logs/s2-registration-entrypoints.log`다. 이름의 suffix로 입력 kind/provider/channel을 새로 추론하는 진입점을 모델에 추가하지 않았다.
 
 | cfg | 변경 전(r2 safety) | 승격 제거 liveness 대조 | 변경 후 transaction/liveness |
 |---|---|---|---|
@@ -153,7 +154,7 @@ Fixed의 NamingNext만 `NextWithRestart`로 확장했다. commit 전 snapshot/lo
 | `canonical_identity.rs:229` begin, :317 commit 및 Transaction drop rollback | commit 전 6단계와 committed 단계 각각의 crash 절단점 |
 | `session_locator.rs:19` current_row → canonical row 재조회 | RestartReadsDurableRow는 durable primary/nonce/alias를 재사용 |
 | `session_locator.rs:195,244` process-local host cache와 registration scope | 재시작이 pending witness를 보존한다고 가정하지 않음; 미등록 실행은 Held |
-| `key_promotion.rs:198,204` 같은 transaction의 primary/alias 변경 | crash 직전 durable tuple은 old 또는 완전한 new |
+| `key_promotion.rs (T3 이전 198행),204` 같은 transaction의 primary/alias 변경 | crash 직전 durable tuple은 old 또는 완전한 new |
 
 `restarts` 0/1은 위 단일 transaction 절단점 하나의 유한 projection이며 운영 재시작 횟수 제한이 아니다. 여러 crash, DB 자체 복구, 실제 CLI reconnect·파일 재수집·host cache 재구축 전체는 검증하지 않는다.
 

@@ -2,15 +2,9 @@
 //! and exec path, and one consistent config read. Unsupported platforms read as Unverified.
 #![cfg_attr(not(test), allow(dead_code))]
 
-use std::fs::{File, Metadata};
-use std::io::Read;
-use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::observe::{ConfigRead, RestoreUnverified, ServerProvenance};
-
-/// Larger than any canonical config; a bigger file is not read past this.
-const CONFIG_READ_LIMIT: u64 = 4096;
+use super::observe::RestoreUnverified;
 
 /// A process start in the units its platform reports. Equality is the identity check, so
 /// it never compares a converted clock; a zero reading is never an identity.
@@ -29,104 +23,15 @@ pub struct ProcessStart {
     pub wall_clock: SystemTime,
 }
 
-pub(crate) struct OsProvenance;
-
-impl ServerProvenance for OsProvenance {
-    fn process_start(&self, pid: u32) -> Result<ProcessStart, RestoreUnverified> {
-        process_start(pid)
-    }
-
-    fn process_env(&self, pid: u32, key: &str) -> Result<Vec<String>, RestoreUnverified> {
-        let entries = process_environ(pid)?;
-        let prefix = format!("{key}=");
-        Ok(entries
-            .iter()
-            .filter_map(|entry| entry.strip_prefix(prefix.as_str()))
-            .map(str::to_string)
-            .collect())
-    }
-
-    fn read_config(&self, path: &Path) -> Result<ConfigRead, RestoreUnverified> {
-        read_config(path)
-    }
-
-    fn config_publication(&self, path: &Path) -> Result<Option<SystemTime>, RestoreUnverified> {
-        #[cfg(unix)]
-        return super::managed_config::publication::read(path);
-        #[cfg(not(unix))]
-        {
-            let _ = path;
-            Err(RestoreUnverified::PlatformUnsupported)
-        }
-    }
-}
-
-fn read_config(path: &Path) -> Result<ConfigRead, RestoreUnverified> {
-    read_config_between(path, || {})
-}
-
-/// Bytes and mtime come from one open file whose metadata is the same before and after
-/// the read and still matches the path; `between` runs right after the bytes are read.
-fn read_config_between(
-    path: &Path,
-    between: impl FnOnce(),
-) -> Result<ConfigRead, RestoreUnverified> {
-    let unreadable = |_| RestoreUnverified::ConfigUnreadable;
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(RestoreUnverified::ConfigMissing);
-        }
-        Err(_) => return Err(RestoreUnverified::ConfigUnreadable),
-    };
-    let before = file.metadata().map_err(unreadable)?;
-    if !before.is_file() {
-        return Err(RestoreUnverified::ConfigUnreadable);
-    }
-    if before.len() > CONFIG_READ_LIMIT {
-        return Err(RestoreUnverified::ConfigNotCanonical);
-    }
-    let mut bytes = Vec::new();
-    (&mut file)
-        .take(CONFIG_READ_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    between();
-    let after = file.metadata().map_err(unreadable)?;
-    let at_path = std::fs::metadata(path).map_err(unreadable)?;
-    if !same_file_state(&before, &after) || !same_file_state(&before, &at_path) {
-        return Err(RestoreUnverified::ConfigChanged);
-    }
-    let modified = before.modified().map_err(unreadable)?;
-    Ok(ConfigRead { bytes, modified })
-}
-
-fn same_file_state(a: &Metadata, b: &Metadata) -> bool {
-    #[cfg(unix)]
-    let same_inode = {
-        use std::os::unix::fs::MetadataExt;
-        (a.dev(), a.ino(), a.ctime(), a.ctime_nsec())
-            == (b.dev(), b.ino(), b.ctime(), b.ctime_nsec())
-    };
-    #[cfg(not(unix))]
-    let same_inode = true;
-    same_inode && a.len() == b.len() && a.modified().ok() == b.modified().ok()
-}
-
 /// macOS reports a process start as epoch seconds and microseconds.
 fn macos_start(seconds: u64, micros: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds) + Duration::from_micros(micros)
 }
 
-/// Linux reports a process start in clock ticks after boot; `/proc/stat` btime is boot
-/// in whole epoch seconds, so the result can be up to a second early, never late.
-fn linux_start(ticks: u64, ticks_per_second: u64, boot_seconds: u64) -> Option<SystemTime> {
-    if ticks_per_second == 0 {
-        return None;
-    }
-    let after_boot = Duration::from_secs(ticks / ticks_per_second)
-        + Duration::from_nanos((ticks % ticks_per_second) * 1_000_000_000 / ticks_per_second);
-    Some(UNIX_EPOCH + Duration::from_secs(boot_seconds) + after_boot)
+#[cfg(target_os = "linux")]
+fn linux_start(now: SystemTime, uptime: Duration, ticks: u64, hz: u32) -> Option<SystemTime> {
+    let after_boot = Duration::from_secs(ticks).checked_div(hz)?;
+    now.checked_sub(uptime)?.checked_add(after_boot)
 }
 
 /// The environment strings in a macOS `KERN_PROCARGS2` buffer: argc, the exec path and
@@ -280,18 +185,20 @@ pub(crate) fn process_start(pid: u32) -> Result<ProcessStart, RestoreUnverified>
         .and_then(|field| field.parse::<u64>().ok())
         .filter(|ticks| *ticks > 0)
         .ok_or(unreadable)?;
-    let boot = std::fs::read_to_string("/proc/stat").map_err(|_| unreadable)?;
-    let boot_seconds = boot
-        .lines()
-        .find_map(|line| line.strip_prefix("btime "))
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .ok_or(unreadable)?;
+    let now = SystemTime::now();
+    // SAFETY: zero is valid for both integer fields of timespec.
+    let mut uptime: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: uptime is writable for one timespec.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut uptime) } != 0 {
+        return Err(unreadable);
+    }
+    let uptime = Duration::new(uptime.tv_sec as u64, uptime.tv_nsec as u32);
     // SAFETY: sysconf only reads a configuration value.
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    let hz = u64::try_from(hz).map_err(|_| unreadable)?;
+    let hz = u32::try_from(hz).map_err(|_| unreadable)?;
     Ok(ProcessStart {
         identity: StartIdentity::LinuxTicks(ticks),
-        wall_clock: linux_start(ticks, hz, boot_seconds).ok_or(unreadable)?,
+        wall_clock: linux_start(now, uptime, ticks, hz).ok_or(unreadable)?,
     })
 }
 

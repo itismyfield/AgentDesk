@@ -1,3 +1,4 @@
+use crate::services::session_host::{resolve_session_temp_path, session_temp_path};
 use std::{
     collections::HashMap,
     fs,
@@ -12,7 +13,9 @@ pub(crate) use effort::LaunchEffort;
 pub use effort::{expect_owner_first_submit, owner_first_submit};
 
 use crate::services::claude_command::ClaudeBinary;
-use crate::services::claude_tui::hook_bundle::{HookBundleConfig, write_claude_launch_settings};
+use crate::services::claude_tui::hook_bundle::{
+    HookBundleConfig, session_state, write_claude_launch_settings,
+};
 use crate::services::process::shell_escape;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,17 +41,6 @@ static PERSISTED_CONTINUATION_SESSIONS: LazyLock<
     Mutex<HashMap<String, PersistedContinuationSession>>,
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
 const PERSISTED_CONTINUATION_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-
-static RELAUNCH_MODEL_RESETS: LazyLock<Mutex<HashMap<String, String>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Only a model reset relaunch asks its next launch to replace the resumed model.
-pub fn request_model_reset_for_relaunch(tmux: &str, session: &str) {
-    RELAUNCH_MODEL_RESETS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .insert(tmux.to_string(), session.to_string());
-}
 
 fn continuation_persistence_cached(tmux_session_name: &str, session_id: &str) -> bool {
     let now = Instant::now();
@@ -100,12 +92,12 @@ pub fn persist_claude_continuation_session(
     if continuation_persistence_cached(tmux_session_name, new_session_id) {
         return Ok(false);
     }
-    let hook_settings_path = crate::services::tmux_common::resolve_session_temp_path(
+    let hook_settings_path = resolve_session_temp_path(
         tmux_session_name,
         crate::services::tmux_common::CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT,
     )
     .ok_or_else(|| format!("missing Claude hook settings for {tmux_session_name}"))?;
-    let launch_script_path = crate::services::tmux_common::resolve_session_temp_path(
+    let launch_script_path = resolve_session_temp_path(
         tmux_session_name,
         crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
     )
@@ -291,7 +283,7 @@ pub struct ClaudeTuiLaunchSettings<'a> {
     pub(crate) fast_mode: Option<bool>,
     /// `None` leaves the effort to the environment and the CLI's own settings.
     pub(crate) effort: Option<&'a str>,
-    pub(crate) code_mode: bool,
+    pub(crate) code_mode: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,61 +303,13 @@ pub struct ClaudeTuiLaunchConfig {
 }
 
 impl ClaudeTuiLaunchConfig {
-    #[cfg(any(unix, test))]
-    pub(crate) fn apply_relaunch_model_reset(
-        &mut self,
-        claude_home: Option<&Path>,
-    ) -> Option<String> {
-        let requested = RELAUNCH_MODEL_RESETS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&self.tmux_session_name)
-            .cloned();
-        if !self.resume
-            || self.model.as_deref().is_some_and(|model| !model.is_empty())
-            || requested.as_deref() != Some(self.session_id.as_str())
-        {
-            return requested;
-        }
-        let settings = claude_home
-            .map(Path::to_path_buf)
-            .or_else(super::transcript_tail::default_claude_home)
-            .and_then(|home| {
-                crate::services::provider_auth::read_json_path(&home.join("settings.json"))
-            });
-        self.model = Some(
-            settings
-                .as_ref()
-                .and_then(|settings| settings.get("model"))
-                .and_then(serde_json::Value::as_str)
-                .filter(|model| !model.trim().is_empty())
-                .unwrap_or("default")
-                .to_string(),
-        );
-        requested
-    }
-
-    /// Keep the request on preparation failure; a durable launch consumes its own request once.
-    #[cfg(any(unix, test))]
-    pub(crate) fn complete_relaunch_model_reset(&self, requested_session: Option<&str>) {
-        let Some(requested_session) = requested_session else {
-            return;
-        };
-        let mut requests = RELAUNCH_MODEL_RESETS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if requests.get(&self.tmux_session_name).map(String::as_str) == Some(requested_session) {
-            requests.remove(&self.tmux_session_name);
-        }
-    }
-
     pub fn session_files(&self) -> ClaudeTuiSessionFiles {
         ClaudeTuiSessionFiles {
-            hook_settings_path: PathBuf::from(crate::services::tmux_common::session_temp_path(
+            hook_settings_path: PathBuf::from(session_temp_path(
                 &self.tmux_session_name,
                 crate::services::tmux_common::CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT,
             )),
-            launch_script_path: PathBuf::from(crate::services::tmux_common::session_temp_path(
+            launch_script_path: PathBuf::from(session_temp_path(
                 &self.tmux_session_name,
                 crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
             )),
@@ -376,29 +320,11 @@ impl ClaudeTuiLaunchConfig {
 pub fn prepare_claude_tui_launch(
     config: &ClaudeTuiLaunchConfig,
 ) -> Result<ClaudeTuiSessionFiles, String> {
-    prepare_claude_tui_launch_with_fast(config, None)
-}
-
-/// [`prepare_claude_tui_launch`] whose settings file also carries the channel's fast mode choice.
-pub fn prepare_claude_tui_launch_with_fast(
-    config: &ClaudeTuiLaunchConfig,
-    fast_mode: Option<bool>,
-) -> Result<ClaudeTuiSessionFiles, String> {
-    prepare_claude_tui_launch_with_settings(config, fast_mode, None)
-}
-
-/// [`prepare_claude_tui_launch_with_fast`] whose launch also takes the channel's effort level.
-pub(crate) fn prepare_claude_tui_launch_with_settings(
-    config: &ClaudeTuiLaunchConfig,
-    fast_mode: Option<bool>,
-    effort: Option<&str>,
-) -> Result<ClaudeTuiSessionFiles, String> {
-    let launch = ClaudeTuiLaunchSettings {
-        fast_mode,
-        effort,
-        ..Default::default()
-    };
-    prepare_claude_tui_launch_with_continuation_owner(config, launch, false)
+    prepare_claude_tui_launch_with_continuation_owner(
+        config,
+        ClaudeTuiLaunchSettings::default(),
+        false,
+    )
 }
 
 /// Only a verified restart whose C owns the first submission may disable native continuation.
@@ -410,11 +336,6 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
     let effort = LaunchEffort::parse(launch.effort)?;
     let files = config.session_files();
     let result = (|| {
-        // A freshly prepared hosted pane must never inherit a disarmed or
-        // ambiguous compact latch from a prior process that used this tmux
-        // name. The next completion establishes its own session/model/window
-        // identity.
-        crate::services::claude_compact_trigger::clear_for_tmux(&config.tmux_session_name);
         crate::services::tui_prompt_dedupe::register_provider_session(
             "claude",
             &config.session_id,
@@ -430,6 +351,7 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
             },
             launch.fast_mode,
             effort.ultracode(),
+            launch.code_mode,
         )?;
         write_launch_script(
             &files.launch_script_path,
@@ -437,7 +359,7 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
             &files.hook_settings_path,
             effort,
             owner_first_submit,
-            launch.code_mode,
+            launch.code_mode.is_some(),
         )
     })();
     if let Err(error) = result {
@@ -485,7 +407,7 @@ fn write_launch_script(
     hook_settings_path: &Path,
     effort: LaunchEffort<'_>,
     owner_first_submit: bool,
-    code_mode: bool,
+    scoped_code_mode: bool,
 ) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
@@ -494,6 +416,12 @@ fn write_launch_script(
     }
     let mut args = build_claude_tui_args(config, hook_settings_path);
     effort.append_args(&mut args);
+    let state_plugin = hook_settings_path.with_file_name("claude-session-state-plugin");
+    session_state::write_plugin(&state_plugin)?;
+    args.extend([
+        "--plugin-dir".to_string(),
+        state_plugin.display().to_string(),
+    ]);
     // `resumed=` is read off the argv this script runs, since a launch may start fresh in place of
     // the session its turn asked for.
     let resumed = args
@@ -540,9 +468,7 @@ fn write_launch_script(
     // revisited. Track upstream PY6 changes and reflect them in this
     // comment + the unit tests.
     let mut env_exports = String::new();
-    if code_mode {
-        env_exports.push_str("export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1\n");
-    } else {
+    if scoped_code_mode {
         env_exports.push_str("unset CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\n");
     }
     effort.append_shell_env(&mut env_exports);
@@ -573,7 +499,6 @@ fn write_launch_script(
     );
     std::fs::write(path, script)
         .map_err(|error| format!("write TUI launch script {}: {error}", path.display()))?;
-    crate::services::claude_compact_context::register_launch_provenance(&config.tmux_session_name);
     Ok(())
 }
 
@@ -590,10 +515,6 @@ mod fast_launch_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn context_state_guard() -> std::sync::MutexGuard<'static, ()> {
-        crate::services::claude_compact_context::state_test_guard()
-    }
 
     /// #5935 made "unset" a meaningful provider state, so every caller now states
     /// which one it needs: `None` exercises the no-export path, `Some(window)` pins
@@ -613,7 +534,7 @@ mod tests {
         ClaudeTuiLaunchConfig {
             tmux_session_name: "AgentDesk-claude-test".to_string(),
             working_dir: PathBuf::from("/tmp/project dir"),
-            claude_bin: ClaudeBinary::from_tmux_wrapper_argv("/usr/local/bin/claude"),
+            claude_bin: ClaudeBinary::from_fixture_path("/usr/local/bin/claude"),
             agentdesk_exe: PathBuf::from("/usr/local/bin/agentdesk"),
             hook_endpoint: "http://127.0.0.1:49152".to_string(),
             session_id: "01234567-89ab-cdef-0123-456789abcdef".to_string(),
@@ -625,34 +546,25 @@ mod tests {
 
     #[test]
     fn tui_args_resume_existing_session_by_id() {
-        let mut config = sample_config();
-        config.resume = true;
-
-        let args = build_claude_tui_args(&config, Path::new("/tmp/settings.json"));
-
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == ["--resume", "01234567-89ab-cdef-0123-456789abcdef"])
-        );
-        assert!(!args.iter().any(|arg| arg == "--session-id"));
-    }
-
-    // Ordinary resumes keep the last session model without overriding user settings.
-    #[test]
-    fn tui_args_omit_model_when_resuming_without_one() {
-        let mut config = sample_config();
-        config.model = None;
-        config.resume = true;
-
-        let args = build_claude_tui_args(&config, Path::new("/tmp/settings.json"));
-
-        assert!(!args.iter().any(|arg| arg == "--model"));
+        for model in [Some("sonnet"), None] {
+            let mut config = sample_config();
+            config.resume = true;
+            config.model = model.map(str::to_owned);
+            let args = build_claude_tui_args(&config, Path::new("/tmp/settings.json"));
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--resume", "01234567-89ab-cdef-0123-456789abcdef"])
+            );
+            assert!(!args.iter().any(|arg| arg == "--session-id"));
+            if model.is_none() {
+                assert!(!args.iter().any(|arg| arg == "--model"));
+            }
+        }
     }
 
     #[test]
     fn launch_script_model_switch_cannot_leave_a_stale_auto_compact_window() {
         let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _context_guard = context_state_guard();
         let dir = tempfile::tempdir().unwrap();
         // Model-independence is only observable when a window is actually exported,
         // so this test pins one rather than using the #5935 unset path.
@@ -756,7 +668,6 @@ mod tests {
     #[test]
     fn prepare_launch_cleans_settings_when_script_write_fails() {
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _context_guard = context_state_guard();
         let root = tempfile::tempdir().unwrap();
         let _config_path = pin_provider_config_after_env_lock(root.path(), None);
         let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -792,4 +703,8 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&files.launch_script_path);
     }
+}
+
+pub(crate) fn launch_script_command(path: &Path) -> String {
+    format!("bash {}", shell_escape(&path.display().to_string()))
 }

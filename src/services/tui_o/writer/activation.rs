@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use super::adoption::logged;
 use super::binding::BindingEvents;
 use crate::services::session_host::surface_policy::VerifiedSurface;
-use crate::services::tui_o::channel_policy::{Adoption, Candidate, FirstProof};
+use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::capture::same_file;
@@ -81,7 +81,7 @@ pub fn activate_with(
         local_custody,
         candidate,
         plan,
-        (origin, None),
+        origin,
     )
 }
 
@@ -99,7 +99,7 @@ pub(crate) fn activate_prelaunch(
         0 => settled().map(|(sources, floor)| (sources, Some(floor))),
         queued => Err(format!("{queued} queued Legacy bodies")),
     };
-    let origin = (InitOrigin::Fresh, None);
+    let origin = InitOrigin::Fresh;
     activate_as(store, channel, Ok(facts), local, candidate, plan, origin)
 }
 
@@ -113,7 +113,7 @@ fn activate_as(
     local_custody: impl FnOnce() -> Result<bool, String>,
     candidate: &Candidate,
     plan: impl FnOnce() -> Result<Plan, String>,
-    (origin, proof): (InitOrigin, Option<&FirstProof>),
+    origin: InitOrigin,
 ) -> Result<(), String> {
     #[cfg(any(test, feature = "test-support"))]
     test_hook::run(channel, test_hook::Step::BeforeLock)?;
@@ -122,21 +122,15 @@ fn activate_as(
     let mut adoption = candidate.lock();
     let locked = Instant::now();
     let mut spent = Spent::default();
-    let decide = || {
-        adopt(
-            &mut adoption,
-            candidate,
-            store,
-            (channel, facts),
-            local_custody,
-            plan,
-            (origin, &mut spent),
-        )
-    };
-    let result = match proof {
-        Some(proof) => proof.with_current(decide),
-        None => decide(),
-    };
+    let result = adopt(
+        &mut adoption,
+        candidate,
+        store,
+        (channel, facts),
+        local_custody,
+        plan,
+        (origin, &mut spent),
+    );
     if !matches!(*adoption, Adoption::Pending | Adoption::Deferred) {
         candidate.settle_first();
     }
@@ -153,8 +147,7 @@ fn activate_as(
     result
 }
 
-/// As `activate_with` for a Codex takeover whose first prompt Legacy already took in: that turn's
-/// open intake rows stay Legacy's, so only they stop blocking. Queued bodies refuse under the lock.
+#[cfg(any(test, feature = "test-support"))]
 pub fn activate_codex_takeover(
     store: &OStore,
     channel: u64,
@@ -164,22 +157,18 @@ pub fn activate_codex_takeover(
     candidate: &Candidate,
     sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
 ) -> Result<(), String> {
-    let origin = InitOrigin::LateCodexTakeover;
-    let fenced = (facts, queued_bodies);
     activate_takeover(
         store,
         channel,
-        fenced,
+        (facts, queued_bodies),
         local_custody,
         candidate,
         sources,
-        origin,
+        InitOrigin::LateCodexTakeover,
     )
 }
 
-/// A takeover of the source Legacy runs a turn on, recorded as `origin`; see
-/// `activate_codex_takeover`.
-pub fn activate_takeover(
+pub(crate) fn activate_takeover(
     store: &OStore,
     channel: u64,
     (facts, queued_bodies): (ActivationFacts, i64),
@@ -187,26 +176,6 @@ pub fn activate_takeover(
     candidate: &Candidate,
     sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
     origin: InitOrigin,
-) -> Result<(), String> {
-    activate_takeover_proved(
-        store,
-        channel,
-        (facts, queued_bodies),
-        local_custody,
-        candidate,
-        sources,
-        (origin, None),
-    )
-}
-
-pub(crate) fn activate_takeover_proved(
-    store: &OStore,
-    channel: u64,
-    (facts, queued_bodies): (ActivationFacts, i64),
-    local_custody: impl FnOnce() -> Result<bool, String>,
-    candidate: &Candidate,
-    sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
-    (origin, proof): (InitOrigin, Option<&FirstProof>),
 ) -> Result<(), String> {
     let facts = ActivationFacts {
         open_intake: 0,
@@ -223,7 +192,7 @@ pub(crate) fn activate_takeover_proved(
         local_custody,
         candidate,
         plan,
-        (origin, proof),
+        origin,
     )
 }
 
@@ -239,11 +208,6 @@ fn since(at: Instant) -> u64 {
     at.elapsed().as_micros() as u64
 }
 
-/// A body admitted by Legacy must finish before O publishes its first init.
-pub(super) fn body_in_flight((started, finished): (u64, u64)) -> bool {
-    started != finished
-}
-
 fn adopt(
     adoption: &mut Adoption,
     candidate: &Candidate,
@@ -255,9 +219,6 @@ fn adopt(
 ) -> Result<(), String> {
     if !matches!(*adoption, Adoption::Pending | Adoption::Deferred) {
         return Err(format!("adoption is already {adoption:?}"));
-    }
-    if body_in_flight(candidate.sends()) {
-        return Err("Legacy body send in flight".into());
     }
     let at = Instant::now();
     let checked = facts
@@ -326,7 +287,7 @@ pub(crate) fn settled(store: &OStore, channel: u64) -> Adoption {
     };
     match recovered {
         Some(true) => Adoption::Committed,
-        None if !store.has_pane_artifacts(channel) => Adoption::Released,
+        None if !store.has_channel_dir(channel) => Adoption::Released,
         _ => Adoption::Held,
     }
 }
@@ -339,7 +300,7 @@ fn create(
     origin: InitOrigin,
     scope: &crate::services::session_host::surface_policy::InitScope,
 ) -> Result<(), String> {
-    if store.has_pane_artifacts(channel) {
+    if store.has_channel_dir(channel) {
         return Err("the channel has store files but no init".into());
     }
     let init = Initialized {
@@ -411,7 +372,6 @@ pub mod test_hook {
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub enum Step {
-        BeforeLegacyStarted,
         /// As an adoption starts pinning the sources of a channel that already holds output.
         Snapshot,
         /// Deferred retry entry; the clocks start at this instant.

@@ -36,19 +36,19 @@ fn stdin_credentials_use_fresh_private_files_without_secret_diagnostics() {
         b"fake-sentinel\r",
     ] {
         assert_eq!(
-            credential_write(&root, "driver_bot_token", input).unwrap_err(),
+            credential_write(&root, "notify_bot_token", input).unwrap_err(),
             error
         );
     }
     assert_eq!(
-        credential_write(&root, "fake-sentinel", b"fake-sentinel".as_slice()).unwrap_err(),
+        credential_write(&root, "driver_bot_token", b"fake-sentinel".as_slice()).unwrap_err(),
         error
     );
     assert_eq!(
-        credential_write(&root, "driver_bot_token", vec![b'x'; 4097].as_slice()).unwrap_err(),
+        credential_write(&root, "notify_bot_token", vec![b'x'; 4097].as_slice()).unwrap_err(),
         error
     );
-    assert!(!root.join("credential/driver_bot_token").exists());
+    assert!(!root.join("credential/notify_bot_token").exists());
 }
 
 #[test]
@@ -56,8 +56,8 @@ fn stdin_boundary_rejects_release_aliases_and_link_targets_without_writes() {
     let (_temp, root) = instance();
     let marker = root.join("marker");
     fs::write(&marker, b"unchanged").unwrap();
-    symlink(&marker, root.join("credential/driver_bot_token")).unwrap();
-    assert!(credential_write(&root, "driver_bot_token", b"fake-sentinel".as_slice()).is_err());
+    symlink(&marker, root.join("credential/notify_bot_token")).unwrap();
+    assert!(credential_write(&root, "notify_bot_token", b"fake-sentinel".as_slice()).is_err());
     assert_eq!(fs::read(&marker).unwrap(), b"unchanged");
     let release = root
         .join(".ADK/ReLeAsE")
@@ -66,6 +66,6 @@ fn stdin_boundary_rejects_release_aliases_and_link_targets_without_writes() {
     for directory in [&release, &release.join("credential")] {
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    assert!(credential_write(&release, "driver_bot_token", b"fake-sentinel".as_slice()).is_err());
-    assert!(!release.join("credential/driver_bot_token").exists());
+    assert!(credential_write(&release, "notify_bot_token", b"fake-sentinel".as_slice()).is_err());
+    assert!(!release.join("credential/notify_bot_token").exists());
 }

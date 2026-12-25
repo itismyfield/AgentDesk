@@ -10,10 +10,9 @@ use crate::services::cswap::{ClaudeAccountsResponse, ClaudeAccountsStatus, Cswap
 use crate::services::provider_auth_profile::ProviderAuthOverlay;
 
 const MAX_AGE_SECONDS: i64 = 15 * 60;
-/// The status line re-renders every few seconds, so the record a live summary reads was usually
-/// written just after the turn ended; a replay long after the turn still gets no model.
 const STATUSLINE_SETTLE: chrono::Duration = chrono::Duration::seconds(60);
 
+pub mod antigravity;
 mod statusline;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -21,20 +20,19 @@ pub struct Quota {
     five_hour: Option<Window>,
     seven_day: Option<Window>,
     fable_seven_day: Option<Window>,
-    /// When the windows were last checked as current; remaining time is counted from it.
+    codex_blocked_until: Option<DateTime<Utc>>,
     as_of: DateTime<Utc>,
 }
 
-// Native starts follow launch selection; Legacy intake timestamps precede it.
 #[derive(Clone, Copy)]
 pub enum Selected {
     Before(DateTime<Utc>),
-    Within(DateTime<Utc>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Window {
     percent: u8,
+    exhausted: bool,
     reset: DateTime<Utc>,
 }
 
@@ -42,6 +40,7 @@ impl Window {
     fn new(percent: f64, reset: DateTime<Utc>, now: DateTime<Utc>) -> Option<Self> {
         (percent.is_finite() && (0.0..=100.0).contains(&percent) && reset > now).then_some(Self {
             percent: percent.round() as u8,
+            exhausted: percent == 100.0,
             reset,
         })
     }
@@ -57,12 +56,10 @@ impl Quota {
         .into_iter()
         .filter_map(|(label, window, format)| Some((label, window?, format)))
         .collect::<Vec<_>>();
-        // KST is a whole-hour offset, so equal UTC minutes are equal KST minutes.
         let minute = |window: &Window| window.reset.timestamp().div_euclid(60);
         for (index, (label, window, format)) in windows.iter().enumerate() {
             line.push_str(if index == 0 { "\n-# " } else { " · " });
             line.push_str(&format!("{label} {}%", window.percent));
-            // Neighbours resetting in the same minute share one reset after the last of them.
             if windows
                 .get(index + 1)
                 .is_some_and(|(_, next, _)| minute(next) == minute(window))
@@ -85,8 +82,12 @@ impl Quota {
         self.seven_day = self.seven_day.filter(|window| window.reset > now);
         self.fable_seven_day = self.fable_seven_day.filter(|window| window.reset > now);
         self.as_of = now;
-        (self.five_hour.is_some() || self.seven_day.is_some() || self.fable_seven_day.is_some())
-            .then_some(self)
+        self.codex_blocked_until = self.codex_blocked_until.filter(|reset| *reset > now);
+        (self.five_hour.is_some()
+            || self.seven_day.is_some()
+            || self.fable_seven_day.is_some()
+            || self.codex_blocked_until.is_some())
+        .then_some(self)
     }
 }
 
@@ -140,6 +141,7 @@ fn claude(response: &ClaudeAccountsResponse, now: DateTime<Utc>) -> Option<Quota
             .extra
             .get("scoped")
             .and_then(|scoped| fable_scoped(scoped, now)),
+        codex_blocked_until: None,
         as_of: now,
     }
     .current(now)
@@ -161,27 +163,40 @@ fn fable_scoped(scoped: &Value, now: DateTime<Utc>) -> Option<Window> {
     )
 }
 
+fn bucket_window(buckets: &[Value], name: &str, now: DateTime<Utc>) -> Option<Window> {
+    let mut matching = buckets.iter().filter(|bucket| bucket["name"] == name);
+    let bucket = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    let limit = bucket.get("limit")?.as_f64()?;
+    let used = bucket.get("used")?.as_f64()?;
+    if !limit.is_finite() || limit <= 0.0 {
+        return None;
+    }
+    let reset = DateTime::from_timestamp(bucket.get("reset")?.as_i64()?, 0)?;
+    Window::new(used / limit * 100.0, reset, now)
+}
+
 fn buckets(data: &str, now: DateTime<Utc>, claude: bool) -> Option<Quota> {
     let value: Value = serde_json::from_str(data).ok()?;
     let buckets = value.get("buckets")?.as_array()?;
-    let window = |name: &str| {
-        let mut matching = buckets.iter().filter(|bucket| bucket["name"] == name);
-        let bucket = matching.next()?;
-        if matching.next().is_some() {
-            return None;
-        }
-        let limit = bucket.get("limit")?.as_f64()?;
-        let used = bucket.get("used")?.as_f64()?;
-        if !limit.is_finite() || limit <= 0.0 {
-            return None;
-        }
-        let reset = DateTime::from_timestamp(bucket.get("reset")?.as_i64()?, 0)?;
-        Window::new(used / limit * 100.0, reset, now)
-    };
+    let window = |name: &str| bucket_window(buckets, name, now);
+    let (five_hour, seven_day) = (window("5h"), window("7d"));
+    let codex_blocked_until = (!claude)
+        .then(|| {
+            [five_hour, window("1d"), seven_day]
+                .into_iter()
+                .flatten()
+                .filter_map(|window| window.exhausted.then_some(window.reset))
+                .max()
+        })
+        .flatten();
     Quota {
-        five_hour: window("5h"),
-        seven_day: window("7d"),
+        five_hour,
+        seven_day,
         fable_seven_day: if claude { window("7d Fable") } else { None },
+        codex_blocked_until,
         as_of: now,
     }
     .current(now)
@@ -191,6 +206,7 @@ fn buckets(data: &str, now: DateTime<Utc>, claude: bool) -> Option<Quota> {
 struct Cache {
     quotas: BTreeMap<(String, String), (DateTime<Utc>, Quota)>,
     profiles: BTreeMap<(String, u64), Selection>,
+    antigravity: Option<antigravity::Sample>,
 }
 
 struct Selection {
@@ -201,7 +217,11 @@ struct Selection {
 
 static CACHE: LazyLock<RwLock<Cache>> = LazyLock::new(RwLock::default);
 
-pub(crate) fn record_launch(
+pub fn profile_quota_provider(provider: &str) -> Option<&str> {
+    matches!(provider, "codex" | "claude").then_some(provider)
+}
+
+pub fn record_launch(
     channel: Option<u64>,
     overlay: ProviderAuthOverlay,
 ) -> Result<ProviderAuthOverlay, String> {
@@ -213,10 +233,11 @@ pub(crate) fn record_launch(
         .filter(|response| claude(response, now).is_some())
         .and_then(|response| response.active_account_number);
     if let Some(channel) = channel
+        && let Some(provider) = profile_quota_provider(overlay.provider.as_str())
         && let Ok(mut cache) = CACHE.write()
     {
         cache.profiles.insert(
-            (overlay.provider.as_str().to_string(), channel),
+            (provider.to_string(), channel),
             Selection {
                 at: now,
                 profile: overlay.profile_id.clone(),
@@ -228,15 +249,22 @@ pub(crate) fn record_launch(
 }
 
 pub fn publish(provider: &str, profile: &str, data: &str, fetched_at: i64) {
-    if provider != "codex" && provider != "claude" {
+    let Some(provider) = profile_quota_provider(provider) else {
         return;
-    }
+    };
     let Some(fetched) = DateTime::from_timestamp(fetched_at, 0) else {
         return;
     };
     let quota = buckets(data, fetched, provider == "claude");
     if let Ok(mut cache) = CACHE.write() {
         let key = (provider.to_string(), profile.to_string());
+        if cache
+            .quotas
+            .get(&key)
+            .is_some_and(|(held, _)| *held > fetched)
+        {
+            return;
+        }
         if let Some(quota) = quota {
             cache.quotas.insert(key, (fetched, quota));
         } else {
@@ -246,10 +274,9 @@ pub fn publish(provider: &str, profile: &str, data: &str, fetched_at: i64) {
 }
 
 impl Selection {
-    fn allows(&self, selection: Selected, now: DateTime<Utc>) -> bool {
+    fn allows(&self, selection: Selected) -> bool {
         match selection {
             Selected::Before(started) => self.at <= started,
-            Selected::Within(started) => (started..=now).contains(&self.at),
         }
     }
 }
@@ -265,6 +292,40 @@ fn profile_quota(
     fresh(*fetched, now).then_some(*quota)?.current(now)
 }
 
+pub(crate) fn verified_codex_quota(profile: &str) -> Option<Quota> {
+    let cache = CACHE.try_read().ok()?;
+    profile_quota(&cache, "codex", profile, Utc::now())
+}
+
+pub fn codex_exhausted_reset(
+    profile: &str,
+    observed: DateTime<Utc>,
+    is_subscription: impl FnOnce(&str) -> bool,
+) -> Option<DateTime<Utc>> {
+    if !is_subscription(profile) {
+        return None;
+    }
+    let cache = CACHE.try_read().ok()?;
+    codex_cache_reset(&cache, profile, observed, Utc::now())
+}
+
+fn codex_cache_reset(
+    cache: &Cache,
+    profile: &str,
+    observed: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let (fetched, _) = cache
+        .quotas
+        .get(&("codex".to_owned(), profile.to_owned()))?;
+    if profile == "default" || !(fresh(*fetched, observed) || fresh(observed, *fetched)) {
+        return None;
+    }
+    profile_quota(cache, "codex", profile, now)?
+        .codex_blocked_until
+        .filter(|reset| *reset > observed)
+}
+
 fn cached_codex(
     cache: &RwLock<Cache>,
     channel: u64,
@@ -273,7 +334,7 @@ fn cached_codex(
 ) -> Option<Quota> {
     let cache = cache.try_read().ok()?;
     let selected = cache.profiles.get(&("codex".to_string(), channel))?;
-    if !selected.allows(selection, now) {
+    if !selected.allows(selection) {
         return None;
     }
     profile_quota(&cache, "codex", &selected.profile, now)
@@ -287,7 +348,6 @@ fn cached_claude(
     session: Option<Quota>,
     now: DateTime<Utc>,
 ) -> Option<Quota> {
-    // The binding names the wrapper, and its auth marker must name this native session.
     let profile =
         crate::services::tmux_common::claude_session_auth(logical_session, session_id).ok()??;
     let cache = CACHE.try_read().ok()?;
@@ -301,7 +361,7 @@ fn cached_claude(
         .get(&("claude".to_string(), channel))
         .filter(|selected| {
             selected.profile == profile
-                && selection.is_some_and(|selection| selected.allows(selection, now))
+                && selection.is_some_and(|selection| selected.allows(selection))
         })
         .and_then(|selected| selected.default_claude_account);
     drop(cache);
@@ -313,8 +373,6 @@ fn cached_claude(
         .or(witnessed)
 }
 
-/// The default home's usage counts only when the session's own 7d window resets with it, since
-/// that window is per account and a switched account would show another reset.
 fn same_account(session: Option<Quota>, account: &Quota) -> bool {
     session
         .and_then(|session| session.seven_day)
@@ -421,9 +479,3 @@ pub fn legacy_started(raw: &str) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 #[path = "quota_tests.rs"]
 pub(crate) mod tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn with_locked_quota_cache<T>(run: impl FnOnce() -> T) -> T {
-    let _guard = CACHE.write().unwrap();
-    run()
-}

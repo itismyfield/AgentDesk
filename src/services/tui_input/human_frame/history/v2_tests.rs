@@ -8,16 +8,16 @@ impl Snapshot {
     }
 }
 
-fn key(id: u64, source: &Path, pre: bool) -> Value {
+pub(super) fn key(id: u64, source: &Path, pre: bool) -> Value {
     json!({"identity":{"primary":id,"queued_generation":5,"sources":[{"message_id":id,"queued_generation":5}]},
         "attempt":{"nonce":format!("nonce{id}"),"provider":"codex", "target":{"host":"tmux","owner":"history-pane","root":"/tmp","execution_nonce":"spawn"},
             "source":if pre { json!({"kind":"pre_source","expected_session_id":"native","expected_transcript":source,"binding_watermark":"watermark"}) }
             else { json!({"kind":"existing","session_id":"native","transcript":source,"file":file_id(&std::fs::metadata(source).unwrap()),"offset":0}) }}})
 }
-fn input(key: &Value, frame: &str) -> Value {
+pub(super) fn input(key: &Value, frame: &str) -> Value {
     json!({"identity":key["identity"],"attempt":key["attempt"],"original":{"author_id":7},"payload":{"frame":frame}})
 }
-fn source(key: &Value, path: &Path) -> Source {
+pub(super) fn source(key: &Value, path: &Path) -> Source {
     Source {
         target: key["attempt"]["target"].clone(),
         provider: "codex".into(),
@@ -85,15 +85,6 @@ fn history_v2_planned_binds_once_without_changing_the_full_attempt_key() {
     assert_eq!(
         history.json().unwrap()["planned"].as_array().unwrap().len(),
         1
-    );
-    let mut scope_entries = 0;
-    with_attempt(&history, "history-test", &a, || {
-        scope_entries += 1;
-    })
-    .unwrap();
-    assert_eq!(
-        scope_entries, 1,
-        "planned custody enters bookkeeping scope before Source exists; scope is not an effect permit"
     );
     assert!(history.source("history-test", &a).is_err());
     std::fs::write(&path, "native source\n").unwrap();
@@ -230,9 +221,12 @@ fn history_v2_five_thousand_registrations_return_slots_and_keep_old_recognition(
             file.flush().unwrap();
             let nonce = k["attempt"]["nonce"].as_str().unwrap();
             assert_eq!(
-                with_attempt(&history, "history-test", &k, || {
-                    crate::services::codex_tui::busy_inject::submitted(&path, offset, nonce)
-                })
+                with_channel_attempt(
+                    "history-test",
+                    &history.scope_ticket("history-test", &k),
+                    &frame,
+                    || { crate::services::codex_tui::busy_inject::submitted(&path, offset, nonce) }
+                )
                 .unwrap(),
                 Some(Some("turn".into()))
             );
@@ -281,26 +275,41 @@ fn history_v2_scope_validates_the_prepared_frame_and_is_removed_after_unwind() {
     let frame = "exact prepared body";
     history.prepare("history-test", &input(&a, frame)).unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        with_attempt(&history, "history-test", &a, || {
-            assert!(
-                super::super::register(("codex", "history-pane", "nonce700", "7"), &path, 0, frame)
+        with_channel_attempt(
+            "history-test",
+            &history.scope_ticket("history-test", &a),
+            frame,
+            || {
+                assert!(
+                    super::super::register(
+                        ("codex", "history-pane", "nonce700", "7"),
+                        &path,
+                        0,
+                        frame
+                    )
                     .is_ok()
-            );
-            assert!(
-                super::super::register(("codex", "history-pane", "other", "7"), &path, 0, frame)
+                );
+                assert!(
+                    super::super::register(
+                        ("codex", "history-pane", "other", "7"),
+                        &path,
+                        0,
+                        frame
+                    )
                     .is_err()
-            );
-            assert!(
-                super::super::register(
-                    ("codex", "history-pane", "nonce700", "7"),
-                    &path,
-                    0,
-                    "other body"
-                )
-                .is_err()
-            );
-            panic!("scope unwind");
-        })
+                );
+                assert!(
+                    super::super::register(
+                        ("codex", "history-pane", "nonce700", "7"),
+                        &path,
+                        0,
+                        "other body"
+                    )
+                    .is_err()
+                );
+                panic!("scope unwind");
+            },
+        )
     }));
     assert!(result.is_err());
     assert!(!scoped());
@@ -354,7 +363,10 @@ fn history_v2_actual_writer_golden_is_read_only_for_the_approved_rollback_reader
         serde_json::from_slice::<Store>(&before).is_err(),
         "old V1 reader rejects real writer V2"
     );
-    let rollback_reader::HistoryRead::ReadOnlyV2(old) = rollback_reader::inspect(&before).unwrap()
+    assert!(rollback_reader::inspect(&before).is_err());
+    let logical = history.json().unwrap();
+    let rollback_reader::HistoryRead::ReadOnlyV2(old) =
+        rollback_reader::inspect(&serde_json::to_vec(&logical).unwrap()).unwrap()
     else {
         panic!("read-only V2")
     };
@@ -371,7 +383,7 @@ fn history_v2_actual_writer_golden_is_read_only_for_the_approved_rollback_reader
         panic!("V1 compatibility")
     };
     assert!(old.entries.is_empty());
-    let mut golden = serde_json::from_slice::<Value>(&before).unwrap();
+    let mut golden = logical;
     normalize(&mut golden);
     let fixture = Path::new(crate::runtime_layout::REPO_ROOT)
         .join("tests/fixtures/input_owner/history-v2.json");
@@ -414,14 +426,17 @@ fn history_v2_passive_encoding_tracks_late_binding_receipts_and_settlement() {
         ),
         Some(true)
     );
-    with_attempt(&history, "history-test", &a, || {
-        assert_eq!(super::super::receipt_row("nonce950", &path).as_deref(),Some("late-row"));
-        assert!(matches!(super::super::observed_attempt("codex", "history-pane", &[frame.into()], Some("late-row")), ObservedAttempt::Known(id) if id=="nonce950"));
-    }).unwrap();
+    assert_eq!(
+        super::super::receipt_row("nonce950", &path).as_deref(),
+        Some("late-row")
+    );
+    assert!(
+        matches!(super::super::observed_attempt("codex", "history-pane", &[frame.into()], Some("late-row")), ObservedAttempt::Known(id) if id=="nonce950")
+    );
     history
         .project(&projection(None, &[], std::slice::from_ref(&a)))
         .unwrap();
-    let disk: Value = serde_json::from_slice(&std::fs::read(&history.path).unwrap()).unwrap();
+    let disk = Registry::at(history.path.clone()).json().unwrap();
     assert_eq!(
         disk,
         history.json().unwrap(),
@@ -464,6 +479,7 @@ fn v3_fixture(path: &Path) -> Snapshot {
         let text = super::super::super::idle("ann", "7", &format!("synthetic prompt {id}"));
         let frame = Frame::new("ann", &text);
         let source = source(&key, path);
+        let key = Key::from(key);
         let mut entry = frame.bind(&key, &source);
         entry.events.push(Event {
             key: format!("event-{id}"),
@@ -559,8 +575,23 @@ fn history_v2_snapshot_decode_peak_is_capped_and_reads_the_same_snapshot() {
             snapshot.planned.len(),
             snapshot.passive.len(),
         );
+        let mut key_nodes = std::collections::BTreeMap::new();
+        for registration in collision::candidates(&snapshot).filter_map(|candidate| candidate.0) {
+            let key = &registration.key;
+            let kind = match key.expected() {
+                Some(Expected::Existing { .. }) => "existing",
+                Some(Expected::PreSource { .. }) => "pre_source",
+                None => "unknown",
+            };
+            let (before, after) = key.json_node_counts();
+            let totals = key_nodes.entry(kind).or_insert([0usize; 4]);
+            totals[0] += 1;
+            totals[1] += usize::from(after == 0);
+            totals[2] += before;
+            totals[3] += after;
+        }
         println!(
-            "DECODE_PEAK raw={} peak={peak} counts={counts:?}",
+            "DECODE_PEAK raw={} peak={peak} counts={counts:?} keys_total_typed_nodes_before_after={key_nodes:?}",
             raw.len()
         );
         assert_eq!(
@@ -648,7 +679,7 @@ const CAP_PERCENT: u64 = 800;
 fn history_v2_round_trip_holds_one_snapshot_and_keeps_the_file_format() {
     const CHILD: &str = "ADK_HISTORY_ROUND_TRIP_CHILD";
     let bump = |state: &mut Snapshot| {
-        state.live[0].entry.offset += 1;
+        state.live.item_mut(0).entry.offset += 1;
         Ok(())
     };
     if let Some(fixture) = std::env::var_os(CHILD) {
@@ -685,27 +716,14 @@ fn history_v2_round_trip_holds_one_snapshot_and_keeps_the_file_format() {
         "write peak {write} over {WRITE_CAP_PERCENT}% of {raw_len} raw bytes"
     );
     let written = std::fs::read_to_string(&fixture).unwrap();
-    let migration::Decoded::V2(read) = migration::decode(&written).unwrap() else {
-        panic!("V3 snapshot")
-    };
-    assert_eq!(read.live[0].entry.offset, 2);
-    let rows: Vec<String> = (read.passive.iter())
-        .map(|p| serde_json::to_string(p).unwrap())
-        .collect();
-    let format = format!(
-        "{{\"version\":{},\"live\":{},\"planned\":{},\"passive\":[{}]}}",
-        read.version,
-        serde_json::to_string(&read.live).unwrap(),
-        serde_json::to_string(&read.planned).unwrap(),
-        rows.join(",")
-    );
-    assert!(
-        format == written,
-        "the streamed file changed the byte format"
-    );
-    let rollback = super::super::compat::inspect(written.as_bytes()).unwrap();
+    assert!(written.starts_with(journal::PREFIX));
+    assert!(written.len() < raw.len() / 100);
+    let read = Registry::at(fixture).json().unwrap();
+    assert_eq!(read["version"], 3);
+    assert_eq!(read["live"][0]["offset"], 2);
+    let rollback = super::super::compat::inspect(&serde_json::to_vec(&read).unwrap()).unwrap();
     let super::super::compat::HistoryRead::ReadOnlyV2(rollback) = rollback else {
-        panic!("the rollback reader refused the streamed file")
+        panic!("the rollback reader refused the logical V3 export")
     };
     assert_eq!((rollback.live.len(), rollback.passive.len()), (80, 7840));
 }
@@ -727,39 +745,234 @@ fn history_v2_open_native_settlement_outlives_its_deleted_transcript() {
     f.history
         .prepare("history-test", &input(&later, "later frame"))
         .unwrap();
-    let disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let disk = Registry::at(path.clone()).json().unwrap();
     assert_eq!(disk["live"][0]["registration"]["key"], later, "{disk}");
     assert_eq!(
-        disk["passive"][0]["registration"]["key"], f.ticket.key,
+        disk["passive"][0]["registration"]["key"],
+        f.ticket.key.to_value(),
         "{disk}"
     );
     assert_eq!(native::boot_records(&path, "claude").unwrap().len(), 1);
 }
 
 #[test]
-fn history_v2_next_write_drops_evidence_of_a_deleted_transcript() {
+fn history_v2_next_write_preserves_evidence_of_a_deleted_transcript() {
     let _root = TestRuntimeRootGuard::new();
     let (dir, kept, history) = setup();
     let gone = dir.path().join("deleted.jsonl");
     std::fs::write(&gone, "").unwrap();
     let (a, b) = (key(700, &gone, false), key(701, &kept, false));
+    let (settled, abandoned) = (key(704, &gone, false), key(705, &gone, false));
     let (ia, ib) = (input(&a, "deleted frame"), input(&b, "kept frame"));
-    history.prepare("history-test", &ia).unwrap();
-    history.prepare("history-test", &ib).unwrap();
-    history.project(&projection(None, &[ia, ib], &[])).unwrap();
+    let settled_input = input(&settled, "settled frame");
+    let abandoned_input = input(&abandoned, "abandoned frame");
+    for submission in [&ia, &ib, &settled_input, &abandoned_input] {
+        history.prepare("history-test", submission).unwrap();
+    }
+    let mut view = projection(None, &[ia, ib], std::slice::from_ref(&settled));
+    view["refused_inputs"] = json!([{"input": abandoned_input}]);
+    history.project(&view).unwrap();
+    let read = || Registry::at(history.path.clone()).json().unwrap();
+    let passive_states = |snapshot: &Value| {
+        snapshot["passive"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["registration"]["key"]["attempt"]["nonce"].clone(),
+                    entry["state"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let retained = [
+        (json!("nonce700"), json!("retained")),
+        (json!("nonce701"), json!("retained")),
+        (json!("nonce704"), json!("settled")),
+        (json!("nonce705"), json!("abandoned")),
+    ];
+    assert_eq!(passive_states(&read()), retained);
+
     std::fs::remove_file(&gone).unwrap();
     let c = key(702, &kept, false);
     history
         .prepare("history-test", &input(&c, "next frame"))
         .unwrap();
-    let disk: Value =
-        serde_json::from_str(&std::fs::read_to_string(&history.path).unwrap()).unwrap();
-    let nonces: Vec<_> = (disk["passive"].as_array().unwrap().iter())
-        .map(|p| p["registration"]["key"]["attempt"]["nonce"].clone())
-        .collect();
-    assert_eq!(nonces, [json!("nonce701")], "{disk}");
+    let disk = read();
+    assert_eq!(passive_states(&disk), retained, "{disk}");
     assert_eq!(disk["live"][0]["registration"]["key"], c);
 }
 
 #[path = "v2/s4_tests.rs"]
 mod s4;
+
+#[test]
+fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::error::Error>> {
+    let root = TestRuntimeRootGuard::new();
+    let (stage, transcript, history) = setup();
+    let runtime = stage.path().join("runtime");
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(root.path().join("runtime"))?;
+    std::fs::create_dir(&runtime)?;
+    let raw = runtime.join("injected_frames.json");
+    let mut passive = Slots::default();
+    for id in 1..=6816 {
+        let planned = id % 4 == 0;
+        let mut k = key(id, &transcript, planned);
+        let provider = if id % 3 == 0 { "codex" } else { "claude" };
+        let session = format!("private-session-{}", id % 5);
+        k["attempt"]["provider"] = json!(provider);
+        k["attempt"]["target"]["owner"] = json!(session);
+        let mut src = source(&k, &transcript);
+        src.provider = provider.into();
+        let frame = Frame::new("private-author", &format!("private prompt {id}"));
+        let k = Key::from(k);
+        let mut entry = frame.bind(&k, &src);
+        if id % 2 == 1 {
+            entry.events.push(Event {
+                key: format!("event-{id}"),
+                row: Some(format!("row-{id}")),
+                kind: "receipt".into(),
+            });
+        }
+        if id % 3 == 0 {
+            let receipt = (id%2==1).then(||json!({"row":format!("row-{id}"),"start":1,"prompt_hash":"hash","turn":"private-turn"}));
+            entry.append = Some(serde_json::from_value(
+                json!({"frame_bytes":423,"separator":false,
+                "target_turn":"private-turn","message_id":id,"incarnation":{"nonce":"private-execution"},
+                "admission":"admitted","receipt":receipt,"decision":null}),
+            )?);
+        }
+        let registration = Registration {
+            namespace: "private-space".into(),
+            key: k,
+            frame,
+            source: (!planned).then_some(src),
+            native_settlement: None,
+        };
+        passive.push(
+            Passive {
+                entry: (!planned).then_some(entry),
+                registration: (id % 7 != 0 || planned).then_some(registration),
+                state: if id % 11 == 0 { "settled" } else { "retained" }.into(),
+                retired_at: None,
+            }
+            .into(),
+        );
+    }
+    let snapshot = Snapshot {
+        version: 2,
+        passive,
+        ..Default::default()
+    };
+    std::fs::write(&raw, snapshot.encode()?)?;
+    let import = std::process::Command::new("python3")
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .args(["-c","from tests.dev_instance_keeper_real import install_history_fixture; install_history_fixture()"])
+        .arg(root.path()).arg(stage.path()).output()?;
+    assert!(
+        import.status.success(),
+        "{}",
+        String::from_utf8_lossy(&import.stderr)
+    );
+    let alias: Value = serde_json::from_slice(&import.stdout)?;
+    let path = &history.path;
+    let shape = |file: &Path| -> Result<_, String> {
+        let store = reader::append_store(file)?.unwrap_or_default();
+        let count = reader::unscoped_store(file)?
+            .unwrap_or_default()
+            .entries
+            .len();
+        let appends = store.entries.iter().filter_map(|e| e.append.as_ref());
+        Ok((
+            count,
+            store.entries.len(),
+            appends.clone().count(),
+            appends.filter(|a| a.receipt_start().is_some()).count(),
+            store.entries.iter().map(|e| e.events.len()).sum::<usize>(),
+        ))
+    };
+    let notices = |file: &Path, session: &str| -> Result<_, String> {
+        reader::notice_rows(file, session)?.ok_or_else(|| "no notices".into())
+    };
+    eprintln!(
+        "source={:?} copy={:?} notices={}/{}",
+        shape(&raw)?,
+        shape(path)?,
+        notices(&raw, "private-session-0")?.len(),
+        notices(path, alias["sessions"][0].as_str().ok_or("session")?)?.len()
+    );
+    let expected = shape(&raw)?;
+    assert_eq!(expected, (6816, 6816, 1704, 1136, 3408));
+    assert_eq!(shape(path)?, expected);
+    for i in 0..5 {
+        let session = alias["sessions"][i].as_str().ok_or("session")?;
+        assert_ne!(session, format!("private-session-{i}"));
+        assert_eq!(
+            notices(path, session)?,
+            notices(&raw, &format!("private-session-{i}"))?
+        );
+    }
+    let bytes = std::fs::read_to_string(path)?;
+    assert!(!bytes.contains("private-") && !bytes.contains(&*transcript.to_string_lossy()));
+    let copy: Snapshot = serde_json::from_str(&bytes)?;
+    assert_eq!(copy.passive.len(), 6816);
+    for (original, p) in snapshot.passive.iter().zip(copy.passive.iter()) {
+        assert_eq!(p.state, original.state);
+        assert_eq!(p.registration.is_some(), original.registration.is_some());
+        assert_eq!(p.entry.is_some(), original.entry.is_some());
+        if let (Some(old), Some(e)) = (&original.entry, &p.entry) {
+            assert!(e.path.as_os_str().is_empty() && e.file == [0, 0]);
+            assert_eq!(old.provider, e.provider);
+            assert_eq!(
+                old.events.iter().map(|v| &v.kind).collect::<Vec<_>>(),
+                e.events.iter().map(|v| &v.kind).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                old.append.as_ref().map(|a| a.receipt_start().is_some()),
+                e.append.as_ref().map(|a| a.receipt_start().is_some())
+            );
+        }
+        if let Some(r) = &p.registration {
+            assert!(r.native_settlement.is_none());
+            assert_eq!(
+                r.source.is_some(),
+                original
+                    .registration
+                    .as_ref()
+                    .is_some_and(|r| r.source.is_some())
+            );
+            if let Some(source) = &r.source {
+                assert!(source.transcript.as_os_str().is_empty() && source.file == [0, 0]);
+                assert_eq!(r.key.to_value()["attempt"]["source"]["transcript"], "");
+                assert!(source.validate(&r.key).is_err());
+            }
+            if let Some(e) = &p.entry {
+                assert_eq!(r.key.nonce(), Some(e.id.as_str()));
+                assert_eq!(r.key.owner(), Some(e.session.as_str()));
+            }
+        }
+    }
+    for i in [0, 3, 6815] {
+        let class = |p: &Passive| {
+            p.entry
+                .as_ref()
+                .map(|e| e.class_hash.clone())
+                .or_else(|| p.registration.as_ref().map(|r| r.frame.class_hash.clone()))
+                .ok_or("missing frame")
+        };
+        let hash = class(&snapshot.passive[i])?;
+        assert_eq!(reader::known(&raw, std::slice::from_ref(&hash)), Some(true));
+        assert_eq!(reader::known(path, &[hash]), Some(true));
+    }
+    let e = copy.passive[2].entry.as_ref().ok_or("missing append")?;
+    assert!(append::projection(&e.provider, &e.session, &e.id).is_none());
+    assert_eq!(append::replay_start(&e.session, &e.path), None);
+    for provider in ["codex", "claude"] {
+        assert!(native::boot_records(path, provider)?.is_empty());
+    }
+    Ok(())
+}

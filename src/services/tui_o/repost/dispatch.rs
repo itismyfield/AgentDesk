@@ -158,6 +158,10 @@ pub struct Started {
     run: Run,
 }
 
+pub(crate) fn ids_for_key(key: &PieceKey) -> Option<RepostIds> {
+    RepostIds::for_piece(&marker(key))
+}
+
 fn withdrawn(permit: DispatchPermit, reason: &str) -> Started {
     let run = Run::Done(DispatchEnd::Withdrawn(reason.into()));
     Started {
@@ -175,7 +179,7 @@ pub async fn start<W: RepostWriter>(
     lease: W::Lease,
     transport: &impl BoundedTransport,
 ) -> Started {
-    let Some(ids) = RepostIds::for_piece(&marker(permit.key())) else {
+    let Some(ids) = ids_for_key(permit.key()) else {
         return withdrawn(permit, MARKER_CANNOT_TRAVEL);
     };
     if permit.deadline.saturating_duration_since(Instant::now()) < POST_TIMEOUT {
@@ -183,6 +187,7 @@ pub async fn start<W: RepostWriter>(
     }
     let channel = permit.key().unit().channel_id;
     let mut envelope = RepostEnvelope::additional(channel, permit.payload.clone(), ids);
+    envelope.body = permit.key().unit().kind == crate::services::tui_o::shadow::UnitKind::Body;
     envelope.output_origin = writer.output_origin(permit.key());
     envelope.reply_to = writer.reply_to(permit.key());
     let gate = writer.gate();
@@ -262,7 +267,7 @@ impl Started {
             DispatchEnd::Sent(report) => match &report.outcome {
                 WireOutcome::Created(_) => AttemptResult::Created,
                 WireOutcome::Refused(_) => AttemptResult::Rejected,
-                WireOutcome::Throttled | WireOutcome::Unsent(_) => AttemptResult::NotSent,
+                WireOutcome::Throttled(_) | WireOutcome::Unsent(_) => AttemptResult::NotSent,
                 WireOutcome::Withheld(_) | WireOutcome::Uncertain(_) | WireOutcome::TimedOut => {
                     AttemptResult::Uncertain
                 }
@@ -292,7 +297,7 @@ impl Started {
             let (outcome, message_id, warn) = match &report.outcome {
                 WireOutcome::Created(created) => ("created", Some(created.id), false),
                 WireOutcome::Refused(_) => ("refused", None, true),
-                WireOutcome::Throttled => ("throttled", None, true),
+                WireOutcome::Throttled(_) => ("throttled", None, true),
                 WireOutcome::Uncertain(_) => ("uncertain", None, false),
                 WireOutcome::Withheld(_) => ("withheld", None, false),
                 WireOutcome::Unsent(_) => ("unsent", None, false),

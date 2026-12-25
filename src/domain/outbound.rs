@@ -1,6 +1,3 @@
-//! Outbound delivery value contracts and transport port, free of Serenity types.
-//! Dedup reservation, nonce use and Serenity id conversion stay in the Discord adapter.
-
 pub mod alert_origin;
 pub mod ids;
 pub mod intent;

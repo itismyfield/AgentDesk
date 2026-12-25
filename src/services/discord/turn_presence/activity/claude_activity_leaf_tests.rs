@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::claude_tui::activity::{self as collector, Foreground};
-use axum::http::HeaderMap;
+use crate::services::session_host;
 
 impl Rig {
     fn raw(
@@ -11,29 +11,14 @@ impl Rig {
         child: bool,
         continuing: bool,
     ) {
-        let mut headers = HeaderMap::new();
-        let envelope = context::HookBindingEnvelope {
-            context: context::CapturedContext::Captured(ctx.clone().into()),
-            observed: context::ObservedHookProcess::default(),
-        };
-        headers.insert(
-            context::BINDING_HEADER,
-            envelope.encode().unwrap().parse().unwrap(),
-        );
-        headers.insert(
-            "x-agentdesk-relay-published-at",
-            Utc::now().to_rfc3339().parse().unwrap(),
-        );
         let mut payload = json!({"session_id":self.ctx.expected_native_session_id,"transcript_path":self.path,
             "tool_use_id":id,"tool_name":"Bash"});
         if child {
             payload["agent_id"] = json!("child-a");
         }
-        collector::note_hook(
-            true,
-            &headers,
-            "claude",
-            &hook_server::HookEventKind::from_path(kind),
+        collector::deliver_hook_with_context_for_tests(
+            ctx.clone(),
+            hook_server::HookEventKind::from_path(kind),
             &payload,
             continuing,
         );
@@ -43,7 +28,7 @@ impl Rig {
         self.ctx.created_at = Utc::now();
         context::PreparedIncarnation::create(self.ctx.clone()).unwrap();
         fs::write(
-            crate::services::tmux_common::session_temp_path(&self.session, "spawn_nonce"),
+            session_host::session_temp_path(&self.session, "spawn_nonce"),
             &self.ctx.execution_nonce,
         )
         .unwrap();
@@ -170,7 +155,7 @@ async fn absent_unreadable_and_replaced_sources_fail_closed_then_read_again() {
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let r = Rig::new();
     r.hook("PreToolUse").await;
-    let marker = crate::services::tmux_common::session_temp_path(&r.session, "spawn_nonce");
+    let marker = session_host::session_temp_path(&r.session, "spawn_nonce");
     fs::remove_file(&marker).unwrap();
     assert_eq!(
         collector::observe(&r.session).foreground,
@@ -255,6 +240,46 @@ async fn local_stop_continuation_is_not_an_idle_terminal() {
         collector::observe(&r.session).foreground,
         Foreground::Generating
     );
+}
+
+#[tokio::test]
+async fn local_command_cannot_settle_a_continued_turn() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let mut settled = Vec::new();
+    for (name, end) in [
+        (
+            "quiet stop summary",
+            json!({"type":"system","subtype":"stop_hook_summary","toolUseID":"stop",
+                "preventedContinuation":false,"hookErrors":[],"hookAdditionalContext":[],"stopReason":""}),
+        ),
+        (
+            "turn duration",
+            json!({"type":"system","subtype":"turn_duration"}),
+        ),
+    ] {
+        let r = Rig::new();
+        r.append(json!({"type":"result"}));
+        r.append(json!({"type":"user","uuid":"real","message":{"content":"work"}}));
+        r.append(end);
+        r.raw(&r.ctx, "Stop", "stop", false, true);
+        assert_eq!(
+            collector::observe(&r.session).foreground,
+            Foreground::Unknown,
+            "{name}"
+        );
+        r.append(json!({"type":"user","uuid":"cmd","message":{"content":"/letter"}}));
+        r.append(json!({"type":"system","subtype":"local_command","parentUuid":"cmd"}));
+        if collector::observe(&r.session).foreground == Foreground::Idle {
+            settled.push(name);
+        }
+        r.append(json!({"type":"system","subtype":"turn_duration"}));
+        assert_eq!(
+            collector::observe(&r.session).foreground,
+            Foreground::Idle,
+            "{name}: the continued turn's own end still settles it"
+        );
+    }
+    assert!(settled.is_empty(), "settled by /letter alone: {settled:?}");
 }
 
 struct Immediate(LivePorts);
@@ -347,7 +372,9 @@ async fn operator_release_retires_only_the_observed_open_transcript() {
 }
 #[tokio::test]
 async fn stale_six_hundred_second_presence_consumes_tools_and_closes_without_frame_changes() {
-    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _config =
+        crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
     let r = Rig::new();
     let mut rows: Vec<Value> = fs::read_to_string(&r.path)
         .unwrap()
@@ -362,8 +389,11 @@ async fn stale_six_hundred_second_presence_consumes_tools_and_closes_without_fra
         writeln!(transcript, "{row}").unwrap();
     }
     drop(transcript);
-    let static_frame = "✻ Working… (1s · esc to interrupt)\n";
-    let tmux = ScriptedTmux::new(static_frame);
+    let missing_tools = tempfile::tempdir().unwrap();
+    let _path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "PATH",
+        missing_tools.path(),
+    );
     let watch = Arc::new(Mutex::new(Watch::default()));
     let ports: Arc<dyn Ports> = Arc::new(Immediate(LivePorts {
         root: events::test_root(),
@@ -393,24 +423,13 @@ async fn stale_six_hundred_second_presence_consumes_tools_and_closes_without_fra
         "real production leaf consumes the accepted pair"
     );
     let snapshot = collector::observe(&r.session);
-    for width in [46, 18, 80, 46] {
-        tmux.show(&format!(
-            "{}\n❯\n{}\nmode\ncontext\nfooter\n",
-            "─".repeat(width),
-            "─".repeat(width)
-        ));
+    for _ in 0..4 {
         assert_eq!(collector::observe(&r.session), snapshot);
         assert_eq!(ask().activity, Activity::Busy);
     }
     r.append(json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-a","is_error":true}]}}));
     r.append(json!({"type":"system","subtype":"turn_duration"}));
-    tmux.show(static_frame);
     assert_eq!(ask().activity, Activity::Idle);
-    assert!(tmux.sends().is_empty());
-    assert!(
-        tmux.pane_calls(&r.session).is_empty(),
-        "activity/presence did not capture or send keys"
-    );
 }
 
 #[path = "claude_activity_p2_tests.rs"]

@@ -5,20 +5,23 @@ use std::time::{Duration, Instant, SystemTime};
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-use super::queued_head::{SnapshotMeta, parse_snapshot};
+use super::queued_head::SnapshotMeta;
 use super::source_generation::PendingQueueSourceGeneration;
 use super::{
     ChannelMailboxState, Intervention, InterventionMode, QueuePersistenceContext,
     SourceMessageQueuedGeneration, SourceMessageTextSegment,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::runtime_store;
-use crate::services::provider::ProviderKind;
 
+pub(super) mod queue_store;
 pub(super) mod queued_recovery;
 mod snapshot_io;
 #[cfg(unix)]
 pub use queued_recovery::v2_channels;
-pub use queued_recovery::{load_pending_queues_checked, queue_holds_source, v2_held_sources};
+pub use queued_recovery::{
+    boot_queue_channels, load_pending_queues_checked, persisted_holds_input,
+};
 
 const STALE_PENDING_QUEUE_TMP_AGE: Duration = Duration::from_secs(60);
 const RECOVERY_LOG_TARGET: &str = module_path!();
@@ -26,6 +29,8 @@ const RECOVERY_LOG_TARGET: &str = module_path!();
 /// Serializable form of a queued intervention for disk persistence.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PendingQueueItem {
+    #[serde(skip)]
+    pub(crate) entry: super::queued_head::QueueEntry,
     pub author_id: u64,
     #[serde(default)]
     pub author_is_bot: bool,
@@ -33,7 +38,7 @@ pub struct PendingQueueItem {
     /// Only true is persisted; absent metadata suppresses recovery notices.
     /// Fresh false stays in memory until the notice is claimed.
     #[serde(default, skip_serializing_if = "queue_notice_unclaimed")]
-    pub(crate) queue_notice_claimed: Option<bool>,
+    pub(super) queue_notice_claimed: Option<bool>,
     /// #4180: original wall-clock timestamp for `Intervention::created_at`,
     /// persisted as Unix milliseconds so restart restore can recreate the
     /// monotonic age instead of stamping the item as newly queued.
@@ -365,6 +370,7 @@ pub(super) fn pending_queue_item_from_intervention(
             queued_generation: owner.queued_generation,
             enqueued_at_epoch_us: owner.enqueued_at_epoch_us,
             preserve_on_cancel: owner.preserve_on_cancel,
+            verified_human: owner.verified_human,
             route: owner.route,
             origin: owner.origin,
             origin_id: owner.origin_id,
@@ -384,6 +390,7 @@ pub(super) fn pending_queue_item_from_intervention(
         Vec::new()
     };
     PendingQueueItem {
+        entry: Default::default(),
         author_id: intervention.author_id.get(),
         author_is_bot: intervention.author_is_bot,
         message_id: intervention.message_id.get(),
@@ -419,14 +426,9 @@ pub(super) fn pending_queue_item_from_intervention(
 /// Lets a metadata-free test write replace only a missing file or a legacy array.
 #[cfg(any(test, feature = "test-support"))]
 fn refuse_metadata_loss(path: &Path) -> Result<(), String> {
-    match fs::read_to_string(path) {
-        Ok(content) if !matches!(parse_snapshot(&content), Ok((_, None))) => {
-            Err(format!("refusing to overwrite {}", path.display()))
-        }
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("read {}: {error}", path.display()))
-        }
-        _ => Ok(()),
+    match super::queued_head::legacy(path)? {
+        (_, None) => Ok(()),
+        _ => Err(format!("refusing to overwrite {}", path.display())),
     }
 }
 
@@ -507,7 +509,7 @@ pub(super) fn persist_queue(
         persistence.dispatch_role_override,
     );
     save_channel_queue_locked(provider, token_hash, channel_id, queue, meta, role)?;
-    super::queued_head::record_write(state);
+    state.record_queue_write();
     Ok(())
 }
 
@@ -558,6 +560,47 @@ pub fn save_channel_pending_dispatch_marker(
         .token_hash(token_hash)
         .channel_id(channel_id.get());
     runtime_store::critical_publish(&path, &json, context)
+}
+
+pub(super) fn capture_clear_marker(
+    provider: &ProviderKind,
+    token: &str,
+    channel: ChannelId,
+) -> Result<Option<(PendingQueueItem, String)>, String> {
+    let path = pending_dispatch_marker_file_path(provider, token, channel)
+        .ok_or("dispatch marker root unavailable")?;
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let item: PendingQueueItem =
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    if item.channel_id.is_some_and(|owner| owner != channel.get()) {
+        return Err("dispatch marker belongs to another channel".into());
+    }
+    Ok(Some((item, blake3::hash(&bytes).to_hex().to_string())))
+}
+
+pub(super) fn clear_exact_marker(
+    provider: &ProviderKind,
+    token: &str,
+    channel: ChannelId,
+    expected: Option<&str>,
+) -> Result<(), String> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    match capture_clear_marker(provider, token, channel)? {
+        Some((_, current)) if current == expected => {
+            remove_channel_pending_dispatch_marker(provider, token, channel)?;
+        }
+        Some(_) => return Ok(()),
+        None => {}
+    }
+    let path = pending_dispatch_marker_file_path(provider, token, channel)
+        .ok_or("dispatch marker root unavailable")?;
+    crate::domain::file_sync::fsync_parent_dir(&path).map_err(|error| error.to_string())
 }
 
 pub(super) fn remove_channel_pending_dispatch_marker(
@@ -655,6 +698,7 @@ pub fn pending_queue_item_to_intervention(
             },
             enqueued_at_epoch_us: owner.enqueued_at_epoch_us.or(legacy_enqueued_us),
             preserve_on_cancel: owner.preserve_on_cancel,
+            verified_human: owner.verified_human,
             route: owner.route,
             origin: owner.origin,
             origin_id: owner.origin_id,
@@ -670,6 +714,7 @@ pub fn pending_queue_item_to_intervention(
                 queued_generation,
                 enqueued_at_epoch_us: legacy_enqueued_us,
                 preserve_on_cancel: false,
+                verified_human: false,
                 route: None,
                 origin: None,
                 origin_id: None,
@@ -952,11 +997,11 @@ mod tests {
         let _env_guard = EnvGuard;
 
         const SAVE_WALL_TIME_MS: u64 = 1_700_000_000_000;
-        let save_instant = Instant::now();
+        let created_at = Instant::now();
         let save_wall_time = SystemTime::UNIX_EPOCH + Duration::from_millis(SAVE_WALL_TIME_MS);
         let original_age = Duration::from_secs(240);
         let downtime = Duration::from_secs(7);
-        let created_at = save_instant.checked_sub(original_age).unwrap();
+        let save_instant = created_at + original_age;
         let item = pending_queue_item_from_intervention(
             &intervention(10, "same text", created_at),
             ChannelId::new(20),

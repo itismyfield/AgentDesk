@@ -2,7 +2,7 @@ use super::*;
 use crate::services::tui_o::shadow::tap::{ToolCardsConfig, TuiOConfig};
 
 fn reader(root: &Path) -> Arc<dyn Fn() -> bool + Send + Sync> {
-    ToolCardSwitch::for_root(root, 123, Arc::new(|| true))
+    ToolCardSwitch::Tool.for_root(root, 123, Arc::new(|| true))
 }
 
 #[test]
@@ -12,7 +12,7 @@ fn absent_config_and_missing_channel_override_default_on() {
     assert!(ToolCardsConfig::default().enabled);
     let root = tempfile::tempdir().unwrap();
     assert!(reader(root.path())());
-    assert_eq!(status(root.path(), 123), Ok(None));
+    assert_eq!(ToolCardSwitch::Tool.status(root.path(), 123), Ok(None));
     assert!(
         !root.path().join(DIR_NAME).exists(),
         "reading creates no files"
@@ -28,9 +28,9 @@ fn malformed_wrong_schema_and_oversized_preferences_fail_closed() {
     ] {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join(DIR_NAME)).unwrap();
-        fs::write(path(root.path(), 123), bytes).unwrap();
+        fs::write(path(root.path(), 123, ToolCardSwitch::Tool), bytes).unwrap();
         assert!(!reader(root.path())());
-        assert!(status(root.path(), 123).is_err());
+        assert!(ToolCardSwitch::Tool.status(root.path(), 123).is_err());
     }
 }
 
@@ -45,8 +45,10 @@ fn production_channel_reader_observes_live_config_without_reconstruction() {
         root.path(),
     );
     crate::config_live_reload::install(crate::config::Config::default());
-    set(root.path(), 123, true, 456).unwrap();
-    let live = ToolCardSwitch::for_channel(123);
+    ToolCardSwitch::Tool
+        .set(root.path(), 123, true, 456)
+        .unwrap();
+    let live = ToolCardSwitch::Tool.for_channel(123);
     assert!(live());
     let mut config = crate::config::Config::default();
     config.tui_o = Some(TuiOConfig::default());
@@ -62,7 +64,9 @@ fn production_channel_reader_observes_live_config_without_reconstruction() {
 fn roots_are_isolated_and_old_config_shape_accepts_the_new_key() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
-    set(first.path(), 123, false, 456).unwrap();
+    ToolCardSwitch::Tool
+        .set(first.path(), 123, false, 456)
+        .unwrap();
     assert!(!reader(first.path())());
     assert!(reader(second.path())());
     #[derive(Default, Deserialize)]

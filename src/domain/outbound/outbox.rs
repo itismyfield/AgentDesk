@@ -1,6 +1,8 @@
 pub(crate) mod identity;
 pub mod source;
 
+pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
 #[derive(Clone, Copy, Debug)]
 pub struct OutboxMessage<'a> {
     pub target: &'a str,

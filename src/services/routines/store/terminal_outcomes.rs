@@ -3,8 +3,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::{
-    CloseRun, NextDueAtUpdate, PAUSE_REASON_FAILURE, PAUSE_REASON_MANUAL,
-    PAUSE_REASON_MIGRATION_INVALID, RoutineStore,
+    CloseOutcome, CloseRun, NewRequest, PAUSE_REASON_FAILURE, PAUSE_REASON_MANUAL, RoutineStore,
 };
 
 impl RoutineStore {
@@ -22,12 +21,10 @@ impl RoutineStore {
                 run_status: "succeeded",
                 action: Some("complete"),
                 result_json,
-                error: None,
                 checkpoint,
                 last_result,
-                next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
-                pause_routine: false,
-                pause_reason: None,
+                next_due_at: next_due_at.map(Some),
+                ..Default::default()
             },
         )
         .await
@@ -47,12 +44,10 @@ impl RoutineStore {
                 run_status: "skipped",
                 action: Some("skip"),
                 result_json,
-                error: None,
                 checkpoint,
                 last_result,
-                next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
-                pause_routine: false,
-                pause_reason: None,
+                next_due_at: next_due_at.map(Some),
+                ..Default::default()
             },
         )
         .await
@@ -65,20 +60,30 @@ impl RoutineStore {
         checkpoint: Option<Value>,
         last_result: Option<&str>,
     ) -> Result<bool> {
+        self.pause_run(run_id, (result_json, checkpoint), last_result, None)
+            .await
+    }
+
+    pub(super) async fn pause_run(
+        &self,
+        run_id: &str,
+        (result_json, checkpoint): (Option<Value>, Option<Value>),
+        last_result: Option<&str>,
+        decision: Option<&NewRequest<'_>>,
+    ) -> Result<bool> {
         self.close_run(
             run_id,
             CloseRun {
                 run_status: "paused",
                 action: Some("pause"),
                 result_json,
-                error: None,
                 checkpoint,
                 last_result,
-                next_due_at: NextDueAtUpdate::Clear,
+                next_due_at: Some(None),
                 pause_routine: true,
-                // A script-requested pause is intentional — treat as manual so
-                // auto-resume does NOT restart it without operator intent.
                 pause_reason: Some(PAUSE_REASON_MANUAL),
+                decision,
+                ..Default::default()
             },
         )
         .await
@@ -95,123 +100,103 @@ impl RoutineStore {
             run_id,
             CloseRun {
                 run_status: "failed",
-                action: None,
                 result_json,
                 error: Some(error),
-                checkpoint: None,
                 last_result: Some(error),
-                next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
-                pause_routine: false,
-                pause_reason: None,
+                next_due_at: next_due_at.map(Some),
+                ..Default::default()
             },
         )
         .await
     }
 
-    /// Called by routine execution paths when a run has failed and the routine
-    /// should be paused with `pause_reason = 'failure'`. This is the primary
-    /// entry point for failure-induced pauses — use
-    /// `fail_run_and_pause_as_migration_invalid` only for migrated-launchd
-    /// structural-validation failures.
-    #[allow(dead_code)] // public API; callers exist outside the lib (e.g. binary, integration tests)
-    pub async fn fail_run_and_pause_routine(
+    pub(in crate::services::routines) fn validate_agent_input_checkpoint(
         &self,
-        run_id: &str,
-        error: &str,
-        result_json: Option<Value>,
-    ) -> Result<bool> {
-        self.close_run(
-            run_id,
-            CloseRun {
-                run_status: "failed",
-                action: None,
-                result_json,
-                error: Some(error),
-                checkpoint: None,
-                last_result: Some(error),
-                next_due_at: NextDueAtUpdate::Clear,
-                pause_routine: true,
-                pause_reason: Some(PAUSE_REASON_FAILURE),
-            },
-        )
-        .await
+        checkpoint: Option<&Value>,
+    ) -> Result<()> {
+        use crate::services::routines::action::checkpoint;
+        let checkpoint = checkpoint
+            .cloned()
+            .map(checkpoint::after_confirmed_delivery);
+        let evidence = serde_json::json!({"completion_evidence": "input_enqueued"});
+        let (settled, _) = checkpoint::settled_checkpoint(checkpoint, Some(&evidence));
+        if let Some(settled) = settled
+            && let Some(error) = super::checkpoint_size_error(&settled, self.max_checkpoint_bytes)?
+        {
+            anyhow::bail!(error);
+        }
+        Ok(())
     }
 
-    /// Like `fail_run_and_pause_routine` but records `migration_invalid` as the
-    /// pause cause. Used when a migrated-launchd run is blocked by structural
-    /// validation before execution even starts (missing script file, metadata
-    /// field must be array, required connector empty, unset env var, etc.).
-    /// These faults are operator-configuration issues, not runtime failures, so
-    /// auto-resume would just loop immediately; marking them separately lets
-    /// operators filter them and means auto-resume conservatively skips them.
-    pub async fn fail_run_and_pause_as_migration_invalid(
+    pub(in crate::services::routines) async fn complete_agent_input(
         &self,
         run_id: &str,
-        error: &str,
-        result_json: Option<Value>,
-    ) -> Result<bool> {
-        self.close_run(
-            run_id,
-            CloseRun {
-                run_status: "failed",
-                action: None,
-                result_json,
-                error: Some(error),
-                checkpoint: None,
-                last_result: Some(error),
-                next_due_at: NextDueAtUpdate::Clear,
-                pause_routine: true,
-                pause_reason: Some(PAUSE_REASON_MIGRATION_INVALID),
-            },
-        )
-        .await
-    }
-
-    pub async fn complete_agent_run(
-        &self,
-        run_id: &str,
-        result_json: Option<Value>,
+        result: Value,
         checkpoint: Option<Value>,
-        last_result: Option<&str>,
-        next_due_at: NextDueAtUpdate,
-    ) -> Result<bool> {
-        self.close_run(
+        next_due_at: Option<DateTime<Utc>>,
+    ) -> Result<CloseOutcome> {
+        self.close_run_guarded(
             run_id,
             CloseRun {
                 run_status: "succeeded",
                 action: Some("agent"),
-                result_json,
-                error: None,
-                checkpoint,
-                last_result,
-                next_due_at,
-                pause_routine: false,
-                pause_reason: None,
+                result_json: Some(result),
+                checkpoint: checkpoint
+                    .map(crate::services::routines::action::checkpoint::after_confirmed_delivery),
+                last_result: Some("input_enqueued"),
+                next_due_at: next_due_at.map(Some),
+                ..Default::default()
             },
+            Some(true),
+            false,
         )
         .await
     }
 
-    pub async fn fail_agent_run(
+    pub(in crate::services::routines) async fn expire_run_if_due(
+        &self,
+        run_id: &str,
+    ) -> Result<bool> {
+        Ok(self
+            .close_run_guarded(
+                run_id,
+                CloseRun {
+                    run_status: "skipped",
+                    action: Some("skip"),
+                    next_due_at: Some(None),
+                    pause_routine: true,
+                    ..Default::default()
+                },
+                Some(false),
+                true,
+            )
+            .await?
+            == CloseOutcome::Expired)
+    }
+
+    pub(in crate::services::routines) async fn fail_claimed_run(
         &self,
         run_id: &str,
         error: &str,
         result_json: Option<Value>,
-        next_due_at: Option<DateTime<Utc>>,
-    ) -> Result<bool> {
-        self.close_run(
+        pause: bool,
+        claimed_input: Option<bool>,
+    ) -> Result<CloseOutcome> {
+        self.close_run_guarded(
             run_id,
             CloseRun {
                 run_status: "failed",
-                action: Some("agent"),
+                action: claimed_input.map(|_| "agent"),
                 result_json,
                 error: Some(error),
-                checkpoint: None,
                 last_result: Some(error),
-                next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
-                pause_routine: false,
-                pause_reason: None,
+                next_due_at: pause.then_some(None),
+                pause_routine: pause,
+                pause_reason: pause.then_some(PAUSE_REASON_FAILURE),
+                ..Default::default()
             },
+            Some(claimed_input.unwrap_or(false)),
+            false,
         )
         .await
     }

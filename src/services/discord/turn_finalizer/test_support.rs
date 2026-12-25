@@ -15,28 +15,26 @@ where
 }
 
 #[cfg(unix)]
-pub fn manual_inbox() -> (
-    super::TurnFinalizer,
-    tokio::sync::mpsc::UnboundedReceiver<super::actor_state::FinalizeMsg>,
-) {
-    let (tx, inbox) = tokio::sync::mpsc::unbounded_channel();
-    let finalizer = super::TurnFinalizer {
-        tx,
-        guarded_finish_residues: Default::default(),
-        native_boot_held: Default::default(),
-    };
-    (finalizer, inbox)
+pub fn register_running_process(
+    token: &crate::services::provider::CancelToken,
+) -> crate::services::process::reaping::ReapingChild {
+    use crate::services::process::reaping::CommandReapExt;
+    let child = std::process::Command::new("/bin/cat")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn_reaping()
+        .unwrap();
+    token.store_child_pid(child.id());
+    child
 }
 
 #[cfg(unix)]
-pub fn missing_tmux_fixture(tmp: &tempfile::TempDir) -> crate::config::TestEnvVarGuard {
-    use std::os::unix::fs::PermissionsExt;
-    let binary = tmp.path().join("tmux");
-    std::fs::write(
-        &binary,
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.calls\"\necho 'no server running on test socket' >&2\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-    crate::config::TestEnvVarGuard::prepend_path_after_shared_test_env_lock(tmp.path())
+pub fn end_process(mut child: crate::services::process::reaping::ReapingChild) {
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+}
+
+#[cfg(unix)]
+pub fn register_ended_process(token: &crate::services::provider::CancelToken) {
+    end_process(register_running_process(token));
 }

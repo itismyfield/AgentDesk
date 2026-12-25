@@ -42,7 +42,6 @@ fn effective_model_display(
     provider: &ProviderKind,
     effective_model: &str,
     effective_source: &str,
-    _working_dir: Option<&str>,
 ) -> String {
     if effective_source == SOURCE_PROVIDER_DEFAULT
         && effective_model.eq_ignore_ascii_case("default")
@@ -100,13 +99,12 @@ pub(super) fn build_model_picker_summary_lines(
     pending_model: Option<&str>,
     override_model: Option<&str>,
     notice: Option<&str>,
-    working_dir: Option<&str>,
 ) -> [String; 3] {
     [
         format!("Provider : `{}`", provider.as_str()),
         format!(
             "Current Model : `{}`",
-            effective_model_display(provider, effective_model, effective_source, working_dir)
+            effective_model_display(provider, effective_model, effective_source)
         ),
         format!(
             "현재 작업 상태 : {}",
@@ -123,7 +121,6 @@ fn default_picker_option_description(
     provider: &ProviderKind,
     default_model: &str,
     default_source: &str,
-    _working_dir: Option<&str>,
 ) -> String {
     match default_source {
         SOURCE_PROVIDER_DEFAULT => match provider.default_model_behavior().runtime_model {
@@ -207,7 +204,6 @@ pub(super) fn build_model_picker_option_specs(
     override_model: Option<&str>,
     default_model: &str,
     default_source: &str,
-    working_dir: Option<&str>,
 ) -> Vec<ModelPickerOptionSpec> {
     let selected_explicit_model = match pending_model {
         Some(value) if is_default_picker_value(value) => None,
@@ -223,7 +219,7 @@ pub(super) fn build_model_picker_option_specs(
             .map(|entry| ModelPickerOptionSpec {
                 value: entry.value.to_string(),
                 label: truncate_picker_text(&entry.label),
-                description: truncate_picker_text(&entry.picker_description()),
+                description: truncate_picker_text(&entry.description),
                 selected: selected_explicit_model
                     .is_some_and(|active| active.eq_ignore_ascii_case(entry.value.as_ref())),
             }),
@@ -236,7 +232,6 @@ pub(super) fn build_model_picker_option_specs(
                 provider,
                 default_model,
                 default_source,
-                working_dir,
             )),
             selected: false,
         });
@@ -251,7 +246,6 @@ pub(super) fn build_model_picker_options(
     override_model: Option<&str>,
     default_model: &str,
     default_source: &str,
-    working_dir: Option<&str>,
 ) -> Vec<serenity::CreateSelectMenuOption> {
     build_model_picker_option_specs(
         provider,
@@ -259,7 +253,6 @@ pub(super) fn build_model_picker_options(
         override_model,
         default_model,
         default_source,
-        working_dir,
     )
     .iter()
     .map(|entry| {
@@ -279,7 +272,6 @@ mod tests {
             format!("claude-test-{index}"),
             format!("Claude test {index}"),
             "Test catalog entry".to_string(),
-            "Model picker invariant".to_string(),
         )
     }
 
@@ -295,5 +287,62 @@ mod tests {
                 .iter()
                 .any(|entry| entry.value.eq_ignore_ascii_case(selected))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_model_picker_shows_each_installed_model_description() {
+        let installed = [
+            ("gpt-6.3-astra", "Our most capable and intuitive model."),
+            (
+                "gpt-6.2-astra",
+                "Previous generation model for complex coding and professional work.",
+            ),
+            (
+                "gpt-6.2-sol",
+                "Fast, go-to model for coding and everyday work.",
+            ),
+            (
+                "gpt-6.1-terra",
+                "Efficient model that excels at visual understanding and computer use.",
+            ),
+            (
+                "gpt-6.1-sol",
+                "Previous generation model for coding and everyday work.",
+            ),
+            (
+                "gpt-6-astra",
+                "Previous generation model for complex coding and professional work.",
+            ),
+            ("gpt-6-sol", "Legacy model for coding and everyday work."),
+            ("gpt-6-luna", "Fast and affordable model for easier tasks."),
+            ("gpt-5.6-luna", "Legacy fast model for simpler tasks."),
+        ];
+        let home = tempfile::tempdir().unwrap();
+        let cache = home.path().join(".codex/models_cache.json");
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let models = installed.map(|(slug, description)| {
+            serde_json::json!({
+                "slug": slug,
+                "display_name": slug,
+                "visibility": "list",
+                "description": description,
+            })
+        });
+        std::fs::write(cache, serde_json::json!({"models": models}).to_string()).unwrap();
+        let _home = crate::config::TestEnvVarGuard::set_path("HOME", home.path());
+
+        let options = build_model_picker_option_specs(
+            &ProviderKind::Codex,
+            None,
+            None,
+            "default",
+            SOURCE_PROVIDER_DEFAULT,
+        );
+        let shown = options
+            .iter()
+            .map(|option| (option.value.as_str(), option.description.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(shown, installed);
     }
 }

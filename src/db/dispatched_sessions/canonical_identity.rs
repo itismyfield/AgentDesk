@@ -1,21 +1,56 @@
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 
-#[path = "key_promotion.rs"]
-pub mod key_promotion;
-use key_promotion::RegistrationWitness;
 #[path = "hook_update.rs"]
 mod hook_update;
+#[path = "key_promotion.rs"]
+pub mod key_promotion;
 #[cfg(all(test, unix))]
 #[path = "key_promotion_pg_tests.rs"]
 mod key_promotion_pg_tests;
-#[path = "retired_status_fence.rs"]
-pub(crate) mod retired_status_fence;
 
 use crate::db::dispatched_sessions::HookSessionUpsert;
 
+macro_rules! retired_inactive_row {
+    () => {
+        "((hosted_execution->>'state') IS NOT DISTINCT FROM 'retired'
+          AND status IS DISTINCT FROM 'turn_active')"
+    };
+}
+pub(crate) use retired_inactive_row;
+
+macro_rules! retired_revival_fence {
+    () => {
+        concat!(
+            "NOT (lower($2) = 'turn_active' AND ",
+            $crate::db::dispatched_session_canonical_identity::retired_inactive_row!(),
+            " AND ($16::TEXT IS NULL OR $16 IS NOT DISTINCT FROM active_turn_nonce))"
+        )
+    };
+}
+pub(super) use retired_revival_fence;
+
+macro_rules! ordinary_legacy_row {
+    () => {
+        "identity_kind IS NULL
+           AND discord_token_hash IS NULL
+           AND provider = $1
+           AND agentdesk_legacy_discord_locator_is_ordinary(session_key, $1, $3)"
+    };
+}
+pub(super) use ordinary_legacy_row;
+
+macro_rules! open_operational_row {
+    () => {
+        "(closed_at IS NULL
+               AND btrim(COALESCE(status, '')) <> ''
+               AND lower(status) NOT IN ('disconnected', 'aborted'))"
+    };
+}
+pub(super) use open_operational_row;
+
 const DISCORD_CHANNEL_KIND: &str = "discord_channel";
 const SCHEDULED_SNAPSHOT_KIND: &str = "scheduled_snapshot";
-pub const ADVISORY_LOCK_NAMESPACE: i32 = 4913;
+const ADVISORY_LOCK_NAMESPACE: i32 = 4913;
 
 /// Test seam: the advisory-lock namespace the identity fence takes.
 #[cfg(any(test, feature = "test-support"))]
@@ -101,82 +136,9 @@ impl HookSessionUpsertError {
 pub struct HookSessionUpsertOutcome {
     pub inserted: bool,
     pub session_key: String,
-    /// False when an existing row's update was skipped by its `WHERE` fence (no row change).
-    pub applied: bool,
-    /// True when an incoming dispatch failed the ordering check on the locked row.
-    pub stale_dispatch: bool,
 }
 
-/// Durable actor state observed before admitting a new mailbox actor.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HookSessionActorPin {
-    Missing,
-    Existing {
-        id: i64,
-        active_turn_nonce: Option<String>,
-        status: Option<String>,
-    },
-}
-
-impl HookSessionActorPin {
-    pub fn active_for_other_actor(&self, actor_nonce: Option<&str>) -> bool {
-        matches!(self, Self::Existing { active_turn_nonce, status, .. }
-            if status.as_deref().is_some_and(|status| status.eq_ignore_ascii_case("turn_active"))
-                && active_turn_nonce.as_deref().zip(actor_nonce)
-                    .is_none_or(|(owner, actor)| owner != actor || actor.trim().is_empty()))
-    }
-}
-
-pub async fn capture_hook_session_actor_pin_pg(
-    pool: &PgPool,
-    session_key: &str,
-) -> Result<HookSessionActorPin, HookSessionUpsertError> {
-    let mut tx = pool.begin().await.map_err(database_error)?;
-    let pin = match resolve_session_id_for_mutation_pg(&mut tx, session_key).await? {
-        Some(id) => {
-            let (active_turn_nonce, status) =
-                sqlx::query_as("SELECT active_turn_nonce, status FROM sessions WHERE id = $1")
-                    .bind(id)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-            HookSessionActorPin::Existing {
-                id,
-                active_turn_nonce,
-                status,
-            }
-        }
-        None => HookSessionActorPin::Missing,
-    };
-    tx.commit().await.map_err(database_error)?;
-    Ok(pin)
-}
-
-pub async fn upsert_hook_session_with_actor_pin_pg(
-    pool: &PgPool,
-    params: HookSessionUpsert<'_>,
-    pin: &HookSessionActorPin,
-) -> Result<HookSessionActorPin, HookSessionUpsertError> {
-    if params
-        .turn_start_nonce
-        .is_none_or(|nonce| nonce.trim().is_empty())
-    {
-        return Err(conflict(
-            SessionIdentityConflictKind::OwnershipMismatch,
-            "guarded hook session upsert requires a nonempty actor nonce",
-        ));
-    }
-    let active_turn_nonce = params.turn_start_nonce.map(str::to_owned);
-    let status = Some(params.status.to_owned());
-    let (_, id) = upsert_hook_session_pg(pool, params, None, Some(pin), None, None).await?;
-    Ok(HookSessionActorPin::Existing {
-        id,
-        active_turn_nonce,
-        status,
-    })
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sqlx::FromRow)]
 struct SessionEvidence {
     id: i64,
     session_key: String,
@@ -194,9 +156,7 @@ pub async fn upsert_hook_session_with_identity_pg(
     if identity.is_none() {
         return upsert_legacy_hook_session_pg(pool, params).await;
     }
-    upsert_hook_session_pg(pool, params, identity, None, None, None)
-        .await
-        .map(|(outcome, _)| outcome)
+    upsert_hook_session_pg(pool, params, identity, None).await
 }
 
 pub async fn upsert_hook_session_terminal_pg(
@@ -216,29 +176,30 @@ pub async fn upsert_hook_session_terminal_pg(
             "terminal hook requires an existing actor nonce and a terminal status",
         ));
     }
-    upsert_hook_session_pg(
-        pool,
-        params,
-        identity,
-        None,
-        Some(expected_turn_nonce),
-        None,
-    )
-    .await
-    .map(|(outcome, _)| outcome)
+    upsert_hook_session_pg(pool, params, identity, Some(expected_turn_nonce)).await
 }
 
 async fn upsert_hook_session_pg(
     pool: &PgPool,
     params: HookSessionUpsert<'_>,
     identity: Option<CanonicalSessionIdentity<'_>>,
-    actor_pin: Option<&HookSessionActorPin>,
     expected_terminal_nonce: Option<&str>,
-    registration: Option<&RegistrationWitness<'_>>,
-) -> Result<(HookSessionUpsertOutcome, i64), HookSessionUpsertError> {
+) -> Result<HookSessionUpsertOutcome, HookSessionUpsertError> {
+    let (tx, (outcome, _)) =
+        begin_hook_session_pg(pool, params, identity, expected_terminal_nonce).await?;
+    tx.commit().await.map_err(database_error)?;
+    Ok(outcome)
+}
+
+pub(crate) async fn begin_hook_session_pg<'a>(
+    pool: &'a PgPool,
+    params: HookSessionUpsert<'_>,
+    identity: Option<CanonicalSessionIdentity<'_>>,
+    expected_terminal_nonce: Option<&str>,
+) -> Result<(Transaction<'a, Postgres>, (HookSessionUpsertOutcome, i64)), HookSessionUpsertError> {
     let mut tx = pool.begin().await.map_err(database_error)?;
 
-    key_promotion::lock_locators(&mut tx, params.session_key, registration).await?;
+    acquire_locator_lock(&mut tx, params.session_key).await?;
     if let Some(identity) = identity {
         acquire_identity_lock(&mut tx, params.provider, identity).await?;
     }
@@ -260,27 +221,6 @@ async fn upsert_hook_session_pg(
 
     let is_alias = alias.is_some();
     let target = resolve_evidence(exact, alias, canonical, promotion)?;
-    if let Some(witness) = registration {
-        key_promotion::validate_registration(&mut tx, &params, identity, target.as_ref(), witness)
-            .await?;
-    }
-    let expected_actor = match (actor_pin, target.as_ref()) {
-        (None, _) | (Some(HookSessionActorPin::Missing), None) => None,
-        (
-            Some(HookSessionActorPin::Existing {
-                id,
-                active_turn_nonce,
-                status,
-            }),
-            Some(target),
-        ) if *id == target.id => Some((status.as_deref(), active_turn_nonce.as_deref())),
-        _ => {
-            return Err(conflict(
-                SessionIdentityConflictKind::OwnershipMismatch,
-                "hook session actor row changed after observation",
-            ));
-        }
-    };
     let outcome = match target {
         Some(target) => {
             validate_target_identity(&target, params.provider, params.channel_id, identity)?;
@@ -289,20 +229,10 @@ async fn upsert_hook_session_pg(
                 &target,
                 &params,
                 is_alias,
-                actor_pin.is_some(),
                 expected_terminal_nonce,
             )
             .await?;
-            hook_update::update_existing(
-                &mut tx,
-                target,
-                &params,
-                identity,
-                expected_actor,
-                alias_nonce,
-                registration,
-            )
-            .await?
+            hook_update::update_existing(&mut tx, target, &params, identity, alias_nonce).await?
         }
         None if expected_terminal_nonce.is_some() => {
             return Err(conflict(
@@ -313,8 +243,7 @@ async fn upsert_hook_session_pg(
         None => insert_target(&mut tx, &params, identity).await?,
     };
 
-    tx.commit().await.map_err(database_error)?;
-    Ok(outcome)
+    Ok((tx, outcome))
 }
 
 pub async fn resolve_session_key_pg(
@@ -341,9 +270,7 @@ pub async fn upsert_legacy_hook_session_pg(
     pool: &PgPool,
     params: HookSessionUpsert<'_>,
 ) -> Result<HookSessionUpsertOutcome, HookSessionUpsertError> {
-    upsert_hook_session_pg(pool, params, None, None, None, None)
-        .await
-        .map(|(outcome, _)| outcome)
+    upsert_hook_session_pg(pool, params, None, None).await
 }
 
 /// Resolve a runtime locator in compatibility order: exact current key, exact
@@ -423,13 +350,13 @@ pub(super) async fn read_resolved_row<'e>(
     provider: Option<&str>,
     identity: Option<CanonicalSessionIdentity<'_>>,
 ) -> Result<Option<(i64, String)>, HookSessionUpsertError> {
-    let rows = sqlx::query(
+    let rows = sqlx::query_as::<_, SessionEvidence>(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id
-         FROM sessions WHERE session_key = $1
+         FROM sessions WHERE $1::TEXT IS NOT NULL AND session_key = $1
          UNION ALL
          SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id
          FROM sessions
-         WHERE id = (SELECT session_id FROM session_key_aliases WHERE session_key = $1)
+         WHERE $1::TEXT IS NOT NULL AND id = (SELECT session_id FROM session_key_aliases WHERE session_key = $1)
          UNION ALL
          SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id
          FROM sessions
@@ -447,7 +374,7 @@ pub(super) async fn read_resolved_row<'e>(
     .map_err(database_error)?;
     let mut target = None;
     for row in rows {
-        target = resolve_evidence(target, Some(decode_evidence(row)?), None, None)?;
+        target = resolve_evidence(target, Some(row), None, None)?;
     }
     Ok(target.map(|target| (target.id, target.session_key)))
 }
@@ -519,13 +446,11 @@ async fn load_one_for_update(
     query: &'static str,
     session_key: &str,
 ) -> Result<Option<SessionEvidence>, HookSessionUpsertError> {
-    sqlx::query(query)
+    sqlx::query_as(query)
         .bind(session_key)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(database_error)?
-        .map(decode_evidence)
-        .transpose()
+        .map_err(database_error)
 }
 
 async fn load_canonical_for_update(
@@ -533,7 +458,7 @@ async fn load_canonical_for_update(
     provider: &str,
     identity: CanonicalSessionIdentity<'_>,
 ) -> Result<Option<SessionEvidence>, HookSessionUpsertError> {
-    let rows = sqlx::query(
+    let rows = sqlx::query_as::<_, SessionEvidence>(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id
          FROM sessions
          WHERE identity_kind = 'discord_channel'
@@ -555,7 +480,7 @@ async fn load_canonical_for_update(
             "canonical Discord identity is ambiguous",
         ));
     }
-    let owner = rows.into_iter().next().map(decode_evidence).transpose()?;
+    let owner = rows.into_iter().next();
     let candidate = load_unique_legacy_candidate(tx, provider, identity, true, true)
         .await
         .map_err(canonical_candidate_error)?;
@@ -585,16 +510,7 @@ async fn load_canonical_for_update(
         .fetch_one(&mut **tx)
         .await
         .map_err(database_error)?;
-        // A different host or, on the same host, a renamed tmux session is a distinct
-        // terminal; two spellings of one host:tmux pair are not.
-        let terminals = [owner.session_key.as_str(), candidate.session_key.as_str()].map(|key| {
-            crate::domain::session_identity::SessionIdentity::parse(key).map(|parsed| {
-                let host = parsed.host.to_ascii_lowercase();
-                (host.trim_end_matches(".local").to_owned(), parsed.tmux_name)
-            })
-        });
-        let moved = matches!(&terminals, [Some(old), Some(live)] if old != live);
-        if !disconnected || !moved {
+        if !disconnected || !moved_terminal(&owner.session_key, &candidate.session_key) {
             return Err(conflict(
                 SessionIdentityConflictKind::EvidenceDivergence,
                 "canonical and legacy rows lack a disconnected handoff to another terminal",
@@ -621,6 +537,16 @@ async fn load_canonical_for_update(
     Ok(Some(candidate))
 }
 
+pub(super) fn moved_terminal(old_key: &str, live_key: &str) -> bool {
+    let terminals = [old_key, live_key].map(|key| {
+        crate::domain::session_identity::SessionIdentity::parse(key).map(|parsed| {
+            let host = parsed.host.to_ascii_lowercase();
+            (host.trim_end_matches(".local").to_owned(), parsed.tmux_name)
+        })
+    });
+    matches!(&terminals, [Some(old), Some(live)] if old != live)
+}
+
 fn canonical_candidate_error(error: HookSessionUpsertError) -> HookSessionUpsertError {
     match error.conflict_kind() {
         Some(SessionIdentityConflictKind::AmbiguousLegacy) => conflict(
@@ -631,6 +557,13 @@ fn canonical_candidate_error(error: HookSessionUpsertError) -> HookSessionUpsert
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct LegacyCandidate {
+    #[sqlx(flatten)]
+    evidence: SessionEvidence,
+    operational: bool,
+}
+
 async fn load_unique_legacy_candidate(
     tx: &mut Transaction<'_, Postgres>,
     provider: &str,
@@ -638,23 +571,23 @@ async fn load_unique_legacy_candidate(
     operational_only: bool,
     lock_rows: bool,
 ) -> Result<Option<SessionEvidence>, HookSessionUpsertError> {
-    let mut query = sqlx::QueryBuilder::<Postgres>::new(
-        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id
+    let mut query = sqlx::QueryBuilder::<Postgres>::new(concat!(
+        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id,
+                (lower(COALESCE(status, '')) NOT IN ('disconnected', 'aborted')
+                 OR raw_provider_session_id IS NOT NULL
+                 OR claude_session_id IS NOT NULL) AS operational
          FROM sessions
-         WHERE identity_kind IS NULL
-           AND discord_token_hash IS NULL
-           AND provider = $1
-           AND channel_id = $2
-           AND agentdesk_legacy_discord_locator_is_ordinary(session_key, $1, $3)
-           AND (NOT $4 OR (closed_at IS NULL
-               AND btrim(COALESCE(status, '')) <> ''
-               AND lower(status) NOT IN ('disconnected', 'aborted')))",
-    );
+         WHERE channel_id = $2 AND ",
+        ordinary_legacy_row!(),
+        " AND (NOT $4 OR ",
+        open_operational_row!(),
+        ")",
+    ));
     if lock_rows {
         query.push(" FOR UPDATE");
     }
-    let rows = query
-        .build()
+    let mut rows = query
+        .build_query_as::<LegacyCandidate>()
         .bind(provider)
         .bind(identity.channel_id)
         .bind(identity.discord_token_hash)
@@ -663,67 +596,24 @@ async fn load_unique_legacy_candidate(
         .await
         .map_err(database_error)?;
 
-    match rows.len() {
-        0 => Ok(None),
-        1 => rows.into_iter().next().map(decode_evidence).transpose(),
-        _ if operational_only => Err(conflict(
-            SessionIdentityConflictKind::AmbiguousLegacy,
-            "multiple operational session rows claim the canonical Discord identity",
-        )),
-        _ => {
-            // Host-qualified legacy locators can leave one live row beside one
-            // or more disconnected shells after a gateway moves machines. A
-            // unique operational row is safe to promote; multiple operational
-            // rows (or only disconnected rows) remain deliberately fail-closed.
-            let operational_ids: Vec<i64> = sqlx::query_scalar(
-                "SELECT id
-                 FROM sessions
-                 WHERE identity_kind IS NULL
-                   AND discord_token_hash IS NULL
-                   AND provider = $1
-                   AND channel_id = $2
-                   AND agentdesk_legacy_discord_locator_is_ordinary(session_key, $1, $3)
-                   AND (
-                       lower(COALESCE(status, '')) NOT IN ('disconnected', 'aborted')
-                       OR active_dispatch_id IS NOT NULL
-                       OR raw_provider_session_id IS NOT NULL
-                       OR claude_session_id IS NOT NULL
-                   )
-                 FOR UPDATE",
-            )
-            .bind(provider)
-            .bind(identity.channel_id)
-            .bind(identity.discord_token_hash)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(database_error)?;
-            if operational_ids.len() == 1 {
-                let survivor_id = operational_ids[0];
-                for row in rows {
-                    let evidence = decode_evidence(row)?;
-                    if evidence.id == survivor_id {
-                        return Ok(Some(evidence));
-                    }
-                }
-                return Err(database_error(sqlx::Error::RowNotFound));
-            }
-            Err(conflict(
-                SessionIdentityConflictKind::AmbiguousLegacy,
-                "multiple legacy session rows claim the canonical Discord identity",
-            ))
+    if rows.len() <= 1 {
+        return Ok(rows.pop().map(|row| row.evidence));
+    }
+    if !operational_only {
+        rows.retain(|row| row.operational);
+        if rows.len() == 1 {
+            return Ok(rows.pop().map(|row| row.evidence));
         }
     }
-}
-
-fn decode_evidence(row: sqlx::postgres::PgRow) -> Result<SessionEvidence, HookSessionUpsertError> {
-    Ok(SessionEvidence {
-        id: row.try_get("id").map_err(database_error)?,
-        session_key: row.try_get("session_key").map_err(database_error)?,
-        provider: row.try_get("provider").map_err(database_error)?,
-        identity_kind: row.try_get("identity_kind").map_err(database_error)?,
-        discord_token_hash: row.try_get("discord_token_hash").map_err(database_error)?,
-        channel_id: row.try_get("channel_id").map_err(database_error)?,
-    })
+    let message = if operational_only {
+        "multiple operational session rows claim the canonical Discord identity"
+    } else {
+        "multiple legacy session rows claim the canonical Discord identity"
+    };
+    Err(conflict(
+        SessionIdentityConflictKind::AmbiguousLegacy,
+        message,
+    ))
 }
 
 fn resolve_evidence(
@@ -876,16 +766,16 @@ async fn insert_target(
     let inserted = sqlx::query_scalar::<_, i64>(
         "INSERT INTO sessions (
             session_key, instance_id, agent_id, provider, status, session_info,
-            model, tokens, tokens_updated_at, cwd, active_dispatch_id,
+            model, tokens, tokens_updated_at, cwd,
             thread_channel_id, channel_id, identity_kind, discord_token_hash,
             claude_session_id, raw_provider_session_id, active_turn_nonce,
             dispatched_origin_turn_nonce, claude_session_id_recorded_at, last_heartbeat
          ) VALUES (
             $1, $2, $3, $4, $5, $6, $7, COALESCE($8, 0),
             CASE WHEN $8 IS NOT NULL THEN NOW() ELSE NULL END,
-            $9, $10, $11, $12, $13, $14, $15, $16, $17,
-            CASE WHEN $18 THEN $17 ELSE NULL END,
-            CASE WHEN NULLIF(BTRIM($15), '') IS NOT NULL THEN NOW() ELSE NULL END,
+            $9, $10, $11, $12, $13, $14, $15, $16,
+            CASE WHEN $17 THEN $16 ELSE NULL END,
+            CASE WHEN NULLIF(BTRIM($14), '') IS NOT NULL THEN NOW() ELSE NULL END,
             NOW()
          )
          RETURNING id",
@@ -899,11 +789,6 @@ async fn insert_target(
     .bind(params.model)
     .bind(params.tokens)
     .bind(params.cwd)
-    .bind(
-        params
-            .active_dispatch_id
-            .filter(|_| super::session_status::is_live_status(params.status)),
-    )
     .bind(params.thread_channel_id)
     .bind(params.channel_id)
     .bind(identity.map(|value| value.kind.as_str()))
@@ -921,8 +806,6 @@ async fn insert_target(
         HookSessionUpsertOutcome {
             inserted: true,
             session_key: params.session_key.to_string(),
-            applied: true,
-            stale_dispatch: false,
         },
         inserted,
     ))

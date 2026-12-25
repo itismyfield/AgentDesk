@@ -1,21 +1,25 @@
-//! Boot-time routine reliability against PostgreSQL: start deferral, the startup grace, and
-//! the consecutive-failure alert.
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{Duration, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::health::routine_ports::{
-    build_routine_agent_executor, build_routine_discord_logger,
+use crate::services::discord::health::routine_ports::build_routine_discord_logger;
+use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+use crate::services::routines::RoutineDiscordLogger;
+use crate::services::routines::discord_log::routine_thread_delivery_bot;
+use crate::services::routines::discord_port::{
+    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
+    RoutineTurnStartRequest,
 };
-use crate::services::discord::health::{HealthRegistry, register_bot_auth_for_tests};
-use crate::services::routines::execution_mode::{ExecutionDefinition, RoutineExecutionMode};
-use crate::services::routines::store::{ClaimedRoutineRun, NewRoutine, RoutineStore};
+use crate::services::routines::store::{NewRoutine, RoutineStore};
 use crate::services::routines::{
     RoutineScriptLoader, after_startup_grace, run_due_tick, runtime::RoutineRunOutcome,
 };
+use axum::http::Method;
+use futures::future::BoxFuture;
+use serde_json::json;
 
 fn store(pool: &PgPool) -> RoutineStore {
     RoutineStore::new_with_timezone_and_checkpoint_limit(
@@ -30,10 +34,11 @@ fn new_routine(name: &str, agent_id: Option<&str>, thread: Option<&str>) -> NewR
         agent_id: agent_id.map(str::to_string),
         fallback_agent_id: None,
         max_retries: Some(0),
-        script_ref: format!("{name}.js"),
+        script_ref: Some(format!("{name}.js")),
         name: name.to_string(),
         status: None,
         execution_strategy: "persistent".to_string(),
+        post_prompt: None,
         schedule: Some("0 3 * * *".to_string()),
         next_due_at: Some(Utc::now() - Duration::minutes(5)),
         checkpoint: None,
@@ -50,142 +55,129 @@ async fn run_row(pool: &PgPool, run_id: &str) -> (String, i32, Option<Value>) {
         .expect("routine run row")
 }
 
-async fn insert_boot_agent(pool: &PgPool) {
-    sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_cc)
-         VALUES ('boot-agent', 'boot agent', 'claude', '6551001')",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
-async fn claim_boot_agent_run(store: &RoutineStore) -> ClaimedRoutineRun {
-    store
-        .attach_routine(new_routine("memento-hygiene", Some("boot-agent"), None))
-        .await
-        .unwrap();
-    store
-        .claim_due_runs(1)
-        .await
-        .unwrap()
-        .pop()
-        .expect("due run")
-}
-
-/// Makes a deferred run due now, with its deferral window opened at `opened`.
-async fn retry_deferred_start(pool: &PgPool, run_id: &str, opened: DateTime<Utc>) {
-    let opened = opened.to_rfc3339();
-    sqlx::query(
-        "UPDATE routine_runs
-         SET result_json = jsonb_set(result_json, '{deferred_since}', to_jsonb($2::text)),
-             next_retry_at = NOW() - INTERVAL '1 second'
-         WHERE id = $1",
-    )
-    .bind(run_id)
-    .bind(&opened)
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
 #[tokio::test(flavor = "current_thread")]
-async fn agent_start_before_provider_registers_defers_then_fails_after_window_pg() {
+async fn paused_routine_queries_preserve_post_prompt_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    insert_boot_agent(&pool).await;
     let store = store(&pool);
-    let claimed = claim_boot_agent_run(&store).await;
-    let run_id = claimed.run_id.clone();
-    // A registry with no provider registered yet is the state right after a restart.
-    let executor = build_routine_agent_executor(
-        Arc::new(pool.clone()),
-        Some(Arc::new(HealthRegistry::new())),
-        60,
-    );
-
-    let outcome = executor
-        .start_agent_run(&store, claimed, "run".into(), None, None, None, None, false)
+    let mut definition = new_routine("quiet-failure", None, None);
+    definition.post_prompt = Some(false);
+    let routine = store.attach_routine(definition).await.unwrap();
+    let no_scripts = RoutineScriptLoader::new().unwrap();
+    let (_, failed) = run_due_tick(&store, &no_scripts, None, None, 1, true)
         .await
         .unwrap();
-    assert_eq!(outcome.status, "deferred", "{outcome:?}");
-    let (status, retry_count, result) = run_row(&pool, &run_id).await;
-    let result = result.expect("deferred result");
-    assert_eq!((status.as_str(), retry_count), ("running", 0));
-    assert_eq!(result["deferred_reason"], "provider_not_ready");
+    assert_eq!(failed[0].status, "failed", "{failed:?}");
 
-    // The runtime never registers: once the deferral window has passed the start fails.
-    retry_deferred_start(&pool, &run_id, Utc::now() - Duration::minutes(11)).await;
-    let outcomes = executor.poll_agent_runs(&store, 10, false).await.unwrap();
-    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
-    assert_eq!(outcomes[0].status, "failed", "{outcomes:?}");
-    let (status, _, _) = run_row(&pool, &run_id).await;
-    assert_eq!(status, "failed");
+    let cutoff = Utc::now() + Duration::minutes(1);
+    for rows in [
+        store.list_stale_paused_routines(cutoff).await.unwrap(),
+        store.list_failure_paused_routines(cutoff).await.unwrap(),
+    ] {
+        let [row] = rows.as_slice() else {
+            panic!("expected one paused routine, found {}", rows.len());
+        };
+        assert_eq!(row.id, routine.id);
+        assert!(!row.post_prompt);
+    }
 
     pool.close().await;
     db.drop().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn dm_agent_start_before_runtime_is_ready_defers_then_fails_after_window_pg() {
+async fn computed_tick_context_access_preserves_active_inventory_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    insert_boot_agent(&pool).await;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("computed.js");
+    std::fs::write(
+        &path,
+        r#"agentdesk.routines.register({
+            name: "Computed",
+            tick(ctx) {
+                const input = ctx;
+                const items = input["automation" + "Inventory"] || [];
+                return { action: "complete", result: {
+                    active: items.some(item => item.pattern_id === "computed.js:*")
+                }};
+            }
+        });"#,
+    )
+    .unwrap();
     let store = store(&pool);
-    let claimed = claim_boot_agent_run(&store).await;
-    let run_id = claimed.run_id.clone();
-    // Registered for the agent's channel but with no Discord client yet: the DM reservation
-    // reports a runtime that is not ready.
-    let registry = Arc::new(HealthRegistry::new());
-    register_bot_auth_for_tests(&registry, "claude", 6551001, None, Vec::new(), false).await;
-    let executor = build_routine_agent_executor(Arc::new(pool.clone()), Some(registry), 60);
+    let loader = RoutineScriptLoader::new().unwrap();
+    let mut routine = new_routine("computed", None, None);
+    routine.script_ref = Some(loader.load_script(temp.path(), &path).unwrap());
+    store.attach_routine(routine).await.unwrap();
+    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(outcomes.len(), 1);
+    let (status, _, result) = run_row(&pool, &outcomes[0].run_id).await;
+    assert_eq!(status, "succeeded");
+    assert_eq!(result.unwrap()["active"], true);
+    pool.close().await;
+    db.drop().await;
+}
 
-    let outcome = executor
-        .start_agent_run(
-            &store,
-            claimed,
-            "run".into(),
-            Some("4242".into()),
-            None,
-            None,
-            None,
-            false,
+#[tokio::test]
+async fn scheduled_claim_during_leader_handoff_creates_one_run_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use std::time::Duration;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let other = PgPool::connect(&db.database_url).await.unwrap();
+    let old = store(&pool);
+    let new = store(&other);
+    let routine = old
+        .attach_routine(new_routine("scheduled", None, None))
+        .await
+        .unwrap();
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE routine_runs IN SHARE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let overlap = async {
+        poll_within(
+            async || {
+                let blocked: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT FROM pg_locks
+                     WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                       AND relation = 'routine_runs'::regclass AND NOT granted
+                       AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                )
+                .fetch_one(&mut *gate)
+                .await
+                .unwrap();
+                blocked.then_some(()).ok_or_else(|| "old leader has not reached insert".to_string())
+            },
+            WAIT_CAP,
+            "old leader holds the due routine",
         )
         .await
         .unwrap();
-    assert_eq!(outcome.status, "deferred", "{outcome:?}");
-    let (status, retry_count, result) = run_row(&pool, &run_id).await;
-    let result = result.expect("deferred result");
-    assert_eq!((status.as_str(), retry_count), ("running", 0));
-    assert_eq!(result["deferred_reason"], "provider_not_ready");
-    assert_eq!(result["dm_user_id"], "4242");
-    assert!(
-        result["error"]
-            .as_str()
-            .is_some_and(|error| error.contains("DM turn for boot-agent and user 4242")),
-        "{result}"
-    );
-
-    // The re-attempt inside the window reserves the DM again and stays deferred.
-    retry_deferred_start(&pool, &run_id, Utc::now() - Duration::minutes(1)).await;
-    let outcomes = executor.poll_agent_runs(&store, 10, false).await.unwrap();
-    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
-    assert_eq!(outcomes[0].status, "deferred", "{outcomes:?}");
-    let (_, retry_count, result) = run_row(&pool, &run_id).await;
-    let result = result.expect("deferred result");
-    assert_eq!(
-        (retry_count, &result["dm_user_id"]),
-        (0, &Value::from("4242"))
-    );
-
-    // Once the window has passed the same error fails the run.
-    retry_deferred_start(&pool, &run_id, Utc::now() - Duration::minutes(11)).await;
-    let outcomes = executor.poll_agent_runs(&store, 10, false).await.unwrap();
-    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
-    assert_eq!(outcomes[0].status, "failed", "{outcomes:?}");
-    let (status, _, _) = run_row(&pool, &run_id).await;
-    assert_eq!(status, "failed");
-
+        let skipped = tokio::time::timeout(Duration::from_secs(3), new.claim_due_runs(1)).await;
+        gate.rollback().await.unwrap();
+        skipped
+            .expect("new leader must skip the locked routine")
+            .unwrap()
+    };
+    let (claimed, skipped) = await_within(
+        async { tokio::join!(old.claim_due_runs(1), overlap) },
+        WAIT_CAP,
+    )
+    .await;
+    let claimed = claimed.unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert!(skipped.is_empty());
+    assert!(new.claim_due_runs(1).await.unwrap().is_empty());
+    let runs = new.list_runs(&routine.id, 2).await.unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, claimed[0].run_id);
+    other.close().await;
     pool.close().await;
     db.drop().await;
 }
@@ -208,19 +200,19 @@ async fn slot_missed_during_startup_grace_runs_exactly_once_after_it_pg() {
     let script_ref = loader.load_script(temp.path(), &script_path).unwrap();
     let store = store(&pool);
     let mut routine = new_routine("grace-slot", None, None);
-    routine.script_ref = script_ref;
+    routine.script_ref = Some(script_ref);
     let routine = store.attach_routine(routine).await.unwrap();
-    let dirs = [temp.path().to_path_buf()];
+
     let tick = |secs: u64| {
-        let due_tick = run_due_tick(&store, &loader, &dirs, None, None, 10, false);
+        let due_tick = run_due_tick(&store, &loader, None, None, 10, false);
         after_startup_grace(std::time::Duration::from_secs(secs), 120, due_tick)
     };
 
     assert!(tick(30).await.unwrap().is_none(), "grace must hold claims");
-    let first = tick(120).await.unwrap().expect("grace over");
+    let (_, first) = tick(120).await.unwrap().expect("grace over");
     assert_eq!(first.len(), 1, "{first:?}");
     assert_eq!(first[0].status, "succeeded");
-    assert!(tick(150).await.unwrap().expect("grace over").is_empty());
+    assert!(tick(150).await.unwrap().expect("grace over").1.is_empty());
     let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM routine_runs WHERE routine_id = $1")
         .bind(&routine.id)
         .fetch_one(&pool)
@@ -240,7 +232,7 @@ async fn logged_unicode_object_completion_and_next_due_run_persist_pg() {
     let loader = RoutineScriptLoader::new().unwrap();
     let store = store(&pool);
     let logger = build_routine_discord_logger(Arc::new(pool.clone()), None);
-    let dirs = [temp.path().to_path_buf()];
+
     for name in ["unicode-result", "next-result"] {
         let script_path = temp.path().join(format!("{name}.js"));
         std::fs::write(
@@ -254,9 +246,9 @@ async fn logged_unicode_object_completion_and_next_due_run_persist_pg() {
         )
         .unwrap();
         let mut routine = new_routine(name, None, None);
-        routine.script_ref = loader.load_script(temp.path(), &script_path).unwrap();
+        routine.script_ref = Some(loader.load_script(temp.path(), &script_path).unwrap());
         let routine = store.attach_routine(routine).await.unwrap();
-        let outcomes = run_due_tick(&store, &loader, &dirs, None, Some(&logger), 1, false)
+        let (_, outcomes) = run_due_tick(&store, &loader, None, Some(&logger), 1, false)
             .await
             .unwrap();
         assert_eq!(outcomes.len(), 1);
@@ -279,6 +271,151 @@ async fn logged_unicode_object_completion_and_next_due_run_persist_pg() {
     db.drop().await;
 }
 
+struct BotHttp(Vec<(&'static str, Arc<poise::serenity_prelude::Http>)>);
+
+impl RoutineBotHttpPort for BotHttp {
+    fn input_target<'a>(
+        &'a self,
+        _: &'a str,
+        _: u64,
+        _: bool,
+    ) -> BoxFuture<'a, anyhow::Result<RoutineInputTarget>> {
+        panic!("failure attention must not resolve a routine input target")
+    }
+
+    fn post_notice<'a>(
+        &'a self,
+        _: &'a RoutineInputTarget,
+        _: u64,
+        _: String,
+    ) -> BoxFuture<'a, anyhow::Result<u64>> {
+        panic!("failure attention must not post a routine input notice")
+    }
+
+    fn start_agent_turn<'a>(
+        &'a self,
+        _: &'a RoutineInputTarget,
+        _: RoutineTurnStartRequest,
+    ) -> BoxFuture<'a, anyhow::Result<RoutineTurnStartOutcome>> {
+        panic!("failure attention must not start an agent turn")
+    }
+
+    fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
+        let found = self.0.iter().find(|(name, _)| *name == bot);
+        let found = found.map(|(_, http)| http.clone());
+        Box::pin(async move { found.ok_or(("404 Not Found", format!("no bot {bot}"))) })
+    }
+}
+
+async fn failed_agy_cc_run(pool: &PgPool, store: &RoutineStore) -> RoutineRunOutcome {
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
+         VALUES ('agy-agent', 'agy agent', 'antigravity', '6552001', '6552002')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let thread = Some("1696981466667000000");
+    let routine = new_routine("agy-cc-routine", Some("agy-agent"), thread);
+    store.attach_routine(routine).await.unwrap();
+    let claimed = store
+        .claim_due_runs(1)
+        .await
+        .unwrap()
+        .pop()
+        .expect("due run");
+    let failed = store.fail_run(&claimed.run_id, "provider down", None, None);
+    failed.await.unwrap();
+    RoutineRunOutcome {
+        run_id: claimed.run_id,
+        routine_id: claimed.routine_id,
+        script_ref: claimed.script_ref,
+        action: "agent".to_string(),
+        status: "failed".to_string(),
+        result_json: None,
+        error: Some("provider down".to_string()),
+    }
+}
+
+async fn queued_attention(pool: &PgPool) -> Option<(String, String)> {
+    sqlx::query_as(
+        "SELECT target, bot FROM message_outbox WHERE reason_code = 'routine_run_attention'",
+    )
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    let outcome = failed_agy_cc_run(&pool, &store).await;
+    let refusing = MockDiscord::start_with(Arc::new(|_, _| {
+        Some((403, json!({"code": 50001, "message": "Missing Access"})))
+    }))
+    .await;
+    let reading = MockDiscord::start_with(Arc::new(|method, path| {
+        (*method == Method::GET && path == "/api/v10/channels/1696981466667000000").then(|| {
+            (
+                200,
+                json!({"id": "1696981466667000000", "type": 11, "guild_id": "1",
+                "parent_id": "6552002", "name": "routine", "thread_metadata": {"archived": false,
+                "auto_archive_duration": 1440, "archive_timestamp": "2026-12-08T00:00:00Z",
+                "locked": false}}),
+            )
+        })
+    }))
+    .await;
+    let bots = BotHttp(vec![
+        ("antigravity", refusing.http.clone()),
+        ("claude", reading.http.clone()),
+    ]);
+    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), None);
+    let status = logger.log_run_outcome(&store, &outcome).await;
+    assert_eq!(status.status, "ok", "{:?}", status.warning);
+    let queued = queued_attention(&pool).await.map(|(target, _)| target);
+    assert_eq!(queued.as_deref(), Some("channel:1696981466667000000"));
+    let owner = routine_thread_delivery_bot(&pool, &bots, 1696981466667000000).await;
+    assert_eq!(
+        owner.expect("routine thread").expect("readable parent"),
+        "claude"
+    );
+
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn thread_attention_is_queued_while_discord_is_unavailable_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    let outcome = failed_agy_cc_run(&pool, &store).await;
+    let down = MockDiscord::start_with(Arc::new(|_, _| {
+        Some((503, json!({"message": "Service Unavailable"})))
+    }))
+    .await;
+    let bots = BotHttp(vec![
+        ("antigravity", down.http.clone()),
+        ("claude", down.http.clone()),
+    ]);
+    let bots = Arc::new(bots);
+    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), Some(bots.clone()));
+    let status = logger.log_run_outcome(&store, &outcome).await;
+    let queued = queued_attention(&pool).await;
+    assert!(queued.is_some(), "{status:?}");
+    let owner = routine_thread_delivery_bot(&pool, bots.as_ref(), 1696981466667000000).await;
+    let unread = owner
+        .expect("routine thread")
+        .expect_err("parent unreadable");
+    assert!(unread.transient, "{}", unread.message);
+
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn consecutive_failure_alert_fires_once_per_streak_pg() {
     let db = TestPostgresDb::create().await;
@@ -288,7 +425,7 @@ async fn consecutive_failure_alert_fires_once_per_streak_pg() {
         .attach_routine(new_routine(
             "token-daily-report",
             None,
-            Some("1479671301387069001"),
+            Some("1479671300670000001"),
         ))
         .await
         .unwrap();
@@ -332,7 +469,6 @@ async fn consecutive_failure_alert_fires_once_per_streak_pg() {
                 status: status.to_string(),
                 result_json: None,
                 error: fail.then(|| "provider down".to_string()),
-                fresh_context_guaranteed: false,
             };
             logger.alert_consecutive_failures(store, &outcome, 3).await;
         }
@@ -379,9 +515,8 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
     )
     .unwrap();
     let loader = RoutineScriptLoader::new().unwrap();
-    let mut routine = new_routine("oversized-checkpoint", None, Some("1479671301387069002"));
-    routine.script_ref = loader.load_script(temp.path(), &script_path).unwrap();
-    // A 64-byte checkpoint limit makes the store close the requested `complete` as `failed`.
+    let mut routine = new_routine("oversized-checkpoint", None, Some("1479671300670000002"));
+    routine.script_ref = Some(loader.load_script(temp.path(), &script_path).unwrap());
     let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
         Arc::new(pool.clone()),
         "Asia/Seoul",
@@ -426,7 +561,6 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
             status: "failed".to_string(),
             result_json: None,
             error: Some("provider down".to_string()),
-            fresh_context_guaranteed: false,
         };
         logger.alert_consecutive_failures(&store, &outcome, 3).await;
     };
@@ -434,8 +568,8 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
     fail_once().await;
     fail_once().await;
     make_due().await;
-    let dirs = [temp.path().to_path_buf()];
-    let outcomes = run_due_tick(&store, &loader, &dirs, None, None, 10, false)
+
+    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 10, false)
         .await
         .unwrap();
     assert_eq!(outcomes.len(), 1, "{outcomes:?}");
@@ -450,238 +584,6 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
     assert_eq!(alerts().await, 1);
     fail_once().await;
     assert_eq!(alerts().await, 1);
-
-    pool.close().await;
-    db.drop().await;
-}
-
-async fn started_agent_run(
-    pool: &PgPool,
-    store: &RoutineStore,
-    name: &str,
-    strategy: &str,
-    turn: &str,
-) -> String {
-    let mut routine = new_routine(name, None, None);
-    routine.execution_strategy = strategy.to_string();
-    started_run_of(pool, store, routine, None, turn).await
-}
-
-/// A claimed run of `routine` whose turn was submitted ten minutes ago.
-async fn started_run_of(
-    pool: &PgPool,
-    store: &RoutineStore,
-    routine: NewRoutine,
-    definition: Option<&ExecutionDefinition>,
-    turn: &str,
-) -> String {
-    let attached = store.attach_routine_with_execution(routine, definition, 3);
-    attached.await.unwrap();
-    let claimed = store
-        .claim_due_runs(1)
-        .await
-        .unwrap()
-        .pop()
-        .expect("due run");
-    assert!(
-        store
-            .mark_agent_turn_started(&claimed.run_id, turn, None, "agent", "primary")
-            .await
-            .unwrap()
-    );
-    // The turn started before any of its quality events.
-    sqlx::query("UPDATE routine_runs SET started_at = NOW() - INTERVAL '10 minutes' WHERE id = $1")
-        .bind(&claimed.run_id)
-        .execute(pool)
-        .await
-        .unwrap();
-    claimed.run_id
-}
-
-async fn quality_event(pool: &PgPool, turn: &str, event_type: &str, outcome: &str, age_secs: i64) {
-    sqlx::query(
-        "INSERT INTO agent_quality_event (source_event_id, correlation_id, event_type, payload, created_at)
-         VALUES ($1, $1, $2::agent_quality_event_type,
-                 jsonb_build_object('details', jsonb_build_object('outcome', $3::text)),
-                 NOW() - ($4::bigint * INTERVAL '1 second'))",
-    )
-    .bind(turn)
-    .bind(event_type)
-    .bind(outcome)
-    .bind(age_secs)
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn fresh_terminal_turn_error_ends_run_as_failure_before_timeout_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let store = store(&pool);
-    let executor = build_routine_agent_executor(Arc::new(pool.clone()), None, 1800);
-    let cancelled =
-        started_agent_run(&pool, &store, "fresh-cancelled", "fresh", "discord:7001:1").await;
-    quality_event(&pool, "discord:7001:1", "turn_error", "cancelled", 60).await;
-    let late = started_agent_run(&pool, &store, "fresh-late", "fresh", "discord:7002:1").await;
-    quality_event(&pool, "discord:7002:1", "turn_error", "transport_error", 0).await;
-    let persistent = started_agent_run(&pool, &store, "kept", "persistent", "discord:7003:1").await;
-    quality_event(&pool, "discord:7003:1", "turn_error", "cancelled", 60).await;
-    let retrying = started_agent_run(&pool, &store, "fresh-retry", "fresh", "discord:7004:1").await;
-    quality_event(&pool, "discord:7004:1", "turn_error", "recovery_retry", 60).await;
-    let ok = started_agent_run(&pool, &store, "fresh-ok", "fresh", "discord:7005:1").await;
-    quality_event(&pool, "discord:7005:1", "turn_complete", "completed", 60).await;
-
-    let outcomes = executor.poll_agent_runs(&store, 10, false).await.unwrap();
-    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
-    assert_eq!(
-        (outcomes[0].run_id.as_str(), outcomes[0].status.as_str()),
-        (cancelled.as_str(), "failed")
-    );
-    assert!(
-        outcomes[0]
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("cancelled")),
-        "{outcomes:?}"
-    );
-    assert_eq!(run_row(&pool, &cancelled).await.0, "failed");
-    for run in [&late, &persistent, &retrying, &ok] {
-        assert_eq!(run_row(&pool, run).await.0, "running", "{run}");
-    }
-
-    // A transcript persisted after the error event still completes the run normally.
-    sqlx::query(
-        "INSERT INTO session_transcripts (turn_id, assistant_message)
-         VALUES ('discord:7002:1', 'partial briefing'), ('discord:7005:1', 'daily briefing')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let outcomes = executor.poll_agent_runs(&store, 10, false).await.unwrap();
-    let mut done: Vec<_> = outcomes
-        .iter()
-        .map(|o| (o.run_id.clone(), o.status.clone()))
-        .collect();
-    done.sort();
-    let mut expected = vec![
-        (late.clone(), "succeeded".to_string()),
-        (ok.clone(), "succeeded".to_string()),
-    ];
-    expected.sort();
-    assert_eq!(done, expected);
-
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_run_whose_turn_was_submitted_never_starts_a_second_turn_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let store = store(&pool);
-    let executor = build_routine_agent_executor(Arc::new(pool.clone()), None, 1800);
-    let headless = ExecutionDefinition {
-        mode: RoutineExecutionMode::Headless,
-        runner: serde_json::json!({"kind": "quickjs", "script_ref": "x.js"}),
-    };
-    sqlx::query("INSERT INTO agents (id, name, provider) VALUES ('spare', 'spare', 'claude')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    // Each routine has a retry budget and a fallback agent to spend.
-    let routine = |name: &str, retries: i32| {
-        let mut routine = new_routine(name, None, None);
-        routine.execution_strategy = "fresh".to_string();
-        (routine.max_retries, routine.fallback_agent_id) = (Some(retries), Some("spare".into()));
-        routine
-    };
-    let mut runs = Vec::new();
-    for (name, retries, definition, turn) in [
-        ("headless-retry", 2, Some(&headless), "discord:7101:1"),
-        ("headless-fallback", 0, Some(&headless), "discord:7102:1"),
-        ("thread-retry", 2, None, "discord:7103:1"),
-        ("thread-fallback", 0, None, "discord:7104:1"),
-        ("claimed-before-the-pin", 2, None, "discord:7105:1"),
-    ] {
-        let run = started_run_of(&pool, &store, routine(name, retries), definition, turn).await;
-        quality_event(&pool, turn, "turn_error", "cancelled", 60).await;
-        runs.push(run);
-    }
-    // A run claimed before the policy existed carries no pin and drains with its retries.
-    sqlx::query("UPDATE routine_runs SET run_spec = run_spec - 'retry_after_start' WHERE id = $1")
-        .bind(&runs[4])
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let outcomes = executor.poll_agent_runs(&store, 10, false).await.unwrap();
-    let outcome = |run: &str| {
-        let outcome = outcomes.iter().find(|outcome| outcome.run_id == run);
-        let outcome = outcome.unwrap();
-        (outcome.status.clone(), outcome.error.clone().unwrap())
-    };
-    let pending_turn = |run: String| {
-        let pool = pool.clone();
-        async move {
-            let turn: (Option<String>, Option<DateTime<Utc>>) =
-                sqlx::query_as("SELECT turn_id, next_retry_at FROM routine_runs WHERE id = $1")
-                    .bind(run)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-            turn
-        }
-    };
-    for run in &runs[..4] {
-        let (status, error) = outcome(run);
-        assert_eq!(status, "failed", "{error}");
-        assert!(!error.contains("fallback agent"), "{error}");
-        let (status, retries, _) = run_row(&pool, run).await;
-        assert_eq!((status.as_str(), retries), ("failed", 0));
-        let (turn, next_retry_at) = pending_turn(run.clone()).await;
-        assert!(turn.is_some() && next_retry_at.is_none());
-    }
-    assert_eq!(outcome(&runs[4]).0, "running");
-    let (status, retries, _) = run_row(&pool, &runs[4]).await;
-    assert_eq!((status.as_str(), retries), ("running", 1));
-    let (turn, next_retry_at) = pending_turn(runs[4].clone()).await;
-    assert!(turn.is_none() && next_retry_at.is_some());
-
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_run_times_out_from_its_actual_start_not_from_its_claim_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let store = store(&pool);
-    let executor = build_routine_agent_executor(Arc::new(pool.clone()), None, 1800);
-    // Claimed ten minutes ago with a five minute budget, but started only now.
-    let mut routine = new_routine("late-start", None, None);
-    routine.timeout_secs = Some(300);
-    let run = started_run_of(&pool, &store, routine, None, "discord:7201:1").await;
-    let outcomes = executor.poll_agent_runs(&store, 10, false).await.unwrap();
-    assert!(outcomes.is_empty(), "{outcomes:?}");
-    assert_eq!(run_row(&pool, &run).await.0, "running");
-
-    // Six minutes after that start the whole budget is spent.
-    sqlx::query(
-        "UPDATE routine_runs SET attempts = (
-             SELECT jsonb_agg(jsonb_set(attempt, '{at}',
-                        to_jsonb(NOW() - INTERVAL '6 minutes')))
-             FROM jsonb_array_elements(attempts) AS attempt)
-         WHERE id = $1",
-    )
-    .bind(&run)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let outcomes = executor.poll_agent_runs(&store, 10, false).await.unwrap();
-    let closed: Vec<_> = outcomes.iter().map(|run| run.status.as_str()).collect();
-    assert_eq!(closed, ["failed"], "{outcomes:?}");
-    assert!(outcomes[0].error.as_deref().unwrap().contains("timed out"));
 
     pool.close().await;
     db.drop().await;
@@ -724,5 +626,231 @@ async fn latest_runs_return_each_routines_newest_run_pg() {
     db.drop().await;
 }
 
+const DECISION_SCRIPT: &str = r#"agentdesk.routines.register({
+  name: "Decision wait",
+  tick(ctx) {
+    if (ctx.trigger?.source === "decision") {
+      return { action: "complete", result: { trigger: ctx.trigger } };
+    }
+    return { action: "pause", decision: {
+      title: "Ship it?",
+      context: "The build is ready.",
+      options: [{ label: "Ship", key: "ship" }, { label: "Stop", key: "reject" }],
+      expiresAt: new Date(Date.parse(ctx.now) + 3600000).toISOString(),
+    }};
+  }
+});"#;
+
+#[tokio::test(flavor = "current_thread")]
+async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
+         VALUES ('decision-agent', 'decision agent', 'claude', '6553001', '6553001')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("decision-wait.js");
+    std::fs::write(&path, DECISION_SCRIPT).unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let script_ref = loader.load_script(temp.path(), &path).unwrap();
+    let store = store(&pool);
+    let mut routine = new_routine("decision-wait", Some("decision-agent"), None);
+    routine.script_ref = Some(script_ref);
+    routine.schedule = None;
+    store.attach_routine(routine).await.unwrap();
+
+    let (_, asked) = run_due_tick(&store, &loader, None, None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(asked[0].status, "paused", "{asked:?}");
+    let requests: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decision_requests")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(requests, 1);
+
+    let restarted = || self::store(&pool);
+    let select = |run: String, ordinal: i16| {
+        let pool = &pool;
+        async move {
+            sqlx::query(
+                "INSERT INTO decision_input_events (event_id, kind, source_key, origin,
+                     requester_agent_id, logical_channel_id, actor_user_id, text_sha256,
+                     request_id, option_ordinals)
+                 SELECT request_id, 'selection', request_id::TEXT, request_id::TEXT,
+                        'decision-agent', '6553001', '1', 's', request_id, ARRAY[$2]
+                 FROM decision_requests JOIN routine_runs ON decision_request_id = request_id
+                 WHERE id = $1",
+            )
+            .bind(run)
+            .bind(ordinal)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    };
+    let expire = |run: String| {
+        let pool = &pool;
+        async move {
+            sqlx::query(
+                "UPDATE decision_requests SET expires_at = NOW() - INTERVAL '1 second'
+                 WHERE request_id = (SELECT decision_request_id FROM routine_runs WHERE id = $1)",
+            )
+            .bind(run)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    };
+    let tick_now = || async {
+        sqlx::query("UPDATE routines SET next_due_at = NOW() WHERE status = 'enabled'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (_, asked) = run_due_tick(&restarted(), &loader, None, None, 1, false)
+            .await
+            .unwrap();
+        asked[0].clone()
+    };
+    assert_eq!(store.settle_decision_waits().await.unwrap(), 0);
+    let routine_id = asked[0].routine_id.clone();
+
+    let first = asked[0].run_id.clone();
+    select(first.clone(), 1).await;
+    expire(first.clone()).await;
+    assert_eq!(restarted().settle_decision_waits().await.unwrap(), 1);
+    assert_eq!(restarted().settle_decision_waits().await.unwrap(), 0);
+    assert_eq!(run_row(&pool, &first).await.0, "succeeded");
+    let interrupted = store.claim_due_runs(1).await.unwrap().pop().unwrap();
+    sqlx::query(
+        "UPDATE routine_runs SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE id = $1",
+    )
+    .bind(&interrupted.run_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(store.recover_stale_running_runs().await.unwrap().len(), 1);
+    let (_, resumed) = run_due_tick(&restarted(), &loader, None, None, 5, false)
+        .await
+        .unwrap();
+    assert_eq!(resumed.len(), 1, "{resumed:?}");
+    let result = run_row(&pool, &resumed[0].run_id).await.2.unwrap();
+    assert_eq!(result["trigger"]["option_key"], "ship");
+    assert_eq!(result["trigger"]["outcome"], "selected");
+    let (_, again) = run_due_tick(&restarted(), &loader, None, None, 5, false)
+        .await
+        .unwrap();
+    assert!(again.is_empty(), "{again:?}");
+
+    for (reject, outcome) in [(true, "rejected"), (false, "expired")] {
+        let waiting = tick_now().await;
+        assert_eq!(waiting.status, "paused", "{waiting:?}");
+        match reject {
+            true => select(waiting.run_id.clone(), 2).await,
+            false => expire(waiting.run_id.clone()).await,
+        }
+        assert_eq!(restarted().settle_decision_waits().await.unwrap(), 1);
+        let (status, _, result) = run_row(&pool, &waiting.run_id).await;
+        assert_eq!(status, "skipped");
+        assert_eq!(result.unwrap()["reason"], format!("decision_{outcome}"));
+        let routine = store.get_routine(&routine_id).await.unwrap().unwrap();
+        assert_eq!(routine.status, "enabled");
+        assert_eq!((routine.pause_reason, routine.next_due_at), (None, None));
+        let told = run_row(&pool, &tick_now().await.run_id).await.2.unwrap();
+        assert_eq!(told["trigger"]["outcome"], outcome);
+    }
+    let closed: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM decision_requests WHERE closed_at IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(closed, 1);
+
+    pool.close().await;
+    db.drop().await;
+}
+
 #[path = "reliability_pg_tests/run_diagnostics_tests.rs"]
 mod run_diagnostics_tests;
+
+#[tokio::test]
+async fn builtin_watch_registration_accepts_check_input() {
+    use crate::services::routines::builtin_check::prepare;
+    for (script, input) in [
+        (
+            "builtin/watch-web",
+            json!({"url":"https://example.com/notice","expect":{"changed":true}}),
+        ),
+        (
+            "builtin/watch-build",
+            json!({"repo":"example/project","run_id":123}),
+        ),
+        (
+            "builtin/watch-mail",
+            json!({"from_contains":"example","subject_contains":"release"}),
+        ),
+    ] {
+        let body =
+            serde_json::from_value::<crate::server::routes::routines::AttachRoutineBody>(json!({
+                "agent_id":"boot-agent", "script_ref":script, "execution_mode":"channel",
+                "schedule":"@every 5m", "wake_on_check":true, "one_shot":true, "check_input":input
+            }))
+            .unwrap();
+        assert_eq!(body.check_input.as_ref(), Some(&input));
+        assert!(
+            prepare(script, body.check_input, true, false)
+                .await
+                .is_err()
+        );
+    }
+    let web = |url: &str| json!({"url":url, "expect":{"status":200}});
+    for url in [
+        "http://example.com",
+        "https://user@example.com",
+        "https://[::1]/",
+        "https://127.0.0.1",
+        "https://169.254.1.1",
+        "https://10.0.0.5",
+        "https://[::ffff:127.0.0.1]",
+    ] {
+        assert!(
+            prepare("builtin/watch-web", Some(web(url)), true, true)
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        prepare(
+            "builtin/watch-web",
+            Some(web("https://example.com")),
+            true,
+            false
+        )
+        .await
+        .is_ok()
+    );
+    assert!(
+        prepare(
+            "builtin/watch-build",
+            Some(json!({"repo":"example/project","run_id":123})),
+            true,
+            true
+        )
+        .await
+        .is_ok()
+    );
+    for invalid in [
+        json!({"url":"https://example.com","expect":{"contains":"a".repeat(2048)}}),
+        json!({"url":"https://example.com","expect":{"contains":"x","status":200}}),
+    ] {
+        assert!(
+            prepare("builtin/watch-web", Some(invalid), true, true)
+                .await
+                .is_err()
+        );
+    }
+}

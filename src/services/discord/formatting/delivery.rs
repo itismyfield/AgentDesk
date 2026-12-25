@@ -15,7 +15,7 @@ pub async fn send_long_message_ctx(ctx: Context<'_>, text: &str) -> Result<(), E
             total_chunks = 1usize,
             "discord send single"
         );
-        ctx.say(text).await?;
+        text_reply::say(ctx, text).await?;
         return Ok(());
     }
 
@@ -31,7 +31,7 @@ pub async fn send_long_message_ctx(ctx: Context<'_>, text: &str) -> Result<(), E
             "discord send chunk"
         );
         if i == 0 {
-            ctx.say(chunk).await?;
+            text_reply::say(ctx, chunk).await?;
         } else {
             tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
             super::super::http::dispatch_channel_message(
@@ -78,209 +78,10 @@ pub async fn send_long_message_reply_ctx(ctx: Context<'_>, text: &str) -> Result
         if i > 0 {
             tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
         }
-        ctx.send(reply).await?;
+        text_reply::send(ctx, reply).await?;
     }
 
     Ok(())
-}
-
-/// Send a long message using raw HTTP, splitting if necessary
-pub async fn send_long_message_raw(
-    http: &serenity::Http,
-    channel_id: ChannelId,
-    text: &str,
-    shared: &Arc<SharedData>,
-) -> Result<(), Error> {
-    send_long_message_raw_with_reference(http, channel_id, text, shared, None).await
-}
-
-/// Send a long message using raw HTTP, replying to `reference` for the first
-/// Discord message when available.
-pub async fn send_long_message_raw_with_reference(
-    http: &serenity::Http,
-    channel_id: ChannelId,
-    text: &str,
-    shared: &Arc<SharedData>,
-    reference: Option<(ChannelId, MessageId)>,
-) -> Result<(), Error> {
-    send_long_message_raw_with_reference_returning_message_ids(
-        http, channel_id, text, shared, reference,
-    )
-    .await
-    .map(|_| ())
-}
-
-/// Send a long message using raw HTTP and return every created Discord message id.
-pub async fn send_long_message_raw_with_reference_returning_message_ids(
-    http: &serenity::Http,
-    channel_id: ChannelId,
-    text: &str,
-    shared: &Arc<SharedData>,
-    reference: Option<(ChannelId, MessageId)>,
-) -> Result<Vec<MessageId>, Error> {
-    let payload_byte_len = text.len();
-    if !needs_multiple_messages(text) {
-        tracing::debug!(
-            target: "discord::chunker",
-            path = "send_long_message_raw",
-            channel_id = channel_id.get(),
-            payload_byte_len,
-            chunk_index = 0usize,
-            byte_len = payload_byte_len,
-            total_chunks = 1usize,
-            "discord send single"
-        );
-        rate_limit_wait(shared, channel_id).await;
-        match send_channel_message_with_optional_reference(http, channel_id, text, reference).await
-        {
-            Ok(message) => {
-                tracing::debug!(
-                    target: "discord::chunker",
-                    path = "send_long_message_raw",
-                    channel_id = channel_id.get(),
-                    payload_byte_len,
-                    last_chunk = true,
-                    outcome = "ok",
-                    "discord send single done"
-                );
-                return Ok(vec![message.id]);
-            }
-            Err(err) => {
-                tracing::warn!(
-                    target: "discord::chunker",
-                    path = "send_long_message_raw",
-                    channel_id = channel_id.get(),
-                    payload_byte_len,
-                    last_chunk = true,
-                    outcome = "err",
-                    error = %err,
-                    "discord send single failed (issue #1043)"
-                );
-                return Err(err.into());
-            }
-        }
-    }
-
-    let chunks = split_message(text);
-    let total = chunks.len();
-    // #3082 part B: hold the per-channel answer-flush barrier for the whole
-    // multi-chunk send so a queued-turn notice POST cannot interleave between
-    // chunks. The guard clears the gate on every exit path (Ok, `?`, panic).
-    let _answer_flush_guard =
-        (total > 1).then(|| shared.answer_flush_barrier.begin_flush(channel_id));
-    tracing::debug!(
-        target: "discord::chunker",
-        path = "send_long_message_raw",
-        channel_id = channel_id.get(),
-        payload_byte_len,
-        total_chunks = total,
-        "discord send begin"
-    );
-    let mut sent_message_ids = Vec::new();
-    for (i, chunk) in chunks.iter().enumerate() {
-        let is_last = i + 1 == total;
-        tracing::debug!(
-            target: "discord::chunker",
-            path = "send_long_message_raw",
-            channel_id = channel_id.get(),
-            chunk_index = i,
-            byte_len = chunk.len(),
-            total_chunks = total,
-            is_last_chunk = is_last,
-            "discord send chunk"
-        );
-        rate_limit_wait(shared, channel_id).await;
-        let chunk_reference = if i == 0 { reference.clone() } else { None };
-        let send_result =
-            send_channel_message_with_optional_reference(http, channel_id, chunk, chunk_reference)
-                .await;
-        match send_result {
-            Ok(message) => {
-                // #3082 P1-2: chunk landed — keep the answer-flush barrier's
-                // inactivity window fresh so a long answer never trips the
-                // queued-card wait while it is still making progress.
-                shared.answer_flush_barrier.note_progress(channel_id);
-                shared
-                    .tmux_relay_coord(channel_id)
-                    .note_relay_progress_heartbeat(chrono::Utc::now().timestamp_millis());
-                sent_message_ids.push(message.id);
-                if is_last {
-                    tracing::debug!(
-                        target: "discord::chunker",
-                        path = "send_long_message_raw",
-                        channel_id = channel_id.get(),
-                        chunk_index = i,
-                        total_chunks = total,
-                        last_chunk = true,
-                        outcome = "ok",
-                        "discord send last chunk ok"
-                    );
-                }
-            }
-            Err(err) => {
-                tracing::warn!(
-                    target: "discord::chunker",
-                    path = "send_long_message_raw",
-                    channel_id = channel_id.get(),
-                    chunk_index = i,
-                    total_chunks = total,
-                    last_chunk = is_last,
-                    outcome = "err",
-                    error = %err,
-                    "discord send chunk failed (issue #1043 — tail may be missing)"
-                );
-                return Err(err.into());
-            }
-        }
-    }
-
-    Ok(sent_message_ids)
-}
-
-/// Fresh single-message sink path with an unreconstructed Discord receipt.
-pub async fn send_single_message_returning_receipt(
-    http: &serenity::Http,
-    channel_id: ChannelId,
-    text: &str,
-    shared: &Arc<SharedData>,
-    reference: Option<(ChannelId, MessageId)>,
-) -> Result<super::super::outbound::DiscordTransportReceipt, Error> {
-    rate_limit_wait(shared, channel_id).await;
-    let message =
-        send_channel_message_with_optional_reference(http, channel_id, text, reference).await?;
-    Ok(super::super::outbound::result::transport_receipt_from_message(channel_id, &message))
-}
-
-pub(super) async fn send_channel_message_with_optional_reference(
-    http: &serenity::Http,
-    channel_id: ChannelId,
-    content: &str,
-    reference: Option<(ChannelId, MessageId)>,
-) -> serenity::Result<serenity::Message> {
-    let Some((reference_channel_id, reference_message_id)) = reference else {
-        return super::super::http::send_channel_message(http, channel_id, content).await;
-    };
-    match super::super::http::send_channel_message_with_reference(
-        http,
-        channel_id,
-        content,
-        reference_channel_id,
-        reference_message_id,
-    )
-    .await
-    {
-        Ok(message) => Ok(message),
-        Err(error) => {
-            tracing::warn!(
-                channel_id = channel_id.get(),
-                reference_channel_id = reference_channel_id.get(),
-                reference_message_id = reference_message_id.get(),
-                error = %error,
-                "discord referenced send failed; falling back to plain message"
-            );
-            super::super::http::send_channel_message(http, channel_id, content).await
-        }
-    }
 }
 
 use crate::domain::message_split::{needs_multiple_messages, split_message};
@@ -352,7 +153,7 @@ mod attachment_delivery_tests {
     use super::build_long_message_attachment;
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use crate::domain::outbound::alert_origin::prepend_operational_alert_origin;
-    use crate::services::discord::dispatch_policy::{
+    use crate::services::discord::turn_admission::{
         has_non_turn_provenance, is_allowed_turn_sender,
     };
 

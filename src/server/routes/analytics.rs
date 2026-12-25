@@ -1,28 +1,32 @@
+pub(super) mod ingest;
+
 use axum::{
-    Json,
+    body::Bytes,
     extract::{Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration as StdDuration, Instant},
 };
 
-use super::AppState;
-use crate::server::dto::analytics::AnalyticsErrorResponse;
+use super::{
+    AppState,
+    respond::{self, Reply},
+};
 use crate::services::analytics as analytics_service;
 
 const ANALYTICS_CACHE_TTL: StdDuration = StdDuration::from_secs(60);
 const ANALYTICS_CACHE_MAX_ENTRIES: usize = 4096;
 #[derive(Clone)]
-pub(super) struct CachedJson {
+struct CachedJson {
     cached_at: Instant,
-    body: Value,
-    etag: String,
+    payload: Bytes,
+    etag: Arc<str>,
 }
 
 fn analytics_response_cache() -> &'static Mutex<HashMap<String, CachedJson>> {
@@ -30,7 +34,7 @@ fn analytics_response_cache() -> &'static Mutex<HashMap<String, CachedJson>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(super) fn read_analytics_cache(key: &str) -> Option<CachedJson> {
+fn read_analytics_cache(key: &str) -> Option<CachedJson> {
     let cache = analytics_response_cache().lock().ok()?;
     let entry = cache.get(key)?.clone();
     if entry.cached_at.elapsed() > ANALYTICS_CACHE_TTL {
@@ -39,12 +43,11 @@ pub(super) fn read_analytics_cache(key: &str) -> Option<CachedJson> {
     Some(entry)
 }
 
-fn write_analytics_cache(key: String, body: Value) -> CachedJson {
-    let etag = super::etag::json_etag(&body.to_string());
+fn write_analytics_cache(key: String, body: String) -> CachedJson {
     let entry = CachedJson {
         cached_at: Instant::now(),
-        body,
-        etag,
+        etag: super::etag::json_etag(&body).into(),
+        payload: Bytes::from(body),
     };
     if let Ok(mut cache) = analytics_response_cache().lock() {
         prune_expired_analytics_cache_entries(&mut cache);
@@ -73,17 +76,18 @@ fn response_value<T: Serialize>(body: T) -> Value {
     serde_json::to_value(body).expect("analytics response DTO serializes")
 }
 
-fn json_response<T: Serialize>(status: StatusCode, body: T) -> (StatusCode, Json<Value>) {
-    (status, Json(response_value(body)))
-}
-
-pub(super) fn build_analytics_response(
+fn build_analytics_response(
     request: &HeaderMap,
     entry: &CachedJson,
     cache_state: &'static str,
 ) -> Response {
     let mut response = super::etag::revalidate(request, &entry.etag, || {
-        (StatusCode::OK, Json(entry.body.clone())).into_response()
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            entry.payload.clone(),
+        )
+            .into_response()
     });
     let headers = response.headers_mut();
     headers.insert(
@@ -94,29 +98,16 @@ pub(super) fn build_analytics_response(
     response
 }
 
-pub(super) fn cache_miss_response<T: Serialize>(
+pub(super) async fn cached_response<T: Serialize, E>(
     request: &HeaderMap,
     cache_key: String,
-    body: T,
-) -> Response {
-    let entry = write_analytics_cache(cache_key, response_value(body));
-    build_analytics_response(request, &entry, "miss")
-}
-
-pub(super) fn analytics_error(status: StatusCode, message: String) -> Response {
-    json_response(status, AnalyticsErrorResponse { error: message }).into_response()
-}
-
-fn analytics_json_error(
-    status: StatusCode,
-    message: impl Into<String>,
-) -> (StatusCode, Json<Value>) {
-    json_response(
-        status,
-        AnalyticsErrorResponse {
-            error: message.into(),
-        },
-    )
+    load: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<Response, E> {
+    if let Some(entry) = read_analytics_cache(&cache_key) {
+        return Ok(build_analytics_response(request, &entry, "hit"));
+    }
+    let entry = write_analytics_cache(cache_key, response_value(load.await?).to_string());
+    Ok(build_analytics_response(request, &entry, "miss"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -136,7 +127,7 @@ pub struct AuditLogsQuery {
 pub async fn audit_logs(
     State(state): State<AppState>,
     Query(params): Query<AuditLogsQuery>,
-) -> (StatusCode, Json<Value>) {
+) -> Reply {
     let since = match params
         .since
         .as_deref()
@@ -145,14 +136,14 @@ pub async fn audit_logs(
     {
         Ok(since) => since.map(|timestamp| timestamp.to_utc()),
         Err(_) => {
-            return analytics_json_error(
+            return respond::error(
                 StatusCode::BAD_REQUEST,
                 "since must be an RFC 3339 timestamp with a UTC offset",
             );
         }
     };
     let Some(pool) = state.pg_pool_ref() else {
-        return analytics_json_error(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable");
+        return respond::pool_unavailable();
     };
 
     match analytics_service::audit_logs_pg(
@@ -168,23 +159,30 @@ pub async fn audit_logs(
     )
     .await
     {
-        Ok(body) => json_response(StatusCode::OK, body),
+        Ok(body) => respond::ok(response_value(body)),
         Err(error) => {
             tracing::warn!(%error, "audit log query failed");
-            analytics_json_error(StatusCode::INTERNAL_SERVER_ERROR, "audit log query failed")
+            respond::error(StatusCode::INTERNAL_SERVER_ERROR, "audit log query failed")
         }
     }
 }
 
 /// GET /api/rate-limits
-pub async fn rate_limits(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
+pub async fn rate_limits(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Reply {
     let now = chrono::Utc::now().timestamp();
     let Some(pool) = state.pg_pool_ref() else {
-        return analytics_json_error(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable");
+        return respond::pool_unavailable();
     };
 
-    json_response(
-        StatusCode::OK,
-        analytics_service::rate_limits_pg(pool, now).await,
-    )
+    let mut body = response_value(analytics_service::rate_limits_pg(pool, now).await);
+    if let Some(channel) = params.get("channel_id").and_then(|id| id.parse().ok())
+        && let Some((provider, profiles)) =
+            crate::services::discord::org_schema::channel_launch_profiles(channel)
+    {
+        body["channel_profiles"] = response_value(HashMap::from([(provider.as_str(), profiles)]));
+    }
+    respond::ok(body)
 }

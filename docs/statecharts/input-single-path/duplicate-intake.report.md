@@ -38,8 +38,8 @@ persistence failure separately.
 Run from this directory with Java 21 and TLC 1.7.4:
 
 ```sh
-java -Xmx512m -XX:+UseParallelGC -jar /home/adk/.local/share/tla2tools/tla2tools-1.7.4.jar -config InputOwnershipDuplicateIntakeBefore.cfg InputOwnershipDuplicateIntake.tla
-java -Xmx512m -XX:+UseParallelGC -jar /home/adk/.local/share/tla2tools/tla2tools-1.7.4.jar -config InputOwnershipDuplicateIntake.cfg InputOwnershipDuplicateIntake.tla
+java -Xmx512m -XX:+UseParallelGC -jar /home/example/.local/share/tla2tools/tla2tools-1.7.4.jar -config InputOwnershipDuplicateIntakeBefore.cfg InputOwnershipDuplicateIntake.tla
+java -Xmx512m -XX:+UseParallelGC -jar /home/example/.local/share/tla2tools/tla2tools-1.7.4.jar -config InputOwnershipDuplicateIntake.cfg InputOwnershipDuplicateIntake.tla
 ```
 
-Raw logs: `/home/adk/adk/lane-runs/i7857/logs/tlc-before.log` and `tlc-fixed.log`.
+Raw logs: `/home/example/adk/lane-runs/i7857/logs/tlc-before.log` and `tlc-fixed.log`.

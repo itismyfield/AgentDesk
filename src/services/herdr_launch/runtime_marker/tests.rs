@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
-use crate::services::platform::binary_resolver::runtime_command;
+use crate::services::session_host;
 
 const NONCE: &str = "11111111111111111111111111111111";
 
@@ -36,7 +36,7 @@ impl Rig {
         rig
     }
     fn path(&self, ext: &str) -> PathBuf {
-        tc::session_temp_path(&self.owner.logical_key, ext).into()
+        session_host::session_temp_path(&self.owner.logical_key, ext).into()
     }
     fn write(&self, ext: &str, value: &str) {
         std::fs::write(self.path(ext), value).unwrap();
@@ -54,7 +54,7 @@ impl Rig {
 #[tokio::test]
 async fn i8069_retired_cleans_only_runtime_hint_and_both_locations() {
     let rig = Rig::new();
-    let legacy = PathBuf::from(tc::legacy_tmp_session_path(
+    let legacy = PathBuf::from(session_host::legacy_tmp_session_path(
         &rig.owner.logical_key,
         tc::TMUX_RUNTIME_KIND_TEMP_EXT,
     ));
@@ -101,11 +101,11 @@ async fn i8069_successor_publication_wins_before_old_cleanup_source_lock() {
         release.clone(),
     );
     let publisher = std::thread::spawn(move || {
-        tc::with_tmux_source_authority(&logical, |_| {
+        session_host::with_tmux_source_authority(&logical, |_| {
             started.wait();
             finish.wait();
             std::fs::write(
-                tc::session_temp_path(&logical, "spawn_nonce"),
+                session_host::session_temp_path(&logical, "spawn_nonce"),
                 "successor-nonce",
             )
             .unwrap();
@@ -148,7 +148,7 @@ async fn i8069_foreign_host_runtime_and_unreadable_marker_are_preserved() {
 #[tokio::test]
 async fn i8069_foreign_legacy_fallback_keeps_canonical_runtime_too() {
     let rig = Rig::new();
-    let legacy = PathBuf::from(tc::legacy_tmp_session_path(
+    let legacy = PathBuf::from(session_host::legacy_tmp_session_path(
         &rig.owner.logical_key,
         tc::TMUX_RUNTIME_KIND_TEMP_EXT,
     ));
@@ -159,32 +159,6 @@ async fn i8069_foreign_legacy_fallback_keeps_canonical_runtime_too() {
         std::fs::read_to_string(legacy).unwrap(),
         "legacy_tmux_wrapper"
     );
-}
-
-fn tmux(args: &[&str]) {
-    let output = runtime_command("tmux")
-        .unwrap()
-        .args(args)
-        .env_remove("TMUX")
-        .env_remove("TMUX_PANE")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{args:?}: {output:?}");
-}
-
-#[tokio::test]
-async fn i8069_live_tui_marker_is_preserved_on_private_tmux() {
-    let rig = Rig::new();
-    let name = &rig.owner.logical_key;
-    let run = tmux;
-    run(&["-f", "/dev/null", "new-session", "-d", "-s", name, "cat"]);
-    assert_eq!(tmux::session_presence(name), SessionPresence::Present);
-    let result = clear_retired(&rig.retired()).await;
-    assert_eq!(tmux::session_presence(name), SessionPresence::Present);
-    // Only the fixture's TMUX_TMPDIR namespace is touched.
-    run(&["kill-session", "-t", &format!("={name}")]);
-    assert!(result.is_err());
-    assert_eq!(rig.runtime(), "codex_tui");
 }
 
 #[tokio::test]
@@ -216,20 +190,4 @@ async fn late_old_nonce_cleanup_keeps_new_marker_and_admission() {
     assert!(clear_retired(&rig.retired()).await.is_err());
     assert_eq!(rig.runtime(), "claude_tui");
     assert!(dedupe::herdr_claim_admission(&logical, true).is_ok());
-}
-
-// A fresh Claude move leaves its tmux Claude running: neither the fresh claim nor a retired
-// cleanup removes the hint that tmux run still owns.
-#[tokio::test]
-async fn claude_fresh_move_keeping_tmux_is_unchanged() {
-    let rig = Rig::of("claude");
-    let name = rig.owner.logical_key.clone();
-    let fence = RuntimeHintFence::acquire(&name).unwrap();
-    clear_fresh(&rig.owner, NONCE, &fence).unwrap();
-    drop(fence);
-    assert_eq!(rig.runtime(), "claude_tui");
-    tmux(&["-f", "/dev/null", "new-session", "-d", "-s", &name, "cat"]);
-    let _refused = clear_retired(&rig.retired()).await;
-    tmux(&["kill-session", "-t", &format!("={name}")]);
-    assert_eq!(rig.runtime(), "claude_tui");
 }

@@ -1,5 +1,5 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Check, ChevronRight, Copy, Folder, Globe } from "lucide-react";
+import { Check, ChevronRight, Copy } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { getAgentAnchors, type AgentAnchor, type AgentAnchors, type AuditProvider } from "../../api/promptAudit";
 import { localeName } from "../../i18n";
@@ -8,8 +8,7 @@ import type { Agent } from "../../types";
 import AgentPersona from "../AgentPersona";
 import { formatTranscriptTimestamp } from "../agent-manager/turn-transcript-utils";
 import {
-  Cap, CardNote, Chip, Desc, Eyebrow, InspSection, KeyValue, KitCard, MeterBar, Num, Row, RowButton, RuleItem, StatusDot, Well,
-  type DotTone,
+  Cap, CardNote, Chip, Desc, Eyebrow, InspSection, KeyValue, KitCard, MeterBar, Num, Row, RowButton, RuleItem, StatusDot,
 } from "../common/KitPrimitives";
 import {
   ANCHOR_FILTERS, anchorFilterCounts, anchorFilterLabel, anchorGroups, anchorLimitState, anchorMatches, anchorsToCheck, anchorTitle,
@@ -62,26 +61,16 @@ function MementoNotice({ memento, copied, isKo, tr }: { memento: AgentAnchors["m
   }[memento.status];
   const checked = memento.checked_at ? formatTranscriptTimestamp(memento.checked_at, isKo) : null;
   return (
-    <KitCard
-      role="status"
-      pad="sm"
-      data-testid="audit-memento-notice"
-      style={{
-        borderColor: "color-mix(in srgb, var(--warn) 50%, var(--line))",
-        background: "color-mix(in srgb, var(--warn) 8%, var(--bg-2))",
-      }}
-    >
-      <div className="flex min-w-0 items-start gap-2.5">
-        <AlertTriangle size={18} aria-hidden className="mt-0.5 shrink-0 text-[var(--warn)]" />
-        <div className="min-w-0 flex-1">
-          <b className="block text-sm leading-5 font-semibold text-[var(--fg)]">{title}</b>
-          <Desc className="mt-0.5 block">
-            {checked ? tr(`${checked}에 마지막으로 확인했어요. `, `Last checked ${checked}. `) : null}
-            {copied ? tr("아래 앵커는 세션을 시작할 때 저장한 사본이에요.", "The anchors below are the copy saved when the session started.") : null}
-          </Desc>
-        </div>
-      </div>
-    </KitCard>
+    <div role="status" data-testid="audit-memento-notice" className="flex min-w-0 items-start gap-2 text-[13px] leading-5">
+      <StatusDot tone="warn" className="mt-[7px]" />
+      <span className="min-w-0">
+        <b className="font-medium text-[var(--fg)]">{title}</b>{" "}
+        <Desc>
+          {checked ? tr(`${checked}에 마지막으로 확인했어요. `, `Last checked ${checked}. `) : null}
+          {copied ? tr("아래 앵커는 세션을 시작할 때 저장한 사본이에요.", "The anchors below are the copy saved when the session started.") : null}
+        </Desc>
+      </span>
+    </div>
   );
 }
 
@@ -96,7 +85,6 @@ function anchorFlags(anchor: AgentAnchor, tr: Tr) {
   ].filter(Boolean);
 }
 
-/** Shared detail sections for one anchor: rendered inside the desktop right inspector or inline on phones. */
 function AnchorDetailSections({
   anchor,
   index,
@@ -135,19 +123,16 @@ function AnchorDetailSections({
         {(anchor.type || anchor.scope || marks.length > 0) ? (
           <div className="flex flex-wrap gap-1.5">
             {anchor.type ? <Chip tone="neutral">{anchor.type}</Chip> : null}
-            {anchor.scope ? <Chip tone="accent">{formatAnchorScope(anchor.scope, tr)}</Chip> : null}
+            {anchor.scope ? <Chip>{formatAnchorScope(anchor.scope, tr)}</Chip> : null}
             {!phone ? marks : null}
           </div>
         ) : null}
         {!phone && trimmedText !== heading ? (
           <h3 className="m-0 text-base leading-6 font-semibold text-[var(--fg)]">{heading}</h3>
         ) : null}
-        <Well
-          data-testid="audit-anchor-text"
-          className="max-h-80 overflow-y-auto px-3.5 py-3 pr-4 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--fg)] [overflow-wrap:anywhere]"
-        >
+        <div data-testid="audit-anchor-text" className="max-h-80 overflow-y-auto text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--fg-dim)] [overflow-wrap:anywhere]">
           {trimmedText}
-        </Well>
+        </div>
         <div className="flex items-center gap-2">
           {anchor.limit != null ? (
             <MeterBar
@@ -166,15 +151,13 @@ function AnchorDetailSections({
 
       {anchor.overlap_candidates.length > 0 ? (
         <InspSection data-testid="audit-anchor-overlaps">
-          <Eyebrow className={overlapsAnchor(anchor) ? "text-[var(--warn)]" : "text-[var(--info)]"}>
-            {tr("겹치는 곳", "Overlaps with")}
-          </Eyebrow>
+          <Eyebrow>{tr("겹치는 곳", "Overlaps with")}</Eyebrow>
           {anchor.overlap_candidates.map((item, n) => (item.source === "anchor" ? (
             anchors[item.index] ? (
               <div key={n} className="flex min-w-0 flex-col items-start gap-1.5">
-                <Well className="w-full px-3 py-2 text-xs leading-[18px] whitespace-pre-wrap text-[var(--fg-dim)] line-clamp-3 [overflow-wrap:anywhere]">
+                <p className="m-0 line-clamp-3 w-full border-l-2 border-[var(--line)] pl-2.5 text-xs leading-[18px] whitespace-pre-wrap text-[var(--fg-dim)] [overflow-wrap:anywhere]">
                   {anchors[item.index].text.trim()}
-                </Well>
+                </p>
                 <Button variant="secondary" size="sm" className="max-w-full" onClick={() => onJump(item.index)}>
                   {`${tr(`앵커 ${item.index + 1}`, `Anchor ${item.index + 1}`)} · ${anchorTitle(anchors[item.index].text)}`}
                 </Button>
@@ -231,7 +214,6 @@ function AnchorDetailSections({
   );
 }
 
-/** One agent's Memento anchors: `Well` summary strip, filter chips, grouped `KitCard` rows and selected anchor inspector. */
 export function AnchorAuditDetail({ agents, onOpenPrompts, ...detail }: AuditDetailProps & { agents: Agent[]; onOpenPrompts?: () => void }) {
   const { agent, provider, phone, isKo, tr } = detail;
   const query = useQuery(anchorsQuery(agent.id, provider));
@@ -250,7 +232,6 @@ export function AnchorAuditDetail({ agents, onOpenPrompts, ...detail }: AuditDet
   const chars = (value: number) => tr(`${count(value)}자`, `${count(value)} chars`);
   const retry = () => void query.refetch();
 
-  // An overlap link lands on its target once the list has re-rendered with it open or selected.
   useEffect(() => {
     const row = jump ? rows.current.get(jump.index) : undefined;
     row?.scrollIntoView({ block: "center" });
@@ -279,13 +260,6 @@ export function AnchorAuditDetail({ agents, onOpenPrompts, ...detail }: AuditDet
     setJump({ index });
   };
 
-  const mementoTone: DotTone = read?.memento.status === "connected" ? "ok" : read?.memento.status === "disconnected" ? "warn" : "neutral";
-  const mementoStatus = read ? {
-    connected: tr("Memento 연결됨", "Memento connected"),
-    disconnected: tr("Memento 연결 끊김", "Memento unreachable"),
-    unknown: tr("Memento 미확인", "Memento unchecked"),
-    unconfigured: tr("Memento 미설정", "Memento unconfigured"),
-  }[read.memento.status] : "";
   const checkedClock = read?.memento.checked_at ? formatTranscriptTimestamp(read.memento.checked_at, isKo) : null;
 
   return (
@@ -303,41 +277,28 @@ export function AnchorAuditDetail({ agents, onOpenPrompts, ...detail }: AuditDet
         onRefresh={retry}
         actions={phone && onOpenPrompts ? (
           <Button variant="secondary" size="sm" onClick={onOpenPrompts} data-testid="audit-open-prompts">
-            {tr("프롬프트 감사", "System prompts")}
+            {tr("프롬프트 보기", "System prompts")}
           </Button>
         ) : undefined}
-        stats={phone && state === "ready" ? [
+        stats={state === "ready" ? [
           { value: anchors.length, label: tr("앵커", "anchors") },
           { value: totalChars, label: tr("자", "chars") },
           { value: check, label: tr("확인할 것", "to check"), warn: check > 0 },
         ] : null}
-      />
-      {!phone && state === "ready" ? (
-        <Well data-testid="audit-summary" className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2.5 text-sm">
-          {read ? (
-            <span className="flex items-center gap-2">
-              <StatusDot tone={mementoTone} />
-              <span>{mementoStatus}</span>
-            </span>
-          ) : null}
-          <span><Num className="font-semibold">{count(anchors.length)}</Num> <span className="text-[var(--fg-muted)]">{tr("앵커", "anchors")}</span></span>
-          <span><Num className="font-semibold">{count(totalChars)}</Num> <span className="text-[var(--fg-muted)]">{tr("자", "chars")}</span></span>
-          <span className={check > 0 ? "text-[var(--warn)]" : undefined}>
-            <Num className="font-semibold">{count(check)}</Num>{" "}
-            <span className={check > 0 ? undefined : "text-[var(--fg-muted)]"}>{tr("확인할 것", "to check")}</span>
-          </span>
-          <Cap className="ml-auto">
-            {checkedClock ? `${tr(`${checkedClock} 확인`, `Checked ${checkedClock}`)} · ` : ""}
-            {tr("기억을 고치는 일은 이 화면에서 하지 않아요", "Memories are not edited on this screen")}
+      >
+        {read?.memento.status === "connected" ? (
+          <Cap className="flex items-center gap-1.5">
+            <StatusDot tone="ok" />
+            {[tr("Memento 연결됨", "Memento connected"), checkedClock ? tr(`${checkedClock} 확인`, `checked ${checkedClock}`) : null].filter(Boolean).join(" · ")}
           </Cap>
-        </Well>
-      ) : null}
+        ) : null}
+      </AuditSummaryCard>
       {read ? <MementoNotice memento={read.memento} copied={state === "ready" && anchors.length > 0} isKo={isKo} tr={tr} /> : null}
 
       {state !== "ready" ? (
         <AuditRequestState state={state} retrying={query.isFetching} onRetry={retry} tr={tr} />
       ) : (
-        <div className="flex min-w-0 flex-col gap-5 min-[1440px]:flex-row min-[1440px]:items-start">
+        <div className="flex min-w-0 flex-col gap-5 min-[1280px]:flex-row min-[1280px]:items-start">
           <div className="flex min-w-0 flex-1 flex-col gap-2.5">
             <FilterChipGroup<AnchorFilter>
               value={filter}
@@ -355,7 +316,6 @@ export function AnchorAuditDetail({ agents, onOpenPrompts, ...detail }: AuditDet
             ) : (
               <KitCard>
                 {anchorGroups(visible).map((group) => {
-                  const isGlobalScope = group.scope === "모든 에이전트";
                   const scopeLabel = formatAnchorScope(group.scope, tr);
                   return (
                     <section
@@ -365,14 +325,9 @@ export function AnchorAuditDetail({ agents, onOpenPrompts, ...detail }: AuditDet
                       data-testid="audit-anchor-group"
                     >
                       {grouped ? (
-                        <h3 className="m-0 flex items-center gap-2 bg-[var(--bg-1)] px-3.5 py-2.5 text-[13px] leading-5 font-semibold text-[var(--fg)]">
-                          {group.scope ? (
-                            isGlobalScope
-                              ? <Globe size={15} aria-hidden className="shrink-0 text-[var(--accent-fg)]" />
-                              : <Folder size={15} aria-hidden className="shrink-0 text-[var(--accent-fg)]" />
-                          ) : null}
-                          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{scopeLabel ?? tr("범위 없음", "No scope")}</span>
-                          <Cap className="font-display tabular-nums font-normal">{group.rows.length}</Cap>
+                        <h3 className="m-0 flex items-baseline gap-1.5 px-3 pt-3 pb-1.5 text-xs leading-4 font-medium text-[var(--fg-muted)] sm:px-4">
+                          <span className="min-w-0 [overflow-wrap:anywhere]">{scopeLabel ?? tr("범위 없음", "No scope")}</span>
+                          <Num className="font-normal">{group.rows.length}</Num>
                         </h3>
                       ) : null}
                       {group.rows.map(({ anchor, index }) => {
@@ -390,7 +345,7 @@ export function AnchorAuditDetail({ agents, onOpenPrompts, ...detail }: AuditDet
                             }}
                             data-testid="audit-anchor"
                             data-index={index}
-                            className={`border-t border-[var(--line-soft)] ${!grouped ? "first:border-t-0" : ""}`}
+                            className={`border-t border-[var(--line-soft)] ${grouped ? "first-of-type:border-t-0" : "first:border-t-0"}`}
                           >
                             <RowButton
                               selected={isSelected}
@@ -398,12 +353,12 @@ export function AnchorAuditDetail({ agents, onOpenPrompts, ...detail }: AuditDet
                               aria-expanded={phone ? expanded : undefined}
                               aria-controls={phone && expanded ? `${listId}-${index}` : undefined}
                               onClick={() => (phone ? togglePhone(index) : setSelected(index))}
-                              className={phone ? "min-h-14 py-3" : "min-h-11 px-3.5 py-2.5 sm:px-3.5"}
+                              className={phone ? "min-h-14 py-3" : "py-2.5"}
                             >
-                              {anchor.type ? <Chip tone="neutral" className="min-w-10 justify-center">{anchor.type}</Chip> : null}
+                              {anchor.type ? <Cap className="w-[4.5rem] shrink-0 truncate" title={anchor.type}>{anchor.type}</Cap> : null}
                               {phone ? (
                                 <span className="min-w-0 flex-1">
-                                  <span className="block truncate text-sm leading-5 font-medium text-[var(--fg)]">{anchorTitle(anchor.text)}</span>
+                                  <span className="block truncate leading-5 text-[var(--fg)]">{anchorTitle(anchor.text)}</span>
                                   {marks.length > 0 ? (
                                     <span className="mt-1 flex flex-wrap gap-1">{marks}</span>
                                   ) : !grouped && anchor.scope ? (
@@ -412,13 +367,13 @@ export function AnchorAuditDetail({ agents, onOpenPrompts, ...detail }: AuditDet
                                 </span>
                               ) : (
                                 <>
-                                  <span className="min-w-[8rem] flex-1 truncate text-sm leading-5 font-medium text-[var(--fg)]">{anchorTitle(anchor.text)}</span>
+                                  <span className="min-w-[8rem] flex-1 truncate leading-5 text-[var(--fg)]">{anchorTitle(anchor.text)}</span>
                                   {marks.length > 0 ? <span className="flex shrink-0 flex-wrap justify-end gap-1">{marks}</span> : null}
                                 </>
                               )}
                               <Cap
                                 className="shrink-0 font-display tabular-nums sm:min-w-14 sm:text-right"
-                                style={limit === "over" ? { color: "var(--err)" } : limit === "near" ? { color: "var(--warn)" } : undefined}
+                                style={limit === "over" ? { color: "var(--err-fg)" } : limit === "near" ? { color: "var(--warn-fg)" } : undefined}
                               >
                                 {chars(anchor.chars)}
                               </Cap>
@@ -467,7 +422,7 @@ export function AnchorAuditDetail({ agents, onOpenPrompts, ...detail }: AuditDet
             <aside
               aria-label={tr("선택한 앵커", "Selected anchor")}
               data-testid="audit-anchor-inspector"
-              className="w-full min-[1440px]:sticky min-[1440px]:top-4 min-[1440px]:max-h-[calc(100dvh-2rem)] min-[1440px]:w-[320px] min-[1440px]:shrink-0 min-[1440px]:overflow-y-auto"
+              className="w-full min-[1280px]:sticky min-[1280px]:top-4 min-[1280px]:max-h-[calc(100dvh-2rem)] min-[1280px]:w-[320px] min-[1280px]:shrink-0 min-[1280px]:overflow-y-auto"
             >
               <KitCard>
                 <AnchorDetailSections

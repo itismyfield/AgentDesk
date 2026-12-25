@@ -8,17 +8,6 @@ pub async fn read(
     channel: ChannelId,
     watch: Arc<Mutex<Watch>>,
 ) -> (Observed, Stamp) {
-    read_fresh(shared, provider, channel, watch)
-        .instrument(crate::logging::pg_census::path("turn_presence.unbound"))
-        .await
-}
-
-async fn read_fresh(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    watch: Arc<Mutex<Watch>>,
-) -> (Observed, Stamp) {
     // Invalidate before the first core, DB or tmux await; old workers cannot install afterwards.
     let (generation, revision) = {
         let mut guard = lock(&watch);
@@ -41,12 +30,14 @@ async fn read_fresh(
         #[cfg(any(test, feature = "test-support"))]
         root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
     });
-    let result = collect(shared, provider, channel, ports).await;
-    let superseded = result
-        .as_ref()
-        .is_err_and(|error| ownership::superseded_error(error));
-    let (mut answer, snapshot, namespace, hold) = match result {
-        Ok((answer, snapshot, namespace, hold)) => (answer, Some(snapshot), Some(namespace), hold),
+    let span = crate::logging::pg_census::PRESENCE_READER
+        .try_with(|_| tracing::Span::none())
+        .unwrap_or_else(|_| crate::logging::pg_census::path("turn_presence.unbound"));
+    let result = Box::pin(collect(shared, provider, channel, ports))
+        .instrument(span)
+        .await;
+    let (mut answer, snapshot, hold) = match result {
+        Ok((answer, snapshot, hold)) => (answer, Some(snapshot), hold),
         Err(error) => (
             observed(
                 Activity::Unknown,
@@ -56,7 +47,6 @@ async fn read_fresh(
                     "session_probe_failed"
                 },
             ),
-            None,
             None,
             None,
         ),
@@ -80,8 +70,7 @@ async fn read_fresh(
         generation,
         revision,
         snapshot,
-        namespace,
-        superseded,
+        superseded: false,
     };
     if answer.reason == "superseded" || stamp.validate_collected(&watch).await.is_none() {
         answer = observed(Activity::Unknown, "superseded");
@@ -92,7 +81,7 @@ async fn read_fresh(
         .snapshot
         .as_ref()
         .map(|s| (&s.files.candidates, s.scope(shared).result));
-    tracing::debug!(channel_id = channel.get(), ?inputs, namespace = ?stamp.namespace.as_ref().map(|n| n.diagnostics()), inventory = ?stamp.namespace.as_ref().map(|n| &n.inventory), result = ?answer, "unbound activity observation");
+    tracing::debug!(channel_id = channel.get(), ?inputs, result = ?answer, "unbound activity observation");
     (answer, stamp)
 }
 async fn collect(
@@ -100,22 +89,12 @@ async fn collect(
     provider: &ProviderKind,
     channel: ChannelId,
     ports: Arc<LivePorts>,
-) -> Result<(Observed, Snapshot, Observation, Option<HoldLeaf>), String> {
-    let (snapshot, namespace, next) =
-        Snapshot::collect_pair(shared, provider, channel, ports).await?;
-    let candidates = snapshot.files.candidates.clone();
-    let owners = snapshot.effective_owners();
-    let verdict = snapshot.verdict(shared, &namespace.inventory);
+) -> Result<(Observed, Box<Snapshot>, Option<HoldLeaf>), String> {
+    let (snapshot, next) = Box::pin(Snapshot::pair(shared, provider, channel, ports, true)).await?;
     if !snapshot.same_inputs(&next) {
-        return Ok((
-            observed(Activity::Unknown, "superseded"),
-            snapshot,
-            namespace,
-            None,
-        ));
+        return Ok((observed(Activity::Unknown, "superseded"), snapshot, None));
     }
-    let (exact, canonical) = (&snapshot.exact, &snapshot.canonical);
-    let (answer, hold) = match verdict {
+    let (answer, hold) = match snapshot.verdict(shared) {
         Verdict::Absent(_) => (observed(Activity::Idle, "no_session"), None),
         Verdict::Hold("watcher_unbound") => (observed(Activity::Unknown, "watcher_unbound"), None),
         Verdict::Hold("probe_failed") => {
@@ -125,13 +104,12 @@ async fn collect(
             observed(Activity::Unknown, "session_identity_unresolved"),
             Some(HoldLeaf::of(
                 leaf,
-                &candidates,
-                exact,
-                canonical,
-                &namespace.inventory,
-                &owners,
+                &snapshot.files.candidates,
+                &snapshot.exact,
+                &snapshot.canonical,
+                &snapshot.owners,
             )),
         ),
     };
-    Ok((answer, snapshot, namespace, hold))
+    Ok((answer, snapshot, hold))
 }

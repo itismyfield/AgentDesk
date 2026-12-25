@@ -146,39 +146,6 @@ async fn write_after_cancelled_begin_is_visible_to_other_sessions_pg() {
     db.drop().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn isolated_bridge_pool_cleans_returned_connection_pg() {
-    let db = TestPostgresDb::create().await;
-    let mut observer = observer(&db).await;
-    let source = runtime_options().connect(&db.database_url).await.unwrap();
-    let bridge_source = source.clone();
-    std::thread::spawn(move || {
-        crate::utils::async_bridge::block_on_pg_result(
-            &bridge_source,
-            |pool| async move {
-                let mut connection = pool.acquire().await.map_err(|e| e.to_string())?;
-                sqlx::raw_sql("BEGIN")
-                    .execute(&mut *connection)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                drop(connection);
-                insert_marker(&pool).await;
-                Ok::<_, String>(())
-            },
-            |e| e,
-        )
-    })
-    .join()
-    .unwrap()
-    .unwrap();
-    let count = marker_count(&mut observer).await;
-    eprintln!("bridge_observer_count={count}");
-    assert_eq!(count, 1, "same isolated bridge pool must clean each return");
-    source.close().await;
-    observer.close().await.unwrap();
-    db.drop().await;
-}
-
 #[derive(Clone, Default)]
 struct CapturingWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -331,5 +298,56 @@ async fn returned_connection_disposition_pg() {
         pool.close().await;
     }
     observer.close().await.unwrap();
+    db.drop().await;
+}
+
+async fn lock_migrations_table(db: &TestPostgresDb) -> PgConnection {
+    let mut holder = PgConnection::connect(&db.database_url).await.unwrap();
+    sqlx::raw_sql("BEGIN; LOCK TABLE _sqlx_migrations IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    holder
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn migrate_fails_with_lock_timeout_behind_exclusive_table_lock_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let holder = lock_migrations_table(&db).await;
+    let error = crate::test_support::wait::await_within(
+        migrate(&pool),
+        crate::test_support::wait::WAIT_CAP,
+    )
+    .await
+    .expect_err("migrate must give up behind a held table lock");
+    assert!(error.starts_with("run postgres migrations: "), "{error}");
+    assert!(error.contains("lock timeout"), "{error}");
+    let lock_timeout: String = sqlx::query_scalar("SHOW lock_timeout")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        lock_timeout, "0",
+        "migration session settings leaked into the pool"
+    );
+    holder.close().await.unwrap();
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn migration_status_fails_with_lock_timeout_behind_exclusive_table_lock_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let holder = lock_migrations_table(&db).await;
+    let error =
+        crate::test_support::wait::await_within(migration_status(&pool), Duration::from_secs(15))
+            .await
+            .expect_err("migration status must give up behind a held table lock");
+    assert!(error.starts_with("query _sqlx_migrations: "), "{error}");
+    assert!(error.contains("lock timeout"), "{error}");
+    holder.close().await.unwrap();
+    pool.close().await;
     db.drop().await;
 }

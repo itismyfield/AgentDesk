@@ -1,3 +1,5 @@
+use crate::services::discord::text_reply;
+
 use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
@@ -5,6 +7,7 @@ use poise::serenity_prelude as serenity;
 use crate::services::discord::model_catalog::is_default_picker_value;
 
 use super::commands::ProviderSettingsExt;
+use super::picker_components::{ephemeral_reply, selected_string_value};
 use super::{Data, Error, check_auth};
 
 pub(super) fn build_model_picker_close_response() -> serenity::CreateInteractionResponse {
@@ -15,7 +18,7 @@ pub(super) fn build_model_picker_saved_response(
     content: impl Into<String>,
 ) -> serenity::CreateInteractionResponse {
     serenity::CreateInteractionResponse::UpdateMessage(
-        serenity::CreateInteractionResponseMessage::new()
+        text_reply::response()
             .content(content)
             .embeds(Vec::new())
             .components(Vec::new()),
@@ -29,7 +32,8 @@ async fn close_model_picker_interaction(
     component
         .create_response(ctx, build_model_picker_close_response())
         .await?;
-    let _ = component.message.delete(&ctx.http).await;
+    let _ =
+        adk_runtime::services::discord_http::admitted(component.message.delete(&ctx.http)).await;
 
     Ok(())
 }
@@ -40,7 +44,7 @@ fn model_picker_save_result_response(
     match result {
         Ok(notice) => build_model_picker_saved_response(notice),
         Err(error) => serenity::CreateInteractionResponse::Message(
-            serenity::CreateInteractionResponseMessage::new()
+            text_reply::response()
                 .content(format!("모델 설정을 저장하지 못했습니다: {error}"))
                 .ephemeral(true),
         ),
@@ -55,6 +59,9 @@ async fn persist_model_picker_notice(
     next: Option<Option<String>>,
 ) -> std::io::Result<String> {
     shared.check_settings_owner(provider, channel).await?;
+    if next.is_some() && super::e2e_control::is_e2e_channel(channel) {
+        return Ok("E2E 채널의 모델은 채널 설정 파일에서 지정합니다.".into());
+    }
     let changed = match &next {
         Some(model)
             if super::commands::would_channel_model_override_change(
@@ -75,6 +82,9 @@ async fn persist_model_picker_notice(
         Some(_) => false,
         None => false,
     };
+    if !changed {
+        return Ok(model_picker_no_change_notice());
+    }
     let saved = next.as_ref().and_then(|model| model.as_deref());
     let key = channel.get().to_string();
     let relaunch = shared
@@ -83,26 +93,41 @@ async fn persist_model_picker_notice(
         .await
         .channel_relaunch_pending
         .contains(&key);
-    Ok(if changed && relaunch {
+    Ok(model_picker_change_notice(
+        provider,
+        saved,
+        relaunch,
+        shared
+            .overrides
+            .model_session_reset_pending
+            .contains(&channel),
+    ))
+}
+
+fn model_picker_change_notice(
+    provider: &crate::services::provider::ProviderKind,
+    saved: Option<&str>,
+    relaunch: bool,
+    reset_pending: bool,
+) -> String {
+    let mut notice = if relaunch {
         model_picker_relaunch_notice(saved)
-    } else if changed {
-        model_picker_submit_notice(
-            saved,
-            shared
-                .overrides
-                .model_session_reset_pending
-                .contains(&channel),
-        )
     } else {
-        model_picker_no_change_notice()
-    })
+        model_picker_submit_notice(saved, reset_pending)
+    };
+    if (relaunch || !reset_pending) && provider.supports_resume() {
+        notice.push_str(
+            " 기존 세션 ID가 있으면 `/restart`로 대화를 유지한 채 바로 적용할 수 있습니다.",
+        );
+    }
+    notice
 }
 
 fn model_picker_submit_notice(saved_model: Option<&str>, reset_pending: bool) -> String {
     let session_note = if reset_pending {
         "다음 사용자 턴 시작 전 세션 리셋이 필요합니다(맥락 소실). 리셋 후 새 세션에 반영됩니다."
     } else {
-        "현재 대화는 유지됩니다. 저장한 모델은 새 세션을 시작할 때 적용됩니다."
+        "현재 대화는 유지됩니다. 저장한 모델은 TUI를 다시 띄우거나 새 세션을 시작할 때 적용됩니다."
     };
     match saved_model {
         Some(model) => format!("모델 설정을 `{model}`로 저장했습니다. {session_note}"),
@@ -125,6 +150,9 @@ pub(super) async fn handle_model_picker_interaction(
     component: &serenity::ComponentInteraction,
     data: &Data,
 ) -> Result<(), Error> {
+    const UNSUPPORTED: &str = "Unsupported model picker interaction.";
+    const EXPIRED: &str = "This model picker has expired. Run `/model` again.";
+
     let ts = chrono::Local::now().format("%H:%M:%S");
     let display_channel_id = component.channel_id;
     let user_id = component.user.id;
@@ -136,48 +164,23 @@ pub(super) async fn handle_model_picker_interaction(
     );
 
     if !check_auth(user_id, user_name, &data.shared, &data.token).await {
-        component
-            .create_response(
-                ctx,
-                serenity::CreateInteractionResponse::Message(
-                    serenity::CreateInteractionResponseMessage::new()
-                        .content("Not authorized for this bot.")
-                        .ephemeral(true),
-                ),
-            )
-            .await?;
-        return Ok(());
+        return ephemeral_reply(ctx, component, "Not authorized for this bot.").await;
     }
 
     if !super::commands::provider_supports_model_override(&data.provider) {
-        component
-            .create_response(
-                ctx,
-                serenity::CreateInteractionResponse::Message(
-                    serenity::CreateInteractionResponseMessage::new()
-                        .content("Model override is unavailable for this channel’s provider.")
-                        .ephemeral(true),
-                ),
-            )
-            .await?;
-        return Ok(());
+        return ephemeral_reply(
+            ctx,
+            component,
+            "Model override is unavailable for this channel’s provider.",
+        )
+        .await;
     }
 
     let Some((action, target_channel_id)) = super::commands::parse_model_picker_custom_id(
         &component.data.custom_id,
         display_channel_id,
     ) else {
-        component
-            .create_response(
-                ctx,
-                serenity::CreateInteractionResponse::Message(
-                    serenity::CreateInteractionResponseMessage::new()
-                        .content("Unsupported model picker interaction.")
-                        .ephemeral(true),
-                ),
-            )
-            .await?;
-        return Ok(());
+        return ephemeral_reply(ctx, component, UNSUPPORTED).await;
     };
 
     let message_id = component.message.id;
@@ -188,17 +191,7 @@ pub(super) async fn handle_model_picker_interaction(
         .get(&message_id)
         .map(|entry| entry.clone())
     else {
-        component
-            .create_response(
-                ctx,
-                serenity::CreateInteractionResponse::Message(
-                    serenity::CreateInteractionResponseMessage::new()
-                        .content("This model picker has expired. Run `/model` again.")
-                        .ephemeral(true),
-                ),
-            )
-            .await?;
-        return Ok(());
+        return ephemeral_reply(ctx, component, EXPIRED).await;
     };
 
     if Instant::now().duration_since(state_snapshot.updated_at) > Duration::from_secs(30 * 60) {
@@ -206,45 +199,25 @@ pub(super) async fn handle_model_picker_interaction(
             .overrides
             .model_picker_pending
             .remove(&message_id);
-        component
-            .create_response(
-                ctx,
-                serenity::CreateInteractionResponse::Message(
-                    serenity::CreateInteractionResponseMessage::new()
-                        .content("This model picker has expired. Run `/model` again.")
-                        .ephemeral(true),
-                ),
-            )
-            .await?;
-        return Ok(());
+        return ephemeral_reply(ctx, component, EXPIRED).await;
     }
 
     if state_snapshot.owner_user_id != user_id {
-        component
-            .create_response(
-                ctx,
-                serenity::CreateInteractionResponse::Message(
-                    serenity::CreateInteractionResponseMessage::new()
-                        .content("Only the original requester can use this model picker.")
-                        .ephemeral(true),
-                ),
-            )
-            .await?;
-        return Ok(());
+        return ephemeral_reply(
+            ctx,
+            component,
+            "Only the original requester can use this model picker.",
+        )
+        .await;
     }
 
     if state_snapshot.target_channel_id != target_channel_id {
-        component
-            .create_response(
-                ctx,
-                serenity::CreateInteractionResponse::Message(
-                    serenity::CreateInteractionResponseMessage::new()
-                        .content("This picker no longer matches the target channel.")
-                        .ephemeral(true),
-                ),
-            )
-            .await?;
-        return Ok(());
+        return ephemeral_reply(
+            ctx,
+            component,
+            "This picker no longer matches the target channel.",
+        )
+        .await;
     }
 
     let provider = data
@@ -254,50 +227,17 @@ pub(super) async fn handle_model_picker_interaction(
 
     let notice = match action {
         super::commands::ModelPickerAction::Select => {
-            let selected = match &component.data.kind {
-                serenity::ComponentInteractionDataKind::StringSelect { values } => {
-                    values.first().cloned()
-                }
-                _ => None,
-            };
-
-            let Some(selected) = selected else {
-                component
-                    .create_response(
-                        ctx,
-                        serenity::CreateInteractionResponse::Message(
-                            serenity::CreateInteractionResponseMessage::new()
-                                .content("Unsupported model picker interaction.")
-                                .ephemeral(true),
-                        ),
-                    )
-                    .await?;
-                return Ok(());
+            let Some(selected) = selected_string_value(&component.data.kind) else {
+                return ephemeral_reply(ctx, component, UNSUPPORTED).await;
             };
 
             let pending_model = if is_default_picker_value(&selected) {
                 Some(selected)
             } else {
-                let working_dir =
-                    super::commands::current_working_dir(&data.shared, target_channel_id).await;
-                let validated = match super::commands::validate_model_input(
-                    &provider,
-                    &selected,
-                    working_dir.as_deref(),
-                ) {
+                let validated = match super::commands::validate_model_input(&provider, &selected) {
                     Ok(model) => model,
                     Err(message) => {
-                        component
-                            .create_response(
-                                ctx,
-                                serenity::CreateInteractionResponse::Message(
-                                    serenity::CreateInteractionResponseMessage::new()
-                                        .content(message)
-                                        .ephemeral(true),
-                                ),
-                            )
-                            .await?;
-                        return Ok(());
+                        return ephemeral_reply(ctx, component, message).await;
                     }
                 };
                 Some(validated)
@@ -358,20 +298,17 @@ pub(super) async fn handle_model_picker_interaction(
         .and_then(|state| state.pending_model.clone());
 
     let snapshot = super::commands::effective_model_snapshot(&data.shared, target_channel_id).await;
-    let working_dir = super::commands::current_working_dir(&data.shared, target_channel_id).await;
     let embed = super::commands::build_model_picker_embed_from_snapshot(
         &snapshot,
         &provider,
         pending_model.as_deref(),
         Some(notice),
-        working_dir.as_deref(),
     );
     let components = super::commands::build_model_picker_components_from_snapshot(
         &snapshot,
         target_channel_id,
         &provider,
         pending_model.as_deref(),
-        working_dir.as_deref(),
     );
     component
         .create_response(
@@ -432,8 +369,15 @@ mod truthful_tests {
         let response = serde_json::to_value(model_picker_save_result_response(result)).unwrap();
         let pending_at_save = shared.overrides.session_reset_pending.contains(&channel);
         for _ in 0..3 {
-            reset_provider_session_if_pending(&discord.http, &shared, &provider, channel, channel)
-                .await;
+            reset_provider_session_if_pending(
+                &discord.http,
+                &shared,
+                &provider,
+                channel,
+                channel,
+                None,
+            )
+            .await;
         }
 
         let calls = discord.take();
@@ -447,6 +391,11 @@ mod truthful_tests {
             content.contains("`sonnet`") && content.contains("새 세션"),
             "{content}"
         );
+        assert!(
+            content.contains("/restart") && content.contains("바로"),
+            "{content}"
+        );
+        assert_eq!(response["data"]["flags"], 4);
         assert!(!pending_at_save);
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
         assert_eq!(
@@ -455,6 +404,16 @@ mod truthful_tests {
                 .as_deref(),
             Some("live-session")
         );
+        let _e2e = super::super::e2e_control::TestControlGuard::set(true, [channel.get()]);
+        let change = persist_model_picker_notice(
+            &shared,
+            "test-token",
+            channel,
+            &provider,
+            Some(Some("opus".into())),
+        )
+        .await;
+        assert!(change.unwrap().contains("E2E"));
         let saved = crate::services::discord::settings::load_bot_settings("test-token");
         assert_eq!(
             saved.channel_model_overrides[&channel.to_string()],
@@ -469,6 +428,36 @@ mod truthful_tests {
         assert!(!notice.contains("세션을 유지"));
         assert!(model_picker_submit_notice(None, false).contains("새 세션"));
     }
+    #[test]
+    fn restart_hint_tracks_resume_capability_without_overriding_reset_warning() {
+        use crate::services::provider::ProviderKind;
+        for provider in [
+            ProviderKind::Claude,
+            ProviderKind::Codex,
+            ProviderKind::Antigravity,
+        ] {
+            for relaunch in [false, true] {
+                assert!(
+                    model_picker_change_notice(&provider, None, relaunch, false)
+                        .contains("/restart")
+                );
+            }
+            let reset = model_picker_change_notice(&provider, None, false, true);
+            assert!(reset.contains("맥락 소실") && !reset.contains("/restart"));
+        }
+        let legacy = ProviderKind::Unsupported("claude".into());
+        for reset in [false, true] {
+            assert_eq!(
+                model_picker_change_notice(&legacy, None, false, reset),
+                model_picker_submit_notice(None, reset)
+            );
+        }
+        assert_eq!(
+            model_picker_change_notice(&legacy, None, true, false),
+            model_picker_relaunch_notice(None)
+        );
+    }
+
     #[test]
     fn truthful_failed_save_response_is_failure_and_keeps_session_state() {
         let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
@@ -498,10 +487,18 @@ mod truthful_tests {
         assert!(result.is_err());
         let response = serde_json::to_value(model_picker_save_result_response(result)).unwrap();
         assert_eq!(response["type"], 4);
+        let flags = response["data"]["flags"].as_u64().unwrap();
+        assert_eq!(flags, 68, "{response}");
         let content = response["data"]["content"].as_str().unwrap();
         assert!(content.contains("저장하지 못했습니다"), "{response}");
         assert!(!content.contains("저장했습니다"), "{response}");
         assert!(!shared.overrides.model_overrides.contains_key(&channel));
+        assert!(
+            !shared
+                .overrides
+                .model_session_reset_pending
+                .contains(&channel)
+        );
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
     }
 }

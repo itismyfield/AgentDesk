@@ -10,12 +10,13 @@ import sys
 import tempfile
 import unittest
 import uuid
+from unittest import mock
 
 from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import (
     API_PORTS, PG_PORTS, allocate_port, child_environment, prepare, read_json, validate,
 )
-from scripts.dev_instance.profile import Unevaluable, require_preconditions, validate_profile
+from scripts.dev_instance.profile import TEST_ANTIGRAVITY_APP_ID, Unevaluable, require_preconditions, validate_profile
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -29,21 +30,19 @@ def profile():
         "channels": ["900004", "900005"],
         "features": {
             "env": {
-                "ADK_BUSY_INJECT": "all",
                 "ADK_BUSY_INJECT_DISCORD_CHANNELS": ["900004", "900005"],
-                "ADK_BUSY_INJECT_STASH_CHANNELS": [],
-                "ADK_QUEUED_HEAD_INJECT": "1", "ADK_TURN_PRESENCE_TAIL": "1",
+                "ADK_TURN_PRESENCE_TAIL": "1",
                 "ADK_INTAKE_ROUTING_MODE": "enforce", "ADK_IMSG_OBLIGATIONS": "0",
             },
             "tui_writer": True, "tui_turn": True,
-            "capacity_aware": True, "preferred_node": "local",
+            "preferred_node": "local",
         },
     }
 
 
 def agy_profile():
     value = profile()
-    value.update(name="agy-headless", bots={"antigravity": "1573471163663785994", "driver": "900003"}, channels=["900004"])
+    value.update(name="agy-headless", bots={"antigravity": TEST_ANTIGRAVITY_APP_ID, "driver": "900003"}, channels=["900004"])
     value["features"]["env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"] = ["900004"]
     return value
 
@@ -89,9 +88,6 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.worktree = self.home / "worktree"
         self.worktree.mkdir()
         self.git("init", "-q")
-        self.git("config", "user.name", "Test Fixture")
-        self.git("config", "user.email", "test@example.invalid")
-        self.git("config", "commit.gpgsign", "false")
         (self.worktree / "fixture").write_text("committed fixture\n")
         self.git("add", "fixture")
         self.git("commit", "-qm", "fixture")
@@ -99,7 +95,8 @@ class InstanceDeclarationTests(unittest.TestCase):
 
     def git(self, *args):
         return subprocess.check_output(
-            ["git", "-C", str(self.worktree), *args],
+            ["git", "-C", str(self.worktree), "-c", "user.name=Test Fixture",
+             "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", *args],
             env={"PATH": "/usr/bin:/bin", "HOME": str(self.home), "LC_ALL": "C"},
             stderr=subprocess.DEVNULL, text=True).strip()
 
@@ -108,19 +105,185 @@ class InstanceDeclarationTests(unittest.TestCase):
                        selected if selected is not None else profile(),
                        ambient if ambient is not None else {}, **ports)
 
-    def test_agy_profile_declares_one_pipe_agent_run_from_its_login_home(self):
+    def test_only_recorded_acp_declares_an_isolated_standby(self):
+        selected = agy_profile()
+        selected["name"] = "agy-acp"
+        selected["features"]["preferred_node"] = "test-home"
+        declaration = self.prepare(selected, agy_login=agy_login(self.home))
+        root = Path(declaration["root"])
+        home = read_json(Path(declaration["config_path"]))
+        standby = read_json(root / "config/standby.yaml")
+        self.assertEqual(standby["cluster"]["instance_id"], self.instance_id + "-standby")
+        self.assertEqual(standby["cluster"]["gateway_preferred_instance_id"], self.instance_id)
+        self.assertEqual(standby["agents"][0]["o_home"], self.instance_id)
+        self.assertEqual(standby["database"], home["database"])
+        self.assertEqual(standby["session_hosts"], home["session_hosts"])
+        self.assertEqual(standby["cluster"]["nodes"], {})
+        self.assertEqual(validate(self.base, self.instance_id, {}), declaration)
+        standby["cluster"]["instance_id"] = "foreign"
+        (root / "config/standby.yaml").write_text(json.dumps(standby))
+        with self.assertRaises(InstanceError):
+            validate(self.base, self.instance_id, {})
+        for name, preferred in (("tui-live", "test-home"), ("agy-headless", "test-home"), ("agy-acp", "arbitrary")):
+            value = profile() if name == "tui-live" else agy_profile()
+            value["name"] = name
+            value["features"]["preferred_node"] = preferred
+            with self.subTest(name=name, preferred=preferred), self.assertRaises(InstanceError):
+                validate_profile(value)
+
+    def test_shared_profiles_that_still_carry_the_retired_capacity_switch_load(self):
+        selected = profile()
+        selected["features"]["capacity_aware"] = True
+        self.assertEqual(validate_profile(selected), validate_profile(profile()))
+
+    def test_routines_are_optional_and_confined_to_the_instance(self):
+        from scripts.dev_instance.config import build_config
+
+        selected = profile()
+        root = self.base / self.instance_id
+        settings = lambda: build_config(root, selected, 18080, 25432, self.instance_id)["routines"]
+        default = settings()
+        self.assertFalse(default["enabled"])
+        self.assertNotIn("headless_fresh_agents", default)
+        selected["features"]["routines"] = "true"
+        with self.assertRaises(InstanceError):
+            validate_profile(selected)
+        selected["features"]["routines"] = True
+        validate_profile(selected)
+        self.assertEqual(settings(), {**default, "enabled": True})
+        self.assertEqual(settings()["dir"], str(root / "routines"))
+
+    def test_herdr_claude_binds_both_tui_channels(self):
+        from scripts.dev_instance.config import build_config
+
+        selected = profile()
+        root = self.base / self.instance_id
+        config = lambda: build_config(root, selected, 18080, 25432, self.instance_id)
+        self.assertEqual(config()["session_hosts"]["herdr"]["channels"], {})
+        self.assertNotIn("runtime", config())
+        selected["features"]["herdr_claude"] = True
+        validate_profile(selected)
+        declared = config()
+        self.assertEqual(declared["session_hosts"]["herdr"]["channels"],
+                         dict.fromkeys(selected["channels"], "test-" + self.instance_id))
+        self.assertEqual(declared["runtime"], {
+            "herdr_turn_enabled": True,
+            "herdr_codex_turn_enabled": True,
+            "herdr_cancel_enabled": True,
+            "herdr_terminate_enabled": True,
+        })
+        for wrong in ("true", [selected["channels"][0]]):
+            with self.subTest(wrong=wrong), self.assertRaises(InstanceError):
+                validate_profile({**selected, "features": {**selected["features"], "herdr_claude": wrong}})
+        with self.assertRaises(InstanceError):
+            validate_profile({**selected, "features": {**selected["features"], "tui_writer": False}})
+        other = agy_profile()
+        other["features"]["herdr_claude"] = True
+        with self.assertRaises(InstanceError):
+            validate_profile(other)
+
+    def test_herdr_codex_binds_only_enabled_tui_channels(self):
+        from scripts.dev_instance.config import build_config
+
+        selected = profile()
+        for claude in (False, True):
+            with self.subTest(claude=claude):
+                selected["features"].update(herdr_codex=True, herdr_claude=claude)
+                validate_profile(selected)
+                config = build_config(self.base / self.instance_id, selected, 18080, 25432, self.instance_id)
+                expected = selected["channels"] if claude else [selected["channels"][1]]
+                self.assertEqual(config["session_hosts"]["herdr"]["channels"],
+                                 dict.fromkeys(expected, "test-" + self.instance_id))
+                runtime = {
+                    "herdr_codex_turn_enabled": True,
+                    "herdr_cancel_enabled": True,
+                    "herdr_terminate_enabled": True,
+                }
+                if claude:
+                    runtime["herdr_turn_enabled"] = True
+                self.assertEqual(config["runtime"], runtime)
+
+    def test_herdr_codex_requires_boolean_and_live_tui_writer_and_turn(self):
+        for overrides in ({"herdr_codex": 1}, {"tui_writer": False}, {"tui_turn": False}):
+            with self.subTest(overrides=overrides), self.assertRaises(InstanceError):
+                selected = profile()
+                selected["features"]["herdr_codex"] = True
+                selected["features"].update(overrides)
+                validate_profile(selected)
+        other = agy_profile()
+        other["features"]["herdr_codex"] = True
+        with self.assertRaises(InstanceError):
+            validate_profile(other)
+
+    def test_prepare_places_worktree_pipeline_policy_and_requires_it(self):
+        fixture = InstanceDeclarationTests()
+        self.addCleanup(fixture.doCleanups)
+        with mock.patch.object(subprocess, "check_output", wraps=subprocess.check_output) as output:
+            fixture.setUp()
+        commands = [call.args[0] for call in output.call_args_list if call.args[0][0] == "git"]
+        self.assertEqual(len(commands), 3)
+        self.assertFalse(any("config" in command for command in commands))
+        self.assertEqual(fixture.git("log", "-1", "--format=%an <%ae>"), "Test Fixture <test@example.invalid>")
+        self.prepare()
+
+    def test_agy_profile_declares_one_default_runtime_agent_run_from_its_login_home(self):
         login = agy_login(self.home)
         manifest = self.prepare(agy_profile(), agy_login=login)
         root = self.base / self.instance_id
         config, org = read_json(root / "config/agentdesk.yaml"), read_json(root / "config/org.yaml")
         channel = config["agents"][0]["channels"]["antigravity"]
-        self.assertEqual((list(config["discord"]["bots"]), channel["runtime"], channel["model"]),
-                         (["antigravity"], "pipe", "gemini-3.8-flash-low"))
+        self.assertEqual((list(config["discord"]["bots"]), channel.get("runtime"), channel["model"]),
+                         (["antigravity"], None, "gemini-4-hydrogen-low"))
+        self.assertNotIn("runtime", config["providers"]["antigravity"])
         self.assertEqual(org["provider_auth_profiles"],
                          {"test-antigravity": {"provider": "antigravity", "home": login["login_home"], "env": {}}})
         environment = child_environment(manifest, {})
         self.assertEqual((environment["AGENTDESK_AGY_PATH"], environment["HOME"]), (login["cli"], str(root / "home")))
         self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
+
+    def test_validate_accepts_yaml_config_after_clear(self):
+        import yaml
+        manifest = self.prepare()
+        path = self.base / self.instance_id / "config/agentdesk.yaml"
+        config = read_json(path)
+        config["discord"]["bots"]["claude"]["auth"] = yaml.safe_load("""
+allowed_channel_ids: [900004, 900005]
+require_mention_channel_ids: []
+allowed_user_ids: []
+allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Task, TaskOutput, TaskStop, WebFetch, WebSearch,
+  NotebookEdit, Skill, TaskCreate, TaskGet, TaskUpdate, TaskList, Monitor, BashOutput, KillBash,
+  SlashCommand, AskUserQuestion, EnterPlanMode, ExitPlanMode]
+allow_all_users: false
+allowed_bot_ids: [900003]
+""")
+        path.write_text(yaml.safe_dump(config))
+        self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
+        config["database"]["port"] = 5432
+        path.write_text(yaml.safe_dump(config))
+        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+            validate(self.base, self.instance_id, {})
+
+    def test_live_channels_pin_cheap_models_and_older_roots_still_tear_down(self):
+        manifest = self.prepare()
+        root = self.base / self.instance_id
+        path = root / "config/agentdesk.yaml"
+        declared = read_json(path)
+        self.assertEqual({agent["provider"]: {key: channel.get(key) for key in ("model", "reasoning_effort")}
+                          for agent in declared["agents"] for channel in agent["channels"].values()},
+                         {"claude": {"model": "haiku", "reasoning_effort": "low"},
+                          "codex": {"model": "gpt-6-luna", "reasoning_effort": "low"}})
+        self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
+        legacy = copy.deepcopy(declared)
+        for agent in legacy["agents"]:
+            for channel in agent["channels"].values():
+                channel.pop("model", None)
+                channel.pop("reasoning_effort", None)
+        path.write_text(json.dumps(legacy))
+        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+            validate(self.base, self.instance_id, {})
+        result = self.cli("down", "--instance", self.instance_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(root.exists())
 
     def test_agy_acp_dry_run_declares_a_separate_relay_instance(self):
         login = agy_login(self.home)
@@ -163,6 +326,8 @@ class InstanceDeclarationTests(unittest.TestCase):
             self.assertEqual(config["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"], [900042] if enabled else [])
             self.assertEqual(config["discord"].get("owner_id"), 900042 if enabled else None)
             self.assertEqual(config.get("agy_acp", {}).get("enabled", False), enabled)
+            expected_host = {declared: manifest["hosts"]["herdr"]["endpoint_key"]} if enabled else {}
+            self.assertEqual(config["session_hosts"]["herdr"]["channels"], expected_host)
             self.assertEqual(config["tui_o"]["writer"]["channels"], [int(declared)] if enabled else [])
             self.assertFalse(config["tui_o"]["writer"]["all_tui"])
             self.assertEqual((config["server"]["host"], config["server"]["port"]),
@@ -176,7 +341,6 @@ class InstanceDeclarationTests(unittest.TestCase):
                 validate_profile(refused)
 
     def test_down_removes_an_agy_acp_root_written_before_its_owner_declaration(self):
-        # Category 1+4: an older head's agy-acp config lacks discord.owner_id; teardown accepts only that difference.
         selected = agy_profile()
         selected.update(name="agy-acp", human_user="900042")
         selected["features"].update(tui_writer=True, tui_turn=False)
@@ -186,20 +350,46 @@ class InstanceDeclarationTests(unittest.TestCase):
         declared = read_json(path)
         legacy = copy.deepcopy(declared)
         del legacy["discord"]["owner_id"]
+        legacy["session_hosts"]["herdr"]["channels"] = {}
         tampered = copy.deepcopy(legacy)
         tampered["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"] = [900042, 900099]
         path.write_text(json.dumps(tampered))
         with self.assertRaisesRegex(InstanceError, "explicit config differs"):
-            validate(self.base, self.instance_id, {}, check_ports=False, check_head=False, teardown=True)
-        result = self.cli("down", "--instance", self.instance_id)
-        self.assertEqual((result.returncode, json.loads(result.stdout)["status"]), (2, "REJECTED"))
-        self.assertTrue(root.exists())
+            validate(self.base, self.instance_id, {})
         path.write_text(json.dumps(legacy))
         with self.assertRaisesRegex(InstanceError, "explicit config differs"):
             validate(self.base, self.instance_id, {})  # startup stays strict
         result = self.cli("down", "--instance", self.instance_id)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(root.exists())
+
+    def test_down_removes_legacy_agy_model_roots_and_rejects_tampered_model(self):
+        acp = agy_profile()
+        acp.update(name="agy-acp", human_user="900042")
+        acp["features"].update(tui_writer=True, tui_turn=False)
+        for idx, (selected, drop_owner) in enumerate([(agy_profile(), False), (acp, False), (acp, True)]):
+            with self.subTest(profile=selected["name"], drop_owner=drop_owner):
+                self.instance_id = f"00000000-0000-4000-8000-00000000000{idx + 1}"
+                self.prepare(selected, agy_login=agy_login(self.home))
+                root = self.base / self.instance_id
+                path = root / "config/agentdesk.yaml"
+                legacy = read_json(path)
+                for channel in legacy["agents"][0]["channels"].values():
+                    channel["model"] = "gemini-3.8-flash-low"
+                if drop_owner:
+                    del legacy["discord"]["owner_id"]
+                tampered = copy.deepcopy(legacy)
+                for channel in tampered["agents"][0]["channels"].values():
+                    channel["model"] = "gemini-9-unknown"
+                path.write_text(json.dumps(tampered))
+                with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+                    validate(self.base, self.instance_id, {})
+                path.write_text(json.dumps(legacy))
+                with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+                    validate(self.base, self.instance_id, {})
+                result = self.cli("down", "--instance", self.instance_id)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(root.exists())
 
     def test_agy_declaration_refuses_foreign_app_or_login_and_an_mcp_login_home(self):
         from scripts.dev_instance.config import BlockedAgyLogin
@@ -227,6 +417,44 @@ class InstanceDeclarationTests(unittest.TestCase):
             [sys.executable, "-E", "-s", "-m", "scripts.dev_instance", *map(str, args)],
             cwd=REPOSITORY, env={"PATH": "/usr/bin:/bin", "HOME": str(self.home)},
             text=True, capture_output=True, check=False)
+
+    def codex_prepare_args(self):
+        slot = self.home / ".adk/dev/codex-login/slot-1"
+        slot.mkdir(mode=0o700, parents=True)
+        auth = slot / "auth.json"
+        auth.write_bytes(b"synthetic test login")
+        auth.chmod(0o600)
+        selected = self.home / "profile.json"
+        selected.write_text(json.dumps(profile()))
+        default = self.home / ".local/bin/codex"
+        default.parent.mkdir(parents=True)
+        default.write_bytes(bytes.fromhex("7f454c46"))
+        default.chmod(0o700)
+        return ("prepare", self.worktree, "--profile", selected, "--instance", self.instance_id,
+                "--codex-login", "--codex-slot", "1", "--codex-cli")
+
+    def test_prepare_selects_explicit_codex_cli(self):
+        cli = self.home / ".adk/dev/codex-0.179.0/bin/codex"
+        cli.parent.mkdir(parents=True)
+        cli.write_bytes(bytes.fromhex("7f454c46"))
+        cli.chmod(0o700)
+        result = self.cli(*self.codex_prepare_args(), cli)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        manifest = validate(self.base, self.instance_id, {})
+        self.assertEqual(manifest["codex_login"]["cli"], str(cli))
+        self.assertEqual(child_environment(manifest, {})["AGENTDESK_CODEX_PATH"], str(cli))
+
+    def test_prepare_rejects_invalid_codex_cli(self):
+        args = self.codex_prepare_args()
+        cli = self.home / "codex"
+        cli.write_bytes(bytes.fromhex("7f454c46"))
+        cli.chmod(0o600)
+        for path in (self.home / "codex-missing", cli, "codex"):
+            with self.subTest(path=path):
+                result = self.cli(*args, path)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(json.loads(result.stdout)["reason"], "Codex native executable is unavailable")
+                self.assertFalse((self.base / self.instance_id).exists())
 
     def witness(self, manifest):
         return {
@@ -269,8 +497,9 @@ class InstanceDeclarationTests(unittest.TestCase):
             with self.subTest(name=name):
                 path.write_text(text)
                 self.assertEqual(self.cli('validate','--instance',self.instance_id).returncode, 2)
-                self.assertEqual(self.cli('down','--instance',self.instance_id).returncode, 2)
-                self.assertTrue((root/'manifest.json').exists())
+        result = self.cli('down', '--instance', self.instance_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(root.exists())
 
     def test_org_yaml_accepts_native_boolean_spellings(self):
         self.prepare()
@@ -293,14 +522,15 @@ class InstanceDeclarationTests(unittest.TestCase):
             org=copy.deepcopy(original);mutate(org)
             path.write_text(yaml.safe_dump(org))
             with self.assertRaises(InstanceError):validate(self.base,self.instance_id,{})
-            self.assertEqual(self.cli('down','--instance',self.instance_id).returncode,2)
-            self.assertTrue(path.exists())
+        result = self.cli('down', '--instance', self.instance_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(root.exists())
 
     def test_other_declaration_files_still_require_json(self):
         import yaml
         self.prepare()
         root=self.base/self.instance_id
-        for name in ['manifest.json','receipt.json','config/agentdesk.yaml']:
+        for name in ['manifest.json','receipt.json']:
             path=root/name;before=path.read_text();value=json.loads(before)
             try:
                 path.write_text(yaml.safe_dump(value))
@@ -337,9 +567,10 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.assertEqual(config["tui_o"]["turn"]["channels"], [900004, 900005])
         self.assertFalse(config["tui_o"]["writer"]["all_tui"])
         self.assertFalse(config["tui_o"]["turn"]["all_owned"])
-        self.assertTrue(config["cluster"]["intake_routing"]["capacity_aware"])
+        self.assertTrue(config["cluster"]["intake_routing"]["enabled"])
         self.assertTrue(manifest["preferred_node_seed_required"])
-        self.assertEqual(set(config["discord"]["bots"]), {"claude", "codex"})
+        self.assertEqual({name: bot.get("agent") for name, bot in config["discord"]["bots"].items()},
+                         {"claude": None, "codex": None})
         self.assertEqual(receipt["applied_env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"], "900004,900005")
         self.assertEqual(receipt["features"], profile()["features"])
         self.assertNotIn(SENTINEL, json.dumps(receipt))
@@ -466,12 +697,20 @@ class InstanceDeclarationTests(unittest.TestCase):
             owner.close()
         self.assertEqual(child.signals, 0)
         receipt_path.write_text(json.dumps(receipt))
-        from scripts.dev_instance.host import _owner_lock
+        from scripts.dev_instance.host import _owner_lock, _same_owner
         with _owner_lock(root):
             with self.assertRaises(InstanceError):
                 owner.close()
         self.assertEqual(child.signals, 0)
         updated = {**receipt, "workspaces": [{"workspace_id": "owned-workspace", "pane_id": "owned-pane"}]}
+        self.assertTrue(_same_owner(updated, receipt))
+        for invalid in (["owned-pane"], ["tab", "tab"], "tab", [""]):
+            updated["workspaces"][0]["child_panes"] = invalid
+            receipt_path.write_text(json.dumps(updated))
+            with self.assertRaises(InstanceError):
+                owner.close()
+        self.assertEqual(child.signals, 0)
+        updated["workspaces"][0]["child_panes"] = ["owned-tab"]
         receipt_path.write_text(json.dumps(updated))
         owner.close()
         self.assertEqual(child.signals, 1)
@@ -564,11 +803,11 @@ class InstanceDeclarationTests(unittest.TestCase):
             lambda p: p.update(root=str(self.home / "outside")),
             lambda p: p.update(database={"url": "postgresql://prod@127.0.0.1:15432/agentdesk"}),
             lambda p: p.update(env_file=str(self.home / "launchd.env")),
+            lambda p: p["features"].update(capacity_aware={"token": SENTINEL}),
             lambda p: p["features"]["env"].update({"ADK_*": "1"}),
             lambda p: p["features"]["env"].update({"DISCORD_TOKEN": SENTINEL}),
-            lambda p: p["features"]["env"].update(ADK_BUSY_INJECT=SENTINEL),
+            lambda p: p["features"]["env"].update(ADK_TURN_PRESENCE_TAIL=SENTINEL),
             lambda p: p["features"]["env"].update(ADK_BUSY_INJECT_DISCORD_CHANNELS=["*"]),
-            lambda p: p["features"]["env"].update(ADK_BUSY_INJECT_STASH_CHANNELS=["900099"]),
         ]
         for index, mutate in enumerate(mutations):
             with self.subTest(index=index):
@@ -577,6 +816,15 @@ class InstanceDeclarationTests(unittest.TestCase):
                 with self.assertRaises(InstanceError) as caught:
                     self.prepare(selected)
                 self.assertNotIn(SENTINEL, str(caught.exception))
+                self.assertFalse((self.base / self.instance_id).exists())
+
+    def test_profiles_reject_the_removed_busy_paste_switches(self):
+        for key, value in (("ADK_BUSY_INJECT", "all"), ("ADK_QUEUED_HEAD_INJECT", "1")):
+            with self.subTest(key=key):
+                selected = profile()
+                selected["features"]["env"][key] = value
+                with self.assertRaises(InstanceError):
+                    self.prepare(selected)
                 self.assertFalse((self.base / self.instance_id).exists())
 
     def test_database_environment_is_rejected_even_when_empty_before_writes(self):
@@ -596,20 +844,12 @@ class InstanceDeclarationTests(unittest.TestCase):
                 self.assertFalse((self.base / self.instance_id).exists())
 
     def test_occupied_loopback_ports_are_rejected(self):
-        for field, pool in (("api_port", range(18791, 18807)), ("pg_port", range(25432, 25448))):
-            with self.subTest(field=field):
-                for port in pool:
-                    listener = socket.socket()
-                    try:
-                        listener.bind(("127.0.0.1", port))
-                    except OSError:
-                        listener.close()
-                        continue
-                    break
-                else:
-                    self.fail("test port pool unavailable; cannot prove occupied-port rejection")
-                with listener:
-                    listener.listen()
+        for field, pool in (("api_port", "API_PORTS"), ("pg_port", "PG_PORTS")):
+            with self.subTest(field=field), socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen()
+                port = listener.getsockname()[1]
+                with mock.patch(f"scripts.dev_instance.manifest.{pool}", (port,)):
                     with self.assertRaisesRegex(InstanceError, "occupied"):
                         self.prepare(**{field: port})
                 self.assertFalse((self.base / self.instance_id).exists())
@@ -631,7 +871,7 @@ class InstanceDeclarationTests(unittest.TestCase):
             self.assertNotIn(key, observed)
         self.assertEqual(observed["AGENTDESK_API_URL"], manifest["api"]["self_url"])
         self.assertEqual(observed["ADK_API_URL"], observed["AGENTDESK_API_URL"])
-        self.assertEqual(observed["ADK_BUSY_INJECT"], "all")
+        self.assertEqual(observed["ADK_TURN_PRESENCE_TAIL"], "1")
         self.assertEqual(argv, ["-c"])
         for key in ("DATABASE_URL", "PGHOST"):
             with self.assertRaisesRegex(InstanceError, "inherited database"):
@@ -767,7 +1007,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         root = self.base / self.instance_id
         config = root / "config/agentdesk.yaml"
         config.rename(root / "config/agentdesk.yml")
-        with self.assertRaisesRegex(InstanceError, "JSON declaration"):
+        with self.assertRaises(InstanceError):
             validate(self.base, self.instance_id, {})
 
     def test_preconditions_require_observed_matching_host_node_flags_and_enabled_gates(self):
@@ -784,13 +1024,12 @@ class InstanceDeclarationTests(unittest.TestCase):
             del witness[key]
             with self.subTest(missing=key), self.assertRaises(Unevaluable):
                 require_preconditions(manifest, witness)
-        for key in ("tui_writer", "tui_turn", "capacity_aware"):
+        for key in ("tui_writer", "tui_turn"):
             disabled = copy.deepcopy(manifest)
             disabled["profile"]["features"][key] = False
             with self.subTest(disabled=key), self.assertRaises(Unevaluable):
                 require_preconditions(disabled, self.witness(disabled))
-        for key, value in (("ADK_BUSY_INJECT", "off"), ("ADK_INTAKE_ROUTING_MODE", "observe"),
-                           ("ADK_QUEUED_HEAD_INJECT", "0"), ("ADK_TURN_PRESENCE_TAIL", "0"),
+        for key, value in (("ADK_INTAKE_ROUTING_MODE", "observe"), ("ADK_TURN_PRESENCE_TAIL", "0"),
                            ("ADK_BUSY_INJECT_DISCORD_CHANNELS", "")):
             disabled = copy.deepcopy(manifest)
             disabled["applied_env"][key] = value

@@ -1,128 +1,54 @@
-//! `storage.tmp_pipeline_sweep` — daily cleanup of stale pipeline directories
-//! directly under `/private/tmp`.
-//!
-//! The basename whitelist is a safety boundary: only `adk-*` and
-//! `agentdesk-*` directories can become candidates. Unrelated `/private/tmp`
-//! content, including orchestration scratchpads, never reaches age, owner, or
-//! removal logic.
-
 use crate::services::git::worktree_cleanup::{PreservedCounts, record_preserved};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
-#[cfg(unix)]
-mod cgb2;
-mod runtime_results;
-
+use super::runtime_results;
 use super::worktree_orphan_sweep::{
-    collect_live_tmux_pane_paths, has_live_tmux_owner, remove_orphan_worktree,
+    collect_live_host_paths, has_live_host_owner, record_removal, remove_orphan_worktree,
 };
 
-const ALLOWED_TMP_BASE: &str = "/private/tmp";
 const APPROVED_NAME_PREFIXES: &[&str] = &["adk-", "agentdesk-"];
-const DEFAULT_MIN_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
-const MINIMUM_MIN_AGE: Duration = Duration::from_secs(60 * 60);
+const MIN_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 const MAX_ACTIVITY_WALK_DEPTH: usize = 8;
 const MAX_ACTIVITY_WALK_ENTRIES: usize = 1_024;
 
-#[derive(Debug, Clone)]
-pub struct Config {
-    /// The only directory scanned; entries below its direct children are never
-    /// enumerated as independent cleanup candidates.
-    pub tmp_root: PathBuf,
-    /// Approved pipeline-directory prefixes. Values outside the fixed safety
-    /// whitelist are ignored by [`is_sweep_candidate`].
-    pub name_prefixes: Vec<String>,
-    /// Minimum inactive age before a candidate is eligible for removal.
-    pub min_age: Duration,
-    /// Identify removable candidates without deleting them.
-    pub dry_run: bool,
-}
-
-impl Config {
-    pub fn default_runtime() -> Self {
-        Self {
-            tmp_root: PathBuf::from("/private/tmp"),
-            name_prefixes: APPROVED_NAME_PREFIXES
-                .iter()
-                .map(|prefix| (*prefix).to_string())
-                .collect(),
-            min_age: DEFAULT_MIN_AGE,
-            dry_run: false,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SweepReport {
-    /// Whitelisted direct-child directories whose activity time was inspected.
     pub scanned: u64,
     pub keep_active: u64,
     pub keep_fresh: u64,
-    /// Direct children rejected before candidate processing by the basename
-    /// prefix hard gate.
     pub keep_non_matching: u64,
     pub removed: u64,
     pub errors: u64,
     pub preserved: PreservedCounts,
 }
 
-/// True only for an approved configured prefix. The fixed approved-prefix check
-/// prevents a broad or empty config value from widening the deletion boundary.
-pub(crate) fn is_sweep_candidate(basename: &str, prefixes: &[String]) -> bool {
-    APPROVED_NAME_PREFIXES.iter().any(|approved| {
-        prefixes.iter().any(|configured| configured == approved) && basename.starts_with(approved)
-    })
+fn is_sweep_candidate(basename: &str) -> bool {
+    APPROVED_NAME_PREFIXES
+        .iter()
+        .any(|prefix| basename.starts_with(prefix))
 }
 
-/// True when `last_activity` is more than `min_age` before `now`. A future or
-/// otherwise incomparable timestamp is treated as fresh so it cannot authorize
-/// deletion.
-pub(crate) fn is_stale(last_activity: SystemTime, now: SystemTime, min_age: Duration) -> bool {
+fn is_stale(last_activity: SystemTime, now: SystemTime, min_age: Duration) -> bool {
     now.duration_since(last_activity)
-        .map(|age| age > min_age)
-        .unwrap_or(false)
+        .is_ok_and(|age| age > min_age)
 }
 
-/// True when a canonical root is the approved base itself or lies below it.
-/// [`Path::starts_with`] compares path components, so `/private/tmpfoo` does not
-/// match `/private/tmp`.
-pub(crate) fn tmp_root_within_allowed_base(canonical_root: &Path, canonical_base: &Path) -> bool {
-    canonical_root.starts_with(canonical_base)
-}
-
-fn effective_min_age(configured_min_age: Duration) -> Duration {
-    configured_min_age.max(MINIMUM_MIN_AGE)
-}
-
-/// The pure deletion decision after candidate, age, and live-owner checks.
-pub(crate) fn should_remove(candidate: bool, stale: bool, has_live_owner: bool) -> bool {
-    candidate && stale && !has_live_owner
-}
-
-/// Sweep stale, unowned pipeline directories from the direct children of
-/// `config.tmp_root`. A failed tmux query leaves every directory untouched.
-pub async fn run(config: Config) -> Result<()> {
-    let dry_run = config.dry_run;
-    #[cfg(unix)]
-    let tmp_root = config.tmp_root.clone();
-    tokio::task::spawn_blocking(move || {
-        if !dry_run && let Some(root) = crate::config::runtime_root() {
+pub async fn run(pool: Option<&sqlx::PgPool>) -> Result<()> {
+    tokio::task::spawn_blocking(|| {
+        if let Some(root) = crate::config::runtime_root() {
             runtime_results::sweep(&root, SystemTime::now());
-        }
-        #[cfg(unix)]
-        if let Err(error) = cgb2::sweep(&tmp_root, dry_run) {
-            tracing::warn!(%error, "cgb2 retention stopped on filesystem error");
         }
     })
     .await?;
-    let report = run_inner(&config).await?;
+    let tmp_root = std::env::temp_dir();
+    let report = run_inner(&tmp_root, pool).await?;
     tracing::info!(
         target: "maintenance",
         job = "storage.tmp_pipeline_sweep",
-        tmp_root = %config.tmp_root.display(),
+        tmp_root = %tmp_root.display(),
         scanned = report.scanned,
         keep_active = report.keep_active,
         keep_fresh = report.keep_fresh,
@@ -130,298 +56,169 @@ pub async fn run(config: Config) -> Result<()> {
         removed = report.removed,
         errors = report.errors,
         preserved = ?report.preserved,
-        dry_run = config.dry_run,
         "tmp_pipeline_sweep completed"
     );
     Ok(())
 }
 
-async fn run_inner(config: &Config) -> Result<SweepReport> {
+fn try_or_warn<T>(
+    result: std::io::Result<T>,
+    report: &mut SweepReport,
+    path: &Path,
+    message: &str,
+) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            tracing::warn!(
+                target: "maintenance",
+                job = "storage.tmp_pipeline_sweep",
+                path = %path.display(),
+                error = %error,
+                "{message}"
+            );
+            report.errors += 1;
+            None
+        }
+    }
+}
+
+async fn run_inner(tmp_root: &Path, pool: Option<&sqlx::PgPool>) -> Result<SweepReport> {
     let mut report = SweepReport::default();
 
-    let canonical_base = match std::fs::canonicalize(ALLOWED_TMP_BASE) {
-        Ok(path) => path,
-        Err(error) => {
-            tracing::warn!(
-                target: "maintenance",
-                job = "storage.tmp_pipeline_sweep",
-                allowed_tmp_base = ALLOWED_TMP_BASE,
-                error = %error,
-                "failed to canonicalize approved tmp pipeline sweep base; skipping"
-            );
-            report.errors = report.errors.saturating_add(1);
-            return Ok(report);
-        }
-    };
-    let canonical_root = match std::fs::canonicalize(&config.tmp_root) {
-        Ok(path) => path,
-        Err(error) => {
-            tracing::warn!(
-                target: "maintenance",
-                job = "storage.tmp_pipeline_sweep",
-                tmp_root = %config.tmp_root.display(),
-                error = %error,
-                "failed to canonicalize tmp pipeline sweep root; skipping"
-            );
-            report.errors = report.errors.saturating_add(1);
-            return Ok(report);
-        }
-    };
-    if !tmp_root_within_allowed_base(&canonical_root, &canonical_base) {
-        tracing::warn!(
-            target: "maintenance",
-            job = "storage.tmp_pipeline_sweep",
-            tmp_root = %config.tmp_root.display(),
-            canonical_tmp_root = %canonical_root.display(),
-            allowed_tmp_base = %canonical_base.display(),
-            "tmp pipeline sweep root is outside the approved base; skipping"
-        );
+    let Some(canonical_root) = try_or_warn(
+        std::fs::canonicalize(tmp_root),
+        &mut report,
+        tmp_root,
+        "failed to canonicalize tmp pipeline sweep root; skipping",
+    ) else {
         return Ok(report);
-    }
+    };
 
-    // Fail closed before inspecting candidates: an unavailable tmux probe means
-    // no deletion can prove that it lacks a live owner.
-    let Some(live_tmux_paths) = collect_live_tmux_pane_paths() else {
+    let Some(live_host_paths) = collect_live_host_paths(pool).await? else {
         tracing::warn!(
             target: "maintenance",
             job = "storage.tmp_pipeline_sweep",
-            tmp_root = %config.tmp_root.display(),
-            "tmux query failed; skipping tmp pipeline sweep (fail-closed)"
+            tmp_root = %tmp_root.display(),
+            "host inventory unavailable; skipping tmp pipeline sweep (fail-closed)"
         );
         return Ok(report);
     };
 
-    let entries = match std::fs::read_dir(&canonical_root) {
-        Ok(entries) => entries,
-        Err(error) => {
-            tracing::warn!(
-                target: "maintenance",
-                job = "storage.tmp_pipeline_sweep",
-                tmp_root = %canonical_root.display(),
-                error = %error,
-                "failed to read tmp pipeline sweep root"
-            );
-            report.errors = report.errors.saturating_add(1);
-            return Ok(report);
-        }
+    let Some(entries) = try_or_warn(
+        std::fs::read_dir(&canonical_root),
+        &mut report,
+        &canonical_root,
+        "failed to read tmp pipeline sweep root",
+    ) else {
+        return Ok(report);
     };
 
     let now = SystemTime::now();
-    let min_age = effective_min_age(config.min_age);
     for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                tracing::warn!(
-                    target: "maintenance",
-                    job = "storage.tmp_pipeline_sweep",
-                    error = %error,
-                    "failed to inspect tmp pipeline sweep entry"
-                );
-                report.errors = report.errors.saturating_add(1);
-                continue;
-            }
-        };
-
-        let basename = entry.file_name();
-        let Some(basename) = basename.to_str() else {
-            report.keep_non_matching = report.keep_non_matching.saturating_add(1);
+        let Some(entry) = try_or_warn(
+            entry,
+            &mut report,
+            &canonical_root,
+            "failed to inspect tmp pipeline sweep entry",
+        ) else {
             continue;
         };
 
-        // This is intentionally the first candidate filter. Non-matching paths
-        // never enter directory, age, ownership, or removal handling.
-        if !is_sweep_candidate(basename, &config.name_prefixes) {
-            report.keep_non_matching = report.keep_non_matching.saturating_add(1);
+        if !entry.file_name().to_str().is_some_and(is_sweep_candidate) {
+            report.keep_non_matching += 1;
             continue;
         }
 
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
-            Err(error) => {
-                tracing::warn!(
-                    target: "maintenance",
-                    job = "storage.tmp_pipeline_sweep",
-                    path = %entry.path().display(),
-                    error = %error,
-                    "failed to read tmp pipeline candidate type"
-                );
-                report.errors = report.errors.saturating_add(1);
-                continue;
-            }
+        let Some(file_type) = try_or_warn(
+            entry.file_type(),
+            &mut report,
+            &entry.path(),
+            "failed to read tmp pipeline candidate type",
+        ) else {
+            continue;
         };
-        // A symlink is not a direct-child directory for this job. This also
-        // keeps the cleanup boundary from traversing to a target outside tmp.
         if !file_type.is_dir() {
             continue;
         }
 
         let dir = entry.path();
-        report.scanned = report.scanned.saturating_add(1);
+        report.scanned += 1;
 
-        let activity = match bounded_recursive_last_activity(&dir) {
-            Ok(activity) => activity,
-            Err(_) => {
+        let last_activity = match bounded_recursive_last_activity(&dir) {
+            Ok(last_activity) => last_activity,
+            Err(errors) => {
                 record_preserved(&mut report.preserved, &dir, "activity_query_failed");
-                report.errors += 1;
+                report.errors += errors;
+                report.keep_fresh += 1;
                 continue;
             }
         };
-        if activity.traversal_errors > 0 {
-            record_preserved(&mut report.preserved, &dir, "activity_query_failed");
-            report.errors += activity.traversal_errors;
+        if !is_stale(last_activity, now, MIN_AGE) {
             report.keep_fresh += 1;
-            continue;
-        }
-        let stale = is_stale(activity.last_activity, now, min_age);
-        if !stale {
-            report.keep_fresh = report.keep_fresh.saturating_add(1);
             record_preserved(&mut report.preserved, &dir, "fresh");
             continue;
         }
 
-        let has_owner = has_live_tmux_owner(&dir, &live_tmux_paths);
-        if !should_remove(true, stale, has_owner) {
-            report.keep_active = report.keep_active.saturating_add(1);
-            record_preserved(&mut report.preserved, &dir, "tmux_owner");
+        if has_live_host_owner(&dir, &live_host_paths) {
+            report.keep_active += 1;
+            record_preserved(&mut report.preserved, &dir, "host_owner");
             continue;
         }
 
-        if config.dry_run {
-            record_preserved(&mut report.preserved, &dir, "dry_run");
-            continue;
-        }
-
-        match remove_orphan_worktree(&dir).await {
-            Ok(Ok(())) => report.removed += 1,
-            Ok(Err(reason)) => {
-                *report.preserved.entry(reason).or_default() += 1;
-                report.errors += u64::from(reason.ends_with("_remove_failed"));
-            }
-            Err(_) => {
-                record_preserved(&mut report.preserved, &dir, "worker_failed");
-                report.errors += 1;
-            }
-        }
+        let outcome = remove_orphan_worktree(&dir).await;
+        record_removal(
+            &dir,
+            outcome,
+            &mut report.removed,
+            &mut report.errors,
+            &mut report.preserved,
+        );
     }
 
     Ok(report)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ActivityWalk {
-    last_activity: SystemTime,
-    traversal_errors: u64,
-}
+fn bounded_recursive_last_activity(dir: &Path) -> std::result::Result<SystemTime, u64> {
+    let mut latest = std::fs::symlink_metadata(dir)
+        .and_then(|metadata| metadata.modified())
+        .map_err(|_| 1u64)?;
+    let mut pending = vec![(dir.to_path_buf(), 0)];
+    let mut visited_entries = 0;
+    let mut errors = 0;
 
-/// Identify recursion targets from the uncached lstat metadata result.
-fn is_real_directory(metadata: &std::fs::Metadata) -> bool {
-    metadata.file_type().is_dir()
-}
-
-/// Return the latest modification time in a bounded, non-symlink-following
-/// walk of `dir`. Exceeding either bound returns a fresh timestamp so the
-/// caller keeps the candidate rather than deleting it.
-fn bounded_recursive_last_activity(dir: &Path) -> std::io::Result<ActivityWalk> {
-    bounded_recursive_last_activity_with_limits(
-        dir,
-        MAX_ACTIVITY_WALK_DEPTH,
-        MAX_ACTIVITY_WALK_ENTRIES,
-    )
-}
-
-fn bounded_recursive_last_activity_with_limits(
-    dir: &Path,
-    max_depth: usize,
-    max_entries: usize,
-) -> std::io::Result<ActivityWalk> {
-    bounded_recursive_last_activity_with_probe(dir, max_depth, max_entries, |_, _| true)
-}
-
-fn bounded_recursive_last_activity_with_probe(
-    dir: &Path,
-    max_depth: usize,
-    max_entries: usize,
-    may_remove: impl Fn(&Path, &std::fs::Metadata) -> bool,
-) -> std::io::Result<ActivityWalk> {
-    let mut latest = std::fs::symlink_metadata(dir)?.modified()?;
-    let mut pending = vec![(dir.to_path_buf(), 0usize)];
-    let mut visited_entries = 0usize;
-    let mut traversal_errors = 0u64;
-
-    while let Some((current_dir, depth)) = pending.pop() {
-        let entries = match std::fs::read_dir(&current_dir) {
-            Ok(entries) => entries,
-            Err(_) => {
-                latest = SystemTime::now();
-                traversal_errors = traversal_errors.saturating_add(1);
-                continue;
-            }
+    'walk: while let Some((current_dir, depth)) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&current_dir) else {
+            errors += 1;
+            continue;
         };
-
         for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(_) => {
-                    latest = SystemTime::now();
-                    traversal_errors = traversal_errors.saturating_add(1);
-                    continue;
-                }
-            };
-            visited_entries = visited_entries.saturating_add(1);
-            if visited_entries > max_entries {
-                return Ok(ActivityWalk {
-                    last_activity: SystemTime::now(),
-                    traversal_errors,
-                });
+            visited_entries += 1;
+            if visited_entries > MAX_ACTIVITY_WALK_ENTRIES {
+                latest = SystemTime::now();
+                break 'walk;
             }
-
-            let metadata = match std::fs::symlink_metadata(entry.path()) {
-                Ok(metadata) => metadata,
-                Err(_) => {
-                    latest = SystemTime::now();
-                    traversal_errors = traversal_errors.saturating_add(1);
-                    continue;
-                }
+            let found = entry.and_then(|entry| {
+                let path = entry.path();
+                let metadata = std::fs::symlink_metadata(&path)?;
+                Ok((path, metadata.is_dir(), metadata.modified()?))
+            });
+            let Ok((path, is_dir, modified)) = found else {
+                errors += 1;
+                continue;
             };
-            if !may_remove(&entry.path(), &metadata) {
-                return Ok(ActivityWalk {
-                    last_activity: SystemTime::now(),
-                    traversal_errors,
-                });
-            }
-            let modified = match metadata.modified() {
-                Ok(modified) => modified,
-                Err(_) => {
+            latest = latest.max(modified);
+            if is_dir {
+                if depth >= MAX_ACTIVITY_WALK_DEPTH {
                     latest = SystemTime::now();
-                    traversal_errors = traversal_errors.saturating_add(1);
-                    continue;
+                    break 'walk;
                 }
-            };
-            if modified > latest {
-                latest = modified;
-            }
-
-            // Recurse only when this lstat result identifies a real directory;
-            // never use a cached DirEntry type for that decision. A path can
-            // still change between lstat and read_dir, but the remaining window
-            // is bounded and read-only; deletion remains candidate-root-only.
-            if is_real_directory(&metadata) {
-                if depth >= max_depth {
-                    return Ok(ActivityWalk {
-                        last_activity: SystemTime::now(),
-                        traversal_errors,
-                    });
-                }
-                pending.push((entry.path(), depth + 1));
+                pending.push((path, depth + 1));
             }
         }
     }
 
-    Ok(ActivityWalk {
-        last_activity: latest,
-        traversal_errors,
-    })
+    if errors > 0 { Err(errors) } else { Ok(latest) }
 }
 
 #[cfg(test)]
@@ -434,73 +231,23 @@ mod tests {
 
     use filetime::{FileTime, set_file_mtime};
 
-    use super::{
-        APPROVED_NAME_PREFIXES, bounded_recursive_last_activity, is_stale, is_sweep_candidate,
-        tmp_root_within_allowed_base,
-    };
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn runtime_hygiene_tmp_sweep_keeps_fresh_resources_and_live_sockets() {
-        use std::os::unix::net::UnixListener;
-
-        let temp = tempfile::tempdir_in("/tmp").unwrap();
-        let runtime = tempfile::tempdir().unwrap();
-        let guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", runtime.path());
-        let sockets = temp
-            .path()
-            .join(format!("tmux-{}", unsafe { libc::geteuid() }));
-        fs::create_dir(&sockets).unwrap();
-        fs::set_permissions(
-            &sockets,
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .unwrap();
-        let stale = sockets.join("cgb2-1");
-        let live = sockets.join("cgb2-2");
-        let fresh = sockets.join("cgb2-3");
-        drop(UnixListener::bind(&stale).unwrap());
-        let listener = UnixListener::bind(&live).unwrap();
-        drop(UnixListener::bind(&fresh).unwrap());
-        let old = SystemTime::now() - Duration::from_secs(25 * 60 * 60);
-        set_mtime_nofollow(&stale, old);
-        set_mtime_nofollow(&live, old);
-        let stale_dir = temp.path().join("cgb2-fixture");
-        let live_dir = temp.path().join("cgb2-live-fixture");
-        let fresh_dir = temp.path().join("cgb2-recent");
-        for dir in [&stale_dir, &live_dir] {
-            fs::create_dir(dir).unwrap();
-            fs::write(dir.join("receiver.py"), "").unwrap();
-            set_mtime(dir.join("receiver.py"), old);
-        }
-        let nested = live_dir.join(sockets.file_name().unwrap());
-        fs::create_dir(&nested).unwrap();
-        fs::set_permissions(&nested, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-        let nested_socket = nested.join("cgb2-4");
-        let nested_listener = UnixListener::bind(&nested_socket).unwrap();
-        set_mtime_nofollow(&nested_socket, old);
-        for path in [&stale_dir, &live_dir, &nested] {
-            set_mtime(path, old);
-        }
-        fs::create_dir(&fresh_dir).unwrap();
-
-        super::run(super::Config {
-            tmp_root: temp.path().into(),
-            ..super::Config::default_runtime()
-        })
-        .await
-        .unwrap();
-
-        assert!(live.exists() && fresh.exists() && fresh_dir.exists() && nested_socket.exists());
-        assert!(!stale.exists() && !stale_dir.exists());
-        drop((listener, nested_listener, guard));
-    }
+    use super::{bounded_recursive_last_activity, is_stale, is_sweep_candidate};
 
     #[tokio::test]
     async fn runtime_hygiene_daily_maintenance_prunes_old_result_files() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("runtime");
         let guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let mut config = crate::config::Config::default();
+        config.agents.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "registered", "name": "Registered", "provider": "claude",
+                "channels": {"claude": {"id": "34", "prompt_file": "prompt.md"}}
+            }))
+            .unwrap(),
+        );
+        crate::config_live_reload::install(config);
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("dcserver.pid"), "42").unwrap();
         let boot = crate::runtime_layout::boot_id::current_boot_id_at(temp.path()).unwrap();
@@ -531,7 +278,7 @@ mod tests {
             .unwrap();
         lock.lock().unwrap();
         set_mtime(&locked, old);
-        let scans = ["31", "32", "33"].map(|channel| {
+        let scans = ["31", "32", "33", "34"].map(|channel| {
             let path = root.join(format!("last_message/claude/{channel}.sweep.json"));
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, "{}").unwrap();
@@ -540,6 +287,9 @@ mod tests {
             }
             path
         });
+        let intake = scans[3].with_file_name("34.txt");
+        fs::write(&intake, "1234").unwrap();
+        set_mtime(&intake, old);
         let scan_lock = fs::File::create(scans[2].with_extension("json.lock")).unwrap();
         scan_lock.lock().unwrap();
         let current = root.join(format!("doctor/startup/{boot}.json"));
@@ -554,78 +304,18 @@ mod tests {
             .unwrap();
         set_mtime(&current_lock, old);
 
-        super::run(super::Config {
-            tmp_root: temp.path().into(),
-            ..super::Config::default_runtime()
-        })
-        .await
-        .unwrap();
+        super::run(None).await.unwrap();
 
         assert_eq!((current.exists(), current_lock.exists()), (true, true));
         assert!(paths[5].exists() && locked.exists());
         assert!(paths[..5].iter().all(|path| !path.exists()));
-        assert_eq!(scans.map(|path| path.exists()), [false, true, true]);
-        drop((scan_lock, producer_lock, lock, guard));
-    }
-
-    #[tokio::test]
-    async fn runtime_hygiene_startup_records_stay_until_the_census_window_passes_them() {
-        use sha2::{Digest, Sha256};
-
-        let temp = tempfile::tempdir().unwrap();
-        let guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-        let startup = temp.path().join("runtime/doctor/startup");
-        let census = temp.path().join("legacy_body_census");
-        fs::create_dir_all(&startup).unwrap();
-        fs::create_dir(&census).unwrap();
-        fs::write(temp.path().join("runtime/dcserver.pid"), "42").unwrap();
-        let id = "00000000-0000-4000-8000-000000000001";
-        let now = SystemTime::now();
-        let ago = |days: u64| now - Duration::from_secs(days * 24 * 60 * 60);
-        let at = |days| ago(days).duration_since(SystemTime::UNIX_EPOCH).unwrap();
-        // 8 and 30 days are both past the 7-day rule; a window of unknown start keeps both.
-        let records = [(8, "41-1.json"), (30, "41-2.json")];
-        for (days, name) in records {
-            fs::write(startup.join(name), "{}").unwrap();
-            set_mtime(startup.join(name), ago(days));
-        }
-        for (window, kept) in [
-            (None, [true, true]),
-            (Some(25), [true, false]),
-            (Some(1), [false, false]),
-        ] {
-            if let Some(days) = window {
-                let start = at(days).as_millis() as u64;
-                let coverage = serde_json::json!({"boot_id":id,"started_at_ms":start});
-                let header = serde_json::json!({"coverage_start":coverage}).to_string() + "\n";
-                let digest = hex::encode(Sha256::digest(&header));
-                let head = serde_json::json!({"boot_id":id,"header_digest":digest});
-                fs::write(census.join(format!("{id}.jsonl")), header).unwrap();
-                fs::write(census.join("HEAD"), head.to_string()).unwrap();
-            }
-            super::run(super::Config {
-                tmp_root: temp.path().into(),
-                ..super::Config::default_runtime()
-            })
-            .await
-            .unwrap();
-            let left = records.map(|(_, name)| startup.join(name).exists());
-            assert_eq!(left, kept, "window began {window:?} days ago");
-        }
-        drop(guard);
-    }
-
-    fn prefixes() -> Vec<String> {
-        APPROVED_NAME_PREFIXES
-            .iter()
-            .map(|prefix| (*prefix).to_string())
-            .collect()
+        assert_eq!(scans.map(|path| path.exists()), [false, true, true, true]);
+        assert_eq!(fs::read_to_string(intake).unwrap(), "1234");
+        drop((scan_lock, producer_lock, lock, live, guard));
     }
 
     #[test]
     fn basename_whitelist_excludes_non_pipeline_tmp_content() {
-        let prefixes = prefixes();
-
         for name in [
             "claude-501",
             "__pycache__",
@@ -633,29 +323,12 @@ mod tests {
             "CookingHeart-pr191-review",
         ] {
             assert!(
-                !is_sweep_candidate(name, &prefixes),
+                !is_sweep_candidate(name),
                 "non-pipeline tmp entry {name:?} must never be a deletion candidate"
             );
         }
-        assert!(is_sweep_candidate("adk-impl-4173", &prefixes));
-        assert!(is_sweep_candidate("agentdesk-pr123", &prefixes));
-    }
-
-    #[test]
-    fn canonical_tmp_root_must_stay_within_approved_base() {
-        let base = Path::new("/private/tmp");
-
-        assert!(tmp_root_within_allowed_base(base, base));
-        assert!(tmp_root_within_allowed_base(
-            Path::new("/private/tmp/adk-impl-4173"),
-            base
-        ));
-        assert!(!tmp_root_within_allowed_base(Path::new("/var/tmp"), base));
-        assert!(!tmp_root_within_allowed_base(Path::new("/"), base));
-        assert!(!tmp_root_within_allowed_base(
-            Path::new("/private/tmpfoo"),
-            base
-        ));
+        assert!(is_sweep_candidate("adk-impl-4173"));
+        assert!(is_sweep_candidate("agentdesk-pr123"));
     }
 
     #[test]
@@ -675,10 +348,10 @@ mod tests {
         set_mtime(&nested, old);
         set_mtime(&active_file, recent);
 
-        let activity = bounded_recursive_last_activity(&candidate).unwrap();
+        let last_activity = bounded_recursive_last_activity(&candidate).unwrap();
 
         assert!(
-            !is_stale(activity.last_activity, now, Duration::from_secs(60 * 60)),
+            !is_stale(last_activity, now, Duration::from_secs(60 * 60)),
             "recent depth-two file activity must prevent stale removal even when directory mtimes are old"
         );
     }
@@ -701,10 +374,10 @@ mod tests {
         set_mtime_nofollow(candidate.join("linked-target"), old);
         set_mtime(&recent_file, now);
 
-        let activity = bounded_recursive_last_activity(&candidate).unwrap();
+        let last_activity = bounded_recursive_last_activity(&candidate).unwrap();
 
         assert!(
-            is_stale(activity.last_activity, now, Duration::from_secs(60 * 60)),
+            is_stale(last_activity, now, Duration::from_secs(60 * 60)),
             "recent activity below a symlink target must not make the candidate fresh"
         );
     }

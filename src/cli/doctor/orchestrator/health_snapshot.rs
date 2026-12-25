@@ -40,7 +40,7 @@ pub(super) fn fetch_health_snapshot(options: &DoctorOptions) -> HealthSnapshot {
             attach_checker_evidence(&cfg, &mut body, || {
                 crate::cli::client::get_json_at(
                     &base,
-                    crate::cli::doctor::startup::LATEST_STARTUP_DOCTOR_ENDPOINT,
+                    crate::cli::doctor::contract::LATEST_STARTUP_DOCTOR_ENDPOINT,
                 )
             });
             HealthSnapshot {
@@ -62,13 +62,7 @@ fn attach_checker_evidence(
     body: &mut Value,
     fetch: impl FnOnce() -> Result<Value, String>,
 ) {
-    if !cfg
-        .session_hosts
-        .herdr
-        .endpoints
-        .values()
-        .any(|endpoint| endpoint.mode == crate::config::session_hosts::EndpointMode::UserDefault)
-    {
+    if cfg.session_hosts.herdr.endpoints.is_empty() {
         return;
     }
     if let Ok(doctor) = fetch()

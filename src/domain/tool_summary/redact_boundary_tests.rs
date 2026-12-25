@@ -1,6 +1,3 @@
-//! Known token prefixes are masked only at a
-//! token boundary, so ordinary words containing `sk-`/`eyJ`/`AKIA`/`ghp_` stay intact.
-
 use super::redact_token_prefixes;
 
 #[test]
@@ -18,11 +15,11 @@ fn known_token_prefixes_respect_word_boundary() {
     }
 
     let tokens = [
-        "sk-ant-api03-abcDEF123",
-        "ghp_abcdef0123456789",
-        "xoxb-1234-5678-abcd",
+        concat!("sk-", "ant-api03-abcDEF123"),
+        concat!("ghp_", "abcdef0123456789"),
+        concat!("xoxb-", "1234-5678-abcd"),
         "eyJhbGciOi.eyJzdWIi.c2lnbmF0dXJl",
-        "AKIAIOSFODNN7EXAMPLE",
+        concat!("AKIA", "IOSFODNN7EXAMPLE"),
     ];
     for token in tokens {
         for (prefix, suffix) in [
@@ -37,5 +34,104 @@ fn known_token_prefixes_respect_word_boundary() {
             let masked = redact_token_prefixes(&input);
             assert_eq!(masked, format!("{prefix}***{suffix}"), "must mask {input}");
         }
+    }
+}
+
+#[test]
+fn rejected_shell_keeps_safe_exec_description() {
+    for cmd in ["python3 - <<'PY'\nprivate\nPY", r"unknown private\argument"] {
+        let source = format!(
+            "// 결과 확인\nawait tools.exec_command({});",
+            serde_json::json!({"cmd":cmd})
+        );
+        assert_eq!(
+            super::safe_tool_summary("exec", &source, None).as_deref(),
+            Some("Bash · 결과 확인")
+        );
+    }
+}
+
+#[test]
+fn rejected_shell_shows_only_known_executable() {
+    for (cmd, expected) in [
+        (
+            "python3 - <<'PY'\nprint(\"hello world\")\nPY",
+            Some("python3"),
+        ),
+        ("cargo test \\\n  --lib foo", Some("cargo")),
+        (
+            r"cd dir && MODE=test git diff private\argument",
+            Some("git"),
+        ),
+        (r"unknown git private\argument", None),
+        (r"git\suffix private", None),
+        (r"TOKEN=FixtureValue cargo check private\argument", None),
+        (
+            "# 목록 확인\npython3 - <<PY\nprivate\nPY",
+            Some("목록 확인"),
+        ),
+        ("cargo test\nprivate <<EOF", Some("cargo")),
+        (r"gh auth login private\argument", None),
+    ] {
+        let input = serde_json::json!({"command":cmd}).to_string();
+        assert_eq!(
+            super::safe_tool_summary("run_command", &input, None).as_deref(),
+            expected
+        );
+        let source = format!(
+            "await tools.exec_command({});",
+            serde_json::json!({"cmd":cmd})
+        );
+        for prefix in ["", "// TOKEN=FixtureValue\n"] {
+            assert_eq!(
+                super::safe_tool_summary("exec", &format!("{prefix}{source}"), None),
+                Some(expected.map_or_else(|| "Bash".to_owned(), |name| format!("Bash · {name}")))
+            );
+        }
+    }
+}
+
+#[test]
+fn rejected_shell_does_not_label_assignment_subcommands() {
+    for cmd in [r"A=$(sudo git x) cargo \y", r"A=`sudo git x` cargo \y"] {
+        let input = serde_json::json!({"command":cmd}).to_string();
+        assert_eq!(super::safe_tool_summary("run_command", &input, None), None);
+    }
+}
+
+#[test]
+fn long_prefixed_paths_stay_visible() {
+    for path in [
+        "~/work/agentdesk/src/services/discord/mod.rs",
+        "/opt/work/agentdesk/src/services/discord/mod.rs",
+        "…/discord-live-events/tool-summary-accuracy.rs",
+    ] {
+        for row in [format!("└ Read {path}"), format!("└ Read '{path}' 1")] {
+            assert_eq!(super::safe_section(&row), Some(row));
+        }
+        let input = serde_json::json!({"command":format!("cat {path}")}).to_string();
+        let shown = super::safe_tool_summary("Bash", &input, None).unwrap();
+        assert_eq!(shown, format!("cat {}", path.replace('~', "\\~")));
+        assert_eq!(super::safe_section(&shown), Some(shown));
+    }
+}
+
+#[test]
+fn secrets_with_slashes_stay_masked() {
+    let known = |prefix: &str| format!("{prefix}Mn2pQr5tEXAMPLE7");
+    for row in [
+        "/opt/work/Ab3dEf6hIj9lMn2pQr5tUv8xYz1bCd4f/mod.rs".to_string(),
+        "Ab3dEf6hIj9l/Mn2pQr5t/Uv8xYz1bCd4f".into(),
+        "--out=/Ab3dEf6hIj9l/Mn2pQr5t/Uv8xYz1bCd4f".into(),
+        "/Ab3dEf6hIj9l/Mn2pQr5t/Uv8xYz1bCd4f==".into(),
+        format!("/opt/work/{}/src/mod.rs", known("sk-")),
+        format!("~/work/{}/src/mod.rs", known("ghp_")),
+        format!("…/agentdesk/cache_{}/src", known("ASIA")),
+    ] {
+        let shown = super::safe_section(&format!("└ Read {row}")).unwrap();
+        assert!(
+            shown.contains("***") && !shown.contains("Mn2pQr5t"),
+            "{shown}"
+        );
     }
 }

@@ -1,9 +1,0 @@
-//! KE engine 시험 가운데 ROOT 항목을 쓰는 것을 ROOT binary에서 돌리는 host. `#[path]` 선언만 둔다.
-
-#[path = "engine/ops/read_bridge/contract_tests.rs"]
-mod contract_tests;
-#[path = "engine/ops/read_bridge/epoch_tests.rs"]
-mod epoch_tests;
-#[path = "ke_engine_test_support.rs"]
-mod test_support;
-pub(crate) use test_support::policy_engine;

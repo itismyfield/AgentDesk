@@ -1,6 +1,7 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::turn_finalizer::native_prepare;
+use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
+use crate::services::discord::turn_finalizer::native_effects::port_for_tests;
 use crate::services::tui_o::{
     shadow::{ShadowProvider, SourceId},
     store::{InitSource, Initialized, OStore, StoreConfig},
@@ -13,6 +14,7 @@ use crate::services::tui_o::{
         host::test_io::{Alarms, AnyLease, Posts},
     },
 };
+use crate::services::turn_orchestrator::native_settlement::Disposition;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
@@ -21,8 +23,6 @@ use std::sync::{
 };
 use tokio::sync::watch;
 
-// Up recalls queued input for editing/dropping: https://code.claude.com/docs/en/interactive-mode#take-back-what-you-queued
-// This supported popAll fixture is distinct from absorption: https://github.com/anthropics/claude-code/issues/86980
 const TERMINAL: &str = r#"import os,sys,tty,json,termios
 path,ready,strict,nonce=sys.argv[1:]
 fd=sys.stdin.fileno(); tty.setraw(fd)
@@ -44,13 +44,11 @@ while True:
               {'type':'queue-operation','operation':'dequeue'},
               {'type':'user','uuid':ident,'sessionId':'fixture-native','timestamp':'2026-11-15T00:00:00Z','message':{'content':frame}},
               {'type':'assistant','apiBlockIndex':0,'uuid':'a-'+ident,'sessionId':'fixture-native','message':{'id':'a-'+ident,'role':'assistant','content':[{'type':'text','text':'body-'+ident}],'stop_reason':'end_turn'}}]
-        rows.append({'type':'system','subtype':'turn_duration','durationMs':5,'timestamp':'2026-11-15T00:00:01Z'} if strict!='no' else {'type':'progress','data':{'type':'hook_progress','hookEvent':'Stop'}})
+        rows.append({'type':'system','subtype':'turn_duration','durationMs':5,'timestamp':'2026-11-15T00:00:01Z'})
         for i in range(3):
             rows.extend([{'type':'user','uuid':ident+'-external-'+str(i),'sessionId':'fixture-native','origin':'human','promptSource':'typed','turnOrigin':'human','timestamp':'2026-11-15T00:00:02Z','message':{'content':'external-'+ident+'-'+str(i)}},
                          {'type':'assistant','apiBlockIndex':0,'uuid':'f-'+ident+'-'+str(i),'message':{'id':'f-'+ident+'-'+str(i),'content':[{'type':'text','text':'foreign-reply-'+ident+'-'+str(i)}],'stop_reason':'end_turn'}},
                          {'type':'system','subtype':'turn_duration','timestamp':'2026-11-15T00:00:03Z','durationMs':5}])
-        withdrawn=strict=='withdraw' and number==1
-        if withdrawn: rows=[{'type':'queue-operation','operation':'enqueue','content':frame},{'type':'queue-operation','operation':'popAll'}]
         absorbed=strict=='absorb' and number==1
         if absorbed:
             rows=[{'type':'user','uuid':'parent-'+ident,'sessionId':'fixture-native','message':{'content':'external parent'}},
@@ -60,7 +58,7 @@ while True:
         with open(path,'a') as f:
             for row in rows: f.write(json.dumps(row,ensure_ascii=False)+'\n')
             f.flush(); os.fsync(f.fileno())
-        open(ready+'.row','w').write(('withdrawn-'+ident if withdrawn else 'command-'+ident if absorbed else ident))
+        open(ready+'.row','w').write(('command-'+ident if absorbed else ident))
 "#;
 
 struct Server {
@@ -117,9 +115,7 @@ impl Server {
         serde_json::from_slice(&out.stdout)
             .unwrap_or_else(|e| panic!("{args:?}: {e}, stdout={:?}", out.stdout))
     }
-    async fn start() -> Self {
-        let root = Path::new("/Users/itismyfield/.adk/lane-runs/i8148/e2e-b2b")
-            .join(uuid::Uuid::new_v4().to_string());
+    async fn start(root: PathBuf) -> Self {
         for dir in ["home", "config", "state", "data", "cache", "runtime"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -276,9 +272,69 @@ impl BindingEvents for Log {
         self.changed.subscribe()
     }
 }
-fn bind(log: &Log, channel: u64, source: &SourceId, nonce: &str) {
+fn execution_nonce(label: &str) -> &str {
+    match label {
+        "N1" => "11111111111111111111111111111111",
+        "N2" => "22222222222222222222222222222222",
+        _ => panic!("unexpected fixture execution {label}"),
+    }
+}
+
+fn bind(log: &Log, channel: u64, source: &SourceId, label: &str) {
+    let nonce = execution_nonce(label);
+    use crate::services::tui_prompt_dedupe::{
+        binding_context::{BindingContext, PreparedIncarnation},
+        binding_events::{self as history, CauseSource, Proposal},
+    };
+    let provider_root = source.path.parent().unwrap().parent().unwrap();
+    let cause = if log.events.lock().unwrap().is_empty() {
+        BindingCause::Startup
+    } else {
+        BindingCause::Resume
+    };
+    let context = PreparedIncarnation::create(BindingContext {
+        schema: 1,
+        provider: "claude".into(),
+        created_at: chrono::Utc::now(),
+        execution_nonce: nonce.into(),
+        tmux_session: "fixture-pane".into(),
+        channel_id: Some(channel),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
+        host: Some("herdr".into()),
+        expected_native_session_id: Some(source.session_id.clone()),
+        launch_mode: if cause == BindingCause::Startup {
+            "fresh"
+        } else {
+            "resume"
+        }
+        .into(),
+        provider_root: Some(provider_root.to_path_buf()),
+        first_prompt_digest: None,
+        source_policy: None,
+        resume_start: None,
+    })
+    .unwrap();
+    let marker = session_host::session_temp_path(&context.context.tmux_session, "spawn_nonce");
+    std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(marker, nonce).unwrap();
+    let proposal = Proposal {
+        channel_id: channel,
+        provider: "claude",
+        tmux_session: "fixture-pane",
+        session_id: Some(&source.session_id),
+        path: source.path.to_str().unwrap(),
+        replaced: None,
+        cause: CauseSource::Launch,
+        hook: None,
+    };
+    crate::services::tui_prompt_dedupe::install_herdr_execution("fixture-pane", nonce);
+    crate::services::tui_prompt_dedupe::admit_herdr_execution("fixture-pane", nonce);
+    history::record_verified(&proposal, source).unwrap();
+    let rows = history::records_strict(channel).unwrap().unwrap();
+    let last = rows.last().unwrap();
+    assert_eq!(last.execution_nonce.as_deref(), Some(nonce));
     let mut events = log.events.lock().unwrap();
-    let seq = events.len() as u64 + 1;
+    let seq = last.seq;
     events.push(BindingEvent {
         seq,
         channel_id: channel,
@@ -305,12 +361,50 @@ fn bind(log: &Log, channel: u64, source: &SourceId, nonce: &str) {
     log.changed.send_replace(seq);
 }
 
+async fn host_execution(shared: &Shared, channel: ChannelId, source: &SourceId, label: &str) {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    let pool = shared.pg_pool.as_ref().unwrap();
+    let mut owner = test_support::owner(&channel.to_string());
+    owner.discord_token_hash = shared.token_hash.clone();
+    owner.logical_key = "fixture-pane".into();
+    let mut hosted = test_support::record(&owner, execution_nonce(label), HostedState::Bound);
+    hosted.location.as_mut().unwrap().socket_addr =
+        source.path.parent().unwrap().display().to_string();
+    sqlx::query("DELETE FROM sessions WHERE channel_id = $1")
+        .bind(channel.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    test_support::insert_session(pool, &hosted).await;
+}
+
+async fn primary(shared: &Shared, key: TurnKey, actor: Arc<CancelToken>) -> Producer {
+    let channel = key.channel_id.get();
+    let mut turn = ExecutionContext::new(
+        ProviderKind::Claude,
+        channel,
+        7,
+        key.user_msg_id,
+        "native fixture".into(),
+    );
+    turn.tmux_session_name = Some("fixture-pane".into());
+    turn.session_key = sqlx::query_scalar("SELECT session_key FROM sessions WHERE channel_id = $1")
+        .bind(channel.to_string())
+        .fetch_one(shared.pg_pool.as_ref().unwrap())
+        .await
+        .unwrap();
+    let mut producer = Producer::at(shared.clone(), key, Some(actor));
+    let Intent::Primary(episode) = &mut producer.intent else {
+        unreachable!()
+    };
+    episode.extra.insert("execution".into(), turn.stored());
+    producer
+}
+
 async fn prepare_actor(
     shared: &Shared,
     channel: ChannelId,
     id: u64,
-    nonce: &str,
-    path: &Path,
 ) -> (TurnKey, Arc<CancelToken>) {
     let actor = Arc::new(CancelToken::from_persisted_turn_nonce(Some(format!(
         "turn-{id}"
@@ -325,27 +419,6 @@ async fn prepare_actor(
         )
         .await;
     shared.restart.global_active.fetch_add(1, Ordering::SeqCst);
-    shared
-        .turn_finalizer
-        .register_start(key, ProviderKind::Claude, RelayOwnerKind::None, shared);
-    let mut row = crate::services::discord::inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        channel.get(),
-        None,
-        7,
-        id,
-        id,
-        "native fixture".into(),
-        Some("fixture-native".into()),
-        Some("fixture-pane".into()),
-        Some(path.display().to_string()),
-        None,
-        0,
-    );
-    row.turn_nonce = actor.turn_nonce().map(str::to_owned);
-    row.born_generation = 1;
-    row.hosted_execution_nonce = Some(nonce.into());
-    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
     (key, actor)
 }
 
@@ -353,13 +426,14 @@ fn payload(source: &SourceId, nonce: &str, id: u64) -> PreparedPayload {
     PreparedPayload {
         frame: format!("input-{id}"),
         sources: vec![id.to_string()],
-        attempt: json!({"nonce":format!("attempt-{id}"),"provider":"claude","target":{"host":"herdr","owner":"fixture-pane","root":source.path.parent().unwrap(),"execution_nonce":nonce},"source":{"kind":"existing","session_id":source.session_id,"transcript":source.path,"file":[source.dev,source.ino],"offset":std::fs::metadata(&source.path).unwrap().len()}}),
+        attempt: json!({"nonce":format!("attempt-{id}"),"provider":"claude","target":{"host":"herdr","owner":"fixture-pane","root":source.path.parent().unwrap(),"execution_nonce":execution_nonce(nonce)},"source":{"kind":"existing","session_id":source.session_id,"transcript":source.path,"file":[source.dev,source.ino],"offset":std::fs::metadata(&source.path).unwrap().len()}}),
     }
 }
 
 fn input_leaf(mut host: Command, pane: String, source: SourceId, ready: PathBuf) -> effect::Leaf {
     Box::new(move |frame| {
         let previous = std::fs::read_to_string(&ready).unwrap_or_default();
+        scope::ready_payload().map_err(|error| format!("{error:?}"))?;
         scope::start_payload()?;
         scope::keyed();
         let sent = host.args(["pane", "run", &pane, &frame]).output().unwrap();
@@ -384,23 +458,8 @@ fn input_leaf(mut host: Command, pane: String, source: SourceId, ready: PathBuf)
             WAIT_CAP,
         ));
         let _prepared =
-            crate::services::tui_input::human_frame::history::v2::native::scoped_ticket()?;
+            crate::services::tui_input::human_frame::history::v2::scoped_channel_ticket()?;
         let bytes = std::fs::read_to_string(&source.path).unwrap();
-        if row.starts_with("withdrawn-") {
-            assert!(
-                bytes
-                    .lines()
-                    .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-                    .any(|v| v["operation"] == "popAll")
-            );
-            assert!(
-                bytes
-                    .lines()
-                    .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-                    .any(|v| v["operation"] == "enqueue" && v["content"] == frame)
-            );
-            return Ok(Completion::Submitted);
-        }
         let mut offset = 0;
         let mut found = None;
         for line in bytes.split_inclusive('\n') {
@@ -448,8 +507,7 @@ impl Writer {
             Alarms::default(),
         );
         let (stop, rx) = watch::channel(false);
-        let port = native_prepare::enabled()
-            .then(|| native_prepare::supply_port(channel, shared.clone(), log.clone()));
+        let port = Some(port_for_tests(channel, shared.clone(), log.clone()));
         let task = writer::actor::native_input::spawn_native(
             &writer::WriterConfig {
                 enabled: true,
@@ -481,26 +539,15 @@ async fn native_8148_activation_isolated_herdr_strict_resume_and_event_wake_pg()
     isolated("strict").await;
 }
 #[tokio::test]
-async fn native_8148_activation_isolated_herdr_stop_only_preserves_original_pg() {
-    isolated("stop").await;
-}
-
-#[tokio::test]
-async fn native_8148_activation_isolated_herdr_withdraw_event_wake_pg() {
-    isolated("withdraw").await;
-}
-
-#[tokio::test]
 async fn native_8148_activation_isolated_herdr_current_remove_event_fifo_pg() {
     isolated("absorb").await;
 }
 
 async fn isolated(kind: &str) {
-    let strict = kind != "stop";
-    let withdrawn = kind == "withdraw";
     let absorption = kind == "absorb";
     let runtime = crate::config::TestRuntimeRootGuard::new();
     std::fs::create_dir_all(runtime.path().join("runtime")).unwrap();
+    let _binding_root = native_prepare::BindingRoot::enter(Some(runtime.path()));
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut shared =
@@ -509,18 +556,13 @@ async fn isolated(kind: &str) {
         .unwrap()
         .restart
         .current_generation = 1;
-    let channel = ChannelId::new(if withdrawn {
-        81489933
-    } else if absorption {
-        81489934
-    } else if strict {
-        81489931
-    } else {
-        81489932
-    });
-    let mut server = Server::start().await;
-    let path = server.root.join("transcript.jsonl");
-    std::fs::write(&path, "").unwrap();
+    activate(&shared, runtime.path());
+    let channel = ChannelId::new(if absorption { 81489934 } else { 81489931 });
+    let mut server = Server::start(runtime.path().join("herdr")).await;
+    let path = server.root.join("projects/project/fixture-native.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let prefix = b"{\"sessionId\":\"fixture-native\"}\n";
+    std::fs::write(&path, prefix).unwrap();
     let meta = std::fs::metadata(&path).unwrap();
     let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&meta);
     let source = SourceId {
@@ -530,25 +572,14 @@ async fn isolated(kind: &str) {
         ino,
     };
     let pane = server
-        .terminal(
-            &path,
-            if withdrawn {
-                "withdraw"
-            } else if absorption {
-                "absorb"
-            } else if strict {
-                "yes"
-            } else {
-                "no"
-            },
-            "N1",
-        )
+        .terminal(&path, if absorption { "absorb" } else { "yes" }, "N1")
         .await;
     let log = Arc::new(Log {
         events: Mutex::default(),
         changed: watch::channel(0).0,
     });
     bind(&log, channel.get(), &source, "N1");
+    host_execution(&shared, channel, &source, "N1").await;
     std::fs::create_dir_all(server.root.join("o-store")).unwrap();
     let store =
         OStore::open_if_enabled(&StoreConfig { enabled: true }, &server.root.join("o-store"))
@@ -562,8 +593,8 @@ async fn isolated(kind: &str) {
                 channel: c,
                 sources: vec![InitSource {
                     source_id: source.clone(),
-                    delivery_start: 0,
-                    prefix_hash: hex::encode(sha2::Sha256::digest(b"")),
+                    delivery_start: prefix.len() as u64,
+                    prefix_hash: hex::encode(sha2::Sha256::digest(prefix)),
                 }],
                 initial_anchor: 100,
                 build_digest: "native-activation".into(),
@@ -574,11 +605,13 @@ async fn isolated(kind: &str) {
         .unwrap();
     let posts = Arc::new(Posts::default());
     let mailbox = shared.mailbox(channel);
+    let persistence = crate::services::discord::queue_dispatch::persistence_context(
+        &shared,
+        &ProviderKind::Claude,
+        channel,
+    );
     mailbox
-        .v2_adopt(
-            runtime.path().join("runtime/owner.json"),
-            "isolated-native".into(),
-        )
+        .v2_ensure_channel(&persistence, channel)
         .await
         .unwrap();
     let first = channel.get() + 100;
@@ -591,30 +624,24 @@ async fn isolated(kind: &str) {
             .await
             .unwrap();
     }
-    let (key, actor) = prepare_actor(&shared, channel, first, "N1", &path).await;
-    let first_row = crate::services::discord::inflight::load_inflight_state_read_only(
-        &ProviderKind::Claude,
-        channel.get(),
-    )
-    .unwrap();
-    let producer = Producer::at(shared.clone(), key, Some(actor.clone()));
-    let intent = producer.intent.clone();
+    let (key, actor) = prepare_actor(&shared, channel, first).await;
+    let producer = primary(&shared, key, actor.clone()).await;
     let input = input_leaf(
         server.host(),
         pane.clone(),
         source.clone(),
         server.root.join("ready-N1.row"),
     );
-    let result = pump::submit_native_front(
-        &mailbox,
-        None,
-        payload(&source, "N1", first),
-        intent,
-        Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
-        producer.wrap(input),
-    )
-    .await
-    .unwrap();
+    let result = producer
+        .submit_front(
+            &mailbox,
+            None,
+            payload(&source, "N1", first),
+            Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
+            input,
+        )
+        .await
+        .unwrap();
     assert_eq!(result, Completion::Submitted);
     // The event listener reaches the real owner wake; only the provider handoff is a fixture.
     let (rest, _rest_guard) =
@@ -636,6 +663,7 @@ async fn isolated(kind: &str) {
     let hand_root = server.root.clone();
     let driven = Arc::new(
         crate::services::discord::queue_io::input_owner::drive::Drive {
+            shutdown: None,
             notice: None,
             mailbox: mailbox.clone(),
             channel: channel.get(),
@@ -657,10 +685,8 @@ async fn isolated(kind: &str) {
                     )
                     .await?
                     .ok_or("claim")?;
-                    let (key, actor) =
-                        prepare_actor(&shared, channel, next, "N1", &source.path).await;
-                    let producer = Producer::at(shared.clone(), key, Some(actor));
-                    let intent = producer.intent.clone();
+                    let (key, actor) = prepare_actor(&shared, channel, next).await;
+                    let producer = primary(&shared, key, actor).await;
                     let endpoint = Server {
                         root: root.clone(),
                         bin: root.join("herdr"),
@@ -671,15 +697,15 @@ async fn isolated(kind: &str) {
                     let host = endpoint.command();
                     let input = input_leaf(host, pane, source.clone(), root.join("ready-N1.row"));
                     assert_eq!(
-                        pump::submit_native_front(
-                            &mailbox,
-                            Some(claim),
-                            payload(&source, "N1", next),
-                            intent,
-                            Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
-                            producer.wrap(input)
-                        )
-                        .await?,
+                        producer
+                            .submit_front(
+                                &mailbox,
+                                Some(claim),
+                                payload(&source, "N1", next),
+                                Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
+                                input
+                            )
+                            .await?,
                         Completion::Submitted
                     );
                     seen.fetch_add(1, Ordering::SeqCst);
@@ -728,57 +754,43 @@ async fn isolated(kind: &str) {
     )
     .await;
     assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
-    assert!(
-        shared
-            .turn_finalizer
-            .native_settled(key, &actor)
-            .await
-            .unwrap()
-    );
-    if !withdrawn {
-        let history =
-            crate::services::tui_input::human_frame::history::v2::Registry::runtime().unwrap();
-        let registrations = history.native_classification_registrations().unwrap();
+    let owner = shared
+        .restart
+        .native_channel_owners
+        .get()
+        .unwrap()
+        .channel(channel.get())
+        .await
+        .unwrap();
+    {
+        let state = owner.lock().await;
+        let id = crate::services::turn_orchestrator::native_settlement::AttemptId {
+            namespace: format!("claude/{}", shared.token_hash),
+            key: format!("attempt-{first}"),
+        };
+        let attempt = state.settlement().attempt(&id).unwrap();
+        assert_eq!(
+            attempt.phase.outcome().unwrap().disposition,
+            Disposition::Executed
+        );
+        let registrations = state.native_evidence_registrations();
         let original = registrations
             .iter()
-            .find(|r| r.ticket.key["identity"]["primary"] == first)
+            .find(|r| r.ticket.key.primary() == Some(first))
             .unwrap();
         assert_eq!(
-            original.receipts.len(),
-            1,
-            "the O producer confirmed the actual user/command row after AnyKey ACK"
+            original.receipts,
+            vec![if absorption {
+                "command-N1-1".to_owned()
+            } else {
+                "N1-1".to_owned()
+            }]
         );
-        if absorption {
-            assert_eq!(original.receipts, vec!["command-N1-1".to_string()]);
-            let settlement = history
-                .native_settlement(&original.namespace, &original.ticket)
-                .unwrap();
-            assert_eq!(
-                settlement.outcome.unwrap().disposition,
-                crate::services::tui_input::human_frame::history::v2::native::Disposition::Executed
-            );
-            let count:i64=sqlx::query_scalar("SELECT count(*) FROM message_outbox WHERE target=$1 AND source='retained_input_notice'").bind(format!("channel:{channel}")).fetch_one(&pool).await.unwrap();
-            assert_eq!(count, 0, "absorption is executed, never withdrawn");
-        }
     }
-    if !strict {
-        let history =
-            crate::services::tui_input::human_frame::history::v2::Registry::runtime().unwrap();
-        let registrations = history.native_classification_registrations().unwrap();
-        let originals: Vec<_> = registrations
-            .iter()
-            .filter(|r| r.ticket.key["identity"]["primary"] == first)
-            .collect();
-        assert_eq!(originals.len(), 1);
-        let original = history
-            .native_settlement(&originals[0].namespace, &originals[0].ticket)
-            .unwrap();
-        assert!(
-            original.outcome.is_none(),
-            "foreign closers must never execute the original"
-        );
-        assert!(original.barrier(&originals[0].namespace).unwrap().is_some());
-        assert_eq!(count.load(Ordering::SeqCst), 1);
+    if absorption {
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox WHERE target=$1 AND source='retained_input_notice'")
+            .bind(format!("channel:{channel}")).fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 0);
     }
     let last_body = "body-N1-2";
     await_within(
@@ -794,36 +806,7 @@ async fn isolated(kind: &str) {
         WAIT_CAP,
     )
     .await;
-    let mut foreign = (0..3)
-        .map(|i| format!("foreign-reply-N1-1-{i}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        crate::services::discord::turn_bridge::native_input::reject_legacy_body(
-            &shared,
-            &ProviderKind::Claude,
-            &first_row,
-            &actor,
-            &mut foreign
-        )
-        .await
-    );
-    assert!(foreign.is_empty());
-    assert!(
-        crate::services::discord::turn_bridge::native_input::neutral_exit(
-            &shared,
-            &ProviderKind::Claude,
-            &first_row,
-            &actor
-        )
-        .await,
-        "native pending and settled episodes both leave the bridge neutrally"
-    );
-    let own: Vec<&str> = if withdrawn {
-        vec!["N1-2"]
-    } else {
-        vec!["N1-1", "N1-2"]
-    };
+    let own = ["N1-1", "N1-2"];
     let mut bodies = Vec::new();
     let mut units = Vec::new();
     for id in &own {
@@ -831,16 +814,10 @@ async fn isolated(kind: &str) {
         units.push(format!("a-{id}"));
         for i in 0..3 {
             bodies.push(format!("f-{id}-{i}"));
-            if strict || i > 0 {
-                units.push(format!("f-{id}-{i}"));
-            }
+            units.push(format!("f-{id}-{i}"));
         }
     }
     activation_units(&store, &posts, channel.get(), &bodies, &units).await;
-    if withdrawn {
-        let count:i64=sqlx::query_scalar("SELECT count(*) FROM message_outbox WHERE target=$1 AND source='retained_input_notice'").bind(format!("channel:{channel}")).fetch_one(&pool).await.unwrap();
-        assert_eq!(count, 1);
-    }
     writer.stop().await;
     if kind == "strict" {
         crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
@@ -856,67 +833,45 @@ async fn isolated(kind: &str) {
             "the isolated replacement reuses the pane number"
         );
         bind(&log, channel.get(), &source, "N2");
+        host_execution(&shared, channel, &source, "N2").await;
         let third = next + 1;
         let item=serde_json::from_value(json!({"author_id":7,"message_id":third,"channel_id":channel.get(),"source_message_ids":[third],"queued_generation":1,"text":format!("input-{third}")})).unwrap();
         mailbox
             .v2_admit_ticket(item, format!("original-{third}"))
             .await
             .unwrap();
-        let (new_key, new_actor) = prepare_actor(&shared, channel, third, "N2", &path).await;
-        let before = serde_json::to_value(
-            crate::services::discord::inflight::load_inflight_state_read_only(
-                &ProviderKind::Claude,
-                channel.get(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let (new_key, new_actor) = prepare_actor(&shared, channel, third).await;
         shared
             .turn_finalizer
-            .submit_terminal(
+            .submit_host_terminated(
                 key,
                 ProviderKind::Claude,
-                crate::services::discord::turn_finalizer::TerminalEvent::GateTimeout {
-                    pane_quiescent: Some(true),
-                },
-                crate::services::discord::turn_finalizer::FinalizeContext::bridge(),
+                Arc::downgrade(&actor),
                 shared.clone(),
             )
             .await;
-        assert_eq!(
-            serde_json::to_value(
-                crate::services::discord::inflight::load_inflight_state_read_only(
-                    &ProviderKind::Claude,
-                    channel.get()
-                )
-                .unwrap()
-            )
-            .unwrap(),
-            before
-        );
         assert!(Arc::ptr_eq(
             mailbox.snapshot().await.cancel_token.as_ref().unwrap(),
             &new_actor
         ));
         assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 1);
-        let producer = Producer::at(shared.clone(), new_key, Some(new_actor));
-        let intent = producer.intent.clone();
+        let producer = primary(&shared, new_key, new_actor).await;
         assert_eq!(
-            pump::submit_native_front(
-                &mailbox,
-                None,
-                payload(&source, "N2", third),
-                intent,
-                Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
-                producer.wrap(input_leaf(
-                    server.host(),
-                    resumed,
-                    source.clone(),
-                    server.root.join("ready-N2.row")
-                ))
-            )
-            .await
-            .unwrap(),
+            producer
+                .submit_front(
+                    &mailbox,
+                    None,
+                    payload(&source, "N2", third),
+                    Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
+                    input_leaf(
+                        server.host(),
+                        resumed,
+                        source.clone(),
+                        server.root.join("ready-N2.row")
+                    )
+                )
+                .await
+                .unwrap(),
             Completion::Submitted
         );
         let resumed_writer =
@@ -970,6 +925,11 @@ async fn isolated(kind: &str) {
     );
     crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
         channel, None,
+    );
+    let nonce = if kind == "strict" { "N2" } else { "N1" };
+    crate::services::tui_prompt_dedupe::release_herdr_execution(
+        "fixture-pane",
+        execution_nonce(nonce),
     );
     assert!(
         rest.lock().unwrap().is_empty(),

@@ -5,7 +5,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast};
@@ -15,10 +15,13 @@ pub use hook_event::HookEvent;
 pub use hook_event::HookFanout;
 pub mod adoption_retry;
 pub mod observation_ingress;
+#[cfg(all(test, unix))]
+#[path = "hook_server/rehydration_ingress_tests.rs"]
+mod rehydration_ingress_tests;
 pub mod relay_receipts;
 pub use adoption_retry::retry_deferred_claude_adoptions;
 pub use observation_ingress::{
-    boot_discovery_done, mark_boot_discovery_complete, note_claude_pane_registration,
+    EndFailedTurn, FailedStop, install_failed_stop, mark_boot_discovery_complete,
 };
 use relay_receipts::{RelayReceiptBegin, RelayReceiptLedger, RelayReceiptPin, RelayReceiptTicket};
 
@@ -39,21 +42,12 @@ pub fn prompt_ready_notify() -> Arc<Notify> {
     PROMPT_READY_NOTIFY.clone()
 }
 
-/// Internal entry point used by `receive_hook` to wake `prompt_ready_notify`
-/// waiters. Exposed (crate-visible) for unit tests that exercise the wake path
-/// without spinning up the full HTTP receiver.
-// #3034: test-only wake hook (consumed by input.rs end-to-end wiring tests).
-#[allow(dead_code)]
-pub(crate) fn signal_prompt_ready_for_test() {
-    PROMPT_READY_NOTIFY.notify_waiters();
-}
-
 fn should_signal_prompt_ready(provider: &str, kind: &HookEventKind) -> bool {
     matches!(
         (provider, kind),
         (
             "claude" | "codex",
-            HookEventKind::Stop | HookEventKind::SubagentStop
+            HookEventKind::Stop | HookEventKind::StopFailure | HookEventKind::SubagentStop
         )
     )
 }
@@ -64,6 +58,7 @@ pub enum HookEventKind {
     SessionStart,
     UserPromptSubmit,
     Stop,
+    StopFailure,
     PreToolUse,
     PermissionRequest,
     PostToolUse,
@@ -71,6 +66,7 @@ pub enum HookEventKind {
     PostCompact,
     Notification,
     SubagentStop,
+    SessionState,
     Unknown(String),
 }
 
@@ -80,6 +76,7 @@ impl HookEventKind {
             "session_start" => Self::SessionStart,
             "user_prompt_submit" => Self::UserPromptSubmit,
             "stop" => Self::Stop,
+            "stop_failure" => Self::StopFailure,
             "pre_tool_use" => Self::PreToolUse,
             "permission_request" => Self::PermissionRequest,
             "post_tool_use" => Self::PostToolUse,
@@ -87,6 +84,7 @@ impl HookEventKind {
             "post_compact" => Self::PostCompact,
             "notification" => Self::Notification,
             "subagent_stop" => Self::SubagentStop,
+            "session_state" => Self::SessionState,
             other => Self::Unknown(other.to_string()),
         }
     }
@@ -96,6 +94,7 @@ impl HookEventKind {
             Self::SessionStart => "session_start",
             Self::UserPromptSubmit => "user_prompt_submit",
             Self::Stop => "stop",
+            Self::StopFailure => "stop_failure",
             Self::PreToolUse => "pre_tool_use",
             Self::PermissionRequest => "permission_request",
             Self::PostToolUse => "post_tool_use",
@@ -103,6 +102,7 @@ impl HookEventKind {
             Self::PostCompact => "post_compact",
             Self::Notification => "notification",
             Self::SubagentStop => "subagent_stop",
+            Self::SessionState => "session_state",
             Self::Unknown(value) => value.as_str(),
         }
     }
@@ -227,6 +227,53 @@ pub fn hook_receiver_router_with_state(state: HookServerState) -> Router {
         .with_state(state)
 }
 
+fn activity_published_at(headers: &HeaderMap) -> Option<DateTime<Utc>> {
+    let value = headers.get(relay_receipts::RELAY_PUBLISHED_AT_HEADER)?;
+    value.to_str().ok()?.parse().ok()
+}
+
+pub(super) fn note_claude_activity(
+    headers: &HeaderMap,
+    kind: &HookEventKind,
+    payload: &Value,
+    continuing: bool,
+) {
+    let Some((ctx, at)) = hook_event::original_context(headers)
+        .zip(activity_published_at(headers))
+        .filter(|(ctx, at)| {
+            *at <= Utc::now()
+                && *at >= ctx.created_at
+                && observation_ingress::current_context("claude", ctx)
+        })
+    else {
+        return;
+    };
+    let (Some(native), Some(path), Some(channel)) = (
+        payload["session_id"].as_str(),
+        payload["transcript_path"]
+            .as_str()
+            .map(std::path::Path::new),
+        ctx.channel_id,
+    ) else {
+        return;
+    };
+    if let Some(remember) = super::activity::observe_hook(
+        &ctx.tmux_session,
+        (&ctx.execution_nonce, channel, native, path),
+        kind,
+        payload,
+        at,
+        matches!(
+            kind,
+            HookEventKind::UserPromptSubmit | HookEventKind::Stop | HookEventKind::StopFailure
+        ) && at >= *super::readiness::STARTED,
+        continuing,
+    ) && observation_ingress::before_pin(&ctx, channel, native, path)
+    {
+        remember();
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct HookQuery {
     session_id: Option<String>,
@@ -289,6 +336,16 @@ async fn receive_hook(
         }
     };
 
+    if provider == "claude" && HookEventKind::from_path(&event) == HookEventKind::SessionState {
+        super::readiness::note_session_state(
+            hook_event::original_context(&headers).as_ref(),
+            activity_published_at(&headers),
+            &payload,
+        );
+        let body = json!({ "ok": true, "provider": provider, "event": event });
+        return finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
+    }
+
     let command_session_id = query.session_id.as_deref().and_then(non_empty_string);
     let observed_payload_session_id = payload_session_id(&payload);
     // Persist-before-ACK: nothing below may run for a hook whose binding evidence is not durable.
@@ -309,6 +366,25 @@ async fn receive_hook(
     ) {
         return refused;
     }
+    let hook_kind = HookEventKind::from_path(&event);
+    let activity_accepted = matches!(
+        ingress,
+        observation_ingress::IngressOutcome::Proceed(_)
+            | observation_ingress::IngressOutcome::Durable(_)
+    );
+    if activity_accepted
+        && provider == "claude"
+        && hook_kind == HookEventKind::StopFailure
+        && let Some(refused) = observation_ingress::refusal(
+            &state.relay_receipts,
+            receipt_ticket.clone(),
+            observation_ingress::record_failed_stop(&headers, &payload, ingress).await,
+            &provider,
+            &event,
+        )
+    {
+        return refused;
+    }
     // The sender stopped waiting: a late reply or wake-up would reach the next turn instead.
     if relay_receipts::reply_window_closed(&headers, Utc::now()) {
         tracing::info!(provider, event, ?ingress, "late hook observed detached");
@@ -316,11 +392,6 @@ async fn receive_hook(
             "binding_observation": format!("{ingress:?}") });
         return finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
     }
-    let activity_accepted = matches!(
-        ingress,
-        observation_ingress::IngressOutcome::Proceed(_)
-            | observation_ingress::IngressOutcome::Durable(_)
-    );
     // Keep the launch-time query UUID as the hook wait/routing identity while
     // it is registered; replacing it would strand callers already waiting on
     // that stable key. After restart or a partial artifact cutover, fall back
@@ -351,9 +422,8 @@ async fn receive_hook(
         );
     };
 
-    let kind = HookEventKind::from_path(&event);
     if provider == "claude"
-        && matches!(kind, HookEventKind::Stop | HookEventKind::SubagentStop)
+        && matches!(hook_kind, HookEventKind::Stop | HookEventKind::SubagentStop)
         && !crate::services::claude_tui::memento_feedback::stop_hook_active(&payload)
     {
         match crate::services::claude_tui::hook_output_guard::inspect_claude_hook_output(
@@ -376,24 +446,16 @@ async fn receive_hook(
                     );
                     super::readiness::note_hook(
                         &provider,
-                        &HookEventKind::from_path(&event),
+                        &hook_kind,
                         &session_id,
                         &payload,
                         hook_event::original_context(&headers).as_ref(),
-                        headers
-                            .get(relay_receipts::RELAY_PUBLISHED_AT_HEADER)
-                            .and_then(|v| v.to_str().ok())
-                            .and_then(|v| v.parse::<chrono::DateTime<chrono::Utc>>().ok()),
+                        activity_published_at(&headers),
                         true,
                     );
-                    super::activity::note_hook(
-                        activity_accepted,
-                        &headers,
-                        &provider,
-                        &HookEventKind::from_path(&event),
-                        &payload,
-                        true,
-                    );
+                    if activity_accepted {
+                        note_claude_activity(&headers, &hook_kind, &payload, true);
+                    }
                     return finish_hook_receipt(
                         &state,
                         receipt_ticket,
@@ -408,7 +470,7 @@ async fn receive_hook(
             },
             Err(error) => tracing::warn!(
                 provider,
-                event = kind.as_str(),
+                event = hook_kind.as_str(),
                 session_id,
                 reason = error.as_str(),
                 "Claude completion transcript guard unavailable; failing open at hook boundary"
@@ -419,7 +481,7 @@ async fn receive_hook(
     let event = HookEvent {
         provider: provider.clone(),
         session_id: session_id.clone(),
-        kind,
+        kind: hook_kind,
         received_at: Utc::now(),
         original_context: hook_event::original_context(&headers),
         payload,
@@ -456,14 +518,9 @@ async fn receive_hook(
         relay_published,
         false,
     );
-    super::activity::note_hook(
-        activity_accepted,
-        &headers,
-        &event.provider,
-        &event.kind,
-        &event.payload,
-        false,
-    );
+    if activity_accepted && event.provider == "claude" {
+        note_claude_activity(&headers, &event.kind, &event.payload, false);
+    }
     crate::services::codex_tui::readiness::note_hook(
         activity_accepted,
         &event.provider,
@@ -496,17 +553,13 @@ async fn receive_hook(
     // detection, future telemetry pipelines) do not see the noise.
     //
     // Drop logic:
-    // * `Stop` / `SubagentStop` events ARE useful even with empty bodies
-    //   (they carry their semantics in the path), so they bypass the
-    //   filter — `codex_completion_hook_matches` reads only kind+session,
-    //   and dropping them would regress turn-completion detection.
     // * Every other event kind with `is_informational_empty_payload(payload) == true`
     //   is dropped at the broadcast boundary. The HTTP response stays 202
     //   so the relay CLI cannot tell — that contract is one-way fire-and-forget.
     let should_drop_broadcast = payload_is_noise
         && !matches!(
             event.kind,
-            HookEventKind::Stop | HookEventKind::SubagentStop
+            HookEventKind::Stop | HookEventKind::StopFailure | HookEventKind::SubagentStop
         );
     if !should_drop_broadcast {
         if let Some(key) = crate::services::claude_tui::hook_registry::RegistryKey::new(
@@ -660,16 +713,7 @@ fn is_noise_field(key: &str, value: &Value) -> bool {
 }
 
 fn payload_session_id(payload: &Value) -> Option<String> {
-    payload
-        .get("session_id")
-        .and_then(Value::as_str)
-        .and_then(non_empty_string)
-        .or_else(|| {
-            payload
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .and_then(non_empty_string)
-        })
+    crate::services::tui_input::first_nonempty_str(payload, &["session_id", "sessionId"])
 }
 
 fn non_empty_string(value: &str) -> Option<String> {
@@ -722,97 +766,51 @@ pub(crate) mod tests {
     /// natural sentinel — silence is the success signal.
     #[tokio::test]
     async fn receiver_drops_empty_payload_for_non_stop_event() {
-        let state = HookServerState::new();
-        let mut rx = state.subscribe();
-        let app = hook_receiver_router_with_state(state);
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    // UserPromptSubmit is the canonical 1531-attachment offender
-                    // — Claude TUI fires it every turn with an essentially empty
-                    // body.
-                    .uri("/hooks/claude/UserPromptSubmit?session_id=sess-empty")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"session_id":"sess-empty"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
-
-        // The broadcast must NOT see this event. Two acceptable terminal
-        // shapes:
-        //   * `Err(_)` from tokio::time::timeout (no event arrived within
-        //     150ms — the silence indicates a drop).
-        //   * `Ok(Err(RecvError::Closed))` (the only HookServerState was
-        //     dropped when `app.oneshot` consumed its router state; the
-        //     sender end closed without ever firing the event we're
-        //     watching for).
-        // Both prove the event was dropped at the broadcast boundary. The
-        // critical assertion is the *negative*: `Ok(Ok(_))` would prove the
-        // event escaped the filter.
-        let result = tokio::time::timeout(std::time::Duration::from_millis(150), rx.recv()).await;
-        match result {
-            Err(_) => {}
-            Ok(Err(broadcast::error::RecvError::Closed)) => {}
-            Ok(Err(broadcast::error::RecvError::Lagged(_))) => {
-                panic!("unexpected lag — channel saw events before close: {result:?}")
-            }
-            Ok(Ok(event)) => {
-                panic!("empty UserPromptSubmit must be dropped, but broadcast received: {event:?}")
+        for (uri, payload, expected, stop_session) in [
+            (
+                "/hooks/claude/UserPromptSubmit?session_id=sess-empty",
+                r#"{"session_id":"sess-empty"}"#,
+                StatusCode::ACCEPTED,
+                None,
+            ),
+            (
+                "/hooks/claude/Stop?session_id=sess-stop",
+                "{}",
+                StatusCode::ACCEPTED,
+                Some("sess-stop"),
+            ),
+            ("/hooks/claude/Stop", "{}", StatusCode::BAD_REQUEST, None),
+        ] {
+            let state = HookServerState::new();
+            let mut rx = state.subscribe();
+            let response = hook_receiver_router_with_state(state)
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(payload))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{uri}");
+            if let Some(session) = stop_session {
+                let event = rx.recv().await.unwrap();
+                assert_eq!(event.kind, HookEventKind::Stop);
+                assert_eq!(event.session_id, session);
+            } else if expected == StatusCode::ACCEPTED {
+                let result =
+                    tokio::time::timeout(std::time::Duration::from_millis(150), rx.recv()).await;
+                assert!(
+                    matches!(
+                        result,
+                        Err(_) | Ok(Err(broadcast::error::RecvError::Closed))
+                    ),
+                    "empty UserPromptSubmit escaped the broadcast filter: {result:?}"
+                );
             }
         }
-    }
-
-    /// The Stop / SubagentStop exemption is load-bearing — `codex_completion_
-    /// hook_matches` uses the broadcast event as a turn-completion signal and
-    /// Claude TUI sends Stop with an empty body in the common case. This test
-    /// pins the inverse property: even with an empty body, Stop must still
-    /// reach subscribers.
-    #[tokio::test]
-    async fn receiver_keeps_stop_event_even_with_empty_payload() {
-        let state = HookServerState::new();
-        let mut rx = state.subscribe();
-        let app = hook_receiver_router_with_state(state);
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/hooks/claude/Stop?session_id=sess-stop")
-                    .header("content-type", "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
-        let event = rx.recv().await.unwrap();
-        assert_eq!(event.kind, HookEventKind::Stop);
-        assert_eq!(event.session_id, "sess-stop");
-    }
-
-    #[tokio::test]
-    async fn receiver_rejects_missing_session_id() {
-        let app = hook_receiver_router_with_state(HookServerState::new());
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/hooks/claude/Stop")
-                    .header("content-type", "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

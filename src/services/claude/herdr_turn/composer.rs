@@ -1,13 +1,11 @@
-//! A person's draft and every unreadable or busy composer stay untouched.
-use crate::services::claude_tui::busy_inject::{ComposerOwner, composer_owner, draft_sighting};
-use crate::services::claude_tui::composer_lock::DraftSighting;
+use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::host_input::{InputRefusal, InputRun, run_herdr};
-use crate::services::claude_tui::input::{
-    PromptReadinessSnapshot, TuiInputAction, final_prompt_ready,
-};
+use crate::services::claude_tui::input::TuiInputAction;
+use crate::services::claude_tui::readiness::{self, Expiry};
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::HerdrTarget;
 use std::ops::ControlFlow;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const COMPOSER_READY_WAIT: Duration = Duration::from_secs(10);
@@ -28,11 +26,12 @@ fn composer_ready_wait() -> Duration {
 }
 
 thread_local! {
-    static TOUCHED: std::cell::RefCell<Option<crate::services::claude_tui::readiness::Reservation>> =
+    static TOUCHED: std::cell::RefCell<Option<readiness::Reservation>> =
         const { std::cell::RefCell::new(None) };
 }
+
 /// The reservation this thread's last `when_idle` left with a touched composer, if any.
-pub(crate) fn take_touched() -> Option<crate::services::claude_tui::readiness::Reservation> {
+pub(crate) fn take_touched() -> Option<readiness::Reservation> {
     TOUCHED.with(|slot| slot.borrow_mut().take())
 }
 
@@ -42,157 +41,125 @@ pub(crate) enum WaitStop {
     TimedOut,
 }
 
-/// Only the provider classifies a screen; cancellation and the polling budget are shared.
 pub(crate) fn wait_for<T>(
     cancel: Option<&CancelToken>,
     timeout: Duration,
-    mut observe: impl FnMut() -> ControlFlow<T>,
+    observe: impl FnMut() -> ControlFlow<T>,
 ) -> Result<T, WaitStop> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if cancel_requested(cancel) {
-            return Err(WaitStop::Cancelled);
-        }
-        if Instant::now() >= deadline {
-            return Err(WaitStop::TimedOut);
-        }
-        if let ControlFlow::Break(result) = observe() {
-            return Ok(result);
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(WaitStop::TimedOut);
-        }
-        if cancel_requested(cancel) {
-            return Err(WaitStop::Cancelled);
-        }
-        std::thread::sleep(remaining.min(COMPOSER_POLL));
-    }
+    crate::services::tui_input::poll::poll_until_deadline(
+        Instant::now() + timeout,
+        COMPOSER_POLL,
+        observe,
+        || cancel_requested(cancel).then_some(WaitStop::Cancelled),
+        WaitStop::TimedOut,
+    )
 }
 
-fn observation(capture: Option<&str>, exit: bool) -> ControlFlow<bool> {
-    let Some(pane) = capture else {
-        return ControlFlow::Continue(());
-    };
-    let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(pane);
-    let plain =
-        crate::services::claude_tui::prompt_readiness::normalize_prompt_readiness_panel_in_capture(
-            &plain,
-        );
-    let owner = composer_owner(pane);
-    if matches!(owner, ComposerOwner::Person | ComposerOwner::AgentDesk)
-        || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(&plain)
-    {
-        return ControlFlow::Break(false);
-    }
-    let snapshot = PromptReadinessSnapshot {
-        prompt_marker_detected:
-            crate::services::tmux_common::tmux_capture_indicates_claude_tui_ready_for_input(&plain),
-        prompt_draft_detected: owner != ComposerOwner::Empty,
-        tmux_pane_alive: true,
-        capture_available: true,
-        pane_tail: plain.clone(),
-    };
-    if final_prompt_ready(&snapshot) {
-        // An `/exit` also leaves a draft stashed under an empty composer behind.
-        ControlFlow::Break(!exit || draft_sighting(pane) == DraftSighting::Settled)
-    } else {
-        ControlFlow::Continue(())
-    }
-}
-
-pub fn dialog_open(pane: &str) -> bool {
-    crate::services::claude_tui::dialog::dialog_kind(pane).is_some()
-}
-
-/// The capture precedes the gated paste; it never clears a draft or confirms a dialog. Only the
-/// input a settled stop's own turn left behind, which is no draft, is cleared first.
-pub fn run_ready(
+pub(super) fn wait_for_clear(
     session: &str,
-    path: &std::path::Path,
+    nonce: &str,
+    path: &Path,
+    cancel: Option<&CancelToken>,
+) -> Result<(), InputRun> {
+    wait_for(cancel, composer_ready_wait(), || {
+        readiness::adopt_awaiting_clear(session, nonce, path)
+            .then_some(())
+            .map_or(ControlFlow::Continue(()), ControlFlow::Break)
+    })
+    .map_err(|stop| match stop {
+        WaitStop::Cancelled => InputRun::Cancelled { confirmed: 0 },
+        WaitStop::TimedOut => InputRun::Refused(InputRefusal::Unknown),
+    })
+}
+
+pub(super) fn retry_screen(
+    session: &str,
+    path: &Path,
+    awaiting_clear: Option<&str>,
+    bound: bool,
+) -> Screen {
+    let ready = match awaiting_clear {
+        Some(nonce) => readiness::clear_wakeable(session, nonce, path),
+        None if bound => readiness::followup_target(session, Some(path)),
+        None => readiness::observe_restored(session, Some(path)).is_some(),
+    };
+    if ready && !readiness::dialog_open(session) {
+        Screen::Ready
+    } else {
+        Screen::Unknown
+    }
+}
+
+pub(super) fn run_followup(
+    session: &str,
+    path: &Path,
     target: &HerdrTarget,
     plan: &[TuiInputAction],
     cancel: Option<&CancelToken>,
 ) -> InputRun {
-    use crate::services::claude::herdr_stop_restored;
-    // A cancelled input reads and sends nothing, this cleanup included.
-    if !cancel_requested(cancel) {
-        let _ = herdr_stop_restored::clear_settled(path, &herdr_stop_restored::pane(target));
+    if cancel_requested(cancel) {
+        return InputRun::Cancelled { confirmed: 0 };
     }
-    when_idle(
-        session,
-        path,
-        || target.capture_ansi(-80),
-        cancel,
-        || run_herdr(target, plan, cancel),
-    )
+    let Some(reservation) = readiness::reserve_followup(session, Some(path)) else {
+        return InputRun::Refused(InputRefusal::Unknown);
+    };
+    submit_reserved(reservation, || run_herdr(target, plan, cancel))
 }
 
-/// Readiness comes from the current source; the capture only protects a person's composer.
+pub fn run_ready(
+    session: &str,
+    path: &Path,
+    target: &HerdrTarget,
+    plan: &[TuiInputAction],
+    cancel: Option<&CancelToken>,
+) -> InputRun {
+    when_idle(session, path, cancel, || run_herdr(target, plan, cancel))
+}
+
 pub(crate) fn when_idle(
     session: &str,
-    path: &std::path::Path,
-    mut capture: impl FnMut() -> Option<String>,
+    path: &Path,
     cancel: Option<&CancelToken>,
     send: impl FnOnce() -> InputRun,
 ) -> InputRun {
-    use crate::services::claude_tui::readiness::{self, Expiry};
     let pre_key_hold = crate::services::claude_tui::owner_input::scope_pre_key_hold_enabled();
     let mut watched = readiness::watched(session, Some(path)).settling_lost_source();
     let mut budget = composer_ready_wait();
-    // A budget that ends on a transcript that only moved runs the same wait in short windows.
-    // The one screen read follows a proof and precedes its reservation, rechecked before any key.
-    let (reservation, pane) = loop {
+    let reservation = loop {
         match wait_for(cancel, budget, || {
-            let Some(proof) = readiness::observe_restored(session, Some(path)) else {
-                return ControlFlow::Continue(());
-            };
-            let pane = capture();
-            match readiness::reserve(proof) {
-                Some(reservation) => ControlFlow::Break((reservation, pane)),
-                None => ControlFlow::Continue(()),
-            }
+            readiness::observe_restored(session, Some(path))
+                .and_then(readiness::reserve)
+                .map_or(ControlFlow::Continue(()), ControlFlow::Break)
         }) {
             Ok(held) => break held,
             Err(WaitStop::Cancelled) => return InputRun::Cancelled { confirmed: 0 },
             Err(WaitStop::TimedOut) => (),
         }
-        match watched.expired() {
-            Expiry::Requiet => budget = budget.min(readiness::WINDOW),
+        let cause = match watched.expired() {
+            Expiry::Requiet => {
+                budget = budget.min(readiness::WINDOW);
+                continue;
+            }
             Expiry::Unproven(end @ readiness::Unproven::Refused) if !pre_key_hold => {
                 let cause = readiness::WaitCause::OwnTurn;
                 tracing::info!(session, ?end, ?cause, "herdr composer readiness wait held");
-                return InputRun::Refused(InputRefusal::Waits(cause));
+                cause
             }
             Expiry::Unproven(end) => return InputRun::Refused(InputRefusal::Unproven(end)),
-            Expiry::ConfirmedTurn(_) => {
-                return InputRun::Refused(InputRefusal::Waits(readiness::WaitCause::Running));
-            }
             Expiry::Waits(cause) => {
                 tracing::info!(session, ?cause, "herdr composer readiness wait held");
-                return InputRun::Refused(InputRefusal::Waits(cause));
+                cause
             }
-        }
+        };
+        return InputRun::Refused(InputRefusal::Waits(cause));
     };
-    // A box-less or broken screen after a settled stop passes; a read draft still holds.
-    let modal = pane
-        .as_deref()
-        .is_some_and(|pane| modal_open(session, pane));
-    if let Some(pane) = pane.filter(|pane| !unread_after_settled_stop(path, Some(pane))) {
-        if modal {
-            reservation.not_sent();
-            let cause = readiness::WaitCause::Modal;
-            tracing::info!(session, ?cause, "herdr composer held under a dialog");
-            return InputRun::Refused(InputRefusal::Waits(cause));
-        }
-        if matches!(
-            composer_owner(&pane),
-            ComposerOwner::Person | ComposerOwner::AgentDesk
-        ) {
-            reservation.not_sent();
-            return InputRun::Refused(InputRefusal::Unknown);
-        }
-    }
+    submit_reserved(reservation, send)
+}
+
+fn submit_reserved(
+    reservation: readiness::Reservation,
+    send: impl FnOnce() -> InputRun,
+) -> InputRun {
     if !reservation.current() {
         reservation.not_sent();
         return InputRun::Refused(InputRefusal::Unknown);
@@ -205,52 +172,6 @@ pub(crate) fn when_idle(
         _ => TOUCHED.with(|slot| *slot.borrow_mut() = Some(reservation)),
     }
     result
-}
-
-/// A dialog or an interactive modal covers the composer; no key goes under it.
-pub(super) fn modal_open(session: &str, pane: &str) -> bool {
-    crate::services::claude_tui::dialog::session_dialog_kind(session, pane).is_some()
-        || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(pane)
-}
-
-/// After a settled stop an absent or broken composer box holds nothing unless a dialog or selector
-/// covers it; leftover confirm text does not. A read draft stays held.
-pub(crate) fn unread_after_settled_stop(path: &std::path::Path, pane: Option<&str>) -> bool {
-    use crate::services::claude_tui::busy_inject::composer_unreadable;
-    use crate::services::tmux_common::tmux_capture_indicates_claude_tui_selector_open as selector;
-    let unread =
-        pane.is_none_or(|pane| composer_unreadable(pane) && !dialog_open(pane) && !selector(pane));
-    unread && crate::services::claude::herdr_unanswered_stop::settled_end(path).is_some()
-}
-
-/// Sends `/exit` only after its existing composer and stash checks.
-pub(crate) fn run_exit(target: &HerdrTarget, plan: &[TuiInputAction]) -> InputRun {
-    let capture = || target.capture_ansi(-80);
-    when_ready_to_exit(capture, None, || run_herdr(target, plan, None))
-}
-
-/// The existing exit wait also refuses a stashed draft.
-pub(crate) fn when_ready_to_exit(
-    capture: impl FnMut() -> Option<String>,
-    cancel: Option<&CancelToken>,
-    send: impl FnOnce() -> InputRun,
-) -> InputRun {
-    ready_then(capture, cancel, true, send)
-}
-
-fn ready_then(
-    mut capture: impl FnMut() -> Option<String>,
-    cancel: Option<&CancelToken>,
-    exit: bool,
-    send: impl FnOnce() -> InputRun,
-) -> InputRun {
-    match wait_for(cancel, COMPOSER_READY_WAIT, || {
-        observation(capture().as_deref(), exit)
-    }) {
-        Ok(true) => send(),
-        Err(WaitStop::Cancelled) => InputRun::Cancelled { confirmed: 0 },
-        Ok(false) | Err(WaitStop::TimedOut) => InputRun::Refused(InputRefusal::Unknown),
-    }
 }
 
 #[cfg(test)]

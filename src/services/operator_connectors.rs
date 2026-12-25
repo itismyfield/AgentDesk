@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 
 pub const OBSIDIAN_AGENT_PROMPTS_CONNECTOR: &str = "obsidian_agent_prompts";
 pub const OBSIDIAN_SKILL_ROOT_CONNECTOR: &str = "obsidian_skill_root";
-pub const KAKAO_SCHEDULED_DELIVERY_CONNECTOR: &str = "kakao_scheduled_delivery";
 
 enum_labels!(
+    #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
     #[serde(rename_all = "snake_case")]
     pub enum OptionalConnectorState {
@@ -28,6 +28,7 @@ impl OptionalConnectorState {
     }
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize)]
 pub struct OptionalConnectorStatus {
     pub id: &'static str,
@@ -42,6 +43,7 @@ pub struct OptionalConnectorStatus {
     pub capabilities: Vec<&'static str>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize)]
 pub struct OptionalConnectorSummary {
     pub ready: usize,
@@ -85,6 +87,7 @@ impl OptionalConnectorSummary {
     }
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize)]
 pub struct OptionalConnectorsResponse {
     pub connectors: Vec<OptionalConnectorStatus>,
@@ -106,7 +109,6 @@ pub fn optional_connector_statuses() -> Vec<OptionalConnectorStatus> {
     vec![
         obsidian_agent_prompts_status(),
         obsidian_skill_root_status(),
-        kakao_scheduled_delivery_status(),
     ]
 }
 
@@ -121,29 +123,24 @@ pub fn optional_connector_status_by_id(id: &str) -> Option<OptionalConnectorStat
 }
 
 fn obsidian_agent_prompts_status() -> OptionalConnectorStatus {
-    let source = explicit_env_path("AGENTDESK_OBSIDIAN_AGENTS_SRC").or_else(|| {
-        obsidian_remote_vault_root().map(|root| root.join("adk-config").join("agents"))
-    });
+    let source = explicit_env_path("AGENTDESK_OBSIDIAN_AGENTS_SRC");
     connector_dir_status(ConnectorDirSpec {
         id: OBSIDIAN_AGENT_PROMPTS_CONNECTOR,
         name: "Obsidian agent prompts",
         env_var: "AGENTDESK_OBSIDIAN_AGENTS_SRC",
         source,
-        explicit: explicit_env_path("AGENTDESK_OBSIDIAN_AGENTS_SRC").is_some(),
         capability: OBSIDIAN_AGENT_PROMPTS_CONNECTOR,
         setup_hint: "Set AGENTDESK_OBSIDIAN_AGENTS_SRC to an existing prompts directory, or run scripts/operator-init-portable.py --with-obsidian-stubs to create starter directories.",
     })
 }
 
 fn obsidian_skill_root_status() -> OptionalConnectorStatus {
-    let source = explicit_env_path("AGENTDESK_OBSIDIAN_SKILL_ROOT")
-        .or_else(|| obsidian_remote_vault_root().map(|root| root.join("99_Skills")));
+    let source = explicit_env_path("AGENTDESK_OBSIDIAN_SKILL_ROOT");
     let mut status = connector_dir_status(ConnectorDirSpec {
         id: OBSIDIAN_SKILL_ROOT_CONNECTOR,
         name: "Obsidian skill root",
         env_var: "AGENTDESK_OBSIDIAN_SKILL_ROOT",
         source: source.clone(),
-        explicit: explicit_env_path("AGENTDESK_OBSIDIAN_SKILL_ROOT").is_some(),
         capability: OBSIDIAN_SKILL_ROOT_CONNECTOR,
         setup_hint: "Set AGENTDESK_OBSIDIAN_SKILL_ROOT to an existing skill directory containing at least one <skill>/SKILL.md, or run scripts/operator-init-portable.py --with-obsidian-stubs before syncing real skills.",
     });
@@ -164,106 +161,11 @@ fn obsidian_skill_root_status() -> OptionalConnectorStatus {
     status
 }
 
-fn kakao_scheduled_delivery_status() -> OptionalConnectorStatus {
-    use crate::services::kakao::{KakaoClient, KakaoError};
-
-    const ENABLED_ENV: &str = "AGENTDESK_KAKAO_ENABLED";
-    const CAPABILITIES: &[&str] = &["kakao_friend_message", "kakao_self_message"];
-
-    match KakaoClient::configured_account(None) {
-        Ok(account_id) => OptionalConnectorStatus {
-            id: KAKAO_SCHEDULED_DELIVERY_CONNECTOR,
-            name: "Kakao default-account delivery",
-            state: OptionalConnectorState::Ready,
-            optional: true,
-            env_var: ENABLED_ENV,
-            source: Some(format!("account={account_id}")),
-            reason: None,
-            detail: format!("state=ready account={account_id}; offline configuration only"),
-            setup_actions: Vec::new(),
-            capabilities: CAPABILITIES.to_vec(),
-        },
-        Err(KakaoError::Disabled) => OptionalConnectorStatus {
-            id: KAKAO_SCHEDULED_DELIVERY_CONNECTOR,
-            name: "Kakao default-account delivery",
-            state: OptionalConnectorState::Skipped,
-            optional: true,
-            env_var: ENABLED_ENV,
-            source: None,
-            reason: Some("disabled"),
-            detail: "state=skipped reason=disabled; scheduled Kakao delivery is opt-in"
-                .to_string(),
-            setup_actions: vec![
-                "Set AGENTDESK_KAKAO_ENABLED=true after configuring Kakao credentials."
-                    .to_string(),
-            ],
-            capabilities: CAPABILITIES.to_vec(),
-        },
-        Err(KakaoError::MissingCredentials) => OptionalConnectorStatus {
-            id: KAKAO_SCHEDULED_DELIVERY_CONNECTOR,
-            name: "Kakao default-account delivery",
-            state: OptionalConnectorState::MissingConfig,
-            optional: true,
-            env_var: ENABLED_ENV,
-            source: None,
-            reason: Some("missing_credentials"),
-            detail: "state=missing_config reason=missing_credentials".to_string(),
-            setup_actions: vec![
-                "Set KAKAO_REST_API_KEY and KAKAO_REFRESH_TOKEN (recommended), or provide a short-lived KAKAO_ACCESS_TOKEN."
-                    .to_string(),
-                "Restart AgentDesk after changing Kakao environment variables.".to_string(),
-            ],
-            capabilities: CAPABILITIES.to_vec(),
-        },
-        Err(error) => OptionalConnectorStatus {
-            id: KAKAO_SCHEDULED_DELIVERY_CONNECTOR,
-            name: "Kakao default-account delivery",
-            state: OptionalConnectorState::InvalidConfig,
-            optional: true,
-            env_var: ENABLED_ENV,
-            source: None,
-            reason: Some(kakao_configuration_reason(&error)),
-            detail: format!(
-                "state=invalid_config reason={}",
-                kakao_configuration_reason(&error)
-            ),
-            setup_actions: vec![
-                "Check AGENTDESK_KAKAO_ACCOUNTS, AGENTDESK_KAKAO_DEFAULT_ACCOUNT, and AGENTDESK_KAKAO_LANDING_URL."
-                    .to_string(),
-                "Restart AgentDesk after correcting Kakao configuration.".to_string(),
-            ],
-            capabilities: CAPABILITIES.to_vec(),
-        },
-    }
-}
-
-fn kakao_configuration_reason(error: &crate::services::kakao::KakaoError) -> &'static str {
-    use crate::services::kakao::KakaoError;
-
-    match error {
-        KakaoError::InvalidConfiguration(_) => "invalid_configuration",
-        KakaoError::UnknownAccount => "unknown_account",
-        KakaoError::TransportInitialization => "transport_initialization",
-        KakaoError::ReauthorizationRequired => "reauthorization_required",
-        KakaoError::ConsentRequired => "consent_required",
-        KakaoError::InvalidMessage(_) => "invalid_message",
-        KakaoError::InvalidRecipients => "invalid_recipients",
-        KakaoError::ProviderRejected(_) | KakaoError::ProviderResult(_) => "provider_rejected",
-        KakaoError::DeliveryUnknown => "delivery_unknown",
-        KakaoError::Disabled => "disabled",
-        KakaoError::MissingCredentials => "missing_credentials",
-        KakaoError::TransientAuth => "auth_temporarily_unavailable",
-        KakaoError::CredentialPersistence => "credential_persistence_failed",
-        KakaoError::BindingChanged => "account_binding_changed",
-    }
-}
-
 struct ConnectorDirSpec {
     id: &'static str,
     name: &'static str,
     env_var: &'static str,
     source: Option<PathBuf>,
-    explicit: bool,
     capability: &'static str,
     setup_hint: &'static str,
 }
@@ -277,9 +179,9 @@ fn connector_dir_status(spec: ConnectorDirSpec) -> OptionalConnectorStatus {
             optional: true,
             env_var: spec.env_var,
             source: None,
-            reason: Some("home_unavailable"),
-            detail: "state=missing_config reason=home_unavailable; core runtime does not require this connector".to_string(),
-            setup_actions: vec![format!("Set {} to an existing directory.", spec.env_var)],
+            reason: Some("missing_config"),
+            detail: "state=missing_config reason=missing_config; core runtime does not require this connector".to_string(),
+            setup_actions: vec![spec.setup_hint.to_owned()],
             capabilities: vec![spec.capability],
         };
     };
@@ -298,7 +200,7 @@ fn connector_dir_status(spec: ConnectorDirSpec) -> OptionalConnectorStatus {
             setup_actions: Vec::new(),
             capabilities: vec![spec.capability],
         }
-    } else if spec.explicit {
+    } else {
         OptionalConnectorStatus {
             id: spec.id,
             name: spec.name,
@@ -317,23 +219,10 @@ fn connector_dir_status(spec: ConnectorDirSpec) -> OptionalConnectorStatus {
             ],
             capabilities: vec![spec.capability],
         }
-    } else {
-        OptionalConnectorStatus {
-            id: spec.id,
-            name: spec.name,
-            state: OptionalConnectorState::MissingConfig,
-            optional: true,
-            env_var: spec.env_var,
-            source: Some(source_text.clone()),
-            reason: Some("missing_config"),
-            detail: format!("state=missing_config source={source_text} reason=missing_config"),
-            setup_actions: vec![spec.setup_hint.to_string()],
-            capabilities: vec![spec.capability],
-        }
     }
 }
 
-pub(in crate::services) fn obsidian_skill_root_contains_skill(root: &Path) -> bool {
+fn obsidian_skill_root_contains_skill(root: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(root) else {
         return false;
     };
@@ -349,41 +238,11 @@ fn explicit_env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn obsidian_remote_vault_root() -> Option<PathBuf> {
-    explicit_env_path("OBSIDIAN_REMOTE_VAULT_ROOT").or_else(|| {
-        explicit_env_path("OBSIDIAN_VAULT_ROOT")
-            .map(|root| root.join("RemoteVault"))
-            .or_else(runtime_root_obsidian_remote_vault_root)
-            .or_else(|| {
-                operator_home_dir().map(|home| home.join("ObsidianVault").join("RemoteVault"))
-            })
-    })
-}
-
-fn runtime_root_obsidian_remote_vault_root() -> Option<PathBuf> {
-    let remote = crate::config::runtime_root()?
-        .join("ObsidianVault")
-        .join("RemoteVault");
-    remote.exists().then_some(remote)
-}
-
-fn operator_home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-        })
-        .or_else(dirs::home_dir)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        KAKAO_SCHEDULED_DELIVERY_CONNECTOR, OptionalConnectorState, OptionalConnectorSummary,
-        optional_connector_status_by_id, optional_connector_statuses,
+        OptionalConnectorState, OptionalConnectorSummary, optional_connector_status_by_id,
+        optional_connector_statuses,
     };
     fn with_connector_env<F>(f: F)
     where
@@ -394,13 +253,9 @@ mod tests {
             .unwrap_or_else(|poison| poison.into_inner());
         let _saved = CONNECTOR_ENV_KEYS
             .map(crate::config::TestEnvVarGuard::capture_after_shared_test_env_lock);
-        for name in &CONNECTOR_ENV_KEYS[7..] {
-            unsafe { std::env::remove_var(name) };
-        }
-
         f();
     }
-    const CONNECTOR_ENV_KEYS: [&str; 14] = [
+    const CONNECTOR_ENV_KEYS: [&str; 7] = [
         "HOME",
         "USERPROFILE",
         "OBSIDIAN_VAULT_ROOT",
@@ -408,22 +263,25 @@ mod tests {
         "AGENTDESK_OBSIDIAN_AGENTS_SRC",
         "AGENTDESK_OBSIDIAN_SKILL_ROOT",
         "AGENTDESK_ROOT_DIR",
-        "AGENTDESK_KAKAO_ENABLED",
-        "AGENTDESK_KAKAO_ACCOUNTS",
-        "AGENTDESK_KAKAO_DEFAULT_ACCOUNT",
-        "AGENTDESK_KAKAO_LANDING_URL",
-        "KAKAO_REST_API_KEY",
-        "KAKAO_ACCESS_TOKEN",
-        "KAKAO_REFRESH_TOKEN",
     ];
 
-    fn connector_checkpoint(home: &std::path::Path, root: &std::path::Path) {
+    fn connector_checkpoint(
+        home: &std::path::Path,
+        root: &std::path::Path,
+        sources: Option<(&std::path::Path, &std::path::Path)>,
+    ) {
         let expected = CONNECTOR_ENV_KEYS.map(|key| {
             (
                 key,
                 match key {
                     "HOME" | "USERPROFILE" => Some(home.as_os_str()),
                     "AGENTDESK_ROOT_DIR" => Some(root.as_os_str()),
+                    "AGENTDESK_OBSIDIAN_AGENTS_SRC" => {
+                        sources.map(|(agents, _)| agents.as_os_str())
+                    }
+                    "AGENTDESK_OBSIDIAN_SKILL_ROOT" => {
+                        sources.map(|(_, skills)| skills.as_os_str())
+                    }
                     _ => None,
                 },
             )
@@ -432,10 +290,9 @@ mod tests {
     }
 
     #[test]
-    fn obsidian_skill_root_connector_and_routine_agree_on_skill_layout() {
+    fn obsidian_skill_root_connector_checks_skill_layout() {
         use super::OBSIDIAN_SKILL_ROOT_CONNECTOR;
         use crate::config::TestEnvVarGuard;
-        use crate::services::routines::validate_migrated_launchd_activation;
         use std::fs;
 
         let temp = tempfile::tempdir().unwrap();
@@ -460,13 +317,6 @@ mod tests {
             linked
         };
 
-        let entrypoint = "skill-root-fixture.sh";
-        fs::write(temp.path().join(entrypoint), "#!/bin/sh\n").unwrap();
-        let routine_dirs = [temp.path().to_path_buf()];
-        let metadata = serde_json::json!({ "migrated_launchd": {
-            "entrypoint": entrypoint,
-            "required_connectors": [OBSIDIAN_SKILL_ROOT_CONNECTOR]
-        }});
         for (root, expected) in [
             (skill_file, OptionalConnectorState::MissingPath),
             (empty, OptionalConnectorState::InvalidConfig),
@@ -478,32 +328,14 @@ mod tests {
             let _root = TestEnvVarGuard::set_path("AGENTDESK_OBSIDIAN_SKILL_ROOT", &root);
             let status = optional_connector_status_by_id(OBSIDIAN_SKILL_ROOT_CONNECTOR).unwrap();
             assert_eq!(status.state, expected, "{}", root.display());
-            let activation = validate_migrated_launchd_activation(
-                "migrated-launchd/skill-root-fixture.js",
-                None,
-                Some(&metadata),
-                &routine_dirs,
-            );
-            if expected == OptionalConnectorState::Ready {
-                activation.unwrap();
-            } else {
-                let error = activation.unwrap_err();
-                assert!(error.message().contains(&format!(
-                    "required connector '{OBSIDIAN_SKILL_ROOT_CONNECTOR}' is {}",
-                    expected.as_str()
-                )));
-            }
         }
     }
 
     #[test]
-    fn connector_lookup_matches_capability_alias() {
+    fn connector_lookup_resolves_known_connector() {
         let status = optional_connector_status_by_id("obsidian_skill_root")
             .expect("known connector should resolve");
         assert_eq!(status.id, "obsidian_skill_root");
-        let kakao = optional_connector_status_by_id("kakao_self_message")
-            .expect("Kakao capability should resolve");
-        assert_eq!(kakao.id, KAKAO_SCHEDULED_DELIVERY_CONNECTOR);
     }
 
     #[test]
@@ -529,9 +361,11 @@ mod tests {
     fn implicit_missing_connector_reports_missing_config() {
         with_connector_env(|| {
             let temp = tempfile::tempdir().unwrap();
+            let profile = tempfile::tempdir().unwrap();
             unsafe {
                 std::env::set_var("HOME", temp.path());
-                std::env::set_var("USERPROFILE", temp.path());
+                std::env::set_var("USERPROFILE", profile.path());
+                std::env::set_var("AGENTDESK_ROOT_DIR", temp.path());
                 std::env::remove_var("OBSIDIAN_VAULT_ROOT");
                 std::env::remove_var("OBSIDIAN_REMOTE_VAULT_ROOT");
                 std::env::remove_var("AGENTDESK_OBSIDIAN_AGENTS_SRC");
@@ -542,13 +376,17 @@ mod tests {
             assert!(
                 statuses
                     .iter()
-                    .filter(|status| status.id != KAKAO_SCHEDULED_DELIVERY_CONNECTOR)
                     .all(|status| status.state == OptionalConnectorState::MissingConfig)
             );
             let summary = OptionalConnectorSummary::from_statuses(&statuses);
-            assert_eq!(summary.missing_config, statuses.len() - 1);
-            assert_eq!(summary.skipped, 1);
+            assert_eq!(summary.missing_config, statuses.len());
+            assert_eq!(summary.skipped, 0);
             assert_eq!(summary.invalid, 0);
+
+            let _empty_home = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                "HOME",
+                std::ffi::OsStr::new(""),
+            );
         });
     }
 
@@ -576,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn runtime_root_obsidian_stubs_are_discoverable_without_obsidian_env() {
+    fn implicit_runtime_stubs_do_not_configure_optional_connectors() {
         with_connector_env(|| {
             let temp = tempfile::tempdir().unwrap();
             let home = temp.path().join("home");
@@ -584,10 +422,10 @@ mod tests {
             let remote = root.join("ObsidianVault").join("RemoteVault");
             std::fs::create_dir_all(remote.join("adk-config").join("agents")).unwrap();
             let skill_root = remote.join("99_Skills");
-            std::fs::create_dir_all(skill_root.join("ai-integrated-briefing")).unwrap();
+            std::fs::create_dir_all(skill_root.join("sample-skill")).unwrap();
             std::fs::write(
-                skill_root.join("ai-integrated-briefing").join("SKILL.md"),
-                "# AI integrated briefing\n",
+                skill_root.join("sample-skill").join("SKILL.md"),
+                "# Sample skill\n",
             )
             .unwrap();
             unsafe {
@@ -599,27 +437,11 @@ mod tests {
                 std::env::remove_var("AGENTDESK_OBSIDIAN_AGENTS_SRC");
                 std::env::remove_var("AGENTDESK_OBSIDIAN_SKILL_ROOT");
             }
-            connector_checkpoint(&home, &root);
-
-            let statuses = optional_connector_statuses();
-
-            assert!(
-                statuses
-                    .iter()
-                    .filter(|status| status.id != KAKAO_SCHEDULED_DELIVERY_CONNECTOR)
-                    .all(|status| status.state == OptionalConnectorState::Ready)
-            );
-            assert!(
-                statuses
-                    .iter()
-                    .filter(|status| status.id != KAKAO_SCHEDULED_DELIVERY_CONNECTOR)
-                    .all(|status| {
-                        status
-                            .source
-                            .as_deref()
-                            .is_some_and(|source| source.contains("ObsidianVault"))
-                    })
-            );
+            connector_checkpoint(&home, &root, None);
+            for status in optional_connector_statuses() {
+                assert_eq!(status.state, OptionalConnectorState::MissingConfig);
+                assert!(status.source.is_none());
+            }
         });
     }
 
@@ -628,7 +450,7 @@ mod tests {
         crate::config::test_env::panic_probe::assert_restores_on_return_and_panic(
             &CONNECTOR_ENV_KEYS,
             true,
-            runtime_root_obsidian_stubs_are_discoverable_without_obsidian_env,
+            implicit_runtime_stubs_do_not_configure_optional_connectors,
         );
     }
 
@@ -637,7 +459,7 @@ mod tests {
         crate::config::test_env::panic_probe::assert_restores_on_return_and_panic(
             &CONNECTOR_ENV_KEYS,
             false,
-            runtime_root_obsidian_stubs_are_discoverable_without_obsidian_env,
+            implicit_runtime_stubs_do_not_configure_optional_connectors,
         );
     }
 
@@ -647,19 +469,20 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             let home = temp.path().join("home");
             let root = temp.path().join("release");
-            let remote = root.join("ObsidianVault").join("RemoteVault");
-            std::fs::create_dir_all(remote.join("adk-config").join("agents")).unwrap();
-            std::fs::create_dir_all(remote.join("99_Skills")).unwrap();
+            let agents = root.join("connector-fixtures/agents");
+            let skills = root.join("connector-fixtures/skills");
+            std::fs::create_dir_all(&agents).unwrap();
+            std::fs::create_dir_all(&skills).unwrap();
             unsafe {
                 std::env::set_var("HOME", &home);
                 std::env::set_var("USERPROFILE", &home);
                 std::env::set_var("AGENTDESK_ROOT_DIR", &root);
                 std::env::remove_var("OBSIDIAN_VAULT_ROOT");
                 std::env::remove_var("OBSIDIAN_REMOTE_VAULT_ROOT");
-                std::env::remove_var("AGENTDESK_OBSIDIAN_AGENTS_SRC");
-                std::env::remove_var("AGENTDESK_OBSIDIAN_SKILL_ROOT");
+                std::env::set_var("AGENTDESK_OBSIDIAN_AGENTS_SRC", &agents);
+                std::env::set_var("AGENTDESK_OBSIDIAN_SKILL_ROOT", &skills);
             }
-            connector_checkpoint(&home, &root);
+            connector_checkpoint(&home, &root, Some((&agents, &skills)));
 
             let prompts = optional_connector_status_by_id("obsidian_agent_prompts").unwrap();
             let skills = optional_connector_status_by_id("obsidian_skill_root").unwrap();
@@ -686,36 +509,5 @@ mod tests {
             false,
             empty_obsidian_skill_stub_requires_real_skill_content,
         );
-    }
-
-    #[test]
-    fn kakao_connector_is_disabled_by_default_without_exposing_secrets() {
-        with_connector_env(|| {
-            let status = optional_connector_status_by_id("kakao_friend_message").unwrap();
-            assert_eq!(status.state, OptionalConnectorState::Skipped);
-            assert_eq!(status.reason, Some("disabled"));
-            assert_eq!(status.env_var, "AGENTDESK_KAKAO_ENABLED");
-            assert!(status.source.is_none());
-        });
-    }
-
-    #[test]
-    fn kakao_connector_reports_ready_account_without_token_material() {
-        with_connector_env(|| {
-            unsafe {
-                std::env::set_var("AGENTDESK_KAKAO_ENABLED", "true");
-                std::env::set_var(
-                    "AGENTDESK_KAKAO_LANDING_URL",
-                    "https://example.com/messages",
-                );
-                std::env::set_var("KAKAO_REST_API_KEY", "secret-rest-key");
-                std::env::set_var("KAKAO_ACCESS_TOKEN", "secret-access-token");
-            }
-
-            let status = optional_connector_status_by_id("kakao_self_message").unwrap();
-            assert_eq!(status.state, OptionalConnectorState::Ready);
-            assert_eq!(status.source.as_deref(), Some("account=default"));
-            assert!(!format!("{status:?}").contains("secret"));
-        });
     }
 }

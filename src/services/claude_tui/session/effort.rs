@@ -59,10 +59,4 @@ impl<'a> LaunchEffort<'a> {
             output.push_str("unset CLAUDE_CODE_EFFORT_LEVEL\n");
         }
     }
-
-    pub(crate) fn apply_command_env(self, command: &mut std::process::Command) {
-        if !matches!(self, Self::Inherit) {
-            command.env_remove("CLAUDE_CODE_EFFORT_LEVEL");
-        }
-    }
 }

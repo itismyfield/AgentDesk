@@ -1,0 +1,2 @@
+{"type":"user","uuid":"real","sessionId":"00000000-0000-4000-8000-000091090004","timestamp":"2026-12-22T05:16:51.769Z","message":{"role":"user","content":"real"}}
+{"type":"assistant","uuid":"tool","sessionId":"00000000-0000-4000-8000-000091090004","timestamp":"2026-12-22T05:16:52.769Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"running","name":"Bash"}]}}

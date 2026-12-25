@@ -33,8 +33,14 @@ fn upstream_surface_wire_contract() {
     let mut count = 0;
     for case in &cases {
         let name = case["name"].as_str().unwrap();
-        let mut surface =
-            Surface::new(&case["create"]).unwrap_or_else(|err| panic!("{name}: {err}"));
+        let create = |v: &Value| {
+            if v["createSurface"]["catalogId"] == super::OPENUI {
+                Surface::publication(v)
+            } else {
+                Surface::new(v)
+            }
+        };
+        let mut surface = create(&case["create"]).unwrap_or_else(|err| panic!("{name}: {err}"));
         for (index, step) in case["steps"].as_array().unwrap().iter().enumerate() {
             let op = step[0].as_str().unwrap();
             let at = format!("{name}, step {} ({op})", index + 1);
@@ -52,7 +58,7 @@ fn upstream_surface_wire_contract() {
                 "model" => assert_eq!(surface.model(), &step[1], "{at}"),
                 "restore" => {
                     let saved = serde_json::to_string(&surface.snapshot()).unwrap();
-                    surface = Surface::new(&serde_json::from_str(&saved).unwrap())
+                    surface = create(&serde_json::from_str(&saved).unwrap())
                         .unwrap_or_else(|err| panic!("{at}: {err}"));
                 }
                 "apply" => surface
@@ -83,7 +89,7 @@ fn upstream_surface_wire_contract() {
             count += 1;
         }
     }
-    assert_eq!((cases.len(), count), (5, 49));
+    assert_eq!((cases.len(), count), (6, 60));
 }
 
 #[test]
@@ -113,238 +119,6 @@ fn create_surface_envelope() -> Value {
         "surfaceId": "summary", "catalogId": CATALOG,
         "components": [{"id": "root", "component": "Text", "text": "요약"}],
     }})
-}
-
-#[test]
-fn a2ui_fence_recognizes_top_level_creates_in_order() {
-    let envelope = create_surface_envelope();
-    let json = serde_json::to_string_pretty(&envelope).unwrap();
-    let fence = format!("```a2ui\n{json}\n```");
-    let mut body = format!("결과\n{fence}\n끝");
-    let reply = super::detect_surfaces(&body).unwrap();
-    let [detected] = reply.blocks() else {
-        panic!("expected one A2UI block");
-    };
-    assert_eq!(detected.block_index, 0);
-    assert_eq!(detected.surface.id(), "summary");
-    let mut expected_snapshot = envelope.clone();
-    expected_snapshot["createSurface"]["dataModel"] = json!({});
-    assert_eq!(detected.surface.snapshot(), expected_snapshot);
-    assert_eq!(detected.original_json, format!("{json}\n"));
-    assert_eq!(&body[detected.fence_range.clone()], fence);
-    let range = detected.fence_range.clone();
-    body.replace_range(range, "");
-    assert_eq!(body, "결과\n\n끝");
-    assert!(super::detect_surfaces(&fence.replace('\n', "\r\n")).is_some());
-
-    let ids = ["summary", "details", "next"];
-    let fences = ids.map(|id| fence.replace("summary", id));
-    for count in [2, 3] {
-        let body = fences[..count].join("\n본문\n");
-        let reply = super::detect_surfaces(&body).unwrap();
-        assert_eq!(reply.blocks().len(), count);
-        for (index, block) in reply.blocks().iter().enumerate() {
-            assert_eq!(block.block_index, index);
-            assert_eq!(block.surface.id(), ids[index]);
-            assert_eq!(&body[block.fence_range.clone()], fences[index]);
-        }
-    }
-
-    let prefix_lines = |prefix: &str| {
-        fence
-            .lines()
-            .map(|line| format!("{prefix}{line}\n"))
-            .collect::<String>()
-    };
-    let duplicate_key = format!(
-        "```a2ui\n{{\"version\":\"1.0\",\"createSurface\":null,\"createSurface\":{}}}\n```",
-        envelope["createSurface"]
-    );
-    for (label, body) in [
-        ("inline", format!("example {fence}")),
-        ("indented fence", prefix_lines("  ")),
-        ("indented code", prefix_lines("    ")),
-        ("quote", prefix_lines("> ")),
-        ("Discord multiline quote", format!(">>> example\n{fence}")),
-        ("backtick outer fence", format!("````md\n{fence}\n````")),
-        ("tilde outer fence", format!("~~~md\n{fence}\n~~~")),
-        ("same-length outer fence", format!("```md\n{fence}")),
-        ("wrong opener", fence.replacen("```a2ui", "``` a2ui", 1)),
-        (
-            "extra info",
-            fence.replacen("```a2ui", "```a2ui example", 1),
-        ),
-        ("missing closer", format!("```a2ui\n{json}")),
-        ("invalid JSON", "```a2ui\n{\n```".into()),
-        ("wrong version", fence.replace("\"1.0\"", "\"0.9\"")),
-        ("update", fence.replace("createSurface", "updateComponents")),
-        ("array", format!("```a2ui\n[{json}]\n```")),
-        ("second document", format!("```a2ui\n{json}\n{json}\n```")),
-        ("second create key", duplicate_key),
-        (
-            "middle block fails Surface validation",
-            [
-                fences[0].clone(),
-                fences[1].replace(CATALOG, "unsupported"),
-                fences[2].clone(),
-            ]
-            .join("\n"),
-        ),
-    ] {
-        assert!(super::detect_surfaces(&body).is_none(), "{label}");
-    }
-}
-
-#[test]
-fn a2ui_fence_only_reply_has_one_notice() {
-    let fence = format!("```a2ui\n{}\n```", create_surface_envelope());
-    for (body, notice) in [
-        (
-            format!("\n{fence}\n\t\n{fence}\n"),
-            Some("-# 아래에 응답이 이어집니다."),
-        ),
-        (format!("본문\n{fence}"), None),
-        (format!("{fence}\n본문\n{fence}"), None),
-        (format!("{fence}\n본문"), None),
-    ] {
-        assert_eq!(super::detect_surfaces(&body).unwrap().notice(), notice);
-    }
-}
-
-#[tokio::test]
-async fn a2ui_pg_capture_waits_for_body_and_keeps_one_winner() {
-    use super::projection::{HiddenProjection, Projection, load_projection, record_keep};
-    use super::store::{CardKey, CardStatus, capture_unit, compare_and_swap, load};
-    use crate::db::dispatch_test_db::DispatchPostgresTestDb;
-    use crate::services::tui_o::shadow::{
-        ShadowProvider, UnitKey, UnitKind, unit_plan::digest_pieces,
-    };
-    use crate::test_support::wait::{WAIT_CAP, await_within};
-    use sqlx::types::Json;
-
-    let db = DispatchPostgresTestDb::create("adk_a2ui", "A2UI card store").await;
-    let pool = db.connect_and_migrate().await;
-    let unit = UnitKey {
-        channel_id: 42,
-        provider: ShadowProvider::Claude,
-        native_key: "reply".into(),
-        kind: UnitKind::Body,
-    };
-    let key = CardKey {
-        unit: &unit,
-        block_index: 0,
-    };
-    let raw = format!("{}\n", create_surface_envelope());
-    let fence = format!("```a2ui\n{raw}```");
-    let second_raw = raw.replace("summary", "details");
-    let second_fence = format!("```a2ui\n{second_raw}```");
-    let body = format!("body\n{fence}\n{second_fence}");
-    let reply = super::detect_surfaces(&body).unwrap();
-    let snapshot = Surface::new(&create_surface_envelope()).unwrap().snapshot();
-    let pieces = || digest_pieces(vec![("body".into(), 4)]).unwrap();
-    let second_start = 6 + fence.len();
-    let hide = HiddenProjection::new(
-        &body,
-        vec![5..5 + fence.len(), second_start..body.len()],
-        1,
-        pieces(),
-    )
-    .unwrap();
-    let capture = || capture_unit(&pool, &unit, &reply, 1, pieces());
-    let (first, second) = await_within(async { tokio::try_join!(capture(), capture()) }, WAIT_CAP)
-        .await
-        .unwrap();
-    assert_ne!(first, second);
-    assert!(!record_keep(&pool, &unit).await.unwrap());
-    assert_eq!(
-        load_projection(&pool, &unit).await.unwrap(),
-        Some(Projection::HideV1(hide))
-    );
-
-    let captured = load(&pool, &key).await.unwrap().unwrap();
-    assert_eq!(
-        captured.status,
-        CardStatus::AwaitBody,
-        "capture must await the last body piece"
-    );
-    assert_eq!(
-        (
-            captured.body_message_id,
-            captured.card_message_id,
-            captured.revision
-        ),
-        (None, None, 0)
-    );
-    assert_eq!(
-        (captured.original_json, captured.original_fence),
-        (raw, fence)
-    );
-    assert_eq!(captured.snapshot, snapshot);
-    let second = load(
-        &pool,
-        &CardKey {
-            unit: &unit,
-            block_index: 1,
-        },
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let mut second_snapshot = snapshot.clone();
-    second_snapshot["createSurface"]["surfaceId"] = json!("details");
-    assert_eq!(
-        (
-            second.status,
-            second.snapshot,
-            second.original_json,
-            second.original_fence
-        ),
-        (
-            CardStatus::AwaitBody,
-            second_snapshot,
-            second_raw,
-            second_fence
-        )
-    );
-    assert_eq!(
-        compare_and_swap(&pool, &key, 0, &snapshot).await.unwrap(),
-        None
-    );
-
-    // Seed the posted state consumed by the snapshot CAS.
-    sqlx::query(
-        "UPDATE discord_a2ui_cards SET status = 'posted', body_message_id = '1',
-                 card_message_id = '2' WHERE unit_key = $1 AND block_index = 0",
-    )
-    .bind(Json(&unit))
-    .execute(&pool)
-    .await
-    .unwrap();
-    let mut edited = snapshot.clone();
-    edited["createSurface"]["dataModel"] = json!({"selected": "first"});
-    let (first, second) = await_within(
-        async {
-            tokio::try_join!(
-                compare_and_swap(&pool, &key, 0, &edited),
-                compare_and_swap(&pool, &key, 0, &snapshot)
-            )
-        },
-        WAIT_CAP,
-    )
-    .await
-    .unwrap();
-    let winner = match (first, second) {
-        (Some(1), None) => edited,
-        (None, Some(1)) => snapshot,
-        outcome => panic!("expected one revision winner, got {outcome:?}"),
-    };
-    let posted = load(&pool, &key).await.unwrap().unwrap();
-    assert_eq!(
-        (posted.status, posted.revision, posted.snapshot),
-        (CardStatus::Posted, 1, winner)
-    );
-    pool.close().await;
-    db.drop().await;
 }
 
 #[test]
@@ -391,4 +165,210 @@ fn discord_surface_limits_are_enforced_at_render_boundary() {
         );
     }
     assert!(surface.render(|_| "duplicate".into()).is_err());
+    for (links, accepted) in [(2, true), (3, false)] {
+        let mut nodes = Vec::new();
+        let mut children = Vec::new();
+        for i in 0..12 {
+            let id = format!("s{i}");
+            children.push(id.clone());
+            nodes.push(json!({"id":id,"component":"Section","text":"X","image":"https://example.org/i.png"}));
+        }
+        children.push("row".into());
+        let ids: Vec<_> = (0..links).map(|i| format!("l{i}")).collect();
+        nodes.push(json!({"id":"root","component":"Card","children":children}));
+        nodes.push(json!({"id":"row","component":"Row","children":ids}));
+        nodes.extend(ids.iter().map(|id| json!({"id":id,"component":"LinkButton","url":"https://example.org/","label":"Link"})));
+        envelope["createSurface"]["catalogId"] = json!(super::OPENUI);
+        envelope["createSurface"]["components"] = json!(nodes);
+        let card = Surface::publication(&envelope).unwrap();
+        let result = card.render(|_| panic!("passive components have no custom ID"));
+        assert_eq!(result.is_ok(), accepted);
+        assert!(
+            card.fallback()
+                .unwrap()
+                .concat()
+                .contains("https://example.org/i.png")
+        );
+    }
+}
+
+#[test]
+fn table_mobile_display_width_boundary() {
+    for (headers, row, fixed) in [
+        (json!(["name", "b"]), json!(["test", "x".repeat(25)]), true),
+        (json!(["name", "b"]), json!(["test", "x".repeat(26)]), false),
+        (json!(["제목", "b", "c"]), json!(["한글", "2", "3"]), false),
+        (json!(["제목", "b"]), json!(["한글", "x\ny"]), false),
+    ] {
+        let output = super::render::table(&headers, &json!([row])).unwrap();
+        assert_eq!(output.starts_with("```"), fixed, "{output}");
+        assert!(output.contains(row[0].as_str().unwrap()));
+    }
+}
+
+#[test]
+fn oversize_surface_posts_fallback() {
+    let ids: Vec<_> = (0..41).map(|n| n.to_string()).collect();
+    let mut nodes = vec![json!({"id":"root","component":"Column","children":ids})];
+    nodes.extend(
+        ids.iter()
+            .map(|id| json!({"component":"Text","id":id,"text":id})),
+    );
+    let mut envelope = create_surface_envelope();
+    for (components, last) in [
+        (json!(nodes), "40"),
+        (
+            json!([{"component":"Text","id":"root","text":format!("{}x","😀".repeat(2000))}]),
+            "x",
+        ),
+        (
+            json!([{"id":"root","component":"ChoicePicker","options":(0..26).map(|n|json!({"label":format!("label{n}"),"value":n.to_string()})).collect::<Vec<_>>(),"value":{"@path":"/v"}}]),
+            "label25",
+        ),
+    ] {
+        envelope["createSurface"]["components"] = components;
+        envelope["createSurface"]["dataModel"] = json!({"v":[]});
+        assert!(Surface::new(&envelope).is_err());
+        let card = Surface::publication(&envelope).unwrap();
+        let chunks = card.fallback().unwrap();
+        assert!(card.render(fixture_id).is_err());
+        assert!(chunks.concat().contains(last));
+        assert!(
+            chunks.iter().all(
+                |s| s.starts_with("-# 📇 카드 텍스트 보기") && s.encode_utf16().count() <= 2000
+            )
+        );
+    }
+}
+
+#[test]
+fn korean_two_column_table_uses_mobile_labels() {
+    let card=Surface::publication(&json!({"version":"1.0","createSurface":{"surfaceId":"report","catalogId":super::OPENUI,
+        "components":[{"id":"root","component":"Table","headers":["ID","상태"],"rows":[["A","완료"],["항목","OK"]]}]}})).unwrap();
+    let rendered = card.card("t", 0, false).unwrap();
+    let msg = &rendered.message.components[0]["components"][0]["content"];
+    assert_eq!(
+        msg,
+        "- **ID**: A · **상태**: 완료\n- **ID**: 항목 · **상태**: OK"
+    );
+}
+
+fn modal_card(fields: Value, parent: Value) -> Result<Surface, SurfaceError> {
+    let mut nodes = vec![
+        json!({"id":"ask","component":"Modal","title":"의견","label":"입력","fields":fields}),
+        json!({"id":"go","component":"Button","child":"label","action":{"event":{"name":"go"}}}),
+        json!({"id":"label","component":"Text","text":"Go"}),
+    ];
+    if parent.is_null() {
+        nodes[0]["id"] = json!("root");
+    } else {
+        nodes.push(parent);
+    }
+    let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
+        "surfaceId":"survey","catalogId":super::OPENUI,"components":nodes}}))?;
+    surface.card("t", 0, false)?;
+    Surface::publication(&surface.snapshot())
+}
+
+fn select(id: &str, count: usize) -> Value {
+    let options: Vec<_> = (0..count)
+        .map(|n| json!({"label":format!("option {n}"),"value":n.to_string()}))
+        .collect();
+    json!({"id":id,"label":"사유","type":"select","options":options})
+}
+
+#[test]
+fn modal_select_fields_become_card_menus() {
+    let comment = json!({"id":"comment","label":"내용"});
+    let kinds = |surface: &Surface| {
+        let card = surface.card("t", 0, false).unwrap();
+        let mut kinds = Vec::new();
+        for part in card.message.components[0]["components"].as_array().unwrap() {
+            let inner = part["components"].as_array().into_iter().flatten();
+            let text = (part["type"] == 10).then_some(part);
+            for item in text.into_iter().chain(inner).chain(part.get("accessory")) {
+                kinds.push(item["type"].as_u64().unwrap());
+            }
+        }
+        kinds
+    };
+    let row = json!({"id":"root","component":"Row","children":["ask","go"]});
+    let list =
+        json!({"id":"root","component":"List","items":["first",{"text":"second","action":"ask"}]});
+    for (parent, mixed, only) in [
+        (Value::Null, vec![3, 2], vec![3]),
+        (row, vec![3, 2, 2], vec![3, 2]),
+        (list, vec![10, 3, 10, 2], vec![10, 10, 3]),
+    ] {
+        let form = modal_card(json!([select("reason", 2), comment]), parent.clone()).unwrap();
+        assert_eq!(kinds(&form), mixed);
+        let controls = form.card("t", 0, false).unwrap().controls;
+        let modal = controls.values().find_map(|control| match control {
+            Control::Modal { data, .. } => Some(data),
+            _ => None,
+        });
+        let rows = modal.unwrap()["components"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["components"][0]["custom_id"], "comment");
+
+        let mut menu = modal_card(json!([select("reason", 2)]), parent).unwrap();
+        assert_eq!(kinds(&menu), only);
+        let (action, _) = menu.activate(0, Some(&["1".to_owned()])).unwrap();
+        assert_eq!(action.unwrap()["action"]["context"]["values"], json!(["1"]));
+    }
+}
+
+#[test]
+fn modal_select_rejects_invalid_forms() {
+    let comment = json!({"id":"comment","label":"내용"});
+    let six: Vec<_> = (0..6).map(|n| select(&n.to_string(), 2)).collect();
+    for fields in [
+        json!([select("reason", 0), comment]),
+        json!([select("reason", 26), comment]),
+        json!([select("comment", 2), comment]),
+        json!([select("reason", 2), select("reason", 2)]),
+        json!(six),
+    ] {
+        assert!(modal_card(fields, Value::Null).is_err());
+    }
+    let two = json!([select("a", 2), select("b", 2)]);
+    for (component, flag, fields) in [
+        ("Modal", json!("no"), two),
+        ("Button", json!(false), json!([])),
+    ] {
+        let nodes = json!([{"id":"root","component":"Card","children":["bad","ok"]},
+            {"id":"ok","component":"Text","text":"본문"},
+            {"id":"bad","component":component,"title":"의견","label":"입력",
+                "oneShot":flag,"selections":[],"fields":fields}]);
+        let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
+            "surfaceId":"survey","catalogId":super::OPENUI,"components":nodes}}));
+        assert!(
+            surface.and_then(|s| s.card("t", 0, false)).is_err(),
+            "{component}"
+        );
+    }
+}
+
+#[test]
+fn modal_select_choices_reach_submission() {
+    let mut many = select("many", 3);
+    many["variant"] = json!("multipleSelection");
+    let mut one = select("one", 2);
+    (many["required"], one["required"]) = (json!(false), json!(false));
+    let mut form = modal_card(json!([many, one, {"id":"c","label":"내용"}]), Value::Null).unwrap();
+    for expected in [
+        json!({"many":[],"one":null}),
+        json!({"many":["0","2"],"one":null}),
+    ] {
+        let controls = form.card("t", 0, false).unwrap().controls;
+        assert!(controls.values().any(|control| matches!(control,
+            Control::Modal { selections, ready: true, .. } if json!(selections) == expected)));
+        form.activate(0, Some(&["0".to_owned(), "2".to_owned()]))
+            .unwrap();
+    }
+
+    let mut card = modal_card(json!([select("a", 2), select("b", 2)]), Value::Null).unwrap();
+    card.one_shot = Some(true);
+    let (action, close) = card.activate(0, Some(&["1".to_owned()])).unwrap();
+    assert!(action.is_some() && !close);
 }

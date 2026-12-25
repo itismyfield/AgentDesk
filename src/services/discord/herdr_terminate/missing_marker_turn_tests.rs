@@ -30,6 +30,17 @@ struct Ports {
     overlay: ProviderAuthOverlay,
 }
 impl HerdrTurnPorts for Ports {
+    fn child(
+        &self,
+        turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<
+        Option<std::sync::Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>,
+        String,
+    > {
+        crate::services::claude::herdr_turn::child::of(turn, nonce)
+    }
+
     fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
         crate::services::discord::HERDR_OWNER_PORT
     }
@@ -98,11 +109,6 @@ fn mm_retire_wakes_held_writer_and_normal_input_delivers_without_deadlock_pg() {
     let root = crate::config::runtime_root().unwrap();
     let _binding = activity::tests::BindingRoot::enter(&root);
     let _confirmed = crate::services::tui_o::turn_mode::TestConfirmation::new(CHANNEL);
-    let _namespace =
-        crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace::new(
-            CHANNEL,
-            root.join("absence-private.sock"),
-        );
     case.rt.block_on(
         crate::services::discord::host_defer_gate::tests::map_channel(
             &case.shared,
@@ -240,7 +246,7 @@ fn mm_retire_wakes_held_writer_and_normal_input_delivers_without_deadlock_pg() {
     };
     assert_eq!(
         plan.row.as_ref().map(|row| &row.record),
-        Some(&HostedRecord::Known(record.clone()))
+        Some(&HostedRecord::Known(Box::new(record.clone())))
     );
 
     let home = root.join("claude-home");
@@ -296,28 +302,27 @@ fn mm_retire_wakes_held_writer_and_normal_input_delivers_without_deadlock_pg() {
     });
     let (sender, receiver) = std::sync::mpsc::channel();
     let _enter = case.rt.enter();
-    let result = crate::services::tui_o::exact_submission::dispatch(|| {
-        herdr_turn::execute(
-            HerdrTurn {
-                pool: &case.pool,
-                owner: record.owner.clone(),
-                channel_id: CHANNEL,
-                endpoint: plan.endpoint,
-                row: plan.row.as_ref().map(|row| &row.record),
-                prompt: "one new normal input",
-                working_dir: cwd.to_str().unwrap(),
-                session_id: None,
-                force_fresh: true,
-                system_prompt: None,
-                model: None,
-                effort: None,
-                hook_endpoint: Some(url),
-                cancel: Some(cancel.clone()),
-            },
-            &ports,
-            sender,
-        )
-    });
+    let result = herdr_turn::dispatch::execute(
+        HerdrTurn {
+            pool: &case.pool,
+            owner: record.owner.clone(),
+            channel_id: CHANNEL,
+            endpoint: plan.endpoint,
+            row: plan.row.as_ref().map(|row| &row.record),
+            prompt: "one new normal input",
+            working_dir: cwd.to_str().unwrap(),
+            session_id: None,
+            force_fresh: true,
+            system_prompt: None,
+            model: None,
+            effort: None,
+            fast_mode: None,
+            hook_endpoint: Some(url),
+            cancel: Some(cancel.clone()),
+        },
+        &ports,
+        sender,
+    );
     timeout.abort();
     server.abort();
     assert!(result.is_ok(), "normal input: {result:?}");

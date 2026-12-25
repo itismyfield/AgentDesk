@@ -1,0 +1,6 @@
+[
+  "column:routines.provider",
+  "column:routines.model",
+  "constraint:routines_model_requires_provider_check",
+  "column:agents.provider_channels"
+]

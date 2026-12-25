@@ -1,8 +1,11 @@
+<!-- doc-path-refs: removed db/replay_disposition/write/settle.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/worker_handoff.rs -->
+<!-- doc-path-refs: removed src/db/replay_disposition/write/hold_notice.rs -->
 # #7353 S4-07 설계 r2 — scope 전용 발급 권한을 보존하는 consent 분리
 
 - 레그: 구현 전 PLAN, production 변경 0. 기준 production SHA `08e2336e47986d70d0cbe95e56215858377aed5c`; d1 문서 head `4bf484ed8363bdbdc7734e21013bd157ffc43bd6`.
 - 첫 커밋 `e8f13ac6a744b27bf85da308c8be5ea40766904c`: 기존 모델 :159의 IF 우선순위만 `(IF …)`와 `drift'=TRUE` 별도 conjunct로 수정. amend 없이 먼저 커밋했다.
-- 정본 r2: `/home/adk/adk/lane-runs/i7353/plan-s4-07-2.md`. 현재 문서는 r2 설계 내용을 보존하고, 구현 후 줄 수가 바뀐 DB handoff의 과거 좌표는 r2 기준 SHA 링크로 구분한다. d1은 이력으로 남기며 r2가 이를 대체한다.
+- 정본 r2: `/home/example/adk/lane-runs/i7353/plan-s4-07-2.md`. 현재 문서는 r2 설계 내용을 보존하고, 구현 후 줄 수가 바뀐 DB handoff의 과거 좌표는 r2 기준 SHA 링크로 구분한다. d1은 이력으로 남기며 r2가 이를 대체한다.
 - 선택: **adapter 소유 opaque proof + 기존 o_input만 만들 수 있는 private scope key + 봉인된 service issuer child**. CAS는 기존 bool 그대로, **SpawnPermit/변환 API/저장 가능한 CAS receipt 없음**.
 - 추정 **16 production 파일 / +580 순 코드**(소계+450, 보수 여유+130), 범위 +400~750. d1 14/+520 대비 +2파일/+60. hard cap은 공식 `pr_cap_prod.py:15`의 30/+1500, PLAN 정지선 +1200.
 - WSL 모델 실행기 없음: `SC_RUN=mac-needed`. 새 모델/TLC/state count의 GREEN/RED 관측은 없다. cfg의 결과 표는 예측이다. 기존 모델링과 새 모델링 결과를 섞지 않는다.
@@ -48,7 +51,7 @@ P1 예상 trace: sibling Claim(1) → accepted CAS → spawned CAS → retain re
 
 `ObserveAndMove(TRUE) → ChangeConsent(FALSE) → PrepareCAS → Commit`는 Current/r2에 모두 허용된다. 현재 순서가 `load/검증 → begin → owner advisory lock → row FOR UPDATE → CAS → commit`이므로 service 이동이 새 간극을 만들지 않으며, 파일 최신성을 commit까지 보장하지도 않는다. 강한 최신성 요구는 별도 cross-store lock/발급·소비 시점 설계가 필요하다.
 
-C-owner 차단은 main `1fe3a57d266e1e7fe384796d22a925076f1d99fc`에서 이미 충족한다. `owner_record/custody.rs:190–192`의 open-row retire 후 :201–203 owner transfer가 같은 transaction에서 실행되고, :323–324 및 :383–392(또는 `db/replay_disposition/write.rs:217–228`)가 old spawned row를 unknown으로 바꿔 hold :308의 status CAS를 막는다. replay_only=true는 schema `0136:15–25`와 writer `write/start.rs:151–158`에 의해 unknown이므로 정상 spawned row의 제외 구멍이 아니다. 새 active-owner hold query나 cleanup 권한을 추가하지 않는다.
+C-owner 차단은 main `1fe3a57d266e1e7fe384796d22a925076f1d99fc`에서 이미 충족한다. `owner_record/custody.rs:190–192`의 open-row retire 후 :201–203 owner transfer가 같은 transaction에서 실행되고, :323–324 및 :383–392(또는 `db/replay_disposition/write.rs`)가 old spawned row를 unknown으로 바꿔 hold :308의 status CAS를 막는다. replay_only=true는 schema `0136:15–25`와 writer `write/start.rs`에 의해 unknown이므로 정상 spawned row의 제외 구멍이 아니다. 새 active-owner hold query나 cleanup 권한을 추가하지 않는다.
 
 ## 1. P1 재설계와 권한 범위
 
@@ -132,7 +135,7 @@ cfg(unix)는 기존 proof와 동일하게 유지한다. non-unix의 mark_spawned
 | E19 | `services/discord/commands/control.rs:510–559,715–755`; `control/clear_report.rs:128–192` | mailbox clear/cancel OOS, FS eligibility | clear 후 원본 source+queued generation 부재를 확인하고 **mailbox intent만** acknowledge_discard. outbox proof가 되지 않음 | command service scoped, settlement은 mailbox만 |
 | E20 | `db/intake_outbox_force_fail.rs:55–121` | Drift(forceFail) | 운영자가 row lock으로 terminalize하고 별도 child INSERT; 새 child는 다른 row/attempt. 이번 설계가 새 운영 권한을 호출/추가하지 않음 | force-fail DB pub(crate), proof 없음 |
 | E21 | `services/maintenance/jobs/db_retention.rs:1–4,463–535` | OOS retention observation | intake_outbox는 후보 count만, 삭제 없음. 모델/제안에서 delete나 TTL 초기화 추가 0 | maintenance observation, proof 없음 |
-| E22 | 운영 `db/intake_outbox/worker_status.rs`의 `sweep_stamped_claims`(게이트 없음); 시험 지원 `worker_status.rs:368–379` `sweep_stale_pre_accept_claims`(`cfg(any(test, feature = "test-support"))`); `services/cluster/intake_router_hook/owner_record.rs:814–819` | ReclaimPreAccept / AbortStale | 실제 stamped sweep은 claimed만. 시험 지원 legacy sweep을 runtime 정리로 활성화하지 않음 | stamped sweep `pub`(운영), legacy leaf `cfg(any(test, feature = "test-support"))` |
+| E22 | 운영 `db/intake_outbox/worker_status.rs:401` `sweep_stale_pre_accept_claims`(리더 정비 `services/cluster/node_registry.rs` `run_leader_intake_retry_maintenance_once`가 호출); `services/cluster/intake_router_hook/owner_record.rs:814–819` | ReclaimPreAccept / SweepPreAccept / AbortStale | 소유 표시 유무와 무관하게 오래된 claimed만 pending으로 되돌림. 행마다 `claim_owner`·stamp fence 유지 | `pub`(운영) |
 | E23 | `services/cluster/intake_router_hook/owner_record.rs:304–322,382–435` | Drift(retire), live | production promote는 같은 tx에서 old open row retire→owner transfer. OwnerOnly 진단 뮤턴트는 이 결합을 제거한 운영 가정 밖 trace | transfer pub(crate), retire_open_on_tx private |
 | E24 | `services/cluster/intake_worker/consent_scope_tests.rs:4–43`; `db/intake_outbox/consent_handoff_tests.rs:260–275` | test-only issue / take mismatch | test ctor·test wrapper만 존재. prod 발급 경로 집계와 분리, 테스트 0건/skip으로 I1 증명하지 않음 | test-only for_test pub(crate), production 없음 |
 
@@ -171,31 +174,29 @@ cfg(unix)는 기존 proof와 동일하게 유지한다. non-unix의 mark_spawned
 | [r2 handoff (308)](https://github.com/itismyfield/AgentDesk/blob/08e2336e47986d70d0cbe95e56215858377aed5c/src/db/intake_outbox/consent_handoff.rs#L308) | Commit(hold) | A 구현 대상, 원본 row CAS |
 | `db/intake_outbox/worker_status.rs:164` | Claim / AdvanceStatus / pending rearm | A, stamp/live-owner fence 유지 |
 | `db/intake_outbox/worker_status.rs:260` | Claim / AdvanceStatus / pending rearm | A, stamp/live-owner fence 유지 |
-| `db/intake_outbox/worker_status.rs:373` | Claim / AdvanceStatus / pending rearm | A, stamp/live-owner fence 유지 — :373은 시험 지원 legacy sweep `sweep_stale_pre_accept_claims`(:368 `cfg(any(test, feature = "test-support"))`)의 UPDATE라 runtime 아님. 운영 stamped sweep은 :382 `sweep_stamped_claims`(게이트 없음) |
+| `db/intake_outbox/worker_status.rs:294` | Claim / AdvanceStatus / pending rearm | A, stamp/live-owner fence 유지 — 운영 회수 `sweep_stale_pre_accept_claims`(:401)도 이 UPDATE를 쓴다 |
 | `db/intake_outbox_delivery_proof.rs:186` | Drift(status), terminal settlement | A 기존 delivery/unknown/operator CAS, 변경 제외 |
 | `db/intake_outbox_delivery_proof.rs:258` | Drift(status), terminal settlement | A 기존 delivery/unknown/operator CAS, 변경 제외 |
 | `db/intake_outbox_delivery_proof.rs:294` | Drift(status), terminal settlement | A 기존 delivery/unknown/operator CAS, 변경 제외 |
 | `db/intake_outbox_delivery_proof.rs:311` | Drift(status), terminal settlement | A 기존 delivery/unknown/operator CAS, 변경 제외 |
 | `db/intake_outbox_force_fail.rs:93` | Drift(forceFail); child row OOS | A 기존 operator transaction, 변경 제외 |
 | `db/intake_outbox_force_fail.rs:121` | Drift(forceFail); child row OOS | A 기존 operator transaction, 변경 제외 |
-| `db/replay_disposition/write.rs:208` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
-| `db/replay_disposition/write.rs:221` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
+| `db/replay_disposition/write.rs` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `db/replay_disposition/write/hold_notice.rs:97` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
-| `db/replay_disposition/write/hold_notice.rs:254` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
+| [hold_notice (S13 L254)](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/db/replay_disposition/write/hold_notice.rs#L254) | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `db/replay_disposition/write/settle.rs:12` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `db/replay_disposition/write/start.rs:151` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
-| `db/replay_disposition/write/start.rs:235` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
-| `db/replay_disposition/write/start.rs:299` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
+| `db/replay_disposition/write/start.rs` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `services/cluster/intake_router_hook/owner_record.rs:456` | 새 route row OOS | S→A owner transfer transaction, 변경 제외 |
 | `services/cluster/intake_router_hook/owner_record.rs:708` | Claim | A 호환 owner-fenced claim SQL, 변경 제외 |
 | `services/cluster/intake_router_hook/owner_record.rs:847` | Drift(status) | A stale pending retirement, spawned authority 아님 |
 | `services/cluster/intake_router_hook/owner_record/cleanup.rs:223` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
-| `services/cluster/intake_router_hook/owner_record/custody.rs:117` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
-| `services/cluster/intake_router_hook/owner_record/custody.rs:221` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
-| `services/cluster/intake_router_hook/owner_record/custody.rs:244` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
-| `services/cluster/intake_router_hook/owner_record/custody.rs:376` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
-| `services/cluster/intake_router_hook/owner_record/custody.rs:386` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
-| `services/cluster/intake_router_hook/owner_record/custody.rs:438` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
+| `services/cluster/intake_router_hook/owner_record/custody.rs` `stage` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
+| `services/cluster/intake_router_hook/owner_record/custody.rs` `promote` held rebase `UPDATE` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
+| `services/cluster/intake_router_hook/owner_record/custody.rs` `promote` admitted `UPDATE` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
+| `services/cluster/intake_router_hook/owner_record/custody.rs` `retire_open_on_tx` held `UPDATE` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
+| `services/cluster/intake_router_hook/owner_record/custody.rs` `retire_open_on_tx` superseded `UPDATE` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
+| `services/cluster/intake_router_hook/owner_record/custody.rs` `refresh_stage_on_tx` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
 | `services/cluster/intake_router_hook/owner_record/plan.rs:62` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
 | `services/cluster/intake_router_hook/owner_record/plan.rs:199` | Drift(status/stamp/payload); routing metadata OOS | S→A routing custody/cleanup/plan, 변경 제외 |
 | `migrations/postgres/0052_intake_node_routing.sql:136–147` | updated_at OOS | 모든 UPDATE의 touch trigger. rollback 보존 대상에 updated_at을 잘못 넣지 않음 |
@@ -288,7 +289,7 @@ d1의 worker_status.rs 수정과 worker_status 산하 authority 모듈 신설 �
 
 ## 5. 활성 ref 겹침
 
-fetch/read-only ref 및 merged PR head 조사는 이번 레그에서 갱신했다. 원격 ref가 존재한다는 이유만으로 실행 중인 레인이라고 단정하지 않으며, main/merged PR head 조상·superseded ref를 제외한 보수적 활성 후보를 표로 남긴다. squash 상속 diff는 가장 가까운 merged-head/main merge-base로 제외한다. 다른 worktree, 특히 `/home/adk/adk/wt/i7353-bundle4`는 접근/편집하지 않는다.
+fetch/read-only ref 및 merged PR head 조사는 이번 레그에서 갱신했다. 원격 ref가 존재한다는 이유만으로 실행 중인 레인이라고 단정하지 않으며, main/merged PR head 조상·superseded ref를 제외한 보수적 활성 후보를 표로 남긴다. squash 상속 diff는 가장 가까운 merged-head/main merge-base로 제외한다. 다른 worktree, 특히 `/home/example/adk/wt/i7353-bundle4`는 접근/편집하지 않는다.
 
 원격 snapshot 124 ref: 105 merged/main 조상 제외, 13 superseded 제외, 보수적 활성 후보 6개(같은 head alias 포함). origin/main fetch snapshot은 `1fe3a57d266e1e7fe384796d22a925076f1d99fc`다.
 
@@ -305,8 +306,10 @@ fetch/read-only ref 및 merged PR head 조사는 이번 레그에서 갱신했�
 
 ## 증거 목록
 
-- logs `/home/adk/adk/lane-runs/i7353/logs/s4-07-2/`; d1 source-only 진입점 조사 자료는 production SHA가 같으므로 재사용하고 새 visibility/권한 경계를 이 문서에 추가했다.
+- logs `/home/example/adk/lane-runs/i7353/logs/s4-07-2/`; d1 source-only 진입점 조사 자료는 production SHA가 같으므로 재사용하고 새 visibility/권한 경계를 이 문서에 추가했다.
 - review-s4-07-d1-pro.out.md 원문 P1/P2, 최초 precedence 수정 commit e8f13ac6a744b27bf85da308c8be5ea40766904c.
 - 모델/9 cfg/view/chart/report, Current/D1Public/Proposed 분리, 기존6+신규1 invariant 및 PROPERTY2; WSL SC_RUN=mac-needed. 모든 결과/상태 수는 새 실행 전 N/A.
 - remote-refs.txt/pr-heads.json/overlap-audit.json: 새 fetch 뒤 겹침. 전수표의 기존 source SHA 불변, 생산 코드 diff0.
 - non-test compiler probe/PG/cargo/clippy/source-scan/static prepush 실행0(PLAN). 환경과 실제 파일/cap/push/read-back 증거는 r2 보고서에 남긴다.
+
+<!-- doc-path-refs: removed src/config/session_hosts/migration/consent_holds.rs src/db/intake_outbox/consent_handoff.rs src/db/intake_outbox/consent_handoff_tests.rs src/db/intake_outbox/consent_projection.rs src/domain/intake_consent.rs src/domain/intake_consent/decision.rs src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/custody.rs src/services/discord/router/herdr_consent/return_input.rs src/services/discord/router/herdr_consent/startup.rs src/services/session_host/herdr/policy/consent.rs src/services/session_host/herdr/policy/consent/engine.rs src/services/session_host/herdr/policy/consent/settlement.rs src/services/session_host/herdr/policy/consent/workflow.rs -->

@@ -1,10 +1,13 @@
+<!-- doc-path-refs: removed src/db/auto_queue/runs.rs src/services/auto_queue/cancel_run/terminalize_tx.rs src/services/auto_queue/transactions/completion.rs -->
+
+Census 부분은 #8705 이전 모델의 검증 기록이다. 현역 outbox는 census 관측 없이 기존 트랜잭션·dedupe·권한 계약만 실행한다.
 # Outbox transaction: S4-13·S4-14 설계
 
 코드 SHA `5c3ed37cddc80036fa8a274419b0219f49926704`. production 변경 0, cargo/PG/소스 스캔 시험 0이다. 이 보고서는 설계 모델의 실행 결과이며 제안 구현의 시험 결과가 아니다.
 
-`sc=not-run(statechart-cli-missing)`은 브리프에서 지정한 statechart 생성/시각화 실행 상태다. WSL에 `~/.claude/skills/statechart/scripts/statechart`와 `/home/adk/skills/statechart`가 없으며 Node는 v18.19.1(README 요구 23.6+)이다. **검증 엔진은 사용 가능해서 repository의 `scripts/ci/statecharts_tlc.py`로 plain TLC 9/9 expected outcomes를 확인했다.** statechart wrapper 실행·생성 Mermaid PASS로 바꿔 쓰지 않는다. view 소스는 Mac 실행용으로 준비했으며 `.chart.mmd`는 생성하지 않았다.
+`sc=not-run(statechart-cli-missing)`은 브리프에서 지정한 statechart 생성/시각화 실행 상태다. WSL에 `~/.claude/skills/statechart/scripts/statechart`와 `/home/example/skills/statechart`가 없으며 Node는 v18.19.1(README 요구 23.6+)이다. **검증 엔진은 사용 가능해서 repository의 `scripts/ci/statecharts_tlc.py`로 plain TLC 9/9 expected outcomes를 확인했다.** statechart wrapper 실행·생성 Mermaid PASS로 바꿔 쓰지 않는다. view 소스는 Mac 실행용으로 준비했으며 `.chart.mmd`는 생성하지 않았다.
 
-모델 작성/실행은 2026-11-12 09:12~09:31 KST에 끝냈다(30분 이내). Java 21.0.13, TLC 1.7.4 jar SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`. 원시 로그는 `/home/adk/adk/lane-runs/i7353/logs/design-s41314-1/`에 있다. 설정 파일·운영 DB·runtime 데이터는 열지 않았다.
+모델 작성/실행은 2026-11-12 09:12~09:31 KST에 끝냈다(30분 이내). Java 21.0.13, TLC 1.7.4 jar SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`. 원시 로그는 `/home/example/adk/lane-runs/i7353/logs/design-s41314-1/`에 있다. 설정 파일·운영 DB·runtime 데이터는 열지 않았다.
 
 ## 기존 모델과 범위
 
@@ -21,7 +24,7 @@ Current는 기존 DB orchestration이다. Service는 slot release 뒤 `ReturnPre
 |규칙|현재/제안|의미·코드 대조|
 |---|---|---|
 |TypeOK|PASS / PASS|전수표에서 가져온 작은 값 범위|
-|AtomicCompletion|PASS / PASS|canonical 완료·slot·notice가 함께 commit. `src/db/auto_queue/runs.rs:307,:360`→`src/services/auto_queue/transactions/completion.rs:22,:65`→`src/services/message_outbox.rs:860`의 같은 tx|
+|AtomicCompletion|PASS / PASS|canonical 완료·slot·notice가 함께 commit. `src/db/auto_queue/runs.rs:307,:360`→`src/services/auto_queue/transactions/completion.rs:22,:65`→`src/services/message_outbox.rs:817`의 같은 tx|
 |RollbackHasNoNewNotice|PASS / PASS|미커밋 실패/restart면 새 notice 0; 이전에 커밋한 row는 지우지 않음|
 |CommittedNoticeExactlyOnce|PASS / PASS|canonical 완료, entry와 target이 있는 단일 distinct target의 notice 정확히 1. terminal 재확인 `runs.rs:283~285`이 완료 뒤 restart를 막음|
 |SameTransaction|PASS / PASS|모델이 선언한 owner tx/connection과 실행 대상 INSERT tx/connection ID 관계만 확인. Rust/PG 연결 증명은 아님|
@@ -31,11 +34,11 @@ Current는 기존 DB orchestration이다. Service는 slot release 뒤 `ReturnPre
 |ProviderObservationPointPreserved|PASS / PASS|각 row의 live default를 원래 위치에서 읽음. `session_notice.rs:99`→`agent_channels.rs:18~20,:59`|
 |InsertUsesObservedDesignation|PASS / PASS|INSERT의 provider hint는 관측한 행들의 합의값/불일치 None. 관측 뒤 reload는 소급하지 않음|
 |CensusObservationPointPreserved|PASS / PASS|INSERT 뒤 config snapshot/task-local 관측. source membership 변경과 snapshot 없음 모두 포함|
-|ProducerObservationPreserved|PASS / PASS|Some census 분기에서만 host/boot stamp 관측, 저장용 값을 유지. `legacy_body_census/mod.rs:154~164`|
+|ProducerObservationPreserved|PASS / PASS|Some census 분기에서만 host/boot stamp 관측, 저장용 값을 유지. [`legacy_body_census::mod` L154~164](https://github.com/itismyfield/AgentDesk/blob/5c3ed37cddc80036fa8a274419b0219f49926704/src/services/legacy_body_census/mod.rs#L154-L164)|
 |CensusFollowsInsert|PASS / PASS|실제 새 row가 생긴 뒤 C; `message_outbox.rs:877`, 다른 경로 :313/:413/:600/:693/:951|
 |NoDeadlock|PASS / PASS|bounded safety graph에서만 확인. 진행성/외부 lock fairness를 주장하지 않음|
 
-Savepoint begin 오류는 outer 실패로 전파한다(`body_census.rs:113`). UPDATE 오류+savepoint rollback 성공은 metadata 없음으로 notice commit이 가능하다(:119~129). rollback/release 오류가 outer를 실패시키는 결과도 포함했다(:123/:130). 모든 optional metadata 실패를 notice 실패로 바꾸거나, 반대로 begin Err를 성공으로 바꾸는 설계가 아니다. 모델의 commit/rollback은 DB 결과 분기를 추상화하며 모든 PostgreSQL/sqlx 내부 오류 조합의 증명은 아니다.
+Savepoint begin 오류는 outer 실패로 전파한다([`message_outbox::body_census` L113](https://github.com/itismyfield/AgentDesk/blob/5c3ed37cddc80036fa8a274419b0219f49926704/src/services/message_outbox/body_census.rs#L113)). UPDATE 오류+savepoint rollback 성공은 metadata 없음으로 notice commit이 가능하다(:119~129). rollback/release 오류가 outer를 실패시키는 결과도 포함했다(:123/:130). 모든 optional metadata 실패를 notice 실패로 바꾸거나, 반대로 begin Err를 성공으로 바꾸는 설계가 아니다. 모델의 commit/rollback은 DB 결과 분기를 추상화하며 모든 PostgreSQL/sqlx 내부 오류 조합의 증명은 아니다.
 
 ## cfg 결과와 코드로 대조한 반례
 
@@ -51,7 +54,7 @@ Savepoint begin 오류는 outer 실패로 전파한다(`body_census.rs:113`). UP
 |EarlyCensus|CensusObservationPointPreserved|동일|expected RED|
 |FreshTask|CensusObservationPointPreserved|동일|expected RED|
 
-검사기는 각 실패 invariant를 제외하고 다시 실행해 전체 broken 집합을 수집한다. 최초 원시 TLC trace만으로 다른 규칙도 실패한다고 추정하지 않았다. P2 보강 뒤 checker rc 0, 9 cfg, 20 TLC safety runs, 12.2초. 개별 원시 TLC는 positive rc 0, negative rc 12다. 보강 뒤 원시 로그는 `/home/adk/adk/lane-runs/i7353/logs/s13-1/`의 `p2-checker.log`, `tlc-*.log`, `tlc-commands.json`이다. 모델의 tx/connection ID 관계 검출 결과이며 실제 Rust/PG 연결 증명은 아니다.
+검사기는 각 실패 invariant를 제외하고 다시 실행해 전체 broken 집합을 수집한다. 최초 원시 TLC trace만으로 다른 규칙도 실패한다고 추정하지 않았다. P2 보강 뒤 checker rc 0, 9 cfg, 20 TLC safety runs, 12.2초. 개별 원시 TLC는 positive rc 0, negative rc 12다. 보강 뒤 원시 로그는 `/home/example/adk/lane-runs/i7353/logs/s13-1/`의 `p2-checker.log`, `tlc-*.log`, `tlc-commands.json`이다. 모델의 tx/connection ID 관계 검출 결과이며 실제 Rust/PG 연결 증명은 아니다.
 
 반례는 **잘못된 이동의 negative control**이며 현재 코드 버그 5건이라는 뜻이 아니다. 각 trace를 코드로 다음처럼 대조했다.
 
@@ -59,7 +62,7 @@ Savepoint begin 오류는 outer 실패로 전파한다(`body_census.rs:113`). UP
 2. **Preobserve, 10 states:** Start에서 default를 미리 캡처→Begin→완료(:440)→slot(:493)→ReturnPreparation(제안만)→Validate(:848)→bindings SELECT(session_notice :78)→default reload→ObserveProvider1. main은 SQL 후 :99→agent_channels :18~20에서 새 default를 읽지만 변형은 옛 값을 쓴다. 두 row 사이 reload의 불일치 None도 같은 관측 계약이다. 수용 시험은 D 전/행 사이/D 뒤 reload barrier다.
 3. **SplitInsert, 11 states:** Begin→완료→slot→(제안 borrow 반환)→V→bindings→각 D→notice가 별도 tx에 먼저 durable. main :875는 원래 tx이므로 outer rollback이면 row가 없다. 변형은 outer 미커밋인데 notice가 보이고, restart/retry가 같은 no-dedupe notice를 다시 만들 수 있다. 최초 trace의 AtomicCompletion과 검사기 재실행에서 나온 나머지 두 규칙을 각각 구별했다. 수용 시험은 INSERT/metadata 실패 시 완료·slot·notice 전체 rollback 및 commit 전/후 restart다.
 4. **EarlyCensus, 13 states:** 시작 전 C 봉인→Begin/완료/slot/V/D→INSERT(:860)→config snapshot/agent membership 변경→C. main은 :877→body_census :8→source_registry :150~153에서 그때의 값으로 None/NonBody를 고른다. 변형만 옛 값으로 분류한다. 실제 원시 trace가 고른 필드는 snapshot availability였으며 source-id 충돌도 bounded graph에 포함된다. 수용 시험은 INSERT 뒤 C 전 snapshot install/removal 및 source 충돌 barrier다.
-5. **FreshTask, 7 states:** headless Validate→Begin→ineligible display 생략→INSERT→C. main은 `body_census.rs:16`에서 현재 future의 CONTEXT(`raw_output.rs:25~33`)를 clone한다. 변형은 새 task의 None을 써 태그를 잃는다. 별도 task로 C를 옮기면 동등하지 않음을 코드로 확인했다. 수용 시험은 Some tag를 가진 실제 public enqueue와 None 대조, 중첩 task scope 복원이다.
+5. **FreshTask, 7 states:** headless Validate→Begin→ineligible display 생략→INSERT→C. main은 [`message_outbox::body_census` L16](https://github.com/itismyfield/AgentDesk/blob/5c3ed37cddc80036fa8a274419b0219f49926704/src/services/message_outbox/body_census.rs#L16)에서 현재 future의 CONTEXT(`raw_output.rs~33`)를 clone한다. 변형은 새 task의 None을 써 태그를 잃는다. 별도 task로 C를 옮기면 동등하지 않음을 코드로 확인했다. 수용 시험은 Some tag를 가진 실제 public enqueue와 None 대조, 중첩 task scope 복원이다.
 
 원시 trace의 순서는 TLC action label과 main statement 좌표를 매칭한 것이다. 현재 코드에서 이 negative action이 실행된다는 주장을 하지 않는다. 아직 cargo/PG RED를 실행하지 않았으며, 위 수용 시험은 구현 레그에서 main GREEN/잘못된 이관 mutant RED로 확인해야 한다.
 
@@ -80,7 +83,7 @@ Savepoint begin 오류는 outer 실패로 전파한다(`body_census.rs:113`). UP
 
 - 다중 target fan-out, 다른 run들의 operator end batch, 전체 run lock ordering/SQL predicate, 일반 producer의 임의 재호출/TTL/exact 충돌 알고리즘, commit 응답 유실은 이 작은 모델의 exactly-once 증명 범위가 아니다. INSERT 포트 이동 때 SQL·partial index·dedupe·conflict predicate를 유지하고 기존 PG/새 동등성 시험으로 검증한다.
 - 특히 operator end는 `cancel_run/terminalize_tx.rs:49~56`에서 후보를 읽고 advisory를 얻은 뒤 :114~120에서 조건부 UPDATE하며, :175~178은 **batch rows_affected>0**일 때 후보 run 전부에 안내한다. 이는 canonical `runs.rs:283/:307`과 `services/auto_queue/transactions/completion.rs:22`의 per-run 성공 guard와 다르다. 이 모델의 canonical exactly-once를 그 batch로 확대하지 않는다. 후보가 lock 대기 동안 terminal이 되는 다중 run 경계는 별도 기존 경로 후속이며 이번 설계에서 per-run 새 guard/삭제/권한을 추가하지 않는다. operator end의 entry 0 공지도 기존대로 유지한다.
-- SQL snapshot과 runtime config, census snapshot, producer stamp 사이에는 전역 원자적 snapshot이 없다. 관측 뒤 설정 변화는 소급하지 않는다. metadata UPDATE/savepoint 실패로 저장이 빠지면 기존 delivery_tag UnknownBody fallback을 유지한다(`body_census.rs:23~100`). 이것을 NonBody/실행 허가/삭제 준비 PASS로 바꾸지 않는다.
+- SQL snapshot과 runtime config, census snapshot, producer stamp 사이에는 전역 원자적 snapshot이 없다. 관측 뒤 설정 변화는 소급하지 않는다. metadata UPDATE/savepoint 실패로 저장이 빠지면 기존 delivery_tag UnknownBody fallback을 유지한다([`message_outbox::body_census` L23~100](https://github.com/itismyfield/AgentDesk/blob/5c3ed37cddc80036fa8a274419b0219f49926704/src/services/message_outbox/body_census.rs#L23-L100)). 이것을 NonBody/실행 허가/삭제 준비 PASS로 바꾸지 않는다.
 - replay hold 경로에는 원래 display/census가 없다. 이 경로의 private proof/ExactAttempt/LocalSnapshot 발급·incarnation·CAS는 S4-15이며 이 모델에 새 권한을 넣지 않는다.
 - `PreparedCompletion`은 제안 API다. borrow가 살아 있는 동안의 tx 일치를 모델링했지만 drop 후 잘못 commit하는 모든 Rust 프로그램을 타입만으로 금지했다고 주장하지 않는다. 실제 caller의 Err 전파/rollback과 다른 tx 적용 불가를 구현 검증으로 넘긴다.
 - fairness/진행성/HTTP 송신·nonce/운영 설정값/실제 운영 DB 상태는 미검증이다. TLC GREEN을 코드 실행/전체 이슈 완료로 표시하지 않는다.
@@ -91,7 +94,7 @@ WSL에서 실행한 검증은 이 폴더의 `expected/OutboxTransaction.tsv`를 
 
 ```sh
 unset TMUX TMUX_PANE
-export TLA2TOOLS=/home/adk/.local/share/tla2tools/tla2tools-1.7.4.jar
+export TLA2TOOLS=/home/example/.local/share/tla2tools/tla2tools-1.7.4.jar
 python3 scripts/ci/statecharts_tlc.py --root docs/statecharts/outbox-transaction --jobs 2 --timeout 180
 ```
 
@@ -105,7 +108,7 @@ cd docs/statecharts/outbox-transaction
 ~/.claude/skills/statechart/scripts/statechart OutboxTransaction.tla --config OutboxTransactionService.cfg --view outbox-transaction.view.mjs --out /tmp/sc-outbox-transaction
 ```
 
-상세 설계는 `/home/adk/adk/lane-runs/i7353/design-s41314-1.md`. S13 + S14a~d 5조각, prod 합집합 60파일, 순증 예산 +1340/보정 +476. 실제 구현·테스트·독립 리뷰는 후속 레그다.
+상세 설계는 `/home/example/adk/lane-runs/i7353/design-s41314-1.md`. S13 + S14a~d 5조각, prod 합집합 60파일, 순증 예산 +1340/보정 +476. 실제 구현·테스트·독립 리뷰는 후속 레그다.
 
 ## S13 착수 전 P2 보강
 

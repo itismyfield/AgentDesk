@@ -26,12 +26,12 @@ fn boot_membership_survives_reload_until_restart() {
     // A TUI binding the list leaves out refuses the boot, so 42 is a TUI only while listed.
     let write = |channels: &str| {
         let codex = if channels.contains("42") {
-            "tui"
+            "runtime: tui"
         } else {
-            "pipe"
+            "tui_hosting: false"
         };
         std::fs::write(&path, format!(
-            "server: {{}}\nagents:\n  - id: fixture\n    name: Fixture\n    channels:\n      claude: {{id: '41', runtime: tui}}\n      codex: {{id: '42', runtime: {codex}}}\ntui_o:\n  writer:\n    channels: {channels}\n"
+            "server: {{}}\nagents:\n  - id: fixture\n    name: Fixture\n    channels:\n      claude: {{id: '41', runtime: tui}}\n      codex: {{id: '42', {codex}}}\ntui_o:\n  writer:\n    channels: {channels}\n"
         )).unwrap();
     };
     write("[41]");
@@ -84,12 +84,12 @@ fn a_deferred_adoption_survives_legacy_bodies_and_placements_until_its_host_rele
     assert!(candidate.defer(41));
     assert!(candidate.defer(41), "a deferred adoption stays deferred");
     assert_eq!(
-        cutover::o_owns_tui_output_for_channel(41, Some(ClaudeTui)),
+        cutover::peek_o_owns_tui_output_for_channel(41, Some(ClaudeTui)),
         Ok(false),
         "Legacy sends its body"
     );
     assert_eq!(
-        intake_route::route_for_placement("claude", 41),
+        intake_route::test_probe::route_for_placement("claude", 41),
         IntakeRoute::Unselected
     );
     assert_eq!(candidate.peek(), Adoption::Deferred);
@@ -106,10 +106,8 @@ fn a_deferred_adoption_survives_legacy_bodies_and_placements_until_its_host_rele
     );
 }
 
-/// A placement carries no body: it ends a pending adoption or leaves a deferred one without
-/// counting a Legacy send, so it never reads as delivery progress.
 #[test]
-fn a_placement_ends_or_leaves_an_adoption_without_counting_a_legacy_send() {
+fn a_placement_releases_a_pending_adoption_and_keeps_a_deferred_one() {
     use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
     use crate::services::tui_o::cutover::test_override;
     use RuntimeHandoffKind::ClaudeTui;
@@ -120,18 +118,12 @@ fn a_placement_ends_or_leaves_an_adoption_without_counting_a_legacy_send() {
     assert!(deferred.defer(42));
     for _ in 0..3 {
         for channel in [41, 42] {
-            let placed = intake_route::route_for_placement("claude", channel);
+            let placed = intake_route::test_probe::route_for_placement("claude", channel);
             assert_eq!(placed, IntakeRoute::Unselected);
         }
     }
-    assert_eq!(
-        (pending.peek(), pending.sends()),
-        (Adoption::Released, (0, 0))
-    );
-    assert_eq!(
-        (deferred.peek(), deferred.sends()),
-        (Adoption::Deferred, (0, 0))
-    );
+    assert_eq!(pending.peek(), Adoption::Released);
+    assert_eq!(deferred.peek(), Adoption::Deferred);
 }
 
 /// Runs `test` once per role, each in a child process with its own runtime root, and returns
@@ -175,19 +167,6 @@ fn boot_config(selected: &[u64], registered: &[u64], cluster: serde_json::Value)
     .unwrap()
 }
 
-fn selection_missing() -> Vec<String> {
-    let reasons = crate::services::tui_o::alarm::health_reasons();
-    let missing = reasons
-        .into_iter()
-        .filter(|r| r.contains(":selection_missing:"));
-    missing.collect()
-}
-
-fn o_owns(channel: u64) -> bool {
-    let owns = super::super::cutover::o_owns_tui_output_for_channel;
-    owns(channel, Some(RuntimeHandoffKind::ClaudeTui)).unwrap()
-}
-
 #[test]
 fn an_unbound_member_holds_claimed_placed_and_discovered_intake() {
     use crate::services::tui_o::cutover::{intake_route, test_override};
@@ -207,7 +186,10 @@ fn an_unbound_member_holds_claimed_placed_and_discovered_intake() {
     for provider in ["claude", "codex", "other"] {
         let expected = IntakeRoute::Hold("O channel 43 has no binding".into());
         assert_eq!(intake_route::route(provider, 43), expected);
-        assert_eq!(intake_route::route_for_placement(provider, 43), expected);
+        assert_eq!(
+            intake_route::test_probe::route_for_placement(provider, 43),
+            expected
+        );
         assert_eq!(intake_route::route_text(provider, "43"), expected);
         assert_eq!(
             intake_route::route_text_for_placement(provider, "43"),
@@ -225,7 +207,7 @@ fn tui_bound(writer: serde_json::Value, cluster: serde_json::Value) -> Config {
         "server": {}, "cluster": cluster, "tui_o": {"writer": writer},
         "agents": [{"id": "w", "name": "W", "channels": {
             "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "42", "runtime": "tui"}
-        }}, {"id": "p", "name": "P", "channels": {"claude": {"id": "43", "runtime": "pipe"}}}],
+        }}, {"id": "p", "name": "P", "channels": {"claude": {"id": "43", "tui_hosting": false}}}],
     }))
     .unwrap()
 }
@@ -265,7 +247,7 @@ fn explicit_writer_off_refuses_the_boot_while_tui_bindings_exist() {
     }
     let pipe_only: Config = serde_json::from_value(serde_json::json!({
         "server": {}, "tui_o": {"writer": {"all_tui": false, "late_adopt": false}},
-        "agents": [{"id": "p", "name": "P", "channels": {"claude": {"id": "43", "runtime": "pipe"}}}],
+        "agents": [{"id": "p", "name": "P", "channels": {"claude": {"id": "43", "tui_hosting": false}}}],
     }))
     .unwrap();
     let boot = BootChannels::validate(&pipe_only).unwrap();
@@ -310,4 +292,314 @@ fn implicit_default_off_boots_and_holds_tui_bindings() {
         ["tui_o:halted:41", "tui_o:halted:42"],
         "{reasons:?}"
     );
+}
+
+#[test]
+fn o_home_routes_channel_before_agent_then_gateway() {
+    use crate::services::tui_o::cutover::{intake_route, test_override};
+
+    for local in ["worker", "agent-node", "gateway"] {
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "cluster": {
+                "enabled": true, "instance_id": local, "gateway_preferred_instance_id": "gateway"
+            },
+            "agents": [
+                {"id": "one", "name": "One", "o_home": "agent-node", "channels": {
+                    "claude": {"id": "41", "runtime": "tui", "o_home": "worker"},
+                    "codex": {"id": "42", "runtime": "tui"}
+                }},
+                {"id": "two", "name": "Two", "channels": {
+                    "claude": {"id": "43", "runtime": "tui"}
+                }}
+            ],
+            "tui_o": {"writer": {"all_tui": true}}
+        }))
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let snapshot = BootChannels::validate(&config)
+            .unwrap()
+            .seeded(&config, |channels, _| {
+                Ok(stored(Some(root.path()), channels))
+            })
+            .unwrap();
+        let _boot = test_override::force_boot(snapshot.clone());
+        assert_eq!(
+            intake_route::worker_required("claude"),
+            local == "worker" || local == "gateway"
+        );
+        assert_eq!(
+            intake_route::worker_required("codex"),
+            local == "agent-node"
+        );
+        assert!(intake_route::routed_home("codex", 41).is_none());
+        let thread = serde_json::from_value(serde_json::json!({
+            "id": "44", "parent_id": "41", "type": 11, "name": "thread"
+        }))
+        .unwrap();
+        assert!(crate::services::tui_o::cutover::record_thread_child(
+            &thread, true
+        ));
+        for (provider, channel, home) in [
+            ("claude", 41, "worker"),
+            ("codex", 42, "agent-node"),
+            ("claude", 43, "gateway"),
+            ("claude", 44, "worker"),
+        ] {
+            let remote = intake_route::remote_writer(provider, channel);
+            assert_eq!(
+                remote.as_ref().map(|writer| writer.owner.as_str()),
+                (local != home).then_some(home),
+                "local={local} channel={channel}"
+            );
+            assert_eq!(snapshot.site(channel) == &Site::Home, local == home);
+            assert_eq!(snapshot.output_candidate(channel).is_some(), local == home);
+            assert_eq!(
+                crate::services::tui_o::cutover::boot_ownership()
+                    .iter()
+                    .any(|(id, _, candidate)| *id == channel && candidate.is_some()),
+                local == home
+            );
+            assert_eq!(
+                intake_route::unread_writer(provider, channel).is_some(),
+                channel == 43 && local != home
+            );
+            assert_eq!(
+                intake_route::routed_home(provider, channel),
+                (channel != 43)
+                    .then(|| (if channel == 44 { 41 } else { channel }, home.to_owned()))
+            );
+        }
+    }
+}
+
+#[test]
+fn explicit_home_without_a_gateway_does_not_admit_an_unknown_destination() {
+    use crate::services::tui_o::cutover::{intake_route, test_override};
+    let config: Config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster": {"enabled": true, "instance_id": "worker"},
+        "agents": [{"id":"one", "name":"One", "o_home":"worker",
+            "channels":{"claude":{"id":"41","runtime":"tui"}}}],
+        "tui_o":{"writer":{"all_tui":true}}
+    }))
+    .unwrap();
+    let boot = BootChannels::validate(&config).unwrap();
+    assert_eq!(boot.site(41), &Site::Home);
+    assert_eq!(boot.site(0), &Site::Unassigned);
+    let forced = test_override::force_boot(boot);
+    assert!(matches!(
+        intake_route::route_text_for_placement("claude", "unknown"),
+        intake_route::IntakeRoute::Hold(_)
+    ));
+    drop(forced);
+}
+
+#[test]
+fn o_home_change_rejects_nonpreferred_agy_at_boot() {
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster":{"enabled":true,"instance_id":"gateway","gateway_preferred_instance_id":"gateway"},
+        "agents":[{"id":"moved","name":"Moved","o_home":"worker",
+            "channels":{"antigravity":{"id":"50","runtime":"tui"}}}],
+        "tui_o":{"writer":{"channels":[50],"all_tui":false}}
+    })).unwrap();
+    let error = BootChannels::validate(&config)
+        .err()
+        .expect("nonpreferred agy home must fail boot")
+        .to_string();
+    assert!(
+        error.contains("o_home") && (error.contains("agy") || error.contains("antigravity")),
+        "{error}"
+    );
+}
+
+#[test]
+fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster":{"enabled":true,"instance_id":"gateway","gateway_preferred_instance_id":"gateway"},
+        "agents":[
+            {"id":"one","name":"One","channels":{"agy":"50","antigravity":"51"}},
+            {"id":"two","name":"Two","channels":{"agy":"52","codex":{"id":"53","runtime":"tui"}}}
+        ],
+        "tui_o":{"writer":{"channels":[50,51],"all_tui":false}}
+    })).unwrap();
+    let boot = BootChannels::validate(&config).unwrap();
+    for id in [50, 51] {
+        assert!(boot.agy_selected(id));
+        assert_eq!(boot.agy_target(id).unwrap().logical_channel, id);
+        assert!(!boot.provider_conflict(id));
+        assert_eq!(boot.kind(id), None);
+    }
+    let seeded = boot
+        .seeded(&config, |_, _| {
+            Ok([51, 52, 53].map(|id| (id, Adoption::Committed)).into())
+        })
+        .unwrap();
+    assert!(seeded.agy_selected(50));
+    assert_eq!(seeded.agy_target(50).unwrap().destination, 50);
+    assert!(!seeded.provider_conflict(50));
+    assert!(seeded.provider_conflict(51));
+    assert!(!seeded.provider_conflict(52));
+    for id in [51, 52] {
+        assert!(!seeded.agy_selected(id));
+        assert!(seeded.agy_target(id).is_none());
+        assert_eq!(seeded.kind(id), None);
+    }
+    assert_eq!(seeded.kind(53), Some(RuntimeHandoffKind::CodexTui));
+    let kinds = registered_kinds(&config, "o_store", &BTreeSet::from([50, 51, 52])).unwrap();
+    for id in [50, 51, 52] {
+        assert_eq!(kinds[&id], SelectedChannelKind::Agy);
+    }
+}
+
+#[test]
+fn agy_acp_standby_leaves_channel_and_thread_unread() {
+    use crate::services::tui_o::cutover::{intake_route, test_override};
+    let name = concat!(
+        module_path!(),
+        "::agy_acp_standby_leaves_channel_and_thread_unread"
+    );
+    if !test_override::isolated_binding_case(name) {
+        return;
+    }
+    for (local, preferred, enabled, expected) in [
+        ("book", "book", true, None),
+        ("mini", "mini", true, None),
+        ("mini", "book", false, None),
+        ("mini", "book", true, Some("book")),
+    ] {
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "cluster":{"enabled":true,"instance_id":local,"gateway_preferred_instance_id":preferred},
+            "agents":[{"id":"one","name":"One","channels":{"agy":"50"}}],
+            "agy_acp":{"enabled":enabled},
+            "tui_o":{"writer":{"channels":[50],"all_tui":false}}
+        })).unwrap();
+        crate::services::agy_acp::install(&config);
+        let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
+        for channel in [50, 51] {
+            let writer = intake_route::unread_writer("antigravity", channel);
+            assert_eq!(writer.as_ref().map(|w| w.owner.as_str()), expected);
+            for provider in ["claude", "codex"] {
+                assert!(intake_route::unread_writer(provider, channel).is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn foreign_store_health_distinguishes_confirmed_pending_and_unreadable_delivery() {
+    use super::super::shadow::{ShadowProvider, UnitKey, UnitKind};
+    use super::super::store::ledger::LedgerEntry;
+    use super::super::store::{Initialized, LEDGER_FILE, OStore, STORE_DIR_NAME, StoreConfig};
+    if boot_role(
+        "foreign_store_health_distinguishes_confirmed_pending_and_unreadable_delivery",
+        &["child"],
+    )
+    .is_none()
+    {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let ids = [8_734_001, 8_734_002, 8_734_003, 8_734_004];
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root.path())
+        .unwrap()
+        .unwrap();
+    let now = chrono::Utc::now();
+    let era = store
+        .begin_fixture_era(&ids, now, |channel| {
+            Ok(Initialized {
+                channel,
+                sources: vec![],
+                initial_anchor: 100,
+                build_digest: "fixture".into(),
+                at: now,
+                policy_parent: None,
+                initial_binding_seq: None,
+            })
+        })
+        .unwrap();
+    for &channel in &ids[..2] {
+        let mut opened = store.open_channel(&era, channel).unwrap().unwrap();
+        opened
+            .append_ledger(LedgerEntry::Prepared {
+                serial: 0,
+                unit_key: UnitKey {
+                    channel_id: channel,
+                    provider: ShadowProvider::Claude,
+                    native_key: "body".into(),
+                    kind: UnitKind::Body,
+                },
+                piece_index: 0,
+                payload: "answer".into(),
+                anchor_id: 100,
+                epoch: 1,
+                tool_card_members: vec![],
+                reply_to: None,
+                nonce: None,
+                local_retry: None,
+                notice_origin: None,
+            })
+            .unwrap();
+        if channel == ids[0] {
+            opened
+                .append_ledger(LedgerEntry::Posted {
+                    serial: 0,
+                    msg_id: 101,
+                    tool_card_members: vec![],
+                    confirmation: None,
+                    settled_coord: None,
+                })
+                .unwrap();
+        }
+    }
+    let ledger = |channel: u64| {
+        root.path()
+            .join(STORE_DIR_NAME)
+            .join(channel.to_string())
+            .join(LEDGER_FILE)
+    };
+    std::fs::write(ledger(ids[2]), b"{").unwrap();
+    let held = std::fs::File::open(ledger(ids[3])).unwrap();
+    held.try_lock().unwrap();
+    let config = boot_config(
+        &ids,
+        &ids,
+        serde_json::json!({"enabled":true,"instance_id":"old","gateway_preferred_instance_id":"new"}),
+    );
+    let boot = BootChannels::reboot_from_store_for_test(&config, root.path()).unwrap();
+    for channel in ids {
+        assert!(boot.candidate(channel).is_none());
+        boot.install_execution(channel, None);
+        let alarms = super::super::alarm::health_reasons();
+        assert_eq!(
+            alarms.contains(&format!("tui_o:halted:{channel}")),
+            channel != ids[0]
+        );
+        assert!(boot.execution(channel).is_none());
+    }
+    assert_eq!(std::fs::read(ledger(ids[2])).unwrap(), b"{");
+}
+
+#[test]
+fn external_callers_must_be_configured_agents() {
+    let validate = |caller: &str| {
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "agents": [{"id":"asker", "name":"Asker"}],
+            "remote_agents": {
+                "callers": {"dot": [caller]},
+                "mailbox": {"home_node":"single-node",
+                    "register":"127.0.0.1:43101", "replies":"127.0.0.1:43102"}
+            }
+        }))
+        .unwrap();
+        BootChannels::validate(&config)
+            .unwrap()
+            .validate_remote_agents(&config)
+    };
+    validate("asker").unwrap();
+    assert!(validate("absent").is_err());
 }

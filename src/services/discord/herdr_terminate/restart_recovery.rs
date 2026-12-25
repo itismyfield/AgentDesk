@@ -18,13 +18,12 @@ pub async fn expected_for_restart(
         .filter(|id| *id != 0)
         .map(ChannelId::new)
         .ok_or_else(|| TerminationResult::Refused("unknown channel".into()))?;
-    let captured = capture_turn(shared, &provider, channel)
+    capture_turn(shared, &provider, channel)
         .await
         .map_err(TerminationResult::Refused)?;
     Ok(Expected {
         owner: record.owner.clone(),
-        captured_dispatch: captured.as_ref().and_then(|turn| turn.dispatch_id.as_ref())
-            == dispatch.as_ref(),
+        captured_dispatch: dispatch.is_none(),
         dispatch,
     })
 }
@@ -36,7 +35,18 @@ pub async fn recover_ended(
     shared: Arc<SharedData>,
     pool: &PgPool,
 ) -> Result<Option<RetiredExclusion>, TerminationResult> {
+    recover_ended_with_transition(request, expected, shared, pool, &mut None).await
+}
+
+pub async fn recover_ended_with_transition(
+    request: OperatorTerminate,
+    expected: Expected,
+    shared: Arc<SharedData>,
+    pool: &PgPool,
+    transition: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
+) -> Result<Option<RetiredExclusion>, TerminationResult> {
     use TerminationResult::{Indeterminate, Refused};
+    let idle_only = transition.is_some();
     if !terminate_enabled() {
         return Err(TerminationResult::Disabled);
     }
@@ -72,7 +82,7 @@ pub async fn recover_ended(
         let target = herdr_endpoints()
             .target(record)
             .ok_or_else(|| Refused("missing launch evidence".into()))?;
-        match execution_end(target.clone(), record.clone()).await {
+        match execution_end(target.clone(), (**record).clone()).await {
             ExecutionEnd::Ended => {}
             ExecutionEnd::ProviderAlive => return Err(TerminationResult::ProviderSurvivedClose),
             ExecutionEnd::Unconfirmed => {
@@ -88,27 +98,24 @@ pub async fn recover_ended(
     let turn = capture_turn(&shared, &provider, channel)
         .await
         .map_err(Refused)?;
-    let transition = shared
-        .session_transition_locks
-        .acquire(channel)
-        .await
-        .map_err(|_| Refused("transition busy".into()))?;
-    let actor = shared.mailbox_peek(channel);
-    let same_turn = match (&turn, &actor) {
-        (None, None) => true,
-        (None, Some(now)) => matches!(now.cancel_token().await, Ok(None)),
-        (Some(turn), Some(now)) => {
-            now.same_actor(&turn.mailbox)
-                && matches!(now.cancel_token().await, Ok(Some(active)) if Arc::ptr_eq(&active, &turn.token))
+    let transition = match transition.take() {
+        Some(guard) => {
+            if turn.is_some() {
+                return Err(Refused("resume channel is busy or unverified".into()));
+            }
+            require_resume_idle(&shared, channel, &record.execution_nonce).await?;
+            guard
         }
-        (Some(_), None) => false,
+        None => shared
+            .session_transition_locks
+            .acquire(channel)
+            .await
+            .map_err(|_| Refused("transition busy".into()))?,
     };
+    let actor = shared.mailbox_peek(channel);
     // With no turn left to compare, the row's dispatch is rechecked under the fence below.
-    if !same_turn
-        || expected.captured_dispatch
-            && turn
-                .as_ref()
-                .is_some_and(|turn| turn.dispatch_id != expected.dispatch)
+    if !same_turn(turn.as_ref(), actor.as_ref()).await
+        || expected.captured_dispatch && expected.dispatch.is_some() && turn.is_some()
     {
         return Err(Refused("restart turn changed under transition".into()));
     }
@@ -140,8 +147,11 @@ pub async fn recover_ended(
     {
         return Err(Refused("restart row changed under fence".into()));
     }
+    if idle_only {
+        require_resume_idle(&shared, channel, &record.execution_nonce).await?;
+    }
     if let Some(target) = target {
-        if execution_end(target, record.clone()).await != ExecutionEnd::Ended {
+        if execution_end(target, (**record).clone()).await != ExecutionEnd::Ended {
             return Err(Indeterminate("restart end changed under fence".into()));
         }
         if load(pool, &request.session_key).await.as_ref() != Ok(&row)

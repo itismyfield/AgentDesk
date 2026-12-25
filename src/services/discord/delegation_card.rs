@@ -1,6 +1,8 @@
 //! Discord side of a delegation: the accept card with its `[상태]`/`[중단]` controls, and the
 //! click handler. Decisions live in `services::agents::delegation`.
 
+use crate::services::discord::text_reply;
+
 use poise::serenity_prelude as serenity;
 use serde_json::Value;
 
@@ -10,8 +12,23 @@ use crate::services::agents::delegation::{
     Actor, Click, Delegation, DelegationControl, click_reply, parse_click,
 };
 
-/// Posts the accept card into the requesting channel through the bot that runs that channel,
-/// whatever its provider, so the clicks come back to this server's handler.
+pub(crate) async fn accept_card(
+    pool: &sqlx::PgPool,
+    registry: &HealthRegistry,
+    delegation: &Delegation,
+    worker_channel: u64,
+    existing: Option<String>,
+) -> Result<String, String> {
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    let id = post_accept_card(registry, delegation, worker_channel)
+        .await?
+        .to_string();
+    crate::services::agents::delegation::keep_accept_card(pool, &delegation.origin, &id).await?;
+    Ok(id)
+}
+
 pub(crate) async fn post_accept_card(
     registry: &HealthRegistry,
     delegation: &Delegation,
@@ -23,7 +40,10 @@ pub(crate) async fn post_accept_card(
         super::session_notice::provider_http(registry, &delegation.requester_provider, channel)
             .await?;
     let (worker, id) = (&origin.worker_agent, origin.card_id_text());
-    let content = format!("📨 **위임 접수** · `{worker}` → <#{worker_channel}>\n-# origin `{id}`");
+    let content = format!(
+        "📤 **보냄** · <#{}> → `{worker}`\n📨 **위임 접수** · <#{worker_channel}>\n-# origin `{id}`",
+        origin.requester_channel
+    );
     let buttons = vec![
         serenity::CreateButton::new(Click::Status.custom_id(origin))
             .label("상태")
@@ -32,11 +52,14 @@ pub(crate) async fn post_accept_card(
             .label("중단")
             .style(serenity::ButtonStyle::Danger),
     ];
-    super::http::send_channel_message_with_components(
+    use sha2::{Digest, Sha256};
+    let nonce = hex::encode(Sha256::digest(format!("delegation-accept:{}", origin.id())));
+    super::http::send_components_with_nonce(
         &http,
         channel,
         &content,
         vec![serenity::CreateActionRow::Buttons(buttons)],
+        Some(&nonce[..24]),
     )
     .await
     .map(|message| message.id.get())
@@ -51,7 +74,9 @@ pub(super) async fn component(
 ) -> Result<bool, Error> {
     let delegation = parse_click(&component.data.custom_id);
     #[cfg(unix)]
-    let connect = component.data.custom_id == super::subagent_card::CONNECT;
+    let connect =
+        super::thread_api::connect_source(&component.data.custom_id, component.channel_id)
+            .is_some();
     #[cfg(not(unix))]
     let connect = false;
     if delegation.is_none() && !connect {
@@ -64,14 +89,25 @@ pub(super) async fn component(
     let reply = if let Some((click, origin)) = delegation {
         let bot_owner = data.shared.settings.read().await.owner_user_id;
         let config = crate::config::snapshot();
-        let actor = Actor::for_card_click(
-            config.as_deref(),
-            bot_owner,
-            component.user.id.get(),
-            component.channel_id,
-        );
-        match origin.resolve(data.shared.pg_pool.as_ref()).await {
-            Ok(origin) => click_reply(&Loopback, click, &origin, &actor).await,
+        let parent =
+            super::session_runtime::checked_thread_parent(&ctx.http, component.channel_id).await;
+        let resolved = match parent {
+            Ok(parent) => {
+                (origin.resolve(data.shared.pg_pool.as_ref()).await).map(|origin| (origin, parent))
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        match resolved {
+            Ok((origin, parent)) => {
+                let actor = Actor::for_card_click(
+                    config.as_deref(),
+                    bot_owner,
+                    component.user.id.get(),
+                    component.channel_id,
+                    parent,
+                );
+                click_reply(&Loopback, click, &origin, &actor).await
+            }
             Err(error) => ["위임 카드를 읽지 못했습니다: ", &error].concat(),
         }
     } else {
@@ -81,12 +117,11 @@ pub(super) async fn component(
         super::subagent_card::connect(ctx, component).await
     };
     component
-        .edit_response(ctx, serenity::EditInteractionResponse::new().content(reply))
+        .edit_response(ctx, text_reply::edit().content(reply))
         .await?;
     Ok(true)
 }
 
-/// The server's own input-result and channel turn cancel routes, called over loopback.
 struct Loopback;
 
 #[async_trait::async_trait]
@@ -95,7 +130,13 @@ impl DelegationControl for Loopback {
         super::internal_api::get_input_result(agent_id, origin_id).await
     }
 
-    async fn stop(&self, channel_id: &str) -> Result<Value, String> {
-        super::internal_api::cancel_channel_turn(channel_id).await
+    async fn stop(&self, origin_id: &str) -> Result<Value, String> {
+        let id = format!("delegation:{origin_id}");
+        let mut answer = super::internal_api::stop_automation(&id).await?;
+        let results = answer["results"].as_array_mut().into_iter().flatten();
+        let own = results
+            .into_iter()
+            .find(|result| result["id"] == id.as_str());
+        Ok(own.map(Value::take).unwrap_or_default())
     }
 }

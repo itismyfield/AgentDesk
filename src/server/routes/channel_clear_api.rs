@@ -3,15 +3,13 @@ use axum::{
     extract::{Path, State, rejection::JsonRejection},
     http::StatusCode,
 };
-use poise::serenity_prelude::ChannelId;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::AppState;
+use super::respond::{self, Reply, error as refusal};
 use crate::api_caller_observability::RequestPrincipal;
 use crate::services::discord::health::ChannelClearError;
-
-type Reply = (StatusCode, Json<Value>);
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,19 +18,15 @@ pub struct ChannelClearBody {
     pub provider: Option<String>,
 }
 
-fn refusal(status: StatusCode, error: impl Into<String>) -> Reply {
-    (status, Json(json!({ "error": error.into() })))
-}
-
 pub async fn clear_channel(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
     principal: Option<Extension<RequestPrincipal>>,
     body: Result<Json<ChannelClearBody>, JsonRejection>,
 ) -> Reply {
-    let channel_id = match channel_id.trim().parse::<u64>() {
-        Ok(id) if id != 0 => ChannelId::new(id),
-        _ => return refusal(StatusCode::BAD_REQUEST, "invalid channel_id"),
+    let channel_id = match respond::channel_id(&channel_id) {
+        Ok(id) => id,
+        Err(reply) => return reply,
     };
     let body = match body {
         Ok(Json(body)) => body,

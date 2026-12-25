@@ -1,5 +1,3 @@
-//! Discord snowflake ids for outbound values; serde bytes match the Serenity ids.
-
 use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
@@ -10,11 +8,7 @@ pub struct OutboundChannelId(#[serde(with = "snowflake")] NonZeroU64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct OutboundMessageId(#[serde(with = "snowflake")] NonZeroU64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct OutboundUserId(#[serde(with = "snowflake")] NonZeroU64);
-
 impl OutboundChannelId {
-    /// Panics on zero, as the Serenity id constructors do.
     #[track_caller]
     pub fn new(id: u64) -> Self {
         Self(NonZeroU64::new(id).expect("channel id must be non-zero"))
@@ -36,18 +30,6 @@ impl OutboundMessageId {
     }
 }
 
-impl OutboundUserId {
-    #[track_caller]
-    pub fn new(id: u64) -> Self {
-        Self(NonZeroU64::new(id).expect("user id must be non-zero"))
-    }
-
-    pub fn get(self) -> u64 {
-        self.0.get()
-    }
-}
-
-/// Writes the id as a decimal string and reads either a string or an integer.
 mod snowflake {
     use std::fmt;
     use std::num::NonZeroU64;
@@ -96,12 +78,10 @@ mod tests {
             for wire in [raw.to_string(), format!("\"{raw}\"")] {
                 let channel: OutboundChannelId = serde_json::from_str(&wire).unwrap();
                 let message: OutboundMessageId = serde_json::from_str(&wire).unwrap();
-                let user: OutboundUserId = serde_json::from_str(&wire).unwrap();
-                assert_eq!((channel.get(), message.get(), user.get()), (raw, raw, raw));
+                assert_eq!((channel.get(), message.get()), (raw, raw));
                 for encoded in [
                     serde_json::to_string(&channel).unwrap(),
                     serde_json::to_string(&message).unwrap(),
-                    serde_json::to_string(&user).unwrap(),
                 ] {
                     assert_eq!(encoded, format!("\"{raw}\""));
                 }
@@ -110,7 +90,6 @@ mod tests {
         for wire in ["0", "\"0\"", "-1", "\"opaque\""] {
             assert!(serde_json::from_str::<OutboundChannelId>(wire).is_err());
             assert!(serde_json::from_str::<OutboundMessageId>(wire).is_err());
-            assert!(serde_json::from_str::<OutboundUserId>(wire).is_err());
         }
     }
 }

@@ -1,15 +1,29 @@
-//! Bounded tool runs. Only native record boundaries close a run, so replay needs no toggle log.
-
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde_json::Value;
+use tokio::time::Instant;
 
 use super::pieces::{Derived, PieceWork, TOOL_CALL_CARD, TOOL_CALL_PANEL};
 use crate::domain::tool_summary::{
     class as tool_class, description_text, safe_tool_summary, tool_card_extras,
 };
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey};
+pub(super) use crate::services::tui_o::store::ledger::tool_cards::ToolMeta;
+use crate::services::tui_o::store::ledger::{
+    LedgerState,
+    tool_cards::{Row, card_key},
+};
+
+pub(super) mod edits;
+use edits::Edits;
+
+const WINDOW: Duration = Duration::from_secs(2);
+const MAX_CALLS: usize = 8;
+const MAX_ROWS: usize = 14;
+const MAX_UNITS: usize = 1800;
 
 pub struct ToolCardInputs {
     pub known: BTreeSet<UnitKey>,
@@ -21,22 +35,16 @@ pub(super) struct ToolCardRun {
     inputs: ToolCardInputs,
     rows: Vec<Row>,
     cwd: Option<String>,
-}
-
-pub(super) struct ToolMeta {
-    pub(super) id: String,
-    label: String,
-    summary: Option<String>,
-    repl_summary: Option<String>,
-    skill: Option<String>,
-    detail: Option<String>,
-    claude_poll: bool,
-}
-
-struct Row {
-    key: UnitKey,
-    meta: ToolMeta,
-    status: char,
+    clock: (Instant, DateTime<Utc>),
+    observed_at: Option<DateTime<Utc>>,
+    first_at: Option<DateTime<Utc>>,
+    deadline: Option<Instant>,
+    recorded: HashMap<UnitKey, bool>,
+    unpublished: HashMap<UnitKey, (String, Vec<String>)>,
+    repl_calls: ReplCalls,
+    scripts: Scripts,
+    pub(super) closed: Vec<Vec<Row>>,
+    pub(super) edits: Edits,
 }
 
 impl ToolCardRun {
@@ -45,20 +53,91 @@ impl ToolCardRun {
             inputs,
             rows: Vec::new(),
             cwd: None,
+            clock: (Instant::now(), Utc::now()),
+            observed_at: None,
+            first_at: None,
+            deadline: None,
+            recorded: HashMap::new(),
+            unpublished: HashMap::new(),
+            repl_calls: ReplCalls::default(),
+            scripts: Scripts::default(),
+            closed: Vec::new(),
+            edits: Edits::default(),
         }
     }
 
-    pub(super) fn has_pending_projection_probe(&self) -> bool {
-        !self.rows.is_empty()
+    pub(super) fn projection_debt(&self) -> usize {
+        usize::from(!self.rows.is_empty()) + self.closed.len() + self.edits.dirty()
     }
 
-    pub(super) fn observe(&mut self, value: &Value) {
+    pub(super) fn restore(&mut self, ledger: &LedgerState) {
+        for (key, card) in ledger.tool_cards() {
+            let posted = ledger.tool_card_message(key).is_some();
+            let unpublished = !posted && ledger.excluded(key).is_none();
+            self.recorded
+                .extend(card.members.iter().cloned().map(|key| (key, unpublished)));
+            if unpublished {
+                let content = ledger.latest_piece(key, 0).map_or_else(
+                    || payload(&card.original, false),
+                    |(_, piece)| piece.payload.clone(),
+                );
+                let members = card.members.iter().map(|member| member.native_key.clone());
+                self.unpublished
+                    .insert(key.clone(), (content, members.collect()));
+            }
+            self.edits.track(key.clone(), &card.original, &card.edited);
+        }
+    }
+
+    pub(super) fn post_deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    pub(super) fn expire(&mut self, now: Instant) -> Vec<Derived> {
+        if self.deadline.is_some_and(|deadline| deadline <= now) {
+            self.close()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(super) fn observe(&mut self, value: &Value) -> Vec<Derived> {
+        self.repl_calls.observe(value);
         let cwd = value
             .get("cwd")
             .or_else(|| value.get("payload")?.get("cwd"));
         if let Some(cwd) = cwd.and_then(Value::as_str) {
             self.cwd = Some(cwd.into());
         }
+        self.observed_at = value
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(|stamp| DateTime::parse_from_rfc3339(stamp).ok())
+            .map(|at| at.to_utc());
+        if self.scripts.start_turn(value) {
+            self.edits.forget_settled();
+        }
+        if let Some(id) = self.scripts.observe(value, self.observed_at) {
+            if let Some(row) = self.rows.iter_mut().find(|row| row.meta.id == id) {
+                row.status = '✗';
+            }
+            self.edits.fail_settled(&id);
+        }
+        if self
+            .first_at
+            .zip(self.observed_at)
+            .is_some_and(|(first, now)| (now - first).to_std().is_ok_and(|age| age >= WINDOW))
+        {
+            self.close()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(super) fn script_failed(&self, value: &Value) -> Option<bool> {
+        let id = value.pointer("/payload/call_id")?.as_str()?;
+        let script = self.scripts.calls.iter().find(|script| script.id == id)?;
+        script.failed.then_some(true)
     }
 
     pub(super) fn tools(&self, provider: ShadowProvider, value: &Value) -> Vec<ToolMeta> {
@@ -71,7 +150,6 @@ impl ToolCardRun {
                 .filter(|block| block["type"] == "tool_use")
                 .collect(),
             ShadowProvider::Codex => value.get("payload").into_iter().collect(),
-            ShadowProvider::Antigravity => Vec::new(),
         };
         blocks
             .into_iter()
@@ -96,19 +174,20 @@ impl ToolCardRun {
                 };
                 let summary = safe_tool_summary(name, &input, self.cwd.as_deref());
                 let (skill, detail) = tool_card_extras(name, &input, summary.as_deref());
+                let id = block
+                    .get("call_id")
+                    .or_else(|| block.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 ToolMeta {
-                    id: block
-                        .get("call_id")
-                        .or_else(|| block.get("id"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .into(),
+                    id: id.into(),
                     label: tool_class(name),
                     summary,
                     repl_summary,
                     skill,
                     detail,
                     claude_poll: claude && name == "Poll",
+                    repl_parent: self.repl_calls.parent(id),
                 }
             })
             .collect()
@@ -116,14 +195,30 @@ impl ToolCardRun {
 
     pub(super) fn tool(&mut self, key: UnitKey, meta: ToolMeta) -> Vec<Derived> {
         let mut out = Vec::new();
+        if let Some(unpublished) = self.recorded.get(&key) {
+            if *unpublished {
+                let closing = card_key(&key);
+                out.push(Derived::Excluded {
+                    unit_key: key,
+                    reason: TOOL_CALL_CARD.into(),
+                });
+                if let Some((content, members)) = self.unpublished.remove(&closing) {
+                    out.push(piece(closing, content, members));
+                }
+            }
+            return out;
+        }
         let known = self.inputs.known.contains(&key);
         let row = Row {
             key: key.clone(),
             meta,
             status: '?',
         };
-        if self.rows.len() == 14
-            || units(&render(self.rows.iter().chain([&row]), Layout::Boundary)) > 1800
+        if self.rows.len() == MAX_ROWS
+            || units(&render(
+                self.rows.iter().chain([&row]).map(Line::from),
+                Layout::Boundary,
+            )) > MAX_UNITS
         {
             out.extend(self.close());
         }
@@ -141,115 +236,335 @@ impl ToolCardRun {
             });
             return out;
         }
+        if self.rows.is_empty() {
+            let now = Instant::now();
+            self.first_at = self.observed_at;
+            let age = self
+                .first_at
+                .and_then(|first| {
+                    let elapsed = chrono::Duration::from_std(now - self.clock.0).ok()?;
+                    (self.clock.1.checked_add_signed(elapsed)? - first)
+                        .to_std()
+                        .ok()
+                })
+                .unwrap_or_default();
+            self.deadline = Some(now + WINDOW.saturating_sub(age));
+        }
         self.rows.push(row);
         out.push(Derived::Excluded {
             unit_key: key,
             reason: TOOL_CALL_CARD.into(),
         });
+        if self.rows.len() >= MAX_CALLS {
+            out.extend(self.close());
+        }
         out
     }
 
-    pub(super) fn result(&mut self, id: &str, failed: bool) -> Vec<Derived> {
-        self.resolve(id, if failed { '✗' } else { '✓' })
-    }
-
-    pub(super) fn result_unknown(&mut self, id: &str) -> Vec<Derived> {
-        self.resolve(id, '·')
-    }
-
-    fn resolve(&mut self, id: &str, status: char) -> Vec<Derived> {
+    pub(super) fn resolve(&mut self, id: &str, failed: Option<bool>) {
+        let status = match failed {
+            Some(true) => '✗',
+            Some(false) => '✓',
+            None => '·',
+        };
         if let Some(row) = self.rows.iter_mut().find(|row| row.meta.id == id) {
             row.status = status;
         }
-        if self.rows.len() >= 8 && self.rows.iter().all(|row| row.status != '?') {
-            self.close()
-        } else {
-            Vec::new()
-        }
+        self.edits.resolve(id, status);
     }
 
     pub(super) fn close(&mut self) -> Vec<Derived> {
         let Some(last) = self.rows.last() else {
             return Vec::new();
         };
-        let mut unit_key = last.key.clone();
-        unit_key.native_key.push_str("#card");
-        // Shed the card-only detail first; skill names and results stay until the count line.
-        let mut payload = render(self.rows.iter(), Layout::Full);
-        for layout in [Layout::Plain, Layout::Labels] {
-            if units(&payload) > 1800 {
-                payload = render(self.rows.iter(), layout);
-            }
-        }
-        if units(&payload) > 1800 {
-            let visible = self.rows.iter().filter(|row| !row.hidden_poll()).count();
-            payload = format!("-# ▸ 도구 {visible}개");
-        }
-        self.rows.clear();
-        // Keep the closing key even when no lines are visible. Delivery settles a fresh
-        // empty card, while an older Prepared at that key still owns its saved bytes.
-        vec![Derived::Piece(PieceWork {
-            output_origin: None,
-            unit_key,
-            index: 0,
-            payload,
-            notice_origin: None,
-            reply: None,
-        })]
+        let key = card_key(&last.key);
+        let rows = std::mem::take(&mut self.rows);
+        self.recorded
+            .extend(rows.iter().map(|row| (row.key.clone(), false)));
+        let members = rows.iter().map(|row| row.key.native_key.clone()).collect();
+        let piece = piece(key.clone(), payload(&rows, false), members);
+        self.edits.track(key, &rows, &[]);
+        self.closed.push(rows);
+        self.first_at = None;
+        self.deadline = None;
+        vec![piece]
     }
 
     pub(super) fn end_keys(&mut self, keys: &BTreeSet<UnitKey>) -> Vec<Derived> {
         let (ended, remaining) = std::mem::take(&mut self.rows)
             .into_iter()
             .partition(|row| keys.contains(&row.key));
+        let time = (self.first_at, self.deadline);
         self.rows = ended;
         let out = self.close();
         self.rows = remaining;
+        if !self.rows.is_empty() {
+            (self.first_at, self.deadline) = time;
+        }
         out
     }
+}
+
+#[derive(Default)]
+struct Scripts {
+    turn: Option<String>,
+    calls: Vec<Script>,
+}
+
+struct Script {
+    id: String,
+    ended: Option<DateTime<Utc>>,
+    failed: bool,
+}
+
+impl Scripts {
+    fn start_turn(&mut self, value: &Value) -> bool {
+        let payload = &value["payload"];
+        let turn = payload["turn_id"].as_str();
+        let started = payload["type"] == "task_started" && turn != self.turn.as_deref();
+        if started {
+            self.turn = turn.map(Into::into);
+            self.calls.clear();
+        }
+        started
+    }
+
+    fn observe(&mut self, value: &Value, at: Option<DateTime<Utc>>) -> Option<String> {
+        let payload = &value["payload"];
+        let id = payload["call_id"].as_str();
+        let known = self
+            .calls
+            .iter_mut()
+            .find(|script| Some(script.id.as_str()) == id);
+        match (payload["type"].as_str()?, known) {
+            ("custom_tool_call", None) if payload["name"] == "exec" => self.calls.push(Script {
+                id: id?.into(),
+                ended: None,
+                failed: false,
+            }),
+            ("custom_tool_call_output", Some(script)) => {
+                script.ended.get_or_insert(at.unwrap_or_default());
+            }
+            ("item_completed", _) => return self.command_failed(payload),
+            _ => {}
+        }
+        None
+    }
+
+    fn command_failed(&mut self, payload: &Value) -> Option<String> {
+        let item = &payload["item"];
+        if item["type"] != "CommandExecution"
+            || !item["id"].as_str()?.starts_with("exec-")
+            || item["exit_code"].as_i64()? == 0
+            || payload["turn_id"].as_str() != self.turn.as_deref()
+        {
+            return None;
+        }
+        let started = payload["started_at_ms"]
+            .as_i64()
+            .and_then(DateTime::from_timestamp_millis);
+        let owner = self
+            .calls
+            .iter()
+            .position(|script| {
+                script
+                    .ended
+                    .is_none_or(|ended| started.is_some_and(|at| at <= ended))
+            })
+            .or(self.calls.len().checked_sub(1))?;
+        let script = &mut self.calls[owner];
+        script.failed = true;
+        script.ended.map(|_| script.id.clone())
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct ReplCalls {
+    seen: HashSet<(String, u64)>,
+    pending: Vec<(String, String)>,
+    overlapped: bool,
+    parents: HashMap<String, String>,
+}
+
+impl ReplCalls {
+    pub fn parent(&self, id: &str) -> Option<String> {
+        self.parents.get(id).cloned()
+    }
+
+    pub fn observe(&mut self, value: &Value) {
+        self.parents.clear();
+        if value["type"] == "data-flow-records" {
+            let live = value["snapshot"] != true;
+            for call in value["records"].as_array().into_iter().flatten() {
+                self.record(call, live);
+            }
+        } else if value["type"] == "assistant" && value["isVirtual"] == true {
+            let content = value.pointer("/message/content").and_then(Value::as_array);
+            for block in content.into_iter().flatten() {
+                if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str())
+                    && let Some(parent) = self.proven_parent(name)
+                {
+                    self.parents.insert(id.into(), parent);
+                }
+            }
+        }
+    }
+
+    fn record(&mut self, call: &Value, live: bool) {
+        if let (Some(parent), Some(index), Some(name)) = (
+            call["tool_use_id"].as_str(),
+            call["inner_call_index"].as_u64(),
+            call["tool_name"].as_str(),
+        ) && self.seen.insert((parent.into(), index))
+            && live
+        {
+            self.overlapped |= self.pending.iter().any(|(other, _)| other != parent);
+            self.pending.push((parent.into(), name.into()));
+        }
+    }
+
+    fn proven_parent(&mut self, name: &str) -> Option<String> {
+        let at = self.pending.iter().position(|(_, call)| call == name)?;
+        let (parent, _) = self.pending.remove(at);
+        let proven = !self.overlapped;
+        self.overlapped &= !self.pending.is_empty();
+        proven.then_some(parent)
+    }
+}
+
+fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> Derived {
+    Derived::Piece(PieceWork {
+        tool_card_members,
+        output_origin: None,
+        unit_key,
+        index: 0,
+        payload,
+        notice_origin: None,
+        reply: None,
+    })
+}
+
+pub fn render_activity_tool(name: &str, input: &str, cwd: Option<&str>, status: char) -> String {
+    let summary = safe_tool_summary(name, input, cwd);
+    let (skill, detail) = tool_card_extras(name, input, summary.as_deref());
+    let meta = ToolMeta {
+        id: String::new(),
+        label: tool_class(name),
+        summary,
+        repl_summary: None,
+        skill,
+        detail,
+        claude_poll: false,
+        repl_parent: None,
+    };
+    render_payload(
+        std::iter::once(Line {
+            meta: &meta,
+            status,
+        }),
+        false,
+    )
+}
+
+pub(crate) fn render_activity_thought(text: &str) -> Vec<String> {
+    use crate::domain::message_split::{
+        DISCORD_MSG_LIMIT, discord_message_units, split_message_with_limit,
+    };
+    use crate::domain::tool_summary::safe_section;
+    use crate::services::tui_o::shadow::THINKING_LABEL;
+
+    let Some(masked) = safe_section(text) else {
+        return Vec::new();
+    };
+    let limit = DISCORD_MSG_LIMIT - discord_message_units(THINKING_LABEL);
+    split_message_with_limit(masked.trim(), limit)
+        .into_iter()
+        .filter(|piece| !piece.trim().is_empty())
+        .map(|piece| format!("{THINKING_LABEL}{piece}"))
+        .collect()
+}
+
+fn payload(rows: &[Row], posted: bool) -> String {
+    render_payload(rows.iter().map(Line::from), posted)
+}
+
+fn render_payload<'a>(rows: impl Iterator<Item = Line<'a>> + Clone, posted: bool) -> String {
+    let mut payload = render(rows.clone(), Layout::Full);
+    for layout in [Layout::Plain, Layout::Labels] {
+        if units(&payload) > MAX_UNITS {
+            payload = render(rows.clone(), layout);
+        }
+    }
+    if units(&payload) > MAX_UNITS {
+        let visible = rows.clone().filter(|row| !row.hidden_poll()).count();
+        payload = format!("-# ▸ 도구 {visible}개");
+    }
+    if posted && payload.is_empty() {
+        payload = render(rows, Layout::PostedPoll);
+    }
+    payload
 }
 
 fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-impl Row {
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    meta: &'a ToolMeta,
+    status: char,
+}
+
+impl<'a> From<&'a Row> for Line<'a> {
+    fn from(row: &'a Row) -> Self {
+        Self {
+            meta: &row.meta,
+            status: row.status,
+        }
+    }
+}
+
+impl Line<'_> {
     fn hidden_poll(&self) -> bool {
         self.meta.claude_poll && self.status == '✓' && self.meta.summary.is_none()
+    }
+
+    fn is_repl(&self) -> bool {
+        self.meta.label == "REPL" && self.meta.repl_parent.is_none()
     }
 }
 
 #[derive(Clone, Copy)]
 enum Layout {
-    // Measure the original rows and summaries to preserve existing card identities.
     Boundary,
     Full,
     Plain,
     Labels,
+    PostedPoll,
 }
 
 impl Layout {
-    fn includes(self, row: &Row) -> bool {
-        matches!(self, Self::Boundary) || !row.hidden_poll()
+    fn includes(self, row: &Line<'_>) -> bool {
+        matches!(self, Self::Boundary | Self::PostedPoll) || !row.hidden_poll()
     }
 
-    fn summary(self, row: &Row) -> Option<&str> {
+    fn summary<'a>(self, row: &Line<'a>) -> Option<&'a str> {
+        let meta = row.meta;
         match self {
-            Self::Boundary => row.meta.summary.as_deref(),
+            Self::Boundary => meta.summary.as_deref(),
             Self::Full | Self::Plain => {
-                let detail = row
-                    .meta
+                let detail = meta
                     .detail
                     .as_deref()
                     .filter(|_| matches!(self, Self::Full));
-                let repl = row.meta.repl_summary.as_deref();
-                repl.or(detail).or(row.meta.summary.as_deref())
+                let repl = meta.repl_summary.as_deref();
+                repl.or(detail).or(meta.summary.as_deref())
             }
-            Self::Labels => None,
+            Self::Labels | Self::PostedPoll => None,
         }
     }
 
-    fn label(self, row: &Row) -> String {
+    fn label(self, row: &Line<'_>) -> String {
         match (self, &row.meta.skill) {
             (Self::Boundary, _) | (_, None) => row.meta.label.clone(),
             (_, Some(skill)) => format!("{} {skill}", row.meta.label),
@@ -257,8 +572,37 @@ impl Layout {
     }
 }
 
-fn render<'a>(rows: impl Iterator<Item = &'a Row>, layout: Layout) -> String {
-    let rows: Vec<_> = rows.collect();
+fn fold_repl_calls(rows: &mut Vec<Line<'_>>) -> Option<String> {
+    let mut repls = rows.iter().filter(|row| row.is_repl());
+    let repl = repls.next()?.meta;
+    if repls.next().is_some() {
+        return None;
+    }
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    rows.retain(|row| {
+        let folded = row.status == '✓' && row.meta.repl_parent.as_ref() == Some(&repl.id);
+        if folded {
+            let label = row.meta.label.as_str();
+            match counts.iter_mut().find(|(seen, _)| *seen == label) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((label, 1)),
+            }
+        }
+        !folded
+    });
+    let counts: Vec<_> = counts
+        .into_iter()
+        .map(|(label, count)| format!("{} {count}", label.replace('_', "\\_")))
+        .collect();
+    (!counts.is_empty()).then(|| format!("({})", counts.join(" · ")))
+}
+
+fn render<'a>(rows: impl Iterator<Item = Line<'a>>, layout: Layout) -> String {
+    let mut rows: Vec<_> = rows.collect();
+    let folded = match layout {
+        Layout::Boundary => None,
+        _ => fold_repl_calls(&mut rows),
+    };
     let mut lines = Vec::new();
     let mut at = 0;
     while let Some(row) = rows.get(at) {
@@ -268,7 +612,7 @@ fn render<'a>(rows: impl Iterator<Item = &'a Row>, layout: Layout) -> String {
         }
         let summary = layout.summary(row);
         let mut count = 1;
-        if matches!(row.status, '✓' | '·') {
+        if !matches!(layout, Layout::Boundary) && matches!(row.status, '✓' | '·') {
             while rows.get(at + count).is_some_and(|next| {
                 layout.includes(next)
                     && next.status == row.status
@@ -287,8 +631,13 @@ fn render<'a>(rows: impl Iterator<Item = &'a Row>, layout: Layout) -> String {
             .filter(|text| !text.chars().any(char::is_control) && !text.contains("://"))
             .map(|text| format!("  {text}"))
             .unwrap_or_default();
+        let calls = match &folded {
+            Some(calls) if row.is_repl() && summary.is_empty() => format!("  {calls}"),
+            Some(calls) if row.is_repl() => format!(" {calls}"),
+            _ => String::new(),
+        };
         lines.push(format!(
-            "-# ▸ {}{count_label}{summary}  {}",
+            "-# ▸ {}{count_label}{summary}{calls}  {}",
             layout.label(row).replace('_', "\\_"),
             row.status
         ));

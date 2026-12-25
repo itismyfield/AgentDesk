@@ -2,73 +2,24 @@ use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_presence::activity::unbound::dormancy_hook_test_support::{
     Site, Trace,
 };
-use crate::services::discord::turn_presence::activity::unbound::{
-    live::fixture_tests::Rig, observe_candidates,
-};
+use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::{
     health::{self as turn_deliver, HealthRegistry},
     queue_io::human_input::HumanInputRequest,
     turn_presence::{activity, supervisor},
 };
 use crate::services::provider::ProviderKind;
-use crate::services::tui_o::shadow::ShadowProvider;
 use poise::serenity_prelude::ChannelId;
 
 #[tokio::test(flavor = "current_thread")]
-async fn activation_candidates_counter_crosses_the_blocking_worker() {
-    const CHANNEL: u64 = 69_181_997;
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = tempfile::tempdir().unwrap();
-    let observer = Trace::new(CHANNEL);
-    let ports = activity::LivePorts {
-        root: Some(root.path().to_owned()),
-    };
-    let candidates = tokio::task::spawn_blocking(move || {
-        ports.scoped(|| {
-            let log = crate::services::tui_o::writer::binding::ChannelBindingLog::new(
-                CHANNEL,
-                ShadowProvider::Claude,
-            );
-            observe_candidates(
-                CHANNEL,
-                &ProviderKind::Claude,
-                Some("worker-positive"),
-                &[],
-                &log,
-            )
-        })
-    })
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(candidates.current.is_some());
-    assert_eq!(
-        observer.calls(Site::Collect),
-        1,
-        "worker collection was invisible to its positive counter"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn u_active_entrypoints_collect_real_unbound_evidence_pg() {
-    use crate::services::platform::tmux::session_inventory::test_support::ChannelProbeTrace;
     const CHANNEL: u64 = 69_180_099;
-    let rig = Rig::new_on(make, CHANNEL, false, false).await;
+    let rig = Rig::new_on(make, CHANNEL, true, false).await;
     let shared = rig.shared.clone();
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(CHANNEL);
-    shared
-        .core
-        .lock()
-        .await
-        .sessions
-        .get_mut(&channel)
-        .unwrap()
-        .channel_name = None;
     let _turn_mode = crate::services::tui_o::turn_mode::TestConfirmation::new(CHANNEL);
     let observer = Trace::new(CHANNEL);
-    let inventory = ChannelProbeTrace::new(CHANNEL);
-    assert!(shared.tmux_watchers.channel_binding(&channel).is_none());
     assert_eq!(
         activity::activity_now(&shared, &provider, channel)
             .await
@@ -78,10 +29,6 @@ async fn u_active_entrypoints_collect_real_unbound_evidence_pg() {
     for site in [Site::Collect, Site::Scope, Site::Verdict] {
         assert!(observer.calls(site) > 0, "actual adapter missed {site:?}");
     }
-    assert!(
-        inventory.calls() > 0,
-        "worker inventory had no positive witness"
-    );
     assert!(
         crate::services::discord::mailbox_take_next_automatic_intervention(
             &shared, &provider, channel
@@ -112,16 +59,16 @@ async fn u_active_entrypoints_collect_real_unbound_evidence_pg() {
         "{delivered:?}"
     );
     assert_eq!(
-        turn_deliver::external_turn_hold_for_start(Some(&registry), &provider, CHANNEL).await,
+        turn_deliver::turn_deliver::external_turn_hold(&shared, &provider, channel).await,
         None
     );
-    let before = inventory.calls();
+    let before = observer.calls(Site::Verdict);
     supervisor::register(&provider, &[CHANNEL]);
     supervisor::spawn(shared.clone(), provider.clone());
     let status = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if let Some(status) = supervisor::status(CHANNEL) {
-                if status["reason"] == "no_session" && inventory.calls() > before {
+                if status["reason"] == "no_session" && observer.calls(Site::Verdict) > before {
                     break status;
                 }
             }
@@ -132,4 +79,5 @@ async fn u_active_entrypoints_collect_real_unbound_evidence_pg() {
     .expect("the real supervisor never published its active Unbound observation");
     assert_eq!(status["reason"], "no_session");
     assert!(!status["observed_at"].is_null());
+    rig.close().await;
 }

@@ -7,10 +7,6 @@ use sha2::{Digest, Sha256};
 use crate::services::discord::outbound::image_format::{self, Rejected};
 use crate::services::tui_o::shadow::ShadowProvider;
 
-pub(crate) mod turns;
-#[cfg(test)]
-mod turns_tests;
-
 /// A settled native turn: its opener id, or `edge:{source}:{start}` when capture began mid-turn.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct NativeTurn(String);
@@ -23,11 +19,6 @@ impl NativeTurn {
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
-}
-
-/// The native key of an image in `turn`; the same bytes within one turn share it.
-pub(crate) fn image_native_key(turn: &NativeTurn, sha256: &str) -> String {
-    format!("img:{}:{sha256}", turn.0)
 }
 
 enum_labels!(
@@ -68,7 +59,6 @@ pub(crate) fn extract(provider: ShadowProvider, record: &Value) -> Vec<ToolImage
     let results = match provider {
         ShadowProvider::Claude => claude_results(record),
         ShadowProvider::Codex => codex_result(record).into_iter().collect(),
-        ShadowProvider::Antigravity => Vec::new(),
     };
     let images = results.into_iter().flat_map(|(call_id, bodies)| {
         bodies

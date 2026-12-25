@@ -1,4 +1,3 @@
-//! Immutable admission provenance and an owner lock held by the actual output request.
 use super::OwnerIdentity;
 use crate::db::channel_custody_lock;
 use serde::{Deserialize, Serialize};
@@ -32,7 +31,6 @@ pub(crate) fn hash(payload: &str) -> String {
 }
 
 impl Origin {
-    /// Called when the output artifact is created, never by a recovery sender.
     pub fn seal(&self, payload: &str) -> Artifact {
         Artifact {
             origin: Box::new(self.clone()),
@@ -130,7 +128,6 @@ impl Scope {
 }
 
 impl Artifact {
-    /// Fresh footer projection can remove its quota line before preparation.
     pub(crate) fn retain_payload_prefix(&mut self, original: &str, prefix: &str) {
         if original.starts_with(prefix) && self.payload_hash == hash(original) {
             self.payload_hash = hash(prefix);
@@ -157,20 +154,13 @@ pub async fn enqueue_on_tx(
 }
 
 impl EffectGuard {
-    /// Move this future, including its guard, into any task that owns the raw request.
-    pub async fn run<T>(mut self, request: impl Future<Output = T>) -> Result<T, String> {
+    pub async fn run<T>(self, request: impl Future<Output = T>) -> Result<T, String> {
         if self.0.is_none() {
             return Ok(request.await);
         }
-        let result = tokio::time::timeout(std::time::Duration::from_secs(60), request)
+        tokio::time::timeout(std::time::Duration::from_secs(60), request)
             .await
-            .map_err(|e| e.to_string())?;
-        if let Some(tx) = self.0.take()
-            && let Err(error) = tx.rollback().await
-        {
-            tracing::warn!(%error,"output ACK retained after guard release failed");
-        }
-        Ok(result)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -187,15 +177,13 @@ pub async fn acquire(
     }
 }
 
-/// Restores the immutable admission, not the channel's current owner.
-pub async fn source_artifact(
+pub async fn source_origin(
     pool: Option<&PgPool>,
     provider: &str,
     channel: &str,
     message: &str,
     delivery: Option<i64>,
-    payload: &str,
-) -> Result<Option<Artifact>, String> {
+) -> Result<Option<Origin>, String> {
     let Some(pool) = pool else {
         return if delivery.is_some() {
             Err("original output PG unavailable".into())
@@ -209,13 +197,12 @@ pub async fn source_artifact(
     if rows.len() > 1 {
         return Err("ambiguous original output admission".into());
     }
-    Ok(rows.into_iter().next().map(|origin| origin.seal(payload)))
+    Ok(rows.into_iter().next())
 }
 
 pub async fn acquire_unstamped(pool: &PgPool, channel: &str) -> Result<EffectGuard, AcquireError> {
     use crate::services::provider::ProviderKind;
     let mut tx = begin(pool).await?;
-    // Old rows cannot name a provider; serialize with every supported owner namespace.
     let mut identities = [
         ProviderKind::Claude,
         ProviderKind::Codex,

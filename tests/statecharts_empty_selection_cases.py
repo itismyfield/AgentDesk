@@ -1,7 +1,9 @@
 """Empty-selection fixtures shared by the TLC check and aggregation CLI tests."""
 
 import json
+from collections import Counter
 from contextlib import nullcontext
+from pathlib import Path
 from unittest import mock
 
 
@@ -18,7 +20,9 @@ def empty_reports(test, count, name="reports"):
 
 def assert_documentation_coverage_skip(test) -> None:
     reports = empty_reports(test, 4)
-    rc, out, err, checked = test.run_main("--aggregate-reports", str(reports), "--shard-count", "4")
+    with mock.patch.object(Path, "rglob", autospec=True, side_effect=Path.rglob) as rglob:
+        rc, out, err, checked = test.run_main("--aggregate-reports", str(reports), "--shard-count", "4")
+    test.assertEqual(rglob.call_args_list.count(mock.call(test.root.resolve(), "*.cfg")), 1)
     test.assertEqual((rc, err), (0, ""))
     test.assertIn("NO_TARGETS(skip)", out)
     test.assertNotIn("PASS", out)
@@ -137,3 +141,40 @@ def assert_empty_full_fallback(test) -> None:
     test.assertIn("FAIL NO_TARGETS:", err)
     test.assertNotRegex(out + err, r"(?m)^NO_TARGETS")
     checked.assert_not_called()
+
+
+def assert_partial_report(test, tlc, report, check) -> None:
+    calls = []
+    original_problems = tlc.Result.problems
+
+    def problems(result):
+        calls.append(result.cfg)
+        return original_problems(result)
+
+    with mock.patch.object(tlc.Result, "problems", problems):
+        try:
+            test.run_main("--jobs", "3", "--report-json", str(report), checked=check)
+        except KeyboardInterrupt:
+            snapshot = json.loads(report.read_text())
+            test.assertEqual([row["cfg"] for row in snapshot["results"]], ["M0001.cfg", "M0002.cfg"])
+            test.assertEqual(snapshot["pending"], ["M0000.cfg"])
+            test.assertEqual(snapshot["problems"], ["M0001.cfg: New: newly broken (not in expectations)"])
+            test.assertEqual(Counter(calls), {"M0001.cfg": 1, "M0002.cfg": 1})
+            raise
+
+
+def run_expected_batch(test, tlc):
+    added = test.other_expected.with_name("Moved N.tsv")
+    test.other_expected.rename(added)
+    test.commit()
+    with mock.patch.object(tlc.subprocess, "run", wraps=tlc.subprocess.run) as run, \
+            mock.patch.object(tlc, "select_configs", wraps=tlc.select_configs) as select:
+        result = test.run_main()
+    select.assert_called_once()
+    paths, previous = select.call_args.args[2:]
+    changes = (test.expected, test.other_expected, added)
+    test.assertCountEqual(paths, [path.relative_to(test.repo).as_posix() for path in changes])
+    test.assertEqual(list(previous.items()), [("M.cfg", "M.cfg\tM\t-"), ("N.cfg", "N.cfg\tN\t-")])
+    reads = [call.args[0][3:] for call in run.call_args_list if call.args[0][3] in ("show", "cat-file")]
+    test.assertEqual(reads, [["cat-file", "--batch"]])
+    return result

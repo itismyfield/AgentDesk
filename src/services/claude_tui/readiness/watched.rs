@@ -1,10 +1,30 @@
 //! A wait's first look at its source, and what the end of its budget makes of it.
 use super::evidence::{self, Stamp};
 use super::source::Source;
-use super::{clear, ledger, observe};
+use super::{clear, dialog_open, ledger, observe};
 use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unproven {
+    Retained,
+    Refused,
+    Lost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitCause {
+    NoSource,
+    Observed,
+    SourceMoved,
+    StampRace,
+    Running,
+    Fenced,
+    Pending,
+    OwnTurn,
+    Dialog,
+}
 
 /// One re-evaluation window, and how many a single wait may open.
 pub const WINDOW: Duration = Duration::from_secs(2);
@@ -39,75 +59,6 @@ fn start(source: &Source) -> Option<DateTime<Utc>> {
     ledger().starts.get(&key).map(|(at, _)| *at)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConfirmedTurn {
-    source: Source,
-    stamp: Stamp,
-    clear: Option<clear::Evidence>,
-    started: Option<DateTime<Utc>>,
-}
-
-impl ConfirmedTurn {
-    #[cfg(unix)]
-    pub(crate) fn matches_epoch(
-        &self,
-        epoch: &crate::services::tui_input::target_epoch::PaneEpoch,
-    ) -> bool {
-        epoch.owner == self.source.session
-            && self.source.nonce.as_deref() == Some(epoch.execution_nonce.as_str())
-    }
-
-    #[cfg(unix)]
-    pub(super) fn current(&self, session: &str, path: Option<&Path>) -> bool {
-        self.current_stamp(session, path).is_some()
-    }
-
-    #[cfg(unix)]
-    fn current_stamp(&self, session: &str, path: Option<&Path>) -> Option<Stamp> {
-        if Source::current(session, path).as_ref() != Some(&self.source)
-            || clear::current(&self.source).as_ref() != Some(&self.clear)
-            || start(&self.source) != self.started
-        {
-            return None;
-        }
-        Stamp::read(&self.source.path)
-            .filter(|stamp| stamp.file == self.stamp.file && stamp.len >= self.stamp.len)
-    }
-
-    #[cfg(unix)]
-    pub(super) fn active_current(&self, session: &str, path: Option<&Path>) -> bool {
-        let Some(tail) = evidence::read(&self.source.path) else {
-            return false;
-        };
-        tail.native.as_deref() == Some(self.source.native.as_str())
-            && super::super::transcript_tail::observe_transcript_turn_state(&self.source.path)
-                .is_busy()
-            && self.current_stamp(session, path).as_ref() == Some(&tail.stamp)
-    }
-
-    #[cfg(unix)]
-    pub(super) fn idle_current(&self, proof: &super::Proof) -> bool {
-        proof.source == self.source
-            && proof.clear == self.clear
-            && Stamp::read(&self.source.path) == proof.stamp
-            && ledger()
-                .entries
-                .get(&self.source)
-                .is_some_and(|entry| entry.revision == proof.revision)
-    }
-}
-
-/// How a wait that no later look can clear ends its input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unproven {
-    /// The source sat idle and unmoved all along: the input is retained with its resend ask.
-    Retained,
-    /// Its transcript moved and the windows ended without evidence: the input is refused for good.
-    Refused,
-    /// An execution older than this run lost its source: retained with its resend ask.
-    Lost,
-}
-
 /// What a budget that ended without a proof says of its source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expiry {
@@ -115,36 +66,9 @@ pub enum Expiry {
     Unproven(Unproven),
     /// The same, but its transcript moved: the same wait runs one more short window.
     Requiet,
-    ConfirmedTurn(ConfirmedTurn),
     /// A turn, a fence, a clear or another source may still supply the evidence; the cause says
     /// which, so a hold that never clears names its branch.
     Waits(WaitCause),
-}
-
-/// The open cause of a `Waits`, in `expired`'s branch order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WaitCause {
-    /// The wait's first look found no source and nothing settles it: a launch may still
-    /// publish one.
-    NoSource,
-    /// The source proves readiness; the caller's screen or reservation refused it.
-    Observed,
-    /// Another source, clear evidence or file replaced the one this wait watched.
-    SourceMoved,
-    /// The transcript changed under this look.
-    StampRace,
-    /// Non-idle transcript evidence with no confirmed turn on this execution.
-    Running,
-    /// A Stop continuation, unread or not, still fences the file.
-    Fenced,
-    /// Our reservation or a submitted prompt awaits its turn.
-    Pending,
-    /// Our compact control is open or awaits its completion.
-    Compact,
-    /// A dialog, such as a permission prompt, covers the composer until it is dismissed.
-    Modal,
-    /// The Herdr first input's unproven wait saw the session's own turn; its end proves the source.
-    OwnTurn,
 }
 
 impl Watched {
@@ -154,6 +78,9 @@ impl Watched {
     }
 
     pub(crate) fn expired(&mut self) -> Expiry {
+        if dialog_open(&self.session) {
+            return Expiry::Waits(WaitCause::Dialog);
+        }
         let Some((source, stamp)) = &self.seen else {
             // For an opted-in caller, an execution older than this run has nothing in flight to
             // publish a source: retained with its resend ask instead of held for good.
@@ -168,7 +95,7 @@ impl Watched {
         if observe(&self.session, path).is_some() {
             return Expiry::Waits(WaitCause::Observed);
         }
-        let Some(clear) = clear::current(source) else {
+        if clear::current(source).is_none() {
             return Expiry::Waits(WaitCause::SourceMoved);
         };
         if Source::current(&self.session, path).as_ref() != Some(source)
@@ -198,17 +125,6 @@ impl Watched {
             );
             if Stamp::read(&source.path) != now {
                 return Expiry::Waits(WaitCause::StampRace);
-            }
-            if turn.is_busy()
-                && source.nonce.is_some()
-                && tail.native.as_deref() == Some(source.native.as_str())
-            {
-                return Expiry::ConfirmedTurn(ConfirmedTurn {
-                    source: source.clone(),
-                    stamp: tail.stamp.clone(),
-                    clear,
-                    started: self.started,
-                });
             }
             if turn != TuiTurnState::Idle
                 || tail
@@ -262,11 +178,5 @@ impl Watched {
 /// What of ours is still open on a source. No entry after a look's own observation is nothing.
 pub(super) fn open_cause(entry: Option<&super::Entry>) -> Option<WaitCause> {
     let entry = entry?;
-    if entry.pending.is_some() {
-        Some(WaitCause::Pending)
-    } else if entry.compact_ticket.is_some() || entry.compact_done.is_some() {
-        Some(WaitCause::Compact)
-    } else {
-        None
-    }
+    entry.pending.is_some().then_some(WaitCause::Pending)
 }

@@ -1,0 +1,9 @@
+[
+  "!table:resource_locks",
+  "!table:test_phase_runs",
+  "!table:messages",
+  "!table:message_outbox_redrive_audit",
+  "!table:dispatch_semaphore_holdings",
+  "table:issue_specs",
+  "table:transcript_rotation_requests"
+]

@@ -16,47 +16,39 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MUTATION_SCRIPT = Path("scripts/run_relay_authority_mutations.sh")
+RELAY_CHECK = Path("scripts/ci/checks.d/0480-relay-authority-fixed-mutation-gate-5071.sh")
+SOURCE_CHECK = Path("scripts/check_relay_mutation_sources.py")
+SOURCE_TEST = Path("tests/test_relay_authority_mutations.py")
+RELAY_SOURCES = (MUTATION_SCRIPT, SOURCE_TEST, Path("tests/test_relay_authority_mutation_coupling.py"),
+                 SOURCE_CHECK, Path("scripts/ci-script-checks.sh"), RELAY_CHECK)
 CONTRACT_MANIFEST = Path("scripts/relay_authority_contract_targets.json")
-TERMINAL_HANDOFF = Path("src/services/discord/session_relay_sink/terminal_handoff.rs")
-SESSION_RELAY_SINK = Path("src/services/discord/session_relay_sink.rs")
-# Both S4 fence rows live in the engine-owned registry module.
-WATCHER_FENCES = Path("src/services/discord/health/relay_state.rs")
-DESTRUCTIVE_CANCEL_GATE = Path("src/services/discord/destructive_cancel_gate.rs")
+DELIVERY_LEASE = Path("src/services/discord/health/relay_state/lease.rs")
+POST_OUTCOME = Path("src/services/tui_o/writer/deliver/prepared.rs")
+TURN_CLAIM = Path("src/services/discord/turn_finalizer/episode.rs")
 # Every file the script mutates; it backs up and hash-verifies all of them on
 # every row, so the fixture tree has to carry the whole set.
 MUTATION_FILES = (
-    TERMINAL_HANDOFF,
-    SESSION_RELAY_SINK,
-    WATCHER_FENCES,
-    DESTRUCTIVE_CANCEL_GATE,
+    DELIVERY_LEASE,
+    POST_OUTCOME,
+    TURN_CLAIM,
 )
-# #5071 relay-tail S4 raised this from four and its r2 repair added S4-m7; the
-# declared condition-3 floor stays four.
-MUTATION_COUNT = 7
-MUTATION_NAMES = ("M10", "M6", "M8", "anchor-drop", "S4-m5", "S4-m6", "S4-m7")
+MUTATION_COUNT = 4
+MUTATION_NAMES = ("lease-held", "late-release", "uncertain-post", "foreign-claim")
+MUTATION_PACKAGES = ("adk-engine", "adk-engine", "adk-runtime", "adk-discord")
 PR_WORKFLOW = Path(".github/workflows/ci-pr.yml")
 NIGHTLY_WORKFLOW = Path(".github/workflows/ci-nightly.yml")
 MUTATION_JOB = "relay_authority_mutations"
 NIGHTLY_MUTATION_JOB = "relay_authority_mutations_full"
 MUTATION_STEP = "Require relay-authority mutations to be killed"
-FILTER_ID = "mutation_paths"
-FILTER_NAME = "mutation_sources"
+FILTER_ID = "filter"
+FILTER_NAME = "relay_authority_mutation_sources"
 WIRING_ID = "mutation_wiring"
 WIRING_SCRIPT = "scripts/relay_mutation_wiring_digest.py"
-FILTER_CONDITION = f"steps.{FILTER_ID}.outputs.{FILTER_NAME} != 'false'"
-WIRING_CONDITION = f"steps.{WIRING_ID}.outputs.wiring_changed != 'false'"
-STEP_CONDITION = f"{FILTER_CONDITION} || {WIRING_CONDITION}"
-# The file that DEFINES each row's judging test. Six of the seven rows are
-# judged from a file they do not mutate, so #5997's CI filter has to select
-# these as well: a diff that only weakens a judge must still run the gate.
 JUDGE_FILES = {
-    "M10": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs",
-    "M6": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs",
-    "M8": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs",
-    "anchor-drop": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs",
-    "S4-m5": "src/services/discord/relay_recovery/tests.rs",
-    "S4-m6": "src/services/discord/destructive_cancel_gate.rs",
-    "S4-m7": "src/services/discord/tmux_watcher_registry_restore_tests.rs",
+    "lease-held": "src/services/discord/health/relay_state/lease.rs",
+    "late-release": "src/services/discord/health/relay_state/lease.rs",
+    "uncertain-post": "src/services/tui_o/writer/actor_tests.rs",
+    "foreign-claim": "src/services/discord/turn_finalizer/episode.rs",
 }
 # The gate's own wiring: editing either can change what the step proves. ci-pr.yml
 # itself is judged by the digest step, which compares only the relay jobs' resolved YAML.
@@ -65,8 +57,7 @@ WIRING_FILES = ("scripts/run_relay_authority_mutations.sh", WIRING_SCRIPT)
 # `use super::<mod>::` (a sibling module); either can empty a judgment while
 # JUDGE_FILES and MUTATION_FILES both stay untouched, so the filter has to
 # select them too. `use super::{Item, ...}` is deliberately NOT followed: its
-# names mix re-exported items with sibling modules -- `inflight` in
-# destructive_cancel_gate.rs is src/services/discord/inflight.rs, 6046 lines --
+# names mix re-exported items with sibling modules,
 # and selecting those returns the job to the unconditional cost this filter
 # exists to remove.
 SUPER_IMPORT = re.compile(r"^use super::(\*|[a-z_][a-z0-9_]*::)", re.M)
@@ -111,10 +102,8 @@ def script_mutation_files(script: str) -> tuple[str, ...]:
 
 
 def mutation_filter_patterns() -> tuple[str, ...]:
-    """The `mutation_sources` pattern list from the job's own filter step."""
-    job = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"][
-        MUTATION_JOB
-    ]
+    """The `relay_authority_mutation_sources` pattern list from the changes job's filter step."""
+    job = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"]["changes"]
     step = next(
         candidate
         for candidate in job["steps"]
@@ -125,10 +114,7 @@ def mutation_filter_patterns() -> tuple[str, ...]:
 
 
 def setUpModule() -> None:
-    subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts/check_relay_mutation_sources.py")],
-        check=True,
-    )
+    subprocess.run([sys.executable, REPO_ROOT / SOURCE_CHECK], check=True)
 
 
 def _result_log(outcome: str = "failed") -> str:
@@ -181,8 +167,8 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 130 filtered out; fi
 # fingerprint, so the cache proof still sees compiling=1 fresh=0.
 BUILD_BROKEN_RUNNER = _cargo_log(
     """   Compiling agentdesk v0.1.2 (/repo)
-error[E0425]: cannot find value `terminal_not_delivered` in this scope
-   --> src/services/discord/session_relay_sink/terminal_handoff.rs:111:31
+error[E0425]: cannot find value `deadline` in this scope
+   --> src/services/discord/health/relay_state/lease.rs:16:46
 
 error: aborting due to 1 previous error
 
@@ -203,35 +189,35 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 131 filtered out; fi
 class RelayAuthorityMutationScriptTests(unittest.TestCase):
     maxDiff = None
 
-    def copy_fixture(self) -> Path:
+    def copy_fixture(self, files: tuple[Path, ...] = (Path("Cargo.toml"), MUTATION_SCRIPT, *MUTATION_FILES)) -> Path:
         temp = Path(tempfile.mkdtemp(prefix="relay-authority-mutations-"))
         self.addCleanup(shutil.rmtree, temp, True)
-        for relative in (Path("Cargo.toml"), MUTATION_SCRIPT, *MUTATION_FILES):
+        for relative in files:
             destination = temp / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO_ROOT / relative, destination, follow_symlinks=False)
         return temp
 
     @staticmethod
-    def run_script(
-        root: Path, runner: Path, extra_env: dict[str, str] | None = None
-    ) -> subprocess.CompletedProcess[str]:
+    def _run_script(root: Path, overrides: dict[str, str]) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
-        env.pop("RELAY_AUTHORITY_MUTATION_SHARD_INDEX", None)
-        env.pop("RELAY_AUTHORITY_MUTATION_SHARD_TOTAL", None)
-        env.update(
-            RELAY_AUTHORITY_MUTATION_TEST_MODE="fixture",
-            RELAY_AUTHORITY_MUTATION_FIXTURE_RUNNER=str(runner),
-        )
-        env.update(extra_env or {})
-        return subprocess.run(
-            ["bash", str(root / MUTATION_SCRIPT)],
-            cwd=root,
-            env=env,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
+        for key in ("SHARD_INDEX", "SHARD_TOTAL", "TEST_MODE", "FIXTURE_RUNNER"):
+            env.pop(f"RELAY_AUTHORITY_MUTATION_{key}", None)
+        return subprocess.run(["bash", root / MUTATION_SCRIPT], cwd=root, env=env | overrides,
+                              text=True, capture_output=True)
+
+    def run_script(
+        self, root: Path, runner: Path, extra_env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = dict(RELAY_AUTHORITY_MUTATION_TEST_MODE="fixture",
+                   RELAY_AUTHORITY_MUTATION_FIXTURE_RUNNER=str(runner))
+        return self._run_script(root, env | (extra_env or {}))
+
+    def run_script_with_fake_cargo(
+        self, root: Path, cargo: Path, extra_env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = dict(CARGO_TERM_COLOR="always", PATH=str(cargo.parent) + os.pathsep + os.getenv("PATH", ""))
+        return self._run_script(root, env | (extra_env or {}))
 
     @staticmethod
     def write_runner(root: Path, body: str) -> Path:
@@ -264,29 +250,6 @@ exit 101
         )
         cargo.chmod(0o755)
         return cargo
-
-    @staticmethod
-    def run_script_with_fake_cargo(
-        root: Path,
-        cargo: Path,
-        extra_env: dict[str, str] | None = None,
-    ) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env.pop("RELAY_AUTHORITY_MUTATION_TEST_MODE", None)
-        env.pop("RELAY_AUTHORITY_MUTATION_FIXTURE_RUNNER", None)
-        env.pop("RELAY_AUTHORITY_MUTATION_SHARD_INDEX", None)
-        env.pop("RELAY_AUTHORITY_MUTATION_SHARD_TOTAL", None)
-        env["CARGO_TERM_COLOR"] = "always"
-        env["PATH"] = str(cargo.parent) + os.pathsep + env.get("PATH", "")
-        env.update(extra_env or {})
-        return subprocess.run(
-            ["bash", str(root / MUTATION_SCRIPT)],
-            cwd=root,
-            env=env,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
 
     @staticmethod
     def write_recording_cargo(root: Path, record: Path) -> Path:
@@ -323,7 +286,7 @@ exit 101
         cargo = root / "fake-bin/cargo"
         cargo.parent.mkdir()
         cargo.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + FAKE_PACKAGE + _result_log(outcome)
-                         + "(\n" + body + ") | sed \"s/the_named_target/$4/g; s/Compiling agentdesk v/Compiling $package v/\"\n")
+                         + "(\n" + body + ") | sed \"s/the_named_target/$4/g; s/Compiling agentdesk v/Compiling $package v/; s/.agentdesk. (lib test)/\\`$package\\` (lib test)/\"\n")
         cargo.chmod(0o755)
         result = self.run_script_with_fake_cargo(root, cargo)
         self.assert_sources_restored(self, root)
@@ -415,19 +378,38 @@ exit 101
                 self.assertNotIn("MUTATION_RESULT", output)
                 self.assertNotIn("MUTATION_SUMMARY", output)
 
-    def test_source_provenance_allows_local_edits_but_rejects_ci_drift(self) -> None:
-        root = self.copy_fixture()
-        test_path = Path("tests/test_relay_authority_mutations.py")
-        for relative in (test_path, Path("tests/test_relay_authority_mutation_coupling.py"),
-                         Path("scripts/check_relay_mutation_sources.py"),
-                         Path("scripts/ci-script-checks.sh")):
-            (root / relative).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(REPO_ROOT / relative, root / relative)
+    def source_repository(self) -> Path:
+        root = self.copy_fixture(RELAY_SOURCES)
         for args in (("init", "-q"), ("add", "."),
                      ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                       "-c", "core.hooksPath=/dev/null", "commit", "-qm", "fixture")):
             subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+        return root
 
+    def test_source_provenance_reads_head_once(self) -> None:
+        root = self.source_repository()
+        calls = root / "calls"
+        self.write_runner(root, 'echo "$@" >> calls\nexec "$REAL_GIT" "$@"\n').rename(root / "git")
+        env = dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}",
+                   REAL_GIT=shutil.which("git"), GITHUB_ACTIONS="true")
+        hashes = {path: hashlib.sha256((root / path).read_bytes()).hexdigest() for path in RELAY_SOURCES}
+        for rc in (0, 1):
+            with self.subTest(rc=rc):
+                if rc:
+                    (root / MUTATION_SCRIPT).write_bytes(b"edited")
+                calls.write_text("")
+                result = subprocess.run([sys.executable, SOURCE_CHECK], cwd=root, env=env,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
+                lines = result.stdout.splitlines()
+                for line, (path, expected) in zip(lines[:len(hashes)], hashes.items(), strict=True):
+                    actual = hashlib.sha256((root / path).read_bytes()).hexdigest()
+                    self.assertEqual(line, f"MUTATION_SOURCE path={path} sha256={actual} head_sha256={expected}")
+                invocations = calls.read_text().splitlines()
+                self.assertEqual(len(invocations), 1, invocations)
+
+    def test_source_provenance_allows_local_edits_but_rejects_ci_drift(self) -> None:
+        root = self.source_repository()
         python_shim = root / "python-shim"
         python_shim.write_text(
             f"#!{sys.executable}\nimport os, sys\n"
@@ -435,13 +417,13 @@ exit 101
             "    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n"
             "assert sys.argv[1:] == ['-m', 'unittest', 'tests.test_relay_authority_mutations', "
             "'tests.test_relay_authority_mutation_coupling']\n"
-            f"os.execv(sys.executable, [sys.executable, {str(root / test_path)!r}, "
+            f"os.execv(sys.executable, [sys.executable, {str(root / SOURCE_TEST)!r}, "
             "'RelayAuthorityMutationScriptTests.test_script_mode_is_executable'])\n"
         )
         python_shim.chmod(0o755)
 
         def check(verify: bool, expected_rc: int) -> subprocess.CompletedProcess[str]:
-            script = (root / "scripts/ci-script-checks.sh").read_text()
+            script = (root / RELAY_CHECK).read_text()
             # Located by title alone, so moving the check to another shard keeps this test.
             title = script.index('"Relay-authority fixed mutation gate (#5071)"')
             section = script[script.index("\n", title) + 1:].split("\nfi\n", 1)[0]
@@ -454,9 +436,7 @@ exit 101
             return result
 
         check(True, 0)
-        for relative in (MUTATION_SCRIPT, test_path, Path("tests/test_relay_authority_mutation_coupling.py"),
-                         Path("scripts/check_relay_mutation_sources.py"),
-                         Path("scripts/ci-script-checks.sh")):
+        for relative in RELAY_SOURCES:
             with self.subTest(path=relative):
                 original = (root / relative).read_bytes()
                 try:
@@ -471,7 +451,7 @@ exit 101
                     (root / relative).write_bytes(original)
                     subprocess.run(["git", "add", str(relative)], cwd=root, check=True)
         check(True, 0)
-        (root / test_path).write_text(
+        (root / SOURCE_TEST).write_text(
             "import unittest\n"
             "class RelayAuthorityMutationScriptTests(unittest.TestCase):\n"
             "    def test_script_mode_is_executable(self): pass\n"
@@ -526,9 +506,9 @@ exit 101
         self.assertEqual(
             [line.rsplit(" --logfile ", 1)[0] for line in lines if line.startswith("ARGV ")],
             [
-                f"ARGV test --offline --lib {target}{' -p adk-discord' if name == 'S4-m6' else ''}"
+                f"ARGV test --offline --lib {target} -p {package}"
                 " -- --exact --test-threads=1 --no-capture"
-                for name, target in zip(MUTATION_NAMES, targets, strict=True)
+                for target, package in zip(targets, MUTATION_PACKAGES, strict=True)
             ],
         )
 
@@ -544,7 +524,7 @@ exit 101
         cargo = root / "fake-bin/cargo"
         cargo.parent.mkdir()
         shard = {
-            "RELAY_AUTHORITY_MUTATION_SHARD_INDEX": str(MUTATION_NAMES.index("S4-m6")),
+            "RELAY_AUTHORITY_MUTATION_SHARD_INDEX": str(MUTATION_NAMES.index("foreign-claim")),
             "RELAY_AUTHORITY_MUTATION_SHARD_TOTAL": str(MUTATION_COUNT),
         }
         for log, code, rc in (
@@ -566,7 +546,7 @@ exit 101
                 cargo.chmod(0o755)
                 result = self.run_script_with_fake_cargo(root, cargo, extra_env=shard)
                 self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
-                self.assertEqual("MUTATION_RESULT mutation=S4-m6 status=KILLED" in result.stdout, rc == 0)
+                self.assertEqual("MUTATION_RESULT mutation=foreign-claim status=KILLED" in result.stdout, rc == 0)
 
     def test_cache_proof_still_trips_on_a_cached_tree(self) -> None:
         root = self.copy_fixture()
@@ -598,32 +578,33 @@ exit 101
         root = self.copy_fixture()
         runner = self.write_runner(
             root,
-            'if [[ "$1" == "M8" ]]; then\n' + BUILD_BROKEN_RUNNER + "fi\n" + KILLED_RUNNER,
+            'if [[ "$1" == "uncertain-post" ]]; then\n'
+            + BUILD_BROKEN_RUNNER.replace("agentdesk", "adk-runtime") + "fi\n" + KILLED_RUNNER,
         )
 
         result = self.run_script(root, runner)
 
         self.assertEqual(result.returncode, 95, result.stdout + result.stderr)
-        self.assertIn("MUTATION_ORACLE mutation=M8 compile_ok=no", result.stdout)
+        self.assertIn("MUTATION_ORACLE mutation=uncertain-post compile_ok=no", result.stdout)
         self.assertIn("status=BUILD-BROKEN", result.stderr)
-        self.assertIn("mutation=M8", result.stderr)
-        self.assertNotIn("MUTATION_RESULT mutation=M8 status=KILLED", result.stdout)
+        self.assertIn("mutation=uncertain-post", result.stderr)
+        self.assertNotIn("MUTATION_RESULT mutation=uncertain-post status=KILLED", result.stdout)
         self.assertNotIn("MUTATION_SUMMARY", result.stdout)
-        self.assertIn("could not compile `agentdesk`", result.stderr)
+        self.assertIn("could not compile `adk-runtime`", result.stderr)
         self.assert_sources_restored(self, root)
 
     def test_lost_test_name_is_no_test_ran_not_a_survived_report(self) -> None:
         root = self.copy_fixture()
         runner = self.write_runner(
             root,
-            'if [[ "$1" == "M6" ]]; then\n' + NO_TEST_RAN_RUNNER + "fi\n" + KILLED_RUNNER,
+            'if [[ "$1" == "late-release" ]]; then\n' + NO_TEST_RAN_RUNNER + "fi\n" + KILLED_RUNNER,
         )
 
         result = self.run_script(root, runner)
 
         self.assertEqual(result.returncode, 94, result.stdout + result.stderr)
         self.assertIn("status=NO-TEST-RAN", result.stderr)
-        self.assertIn("mutation=M6", result.stderr)
+        self.assertIn("mutation=late-release", result.stderr)
         self.assertNotIn("mutation survived", result.stderr)
         self.assertNotIn("status=SURVIVED", result.stderr)
         self.assertNotIn("MUTATION_SUMMARY", result.stdout)
@@ -711,16 +692,16 @@ exit 101
                 script = script_path.read_text(encoding="utf-8")
                 if fault == "missing":
                     script, replacements = re.subn(
-                        r"^register_mutation \\\n  M10 .*?(?=\n\n)",
+                        r"^register_mutation \\\n  lease-held .*?(?=\n\n)",
                         "", script, count=1, flags=re.M | re.S,
                     )
                     self.assertEqual(replacements, 1)
-                    error = "ERROR mutation row count=6 expected=7"
+                    error = "ERROR mutation row count=3 expected=4"
                 else:
-                    old = '\n  M6 "$TERMINAL_HANDOFF"'
+                    old = '\n  late-release "$DELIVERY_LEASE"'
                     self.assertEqual(script.count(old), 1)
-                    script = script.replace(old, '\n  M10 "$TERMINAL_HANDOFF"')
-                    error = "ERROR duplicate mutation id=M10"
+                    script = script.replace(old, '\n  lease-held "$DELIVERY_LEASE"')
+                    error = "ERROR duplicate mutation id=lease-held"
                 script_path.write_text(script, encoding="utf-8")
                 result = self.run_script(root, runner)
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -744,7 +725,7 @@ exit 101
                 })
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn(
-                    f"ERROR mutation id=M10 shard assignments={assignments} expected=1",
+                    f"ERROR mutation id=lease-held shard assignments={assignments} expected=1",
                     result.stderr,
                 )
                 self.assertNotIn("MUTATION_RESULT", result.stdout)
@@ -753,16 +734,16 @@ exit 101
     def test_survivor_in_one_shard_fails_that_shard(self) -> None:
         root = self.copy_fixture()
         runner = self.write_runner(
-            root, 'if [[ "$1" == "S4-m5" ]]; then\n' + SURVIVED_RUNNER + "fi\n" + KILLED_RUNNER,
+            root, 'if [[ "$1" == "foreign-claim" ]]; then\n' + SURVIVED_RUNNER + "fi\n" + KILLED_RUNNER,
         )
         result = self.run_script(root, runner, {
             "RELAY_AUTHORITY_MUTATION_SHARD_INDEX": "1",
-            "RELAY_AUTHORITY_MUTATION_SHARD_TOTAL": "3",
+            "RELAY_AUTHORITY_MUTATION_SHARD_TOTAL": "2",
         })
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("MUTATION_SHARD index=1 total=3 count=2 ids=M6,S4-m5", result.stdout)
-        self.assertIn("MUTATION_RESULT mutation=M6 status=KILLED", result.stdout)
-        self.assertIn("MUTATION_RESULT mutation=S4-m5 status=SURVIVED", result.stderr)
+        self.assertIn("MUTATION_SHARD index=1 total=2 count=2 ids=late-release,foreign-claim", result.stdout)
+        self.assertIn("MUTATION_RESULT mutation=late-release status=KILLED", result.stdout)
+        self.assertIn("MUTATION_RESULT mutation=foreign-claim status=SURVIVED", result.stderr)
         self.assertNotIn("MUTATION_SUMMARY", result.stdout)
         self.assert_sources_restored(self, root)
 
@@ -803,7 +784,7 @@ exit 101
         lock_dir.mkdir(parents=True)
         before = {
             relative: (root / relative).read_bytes()
-            for relative in (TERMINAL_HANDOFF, SESSION_RELAY_SINK)
+            for relative in MUTATION_FILES
         }
 
         result = self.run_script(root, runner)
@@ -831,18 +812,18 @@ exit 101
         root = self.copy_fixture()
         runner = self.write_runner(
             root,
-            'if [[ "$1" == "M6" ]]; then\n' + SURVIVED_RUNNER + "fi\n" + KILLED_RUNNER,
+            'if [[ "$1" == "late-release" ]]; then\n' + SURVIVED_RUNNER + "fi\n" + KILLED_RUNNER,
         )
 
         result = self.run_script(root, runner)
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("MUTATION_RESULT mutation=M6 status=SURVIVED rc=0", result.stderr)
-        self.assertIn("ERROR mutation survived: M6", result.stderr)
+        self.assertIn("MUTATION_RESULT mutation=late-release status=SURVIVED rc=0", result.stderr)
+        self.assertIn("ERROR mutation survived: late-release", result.stderr)
         # #5243 case D: a test that ran and passed is still SURVIVED, not
         # NO-TEST-RAN — the two rc=0 shapes must stay distinguishable.
         self.assertIn(
-            "MUTATION_ORACLE mutation=M6 compile_ok=yes tests_passed=1 tests_failed=0",
+            "MUTATION_ORACLE mutation=late-release compile_ok=yes tests_passed=1 tests_failed=0",
             result.stdout,
         )
         self.assertNotIn("status=NO-TEST-RAN", result.stderr)
@@ -862,11 +843,11 @@ exit 101
     def test_missing_mutation_anchor_fails_closed_and_restores_sources(self) -> None:
         root = self.copy_fixture()
         runner = self.write_runner(root, KILLED_RUNNER)
-        source = root / TERMINAL_HANDOFF
+        source = root / DELIVERY_LEASE
         source.write_text(
             source.read_text(encoding="utf-8").replace(
-                "delivery_frontier::SinkDeliveryProofResult::Persisted => Self::Delivered,",
-                "delivery_frontier::SinkDeliveryProofResult::Persisted => Self::NotDelivered,",
+                "if lease.is_some_and(|(_, deadline)| now < deadline) {",
+                "if lease.is_some_and(|(_, deadline)| now >= deadline) {",
                 1,
             ),
             encoding="utf-8",
@@ -928,18 +909,8 @@ class MutationPathFilterContractTests(unittest.TestCase):
         self.assertNotIn(PR_WORKFLOW.as_posix(), self.patterns)
 
     def test_the_fixture_owners_are_read_off_the_judges_not_restated(self) -> None:
-        """The equality above is only a real comparison while this derivation
-        finds something: a regex that matched nothing would make the fixture
-        group vanish from both sides at once. These three are the demonstrated
-        channels -- `delivery_orchestration_tests.rs` builds the M6/M8/M10
-        verdicts from `terminal_frame_offset` in a file it never mutates,
-        S4-m5's judge takes its post-gate hook out of `relay_recovery.rs` the
-        same way, and S4-m7's judge takes `TerminalDeliveryFence` out of
-        `tmux_watcher_registry.rs`."""
         owners = judge_fixture_owners()
-        self.assertIn("src/services/discord/session_relay_sink/tests.rs", owners)
-        self.assertIn("src/services/discord/relay_recovery.rs", owners)
-        self.assertIn("src/services/discord/tmux_watcher_registry.rs", owners)
+        self.assertIn("src/services/discord/turn_finalizer.rs", owners)
         self.assertTrue(owners.issubset(set(self.patterns)), sorted(owners))
 
     def test_the_judges_this_fixture_copies_are_the_manifest_judges(self) -> None:
@@ -959,8 +930,8 @@ class MutationPathFilterContractTests(unittest.TestCase):
                 self.assertTrue((REPO_ROOT / pattern).is_file(), pattern)
 
     def test_each_row_is_judged_from_a_file_the_filter_selects(self) -> None:
-        """The mutated file and the file defining the test that grades it are
-        different for six of the seven rows; both have to select the lane."""
+        """The mutated file and the file defining the test that grades it can
+        differ; both have to select the lane."""
         manifest = json.loads((REPO_ROOT / CONTRACT_MANIFEST).read_text(encoding="utf-8"))
         for row in manifest["condition3_mutations"]:
             with self.subTest(mutation=row["name"]):
@@ -975,59 +946,42 @@ class MutationPathFilterContractTests(unittest.TestCase):
         job = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"][
             MUTATION_JOB
         ]
-        # Only a verified docs/comment skip can suppress the mutation runner.
         self.assertEqual(job["needs"], "changes")
-        self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}")
-        gated = {
-            step["name"]: step["if"]
-            for step in job["steps"]
-            if "name" in step and FILTER_ID in str(step.get("if", ""))
-        }
-        self.assertEqual(gated, {
-            "Install Rust toolchain": STEP_CONDITION,
-            "Setup sccache": STEP_CONDITION,
-            "Cache Cargo dependencies": STEP_CONDITION,
-            "Ensure swap for the lib test build": STEP_CONDITION,
-            "Fetch Cargo dependencies": STEP_CONDITION,
-            "Begin runner memory step": STEP_CONDITION,
-            MUTATION_STEP: STEP_CONDITION,
-            "sccache stats": f"always() && ({STEP_CONDITION})",
-        })
+        self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}")
+        self.assertNotIn("permissions", job)
+        for name in (
+            "Install Rust toolchain",
+            "Setup sccache",
+            "Cache Cargo dependencies",
+            "Ensure swap for the lib test build",
+            "Fetch Cargo dependencies",
+            "Begin runner memory step",
+            MUTATION_STEP,
+        ):
+            step = next(s for s in job["steps"] if s.get("name") == name)
+            self.assertNotIn("if", step, name)
+        stats = next(s for s in job["steps"] if s.get("name") == "sccache stats")
+        self.assertEqual(stats.get("if"), "always()")
 
     def test_the_wiring_digest_runs_unconditionally_before_any_gated_step(self) -> None:
-        """The digest output is only half the condition; a skipped, failure-tolerant
-        or late digest step would leave it absent, which runs the gate every time."""
-        job = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"][
-            MUTATION_JOB
-        ]
+        """The digest runs unconditionally in changes over a checkout that holds HEAD^1."""
+        job = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"]["changes"]
         steps = job["steps"]
         digests = [index for index, step in enumerate(steps) if step.get("id") == WIRING_ID]
         self.assertEqual(len(digests), 1)
         digest = steps[digests[0]]
-        # Its exit status and output come from the digest; earlier lines only prepare PyYAML.
         self.assertEqual(digest["run"].strip().splitlines()[-1], f"python3 {WIRING_SCRIPT}")
         self.assertNotIn("if", digest)
         self.assertNotIn("continue-on-error", digest)
-        first_gated = min(index for index, step in enumerate(steps) if WIRING_ID in str(step.get("if", "")))
-        self.assertLess(digests[0], first_gated)
-        # HEAD^1 is the base side the digest reads; a depth-1 checkout has no parent.
-        self.assertGreaterEqual(steps[0]["with"]["fetch-depth"], 2)
+        checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
+        self.assertGreaterEqual(checkout["with"]["fetch-depth"], 2)
 
     def test_the_condition_runs_the_gate_unless_the_filter_said_unrelated(self) -> None:
-        """The negative form is load-bearing: a missing or empty filter output
-        has to run the mutation gate, not skip it. Read off the workflow rather
-        than off STEP_CONDITION, which this file builds itself: deleting the
-        `if:` line outright has to fail here and not only next door."""
-        job = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"][
-            MUTATION_JOB
-        ]
-        step = next(s for s in job["steps"] if s.get("name") == MUTATION_STEP)
+        """Only verified rust_tests_skip or explicit false from both filter and digest may skip."""
+        outputs = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"]["changes"]["outputs"]
         self.assertEqual(
-            str(step["if"]).split(" || "),
-            [
-                "steps.mutation_paths.outputs.mutation_sources != 'false'",
-                "steps.mutation_wiring.outputs.wiring_changed != 'false'",
-            ],
+            outputs["relay_authority_mutations"],
+            "${{ ((steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true' && steps.comment_only.outputs.rust_tests_skip == 'true') || (steps.filter.outputs.relay_authority_mutation_sources == 'false' && steps.mutation_wiring.outputs.wiring_changed == 'false')) && 'false' || 'true' }}",
         )
 
 

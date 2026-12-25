@@ -7,9 +7,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from functools import cache
 from pathlib import Path
 
 import yaml
+
+from scripts.ci.check_action_pins import pinned_action
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/ci"))
@@ -18,14 +21,13 @@ BUILD = "Archive, list, compare and plan"
 PHASES = {
     "rust_build": [BUILD],
     "base_compare": ["Compare tests with the comparison base"],
-    "test_non_lib": ["Non-lib tests and doctests"],
     "pg15_owner_proof": ["PostgreSQL 15 exact owner proof"],
     "lint": ["just lint"],
     "scripts": ["Run script checks"],
     "relay_authority_mutations": ["Require relay-authority mutations to be killed"],
 }
 NIGHTLY_RELAY = "relay_authority_mutations_full"
-TARGETS = {"ci-pr.yml": set(PHASES), "ci-main.yml": {"rust_build", "lint", "scripts", "test_non_lib"}, "ci-nightly.yml": {"rust_build", NIGHTLY_RELAY}}
+TARGETS = {"ci-pr.yml": set(PHASES), "ci-main.yml": {"rust_build", "lint", "scripts"}, "ci-nightly.yml": {"rust_build", NIGHTLY_RELAY}}
 PHASES[NIGHTLY_RELAY] = PHASES["relay_authority_mutations"]
 NAMES = ["Start runner memory sampler", "Begin runner memory step", "End runner memory step", "Summarize runner memory", "Upload runner memory"]
 COMMANDS = dict(zip(NAMES[:4], ["start", 'begin "$MEMORY_STEP"', "end", "finish"]))
@@ -37,12 +39,24 @@ ARTIFACT = {
 }
 
 
+@cache
+def workflow_seed(name):
+    return yaml.safe_load((ROOT / ".github/workflows" / name).read_text())
+
+
+def pr_build_job():
+    return copy.deepcopy(workflow_seed("ci-pr.yml")["jobs"]["rust_build"])
+
+
 class RunnerMemoryWiring(unittest.TestCase):
     def assert_job(self, workflow, job_id, job):
         steps = job["steps"]
         names = [s.get("name") for s in steps]
         self.assertTrue(steps[0]["uses"].startswith("actions/checkout@"))
-        self.assertEqual(names[1], NAMES[0])
+        if workflow == "ci-main.yml":
+            self.assertEqual(names[1:3], ["Retry checkout", NAMES[0]])
+        else:
+            self.assertEqual(names[1], NAMES[0])
         self.assertEqual(names[-2:], NAMES[-2:])
         if job_id in ("lint", "pg15_owner_proof"):
             saved, uploaded = [names.index(name) for name in CHECKPOINT]
@@ -61,10 +75,8 @@ class RunnerMemoryWiring(unittest.TestCase):
         for name in (NAMES[0], *NAMES[-2:]):
             self.assertEqual(names.count(name), 1)
         for label, begin, end in zip(phases, begins, ends):
-            first = "Protect writer gate aggregate wiring (#5308)" if workflow == "ci-pr.yml" and job_id == "scripts" else label
-            last = "Production PR cap" if workflow == "ci-pr.yml" and job_id == "scripts" else label
-            self.assertEqual(begin + 1, names.index(first))
-            self.assertEqual(end - 1, names.index(last))
+            self.assertEqual(begin + 1, names.index(label))
+            self.assertEqual(end - 1, names.index(label))
             build = steps[names.index(label)]
             self.assertNotIn("continue-on-error", build)
             self.assertEqual(steps[begin].get("if"), build.get("if"))
@@ -82,7 +94,7 @@ class RunnerMemoryWiring(unittest.TestCase):
                 self.assertEqual(step.get("shell"), "bash")
                 self.assertEqual(step["env"].get("BASH_ENV"), "/dev/null")
             else:
-                self.assertEqual(step.get("uses"), "actions/upload-artifact@v4")
+                self.assertTrue(pinned_action(step.get("uses"), "actions/upload-artifact"))
                 expected_artifact = ARTIFACT
                 if name == CHECKPOINT[1]:
                     expected_artifact = {**ARTIFACT, "name": ARTIFACT["name"] + "-before-build",
@@ -91,9 +103,74 @@ class RunnerMemoryWiring(unittest.TestCase):
                 self.assertEqual(step.get("timeout-minutes"), 2)
         self.assertEqual(steps[-2].get("timeout-minutes"), 1)
 
+
+    @unittest.skipUnless(sys.platform == "linux", "requires the Linux CI utilities")
+    def test_fake_e2e_parallel_builds_isolate_targets_and_wait_for_both_results(self):
+        script = ROOT / "scripts/ci/prepare-fake-e2e.sh"
+        for warm, fail in ((True, ""), (False, "build"), (True, "test")):
+            with self.subTest(warm=warm, fail=fail), tempfile.TemporaryDirectory() as temp:
+                work = Path(temp)
+                target = work / "shared target"
+                if warm:
+                    target.mkdir()
+                    (target / "seed").write_text("cached")
+                (work / "self").mkdir()
+                (work / "self/cgroup").write_text("0::/")
+                (work / "memory.current").write_text(str(14_000_000_000 + bool(fail)))
+                os.mkfifo(work / "joined")
+                cargo = work / "cargo"
+                cargo.write_text("""#!/bin/bash
+set -eu
+kind=$1
+shift
+target=$CARGO_TARGET_DIR
+case "$kind $*" in
+    "test -p agentdesk --test e2e --no-run"|"build -p agentdesk --bin agentdesk") ;;
+    *) exit 62 ;;
+esac
+if [[ $WARM == 1 ]]; then
+    [[ $(cat "$target/seed") == cached ]]
+    stat -c '%d:%i' "$target/seed" > "$kind.inode"
+fi
+mkdir -p "$target/debug/deps"
+if [[ $kind == test ]]; then
+    timeout 3 cat joined > joined-token
+    [[ $(cat joined-token) == ready ]]
+    install -m700 /dev/null "$target/debug/deps/e2e-test"
+    printf 'test' > "$target/debug/deps/e2e-test"
+    printf 'not product' > "$target/debug/agentdesk"
+else
+    timeout 3 bash -c 'printf ready > joined'
+    printf 'product' > "$target/debug/agentdesk"
+fi
+printf '%s' "$target" > "$kind.done"
+[[ $kind != "$FAIL" ]] || exit 23
+""")
+                cargo.chmod(0o700)
+                env = {**os.environ, "PATH": f"{work}:{os.environ['PATH']}", "RUNNER_TEMP": temp,
+                       "CARGO_TARGET_DIR": str(target), "WARM": str(int(warm)), "FAIL": fail,
+                       "GITHUB_STEP_SUMMARY": "", "RUNNER_MEMORY_EXPORT_MINUTES": "",
+                       "RUNNER_MEMORY_CGROUP_ROOT": temp, "RUNNER_MEMORY_PROC_ROOT": temp}
+                result = subprocess.run(["bash", str(script)], cwd=work, env=env, timeout=15,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 23 if fail else 0, result.stderr + result.stdout)
+                self.assertEqual((work / "test.done").read_text(), str(target))
+                second = Path((work / "build.done").read_text())
+                self.assertNotEqual(second, target)
+                self.assertFalse(second.exists())
+                if warm:
+                    self.assertNotEqual((work / "test.inode").read_text(), (work / "build.inode").read_text())
+                self.assertIn(f"limit_bytes=14000000000 over_limit={str(bool(fail)).lower()}", result.stdout)
+                outputs = work / "fake-e2e-bin"
+                if fail:
+                    self.assertFalse(outputs.exists())
+                else:
+                    self.assertEqual([(outputs / name).read_text() for name in ("e2e", "agentdesk")],
+                                     ["test", "product"])
+
     def test_every_heavy_build_has_bounded_step_measurements(self):
         for workflow, targets in TARGETS.items():
-            jobs = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())["jobs"]
+            jobs = workflow_seed(workflow)["jobs"]
             self.assertEqual({j for j, job in jobs.items() if any(s.get("name") in NAMES for s in job.get("steps", []))}, targets)
             for job_id in targets:
                 with self.subTest(workflow=workflow, job=job_id):
@@ -101,7 +178,7 @@ class RunnerMemoryWiring(unittest.TestCase):
 
     def test_relay_mutation_jobs_name_mid_build_copies_after_their_final_artifact(self):
         for workflow, job_id in (("ci-pr.yml", "relay_authority_mutations"), ("ci-nightly.yml", NIGHTLY_RELAY)):
-            job = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())["jobs"][job_id]
+            job = workflow_seed(workflow)["jobs"][job_id]
             with self.subTest(workflow=workflow):
                 self.assertEqual(job["env"]["RUNNER_MEMORY_EXPORT_NAME"], ARTIFACT["name"])
                 # Dense copies near the 61-63 minute loss bound how long the runner stayed alive.
@@ -113,16 +190,15 @@ class RunnerMemoryWiring(unittest.TestCase):
                 self.assertLess(names.index("Setup sccache"), names.index(NAMES[1]))
 
     def test_cleanup_condition_and_phase_label_are_required(self):
-        source = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]["rust_build"]
         for name, field, replacement in [(NAMES[2], "if", "success()"), (NAMES[1], "env", {"BASH_ENV": "/dev/null", "MEMORY_STEP": "setup"})]:
-            job = copy.deepcopy(source)
+            job = pr_build_job()
             next(s for s in job["steps"] if s.get("name") == name)[field] = replacement
             with self.subTest(mutation=name), self.assertRaises(AssertionError):
                 self.assert_job("ci-pr.yml", "rust_build", job)
 
     def test_manual_cold_build_hands_archives_an_empty_target_and_no_wrappers(self):
         # #8588: the lib-test peak counts only from a run that cannot reuse earlier compilation.
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci-main.yml").read_text())
+        workflow = workflow_seed("ci-main.yml")
         self.assertEqual(workflow[True]["workflow_dispatch"]["inputs"]["cold_build"]["default"], False)
         job = workflow["jobs"]["rust_build"]
         self.assertEqual(job["env"]["ADK_CI_COLD_BUILD"],
@@ -310,9 +386,24 @@ MAIN_EVIDENCE = ("Upload giant-file progress evidence", "Upload maintainability 
 
 
 class EvidenceUploadsAreBounded(unittest.TestCase):
+    def test_build_and_upload_checks_share_one_parse_and_isolate_cleanup_edits(self):
+        from unittest import mock
+
+        workflow_seed.cache_clear()
+        wiring = RunnerMemoryWiring()
+        with mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
+            job = pr_build_job()
+            next(step for step in job["steps"] if step.get("name") == NAMES[2])["if"] = "success()"
+            with self.assertRaises(AssertionError):
+                wiring.assert_job("ci-pr.yml", "rust_build", job)
+            self.assertIn(PR_EVIDENCE[0], self.steps("ci-pr.yml"))
+            wiring.assert_job("ci-pr.yml", "rust_build", pr_build_job())
+        self.assertEqual(parse.call_count, 1)
+
     def steps(self, workflow):
-        steps = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())["jobs"]["scripts"]["steps"]
-        return {step.get("name"): step for step in steps}
+        jobs = workflow_seed(workflow)["jobs"]
+        return {step.get("name"): step for job in ("scripts", "scripts_guards", "scripts_contracts")
+                for step in jobs[job]["steps"]}
 
     def test_required_needs_evidence_uploads_are_bounded_and_non_failing(self):
         for workflow, names, non_failing in (("ci-pr.yml", PR_EVIDENCE, True), ("ci-main.yml", MAIN_EVIDENCE, False)):

@@ -7,6 +7,7 @@ use crate::services::discord::recovery_engine::herdr_reader::{
 };
 use crate::services::discord::turn_presence::activity::tests::{BindingRoot, log_turn_source};
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
+use crate::services::session_host;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
 
 const NONCE: &str = "0123456789abcdef0123456789abcdef";
@@ -14,22 +15,23 @@ const NONCE: &str = "0123456789abcdef0123456789abcdef";
 /// The restart pass rehydration runs for Claude, on a fresh thread with no earlier pass, carrying
 /// this node's hosts, the binding log root and the rig as the channel's configured endpoint.
 async fn restart_pass(rig: &Rig, herdr: HerdrRig) -> ReconnectCounts {
-    let (id, pool) = (rig.channel.get(), rig.shared.pg_pool.clone());
+    let id = rig.channel.get();
+    let shared = rig.shared.clone();
     let root = rig.root.path().to_owned();
     let runtime = tokio::runtime::Handle::current();
     let pass = move || {
         let _runtime = runtime.enter();
         let _binding = BindingRoot::enter(&root);
-        let _hosts =
-            crate::config::session_hosts::force_for_test(Some("test-node"), &[(id, "test-node")]);
-        let at = crate::config::session_hosts::herdr_endpoint(id).unwrap();
-        let socket = at.socket_path.as_path();
-        let node = at.execution_node.as_str();
-        let _registry = herdr.registry_as_on_this_thread(node, &at.key, socket, &at.herdr_session);
-        reconnect_restarted_herdr_with_shared(
-            &crate::services::discord::make_shared_data_for_tests_with_storage(pool),
-            &ProviderKind::Claude,
+        let _hosts = crate::config::session_hosts::force_at_for_test(
+            Some("test-node"),
+            &[(id, "test-node")],
+            herdr.socket(),
+            None,
         );
+        let at = crate::config::session_hosts::herdr_endpoint(id).unwrap();
+        let node = at.execution_node.as_str();
+        let _registry = herdr.registry_as_on_this_thread(node, &at.key, &at.herdr_session);
+        reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
         reconnect_counts()
     };
     let joined = tokio::task::spawn_blocking(|| std::thread::spawn(pass).join());
@@ -43,17 +45,27 @@ async fn restarted(
     reconnect: bool,
     closed: bool,
 ) -> (ReconnectCounts, &'static str, bool) {
-    let rig = Rig::new_on(
+    let mut rig = Rig::new_on(
         crate::services::discord::make_shared_data_for_tests_with_storage,
         id,
         true,
         false,
     )
     .await;
+    Arc::get_mut(&mut rig.shared)
+        .unwrap()
+        .restart
+        .current_generation = 1;
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     let provider = ProviderKind::Claude;
     let name = provider.build_tmux_session_name(&format!("s1e-{id}"));
     let herdr = HerdrRig::start();
+    let _hosts = crate::config::session_hosts::force_at_for_test(
+        Some("test-node"),
+        &[(id, "test-node")],
+        herdr.socket(),
+        None,
+    );
     herdr.run_provider(&herdr.context(NONCE), false);
     herdr.show_panes(&[PANE]);
     let expected = herdr.expected(NONCE);
@@ -74,12 +86,8 @@ async fn restarted(
     }
     log_turn_source(&provider, id, &name, NONCE, &path);
     // The launch's host marker, which a restart leaves on disk.
-    let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
-    std::fs::write(
-        marker,
-        crate::services::session_host::HostKind::Herdr.as_str(),
-    )
-    .unwrap();
+    let marker = session_host::session_temp_path(&name, "host_kind");
+    std::fs::write(marker, session_host::HostKind::Herdr.as_str()).unwrap();
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
     assert!(
         crate::services::tui_prompt_dedupe::herdr_claim_admission(&name, true).is_err(),
@@ -89,11 +97,9 @@ async fn restarted(
         true => restart_pass(&rig, herdr).await,
         false => ReconnectCounts::default(),
     };
-    assert!(
-        rig.shared
-            .tmux_watchers
-            .channel_binding(&rig.channel)
-            .is_none()
+    assert_eq!(
+        crate::services::tui_prompt_dedupe::herdr_claim_admission(&name, true).is_ok(),
+        reconnect,
     );
     let (reason, taken) = settle_and_take(&rig, (reconnect, closed)).await;
     (counts, reason, taken)
@@ -122,4 +128,240 @@ async fn a_restarted_herdr_channel_drains_its_queue_only_after_the_restart_pass_
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+use crate::services::session_host::surface_policy::{
+    ForcedRelation, Relation, force_relation_for_test,
+};
+use crate::services::tui_o::turn_mode::TestConfirmation;
+use poise::serenity_prelude::ChannelId;
+
+async fn retired_child(id: u64, named: bool) -> (Rig, ForcedRelation, TestConfirmation) {
+    let parent = id + 1000;
+    let mut rig = Rig::new_on(
+        crate::services::discord::make_shared_data_for_tests_with_storage,
+        parent,
+        true,
+        false,
+    )
+    .await;
+    let child = ChannelId::new(id);
+    crate::services::discord::session_runtime::remember_thread_parent_for_tests(child, rig.channel);
+    rig.channel = child;
+    let relation = force_relation_for_test(id, Relation::Child { parent });
+    assert!(crate::config::session_hosts::herdr_endpoint(id).is_none());
+    let turn = TestConfirmation::new(id);
+    let name = rig.name();
+    rig.history(&name);
+    seed_row_with(&rig, &name, Case::Retired, "old", |_| {}).await;
+    let result = sqlx::query("UPDATE sessions SET status = 'disconnected' WHERE channel_id = $1")
+        .bind(id.to_string())
+        .execute(rig.shared.pg_pool.as_ref().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(result.rows_affected(), 1);
+    let host = marker_path(&name, "host_kind");
+    std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+    std::fs::write(host, "herdr").unwrap();
+    if named {
+        crate::services::discord::host_defer_gate::tests::map_channel(
+            &rig.shared,
+            child,
+            &format!("s1e-{id}"),
+        )
+        .await;
+    }
+    assert_eq!(
+        rig.shared.core.lock().await.sessions.contains_key(&child),
+        named
+    );
+    (rig, relation, turn)
+}
+
+async fn assert_retired_child_drains(id: u64, named: bool) {
+    let (rig, _relation, _turn) = retired_child(id, named).await;
+    assert_ended_child_drains(&rig, named).await;
+}
+
+async fn assert_ended_child_drains(rig: &Rig, label: impl std::fmt::Debug) {
+    let reading = reading_now(&rig.shared, &ProviderKind::Claude, rig.channel).await;
+    assert_eq!(
+        (reading.observed.activity, reading.observed.reason),
+        (Activity::Idle, "no_session")
+    );
+    assert_eq!(reading.notice_observation().hold_leaf, None);
+    assert_eq!(reading.publish_if_current(|| ()).await, Some(()));
+    assert_eq!(settle_and_take(rig, label).await, ("no_session", true));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn legacy_row_of_a_resolved_herdr_child_is_idle_once_it_ended_pg() {
+    let unresolved = (Activity::Unknown, "session_identity_unresolved");
+    let idle = (Activity::Idle, "no_session");
+    for (id, named) in [(71_340_613, true), (71_340_615, false)] {
+        let (rig, _relation, _turn) = retired_child(id, named).await;
+        ended_markers(&rig.name());
+        let host = marker_path(&rig.name(), "host_kind");
+        for (status, marker, expected) in [
+            ("turn_active", "tmux", unresolved),
+            ("idle", "herdr", unresolved),
+            ("idle", "process", unresolved),
+            ("disconnected", "tmux", idle),
+            ("aborted", "", idle),
+            ("idle", "tmux", idle),
+        ] {
+            let changed = sqlx::query(
+                "UPDATE sessions SET hosted_execution = NULL, status = $2,
+                        thread_channel_id = channel_id WHERE channel_id = $1",
+            )
+            .bind(id.to_string())
+            .bind(status)
+            .execute(rig.pool())
+            .await
+            .unwrap();
+            assert_eq!(changed.rows_affected(), 1);
+            if marker.is_empty() {
+                let _ = std::fs::remove_file(&host);
+                assert!(!host.exists());
+            } else {
+                std::fs::write(&host, marker).unwrap();
+            }
+            let observed = tick(&rig).await;
+            assert_eq!(
+                (observed.activity, observed.reason),
+                expected,
+                "named={named} status={status} marker={marker}"
+            );
+        }
+        assert_ended_child_drains(&rig, ("legacy", named)).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn idle_herdr_child_holds_on_the_next_tick_when_its_parent_becomes_unresolved_pg() {
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+
+    let id = 71_340_616;
+    let (rig, relation, _turn) = retired_child(id, true).await;
+    let worker = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
+    let initial = tokio::time::Instant::now();
+    worker.tick_at(initial).await;
+    assert_eq!(worker.state()["activity"], "idle");
+
+    drop(relation);
+    let _unresolved = force_relation_for_test(id, Relation::Unresolved);
+    worker
+        .tick_at(initial + LiveSupervisor::SUPERVISOR_TICK)
+        .await;
+    assert_eq!(worker.state()["reason"], "session_identity_unresolved");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn retired_nameless_herdr_child_recovers_its_logical_key_and_drains_pg() {
+    assert_retired_child_drains(71_340_610, false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn retired_named_herdr_child_follows_its_parent_and_drains_pg() {
+    assert_retired_child_drains(71_340_611, true).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn retired_herdr_child_holds_on_policy_owner_endpoint_or_live_witness_pg() {
+    for (id, named) in [(71_340_612, false), (71_340_614, true)] {
+        Box::pin(assert_retired_child_holds(id, named)).await;
+    }
+}
+
+async fn assert_retired_child_holds(id: u64, named: bool) {
+    use crate::services::session_backend::{
+        SessionHandle, insert_process_session, remove_process_session,
+    };
+
+    let (rig, relation, _turn) = retired_child(id, named).await;
+    let name = rig.name();
+    let provider = ProviderKind::Claude;
+    let reading = || reading_now(&rig.shared, &provider, rig.channel);
+    let check = async |label: &str| {
+        let stalled = reading().await.observed;
+        assert_eq!(
+            (stalled.activity, stalled.reason),
+            (Activity::Unknown, "session_identity_unresolved"),
+            "{label}"
+        );
+    };
+    let pool = rig.shared.pg_pool.as_ref().unwrap();
+    let key = adk_session::build_namespaced_session_key(&rig.shared.token_hash, &provider, &name);
+    let record: serde_json::Value =
+        sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE session_key = $1")
+            .bind(&key)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let write = async |value: &serde_json::Value| {
+        assert_eq!(
+            sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE session_key = $1")
+                .bind(&key)
+                .bind(value)
+                .execute(pool)
+                .await
+                .unwrap()
+                .rows_affected(),
+            1
+        );
+    };
+    for (field, value) in [
+        ("/state", "bound"),
+        ("/owner/owner_node", "other-node"),
+        ("/owner/runtime_root", "/other"),
+        ("/location/endpoint_config_key", "other-endpoint"),
+    ] {
+        let mut changed = record.clone();
+        *changed.pointer_mut(field).unwrap() = value.into();
+        if field == "/owner/runtime_root" {
+            changed["source_ref"]["runtime_root"] = value.into();
+        }
+        write(&changed).await;
+        check(field).await;
+    }
+    write(&record).await;
+    let marker = marker_path(
+        &name,
+        crate::services::tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
+    );
+    std::fs::write(&marker, "claude_tui").unwrap();
+    check("runtime_kind").await;
+    std::fs::remove_file(marker).unwrap();
+    insert_process_session(
+        &name,
+        SessionHandle::TestProcess {
+            pid: 42,
+            alive: Arc::new(true.into()),
+        },
+    );
+    check("process").await;
+    assert!(remove_process_session(&name).is_some());
+    let saved = reading().await;
+    assert_eq!(saved.observed.activity, Activity::Idle);
+    drop(relation);
+    let unresolved = force_relation_for_test(id, Relation::Unresolved);
+    assert_eq!(saved.publish_if_current(|| ()).await, None);
+    check("unresolved parent").await;
+    drop(unresolved);
+    let peer = id + 2000;
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some("test-node"), &[(peer, "test-node")]);
+    let _wrong_parent = force_relation_for_test(id, Relation::Child { parent: peer });
+    check("mismatched parent").await;
+    assert!(!settle_and_take(&rig, "mismatched parent").await.1);
+    crate::services::discord::host_defer_gate::tests::map_channel(
+        &rig.shared,
+        rig.channel,
+        &format!("s1e-{id}"),
+    )
+    .await;
+    assert_eq!(
+        reading().await.notice_observation().hold_leaf,
+        Some("herdr_owner_mismatch")
+    );
 }

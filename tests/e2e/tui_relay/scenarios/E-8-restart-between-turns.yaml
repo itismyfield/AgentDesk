@@ -3,7 +3,7 @@ title: 응답 완료 → dcserver dev restart → 새 프롬프트 → 새 응�
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-pipe, claude-tui, codex-pipe, codex-tui, claude-herdr, codex-herdr]
+cells: [claude-herdr, codex-herdr]
 isolation: required
 destructive: true
 steps:
@@ -21,10 +21,6 @@ steps:
   - assert_health:
       timeout_s: 45
       poll_interval_s: 1
-      forbid_degraded_reasons:
-        - global_active_counter_out_of_bounds
-      global_active_max: 0
-      global_finalizing_max: 0
 assertions:
   - raw_message_count_between_markers:
       min: 2

@@ -154,7 +154,13 @@ pub(super) fn spawn(drive: Arc<Drive>, claimed: HoldNoticeRequest) {
         return;
     };
     tokio::spawn(async move {
-        let content = text(claimed.stage, &claimed.cause);
+        let content = if claimed.delivered {
+            crate::domain::outbound::alert_origin::prepend_operational_alert_origin(
+                "✅ 대기 중이던 입력을 세션에 전달했습니다.",
+            )
+        } else {
+            text(claimed.stage, &claimed.cause)
+        };
         let request = match claimed.edit {
             Some(message) => Request::Patch {
                 channel: drive.channel,

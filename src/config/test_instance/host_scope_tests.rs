@@ -92,6 +92,38 @@ fn host_scope_rejects_foreign_receipt_socket_and_node() {
 
 #[cfg(unix)]
 #[test]
+fn standby_requires_the_receipted_acp_profile_and_unchanged_home_resources() {
+    let fixture = super::test_support::agy_fixture();
+    let root = &fixture.1;
+    let id = root.file_name().unwrap().to_str().unwrap();
+    let manifest = root.join("manifest.json");
+    let receipt = root.join("receipt.json");
+    let path = root.join("config/standby.yaml");
+    let home = root.join("config/agentdesk.yaml");
+    let features = json!({"preferred_node":"test-home"});
+    let mut original = read_json(&home).unwrap();
+    original["cluster"]["nodes"] = json!({});
+    original["cluster"]["enabled"] = json!(true);
+    write(&home, &original);
+    original["cluster"]["instance_id"] = json!(format!("{id}-standby"));
+    write(&path, &original);
+    assert!(load_instance_declaration(&manifest, root, &path).is_err());
+    let mut m = read_json(&manifest).unwrap();
+    let mut r = read_json(&receipt).unwrap();
+    m["profile"]["name"] = json!("agy-acp");
+    m["profile"]["features"] = features.clone();
+    r["features"] = features;
+    write(&manifest, &m);
+    write(&receipt, &r);
+    let result = load_instance_declaration(&manifest, root, &path).unwrap();
+    assert_eq!(result.node_id, format!("{id}-standby"));
+    assert_eq!(result.instance_id, id);
+    original["database"] = json!({"port":42});
+    write(&path, &original);
+    assert!(load_instance_declaration(&manifest, root, &path).is_err());
+}
+
+#[test]
 fn host_scope_rejects_linked_manifest_and_socket_ancestor() {
     use std::os::unix::fs::symlink;
     let (_temp, root) = fixture();
@@ -120,7 +152,7 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
     };
     let mut config = super::super::Config::default();
     config.cluster.instance_id = Some(id.into());
-    assert!(validate_hosts(&config, id, &host).is_ok());
+    assert!(validate_hosts(&config, id, id, &host).is_ok());
     let endpoint = super::super::session_hosts::EndpointConfig {
         mode: super::super::session_hosts::EndpointMode::UserDefault,
         execution_node: id.into(),
@@ -138,16 +170,12 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
         .herdr
         .channels
         .insert("41".into(), host.endpoint_key.clone());
-    assert!(validate_hosts(&config, id, &host).is_ok());
+    assert!(validate_hosts(&config, id, id, &host).is_ok());
     config.session_hosts.herdr.default_endpoint = Some("release".into());
-    assert!(validate_hosts(&config, id, &host).is_err());
+    assert!(validate_hosts(&config, id, id, &host).is_err());
     config.session_hosts.herdr.default_endpoint = Some(host.endpoint_key.clone());
-    assert!(validate_hosts(&config, id, &host).is_ok());
+    assert!(validate_hosts(&config, id, id, &host).is_ok());
     for variant in [
-        super::super::session_hosts::EndpointConfig {
-            mode: super::super::session_hosts::EndpointMode::LegacyDedicated,
-            ..endpoint.clone()
-        },
         super::super::session_hosts::EndpointConfig {
             execution_node: "release".into(),
             ..endpoint.clone()
@@ -174,7 +202,7 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
             .herdr
             .endpoints
             .insert(host.endpoint_key.clone(), variant);
-        assert!(validate_hosts(&config, id, &host).is_err());
+        assert!(validate_hosts(&config, id, id, &host).is_err());
     }
     config.session_hosts.herdr.endpoints.clear();
     config
@@ -182,23 +210,22 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
         .herdr
         .endpoints
         .insert("release".into(), endpoint);
-    assert!(validate_hosts(&config, id, &host).is_err());
+    assert!(validate_hosts(&config, id, id, &host).is_err());
     config.session_hosts.herdr.endpoints.clear();
     config.session_hosts.herdr.channels.clear();
     config.session_hosts.herdr.default_endpoint = None;
     config.cluster.instance_id = Some(format!("test-{id}"));
-    assert!(validate_hosts(&config, id, &host).is_err());
+    assert!(validate_hosts(&config, id, id, &host).is_err());
 }
 
 #[cfg(unix)]
 #[test]
 fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
     use crate::services::herdr_launch::{
-        HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
-        unplaced::Residue,
+        HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, unplaced::Residue,
     };
     use crate::services::session_host::{
-        HerdrEndpoint, RestoreResume, ServerWitness, SocketHerdrLaunchHost, autostart,
+        HerdrEndpoint, ServerWitness, SocketHerdrLaunchHost, autostart,
     };
     use std::os::unix::net::UnixListener;
 
@@ -253,10 +280,7 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
     let socket = scratch.path().join("foreign.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let endpoint = HerdrEndpoint::new("foreign", "release", &socket, "default")
-        .unwrap()
-        .with_herdr_home(scratch.path())
-        .unwrap();
+    let endpoint = HerdrEndpoint::new("foreign", "release", &socket, "default").unwrap();
     let host = SocketHerdrLaunchHost::new(vec![endpoint], Default::default());
     let launch = HerdrLaunchEndpoint {
         execution_node: "foreign".into(),
@@ -264,21 +288,23 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
         socket_addr: socket.display().to_string(),
         herdr_session: "default".into(),
     };
-    let witness = ServerWitness::for_test(42);
-    assert!(matches!(
-        host.restore_resume(&launch),
-        RestoreResume::Unverified(_)
-    ));
-    let request = HerdrCreateRequest {
+    let witness = crate::services::herdr_launch::policy::fixture::witness(&launch, 42);
+    assert!(host.current_witness(&launch).is_err());
+    let permit = crate::services::session_host::policy::permit::create_for_test(
+        launch.clone(),
+        witness.clone(),
+    );
+    let request = crate::services::herdr_launch::policy::UserDefaultCreateRequest {
+        placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
         endpoint: launch.clone(),
         label: "foreign-workspace".into(),
         nonce: "0123456789abcdef0123456789abcdef".into(),
         cwd: scratch.path().into(),
         command: "bash /run/launch.sh".into(),
-        restore_off_witness: witness.clone(),
+        permit,
     };
     assert_eq!(
-        host.create(&request),
+        host.create_user_default(&request),
         HerdrCreateOutcome::NotSent("test instance host declaration rejected".into())
     );
     assert_eq!(
@@ -286,6 +312,7 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
         Err("test Herdr workspace adoption is not admitted".into())
     );
     let residue = Residue {
+        child_tab: false,
         pane_id: "foreign-pane".into(),
         label: "foreign-workspace".into(),
         token: None,
@@ -296,7 +323,7 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
         witness,
     };
     assert_eq!(
-        host.dispose_residue(&launch, "foreign-nonce", &residue),
+        host.dispose_residue(&launch, "foreign-nonce", &residue, None),
         Err("test Herdr residue disposal is not admitted".into())
     );
     autostart::spawn::demand(&launch);
@@ -379,6 +406,14 @@ fn exercise_owner_receipt(instance: &'static TestInstance) {
     guard.record_created("w1", "w1:p1").unwrap();
     assert!(owned_herdr(socket).unwrap().unwrap().contains_pane("w1:p1"));
     assert!(guard.record_created("w1", "w1:p1").is_err());
+    assert!(guard.record_child("w1", "w1:p1", "w1:p1").is_err());
+    assert!(guard.record_child("w1", "foreign", "w1:p2").is_err());
+    assert!(guard.record_child("w2", "w1:p1", "w1:p2").is_err());
+    guard.record_child("w1", "w1:p1", "w1:p2").unwrap();
+    let receipt = owned_herdr(socket).unwrap().unwrap();
+    assert!(receipt.contains_pane("w1:p2") && receipt.contains_pane("w1:p1"));
+    assert!(guard.record_child("w1", "w1:p1", "w1:p2").is_err());
+    assert!(guard.record_created("w2", "w1:p2").is_err());
     value["binary_sha256"] = json!("b".repeat(64));
     publish(&value);
     assert!(guard.record_created("w2", "w2:p1").is_err());

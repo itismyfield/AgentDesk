@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/engine/ops/timeouts_ops/host_repair.rs -->
 # raw 세션 키 입력 경계 모델 — #8119 S3
 
 `SessionNaming.tla`의 등록 transaction projection 위에 **등록이 끝난 row로 들어오는 세션 키 입력**을 얹은 유한 모델이다. 기존 `Init`의 record에 필드만 더했고 기존 행동·`Next`·cfg 12개는 그대로다. 기존 수명 모델 전체와 합성 탐색한 결과가 아니다.
@@ -8,7 +9,7 @@
 
 | 모델 값 | 코드 진입점 |
 |---|---|
-| `src` person·http | `services/dispatched_sessions/force_kill.rs` `prepare`, `tmux_cleanup.rs` `kill_tmux_session_impl`, `services/session_resume.rs` `dispatch_resume_previous`, `server/routes/dispatched_sessions.rs` `reconcile_stale_turn` |
+| `src` person·http | `services/dispatched_sessions/termination.rs` `prepare`, `services/dispatched_sessions/idle_candidates.rs` `kill_tmux_session_impl`, `services/session_resume.rs` `dispatch_resume_previous`, `server/routes/dispatched_sessions.rs` `reconcile_stale_turn` |
 | `src` routine·policy | `engine/ops/timeouts_ops/host_repair.rs` `resolve_policy_target_pg` (`session.kill`·`observeSessionHost`·`repairStaleSession`) |
 | `src` queue | `services/queue.rs` 취소: row primary만 읽으므로 `key = "primary"`만 가능 |
 | `key` primary·alias | 현재 primary, 승격이 보존한 old alias |
@@ -48,7 +49,7 @@ mutant 행의 수치는 깨진 규칙을 모두 지운 마지막 실행의 것�
 
 ### 기존 cfg 수정 전/후
 
-`SessionNaming.tla`·`TmuxSession.tla`·`HerdrSession.tla`를 바꿨으므로 기존 naming cfg 12개를 `origin/main` 모델과 수정 뒤 모델로 각각 돌렸다. exit·generated·distinct·depth·첫 위반 규칙이 모두 같다.
+당시 세션 이름 모델과 두 호스트 모델을 바꿨으므로 기존 naming cfg 12개를 `origin/main` 모델과 수정 뒤 모델로 각각 돌렸다. exit·generated·distinct·depth·첫 위반 규칙이 모두 같다.
 
 | cfg | 수정 전 | 수정 후 |
 |---|---|---|

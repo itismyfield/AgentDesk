@@ -8,18 +8,21 @@ TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/deploy-smoke-order.XXXXXX")"
 trap 'rm -r "$TMP_ROOT"' EXIT
 
 extract_function() {
-    awk -v start="$1() {" '$0 == start {copy=1} copy {print} copy && /^}$/ {exit}' "$DEPLOY_SH"
+    awk -v start="$1() {" '$0 == start {copy=1} copy {print} copy && /^}$/ {exit}' \
+        "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_schema_order.sh"
 }
 
-for fn in _deploy_to_all_peers _finish_cluster_stage _post_deploy_smoke_note _run_post_deploy_functional_smoke; do
+for fn in _deploy_to_all_peers _finish_cluster_stage; do
     body="$(extract_function "$fn")"
     test -n "$body"
     eval "$body"
 done
+SCRIPT_DIR="$ROOT/scripts"
+smoke_source=$(grep -Fx '. "$SCRIPT_DIR/e2e/post_deploy_smoke.sh"' "$DEPLOY_SH")
+eval "$smoke_source"
 awk '
-    /^_report_post_deploy_smoke_failure\(\) \{$/ {report=1}
+    /^\. "\$SCRIPT_DIR\/lib\/deploy_smoke_order\.sh"$/ {tail=1}
     tail {print}
-    report && /^}$/ {tail=1}
 ' "$DEPLOY_SH" > "$TMP_ROOT/tail.sh"
 test -s "$TMP_ROOT/tail.sh"
 
@@ -52,7 +55,6 @@ _post_deploy_smoke_check_turn_scenarios() {
 }
 _report_post_deploy_smoke_failure() { emit report; return 1; }
 _write_release_source_manifest() { emit manifest; }
-_sync_deployed_release_guides() { :; }
 launchctl() { emit watchdog; return 1; }
 bash() { test "$1" = "$SCRIPT_DIR/e2e/continuous/after_deploy.sh" && emit companion; }
 
@@ -73,12 +75,12 @@ run_case() (
     export PEERS=$'one\ntwo' FAILED_PEER="" TURN_RC=0
     for setting in "$@"; do export "${setting?}"; done
     export -f emit _resolve_deploy_peers _wait_for_peer_deploy_verdict _deploy_to_one_peer \
-        _deploy_to_all_peers _finish_cluster_stage _post_deploy_smoke_note _run_post_deploy_functional_smoke \
+        _deploy_to_all_peers _finish_cluster_stage _post_deploy_smoke_note _run_post_deploy_functional_smoke _run_post_deploy_smoke_stage \
         _post_deploy_smoke_wedge_reset _post_deploy_smoke_wait_for_startup_recovery _post_deploy_smoke_probe_apis \
         _post_deploy_smoke_check_wedges _post_deploy_smoke_check_fail_closed_warn_rate \
         _post_deploy_smoke_check_relay_round_trip _post_deploy_smoke_check_durable_record \
         _post_deploy_smoke_check_turn_scenarios _report_post_deploy_smoke_failure \
-        _write_release_source_manifest _sync_deployed_release_guides launchctl bash
+        _write_release_source_manifest launchctl bash
     command bash -euo pipefail -c '
         tail_source="$1"
         shift

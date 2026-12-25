@@ -1,6 +1,5 @@
 use super::*;
 
-use crate::domain::tool_text::ALL_TOOLS;
 use crate::domain::tool_text::redact_sensitive_for_placeholder;
 
 /// Claude Code built-in slash commands
@@ -101,22 +100,6 @@ pub fn extract_skill_description(content: &str) -> String {
     "Custom skill".to_string()
 }
 
-/// Truncate a string to max_len bytes at a safe UTF-8 and line boundary
-/// Make a string safe to embed inside a Discord triple-backtick code fence.
-///
-/// If the input contains a literal "```" sequence, it would prematurely close
-/// the surrounding fence and let the rest leak out as Markdown. Insert a
-/// zero-width space (U+200B) between the second and third backtick so the
-/// rendered output stays inside the fence; the user sees the same backticks
-/// visually but Discord no longer treats it as a fence terminator.
-pub fn escape_for_code_fence(s: &str) -> String {
-    if s.contains("```") {
-        s.replace("```", "``\u{200B}`")
-    } else {
-        s.to_string()
-    }
-}
-
 pub fn truncate_str(s: &str, max_len: usize) -> String {
     if s.len() <= max_len {
         return s.to_string();
@@ -137,30 +120,6 @@ pub fn truncate_chars(value: &str, max_chars: usize) -> String {
     }
     let keep = max_chars.saturating_sub(3);
     format!("{}...", value.chars().take(keep).collect::<String>())
-}
-
-/// Normalize consecutive empty lines to maximum of one
-pub fn normalize_empty_lines(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let mut prev_was_empty = false;
-
-    for line in s.lines() {
-        let is_empty = line.is_empty();
-        if is_empty {
-            if !prev_was_empty {
-                result.push('\n');
-            }
-            prev_was_empty = true;
-        } else {
-            if !result.is_empty() {
-                result.push('\n');
-            }
-            result.push_str(line);
-            prev_was_empty = false;
-        }
-    }
-
-    result
 }
 
 /// Shorten a file path for display: replace home dir with ~ and show only last 2 components
@@ -430,187 +389,6 @@ pub fn format_tool_input(name: &str, input: &str) -> String {
         }
     };
     redact_sensitive_for_placeholder(&summary)
-}
-
-/// Convert markdown tables to Discord-friendly list format.
-/// Each data row becomes a bullet with "Header: Value" pairs.
-pub(super) fn convert_markdown_tables(input: &str) -> String {
-    let raw_lines: Vec<&str> = input.lines().collect();
-    let mut out: Vec<String> = Vec::new();
-    let mut i = 0;
-    let mut in_code = false;
-
-    while i < raw_lines.len() {
-        let line = raw_lines[i];
-        if line.trim_start().starts_with("```") {
-            in_code = !in_code;
-            out.push(line.to_string());
-            i += 1;
-            continue;
-        }
-        if in_code {
-            out.push(line.to_string());
-            i += 1;
-            continue;
-        }
-
-        // Detect table: header row + separator row
-        if line.contains('|') && i + 1 < raw_lines.len() && is_table_separator(raw_lines[i + 1]) {
-            let headers = parse_table_cells(line);
-            if headers.len() >= 2 {
-                i += 2; // skip header + separator
-                while i < raw_lines.len() && raw_lines[i].contains('|') {
-                    let cells = parse_table_cells(raw_lines[i]);
-                    let pairs: Vec<String> = headers
-                        .iter()
-                        .zip(cells.iter())
-                        .filter(|(h, v)| !h.is_empty() || !v.is_empty())
-                        .map(|(h, v)| format!("**{}**: {}", h, v))
-                        .collect();
-                    if !pairs.is_empty() {
-                        out.push(format!("- {}", pairs.join(", ")));
-                    }
-                    i += 1;
-                }
-                continue;
-            }
-        }
-
-        out.push(line.to_string());
-        i += 1;
-    }
-    out.join("\n")
-}
-
-fn is_table_separator(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed.contains('|')
-        && trimmed
-            .chars()
-            .all(|c| c == '|' || c == '-' || c == ':' || c == ' ')
-}
-
-fn parse_table_cells(line: &str) -> Vec<String> {
-    let trimmed = line.trim().trim_matches('|');
-    trimmed
-        .split('|')
-        .map(|cell| cell.trim().to_string())
-        .collect()
-}
-
-/// Build tool-name regex alternation from ALL_TOOLS plus extra names
-/// that appear in logs but aren't in the interactive tool list.
-fn tool_name_pattern() -> String {
-    let mut names: Vec<&str> = ALL_TOOLS.iter().map(|(name, _, _)| *name).collect();
-    for extra in &["Agent", "LSP"] {
-        if !names.contains(extra) {
-            names.push(extra);
-        }
-    }
-    names.join("|")
-}
-
-/// Filter Codex CLI tool-call log lines from response text.
-/// Replaces `[Bash] command...` -> `⚙️ Bash`, etc.
-/// Only lines matching known tool names are replaced; all other text is
-/// preserved verbatim. Lines inside code blocks (``` ... ```) are NOT filtered.
-pub fn filter_codex_tool_logs(s: &str) -> String {
-    use regex::Regex;
-    use std::sync::LazyLock;
-
-    static TOOL_RE: LazyLock<Regex> = LazyLock::new(|| {
-        let names = tool_name_pattern();
-        Regex::new(&format!(r"^\s*\[({names})\](\s.*)?$")).unwrap()
-    });
-
-    let mut result = Vec::new();
-    let mut in_code_block = false;
-
-    for line in s.lines() {
-        if line.trim_start().starts_with("```") {
-            in_code_block = !in_code_block;
-            result.push(line.to_string());
-            continue;
-        }
-        if in_code_block {
-            result.push(line.to_string());
-            continue;
-        }
-
-        if let Some(caps) = TOOL_RE.captures(line) {
-            let tool_name = &caps[1];
-            result.push(format!("⚙\u{fe0f} {tool_name}"));
-        } else {
-            result.push(line.to_string());
-        }
-    }
-
-    result.join("\n")
-}
-
-/// Remove Codex CLI tool-call marker lines from response text.
-///
-/// Status panel v2 surfaces tool progress separately, so final/streaming body
-/// content should not keep `[Bash] ...` style marker lines. Lines inside code
-/// fences are preserved.
-pub fn strip_codex_tool_log_lines(s: &str) -> String {
-    use regex::Regex;
-    use std::sync::LazyLock;
-
-    static TOOL_RE: LazyLock<Regex> = LazyLock::new(|| {
-        let names = tool_name_pattern();
-        Regex::new(&format!(r"^\s*\[({names})\](\s.*)?$")).unwrap()
-    });
-
-    let mut result = Vec::new();
-    let mut in_code_block = false;
-
-    for line in s.lines() {
-        if line.trim_start().starts_with("```") {
-            in_code_block = !in_code_block;
-            result.push(line.to_string());
-            continue;
-        }
-        if in_code_block || !TOOL_RE.is_match(line) {
-            result.push(line.to_string());
-        }
-    }
-
-    result.join("\n")
-}
-
-/// Apply Codex tool-log filter (if provider is Codex) then format for Discord.
-pub fn format_for_discord_with_provider(
-    s: &str,
-    provider: &crate::services::provider::ProviderKind,
-) -> String {
-    let sanitized = super::super::response_sanitizer::sanitize_provider_response(s, provider);
-    let filtered;
-    let input = if matches!(provider, crate::services::provider::ProviderKind::Codex) {
-        filtered = filter_codex_tool_logs(&sanitized);
-        &filtered
-    } else {
-        &sanitized
-    };
-    let cleaned = super::strip_placeholder_lines(input);
-    format_for_discord(&cleaned)
-}
-
-/// Format provider output when the separate status panel is active.
-pub fn format_for_discord_with_status_panel(
-    s: &str,
-    provider: &crate::services::provider::ProviderKind,
-) -> String {
-    let sanitized = super::super::response_sanitizer::sanitize_provider_response(s, provider);
-    let filtered;
-    let input = if matches!(provider, crate::services::provider::ProviderKind::Codex) {
-        filtered = strip_codex_tool_log_lines(&sanitized);
-        &filtered
-    } else {
-        &sanitized
-    };
-    let cleaned = super::strip_placeholder_lines(input);
-    format_for_discord(&cleaned)
 }
 
 #[cfg(test)]

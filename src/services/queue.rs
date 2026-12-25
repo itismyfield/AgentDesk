@@ -3,20 +3,23 @@ use std::sync::Arc;
 
 use axum::{Json, http::HeaderMap};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, QueryBuilder};
+use sqlx::PgPool;
 
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
+use crate::services::agents::delegation::StopFence;
 use crate::services::discord::health::health_port::{QueueCancelPort, TurnStopPort};
 use crate::services::provider::ProviderKind;
+#[cfg(unix)]
+use crate::services::session_forwarding::acp_cancel::LiveMailboxCancel;
 use crate::services::turn_lifecycle::{
     ForceKillRow, TurnLifecycleTarget, force_kill_turn_without_cancel_event,
     stop_turn_preserving_queue_without_cancel_event,
 };
+use crate::services::turn_orchestrator::fenced_execution;
 use poise::serenity_prelude::ChannelId;
 
 pub mod cancel_effects;
-mod herdr_stop;
 #[cfg(unix)]
 mod http_force;
 
@@ -47,6 +50,68 @@ pub(crate) trait CancelRegistry: TurnStopPort + QueueCancelPort {}
 #[cfg(not(unix))]
 impl<T: TurnStopPort + QueueCancelPort> CancelRegistry for T {}
 
+#[cfg(unix)]
+pub async fn cancel_recorded_acp_mailbox(
+    channel: std::num::NonZeroU64,
+    turn_nonce: uuid::Uuid,
+    allow_current_token: bool,
+) -> LiveMailboxCancel {
+    cancel_fenced_acp_mailbox(channel, turn_nonce, allow_current_token, None).await
+}
+
+#[cfg(unix)]
+async fn cancel_fenced_acp_mailbox(
+    channel: std::num::NonZeroU64,
+    turn_nonce: uuid::Uuid,
+    allow_current_token: bool,
+    fenced: Option<poise::serenity_prelude::MessageId>,
+) -> LiveMailboxCancel {
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+
+    let channel = ChannelId::from(channel);
+    let Some(mailbox) = ChannelMailboxRegistry::global_handle(channel) else {
+        return match fenced {
+            None => LiveMailboxCancel::NoActiveTurn,
+            Some(_) => LiveMailboxCancel::Changed,
+        };
+    };
+    let Ok(snapshot) = mailbox.try_snapshot().await else {
+        return LiveMailboxCancel::Changed;
+    };
+    if fenced.is_some() && snapshot.active_user_message_id != fenced {
+        return LiveMailboxCancel::Changed;
+    }
+    if !ChannelMailboxRegistry::global_handle(channel)
+        .is_some_and(|current| current.same_actor(&mailbox))
+    {
+        return LiveMailboxCancel::Changed;
+    }
+    if let Some(token) = snapshot.cancel_token {
+        let same_turn = |value: Option<&str>| {
+            value.and_then(|value| uuid::Uuid::parse_str(value).ok()) == Some(turn_nonce)
+        };
+        if !allow_current_token
+            || !same_turn(token.turn_nonce())
+            || !same_turn(snapshot.active_turn_nonce.as_deref())
+            || snapshot.active_user_message_id.is_none()
+        {
+            return LiveMailboxCancel::Changed;
+        }
+        let result = mailbox
+            .cancel_active_turn_if_current_with_reason(token, "user_cancel_recorded_acp".into())
+            .await;
+        return if result.token.is_some() {
+            LiveMailboxCancel::Cancelled
+        } else {
+            LiveMailboxCancel::Changed
+        };
+    }
+    if snapshot.active_turn_nonce.is_some() || snapshot.active_user_message_id.is_some() {
+        return LiveMailboxCancel::Changed;
+    }
+    LiveMailboxCancel::NoActiveTurn
+}
+
 #[derive(Clone)]
 pub struct QueueService {
     pg_pool: Option<PgPool>,
@@ -58,295 +123,9 @@ struct CancelTurnChannelTarget {
     requested_provider: Option<String>,
 }
 
-#[derive(Debug)]
-struct CancelDispatchTurnInfo {
-    session_key: String,
-    provider_name: Option<String>,
-    agent_id: Option<String>,
-    channel_id: Option<String>,
-}
-
 impl QueueService {
     pub fn new(pg_pool: Option<PgPool>) -> Self {
         Self { pg_pool }
-    }
-
-    pub async fn cancel_dispatch<R: CancelRegistry>(
-        &self,
-        health_registry: Option<&Arc<R>>,
-        dispatch_id: &str,
-    ) -> ServiceResult<Value> {
-        let Some(pool) = self.pg_pool.as_ref() else {
-            return Err(ServiceError::internal(
-                "postgres pool unavailable for queue.cancel_dispatch",
-            )
-            .with_code(ErrorCode::Database)
-            .with_operation("cancel_dispatch.no_pool")
-            .with_context("dispatch_id", dispatch_id));
-        };
-        self.cancel_dispatch_pg(pool, health_registry, dispatch_id)
-            .await
-    }
-
-    async fn cancel_dispatch_pg<R: CancelRegistry>(
-        &self,
-        pool: &PgPool,
-        health_registry: Option<&Arc<R>>,
-        dispatch_id: &str,
-    ) -> ServiceResult<Value> {
-        let current_status =
-            sqlx::query_scalar::<_, String>("SELECT status FROM task_dispatches WHERE id = $1")
-                .bind(dispatch_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|error| {
-                    ServiceError::internal(format!("load postgres dispatch status: {error}"))
-                        .with_code(ErrorCode::Database)
-                        .with_operation("cancel_dispatch.query_status_pg")
-                        .with_context("dispatch_id", dispatch_id)
-                })?;
-
-        match current_status.as_deref() {
-            None => Err(ServiceError::not_found("dispatch not found")
-                .with_code(ErrorCode::Dispatch)
-                .with_context("dispatch_id", dispatch_id)),
-            Some("completed") | Some("cancelled") | Some("failed") => {
-                Err(ServiceError::conflict(format!(
-                    "dispatch already in terminal state: {}",
-                    current_status.unwrap_or_default()
-                ))
-                .with_code(ErrorCode::Dispatch)
-                .with_context("dispatch_id", dispatch_id))
-            }
-            Some(_) => {
-                let active_turn = self
-                    .load_cancel_dispatch_turn_session(pool, dispatch_id)
-                    .await?;
-                {
-                    let mut turn_cancelled = false;
-                    let mut turn_session_key = None;
-                    let mut turn_tmux_name = None;
-                    let mut turn_channel_id = None;
-                    let mut turn_agent_id = None;
-                    let mut turn_status = None;
-                    let mut turn_completed_at = None;
-                    let mut turn_lifecycle_path = None;
-                    let mut turn_tmux_killed = None;
-                    let mut turn_queue_preserved = None;
-                    let mut turn_inflight_cleared = None;
-                    let mut turn_queued_remaining = None;
-                    // #1672 P2: capture the lifecycle target so we can kick a
-                    // post-cancel queue drain after the dispatch row is
-                    // updated — same semantics the `/turns/{id}/cancel`
-                    // surface already provides.
-                    let mut drain_target: Option<TurnLifecycleTarget> = None;
-
-                    if let Some(active_turn) = active_turn.as_ref() {
-                        let provider_kind = active_turn
-                            .provider_name
-                            .as_deref()
-                            .and_then(ProviderKind::from_str);
-                        let parsed_channel_id = active_turn
-                            .channel_id
-                            .as_deref()
-                            .and_then(|channel_id| channel_id.parse::<u64>().ok())
-                            .map(ChannelId::new);
-                        let tmux_name = tmux_name_from_session_key(&active_turn.session_key)
-                            .unwrap_or_else(|| active_turn.session_key.clone());
-                        let target = TurnLifecycleTarget {
-                            provider: provider_kind,
-                            channel_id: parsed_channel_id,
-                            tmux_name: tmux_name.clone(),
-                        };
-                        let lifecycle = stop_turn_preserving_queue_without_cancel_event(
-                            health_registry.map(Arc::as_ref),
-                            &target,
-                            "queue-api cancel_dispatch (preserve)",
-                        )
-                        .await;
-                        // A kept turn changed nothing: the dispatch and its session stay as they are.
-                        if lifecycle.host_guard_kept() {
-                            return Err(ServiceError::conflict(lifecycle.refusal_reason())
-                                .with_code(ErrorCode::Dispatch)
-                                .with_context("dispatch_id", dispatch_id));
-                        }
-                        let finalizer =
-                        crate::services::turn_cancel_finalizer::finalize_turn_cancel(
-                            crate::services::turn_cancel_finalizer::FinalizeTurnCancelRequest::from_lifecycle_result(
-                                crate::services::turn_cancel_finalizer::TurnCancelCorrelation {
-                                    provider: target.provider.clone(),
-                                    channel_id: target.channel_id,
-                                    dispatch_id: Some(dispatch_id.to_string()),
-                                    session_key: Some(active_turn.session_key.clone()),
-                                    turn_id: None,
-                                },
-                                "queue-api cancel_dispatch (preserve)",
-                                crate::services::turn_lifecycle::cleanup_policy_observability_surface(
-                                    crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSessionAndInflight {
-                                        restart_mode: crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff,
-                                    },
-                                ),
-                                &lifecycle,
-                            ),
-                        );
-
-                        if let Err(error) = sqlx::query(
-                            "UPDATE sessions
-                         SET status = 'disconnected',
-                             active_dispatch_id = NULL,
-                             claude_session_id = NULL
-                         WHERE session_key = $1",
-                        )
-                        .bind(&active_turn.session_key)
-                        .execute(pool)
-                        .await
-                        {
-                            tracing::warn!(
-                                session_key = active_turn.session_key,
-                                "failed to mark postgres session disconnected during cancel_dispatch: {error}"
-                            );
-                        }
-
-                        turn_cancelled = true;
-                        turn_session_key = Some(active_turn.session_key.clone());
-                        turn_tmux_name = Some(tmux_name);
-                        turn_channel_id = active_turn.channel_id.clone();
-                        turn_agent_id = active_turn.agent_id.clone();
-                        turn_status = Some(finalizer.status);
-                        turn_completed_at = Some(finalizer.completed_at.to_rfc3339());
-                        turn_lifecycle_path = Some(lifecycle.lifecycle_path);
-                        turn_tmux_killed = Some(lifecycle.tmux_killed);
-                        turn_queue_preserved = lifecycle.queue_preserved;
-                        turn_inflight_cleared = Some(lifecycle.inflight_cleared);
-                        turn_queued_remaining = lifecycle.queue_depth_if_observed();
-                        drain_target = Some(target);
-                    }
-
-                    crate::dispatch::cancel_dispatch_and_reset_auto_queue_on_pg(
-                        pool,
-                        dispatch_id,
-                        None,
-                    )
-                    .await
-                    .map_err(|error| {
-                        ServiceError::internal(format!("cancel postgres dispatch: {error}"))
-                            .with_code(ErrorCode::Database)
-                            .with_operation("cancel_dispatch.cancel_pg")
-                            .with_context("dispatch_id", dispatch_id)
-                    })?;
-
-                    sqlx::query("DELETE FROM kv_meta WHERE key = $1")
-                        .bind(format!("dispatch_notified:{dispatch_id}"))
-                        .execute(pool)
-                        .await
-                        .map_err(|error| {
-                            ServiceError::internal(format!(
-                                "clear postgres dispatch notify guard: {error}"
-                            ))
-                            .with_code(ErrorCode::Database)
-                            .with_operation("cancel_dispatch.clear_guard_pg")
-                            .with_context("dispatch_id", dispatch_id)
-                        })?;
-
-                    // A refused drain invalidates an earlier depth observation too.
-                    if let Some(target) = drain_target.as_ref() {
-                        turn_queued_remaining = schedule_post_cancel_queue_drain(
-                            health_registry,
-                            target,
-                            "queue_api_cancel_dispatch",
-                        )
-                        .await;
-                    }
-
-                    tracing::info!("[queue-api] Cancelled dispatch {dispatch_id}");
-                    Ok(json!({
-                        "ok": true,
-                        "dispatch_id": dispatch_id,
-                        "active_turn_cancelled": turn_cancelled,
-                        "turn_session_key": turn_session_key,
-                        "turn_tmux_session": turn_tmux_name,
-                        "turn_channel_id": turn_channel_id,
-                        "turn_agent_id": turn_agent_id,
-                        "turn_status": turn_status,
-                        "turn_completed_at": turn_completed_at,
-                        "turn_lifecycle_path": turn_lifecycle_path,
-                        "turn_tmux_killed": turn_tmux_killed,
-                        "turn_queue_preserved": turn_queue_preserved,
-                        "turn_inflight_cleared": turn_inflight_cleared,
-                        "turn_queued_remaining": turn_queued_remaining,
-                    }))
-                }
-            }
-        }
-    }
-
-    pub async fn cancel_all_dispatches(
-        &self,
-        kanban_card_id: Option<&str>,
-        agent_id: Option<&str>,
-    ) -> ServiceResult<Value> {
-        let Some(pool) = self.pg_pool.as_ref() else {
-            return Err(ServiceError::internal(
-                "postgres pool unavailable for queue.cancel_all_dispatches",
-            )
-            .with_code(ErrorCode::Database)
-            .with_operation("cancel_all_dispatches.no_pool"));
-        };
-        self.cancel_all_dispatches_pg(pool, kanban_card_id, agent_id)
-            .await
-    }
-
-    async fn cancel_all_dispatches_pg(
-        &self,
-        pool: &PgPool,
-        kanban_card_id: Option<&str>,
-        agent_id: Option<&str>,
-    ) -> ServiceResult<Value> {
-        let mut query = QueryBuilder::<Postgres>::new(
-            "SELECT id FROM task_dispatches WHERE status IN ('pending', 'dispatched')",
-        );
-
-        if let Some(card_id) = kanban_card_id {
-            query.push(" AND kanban_card_id = ");
-            query.push_bind(card_id);
-        }
-        if let Some(agent_id) = agent_id {
-            query.push(" AND to_agent_id = ");
-            query.push_bind(agent_id);
-        }
-
-        let dispatch_ids = query
-            .build_query_scalar::<String>()
-            .fetch_all(pool)
-            .await
-            .map_err(|error| {
-                ServiceError::internal(format!("query postgres cancel-all dispatches: {error}"))
-                    .with_code(ErrorCode::Database)
-                    .with_operation("cancel_all_dispatches.query_pg")
-            })?;
-
-        let mut count = 0usize;
-        for dispatch_id in &dispatch_ids {
-            count += crate::dispatch::cancel_dispatch_and_reset_auto_queue_on_pg(
-                pool,
-                dispatch_id,
-                None,
-            )
-            .await
-            .map_err(|error| {
-                ServiceError::internal(format!("cancel postgres dispatch {dispatch_id}: {error}"))
-                    .with_code(ErrorCode::Database)
-                    .with_operation("cancel_all_dispatches.cancel_pg")
-                    .with_context("dispatch_id", dispatch_id)
-            })?;
-        }
-
-        tracing::info!(
-            "[queue-api] Cancelled {count} dispatches (card={:?}, agent={:?})",
-            kanban_card_id,
-            agent_id
-        );
-        Ok(json!({"ok": true, "cancelled": count}))
     }
 
     /// Cancels `channel_id`'s turn: `force` hard-kills it or, with terminate on, retires its Herdr
@@ -358,14 +137,31 @@ impl QueueService {
         force: bool,
         headers: &HeaderMap,
         forward_context: &crate::services::session_forwarding::ForwardCallerContext,
+        fence: Option<&StopFence>,
     ) -> ServiceResult<Value> {
         {
+            let fenced = fenced_execution();
+            let unverified = fence.is_some() && fenced.is_none();
+            let mut command = json!({"force": force});
+            if let (Some(fence), Some(command)) = (fence, command.as_object_mut())
+                && let Ok(Value::Object(fields)) = serde_json::to_value(fence)
+            {
+                command.extend(fields);
+            } else if let Some(message) = fenced {
+                command["expected_message_id"] = json!(message.get().to_string());
+            }
             #[cfg(unix)]
             if let Some(answer) = crate::services::session_forwarding::acp_cancel::cancel(
                 forward_context,
                 headers,
                 channel_id,
-                force,
+                &command,
+                move |channel, nonce, allow| async move {
+                    if unverified {
+                        return LiveMailboxCancel::Changed;
+                    }
+                    cancel_fenced_acp_mailbox(channel, nonce, allow, fenced).await
+                },
             )
             .await?
             {
@@ -376,11 +172,17 @@ impl QueueService {
                     forward_context,
                     headers,
                     channel_id,
-                    force,
+                    &command,
                 )
                 .await?
             {
                 return Ok(response);
+            }
+            let conflict = |reason: &str| {
+                ServiceError::conflict(reason).with_context("channel_id", channel_id)
+            };
+            if unverified {
+                return Err(conflict("delegation_execution_unconfirmed"));
             }
 
             let pool = self.pg_pool.as_ref().ok_or_else(|| {
@@ -406,20 +208,18 @@ impl QueueService {
                     forward_context.cluster_instance_id.as_deref(),
                 )
             {
-                return Err(ServiceError::conflict(
-                    "forwarded cancel owner changed before local mutation",
-                )
-                .with_context("channel_id", channel_id)
-                .with_context("forward_fence", body));
+                return Err(
+                    conflict("forwarded cancel owner changed before local mutation")
+                        .with_context("forward_fence", body),
+                );
             }
 
             let channel_target = self.resolve_cancel_turn_channel_target(channel_id).await?;
 
-            let (session_key, dispatch_id, provider_name, agent_id, requested_provider, match_rank) =
+            let (session_key, provider_name, agent_id, requested_provider, match_rank) =
                 if let Some(session_info) = session_info {
                     (
                         Some(session_info.session_key),
-                        session_info.dispatch_id,
                         session_info.provider_name,
                         session_info.agent_id,
                         session_info.requested_provider,
@@ -427,7 +227,6 @@ impl QueueService {
                     )
                 } else if let Some(channel_target) = channel_target {
                     (
-                        None,
                         None,
                         channel_target.requested_provider.clone(),
                         Some(channel_target.agent_id),
@@ -453,7 +252,7 @@ impl QueueService {
 
             let provider_kind = provider_name.as_deref().and_then(ProviderKind::from_str);
             let parsed_channel_id = channel_id.parse::<u64>().ok().map(ChannelId::new);
-            if session_key.is_none()
+            if (session_key.is_none() || fenced.is_some())
                 && (provider_kind.is_none()
                     || parsed_channel_id.is_none()
                     || health_registry.is_none())
@@ -495,7 +294,7 @@ impl QueueService {
                 }
             }
             let herdr =
-                herdr_stop::live_turn(force, health_registry, &target, session_key.as_deref());
+                herdr_live_turn_stop(force, health_registry, &target, session_key.as_deref());
             if let Some(stopped) = herdr.await {
                 return Ok(stopped);
             }
@@ -537,7 +336,6 @@ impl QueueService {
                 crate::services::turn_cancel_finalizer::TurnCancelCorrelation {
                     provider: target.provider.clone(),
                     channel_id: target.channel_id,
-                    dispatch_id: dispatch_id.clone(),
                     session_key: session_key.clone(),
                     turn_id: None,
                 },
@@ -551,36 +349,17 @@ impl QueueService {
                         termination_reason_code: Some("queue_api_cancel_turn"),
                     }
                 } else {
-                    crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSessionAndInflight {
-                        restart_mode: crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff,
-                    }
+                    crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSessionForQueue
                 }),
                 &lifecycle,
             ),
         );
-
-            if let Some(dispatch_id) = dispatch_id.as_ref() {
-                if let Some(pool) = self.pg_pool.as_ref()
-                    && let Err(error) = crate::dispatch::cancel_dispatch_and_reset_auto_queue_on_pg(
-                        pool,
-                        dispatch_id,
-                        None,
-                    )
-                    .await
-                {
-                    tracing::warn!(
-                        dispatch_id,
-                        "failed to cancel postgres dispatch while cancelling turn: {error}"
-                    );
-                }
-            }
 
             if let Some(session_key) = session_key.as_deref() {
                 if let Some(pool) = self.pg_pool.as_ref()
                     && let Err(error) = sqlx::query(
                         "UPDATE sessions
                      SET status = 'disconnected',
-                         active_dispatch_id = NULL,
                          claude_session_id = NULL
                      WHERE session_key = $1",
                     )
@@ -597,12 +376,6 @@ impl QueueService {
 
             let exact_channel_match = match_rank.is_none_or(|rank| rank <= 2);
 
-            // #1672: prefer the *observed* tmux session name over the
-            // session-key-derived one. The latter is empty whenever the
-            // session row is missing (cancel-via-watcher fallback) but the
-            // runtime still knows the tmux name from the watcher binding /
-            // inflight state — those are exactly the incidents where the
-            // operator most needs to see the real session name.
             let reported_tmux_session = lifecycle
                 .tmux_session_observed
                 .clone()
@@ -652,12 +425,11 @@ impl QueueService {
             let queue_purge_refused_reason = queue_purge.and_then(|c| c.refused_reason);
 
             tracing::info!(
-                "[queue-api] Cancelled turn: channel={}, session={:?}, tmux={}, killed={}, dispatch={:?}, lifecycle={}, agent={:?}, requested_provider={:?}, exact_match={}, queue_preserved={:?}, queued_before={:?}, queued_after={:?}, queue_disk_before={:?}, queue_disk_after={:?}, queue_purged={:?}, mailbox_foreground_free={:?}, queue_dropped_message_ids={:?}",
+                "[queue-api] Cancelled turn: channel={}, session={:?}, tmux={}, killed={}, lifecycle={}, agent={:?}, requested_provider={:?}, exact_match={}, queue_preserved={:?}, queued_before={:?}, queued_after={:?}, queue_disk_before={:?}, queue_disk_after={:?}, queue_purged={:?}, mailbox_foreground_free={:?}, queue_dropped_message_ids={:?}",
                 channel_id,
                 session_key,
                 reported_tmux_session,
                 lifecycle.tmux_killed,
-                dispatch_id,
                 lifecycle.lifecycle_path,
                 agent_id,
                 requested_provider,
@@ -704,7 +476,6 @@ impl QueueService {
                 "queue_dead_lettered_message_ids": loss.dead_lettered_message_ids,
                 "queue_unpreserved_message_ids": loss.unpreserved_message_ids,
                 "queue_loss_recorded": loss.loss_recorded(),
-                "dispatch_cancelled": dispatch_id,
                 "turn_status": finalizer.status,
                 "turn_completed_at": finalizer.completed_at.to_rfc3339(),
             }))
@@ -753,49 +524,42 @@ impl QueueService {
                 .with_context("channel_id", channel_id)
         })
     }
+}
 
-    async fn load_cancel_dispatch_turn_session(
-        &self,
-        pool: &PgPool,
-        dispatch_id: &str,
-    ) -> ServiceResult<Option<CancelDispatchTurnInfo>> {
-        sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<String>)>(
-            "SELECT s.session_key,
-                    COALESCE(s.provider, a.provider) AS provider_name,
-                    s.agent_id,
-                    COALESCE(
-                      NULLIF(s.thread_channel_id, ''),
-                      CASE COALESCE(s.provider, a.provider, '')
-                        WHEN 'claude' THEN COALESCE(NULLIF(a.discord_channel_cc, ''), NULLIF(a.discord_channel_id, ''))
-                        WHEN 'codex' THEN COALESCE(NULLIF(a.discord_channel_cdx, ''), NULLIF(a.discord_channel_alt, ''), NULLIF(a.discord_channel_id, ''))
-                        ELSE COALESCE(NULLIF(a.discord_channel_id, ''), NULLIF(a.discord_channel_cc, ''), NULLIF(a.discord_channel_cdx, ''), NULLIF(a.discord_channel_alt, ''))
-                      END
-                    ) AS channel_id
-             FROM sessions s
-             LEFT JOIN agents a ON a.id = s.agent_id
-             WHERE s.active_dispatch_id = $1
-               AND s.status IN ('turn_active', 'working')
-             ORDER BY s.last_heartbeat DESC
-             LIMIT 1",
-        )
-        .bind(dispatch_id)
-        .fetch_optional(pool)
-        .await
-        .map(|row| {
-            row.map(
-                |(session_key, provider_name, agent_id, channel_id)| CancelDispatchTurnInfo {
-                    session_key,
-                    provider_name,
-                    agent_id,
-                    channel_id,
-                },
-            )
-        })
-        .map_err(|error| {
-            ServiceError::internal(format!("load postgres active dispatch turn: {error}"))
-                .with_code(ErrorCode::Database)
-                .with_operation("cancel_dispatch.query_active_session_pg")
-                .with_context("dispatch_id", dispatch_id)
-        })
+async fn herdr_live_turn_stop<R: QueueCancelPort>(
+    force: bool,
+    health_registry: Option<&Arc<R>>,
+    target: &TurnLifecycleTarget,
+    session_key: Option<&str>,
+) -> Option<Value> {
+    if force {
+        return None;
     }
+    let (registry, provider) = (health_registry?, target.provider.as_ref()?);
+    let channel = target.channel_id?.get();
+    let mut answer = registry.run_herdr_cancel(provider, channel).await?;
+    let stopping = matches!(
+        answer["intent"].as_str(),
+        Some("recorded" | "already_recorded")
+    );
+    tracing::info!(
+        channel_id = channel,
+        provider = provider.as_str(),
+        %answer,
+        "[queue-api] cancel took the Herdr holder stop"
+    );
+    let fields = json!({
+        "ok": true,
+        "channel_id": channel.to_string(),
+        "session_key": session_key,
+        "turn_status": if stopping { "stopping" } else { "refused" },
+        "turn_completed_at": null,
+        "inflight_cleared": false,
+        "mailbox_foreground_free": stopping.then_some(false),
+        "queued_remaining": null,
+    });
+    if let (Some(answer), Value::Object(fields)) = (answer.as_object_mut(), fields) {
+        answer.extend(fields);
+    }
+    Some(answer)
 }

@@ -1,10 +1,27 @@
 # Multinode Transition
 
-<!-- doc-path-refs: removed src/services/discord/commands/voice.rs src/services/discord/voice_barge_in/progress_playback.rs src/services/discord/voice_lifecycle.rs src/voice/cancel_tombstone.rs src/voice/metrics.rs src/voice/receiver.rs src/voice/tts/edge.rs -->
+<!-- doc-path-refs: removed src/services/discord/outbound/delivery_record.rs src/services/discord/tui_direct_pending_start.rs -->
+<!-- doc-path-refs: removed src/server/routes/dispatches/thread_reuse.rs src/services/discord/commands/voice.rs src/services/discord/health/stall_liveness.rs src/services/discord/recovery_engine/runtime.rs -->
+<!-- doc-path-refs: removed src/services/discord/voice_barge_in/progress_playback.rs src/services/dispatches/discord_delivery/thread_reuse.rs src/voice/tts/edge.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/inflight/model.rs src/services/discord/relay_owner_observability.rs -->
+<!-- doc-path-refs: removed src/services/discord/session_banner.rs src/services/discord/session_relay_sink.rs src/services/discord/tui_direct_abort_marker/deferred_claim.rs -->
+<!-- doc-path-refs: removed src/services/discord/tui_direct_abort_marker/sweep.rs src/services/discord/tui_prompt_relay/synthetic_start.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/activity_heartbeat.rs src/services/discord/turn_bridge/bridge_latency_spans.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/cancel_finalize_policy.rs src/services/discord/turn_bridge/mod.rs src/services/discord/turn_bridge/panel_lifecycle.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/single_message_footer.rs src/services/discord/turn_bridge/streaming_edit_text.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/thinking.rs src/services/discord/turn_bridge/two_message_panel.rs src/services/discord/turn_bridge/watcher_handoff.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/watcher_orphan_cleanup.rs -->
 
-> Last refreshed: 2026-08-15 (against #5071 T2-W S-W3 intake-delivery sweep).
+> Last refreshed: 2026-12-24 (against #7651 old relay removal).
 
 ### Audited touches
+- 2026-12-24 (#7651) The old Discord relay was removed: the turn bridge, the per-channel
+  inflight row file, the live bridge, the session relay sink and the node-local stream
+  relay registries (`registry_adapter_sink`, `relay_producer_registry`, `session_registry`
+  and `watcher_supervisor` under `src/services/cluster/`). No PG lease, leader gate, claim
+  or routing rule changed. The input owner and the output owner of a channel keep their
+  fences. Entries below that name those files are history.
+- 2026-12-13 (#8466, #8705) The leader runs native maintenance under the existing advisory lease. The dispatch outbox worker, node-join wake and stale claim reassignment are retired. Heartbeats, leadership checks, intake retries and task semaphore claims retain their existing owners.
 - 2026-08-15 (#5071 T2-W S-W3): framework setup is per bot, but an active-task latch permits one process sweep and resets on task exit; per-tick panic containment lets the same loop continue after a tick panic. The latch reset permits a later bootstrap call to restart a dead loop, but there is no task-exit detector or automatic respawn. The first sweep waits two minutes so startup recovery and session restoration can publish their state. The sweep is PG-lease-free: `FOR UPDATE SKIP LOCKED` plus terminal CAS gives dispatched one winner, and spawned uses the same CAS property. Leader-only is a load recommendation, not a correctness requirement. Before settlement it checks every channel-matching durable session whose status is `turn_active`, regardless of `active_dispatch_id`: a heartbeat fresh within 30 seconds is live, while a NULL heartbeat or one whose absence has not exceeded the state cutoff is ambiguous. Both results defer. The settlement transaction then locks the intake row followed by every existing durable session row for its channel with `FOR SHARE`, re-evaluates freshness under those locks, and only then performs the terminal CAS. Existing-row heartbeat/status writers therefore serialize with the terminal decision through commit. PostgreSQL cannot row-lock a missing session row: a turn with no durable row, or an existing active shape whose status is not `turn_active`, is read as Absent and may settle. Both state cutoffs therefore mean heartbeat-absence time. Both open stamp-debt states restart the sweep after downgrade/restart. §6.1의 미회수·오회수 창: (1) `dispatched_at IS NULL` 인 `dispatched` 행, `spawned_at IS NULL` 인 `spawned` 행 → operator CLI 전용. (2) cutoff 이전 구간 → 자동 회수 없음. cutoff 를 줄이면 진행 중인 긴 턴을 `unknown` 으로 오종결한다. 이 트레이드오프는 제거되지 않는다. (3) sweep 루프가 뜨지 않은 상태(스키마 결함으로 probe 실패 + debt 존재) → sweep 은 뜨되 매 틱 SQL 실패 → `error!`. operator CLI 가 유일한 탈출구. (4) `PreservedForRetry` 로 열어 둔 행 중 재배달이 끝내 실패한 것 → cutoff 후 sweep 이 `unknown` 으로 종결. (5) sweep 배치 한도(`normalize_limit` 1..=500)를 초과하는 백로그 → 다음 틱으로 이월. 실제 `warn!` 으로 잘린 수를 남긴다. (6) 세션 행이 `turn_active` 이고 heartbeat가 NULL이면 ambiguous로 보류되어 session GC TTL까지 회수가 늦어질 수 있다. (7) sweep task가 루프 자체에서 종료되면 다음 bootstrap spawn 시도까지 미회수 상태가 지속된다. (8) durable 행 부재 턴과 비-`turn_active` 활성 형태는 Absent 로 읽혀 cutoff 후 오정산될 수 있다. 행 부재 상태에서는 잠글 대상도 없으므로 이 창은 닫히지 않는다. (9) writer 장기 트랜잭션이 sessions 행 배타락을 보유하면 해당 행 정산은 3초 `lock_timeout`으로 bounded 지연되고 ambiguous로 건너뛴다; writer가 반복해서 오래 점유하면 그 행은 매 tick skip되고 다른 후보는 계속 처리된다. Restore 열거는 captured-full-response, ordinary output-completed, worktree-failure 두 경로와 completed-during-downtime을 포함한 실측이며 완전성 증명이 아니다; 미열거 경로의 최종 회수자는 상태 sweep이다. Production O-payload의 `intake_outbox_id` binding writer는 0건이라 journal 판정은 사실상 `Unknown`이다. `Unknown`은 배달 실패의 증거가 아니다.
 - 2026-08-15 (#5071 T2-W S-W1 r2): Discord bootstrap owns one
   intake-delivery capability cache per bot instance. Each node subscribes to
@@ -110,7 +127,7 @@
   completed validation, or prove bad-row absence fail-closed, in addition to
   checking both concurrent indexes are present and `indisvalid=true`. Recovery
   that records an already-applied manual migration must never copy the 64-hex
-  SHA-256 from `immutable-checksums.json` into `_sqlx_migrations`; that manifest
+  SHA-256 printed by the migration checksum guard into `_sqlx_migrations`; it
   verifies exact migration file bytes only. `_sqlx_migrations.checksum` must be
   the 96-hex SHA-384 resolved from those bytes by the exact pinned SQLx
   migrator. For diagnosis and any approved guarded row repair, follow the
@@ -168,7 +185,7 @@
 >
 > Last refreshed: 2026-07-11 (#4424 — message_outbox source authorization and leader-owned durable failed-row recovery).
 >
-> Last refreshed: 2026-07-11 (manual: scheduled-message leader worker ownership and touch gate).
+> Last refreshed: 2026-07-11 (manual: supervised worker ownership).
 >
 > Last refreshed: 2026-07-21 (#4515 — worker-local restart budgets and the node-local fatal-exit ledger do not change worker ownership. The ledger serializes in-process read-modify-write operations and atomically replaces a node-local runtime-root file; it is deliberately not cluster-shared authority. Leader-only workers and PostgreSQL lease assumptions remain unchanged.)
 >
@@ -217,8 +234,7 @@
   `src/services/discord/runtime_bootstrap.rs` gateway startup order plus
   `src/services/discord/runtime_bootstrap/gateway_runtime.rs`,
   `src/services/discord/runtime_bootstrap/gateway_lease.rs`, and
-  `src/services/discord/runtime_bootstrap/shutdown.rs` lease/shutdown paths,
-  especially watcher cancellation on gateway lease loss.
+  `src/services/discord/runtime_bootstrap/shutdown.rs` lease/shutdown paths.
 - active_callsite_coverage: single-node runtime with an existing gateway lease.
   It does not yet define cluster role discovery, worker heartbeats, or a
   capability registry for non-gateway workers.
@@ -227,17 +243,6 @@
   instead of looping back through the internal HTTP cleanup route. The singleton
   assumption remains unchanged: the task is still spawned from the leased
   gateway runtime.
-- 2026-06-12 audit note (#3089 S0; updated #3560): `runtime_bootstrap` only
-  initializes the `single_message_panel` flag for startup logging. Since #3560
-  the flag is default-ON (opt-out via `AGENTDESK_SINGLE_MESSAGE_PANEL=0|false`).
-  Gateway lease, startup order, worker ownership, and singleton assumptions are
-  unchanged.
-- 2026-06-17 audit note (#3548): PR analyzer hygiene guard work is confined to
-  `scripts/analyze_prs.py`; gateway lease, startup order, worker ownership, and
-  singleton assumptions are unchanged.
-- 2026-06-17 audit note (#3546): SQLite rowid compatibility work is confined to
-  `src/engine/ops/db_ops.rs`; gateway lease, startup order, worker ownership,
-  and singleton assumptions are unchanged.
 - invariants: `singleton_on_leader`,
   `heartbeat_capability_registry_routing`.
 - allowed_changes: `bugfix` only before #876/#877. New gateway, reconnect,
@@ -257,34 +262,24 @@
   `src/server/mod.rs` (`run`) creates the registry
   (`SupervisedWorkerRegistry::new`), runs boot-only steps
   (`run_boot_only_steps`), and starts workers after boot reconcile
-  (`start_after_boot_reconcile`). The
-  `ScheduledMessages` spec registers `scheduled_message_loop` as
-  `WorkerExecutionScope::LeaderOnly`; its durable claim/recovery implementation
-  lives in `src/services/scheduled_messages.rs` and
-  `src/db/scheduled_messages.rs`.
+  (`start_after_boot_reconcile`).
 - legacy_modules: none. Workers are centrally registered, but most entries still
   assume that every server process may start its local loop.
 - do_not_edit_without_migration_plan: the inventory in
   `src/server/worker_registry.rs`, lifecycle execution in
   `src/server/worker_registry/registry.rs`, status exposure in
   `src/server/worker_registry/status.rs`, and the worker starts in
-  `src/server/mod.rs`. Scheduled-message ownership changes must
-  review `src/services/scheduled_messages.rs`,
-  `src/db/scheduled_messages.rs`, and the `ScheduledMessages` registry spec
-  together; do not make the loop worker-local without a replacement ownership
-  and Discord side-effect plan.
+  `src/server/mod.rs`.
 - active_callsite_coverage: partial. Cluster identity and heartbeat are persisted
   through `src/services/cluster/node_registry.rs`; `src/server/worker_registry.rs` classifies
   supervised workers as `leader_only` or `worker_local`, and
   `src/server/worker_registry/registry.rs` applies that scope before startup.
   `policy_tick_loop` already uses a PG advisory lock in
-  `src/server/policy_tick.rs`, and `github_sync_loop` uses one in
+  `src/server/maintenance_tick.rs`, and `github_sync_loop` uses one in
   `src/server/mod.rs` (`github_sync_loop`); leader lease loss still needs per-loop self-fencing
-  before every side effect is considered failover-safe. Scheduled messages are
-  leader-started and additionally fence each delivery attempt with a Postgres
-  lease, a per-attempt `claim_token`, and a durable fire-slot uniqueness key.
+  before every side effect is considered failover-safe.
   #5142: the `policy-tick` worker now also receives the process `HealthRegistry`
-  (`src/server/worker_registry/registry.rs`, `policy_tick_loop` in `src/server/policy_tick.rs`).
+  (`src/server/worker_registry/registry.rs`, `policy_tick_loop` in `src/server/maintenance_tick.rs`).
   This does not change the worker's classification — it stays `leader_only`
   behind the existing PG advisory lock — but it does mean the tick's auto-queue
   cleanup replay performs provider-runtime teardown
@@ -299,8 +294,6 @@
 - invariants: `singleton_on_leader`, `pg_lease_backed_claim`.
 - allowed_changes: `bugfix` for existing workers. `new_feature` workers must add
   a leader-only, lease-backed, or worker-local classification in the same change.
-  Any scheduled-message worker/service ownership change must refresh this page
-  in the same change.
 - tests: leader failover, duplicate singleton worker suppression, and the #884
   chaos suite.
 - related_issues: #876, #877, #878, #884.
@@ -311,12 +304,11 @@
 - canonical_modules: none in JS — `policies/merge-automation.js` (removed) (terminal
   cards, direct pushes, auto-merge) was removed in #5716 slice B. GitHub issue
   mutation lives in `src/github/mod.rs` (`comment_issue_with`,
-  `create_issue_with_options`, `close_issue_with`), `src/github/triage.rs`
-  (`write_back_inferred_agent_label`), and `src/server/routes/github.rs`
+  `create_issue_with_options`, `close_issue_with`) and `src/server/routes/github.rs`
   (`create_issue`).
 - legacy_modules: none. The removed policy was the last JS merge surface.
-- do_not_edit_without_migration_plan: `policies/review-automation.js` create-pr
-  handoff and `policies/00-pr-tracking.js` tracking paths (#5716 slice B).
+- do_not_edit_without_migration_plan: none (the former JS review/PR-tracking
+  policies were removed).
 - active_callsite_coverage: single-node policy engine. The current flow assumes
   one automation owner is allowed to run `git push`, `gh issue edit`, `gh issue
   create`, and `gh pr merge --auto`.
@@ -328,47 +320,14 @@
   regression, and two-node duplicate-merge prevention.
 - related_issues: #877, #881, #882, #883, #884.
 
-### `multinode / tmux_provider_sessions`
+### Multinode provider sessions
 
-- feature: `multinode / tmux_provider_sessions`
-- canonical_modules: `src/services/discord/tmux_watcher_registry.rs`
-  (`TmuxWatcherRegistry`) owns the in-process tmux watcher registry,
-  `src/services/discord/adk_session.rs` (`build_adk_session_key`) builds the
-  ADK session key, and
-  `src/services/discord/router/message_handler/intake_turn.rs`
-  (`handle_text_message`) posts working status, stores the session key in
-  inflight state, and passes `ProviderExecutionContext` into provider CLI
-  execution. Claude local tmux execution, including new local tmux session
-  creation, is in `src/services/claude.rs` (`execute_streaming_local_tmux`,
-  `execute_streaming_local_tui_tmux`).
-- legacy_modules: none. Provider execution is local to the node that owns the
-  tmux session.
-- do_not_edit_without_migration_plan: watcher ownership and relay coordination in
-  `src/services/discord/mod.rs`, Discord turn dispatch in
-  `src/services/discord/router/message_handler.rs`, and provider tmux wrappers.
-- active_callsite_coverage: node-local. Session rows and inflight files help
-  recovery, but the live tmux pane, FIFO, output JSONL, watcher handle, and relay
-  slot are process/node-local.
-- 2026-05-18 refresh: SSH-direct TUI prompt relay is still node-local. Codex
-  wrapper JSONL and rollout JSONL carry separate output paths/offsets, and
-  watcher ownership must be claimed by both tmux session and output path before
-  any future multinode routing can move this surface.
-- 2026-05-30 audit note (#2896): stale thread-session GC in
-  `runtime_bootstrap` may reap only session keys whose tmux name parses as a
-  thread channel, belongs to the current runtime owner marker, and exists in the
-  local tmux server. Fixed/main-channel sessions are not reap candidates for
-  this path.
-- 2026-07-15 audited touch (#4553): config-gated Claude gateway-proxy env is
-  injected only when launching the provider process on its owning node. This is
-  **worker-local** per-session launch state; it adds no leader, lease, durable
-  routing, or cross-node ownership authority.
-- invariants: `heartbeat_capability_registry_routing`,
-  `resource_locks_before_exclusive_editor_test`.
-- allowed_changes: `bugfix`, or `new_feature` only when routed through the
-  capability registry planned by #879.
-- tests: node-local routing, worker heartbeat expiry, and provider-session
-  failover/recovery assertions.
-- related_issues: #876, #879, #880, #884.
+A managed interactive session belongs to its recorded Herdr execution node.
+Match provider, endpoint, pane and nonce before reattachment or destructive
+operations. The effective node and context are resolved in
+src/services/discord/router/message_handler/intake_turn.rs; exact reattachment
+is owned by src/services/discord/recovery_engine/herdr_reader.rs.
+A nonterminal provider runs as a process rather than starting a terminal session.
 
 ### `multinode / mcp_routing`
 
@@ -380,9 +339,7 @@
   (`handle_text_message`) and
   `src/services/discord/router/message_handler/headless_turn.rs`. Memento MCP
   sessions are cached and retried in `src/services/memory/memento.rs`
-  (`initialize_session`, `capture_session_id`). The local credential watcher
-  runs its notify thread in `src/services/discord/mcp_credential_watcher.rs`
-  (`spawn_watcher`).
+  (`initialize_session`, `capture_session_id`).
 - legacy_modules: none.
 - do_not_edit_without_migration_plan: provider-specific MCP config mutation in
   `src/services/mcp_config.rs` and Memento MCP HTTP session reuse in
@@ -392,55 +349,19 @@
 - invariants: `heartbeat_capability_registry_routing`.
 - allowed_changes: `bugfix`; `new_feature` only with explicit provider/node
   capability routing.
-- tests: node-local MCP routing, credential-change behavior on a worker node, and
-  expired-worker routing rejection.
+- tests: node-local MCP routing and expired-worker routing rejection.
 - related_issues: #876, #879, #884.
-
-### `multinode / dispatch_outbox`
-
-- feature: `multinode / dispatch_outbox`
-- canonical_modules: `src/server/worker_registry.rs` (`WORKER_SPECS`) registers
-  the worker, `src/db/dispatches/outbox/claim.rs`
-  (`select_pending_dispatch_outbox_claim_candidates_pg`) claims PostgreSQL rows
-  with `FOR UPDATE SKIP LOCKED`, `src/services/dispatches/outbox_queue.rs`
-  (`process_outbox_batch_with_pg`) processes a batch,
-  `src/services/dispatches/discord_delivery/guard.rs`
-  (`send_dispatch_with_delivery_guard`) is the Discord delivery reservation
-  guard, and `src/db/dispatches/outbox/retry.rs` (`schedule_outbox_retry_pg`)
-  plus `src/db/dispatches/outbox/delivery.rs` (`mark_outbox_failed_pg`) apply
-  retry/permanent-failure state.
-- legacy_modules: removed SQLite-only fallback paths are historical context;
-  current dispatch outbox behavior is PostgreSQL-first.
-  `src/server/routes/dispatches/outbox.rs` is now a thin re-export shim.
-- do_not_edit_without_migration_plan:
-  `src/db/dispatches/outbox/` and `src/services/dispatches/outbox_queue.rs`
-  claim, notify, followup, status reaction, retry, and failure paths.
-- active_callsite_coverage: partial. The PostgreSQL claim path prevents two
-  consumers from processing the same pending row concurrently, but #878 still
-  owns explicit PG lease/idempotency semantics for multinode delivery.
-- invariants: `pg_lease_backed_claim`, `singleton_on_leader`.
-- allowed_changes: `bugfix` before #878; `new_feature` only if the new action has
-  an idempotency key and a tested lease/claim story.
-- tests: duplicate outbox claim prevention, retry idempotency, leader failover
-  while rows are processing, and two-node Discord delivery dedupe.
-- related_issues: #877, #878, #884.
 
 ### `multinode / memory_cache`
 
 - feature: `multinode / memory_cache`
 - canonical_modules: backend selection is in `src/services/memory/mod.rs`
-  (`build_resolved_memory_backend`); local memory reads are in
-  `src/services/memory/local.rs` (`LocalMemoryBackend`); Memento dedupe/cache
-  state is a process-wide `OnceLock` in `src/services/memory/memento_throttle.rs`
-  (`throttle_state`); recall cache helpers are `cached_recall_response` and
-  `store_recall_response` in the same file. Other process-local telemetry
-  includes observability globals in `src/services/observability/mod.rs`
+  (`build_resolved_memory_backend`). Process-local telemetry includes observability globals in `src/services/observability/mod.rs`
   (`OBSERVABILITY_RUNTIME`) and `src/services/observability/metrics.rs`
   (`GLOBAL_COUNTERS`).
 - legacy_modules: none.
 - do_not_edit_without_migration_plan: process-global memory and observability
-  cache state, especially `memento_throttle.rs` and observability global
-  registries.
+  cache state, especially observability global registries.
 - active_callsite_coverage: node-local. These caches are optimization and
   telemetry state, not cluster consensus.
 - invariants: `heartbeat_capability_registry_routing`.
@@ -457,29 +378,22 @@
 | Discord gateway singleton | `src/services/discord/runtime_bootstrap.rs`, `src/services/discord/runtime_bootstrap/gateway_lease.rs`, `src/services/discord/runtime_bootstrap/shutdown.rs` | Two nodes starting a gateway for the same provider can duplicate command intake, watcher startup, and shutdown cleanup unless #877 fences gateway ownership to the leader. |
 | Supervised workers singleton | `src/server/worker_registry.rs` (`WORKER_SPECS`), `src/server/mod.rs` (`run`) | Cluster-enabled worker nodes skip `leader_only` supervised workers unless they hold the startup leader lease; lease-loss self-fencing for already-running loops remains follow-up work. |
 | Merge/review side effects local | removed (`policies/merge-automation.js` (removed), #5716 slice B) | Historical: duplicate policy runners could race direct pushes, PR auto-merge, review notifications, and worktree cleanup. No automated merge surface remains. |
-| GitHub issue/body mutation local | `src/github/mod.rs` (`comment_issue_with`, `create_issue_with_options`), `src/github/triage.rs` (`write_back_inferred_agent_label`), `src/server/routes/github.rs` (`create_issue`) | Multiple nodes can create, close, comment, or edit issue bodies unless calls are leader-only or idempotent. |
-| Tmux/provider sessions local | `src/services/discord/tmux_watcher_registry.rs` (`TmuxWatcherRegistry`), `src/services/discord/router/message_handler/intake_turn.rs` (`handle_text_message`), `src/services/claude.rs` (`execute_streaming_local_tmux`) | Live provider state depends on local tmux panes, FIFOs, output files, watcher handles, and wrapper processes. |
-| MCP routing local | `src/services/mcp_config.rs` (`provider_has_mcp_server`, `sync_codex_mcp_servers`), `src/services/memory/memento.rs` (`initialize_session`), `src/services/discord/mcp_credential_watcher.rs` (`spawn_watcher`) | MCP availability, config mutation, cached MCP session IDs, and credential watcher notifications are node/provider local. |
-| `dispatch_outbox` local retry loop | `src/server/worker_registry.rs` (`WORKER_SPECS`), `src/db/dispatches/outbox/claim.rs` (`select_pending_dispatch_outbox_claim_candidates_pg`), `src/services/dispatches/outbox_queue.rs` (`process_outbox_batch_with_pg`), `src/db/dispatches/outbox/retry.rs` (`schedule_outbox_retry_pg`) | Current PG claim narrows duplicate row processing, but multinode delivery still needs explicit lease/idempotency tests before multiple nodes drain it. |
-| Memory/cache local | `src/services/memory/local.rs` (`LocalMemoryBackend`), `src/services/memory/memento_throttle.rs` (`throttle_state`, `cached_recall_response`), `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`) | Process-local recall, dedupe, and telemetry caches must not be treated as cluster truth. |
+| GitHub issue/body mutation local | `src/github/mod.rs` (`comment_issue_with`, `create_issue_with_options`), `src/server/routes/github.rs` (`create_issue`) | Multiple nodes can create, close, comment, or edit issue bodies unless calls are leader-only or idempotent. |
+| Provider executions are node-owned | Herdr reader and the provider execution context | A transport or endpoint lookup failure does not grant reassignment or termination. |
+| MCP routing local | `src/services/mcp_config.rs` (`provider_has_mcp_server`, `sync_codex_mcp_servers`), `src/services/memory/memento.rs` (`initialize_session`) | MCP availability, config mutation, and cached MCP session IDs are node/provider local. |
+| Memory/cache local | `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`) | Process-local telemetry caches must not be treated as cluster truth. |
 
 ## Leader-Only Side Effects
 
 - GitHub merge and auto-merge: removed with `policies/merge-automation.js` (removed)
   in #5716 slice B; no automated merge surface remains.
 - GitHub issue/body mutation: `src/github/mod.rs` (`comment_issue_with`,
-  `create_issue_with_options`), `src/github/triage.rs`
-  (`write_back_inferred_agent_label`), `src/server/routes/github.rs`
+  `create_issue_with_options`), `src/server/routes/github.rs`
   (`create_issue`).
-- Singleton policy ticks and global hook side effects: `src/server/policy_tick.rs`
+- Singleton policy ticks and global hook side effects: `src/server/maintenance_tick.rs`
   (`policy_tick_loop`) and `src/server/mod.rs` (`fire_tick_hook_by_name_with_timeout`).
 - Global cleanup and maintenance jobs registered as supervised workers:
   the leader-only entries of `src/server/worker_registry.rs` (`WORKER_SPECS`).
-- `dispatch_outbox` delivery if the action is not proven lease-backed and
-  idempotent: `src/db/dispatches/outbox/claim.rs`
-  (`select_pending_dispatch_outbox_claim_candidates_pg`),
-  `src/services/dispatches/discord_delivery/guard.rs`
-  (`send_dispatch_with_delivery_guard`).
 
 ## Worker-Local Side Effects
 
@@ -488,44 +402,13 @@
   `src/server/worker_registry.rs` (`WORKER_SPECS`) runs them on every node. Their run
   records are keyed by host, `maintenance_job:<job>:<host>:*`, so one node's run never
   defers another's; the shared `maintenance_job:<job>:*` rows stay with leader jobs.
-- Provider CLI and tmux execution: `src/services/claude.rs`
-  (`execute_streaming_local_tmux`) and `src/services/codex_tmux_wrapper.rs` (`run`).
+- Provider TUI launch: `src/services/claude/herdr_turn/` and
+  `src/services/codex/herdr_turn.rs`.
 - Node-local MCP calls and credentials: `src/services/mcp_config.rs`
   (`provider_has_mcp_server`, `sync_codex_mcp_servers`),
-  `src/services/memory/memento.rs` (`initialize_session`),
-  `src/services/discord/mcp_credential_watcher.rs` (`spawn_watcher`).
-- Local resource locks for exclusive editor/test execution: #880 owns the durable
-  lock implementation; the lock acquisition is worker-local but must be recorded
-  in PG before the local tool starts.
-- Deterministic test phase evidence: #881 starts at
-  `src/server/test_phase_runs.rs`, `migrations/postgres/0033_test_phase_runs.sql`,
-  and `/api/cluster/test-phase-runs*`. `start` acquires the durable resource
-  lock and records a running row; `complete` records terminal evidence and can
-  release the lock. Each phase/head SHA pair has an idempotent evidence row so
-  later merge gates can require the exact tested commit before accepting a phase.
-- Local telemetry capture and cache state: `src/services/memory/memento_throttle.rs`
-  (`throttle_state`), `src/services/observability/mod.rs` (`OBSERVABILITY_RUNTIME`),
-  `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`).
-- #3262 Claude auto-compact `/compact` injection trigger state:
-  `src/services/claude_compact_trigger.rs`. The once-per-fill-cycle "armed" latch
-  is a **worker-local** process-global `LazyLock<Mutex<HashMap<channel_id, bool>>>`
-  and the injection drives the node-local tmux pane via
-  `claude_tui::input::send_followup_prompt`. A channel's live tmux session is
-  pinned to a single worker (see `tmux_provider_sessions`), so the per-channel
-  latch never needs cross-node coordination; a worker restart simply re-arms the
-  channel (re-injecting at most one redundant `/compact` is harmless and idle-gated).
-
-- #4234/#4235/#4236 voice connection lifecycle registries:
-  `src/services/discord/voice_lifecycle.rs`. Three process-static singletons —
-  `lifecycle_router()` (`DashMap<provider, UnboundedSender<ReconnectRequest>>`),
-  `rejoin_inflight()` (`DashSet<(provider, guild)>`), and the pre-existing
-  `voice_occupancy()` in `commands/voice.rs` — are all **worker-local**. A guild's
-  songbird voice connection is pinned to whichever node's bot token holds it
-  (Discord allows one voice connection per bot-token per guild), so the rejoin
-  supervisor, its in-flight guard, and the occupancy desired-state map never need
-  cross-node coordination: a node only supervises the connections it itself owns.
-  The `reconnect-degraded` alert dedup reuses the existing per-process
-  `voice_notify_dedup` set, so it is likewise once-per-node, not cluster-global.
+  `src/services/memory/memento.rs` (`initialize_session`).
+- Local telemetry capture and cache state: `src/services/observability/mod.rs`
+  (`OBSERVABILITY_RUNTIME`), `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`).
 
 ## Required Invariants
 
@@ -536,7 +419,7 @@
   and any unleased outbox delivery.
 - Current anchors: gateway lease keepalive at
   `src/services/discord/runtime_bootstrap/gateway_lease.rs`, policy tick advisory lock in
-  `src/server/policy_tick.rs` (`policy_tick_loop`), GitHub sync advisory lock in
+  `src/server/maintenance_tick.rs` (`policy_tick_loop`), GitHub sync advisory lock in
   `src/server/mod.rs` (`github_sync_loop`), server cluster leader lease bootstrap at
   `src/services/cluster/node_registry.rs`, and leader-only worker self-fence in
   `src/server/worker_registry/registry.rs` (`supervise_leader_tokio_worker`).
@@ -548,30 +431,8 @@
 
 - Any durable queue that can be drained by more than one node must claim work in
   PostgreSQL, record ownership/attempt state, and make delivery idempotent.
-- Current anchors: `dispatch_outbox` records `claimed_at`/`claim_owner` through
-  `migrations/postgres/0030_dispatch_outbox_claims.sql`, uses `FOR UPDATE SKIP
-  LOCKED` plus stale processing reclaim in `src/db/dispatches/outbox/claim.rs`
-  (`select_pending_dispatch_outbox_claim_candidates_pg`,
-  `select_stale_dispatch_outbox_claim_owner_candidates_pg`), calls delivery with
-  a reservation guard in `src/services/dispatches/discord_delivery/guard.rs`
-  (`send_dispatch_with_delivery_guard`),
-  and clears claim fields on done/retry/failure.
-- Enablement condition: #878 still needs the same claim model on
-  `task_dispatches`; `dispatch_outbox` now has a stale-claim regression test.
-
-### `resource_locks_before_exclusive_editor_test`
-
-- Any exclusive editor, simulator, or hardware-bound test must acquire a durable
-  `resource_locks` record before launching local work, and must release or expire
-  that record on worker death.
-- Current anchors: auto-queue slots already use PG compare-and-set style claims
-  through `src/db/auto_queue/claim.rs` (`allocate_slot_for_group_agent_pg`) and
-  release ownership through `src/db/auto_queue/slots.rs` (`release_run_slots_pg`);
-  slot cleanup clears local runtime state through
-  `src/services/auto_queue/runtime.rs` (`clear_slot_sessions_pg`); #880 owns the missing
-  resource-lock table and API.
-- Enablement condition: two workers contending for the same Unreal editor/test
-  resource cannot run the exclusive phase concurrently.
+- Current anchors: `dispatch_outbox` was retired in #9278; the claim invariant
+  continues to apply to any future multi-consumer durable queue.
 
 ### `heartbeat_capability_registry_routing`
 
@@ -582,9 +443,7 @@
   `src/services/cluster/node_registry.rs`; provider execution context carries node-local details in
   `src/services/discord/router/message_handler/intake_turn.rs`
   (`handle_text_message`); MCP capability checks are local in
-  `src/services/mcp_config.rs` (`provider_has_mcp_server`); tmux watcher state
-  is in-process in `src/services/discord/tmux_watcher_registry.rs`
-  (`TmuxWatcherRegistry`).
+  `src/services/mcp_config.rs` (`provider_has_mcp_server`); Herdr reattachment checks the recorded execution on its owning node.
 - `intake_worker.features` advertises versioned request protocols. A preserving
   request (`preserve_on_cancel=true`) requires `preserve_on_cancel_v1`; a
   non-preserving request may still use a legacy provider-capable worker. The same
@@ -600,9 +459,8 @@
 
 - A merge may only proceed when the required phase evidence exists for the same
   head SHA that will be merged.
-- Current anchors: PR tracking treats `head_sha` as authoritative at
-  `src/engine/ops/pr_tracking_ops.rs` (`observe_on_pg_tx`); the head-SHA load and merge-readiness
-  mismatch check went with `policies/merge-automation.js` (removed) in #5716 slice B.
+- Current anchors: the head-SHA load and merge-readiness mismatch check went
+  with `policies/merge-automation.js` (removed) in #5716 slice B.
 - Enablement condition: #881/#882/#883 defined phase-run evidence for
   merge-automation; with that policy removed the condition has no consumer.
 
@@ -614,16 +472,13 @@
 | #877 `[multinode 2] leader-only singleton fence for supervised workers and merge side effects` | `singleton_on_leader` |
 | #878 `[multinode 3] task_dispatches / dispatch_outbox PG lease claim + idempotency` | `pg_lease_backed_claim`, `singleton_on_leader` |
 | #879 `[multinode 4] worker capability registry + node-local MCP routing` | `heartbeat_capability_registry_routing` |
-| #880 `[multinode 5] Unreal resource_locks for exclusive editor/test execution` | `resource_locks_before_exclusive_editor_test`, `heartbeat_capability_registry_routing` |
-| #881 `[multinode 6] Unreal test_phase_runs + deterministic phase runner` | `resource_locks_before_exclusive_editor_test`, `merge_gate_tested_head_sha_phase_evidence` — evidence store/API and lock-backed start/complete runner API added |
 | #882 `[multinode 7] issue_specs + Issue-as-Spec / phase-plan generation` | `merge_gate_tested_head_sha_phase_evidence` |
 | #883 `[multinode 8] merge gate: required phase evidence + tested head SHA` | `merge_gate_tested_head_sha_phase_evidence`, `singleton_on_leader` |
 | #884 `[multinode 9] two-node nightly regression / chaos suite for MacBook + Mac mini` | all invariants |
 
 ## Tests Required Before Enablement
 
-- Two-node nightly regression (#884): every PR, main and nightly nextest run includes
-  `multinode_regression::` and the merge-gate policy tests; the physical MacBook + Mac mini smoke
+- Two-node smoke (#884): the physical MacBook + Mac mini smoke
   procedure lives in `docs/agent-maintenance/multinode-two-node-smoke.md`.
 - Worker heartbeat expiry (#876/#879): start a worker with provider and MCP
   capabilities, stop heartbeats, and assert new work is not routed to it after
@@ -709,6 +564,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   before merging.
 
 ### Audited touches
+- 2026-12-13 (#8466, #8705) The leader runs native maintenance under the existing advisory lease. The dispatch outbox worker, node-join wake and stale claim reassignment are retired. Heartbeats, leadership checks, intake retries and task semaphore claims retain their existing owners.
 - 2026-10-09 — #5817 cluster schema order in `scripts/deploy-release.sh`: the
   shared Postgres schema is cluster-wide, and a binary refuses to boot on a
   migration it does not embed. Every `--all-nodes` peer is pinned to the source
@@ -768,8 +624,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   force-kill, kill-tmux, cancel-turn, and
   resume-previous fence the expected
   owner header against the current PostgreSQL `sessions.instance_id` and local
-  instance before any node-local read/mutation; draft #4916 must apply the same
-  shared path to resume-candidates. Classification: leader/gateway-originated HTTP
+  instance before any node-local read/mutation. Classification: leader/gateway-originated HTTP
   routing to worker-local session state using existing PostgreSQL owner authority;
   no new leader election, lease, schema, or durable outbox. Rolling order is (1)
   configure trusted origins on every node, including explicit private/Tailscale
@@ -830,12 +685,10 @@ new binary runs there. The canonical redeploy regenerates the plist from
   timeout diagnostics changes no leader election, PG lease, cross-node routing,
   durable ownership, or provider-session placement behavior.
 - #4706 structural lint debt backfill: item-level Clippy annotations and their checked-in occurrence ratchet change no runtime ownership, leader election, PG lease, or multinode routing behavior.
-- #4515 worker-local recovery supervision: `src/server/worker_recovery.rs` owns
-  bounded restart handling for the worker-local dispatch-outbox and session-discovery
-  tasks. Each node applies its own restart budget (at most 5 restarts within 10
-  minutes, with 1s-to-60s capped exponential backoff) and leaves an exhausted task
-  stopped on that node. `src/server/worker_registry.rs` retains both specs as
-  `WorkerExecutionScope::WorkerLocal`; this changes no leader election, leader-only
+- #4515 worker-local supervision: `src/server/worker_recovery.rs` records the
+  unexpected end of a worker-local task as a node-local degraded health reason and
+  does not restart it. The bounded restart budget went away with its only user, the
+  tmux session-discovery task (#7651). This changes no leader election, leader-only
   worker classification, lease acquisition, or cross-node ownership authority.
 - #4568 explicit queue cancellation: `/cancel-queued` removes only the selected
   queued item's primary Discord message ID through the existing per-channel
@@ -950,33 +803,16 @@ new binary runs there. The canonical redeploy regenerates the plist from
   node-local/shared-Postgres authority. Explicit authenticated `/stop`
   cancellation remains on its existing owner.
 
-- #4424 message_outbox source-contract recovery: the protected
-  `GET /api/message-outbox/failed` inspection route is read-only on any control
-  node, while `POST /api/message-outbox/failed/redrive` is classified as a
-  **leader-owned operator side effect** and the deployment runbook must target
-  the active leader. The mutation itself is shared-Postgres durable and
-  identity-safe: migration 0081 records a unique
-  `(message_outbox_id,idempotency_key)` audit claim, the service locks exact
-  requested rows, revalidates the central Loopback source contract, suppresses
-  active/sent semantic siblings and duplicate failed identities, and only then
-  updates the same failed row to pending. Consequently an accidental retry or
-  concurrent call on another node converges to `idempotent_replay`/no-op rather
-  than a second pending row or send. The normal message_outbox worker retains
-  its existing PG claim-owner fencing; no worker scope, gateway lease, target
-  authorization, or worker-local relay ownership changes. Operational live
-  redrive remains outside the implementation PR and is performed by the
-  orchestrator only after deploy and independent review.
-
 - #4230 S11 turn-bridge helper-zone retirement: the remaining free helpers in
-  `turn_bridge/mod.rs` moved verbatim to `retry_state.rs`, `stream_receiver.rs`,
-  `activity_heartbeat.rs`, `tmux_runtime.rs`, `cancel_finalize_policy.rs`,
+  `turn_bridge/mod.rs` moved verbatim to `retry_state.rs`, `provider_stream/mod.rs`,
+  `activity_heartbeat.rs`, `turn_stop/mod.rs`, `cancel_finalize_policy.rs`,
   `panel_lifecycle.rs`, and `thinking.rs`; their inline tests
   moved with the owning behavior. Classification: worker-local — this is a
   module-boundary-only refactor of the existing per-turn receiver, retry,
   heartbeat, panel, cancel, and transcript helpers. It adds no state field,
   database/schema write, PG lease, leader-only effect, cross-node read, or
   singleton assumption; call sites and side-effect ordering are unchanged.
-- #4275 watcher/jsonl segment-boundary separator: `tmux_output_stream.rs`
+- #4275 watcher/jsonl segment-boundary separator: [pre-T3 tmux output stream](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_output_stream.rs)
   (WATCHER) `process_watcher_lines_for_turn` now guards the bare
   `full_response.push_str(text)` for `assistant` text blocks — when the running
   response is non-empty and `semantic_boundaries::semantic_chunk_separator_needed`
@@ -995,7 +831,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   field, delivery record, PG lease, leader gate, or cross-node routing state, and
   no DB/schema change.
 - #3805 P2 PR-D two-message rollover re-anchor: `turn_bridge/mod.rs` (SINK) and
-  `tmux_watcher.rs` (WATCHER) each re-anchor the separate two-message status panel
+  [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) (WATCHER) each re-anchor the separate two-message status panel
   BELOW the new tail answer after a mid-turn answer rollover, gated on the
   default-OFF `two_message_panel_enabled` flag. All logic lives in the non-giant
   siblings `{turn_bridge,tmux_watcher}/two_message_panel.rs` (send the new panel,
@@ -1031,7 +867,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   #2293/#2780 early TUI quiescence gate (the eligibility filter + bounded
   `run_tui_completion_gate` probe + timed-out warning that compute
   `bridge_tui_gate_outcome_early` + `bridge_early_gate_timed_out`) verbatim into
-  the new `early_tui_completion.rs` sibling; context is threaded in by shared
+  the new [pre-T3 early tui completion](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/turn_bridge/early_tui_completion.rs) sibling; context is threaded in by shared
   reference (`inflight_state`, `provider`) and `Copy` value, and the two outputs
   are returned. Classification: worker-local — a pure behavior-preserving
   decompose: control flow, conditions, order, and side effects are byte-identical
@@ -1055,7 +891,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   The spans are pure `Instant` deltas emitted once at loop exit — no new
   inflight-row field, delivery record, PG lease, leader gate, or cross-node
   routing state, and no new await/lock on the hot path; watcher-owned relay
-  latency is out of scope (`tmux_watcher.rs`). No DB/schema change.
+  latency is out of scope ([pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs)). No DB/schema change.
 - #3813 Phase 1b first-output fast-lane status-edit gate: `turn_bridge/mod.rs`
   streaming loop gained a single-shot fast lane so the FIRST non-empty assistant
   text is relayed immediately instead of waiting up to `status_interval`
@@ -1098,10 +934,10 @@ new binary runs there. The canonical redeploy regenerates the plist from
   Independent of `AGENTDESK_DELIVERY_RECORD_AUTHORITY` / `_SHADOW` (it touches no
   delivery records) and of #3933.
 
-- #3871 rollover duplicate-relay fix: `tmux_watcher.rs` records the streamed
+- #3871 rollover duplicate-relay fix: [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) records the streamed
   rollover-prefix message ids it FROZE during streaming and, on the terminal
   full-body fallback, deletes them (via `delete_watcher_rollover_frozen_prefixes`
-  in `tmux_placeholder_suppression/ops.rs`) so the full-body re-post does not
+  in [pre-T3 ops](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_placeholder_suppression/ops.rs)) so the full-body re-post does not
   duplicate the frozen prose — watcher parity with the sink's existing
   `terminal_full_replay_cleanup_msg_ids`. For durability across `'watcher_loop`
   iterations and watcher restarts the id set is PERSISTED on the inflight row
@@ -1233,7 +1069,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   No leader election, gateway lease, PG ownership, startup order, worker ownership, or
   singleton assumption is touched; the recovery-fallback re-post criterion remains
   deferred to a later #3610 PR.
-- #3593 synthetic-resume relay-duplicate guard: `tmux_watcher.rs` extends the
+- #3593 synthetic-resume relay-duplicate guard: [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) extends the
   resend-dedup decision so a non-reconciled, already-committed JSONL range (the
   background-agent-completion synthetic resume that restores the placeholder and
   rewinds `response_sent_offset`) routes to the EXISTING non-destructive
@@ -1422,7 +1258,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   `health::send_message_with_backends`. Call sites (`route_request_generate.rs` (removed),
   `health_api.rs`) were re-pointed to the new path with identical arguments. No
   new multinode ownership, singleton, or lease assumption is introduced.
-- #3142 (committed-output turn-aliasing safety): `tmux_watcher.rs` changed by
+- #3142 (committed-output turn-aliasing safety): [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) changed by
   adding one **pure** decision helper
   (`committed_anchor_cleanup_is_stale_for_newer_turn`, the id==0-inclusive sibling
   of #3141's `committed_completion_is_stale_for_newer_turn`) and gating four
@@ -1459,7 +1295,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   cross-node reference.)
 - #3016 phase-5b1 (make `mailbox_finalize_owed` write-only by replacing its
   CONSUMERS, not removing it): two consumer rewrites, both behaviour-equivalent
-  to today. (1) `tmux_watcher.rs` — the fresh-idle `Unknown` (non-JSONL runtime)
+  to today. (1) [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) — the fresh-idle `Unknown` (non-JSONL runtime)
   arm no longer reads the flag to gate finalize; it routes to the SAME pane-idle
   `Finalize` path as `Done` (`watcher_session_ready_for_input` — the SAME
   `pane_ready_fallback_allowed && tmux_session_ready_for_input` predicate the 5a
@@ -1489,7 +1325,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   all revoke sites (`tmux.rs` watcher-finalize `store(false)`, the
   `turn_bridge/mod.rs` non-delegation CAS plus its `bridge_published_finalize_owed_for_this_turn`
   tracking var, and the `turn_finalizer.rs` backstop `store(false)`); the residual
-  `swap(false)` observability reads in `tmux_watcher.rs` (the `owed_finalize`
+  `swap(false)` observability reads in [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) (the `owed_finalize`
   event field is dropped); the now-unreachable `LegacyFlagGated`
   `FreshIdleFinalizeDecision` variant; and the `delegated_finalize_owed` parameter
   of `finish_restored_watcher_active_turn` (redundant under `normal_completion =
@@ -1540,7 +1376,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   sweeps its OWN worktree root" wording described the dynamic (non-leader)
   scheduler, which had zero registered jobs and zero callers, so per-node
   coverage never actually ran.
-- #3037 (backflow hotfile re-point): `tmux_watcher.rs` changed by a **pure import
+- #3037 (backflow hotfile re-point): [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) changed by a **pure import
   path correction** — the single `global_monitoring_store()` call in the
   suppressed-placeholder monitor-entry-key snapshot now resolves the function via
   its canonical service home (`crate::services::monitoring_store::*`) instead of
@@ -1610,7 +1446,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   (`tui_prompt_relay.rs` / `tui_direct_pending_start.rs`) now records a durable
   `AbortedAnchorMarker` under the new node-local
   `runtime/discord_tui_direct_abort_marker/` root instead of swapping `⏳ → ⚠`;
-  the watcher terminal-commit chokepoint (`tmux_watcher.rs`) drains it `⏳ → ✅`
+  the watcher terminal-commit chokepoint ([pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs)) drains it `⏳ → ✅`
   on a covering commit and the placeholder sweeper applies the TTL'd `⏳ → ⚠`
   fallback (`tui_direct_abort_marker/sweep.rs`). Codex r2 adds a sibling node-local
   `runtime/discord_tui_direct_commit_tombstone/` root (`CommitTombstone`):
@@ -1697,7 +1533,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   None-ledger vs Watcher-finalize ambiguity is PG-resolvable, and adds three
   terminal lifecycle events (`terminal_body_commit` / `terminal_ui_transition` /
   `inflight_clear` + a NON-FATAL invariant signal). The watcher side
-  (`tmux_watcher.rs`) emits `inflight_relay_owner` from the node-local pre-relay
+  ([pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs)) emits `inflight_relay_owner` from the node-local pre-relay
   inflight snapshot; the finalizer side (`turn_finalizer.rs`) emits
   `finalizer_ledger_owner` reading the **worker-local** `turn_finalizer` actor
   ledger entry's `relay_owner` — the same per-process in-memory map already
@@ -1729,25 +1565,6 @@ new binary runs there. The canonical redeploy regenerates the plist from
     `voice.tts.progress_cache_dir` / `voice.audio.temp_dir` are swept, not the
     defaults. Pool-less, no new lease, durable queue, leader-election surface, or
     singleton assumption.
-- #3914 voice P3 cleanup bundle (observability / leak / validation) — **all
-  Worker-local**: every state surface touched is process-global on the node that
-  holds the live voice session, with no cross-node coordination introduced.
-  - `src/voice/receiver.rs`: the songbird `ClientDisconnect` handler prunes the
-    leaver's SSRC→user entries from the in-process `ssrc_users` map. The map is
-    pinned to the node running that voice connection (songbird driver is
-    node-local), so disconnect cleanup is purely worker-local.
-  - `src/voice/metrics.rs`: the new STT outcome counters and `voice_stt_outcome`
-    structured events are process-local telemetry (same class as the existing
-    `voice_latency_turn` registry), flowing through the node-local observability
-    event sink. No leader/standby ownership.
-  - `src/voice/cancel_tombstone.rs`: the re-fire guard remains an explicitly
-    process-local `OnceLock<RwLock<HashMap>>` (documented in its module header) —
-    the poison-recovery + read-path prune changes do not alter that boundary; a
-    dcserver restart between the two cancel attempts is still covered by the
-    background turn's own cancel-on-restart recovery.
-  - `src/voice/tts/edge.rs` keeps the edge-tts subprocess timeout a worker-local
-    constant; making it configurable + adding TTS synth/cache hit-miss metrics is
-    explicitly deferred (informational sub-item) and would also be worker-local.
 - #4002 (recap duplicate root fix — SystemContinuation Path-X convergence): the
   compact-resume suppress branch (`tui_prompt_relay.rs`) used to post its neutral
   note and fall through INFLIGHT-LESS, so the observer spawned an un-arbitrated
@@ -1760,7 +1577,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   per the round-2 fix below, no completion lifecycle either) so the post-block
   bridge-tail gate honours cross-relayer single-ownership. Round-2 (dual-review P2):
   that passive inflight kept `user_msg_id = note.id` (≠ 0) and `rebind_origin =
-  false`, so the watcher completion **Path B** (`tmux_watcher.rs` `⏳→✅` reaction +
+  false`, so the watcher completion **Path B** ([pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) `⏳→✅` reaction +
   `session_transcripts` / `turn_analytics` persistence) would have branded the
   neutral compact-resume note with a `✅` and written a phantom user-turn
   analytics/transcript row (`turn_id=discord:<channel>:note.id`). The fix adds an
@@ -1781,11 +1598,11 @@ new binary runs there. The canonical redeploy regenerates the plist from
   adoption / bridge-tail stand-down / response finalize are all unaffected).
 - #4018 compact-resume stale mailbox follow-up - **Worker-local relay lifecycle,
   no PG lease/schema**: the passive synthetic completion guard is confined to
-  `tmux_watcher/completion_gate.rs` and `turn_bridge/early_tui_completion.rs`,
+  [pre-T3 completion gate](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/completion_gate.rs) and [pre-T3 early tui completion](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/turn_bridge/early_tui_completion.rs),
   finalizer identity-release diagnostics stay in `turn_finalizer/finalize.rs`,
   stale-owner reclaim stays in `tui_prompt_relay/synthetic_start.rs` plus
-  `synthetic_start/stale_reclaim.rs`, and frame-decision logging stays in
-  `tui_prompt_relay/claude_idle_bridge.rs`. All touched state is the existing
+  [pre-T3 stale reclaim](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tui_prompt_relay/synthetic_start/stale_reclaim.rs), and frame-decision logging stays in
+  `tui_prompt_relay/claude_idle_bridge.rs` (removed). All touched state is the existing
   per-node mailbox/inflight/relay-owner surface; no leader election, PG lease,
   PG schema, cross-node read, or singleton assumption is introduced. The
   watchdog observe_only/force-clean behavior remains a follow-up audit item.
@@ -1810,7 +1627,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   process re-derives the mailbox from disk, so its lifetime is exactly one process.
   A stale entry is inert — a live successor turn owns a different
   `active_user_message_id` and can never match — reinforced by the `age >= 120s`
-  gate on the resulting `OwnerInflightAbsent` reason. (c) `synthetic_start/stale_reclaim.rs`
+  gate on the resulting `OwnerInflightAbsent` reason. (c) [pre-T3 stale reclaim](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tui_prompt_relay/synthetic_start/stale_reclaim.rs)
   eligibility is widened to a re-adopted-from-inflight real-user owner reusing the
   EXISTING absent/`terminal_delivery_committed` predicate and the age gate. All
   touched state is the same per-node mailbox / inflight / relay-owner surface #4018
@@ -1818,7 +1635,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   `relay_ownership_only` so the re-adopted turn's own `✅`/footer + analytics/transcript
   still fire. No leader election, PG lease, PG schema, cross-node read, or singleton
   assumption is introduced. The core-4 serial hotfiles (`turn_bridge/mod.rs`,
-  `tmux_watcher.rs`, `session_relay_sink.rs`, `turn_finalizer.rs`) are untouched, as
+  [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs), `session_relay_sink.rs`, `turn_finalizer.rs`) are untouched, as
   in #4018.
 - #4055 task-notification card authority — **PG-shared card and per-turn response
   authority plus node-local response frontier**: `task_notification_card_state` uniquely keys
@@ -1881,21 +1698,21 @@ new binary runs there. The canonical redeploy regenerates the plist from
   claim (`session_banner_emitted_key`) is untouched. Gated on the default-OFF
   flag so the OFF path is byte-identical; introduces no new PG lease, cross-node
   read, leader-only side effect, singleton assumption, or PG schema change. The
-  watcher-path parity for this ordering is a later PR (PR-C, `tmux_watcher.rs`).
+  watcher-path parity for this ordering is a later PR (PR-C, [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs)).
 - #3805 P2 PR-C (two-message WATCHER creation-order parity — worker-local): mirrors
   PR-B on the fully-independent tmux WATCHER relay path. When
   `two_message_panel_enabled` is ON the watcher defers its `status_panel_v2` panel
   creation until the answer placeholder exists so the panel lands BELOW the answer
   (answer-first), opens this turn's `status_panel_generation` epoch atomically with
   the existing `bind_status_panel` publish (the bind guard bumps the generation
-  from the on-disk row under the inflight flock in `inflight/ownership_ops.rs`),
+  from the on-disk row under the inflight flock in `inflight/ownership_ops.rs` (삭제됨)),
   and skips a stale
   completion edit superseded by a newer epoch for the SAME owned panel — reusing
   the SAME generation-staleness predicate as the sink (re-exported from
   `turn_bridge/two_message_panel.rs`, parity). All P2 logic lives in the new
-  node-local sibling `tmux_watcher/two_message_panel.rs` (pure predicates + the
+  node-local sibling [pre-T3 two message panel](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/two_message_panel.rs) (pure predicates + the
   panel-completion tail moved verbatim out of the 700-capped
-  `single_message_footer.rs`); `tmux_watcher.rs` carries only thin call-site wiring
+  `single_message_footer.rs`); [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) carries only thin call-site wiring
   plus a per-turn epoch local seeded from the node-local inflight snapshot.
   **Worker-local**: this is per-node msg-id / HTTP bookkeeping on the
   watcher-owned inflight sidecar row (the `status_message_id` panel handle and the
@@ -1961,6 +1778,9 @@ new binary runs there. The canonical redeploy regenerates the plist from
   these APIs until S3b adds the final worker delivery fence, so no circuit alert
   is exposed to an unfenced external send. Classification:
   **generation-fenced PG-lease authority**; no leader-only singleton is added.
+  Retired by #9307: no code writes the authority, and only the migration 0096
+  schema remains. The outbox worker still confirms its claim lease right before
+  each send (`holds_claim_lease_pg`), so a row reclaimed by another node is skipped.
 
 - #4527 (safe-restart standby drain + standby health visibility): `runtime_bootstrap.rs`
   now registers a **confirmed-standby** node's provider `SharedData` into the
@@ -1976,27 +1796,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   classified `Failed` (never `Standby`), so a restart never skips leader
   drain-ack on an ambiguous lease result: every incomplete/failed/missing signal
   falls back to the existing drain path (fail-closed).
-- #4658 scheduled-message immutable context snapshots: **PG-lease-safe /
-  worker-local execution, no new leader or lease authority**. Snapshot capture
-  (`services::scheduled_messages::context_snapshot::capture_snapshot_tx`) and
-  validation (`validate_snapshot_pg`) store and read the fully-rendered context
-  inline in `scheduled_message_context_snapshots` (PostgreSQL), never provider
-  session files, so a snapshot captured on one node validates and fires on any
-  other node — the capture node and the fire node need not be the same. The fire
-  path reuses the existing `scheduled_message_deliveries` claim
-  (`FOR UPDATE SKIP LOCKED` + launch-commit barrier); snapshot validation runs
-  **before** that barrier, so recovery/adopt semantics and the at-most-once
-  launch contract are unchanged. The isolated session key
-  (`scheduled:{definition_id}`) is derived deterministically from PG-persisted
-  definition state, so any node computes the identical, channel-independent key
-  — the reserved turn never mutates the channel's live `sessions.session_key`
-  row. No node-local timer, leader singleton, or advisory lease is introduced.
-- #5071 S-R2c preparatory safety gate — **no runtime authority yet**: the gate
-  pins both intake-outbox `done` symbols. While
-  `src/services/discord/runtime_bootstrap/intake_delivery_reconciler.rs` is
-  present, the proof writer requires exactly one canonical call there and,
-  within the gate's declared lexical bounds, rejects a stray protected import
-  or call anywhere. The source-contract test pins the present state, so module
-  removal cannot silently return the gate to its preparatory zero-site state.
-  B2 adds only a dormant reducer; it adds no task, configuration, lease, routing
-  decision, or reachable database write.
+- #9307 removed the delivery journal reconciler and its proof writer.
+  The intake sweep calls `SettlementPhase::settle` for stale dispatched rows.
+  The source gate pins the remaining `mark_done` call to
+  `src/services/cluster/intake_worker.rs`.

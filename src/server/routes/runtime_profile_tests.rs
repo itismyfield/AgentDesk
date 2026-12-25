@@ -18,23 +18,26 @@ fn request(method: &str, path: &str, bearer: bool) -> Request<Body> {
     request
 }
 
+fn ingest_request(body: &serde_json::Value, bearer: bool) -> Request<Body> {
+    let mut req = request("POST", "/rate-limits/ingest", bearer);
+    req.headers_mut()
+        .insert("content-type", "application/json".parse().unwrap());
+    *req.body_mut() = Body::from(body.to_string());
+    req
+}
+
 #[tokio::test]
 async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = crate::config::Config::default();
-    config.policies.dir = dir.path().join("policies");
-    config.policies.hot_reload = false;
     config.data.dir = dir.path().join("data");
     config.server.auth_token = Some("profile-test-token".into());
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
-    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     for profile in [
-        crate::config::RuntimeProfile::Full,
         crate::config::RuntimeProfile::Runner,
+        crate::config::RuntimeProfile::Full,
     ] {
         config.cluster.runtime_profile = profile;
         let state = AppState {
-            engine: engine.clone(),
             config: Arc::new(config.clone()),
             pg_pool: None,
             broadcast_tx: crate::eventbus::new_broadcast(),
@@ -43,16 +46,56 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
             cluster_instance_id: None,
         };
         let app = compose_api_router(state.clone()).with_state(state);
+        let kill = "/sessions/host:fixture/force-kill";
+        let mut ordinary = request("POST", kill, true);
+        ordinary
+            .headers_mut()
+            .insert("content-type", "application/json".parse().unwrap());
+        *ordinary.body_mut() = Body::from(r#"{"retry":true}"#);
+        assert_eq!(
+            app.clone().oneshot(ordinary).await.unwrap().status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        for (forwarded, local) in [(true, false), (false, false), (false, true)] {
+            let mut cli = request("POST", kill, true);
+            if local {
+                cli.extensions_mut().insert(super::auth::loopback_peer());
+            }
+            cli.headers_mut().insert(
+                "content-type",
+                "application/vnd.agentdesk.force-kill.v1".parse().unwrap(),
+            );
+            *cli.body_mut() = Body::from(r#"{"retry":true}"#);
+            if forwarded {
+                cli.headers_mut()
+                    .insert("x-agentdesk-forwarded-by", "full".parse().unwrap());
+                cli.headers_mut()
+                    .insert("x-agentdesk-session-owner", "owner".parse().unwrap());
+            }
+            let response = app.clone().oneshot(cli).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::FORBIDDEN,
+                "{profile:?} forwarded={forwarded}"
+            );
+        }
         for (method, path) in [
             ("GET", "/health/detail"),
-            ("GET", "/quotas/local"),
             ("GET", "/dispatched-sessions"),
             ("POST", "/dispatched-sessions/webhook"),
-            ("GET", "/sessions/example/tmux-output"),
+            ("GET", "/sessions/example/output"),
             ("POST", "/sessions/example/force-kill"),
             ("POST", "/turns/123/cancel"),
-            ("POST", "/hook/reset-status"),
             ("GET", "/channels/123/watcher-state"),
+            ("GET", "/project-artifacts/sha256:00000000"),
+            ("PUT", "/project-artifacts"),
+            ("GET", "/project-runs"),
+            ("GET", "/project-runs/00000000-0000-0000-0000-000000000000"),
+            (
+                "POST",
+                "/project-runs/00000000-0000-0000-0000-000000000000/result",
+            ),
+            ("POST", "/projects/code/items/fix/ask"),
         ] {
             assert_eq!(
                 app.clone()
@@ -66,12 +109,6 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
         }
         // A valid administrator credential cannot mount disabled worker routes.
         for (method, path) in [
-            ("GET", "/server-campaigns"),
-            ("POST", "/server-campaigns"),
-            ("GET", "/server-campaigns/example"),
-            ("PUT", "/server-campaigns/example/definition"),
-            ("POST", "/server-campaigns/example/commands"),
-            ("GET", "/server-campaigns/example/events"),
             ("PUT", "/settings"),
             ("PATCH", "/settings/config"),
             ("POST", "/agents"),
@@ -79,7 +116,6 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
             ("GET", "/agents/example/execution-node"),
             ("PUT", "/agents/example/execution-node"),
             ("POST", "/onboarding/complete"),
-            ("POST", "/queue/reset-global"),
             ("POST", "/provider-auth-profiles/codex/login-start"),
         ] {
             let is_worker = profile == crate::config::RuntimeProfile::Runner;
@@ -115,5 +151,322 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
             StatusCode::INTERNAL_SERVER_ERROR,
             "authorized runtime request reaches the shared PG handler"
         );
+    }
+}
+
+#[tokio::test]
+async fn rate_limit_ingest_requires_bearer_and_a_fresh_measured_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = crate::config::Config::default();
+    config.data.dir = dir.path().join("data");
+    let now = chrono::Utc::now().timestamp_millis();
+    let valid = serde_json::json!({
+        "provider": "claude",
+        "profile_id": "work",
+        "captured_at_millis": now,
+        "observed_at_millis": now,
+        "windows": [
+            {"key": "session", "remaining_pct": 0.25, "resets_at_millis": now + 10000},
+            {"key": "weekly_opus", "remaining_pct": null, "resets_at_millis": null}
+        ]
+    });
+    let mut skewed = valid.clone();
+    skewed["observed_at_millis"] = serde_json::json!(now + 5_000);
+    skewed["captured_at_millis"] = serde_json::json!(now - 1_000);
+    let mut ahead = skewed.clone();
+    ahead["captured_at_millis"] = ahead["observed_at_millis"].clone();
+    let mut invalid = vec![];
+    for (field, value) in [
+        ("provider", serde_json::json!("agy")),
+        ("profile_id", serde_json::json!("../work")),
+        ("captured_at_millis", serde_json::json!(now - 1_800_001)),
+        ("captured_at_millis", serde_json::json!(now + 1)),
+        ("observed_at_millis", serde_json::json!(now + 60000)),
+        ("available", serde_json::json!(false)),
+        (
+            "windows",
+            serde_json::json!([{"key": "session", "remaining_pct": null}]),
+        ),
+        (
+            "windows",
+            serde_json::json!([{"key": "session", "remaining_pct": 101}]),
+        ),
+        (
+            "windows",
+            serde_json::json!([{
+                "key": "session", "remaining_pct": 2, "resets_at_millis": now
+            }]),
+        ),
+        (
+            "windows",
+            serde_json::json!([
+                {"key":"session","remaining_pct":5},
+                {"key":"session","remaining_pct":2}
+            ]),
+        ),
+    ] {
+        let mut body = valid.clone();
+        body[field] = value;
+        invalid.push(body);
+    }
+    for (token, bearer, body, expected) in [
+        (None, false, valid.clone(), StatusCode::UNAUTHORIZED),
+        (
+            Some("profile-test-token"),
+            true,
+            skewed,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            Some("profile-test-token"),
+            true,
+            ahead,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            Some("profile-test-token"),
+            false,
+            valid.clone(),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            Some("profile-test-token"),
+            true,
+            valid,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ]
+    .into_iter()
+    .chain(invalid.into_iter().map(|body| {
+        (
+            Some("profile-test-token"),
+            true,
+            body,
+            StatusCode::BAD_REQUEST,
+        )
+    })) {
+        config.server.auth_token = token.map(String::from);
+        let state = AppState {
+            config: Arc::new(config.clone()),
+            pg_pool: None,
+            broadcast_tx: crate::eventbus::new_broadcast(),
+            batch_buffer: Default::default(),
+            health_registry: None,
+            cluster_instance_id: None,
+        };
+        let app = compose_api_router(state.clone()).with_state(state);
+        let mut query = ingest_request(&body, bearer);
+        query.extensions_mut().insert(super::auth::loopback_peer());
+        let host = format!("localhost:{}", config.server.port);
+        query.headers_mut().insert("host", host.parse().unwrap());
+        query
+            .headers_mut()
+            .insert("origin", format!("http://{host}").parse().unwrap());
+        assert_eq!(app.oneshot(query).await.unwrap().status(), expected);
+    }
+}
+
+#[tokio::test]
+async fn rate_limit_ingest_serves_four_accounts_without_direct_login_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let mut config = crate::config::Config::default();
+    config.data.dir = root.path().join("data");
+    config.server.auth_token = Some("profile-test-token".into());
+    let state = AppState {
+        config: Arc::new(config),
+        pg_pool: Some(pool.clone()),
+        broadcast_tx: crate::eventbus::new_broadcast(),
+        batch_buffer: Default::default(),
+        health_registry: None,
+        cluster_instance_id: None,
+    };
+    let app = compose_api_router(state.clone()).with_state(state.clone());
+    let now = chrono::Utc::now().timestamp_millis() - 2000;
+    let post = |body| ingest_request(&body, true);
+    for (provider, profile, remaining, side_window) in [
+        ("claude", "default", 0.25, "weekly_opus"),
+        ("claude", "work", 98.125, "weekly_fable"),
+        ("claude", "personal", 66.25, "weekly"),
+        ("codex", "default", 10.5, "weekly"),
+    ] {
+        for (captured, remaining) in [(now, remaining), (now - 1, 100.0)] {
+            let response = app
+                .clone()
+                .oneshot(post(serde_json::json!({
+                    "provider": provider,
+                    "profile_id": profile,
+                    "captured_at_millis": captured,
+                    "observed_at_millis": now + (now - captured) + 1,
+                    "windows": [
+                        {"key":"session","remaining_pct":remaining,"resets_at_millis":now + 60000},
+                        {"key":side_window,"remaining_pct":null}
+                    ]
+                })))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        }
+    }
+    let response = app
+        .clone()
+        .oneshot(request("GET", "/rate-limits", true))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 16384)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let providers = body["providers"].as_array().unwrap();
+    assert_eq!(providers.len(), 4);
+    for (provider, profile, remaining, side_name) in [
+        ("claude", "default", 0.25, "7d Opus"),
+        ("claude", "work", 98.125, "7d Fable"),
+        ("claude", "personal", 66.25, "7d"),
+        ("codex", "default", 10.5, "7d"),
+    ] {
+        let row = providers
+            .iter()
+            .find(|row| row["provider"] == provider && row["profile_id"] == profile)
+            .unwrap();
+        assert_eq!(row["source"], "external");
+        assert_eq!(row["stale"], false);
+        assert_eq!(row["captured_at_millis"], now);
+        assert_eq!(row["buckets"][0]["name"], "5h");
+        assert_eq!(row["buckets"][0]["key"], "session");
+        assert_eq!(row["buckets"][0]["resets_at_millis"], now + 60000);
+        if provider == "codex" {
+            assert_eq!(row["buckets"][0]["used"], 90);
+        }
+        assert_eq!(row["buckets"][0]["remaining_pct"], remaining);
+        assert_eq!(row["buckets"][0]["utilization"], 100.0 - remaining);
+        assert_eq!(row["buckets"][1]["name"], side_name);
+        assert!(row["buckets"][1].get("utilization").is_none());
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM rate_limit_cache")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    let report = |observed, available, remaining| {
+        let mut body = serde_json::json!({
+            "provider": "claude",
+            "profile_id": "default",
+            "observed_at_millis": observed,
+            "available": available
+        });
+        if available {
+            body["captured_at_millis"] = now.into();
+            body["windows"] = serde_json::json!([
+                {"key": "weekly_opus", "remaining_pct": null},
+                {"key": "session", "remaining_pct": remaining, "resets_at_millis": now + 60000}
+            ]);
+        }
+        body
+    };
+    sqlx::query(
+        "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
+         VALUES ('claude', 'default', $1, $2)",
+    )
+    .bind(r#"{"buckets":[{"name":"5h","utilization":17}]}"#)
+    .bind(now / 1000)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (body, preferred_source) in [
+        (report(now + 3, false, 0.0), "direct"),
+        (report(now + 2, true, 0.25), "direct"),
+        (report(now + 4, true, 38.5), "direct"),
+        (report(now + 5, true, 0.25), "external"),
+        (report(now + 4, false, 0.0), "external"),
+    ] {
+        let response = app.clone().oneshot(post(body)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = app
+            .clone()
+            .oneshot(request("GET", "/rate-limits", true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 16384)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let providers = body["providers"].as_array().unwrap();
+        assert_eq!(providers.len(), 4);
+        let row = providers
+            .iter()
+            .find(|row| row["provider"] == "claude" && row["profile_id"] == "default")
+            .unwrap();
+        assert_eq!(row["source"], preferred_source);
+        if preferred_source == "external" {
+            assert_eq!(row["captured_at_millis"], now);
+            assert_eq!(row["buckets"][0]["remaining_pct"], 0.25);
+        } else {
+            assert_eq!(row["buckets"][0]["utilization"], 17);
+        }
+    }
+    assert_ingest_callers(&state, &report(now + 6, false, 0.0)).await;
+    pool.close().await;
+    fixture.drop().await;
+}
+
+async fn assert_ingest_callers(state: &AppState, body: &serde_json::Value) {
+    const LOCAL: &str = "127.0.0.1:1000";
+    for configured in [false, true] {
+        let mut state = state.clone();
+        Arc::make_mut(&mut state.config).server.auth_token =
+            configured.then(|| "profile-test-token".into());
+        let app = axum::Router::new()
+            .nest("/api", compose_api_router(state.clone()))
+            .with_state(state);
+        for (peer, header, accepted) in [
+            (Some(LOCAL), None, true),
+            (Some("[::1]:1000"), Some(("host", "[::1]:8791")), true),
+            (Some("100.64.0.5:1000"), None, false),
+            (Some("192.0.2.2:1000"), None, false),
+            (None, None, false),
+            (Some(LOCAL), Some(("forwarded", "for=192.0.2.2")), false),
+            (Some(LOCAL), Some(("x-forwarded-for", "192.0.2.2")), false),
+            (Some(LOCAL), Some(("referer", "http://localhost/")), false),
+            (Some(LOCAL), Some(("sec-fetch-site", "same-origin")), false),
+            (Some(LOCAL), Some(("host", "tailnet.example")), false),
+            (
+                Some(LOCAL),
+                Some(("authorization", "Bearer incorrect")),
+                false,
+            ),
+        ] {
+            let mut query = ingest_request(body, false);
+            *query.uri_mut() = "/api/rate-limits/ingest".parse().unwrap();
+            query
+                .headers_mut()
+                .insert("host", "127.0.0.1:8791".parse().unwrap());
+            query
+                .extensions_mut()
+                .remove::<ConnectInfo<std::net::SocketAddr>>();
+            if let Some(peer) = peer {
+                query
+                    .extensions_mut()
+                    .insert(ConnectInfo(peer.parse::<std::net::SocketAddr>().unwrap()));
+            }
+            if let Some((name, value)) = header {
+                query.headers_mut().insert(name, value.parse().unwrap());
+            }
+            let expected = if accepted {
+                StatusCode::NO_CONTENT
+            } else {
+                StatusCode::UNAUTHORIZED
+            };
+            assert_eq!(
+                app.clone().oneshot(query).await.unwrap().status(),
+                expected,
+                "configured={configured} peer={peer:?} header={header:?}"
+            );
+        }
     }
 }

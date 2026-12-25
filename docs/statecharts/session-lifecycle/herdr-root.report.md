@@ -1,6 +1,9 @@
 # Herdr RootReplaced recovery — S0/S1
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs -->
 
 기준 코드는 `d5088398284093a5411de84355809b4ee01b0e9a`이다. 기존 `HerdrSession.tla`와 `HerdrSession.cfg`는 바꾸지 않았다. 기존 `RowEnd`가 shell/closed를 바로 Retired로 만드는 추상화와 이번 정책 admission 누락을 섞지 않도록 `HerdrRootRecovery.tla`로 분리했다. 새 모델의 endpoint mode는 UserDefault로 고정한다.
+
+이후 #7651이 진행 중 턴의 행 파일과 이전 세대의 행을 정리하던 전이 `SettleRestartedInflight`를 없앴다. 모델의 `inflight`는 이제 메일박스에 남은 진행 중 턴이고, `quiet`는 메일박스와 Herdr 입장 판정을 읽는다. 아래 표의 좌표는 기준 SHA의 것이다.
 
 ## 검사 결과
 
@@ -76,7 +79,7 @@ python3 scripts/ci/statecharts_tlc.py
 ~/.codex/skills/statechart/scripts/statechart docs/statecharts/session-lifecycle/HerdrRootRecovery.tla --config docs/statecharts/session-lifecycle/HerdrRootBefore.cfg --view docs/statecharts/session-lifecycle/herdr-root.view.mjs --out /tmp/herdr-root-before-new
 ```
 
-jar SHA256은 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`이다. 원시 로그는 `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i7788/logs/impl-state-*`에 있다. `impl-state-final-exits.json`은 frontend Before=1/Fixed=0, 직접 TLC Before=13/Fixed=0/SameRoot=0을 구분한다. `impl-state-environment.json`은 최종 모델·jar SHA와 TMUX 해제 환경이며, `impl-state-suite-final.log`는 전체 기대값 대조이고, `impl-state-variants.json`은 추가 scratch 대조의 exit 결과다. 각 chart-verified 디렉터리에 사용한 TLC 원문과 생성 report가 있다. 기본 PATH의 Java stub에는 runtime이 없어 Homebrew Java의 절대 경로를 사용했다. PG·cargo·운영 herdr 연결은 하지 않았다.
+jar SHA256은 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`이다. 원시 로그는 `/Users/example/.adk/release/lane-runs/hl-20260925/i7788/logs/impl-state-*`에 있다. `impl-state-final-exits.json`은 frontend Before=1/Fixed=0, 직접 TLC Before=13/Fixed=0/SameRoot=0을 구분한다. `impl-state-environment.json`은 최종 모델·jar SHA와 TMUX 해제 환경이며, `impl-state-suite-final.log`는 전체 기대값 대조이고, `impl-state-variants.json`은 추가 scratch 대조의 exit 결과다. 각 chart-verified 디렉터리에 사용한 TLC 원문과 생성 report가 있다. 기본 PATH의 Java stub에는 runtime이 없어 Homebrew Java의 절대 경로를 사용했다. PG·cargo·운영 herdr 연결은 하지 않았다.
 
 ## S2 확장
 

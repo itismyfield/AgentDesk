@@ -71,5 +71,15 @@ fn the_agents_md_record_codex_writes_before_the_prompt_is_not_a_prompt() {
     assert_eq!(eligible_prompt_end(&lines), Some(prompt_end));
 }
 
-#[path = "buffered_tests.rs"]
-mod buffered_tests;
+#[test]
+fn a_reasoning_summary_leaves_the_rollout_eligible() {
+    let c = captured();
+    let thought = json!({"type":"response_item","payload":{"type":"reasoning","id":"rs_1",
+        "summary":[{"type":"summary_text","text":"첫 생각"}]}})
+    .to_string();
+    let mut lines = after_meta(&[&c[1], &c[2], &c[3], &c[4]]);
+    let prompt_end = eligible_prompt_end(&lines);
+    assert!(prompt_end.is_some());
+    lines.push(thought);
+    assert_eq!(eligible_prompt_end(&lines), prompt_end);
+}

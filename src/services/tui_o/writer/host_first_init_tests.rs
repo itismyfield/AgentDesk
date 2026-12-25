@@ -159,13 +159,6 @@ async fn a_gate_closed_before_the_held_write_creates_nothing_until_owned_again()
     harness.gate.acquired();
     let _selected = test_override::force_candidates(&[(HELD, ClaudeTui)]);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
-    let len = delivered.len() as u64;
-    let legacy = Cursor {
-        path,
-        cursor: len,
-        frontier: len,
-    };
-    *io.legacy.lock().unwrap() = Some(Arc::new(legacy));
     let closing = Arc::clone(&harness.gate);
     let reached = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&reached);
@@ -183,7 +176,7 @@ async fn a_gate_closed_before_the_held_write_creates_nothing_until_owned_again()
     );
     assert_eq!(io.alarms.halted(), []);
     assert_eq!(io.alarms.released(), []);
-    assert_eq!(adoption(HELD), Adoption::Pending);
+    assert_eq!(adoption(HELD), Adoption::Deferred);
     harness.gate.acquired();
     polls(3).await;
     assert_eq!(
@@ -267,6 +260,313 @@ async fn a_transition_waits_while_its_activation_waits_on_the_serial_lock() {
     assert!(harness.store.read_init(NEXT).unwrap().is_some());
     let lost = crate::services::tui_o::ownership::GatewayOwnership::Lost;
     assert_eq!(harness.gate.current(), lost);
+}
+
+#[cfg(unix)]
+enum ColdBinding {
+    Bound,
+    Pending,
+    SessionlessStartup,
+}
+
+#[cfg(unix)]
+async fn cold_claude_boot(channel: u64, binding: ColdBinding) {
+    use crate::services::tui_o::writer::{ProducerObservation, ProducerPresence};
+    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let hosts = crate::config::session_hosts::force_for_test(None, &[(channel, "local")]);
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "agents": [{"id": "c", "name": "C",
+            "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}}],
+        "tui_o": {"writer": {"channels": [channel], "late_adopt": true},
+            "turn": {"channels": [channel]}}
+    }))
+    .unwrap();
+    let initial = |_: &_, _| {
+        Ok(std::collections::BTreeMap::from([(
+            channel,
+            Adoption::Pending,
+        )]))
+    };
+    let boot = BootChannels::validate(&config)
+        .unwrap()
+        .seeded_for_test(&config, initial)
+        .unwrap();
+    let selected = test_override::force_boot(boot);
+    let harness = Harness::before_adoption(channel);
+    let root = harness._runtime.path();
+    let pending = matches!(binding, ColdBinding::Pending);
+    let sessionless = matches!(binding, ColdBinding::SessionlessStartup);
+    let tmux = format!("expired-first-init-{channel}");
+    let old_native = uuid::Uuid::new_v4().to_string();
+    let path = root.join(format!("{old_native}.jsonl"));
+    std::fs::write(&path, row("old", "expired output")).unwrap();
+    let old = source_id_for(if sessionless { "" } else { &old_native }, &path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    let prepare = |native: &str| {
+        PreparedIncarnation::prepare_at(
+            "claude",
+            &tmux,
+            Some(channel),
+            Some(native),
+            false,
+            Some(root.to_owned()),
+        )
+        .unwrap()
+        .context
+        .execution_nonce
+    };
+    let bind = |seq, new, old, nonce: &str| {
+        let event = p5::BindingEvent {
+            seq,
+            channel_id: channel,
+            provider: "claude".into(),
+            tmux_session: tmux.clone(),
+            execution_nonce: Some(nonce.into()),
+            old,
+            new,
+            cause: p5::BindingCause::Startup,
+            parent_hint: None,
+            evidence: p5::BindingEvidence {
+                hook_event: (!sessionless).then(|| "SessionStart".into()),
+                received_at: Utc::now(),
+            },
+            committed_at: Utc::now(),
+        };
+        let mut bytes = serde_json::to_vec(&event).unwrap();
+        bytes.push(b'\n');
+        bytes
+    };
+    let mut retired = if sessionless {
+        uuid::Uuid::new_v4().simple().to_string()
+    } else {
+        prepare(&old_native)
+    };
+    let mut history = bind(1, p5::BindingTarget::Source(old.clone()), None, &retired);
+    if pending {
+        let session = uuid::Uuid::new_v4().to_string();
+        let pending_path = root.join(format!("{session}.jsonl"));
+        retired = prepare(&session);
+        history.extend(bind(
+            2,
+            p5::BindingTarget::Pending {
+                payload_session_id: session,
+                payload_transcript_path: Some(pending_path.display().to_string()),
+            },
+            Some(old.clone()),
+            &retired,
+        ));
+    }
+    p5_log(root, channel, &history);
+
+    harness.gate.acquired();
+    let io = TestIo::for_late_adoption(&harness);
+    if !sessionless {
+        *io.producer.lock().unwrap() = ProducerObservation {
+            presence: ProducerPresence::Absent,
+            incarnation: Some(retired),
+        };
+    }
+    let readiness = Arc::new(Readiness::default());
+    assert!(cutover::intake_route::prelaunch_reserved(channel));
+    let changed = Arc::new(AtomicBool::new(false));
+    if pending {
+        let gate = Arc::clone(&harness.gate);
+        let seen = Arc::clone(&changed);
+        test_hook::set(channel, Step::BeforeAdmit, move || {
+            gate.uncertain_for_test();
+            assert!(gate.reacquired().is_some());
+            seen.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+    }
+    let tasks = hosted(&harness, &io, true, &readiness);
+    polls(3).await;
+    if sessionless {
+        for presence in [ProducerPresence::Present, ProducerPresence::Absent] {
+            assert_eq!(adoption(channel), Adoption::Deferred);
+            assert!(!readiness.accepts(channel));
+            io.producer.lock().unwrap().presence = presence;
+            tokio::time::advance(Duration::from_secs(6)).await;
+            polls(3).await;
+        }
+    }
+    if pending {
+        assert!(changed.load(Ordering::SeqCst));
+        assert_eq!(harness.store.read_init(channel).unwrap(), None);
+        assert!(!readiness.accepts(channel));
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        polls(3).await;
+    }
+    assert_eq!(
+        adoption(channel),
+        Adoption::Committed,
+        "{:?}",
+        io.alarms.halted()
+    );
+    assert!(readiness.accepts(channel), "{:?}", io.alarms.halted());
+    let floor = 1 + u64::from(pending);
+    let init = harness.store.read_init(channel).unwrap().unwrap();
+    assert_eq!(init.initial_binding_seq, Some(floor));
+    assert!(init.sources.is_empty());
+    assert_eq!(
+        harness.store.peek_binding_checkpoint(channel).unwrap(),
+        Some(floor)
+    );
+
+    let native = uuid::Uuid::new_v4().to_string();
+    let new = root.join(format!("{native}.jsonl"));
+    let prompt = serde_json::json!({"type":"user", "sessionId":native, "uuid":"new-input",
+        "message":{"role":"user", "content":"next input"}});
+    std::fs::write(&new, format!("{prompt}\n")).unwrap();
+    let payload = serde_json::json!({"source":"startup"});
+    let hook = p5::HookSignal::from_payload_for_test("session_start", &payload);
+    let proposal = p5::Proposal {
+        channel_id: channel,
+        provider: "claude",
+        tmux_session: &tmux,
+        session_id: Some(&native),
+        path: new.to_str().unwrap(),
+        replaced: None,
+        cause: p5::CauseSource::Hook(hook.cause_for_test()),
+        hook: Some(&hook),
+    };
+    assert_eq!(
+        p5::record_source(&proposal).unwrap(),
+        p5::Committed::Appended
+    );
+    polls(3).await;
+    append(
+        &new,
+        &[
+            row("fresh", "fresh output"),
+            b"{\"type\":\"system\",\"subtype\":\"turn_duration\",\"durationMs\":5}\n".to_vec(),
+        ]
+        .concat(),
+    );
+    polls(3).await;
+    let bodies = harness
+        .port
+        .posts()
+        .into_iter()
+        .filter(|post| post != "-# ✅ 완료")
+        .collect::<Vec<_>>();
+    assert_eq!(bodies, ["fresh output"], "{:?}", io.alarms.halted());
+    assert!(io.alarms.halted().is_empty());
+    assert!(
+        harness
+            .store
+            .peek_cursors(channel)
+            .unwrap()
+            .iter()
+            .all(|cursor| cursor.source != old)
+    );
+    abort(tasks);
+    drop((selected, hosts, runtime));
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_deleted_bound_claude_source_at_boot_admits_and_posts_only_the_next_launch() {
+    cold_claude_boot(9_299_101, ColdBinding::Bound).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_deleted_bound_claude_source_plus_dead_pending_does_not_hold_the_next_launch() {
+    cold_claude_boot(9_299_102, ColdBinding::Pending).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn deleted_sessionless_startup_without_incarnation_posts_only_the_next_launch() {
+    cold_claude_boot(9_299_103, ColdBinding::SessionlessStartup).await;
+}
+
+#[cfg(unix)]
+#[test]
+fn a_retired_herdr_pending_closes_the_older_own_pane_prefix_at_boot() {
+    use crate::services::tui_o::writer::binding::{
+        BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget,
+    };
+    use crate::services::tui_o::writer::host::first_init_test_support::{
+        only_dead_pending, prelaunch_needs_absence,
+    };
+    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+
+    const CHANNEL: u64 = 9_299_103;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let pane = "expired-before-a-second-herdr-execution";
+    let prepare = |native| {
+        PreparedIncarnation::prepare_at(
+            "claude",
+            pane,
+            Some(CHANNEL),
+            Some(native),
+            false,
+            Some(root.path().to_owned()),
+        )
+        .unwrap()
+    };
+    let (old, next) = (prepare("old"), prepare("next"));
+    let path = root.path().join("old.jsonl");
+    std::fs::write(&path, b"old file that was already settled").unwrap();
+    let source = source_id_for("old", &path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let pending_path = root.path().join("next.jsonl");
+    let bind = |seq, nonce: &str, old, new| BindingEvent {
+        seq,
+        channel_id: CHANNEL,
+        provider: ShadowProvider::Claude,
+        tmux_session: pane.into(),
+        execution_nonce: nonce.into(),
+        committed_at: Utc::now(),
+        record: BindingRecord::Bound {
+            old,
+            new,
+            cause: BindingCause::Startup,
+            parent_hint: None,
+            evidence: BindingEvidence {
+                hook_event: String::new(),
+                received_at: Utc::now(),
+                reclaims: false,
+            },
+        },
+    };
+    let nonce = next.context.execution_nonce.as_str();
+    crate::services::tmux_common::spawn_markers::stamp_spawn_markers(pane, Some(&next)).unwrap();
+    let mut events = [
+        bind(
+            1,
+            &old.context.execution_nonce,
+            None,
+            BindingTarget::Source(source.clone()),
+        ),
+        bind(
+            2,
+            nonce,
+            Some(source),
+            BindingTarget::Pending {
+                payload_session_id: "next".into(),
+                payload_transcript_path: pending_path.clone(),
+            },
+        ),
+    ];
+    let held = |events: &[BindingEvent], end| !only_dead_pending(events, CHANNEL, end);
+    assert!(held(&events, None));
+    assert!(held(&events, Some(old.context.execution_nonce.as_str())));
+    assert!(!held(&events, Some(nonce)));
+    std::fs::write(&pending_path, b"").unwrap();
+    assert!(prelaunch_needs_absence(&events));
+    assert!(!held(&events, Some(nonce)));
+    std::fs::write(&pending_path, b"unsettled bytes").unwrap();
+    assert!(held(&events, Some(nonce)));
+    std::fs::remove_file(pending_path).unwrap();
+    events[0].tmux_session.push_str("-foreign");
+    assert!(held(&events, Some(nonce)));
 }
 
 #[path = "host_codex_takeover_tests.rs"]

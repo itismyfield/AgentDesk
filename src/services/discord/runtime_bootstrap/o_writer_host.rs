@@ -9,18 +9,17 @@ mod owner_port;
 mod thread_lookup_tests;
 pub(super) use owner_port::prepare as prepare_owner_rest;
 type ExecutionPermits = BTreeMap<u64, Result<Arc<OwnerPermit>, String>>;
+use adk_runtime::services::discord_http::admitted;
 use std::future::Future;
 use std::time::Duration;
 
 use crate::services::discord::outbound::o_writer_io::{ChannelLeases, GatewayPort};
-use crate::services::discord::outbound::o_writer_legacy::LegacyRelay;
 use crate::services::tui_o::alarm::AlarmRouter;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::tap::TuiOConfig;
 use crate::services::tui_o::turn_mode::TurnConfig;
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::actor::POLL_INTERVAL;
-use crate::services::tui_o::writer::adoption::LegacyView;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
 use crate::services::tui_o::writer::host::{self, Custody, FencedFacts, HostIo};
 
@@ -42,37 +41,7 @@ struct GatewayHost {
     boot: Option<TuiOConfig>,
 }
 
-/// With clustering, the configured id the home judgement used, refused when bootstrap published
-/// another; otherwise the published id. The hostname-PID fallback is never taken.
-pub(super) async fn local_id(
-    configured: Option<&str>,
-    max_wait: Duration,
-) -> Result<String, String> {
-    let published = crate::services::cluster::node_registry::SELF_INSTANCE_ID.get();
-    match (configured, published) {
-        (Some(configured), Some(published)) if configured != published => Err(format!(
-            "published instance id {published} differs from configured {configured}"
-        )),
-        (Some(configured), _) => Ok(configured.to_owned()),
-        (None, _) => published_self_id(max_wait)
-            .await
-            .ok_or_else(|| "this node's instance id is not published yet".into()),
-    }
-}
-
-/// The id the cluster bootstrap published; the hostname-PID fallback is never taken for it.
-async fn published_self_id(max_wait: Duration) -> Option<String> {
-    let deadline = tokio::time::Instant::now() + max_wait;
-    loop {
-        if let Some(id) = crate::services::cluster::node_registry::SELF_INSTANCE_ID.get() {
-            return Some(id.clone());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return None;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
+pub(super) use super::instance::local_id;
 
 #[cfg(test)]
 /// A port over the REST client once it names its bot; a failed lookup is retried.
@@ -121,8 +90,12 @@ impl GatewayHost {
         )
         .await
         .map_err(|error| format!("shared home read failed: {error}"))?;
-        let fenced =
-            crate::db::o_channel_activation::fenced_activation_rows(pool, &id, &local, prelaunch);
+        let fenced = crate::db::o_channel_activation::fenced_activation_rows(
+            pool,
+            &id,
+            &local,
+            prelaunch.then_some(self.shared.provider.as_str()),
+        );
         let fenced = fenced.await;
         let (hold, rows, queued_bodies) =
             fenced.map_err(|error| format!("activation fence: {error}"))?;
@@ -138,11 +111,35 @@ impl GatewayHost {
     }
 }
 
+pub(in crate::services::discord) fn local_custody(channel: u64) -> Result<Custody, String> {
+    #[cfg(test)]
+    {
+        use crate::services::tui_o::writer::activation::test_hook;
+        test_hook::run(channel, test_hook::Step::CustodyRead)?;
+    }
+    let _ = channel;
+    Ok(Custody::Free)
+}
+
 impl HostIo for GatewayHost {
     type Port = GatewayPort;
     type Lease = ChannelLeases;
     type Alarms = Arc<AlarmRouter>;
     type Bindings = ChannelBindingLog;
+    fn presence_due(&self) -> impl FnMut() -> bool + Send + 'static {
+        use crate::services::discord::pg_wakeup::{Topic, subscribe};
+        let pool = self.shared.pg_pool.as_ref();
+        let mut wake = pool.map(|p| subscribe(p, Topic::PresenceUnbound));
+        move || {
+            wake.as_mut().is_none_or(|w| {
+                let due = !w.unchanged();
+                if due {
+                    w.begin_read();
+                }
+                due
+            })
+        }
+    }
 
     /// Waits for the context the gateway caches on ready.
     fn port(&self) -> impl Future<Output = Arc<GatewayPort>> + Send {
@@ -171,6 +168,15 @@ impl HostIo for GatewayHost {
         }
     }
 
+    #[cfg(unix)]
+    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str, host::MissingEligibility)> {
+        (self.shared.provider == ProviderKind::Claude).then_some((
+            self.shared.pg_pool.as_ref()?,
+            self.shared.token_hash.as_str(),
+            crate::services::turn_host::claude_missing_eligible,
+        ))
+    }
+
     async fn producer_observation(
         &self,
         channel: u64,
@@ -182,7 +188,6 @@ impl HostIo for GatewayHost {
         let provider = match provider {
             ShadowProvider::Claude => ProviderKind::Claude,
             ShadowProvider::Codex => ProviderKind::Codex,
-            ShadowProvider::Antigravity => return None,
         };
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -237,11 +242,9 @@ impl HostIo for GatewayHost {
         provider: ShadowProvider,
     ) -> Option<crate::services::tui_o::writer::actor::native_input::NativePort> {
         #[cfg(unix)]
-        if provider == ShadowProvider::Claude
-            && crate::services::discord::turn_finalizer::native_prepare::enabled()
-        {
+        if self.shared.restart.native_channel_owners.get().is_some() {
             return Some(
-                crate::services::discord::turn_finalizer::native_prepare::supply_port(
+                adk_discord::services::discord::turn_finalizer::active_supply::port(
                     channel,
                     self.shared.clone(),
                     self.bindings(channel, provider),
@@ -344,51 +347,13 @@ impl HostIo for GatewayHost {
         self.fence(channel, true).await
     }
 
-    /// Legacy inflight, delivery custody and pending starts, durable or in memory: all local files.
-    /// A pending start alone is told apart from one beside a terminal delivery Legacy holds.
-    fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
-        let kind = match provider {
-            ShadowProvider::Claude => ProviderKind::Claude,
-            ShadowProvider::Codex => ProviderKind::Codex,
-            ShadowProvider::Antigravity => return Err("agy uses committed spool custody".into()),
-        };
-        let pending = |record: &super::super::tui_direct_pending_start::TuiDirectPendingStart| {
-            record.channel_id == channel && record.provider.eq_ignore_ascii_case(kind.as_str())
-        };
-        let pending_start = super::super::tui_direct_pending_start::load_all()
-            .iter()
-            .any(pending)
-            || super::super::tui_direct_pending_start::pending_synthetic_start_present(
-                kind.as_str(),
-                channel,
-            );
-        #[cfg(test)]
-        {
-            use crate::services::tui_o::writer::activation::test_hook;
-            test_hook::run(channel, test_hook::Step::CustodyRead)?;
-        }
-        // Beside a pending start, delivery custody that cannot be read still counts as held.
-        match (
-            pending_start,
-            super::super::terminal_delivery_custody::retains_channel(channel),
-        ) {
-            (true, Ok(false)) => Ok(Custody::PendingStart),
-            (true, _) | (false, Ok(true)) => Ok(Custody::Active),
-            (false, Err(error)) => Err(error),
-            (false, Ok(false)) => {
-                let row = super::super::inflight::inflight_state_file_exists(&kind, channel);
-                Ok(if row { Custody::Row } else { Custody::Free })
-            }
-        }
-    }
-
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        Arc::new(LegacyRelay::new(Arc::clone(&self.shared)))
+    fn local_custody(&self, channel: u64, _provider: ShadowProvider) -> Result<Custody, String> {
+        local_custody(channel)
     }
 
     /// An active turn, input either queue holds (a V2 front an attempt carries included) or a
     /// dispatch not yet started.
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
+    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
         let shared = Arc::clone(&self.shared);
         async move {
             let mailbox = super::super::mailbox_snapshot(&shared, ChannelId::new(channel)).await;
@@ -396,11 +361,6 @@ impl HostIo for GatewayHost {
                 || mailbox.holds_input()
                 || mailbox.pending_user_dispatch.is_some()
         }
-    }
-
-    fn relaying(&self, channel: u64) -> bool {
-        self.shared
-            .relay_emission_in_flight(ChannelId::new(channel))
     }
 
     /// The re-post transport is built only on its first enabled turn.
@@ -442,7 +402,6 @@ impl HostIo for GatewayHost {
         let provider = match provider {
             ShadowProvider::Claude => ProviderKind::Claude,
             ShadowProvider::Codex => ProviderKind::Codex,
-            ShadowProvider::Antigravity => return,
         };
         super::super::queue_io::schedule_writer_ready_queue_kick(
             self.shared.clone(),
@@ -466,9 +425,8 @@ mod pane_confirmation {
                 ShadowProvider::Claude => ProviderKind::Claude,
                 ShadowProvider::Codex => ProviderKind::Codex,
             };
-            let confirm =
-                super::super::tui_direct_pending_start::turn_retirement::confirm_turn_channels;
-            let confirmed = confirm(&kind, Some(&self.turn), || vec![channel]);
+            let confirm = super::super::turn_retirement::confirm_turn_channels;
+            let confirmed = confirm(Some(&self.turn), || vec![channel]);
             super::super::turn_presence::supervisor::register(&kind, &confirmed);
         }
     }
@@ -548,7 +506,8 @@ fn install_thread_lookup(shared: &Arc<SharedData>, provider: &ProviderKind) {
             Box::pin(async move {
                 let http = shared.serenity_http_or_token_fallback();
                 let http = http.ok_or_else(|| "Discord REST is not ready".to_string())?;
-                match serenity::ChannelId::new(channel).to_channel(&http).await {
+                let channel = serenity::ChannelId::new(channel);
+                match admitted(channel.to_channel(&http)).await {
                     Ok(serenity::Channel::Guild(channel)) => Ok(Some(channel)),
                     Ok(_) => Ok(None),
                     Err(error) => Err(error.to_string()),
@@ -715,16 +674,8 @@ mod fence_tests {
             self.0.local_custody(channel, provider)
         }
 
-        fn legacy(&self) -> Arc<dyn LegacyView> {
-            self.0.legacy()
-        }
-
-        fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-            self.0.legacy_busy(channel)
-        }
-
-        fn relaying(&self, channel: u64) -> bool {
-            self.0.relaying(channel)
+        fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
+            self.0.intake_busy(channel)
         }
 
         fn adopted(&self, channel: u64, provider: ShadowProvider) {
@@ -828,10 +779,10 @@ mod legacy_busy_tests {
             boot: None,
             execution: BTreeMap::new(),
         };
-        let seed = crate::services::discord::relay_recovery::tests::orphan_token_finish::v2_attempted_front;
+        let seed = crate::services::discord::test_fixtures::v2_attempted_front;
         for (channel, waiting) in [(7_998_601_u64, true), (7_998_602, false)] {
             assert!(
-                !gateway.legacy_busy(channel).await,
+                !gateway.intake_busy(channel).await,
                 "an empty mailbox is idle"
             );
             seed(
@@ -841,7 +792,7 @@ mod legacy_busy_tests {
                 waiting,
             )
             .await;
-            assert!(gateway.legacy_busy(channel).await, "waiting={waiting}");
+            assert!(gateway.intake_busy(channel).await, "waiting={waiting}");
         }
     }
 }
@@ -856,17 +807,22 @@ pub(super) fn spawn_execution(
         return;
     };
     install_thread_lookup(shared, provider);
+    let started = host::start_managed(shadow, false, execution_candidates(), || {
+        parts(shared, provider, config)
+    });
+    drop(host::keep_stoppable(started));
+}
+
+pub(super) fn execution_candidates() -> host::OwnedChannels {
     let snapshot = crate::services::tui_o::cutover::boot_snapshot();
-    let owned = crate::services::tui_o::cutover::boot_ownership()
+    crate::services::tui_o::cutover::boot_ownership()
         .into_iter()
         .filter(|(ch, _, _)| {
             snapshot
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.execution(*ch).is_some())
         })
-        .collect();
-    let started = host::start_managed(shadow, false, owned, || parts(shared, provider, config));
-    drop(host::keep_stoppable(started));
+        .collect()
 }
 
 /// Retries missing unmanaged hosts only for this runtime's current gateway authority.
@@ -878,6 +834,17 @@ pub(super) async fn resume_gateway(
     let Some(shadow) = shadow_of(provider) else {
         return;
     };
+    let Some(owned) = gateway_candidates(shared, provider).await else {
+        return;
+    };
+    let started = host::start_managed(shadow, true, owned, || parts(shared, provider, config));
+    drop(host::keep_stoppable(started));
+}
+
+pub(super) async fn gateway_candidates(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+) -> Option<host::OwnedChannels> {
     let serving = || {
         !shared
             .restart
@@ -889,18 +856,16 @@ pub(super) async fn resume_gateway(
                 .load(std::sync::atomic::Ordering::Acquire)
     };
     if &shared.provider != provider || !serving() {
-        return;
+        return None;
     }
-    let Some(registry) = crate::services::discord::health::registry_for(shared) else {
-        return;
-    };
+    let registry = crate::services::discord::health::registry_for(shared)?;
     let gate = crate::services::tui_o::ownership::gate(provider.as_str());
     let observed = gate.current();
     if !matches!(
         observed,
         crate::services::tui_o::ownership::GatewayOwnership::Owned { .. }
     ) {
-        return;
+        return None;
     }
     let allowed = shared.settings.read().await.allowed_channel_ids.clone();
     let entries = registry.provider_entries_snapshot().await;
@@ -914,11 +879,9 @@ pub(super) async fn resume_gateway(
         .is_some_and(|entry| Arc::ptr_eq(&entry.shared, shared))
         || gateways.next().is_some()
     {
-        return;
+        return None;
     }
-    let Some(snapshot) = crate::services::tui_o::cutover::boot_snapshot() else {
-        return;
-    };
+    let snapshot = crate::services::tui_o::cutover::boot_snapshot()?;
     let owned = crate::services::tui_o::cutover::boot_ownership()
         .into_iter()
         .filter(|(channel, _, _)| {
@@ -930,8 +893,7 @@ pub(super) async fn resume_gateway(
         .collect();
     // Reject changes during sampling; the host follows this gate after the sample.
     if !serving() || gate.current() != observed {
-        return;
+        return None;
     }
-    let started = host::start_managed(shadow, true, owned, || parts(shared, provider, config));
-    drop(host::keep_stoppable(started));
+    Some(owned)
 }

@@ -2,9 +2,7 @@ use std::borrow::Cow;
 
 use crate::domain::bot_role::UtilityBotRole;
 
-/// Actionable alerts use announce so the resident role sees the notification.
-/// Delivery stamps non-turn provenance; the worker falls back to notify.
-pub const ACTIONABLE_OPS_ALERT_BOT: &str = UtilityBotRole::Announce.alias();
+pub const ACTIONABLE_OPS_ALERT_BOT: &str = UtilityBotRole::Command.alias();
 
 pub fn is_actionable_ops_alert(source: &str, reason_code: Option<&str>) -> bool {
     matches!(
@@ -28,18 +26,11 @@ pub fn is_actionable_ops_alert(source: &str, reason_code: Option<&str>) -> bool 
     )
 }
 
-/// Operational outbox alerts are human-visible notifications, not turn input.
-/// Keep this classification separate from `is_actionable_ops_alert`: some
-/// notify-only alerts still need the same intake provenance if their bot is
-/// later configured as an allowed sender.
 pub fn is_non_turn_operational_alert(source: &str, reason_code: Option<&str>) -> bool {
     is_actionable_ops_alert(source, reason_code)
         || (source == "routine-runtime" && reason_code == Some("routine_run_attention"))
         || (source == "lifecycle_notifier" && reason_code == Some("stale_replay_withheld"))
-        || matches!(
-            source,
-            "stall_watchdog" | "queue_overflow_notice" | "tui_o_alarm"
-        )
+        || matches!(source, "queue_overflow_notice" | "tui_o_alarm")
         || (source == "auto-queue-monitor"
             && reason_code.is_some_and(|reason| reason.starts_with("auto_queue.monitor_")))
 }
@@ -84,11 +75,23 @@ fn private_session_provider_from_key(session_key: Option<&str>) -> Option<String
         .as_ref()
         .map(|identity| identity.tmux_name.as_str())
         .unwrap_or(session_key);
-    let (provider, channel_segment) =
+    let named = parsed
+        .as_ref()
+        .and_then(|identity| identity.provider_from_key.as_deref());
+    if let Some((provider, channel_segment)) =
         crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name(
             tmux_name,
-        )?;
-    is_dm_session_channel_segment(&channel_segment).then(|| provider.as_str().to_string())
+        )
+    {
+        return (is_dm_session_channel_segment(&channel_segment)
+            && named.is_none_or(|name| name == provider.as_str()))
+        .then(|| provider.as_str().to_string());
+    }
+    if !is_dm_session_channel_segment(tmux_name) {
+        return None;
+    }
+    let provider = crate::domain::provider::ProviderKind::from_str_or_retired(named?)?;
+    Some(provider.as_str().to_string())
 }
 
 pub fn delivery_bot_for_target_session<'a>(

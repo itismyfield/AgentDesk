@@ -1,0 +1,48 @@
+---
+title: "Shutdown grant and unresolved native custody"
+---
+stateDiagram-v2
+    state "Runtime fence" as Runtime {
+        [*] --> Running
+        Running --> Draining: deferred begin
+        Draining --> Running: valid rollback wakes queue
+        Running --> Terminated: terminal publication
+        Draining --> Terminated: terminal publication
+        Terminated --> Terminated: stale rollback refused
+        Terminated --> Successor: boot recovery
+        Draining --> Successor: deferred restart boot
+    }
+    state "Waiting original B" as B {
+        state "Items" as Items
+        state "Front grant under epoch gate" as Granted
+        state "Handoff admitted" as Handoff
+        state "Durable refusal, owed to the queue" as Refused
+        state "Sent once" as Sent
+        [*] --> Items
+        Items --> Granted: running and grant allowed
+        Items --> Items: shutdown denies grant
+        Granted --> Items: shutdown observed before return
+        Granted --> Handoff: return while running
+        Handoff --> Sent: payload commit while running
+        Handoff --> Refused: shutdown refuses before first key
+        Refused --> Items: queue settles, live or at boot
+        Granted --> Items: successor recovers proven no first key
+        Handoff --> Items: successor recovers proven no first key
+    }
+    state "Interrupted original A" as A {
+        state "Native attempt unresolved" as Unresolved
+        state "Retained native custody, marker kept" as Held
+        state "Notice enqueued, marker removed" as Owed
+        state "Notice visible, marker removed" as Visible
+        state "Exact native release" as Released
+        [*] --> Unresolved
+        Unresolved --> Held: boot retains original
+        Held --> Held: sweep or unavailable evidence
+        Held --> Owed: prior Keyed uncertainty notice committed
+        Owed --> Owed: transport unavailable
+        Owed --> Visible: acknowledged notice delivery
+        Held --> Released: exact native terminal or control evidence
+        Owed --> Released: exact native terminal or control evidence
+        Visible --> Released: exact native terminal or control evidence
+        Released --> [*]: boot resume drains the reaction debt
+    }

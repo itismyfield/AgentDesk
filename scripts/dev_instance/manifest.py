@@ -1,22 +1,23 @@
 """Prepare and revalidate declarations without starting a daemon or PostgreSQL."""
 
-import copy
 import json
 import math
 import os
 import re
+import shutil
 import socket
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import yaml
 
-from .config import (HERDR_CONFIG, HERDR_CONFIG_FILE, HERDR_HOME, build_config, build_org, check_agy_login_home, check_claude_slot,
-                     declared_hosts, provider_home, validate_agy_login, validate_claude_login, claude_runtime_path)
-from .files import (InstanceError, LAYOUT_DIRS, create_layout, instance_root, read_regular_text,
-                    safe_absolute, validate_tree, write_private_json, write_private_text)
-from .profile import profile_spec, same_json, validate_profile
+from .config import (HERDR_CONFIG, HERDR_CONFIG_FILE, HERDR_HOME, _native_codex, build_config, build_org, check_agy_login_home, check_claude_slot, check_codex_slot,
+                     declared_hosts, provider_home, validate_agy_login, validate_claude_login, validate_codex_login, provider_runtime_path)
+from .files import (InstanceError, LAYOUT_DIRS, _write_private, create_layout, instance_root, read_regular_text,
+                    require_profile_credentials, safe_absolute, validate_tree, write_private_json, write_private_text)
+from .profile import home_cycle, profile_spec, same_json, validate_profile
 
 API_PORTS = range(18791, 18807)
 PG_PORTS = range(25432, 25448)
@@ -38,50 +39,49 @@ def read_json(path):
         raise InstanceError("invalid JSON declaration file") from None
 
 
-class _OrgLoader(yaml.SafeLoader):
+class _DeclarationLoader(yaml.SafeLoader):
     def compose_node(self, parent, index):
         if self.check_event(yaml.AliasEvent) or getattr(self.peek_event(), 'anchor', None) is not None:
-            raise yaml.YAMLError('org anchors and aliases are not allowed')
+            raise yaml.YAMLError('YAML anchors and aliases are not allowed')
         return super().compose_node(parent, index)
 
     def construct_mapping(self, node, deep=False):
         keys = set()
         for key_node, _ in node.value:
             if key_node.tag != 'tag:yaml.org,2002:str':
-                raise yaml.YAMLError('org keys must be strings without merges')
+                raise yaml.YAMLError('YAML keys must be strings without merges')
             key = self.construct_object(key_node, deep=deep)
             if key in keys:
-                raise yaml.YAMLError('duplicate org key')
+                raise yaml.YAMLError('duplicate YAML key')
             keys.add(key)
         return super().construct_mapping(node, deep=deep)
 
     def construct_yaml_bool(self, node):
         if not re.fullmatch(r'true|True|TRUE|false|False|FALSE', node.value):
-            raise yaml.YAMLError('unsupported org boolean')
+            raise yaml.YAMLError('unsupported YAML boolean')
         return node.value.lower() == 'true'
 
 
-# Keep this dialect local to org; Native uses YAML 1.2 boolean spellings.
-_OrgLoader.yaml_implicit_resolvers = {
+_DeclarationLoader.yaml_implicit_resolvers = {
     key: [(tag, pattern) for tag, pattern in rules if tag != 'tag:yaml.org,2002:bool']
     for key, rules in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
-_OrgLoader.add_implicit_resolver('tag:yaml.org,2002:bool', re.compile(r'^(?:true|True|TRUE|false|False|FALSE)$'), list('tTfF'))
-_OrgLoader.add_constructor('tag:yaml.org,2002:bool', _OrgLoader.construct_yaml_bool)
+_DeclarationLoader.add_implicit_resolver('tag:yaml.org,2002:bool', re.compile(r'^(?:true|True|TRUE|false|False|FALSE)$'), list('tTfF'))
+_DeclarationLoader.add_constructor('tag:yaml.org,2002:bool', _DeclarationLoader.construct_yaml_bool)
 
 
-def read_org(path):
+def read_yaml(path):
     try:
         text = read_regular_text(path)
         try:
             value = json.loads(text, object_pairs_hook=_unique_object)
         except json.JSONDecodeError:
-            value = yaml.load(text, Loader=_OrgLoader)
+            value = yaml.load(text, Loader=_DeclarationLoader)
         if type(value) is not dict:
-            raise InstanceError('org declaration must be a mapping')
+            raise InstanceError('YAML declaration must be a mapping')
         return value
     except (OSError, ValueError, yaml.YAMLError):
-        raise InstanceError('invalid org declaration file') from None
+        raise InstanceError('invalid YAML declaration file') from None
 
 
 def _unique_object(pairs):
@@ -144,14 +144,15 @@ def _claude_login_for_root(value, root):
     return validate_claude_login(value, home, root)
 
 
-def declared_manifest(base, instance_id, worktree, head, profile, api_port, pg_port, claude_login=None, agy_login=None):
+def declared_manifest(base, instance_id, worktree, head, profile, api_port, pg_port, claude_login=None, agy_login=None, codex_login=None):
     applied = validate_profile(profile)
     root = instance_root(base, instance_id)
     agy = profile_spec(profile)["providers"] == ("antigravity",)
     # Both Antigravity profiles use the dedicated login home.
-    if agy != (agy_login is not None) or (agy and claude_login is not None):
+    if agy != (agy_login is not None) or (agy and (claude_login is not None or codex_login is not None)):
         raise InstanceError("login declaration differs from the profile")
     agy_login = validate_agy_login(agy_login, root) if agy else None
+    codex_login = validate_codex_login(codex_login, root)
     safe_absolute(worktree)
     if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head):
         raise InstanceError("invalid committed head")
@@ -174,7 +175,7 @@ def declared_manifest(base, instance_id, worktree, head, profile, api_port, pg_p
         "hosts": declared_hosts(root, instance_id),
         "preferred_node_seed_required": True,
     } | ({"claude_login": claude_login} if claude_login is not None else {}) | (
-        {"agy_login": agy_login} if agy_login is not None else {})
+        {"agy_login": agy_login} if agy_login is not None else {}) | ({"codex_login": codex_login} if codex_login else {})
 
 
 def child_environment(manifest, ambient):
@@ -184,14 +185,19 @@ def child_environment(manifest, ambient):
     expected = declared_manifest(root.parent, manifest["instance_id"], manifest["worktree"],
                                  manifest["head"], manifest["profile"],
                                  manifest["api"]["port"], manifest["postgres"]["port"], manifest.get("claude_login"),
-                                 manifest.get("agy_login"))
+                                 manifest.get("agy_login"), manifest.get("codex_login"))
     if not same_json(manifest, expected):
         raise InstanceError("child environment differs from its declaration")
     if "agy_login" in manifest:
         check_agy_login_home(manifest["agy_login"])
     if "claude_login" in manifest:
-        check_claude_slot(manifest["claude_login"])
-    environment = {"PATH": claude_runtime_path(safe_absolute(manifest["worktree"]), "claude_login" in manifest),
+        login = manifest["claude_login"]
+        if sys.platform.startswith("linux") and login["config_dir"] != str(provider_home(root, "claude")):
+            raise InstanceError("Claude runtime data must stay inside the instance")
+        check_claude_slot(login)
+    if "codex_login" in manifest:
+        _check_codex_runtime(manifest["codex_login"])
+    environment = {"PATH": provider_runtime_path(safe_absolute(manifest["worktree"]), bool({"claude_login", "codex_login"} & manifest.keys())),
                    "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
     flags = validate_profile(manifest["profile"])
     if not same_json(flags, manifest["applied_env"]):
@@ -212,6 +218,8 @@ def child_environment(manifest, ambient):
     })
     if "claude_login" in manifest:
         environment["AGENTDESK_CLAUDE_PATH"] = manifest["claude_login"]["cli"]
+    if "codex_login" in manifest:
+        environment["AGENTDESK_CODEX_PATH"] = manifest["codex_login"]["cli"]
     if "agy_login" in manifest:
         environment["AGENTDESK_AGY_PATH"] = manifest["agy_login"]["cli"]
     return environment
@@ -223,10 +231,10 @@ def receipt_for(manifest):
         "head", "api", "postgres", "applied_env", "execution_node_id", "preferred_node_seed_required", "hosts"
     )} | {"features": manifest["profile"]["features"],
          "bots": manifest["profile"]["bots"], "channels": manifest["profile"]["channels"]} | {
-        key: manifest[key] for key in ("claude_login", "agy_login") if key in manifest}
+        key: manifest[key] for key in ("claude_login", "agy_login", "codex_login") if key in manifest}
 
 
-def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_port=None, claude_login=None, agy_login=None):
+def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_port=None, claude_login=None, agy_login=None, codex_login=None):
     reject_database_env(ambient)
     validate_profile(profile)
     root = instance_root(base, instance_id)
@@ -234,33 +242,64 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
         claude_login = _claude_login_for_root(claude_login, root)
         check_claude_slot(claude_login)
         claude_login["config_dir"] = str(provider_home(root, "claude"))
+    if codex_login is not None:
+        codex_login = validate_codex_login(codex_login, root)
+        check_codex_slot(codex_login)
+        if not _native_codex(codex_login["cli"], root.parents[3]):
+            raise InstanceError("Codex native executable is unavailable")
     head = worktree_identity(worktree)
     manifest = declared_manifest(base, instance_id, worktree, head, profile,
-                                 allocate_port(api_port, API_PORTS), allocate_port(pg_port, PG_PORTS), claude_login, agy_login)
+                                 allocate_port(api_port, API_PORTS), allocate_port(pg_port, PG_PORTS), claude_login, agy_login, codex_login)
     safe_absolute(base).mkdir(mode=0o700, parents=True, exist_ok=True)
-    create_layout(root)
+    create_layout(root, lambda: _initialize_files(root, manifest, profile, instance_id, claude_login, codex_login))
+    return manifest
+
+
+def _check_codex_runtime(login):
+    check_codex_slot(login)
+    check_codex_slot(login, instance=True)
+    if not _native_codex(login["cli"], Path(login["login_home"]).parents[3]):
+        raise InstanceError("Codex native executable is unavailable")
+
+
+def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_login):
+    if codex_login is not None:
+        relative = provider_home(root, "codex").relative_to(root) / "auth.json"
+        _write_private(root, relative, check_codex_slot(codex_login, read=True), private=True)
+        _check_codex_runtime(codex_login)
     if claude_login is not None:
         write_private_json(root, provider_home(root, "claude").relative_to(root) / ".claude.json",
                            {"hasCompletedOnboarding": True, "theme": "dark",
-                            "projects": {str(root / "workspaces/claude"): {"hasTrustDialogAccepted": True}}})
+                            "projects": {str(root / "home/workspaces/claude"): {"hasTrustDialogAccepted": True}}})
         write_private_json(root, provider_home(root, "claude").relative_to(root) / "settings.json",
                            {"skipDangerousModePermissionPrompt": True})
     for relative in HOST_DIRS:
         (root / relative).mkdir(mode=0o700)
     write_private_text(root, HERDR_HOME / HERDR_CONFIG_FILE, HERDR_CONFIG)
     for provider in profile_spec(profile)["providers"]:
-        if not (root / "workspaces" / provider).exists():
-            (root / "workspaces" / provider).mkdir(mode=0o700)
+        if not (root / "home/workspaces" / provider).exists():
+            (root / "home/workspaces" / provider).mkdir(mode=0o700)
         write_private_text(root, f"config/agents/{provider}.md", "Isolated test agent.\n")
     config = build_config(root, profile, manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
+    if config["routines"]["enabled"]:
+        write_private_text(root, "routines/routine-input-probe.js",
+                           'agentdesk.routines.register({name:"routine-input-probe",'
+                           'tick:()=>({action:"agent",prompt:"Reply with adk-routine-input-probe."})});\n')
+    if home_cycle(profile):
+        write_private_json(root, "config/standby.yaml", build_config(root, profile, manifest["api"]["port"],
+                                                                      manifest["postgres"]["port"], instance_id, standby=True))
     write_private_json(root, "config/agentdesk.yaml", config)
     write_private_json(root, "config/org.yaml", build_org(root, profile, manifest.get("claude_login"), manifest.get("agy_login")))
     write_private_json(root, MANIFEST_NAME, manifest)
     write_private_json(root, RECEIPT_NAME, receipt_for(manifest))
-    return manifest
 
 
-def resource_spec(value):
+def resource_plan(environment):
+    tmux = shutil.which("tmux", path=environment["PATH"])
+    return 2 + (tmux is not None), tmux
+
+
+def resource_spec(value, environment):
     keys = {"postgres_bin", "initdb_bin", "psql_bin", "herdr_bin", "startup_timeout",
             "stop_grace", "max_aux", "pg_pool", "pg_reserve"}
     if type(value) is not dict or set(value) != keys:
@@ -269,7 +308,8 @@ def resource_spec(value):
         item = value[key]
         if type(item) not in (int, float) or not 0 < item <= maximum or not math.isfinite(item):
             raise InstanceError("resource deadline is outside its bound")
-    for key, expected in (("max_aux", 3), ("pg_pool", 4), ("pg_reserve", 1)):
+    max_aux, tmux = resource_plan(environment)
+    for key, expected in (("max_aux", max_aux), ("pg_pool", 4), ("pg_reserve", 1)):
         if type(value[key]) is not int or value[key] != expected:
             raise InstanceError("resource capacity differs from its declared bound")
     for key in ("postgres_bin", "initdb_bin", "psql_bin", "herdr_bin"):
@@ -282,28 +322,14 @@ def resource_spec(value):
                 raise OSError()
         except (OSError, ValueError):
             raise InstanceError("resource executable is not a safe executable file") from None
-    return dict(value)
-
-
-def _legacy_config(config, expected, profile):
-    """Recognize exact earlier generated configs for teardown only."""
-    previous = copy.deepcopy(expected)
-    for endpoint in previous["session_hosts"]["herdr"]["endpoints"].values():
-        endpoint["mode"] = "legacy_dedicated"
-    if same_json(config, previous):
-        return True
-    if "human_user" not in profile or "owner_id" not in expected["discord"]:
-        return False
-    older = {**expected, "discord": {key: value for key, value in expected["discord"].items() if key != "owner_id"}}
-    del previous["discord"]["owner_id"]
-    return same_json(config, older) or same_json(config, previous)
+    return dict(value), tmux
 
 
 def validate(base, instance_id, ambient, require_credentials=False, check_ports=True, live_sockets=None, check_head=True,
              allow_missing_directories=False, teardown=False):
     reject_database_env(ambient)
     root = instance_root(base, instance_id)
-    validate_tree(root, require_credentials=require_credentials, live_sockets=live_sockets)
+    validate_tree(root, live_sockets=live_sockets)
     if any(not (root / relative).is_dir() and (not allow_missing_directories or (root / relative).exists())
            for relative in (*LAYOUT_DIRS, *HOST_DIRS)):
         raise InstanceError("declared instance directory is missing")
@@ -311,18 +337,27 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
     try:
         expected = declared_manifest(base, instance_id, manifest["worktree"], manifest["head"],
                                      manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"],
-                                     manifest.get("claude_login"), manifest.get("agy_login"))
+                                     manifest.get("claude_login"), manifest.get("agy_login"), manifest.get("codex_login"))
         if not same_json(manifest, expected) or not same_json(read_json(root / RECEIPT_NAME), receipt_for(expected)):
             raise InstanceError("manifest or receipt differs from its declaration")
         if check_head and worktree_identity(manifest["worktree"]) != manifest["head"]:
             raise InstanceError("worktree head changed")
-        config = read_json(root / "config/agentdesk.yaml")
-        declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
-        if not same_json(config, declared) and not (teardown and _legacy_config(config, declared, manifest["profile"])):
-            raise InstanceError("explicit config differs from its declaration")
-        if not same_json(read_org(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"),
-                                                                       manifest.get("agy_login"))):
-            raise InstanceError("org catalog differs from its declaration")
+        if not teardown:
+            if "codex_login" in manifest:
+                _check_codex_runtime(manifest["codex_login"])
+            config = read_yaml(root / "config/agentdesk.yaml")
+            declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
+            if not same_json(config, declared):
+                raise InstanceError("explicit config differs from its declaration")
+            if home_cycle(manifest["profile"]):
+                declared["cluster"]["instance_id"] = instance_id + "-standby"
+                if not same_json(read_yaml(root / "config/standby.yaml"), declared):
+                    raise InstanceError("standby config differs from its declaration")
+            if not same_json(read_yaml(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"),
+                                                                           manifest.get("agy_login"))):
+                raise InstanceError("org catalog differs from its declaration")
+        if require_credentials:
+            require_profile_credentials(root, profile_spec(manifest["profile"])["credentials"])
     except (KeyError, TypeError, AttributeError):
         raise InstanceError("invalid startup manifest") from None
     if check_ports:

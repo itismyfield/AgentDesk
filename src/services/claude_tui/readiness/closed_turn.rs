@@ -1,5 +1,6 @@
 //! A turn this execution finished with a non-continuing AgentDesk Stop, read back from the transcript.
 use super::evidence::Stamp;
+use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -17,27 +18,28 @@ pub(super) fn closed_since(path: &Path, stamp: &Stamp, native: &str, since: Date
     let mut rest = records
         .iter()
         .rev()
-        .skip_while(|record| matches!(kind(record), Some("file-history-snapshot" | "last-prompt")));
+        .map(ClaudeRecord::new)
+        .skip_while(|row| matches!(row.kind, Kind::FileHistory | Kind::LastPrompt));
     let (Some(duration), Some(summary)) = (rest.next(), rest.next()) else {
         return false;
     };
-    let Some(stop) = quiet_summary(summary) else {
+    let Some(stop) = summary.quiet_stop_summary() else {
         return false;
     };
-    if system(duration) != Some("turn_duration") {
+    if duration.kind != Kind::TurnDuration {
         return false;
     }
     let mut relay = 0;
     for record in rest {
-        if kind(record) == Some("assistant") {
+        if record.kind == Kind::Assistant {
             return relay == 1
-                && at(record).is_some_and(|seen| seen >= since)
-                && at(summary) >= Some(since);
+                && at(record.raw).is_some_and(|seen| seen >= since)
+                && at(summary.raw) >= Some(since);
         }
-        if kind(record) != Some("attachment") {
+        if record.kind != Kind::Attachment {
             return false;
         }
-        let output = &record["attachment"];
+        let output = &record.raw["attachment"];
         if output["toolUseID"].as_str() == Some(stop) || output["hookEvent"] == "Stop" {
             // A Stop output the summary does not name belongs to no turn this proves closed.
             if output["toolUseID"].as_str() != Some(stop) || !quiet_relay_stop(output, native) {
@@ -49,9 +51,6 @@ pub(super) fn closed_since(path: &Path, stamp: &Stamp, native: &str, since: Date
     false
 }
 
-/// The summary of a Stop that asked for nothing: no errors, no added context, no stop reason.
-pub(super) use crate::services::tui_turn_state::claude_quiet_stop_summary as quiet_summary;
-
 pub(super) fn quiet_relay_stop(output: &Value, native: &str) -> bool {
     let command = output["command"].as_str().unwrap_or_default();
     output["type"] == "hook_success"
@@ -60,16 +59,6 @@ pub(super) fn quiet_relay_stop(output: &Value, native: &str) -> bool {
         && command.contains("claude-hook-relay")
         && command.contains(&format!("--session-id {native}"))
         && output["stdout"].as_str().map(str::trim) == Some(QUIET_STOP)
-}
-
-fn kind(record: &Value) -> Option<&str> {
-    record["type"].as_str()
-}
-
-fn system(record: &Value) -> Option<&str> {
-    (kind(record) == Some("system"))
-        .then(|| record["subtype"].as_str())
-        .flatten()
 }
 
 fn at(record: &Value) -> Option<DateTime<Utc>> {

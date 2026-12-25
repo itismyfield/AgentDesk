@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use serde::de::{self, DeserializeOwned, Visitor};
 
 use super::*;
-use crate::config::{Config, PoliciesConfig, RoutinesConfig};
+use crate::config::{Config, RoutinesConfig};
 
 /// Captures the serde field names a derived `Deserialize` asks for, without values.
 struct FieldProbe<'a>(&'a mut Option<&'static [&'static str]>);
@@ -84,8 +84,8 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
         ("agents.*", fields_of::<AgentDef>()),
         ("agents.*.claude", fields_of::<AgentClaudeConfig>()),
         ("agents.*.channels.*", fields_of::<AgentChannelConfig>()),
+        ("integrations", fields_of::<IntegrationsConfig>()),
         ("github", fields_of::<GitHubConfig>()),
-        ("policies", fields_of::<PoliciesConfig>()),
         ("data", fields_of::<DataConfig>()),
         ("database", fields_of::<DatabaseConfig>()),
         ("cluster", fields_of::<ClusterConfig>()),
@@ -95,31 +95,16 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
         ),
         ("cluster.nodes.*", fields_of::<ClusterNodeConfig>()),
         (
-            "cluster.blackout_windows.*.*",
-            fields_of::<ClusterBlackoutWindowConfig>(),
-        ),
-        (
-            "cluster.dispatch_routing",
-            fields_of::<ClusterDispatchRoutingConfig>(),
-        ),
-        (
             "cluster.intake_routing",
             fields_of::<ClusterIntakeRoutingConfig>(),
         ),
-        (
-            "cluster.semaphores.*",
-            fields_of::<ClusterSemaphoreConfig>(),
-        ),
         ("kanban", fields_of::<KanbanConfig>()),
-        ("review", fields_of::<ReviewConfig>()),
-        ("placeholder", fields_of::<PlaceholderConfig>()),
         ("runtime", fields_of::<RuntimeSettingsConfig>()),
         ("routines", fields_of::<RoutinesConfig>()),
         ("onboarding", fields_of::<OnboardingConfig>()),
         ("memory", fields_of::<MemoryConfig>()),
         ("memory.file", fields_of::<FileMemoryConfig>()),
         ("memory.mcp", fields_of::<McpMemoryConfig>()),
-        ("mcp", fields_of::<McpConfig>()),
         (
             "prompt_manifest_retention",
             fields_of::<PromptManifestRetentionConfig>(),
@@ -139,6 +124,10 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
         (
             "tui_o.turn",
             fields_of::<crate::services::tui_o::turn_mode::TurnConfig>(),
+        ),
+        (
+            "agy_acp",
+            fields_of::<crate::services::agy_acp::AgyAcpConfig>(),
         ),
         ("session_hosts", fields_of::<SessionHostsConfig>()),
     ]
@@ -242,18 +231,6 @@ fn render_markdown() -> String {
             field.reader
         ));
     }
-    out.push_str(
-        "\n## Files outside `agentdesk.yaml`\n\n\
-         | File | Class | Read or captured by |\n|---|---|---|\n",
-    );
-    for file in FILES {
-        out.push_str(&format!(
-            "| `{}` | {} | {} |\n",
-            file.path,
-            file.class.as_str(),
-            file.reader
-        ));
-    }
     out
 }
 
@@ -268,10 +245,7 @@ fn routines_config_values_preserve_public_contract() {
             additional_dirs: Vec::new(),
             tick_interval_secs: 30,
             max_due_per_tick: 10,
-            max_agent_polls_per_tick: 10,
             default_timezone: "Asia/Seoul".into(),
-            agent_timeout_secs: 30 * 60,
-            headless_fresh_agents: false,
             max_checkpoint_bytes: 256 * 1024,
             hot_reload: true,
             stale_paused_alert_secs: 0,
@@ -281,7 +255,7 @@ fn routines_config_values_preserve_public_contract() {
             max_consecutive_failures: 3,
         }
     );
-    assert!(defaults.is_default());
+    assert!(crate::config::is_default(&defaults));
 
     let configured: RoutinesConfig = serde_yaml::from_str(
         "additional_dirs:
@@ -304,12 +278,68 @@ fn routines_config_values_preserve_public_contract() {
 }
 
 #[test]
-fn retired_cluster_leader_preference_keeps_existing_yaml_parseable() {
+fn retired_dm_agent_is_ignored_without_changing_owner_settings() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tracing_subscriber::prelude::*;
+
+    struct Warnings(Arc<AtomicUsize>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let metadata = event.metadata();
+            if metadata.target().ends_with("::config::discord")
+                && *metadata.level() == tracing::Level::WARN
+                && metadata.fields().field("key").is_some()
+            {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    crate::logging::test_capture::pin_callsite_interest();
+    let warnings = Arc::new(AtomicUsize::new(0));
+    let subscriber = tracing_subscriber::registry().with(Warnings(warnings.clone()));
+    tracing::subscriber::with_default(subscriber, || {
+        let active = "server: {}\ndiscord:\n  owner_id: '91'\n  guild_id: '92'\n";
+        let current: Config = serde_yaml::from_str(active).unwrap();
+        for value in [
+            "former-agent",
+            "null",
+            "42",
+            "[former-agent]",
+            "{agent: former-agent}",
+        ] {
+            let yaml = format!("{active}  dm_default_agent: {value}\n");
+            let loaded: Config = serde_yaml::from_str(&yaml).unwrap();
+            assert_eq!(loaded.discord.owner_id, Some(91));
+            assert_eq!(loaded.discord, current.discord);
+            assert!(!format!("{:?}", loaded.discord).contains("former-agent"));
+            assert!(
+                serde_yaml::to_value(&loaded.discord)
+                    .unwrap()
+                    .get("dm_default_agent")
+                    .is_none()
+            );
+        }
+    });
+    assert_eq!(warnings.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn retired_cluster_keys_keep_existing_yaml_parseable() {
     let config: Config = serde_yaml::from_str(
-        "server: {}\ncluster:\n  enabled: true\n  role: hub\n  preferred_leader: node-a\n",
+        "server: {}\ncluster:\n  enabled: true\n  role: hub\n  preferred_leader: node-a\n  \
+         execution_slots: 2\n  intake_routing: {enabled: true, capacity_aware: true}\n",
     )
     .unwrap();
     assert!(config.cluster.enabled);
+    assert!(config.cluster.intake_routing.enabled);
     assert_eq!(config.cluster.role, crate::config::ClusterRole::Hub);
     assert!(
         serde_yaml::to_value(&config.cluster)
@@ -317,6 +347,17 @@ fn retired_cluster_leader_preference_keeps_existing_yaml_parseable() {
             .get("preferred_leader")
             .is_none()
     );
+}
+
+#[test]
+fn removed_unread_keys_keep_existing_yaml_parseable() {
+    let config: Config = serde_yaml::from_str(
+        "server: {}\nreview_mcp_allowlist: [memento]\nonboarding:\n  provider_options: [codex]\n  \
+         default_provider: codex\nmemory:\n  file: {sam_path: old/sam, ltm_root: kept/ltm}\n",
+    )
+    .unwrap();
+    assert_eq!(config.onboarding.default_provider.as_deref(), Some("codex"));
+    assert_eq!(config.memory.unwrap().file.ltm_root, "kept/ltm");
 }
 
 #[test]
@@ -364,12 +405,7 @@ fn memory_config_types_preserve_yaml_defaults() {
         file.sak_path,
         "memories/shared-agent-knowledge/shared_knowledge.md"
     );
-    assert_eq!(file.sam_path, "memories/shared-agent-memory");
     assert_eq!(file.ltm_root, "memories/long-term");
-    assert_eq!(
-        file.auto_memory_root,
-        "~/.claude/projects/*{workspace}*/memory/"
-    );
     assert_eq!(memory.mcp, mcp);
     assert!(mcp.endpoint.is_empty());
     assert!(mcp.access_key_env.is_empty());
@@ -392,47 +428,17 @@ fn memory_config_types_preserve_yaml_defaults() {
 
 #[test]
 fn kanban_review_values_preserve_yaml_contract() {
-    use crate::config::{KanbanConfig, ReviewConfig};
+    use crate::config::KanbanConfig;
 
-    let config: Config = serde_yaml::from_str("server: {}\nkanban: {}\nreview: {}\n").unwrap();
+    let config: Config = serde_yaml::from_str("server: {}\nkanban: {}\n").unwrap();
     assert_eq!(config.kanban, KanbanConfig::default());
-    assert_eq!(config.review, ReviewConfig::default());
     let serialized = serde_yaml::to_value(&config).unwrap();
     assert!(serialized.get("kanban").is_none());
-    assert!(serialized.get("review").is_none());
 
-    let yaml = "server: {}\nkanban:\n  relay_alert_threshold: 7\nreview:\n  enabled: false\n";
+    let yaml = "server: {}\nkanban:\n  relay_alert_threshold: 7\n";
     let config: Config = serde_yaml::from_str(yaml).unwrap();
     assert_eq!(config.kanban.relay_alert_threshold, Some(7));
-    assert_eq!(config.review.enabled, Some(false));
     let serialized = serde_yaml::to_value(&config).unwrap();
     let input: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
     assert_eq!(serialized["kanban"], input["kanban"]);
-    assert_eq!(serialized["review"], input["review"]);
-}
-
-#[test]
-fn policy_settings_preserve_yaml_defaults_and_diagnostic_overrides() {
-    let defaults = PoliciesConfig {
-        dir: PathBuf::from("./policies"),
-        hot_reload: true,
-        memory_limit_bytes: 128 * 1024 * 1024,
-        hook_timeout_ms: 5_000,
-    };
-    for yaml in ["server: {}", "server: {}\npolicies: {}"] {
-        let config: Config = serde_yaml::from_str(yaml).unwrap();
-        assert_eq!(config.policies, defaults);
-    }
-
-    let yaml = "server: {}
-policies:
-  dir: ./team-policies
-  hot_reload: false
-  memory_limit_bytes: 0
-  hook_timeout_ms: 0
-";
-    let config: Config = serde_yaml::from_str(yaml).unwrap();
-    let input: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
-    let serialized = serde_yaml::to_value(&config).unwrap();
-    assert_eq!(serialized["policies"], input["policies"]);
 }

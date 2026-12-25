@@ -7,7 +7,7 @@ use crate::services::discord::queue_dispatch::canary_workspace::parked;
 use crate::services::discord::{Arc, ChannelId, MessageId, ProviderKind, UserId};
 use crate::services::turn_orchestrator::{Intervention, InterventionMode, QueueIdentity};
 
-const ORIGINAL_MESSAGE: u64 = 1_561_159_600_206_516_285;
+const ORIGINAL_MESSAGE: u64 = 900_000_000_084_769_002;
 
 fn original(message: u64) -> Intervention {
     Intervention {
@@ -81,12 +81,8 @@ async fn canary_without_core_session_and_unresolved_workspace_parks_original_pg(
     Arc::get_mut(&mut fixture.shared).unwrap().api_port = api.port;
     let channel = ChannelId::new(CANARY_CHANNEL);
     fixture.shared.core.lock().await.sessions.remove(&channel);
-    // An ended canary with no verified history: no pin holds the input, only the workspace check.
-    fixture.fake.mark_missing();
     crate::services::session_backend::remove_process_session(CANARY_TMUX);
     crate::services::tmux_common::cleanup_session_temp_files(CANARY_TMUX);
-    std::fs::write(fixture.history(), b"").unwrap();
-    assert!(!crate::services::tui_prompt_dedupe::codex_verified_requires_proof(CANARY_TMUX));
     let persistence = crate::services::discord::queue_persistence_context(
         &fixture.shared,
         &ProviderKind::Codex,
@@ -124,13 +120,6 @@ async fn canary_without_core_session_and_unresolved_workspace_parks_original_pg(
     assert!(
         !sent.iter().any(|call| call.contains("No active session")),
         "{sent:?}"
-    );
-    assert!(
-        !fixture
-            .fake
-            .take_calls()
-            .iter()
-            .any(|call| call.starts_with("new-session "))
     );
 }
 

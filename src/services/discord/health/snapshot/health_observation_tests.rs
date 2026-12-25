@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
@@ -14,9 +14,8 @@ use crate::services::discord::health::{
     HealthRegistry, build_health_snapshot, build_public_health_snapshot,
 };
 use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
-use crate::services::discord::relay_health::RelayStallState;
 use crate::services::discord::{self, SharedData};
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 
 const BUDGET: Duration = Duration::from_secs(2);
@@ -138,6 +137,160 @@ fn provider_entry<'a>(json: &'a Value, name: &str) -> &'a Value {
         .unwrap()
 }
 
+#[test]
+fn health_mailbox_omits_retired_stall_shadow_verdict() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    main_runtime().block_on(async {
+        let registry = HealthRegistry::new();
+        let shared = provider(&registry, "claude").await;
+        let channel = channel(6_871_350_000, 1);
+        nameless_turn(&shared, channel).await;
+
+        let (json, _) = detail(&registry).await;
+        let entry = mailbox(&json, "claude", channel).expect("active mailbox in health detail");
+        assert_eq!(entry["agent_turn_status"], "active");
+        assert_eq!(entry["relay_stall_state"], "orphan_pending_token");
+        assert!(entry.get("stall_shadow_verdict").is_none());
+    });
+}
+
+#[test]
+fn health_detail_names_the_reserved_front_and_not_the_input_before_it() {
+    use poise::serenity_prelude::MessageId;
+    use serde_json::json;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let registry = HealthRegistry::new();
+    main_runtime().block_on(async {
+        let shared = provider(&registry, "claude").await;
+        let (channel, stalled) = (channel(6_871_360_000, 1), channel(6_871_360_000, 2));
+        let claude = ProviderKind::Claude;
+        let persistence = discord::queue_dispatch::persistence_context(&shared, &claude, channel);
+        let handle = shared.mailboxes.handle(channel);
+        handle
+            .v2_ensure_channel(&persistence, channel)
+            .await
+            .unwrap();
+        let queued = handle.v2_request(move |slot| {
+            for id in [11, 12] {
+                let item = json!({"author_id":7,"message_id":id,"channel_id":channel.get(),
+                    "queued_generation":5,"text":"waiting"});
+                let item = serde_json::from_value(item).unwrap();
+                assert!(slot.as_mut().unwrap().enqueue(&item)?);
+            }
+            Ok(())
+        });
+        queued.await.unwrap();
+        let front = |json: &Value| {
+            let entry = mailbox(json, "claude", channel).unwrap();
+            (entry["front_wait"].clone(), entry["queue_depth"].clone())
+        };
+        let (before, _) = detail(&registry).await;
+        let first = json!({"message_id":11,"queued_generation":5,"state":null});
+        assert_eq!(front(&before), (first, json!(2)));
+
+        let cancelled = handle.cancel_queued_primary_message(MessageId::new(11), persistence);
+        assert!(cancelled.await.removed.is_some());
+        let reserved = handle.v2_request(|slot| {
+            let attempt = json!({"nonce":"stuck","provider":"claude",
+                "target":{"host":"herdr","owner":"front-wait","root":"/test","execution_nonce":"e"},
+                "source":{"kind":"pre_source"}});
+            let payload = json!({"frame":"waiting","digest":"","attribution":{},"followers":[]});
+            let attempt = serde_json::from_value(attempt).unwrap();
+            let payload = serde_json::from_value(payload).unwrap();
+            slot.as_mut().unwrap().reserve(attempt, payload).map(drop)
+        });
+        reserved.await.unwrap();
+        shared.mailboxes.insert_silent_for_test(stalled);
+        let (stuck, _) = detail(&registry).await;
+        let second = json!({"message_id":12,"queued_generation":5,"state":"HeadInjection"});
+        assert_eq!(front(&stuck), (second, json!(1)));
+        let unanswered = vec![failed("claude", stalled, "snapshot")];
+        assert_eq!(read_failures(&stuck), unanswered);
+    });
+}
+
+#[test]
+fn health_detail_reports_persisted_queue_holds_input() {
+    use crate::services::turn_orchestrator::pending_queue_file_path;
+    use serde_json::json;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let fixtures: Value = serde_json::from_str(include_str!(
+        "../../../../../scripts/e2e/tui_relay/tests/fixtures/queue_v2_cleared_unconfirmed_cases.json"
+    ))
+    .unwrap();
+    let base = fixtures["base"].clone();
+    let mut waiting = base.clone();
+    waiting["items"] = fixtures["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "waiting_item")
+        .unwrap()["set"]["items"]
+        .clone();
+    let mut cleared_bind = base.clone();
+    cleared_bind["admission_binds"] = json!([
+        {"receipt": "tk:discord-r0", "at": {"kind": "settled", "attempt": "a0", "source": null, "settled_at_ms": 1}},
+        {"receipt": "tk:discord-cleared", "at": {"kind": "queued", "index": 0, "item": "987bcf2c"}}
+    ]);
+    cleared_bind["retained_inputs"] = json!([]);
+    let legacy_item = json!([{"author_id": 7, "message_id": 1, "queued_generation": 5,
+        "source_message_ids": [1], "channel_id": 1, "text": "legacy"}]);
+    let cases = [
+        (true, Some(waiting.to_string()), Value::Bool(true)),
+        (true, Some(base.to_string()), Value::Bool(false)),
+        (true, None, Value::Bool(false)),
+        (true, Some("{".to_string()), Value::Null),
+        (true, Some(legacy_item.to_string()), Value::Bool(true)),
+        (false, Some(waiting.to_string()), Value::Bool(true)),
+        (false, Some(base.to_string()), Value::Bool(false)),
+        (false, Some(cleared_bind.to_string()), Value::Bool(false)),
+        (false, Some("[]".to_string()), Value::Bool(false)),
+        (false, Some(legacy_item.to_string()), Value::Bool(true)),
+        (false, Some("{".to_string()), Value::Null),
+    ];
+
+    let registry = HealthRegistry::new();
+    main_runtime().block_on(async {
+        let shared = provider(&registry, "claude").await;
+        for (index, (with_mailbox, content, _)) in cases.iter().enumerate() {
+            let channel = channel(6_871_300_000, index as u64);
+            if *with_mailbox {
+                shared.mailboxes.handle(channel);
+            }
+            if let Some(content) = content {
+                let path =
+                    pending_queue_file_path(&shared.provider, &shared.token_hash, channel).unwrap();
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, content).unwrap();
+            }
+        }
+        let (json, _) = detail(&registry).await;
+        let persisted = &json["persisted_queues"]["claude"];
+        for (index, (with_mailbox, content, expected)) in cases.iter().enumerate() {
+            let channel = channel(6_871_300_000, index as u64);
+            let key = channel.get().to_string();
+            let reported = persisted.get(&key).cloned().unwrap_or(Value::Bool(false));
+            assert_eq!(&reported, expected, "persisted case {index}");
+            assert_eq!(
+                persisted.get(&key).is_some(),
+                content.is_some(),
+                "listed case {index}"
+            );
+            let entry = mailbox(&json, "claude", channel);
+            assert_eq!(entry.is_some(), *with_mailbox, "mailbox case {index}");
+            if let Some(entry) = entry {
+                assert_eq!(
+                    entry.get("queue_holds_input"),
+                    Some(expected),
+                    "mailbox case {index}"
+                );
+            }
+        }
+    });
+}
+
 /// Two stalled actors and three answering ones over two providers: the answering ones keep their
 /// entries, the stalled ones are named and never read as idle, and the build ends in time.
 #[test]
@@ -162,12 +315,8 @@ fn health_snapshot_parallel_actors_keep_other_channels() {
         (&codex, "codex", channel(6_871_310_000, 5)),
     ];
     main.block_on(async {
-        // Each answering actor reads nothing after its first answer: tokio polls a timed-out read
-        // before its deadline, so a fast actor could still answer a reconfirm started past it.
-        let mut barriers = Vec::new();
         for (shared, _, channel) in answering {
             nameless_turn(shared, channel).await;
-            barriers.push(shared.mailboxes.install_health_barrier_for_test(channel));
         }
         let (json, elapsed) = detail(&registry).await;
         assert!(elapsed < BUDGET, "detail snapshot took {elapsed:?}");
@@ -182,15 +331,10 @@ fn health_snapshot_parallel_actors_keep_other_channels() {
                 "a stalled actor must not become an idle entry"
             );
         }
-        // The stalled first reads hold the deadline and the held reconfirms end at that same
-        // deadline: named as unanswered, never as a failed snapshot.
-        let mut expected: Vec<_> = stalled
+        let expected: Vec<_> = stalled
             .iter()
             .map(|stalled| failed("claude", *stalled, "snapshot"))
             .collect();
-        for (_, provider, channel) in answering {
-            expected.push(failed(provider, channel, "reconfirm"));
-        }
         assert_eq!(read_failures(&json), expected);
         let claude = provider_entry(&json, "claude");
         assert_eq!(claude["runtime_state_complete"], false);
@@ -205,7 +349,6 @@ fn health_snapshot_parallel_actors_keep_other_channels() {
         assert!(reasons(&json).contains(&"mailbox_snapshot_unavailable".to_string()));
         assert_ne!(json["status"], "healthy");
         assert_eq!(json["fully_recovered"], false);
-        barriers.iter_mut().for_each(|barrier| barrier.release());
 
         let started = Instant::now();
         let public = build_public_health_snapshot(&registry).await;
@@ -239,8 +382,6 @@ async fn assert_answers_after_release(
     }
 }
 
-/// A build that starts 800ms (or 350ms more) after its request set the deadline still ends by it:
-/// the reconfirm held at the barrier is cut there and the other channels keep their entries.
 #[test]
 fn health_snapshot_by_late_start_keeps_the_request_deadline() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -252,6 +393,7 @@ fn health_snapshot_by_late_start_keeps_the_request_deadline() {
         main.block_on(async {
             nameless_turn(&claude, silent).await;
             nameless_turn(&claude, normal).await;
+            claude.dispatch.thread_parents.insert(normal, silent);
             let mut barrier = claude.mailboxes.install_health_barrier_for_test(silent);
             let started = Instant::now();
             let deadline = tokio::time::Instant::now() + Duration::from_millis(1_500);
@@ -265,7 +407,7 @@ fn health_snapshot_by_late_start_keeps_the_request_deadline() {
             let json = serde_json::to_value(snapshot).unwrap();
             assert_eq!(
                 read_failures(&json),
-                vec![failed("claude", silent, "reconfirm")]
+                vec![failed("claude", normal, "thread_proof")]
             );
             let entry = mailbox(&json, "claude", silent).expect("the first read answered");
             assert_eq!(entry["has_cancel_token"], true);
@@ -288,7 +430,7 @@ fn health_snapshot_timeout_preserves_park_and_episode() {
     let registry = HealthRegistry::new();
     let claude = main.block_on(provider(&registry, "claude"));
     let base = 6_871_340_000;
-    let (parked_channel, row_channel) = (channel(base, 1), channel(base, 5));
+    let (parked_channel, idle_channel) = (channel(base, 1), channel(base, 5));
     let source = base + 90;
     let parked = parked_runtime();
     let queued = parked.block_on(async {
@@ -309,24 +451,9 @@ fn health_snapshot_timeout_preserves_park_and_episode() {
             .await
             .unwrap()
     });
-    let row = crate::services::discord::inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        row_channel.get(),
-        None,
-        7,
-        row_channel.get() + 1,
-        row_channel.get() + 2,
-        "b2 row fixture".to_string(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    crate::services::discord::test_fixtures::seed_backfill_row(&row);
     let files_before = super::super::super::test_support::tree_fingerprint(&root);
     let json = main.block_on(async {
-        claude.mailboxes.handle(row_channel);
+        claude.mailboxes.handle(idle_channel);
         let (json, elapsed) = detail(&registry).await;
         assert!(elapsed < BUDGET, "detail snapshot took {elapsed:?}");
         json
@@ -360,63 +487,80 @@ fn health_snapshot_timeout_preserves_park_and_episode() {
     );
 }
 
-/// The reconfirm is a fresh read: an episode replaced after the first read is not confirmed, while
-/// an unchanged one is.
+#[cfg(unix)]
 #[test]
-fn health_snapshot_reconfirm_does_not_confirm_a_replaced_episode() {
+fn health_snapshot_recorded_acp_turn_is_not_an_orphan_token() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let main = main_runtime();
+    let registry = HealthRegistry::new();
+    let agy = main.block_on(provider(&registry, "antigravity"));
+    let (recorded, control) = (channel(8_339_000_000, 3), channel(8_339_000_000, 4));
+    let dir = root
+        .path()
+        .join("o_store")
+        .join(recorded.to_string())
+        .join("agy-delivery");
+    std::fs::create_dir_all(&dir).unwrap();
+    let nonce = "10000000-0000-4000-8000-000000000001";
+    let record = serde_json::json!({
+        "version": 5, "key": {"destination": recorded.get(), "id": 11, "nonce": nonce},
+        "revision": 1, "fingerprint": vec![0_u8; 32], "last_seq": 0, "receipts": [],
+        "footer": null, "attempt": null, "ended": null,
+        "live": {"execution_nonce": nonce, "origin": null, "cards": []},
+    });
+    std::fs::write(dir.join("11.json"), record.to_string()).unwrap();
+    let json = main.block_on(async {
+        for channel in [recorded, control] {
+            nameless_turn(&agy, channel).await;
+        }
+        detail(&registry).await.0
+    });
+    let state =
+        |channel| mailbox(&json, "antigravity", channel).unwrap()["relay_stall_state"].clone();
+    assert_eq!(state(control), "orphan_pending_token");
+    assert_eq!(state(recorded), "active_foreground_stream");
+}
+
+#[test]
+fn health_reports_a_queue_of_only_capped_inputs_as_parked_not_blocked() {
+    use crate::services::discord::busy_followup_retry_store as retry;
+    use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+    use poise::serenity_prelude::{MessageId, UserId};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let main = main_runtime();
     let registry = HealthRegistry::new();
-    let claude = main.block_on(provider(&registry, "claude"));
-    let (replaced, control) = (channel(6_871_340_000, 3), channel(6_871_340_000, 4));
+    let agy = main.block_on(provider(&registry, "antigravity"));
+    let (parked, waiting) = (channel(10_196_000_000, 1), channel(10_196_000_000, 2));
+    let provider = ProviderKind::Antigravity;
     let json = main.block_on(async {
-        // Aged turns behind a watcher: a confirmed unpaired token reads `unpaired_active_token`.
-        for channel in [replaced, control] {
-            nameless_turn(&claude, channel).await;
-            let handle = claude.mailbox_peek(channel).unwrap();
-            handle
-                .age_active_turn_for_test(Duration::from_secs(700))
-                .await;
-            discord::register_resume_watcher_for_tests(
-                &claude,
-                channel,
-                &format!("b2-{}", channel.get()),
-            );
+        for target in [parked, waiting] {
+            let message = MessageId::new(target.get() + 10);
+            let item = Intervention {
+                author_id: UserId::new(7),
+                author_is_bot: false,
+                message_id: message,
+                queued_generation: agy.restart.current_generation,
+                source_message_ids: vec![message],
+                source_message_queued_generations: Vec::new(),
+                source_text_segments: Vec::new(),
+                text: "queued".into(),
+                mode: InterventionMode::Soft,
+                created_at: Instant::now(),
+                reply_context: None,
+                has_reply_boundary: false,
+                merge_consecutive: false,
+                pending_uploads: Vec::new(),
+            };
+            let queued = discord::mailbox_enqueue_intervention(&agy, &provider, target, item).await;
+            assert!(queued.enqueued);
         }
-        let mut barrier = claude.mailboxes.install_health_barrier_for_test(replaced);
-        // First sample read, then the episode replaced, then the reconfirm let through.
-        let replace = async {
-            barrier.first_answered().await;
-            let handle = barrier.actor();
-            handle.hard_stop().await;
-            let token = Arc::new(CancelToken::new());
-            let user_message = MessageId::new(replaced.get() + 2);
-            assert!(
-                handle
-                    .try_start_turn(token, UserId::new(8), user_message)
-                    .await
-            );
-            barrier.release();
-        };
-        // The replacement's own mailbox commands are bounded too, not just the snapshot.
-        let both = async { tokio::join!(detail(&registry), replace) };
-        let ((json, elapsed), ()) = tokio::time::timeout(Duration::from_secs(6), both)
-            .await
-            .expect("the snapshot and the episode replacement must finish within 6s");
-        assert!(elapsed < BUDGET, "detail snapshot took {elapsed:?}");
-        json
+        for _ in 0..retry::MAX_BUSY_RETRY_COUNT {
+            retry::record_busy_retry(&provider, parked.get(), parked.get() + 10, 0).unwrap();
+        }
+        detail(&registry).await.0
     });
-    assert_eq!(read_failures(&json), Vec::new());
-    let unpaired = serde_json::to_value(RelayStallState::UnpairedActiveToken).unwrap();
-    let state = |channel| mailbox(&json, "claude", channel).unwrap()["relay_stall_state"].clone();
-    assert_eq!(
-        state(control),
-        unpaired,
-        "the unchanged episode is confirmed"
-    );
-    assert_ne!(
-        state(replaced),
-        unpaired,
-        "a replaced episode must not be confirmed"
-    );
+    let state =
+        |channel| mailbox(&json, "antigravity", channel).unwrap()["relay_stall_state"].clone();
+    assert_eq!(state(parked), "queue_parked");
+    assert_eq!(state(waiting), "queue_blocked");
 }

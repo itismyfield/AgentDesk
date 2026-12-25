@@ -1,5 +1,7 @@
 use crate::config::TestEnvVarGuard as Guard;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn fixture() -> (tempfile::TempDir, [Guard; 2]) {
@@ -22,4 +24,14 @@ fn with_config(root: tempfile::TempDir, env: Guard) -> (tempfile::TempDir, [Guar
     fs::write(&config, "server: {}").unwrap();
     let config_env = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CONFIG", &config);
     (root, [config_env, env])
+}
+
+pub fn fake_tmux(root: &Path) -> Guard {
+    let stub = "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$AGENTDESK_ROOT_DIR/tmux.calls\"\n";
+    fs::write(root.join("tmux"), stub).unwrap();
+    fs::set_permissions(root.join("tmux"), fs::Permissions::from_mode(0o700)).unwrap();
+    crate::services::platform::tmux::session_identity_tests::mark_fixture_program(
+        root.join("tmux"),
+    );
+    Guard::prepend_path_after_shared_test_env_lock(root)
 }

@@ -1,0 +1,5 @@
+[
+  "table:rate_limit_cache_external",
+  "table:rate_limit_cache_sources",
+  "function:rate_limit_cache_at"
+]

@@ -84,12 +84,38 @@ fn candidate(r: &Rig) -> Option<Proof> {
 }
 
 #[test]
+fn a_pinned_reply_with_matching_quiet_stop_reserves_once_after_resume() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = pinned();
+    let mut reply = end_turn();
+    reply["timestamp"] = json!(Utc::now());
+    r.append(reply);
+    let id = uuid::Uuid::new_v4().to_string();
+    r.append(
+        json!({"type":"attachment","attachment":{"type":"hook_success",
+        "hookName":"Stop","hookEvent":"Stop","toolUseID":id,"command":relay(&r),"stdout":QUIET}}),
+    );
+    let mut summary = quiet_summary();
+    summary["type"] = json!("system");
+    summary["subtype"] = json!("stop_hook_summary");
+    summary["toolUseID"] = json!(id);
+    r.append(summary);
+    r.append(json!({"type":"mode","mode":"normal"}));
+    r.append(json!({"type":"permission-mode","permissionMode":"bypassPermissions"}));
+    daemon_restart(&r.session);
+    let reservation = reserve(candidate(&r).unwrap()).unwrap();
+    assert!(reservation.current());
+    reservation.sent();
+    assert!(candidate(&r).is_none());
+}
+
+#[test]
 fn restored_reply_recovers_without_start_or_new_activity_and_reserves_once() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let r = pinned();
     assert!(!r.ready());
     let proof = candidate(&r).expect("the current launch's pinned reply recovers its lost proof");
-    assert!(proof.origin == ProofOrigin::RestoredReply && proof.restart());
+    assert!(proof.origin == ProofOrigin::RestoredReply);
     assert!(
         !r.ready(),
         "restoration never clears the shared restart floor"
@@ -99,4 +125,21 @@ fn restored_reply_recovers_without_start_or_new_activity_and_reserves_once() {
     assert!(candidate(&r).is_none());
     reservation.not_sent();
     assert!(candidate(&r).is_some());
+}
+
+#[test]
+fn pinned_reply_survives_unknown_rows_after_restart_but_not_streaming() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = pinned();
+    for line in
+        include_str!("../../../../tests/fixtures/claude_closed_bookkeeping_suffix.jsonl").lines()
+    {
+        r.append(serde_json::from_str(line).unwrap());
+    }
+    daemon_restart(&r.session);
+    let recovered = candidate(&r).expect("the pinned reply survives the bookkeeping tail");
+    assert!(recovered.origin == ProofOrigin::RestoredReply);
+    r.assistant("not finished");
+    r.append(json!({"type":"future-bookkeeping-row"}));
+    assert!(candidate(&r).is_none());
 }

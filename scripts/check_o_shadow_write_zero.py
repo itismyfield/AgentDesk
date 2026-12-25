@@ -6,7 +6,6 @@ import sys
 from itertools import accumulate
 from pathlib import Path
 
-from generate_inventory_docs import ParseError as InventoryParseError, scan_balanced
 from rust_cfg import find_test_only_cfg_attributes
 from rust_lex import ParseError as LexParseError, cfg_item_end
 
@@ -24,6 +23,10 @@ CRATE_ALLOW = {
     # 순수 문자열 계산, split_for_shadow와 같은 호출 트리
     "crate::domain::message_split::discord_message_units",
     "crate::domain::message_split::split_for_shadow_with_prefix_budget",
+    "crate::services::platform::windows_file_stat::Metadata",
+    "crate::services::platform::windows_file_stat::file",
+    "crate::services::platform::windows_file_stat::link",
+    "crate::services::platform::windows_file_stat::path",
     "crate::services::provider::ProviderKind::Claude",
     "crate::services::provider::ProviderKind::Codex",
     "crate::services::tui_o::repost::config::RepostConfig",
@@ -68,8 +71,8 @@ def test_gate_spans(code: str, source: str):
                 yield 0, len(code)
             continue
         try:
-            end = cfg_item_end(code, gate.attribute_end(), scan_balanced)
-        except (InventoryParseError, LexParseError):
+            end = cfg_item_end(source, gate.attribute_end())
+        except LexParseError:
             continue
         yield gate.start(), end
 
@@ -111,12 +114,39 @@ def verdict(path: str, in_root: bool) -> str | None:
     denied = any(path == prefix or path.startswith(prefix + "::") for prefix in DENIED)
     return "effect-capable path" if denied or path.endswith("::*") else None
 
+def masked_views(text: str) -> tuple[str, str]:
+    code, bare, cursor = [], [], 0
+    for match in TOKEN.finditer(text):
+        gap, token = text[cursor:match.start()], match.group(0)
+        code += [gap, blank(token) if token.startswith("/") else token]
+        bare += [gap, blank(token)]
+        cursor = match.end()
+    return "".join(code) + text[cursor:], "".join(bare) + text[cursor:]
+
+def mask_test_gates(code: str, bare: str, source: str) -> tuple[str, str]:
+    merged = []
+    for start, end in sorted(test_gate_spans(bare, source)):
+        if merged and start < merged[-1][1]:
+            previous_start, previous_end = merged[-1]
+            merged[-1] = previous_start, max(previous_end, end)
+        else:
+            merged.append((start, end))
+    if not merged:
+        return code, bare
+
+    code_parts, bare_parts, cursor = [], [], 0
+    for start, end in merged:
+        mask = blank(bare[start:end])
+        code_parts.extend((code[cursor:start], mask))
+        bare_parts.extend((bare[cursor:start], mask))
+        cursor = end
+    code_parts.append(code[cursor:])
+    bare_parts.append(bare[cursor:])
+    return "".join(code_parts), "".join(bare_parts)
+
 def scan_text(name: str, text: str, module: str, in_root: bool) -> list[str]:
-    code = TOKEN.sub(lambda m: m.group(0) if not m.group(0).startswith("/") else blank(m.group(0)), text)
-    bare = TOKEN.sub(lambda m: blank(m.group(0)), text)
-    for start, end in reversed(list(test_gate_spans(bare, text))):
-        code = code[:start] + blank(code[start:end]) + code[end:]
-        bare = bare[:start] + blank(bare[start:end]) + bare[end:]
+    code, bare = masked_views(text)
+    code, bare = mask_test_gates(code, bare, text)
     line = lambda offset: bare.count("\n", 0, offset) + 1  # noqa: E731
     hits = [f"{name}:{number}: {label}: {text_line.strip()}"
             for number, text_line in enumerate(code.split("\n"), 1)
@@ -152,7 +182,7 @@ BAD = [
     ("fn f() { let _ = crate::services::tmux_common::write_tmux_channel_binding(a, 1); }", False),
     ("fn f() { let _ = std::fs::write(p, b); }", True),
     ("fn f() { use std::{process::Command as Proc}; let _ = Proc::new(a).spawn(); }", False),
-    ("async fn f() { let _ = crate::db::cancel_tombstones::prune_expired_cancel_tombstones(p).await; }", False),
+    ("async fn f() { let _ = crate::db::provider_session_prompts::load_channel(p).await; }", False),
     ("fn f() { let s = std::net::TcpStream::connect(a); }", False),
     ("use crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority;", False),
     ("fn f() { let _ = reqwest::get(u); }", False),

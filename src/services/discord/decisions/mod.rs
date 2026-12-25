@@ -1,39 +1,44 @@
-//! Decision requests: what an agent asks its operator to choose. This slice stores the ask and
-//! keeps Decision forum threads out of agent intake; nothing is posted yet.
-
+pub(crate) mod discussion;
+pub(crate) mod followup;
+pub(crate) mod images;
 pub(crate) mod ingress;
+pub(crate) mod publication;
+mod recommendation;
 pub(crate) mod requester;
+pub(crate) mod runtime;
+pub(crate) mod worker;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::db::decisions::requests::{self, NewRequest, OptionRow, Publication, Stored};
+use crate::db::campaigns::validate_id;
+use crate::db::decisions::requests::{self, CampaignWait, NewRequest, Publication, Stored};
+use crate::domain::decision_options::{self, AskOption, OptionRow};
+use crate::services::project_engine::Question;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Target {
     pub channel_id: String,
 }
 
-#[derive(Debug, Deserialize)]
-struct AskOption {
-    label: String,
-    #[serde(default)]
-    key: Option<String>,
-    #[serde(default)]
-    detail: String,
-    #[serde(default)]
-    recommendation_percent: Option<i16>,
-}
-
 /// The body of an ask. It cannot name a category, a forum, an operator or a result.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Ask {
     pub agent_id: String,
-    pub target: Target,
+    #[serde(default)]
+    pub target: Option<Target>,
+    #[serde(default)]
+    pub record_only: bool,
+    #[serde(default)]
+    multiple: bool,
     #[serde(default)]
     pub provider_hint: Option<String>,
+    #[serde(default)]
+    recipient: Option<String>,
     #[serde(rename = "ref")]
     request_ref: String,
     #[serde(default)]
@@ -41,54 +46,58 @@ pub(crate) struct Ask {
     title: String,
     #[serde(default)]
     context: String,
+    #[serde(default = "images::empty")]
+    images: serde_json::Value,
     options: Vec<AskOption>,
-}
-
-const MAX_OPTIONS: usize = 5;
-
-/// Whether a label or key reads as a bare option number, which a reply reserves for the ordinal.
-fn reads_as_ordinal(name: &str) -> bool {
-    let digits = name.strip_suffix('번').unwrap_or(name);
-    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    #[serde(default)]
+    campaign_wait: Option<serde_json::Value>,
+    #[serde(skip)]
+    stage_run_id: Option<Uuid>,
 }
 
 impl Ask {
+    pub(crate) fn recipient(&self) -> Option<&str> {
+        let recipient = self.recipient.as_deref().map(str::trim);
+        recipient.filter(|id| !id.is_empty())
+    }
+
+    fn fits(&self) -> bool {
+        let texts = [
+            self.title.as_str(),
+            &self.context,
+            &self.agent_id,
+            &self.request_ref,
+        ];
+        decision_options::fits(texts, &self.options)
+    }
+
     /// The options as they are stored, or the first rule the ask breaks.
     fn stored_options(&self) -> Result<Vec<OptionRow>, &'static str> {
         if self.request_ref.trim().is_empty() || self.title.trim().is_empty() {
             return Err("ref_and_title_required");
         }
-        if !(2..=MAX_OPTIONS).contains(&self.options.len()) {
-            return Err("options_must_be_two_to_five");
-        }
-        let mut names: Vec<&str> = Vec::new();
-        let mut options = Vec::new();
-        for option in &self.options {
-            let key = option.key.as_deref().map(str::trim);
-            for name in std::iter::once(option.label.trim()).chain(key) {
-                if name.is_empty() || reads_as_ordinal(name) || names.contains(&name) {
-                    return Err("option_names_must_be_distinct_words");
-                }
-                names.push(name);
-            }
-            options.push(OptionRow {
-                label: option.label.trim().to_string(),
-                key: key.map(str::to_string),
-                detail: option.detail.clone(),
-                recommendation_percent: option.recommendation_percent,
-            });
-        }
-        // The helper gives every option a percent or none; the server checks range and sum only.
-        let percents: Vec<i16> = (options.iter())
-            .filter_map(|option| option.recommendation_percent)
-            .collect();
-        let whole = percents.len() == options.len()
-            && percents.iter().all(|percent| (0..=100).contains(percent))
-            && percents.iter().sum::<i16>() == 100;
-        if !percents.is_empty() && !whole {
-            return Err("recommendation_must_cover_every_option_and_sum_to_100");
-        }
-        Ok(options)
+        decision_options::stored_options(&self.options, self.multiple)
+    }
+
+    fn bound_wait(&self, options: &[OptionRow]) -> Result<Option<CampaignWait>, &'static str> {
+        let Some(asked) = &self.campaign_wait else {
+            return Ok(None);
+        };
+        CampaignWait::deserialize(asked)
+            .ok()
+            .filter(|_| self.recipient().is_none() && !self.multiple)
+            .filter(|wait| {
+                validate_id(&wait.campaign_id).is_ok()
+                    && validate_id(&wait.node_id).is_ok()
+                    && wait.head_sha.len() == 40
+                    && wait.head_sha.bytes().all(|b| b.is_ascii_hexdigit())
+                    && (options.iter()).any(|o| o.key.as_deref() == Some(wait.approve.as_str()))
+            })
+            .map(|mut wait| {
+                wait.head_sha.make_ascii_lowercase();
+                Some(wait)
+            })
+            .ok_or("campaign_wait_invalid")
     }
 }
 
@@ -109,11 +118,15 @@ pub(crate) async fn store(
     capability_sha256: &str,
 ) -> Result<(Uuid, bool, Publication), AskError> {
     let options = ask.stored_options().map_err(AskError::Invalid)?;
+    let campaign_wait = ask.bound_wait(&options).map_err(AskError::Invalid)?;
+    if !ask.fits() {
+        return Err(AskError::Invalid("decision_post_too_long"));
+    }
     let (request_ref, title) = (ask.request_ref.trim(), ask.title.trim());
     let key = (ask.idempotency_key.as_deref().map(str::trim))
         .filter(|key| !key.is_empty())
         .unwrap_or(request_ref);
-    let payload = serde_json::json!([
+    let mut payload = serde_json::json!([
         ask.agent_id,
         target_channel_id,
         request_ref,
@@ -121,6 +134,24 @@ pub(crate) async fn store(
         ask.context,
         options
     ]);
+    if let (true, Some(items)) = (ask.record_only, payload.as_array_mut()) {
+        items.push(true.into());
+    }
+    let (images, uploads) = images::validate(&ask.images, &options)
+        .await
+        .ok_or(AskError::Invalid(images::RULE))?;
+    if !images.is_empty() {
+        payload.as_array_mut().unwrap().push(ask.images.clone());
+    }
+    if let (Some(wait), Some(items)) = (&campaign_wait, payload.as_array_mut()) {
+        items.push(serde_json::json!(wait));
+    }
+    if let (Some(id), Some(items)) = (ask.recipient(), payload.as_array_mut()) {
+        items.push(serde_json::json!({ "recipient": id }));
+    }
+    if let (true, Some(items)) = (ask.multiple, payload.as_array_mut()) {
+        items.push(serde_json::json!({ "multiple": true }));
+    }
     let payload_sha256 = hex::encode(Sha256::digest(payload.to_string().as_bytes()));
     let new = NewRequest {
         agent_id: &ask.agent_id,
@@ -132,14 +163,59 @@ pub(crate) async fn store(
         capability_sha256,
         title,
         context: &ask.context,
+        images: &images,
+        uploads: &uploads,
         options: &options,
+        multiple: ask.multiple,
+        record_only: ask.record_only,
+        expires_at: None,
+        campaign_wait: campaign_wait.as_ref(),
+        recipient: ask.recipient(),
+        stage_run_id: ask.stage_run_id,
     };
     match requests::create_once(pool, &new).await {
-        Ok(Stored::Created(id)) => Ok((id, true, Publication::default())),
+        Ok(Stored::Created(id)) => {
+            recommendation::fill(pool, id, &new).await;
+            Ok((id, true, Publication::default()))
+        }
         Ok(Stored::Same(id, publication)) => Ok((id, false, publication)),
         Ok(Stored::Conflict) => Err(AskError::Conflict),
         Err(error) => Err(AskError::Storage(error)),
     }
+}
+
+pub(crate) async fn ask_for_run(pool: &PgPool, question: Question) -> Result<(), String> {
+    let images = tokio::task::spawn_blocking(move || {
+        let read = |by: &&(String, Vec<u8>)| images::image_format(&by.1).is_some();
+        let placed = question.images.iter().filter(read).map(|(key, bytes)| {
+            serde_json::json!({"file": STANDARD.encode(bytes), "place": format!("option:{key}")})
+        });
+        placed.collect()
+    });
+    let ask = Ask {
+        agent_id: question.agent_id,
+        target: None,
+        record_only: true,
+        multiple: false,
+        provider_hint: None,
+        recipient: None,
+        request_ref: question.run_id.to_string(),
+        idempotency_key: None,
+        title: question.title,
+        context: question.context,
+        images: images.await.map_err(|error| error.to_string())?,
+        options: question.options,
+        campaign_wait: None,
+        stage_run_id: Some(question.run_id),
+    };
+    let channels = (question.channel_id, question.channel_id);
+    let capability = hex::encode(rand::random::<[u8; 32]>());
+    let stored = store(pool, &ask, channels, &capability).await;
+    let (_, created, _) = stored.map_err(|error| format!("{error:?}"))?;
+    if created {
+        runtime::wake();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

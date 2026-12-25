@@ -1,5 +1,4 @@
 use axum::{
-    Json,
     extract::State,
     http::{HeaderValue, StatusCode},
     response::{IntoResponse, Response},
@@ -9,17 +8,20 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::{
-    Arc, LazyLock, Mutex, OnceLock,
+    Arc, LazyLock, Mutex,
     atomic::{AtomicU64, Ordering},
 };
 use std::time::{Duration as StdDuration, Instant};
 
-mod single_flight;
-
-use super::AppState;
+use super::{
+    AppState,
+    respond::{self, Reply, ok},
+};
 use crate::error::{AppError, AppResult};
-use crate::receipt;
-use single_flight::KeyedLocks;
+use crate::receipt::{self, ReceiptData, TokenAnalyticsData, TokenAnalyticsPeriodSpec};
+use crate::server::single_flight::KeyedLocks;
+
+type UtcTime = chrono::DateTime<chrono::Utc>;
 
 #[derive(Debug, Deserialize)]
 pub struct ReceiptQuery {
@@ -46,15 +48,12 @@ const TOKEN_ANALYTICS_CACHE_TTL: StdDuration = StdDuration::from_secs(10 * 60);
 struct CachedAnalytics {
     cached_at: Instant,
     refresh_generation: u64,
-    data: Arc<receipt::TokenAnalyticsData>,
+    data: Arc<TokenAnalyticsData>,
 }
 
-static TOKEN_ANALYTICS_CACHE: OnceLock<Mutex<HashMap<String, CachedAnalytics>>> = OnceLock::new();
+static TOKEN_ANALYTICS_CACHE: LazyLock<Mutex<HashMap<String, CachedAnalytics>>> =
+    LazyLock::new(Default::default);
 static TOKEN_ANALYTICS_REFRESH_GENERATION: AtomicU64 = AtomicU64::new(0);
-
-fn token_analytics_cache() -> &'static Mutex<HashMap<String, CachedAnalytics>> {
-    TOKEN_ANALYTICS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
 
 static TOKEN_ANALYTICS_COLLECT_LOCKS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
 
@@ -79,13 +78,13 @@ impl CacheState {
 }
 
 pub(crate) struct TokenAnalyticsCacheResult {
-    pub(crate) data: Arc<receipt::TokenAnalyticsData>,
+    pub(crate) data: Arc<TokenAnalyticsData>,
     pub(crate) cache_state: CacheState,
 }
 
 /// The cached entry and whether it is still within the TTL.
-fn read_cached_token_analytics(period: &str) -> Option<(Arc<receipt::TokenAnalyticsData>, bool)> {
-    let cache = token_analytics_cache().lock().ok()?;
+fn read_cached_token_analytics(period: &str) -> Option<(Arc<TokenAnalyticsData>, bool)> {
+    let cache = TOKEN_ANALYTICS_CACHE.lock().ok()?;
     let entry = cache.get(period)?;
     Some((
         Arc::clone(&entry.data),
@@ -94,7 +93,7 @@ fn read_cached_token_analytics(period: &str) -> Option<(Arc<receipt::TokenAnalyt
 }
 
 fn cached_token_analytics_refresh_generation(period: &str) -> u64 {
-    token_analytics_cache()
+    TOKEN_ANALYTICS_CACHE
         .lock()
         .ok()
         .and_then(|cache| cache.get(period).map(|entry| entry.refresh_generation))
@@ -104,8 +103,8 @@ fn cached_token_analytics_refresh_generation(period: &str) -> u64 {
 fn read_cached_token_analytics_refreshed_after(
     period: &str,
     refresh_generation: u64,
-) -> Option<Arc<receipt::TokenAnalyticsData>> {
-    let cache = token_analytics_cache().lock().ok()?;
+) -> Option<Arc<TokenAnalyticsData>> {
+    let cache = TOKEN_ANALYTICS_CACHE.lock().ok()?;
     let entry = cache.get(period)?;
     if entry.refresh_generation <= refresh_generation
         || entry.cached_at.elapsed() > TOKEN_ANALYTICS_CACHE_TTL
@@ -115,12 +114,8 @@ fn read_cached_token_analytics_refreshed_after(
     Some(Arc::clone(&entry.data))
 }
 
-fn write_cached_token_analytics(
-    period: &str,
-    data: Arc<receipt::TokenAnalyticsData>,
-    refreshed: bool,
-) {
-    if let Ok(mut cache) = token_analytics_cache().lock() {
+fn write_cached_token_analytics(period: &str, data: Arc<TokenAnalyticsData>, refreshed: bool) {
+    if let Ok(mut cache) = TOKEN_ANALYTICS_CACHE.lock() {
         let refresh_generation = if refreshed {
             TOKEN_ANALYTICS_REFRESH_GENERATION.fetch_add(1, Ordering::Relaxed) + 1
         } else {
@@ -137,112 +132,36 @@ fn write_cached_token_analytics(
     }
 }
 
-/// Cache-or-collect shared by `/api/token-analytics` and `/api/home/kpi-trends`.
-/// Only a period with no entry at all waits for a scan; a stale entry is
-/// returned at once and refreshed by one detached, single-flight collect.
-/// Misses and `fresh=1` refreshes run detached under the period lock too, so an
-/// aborted request still fills the cache. `None` means the scan task panicked.
-pub(crate) async fn cached_or_collect_token_analytics(
-    period_id: &str,
-    days: i64,
-    label: &str,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Option<TokenAnalyticsCacheResult> {
-    cached_or_collect_token_analytics_using(period_id, days, label, now, scan_token_analytics).await
-}
-
 fn scan_token_analytics(
-    start: chrono::DateTime<chrono::Utc>,
-    now: chrono::DateTime<chrono::Utc>,
+    start: UtcTime,
+    now: UtcTime,
     label: String,
     period: String,
-) -> receipt::TokenAnalyticsData {
+) -> TokenAnalyticsData {
     receipt::collect_token_analytics(start, now, &label, &period)
 }
 
-async fn cached_or_collect_token_analytics_using<Collect>(
+async fn collect_token_analytics_with_lock_using(
     period_id: &str,
     days: i64,
     label: &str,
-    now: chrono::DateTime<chrono::Utc>,
-    collect: Collect,
-) -> Option<TokenAnalyticsCacheResult>
-where
-    Collect: FnOnce(
-            chrono::DateTime<chrono::Utc>,
-            chrono::DateTime<chrono::Utc>,
-            String,
-            String,
-        ) -> receipt::TokenAnalyticsData
-        + Send
-        + 'static,
-{
-    match read_cached_token_analytics(period_id) {
-        Some((data, true)) => Some(TokenAnalyticsCacheResult {
-            data,
-            cache_state: CacheState::Hit,
-        }),
-        Some((data, false)) => {
-            let refresh = collect_token_analytics_under_lock(
-                period_id.to_string(),
-                days,
-                label.to_string(),
-                now,
-                false,
-                0,
-                collect,
-            );
-            TOKEN_ANALYTICS_COLLECT_LOCKS.spawn_if_idle(period_id, async move {
-                refresh.await;
-            });
-            Some(TokenAnalyticsCacheResult {
-                data,
-                cache_state: CacheState::Stale,
-            })
-        }
-        None => {
-            collect_token_analytics_with_lock_using(period_id, days, label, now, false, collect)
-                .await
-        }
-    }
-}
-
-async fn collect_token_analytics_with_lock(
-    period_id: &str,
-    days: i64,
-    label: &str,
-    now: chrono::DateTime<chrono::Utc>,
+    now: UtcTime,
     bypass_cache: bool,
+    collect: impl FnOnce(UtcTime, UtcTime, String, String) -> TokenAnalyticsData + Send + 'static,
 ) -> Option<TokenAnalyticsCacheResult> {
-    collect_token_analytics_with_lock_using(
-        period_id,
-        days,
-        label,
-        now,
-        bypass_cache,
-        scan_token_analytics,
-    )
-    .await
-}
-
-async fn collect_token_analytics_with_lock_using<Collect>(
-    period_id: &str,
-    days: i64,
-    label: &str,
-    now: chrono::DateTime<chrono::Utc>,
-    bypass_cache: bool,
-    collect: Collect,
-) -> Option<TokenAnalyticsCacheResult>
-where
-    Collect: FnOnce(
-            chrono::DateTime<chrono::Utc>,
-            chrono::DateTime<chrono::Utc>,
-            String,
-            String,
-        ) -> receipt::TokenAnalyticsData
-        + Send
-        + 'static,
-{
+    let stale = if bypass_cache {
+        None
+    } else {
+        match read_cached_token_analytics(period_id) {
+            Some((data, true)) => {
+                return Some(TokenAnalyticsCacheResult {
+                    data,
+                    cache_state: CacheState::Hit,
+                });
+            }
+            entry => entry.map(|(data, _)| data),
+        }
+    };
     let refresh_generation_before_wait = if bypass_cache {
         cached_token_analytics_refresh_generation(period_id)
     } else {
@@ -257,6 +176,15 @@ where
         refresh_generation_before_wait,
         collect,
     );
+    if let Some(data) = stale {
+        TOKEN_ANALYTICS_COLLECT_LOCKS.spawn_if_idle(period_id, async move {
+            work.await;
+        });
+        return Some(TokenAnalyticsCacheResult {
+            data,
+            cache_state: CacheState::Stale,
+        });
+    }
     match TOKEN_ANALYTICS_COLLECT_LOCKS
         .run_detached(period_id, work)
         .await
@@ -269,25 +197,29 @@ where
     }
 }
 
-async fn collect_token_analytics_under_lock<Collect>(
+fn token_analytics_period_start(now: UtcTime, days: i64) -> UtcTime {
+    let local_now = now.with_timezone(&Local);
+    let start_date = local_now.date_naive() - chrono::Duration::days(days.saturating_sub(1));
+    local_midnight(start_date, now, days)
+}
+
+fn local_midnight(date: chrono::NaiveDate, now: UtcTime, fallback_days: i64) -> UtcTime {
+    Local
+        .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
+        .single()
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+        .unwrap_or_else(|| now - chrono::Duration::days(fallback_days))
+}
+
+async fn collect_token_analytics_under_lock(
     period_id: String,
     days: i64,
     label: String,
-    now: chrono::DateTime<chrono::Utc>,
+    now: UtcTime,
     bypass_cache: bool,
     refresh_generation_before_wait: u64,
-    collect: Collect,
-) -> Option<TokenAnalyticsCacheResult>
-where
-    Collect: FnOnce(
-            chrono::DateTime<chrono::Utc>,
-            chrono::DateTime<chrono::Utc>,
-            String,
-            String,
-        ) -> receipt::TokenAnalyticsData
-        + Send
-        + 'static,
-{
+    collect: impl FnOnce(UtcTime, UtcTime, String, String) -> TokenAnalyticsData + Send + 'static,
+) -> Option<TokenAnalyticsCacheResult> {
     let cached = if bypass_cache {
         read_cached_token_analytics_refreshed_after(&period_id, refresh_generation_before_wait)
     } else {
@@ -306,13 +238,7 @@ where
         });
     }
 
-    let local_now = now.with_timezone(&Local);
-    let start_date = local_now.date_naive() - chrono::Duration::days(days.saturating_sub(1));
-    let start = Local
-        .from_local_datetime(&start_date.and_hms_opt(0, 0, 0).unwrap())
-        .single()
-        .map(|dt| dt.with_timezone(&chrono::Utc))
-        .unwrap_or_else(|| now - chrono::Duration::days(days));
+    let start = token_analytics_period_start(now, days);
     let period_owned = period_id.clone();
     let data =
         match tokio::task::spawn_blocking(move || collect(start, now, label, period_owned)).await {
@@ -356,30 +282,86 @@ pub(crate) fn spawn_token_analytics_cache_prewarm() {
 /// individual failures so a transient parse error in one period doesn't
 /// kill the prewarm for the others.
 pub async fn prewarm_token_analytics_cache() {
-    for period in ["7d", "30d", "90d"] {
-        let (days, label) = match period {
-            "7d" => (7_i64, "Last 7 Days"),
-            "90d" => (90_i64, "Last 90 Days"),
-            _ => (30_i64, "Last 30 Days"),
-        };
-        let now = chrono::Utc::now();
-        let started = Instant::now();
-        match cached_or_collect_token_analytics(period, days, label, now).await {
-            Some(result) => {
-                tracing::info!(
-                    period,
-                    elapsed_ms = started.elapsed().as_millis(),
-                    cache_state = result.cache_state.as_header_value(),
-                    "token-analytics prewarm done"
-                );
-            }
-            None => {
-                tracing::warn!(period, "token-analytics prewarm failed");
-                continue;
-            }
-        }
-        tokio::time::sleep(StdDuration::from_millis(250)).await;
+    prewarm_token_analytics_cache_with(
+        &TOKEN_ANALYTICS_PERIODS,
+        chrono::Utc::now(),
+        receipt::collect_token_analytics_batch,
+    )
+    .await;
+}
+
+const TOKEN_ANALYTICS_DEFAULT_PERIOD: (&str, i64, &str) = ("30d", 30, "Last 30 Days");
+const TOKEN_ANALYTICS_PERIODS: [(&str, i64, &str); 3] = [
+    ("7d", 7, "Last 7 Days"),
+    TOKEN_ANALYTICS_DEFAULT_PERIOD,
+    ("90d", 90, "Last 90 Days"),
+];
+
+async fn prewarm_token_analytics_cache_with(
+    periods: &[(&str, i64, &str)],
+    now: UtcTime,
+    collect: impl FnOnce(&[TokenAnalyticsPeriodSpec<'_>], UtcTime) -> Vec<TokenAnalyticsData>
+    + Send
+    + 'static,
+) {
+    let locks: Vec<_> = periods
+        .iter()
+        .map(|(period, _, _)| TOKEN_ANALYTICS_COLLECT_LOCKS.lock_for(period))
+        .collect();
+    let mut guards = Vec::with_capacity(locks.len());
+    for lock in &locks {
+        guards.push(lock.lock().await);
     }
+
+    let missing: Vec<(String, String, UtcTime)> = periods
+        .iter()
+        .filter(|(period, _, _)| !matches!(read_cached_token_analytics(period), Some((_, true))))
+        .map(|(period, days, label)| {
+            (
+                (*period).to_string(),
+                (*label).to_string(),
+                token_analytics_period_start(now, *days),
+            )
+        })
+        .collect();
+
+    if missing.is_empty() {
+        return;
+    }
+
+    let started = Instant::now();
+    let results = match tokio::task::spawn_blocking(move || {
+        let specs: Vec<TokenAnalyticsPeriodSpec<'_>> = missing
+            .iter()
+            .map(|(period, label, start)| TokenAnalyticsPeriodSpec {
+                period: period.as_str(),
+                period_label: label.as_str(),
+                start: *start,
+            })
+            .collect();
+        collect(&specs, now)
+    })
+    .await
+    {
+        Ok(results) => results,
+        Err(error) => {
+            tracing::warn!(error = %error, "token-analytics prewarm failed");
+            return;
+        }
+    };
+
+    let elapsed_ms = started.elapsed().as_millis();
+    for data in results {
+        let period = data.period.clone();
+        write_cached_token_analytics(&period, Arc::new(data), false);
+        tracing::info!(
+            period = %period,
+            elapsed_ms,
+            cache_state = CacheState::Miss.as_header_value(),
+            "token-analytics prewarm done"
+        );
+    }
+    drop(guards);
 }
 
 /// `/api/receipt` keeps one entry per period, valid only for the window start it
@@ -390,7 +372,7 @@ const RECEIPT_CACHE_TTL: StdDuration = StdDuration::from_secs(10 * 60);
 struct CachedReceipt {
     window: i64,
     cached_at: Instant,
-    data: Arc<receipt::ReceiptData>,
+    data: Arc<ReceiptData>,
 }
 
 static RECEIPT_CACHE: LazyLock<Mutex<HashMap<&'static str, CachedReceipt>>> =
@@ -398,12 +380,12 @@ static RECEIPT_CACHE: LazyLock<Mutex<HashMap<&'static str, CachedReceipt>>> =
 static RECEIPT_COLLECT_LOCKS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
 
 /// Minute precision keeps the rolling fallback windows (`now - N days`) shareable.
-fn receipt_window(start: chrono::DateTime<chrono::Utc>) -> i64 {
+fn receipt_window(start: UtcTime) -> i64 {
     start.timestamp().div_euclid(60)
 }
 
 /// The period's entry if it covers `window`, and whether it is within the TTL.
-fn read_cached_receipt(period_id: &str, window: i64) -> Option<(Arc<receipt::ReceiptData>, bool)> {
+fn read_cached_receipt(period_id: &str, window: i64) -> Option<(Arc<ReceiptData>, bool)> {
     let cache = RECEIPT_CACHE.lock().ok()?;
     let entry = cache
         .get(period_id)
@@ -414,7 +396,7 @@ fn read_cached_receipt(period_id: &str, window: i64) -> Option<(Arc<receipt::Rec
     ))
 }
 
-fn write_cached_receipt(period_id: &'static str, window: i64, data: Arc<receipt::ReceiptData>) {
+fn write_cached_receipt(period_id: &'static str, window: i64, data: Arc<ReceiptData>) {
     if let Ok(mut cache) = RECEIPT_CACHE.lock() {
         cache.insert(
             period_id,
@@ -429,22 +411,13 @@ fn write_cached_receipt(period_id: &'static str, window: i64, data: Arc<receipt:
 
 /// Cache-or-collect for one receipt window. Misses and stale refreshes run
 /// single-flight in a detached task, so an aborted request still fills it.
-async fn cached_or_collect_receipt_using<Collect>(
+async fn cached_or_collect_receipt_using(
     period_id: &'static str,
-    start: chrono::DateTime<chrono::Utc>,
-    now: chrono::DateTime<chrono::Utc>,
+    start: UtcTime,
+    now: UtcTime,
     label: &'static str,
-    collect: Collect,
-) -> Result<(Arc<receipt::ReceiptData>, CacheState), String>
-where
-    Collect: FnOnce(
-            chrono::DateTime<chrono::Utc>,
-            chrono::DateTime<chrono::Utc>,
-            &str,
-        ) -> receipt::ReceiptData
-        + Send
-        + 'static,
-{
+    collect: impl FnOnce(UtcTime, UtcTime, &str) -> ReceiptData + Send + 'static,
+) -> Result<(Arc<ReceiptData>, CacheState), String> {
     let window = receipt_window(start);
     let lock_key = format!("{period_id}@{window}");
     let work = async move {
@@ -486,7 +459,7 @@ where
 pub async fn get_receipt(
     State(state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<ReceiptQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<Reply> {
     let period = params.period.as_deref().unwrap_or("month");
     let now = chrono::Utc::now();
     let local_now = now.with_timezone(&Local);
@@ -494,39 +467,22 @@ pub async fn get_receipt(
     let (period_id, start, label) = match period {
         "today" => {
             // Local midnight (not UTC) so "Today" matches the user's calendar day.
-            let local_midnight = Local
-                .with_ymd_and_hms(
-                    local_now.year(),
-                    local_now.month(),
-                    local_now.day(),
-                    0,
-                    0,
-                    0,
-                )
-                .single()
-                .map(|dt| dt.with_timezone(&chrono::Utc))
-                .unwrap_or_else(|| now - chrono::Duration::hours(24));
-            ("today", local_midnight, "Today")
+            (
+                "today",
+                local_midnight(local_now.date_naive(), now, 1),
+                "Today",
+            )
         }
         "week" => {
             // Calendar week: Monday 00:00 local time.
             let days_since_mon = local_now.weekday().num_days_from_monday();
             let monday = local_now.date_naive() - chrono::Duration::days(days_since_mon as i64);
-            let local_monday = Local
-                .from_local_datetime(&monday.and_hms_opt(0, 0, 0).unwrap())
-                .single()
-                .map(|dt| dt.with_timezone(&chrono::Utc))
-                .unwrap_or_else(|| now - chrono::Duration::days(7));
-            ("week", local_monday, "This Week")
+            ("week", local_midnight(monday, now, 7), "This Week")
         }
         "month" => {
             // Calendar month: 1st day 00:00 local time.
-            let first = Local
-                .with_ymd_and_hms(local_now.year(), local_now.month(), 1, 0, 0, 0)
-                .single()
-                .map(|dt| dt.with_timezone(&chrono::Utc))
-                .unwrap_or_else(|| now - chrono::Duration::days(30));
-            ("month", first, "This Month")
+            let first = local_now.date_naive().with_day(1).unwrap();
+            ("month", local_midnight(first, now, 30), "This Month")
         }
         "ratelimit" => {
             let ws = match state.pg_pool.as_ref() {
@@ -559,7 +515,7 @@ pub async fn get_receipt(
         "receipt responded"
     );
 
-    Ok((StatusCode::OK, Json(json!(data.as_ref()))))
+    Ok(ok(json!(data.as_ref())))
 }
 
 /// GET /api/token-analytics?period=30d&fresh=1
@@ -572,25 +528,26 @@ pub async fn get_token_analytics(
     let bypass_cache = parse_token_analytics_fresh_param(params.fresh.as_deref());
     let now = chrono::Utc::now();
 
-    let (days, label, period_id) = match period {
-        "7d" => (7_i64, "Last 7 Days", "7d"),
-        "90d" => (90_i64, "Last 90 Days", "90d"),
-        _ => (30_i64, "Last 30 Days", "30d"),
-    };
+    let (period_id, days, label) = TOKEN_ANALYTICS_PERIODS
+        .into_iter()
+        .find(|(id, _, _)| *id == period)
+        .unwrap_or(TOKEN_ANALYTICS_DEFAULT_PERIOD);
 
-    let result = match if bypass_cache {
-        collect_token_analytics_with_lock(period_id, days, label, now, true).await
-    } else {
-        cached_or_collect_token_analytics(period_id, days, label, now).await
-    } {
+    let result = match collect_token_analytics_with_lock_using(
+        period_id,
+        days,
+        label,
+        now,
+        bypass_cache,
+        scan_token_analytics,
+    )
+    .await
+    {
         Some(result) => result,
         None => {
             let elapsed_ms = started.elapsed().as_millis();
             tracing::warn!(period = period_id, elapsed_ms, "token-analytics failed");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "collection failed"})),
-            )
+            return respond::error(StatusCode::INTERNAL_SERVER_ERROR, "collection failed")
                 .into_response();
         }
     };
@@ -612,12 +569,12 @@ pub async fn get_token_analytics(
 }
 
 fn build_token_analytics_response(
-    data: &receipt::TokenAnalyticsData,
+    data: &TokenAnalyticsData,
     period_id: &str,
     elapsed_ms: u128,
     cache_state: &'static str,
 ) -> Response {
-    let mut response = (StatusCode::OK, Json(json!(data))).into_response();
+    let mut response = ok(json!(data)).into_response();
     let headers = response.headers_mut();
     // Browser-side SWR window: served instantly within 15 s, falls back to
     // stale-while-revalidate for 5 min so cross-page navigation paints
@@ -998,5 +955,161 @@ mod tests {
         .expect("refreshed entry");
         assert_eq!(refreshed.period_label, "fresh");
         assert_eq!(collect_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn prewarm_populates_all_periods_in_single_scan_and_reuses_file_cache() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let claude_dir = home.path().join(".claude/projects/-tmp-workspaces-alpha");
+        let codex_dir = home.path().join(".codex/sessions/2026/10");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::create_dir_all(&codex_dir).unwrap();
+
+        let claude_file = claude_dir.join("session.jsonl");
+        let codex_file = codex_dir.join("rollout.jsonl");
+        let now: chrono::DateTime<chrono::Utc> = "2026-10-14T12:00:00Z".parse().unwrap();
+
+        let claude_line_1 = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-10-12T10:00:00Z",
+            "sessionId": "claude-prewarm-1",
+            "requestId": "req-1",
+            "message": {
+                "model": "claude-sonnet-4-5",
+                "usage": {"input_tokens": 100, "output_tokens": 50}
+            }
+        })
+        .to_string();
+        std::fs::write(&claude_file, format!("{claude_line_1}\n")).unwrap();
+
+        let codex_lines = [
+            r#"{"type":"session_meta","payload":{"id":"codex-prewarm-1"}}"#,
+            r#"{"type":"turn_context","payload":{"model":"gpt-5.4"}}"#,
+            r#"{"type":"event_msg","timestamp":"2026-10-12T11:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":60,"cached_input_tokens":20,"output_tokens":30}}}}"#,
+        ]
+        .join("\n")
+            + "\n";
+        std::fs::write(&codex_file, codex_lines).unwrap();
+
+        let suffix = TEST_PERIOD_SUFFIX.fetch_add(1, Ordering::SeqCst);
+        let p7 = format!("test-prewarm-7d-{suffix}");
+        let p30 = format!("test-prewarm-30d-{suffix}");
+        let p90 = format!("test-prewarm-90d-{suffix}");
+        let periods = [
+            (p7.as_str(), 7_i64, "Last 7 Days"),
+            (p30.as_str(), 30_i64, "Last 30 Days"),
+            (p90.as_str(), 90_i64, "Last 90 Days"),
+        ];
+
+        let batch_scans = Arc::new(AtomicUsize::new(0));
+        let batch_scans_for_cb = Arc::clone(&batch_scans);
+        let home_path = home.path().to_path_buf();
+        prewarm_token_analytics_cache_with(&periods, now, move |specs, end| {
+            batch_scans_for_cb.fetch_add(1, Ordering::SeqCst);
+            receipt::collect_token_analytics_batch_from_home(&home_path, specs, end)
+        })
+        .await;
+
+        assert_eq!(batch_scans.load(Ordering::SeqCst), 1);
+        assert_eq!(receipt::file_parse_count_under(home.path()), 2);
+
+        for (period, days, label) in &periods {
+            let hit = collect_token_analytics_with_lock_using(
+                period,
+                *days,
+                label,
+                now,
+                false,
+                |_start, _now, _label, _period| {
+                    panic!("prewarmed period must be served from TOKEN_ANALYTICS_CACHE");
+                },
+            )
+            .await
+            .expect("cached period");
+            assert_eq!(hit.cache_state, CacheState::Hit);
+            assert_eq!(hit.data.summary.total_tokens, 240);
+        }
+
+        let home_for_fresh = home.path().to_path_buf();
+        let fresh_unchanged = collect_token_analytics_with_lock_using(
+            &p30,
+            30,
+            "Last 30 Days",
+            now,
+            true,
+            move |start, end, label, period| {
+                receipt::collect_token_analytics_from_home(
+                    &home_for_fresh,
+                    start,
+                    end,
+                    &label,
+                    &period,
+                )
+            },
+        )
+        .await
+        .expect("fresh result");
+        assert_eq!(fresh_unchanged.cache_state, CacheState::Bypass);
+        assert_eq!(receipt::file_parse_count_under(home.path()), 2);
+        assert_eq!(fresh_unchanged.data.summary.total_tokens, 240);
+
+        let claude_line_2 = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-10-13T10:00:00Z",
+            "sessionId": "claude-prewarm-1",
+            "requestId": "req-2",
+            "message": {
+                "model": "claude-sonnet-4-5",
+                "usage": {"input_tokens": 40, "output_tokens": 10}
+            }
+        })
+        .to_string();
+        std::fs::write(&claude_file, format!("{claude_line_1}\n{claude_line_2}\n")).unwrap();
+
+        let home_for_modified = home.path().to_path_buf();
+        let fresh_modified = collect_token_analytics_with_lock_using(
+            &p30,
+            30,
+            "Last 30 Days",
+            now,
+            true,
+            move |start, end, label, period| {
+                receipt::collect_token_analytics_from_home(
+                    &home_for_modified,
+                    start,
+                    end,
+                    &label,
+                    &period,
+                )
+            },
+        )
+        .await
+        .expect("fresh modified result");
+        assert_eq!(fresh_modified.cache_state, CacheState::Bypass);
+        assert_eq!(receipt::file_parse_count_under(home.path()), 3);
+        assert_eq!(receipt::file_parse_count_for(&claude_file), 2);
+        assert_eq!(receipt::file_parse_count_for(&codex_file), 1);
+        assert_eq!(fresh_modified.data.summary.total_tokens, 290);
+
+        let receipt_period = unique_receipt_period("shared-cache");
+        let receipt_start = token_analytics_period_start(now, 30);
+        let home_for_receipt = home.path().to_path_buf();
+        let (receipt_data, receipt_state) = cached_or_collect_receipt_using(
+            receipt_period,
+            receipt_start,
+            now,
+            "Last 30 Days",
+            move |start, end, label| {
+                receipt::collect_from_home(&home_for_receipt, start, end, label)
+            },
+        )
+        .await
+        .expect("receipt result");
+        assert_eq!(receipt_state, CacheState::Miss);
+        assert_eq!(receipt::file_parse_count_under(home.path()), 3);
+        let receipt_tokens: u64 = receipt_data.models.iter().map(|m| m.total_tokens).sum();
+        assert_eq!(receipt_tokens, 290);
+        assert_eq!(receipt_data.stats.total_sessions, 2);
+        assert_eq!(receipt_data.stats.total_messages, 3);
     }
 }

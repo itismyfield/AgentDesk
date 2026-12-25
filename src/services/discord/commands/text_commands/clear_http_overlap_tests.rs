@@ -1,6 +1,7 @@
 //! A text `!clear` overlapping a forced HTTP cancel of the channel's Herdr execution: the clear
 //! discards the waiting input it finds once, and the cancel records only what its purge removed.
 
+use crate::services::discord::health::test_support::queued_for_process;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -16,15 +17,12 @@ use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::herdr_terminate::{probe_before_postlude, root_replaced, test_turn};
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::discord::{Data, SharedData, inflight, queue_persistence_context};
+use crate::services::discord::{Data, SharedData, queue_persistence_context};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{
-    Intervention, InterventionMode, load_channel_pending_queue_for_tests,
-};
+use crate::services::turn_orchestrator::{Intervention, load_channel_pending_queue_for_tests};
 
 const CHANNEL: u64 = 6_772_301;
 const AUTH: &str = "c2-clear-overlap";
-const DISPATCH: &str = "dispatch-c2";
 
 /// Who goes first and where the first one is held while the other runs. The rig's pane vanishes
 /// at its first close and reads as a shell after a clear's recovery, so each side has its child.
@@ -37,20 +35,8 @@ fn channel() -> ChannelId {
 
 fn input(id: u64, text: &str) -> Intervention {
     Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![MessageId::new(id)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
         text: text.into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..queued_for_process(id)
     }
 }
 
@@ -74,8 +60,6 @@ struct Text {
 }
 
 impl Overlap {
-    /// With a running dispatched turn unless `idle`; an idle row's pane reads as a restored shell,
-    /// so the clear's recovery retires it under the transition.
     async fn bind(rig: &herdr::P11TerminationRig, idle: bool) -> Self {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -91,21 +75,12 @@ impl Overlap {
         let root = crate::config::runtime_root().unwrap().display().to_string();
         sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,runtime_root}', to_jsonb($2::text)), '{source_ref,runtime_root}', to_jsonb($2::text)) WHERE session_key = $1")
             .bind(&key).bind(root).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ($1, 'dispatched')")
-            .bind(DISPATCH)
-            .execute(&pool)
-            .await
-            .unwrap();
-        let dispatch = (!idle).then_some(DISPATCH);
-        sqlx::query("UPDATE sessions SET status = 'turn_active', active_dispatch_id = $2, last_heartbeat = NOW() WHERE session_key = $1")
-            .bind(&key).bind(dispatch).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE sessions SET status = 'turn_active', last_heartbeat = NOW() WHERE session_key = $1")
+            .bind(&key).execute(&pool).await.unwrap();
         if idle {
             rig.restore_shell();
         } else {
             test_turn::start(&shared, channel(), 51, "turn-a").await;
-            let mut row = inflight::load_inflight_state(&provider, CHANNEL).unwrap();
-            row.dispatch_id = Some(DISPATCH.into());
-            inflight::save_inflight_state(&row).unwrap();
         }
         let api = Recorder::start().await;
         let (_, gateway_url, gateway) =
@@ -401,6 +376,7 @@ mod channel_clear_api {
     use crate::services::discord::herdr_terminate::test_turn;
     use crate::services::discord::host_defer_gate::tests::map_channel;
     use crate::services::discord::shared_state::test_rest;
+    use crate::services::provider_hosting::ForcedHosting;
 
     const CHANNEL: u64 = 8_979_001;
     const AUTH: &str = "i8979-channel-clear";
@@ -427,6 +403,7 @@ mod channel_clear_api {
     #[tokio::test]
     async fn http_clear_runs_the_text_clear_path_on_running_and_idle_channels_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
+        let _hosting = ForcedHosting::non_terminal("claude");
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) =
@@ -466,8 +443,12 @@ mod channel_clear_api {
             "a running turn is stopped and cleared as !clear does, not refused: {running}"
         );
         assert_eq!(
-            (&running["turn_stopped"], &running["discarded_count"]),
-            (&json!(true), &json!(1)),
+            (
+                &running["turn_stopped"],
+                &running["discarded_count"],
+                &running["failed"]
+            ),
+            (&json!(true), &json!(1), &json!([])),
             "{running}"
         );
         assert!(
@@ -556,8 +537,18 @@ mod channel_clear_api {
         .await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{unconfirmed}");
         assert_eq!(
-            (&unconfirmed["cleared"], &unconfirmed["refused"]),
-            (&json!(false), &json!(false)),
+            (
+                &unconfirmed["cleared"],
+                &unconfirmed["refused"],
+                &unconfirmed["channel_id"],
+                &unconfirmed["failed"]
+            ),
+            (
+                &json!(false),
+                &json!(false),
+                &json!(CHANNEL.to_string()),
+                &json!(["session_selector"])
+            ),
             "a kept selector is not reported as cleared: {unconfirmed}"
         );
         assert!(

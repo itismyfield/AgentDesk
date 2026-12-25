@@ -5,11 +5,7 @@ use crate::services::tui_o::shadow::UnitKind;
 
 async fn apply_preference(pool: Option<&sqlx::PgPool>, piece: &PieceWork) -> PieceWork {
     let mut piece = piece.clone();
-    if piece.unit_key.kind == UnitKind::Tool
-        && piece
-            .unit_key
-            .native_key
-            .ends_with(super::super::turn_summary::TURN_SUMMARY_SUFFIX)
+    if piece.unit_key.is_turn_summary()
         && let Some((first_line, _)) = piece.payload.split_once("\n-# ")
         && !usage_footer::enabled(pool, piece.unit_key.channel_id).await
     {
@@ -25,7 +21,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     pub(super) async fn deliver_piece(
         &mut self,
         piece: &PieceWork,
-        admission: Option<Admission<'_>>,
+        settled_coord: Option<SettledCoord>,
     ) -> Step {
         let ledger = self.store.ledger();
         if ledger.excluded(&piece.unit_key).is_some() {
@@ -46,6 +42,34 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     detail: "open piece after settling".into(),
                 });
             }
+            PieceDisposition::Fresh
+                if piece.payload.is_empty()
+                    && piece.unit_key.kind == UnitKind::Tool
+                    && piece.unit_key.native_key.ends_with("#card") =>
+            {
+                return self
+                    .record(LedgerEntry::Excluded {
+                        unit_key: piece.unit_key.clone(),
+                        reason: "tool_card_empty".into(),
+                        settled_coord,
+                    })
+                    .map_or_else(|step| step, |()| Step::Done);
+            }
+            PieceDisposition::Fresh | PieceDisposition::Authorized { .. }
+                if self
+                    .stale_backlog
+                    .as_ref()
+                    .is_some_and(|boot| boot.is_stale(piece, settled_coord.as_ref())) =>
+            {
+                return self.record_stale_piece(piece, settled_coord);
+            }
+            PieceDisposition::Fresh | PieceDisposition::Authorized { .. }
+                if ledger
+                    .unsent_original(&piece.unit_key, piece.index)
+                    .is_some_and(super::resend_waits) =>
+            {
+                return Step::LeaseBusy;
+            }
             PieceDisposition::Authorized { rejected_serial } => {
                 let Some(original) = ledger.piece(rejected_serial) else {
                     return self.stop(WriterAlarm::LedgerViolation {
@@ -58,6 +82,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 }
                 (
                     PieceWork {
+                        tool_card_members: original.tool_card_members.clone(),
                         output_origin: ledger.output_origin(rejected_serial).cloned(),
                         unit_key: original.unit_key.clone(),
                         index: original.piece_index,
@@ -70,18 +95,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     Some(rejected_serial),
                 )
             }
-            PieceDisposition::Fresh
-                if piece.payload.is_empty()
-                    && piece.unit_key.kind == UnitKind::Tool
-                    && piece.unit_key.native_key.ends_with("#card") =>
-            {
-                return self
-                    .record(LedgerEntry::Excluded {
-                        unit_key: piece.unit_key.clone(),
-                        reason: "tool_card_empty".into(),
-                    })
-                    .map_or_else(|step| step, |()| Step::Done);
-            }
             PieceDisposition::Fresh => (
                 apply_preference(self.port.usage_footer_pool(), piece).await,
                 None,
@@ -93,13 +106,17 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             && let Some(mut hook) = self.repost.take()
         {
             let record = PieceRecord {
+                tool_card_members: Vec::new(),
                 notice_origin: piece.notice_origin.clone(),
+                nonce: None,
                 local_retry: None,
                 outcome_at: None,
+                retry_at: None,
                 unit_key: piece.unit_key.clone(),
                 piece_index: piece.index,
                 payload: piece.payload.clone(),
                 posted_payload_nonblank: false,
+                posted_payload_thinking: false,
                 anchor_id,
                 epoch: 0,
                 prepared_at: chrono::Utc::now(),
@@ -122,10 +139,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 }
             }
         }
-        let local_retry =
-            (approved.is_none() && admission.is_none() && retry_owner == OriginalGate::SendLocal)
-                .then_some(LocalRetryMark::Budget);
-        self.send_piece(&piece, admission, local_retry, approved)
+        let local_retry = (approved.is_none() && retry_owner == OriginalGate::SendLocal)
+            .then_some(LocalRetryMark::Budget);
+        self.send_piece(&piece, local_retry, approved, settled_coord)
             .await
     }
 }

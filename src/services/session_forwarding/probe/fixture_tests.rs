@@ -1,4 +1,3 @@
-//! Readiness cache fixture for tests that need a node already probed.
 use super::{CACHE, CachedProbe};
 use serde_json::json;
 

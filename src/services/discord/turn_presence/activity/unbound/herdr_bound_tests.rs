@@ -6,9 +6,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState, test_support::record,
 };
 use crate::services::discord::adk_session;
-use crate::services::discord::turn_presence::activity::tests::{
-    bind_turn_mode_transcript, settled_reason,
-};
+use crate::services::discord::turn_presence::activity::tests::{log_turn_source, settled_reason};
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::unbound::live::marker_path;
 use crate::services::discord::turn_presence::activity::{Activity, reading_now};
@@ -30,6 +28,7 @@ enum Case {
     Pending,
     OtherNode,
     OtherExecutionNode,
+    OtherNonce,
     Retired,
     Missing,
 }
@@ -69,7 +68,27 @@ async fn seed_row_with(
     if case == Case::Missing {
         return;
     }
-    let endpoint = crate::config::session_hosts::herdr_endpoint(rig.channel.get()).unwrap();
+    let mut execution = hosted_record(rig, name, case, nonce);
+    change(&mut execution);
+    let key = adk_session::build_namespaced_session_key(
+        &rig.shared.token_hash,
+        &ProviderKind::Claude,
+        name,
+    );
+    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
+        rig.shared.pg_pool.as_ref().unwrap(),
+        &key,
+        rig.channel.get(),
+        &rig.shared.token_hash,
+        Some(serde_json::to_value(execution).unwrap()),
+    )
+    .await;
+}
+
+fn hosted_record(rig: &Rig, name: &str, case: Case, nonce: &str) -> HostedExecution {
+    let endpoint = crate::services::session_host::thread_host::reattach_route(rig.channel.get())
+        .unwrap()
+        .endpoint;
     let owner = HostedOwner {
         provider: "claude".into(),
         discord_token_hash: rig.shared.token_hash.clone(),
@@ -101,20 +120,7 @@ async fn seed_row_with(
         named_session: endpoint.herdr_session.clone(),
         pane_id: "p-1".into(),
     });
-    change(&mut execution);
-    let key = adk_session::build_namespaced_session_key(
-        &rig.shared.token_hash,
-        &ProviderKind::Claude,
-        name,
-    );
-    crate::services::discord::inflight::seed_session_row_hashed(
-        rig.shared.pg_pool.as_ref().unwrap(),
-        &key,
-        rig.channel.get(),
-        &rig.shared.token_hash,
-        Some(serde_json::to_value(execution).unwrap()),
-    )
-    .await;
+    execution
 }
 
 /// Registers the channel by id alone, live and on disk, as a config without name or aliases does.
@@ -151,9 +157,9 @@ async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
     seed_row(&rig, &name, case).await;
     match case {
         Case::Withheld => withhold_herdr_execution(&name, Some("restarted")),
+        Case::OtherNonce => admit_herdr_execution(&name, "another-execution"),
         _ => admit_herdr_execution(&name, "restarted"),
     }
-    let provider = ProviderKind::Claude;
     // A retired or never created run leaves no binding; were it judged Bound it would read no turn.
     let _turn = if matches!(case, Case::Retired | Case::Missing) {
         crate::services::tui_o::turn_mode::TestConfirmation::new(id)
@@ -168,11 +174,78 @@ async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
         if case != Case::Open {
             writeln!(file, r#"{{"type":"system","subtype":"turn_duration"}}"#).unwrap();
         }
-        let turn = bind_turn_mode_transcript(&rig.shared, &provider, id, &name, &path);
-        assert!(rig.shared.tmux_watchers.remove(&channel).is_some());
+        let turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+        publish_restarted_source(id, &name, &path);
         turn
     };
     settle_and_take(&rig, case).await
+}
+
+fn publish_restarted_source(id: u64, name: &str, path: &std::path::Path) {
+    log_turn_source(&ProviderKind::Claude, id, name, "restarted", path);
+    crate::services::tui_prompt_dedupe::binding_events::forget_channel_for_tests(id);
+    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
+        name,
+        crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+            runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+            output_path: path.display().to_string(),
+            relay_output_path: None,
+            input_fifo_path: None,
+            session_id: Some("parent".into()),
+            last_offset: 0,
+            relay_last_offset: None,
+        },
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() {
+    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::session_host::{
+        surface_policy::{Relation, force_relation_for_test},
+        thread_host,
+    };
+    let id = 71_340_599;
+    let rig = Rig::new_on(
+        crate::services::discord::make_shared_data_for_tests_with_storage,
+        id,
+        true,
+        false,
+    )
+    .await;
+    let name = rig.name();
+    seed_row(&rig, &name, Case::Admitted).await;
+    let parent = id + 1_000;
+    let hosts =
+        crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")]);
+    let relation = force_relation_for_test(id, Relation::Child { parent });
+    let path = rig.root.path().join("thread.jsonl");
+    std::fs::write(&path, b"{}\n").unwrap();
+    publish_restarted_source(id, &name, &path);
+    admit_herdr_execution(&name, "restarted");
+    let provider = ProviderKind::Claude;
+    let admitted = async || {
+        use crate::services::discord::turn_presence::activity::{
+            admitted_session, admitted_sessions,
+        };
+        let one = admitted_session(&rig.shared, &provider, rig.channel).await;
+        let many = admitted_sessions(&rig.shared, &provider, &[rig.channel]).await;
+        assert_eq!(many.get(&rig.channel), one.as_ref());
+        one
+    };
+    assert_eq!(
+        thread_host::current_execution_cached(id),
+        thread_host::Execution::Unknown
+    );
+    assert_eq!(admitted().await.as_deref(), Some(name.as_str()));
+    assert!(!first_input_waits(&rig.shared, &provider, rig.channel).await);
+    assert_eq!(admitted().await.as_deref(), Some(name.as_str()));
+    crate::services::tui_prompt_dedupe::install_herdr_execution(&name, "other-execution");
+    admit_herdr_execution(&name, "other-execution");
+    assert_eq!(admitted().await, None);
+    thread_host::record_judged(id, &crate::services::provider::ProviderKind::Claude, None);
+    drop(relation);
+    drop(hosts);
 }
 
 /// The reason presence settles on for the rig's channel, then whether the queue gate took the head
@@ -209,6 +282,7 @@ async fn restarted_herdr_channel_drains_only_an_admitted_bound_run_without_a_wat
         (Case::Admitted, true, "closed", true),
         (Case::Open, true, "open", false),
         (Case::Withheld, true, "session_identity_unresolved", false),
+        (Case::OtherNonce, true, "session_identity_unresolved", false),
         (Case::Pending, true, "session_identity_unresolved", false),
         (Case::OtherNode, true, "session_identity_unresolved", false),
         (
@@ -231,6 +305,51 @@ async fn restarted_herdr_channel_drains_only_an_admitted_bound_run_without_a_wat
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn the_next_quiet_supervisor_tick_sees_the_reconnected_run_without_input_pg() {
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+    use tokio::time::Instant;
+
+    let id = 71_340_598;
+    let runtime = presence_runtime(id);
+    runtime.block_on(async {
+        let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+        let rig = Rig::new_on(make, id, true, false).await;
+        let provider = ProviderKind::Claude;
+        let name = rig.name();
+        rig.shared.core.lock().await.sessions.remove(&rig.channel);
+        seed_row(&rig, &name, Case::Admitted).await;
+        let path = rig.root.path().join("parent.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"user","uuid":"a","message":{"content":"turn"}}"#,
+                "\n",
+                r#"{"type":"system","subtype":"turn_duration"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+        admit_herdr_execution(&name, "restarted");
+        publish_restarted_source(id, &name, &path);
+        assert_eq!(settled_reason(&rig.shared, &provider, id).await, "closed");
+        withhold_herdr_execution(&name, Some("restarted"));
+        let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), id);
+        let now = Instant::now();
+        supervisor.tick_at(now).await;
+        assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
+        let stale = reading_now(&rig.shared, &provider, rig.channel).await;
+        admit_herdr_execution(&name, "restarted");
+        assert!(stale.publish_if_current(|| ()).await.is_none());
+        supervisor
+            .tick_at(now + LiveSupervisor::SUPERVISOR_TICK)
+            .await;
+        assert_ne!(supervisor.state()["reason"], "session_identity_unresolved");
+        assert_eq!(settled_reason(&rig.shared, &provider, id).await, "closed");
+    });
 }
 
 /// Leaves the tmux markers an ended local run of `name` leaves behind.
@@ -273,7 +392,6 @@ async fn seed_legacy(rig: &Rig, name: &str) -> String {
             model: None,
             tokens: None,
             cwd: None,
-            active_dispatch_id: None,
             thread_channel_id: None,
             channel_id: Some(&channel),
             claude_session_id: None,
@@ -324,10 +442,8 @@ async fn thread_rest(
     (reads, guard)
 }
 
-// A Herdr Legacy row, a local nameless history and a thread registered only through a parent no
-// cache knows yet all drain at boot without a notice.
 #[tokio::test(flavor = "current_thread")]
-async fn restarted_channel_with_only_ended_session_evidence_drains_without_notice_pg() {
+async fn restarted_channel_with_only_archived_session_evidence_drains_pg() {
     let provider = ProviderKind::Claude;
     let mut results = Vec::new();
     let rows = [
@@ -389,30 +505,28 @@ async fn restarted_channel_with_only_ended_session_evidence_drains_without_notic
     );
 }
 
-// A change only PG holds after an Idle was published, a Legacy row turning active, reaches the
-// next tick; the old Idle is not published again.
 #[tokio::test(flavor = "current_thread")]
-async fn restarted_legacy_row_turning_active_in_pg_alone_is_read_next_tick_pg() {
+async fn restarted_herdr_legacy_row_holds_only_while_it_may_run_pg() {
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
-    let rig = Rig::new_on(make, 71_340_420, true, false).await;
+    let rig = Rig::new_on(make, 71_340_421, true, false).await;
     let name = rig.name();
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     rig.history(&name);
     let key = seed_legacy(&rig, &name).await;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(rig.channel.get());
-    let boot = tick(&rig).await;
-    assert_eq!((boot.activity, boot.reason), (Activity::Idle, "no_session"));
-    sqlx::query("UPDATE sessions SET status = 'turn_active' WHERE session_key = $1")
-        .bind(&key)
-        .execute(rig.shared.pg_pool.as_ref().unwrap())
-        .await
-        .unwrap();
-    let next = tick(&rig).await;
-    assert_ne!(
-        next.activity,
-        Activity::Idle,
-        "PG-only change reused old Idle"
-    );
+    for (status, expected) in [
+        ("idle", Activity::Idle),
+        ("aborted", Activity::Idle),
+        ("turn_active", Activity::Unknown),
+    ] {
+        sqlx::query("UPDATE sessions SET status = $2 WHERE session_key = $1")
+            .bind(&key)
+            .bind(status)
+            .execute(rig.pool())
+            .await
+            .unwrap();
+        assert_eq!(tick(&rig).await.activity, expected, "{status}");
+    }
 }
 
 /// A thread with only a nameless history, registered only through its parent, stays on Hold
@@ -440,8 +554,305 @@ async fn restarted_thread_whose_parent_read_fails_keeps_hold_pg() {
     assert!(reads > 0, "the thread parent was never read");
 }
 
+struct RoutineThread {
+    rig: Rig,
+    _hosts: crate::config::session_hosts::ForcedSessionHosts,
+    _relation: crate::services::session_host::surface_policy::ForcedRelation,
+    _rest: crate::services::discord::shared_state::test_rest::Guard,
+}
+
+async fn routine_thread(id: u64, run: Option<&str>) -> RoutineThread {
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+    let rig = Rig::new_on(make, id, false, false).await;
+    rig.shared.core.lock().await.sessions.remove(&rig.channel);
+    let parent = id + 1_000;
+    let hosts =
+        crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")]);
+    let relation = force_relation_for_test(id, Relation::Child { parent });
+    unname(&rig, parent);
+    let routine = ProviderKind::Claude.build_tmux_session_name(&format!("routine-probe-{id}"));
+    rig.history(&routine);
+    ended_markers(&routine);
+    let canonical = ProviderKind::Claude.build_tmux_session_name(&format!("s1e-cc-t{id}"));
+    let key = seed_legacy(&rig, &canonical).await;
+    let pool = rig.shared.pg_pool.as_ref().unwrap();
+    sqlx::query(
+        "UPDATE sessions SET status = 'idle', thread_channel_id = channel_id WHERE session_key = $1",
+    )
+    .bind(&key)
+    .execute(pool)
+    .await
+    .unwrap();
+    if let Some(status) = run {
+        sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('r', 'r.js', 'r')")
+            .execute(pool)
+            .await
+            .unwrap();
+        let thread = id.to_string();
+        let result = (status != "running").then(|| {
+            serde_json::json!({
+                "channel_id": thread, "discord_thread_id": thread,
+                "parent_channel_id": parent.to_string(), "execution_mode": "process",
+            })
+        });
+        sqlx::query("INSERT INTO routine_runs (id, routine_id, status, action, turn_id, result_json, run_spec) VALUES ('run', 'r', $1, 'agent', $2, $3, $4)")
+            .bind(status)
+            .bind(format!("discord:{id}:1"))
+            .bind(result)
+            .bind(serde_json::json!({"discord_thread_id": thread, "execution_mode": "process"}))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    let (_, rest) = thread_rest(id, parent).await;
+    RoutineThread {
+        rig,
+        _hosts: hosts,
+        _relation: relation,
+        _rest: rest,
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn restarted_routine_thread_with_tmux_history_and_an_idle_row_drains_pg() {
+    let provider = ProviderKind::Claude;
+    let mut results = Vec::new();
+    for (id, run) in [(71_340_500, Some("succeeded")), (71_340_501, None)] {
+        let thread = routine_thread(id, run).await;
+        let rig = &thread.rig;
+        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+        let boot = tick(rig).await;
+        let (reason, taken) = settle_and_take(rig, run).await;
+        let notice = NoticeProbe::new(id);
+        let now = tokio::time::Instant::now();
+        let grace = std::time::Duration::from_secs(61);
+        notice
+            .tick(
+                reading_now(&rig.shared, &provider, rig.channel).await,
+                now - grace,
+            )
+            .await;
+        notice
+            .tick(reading_now(&rig.shared, &provider, rig.channel).await, now)
+            .await;
+        results.push((
+            run,
+            (boot.activity, boot.reason),
+            (reason, taken, notice.notice_count()),
+        ));
+    }
+    let drained = (Activity::Idle, "no_session");
+    let settled = ("no_session", true, 0);
+    assert_eq!(
+        results,
+        [
+            (Some("succeeded"), drained, settled),
+            (None, drained, settled)
+        ]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn restarted_routine_thread_holds_while_a_run_or_its_canonical_row_may_run_pg() {
+    let id = 71_340_510;
+    let thread = routine_thread(id, Some("running")).await;
+    let rig = &thread.rig;
+    let pool = rig.shared.pg_pool.as_ref().unwrap();
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    let claimed = tick(rig).await;
+    sqlx::query(
+        "UPDATE routine_runs SET status = 'succeeded', finished_at = NOW(),
+                result_json = jsonb_build_object('discord_thread_id', $1::text) WHERE id = 'run'",
+    )
+    .bind(id.to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+    let finished = tick(rig).await;
+    sqlx::query("UPDATE sessions SET status = 'turn_active' WHERE channel_id = $1")
+        .bind(id.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    let active = tick(rig).await;
+    let unresolved = (Activity::Unknown, "session_identity_unresolved");
+    assert_eq!(
+        [
+            (claimed.activity, claimed.reason),
+            (finished.activity, finished.reason),
+            (active.activity, active.reason),
+        ],
+        [unresolved, (Activity::Idle, "no_session"), unresolved]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn restarted_routine_thread_with_unread_routine_owner_stays_unknown_pg() {
+    let id = 71_340_521;
+    let thread = routine_thread(id, Some("succeeded")).await;
+    let rig = &thread.rig;
+    sqlx::query("ALTER TABLE routine_runs RENAME COLUMN run_spec TO hidden_run_spec")
+        .execute(rig.shared.pg_pool.as_ref().unwrap())
+        .await
+        .unwrap();
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    let boot = tick(rig).await;
+    assert_eq!(
+        (boot.activity, boot.reason),
+        (Activity::Unknown, "session_probe_failed")
+    );
+}
+
 #[path = "herdr_chain_tests.rs"]
 mod chain;
 
 #[path = "herdr_unsent_retire_tests.rs"]
 mod unsent_retire;
+
+fn presence_runtime(id: u64) -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .on_thread_start(move || {
+            std::mem::forget(crate::config::session_hosts::force_for_test(
+                Some("test-node"),
+                &[(id, "test-node")],
+            ));
+            use crate::services::session_host::herdr_registry_for_test as registry;
+            let endpoints = crate::config::session_hosts::with_boot(|boot| {
+                registry::HerdrRegistry::build(boot.unwrap())
+            });
+            std::mem::forget(registry::force_for_test(endpoints));
+            let root = crate::config::runtime_root();
+            crate::services::tui_prompt_dedupe::binding_events::set_test_root(root.as_deref());
+        })
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_pg() {
+    use crate::logging::pg_census::test_access::acquire_census;
+    use crate::services::discord::{
+        pg_wakeup::{FALLBACK, Topic, subscribe},
+        recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared,
+        turn_presence::{activity::activity_now, supervisor::tests::LiveSupervisor},
+    };
+    use tokio::time::{Duration, Instant, timeout};
+
+    let id = 71_340_597;
+    presence_runtime(id).block_on(async {
+        let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+        let rig = Rig::new_on(make, id, true, false).await;
+        let provider = ProviderKind::Claude;
+        let name = rig.name();
+        let pool = rig.shared.pg_pool.as_ref().unwrap();
+        seed_row(&rig, &name, Case::Admitted).await;
+        let total = Arc::new(AtomicUsize::new(0));
+        let counter = total.clone();
+        let measured = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_time_level(log::LevelFilter::Debug)
+            .before_acquire(move |_, _| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(true) })
+            })
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let mut wake = subscribe(&measured, Topic::PresenceUnbound);
+        let limit = Duration::from_secs(5);
+        timeout(limit, wake.changed()).await.unwrap();
+        let shared = make(Some(measured));
+        let path = rig.root.path().join("parent.jsonl");
+        std::fs::write(&path, concat!(
+            r#"{"type":"user","uuid":"a","message":{"content":"turn"}}"#,
+            "\n",
+            r#"{"type":"system","subtype":"turn_duration"}"#,
+            "\n",
+        )).unwrap();
+        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+        admit_herdr_execution(&name, "restarted");
+        publish_restarted_source(id, &name, &path);
+        let (dispatch, counts) = acquire_census();
+        let _capture = tracing::dispatcher::set_default(&dispatch);
+        let pass = || {
+            let shared = shared.clone();
+            let dispatch = dispatch.clone();
+            tokio::task::spawn_blocking(move || {
+                let _capture = tracing::dispatcher::set_default(&dispatch);
+                reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
+            })
+        };
+        assert_eq!(settled_reason(&shared,&provider,id).await,"closed");
+        pass().await.unwrap();
+        let worker = LiveSupervisor::new(shared.clone(), provider.clone(), id);
+        let at = Instant::now();
+        let tick = LiveSupervisor::SUPERVISOR_TICK;
+        worker.tick_at(at).await;
+        assert_eq!(worker.state()["reason"], "closed");
+        let labels = ["turn_presence.supervisor", "turn_presence.rehydrate"];
+        let warm = labels.map(&counts);
+        assert!(warm.iter().all(|n| *n > 0), "{warm:?}");
+        let before = total.load(Ordering::SeqCst);
+        for i in 1..=5 {
+            worker.tick_at(at + tick * i).await;
+            assert_eq!(worker.state()["reason"], "closed");
+            if i % 2 == 0 {
+                pass().await.unwrap();
+            }
+        }
+        let delta_acquires = total.load(Ordering::SeqCst) - before;
+        assert_eq!(delta_acquires, 0, "{warm:?} -> {:?}", labels.map(&counts));
+        assert_eq!(labels.map(&counts), warm);
+        let reads = counts("turn_presence.read");
+        assert_eq!(activity_now(&shared, &provider, rig.channel).await.reason, "closed");
+        assert!(counts("turn_presence.read") > reads);
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, r#"{{"type":"user","uuid":"b","message":{{"content":"next"}}}}"#).unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("ALTER TABLE sessions DISABLE TRIGGER adk_presence_sessions_wakeup").execute(&mut *tx).await.unwrap();
+        let replaced = sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE channel_id = $1")
+            .bind(id.to_string()).bind(serde_json::to_value(hosted_record(&rig,&name,Case::Admitted,"replacement")).unwrap()).execute(&mut *tx).await.unwrap();
+        assert_eq!(replaced.rows_affected(), 1);
+        sqlx::query("ALTER TABLE sessions ENABLE TRIGGER adk_presence_sessions_wakeup").execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        crate::services::tui_prompt_dedupe::install_herdr_execution(&name, "replacement");
+        admit_herdr_execution(&name, "replacement");
+        log_turn_source(&provider, id, &name, "replacement", &path);
+        crate::services::tui_prompt_dedupe::binding_events::forget_channel_for_tests(id);
+        assert_eq!(settled_reason(&shared,&provider,id).await,"open");
+        worker.tick_at(at + tick * 6).await;
+        assert_eq!(worker.state()["reason"], "open");
+        for (i, state, expected) in [(7, "retired", false), (8, "bound", true), (9, "retired", true)] {
+            let mut tx = pool.begin().await.unwrap();
+            if i == 9 {
+                sqlx::query("ALTER TABLE sessions DISABLE TRIGGER adk_presence_sessions_wakeup").execute(&mut *tx).await.unwrap();
+            }
+            let change = sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, '{state}', to_jsonb($1::text)) WHERE channel_id = $2")
+                .bind(state).bind(id.to_string()).execute(&mut *tx).await.unwrap();
+            assert_eq!(change.rows_affected(), 1);
+            if i == 9 {
+                sqlx::query("ALTER TABLE sessions ENABLE TRIGGER adk_presence_sessions_wakeup").execute(&mut *tx).await.unwrap();
+            }
+            tx.commit().await.unwrap();
+            if i != 9 {
+                timeout(limit, wake.changed()).await.unwrap();
+            }
+            timeout(limit, async {
+                worker.tick_at(at + tick * i).await;
+                while worker.state()["reason"] == "catching_up" {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    worker.tick_at(at + tick * i).await;
+                }
+            }).await.unwrap();
+            let state = worker.state();
+            assert_eq!(state["reason"] == "open", expected, "tick {i}: {state}");
+        }
+        worker.tick_at(at + tick * 8 + FALLBACK).await;
+        assert_ne!(worker.state()["reason"], "open");
+        pass().await.unwrap();
+        assert!(counts(labels[1]) > warm[1]);
+    });
+}

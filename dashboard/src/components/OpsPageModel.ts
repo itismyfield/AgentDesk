@@ -8,7 +8,7 @@ interface Threshold {
 }
 
 export interface SignalCard {
-  key: "deferred_hooks" | "outbox_age" | "pending_queue" | "active_watchers" | "recovery_seconds";
+  key: "deferred_hooks" | "pending_queue" | "connected_providers" | "recovery_seconds";
   label: string;
   value: string;
   rawValue: number;
@@ -27,15 +27,11 @@ export interface BottleneckRow {
 
 export const STALE_AFTER_MS = 75_000;
 export const LIVE_POLL_INTERVAL_MS = 5_000;
-export const DISCONNECTED_POLL_BASE_MS = 5_000;
-export const MAX_DISCONNECTED_POLL_MS = 30_000;
-export const WS_REFRESH_DEBOUNCE_MS = 800;
 
 export const SIGNAL_THRESHOLDS: Record<SignalCard["key"], Threshold> = {
   deferred_hooks: { warning: 1, danger: 3 },
-  outbox_age: { warning: 30, danger: 60 },
   pending_queue: { warning: 1, danger: 3 },
-  active_watchers: { warning: 4, danger: 8 },
+  connected_providers: { warning: 1, danger: 2 },
   recovery_seconds: { warning: 180, danger: 600 },
 };
 
@@ -53,65 +49,6 @@ function severityRank(severity: SignalSeverity): number {
       return 1;
     default:
       return 0;
-  }
-}
-
-export function toneForSeverity(severity: SignalSeverity): "info" | "warn" | "danger" | "success" {
-  switch (severity) {
-    case "danger":
-      return "danger";
-    case "warning":
-      return "warn";
-    default:
-      return "success";
-  }
-}
-
-/**
- * Maps Ops-local tone vocabulary to the shared SystemHealthTone the rest of
- * the dashboard uses. Lets Ops surfaces opt into StatusBadge without rewriting
- * every consumer at once.
- */
-export function opsToneToHealth(
-  tone: "info" | "warn" | "danger" | "success",
-): "info" | "warning" | "critical" | "healthy" {
-  switch (tone) {
-    case "success":
-      return "healthy";
-    case "warn":
-      return "warning";
-    case "danger":
-      return "critical";
-    case "info":
-    default:
-      return "info";
-  }
-}
-
-export function surfaceStyleForSeverity(severity: SignalSeverity): { borderColor: string; background: string; valueColor: string } {
-  switch (severity) {
-    case "danger":
-      return {
-        borderColor: "color-mix(in srgb, var(--color-danger) 18%, var(--th-border-subtle) 82%)",
-        background:
-          "var(--th-bg-surface)",
-        valueColor: "var(--color-danger)",
-      };
-    case "warning":
-      return {
-        borderColor: "color-mix(in srgb, var(--color-warning) 18%, var(--th-border-subtle) 82%)",
-        background:
-          "var(--th-bg-surface)",
-        valueColor: "var(--color-warning)",
-      };
-    case "normal":
-    default:
-      return {
-        borderColor: "color-mix(in srgb, var(--th-border-subtle) 88%, transparent)",
-        background:
-          "var(--th-bg-surface)",
-        valueColor: "var(--th-text-primary)",
-      };
   }
 }
 
@@ -164,15 +101,8 @@ export function describeDegradedReason(reason: string, isKo: boolean): string {
     const recovering = detail.match(/^recovering_channels:(\d+)$/);
     if (recovering) return tr(`${name} 채널 ${recovering[1]}개 복구 중`, `${name} recovering ${recovering[1]} channels`);
   }
-  const outbox = reason.match(/^dispatch_outbox_oldest_pending_age:(\d+)$/);
-  if (outbox) {
-    const age = formatDurationCompact(Number(outbox[1]), isKo);
-    return tr(`전달 대기 ${age}째`, `Dispatch outbox waiting ${age}`);
-  }
   if (reason === "db_unavailable") return tr("데이터베이스 연결 안 됨", "Database unavailable");
   if (reason === "no_providers_registered") return tr("등록된 프로바이더 없음", "No providers registered");
-  const relay = reason.match(/^relay_verdict_unknown_([a-z]+)_\d+$/);
-  if (relay) return tr(`${relay[1]} 응답 전달 확인 안 됨`, `${relay[1]} relay delivery unconfirmed`);
   if (reason.startsWith("tui_o:boundary_pending")) return tr("TUI 출력 마무리 대기", "TUI output waiting to finish");
   if (reason.startsWith("tui_o:unresolved")) return tr("TUI 출력 확인 필요", "TUI output unresolved");
   if (reason.startsWith("tui_o:cleanup_retired")) return tr("끝난 TUI 출력 정리 대기", "Retired TUI output awaiting cleanup");
@@ -194,9 +124,7 @@ export function publicOnlyHealthNote(health: HealthResponse | null | undefined, 
 export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCard[] {
   if (data.publicOnly) return [];
   const deferredHooks = data.deferred_hooks ?? 0;
-  const outboxAge = data.outbox_age ?? data.dispatch_outbox?.oldest_pending_age ?? 0;
   const pendingQueue = data.queue_depth ?? 0;
-  const activeWatchers = data.watcher_count ?? 0;
   const recoverySeconds = data.recovery_duration ?? 0;
   const providers = data.providers ?? [];
   const providerCount = providers.length;
@@ -214,16 +142,6 @@ export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCar
         : `${formatNumber(deferredHooks)} waiting for post-processing`,
     },
     {
-      key: "outbox_age",
-      label: isKo ? "전달 지연" : "Outbox age",
-      value: formatDurationCompact(outboxAge, isKo),
-      rawValue: outboxAge,
-      severity: resolveSeverity(outboxAge, SIGNAL_THRESHOLDS.outbox_age),
-      note: isKo
-        ? `대기 ${formatNumber(data.dispatch_outbox?.pending ?? 0)} · 재시도 ${formatNumber(data.dispatch_outbox?.retrying ?? 0)}`
-        : `pending ${formatNumber(data.dispatch_outbox?.pending ?? 0)} · retry ${formatNumber(data.dispatch_outbox?.retrying ?? 0)}`,
-    },
-    {
       key: "pending_queue",
       label: isKo ? "처리 대기" : "Pending queue",
       value: formatNumber(pendingQueue),
@@ -234,11 +152,11 @@ export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCar
         : `active ${formatNumber(data.global_active ?? 0)} · finalizing ${formatNumber(data.global_finalizing ?? 0)}`,
     },
     {
-      key: "active_watchers",
-      label: isKo ? "감시 중" : "Active watchers",
-      value: formatNumber(activeWatchers),
-      rawValue: activeWatchers,
-      severity: resolveSeverity(activeWatchers, SIGNAL_THRESHOLDS.active_watchers),
+      key: "connected_providers",
+      label: isKo ? "연결된 프로바이더" : "Connected providers",
+      value: formatNumber(connectedProviderCount),
+      rawValue: connectedProviderCount,
+      severity: resolveSeverity(providerCount - connectedProviderCount, SIGNAL_THRESHOLDS.connected_providers),
       note:
         providerCount === 0
           ? isKo
@@ -266,12 +184,11 @@ export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCar
 }
 
 // Metric rows already cover these reasons, so they are only listed when no metric row fired.
-const METRIC_REASON = /^(provider:|dispatch_outbox_)/;
+const METRIC_REASON = /^provider:/;
 
 export function buildBottlenecks(data: HealthResponse, isKo: boolean): BottleneckRow[] {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
   const rows: BottleneckRow[] = [];
-  const outboxAge = data.outbox_age ?? data.dispatch_outbox?.oldest_pending_age ?? 0;
   const disconnectedProviders = (data.providers ?? []).filter((provider) => !provider.connected).length;
   const restartPendingProviders = (data.providers ?? []).filter((provider) => provider.restart_pending).length;
   const providerQueueDepth = (data.providers ?? []).reduce(
@@ -291,10 +208,8 @@ export function buildBottlenecks(data: HealthResponse, isKo: boolean): Bottlenec
   };
 
   addMetricBottleneck("deferred_hooks", data.deferred_hooks ?? 0, tr("후처리 대기", "Deferred hooks"), tr("턴이 끝난 뒤 처리할 작업이 쌓였어요.", "Post-turn work is backing up."));
-  addMetricBottleneck("outbox_age", outboxAge, tr("전달 지연", "Outbox age"), tr("가장 오래 기다린 전달 항목의 대기 시간(초)이에요.", "Age in seconds of the oldest undelivered item."));
   addMetricBottleneck("pending_queue", data.queue_depth ?? 0, tr("처리 대기", "Pending queue"), tr("아직 시작하지 못한 요청이에요.", "Requests not started yet."));
   addMetricBottleneck("recovery_seconds", data.recovery_duration ?? 0, tr("복구 시간", "Recovery"), tr("재시작 뒤 이전 작업을 되살리는 데 오래 걸렸어요.", "Restoring work after restart took long."));
-  addMetricBottleneck("active_watchers", data.watcher_count ?? 0, tr("감시 중", "Active watchers"), tr("동시에 지켜보는 세션이 많아요.", "Many sessions are being watched at once."));
 
   if (disconnectedProviders > 0) {
     rows.push({
@@ -350,8 +265,4 @@ export function translateStatus(status: string, isKo: boolean): string {
   if (status === "degraded") return isKo ? "주의" : "Degraded";
   if (status === "unhealthy") return isKo ? "장애" : "Unhealthy";
   return status.toUpperCase();
-}
-
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

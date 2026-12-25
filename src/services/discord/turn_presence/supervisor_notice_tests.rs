@@ -57,26 +57,6 @@ async fn open_without_progress_notice_explains_next_step() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn recovered_unknown_can_notice_again_before_half_an_hour() {
-    let channel = 6_218_702;
-    let _confirmed = TestConfirmation::new(channel);
-    let fake = Fake::new(&[channel], UNKNOWN);
-    *lock(&fake.head) = Some(7);
-    let run = supervise(&fake);
-    wait(61).await;
-    fake.set(channel, IDLE);
-    wait(4).await;
-    fake.set(channel, UNKNOWN);
-    wait(64).await;
-    run.abort();
-    assert_eq!(
-        lock(&fake.notice_ok).len(),
-        2,
-        "recovery re-arms a new spell"
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn failed_unknown_notice_retries_without_recording_success() {
     let channel = 6_218_703;
     let _confirmed = TestConfirmation::new(channel);

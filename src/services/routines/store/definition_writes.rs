@@ -1,10 +1,13 @@
-//! Create and edit routine definitions.
 #[cfg(any(test, feature = "test-support"))]
 use super::super::execution_mode::DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT;
-use super::super::{action::without_engine_state, execution_mode::quickjs_runner};
+use super::super::{
+    action::without_engine_state,
+    execution_mode::{RunnerSpec, map_definition_write_error},
+};
 use super::{
-    ExecutionDefinition, NewRoutine, ProviderChoice, Result, RoutinePatch, RoutineRecord,
-    RoutineStore, Uuid, anyhow, json, normalize_optional_text, validate_routine_schedule,
+    DateTime, ExecutionDefinition, NewRoutine, ProviderChoice, Result, RoutineLifecycle,
+    RoutinePatch, RoutineRecord, RoutineStore, Utc, Uuid, anyhow, json, next_due_on,
+    normalize_optional_text, validate_routine_schedule,
 };
 
 impl RoutineStore {
@@ -14,7 +17,6 @@ impl RoutineStore {
             .await
     }
 
-    /// `None` keeps the legacy null-mode contract; an explicit definition stores a fresh routine.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn attach_routine_with_execution(
         &self,
@@ -29,37 +31,19 @@ impl RoutineStore {
             headless_failure_notice_limit,
             &choice,
             None,
+            RoutineLifecycle::default(),
         )
         .await
     }
 
     pub async fn attach_routine_with_choice(
         &self,
-        new_routine: NewRoutine,
-        execution: Option<&ExecutionDefinition>,
-        headless_failure_notice_limit: i32,
-        choice: &ProviderChoice,
-        hook_token_sha256: Option<&str>,
-    ) -> Result<RoutineRecord> {
-        self.attach_routine_with_placement(
-            new_routine,
-            execution,
-            headless_failure_notice_limit,
-            choice,
-            None,
-            hook_token_sha256,
-        )
-        .await
-    }
-
-    pub async fn attach_routine_with_placement(
-        &self,
         mut new_routine: NewRoutine,
         execution: Option<&ExecutionDefinition>,
         headless_failure_notice_limit: i32,
         choice: &ProviderChoice,
-        execution_node: Option<String>,
         hook_token_sha256: Option<&str>,
+        lifecycle: RoutineLifecycle,
     ) -> Result<RoutineRecord> {
         if execution.is_some() {
             new_routine.execution_strategy = "fresh".to_string();
@@ -72,35 +56,44 @@ impl RoutineStore {
         let discord_thread_id = normalize_optional_text(new_routine.discord_thread_id);
         let fallback_agent_id = normalize_optional_text(new_routine.fallback_agent_id);
         let max_retries = new_routine.max_retries.unwrap_or(0);
-        let next_due_at = if let Some(value) = new_routine.next_due_at {
-            Some(value)
-        } else if let Some(schedule) = schedule.as_deref() {
-            Some(self.next_due_from_schedule(schedule).await?)
-        } else {
-            None
+        let next_due_at = match (new_routine.next_due_at, schedule.as_deref()) {
+            (None, Some(schedule)) => Some(self.next_due_from_now(schedule).await?),
+            (next_due_at, _) => next_due_at,
         };
-        let mut runner = execution.map(|definition| definition.runner.clone());
-        if let Some(hash) = hook_token_sha256 {
-            let runner = runner.get_or_insert_with(|| quickjs_runner(&new_routine.script_ref));
+        let mut runner = execution
+            .map(|definition| definition.runner.clone())
+            .or_else(|| {
+                new_routine
+                    .script_ref
+                    .as_deref()
+                    .filter(|_| hook_token_sha256.is_some() || lifecycle.check_state.is_some())
+                    .map(RunnerSpec::quickjs)
+            })
+            .map(|runner| runner.to_value());
+        if let (Some(hash), Some(runner)) = (hook_token_sha256, runner.as_mut()) {
             runner["$adk"] = json!({"hook": {"tokenSha256": hash, "seen": []}});
         }
+        if let (Some(serde_json::Value::Object(fields)), Some(runner)) =
+            (lifecycle.check_state, runner.as_mut())
+        {
+            for (key, value) in fields {
+                runner["$adk"][key] = value;
+            }
+        }
         let id = Uuid::new_v4().to_string();
-        sqlx::query_as(
+        sqlx::query_as(concat!(
             r#"
             INSERT INTO routines (
                 id, agent_id, script_ref, name, status, execution_strategy,
                 schedule, next_due_at, checkpoint, discord_thread_id, timeout_secs,
                 fallback_agent_id, max_retries, execution_mode, runner,
-                headless_failure_notice_limit, provider, model, execution_node
+                headless_failure_notice_limit, provider, model, wake_on_check, one_shot, expires_at, post_prompt,
+                requester_user_id, requester_agent_id, requester_channel_id
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
-            RETURNING id, agent_id, script_ref, name, status, execution_strategy,
-                      schedule, next_due_at, last_run_at, last_result, checkpoint,
-                      discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                      in_flight_run_id, pause_reason,
-                      created_at, updated_at
-            "#,
-        )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+            RETURNING "#,
+            routine_columns!()
+        ))
         .bind(id)
         .bind(new_routine.agent_id)
         .bind(new_routine.script_ref)
@@ -119,10 +112,16 @@ impl RoutineStore {
         .bind(headless_failure_notice_limit)
         .bind(&choice.provider)
         .bind(&choice.model)
-        .bind(normalize_optional_text(execution_node))
+        .bind(lifecycle.wake_on_check)
+        .bind(lifecycle.one_shot)
+        .bind(lifecycle.expires_at)
+        .bind(new_routine.post_prompt.unwrap_or(true))
+        .bind(lifecycle.requester.user_id)
+        .bind(lifecycle.requester.agent_id)
+        .bind(lifecycle.requester.channel_id)
         .fetch_one(&*self.pool)
         .await
-        .map_err(|e| anyhow!("attach routine: {e}"))
+        .map_err(|e| map_definition_write_error("attach routine", e))
     }
 
     pub async fn patch_routine(
@@ -135,42 +134,17 @@ impl RoutineStore {
         }
         validate_timeout_secs(patch.timeout_secs.flatten())?;
         validate_max_retries(patch.max_retries)?;
-        let schedule_was_set = patch.schedule.is_some();
-        let schedule = match patch.schedule {
-            Some(value) => normalize_schedule(value)?,
-            None => None,
-        };
-        let discord_thread_id_was_set = patch.discord_thread_id.is_some();
-        let discord_thread_id = patch
-            .discord_thread_id
-            .map(|value| normalize_optional_text(value));
-        let timeout_secs_was_set = patch.timeout_secs.is_some();
-        let timeout_secs = patch.timeout_secs.flatten();
-        let fallback_agent_id_was_set = patch.fallback_agent_id.is_some();
-        let fallback_agent_id = patch
-            .fallback_agent_id
-            .map(|value| normalize_optional_text(value));
-        let max_retries_was_set = patch.max_retries.is_some();
+        let schedule = patch.schedule.map(normalize_schedule).transpose()?;
+        let discord_thread_id = patch.discord_thread_id.map(normalize_optional_text);
+        let fallback_agent_id = patch.fallback_agent_id.map(normalize_optional_text);
         let execution = patch.execution_definition;
         let choice = patch.provider_choice;
-        let next_due_was_set = patch.next_due_at.is_some();
-        let mut next_due_at = patch.next_due_at.flatten();
-        let mut update_next_due_at = next_due_was_set;
-        if schedule_was_set && schedule.is_some() && !next_due_was_set {
-            next_due_at = Some(
-                self.next_due_from_schedule(
-                    schedule
-                        .as_deref()
-                        .expect("checked schedule is present after is_some"),
-                )
-                .await?,
-            );
-            update_next_due_at = true;
-        }
-        if schedule_was_set && schedule.is_none() && !next_due_was_set {
-            update_next_due_at = true;
-        }
-        sqlx::query_as(
+        let next_due_at = match (patch.next_due_at, &schedule) {
+            (None, Some(Some(schedule))) => Some(Some(self.next_due_from_now(schedule).await?)),
+            (None, Some(None)) => Some(None),
+            (next_due_at, _) => next_due_at,
+        };
+        sqlx::query_as(concat!(
             r#"
             UPDATE routines
             SET name = COALESCE($2, name),
@@ -204,50 +178,50 @@ impl RoutineStore {
                               THEN $19 || jsonb_build_object('$adk', runner->'$adk')
                               ELSE COALESCE($19, runner) END,
                 headless_failure_notice_limit = COALESCE($20, headless_failure_notice_limit),
-                execution_node = CASE WHEN $25 THEN $26 ELSE execution_node END,
+                post_prompt = COALESCE($25, post_prompt),
                 updated_at = NOW()
             WHERE id = $1
               AND status <> 'detached'
-            RETURNING id, agent_id, script_ref, name, status, execution_strategy,
-                      schedule, next_due_at, last_run_at, last_result, checkpoint,
-                      discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                      in_flight_run_id, pause_reason,
-                      created_at, updated_at
-            "#,
-        )
+              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'screen')
+            RETURNING "#,
+            routine_columns!()
+        ))
         .bind(routine_id)
         .bind(patch.name)
         .bind(patch.execution_strategy)
-        .bind(schedule_was_set)
-        .bind(schedule)
-        .bind(update_next_due_at)
-        .bind(next_due_at)
+        .bind(schedule.is_some())
+        .bind(schedule.flatten())
+        .bind(next_due_at.is_some())
+        .bind(next_due_at.flatten())
         .bind(patch.checkpoint.is_some())
         .bind(patch.checkpoint.flatten().map(without_engine_state))
-        .bind(discord_thread_id_was_set)
+        .bind(discord_thread_id.is_some())
         .bind(discord_thread_id.flatten())
-        .bind(timeout_secs_was_set)
-        .bind(timeout_secs)
-        .bind(fallback_agent_id_was_set)
+        .bind(patch.timeout_secs.is_some())
+        .bind(patch.timeout_secs.flatten())
+        .bind(fallback_agent_id.is_some())
         .bind(fallback_agent_id.flatten())
-        .bind(max_retries_was_set)
+        .bind(patch.max_retries.is_some())
         .bind(patch.max_retries.unwrap_or(0))
         .bind(
             execution
                 .as_ref()
                 .map(|definition| definition.mode.as_str()),
         )
-        .bind(execution.map(|definition| definition.runner))
+        .bind(execution.map(|definition| definition.runner.to_value()))
         .bind(patch.headless_failure_notice_limit)
         .bind(patch.agent_id)
         .bind(choice.is_some())
         .bind(choice.as_ref().and_then(|choice| choice.provider.clone()))
         .bind(choice.and_then(|choice| choice.model))
-        .bind(patch.execution_node.is_some())
-        .bind(normalize_optional_text(patch.execution_node.flatten()))
+        .bind(patch.post_prompt)
         .fetch_optional(&*self.pool)
         .await
-        .map_err(|e| anyhow!("patch routine {routine_id}: {e}"))
+        .map_err(|e| map_definition_write_error(format!("patch routine {routine_id}"), e))
+    }
+
+    async fn next_due_from_now(&self, schedule: &str) -> Result<DateTime<Utc>> {
+        next_due_on(self.pool(), schedule, &self.default_timezone, None).await
     }
 }
 
@@ -281,18 +255,14 @@ fn normalize_new_routine_status(status: Option<&str>) -> Result<&'static str> {
 }
 
 fn validate_timeout_secs(timeout_secs: Option<i32>) -> Result<()> {
-    if let Some(value) = timeout_secs
-        && value <= 0
-    {
+    if timeout_secs.is_some_and(|value| value <= 0) {
         return Err(anyhow!("routine timeout_secs must be greater than zero"));
     }
     Ok(())
 }
 
 fn validate_max_retries(max_retries: Option<i32>) -> Result<()> {
-    if let Some(value) = max_retries
-        && value < 0
-    {
+    if max_retries.is_some_and(|value| value < 0) {
         return Err(anyhow!(
             "routine max_retries must be greater than or equal to zero"
         ));

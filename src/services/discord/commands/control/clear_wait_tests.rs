@@ -1,37 +1,32 @@
 //! A /clear that meets a pane effect holding the session transition waits the usual window, then
 //! goes ahead with a warning and discards the live queued head, never refusing.
 
+use crate::services::discord::health::test_support::queued_at_generation;
 use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 
-use super::clear_channel_session_state_with_session_key;
+use super::clear_channel_session_state;
 use super::clear_persist_failure_tests::{queue_len, seed_session};
 use crate::services::discord::{SharedData, make_shared_data_for_tests};
 use crate::services::provider::ProviderKind;
+use crate::services::turn_orchestrator::queued_head::{
+    HeadPhase,
+    root_test_support::{hydrate, plant_head},
+};
 use crate::services::turn_orchestrator::{
-    ChannelMailboxRegistry, HeadOutcome, HeadSettle, Intervention, InterventionMode, QueueIdentity,
-    QueuePersistenceContext, QueuedHeadClaim, SourceMessageQueuedGeneration,
+    ChannelMailboxRegistry, Intervention, QueuePersistenceContext, SourceMessageQueuedGeneration,
 };
 
 fn person(id: u64, author: u64) -> Intervention {
     let source = SourceMessageQueuedGeneration::user_instruction(MessageId::new(id), 5);
     Intervention {
         author_id: UserId::new(author),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: 5,
-        source_message_ids: vec![MessageId::new(id)],
         source_message_queued_generations: vec![source],
-        source_text_segments: Vec::new(),
         text: format!("queued {id}"),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
         merge_consecutive: true,
-        pending_uploads: Vec::new(),
+        ..queued_at_generation(id, 5)
     }
 }
 
@@ -54,37 +49,16 @@ fn a_clear_overtakes_a_held_pane_effect_and_discards_the_live_head() {
         let shared = make_shared_data_for_tests();
         seed_session(&shared, channel_id).await;
         let mailbox = shared.mailbox(channel_id);
-        let head = person(6_995_102, 7);
-        assert!(
-            mailbox
-                .enqueue(head.clone(), context(&shared, &provider))
-                .await
-                .enqueued
+        let items = [person(6_995_102, 7), person(6_995_103, 8)];
+        let persistence = context(&shared, &provider);
+        plant_head(
+            &persistence,
+            channel_id,
+            &items,
+            HeadPhase::MayHaveSent,
+            &[],
         );
-        let claim = mailbox
-            .claim_queued_head(QueueIdentity::of(&head), context(&shared, &provider))
-            .await;
-        let QueuedHeadClaim::Reserved(ticket) = claim else {
-            panic!("the head is reserved");
-        };
-        let marked = mailbox
-            .settle_queued_head(
-                ticket,
-                HeadOutcome::MayHaveSent,
-                context(&shared, &provider),
-            )
-            .await;
-        let HeadSettle::Committed(Some(ticket)) = marked else {
-            panic!("the head may have been sent");
-        };
-        let tail = person(6_995_103, 8);
-        assert!(
-            mailbox
-                .enqueue(tail, context(&shared, &provider))
-                .await
-                .enqueued
-        );
-        // The queued injector holds the transition from its claim through its settle.
+        hydrate(&mailbox, persistence).await;
         let effect = shared
             .session_transition_locks
             .lock(channel_id)
@@ -92,21 +66,14 @@ fn a_clear_overtakes_a_held_pane_effect_and_discards_the_live_head() {
             .await;
 
         let http = Arc::new(serenity::Http::new(""));
-        let report = clear_channel_session_state_with_session_key(
-            &http, &shared, &provider, channel_id, "/clear", None,
-        )
-        .await
-        .expect("the clear goes ahead past the held effect");
+        let report = clear_channel_session_state(&http, &shared, &provider, channel_id, "/clear")
+            .await
+            .expect("the clear goes ahead past the held effect");
         assert!(report.transition_busy, "{report:?}");
         let warning = report.warning().expect("the overtaken effect is warned");
         assert!(warning.contains("기다리지 않고"), "{warning}");
         drop(effect);
 
-        assert_eq!(queue_len(&shared, channel_id).await, 0);
-        let late = mailbox
-            .settle_queued_head(ticket, HeadOutcome::Injected, context(&shared, &provider))
-            .await;
-        assert!(matches!(late, HeadSettle::Stale));
         assert_eq!(queue_len(&shared, channel_id).await, 0);
         let restart = ChannelMailboxRegistry::default().handle(channel_id);
         let hydrated = restart

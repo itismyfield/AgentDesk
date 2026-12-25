@@ -2,6 +2,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
+mod extra;
+mod key;
+pub use extra::Extra;
+pub use key::{Expected, Key};
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptRange {
+    pub start: u64,
+    pub end: u64,
+    pub run: u64,
+    pub discord: Option<(u64, String, String)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     pub target: Value,
@@ -19,15 +34,73 @@ pub struct Episode {
     pub turn_nonce: String,
     pub generation: u64,
     #[serde(flatten)]
-    pub extra: serde_json::Map<String, Value>,
+    pub extra: Extra,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ticket {
-    pub key: Value,
+    pub key: Key,
     pub channel_id: u64,
     pub source: Option<Source>,
     pub owning_episode: Option<Episode>,
     #[serde(flatten)]
-    pub extra: serde_json::Map<String, Value>,
+    pub extra: Extra,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Execution<'a> {
+    Herdr(&'a str),
+    Tmux { owner: &'a str, nonce: &'a str },
+}
+
+impl<'a> Execution<'a> {
+    pub fn target(host: &str, owner: Option<&'a str>, nonce: &'a str) -> Option<Self> {
+        if nonce.trim().is_empty() {
+            return None;
+        }
+        match host {
+            "herdr" => Some(Self::Herdr(nonce)),
+            "tmux" => Some(Self::Tmux {
+                owner: owner.filter(|name| !name.trim().is_empty())?,
+                nonce,
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn projection(
+        hosted: Option<&'a str>,
+        tmux: Option<&'a str>,
+        owner: Option<&'a str>,
+        has_hosted_record: bool,
+    ) -> Option<Self> {
+        match (hosted, tmux) {
+            (Some(nonce), None) => Self::target("herdr", None, nonce),
+            (None, Some(nonce)) if !has_hosted_record => Self::target("tmux", owner, nonce),
+            _ => None,
+        }
+    }
+
+    pub fn matches_row(self, row: &Value) -> bool {
+        let hosted = &row["hosted_execution_nonce"];
+        let tmux = &row["tmux_execution_nonce"];
+        (hosted.is_null() || hosted.is_string())
+            && (tmux.is_null() || tmux.is_string())
+            && Execution::projection(
+                hosted.as_str(),
+                tmux.as_str(),
+                row["tmux_session_name"].as_str(),
+                !row["hosted_record_id"].is_null() || !row["host_locator"].is_null(),
+            ) == Some(self)
+    }
+}
+
+impl Source {
+    pub fn execution(&self) -> Option<Execution<'_>> {
+        Execution::target(
+            self.target["host"].as_str()?,
+            self.target["owner"].as_str(),
+            self.target["execution_nonce"].as_str()?,
+        )
+    }
 }

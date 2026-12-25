@@ -1,12 +1,10 @@
-//! Real health reservation, webhook and CLI witnesses for non-TUI replay starts.
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
-use crate::services::discord::replay_policy::activation::test_activation;
+use crate::services::discord::health;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::discord::{health, mailbox_snapshot};
+use crate::services::provider::ProviderRuntimeExt;
 use std::os::unix::fs::PermissionsExt;
-use std::time::Duration;
 
 fn child(name: &str) -> bool {
     api_child(
@@ -15,10 +13,11 @@ fn child(name: &str) -> bool {
     )
 }
 
-struct Host {
-    shared: Arc<SharedData>,
-    registry: Arc<health::HealthRegistry>,
-    pool: sqlx::PgPool,
+pub(crate) struct Host {
+    pub(crate) shared: Arc<SharedData>,
+    pub(crate) registry: Arc<health::HealthRegistry>,
+    pub(crate) pool: sqlx::PgPool,
+    pub(crate) mock: discord_mock::DiscordMockState,
     servers: Vec<tokio::task::JoinHandle<()>>,
     calls: std::path::PathBuf,
     channels: Vec<ChannelId>,
@@ -30,15 +29,15 @@ struct Host {
 }
 
 impl Host {
-    async fn new(channels: &[ChannelId]) -> Self {
-        Self::with_storage(channels, true).await
+    fn channel_name(provider: &ProviderKind, channel: ChannelId) -> String {
+        let suffix = provider.registry_entry().unwrap().channel_suffix.unwrap();
+        format!("headless-fixture-{channel}{suffix}")
     }
 
-    async fn with_storage(channels: &[ChannelId], storage: bool) -> Self {
-        Self::with_provider(channels, storage, ProviderKind::Claude).await
-    }
+    async fn with_provider(channels: &[ChannelId], provider: ProviderKind) -> Self {
+        use crate::app_state::AppState;
+        use crate::services::dispatched_sessions::hook_session_with_query;
 
-    async fn with_provider(channels: &[ChannelId], storage: bool, provider: ProviderKind) -> Self {
         let root = crate::config::TestRuntimeRootGuard::new();
         let _ = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::INFO)
@@ -51,21 +50,6 @@ impl Host {
         let cli = workspace.path().join("claude");
         let tmux = workspace.path().join("tmux");
         let calls = workspace.path().join("calls");
-        let wrapper = workspace.path().join("process-wrapper");
-        std::fs::write(&wrapper, r#"#!/usr/bin/env python3
-import sys, pathlib, subprocess, json
-args = sys.argv[1:]
-assert args[0] == 'tmux-wrapper'
-value = lambda key: args[args.index(key)+1]
-command = args[args.index('--')+1:]
-result = subprocess.run(command, input=pathlib.Path(value('--prompt-file')).read_bytes(), capture_output=True)
-output = result.stdout
-if result.returncode:
-    output += (json.dumps({'type':'result','is_error':True,'result':result.stderr.decode()})+'\n').encode()
-pathlib.Path(value('--output-file')).write_bytes(output)
-sys.exit(result.returncode)
-"#).unwrap();
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(&tmux, "#!/nonexistent/p4-tmux-fixture-interpreter\n").unwrap();
         std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(&cli, format!(
@@ -82,9 +66,7 @@ sys.exit(result.returncode)
             set("AGENTDESK_CLAUDE_PATH", &cli),
             set("AGENTDESK_TMUX_PATH", &tmux),
             set("CLAUDE_CONFIG_DIR", workspace.path()),
-            set("ADK_TEST_PROCESS_WRAPPER_EXE", &wrapper),
         ];
-        crate::services::platform::tmux::invalidate_availability_cache();
         let config = crate::config::Config::default();
         crate::services::tui_o::channel_policy::install(&config).unwrap();
         let db = TestPostgresDb::create().await;
@@ -95,9 +77,8 @@ sys.exit(result.returncode)
             .unwrap();
         assert!(version.contains("PostgreSQL"));
         let broadcast_tx = crate::eventbus::new_broadcast();
-        let app_state = crate::app_state::AppState::<health::HealthRegistry> {
+        let app_state = AppState::<health::HealthRegistry> {
             pg_pool: Some(pool.clone()),
-            engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
             broadcast_tx,
@@ -117,48 +98,22 @@ sys.exit(result.returncode)
         } else {
             router
         };
-        let app =
-            router
-                .route(
-                    "/api/dispatched-sessions/webhook",
-                    axum::routing::post(
-                        |state: axum::extract::State<
-                            crate::app_state::AppState<health::HealthRegistry>,
-                        >,
-                         query: axum::extract::Query<
-                            crate::services::dispatched_sessions::HookSessionQuery,
-                        >,
-                         body: axum::Json<
-                            crate::services::dispatched_sessions::HookSessionBody,
-                        >| async move {
-                            let terminal = body.status.as_deref() == Some("idle");
-                            let result =
-                                crate::services::dispatched_sessions::hook_session_with_query(
-                                    state, query, body,
-                                )
-                                .await;
-                            if terminal
-                                && std::env::var("ADK_TEST_REPLAY_PEER_ROLE").ok().as_deref()
-                                    == Some("owner")
-                            {
-                                println!("P5_TERMINAL_SNAPSHOT_BARRIER");
-                                tokio::time::sleep(Duration::from_millis(500)).await;
-                            }
-                            result
-                        },
-                    ),
-                )
-                .fallback(|| async { axum::Json(serde_json::json!({"ok": true})) })
-                .with_state(app_state);
+        let app = router
+            .route(
+                "/api/dispatched-sessions/webhook",
+                axum::routing::post(hook_session_with_query::<health::HealthRegistry>),
+            )
+            .fallback(|| async { axum::Json(serde_json::json!({"ok": true})) })
+            .with_state(app_state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         crate::services::discord::internal_api::init(port, None);
         let mock = discord_mock::DiscordMockState::new();
-        for channel in channels {
-            mock.allow_channel(channel.get());
+        for &channel in channels {
+            mock.allow_guild_channel(channel.get(), &Self::channel_name(&provider, channel));
         }
-        let (proxy, gateway, discord) = discord_mock::start(mock).await;
+        let (proxy, gateway, discord) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
         let registry = Arc::new(health::HealthRegistry::new());
         registry
@@ -170,9 +125,8 @@ sys.exit(result.returncode)
                 ctx.http.clone(),
             )
             .await;
-        let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(
-            storage.then(|| pool.clone()),
-        );
+        let mut shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         {
             let inner = Arc::get_mut(&mut shared).unwrap();
             inner.provider = provider.clone();
@@ -192,11 +146,11 @@ sys.exit(result.returncode)
             .set("test-token".into())
             .unwrap();
         for &channel in channels {
-            crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "")
+            let name = Self::channel_name(&provider, channel);
+            crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, &name)
                 .await;
             let mut core = shared.core.lock().await;
             let session = core.sessions.get_mut(&channel).unwrap();
-            session.channel_name = Some(format!("headless-fixture-{channel}"));
             session.current_path = Some(workspace.path().display().to_string());
         }
         registry
@@ -206,6 +160,7 @@ sys.exit(result.returncode)
             shared,
             registry,
             pool,
+            mock,
             servers: vec![server, discord],
             calls,
             channels: channels.to_vec(),
@@ -217,26 +172,45 @@ sys.exit(result.returncode)
         }
     }
 
-    async fn start(
-        &self,
-        channel: ChannelId,
-        source: &str,
-        metadata: Option<serde_json::Value>,
-        reservation: health::HeadlessAgentTurnReservation,
-    ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
-        health::start_reserved_headless_agent_turn_with_owner_channel(
-            &self.registry,
-            channel,
-            channel,
-            self.shared.provider.clone(),
-            "caller rendered original".into(),
-            Some(source.into()),
-            metadata,
-            Some(format!("headless-fixture-{channel}")),
-            None,
-            reservation,
+    pub(crate) async fn with_thread(
+        parent: ChannelId,
+        thread: ChannelId,
+        provider: ProviderKind,
+    ) -> Self {
+        let mut host = Self::with_provider(&[parent], provider.clone()).await;
+        let name = provider.as_str();
+        let binding = serde_json::json!({
+            "server": {}, "data": {"dir":"data"},
+            "agents": [{"id":"thread-start-agent","name":"Thread fixture","provider":name,
+                "channels":{(name):{"id":parent.to_string(),"name":Self::channel_name(&provider,parent),
+                    "workspace":host._workspace.path(),"thread_inherit":true}}}]
+        });
+        std::fs::write(
+            host._workspace.path().join("fixture.yaml"),
+            binding.to_string(),
         )
-        .await
+        .unwrap();
+        assert!(settings::resolve_workspace(parent, None).is_some());
+        std::fs::write(
+            host._workspace.path().join("tmux"),
+            "#!/bin/sh\necho \"can't find session: fixture\" >&2\nexit 1\n",
+        )
+        .unwrap();
+        crate::services::platform::binary_resolver::runtime_command("tmux").unwrap();
+        host.mock.add_thread(thread.get(), parent.get());
+        host.channels.push(thread);
+        host.shared.settings.write().await.allowed_channel_ids = vec![parent.get()];
+        host.shared
+            .bot_connected
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        host
+    }
+
+    pub(crate) fn hold_owner_wakes(&self) {
+        use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+        for &channel in &self.channels {
+            set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+        }
     }
 
     fn starts(&self) -> usize {
@@ -246,90 +220,10 @@ sys.exit(result.returncode)
             .count()
     }
 
-    async fn settled(&self, channel: ChannelId) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        loop {
-            crate::server::outbox_worker::drain_message_outbox_once(
-                &Arc::new(self.pool.clone()),
-                &self.registry,
-                "p4-owned-fixture",
-            )
-            .await;
-            let (protected_pending, delivery_pending):(bool,bool)=sqlx::query_as(
-                "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE channel_id=$1 AND replay_disposition IN ('started_unclassified','startup_failed_no_effect')),
-                        EXISTS(SELECT 1 FROM message_outbox WHERE target=$2 AND source='headless_turn' AND status IN ('pending','sending'))")
-                .bind(channel.to_string()).bind(format!("channel:{channel}")).fetch_one(&self.pool).await.unwrap();
-            if self.starts() > 0
-                && !protected_pending
-                && !delivery_pending
-                && mailbox_snapshot(&self.shared, channel)
-                    .await
-                    .cancel_token
-                    .is_none()
-                // The bridge can release the mailbox before writing the terminal outbox row.
-                && self.shared.restart.finalizing_turns.load(std::sync::atomic::Ordering::Relaxed) == 0
-                && !crate::services::discord::live_bridge::is_live(
-                    &self.shared.provider,
-                    channel.get(),
-                )
-            {
-                crate::server::outbox_worker::drain_message_outbox_once(
-                    &Arc::new(self.pool.clone()),
-                    &self.registry,
-                    "p4-final-fixture-drain",
-                )
-                .await;
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "headless turn did not settle; native starts={}; token={}; finalizing={}; live={}; diagnostic={}",
-                self.starts(),
-                mailbox_snapshot(&self.shared, channel)
-                    .await
-                    .cancel_token
-                    .is_some(),
-                self.shared
-                    .restart
-                    .finalizing_turns
-                    .load(std::sync::atomic::Ordering::Relaxed),
-                crate::services::discord::live_bridge::is_live(
-                    &self.shared.provider,
-                    channel.get()
-                ),
-                std::fs::read_to_string(
-                    crate::services::discord::runtime_store::agentdesk_root()
-                        .unwrap()
-                        .join(format!("debug/{}.log", self.shared.provider.as_str()))
-                )
-                .unwrap_or_default()
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-
-    async fn native_started(&self, expected: usize) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while self.starts() < expected {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "native positive control {expected}: {}",
-                self.starts()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert_eq!(self.starts(), expected);
-    }
-
-    fn direct_metadata(reservation: &health::HeadlessAgentTurnReservation) -> serde_json::Value {
-        serde_json::json!({"routine_id":"p4-direct-request", "turn_id":reservation.turn_id(),
-            "execution_strategy":"fresh", "execution_mode":"process"})
-    }
-
-    async fn close(mut self) {
+    pub(crate) async fn close(mut self) {
         for &channel in &self.channels {
-            let name = ProviderKind::Claude
-                .build_tmux_session_name(&format!("headless-fixture-{channel}"));
+            let provider = &self.shared.provider;
+            let name = provider.build_tmux_session_name(&Self::channel_name(provider, channel));
             if let Some(handle) = crate::services::session_backend::remove_process_session(&name) {
                 crate::services::session_backend::terminate_process_handle(handle);
             }
@@ -346,185 +240,72 @@ sys.exit(result.returncode)
     }
 }
 
-/// A fresh headless start whose durable context boundary does not land fails before it clears
-/// the provider session or starts anything native, so the channel keeps its session.
-impl Host {
-    fn stale_cli(&self, activity: Option<&str>) {
-        let before = match activity {
-            Some("text") => {
-                "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"partial headless answer\"}]}}'\n"
-            }
-            Some("tool") => {
-                "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{}}]}}'\n"
-            }
-            None => "",
-            _ => panic!("unknown activity"),
-        };
-        let script = format!(
-            "#!/bin/sh\nprintf 'start\\n' >> '{}'\ncat > '{}.prompt'\n{}if [ $(wc -l < '{}') -eq 1 ]; then\nprintf '%s' 'Error: No conversation found' >&2\nexit 1\nfi\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"fixture answer\",\"session_id\":\"73300000-0000-4000-8000-000000000004\"}}'\n",
-            self.calls.display(),
-            self.calls.display(),
-            before,
-            self.calls.display()
-        );
-        std::fs::write(self._workspace.path().join("claude"), script).unwrap();
-    }
-
-    async fn disposition(&self, expected: &str) -> serde_json::Value {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(35);
-        loop {
-            crate::server::outbox_worker::drain_message_outbox_once(
-                &Arc::new(self.pool.clone()),
-                &self.registry,
-                "p5-disposition-fixture-drain",
-            )
-            .await;
-            let row: Option<(String, serde_json::Value)> = sqlx::query_as(
-                "SELECT replay_disposition, replay_preserved FROM intake_outbox WHERE replay_disposition IS NOT NULL ORDER BY id LIMIT 1")
-                .fetch_optional(&self.pool).await.unwrap();
-            if let Some((disposition, preserved)) = row
-                && disposition == expected
-            {
-                return preserved;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "never reached {expected}; native starts={}",
-                self.starts()
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-}
-
 #[test]
-fn p4_exact_begin_ack_loss_never_clears_or_starts_again_pg() {
-    let name = concat!(
+fn agy_standby_http_start_refuses_without_queueing_pg() {
+    if !child(concat!(
         module_path!(),
-        "::p4_exact_begin_ack_loss_never_clears_or_starts_again_pg"
-    );
-    if !child(name) {
+        "::agy_standby_http_start_refuses_without_queueing_pg"
+    )) {
         return;
     }
     intake_replay_rt().block_on(async {
-        use crate::services::discord::router::intake_dispatch::replay_admission as admission;
-        let channel = ChannelId::new(7_330_412);
-        let host = Host::new(&[channel]).await;
-        host.stale_cli(None);
-        let release = host._workspace.path().join("stale-go");
-        let cli = host._workspace.path().join("claude");
-        let script = std::fs::read_to_string(&cli).unwrap().replace("if [ $(wc -l", &format!("while [ ! -f '{}' ]; do sleep 0.01; done\nif [ $(wc -l", release.display()));
-        std::fs::write(cli, script).unwrap();
-        let _active = test_activation::activate(channel.get());
-        let reservation = health::reserve_headless_agent_turn(channel);
-        host.start(channel, "api", Some(Host::direct_metadata(&reservation)), reservation).await.unwrap();
-        host.native_started(1).await;
-        host.shared.core.lock().await.sessions.get_mut(&channel).unwrap()
-            .memento_context_loaded = true;
-        admission::test_activation::lose_next_ack(channel.get());
-        std::fs::write(release, "1").unwrap();
-        let deadline = tokio::time::Instant::now()+Duration::from_secs(15);
-        loop {
-            let acknowledged_unknown: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE replay_retry_of_nonce IS NOT NULL AND replay_disposition IN ('started_unclassified','withheld'))")
-                .fetch_one(&host.pool).await.unwrap();
-            if acknowledged_unknown { break; }
-            assert!(tokio::time::Instant::now()<deadline, "exact begin never reached the lost-ACK boundary");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        host.disposition("withheld").await;
-        host.settled(channel).await;
-        assert_eq!(host.starts(), 1, "a committed-but-unacknowledged begin cannot execute");
-        assert!(host.shared.core.lock().await.sessions[&channel].memento_context_loaded, "local context reset runs only after ACK");
+        let channel = ChannelId::new(10_203_004);
+        let provider = ProviderKind::Antigravity;
+        let host = Host::with_provider(&[channel], provider.clone()).await;
+        let boot = crate::services::discord::catch_up::classification_order_tests::agy_boot(
+            channel.get(),
+            "mini",
+        );
+        let result = Box::pin(start_reserved_headless_turn_admitted(
+            host.shared.http.cached_serenity_ctx.get().unwrap(),
+            channel,
+            "headless",
+            "caller",
+            UserId::new(7),
+            &host.shared,
+            "test-token",
+            Some("api"),
+            None,
+            Some(Host::channel_name(&provider, channel)),
+            Some(false),
+            crate::services::discord::router::reserve_headless_turn().http_start(),
+            None,
+            false,
+        )).await;
+        let mailbox = crate::services::discord::mailbox_snapshot(&host.shared,channel).await;
+        assert_eq!((matches!(&result, Err(HeadlessTurnStartError::Internal(reason)) if reason.contains("book")), mailbox.intervention_queue.len()),(true,0),"{result:?}");
+        assert_eq!(host.starts(),0);
+        drop(boot);
         host.close().await;
     });
 }
 
-#[test]
-fn fresh_headless_start_keeps_the_session_when_its_boundary_does_not_land_pg() {
-    let name = concat!(
-        module_path!(),
-        "::fresh_headless_start_keeps_the_session_when_its_boundary_does_not_land_pg"
-    );
-    if !child(name) {
-        return;
+#[tokio::test]
+async fn i10742_turn_start_names_a_cached_channel_or_thread_while_discord_blocks() {
+    use crate::services::discord::test_fixtures::{self, discord_http::MockDiscord};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let blocked = |_: &axum::http::Method, _: &str| Some((429, serde_json::json!({})));
+    let discord = MockDiscord::start_with(Arc::new(blocked)).await;
+    let (_, gateway, server) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
+    let ctx = test_fixtures::gateway_context_for_test(discord.http.clone(), gateway).await;
+    let mut guild = serde_json::to_value(serenity::model::guild::Guild::default()).unwrap();
+    guild["id"] = serde_json::json!("1074200");
+    guild["channels"] = serde_json::json!([{"id": "1074201", "guild_id": "1074200", "type": 0,
+        "name": "blocked-cc", "position": 0, "permission_overwrites": []}]);
+    guild["threads"] = serde_json::json!([{"id": "1074202", "guild_id": "1074200", "type": 11,
+        "name": "blocked-thread-cc", "parent_id": "1074201", "position": 0,
+        "permission_overwrites": []}]);
+    let mut created: serenity::model::event::GuildCreateEvent =
+        serde_json::from_value(guild).unwrap();
+    ctx.cache.update(&mut created);
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    test_fixtures::ready_gateway_for_test(&shared, ctx);
+    let start = |channel| {
+        super::owner_start_pane(&shared, ChannelId::new(channel), &serde_json::Value::Null)
+    };
+    for cached in [1074201, 1074202] {
+        assert!(start(cached).await.is_ok(), "{cached}");
     }
-    intake_replay_rt().block_on(async {
-        let channel = ChannelId::new(7_330_491);
-        let host = Host::new(&[channel]).await;
-        let provider_session = || async {
-            let core = host.shared.core.lock().await;
-            core.sessions[&channel].session_id.clone()
-        };
-        let boundaries = || async {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM channel_session_clear_boundaries WHERE channel_id = $1",
-            )
-            .bind(channel.get().to_string())
-            .fetch_one(&host.pool)
-            .await
-            .unwrap()
-        };
-        host.shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get_mut(&channel)
-            .unwrap()
-            .session_id = Some("kept-provider-session".into());
-        for statement in [
-            "CREATE FUNCTION reject_fresh_boundary() RETURNS trigger AS $$
-             BEGIN RAISE EXCEPTION 'injected fresh boundary failure'; END; $$ LANGUAGE plpgsql",
-            "CREATE TRIGGER reject_fresh_boundary BEFORE INSERT OR UPDATE
-             ON channel_session_clear_boundaries
-             FOR EACH ROW EXECUTE FUNCTION reject_fresh_boundary()",
-        ] {
-            sqlx::query(statement).execute(&host.pool).await.unwrap();
-        }
-        let reservation = health::reserve_headless_agent_turn(channel);
-        let metadata = Host::direct_metadata(&reservation);
-        match host
-            .start(channel, "api", Some(metadata), reservation)
-            .await
-        {
-            Err(HeadlessTurnStartError::Internal(message)) => assert!(
-                message.contains("fresh-session context boundary"),
-                "{message}"
-            ),
-            other => panic!("a fresh start without its boundary must fail: {other:?}"),
-        }
-        assert_eq!(host.starts(), 0, "no native start without the boundary");
-        assert_eq!(
-            provider_session().await.as_deref(),
-            Some("kept-provider-session"),
-            "the provider session is not cleared before its boundary lands"
-        );
-        assert_eq!(boundaries().await, 0);
-
-        // Positive control: once the store takes the boundary, the same start clears and runs.
-        sqlx::query("DROP TRIGGER reject_fresh_boundary ON channel_session_clear_boundaries")
-            .execute(&host.pool)
-            .await
-            .unwrap();
-        let reservation = health::reserve_headless_agent_turn(channel);
-        let metadata = Host::direct_metadata(&reservation);
-        let started = host
-            .start(channel, "api", Some(metadata), reservation)
-            .await;
-        assert!(started.is_ok(), "{started:?}");
-        assert_eq!(boundaries().await, 1);
-        assert_ne!(
-            provider_session().await.as_deref(),
-            Some("kept-provider-session"),
-            "the landed boundary let the fresh start clear the old session"
-        );
-        host.native_started(1).await;
-        host.settled(channel).await;
-        host.close().await;
-    });
+    assert!(start(1074203).await.is_err());
+    server.abort();
 }
-
-#[path = "replay_start_origin_tests.rs"]
-mod origin_tests;
-
-mod routine_provider_model_tests;

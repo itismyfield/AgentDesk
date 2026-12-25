@@ -24,27 +24,27 @@ function renderStep1(tr = english): HTMLDivElement {
   return render(
     <Step1BotConnection
       actionRow=""
-      announceBotInfo={null}
-      announceReady={false}
-      announceToken=""
+      commandBotInfo={null}
+      commandReady={false}
+      commandToken=""
       borderInput=""
       borderLight=""
       btnPrimary=""
       btnSecondary=""
       btnSmall=""
-      commandBots={[
+      providerBots={[
         { provider: "claude", token: "", botInfo: null },
         { provider: "codex", token: "", botInfo: null },
       ]}
-      commandBotsReady={false}
+      providerBotsReady={false}
       goToStep={noop}
       inputStyle=""
       makeInviteUrl={() => ""}
       notifyBotInfo={null}
       notifyToken=""
-      permissions={{ announce: "", command: "", notify: "" }}
-      setAnnounceToken={noop}
-      setCommandBots={noop}
+      permissions={{ command: "", provider: "", notify: "" }}
+      setCommandToken={noop}
+      setProviderBots={noop}
       setNotifyToken={noop}
       step1Checklist={[]}
       stepBox=""
@@ -57,22 +57,31 @@ function renderStep1(tr = english): HTMLDivElement {
 }
 
 describe("onboarding form semantics", () => {
-  it("offers only registered command providers, never the retired Gemini", () => {
+  it("names the required provider and command bots and shows what each bot is for", () => {
+    const step = renderStep1();
+    expect(step.querySelector("h2 + p")?.textContent).toContain("(Provider + Command)");
+    const visible = Array.from(step.querySelectorAll("p"), (paragraph) => paragraph.textContent);
+    expect(visible).toEqual(expect.arrayContaining([
+      "Runs the AI sessions for your agents and posts their answers.",
+      "Messages from this bot become agent input and start a turn. Agents use it to hand work to each other.",
+      "Sends status and error notices only. Its messages never start a turn.",
+    ]));
+  });
+
+  it("offers only registered providers, never the retired Gemini", () => {
     for (const tr of [english, korean]) {
       const step = renderStep1(tr);
       const labels = Array.from(step.querySelectorAll("button"), (button) => button.textContent?.trim());
-      expect(labels).toEqual(expect.arrayContaining(["Claude", "Codex"]));
+      expect(labels).toEqual(expect.arrayContaining(["Claude", "Codex", "Antigravity"]));
       expect(step.innerHTML).not.toMatch(/gemini/i);
     }
   });
 
-  it("renders the IntegrationFlow banner above the bot token guide", () => {
+  it("shows how the bots connect above the bot token guide", () => {
     const koStep = renderStep1(korean);
     const banner = koStep.querySelector<HTMLElement>('[data-testid="step1-integration-flow"]');
     expect(banner).not.toBeNull();
-    expect(banner?.querySelector('.aui-integration-flow[role="img"]')).not.toBeNull();
-    expect(banner?.textContent).toContain("Discord");
-    expect(banner?.textContent).toContain("AgentDesk");
+    expect(banner?.textContent).toMatch(/^Discord.*AgentDesk 허브.*Claude · Codex · Antigravity/);
     expect(banner?.textContent).not.toContain("Data Analysis");
     const html = koStep.innerHTML;
     expect(html.indexOf('data-testid="step1-integration-flow"')).toBeLessThan(html.indexOf("봇 토큰을 얻는 방법"));
@@ -84,9 +93,9 @@ describe("onboarding form semantics", () => {
     );
 
     expect(tokenInputs.map((input) => input.getAttribute("aria-label"))).toEqual([
-      "Command bot 1 token",
-      "Command bot 2 token",
-      "Communication bot token",
+      "Provider bot 1 token",
+      "Provider bot 2 token",
+      "Command bot token",
       "Notification bot token (optional)",
     ]);
     for (const input of tokenInputs) {
@@ -102,9 +111,9 @@ describe("onboarding form semantics", () => {
       (input) => input.getAttribute("aria-label"),
     );
     expect(koreanLabels).toEqual([
-      "실행 봇 1 토큰",
-      "실행 봇 2 토큰",
-      "통신 봇 토큰",
+      "프로바이더 봇 1 토큰",
+      "프로바이더 봇 2 토큰",
+      "커맨드 봇 토큰",
       "알림 봇 토큰 (선택)",
     ]);
   });
@@ -125,7 +134,6 @@ describe("onboarding form semantics", () => {
           },
         ]}
         borderInput=""
-        borderLight=""
         btnPrimary=""
         btnSecondary=""
         btnSmall=""
@@ -137,6 +145,7 @@ describe("onboarding form semantics", () => {
         generateAiPrompt={asyncNoop}
         generatingPrompt={false}
         goToStep={noop}
+        inputStyle=""
         labelStyle=""
         removeAgent={noop}
         selectTemplate={noop}
@@ -157,6 +166,13 @@ describe("onboarding form semantics", () => {
     expect(target.querySelector("textarea")?.getAttribute("aria-label")).toBe(
       "System prompt for Reviewer",
     );
+    const kind = target.querySelector('[role="combobox"]');
+    expect(kind?.getAttribute("aria-label")).toBe("Agent kind for Reviewer");
+    expect(kind?.textContent).toBe("Default (keep existing)");
+    const hint = kind?.getAttribute("aria-describedby");
+    const hintText = Array.from(target.querySelectorAll("[id]")).find((element) => element.id === hint)?.textContent;
+    expect(hintText).toContain("a secretary first acknowledges human requests, researches broadly, and asks before paying or sending");
+    expect(hintText).toContain("Default keeps the existing kind");
     expect(
       Array.from(target.querySelectorAll<HTMLInputElement>('input[type="text"]'), (input) =>
         input.getAttribute("aria-label"),
@@ -172,8 +188,8 @@ describe("onboarding form semantics", () => {
   it("names server and per-agent channel controls in both channel modes", () => {
     const commonProps = {
       actionRow: "",
+      agents: [{ id: "reviewer", name: "Reviewer", description: "Review", prompt: "Review carefully", kind: "secretary" as const }],
       borderInput: "",
-      borderLight: "",
       btnPrimary: "",
       btnSecondary: "",
       channelAssignments: [
@@ -205,12 +221,22 @@ describe("onboarding form semantics", () => {
     const selectedGuild = {
       id: "guild-1",
       name: "Primary",
-      channels: [{ id: "channel-1", name: "existing" }],
+      channels: [{ id: "channel-1", name: "existing", category_id: null }],
     };
 
     const selectMode = render(
       <Step4ChannelSetup {...commonProps} guild={selectedGuild} />,
     );
+    for (const [tr, label, description] of [
+      [english, "Secretary", "first acknowledges human requests"],
+      [korean, "비서", "요청에 먼저 접수를 알리고"],
+    ] as const) {
+      const withKind = render(<Step4ChannelSetup {...commonProps} tr={tr} guild={selectedGuild} />);
+      expect(withKind.textContent).toContain(label);
+      expect(withKind.textContent).toContain(description);
+      const defaults = render(<Step4ChannelSetup {...commonProps} agents={[]} tr={tr} guild={selectedGuild} />);
+      expect(defaults.textContent).not.toContain(description);
+    }
     expect(selectMode.querySelectorAll("select")).toHaveLength(0);
     expect(
       Array.from(selectMode.querySelectorAll('[role="combobox"]'), (select) =>
@@ -230,15 +256,14 @@ describe("onboarding form semantics", () => {
     const target = render(
       <Step5OwnerConfirm
         actionRow=""
-        announceBotInfo={null}
-        announceToken=""
+        commandBotInfo={null}
+        commandToken=""
         applySummary={[]}
         borderInput=""
-        borderLight=""
         btnPrimary=""
         btnSecondary=""
         channelAssignments={[]}
-        commandBots={[]}
+        providerBots={[]}
         completing={false}
         completionChecklist={null}
         completionReady={false}

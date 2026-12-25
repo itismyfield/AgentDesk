@@ -1,8 +1,7 @@
-//! Delivery of the routine failure incident row: post at most once, ack only on a real Discord
-//! message id, and close every uncertain outcome as `unknown` instead of retrying it.
 use sqlx::PgPool;
 
 use super::super::{MessageOutboxFailureAction, PendingMessageOutboxRow};
+use super::DeliveryAttempt;
 use crate::services::message_outbox::routine_incident::{self, Lease};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -50,13 +49,14 @@ fn outcome(status: &str, body: &str) -> Outcome {
     }
 }
 
-pub(in crate::server) async fn deliver<F, Fut>(
+pub(in crate::server) async fn deliver<F, Fut, Attempt>(
     pool: &PgPool,
     row: &PendingMessageOutboxRow,
     send: F,
 ) where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = (String, String)>,
+    Fut: std::future::Future<Output = Attempt>,
+    Attempt: Into<DeliveryAttempt>,
 {
     let lease = Lease {
         id: row.id,
@@ -67,12 +67,17 @@ pub(in crate::server) async fn deliver<F, Fut>(
         Ok(true) => {}
         Ok(false) => return,
         Err(error) => {
-            tracing::warn!(outbox_id = row.id, %error, "[outbox] incident posting not stored; send deferred");
+            tracing::warn!(outbox_id = row.id, %error, "[outbox] routine post fence not stored; send deferred");
             return;
         }
     }
-    let (status, body) = send().await;
-    let (settled, closed) = match outcome(&status, &body) {
+    let delivery = send().await.into();
+    let (status, body) = delivery.response();
+    let classified = match delivery {
+        DeliveryAttempt::BeforePost(..) => Outcome::NotSent,
+        DeliveryAttempt::Attempted(..) => outcome(status, body),
+    };
+    let (settled, closed) = match classified {
         Outcome::Ack(message_id) => match routine_incident::ack(pool, lease, &message_id).await {
             Ok(true) => (Ok(true), None),
             _ => (
@@ -85,7 +90,7 @@ pub(in crate::server) async fn deliver<F, Fut>(
             Some("unknown"),
         ),
         Outcome::NotSent => {
-            let retry = match super::failure_action(row, &status) {
+            let retry = match super::failure_action(row, status) {
                 MessageOutboxFailureAction::Retry {
                     retry_count,
                     backoff_secs,
@@ -101,9 +106,8 @@ pub(in crate::server) async fn deliver<F, Fut>(
     };
     match (&settled, closed) {
         (Ok(true), None) => {}
-        // Neither close is retried, so the log is the only signal besides the run projection.
         (Ok(true), Some(closed)) => {
-            tracing::warn!(outbox_id = row.id, %status, closed, "[outbox] incident closed without a confirmed post");
+            tracing::warn!(outbox_id = row.id, %status, closed, "[outbox] routine delivery closed without a confirmed post");
             if closed == "failed" {
                 super::super::outbox_delivery_alert::note_terminal_outbox_delivery_failure(
                     row,
@@ -113,7 +117,7 @@ pub(in crate::server) async fn deliver<F, Fut>(
         }
         // The row stays `posting`; the abandoned-posting sweep closes it as unknown.
         _ => {
-            tracing::warn!(outbox_id = row.id, %status, ?settled, "[outbox] incident outcome not stored");
+            tracing::warn!(outbox_id = row.id, %status, ?settled, "[outbox] routine delivery outcome not stored");
         }
     }
 }

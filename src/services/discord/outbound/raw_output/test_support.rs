@@ -1,23 +1,18 @@
-//! Isolated journal runs and scripted HTTP clients shared by the raw-output tests of every layer.
-
-use crate::services::legacy_body_census as census;
 use poise::serenity_prelude as serenity;
 use serde_json::json;
-use std::path::PathBuf;
-use std::time::Duration;
 
 pub use crate::services::discord::krx_tui_o_test_host::repost_io_support::{
     CHANNEL, Mock, Reply, reply,
 };
 
 pub fn isolated(test: &str) -> bool {
-    if std::env::var("ADK_TRANSPORT_OBSERVATION_TEST").is_ok() {
+    if std::env::var("ADK_RAW_OUTPUT_TEST").is_ok() {
         return false;
     }
     let root = tempfile::tempdir().unwrap();
     let result = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
-        .env("ADK_TRANSPORT_OBSERVATION_TEST", test)
+        .env("ADK_RAW_OUTPUT_TEST", test)
         .env("AGENTDESK_ROOT_DIR", root.path())
         .env_remove("AGENTDESK_CONFIG")
         .output()
@@ -30,37 +25,6 @@ pub fn isolated(test: &str) -> bool {
         String::from_utf8_lossy(&result.stderr)
     );
     true
-}
-
-pub async fn journal() -> PathBuf {
-    let root = PathBuf::from(std::env::var("AGENTDESK_ROOT_DIR").unwrap());
-    std::fs::create_dir_all(root.join("runtime")).unwrap();
-    std::fs::write(
-        root.join("runtime/dcserver.pid"),
-        std::process::id().to_string(),
-    )
-    .unwrap();
-    census::ensure_ready().await;
-    assert_eq!(census::health_json()["journal_ready"], true);
-    root.join("legacy_body_census").join(format!(
-        "{}.jsonl",
-        crate::services::process_boot::initialize().id
-    ))
-}
-
-pub async fn flushed() {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let health = census::health_json();
-            let window = &health["window"];
-            if window["cut"].is_u64() && window["drained"] == window["cut"] {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("queued observations must reach their durable cut");
 }
 
 pub fn message(id: u64) -> Reply {

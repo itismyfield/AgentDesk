@@ -65,6 +65,26 @@ pub async fn wait_completed(operation: &Operation) -> Option<String> {
     }
 }
 
+pub struct BootRestore<'a>(&'a SharedData);
+
+impl<'a> BootRestore<'a> {
+    pub fn begin(shared: &'a SharedData) -> Self {
+        shared
+            .restart
+            .restoring_inputs
+            .store(true, std::sync::atomic::Ordering::Release);
+        Self(shared)
+    }
+}
+impl Drop for BootRestore<'_> {
+    fn drop(&mut self) {
+        self.0
+            .restart
+            .restoring_inputs
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 pub struct Gate {
     key: Key,
     shared: Arc<SharedData>,

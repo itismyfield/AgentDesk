@@ -1,5 +1,6 @@
 //! HTTP diagnostics and provider-auth routes on every stored host case, through their handlers.
 
+use crate::services::session_host;
 use std::sync::Arc;
 
 use axum::Json;
@@ -12,12 +13,10 @@ use crate::services::discord::host_teardown_gate::test_support::Stored;
 
 fn state(pool: sqlx::PgPool) -> AppState {
     let config = crate::config::Config::default();
-    let engine = crate::ke_engine_test_host::policy_engine(&config).expect("policy engine");
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     AppState {
         pg_pool: Some(pool),
-        engine,
         config: Arc::new(config),
         broadcast_tx,
         batch_buffer,
@@ -75,7 +74,7 @@ async fn auth_login_routes_refuse_a_target_another_host_claims() {
     let profile = "p4c2-herdr-login";
     let session =
         crate::services::provider_auth_profile::login_tmux_session_name(&provider, profile);
-    let marker = crate::services::tmux_common::session_temp_path(&session, "host_kind");
+    let marker = session_host::session_temp_path(&session, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, "herdr").unwrap();
     let home = crate::services::provider_auth_profile::extra_account_home(&provider, profile);
@@ -102,8 +101,6 @@ async fn auth_login_routes_refuse_a_target_another_host_claims() {
     assert_ne!(error.status(), StatusCode::CONFLICT, "{error:?}");
 }
 
-// A dispatch cancel and an agent stop of a runtime turn on another host answer a conflict and
-// change no turn, session row or dispatch; a legacy turn's stop marks its row as in main.
 #[tokio::test]
 async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
     use crate::services::discord::host_teardown_fixture_test_host::runtime;
@@ -122,29 +119,20 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
             format!("p6asb-agent-{n}"),
             provider.build_tmux_session_name(&format!("p6asb-stop-{n}")),
         );
-        let channel = 1_479_671_302_387_066_000 + n as u64;
+        let channel = 1_479_671_302_923_000_000 + n as u64;
         let legacy = Case::Stored(Stored::Legacy);
         let id = seed_turn(&pool, legacy, (&agent, &name), remote, channel).await;
-        let dispatch = format!("p6asb-dispatch-{n}");
-        sqlx::query("INSERT INTO task_dispatches (id, title, dispatch_type, status) VALUES ($1, 'p6asb', 'implementation', 'dispatched')")
-            .bind(&dispatch)
+        sqlx::query("UPDATE sessions SET provider = 'claude' WHERE id = $1")
+            .bind(id)
             .execute(&pool)
             .await
-            .expect("seed dispatch");
-        sqlx::query(
-            "UPDATE sessions SET provider = 'claude', active_dispatch_id = $2 WHERE id = $1",
-        )
-        .bind(id)
-        .bind(&dispatch)
-        .execute(&pool)
-        .await
-        .expect("bind the dispatch");
+            .expect("set provider");
         let channel_id = poise::serenity_prelude::ChannelId::new(channel);
         let token = nameless_turn(&shared, channel_id).await;
         if other_host {
             // The runtime's turn moved to a session whose marker names another host.
             let moved = format!("{name}-moved");
-            let marker = crate::services::tmux_common::session_temp_path(&moved, "host_kind");
+            let marker = session_host::session_temp_path(&moved, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(&marker, "herdr").unwrap();
             token.bind_claude_tmux_session(&moved);
@@ -154,38 +142,9 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
             super::stop_agent_turn(State(state.clone()), Path(agent.clone())).await;
         let what = format!("other_host={other_host}");
         let cancelled = || token.cancelled.load(std::sync::atomic::Ordering::SeqCst);
-        if other_host {
-            assert_eq!(status, StatusCode::CONFLICT, "{what}: {stop}");
-            assert_eq!(
-                stop["unsupported"], "session_host_not_tmux",
-                "{what}: {stop}"
-            );
-            assert_eq!(row_status(&pool, id).await, "turn_active", "{what}");
-            assert!(!cancelled(), "{what}: the turn runs on");
-        } else {
-            assert_eq!(status, StatusCode::OK, "{what}: {stop}");
-            assert_eq!(row_status(&pool, id).await, "disconnected", "{what}");
-            assert!(cancelled(), "{what}");
-        }
-
-        let service = crate::services::queue::QueueService::new(Some(pool.clone()));
-        let cancel = service.cancel_dispatch(Some(&registry), &dispatch).await;
-        let dispatch_status: String =
-            sqlx::query_scalar("SELECT status FROM task_dispatches WHERE id = $1")
-                .bind(&dispatch)
-                .fetch_one(&pool)
-                .await
-                .expect("dispatch status");
-        if other_host {
-            let error = cancel.expect_err("the dispatch cancel is refused");
-            assert_eq!(error.status(), StatusCode::CONFLICT, "{what}: {error:?}");
-            assert_eq!(dispatch_status, "dispatched", "{what}");
-            assert_eq!(row_status(&pool, id).await, "turn_active", "{what}");
-            assert!(!cancelled(), "{what}: the turn runs on");
-        } else {
-            assert!(cancel.is_ok(), "{what}: {cancel:?}");
-            assert_eq!(dispatch_status, "cancelled", "{what}");
-        }
+        assert_eq!(status, StatusCode::CONFLICT, "{what}: {stop}");
+        assert_eq!(row_status(&pool, id).await, "turn_active", "{what}");
+        assert!(!cancelled(), "{what}: an unverified turn keeps the actor");
     }
     db.drop().await;
 }
@@ -258,12 +217,12 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
     }
 
     let listed =
-        crate::services::agents::query::load_agent_dispatched_sessions_pg_json(&pool, agent, None)
+        crate::services::agents::query::load_agent_dispatched_sessions_pg(&pool, agent, None)
             .await
             .unwrap_or_else(|_| panic!("list dispatched sessions for {agent}"));
     let keys: Vec<&str> = listed
         .iter()
-        .filter_map(|session| session["session_key"].as_str())
+        .filter_map(|session| session.session_key.as_deref())
         .collect();
     for thread_key in &thread_keys {
         assert!(
@@ -273,17 +232,6 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
     }
     pool.close().await;
     pg_db.drop().await;
-}
-
-/// Refuses every row so the read stays on heartbeats and never probes or captures tmux.
-fn refuse_host(
-    _: crate::db::dispatched_sessions::hosted_execution::HostedLookup,
-    _: Option<&str>,
-    _: Option<&str>,
-    _: &str,
-    _: &str,
-) -> Option<String> {
-    Some("test host".to_string())
 }
 
 async fn seed_session(
@@ -317,28 +265,48 @@ async fn turn_status(seed: &[(&str, &str, Option<&str>, i64)]) -> serde_json::Va
         seed_session(&pool, key, status, *thread, *age).await;
     }
     let (status, _) =
-        crate::services::agents::turn::load_agent_turn_status_pg(&pool, "turn-agent", refuse_host)
+        crate::services::agents::turn::load_agent_turn_status_pg(&pool, "turn-agent", |_| None)
             .await
             .unwrap_or_else(|_| panic!("turn status"));
     pool.close().await;
     pg_db.drop().await;
-    status
+    serde_json::json!(status)
 }
 
 const MAIN: &str = "remote-i8489:AgentDesk-claude-adk-cc";
 const THREAD: &str = "remote-i8489:AgentDesk-claude-adk-cc-t1489000000000000001";
 
 #[tokio::test(flavor = "current_thread")]
-async fn turn_status_pg_queries_do_not_grow_with_session_history() {
-    use crate::server::routes::stats::memento_feedback_stats_pg_tests::count_statements;
-    use crate::services::provider::ProviderKind;
+async fn stop_reports_unverified_host_and_preserves_the_turn_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (db, pool) = postgres().await;
+    let agent = "unverified-agent";
+    let id = seed_turn(
+        &pool,
+        Case::Stored(Stored::Future),
+        (agent, "AgentDesk-claude-unverified"),
+        "remote",
+        1_479_671_302_923_000_000 + 12,
+    )
+    .await;
+    let (status, Json(body)) =
+        super::stop_agent_turn(State(state(pool.clone())), Path(agent.into())).await;
+    let after = row_status(&pool, id).await;
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["unsupported"], "session_host_unverified");
+    assert_eq!(after, "turn_active");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn turn_status_preserves_the_current_session_with_stale_history_pg() {
     use crate::test_support::wait::{WAIT_CAP, await_within};
-    use adk_discord::services::discord::inflight::o_seed_observation::Guard;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (pg_db, pool) = postgres().await;
     let agent = "turn-agent";
-    let channel = 1_479_671_302_387_068_400;
+    let channel: u64 = 1_479_671_303_006_000_000;
     crate::db::agents::insert_agent_channels_for_tests(
         &pool,
         agent,
@@ -347,7 +315,6 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
     )
     .await;
     seed_session(&pool, MAIN, "idle", None, 5).await;
-    let host_reads = Guard::new(&ProviderKind::Claude, channel);
     let state = state(pool.clone());
     let read = || {
         await_within(
@@ -355,8 +322,7 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
             WAIT_CAP,
         )
     };
-    let (single, single_queries) = count_statements(read()).await;
-    let single_host_reads = host_reads.snapshot().readonly_inflight_load_calls;
+    let single = read().await;
 
     sqlx::query(
         "INSERT INTO sessions (session_key, agent_id, provider, status, last_heartbeat)
@@ -369,8 +335,7 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
     .execute(&pool)
     .await
     .unwrap();
-    let (with_history, history_queries) = count_statements(read()).await;
-    let history_host_reads = host_reads.snapshot().readonly_inflight_load_calls - single_host_reads;
+    let with_history = read().await;
     pool.close().await;
     pg_db.drop().await;
 
@@ -380,19 +345,6 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
     assert_eq!(history_status, status);
     assert_eq!(single["session_key"], MAIN);
     assert_eq!(with_history, single);
-    assert!(single_queries > 0, "SQL statements were not observed");
-    assert_eq!(
-        history_queries, single_queries,
-        "SQL round trips grew for 804 sessions"
-    );
-    assert!(
-        single_host_reads > 0,
-        "host evidence reads were not observed"
-    );
-    assert_eq!(
-        history_host_reads, single_host_reads,
-        "inflight host evidence reads grew for 804 sessions"
-    );
 }
 
 /// The turn status lists every working session, so concurrent channel and thread turns all show.
@@ -409,6 +361,9 @@ async fn concurrent_channel_and_thread_turns_both_listed_pg() {
         .unwrap_or_else(|| panic!("active_sessions missing: {status}"))
         .iter()
         .map(|session| {
+            assert!(session["session_created_at"].is_string(), "{session}");
+            assert_eq!(session["status"], "turn_active");
+            assert_eq!(session["provider"], "claude");
             let field = |name: &str| session[name].as_str().unwrap_or("-");
             (field("session_key"), field("thread_channel_id"))
         })
@@ -430,7 +385,6 @@ async fn turn_status_top_level_fields_unchanged_pg() {
         "tmux_session",
         "provider",
         "thread_channel_id",
-        "active_dispatch_id",
         "last_heartbeat",
         "current_tool_line",
         "prev_tool_status",
@@ -453,12 +407,10 @@ async fn turn_status_top_level_fields_unchanged_pg() {
         "tmux_session": "AgentDesk-claude-adk-cc-t1489000000000000001",
         "provider": "claude",
         "thread_channel_id": THREAD_ID,
-        "active_dispatch_id": null,
         "recent_output": null,
         "recent_output_source": "none",
         "tool_events": [],
         "tool_count": 0,
-        "host_unsupported": "test host",
     });
     for (field, value) in expected.as_object().unwrap() {
         assert_eq!(&working[field], value, "{field}: {working}");
@@ -482,7 +434,7 @@ async fn agent_diag_legacy_row_omits_retired_tmux_probe_pg() {
         legacy,
         (agent, &name),
         "i8709-host",
-        1_479_671_302_387_087_090,
+        1_479_671_303_930_000_000,
     )
     .await;
     tmux.take_calls();

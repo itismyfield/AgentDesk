@@ -16,7 +16,7 @@ def configured_count(name, default, minimum, maximum):
     return min(max(count, minimum), maximum)
 
 
-def phase_layout(ci, args, weights):
+def phase_layout(ci, args, weights, serial, test_threads=4):
     """Use separate LPT queues so the first wave uses the same concurrency as the sweep."""
     from nextest_scope import select_scope
     from pr_scope_core import CoreScopeError, MissingCoreTests, select_core_ids
@@ -49,13 +49,15 @@ def phase_layout(ci, args, weights):
             if not core <= choice.ids <= universe:
                 raise ci.PlanError("scope selection does not contain the complete required core")
             if choice.ids and choice.ids < universe:
-                scope, scope_loads = ci.lpt({t: weights[t] for t in choice.ids}, min(args.workers, len(choice.ids)))
-                other = universe - choice.ids
-                rest, rest_loads = ci.lpt({t: weights[t] for t in other}, min(args.workers, len(other)))
+                def distribute(ids):
+                    return ci.lpt({t: weights[t] for t in ids}, min(args.workers, len(ids)), serial, test_threads)
+
+                scope, scope_loads = distribute(choice.ids)
+                rest, rest_loads = distribute(universe - choice.ids)
                 return scope + rest, scope_loads + rest_loads, {
                     "mode": "scoped", "reason": reason, "scope_workers": len(scope)}
             reason = "scope-covers-all"
-    workers, loads = ci.lpt(weights, args.workers)
+    workers, loads = ci.lpt(weights, args.workers, serial, test_threads)
     return workers, loads, {"mode": "full", "reason": reason, "scope_workers": 0}
 
 
@@ -107,23 +109,20 @@ def cmd_scope_worker(ci, args):
     if "pr_scope" not in plan or not 0 <= args.worker < validate_layout(ci, plan):
         raise ci.PlanError(f"worker {args.worker} is not a scope worker")
     policy_ids = {(entry["binary_id"], entry["test"]) for entry in plan["retry_policy"]}
-    problems, _, _ = ci.audit_worker(plan, args.worker, Path(args.record), policy_ids)
+    problems, _, _ = ci.audit_worker(plan, args.worker, Path(args.record), policy_ids, base_sha=os.environ.get("BASE_SHA"))
     for problem in problems[:20]:
         print(f"ERROR scope worker {args.worker} {problem['kind']}: {problem.get('id', '')} {problem['detail']}")
     return int(bool(problems))
 
 
-def _phase_complete(verdict, indices):
-    problems = {}
-    for problem in verdict["problems"]:
-        problems.setdefault(problem["worker"], set()).add(problem["kind"])
-    if None in problems:
+def _phase_complete(workers, kinds_by_worker, indices):
+    if None in kinds_by_worker:
         return False
     failed_kinds = {"failed", "retry-exhausted"}
     for index in indices:
-        row = verdict["workers"][index]
-        kinds = problems.get(index, set())
-        expected_exit = 100 if kinds & failed_kinds else 0
+        row = workers[index]
+        kinds = kinds_by_worker.get(index, set())
+        expected_exit = 100 if kinds & failed_kinds or row.get("base_rerun", {}).get("tests") else 0
         if (row["executed"] != row["planned"] or row["exit_code"] != expected_exit
                 or kinds - failed_kinds - {"nonzero-exit"}):
             return False
@@ -172,22 +171,26 @@ def audit_observation(ci, args, plan, verdict, cases, run_attempts):
     count = validate_layout(ci, plan)
     phase = plan["pr_scope"]
     scope_ids = {tuple(t) for w in plan["workers"][:count] for t in w["tests"]}
-    # A foreign, extra or otherwise invalid testcase must never become an observed miss.
-    unusable = {p["worker"] for p in verdict["problems"] if p["kind"] in
-                ("bad-identity", "missing-exit-code", "extra", "duplicate")}
+    workers = verdict["workers"]
+    kinds_by_worker, unusable = {}, set()
+    for problem in verdict["problems"]:
+        worker, kind = problem["worker"], problem["kind"]
+        kinds_by_worker.setdefault(worker, set()).add(kind)
+        if kind in {"bad-identity", "missing-exit-code", "extra", "duplicate"}:
+            unusable.add(worker)
     failed = {case["id"] for case in cases if case["outcome"] == "failed"
-              and case["worker"] not in unusable and verdict["workers"][case["worker"]]["exit_code"] == 100}
+              and case["worker"] not in unusable and workers[case["worker"]]["exit_code"] == 100}
+    failed -= {tuple(t) for w in workers for t in w.get("base_rerun", {}).get("tests", [])}
     early, late = failed & scope_ids, failed - scope_ids
-    scope_state = "not_run"
+    scope_state, full_state = "not_run", "incomplete"
     if count:
         scope_state = "failed" if early else "incomplete"
-        if args.pr_scope_result == "success" and not early and _phase_complete(verdict, range(count)):
+        if args.pr_scope_result == "success" and not early and _phase_complete(workers, kinds_by_worker, range(count)):
             scope_state = "passed"
-    full_state = "incomplete"
     if args.pr_full_result == "skipped":
         full_state, late = "not_run", set()
     elif ((not count or scope_state == "passed") and args.pr_full_result in ("success", "failure")
-          and _phase_complete(verdict, range(count, len(plan["workers"])))):
+          and _phase_complete(workers, kinds_by_worker, range(count, len(plan["workers"])))):
         full_state = "complete"
     write_observation(
         args.pr_scope_out, os.environ.get("GITHUB_STEP_SUMMARY"), mode=phase["mode"], reason=phase["reason"],

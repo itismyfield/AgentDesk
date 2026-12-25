@@ -155,11 +155,6 @@ impl ChannelMailboxState {
         self.claim_log.record(ids);
     }
 
-    /// A busy-turn injection reserving `message` counts as a claim on it.
-    pub(super) fn record_injection_claim(&mut self, message: MessageId) {
-        self.claim_log.record(vec![message]);
-    }
-
     /// Refuses injected, cleared, reserved or active input before hydrate, then checks the claim CAS.
     pub(super) fn enqueue_refusal(
         &self,
@@ -208,10 +203,22 @@ impl ChannelMailboxHandle {
         persistence: QueuePersistenceContext,
         observed: Option<ClaimObservation>,
     ) -> EnqueueInterventionResult {
+        self.enqueue_ordered(intervention, persistence, observed, false)
+            .await
+    }
+
+    pub async fn enqueue_ordered(
+        &self,
+        intervention: Intervention,
+        persistence: QueuePersistenceContext,
+        observed: Option<ClaimObservation>,
+        history: bool,
+    ) -> EnqueueInterventionResult {
         self.request(|reply| ChannelMailboxMsg::Enqueue {
             intervention,
             persistence,
             observed,
+            history,
             reply,
         })
         .await

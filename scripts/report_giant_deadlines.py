@@ -38,7 +38,7 @@ URGENT_DAYS = 14
 HORIZON_DAYS = 60
 FRESHNESS_WINDOW = timedelta(days=30)
 STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-REGISTRY_KEYS = frozenset({"grandfathered_baseline_paths", "grandfathered", "entry"})
+REGISTRY_KEYS = frozenset({"grandfathered_baseline_paths", "grandfathered", "entry", "script_line_caps"})
 ENTRY_FIELDS = frozenset({"file", "decision", "owner", "deadline", "decompose_issue", "keep_reason"})
 PLACEHOLDERS = frozenset({"tbd", "unknown", "none", "umbrella"})
 SELF_REFERENCE_ISSUE = "#4519"

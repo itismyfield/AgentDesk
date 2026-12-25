@@ -45,7 +45,6 @@ CHECK_MODULES = (
     "audit_maintainability.checks.service_server_backflow",
     "audit_maintainability.checks.direct_discord_sends",
     "audit_maintainability.checks.direct_discord_reactions",
-    "audit_maintainability.checks.footer_view_writes",
     "audit_maintainability.checks.manual_json_mapping",
     "audit_maintainability.checks.limit_clamp_duplication",
     "audit_maintainability.checks.git_subprocess",
@@ -219,6 +218,9 @@ def run_all(
         filtered_findings = []
 
         for finding in all_findings:
+            if spec.key == "module_layers" and finding.severity == "error":
+                filtered_findings.append(finding)
+                continue
             stable_key = finding.extra.get("allowlist_key")
 
             covered = False

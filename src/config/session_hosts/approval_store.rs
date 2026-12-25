@@ -22,16 +22,13 @@ pub trait ApprovalStore {
             "approval_snapshot_corrupt" | "approval_snapshot_unreadable" => "Repair or restore readable compatible approval snapshots, then restart.",
             "approval_snapshot_newer" => "Run the newer binary or restore compatible approval snapshots, then restart.",
             "session_hosts_migration_refused" => "On the approved endpoints' node, run `agentdesk herdr status` and `agentdesk herdr retire <channel>` for each listed row whose execution ended, then restart.",
-            "session_hosts_migration_unverified" => "Restore database and hold-store availability before restarting to verify the proposed migration.",
+            "session_hosts_migration_unverified" => "Restore database availability before restarting to verify the proposed migration.",
             _ => "Run the server to verify the proposed migration before updating approval snapshots.",
         }.into()
     }
 }
 
-pub struct FileApprovalStore(
-    #[cfg(any(test, feature = "test-support"))] pub Option<PathBuf>,
-    #[cfg(not(any(test, feature = "test-support")))] pub(crate) Option<PathBuf>,
-);
+pub struct FileApprovalStore(pub Option<PathBuf>);
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,14 +51,7 @@ impl FileApprovalStore {
             "schema": projection::SCHEMA, "projection": Projection::of(hosts)
         }))
         .map_err(|error| error.to_string())?;
-        runtime_store::atomic_write(&path, &bytes).inspect_err(|error| {
-            tracing::error!(
-                store = "session_hosts_approval",
-                path = %path.display(),
-                error = %error,
-                "recovery-critical atomic write failed"
-            );
-        })?;
+        write_atomic_checked(&path, &bytes)?;
         #[cfg(any(test, feature = "test-support"))]
         if name == "current.json" && FAIL_CURRENT_SYNC.with(|fault| fault.replace(false)) {
             return Err("injected current snapshot directory sync failure".into());
@@ -105,37 +95,26 @@ impl ApprovalStore for FileApprovalStore {
             Err(_) => return Loaded::Unavailable("approval_snapshot_unreadable"),
         };
         let mut problem = interrupted.then_some("approval_snapshot_not_durable");
-        for name in ["current.json", "previous.json"] {
-            if interrupted && name == "current.json" {
-                continue;
-            }
+        for name in ["current.json", "previous.json"]
+            .into_iter()
+            .skip(usize::from(interrupted))
+        {
             let path = root.join(name);
-            match std::fs::symlink_metadata(&path) {
-                Ok(meta) if !meta.is_file() => {
-                    problem.get_or_insert("approval_snapshot_unreadable");
-                    continue;
-                }
+            let bytes = match std::fs::symlink_metadata(&path) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => {
-                    problem.get_or_insert("approval_snapshot_unreadable");
+                Ok(meta) if meta.is_file() => std::fs::read(path).ok(),
+                _ => None,
+            };
+            let failed = match bytes.map(|bytes| projection::decode(&bytes)) {
+                Some(Ok(Decoded::Known(hosts))) => return Loaded::Known(hosts, problem),
+                Some(Ok(Decoded::Newer)) => {
+                    problem = Some("approval_snapshot_newer");
                     continue;
                 }
-                _ => {}
-            }
-            match std::fs::read(path) {
-                Err(_) => {
-                    problem.get_or_insert("approval_snapshot_unreadable");
-                }
-                Ok(bytes) => match projection::decode(&bytes) {
-                    Ok(Decoded::Known(hosts)) => return Loaded::Known(hosts, problem),
-                    Ok(Decoded::Newer) => {
-                        problem = Some("approval_snapshot_newer");
-                    }
-                    Err(_) => {
-                        problem.get_or_insert("approval_snapshot_corrupt");
-                    }
-                },
-            }
+                Some(Err(_)) => "approval_snapshot_corrupt",
+                None => "approval_snapshot_unreadable",
+            };
+            problem.get_or_insert(failed);
         }
         problem.map_or(Loaded::Missing, Loaded::Unavailable)
     }
@@ -156,33 +135,13 @@ impl ApprovalStore for FileApprovalStore {
         let root = self.0.as_ref().ok_or("runtime root unavailable")?;
         std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
         let pending = root.join("pending");
-        runtime_store::atomic_write(&pending, &marker).inspect_err(|error| {
-            tracing::error!(
-                store = "session_hosts_approval",
-                path = %pending.display(),
-                error = %error,
-                "recovery-critical atomic write failed"
-            );
-        })?;
+        write_atomic_checked(&pending, &marker)?;
         runtime_store::fsync_parent_dir(&pending).map_err(|error| error.to_string())?;
         self.write("current.json", hosts)?;
         // Clear pending state durably without unlinking store files.
-        runtime_store::atomic_write(&pending, "committed").inspect_err(|error| {
-            tracing::error!(
-                store = "session_hosts_approval",
-                path = %pending.display(),
-                error = %error,
-                "recovery-critical atomic write failed"
-            );
-        })?;
+        write_atomic_checked(&pending, "committed")?;
         if let Err(error) = cleanup_sync(&pending) {
-            runtime_store::atomic_write(&root.join("pending"), &marker).map_err(|restore| {
-                tracing::error!(
-                    store = "session_hosts_approval",
-                    path = %pending.display(),
-                    error = %restore,
-                    "recovery-critical atomic write failed"
-                );
+            write_atomic_checked(&pending, &marker).map_err(|restore| {
                 format!("approval marker sync: {error}; restore pending: {restore}")
             })?;
             runtime_store::fsync_parent_dir(&pending).map_err(|restore| {
@@ -222,7 +181,7 @@ impl ApprovalStore for FileApprovalStore {
                 root.display()
             ),
             "session_hosts_migration_unverified" => format!(
-                "Restore database and hold-store availability before restarting to verify migration; preserve the approved snapshots at {}.",
+                "Restore database availability before restarting to verify migration; preserve the approved snapshots at {}.",
                 root.display()
             ),
             _ => format!(
@@ -241,6 +200,17 @@ thread_local! {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub static FAIL_CURRENT_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn write_atomic_checked(path: &std::path::Path, data: &str) -> Result<(), String> {
+    runtime_store::atomic_write(path, data).inspect_err(|error| {
+        tracing::error!(
+            store = "session_hosts_approval",
+            path = %path.display(),
+            error = %error,
+            "recovery-critical atomic write failed"
+        );
+    })
 }
 
 fn cleanup_sync(path: &std::path::Path) -> std::io::Result<()> {

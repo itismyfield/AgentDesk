@@ -142,7 +142,7 @@ Exit criteria:
 Target files:
 
 - `dashboard/src/components/OnboardingWizard.tsx`
-- `dashboard/src/components/session-panel/SessionPanel.tsx`
+- `dashboard/src/components/session-panel/SessionPanel.tsx` (removed)
 - other log/run detail surfaces
 
 Tasks:
@@ -160,7 +160,7 @@ Exit criteria:
 Target files:
 
 - `dashboard/src/components/OfficeView.tsx` (removed)
-- `dashboard/src/components/dashboard/ReceiptWidget.tsx`
+- `dashboard/src/components/dashboard/ReceiptWidget.tsx` (removed)
 - XP and achievement-related surfaces
 
 Tasks:

@@ -1,13 +1,21 @@
+use crate::services::discord::text_reply;
 use poise::serenity_prelude as serenity;
 
-use super::super::formatting::send_long_message_ctx;
 use super::super::outbound::confirmation::send_command_confirmation_message;
-use super::super::router::{IntakeDeps, IntakeOrigin, dispatch_skill_intake};
+use super::super::router::{IntakeDeps, SourceDisposition, dispatch_skill_intake};
 use super::super::{Context, Error, auto_restore_session, check_auth, mailbox_has_active_turn};
 use crate::services::provider::ProviderKind;
 
 // Keep provider-specific skill wording in one helper so /skill, !skill and
 // !cc stay aligned.
+
+fn slash_input(skill: &str, args: &str) -> String {
+    if args.is_empty() {
+        format!("/{skill}")
+    } else {
+        format!("/{skill} {args}")
+    }
+}
 
 fn format_local_skill_prompt(provider_name: &str, skill: &str, args_str: &str) -> String {
     if args_str.is_empty() {
@@ -45,9 +53,7 @@ pub(in crate::services::discord) fn build_provider_skill_prompt(
             }
         }
         ProviderKind::Codex => Ok(format_local_skill_prompt("Codex", skill, args_str)),
-        ProviderKind::Antigravity => {
-            Err("Antigravity native skill invocation is not supported.".to_string())
-        }
+        ProviderKind::Antigravity => Ok(slash_input(skill, args_str)),
         ProviderKind::Unsupported(name) => Err(format!(
             "Provider '{}' is not installed. This skill cannot run.",
             name
@@ -67,7 +73,6 @@ async fn autocomplete_skill<'a>(
         let builtins = [
             ("health", "Show runtime health summary"),
             ("status", "Show this channel session status"),
-            ("inflight", "Show saved inflight turn state"),
             ("pwd", "Show current working directory"),
             ("stop", "Stop current AI request"),
             ("help", "Show command help"),
@@ -85,7 +90,6 @@ async fn autocomplete_skill<'a>(
 
 async fn run_skill_slash_command(
     ctx: Context<'_>,
-    invoked_as: &'static str,
     skill: String,
     args: Option<String>,
 ) -> Result<(), Error> {
@@ -99,7 +103,7 @@ async fn run_skill_slash_command(
     log_command_received!(
         ctx.channel_id().get(),
         user_name,
-        invoked_as,
+        "/skill",
         skill = %skill,
         args = %args_str
     );
@@ -107,60 +111,18 @@ async fn run_skill_slash_command(
     // Handle built-in commands directly instead of sending to AI
     match skill.as_str() {
         "clear" => {
-            ctx.say("`/clear` 슬래시 명령을 사용해 주세요.").await?;
+            text_reply::say(ctx, "`/clear` 슬래시 명령을 사용해 주세요.").await?;
             return Ok(());
         }
         "stop" => {
             return super::control::run_stop(ctx).await;
         }
-        "pwd" => {
-            let current_path = {
-                let data = ctx.data().shared.core.lock().await;
-                let session = data.sessions.get(&ctx.channel_id());
-                session.and_then(|s| s.current_path.clone())
-            };
-            match current_path {
-                Some(path) => ctx.say(format!("`{}`", path)).await?,
-                None => {
-                    ctx.say("No active session. Set a workspace in agentdesk.yaml.")
-                        .await?
-                }
-            };
-            return Ok(());
-        }
-        "health" => {
-            let text = super::diagnostics::build_health_report(
-                &ctx.data().shared,
-                &ctx.data().provider,
-                ctx.channel_id(),
-            )
-            .await;
-            send_long_message_ctx(ctx, &text).await?;
-            return Ok(());
-        }
-        "status" => {
-            let text = super::diagnostics::build_status_report(
-                &ctx.data().shared,
-                &ctx.data().provider,
-                ctx.channel_id(),
-            )
-            .await;
-            send_long_message_ctx(ctx, &text).await?;
-            return Ok(());
-        }
-        "inflight" => {
-            let text = super::diagnostics::build_inflight_report(
-                &ctx.data().shared,
-                &ctx.data().provider,
-                ctx.channel_id(),
-            )
-            .await;
-            send_long_message_ctx(ctx, &text).await?;
-            return Ok(());
-        }
+        "pwd" => return super::pwd::run_pwd(ctx).await,
+        "health" => return super::diagnostics::run_health(ctx).await,
+        "status" => return super::diagnostics::run_status(ctx).await,
         "help" => {
             // Redirect to help — just tell user to use /help
-            ctx.say("Use `/help` to see all commands.").await?;
+            text_reply::say(ctx, "Use `/help` to see all commands.").await?;
             return Ok(());
         }
         _ => {}
@@ -175,48 +137,30 @@ async fn run_skill_slash_command(
         skills.iter().any(|(name, _)| name == &skill)
     };
 
+    let skill_prompt = match build_provider_skill_prompt(&ctx.data().provider, &skill, args_str) {
+        Ok(prompt) => prompt,
+        Err(message) => {
+            text_reply::say(ctx, message).await?;
+            return Ok(());
+        }
+    };
+
     if !skill_exists {
-        // Treat unregistered skill as a regular user prompt forwarded to the AI provider.
-        let full_text = if args_str.is_empty() {
-            format!("/{skill}")
-        } else {
-            format!("/{skill} {args_str}")
-        };
         let channel_id = ctx.channel_id();
         let serenity_ctx = ctx.serenity_context();
-        ctx.defer().await?;
+        ctx.defer_ephemeral().await?;
         let data = ctx.data();
         let confirm_id = send_command_confirmation_message(
             &data.token,
             channel_id,
             format!(
-                "↪ Forwarding unknown skill `{}` to the AI provider as a regular prompt.",
-                full_text
+                "↪ Asking the AI provider to run unlisted skill `{}`.",
+                slash_input(&skill, args_str)
             ),
         )
         .await?;
         auto_restore_session(&ctx.data().shared, channel_id, serenity_ctx).await;
-        let deps = IntakeDeps {
-            http: &serenity_ctx.http,
-            cache: Some(&serenity_ctx.cache),
-            ctx_for_chained_dispatch: Some(serenity_ctx),
-            shared: &data.shared,
-            token: &data.token,
-        };
-        dispatch_skill_intake(
-            &deps,
-            data.provider.clone(),
-            channel_id,
-            confirm_id,
-            ctx.author().id,
-            ctx.author().name.clone(),
-            full_text,
-            IntakeOrigin::SlashSkill,
-            Vec::new(),
-            None,
-        )
-        .await?;
-        return Ok(());
+        return dispatch_confirmed_skill(ctx, confirm_id, skill_prompt).await;
     }
 
     // Check session exists
@@ -229,38 +173,35 @@ async fn run_skill_slash_command(
     };
 
     if !has_session {
-        ctx.say("No active session. Set a workspace in agentdesk.yaml.")
-            .await?;
+        text_reply::say(ctx, "No active session. Set a workspace in agentdesk.yaml.").await?;
         return Ok(());
     }
 
     // Block if AI is in progress
     if mailbox_has_active_turn(&ctx.data().shared, ctx.channel_id()).await {
-        ctx.say("AI request in progress. Use `/stop` to cancel.")
-            .await?;
+        text_reply::say(ctx, "AI request in progress. Use `/stop` to cancel.").await?;
         return Ok(());
     }
 
-    // Build the prompt that tells the active provider to invoke the skill
-    let skill_prompt = match build_provider_skill_prompt(&ctx.data().provider, &skill, args_str) {
-        Ok(prompt) => prompt,
-        Err(message) => {
-            ctx.say(message).await?;
-            return Ok(());
-        }
-    };
-
     // Send a confirmation message that we can use as the "user message" for reactions
-    ctx.defer().await?;
+    ctx.defer_ephemeral().await?;
     let data = ctx.data();
     let confirm_id = send_command_confirmation_message(
         &data.token,
         ctx.channel_id(),
-        format!("⚡ Running skill: `/{skill}`"),
+        format!("⚡ Skill request: `/{skill}`"),
     )
     .await?;
 
-    // Hand off to the text message handler (it creates its own placeholder)
+    dispatch_confirmed_skill(ctx, confirm_id, skill_prompt).await
+}
+
+async fn dispatch_confirmed_skill(
+    ctx: Context<'_>,
+    confirm_id: serenity::MessageId,
+    prompt: String,
+) -> Result<(), Error> {
+    let data = ctx.data();
     let serenity_ctx = ctx.serenity_context();
     let deps = IntakeDeps {
         http: &serenity_ctx.http,
@@ -269,20 +210,25 @@ async fn run_skill_slash_command(
         shared: &data.shared,
         token: &data.token,
     };
-    dispatch_skill_intake(
+    let disposition = dispatch_skill_intake(
         &deps,
         data.provider.clone(),
         ctx.channel_id(),
         confirm_id,
         ctx.author().id,
         ctx.author().name.clone(),
-        skill_prompt,
-        IntakeOrigin::SlashSkill,
-        Vec::new(),
-        None,
+        prompt,
     )
     .await?;
-
+    if disposition == SourceDisposition::LeaveUnread {
+        text_reply::send(
+            ctx,
+            poise::CreateReply::default()
+                .ephemeral(true)
+                .content("스킬 요청이 실행되지 않았어요. 잠시 후 `/skill`을 다시 실행해 주세요."),
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -295,7 +241,7 @@ pub(in crate::services::discord) async fn cmd_skill(
     skill: String,
     #[description = "Additional arguments for the skill"] args: Option<String>,
 ) -> Result<(), Error> {
-    run_skill_slash_command(ctx, "/skill", skill, args).await
+    run_skill_slash_command(ctx, skill, args).await
 }
 
 #[cfg(all(test, unix))]

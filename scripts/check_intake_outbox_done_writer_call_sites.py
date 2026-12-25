@@ -1,26 +1,6 @@
 #!/usr/bin/env python3
 """Per-file exact-count allowlist for intake-outbox `done` writers (#5071 T2).
 
-WHY THIS EXISTS, AND WHY IT LANDS BEFORE T2. #5071 T2 moves the `done`
-transition from the intake worker to the terminal-receipt owner. Before that
-move, the current writer call location must be reviewable: a behaviour change
-with no gate underneath it protects nothing. This script changes no production
-behaviour; it records the production call sites that exist before the move.
-
-WHAT IS PINNED. The scope is deliberately the legacy
-`crate::db::intake_outbox::mark_done` writer, the delivery-proof
-`crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof`
-writer.
-EPIC #5071 says the worker's `Ok` stamp becomes `dispatched` and that only the
-terminal-receipt holder drives `done`; it does not move `claimed`, `accepted`,
-or `spawned`. Pinning those other lifecycle transitions here would block T2-
-unrelated work. `EXPECTED_CALL_SITES` names the writer symbol and the owning
-function's file, never a line number. The proof writer expects zero sites until
-its exact future owner exists, then exactly one there. Every regular `.rs` file
-under `src/` is scanned: within the bounds below, a protected direct import or
-call added, deleted, moved within the scanned `src/` tree, aliased, or found in
-an unlisted file fails closed.
-
 WHAT THIS GATE DOES NOT GUARANTEE. This is a lexical scan, not Rust parsing or
 name resolution. It sees a bare `mark_done(...)` only in a file that directly
 imports it from `crate::db::intake_outbox`, plus the literal fully-qualified
@@ -73,10 +53,8 @@ except ModuleNotFoundError:  # imported from a repo-root unittest
     from scripts.rust_lex import StripState, strip_line
 
 SCAN_ROOT = Path("src")
-PROOF_OWNER = "src/services/discord/runtime_bootstrap/intake_delivery_reconciler.rs"
 SYMBOL_MODULES = {
     "mark_done": "intake_outbox",
-    "mark_done_from_delivery_proof": "intake_outbox_delivery_proof",
 }
 
 
@@ -124,9 +102,8 @@ def strip_source(text: str) -> str:
     return "".join(result)
 
 
-def production_text(path: Path) -> str:
+def production_text(text: str) -> str:
     """Return stripped source with exclusively-test cfg items blanked."""
-    text = path.read_text(encoding="utf-8")
     code = strip_source(text)
     chars = list(code)
     for match in list(find_test_only_cfg_attributes(code, text)):
@@ -161,13 +138,14 @@ def production_call_sites(
         root, SCAN_ROOT, is_test_file, pinned_paths=pinned_test_only_files
     )
     scanned = 0
-    skipped = 0
     for path in all_files:
         if path in whole_file_skips:
-            skipped += 1
             continue
         scanned += 1
-        code = production_text(path)
+        text = path.read_text(encoding="utf-8")
+        if not any(symbol in text for symbol in SYMBOL_MODULES):
+            continue
+        code = production_text(text)
         rel = path.relative_to(root).as_posix()
         for symbol, module in SYMBOL_MODULES.items():
             call = re.compile(rf"(?<![.\w])\b{symbol}\s*\(")
@@ -197,16 +175,12 @@ def production_call_sites(
             )
             if hits:
                 found[symbol][rel] += hits
-    return found, violations, scanned, skipped
+    return found, violations, scanned, len(whole_file_skips)
 
 
-def expected_call_sites(root: Path) -> dict[str, dict[str, int]]:
-    """Activate the proof-writer pin only when its exact future module exists."""
+def expected_call_sites() -> dict[str, dict[str, int]]:
     return {
         "mark_done": {"src/services/cluster/intake_worker.rs": 1},
-        "mark_done_from_delivery_proof": (
-            {PROOF_OWNER: 1} if (root / PROOF_OWNER).is_file() else {}
-        ),
     }
 
 
@@ -236,7 +210,7 @@ def check(
     *,
     pinned_test_only_files: Iterable[str] = PINNED_TEST_ONLY_MODULE_FILES,
 ) -> tuple[bool, str]:
-    expected = expected if expected is not None else expected_call_sites(root)
+    expected = expected if expected is not None else expected_call_sites()
     try:
         found, import_problems, scanned, skipped = production_call_sites(
             root, expected, pinned_test_only_files=pinned_test_only_files

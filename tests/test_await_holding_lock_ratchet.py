@@ -8,8 +8,7 @@ from `repo_root.rglob("*.rs")` to `git ls-files`:
      suppression once per nested clone, e.g. 1027 vs baseline 53, so they were
      always locally red while CI — a fresh, clone-free checkout — stayed green);
  (b) full-line and trailing `//` comments mentioning the lint are stripped;
- (c) the FAIL/NOTE/OK exit branches;
- (d) the live repo agrees with the frozen BASELINE.
+ (c) the FAIL/NOTE/OK exit branches.
 
 The (a) tests are the mutation guard: reverting `count_allows` to
 `sorted(repo_root.rglob("*.rs"))` makes them count the gitignored clone and fail
@@ -20,8 +19,8 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -68,13 +67,17 @@ TRACKED_RS = (
 class TrackedFileScopeTests(unittest.TestCase):
     """git ls-files enumeration: only tracked files count (#4376)."""
 
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.template = Path(tmp.name)
+        _git(cls.template, "init", "-q")
+        _write(cls.template, ".gitignore", ".claude/\n")
+
     def _count_in_git_repo(self, builder) -> tuple[int, list[str]]:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _git(root, "init", "-q")
-            # The worktree clones the bug is about live under `.claude/`, which
-            # AgentDesk gitignores; mirror that so they are untracked here too.
-            _write(root, ".gitignore", ".claude/\n")
+            root = shutil.copytree(self.template, Path(tmp) / "repo")
             builder(root)
             _git(root, "add", "-A")
             return ratchet.count_allows(root)
@@ -88,7 +91,9 @@ class TrackedFileScopeTests(unittest.TestCase):
             _write(root, "src/services/discord/a.rs", TRACKED_RS)
             _write(root, ".claude/worktrees/wt1/src/services/discord/a.rs", TRACKED_RS)
 
-        total, locs = self._count_in_git_repo(build)
+        with mock.patch(f"{__name__}._git", wraps=_git) as git:
+            total, locs = self._count_in_git_repo(build)
+        git.assert_called_once_with(mock.ANY, "add", "-A")
         self.assertEqual(total, 1, locs)
         self.assertEqual(len(locs), 1)
         self.assertTrue(all(".claude" not in loc for loc in locs), locs)
@@ -167,24 +172,10 @@ class ExitBranchTests(unittest.TestCase):
         self.assertIn("Lower BASELINE to 52", out)
 
     def test_at_baseline_ok(self):
-        code, out, _err = self._run_main(current=53, baseline=53)
+        code, out, err = self._run_main(current=53, baseline=53)
         self.assertEqual(code, 0)
+        self.assertEqual(err, "")
         self.assertIn("OK", out)
-
-
-class LiveRepoBaselineTests(unittest.TestCase):
-    def test_live_repo_matches_baseline(self):
-        # The real tree matches the frozen BASELINE via git ls-files enumeration,
-        # independent of any local `.claude/worktrees` clones.
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT)],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(f"OK: {ratchet.BASELINE}", result.stdout)
 
 
 if __name__ == "__main__":

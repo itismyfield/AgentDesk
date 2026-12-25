@@ -1,4 +1,58 @@
+<!-- doc-path-refs: removed src/server/routes/escalation.rs src/services/dispatches/discord_delivery/transport.rs src/services/discord/outbound/decision.rs -->
+<!-- doc-path-refs: removed src/services/discord/outbound/delivery_record.rs src/services/discord/outbound/o_delivery_evidence.rs -->
+<!-- doc-path-refs: removed src/services/discord/tmux_placeholder_suppression/unicode_units_tests.rs src/services/discord/tmux_watcher/completion_gate_tests.rs src/services/discord/tmux_watcher/session_bound_ack_tests.rs src/services/discord/tmux_watcher/tests.rs src/services/discord/tmux_watcher/turn_identity_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/delivery_lease_key.rs src/services/discord/formatting/footer_retirement_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/formatting/replace_long_message.rs src/services/discord/gateway/headless.rs src/services/discord/gateway/headless_exact.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/inflight/model.rs src/services/discord/live_bridge/guard_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/outbound/result.rs src/services/discord/outbound/turn_output_controller.rs -->
+<!-- doc-path-refs: removed src/services/discord/outbound/turn_output_controller/raw_request_tests.rs src/services/discord/outbound/turn_output_controller/transport.rs -->
+<!-- doc-path-refs: removed src/services/discord/placeholder_live_events/common.rs src/services/discord/placeholder_live_events/status_panel.rs -->
+<!-- doc-path-refs: removed src/services/discord/placeholder_live_events/tests.rs src/services/discord/placeholder_live_events/tool_activity.rs -->
+<!-- doc-path-refs: removed src/services/discord/relay_coord.rs src/services/discord/relay_health/frontier.rs src/services/discord/replay_policy.rs -->
+<!-- doc-path-refs: removed src/services/discord/session_relay_sink.rs src/services/discord/session_relay_sink/delivery_orchestration_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/session_relay_sink/journal.rs src/services/discord/session_relay_sink/short_controller.rs -->
+<!-- doc-path-refs: removed src/services/discord/session_relay_sink/task_notification_context.rs src/services/discord/session_relay_sink/tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/single_message_panel.rs src/services/discord/single_message_panel_tests.rs src/services/discord/turn_bridge/before_start_stop.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/bridge_entry_persist.rs src/services/discord/turn_bridge/completion_postlude/contracts.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/completion_postlude/legacy_summary.rs src/services/discord/turn_bridge/completion_postlude/legacy_summary_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/current_message_anchor.rs src/services/discord/turn_bridge/entry_abort_mailbox_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/finalize_epilogue.rs src/services/discord/turn_bridge/mod.rs src/services/discord/turn_bridge/panel_lifecycle.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/post_loop_finalize.rs src/services/discord/turn_bridge/recovery_text.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/response_delivery.rs src/services/discord/turn_bridge/retry_state.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/single_message_footer.rs src/services/discord/turn_bridge/status_panel.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/status_panel/provider_failure.rs src/services/discord/turn_bridge/status_panel_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop/content_arms/types.rs src/services/discord/turn_bridge/stream_loop/exit_reconcile.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop/rewind_owner_tests.rs src/services/discord/turn_bridge/stream_loop/tool_arms/authority.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop/tool_arms/authority_tests.rs src/services/discord/turn_bridge/stream_loop/tool_arms/types.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop/types.rs src/services/discord/turn_bridge/stream_tick.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/footer_retirement_raw_history_tests.rs src/services/discord/turn_bridge/stream_tick/guarded_persist.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/guarded_persist_tests.rs src/services/discord/turn_bridge/stream_tick/o_adoption_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/o_panel.rs src/services/discord/turn_bridge/stream_tick/output.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/rollover_guard.rs src/services/discord/turn_bridge/stream_tick/runtime.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_controller_cutover.rs src/services/discord/turn_bridge/terminal_delivery.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery.rs src/services/discord/turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/contracts.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/recovery_retry_guard_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/turn_mode_anchor_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/empty_response_recovery/handler.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/prompt_too_long_guidance.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/recovery_retry.rs src/services/discord/turn_bridge/terminal_receipt_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/two_message_panel.rs src/services/discord/turn_bridge/watcher_orphan_cleanup.rs src/services/discord/turn_context.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_end_summary.rs src/services/discord/turn_end_summary_tests.rs -->
 # 메신저 중립 선행 P0~P2 설계 (#8192)
+<!-- doc-path-refs: removed src/services/discord/abandon_request_store.rs src/services/discord/health/recovery/leak_recovery_ledger.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/save_store/identity_gate/runtime_stamp/claude_terminal_tests/o_stream_regression_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/placeholder_sweeper/tick.rs src/services/discord/recovery_engine/completion_delivery.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_admitted_restart.rs src/services/discord/recovery_engine/herdr_before_start_restart.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_before_start_restart_tests.rs src/services/discord/recovery_engine/herdr_row_end.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/idle_captured_response.rs src/services/discord/recovery_engine/manual_rebind/live_bridge_guard.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/kickoff_identity.rs src/services/discord/recovery_engine/restore_inflight/replay_hold.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/routing_orphan.rs src/services/discord/recovery_engine/status_panel_completion_producer.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/terminal_text_idempotency.rs src/services/discord/recovery_paths/controller_cutover.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_paths/restart.rs src/services/discord/startup_reclaim.rs -->
 
 기준: **d40c06eb47a358373a740b8596144640a3b8ba63**, 2026-11-16 WSL의 정적 설계다. 2026-11-17 코디네이터 결정으로 P0-C를 C1/C2로 분할하고 cancel-handoff custody를 Discord 혼합 wrapper에 남긴다. P0-A/B 구현 뒤 main `2f32ed6e23`을 합친 C1 시작점은 `a067a4d7b2`다. 최초 정적 집계는 원래 기준 SHA의 측정이며 새 head의 실행 증거로 재사용하지 않는다.
 
@@ -22,12 +76,12 @@
 | 봇별 상태 생성 | `src/services/discord/runtime_bootstrap/shared_data.rs:88`, 시험 생성 `src/services/discord/shared_data.rs:340` | 생성 횟수·provider/token namespace·주입 Arc의 동일성 유지 |
 | 원자 세션 상태 | `src/services/discord/runtime_bootstrap/shared_data.rs:95-97` | sessions를 한 Mutex로 잠그는 단위 유지 |
 | transition lease | `src/services/discord/session_transition.rs:136`, `src/services/discord/session_transition.rs:157` | Drop 뒤 기존 owner wake를 동일 시점에 실행; map 이전과 wake 구현 이전을 구별 |
-| finalizer | `src/services/discord/turn_finalizer.rs:350`, `src/services/discord/turn_finalizer.rs:618` | 한 actor·기존 Weak 순환 방지·토큰 해제 뒤 완료 발행을 보존 |
+| finalizer | `src/services/discord/turn_finalizer.rs:350`, `src/services/discord/turn_finalizer.rs` | 한 actor·기존 Weak 순환 방지·토큰 해제 뒤 완료 발행을 보존 |
 | 완료 버스 | `src/services/discord/turn_completion_events.rs:13`, `src/services/discord/turn_completion_events.rs:82` | capacity 64·phase·lag 후 reconcile 동작 유지 |
 | HTTP fallback | `src/services/discord/shared_state.rs:67` | ready ctx 우선, token REST fallback, 둘 다 없으면 hard failure 유지 |
 | answer flush | `src/services/discord/shared_data.rs:56`, `src/services/discord/gateway/outbound_messages.rs` | RAII 해제와 queued notice bounded wait의 위치 유지 |
 | 실제 nonce | `src/services/discord/outbound/transport.rs:22` | nonce 문자열·enforce_nonce 플래그를 요청까지 보존 |
-| 관측 scope | `src/services/discord/outbound/raw_output.rs:26`, `src/services/discord/outbound/transport.rs:292` | task-local census를 현재 future·tx/savepoint에서 실행; spawn/선관측 금지 |
+| 관측 scope | `src/services/discord/outbound/raw_output.rs`, `src/services/discord/outbound/transport.rs:292` | task-local census를 현재 future·tx/savepoint에서 실행; spawn/선관측 금지 |
 | replay 재시도 권한 | `src/services/discord/replay_policy.rs:138` | sealed permit을 DTO 생성자로 대체하지 않으며 exact retry의 Refused/Started 유지 |
 | review cap | `scripts/pr_cap_prod.py:14` | FILES=30, NET=1500; +1200 예상 초과 시 사전 재분할; no-renames 계수 |
 
@@ -78,7 +132,7 @@
 | `turn_view_reconciler` (1137) | `turn_view_reconciler::TurnViewReconciler` | 40/40 | M 유지. reaction/view reconciliation 실행 객체; engine 완료 bus와 구별. |
 | `readopted_mailbox_ledger` (1138) | `readopted_mailbox_ledger::ReadoptedMailboxLedger` | 0/1 | E 저장/M 접근 경계로 잔류. 값 필드는 ProviderKind/u64/String/bool뿐이고 엔진 원장이다. 단 from_state(26행)는 D 범위 InflightTurnState를 읽고 SharedData helper가 private entries를 갱신하므로 이번 P0의 pure state 폐쇄에서 보류; 봇 전용이라고 분류하지 않음. |
 
-분류의 추가 좌표: `src/services/discord/shared_state.rs:31`(ui), `src/services/discord/shared_state.rs:53`(http), `src/services/discord/shared_state.rs:63`(policy), `src/services/discord/shared_state.rs:415`(override UI 혼합), `src/services/discord/shared_state.rs:445`(dispatch), `src/services/discord/shared_state.rs:627`(restart), `src/services/discord/session_runtime.rs:34`(session 값), `src/services/discord/tmux_watcher_registry.rs:209`(registry 저장), `src/services/discord/relay_coord.rs:18`(lease 포함), `src/services/discord/inflight.rs:951`(signal), `src/services/discord/readopted_mailbox_ledger.rs:87`(ledger). 대표 실제 소비자는 session_runtime/turn_bridge, bot event router/catch_up, bootstrap/shared_data이며 전수 검색 원문은 레인 logs에 보관한다.
+분류의 추가 좌표: `src/services/discord/shared_state.rs:31`(ui), `src/services/discord/shared_state.rs:53`(http), `src/services/discord/shared_state.rs:63`(policy), `src/services/discord/shared_state.rs:415`(override UI 혼합), `src/services/discord/shared_state.rs:445`(dispatch), `src/services/discord/shared_state.rs:627`(restart), `src/services/discord/session_runtime.rs:34`(session 값), [T3 이전 tmux watcher registry](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher_registry.rs#L209)(registry 저장), `src/services/discord/relay_coord.rs:18`(lease 포함), `src/services/discord/inflight.rs:951`(signal), [T3 이전 readopted mailbox ledger](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/readopted_mailbox_ledger.rs#L87)(ledger). 대표 실제 소비자는 session_runtime/turn_bridge, bot event router/catch_up, bootstrap/shared_data이며 전수 검색 원문은 레인 logs에 보관한다.
 
 ### 1.2 기존 송신 port와 구현
 
@@ -91,13 +145,13 @@
 | post_message_with_nonce | 107 | 미지원이면 nonce/enforce를 버리고 plain post |
 | post_message_with_reference_and_nonce | 118 | nonce 미지원이어도 reference 경로 유지 |
 | edit_message | 136 | 미지원 Err; 편집 ID 반환 |
-| resolve_dm_channel | 150 | 미지원 Err; DM channel ID 반환 |
+| DM 채널 조회 (#8813에서 삭제) | 150 | 당시 미지원 Err; DM channel ID 반환 |
 
 `OutboundDelivery::deliver`는 같은 파일 159행의 **별도 caller-facing delivery trait**다. 이번 “두 trait”은 이것과 DiscordOutboundClient가 아니라 DiscordOutboundClient와 TurnGateway를 뜻한다. dedup reservation·intent delivery 소유를 삭제하지 않는다.
 
 | prod 구현 5개 | impl 좌표 | override | 기본값을 통해 남는 의미 |
 |---|---|---|---|
-| SerenityTurnOutboundClient | `src/services/discord/gateway.rs:324` | post, reference, nonce, reference+nonce, edit | DM Err |
+| SerenityTurnOutboundClient | `src/services/discord/gateway.rs` | post, reference, nonce, reference+nonce, edit | DM Err |
 | HttpOutboundClient | `src/services/discord/outbound/transport.rs:286` | post, edit, DM | reference/nonce 무시하는 기존 fallback |
 | SerenityManualOutboundClient | `src/services/discord/outbound/manual_delivery.rs:185` | post, nonce, DM | edit Err; reference default는 post/nonce 보존 조합에 주의 |
 | SerenityReferenceOutboundClient | `src/services/discord/outbound/serenity_reference.rs:92` | post, reference, reference+nonce | nonce 단독은 default plain post; edit/DM Err |
@@ -129,7 +183,7 @@ P0-C2는 기존 mixed coord map의 단일 entry 생성 경로와 바깥 Arc를 D
 
 ### 층 래칫
 
-현재 층은 `scripts/audit_maintainability/layers.toml:392`의 vocabulary 0 < foundation 1 < adapter 2 < application 3 < discord 4 < assembly 5다. 구체 규칙은 domain::outbound=0(44행), message_split=1(34행), services::discord=4(116행), turn_lifecycle=3(265행), tui_o=4 및 자식 override들이다.
+현재 층은 `scripts/audit_maintainability/layers.toml`의 vocabulary 0 < foundation 1 < adapter 2 < application 3 < discord 4 < assembly 5다. 구체 규칙은 domain::outbound=0(44행), message_split=1(34행), services::discord=4(116행), turn_lifecycle=3(265행), tui_o=4 및 자식 override들이다.
 
 새 `services::engine_runtime`은 application, legacy_state는 adapter로 **실제 타입 의존에 맞게** 등록한다. 단순 역의존 숨김을 위한 application→discord 재분류나 baseline 상향은 하지 않는다. 새 app struct의 필드/제네릭/alias/impl bound 전체가 아래 층에서 닫혀야 한다. 이전한 값 선언은 옛 Discord 경로로 재수출하되 canonical target이 새 아래 모듈이어야 한다. 아래 모듈의 `use super::*`가 Discord root를 끌어오는 이동은 불허한다.
 
@@ -166,7 +220,7 @@ P0-C2는 기존 mixed coord map의 단일 entry 생성 경로와 바깥 Arc를 D
 
 새 정본은 `domain::outbound::port::MessengerOutbound: Send + Sync`다. object-safe를 위해 모든 async 메서드는 `Pin<Box<dyn Future<Output=...> + Send + 'a>>`를 반환한다. 현재 DiscordOutboundClient의 async_fn_in_trait를 이름만 바꿔 dyn으로 쓰지 않는다. self와 빌린 body/opts의 수명을 같은 `'a`로 묶는다. 기존 generic delivery는 `T: MessengerOutbound + ?Sized`를 받아 불필요한 Arc/box task를 만들지 않는다.
 
-기본 메시지 주소는 ConversationId/MessageRef, SendOpts는 reply_to, idempotency_key, enforce_idempotency, notice 정책을 명시한다. UserRef는 신규 messenger_types 안의 opaque raw 문자열 값으로 정의하고 open_dm에서만 사용한다. 기존 OutboundUserId snowflake wire는 교체하지 않는다. 원래 transport 6개 중복 post variant는 send_message 옵션으로 모으되 **실제 client별 default fallback**을 그대로 dispatch하는 compatibility shim을 먼저 사용한다. 지원하지 않는 nonce가 갑자기 강제되거나 reference가 사라지면 운영 동작 변경이다. send/edit 반환은 MessageRef/Receipt로 모으고 edit의 old `Result<()>` wrapper만 기존처럼 ID를 버린다.
+기본 메시지 주소는 ConversationId/MessageRef, SendOpts는 reply_to, idempotency_key, enforce_idempotency, notice 정책을 명시한다. 초안의 UserRef, open_dm과 기존 사용자 ID 전송은 #8813 이후 이관 대상에서 제외한다. 원래 transport 6개 중복 post variant는 send_message 옵션으로 모으되 **실제 client별 default fallback**을 그대로 dispatch하는 compatibility shim을 먼저 사용한다. 지원하지 않는 nonce가 갑자기 강제되거나 reference가 사라지면 운영 동작 변경이다. send/edit 반환은 MessageRef/Receipt로 모으고 edit의 old `Result<()>` wrapper만 기존처럼 ID를 버린다.
 
 | 기존 trait·메서드(좌표) | 새 정본/보존 경로 | 빠지는 것·의미 조건 |
 |---|---|---|
@@ -175,7 +229,7 @@ P0-C2는 기존 mixed coord map의 단일 entry 생성 경로와 바깥 Arc를 D
 | post_message_with_nonce (107) | send_message(..., idempotency_key, enforce_idempotency) | nonce 문자열과 enforce bool을 별도 보존; legacy 무시 default를 caps로 갑자기 거절하지 않음 |
 | post_message_with_reference_and_nonce (118) | send_message(..., reply_to + idempotency) | nonce 미지원 client에서도 reference를 잃지 않는 dispatch 분기 |
 | edit_message (136) | edit_message(conv, message, body) → MessageRef | target/returned ID 및 typed length/transient error 유지 |
-| resolve_dm_channel (150) | open_dm(user_ref) → ConversationId | 미지원 Err/실제 DM 생성 동작 보존 |
+| DM 채널 조회 (150) | 초안의 open_dm(user_ref) → ConversationId | #8813에서 삭제되어 이관 대상에서 제외 |
 | TurnGateway::output_pool (`src/services/discord/gateway.rs:61`) | 기존 TurnContext의 관측 accessor | 송신 caps가 아님. pool handle/None 유지 |
 | has_raw_output_boundaries (64) | TurnContext의 관측 accessor | task-local scope 존재 여부를 static caps로 캐시하지 않음 |
 | output_provider (68) | TurnContext 관측 accessor | bot_owner_provider default 위임 보존 |
@@ -240,7 +294,7 @@ splitter는 기존 fence/semantic boundary 순서를 유지한 채 limit/units �
 | `src/services/discord/inflight/model.rs` | 588 |
 | `src/services/discord/mod.rs` | 437 |
 | `src/services/discord/outbound/decision.rs` | 14, 24, 26, 42, 43, 44, 157 |
-| `src/services/discord/outbound/delivery.rs` | 14, 700, 707, 709, 713, 726, 1217 |
+| `src/services/discord/outbound/delivery.rs` | #10158 이후 단일 메시지 정책·`truncate_with_marker` 및 단위 수 경계 시험 |
 | `src/services/discord/outbound/delivery_record.rs` | 665 |
 | `src/services/discord/outbound/manual_delivery.rs` | 365, 452 |
 | `src/services/discord/outbound/manual_delivery/discord_units_tests.rs` | 7, 103, 120, 164 |
@@ -254,12 +308,12 @@ splitter는 기존 fence/semantic boundary 순서를 유지한 채 limit/units �
 | `src/services/discord/single_message_panel_tests.rs` | 1, 40, 349, 394, 433, 508, 514, 521, 523, 538, 556, 573, 579, 593, 598, 599, 698, 710, 711, 713, 714, 2206 |
 | `src/services/discord/standby_relay.rs` (삭제됨) | 1462, 1470, 1738, 1742, 1744, 1748 |
 | `src/services/discord/task_notification_delivery/tests.rs` | 2245, 2354, 3249 |
-| `src/services/discord/tmux_placeholder_suppression/mod.rs` | 8, 70, 74, 76, 77, 78, 84, 85, 86, 92, 93, 1312, 1332, 1333 |
-| `src/services/discord/tmux_placeholder_suppression/ops.rs` | 415 |
+| [T3 이전 mod](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_placeholder_suppression/mod.rs) | 8, 70, 74, 76, 77, 78, 84, 85, 86, 92, 93, 1312, 1332, 1333 |
+| [T3 이전 ops](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_placeholder_suppression/ops.rs) | 415 |
 | `src/services/discord/tmux_placeholder_suppression/unicode_units_tests.rs` | 5, 10, 15, 24, 39, 48 |
 | `src/services/discord/tmux_watcher/completion_gate_tests.rs` | 1101 |
 | `src/services/discord/tmux_watcher/session_bound_ack_tests.rs` | 713, 728 |
-| `src/services/discord/tmux_watcher/single_message_footer.rs` | 399, 450 |
+| [T3 이전 single message footer](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/single_message_footer.rs) | 399, 450 |
 | `src/services/discord/tmux_watcher/tests.rs` | 2634, 2636, 3987, 3988, 4205, 5215, 5226, 5230, 5231 |
 | `src/services/discord/tui_task_card.rs` | 23, 38, 472, 476, 480, 482, 487, 780, 784, 935, 1055 |
 | `src/services/discord/turn_bridge/response_delivery.rs` | 135, 201, 202, 213, 223 |
@@ -310,7 +364,7 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 |---|---|---|---|---|---|
 | P0-A runtime 기본 | services/mod.rs, ER, src/services/discord/health/state/legacy_state.rs, src/services/discord/mod.rs, src/services/discord/runtime_bootstrap/shared_data.rs, src/services/discord/shared_state.rs, L | 8 / +150~250 | P1-A 권장(독립 생성 가능) | 없음; 새 runtime+값 추출 | 단일 allocation/Deref, 두 constructor 동시 전환. 새 identity/Arc-ptr·pool None/Some·provider/cache 보존 시험 |
 | P0-B core/mailbox | ER, src/services/discord/health/state/legacy_state.rs, src/services/discord/health/state/session.rs, src/services/discord/mod.rs, src/services/discord/session_runtime.rs, src/services/discord/session_runtime/worktree.rs, src/services/discord/runtime_bootstrap/shared_data.rs, L | 9 / +100~180 | P0-A | 없음; 값 추출 | CoreState/DiscordSession/WorktreeInfo 값만 이전, mutex 동일. session restore/clear, mailbox registry 초기화, pending uploads 보존 |
-| P0-C1 lease/registry 순수 저장 | ER, src/services/discord/health/state/legacy_state.rs, src/services/discord/health/relay_state.rs와 그 lease/registry 하위 모듈, src/services/discord/tmux_watcher_registry.rs 및 fences/owner_observation/session_binding, src/services/discord/relay_health/frontier.rs, src/services/discord/delivery_lease_cell.rs와 test-only exact_lease 지원, src/services/discord/delivery_lease_key.rs, src/services/discord/mod.rs, src/services/discord/runtime_bootstrap/shared_data.rs, L | ≤23 / +160~240 | P0-B | 없음; 전체 모듈 #[path] 금지 | 단일 순수 registry 객체와 같은 mutex/lease/fence. private 공개 없이 순수 impl을 이전하고 claim/remove/CAS 임계 구역 결합 유지. registry identity·delivery fence·lease 경합/rotation 시험 |
+| P0-C1 lease/registry 순수 저장 | ER, src/services/discord/health/state/legacy_state.rs, src/services/discord/health/relay_state.rs와 그 lease/registry 하위 모듈, [T3 이전 tmux watcher registry](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher_registry.rs) 및 fences/owner_observation/session_binding, src/services/discord/relay_health/frontier.rs, src/services/discord/delivery_lease_cell.rs와 test-only exact_lease 지원, src/services/discord/delivery_lease_key.rs, src/services/discord/mod.rs, src/services/discord/runtime_bootstrap/shared_data.rs, L | ≤23 / +160~240 | P0-B | 없음; 전체 모듈 #[path] 금지 | 단일 순수 registry 객체와 같은 mutex/lease/fence. private 공개 없이 순수 impl을 이전하고 claim/remove/CAS 임계 구역 결합 유지. registry identity·delivery fence·lease 경합/rotation 시험 |
 | P0-C2 relay/mixed wrapper | ER, src/services/discord/health/state/legacy_state.rs, src/services/discord/health/relay_state.rs 및 순수 relay 하위 모듈, src/services/discord/relay_coord.rs, src/services/discord/relay_health/frontier.rs, src/services/discord/tmux_watcher_registry.rs의 coord 연결, src/services/discord/mod.rs, src/services/discord/runtime_bootstrap/shared_data.rs, L | ≤10 / +70~130 | P0-C1 리뷰 | 없음 | 순수 slot/offset 상태와 Discord custody wrapper의 경계 완성. 같은 Store/source/decoder/collector/lease/atomic Arc 및 기존 생성·잠금 순서. EOF terminal ACK 인계·새 Store 주입 RED |
 | P0-D 혼합 cluster 분리 | ER, src/services/engine_runtime/execution_state.rs, src/services/discord/health/state/legacy_state.rs, src/services/discord/shared_state.rs, src/services/discord/mod.rs, src/services/discord/runtime_bootstrap/shared_data.rs, src/services/discord/queue_io/backstop.rs, L | ≤9 / +80~160 | P0-A | 없음; 값 추출 | override UI/restart CLI는 wrapper에, engine maps 동일 Arc. model picker isolation·reset pending·restart counter/shutdown slot·backstop wake 불변 시험 |
 | P0-E bus와 engine borrow | src/services/engine_runtime/events.rs, ER, src/services/discord/inflight.rs(값 enum만), src/services/discord/turn_completion_events.rs, src/services/discord/mod.rs, src/services/discord/runtime_bootstrap/shared_data.rs, src/services/discord/session_transition.rs(map lookup만), src/services/discord/relay_health/frontier.rs(순수 관측만), L | ≤12 / +50~120 | P0-B/C1/C2/D | 없음 | sender/capacity·동일 signal·다음 wake 순서 유지. session_transition 4개 기존 시험, completion phase/lag·mailbox snapshot/cache 시험; wake 구현은 이동하지 않음 |
@@ -318,7 +372,7 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 | P1-B port 경계 적용 | domain/outbound/ids.rs(시험만), src/services/discord/id_bridge.rs, src/services/discord/outbound/message.rs, src/services/discord/outbound/result.rs, src/services/discord/outbound/serenity_reference.rs | ≤5 / +60~100 | P1-A | 없음 | 기존 SDK 타입/import 0변경. requested/returned receipt·serde string/integer fixture·u64 binding guard 시험 |
 | P2-A object-safe bridge | domain/outbound/port.rs, domain/outbound.rs, domain/outbound/messenger_types.rs, src/services/discord/outbound/mod.rs, src/services/discord/outbound/transport.rs, src/services/discord/discord_io.rs, src/services/discord/gateway.rs, src/services/discord/gateway/turn_context.rs, L | ≤11 / +200~350 | P1-B, P0-A | 없음 | 새 trait 실제 caller 사용, 옛 trait compatibility wrapper 유지. dyn compile contract·default fallback·error class·同task census 시험 |
 | P2-B 5 구현 전환 | §1.2의 5 prod impl, src/services/discord/formatting/replace_long_message.rs, src/services/discord/gateway/outbound_messages.rs, src/services/discord/outbound/delivery.rs, src/services/discord/discord_io.rs, services/dispatches/discord_delivery/transport.rs, services/issue_announcements.rs, src/services/discord/outbound/mod.rs | ≤12 / +150~250 | P2-A | 없음 | legacy wrapper와 새 객체를 같은 helper에 위임. reference+nonce 4조합·default 능력 차이·DM/typed edit·dedup reservation 시험 |
-| P2-C bridge 송신 caller 1 | §5.1 C-set | ≤27 / +100~200 | P2-B | 없음 | generic send/replace bound만 축소; retry/dispatch는 TurnContext 유지. turn_output_controller/fresh_send·deferred authority·bridge retry/receipt 시험 |
+| P2-C bridge 송신 caller 1 | §5.1 C-set | ≤27 / +100~200 | P2-B | 없음 | generic send/replace bound만 축소; retry/dispatch는 TurnContext 유지. turn_output_controller·deferred authority·bridge retry/receipt 시험 |
 | P2-D bridge 송신 caller 2 | §5.1 D-set | ≤21 / +80~150 | P2-C | 없음 | terminal/stream caller 연결, nonce/chunk key·completion latch 유지. terminal_delivery·before_start_stop·stream_tick·foreign_terminal_handoff 시험 |
 | P2-E watcher/relay | §5.1 E-set 및 HTTP C1 E군 | ≤20 / +100~180 | P2-C, P0-C2 | 없음 | 소유 Arc와 borrow 수명 구분, detached spawn 추가 0. relay/sink cfg(test) shim 양쪽·long chunks rollback·watcher fence 시험 |
 | P2-F recovery C1 | §5.1 F-set 및 HTTP C1 F군 | ≤22 / +100~180 | P2-B, P0-E | 없음 | state/row removal·exact permit 동작 그대로. recovery outcome/probe/held-debt·idempotent terminal·restore old-wire 시험; #7651와 파일 소유 선결 |
@@ -338,17 +392,15 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/gateway/headless.rs`
 - `src/services/discord/gateway/headless_exact.rs`
 
-**C-set (31파일, 시험 포함)**
+**C-set (29파일, 시험 포함)**
 
 - `src/services/discord/outbound/confirmation.rs`
 - `src/services/discord/outbound/confirmation/terminal_notice_tests.rs`
 - `src/services/discord/outbound/turn_output_controller.rs`
-- `src/services/discord/outbound/turn_output_controller/fresh_send.rs`
-- `src/services/discord/outbound/turn_output_controller/fresh_send_tests.rs`
 - `src/services/discord/outbound/turn_output_controller/raw_request_tests.rs`
 - `src/services/discord/outbound/turn_output_controller/transport.rs`
 - `src/services/discord/turn_bridge/bridge_entry_persist.rs`
-- `src/services/discord/turn_bridge/context.rs`
+- `src/services/discord/turn_context.rs`
 - `src/services/discord/turn_bridge/current_message_anchor.rs`
 - `src/services/discord/turn_bridge/entry_abort_mailbox_tests.rs`
 - `src/services/discord/turn_bridge/finalize_epilogue.rs`
@@ -356,7 +408,7 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/turn_bridge/panel_lifecycle.rs`
 - `src/services/discord/turn_bridge/post_loop_finalize.rs`
 - `src/services/discord/turn_bridge/recovery_text.rs`
-- `src/services/discord/turn_bridge/resume_pin_tests.rs`
+- [T3 이전 resume pin tests](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_bridge/resume_pin_tests.rs)
 - `src/services/discord/turn_bridge/retry_state.rs`
 - `src/services/discord/turn_bridge/single_message_footer.rs`
 - `src/services/discord/turn_bridge/status_panel.rs`
@@ -411,13 +463,13 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/session_relay_sink/task_notification_context.rs`
 - `src/services/discord/session_relay_sink/tests.rs`
 - `src/services/discord/standby_relay.rs` (삭제됨)
-- `src/services/discord/tmux_overload_retry.rs`
-- `src/services/discord/tmux_watcher/terminal_long_chunks.rs`
-- `src/services/discord/tmux_watcher/terminal_send.rs`
+- `src/services/discord/tmux_overload_retry.rs` (삭제됨)
+- [T3 이전 terminal long chunks](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_long_chunks.rs)
+- [T3 이전 terminal send](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_send.rs)
 - `src/services/discord/tmux_watcher/tests.rs`
 - `src/services/discord/tmux_watcher/turn_identity_tests.rs`
-- `src/services/discord/tui_prompt_relay/bridge_gateway.rs`
-- `src/services/discord/tui_prompt_relay/claude_idle_bridge.rs`
+- `src/services/discord/tui_prompt_relay/bridge_gateway.rs` (removed)
+- `src/services/discord/tui_prompt_relay/claude_idle_bridge.rs` (removed)
 - `src/services/discord/tui_prompt_relay/tests.rs`
 
 **F-set (5파일, 시험 포함)**
@@ -438,10 +490,10 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/router/message_handler/headless_turn/process_mailbox/routine_presentation_tests.rs` (removed)
 - `src/services/discord/router/message_handler/headless_turn/replay_start.rs`
 - `src/services/discord/router/message_handler/intake_turn/first_key_gate_paths_tests.rs` (removed)
-- `src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs`
+- [당시 intake replay 시작 시험](https://github.com/itismyfield/AgentDesk/blob/fa3e396cd8f5b10df7e3fa783baa4d58e577370f/src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs) (후속 #8705에서 삭제된 역사적 참조)
 - `src/services/discord/turn_end_summary.rs`
 - `src/services/discord/turn_end_summary_tests.rs`
-- `src/services/discord/watcher_summary_authority_tests.rs`
+- [T3 이전 watcher summary authority tests](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watcher_summary_authority_tests.rs)
 
 I-set은 A~G 전환 뒤 old 이름의 잔여 재수출/상위 import만 정리한다. 새 caller가 늘면 grep diff로 해당 set에 추가하며 30파일 상한을 다시 확인한다. §6의 HTTP 표에는 TurnGateway를 직접 쓰지 않는 함수도 있으므로 두 집합을 동일시하지 않는다.
 
@@ -458,13 +510,13 @@ I-set은 A~G 전환 뒤 old 이름의 잔여 재수출/상위 import만 정리�
 | `src/services/discord/commands/config/provider_settings.rs` | `feature_command_channel_id:97` (99) | A |
 | `src/services/discord/commands/control.rs` | `resolve_session_key_for_clear:151` (152); `reset_provider_session_if_pending:225` (226); `relaunch_on_fast_drift:388` (389); `clear_channel_session_state:490` (491); `clear_channel_session_state_with_session_key:510` (511) | A |
 | `src/services/discord/commands/control/provider_reset.rs` | `reset_channel_provider_state:3` (4) | A |
-| `src/services/discord/commands/control/relaunch.rs` | `run:232` (233) | A |
+| [T3 이전 relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/control/relaunch.rs) | `run:232` (233) | A |
 | `src/services/discord/commands/restart.rs` | `restart_managed_session:204` (205) | A |
 | `src/services/discord/health.rs` | `utility_bot_http_matches_current:933` (935); `cache_utility_bot_user_id_if_current:944` (949) | C2 보류 |
 | `src/services/discord/health/recovery/leak_recovery_ledger.rs` | `leak_recovery_fetch_continuation_contents:342` (343) | P → P2-G |
 | `src/services/discord/monitoring_status.rs` | `render_channel_monitoring_from_store:244` (245) | A |
 | `src/services/discord/outbound/o_delivery_evidence.rs` | `tail:384` (385) | C2 보류 |
-| `src/services/discord/outbound/transport.rs` | `post_serenity_message_with_nonce:22` (23) | A |
+| `src/services/discord/outbound/transport.rs` | `SerenityOutboundClient:42` (43) | A |
 | `src/services/discord/placeholder_sweeper.rs` | `edit_placeholder_safe:146` (147); `probe_placeholder_state:209` (210); `run_placeholder_sweep_pass:325` (326); `sweep_orphan_status_panel:773` (774) | A |
 | `src/services/discord/placeholder_sweeper/tick.rs` | `run_placeholder_sweeper_tick:77` (78) | A |
 | `src/services/discord/queue_io/auto_queue_eligibility.rs` | `queued_reach:46` (47) | P → P2-G |
@@ -490,34 +542,34 @@ I-set은 A~G 전환 뒤 old 이름의 잔여 재수출/상위 import만 정리�
 | `src/services/discord/router/herdr_consent.rs` | `run:94` (95); `recover:388` (389) | C2 보류 |
 | `src/services/discord/router/herdr_consent/startup.rs` | `restore:91` (92); `restore_excluding:99` (100); `restore_only:131` (132) | P → P2-G |
 | `src/services/discord/runtime_bootstrap.rs` | `restore_queued_and_inflight_for_tests:26` (27) [T] | T |
-| `src/services/discord/runtime_bootstrap/queued_placeholders.rs` | `delete_stale_queued_placeholder_cards:103` (104) | A |
+| [대기 카드 정리 (#9307에서 삭제)](https://github.com/itismyfield/AgentDesk/blob/a8b5e3eba649890c3ed2dd6fc12980c2d348352d/src/services/discord/runtime_bootstrap/queued_placeholders.rs#L103) | `delete_stale_queued_placeholder_cards:103` (104) | A |
 | `src/services/discord/runtime_bootstrap/queued_recovery.rs` | `restore_queued_and_inflight_work:26` (27); `restore_and_hold:57` (58) | P → P2-G |
-| `src/services/discord/runtime_bootstrap/queued_recovery_draft_tests.rs` | `run:383` (384) [T]; `catch_up_missed_messages:401` (402) [T]; `delete_stale_queued_placeholder_cards:418` (419) [T]; `flush_restart_reports:436` (436) [T]; `restore_queued_and_inflight_work:442` (443) [T]; `restore_tmux_watchers:461` (461) [T] | T |
+| [조사 당시의 부팅 큐 초안 복구 시험 (#9791에서 삭제)](https://github.com/itismyfield/AgentDesk/blob/d40c06eb47a358373a740b8596144640a3b8ba63/src/services/discord/runtime_bootstrap/queued_recovery_draft_tests.rs#L383-L461) | `run:383` (384) [T]; `catch_up_missed_messages:401` (402) [T]; `delete_stale_queued_placeholder_cards:418` (419) [T]; `flush_restart_reports:436` (436) [T]; `restore_queued_and_inflight_work:442` (443) [T]; `restore_tmux_watchers:461` (461) [T] | T |
 | `src/services/discord/runtime_bootstrap/queued_recovery_held.rs` | `spawn_retries:109` (110) | P → P2-G |
 | `src/services/discord/session_runtime/channel_routing.rs` | `validate_rest_channel_routing:123` (124); `validate_rest_channel_routing_with_parent:136` (137); `resolve_runtime_channel_binding_status:220` (221); `resolve_channel_name:264` (265); `resolve_thread_parent:276` (277); `checked_thread_parent:296` (297) | A |
 | `src/services/discord/startup_reclaim.rs` | `read_reclaim_messages:208` (209); `reclaim_frozen_panels:231` (232); `reclaim_orphan_placeholders:279` (280); `run_startup_reclaim_sweep:361` (362); `run_startup_reclaim_plan:372` (373) | A |
 | `src/services/discord/status_panel_orphan_store.rs` | `drain:825` (826) | A |
-| `src/services/discord/tmux.rs` | `reconcile_orphan_suppressed_placeholder_for_restored_watcher:1433` (1434) | P → P2-E |
-| `src/services/discord/tmux_placeholder_suppression/ops.rs` | `apply_placeholder_suppression:32` (33); `delete_terminal_placeholder:174` (175); `delete_nonterminal_placeholder:196` (197); `delete_nonterminal_placeholder_unless_delivered:219` (220); `delete_terminal_placeholder_unless_delivered:253` (254); `delete_placeholder_unless_delivered:285` (286); `delete_watcher_rollover_frozen_prefixes:440` (441); `delete_placeholder_with_operation:468` (469); `edit_terminal_placeholder:496` (497); `edit_preserve_placeholder:521` (522); `edit_placeholder_with_operation:546` (547) | A |
-| `src/services/discord/tmux_restart_handoff.rs` | `start_restart_handoff_from_state:277` (279); `resume_aborted_restart_turn:490` (492) | P → P2-E |
-| `src/services/discord/tmux_watcher/completion_producer.rs` | `complete_watcher_terminal_footer_or_status_panel_with_sniffer:44` (48) | P → P2-E |
-| `src/services/discord/tmux_watcher/o_evidence_tests.rs` | `plan:92` (95) [T]; `prepare_then_plan:1377` (1380) [T] | T |
-| `src/services/discord/tmux_watcher/orphan_status_panel_cleanup.rs` | `cleanup_orphan_external_input_status_panel:31` (32) | A |
-| `src/services/discord/tmux_watcher/placeholder_reclaim.rs` | `reclaim_orphan_external_input_placeholder:34` (35) | A |
-| `src/services/discord/tmux_watcher/single_message_footer.rs` | `refresh_watcher_completion_footer_if_due:162` (163); `complete_watcher_single_message_terminal_no_footer:196` (197); `complete_watcher_single_message_completion_footer:221` (222); `supersede_watcher_footer:251` (252); `refresh_watcher_registered_completion_footer:266` (267); `complete_watcher_terminal_footer_or_status_panel:283` (284) | A |
-| `src/services/discord/tmux_watcher/task_response_authority.rs` | `prepare_watcher_task_response:76` (77); `ensure_watcher_task_card:171` (172); `promote_delegated_task_card:212` (213); `watcher_card_clients:234` (235); `apply_watcher_task_response:283` (284) | A |
-| `src/services/discord/tmux_watcher/terminal_direct_fallback.rs` | `apply_watcher_direct_fallback_send:33` (34) | C2 보류 |
-| `src/services/discord/tmux_watcher/terminal_long_chunks.rs` | `apply_watcher_long_chunks_controller:410` (411); `apply_watcher_long_chunks_legacy:477` (478); `apply_watcher_long_chunks_result:572` (574) | S → P2-E |
-| `src/services/discord/tmux_watcher/terminal_send.rs` | `apply_watcher_short_replace_controller:411` (412) | S → P2-E |
-| `src/services/discord/tmux_watcher/two_message_panel.rs` | `adopt_watcher_singleton_panel_after_fresh_bind:258` (259); `reanchor_watcher_two_message_status_panel_below_answer:343` (344) | A |
+| [T3 이전 tmux](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux.rs) | `reconcile_orphan_suppressed_placeholder_for_restored_watcher:1433` (1434) | P → P2-E |
+| [T3 이전 ops](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_placeholder_suppression/ops.rs) | `apply_placeholder_suppression:32` (33); `delete_terminal_placeholder:174` (175); `delete_nonterminal_placeholder:196` (197); `delete_nonterminal_placeholder_unless_delivered:219` (220); `delete_terminal_placeholder_unless_delivered:253` (254); `delete_placeholder_unless_delivered:285` (286); `delete_watcher_rollover_frozen_prefixes:440` (441); `delete_placeholder_with_operation:468` (469); `edit_terminal_placeholder:496` (497); `edit_preserve_placeholder:521` (522); `edit_placeholder_with_operation:546` (547) | A |
+| [T3 이전 tmux restart handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_restart_handoff.rs) | `start_restart_handoff_from_state:277` (279); `resume_aborted_restart_turn:490` (492) | P → P2-E |
+| [T3 이전 completion producer](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/completion_producer.rs) | `complete_watcher_terminal_footer_or_status_panel_with_sniffer:44` (48) | P → P2-E |
+| [T3 이전 o evidence tests](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/o_evidence_tests.rs) | `plan:92` (95) [T]; `prepare_then_plan:1377` (1380) [T] | T |
+| [T3 이전 orphan status panel cleanup](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/orphan_status_panel_cleanup.rs) | `cleanup_orphan_external_input_status_panel:31` (32) | A |
+| [T3 이전 placeholder reclaim](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/placeholder_reclaim.rs) | `reclaim_orphan_external_input_placeholder:34` (35) | A |
+| [T3 이전 single message footer](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/single_message_footer.rs) | `refresh_watcher_completion_footer_if_due:162` (163); `complete_watcher_single_message_terminal_no_footer:196` (197); `complete_watcher_single_message_completion_footer:221` (222); `supersede_watcher_footer:251` (252); `refresh_watcher_registered_completion_footer:266` (267); `complete_watcher_terminal_footer_or_status_panel:283` (284) | A |
+| [T3 이전 task response authority](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/task_response_authority.rs) | `prepare_watcher_task_response:76` (77); `ensure_watcher_task_card:171` (172); `promote_delegated_task_card:212` (213); `watcher_card_clients:234` (235); `apply_watcher_task_response:283` (284) | A |
+| [T3 이전 terminal direct fallback](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_direct_fallback.rs) | `apply_watcher_direct_fallback_send:33` (34) | C2 보류 |
+| [T3 이전 terminal long chunks](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_long_chunks.rs) | `apply_watcher_long_chunks_controller:410` (411); `apply_watcher_long_chunks_legacy:477` (478); `apply_watcher_long_chunks_result:572` (574) | S → P2-E |
+| [T3 이전 terminal send](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_send.rs) | `apply_watcher_short_replace_controller:411` (412) | S → P2-E |
+| [T3 이전 two message panel](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/two_message_panel.rs) | `adopt_watcher_singleton_panel_after_fresh_bind:258` (259); `reanchor_watcher_two_message_status_panel_below_answer:343` (344) | A |
 | `src/services/discord/tui_prompt_relay/synthetic_start_wiring.rs` | `post_suppressed_injection_note:39` (40) | S → P2-G |
 | `src/services/discord/turn_bridge/before_start_stop.rs` | `send_stop_reply:274` (275); `reply_and_ack_stop:296` (297) | S → P2-D |
 | `src/services/discord/turn_bridge/completion_postlude/legacy_summary_tests.rs` | `watcher:309` (310) [T] | T |
 | `src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs` | `resume:364` (366) [T] | T |
 | `src/services/discord/turn_end_summary.rs` | `post_watcher:292` (293) | S → P2-D |
-| `src/services/discord/watchers/lifecycle/liveness.rs` | `handle_tmux_watcher_observed_death:102` (104) | P → P2-E |
-| `src/services/discord/watchers/lifecycle/restore.rs` | `restore_tmux_watchers` (22) | C2 보류 |
-| `src/services/discord/watchers/lifecycle/restore_retry.rs` | `register:60` (60); `restore_tmux_watchers:83` (84); `begin_for_test:197` (199) [T] | P → P2-E |
+| [T3 이전 liveness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/liveness.rs) | `handle_tmux_watcher_observed_death:102` (104) | P → P2-E |
+| [T3 이전 restore](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/restore.rs) | `restore_tmux_watchers` (22) | C2 보류 |
+| [T3 이전 restore retry](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/restore_retry.rs) | `register:60` (60); `restore_tmux_watchers:83` (84); `begin_for_test:197` (199) [T] | P → P2-E |
 
 합계: **138 HTTP 인자 함수/65파일**(production token으로 prod 124, test-only 14; read failure/module error 0). S/P는 구현 시 동일 helper가 요구하는 extra capability를 재확인한다. 특히 `queue_io/auto_queue_eligibility.rs`는 thread parent read, `router/herdr_consent/startup.rs`는 recovery 위임, `health/recovery/leak_recovery_ledger.rs`는 message read를 요구하므로 순수 송신 trait만으로 처리할 수 없다. 이 경계는 '문서상 가드만 선언하고 PASS'로 처리하지 않는다.
 
@@ -545,7 +597,7 @@ I-set은 A~G 전환 뒤 old 이름의 잔여 재수출/상위 import만 정리�
 | P2-B | 없음 | 없음 | 없음 | 즉시 독립 착수 가능 |
 | P2-C | 없음 | `src/services/discord/turn_bridge/retry_state.rs` | 없음 | s03 rule/bridge retry 선행 후 적용 |
 | P2-D | `src/services/discord/turn_bridge/stream_tick/o_adoption_tests.rs`<br>`src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs` | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
-| P2-E | `src/services/discord/session_relay_sink/task_notification_context.rs`<br>`src/services/discord/standby_relay.rs` (삭제됨)<br>`src/services/discord/tmux_restart_handoff.rs` | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
+| P2-E | `src/services/discord/session_relay_sink/task_notification_context.rs`<br>`src/services/discord/standby_relay.rs` (삭제됨)<br>[T3 이전 tmux restart handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_restart_handoff.rs) | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
 | P2-F | `src/services/discord/recovery_engine/completion_delivery.rs`<br>`src/services/discord/recovery_engine/terminal_text_idempotency.rs`<br>`src/services/discord/recovery_paths/controller_cutover.rs`<br>`src/services/discord/recovery_paths/restart.rs` | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
 | P2-G | 없음 | 없음 | 없음 | 즉시 독립 착수 가능 |
 | P2-H | `src/services/discord/standby_relay.rs` (삭제됨) | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
@@ -587,7 +639,7 @@ main에서 이미 충족된 부분은 다시 만들지 않는다. **d40c06eb47**
 
 행동 변경이 없는 이전이라도 ID/옵션/closure wiring을 실제로 틀리게 만드는 뮤턴트는 유효하다. 같은 Arc 대신 새 registry 생성, nonce 옵션 누락, reference+nonce→nonce 단독 dispatch, UTF16→bytes, rollback 실패→성공, partial continuation→Edited, deferred fallback을 권한 재검증 전에 실행하는 변이를 각각 해당 대상 시험에서 RED로 확인하고 원복 SHA256를 남긴다. 재현 가능한 기존 결함을 수정하게 되면 별도 RED→GREEN→원인 제거 뮤턴트 RED가 필요하며 문서만으로 수정됐다고 하지 않는다.
 
-기존 결함을 넓히지 않는 범위: nonce 미지원 client default(`src/domain/outbound/port.rs:106`), fake delete default Ok(`src/services/discord/gateway.rs:156`), bounded flush timeout, transitional SDK ID map, provider당 bot 배치 관계는 이번에 강한 보장으로 바꾸지 않는다. 신규 Slack delivery의 exactly-once/ledger 보장은 아직 설계하지 않았으며 지금 nonce를 일반 멱등 보장으로 이름만 바꾸지 않는다.
+기존 결함을 넓히지 않는 범위: nonce 미지원 client default(`src/domain/outbound/port.rs:106`), fake delete default Ok(`src/services/discord/gateway.rs`), bounded flush timeout, transitional SDK ID map, provider당 bot 배치 관계는 이번에 강한 보장으로 바꾸지 않는다. 신규 Slack delivery의 exactly-once/ledger 보장은 아직 설계하지 않았으며 지금 nonce를 일반 멱등 보장으로 이름만 바꾸지 않는다.
 
 코디네이터는 2026-11-17 혼합 실행 객체 잔류와 P0-C1/C2 분할, cancel-handoff custody의 Discord wrapper 잔류를 승인했다. C1에서 private 폐쇄나 파일/층 승인이 추가로 필요하면 DESIGN_DELTA/FILES를 따로 보고한다. C2는 C1 리뷰 뒤 진행하며, P2의 실행 확장 보존과 나머지 공유 파일 슬롯은 각 조각의 입력을 따른다.
 
@@ -602,3 +654,9 @@ main에서 이미 충족된 부분은 다시 만들지 않는다. **d40c06eb47**
 - **옛 형식 복원:** ChannelId/u64 및 snowflake serde/SQL·inflight wire를 그대로 둔다. MessageRef.raw만 추가하며 옛 u64 메시지 저장의 Slack 지원은 아직 미해결이다.
 - **문서 선언만 있는 가드:** 새 backedge 0, cap, 선택 수, cfg/test 쌍은 구현 조각의 실제 gate 결과로 확인한다. 디자인 레그에서 그 gate의 실행을 대신한 것으로 선언하지 않았다.
 - **잘못된 0/PASS:** cargo 미실행·선택 0·source-reader 없음은 N/A로 보고한다. 현재 HTTP 전수의 test-only 함수와 보류 C2/D를 P2 완료 수에 합산하지 않는다.
+
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/replay_hold_tests/routine_presentation_tests.rs src/services/discord/router/message_handler/headless_turn/process_mailbox/bridge_tests.rs src/services/discord/turn_bridge/stream_tick/routine_stream_tests.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/startup.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/queue_io/auto_queue_eligibility.rs -->

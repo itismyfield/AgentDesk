@@ -1,15 +1,33 @@
 //! The same bounded terminal summary is shared by O and Legacy delivery.
 
+use crate::domain::provider_error::{FailureCause, FailureEvidence};
 use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
 
+mod provider_error_presentation;
+pub(crate) use provider_error_presentation::codex_terminal_notice;
 pub mod quota;
+pub mod recovery;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Completed,
     Cancelled,
     Failed,
+    AccountLimited,
+    ModelUnavailable,
+    AuthenticationFailed,
+}
+
+impl From<FailureEvidence> for Outcome {
+    fn from(failure: FailureEvidence) -> Self {
+        match failure {
+            FailureEvidence::Recorded(FailureCause::Model) => Self::ModelUnavailable,
+            FailureEvidence::Recorded(FailureCause::Authentication) => Self::AuthenticationFailed,
+            _ if failure.limit() == Some(true) => Self::AccountLimited,
+            _ => Self::Failed,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -42,6 +60,17 @@ fn model_name(raw: &str) -> Option<&str> {
     .then_some(name)
 }
 
+impl Outcome {
+    fn cause(self) -> FailureCause {
+        match self {
+            Self::AccountLimited => FailureCause::Limit,
+            Self::ModelUnavailable => FailureCause::Model,
+            Self::AuthenticationFailed => FailureCause::Authentication,
+            Self::Completed | Self::Cancelled | Self::Failed => FailureCause::Other,
+        }
+    }
+}
+
 pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
     let name = footer.model.name.and_then(model_name);
     let effort = footer.model.effort.map(str::trim).filter(|effort| {
@@ -65,7 +94,10 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
         }
         Outcome::Completed => "-# ✅",
         Outcome::Cancelled => "-# ⏹ 중단",
-        Outcome::Failed => "-# ⚠️ 오류",
+        Outcome::Failed
+        | Outcome::AccountLimited
+        | Outcome::ModelUnavailable
+        | Outcome::AuthenticationFailed => "-# ⚠️ 오류",
     }
     .to_string();
 
@@ -103,6 +135,9 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
         && let Some(quota) = footer.quota
     {
         quota.append(&mut line);
+    }
+    if let Some((cause, action)) = provider_error_presentation::cause_and_action(outcome.cause()) {
+        line.push_str(&format!("\n{cause} {action}"));
     }
     line
 }

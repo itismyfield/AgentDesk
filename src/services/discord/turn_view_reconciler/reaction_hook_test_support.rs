@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use super::reaction_lifecycle::ReactionLifecycleError;
 use super::{ResolvedIdentity, TurnViewReconciler, TurnViewTarget};
 use poise::serenity_prelude as serenity;
 
@@ -34,6 +33,25 @@ impl TurnViewReconciler {
         assert!(self.test_reaction_route.set(Route::Http(http)).is_ok());
     }
 
+    #[cfg(unix)]
+    pub async fn note_early_for_tests(
+        &self,
+        shared: &super::SharedData,
+        target: TurnViewTarget,
+    ) -> bool {
+        self.note_accept_pending(shared, target, "test").await
+    }
+
+    #[cfg(unix)]
+    pub fn early_persisted_for_tests(
+        &self,
+        shared: &super::SharedData,
+        target: TurnViewTarget,
+    ) -> bool {
+        self.persisted_accept_pending(shared, Some(target.channel_id))
+            .contains(&target)
+    }
+
     pub fn ops(&self) -> Vec<TestReactionOp> {
         self.ops.lock().expect("turn view test op lock").clone()
     }
@@ -55,25 +73,4 @@ impl TurnViewReconciler {
                 identity: identity.label.clone(),
             });
     }
-}
-
-pub(super) async fn deliver_http(
-    http: &serenity::Http,
-    target: TurnViewTarget,
-    emoji: char,
-    add: bool,
-) -> Result<(), ReactionLifecycleError> {
-    let reaction = serenity::ReactionType::Unicode(emoji.to_string());
-    let result = if add {
-        target
-            .channel_id
-            .create_reaction(http, target.message_id, reaction)
-            .await
-    } else {
-        target
-            .channel_id
-            .delete_reaction(http, target.message_id, None, reaction)
-            .await
-    };
-    result.map_err(ReactionLifecycleError::from_serenity)
 }

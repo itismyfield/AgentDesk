@@ -4,23 +4,14 @@ use std::collections::BTreeMap;
 use super::inventory::EndpointDoc;
 
 #[derive(Debug, Clone, Serialize)]
-pub(super) struct CategorySummary<'a> {
-    pub(super) name: &'static str,
-    pub(super) count: usize,
-    pub(super) description: &'static str,
-    pub(super) subcategories: Vec<SubcategorySummary<'a>>,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub(super) struct SubcategorySummary<'a> {
     pub(super) name: &'a str,
     pub(super) count: usize,
     pub(super) description: &'static str,
 }
 
-pub(super) const CANONICAL_CATEGORIES: [&str; 8] = [
+pub(super) const CANONICAL_CATEGORIES: [&str; 7] = [
     "agents",
-    "kanban",
     "dispatches",
     "queue",
     "routines",
@@ -32,14 +23,13 @@ pub(super) const CANONICAL_CATEGORIES: [&str; 8] = [
 pub(super) fn canonical_category(category: &str) -> &'static str {
     match category {
         "agents" => "agents",
-        "kanban" | "kanban-repos" | "pipeline" | "pm" | "reviews" => "kanban",
-        "dispatches" | "dispatched-sessions" | "internal" | "messages" | "sessions" => "dispatches",
-        "auto-queue" | "campaigns" | "cron" | "queue" => "queue",
+        "dispatches" | "dispatched-sessions" | "internal" | "sessions" => "dispatches",
+        "campaigns" | "projects" | "queue" => "queue",
         "routines" => "routines",
         "analytics" | "auth" | "cluster" | "docs" | "health" | "monitoring" | "stats"
         | "provider-cli" | "claude-accounts" => "ops",
-        "discord" | "github" | "github-dashboard" => "integrations",
-        "memory" | "onboarding" | "policies" | "settings" | "skills" => "admin",
+        "discord" | "github" | "personal" => "integrations",
+        "memory" | "onboarding" | "settings" | "skills" => "admin",
         _ => "ops",
     }
 }
@@ -55,15 +45,9 @@ pub(super) fn is_canonical_category(category: &str) -> bool {
 //   GET /api/docs                     -> { groups: [{name, description, categories: [names]}] }
 //   GET /api/docs/{group}             -> { group, categories: [{name, description, endpoint_count, canonical_path}] }
 //   GET /api/docs/{group}/{category}  -> { group, category, endpoints: [full endpoint docs] }
-//
-// `CANONICAL_CATEGORIES` (the legacy 7-group contract) is retained so that
-// existing callers of `/api/docs/{category}` (and `api_help`) keep working,
-// but the default root response now reflects the new GROUP_NAMES hierarchy.
-// ---------------------------------------------------------------------------
 
-pub(super) const GROUP_NAMES: [&str; 8] = [
+pub(crate) const GROUP_NAMES: [&str; 7] = [
     "runtime",
-    "kanban",
     "agents",
     "integrations",
     "automation",
@@ -75,18 +59,14 @@ pub(super) const GROUP_NAMES: [&str; 8] = [
 /// Maps a fine-grained endpoint category (the value stored on
 /// `EndpointDoc.subcategory` when present, otherwise `EndpointDoc.category`)
 /// to its owning top-level group.
-pub(super) fn category_to_group(category: &str) -> &'static str {
+pub(crate) fn category_to_group(category: &str) -> &'static str {
     match category {
-        // runtime — turns, sessions, dispatches, server lifecycle, messages
-        "dispatches" | "dispatched-sessions" | "sessions" | "messages" => "runtime",
-        // kanban — cards, pipeline, reviews, pm, repo config
-        "kanban" | "kanban-repos" | "pipeline" | "pm" | "reviews" => "kanban",
+        "dispatches" | "dispatched-sessions" | "sessions" => "runtime",
         // agents — agents, agent-setup, roles
         "agents" => "agents",
         // integrations — discord, github, provider, mcp
-        "discord" | "github" | "github-dashboard" => "integrations",
-        // automation — auto-queue, policies, scheduler, cron, maintenance
-        "auto-queue" | "campaigns" | "queue" | "cron" | "policies" | "routines" => "automation",
+        "discord" | "github" | "personal" => "integrations",
+        "campaigns" | "projects" | "queue" | "routines" => "automation",
         // config — settings, onboarding, knowledge, source-of-truth, skills, memory
         "settings" | "onboarding" | "skills" | "memory" => "config",
         // observability — analytics, metrics, events, slo, diagnostics,
@@ -99,17 +79,12 @@ pub(super) fn category_to_group(category: &str) -> &'static str {
 }
 
 /// Short human-readable description for one of the top-level groups.
-pub(super) fn group_description(group: &str) -> &'static str {
+pub(crate) fn group_description(group: &str) -> &'static str {
     match group {
-        "runtime" => "Turns, sessions, dispatches, message log, and server lifecycle surfaces.",
-        "kanban" => {
-            "Kanban cards, pipeline state, reviews (kanban/reviews), PM decisions, and repo board config."
-        }
+        "runtime" => "Turns, sessions, and server lifecycle surfaces.",
         "agents" => "Agent registry, turn control, setup wizard, and role metadata.",
         "integrations" => "Discord, GitHub, and provider/MCP integration entrypoints.",
-        "automation" => {
-            "Auto-queue generation and dispatch, policies, cron, and scheduled maintenance jobs."
-        }
+        "automation" => "Campaigns and routines.",
         "config" => {
             "Settings, onboarding, skill catalog, knowledge, and source-of-truth config surfaces."
         }
@@ -123,16 +98,34 @@ pub(super) fn group_description(group: &str) -> &'static str {
 
 /// Returns the effective fine-grained category for an endpoint (subcategory if
 /// present, otherwise canonical category).
-pub(super) fn effective_category(endpoint: &EndpointDoc) -> &str {
+pub(crate) fn effective_category(endpoint: &EndpointDoc) -> &str {
     endpoint
         .subcategory
         .as_deref()
         .unwrap_or(&endpoint.category)
 }
 
+pub(crate) fn endpoints_for_category<'a>(
+    endpoints: &'a [EndpointDoc],
+    category: &str,
+) -> Vec<&'a EndpointDoc> {
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|doc| effective_category(doc) == category)
+        .collect();
+    if exact.is_empty() && is_canonical_category(category) {
+        endpoints
+            .iter()
+            .filter(|doc| doc.category == category)
+            .collect()
+    } else {
+        exact
+    }
+}
+
 /// For a given top-level group, return the list of distinct fine-grained
 /// categories under it plus their endpoint counts, in a deterministic order.
-pub(super) fn categories_for_group<'a>(
+pub(crate) fn categories_for_group<'a>(
     endpoints: &'a [EndpointDoc],
     group: &str,
 ) -> Vec<(&'a str, usize)> {
@@ -146,56 +139,40 @@ pub(super) fn categories_for_group<'a>(
     counts.into_iter().collect()
 }
 
-pub(super) fn category_description(category: &str) -> &'static str {
+pub(crate) fn category_description(category: &str) -> &'static str {
     match category {
         "campaigns" => "Durable campaign DAG checkpoints, evidence, and revision history.",
+        "projects" => "Projects, item graphs, pipeline definitions, stage runs, and artifacts.",
         "agents" => "Agent registry, turn control, setup, and activity timelines.",
-        "kanban" => "Kanban cards, pipeline state, reviews, PM decisions, and repo board config.",
-        "dispatches" => {
-            "Dispatch CRUD, dispatched sessions, runtime sessions, and message records."
-        }
-        "queue" => {
-            "Auto-queue generation, activation, ordering, live queue views, and turn control."
-        }
+        "dispatches" => "Session lifecycle.",
+        "queue" => "Campaigns, mailbox inputs and turn control.",
         "ops" => "Health, auth, docs, analytics, stats, and monitoring surfaces.",
         "integrations" => "Discord, GitHub, and calendar integration entrypoints.",
-        "admin" => "Onboarding, settings, policies, and skills.",
+        "admin" => "Onboarding, settings, and skills.",
         "api-friction" => {
             "Structured API-friction events, repeated-pattern aggregation, and auto issue creation."
         }
         "analytics" => "Operational analytics, receipts, and rate-limit views.",
         "auth" => "Current authentication session state.",
-        "auto-queue" => {
-            "Auto-queue generation, activation, slot repair, and queue execution control."
-        }
-        "cron" => "Registered cron jobs per agent.",
         "cluster" => "Multinode worker-node registry, heartbeat, and role diagnostics.",
+        "personal" => "Calendar entries, read-only Google Calendar and device-backed reminders.",
         "discord" => {
-            "Discord delivery helpers, bindings, message reads, and DM reply hooks. Channel creation has no HTTP endpoint; use the CLI `agentdesk discord channel-create` (idempotent by name and parent category)."
+            "Discord delivery helpers, explicit DM notifications, and bindings. Channel creation has no HTTP endpoint; use the CLI `agentdesk discord channel-create` (idempotent by name and parent category)."
         }
         "dispatched-sessions" => "Persisted dispatched-session lifecycle and cleanup helpers.",
         "docs" => "API documentation discovery and category drill-down.",
         "github" => "GitHub repository integration, issue creation, and sync entrypoints.",
-        "github-dashboard" => "Dashboard-oriented GitHub read models and issue actions.",
         "health" => "Health and liveness endpoints.",
-        "internal" => "Internal-only thread reuse helpers used by the runtime.",
-        "kanban-repos" => "Kanban repository settings and ownership metadata.",
+        "internal" => "Internal runtime endpoints.",
         "memory" => {
-            "Memory fragment CRUD (recall/remember/forget) with auto-selected memento-or-local backend."
+            "Memory fragment CRUD (recall/remember) with auto-selected memento-or-local backend."
         }
-        "messages" => "Message log read/write APIs.",
         "monitoring" => "Channel monitoring status entries and rendered status updates.",
         "onboarding" => "Initial setup, provider validation, and prompt generation.",
-        "pipeline" => "Pipeline stages, config overrides, graphs, and card history.",
-        "pm" => "PM decision workflow for force-only pipeline states.",
-        "policies" => "Loaded policy inventory.",
-        "provider-cli" => {
-            "Provider CLI safe migration: channel registry, upgrade orchestration, and operator promote/rollback."
-        }
+        "provider-cli" => "Public provider catalog.",
         "claude-accounts" => {
             "Claude account usage listing (cswap) and operator-initiated global auth switch."
         }
-        "reviews" => "Review verdict submission, decisions, and tuning aggregation.",
         "routines" => "Durable script-backed routines, run history, and manual routine controls.",
         "sessions" => "Sessions, tmux cleanup, force-kill, and termination events.",
         "settings" => "Settings surfaces, live overrides, precedence, and onboarding contracts.",
@@ -203,23 +180,6 @@ pub(super) fn category_description(category: &str) -> &'static str {
         "stats" => "Aggregate system counters.",
         _ => "Miscellaneous API endpoints.",
     }
-}
-
-pub(super) fn category_summaries(endpoints: &[EndpointDoc]) -> Vec<CategorySummary<'_>> {
-    let mut counts = BTreeMap::new();
-    for endpoint in endpoints {
-        *counts.entry(endpoint.category.as_str()).or_default() += 1;
-    }
-
-    CANONICAL_CATEGORIES
-        .into_iter()
-        .map(|name| CategorySummary {
-            name,
-            count: counts.get(name).copied().unwrap_or_default(),
-            description: category_description(name),
-            subcategories: subcategory_summaries(endpoints.iter(), name),
-        })
-        .collect()
 }
 
 pub(super) fn subcategory_summaries<'a>(

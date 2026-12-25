@@ -235,3 +235,33 @@ export const relationsDrafts = campaignSessionDrafts<RelationsDraft>("relations"
   return Object.keys(data.edits).every((node) => ids.has(node)) ? data : null;
 });
 export const keptDraft = relationsDrafts.read;
+
+export type CampaignDetailView = "overview" | "relations" | "board" | "pipeline";
+const SUB_VIEWS = new Set<CampaignDetailView>(["relations", "board", "pipeline"]);
+
+export interface CampaignLocation {
+  mode: "legacy";
+  campaign: string;
+  node: string | null;
+  view?: CampaignDetailView;
+  edit?: EditScope;
+}
+
+export function campaignLocationQuery({ mode, campaign, node, view, edit }: CampaignLocation): string {
+  const query = new URLSearchParams({ mode, campaign });
+  if (view && view !== "overview") query.set("view", view);
+  if (node) query.set("node", node);
+  if (edit) for (const [name, value] of Object.entries({ edit: "relations", ...scopeParams(edit) })) query.set(name, value);
+  return `?${query}`;
+}
+
+export function parseCampaignLocation(search: string): CampaignLocation | null {
+  const query = new URLSearchParams(search);
+  const mode = query.get("mode");
+  const campaign = query.get("campaign");
+  if (mode !== "legacy" || !campaign) return null;
+  const rawView = query.get("view");
+  const view = rawView && SUB_VIEWS.has(rawView as CampaignDetailView) ? (rawView as CampaignDetailView) : null;
+  const edit = query.get("edit") === "relations" ? parseScope(query.get("scope"), query.get("depth")) : null;
+  return { mode, campaign, node: query.get("node") || null, ...(view ? { view } : {}), ...(edit ? { edit } : {}) };
+}

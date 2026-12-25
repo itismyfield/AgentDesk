@@ -1,3 +1,4 @@
+use crate::services::discord::text_reply;
 use poise::CreateReply;
 
 use super::super::sidecar_interaction::{
@@ -16,14 +17,24 @@ pub(in crate::services::discord) async fn cmd_sidecar(ctx: Context<'_>) -> Resul
 
     log_command_received!(ctx.channel_id().get(), user_name, "/sidecar");
 
-    // Start with the host Mac pre-selected and its device list; selecting a
-    // different Mac re-queries that Mac and re-renders the device dropdown.
     let local_mac = sidecar_local_mac();
-    let devices = list_sidecar_devices_on(local_mac).await;
-    let components = build_sidecar_components(&devices, Some(local_mac), None);
+    let devices = match local_mac {
+        Some(mac) => list_sidecar_devices_on(mac).await,
+        None => Vec::new(),
+    };
+    let components = build_sidecar_components(&devices, local_mac, None);
+    if components.is_empty() {
+        text_reply::send(
+            ctx,
+            CreateReply::default()
+                .ephemeral(true)
+                .content("등록된 Sidecar 호스트가 없습니다."),
+        )
+        .await?;
+        return Ok(());
+    }
 
-    let posted = ctx
-        .send(
+    let posted = text_reply::send(ctx,
             CreateReply::default()
                 .ephemeral(true)
                 .content(
@@ -32,9 +43,9 @@ pub(in crate::services::discord) async fn cmd_sidecar(ctx: Context<'_>) -> Resul
                 .components(components),
         )
         .await?
-        .into_message()
+        .id()
         .await?;
 
-    remember_sidecar_pending(posted.id, user_id, Some(local_mac.to_string()));
+    remember_sidecar_pending(posted, user_id, local_mac.map(str::to_owned), devices);
     Ok(())
 }

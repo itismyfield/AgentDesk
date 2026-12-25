@@ -5,22 +5,17 @@ import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDispatchedSessions } from "../../api/agentActivity";
-import type { Agent, DispatchedSession, KanbanCard } from "../../types";
-import { HomeActiveWorkCard } from "./HomeActivityCards";
+import type { Agent, DispatchedSession } from "../../types";
 import HomePageView from "./HomePageView";
-import { cleanupStaleIdleSession, loadHomeCampaigns, loadHomeHealth, reconcileStaleSessionTurn, stopAgentTurn } from "./useHomeData";
+import { loadHomeCampaigns, loadHomeHealth, loadHomeRoutines, reconcileStaleSessionTurn, stopAgentTurn } from "./useHomeData";
 
 const setSessionsMock = vi.fn();
 let mockSessions: DispatchedSession[] = [];
-let mockKanbanCards: KanbanCard[] = [];
 let mockWorkspaceAgents: Agent[] = [];
 const usePolledMock = vi.hoisted(() => vi.fn((_load?: unknown) => ({ data: null as unknown, failed: false, at: 1 })));
 
 vi.mock("../../api/agentActivity", () => ({
   getDispatchedSessions: vi.fn(async () => mockSessions),
-}));
-vi.mock("../../contexts/KanbanContext", () => ({
-  useKanban: () => ({ kanbanCards: mockKanbanCards, kanbanCardsState: "ready" }),
 }));
 vi.mock("../../contexts/WorkspaceContext", () => ({
   useWorkspaceAgents: () => mockWorkspaceAgents,
@@ -29,7 +24,12 @@ vi.mock("../../contexts/WorkspaceContext", () => ({
     setSessions: setSessionsMock,
     sessionsFailed: false,
     refreshAgents: vi.fn(),
+    refreshSessions: () => void getDispatchedSessions("live", { shareInflight: false }).then(setSessionsMock),
   }),
+}));
+vi.mock("../decisions/decisionModel", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../decisions/decisionModel")>(),
+  useOpenDecisions: () => ({ data: { open_count: 0, decisions: [], next_cursor: null }, isError: false }),
 }));
 vi.mock("./useHomeData", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./useHomeData")>();
@@ -37,7 +37,6 @@ vi.mock("./useHomeData", async (importOriginal) => {
     ...actual,
     usePolled: (load: unknown) => usePolledMock(load),
     useAgentTurns: () => new Map(),
-    cleanupStaleIdleSession: vi.fn(async () => ({ disconnected: true })),
     reconcileStaleSessionTurn: vi.fn(async () => ({ ok: true, reconciled: false, reason: "still live" })),
     stopAgentTurn: vi.fn(async () => ({ ok: true, session_key: "s1" })),
   };
@@ -53,12 +52,11 @@ describe("HomePageView stale session cleanup", () => {
     setSessionsMock.mockReset();
     usePolledMock.mockImplementation(() => ({ data: null, failed: false, at: 1 }));
     mockSessions = [];
-    mockKanbanCards = [];
     mockWorkspaceAgents = [];
     document.body.innerHTML = "";
   });
 
-  it("cleans up a 7+ day idle unlinked session via kill-tmux and refreshes live sessions", async () => {
+  it("leaves an unlinked session that has rested for 10 days out of the home page", async () => {
     const agKey = "antigravity/discord_fb5/MacBook-Pro-14:AgentDesk-antigravity-게임-ag";
     mockSessions = [{
       id: "144925",
@@ -81,13 +79,9 @@ describe("HomePageView stale session cleanup", () => {
       );
     });
 
-    const btn = Array.from(container.querySelectorAll("button")).find((el) => el.textContent?.trim() === "정리");
-    expect(btn).toBeTruthy();
-    await act(async () => { btn!.click(); });
-
-    expect(cleanupStaleIdleSession).toHaveBeenCalledWith(agKey);
-    expect(reconcileStaleSessionTurn).not.toHaveBeenCalled();
-    expect(getDispatchedSessions).toHaveBeenCalledWith("live", { suppressErrorToast: true, maxRetries: 0, shareInflight: false });
+    expect(container.querySelector('[data-testid="home-todo"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="home-triage-stale-session"]')).toBeNull();
+    expect(container.textContent).not.toContain("게임-ag");
     await act(async () => root.unmount());
   });
 
@@ -131,7 +125,7 @@ describe("HomePageView stale session cleanup", () => {
 
     it.each([
       ["hides the row that was reconciled", {}, 0],
-      ["warns about the same session left idle for 7+ days", { refetched: row({ status: "idle" }) }, 1],
+      ["stays quiet about the same session once it rests", { refetched: row({ status: "idle" }) }, 0],
       ["warns about a new stalled session with the same key", { refetched: row({ id: "100" }) }, 1],
       ["keeps a signal that arrived before the response", { during: row({ last_seen_at: ONE_DAY_AGO }) }, 1],
     ] as Array<[string, { refetched?: DispatchedSession; during?: DispatchedSession }, number]>)("%s", async (_name, { refetched, during }, alerts) => {
@@ -139,7 +133,7 @@ describe("HomePageView stale session cleanup", () => {
       setSessionsMock.mockImplementation((next) => { mockSessions = typeof next === "function" ? next(mockSessions) : next; });
       vi.mocked(reconcileStaleSessionTurn).mockImplementationOnce(async () => {
         if (during) mockSessions = [during];
-        return { ok: true, reconciled: true };
+        return { ok: true, session_key: "s1", reconciled: true, reason: "settled" };
       });
       vi.mocked(getDispatchedSessions).mockImplementationOnce(() => refetched ? Promise.resolve([refetched]) : new Promise(() => {}));
       const container = document.createElement("div");
@@ -162,7 +156,7 @@ describe("HomePageView stale session cleanup", () => {
   it("rereads sessions with a new request while an earlier cleanup's reread is still in flight", async () => {
     const actual = await vi.importActual<typeof import("../../api/agentActivity")>("../../api/agentActivity");
     vi.mocked(getDispatchedSessions).mockImplementationOnce(actual.getDispatchedSessions).mockImplementationOnce(actual.getDispatchedSessions);
-    vi.mocked(reconcileStaleSessionTurn).mockResolvedValueOnce({ ok: true, reconciled: true }).mockResolvedValueOnce({ ok: true, reconciled: true });
+    vi.mocked(reconcileStaleSessionTurn).mockResolvedValueOnce({ ok: true, session_key: "s1", reconciled: true, reason: "settled" }).mockResolvedValueOnce({ ok: true, session_key: "s1", reconciled: true, reason: "settled" });
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
     mockSessions = ["1", "2"].map((id) => ({
       id, session_key: `claude/x/mac:lane-${id}`, name: `lane-${id}`, provider: "claude", status: "turn_active",
@@ -186,7 +180,7 @@ describe("HomePageView stale session cleanup", () => {
     fetchSpy.mockRestore();
   });
 
-  it("renders a single working agent monitor in 1-col grid and confirms turn stop via AlertDialog", async () => {
+  it("shows what a working agent is doing and confirms before stopping its turn", async () => {
     const confirmSpy = vi.fn(() => true);
     Object.defineProperty(window, "confirm", { value: confirmSpy, configurable: true, writable: true });
     const workingAgent = {
@@ -211,8 +205,7 @@ describe("HomePageView stale session cleanup", () => {
 
     const monitorItem = container.querySelector('[data-testid="home-agent-monitor-ada"]');
     expect(monitorItem).toBeTruthy();
-    expect(monitorItem?.parentElement?.className).toContain("grid-cols-1");
-    expect(monitorItem?.parentElement?.className).not.toContain("sm:grid-cols-2");
+    expect(monitorItem?.textContent).toContain("검증 실행 중");
 
     const cancelBtn = Array.from(container.querySelectorAll("button")).find((el) => el.textContent?.trim() === "중단");
     expect(cancelBtn).toBeTruthy();
@@ -248,10 +241,6 @@ describe("HomePageView stale session cleanup", () => {
         return {
           data: {
             legacy: [],
-            summaries: [],
-            documents: [],
-            detailFailed: 0,
-            detailsCut: 0,
           },
           failed: false,
           at: 1,
@@ -300,205 +289,33 @@ describe("HomePageView stale session cleanup", () => {
     await act(async () => root.unmount());
   });
 
-  it("hides AgentIssueStack and RunTransit when no active work exists, and renders them with zero extra timers when active cards/dispatches run", async () => {
+  it("keeps the other cards when one card breaks and shows it again after a retry", async () => {
     vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let broken = true;
+    usePolledMock.mockImplementation((load) => ({ data: load === loadHomeRoutines && broken ? { unexpected: true } : null, failed: false, at: 1 }));
+    const ada = { id: "ada", name: "Ada", name_ko: "아다", status: "working" } as Agent;
     const container = document.createElement("div");
     const root = createRoot(container);
-
-    const ada = { id: "ada", name: "Ada", name_ko: "아다", status: "working" } as Agent;
-    mockWorkspaceAgents = [ada];
-
-    await act(async () => {
-      root.render(
-        <MemoryRouter>
-          <HomePageView isKo={false} isMobileViewport={false} agents={[ada]} onOpenAgent={vi.fn()} />
-        </MemoryRouter>,
-      );
-    });
-    expect(container.querySelector('[data-testid="home-active-work"]')).toBeNull();
-    expect(container.querySelector('[data-testid="home-issue-stack"]')).toBeNull();
-    expect(container.querySelector('[data-testid="home-run-transit"]')).toBeNull();
-    await act(async () => { vi.advanceTimersByTime(300); });
-    const baselineTimers = vi.getTimerCount();
-    mockKanbanCards = [
-      {
-        id: "card-101",
-        title: "Streamline dispatch retries",
-        description: null,
-        status: "in_progress",
-        github_repo: "itismyfield/AgentDesk",
-        owner_agent_id: "ada",
-        requester_agent_id: "pm",
-        assignee_agent_id: "ada",
-        parent_card_id: null,
-        latest_dispatch_id: "disp-9",
-        sort_order: 1,
-        priority: "urgent",
-        depth: 0,
-        blocked_reason: null,
-        review_notes: null,
-        github_issue_number: 712,
-        github_issue_url: null,
-        metadata_json: null,
-        pipeline_stage_id: "implement",
-        review_status: null,
-        created_at: "2026-11-30T00:00:00Z",
-        updated_at: "2026-11-30T01:00:00Z",
-        started_at: "2026-11-30T00:30:00Z",
-        requested_at: "2026-11-30T00:10:00Z",
-        completed_at: null,
-        latest_dispatch_status: "in_progress",
-        latest_dispatch_title: "Implement bounded backoff",
-        latest_dispatch_type: "implementation",
-      },
-      {
-        id: "card-102",
-        title: "Verify audit schema",
-        description: null,
-        status: "review",
-        github_repo: "itismyfield/AgentDesk",
-        owner_agent_id: "ada",
-        requester_agent_id: "pm",
-        assignee_agent_id: "ada",
-        parent_card_id: null,
-        latest_dispatch_id: null,
-        sort_order: 2,
-        priority: "high",
-        depth: 0,
-        blocked_reason: null,
-        review_notes: null,
-        github_issue_number: 713,
-        github_issue_url: null,
-        metadata_json: null,
-        pipeline_stage_id: "review",
-        review_status: null,
-        created_at: "2026-11-30T00:00:00Z",
-        updated_at: "2026-11-30T01:00:00Z",
-        started_at: "2026-11-30T00:20:00Z",
-        requested_at: "2026-11-30T00:05:00Z",
-        completed_at: null,
-      },
-    ];
-
-    await act(async () => {
-      root.render(
-        <MemoryRouter>
-          <HomePageView isKo={false} isMobileViewport={false} agents={[ada]} onOpenAgent={vi.fn()} />
-        </MemoryRouter>,
-      );
-    });
-
-    const activeCard = container.querySelector('[data-testid="home-active-work"]');
-    expect(activeCard).not.toBeNull();
-    expect(container.querySelector('[data-testid="home-issue-stack"] .aui-agent-issue-stack')).not.toBeNull();
-    expect(container.querySelector('[data-testid="home-run-transit"] .aui-run-transit')).not.toBeNull();
-    expect(activeCard?.textContent).toContain("Streamline dispatch retries");
-    expect(activeCard?.textContent).toContain("Implement bounded backoff");
-    expect(activeCard?.textContent).toContain("#712");
-    expect(activeCard?.textContent).toContain("Ada");
-    await act(async () => { vi.advanceTimersByTime(300); });
-    expect(vi.getTimerCount()).toBe(baselineTimers);
-
-    const nextBtn = container.querySelector<HTMLButtonElement>('[data-testid="home-issue-stack"] button[aria-label="Next issue"]');
-    expect(nextBtn).not.toBeNull();
-    await act(async () => { nextBtn!.click(); });
-    expect(activeCard?.textContent).toContain("Verify audit schema");
-    expect(vi.getTimerCount()).toBe(baselineTimers);
-
-    await act(async () => root.unmount());
-
-    // Isolated HomeActiveWorkCard schedules zero timers of its own
-    const isolated = document.createElement("div");
-    const isolatedRoot = createRoot(isolated);
-    await act(async () => {
-      isolatedRoot.render(
-        <MemoryRouter>
-          <HomeActiveWorkCard cards={mockKanbanCards} agents={mockWorkspaceAgents} tr={(_ko, en) => en} />
-        </MemoryRouter>,
-      );
-    });
-    expect(isolated.querySelector(".aui-agent-issue-stack")).not.toBeNull();
-    expect(isolated.querySelector(".aui-run-transit")).not.toBeNull();
-    expect(vi.getTimerCount()).toBe(0);
-    await act(async () => isolatedRoot.unmount());
-  });
-
-  it("uses Campaign task defaultAgent only for campaign transit, not unassigned kanban dispatch", async () => {
-    const unassignedCard = {
-      id: "card-unassigned",
-      title: "Unassigned dispatch",
-      description: null,
-      status: "in_progress" as const,
-      github_repo: "itismyfield/AgentDesk",
-      owner_agent_id: null,
-      requester_agent_id: null,
-      assignee_agent_id: null,
-      priority: "medium" as const,
-      sort_order: 0,
-      latest_dispatch_id: "d-1",
-      latest_dispatch_status: "dispatched" as const,
-      latest_dispatch_title: null,
-      latest_dispatch_type: null,
-      latest_dispatch_result_summary: null,
-      latest_dispatch_chain_depth: null,
-      child_count: 0,
-      github_issue_number: 714,
-      github_issue_url: null,
-      metadata_json: null,
-      pipeline_stage_id: null,
-      review_status: null,
-      parent_card_id: null,
-      depth: 0,
-      blocked_reason: null,
-      review_notes: null,
-      created_at: "2026-11-30T00:00:00Z",
-      updated_at: "2026-11-30T01:00:00Z",
-      started_at: "2026-11-30T00:20:00Z",
-      requested_at: "2026-11-30T00:05:00Z",
-      completed_at: null,
-    };
-    const host = document.createElement("div");
-    const hostRoot = createRoot(host);
-    await act(async () => {
-      hostRoot.render(
-        <MemoryRouter>
-          <HomeActiveWorkCard cards={[unassignedCard]} agents={[]} tr={(ko) => ko} />
-        </MemoryRouter>,
-      );
-    });
-    const dispatchText = host.querySelector('[data-testid="home-run-transit"]')?.textContent ?? "";
-    expect(dispatchText).not.toContain("캠페인 작업");
-    expect(dispatchText).toContain("에이전트");
-
-    await act(async () => {
-      hostRoot.render(
-        <MemoryRouter>
-          <HomeActiveWorkCard
-            cards={[]}
-            campaigns={{
-              summaries: [],
-              documents: [],
-              detailFailed: 0,
-              detailsCut: 0,
-              legacy: [
-                {
-                  id: "camp-1",
-                  title: "Release wave",
-                  status: "active",
-                  updated_at: "2026-12-03T00:00:00Z",
-                  auto_queue: false,
-                  nodes: [{ id: "i6082", title: "Fix transit", status: "running", stage: "build" }],
-                },
-              ],
-            }}
-            agents={[]}
-            tr={(ko) => ko}
-          />
-        </MemoryRouter>,
-      );
-    });
-    const campaignText = host.querySelector('[data-testid="home-run-transit"]')?.textContent ?? "";
-    expect(campaignText).toContain("캠페인 작업");
-    await act(async () => hostRoot.unmount());
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter>
+            <HomePageView isKo isMobileViewport={false} agents={[ada]} onOpenAgent={vi.fn()} />
+          </MemoryRouter>,
+        );
+      });
+      const failed = container.querySelectorAll<HTMLElement>('[data-testid="card-boundary"]');
+      expect(failed).toHaveLength(1);
+      expect(failed[0].textContent).toContain("오늘 루틴");
+      for (const id of ["home-agents", "home-campaigns", "home-usage"]) expect(container.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
+      broken = false;
+      await act(async () => failed[0].querySelector("button")!.click());
+      expect(container.querySelector('[data-testid="card-boundary"]')).toBeNull();
+      expect(container.querySelector('[data-testid="home-routines"]')).not.toBeNull();
+    } finally {
+      errorSpy.mockRestore();
+      await act(async () => root.unmount());
+    }
   });
 });

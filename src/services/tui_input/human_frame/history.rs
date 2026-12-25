@@ -1,4 +1,5 @@
 //! Durable identities for frames whose visible bytes are the ordinary user prompt.
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -11,25 +12,22 @@ mod compat;
 mod compat_tests;
 #[cfg(all(test, unix))]
 mod input_notice_memo_tests;
-#[cfg(unix)]
-pub mod native_row;
+mod ledger_path;
 pub mod notice_owner;
-mod screen;
-#[cfg(test)]
-mod screen_tests;
+pub mod state_measure;
 pub mod v2;
 use v2::native::same_file_at_path;
 
 pub const CAPACITY: usize = 4096;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Event {
     key: String,
     row: Option<String>,
     kind: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Entry {
     id: String,
     provider: String,
@@ -58,29 +56,26 @@ fn hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-fn class_inner(text: &str) -> Option<&str> {
-    let text = text.trim();
-    let token = |id: &str| {
-        id.len() == 4
-            && id
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    };
-    text.strip_prefix("<pasted_content id=\"")
-        .and_then(|rest| {
-            let (id, rest) = rest.split_at_checked(4)?;
-            token(id).then_some(())?;
-            rest.strip_prefix("\">\n")?
-                .strip_suffix(&format!("\n</pasted_content id=\"{id}\">"))
-        })
-        .or_else(|| {
-            // A prefix reader can begin at the user header inside one complete paste block.
-            text.starts_with("[User: ")
-                .then(|| text.rsplit_once("\n</pasted_content id=\""))
-                .flatten()
-                .filter(|(_, end)| end.strip_suffix("\">").is_some_and(token))
-                .map(|(inner, _)| inner)
-        })
+fn fold(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn screen_prefix(frame: &str) -> String {
+    let folded = fold(frame);
+    let header = folded
+        .find(']')
+        .map_or(0, |end| folded[..=end].chars().count());
+    folded.chars().take(256.max(header + 1)).collect()
+}
+
+pub(super) fn class_inner(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix("<pasted_content id=\"")?;
+    let (id, rest) = rest.split_at_checked(4)?;
+    id.bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        .then_some(())?;
+    rest.strip_prefix("\">\n")?
+        .strip_suffix(&format!("\n</pasted_content id=\"{id}\">"))
 }
 
 fn class_hashes(text: &str) -> Vec<String> {
@@ -91,30 +86,7 @@ fn class_hashes(text: &str) -> Vec<String> {
 }
 
 fn path() -> Result<PathBuf, String> {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        // Test subprocesses reopen their parent's temporary ledger to verify restart replay.
-        if let Some(path) = std::env::var_os("ADK_TEST_FRAME_LEDGER_PATH") {
-            let path = PathBuf::from(path);
-            return path
-                .starts_with(std::env::temp_dir())
-                .then_some(path)
-                .ok_or_else(|| "frame ledger test path outside temporary directory".into());
-        }
-        if let Some(root) = crate::config::runtime_root()
-            && root.starts_with(std::env::temp_dir())
-        {
-            return Ok(root.join("runtime/injected_frames.json"));
-        }
-        thread_local! {
-            static ROOT: tempfile::TempDir = tempfile::tempdir().expect("frame ledger test root");
-        }
-        return Ok(ROOT.with(|root| root.path().join("injected_frames.json")));
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    crate::config::runtime_root()
-        .map(|root| root.join("runtime/injected_frames.json"))
-        .ok_or_else(|| "frame ledger root unavailable".into())
+    ledger_path::current(crate::config::runtime_root)
 }
 
 fn read(path: &Path) -> Result<Store, String> {
@@ -138,79 +110,13 @@ fn readable_append(path: &Path) -> Result<std::sync::Arc<Store>, String> {
     read(path).map(std::sync::Arc::new)
 }
 
-/// The attempt a diagnostic receipt thread records into, with no pane write right. A receipt is
-/// evidence that the native record was observed, not that the provider ran the input.
-pub(crate) struct ReceiptScope {
-    context: Option<v2::ReceiptContext>,
-}
-
-impl ReceiptScope {
-    pub(crate) fn capture() -> Self {
-        Self {
-            context: v2::ReceiptContext::capture(),
-        }
-    }
-
-    pub(crate) fn enter<T>(&self, f: impl FnOnce() -> T) -> T {
-        if let Some(context) = &self.context {
-            return context.enter(f);
-        }
-        f()
-    }
-}
-
 /// A non-scoped writer's change; the ledger's format is chosen under its lock.
 fn update<T>(apply: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
     v2::keyless::update(&path()?, apply)
 }
 
-/// The V1 store's change, run by [`v2::keyless::update`] under the ledger lock.
-fn update_v1<T>(
-    path: &Path,
-    apply: impl FnOnce(&mut Store) -> Result<T, String>,
-) -> Result<T, String> {
-    let mut store = read(path)?;
-    let result = apply(&mut store)?;
-    let raw = serde_json::to_string(&store).map_err(|error| error.to_string())?;
-    crate::services::discord::runtime_store::atomic_write(path, &raw)?;
-    crate::domain::file_sync::fsync_parent_dir(path).map_err(|error| error.to_string())?;
-    Ok(result)
-}
-
-fn file_id(_meta: &std::fs::Metadata) -> [u64; 2] {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        [_meta.dev(), _meta.ino()]
-    }
-    #[cfg(not(unix))]
-    [0, 0]
-}
-
-/// Attempts whose caller set up its own reader before the paste, kept for this process: who
-/// answers a row is read from the attempt that took it, never from matching text.
-static READERS: std::sync::Mutex<std::collections::VecDeque<[String; 3]>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
-const READERS_KEPT: usize = 1024;
-
-/// Records (`reads`) or drops whether attempt `id` has a reader of its own.
-pub(crate) fn declare_reader(provider: &str, session: &str, id: &str, reads: bool) {
-    let key = [provider.to_string(), session.to_string(), id.to_string()];
-    let mut readers = READERS.lock().unwrap_or_else(|error| error.into_inner());
-    readers.retain(|kept| *kept != key);
-    if reads {
-        if readers.len() >= READERS_KEPT {
-            readers.pop_front();
-        }
-        readers.push_back(key);
-    }
-}
-
-pub(crate) fn has_reader(provider: &str, session: &str, id: &str) -> bool {
-    let readers = READERS.lock().unwrap_or_else(|error| error.into_inner());
-    readers
-        .iter()
-        .any(|[p, s, i]| p == provider && s == session && i == id)
+fn file_id(meta: &stat::Metadata) -> [u64; 2] {
+    file_identity(meta).into()
 }
 
 pub fn register(
@@ -240,30 +146,10 @@ fn register_inner(
     frame: &str,
     append: Option<append::State>,
 ) -> Result<(), String> {
-    let file = file_id(&std::fs::metadata(transcript).map_err(|error| error.to_string())?);
-    let digest = hash(frame);
-    update(|store| {
-        if store
-            .entries
-            .iter()
-            .any(|entry| entry.id == id && entry.path == transcript)
-        {
-            return Err("frame attempt already registered".into());
-        }
-        if store.entries.len() >= CAPACITY {
-            return Err("frame ledger full".into());
-        }
-        if store.entries.iter().any(|entry| {
-            entry.provider == provider
-                && entry.session == session
-                && entry.hash == digest
-                && entry.path == transcript
-                && entry.file == file
-                && append::unbound(entry)
-        }) {
-            return Err("identical frame still unconfirmed".into());
-        }
-        store.entries.push(Entry {
+    let file = file_id(&stat::path(transcript).map_err(|error| error.to_string())?);
+    v2::keyless::register(
+        &path()?,
+        Entry {
             id: id.into(),
             provider: provider.into(),
             session: session.into(),
@@ -271,7 +157,7 @@ fn register_inner(
             file,
             offset,
             author: author.into(),
-            hash: digest,
+            hash: hash(frame),
             body_hash: hash(frame.split_once(']').map_or("", |(_, tail)| {
                 tail.strip_prefix(' ')
                     .or_else(|| tail.strip_prefix('\n'))
@@ -283,12 +169,11 @@ fn register_inner(
                 .map_or(frame, |(head, _)| head)
                 .to_string()
                 + "]",
-            screen_prefix: screen::prefix(frame),
+            screen_prefix: screen_prefix(frame),
             events: Vec::new(),
             append,
-        });
-        Ok(())
-    })
+        },
+    )
 }
 
 pub fn withdraw(id: &str, transcript: &Path) {
@@ -317,7 +202,7 @@ pub fn registered(id: &str, transcript: &Path, frame: &str) -> bool {
     if let Some(registered) = v2::scoped_registered(id, transcript, frame) {
         return registered;
     }
-    let Ok(meta) = std::fs::metadata(transcript) else {
+    let Ok(meta) = stat::path(transcript) else {
         return false;
     };
     // A V2 history's owned entries keep the attempt it recorded while V1.
@@ -347,10 +232,6 @@ pub(crate) fn known(frame: &str) -> bool {
         .any(|entry| hashes.contains(&entry.class_hash))
 }
 
-pub(crate) fn screen_pending(session: &str, text: &str) -> bool {
-    screen::pending(session, text)
-}
-
 /// Claims a complete exact record once; a known record identity cannot move between attempts.
 pub fn receipt(
     id: &str,
@@ -360,10 +241,10 @@ pub fn receipt(
     row: Option<&str>,
     frame: &str,
 ) -> Option<bool> {
-    if let Some(receipt) = v2::scoped_receipt(id, transcript, offset, kind, row, frame) {
+    if let Some(receipt) = v2::scoped_receipt(id, transcript, offset, frame) {
         return receipt;
     }
-    let file = file_id(&std::fs::metadata(transcript).ok()?);
+    let file = file_id(&stat::path(transcript).ok()?);
     update(|store| {
         let Some(target) = store.entries.iter().position(|entry| {
             entry.id == id
@@ -428,7 +309,7 @@ pub fn observed_attempt_checked(
     prompts: &[String],
     row: Option<&str>,
 ) -> Result<ObservedAttempt, String> {
-    observed_at_checked(path(), provider, logical_session, prompts, row)
+    observed_at_checked(path(), provider, logical_session, prompts, row, || {})
 }
 
 fn observed_at(
@@ -438,7 +319,7 @@ fn observed_at(
     prompts: &[String],
     row: Option<&str>,
 ) -> ObservedAttempt {
-    observed_at_checked(path, provider, session, prompts, row).unwrap_or_else(|_| {
+    observed_at_checked(path, provider, session, prompts, row, || {}).unwrap_or_else(|_| {
         let plain = prompts
             .iter()
             .flat_map(|prompt| std::iter::once(prompt.trim()).chain(class_inner(prompt)))
@@ -469,15 +350,16 @@ fn observed_at_checked(
     session: &str,
     prompts: &[String],
     row: Option<&str>,
+    on_materialize: impl FnMut(),
 ) -> Result<ObservedAttempt, String> {
-    if let Some(observed) = v2::scoped_observed(provider, session, prompts, row) {
+    if let Some(observed) = v2::scoped_observed(provider, session, prompts) {
         return Ok(observed);
     }
-    let store = path.and_then(|path| readable(&path))?;
     let hashes: Vec<_> = prompts
         .iter()
         .flat_map(|prompt| class_hashes(prompt))
         .collect();
+    let store = v2::reader::observed_store(&path?, provider, session, &hashes, on_materialize)?;
     let matching = |entry: &Entry| {
         entry.append.is_none()
             && entry.provider == provider
@@ -531,7 +413,7 @@ struct Taken {
 fn taken_rows(path: &Path, file: [u64; 2], from: u64) -> Option<Vec<Taken>> {
     use std::io::{BufRead, Seek, SeekFrom};
     let mut handle = std::fs::File::open(path).ok()?;
-    same_file_at_path(file_id(&handle.metadata().ok()?), file).then_some(())?;
+    same_file_at_path(file_id(&stat::file(&handle).ok()?), file).then_some(())?;
     handle.seek(SeekFrom::Start(from)).ok()?;
     let mut reader = std::io::BufReader::new(handle);
     let (mut rows, mut line, mut at) = (Vec::new(), Vec::new(), from);
@@ -593,97 +475,6 @@ pub fn row_owner(provider: &str, session: &str, prompts: &[String], row: &str) -
     };
     let hashes: Vec<_> = prompts.iter().flat_map(|p| class_hashes(p)).collect();
     owner_in(&store, (provider, session), &hashes, row)
-}
-
-/// A queue-owned Discord registration remains proof after its display fields are compacted.
-pub fn discord_owner_attempt(
-    session: &str,
-    native_session: &str,
-    transcript: &Path,
-    id: &str,
-) -> Result<bool, String> {
-    Ok(discord_stop_entries(session, native_session, transcript)?
-        .iter()
-        .any(|entry| entry.id == id))
-}
-
-fn discord_stop_entries(
-    session: &str,
-    native_session: &str,
-    transcript: &Path,
-) -> Result<Vec<Entry>, String> {
-    let mut accepted =
-        v2::reader::discord_stop_entries(&path()?, (session, native_session, transcript))?;
-    accepted.sort_by_key(|entry| entry.offset);
-    Ok(accepted)
-}
-
-/// Enqueue positions pair once with exact, source-bound Discord registrations, never body text alone.
-pub fn discord_enqueue_owners(
-    session: &str,
-    native_session: &str,
-    transcript: &Path,
-    opener_end: u64,
-    enqueues: &[(u64, String)],
-    reserved: &[String],
-) -> Result<Vec<RowOwner>, String> {
-    let entries: Vec<_> = discord_stop_entries(session, native_session, transcript)?
-        .into_iter()
-        .filter(|entry| entry.offset >= opener_end && !reserved.contains(&entry.id))
-        .collect();
-    let mut by_frame = std::collections::BTreeMap::<String, Vec<usize>>::new();
-    for (index, (_, body)) in enqueues.iter().enumerate() {
-        by_frame.entry(hash(body.trim())).or_default().push(index);
-    }
-    let mut registered = std::collections::BTreeMap::<&str, Vec<&Entry>>::new();
-    for entry in &entries {
-        registered
-            .entry(entry.class_hash.as_str())
-            .or_default()
-            .push(entry);
-    }
-    let mut owners = vec![RowOwner::None; enqueues.len()];
-    for (frame_hash, indexes) in by_frame {
-        let last = indexes
-            .iter()
-            .map(|index| enqueues[*index].0)
-            .max()
-            .unwrap_or(0);
-        let Some(registered) = registered.get(frame_hash.as_str()) else {
-            continue;
-        };
-        let candidates: Vec<_> = registered
-            .iter()
-            .copied()
-            .filter(|entry| entry.offset <= last)
-            .collect();
-        let Some(first) = candidates.first() else {
-            continue;
-        };
-        let queued: Vec<_> = indexes
-            .into_iter()
-            .filter(|index| enqueues[*index].0 >= first.offset)
-            .collect();
-        // Extra identical inputs or reservations make an absorption's owner unknowable.
-        if candidates.len() != queued.len()
-            || candidates
-                .windows(2)
-                .any(|pair| pair[0].offset == pair[1].offset)
-            || candidates
-                .iter()
-                .zip(&queued)
-                .any(|(entry, index)| entry.offset > enqueues[*index].0)
-        {
-            for index in queued {
-                owners[index] = RowOwner::Unread;
-            }
-            continue;
-        }
-        for (entry, index) in candidates.into_iter().zip(queued) {
-            owners[index] = RowOwner::Command(entry.id.clone());
-        }
-    }
-    Ok(owners)
 }
 
 fn owner_in(
@@ -758,29 +549,8 @@ fn pair<'a>(entries: &[&'a Entry], rows: &[Taken], row: &str) -> Option<&'a Entr
     None
 }
 
-/// The row attempt `id` took in its transcript as [`row_owner`] pairs them, and whether that row
-/// is a user row.
-pub(crate) fn attempt_row(provider: &str, session: &str, id: &str) -> Option<(u64, bool)> {
-    let store = path().and_then(|path| readable(&path)).ok()?;
-    let entry = store.entries.iter().find(|entry| entry.id == id)?;
-    let hashes = [entry.class_hash.clone()];
-    let rows = taken_rows(&entry.path, entry.file, entry.offset)?;
-    rows.into_iter()
-        .filter(|taken| taken.hashes.contains(&entry.class_hash))
-        .find_map(
-            |taken| match owner_in(&store, (provider, session), &hashes, &taken.uuid) {
-                RowOwner::User(owner) | RowOwner::Command(owner) if owner == id => {
-                    Some((taken.offset, taken.user))
-                }
-                _ => None,
-            },
-        )
-}
-
+#[cfg(any(test, feature = "test-support"))]
 pub fn receipt_row(id: &str, transcript: &Path) -> Option<String> {
-    if let Some(row) = v2::scoped_receipt_row(id, transcript) {
-        return row;
-    }
     // A V2 history's owned entries hold what a non-scoped writer recorded there.
     let store = readable(&path().ok()?).ok()?;
     store
@@ -790,18 +560,6 @@ pub fn receipt_row(id: &str, transcript: &Path) -> Option<String> {
         .events
         .iter()
         .find_map(|event| event.row.clone())
-}
-
-pub fn unique_attempt(id: &str, transcript: &Path, frame: &str) -> bool {
-    let Some(store) = path().ok().and_then(|path| readable(&path).ok()) else {
-        return false;
-    };
-    let matching: Vec<_> = store
-        .entries
-        .iter()
-        .filter(|entry| entry.path == transcript && entry.hash == hash(frame))
-        .collect();
-    matches!(matching.as_slice(), [entry] if entry.id == id)
 }
 
 #[cfg(test)]
@@ -827,7 +585,6 @@ mod tests {
             frame.to_string(),
             wrapped.clone(),
             format!("\n\n{wrapped}\n"),
-            format!("{frame}\n</pasted_content id=\"dfd9\">"),
         ];
         for (index, form) in forms.iter().enumerate() {
             assert!(known(form), "replay form {index}");
@@ -854,6 +611,7 @@ mod tests {
             ObservedAttempt::None
         ));
         for foreign in [
+            format!("{frame}\n</pasted_content id=\"dfd9\">"),
             wrapped.replace(
                 "</pasted_content id=\"dfd9\">",
                 "</pasted_content id=\"aaaa\">",
@@ -1014,10 +772,6 @@ mod tests {
                 PromptObservation::InjectedSteer
             );
         }
-        assert!(
-            !unique_attempt("ca720103", &transcript, &frame),
-            "ambiguous identical frames cannot mend by body alone"
-        );
         let (_cold_root, cold_transcript, cold_session, cold_frame) = setup("codex-cold");
         register(
             ("codex", &cold_session, "ca720108", "720101"),

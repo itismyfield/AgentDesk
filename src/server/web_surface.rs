@@ -8,7 +8,8 @@ use axum::{Router, http::header, response::Html, routing::get};
 use super::{dashboard_auth::DashboardAccess, dashboard_provision, routes, ws};
 
 pub(super) mod browser_guard;
-mod host_allowlist;
+pub(super) mod cluster_setup;
+pub(super) mod host_allowlist;
 mod peer_filter;
 
 pub(super) fn router(
@@ -29,30 +30,47 @@ pub(super) fn router(
     }
     app = app.nest(
         "/api",
-        routes::api_router_with_dashboard_access(state.clone(), access),
+        routes::api_router_with_dashboard_access(state.clone(), access)
+            .fallback(|| async { axum::http::StatusCode::NOT_FOUND }),
     );
     if include_hook_receiver {
+        crate::services::claude_tui::hook_server::install_failed_stop(
+            crate::services::tui_o::writer::physical_end::prepare_failure,
+        );
+        crate::services::claude_tui::readiness::install_failed_opener(
+            crate::services::tui_o::writer::physical_end::failed_opener,
+        );
         app = app.merge(
             crate::services::claude_tui::hook_server::hook_receiver_router().route_layer(
-                axum::middleware::from_fn_with_state(state.clone(), routes::auth::auth_middleware),
+                axum::middleware::from_fn_with_state(state, routes::auth::auth_middleware),
             ),
         );
     }
-    // The event-driven TUI wait path is needed even before hook publication.
-    // Apply auth only to matched routes so unknown paths retain their 404.
-    app = app.merge(
-        crate::services::claude_tui::tui_relay::router().route_layer(
-            axum::middleware::from_fn_with_state(state, routes::auth::auth_middleware),
-        ),
-    );
     let app = if dashboard_enabled {
         dashboard_provision::serve_dashboard(app, dashboard_dir, true)
     } else {
         app.route("/", get(runner_entry))
             .route("/settings", get(runner_entry))
     };
-    // Outermost, so static files, fallbacks, /ws and hook routes are filtered too.
-    peer_filter.wrap(browser_guard.wrap(app))
+    session_cache_policy(peer_filter.wrap(browser_guard.wrap(app)), "/api/")
+}
+
+fn api_domain<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    path.strip_prefix(prefix)?.split('/').next()
+}
+
+pub(super) fn session_cache_policy(app: Router, root: &'static str) -> Router {
+    app.layer(axum::middleware::map_response(
+        move |uri: axum::http::Uri, mut response: axum::response::Response| async move {
+            if api_domain(uri.path(), root) == Some("user-session") {
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static("no-store"),
+                );
+            }
+            response
+        },
+    ))
 }
 
 async fn runner_entry() -> impl axum::response::IntoResponse {

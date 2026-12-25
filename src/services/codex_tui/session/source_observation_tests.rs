@@ -1,17 +1,18 @@
-//! Captured Codex 0.157.1 hooks replayed against the rollout source verifier and the
-//! hook capability decision.
 #![cfg(unix)]
 
+use crate::services::session_host;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use super::{
-    CodexHookSourceClaim, CodexHookSourceRejection, CodexRolloutSource, before_final_identity,
-    verify_codex_hook_source,
+    CodexHookSourceClaim, CodexHookSourceRejection, CodexRolloutSource, verify_codex_hook_source,
 };
-use crate::services::claude_tui::hook_bundle::{CodexHookActivation, codex_hook_capability};
 use crate::services::codex_tui::rollout_index::lock_cache_for_tests;
+
+fn before_final_identity(hook: impl FnOnce() + 'static) {
+    super::BEFORE_FINAL_IDENTITY.set(Some(Box::new(hook)));
+}
 
 fn fixture() -> Value {
     let path = Path::new(crate::runtime_layout::REPO_ROOT)
@@ -92,6 +93,30 @@ fn captured_ids(fixture: &Value) -> (String, String, String) {
         .collect();
     assert_eq!(ids.len(), 3, "exec, TUI startup, TUI after /clear");
     (ids[0].clone(), ids[1].clone(), ids[2].clone())
+}
+
+#[test]
+fn rollout_rejection_drops_unused_identity_hook() {
+    let fixture = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let hooks = materialize(dir.path(), &fixture);
+    let (id, path, source) = &hooks[0];
+    let header = meta_for(&runs(&fixture)[0], id);
+    let mut wrong = header.clone();
+    wrong["payload"]["id"] = json!(uuid::Uuid::new_v4().to_string());
+    write_rollout(path, &wrong);
+    let claim = claim(id, Some(path), *source);
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counter = calls.clone();
+    before_final_identity(move || counter.set(counter.get() + 1));
+    assert_eq!(
+        verify_codex_hook_source(dir.path(), &claim),
+        Err(CodexHookSourceRejection::SessionMetaIdMismatch)
+    );
+    write_rollout(path, header);
+    let verified = verify_codex_hook_source(dir.path(), &claim).unwrap();
+    assert_eq!(&verified.session_id, id);
+    assert_eq!(calls.get(), 0);
 }
 
 #[test]
@@ -255,26 +280,6 @@ fn rollout_index_with_two_candidates_rejects_instead_of_picking_one() {
     );
 }
 
-#[test]
-fn cli_without_the_bypass_has_no_hooks_whatever_its_trust_hashes() {
-    let fixture = fixture();
-    let captured = fixture["cli_version"].as_str().expect("cli_version");
-    for version in [
-        Some(captured),
-        Some("codex-cli 0.130.0"),
-        Some("codex-cli 9.9.9"),
-        None,
-    ] {
-        let capability = codex_hook_capability(version, false);
-        assert_eq!(
-            capability.activation,
-            CodexHookActivation::Unavailable,
-            "{version:?}"
-        );
-        assert!(!capability.hooks_available(), "{version:?}");
-    }
-}
-
 use crate::services::tui_prompt_dedupe::binding_context::{self, PreparedIncarnation};
 use sha2::{Digest, Sha256};
 
@@ -360,7 +365,7 @@ fn shadow_ingress_is_readonly_before_equality_and_without_a_source_map() {
     )
     .unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(tmux, "spawn_nonce"),
+        session_host::session_temp_path(tmux, "spawn_nonce"),
         &prepared.context.execution_nonce,
     )
     .unwrap();
@@ -413,7 +418,6 @@ fn shadow_ingress_is_readonly_before_equality_and_without_a_source_map() {
     for mode in [
         CodexSourceMode::parse(None),
         CodexSourceMode::parse(Some("legacy")),
-        CodexSourceMode::Verified,
         CodexSourceMode::Invalid,
     ] {
         let trace = route(Some(id.as_str()), mode, &headers);
@@ -669,13 +673,13 @@ fn shadow_ingress_is_readonly_before_equality_and_without_a_source_map() {
     )
     .unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(tmux, "spawn_nonce"),
+        session_host::session_temp_path(tmux, "spawn_nonce"),
         "stale",
     )
     .unwrap();
     assert!(route(Some(id.as_str()), CodexSourceMode::Shadow, &headers).contains("rejected"));
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(tmux, "spawn_nonce"),
+        session_host::session_temp_path(tmux, "spawn_nonce"),
         &prepared.context.execution_nonce,
     )
     .unwrap();
@@ -733,9 +737,6 @@ fn shadow_ingress_is_readonly_before_equality_and_without_a_source_map() {
     dedupe::reset_state_for_tests();
 }
 
-#[path = "source_observation_tests/codex_launch_cause.rs"]
-mod codex_launch_cause;
-
 #[test]
 fn additive_launch_context_round_trips_with_the_schema_one_old_parser() {
     #[derive(serde::Serialize, serde::Deserialize)]
@@ -782,4 +783,12 @@ fn additive_launch_context_round_trips_with_the_schema_one_old_parser() {
         prepared.context
     );
     assert_eq!(serde_json::to_value(&new_from_old).unwrap(), old_json);
+}
+
+#[test]
+fn retired_verified_mode_refuses_herdr_launch() {
+    assert_eq!(
+        super::CodexSourceMode::parse(Some("verified")).herdr_launch_policy(),
+        Err("SourceModeInvalid")
+    );
 }

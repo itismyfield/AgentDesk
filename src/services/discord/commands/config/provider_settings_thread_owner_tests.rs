@@ -2,14 +2,10 @@
 
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support::record};
-use crate::services::platform::tmux::SessionPresence;
-use crate::services::session_host::host_decision::force_presence_for_test;
 use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
 
 const TMUX: &str = "AgentDesk-claude-s1b-owner";
 
-// Under a remote Herdr parent: a live local tmux thread passes, a Bound thread on the remote
-// endpoint is that node's, and a thread whose execution is not read is refused with the reason.
 #[tokio::test(flavor = "current_thread")]
 async fn a_threads_settings_owner_follows_its_own_execution_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -47,31 +43,34 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
     let check =
         || shared.check_settings_owner(&ProviderKind::Claude, serenity::ChannelId::new(thread));
     seed(None).await;
-    force_presence_for_test(TMUX, SessionPresence::Present);
-    check()
-        .await
-        .expect("a live local tmux thread is not the parent's node's");
-
+    assert!(
+        check()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("노드 `other` 소유 채널")
+    );
     let mut owner =
         crate::db::dispatched_sessions::hosted_execution::test_support::owner(&thread.to_string());
     owner.discord_token_hash = shared.token_hash.clone();
     owner.logical_key = TMUX.into();
     owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
+    let pending = record(&owner, "nonce-owner", HostedState::Pending);
+    seed(Some(serde_json::to_value(&pending).unwrap())).await;
+    let remote = check().await.unwrap_err().to_string();
+    assert!(remote.contains("노드 `other` 소유 채널"), "{remote}");
+
     let mut bound = record(&owner, "nonce-owner", HostedState::Bound);
     let at = bound.location.as_mut().unwrap();
     (at.execution_node, at.endpoint_config_key) = ("other".into(), "other-endpoint".into());
     (at.socket_addr, at.named_session) = ("/adk/herdr/agentdesk.sock".into(), "agentdesk".into());
     seed(Some(serde_json::to_value(&bound).unwrap())).await;
-    let remote = check().await.unwrap_err().to_string();
-    assert!(remote.contains("노드 `other` 소유 채널"), "{remote}");
-
-    seed(None).await;
-    force_presence_for_test(TMUX, SessionPresence::ProbeFailed);
-    let held = check().await.unwrap_err().to_string();
+    let unavailable = check().await.unwrap_err().to_string();
     assert!(
-        held.starts_with("실행 호스트를 확인하지 못해 설정 변경을 거절합니다("),
-        "{held}"
+        unavailable.starts_with("실행 호스트를 확인하지 못해 설정 변경을 거절합니다("),
+        "{unavailable}"
     );
+
     pool.close().await;
     db.drop().await;
 }

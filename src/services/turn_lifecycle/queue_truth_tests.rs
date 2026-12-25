@@ -64,13 +64,11 @@ fn compute_queue_preserved_detects_disk_and_memory_loss() {
     let pre = PendingQueueSnapshot {
         queue_depth: 1,
         disk_present: Some(true),
-        disk_path: None,
         message_ids: vec![9_001],
     };
     let post_loss = PendingQueueSnapshot {
         queue_depth: 0,
         disk_present: Some(false),
-        disk_path: None,
         message_ids: Vec::new(),
     };
     let lost_memory = PendingQueueSnapshot {
@@ -140,7 +138,6 @@ fn dropped_queue_message_ids_names_the_lost_user_instructions() {
         PendingQueueSnapshot {
             queue_depth: message_ids.len(),
             disk_present: Some(!message_ids.is_empty()),
-            disk_path: None,
             message_ids,
         }
     }
@@ -197,52 +194,31 @@ pub(crate) mod policy_observability {
     use crate::services::turn_lifecycle::{TurnLifecycleTarget, stop_turn_preserving_queue};
 
     #[tokio::test]
-    async fn cancel_observability_emits_unknown_noop_direct_fallback() {
-        let _ = crate::services::observability::events::test_capture::capture_async(
-            cancel_observability_emits_unknown_noop_direct_fallback_scenario(|| {}),
-        )
-        .await;
-    }
+    async fn cancel_without_a_runtime_is_kept_and_records_no_cancel() {
+        let stop = async {
+            let _guard = crate::services::observability::lock_env_then_runtime();
+            crate::services::observability::reset_for_tests();
+            crate::services::observability::init_observability(None);
 
-    pub(crate) async fn cancel_observability_emits_unknown_noop_direct_fallback_scenario(
-        before_observe: impl FnOnce(),
-    ) {
-        let _guard = crate::services::observability::lock_env_then_runtime();
-        crate::services::observability::reset_for_tests();
-        crate::services::observability::init_observability(None);
-
-        let target = TurnLifecycleTarget {
-            provider: Some(crate::services::provider::ProviderKind::Codex),
-            channel_id: None,
-            tmux_name: format!(
-                "AgentDesk-missing-noop-cancel-observability-{}",
-                std::process::id()
-            ),
+            let target = TurnLifecycleTarget {
+                provider: Some(crate::services::provider::ProviderKind::Codex),
+                channel_id: None,
+                tmux_name: format!(
+                    "AgentDesk-missing-noop-cancel-observability-{}",
+                    std::process::id()
+                ),
+            };
+            let registry = None::<&crate::services::discord::health::HealthRegistry>;
+            stop_turn_preserving_queue(registry, &target, "queue-api cancel_turn (preserve)").await
         };
-        let registry = None::<&crate::services::discord::health::HealthRegistry>;
-        let result =
-            stop_turn_preserving_queue(registry, &target, "queue-api cancel_turn (preserve)").await;
-        assert_eq!(result.lifecycle_path, "direct-fallback");
+        let (result, events) =
+            crate::services::observability::events::test_capture::capture_async(stop).await;
+        assert!(result.host_guard_kept(), "{result:?}");
         assert!(!result.tmux_killed);
         assert!(!result.inflight_cleared);
         assert_eq!(result.queue_depth, None);
         assert!(!result.termination_recorded);
-
-        before_observe();
-        assert_noop_cancel_event();
-    }
-
-    pub(crate) fn assert_noop_cancel_event() {
-        let event = crate::services::observability::events::test_capture::one("turn_cancelled");
-        assert_eq!(event.channel_id, None);
-        assert_eq!(event.provider.as_deref(), Some("codex"));
-        assert_eq!(event.payload["reason"], "queue-api cancel_turn (preserve)");
-        assert_eq!(event.payload["surface"], "queue_cancel_preserve");
-        assert_eq!(event.payload["lifecyclePath"], "direct-fallback");
-        assert_eq!(event.payload["emittedNoOp"], true);
-        assert!(event.payload["dispatch_id"].is_null());
-        assert!(event.payload["session_key"].is_null());
-        assert!(event.payload["turn_id"].is_null());
+        assert!(events.is_empty(), "{events:?}");
     }
 
     #[tokio::test]

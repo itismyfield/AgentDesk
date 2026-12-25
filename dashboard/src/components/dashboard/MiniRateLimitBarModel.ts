@@ -25,7 +25,7 @@ export interface RawRLBucket {
   used: number | null;
   remaining: number | null;
   reset: number | null;
-  utilization?: number;
+  utilization?: number | null;
 }
 
 export interface RawRLProvider {

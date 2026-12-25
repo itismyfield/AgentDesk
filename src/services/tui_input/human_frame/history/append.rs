@@ -1,5 +1,7 @@
 //! Codex append receipts extend the existing frame entry without changing exact-frame readers.
 use super::*;
+use crate::services::session_host::resolve_session_temp_path;
+use crate::services::tui_o::shadow::capture::stat;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,9 +28,9 @@ struct Incarnation {
 }
 
 fn incarnation(session: &str, transcript: &Path) -> Incarnation {
-    let temp = crate::services::tmux_common::resolve_session_temp_path;
+    let temp = resolve_session_temp_path;
     let generation = temp(session, "generation").and_then(|p| {
-        let meta = std::fs::metadata(p).ok()?;
+        let meta = stat::path(p).ok()?;
         let modified = meta
             .modified()
             .ok()?
@@ -48,7 +50,7 @@ fn incarnation(session: &str, transcript: &Path) -> Incarnation {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Bound {
     row: String,
     start: u64,
@@ -56,7 +58,7 @@ struct Bound {
     turn: Option<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct State {
     frame_bytes: usize,
     separator: bool,
@@ -118,7 +120,7 @@ pub(super) fn unbound(entry: &Entry) -> bool {
 
 fn current(entry: &Entry) -> bool {
     let Some(a) = &entry.append else { return false };
-    std::fs::metadata(&entry.path).is_ok_and(|meta| {
+    stat::path(&entry.path).is_ok_and(|meta| {
         file_id(&meta) == entry.file
             && meta.len() >= entry.offset
             && incarnation(&entry.session, &entry.path) == a.incarnation
@@ -200,7 +202,7 @@ fn suffix(entry: &Entry, prompt: &str) -> bool {
         }
 }
 
-fn complete(record: &serde_json::Value) -> Option<(String, String, Option<String>)> {
+pub(super) fn complete(record: &serde_json::Value) -> Option<(String, String, Option<String>)> {
     if record.get("type")?.as_str()? != "event_msg"
         || record.pointer("/payload/type")?.as_str()? != "item_completed"
         || record.pointer("/payload/item/type")?.as_str()? != "UserMessage"
@@ -262,7 +264,7 @@ pub(crate) fn bind_record(
     record: &serde_json::Value,
 ) -> Option<Receipt> {
     let (prompt, row, turn) = complete(record)?;
-    let meta = std::fs::metadata(transcript).ok()?;
+    let meta = stat::path(transcript).ok()?;
     if start >= meta.len() {
         return None;
     }
@@ -373,7 +375,7 @@ pub(crate) fn bind_open_record(
     {
         return None;
     }
-    let source = file_id(&file.metadata().ok()?);
+    let source = file_id(&stat::file(file).ok()?);
     let (session, transcript) = {
         let store = super::readable_append(&path().ok()?).ok()?;
         let mut owners = store

@@ -4,7 +4,6 @@ import {
   getProviderBorder,
   getProviderLabel,
   getProviderMeta,
-  getProviderSeries,
   getProviderSoft,
 } from "./providerTheme";
 
@@ -57,14 +56,6 @@ describe("providerTheme catalog", () => {
     const border = getProviderBorder("claude");
     expect(border).toContain("var(--claude)");
     expect(border).toContain("var(--line)");
-  });
-
-  it("returns a four-stop series for chart strokes", () => {
-    const series = getProviderSeries("codex");
-    expect(series).toHaveLength(4);
-    expect(series[0]).toBe("var(--codex)");
-    // Subsequent stops should keep the original token referenced via color-mix.
-    series.slice(1).forEach((stop) => expect(stop).toContain("var(--codex)"));
   });
 
   it("packages id, label, bg, color, and border into a single meta tuple", () => {

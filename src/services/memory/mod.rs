@@ -1,6 +1,4 @@
-mod local;
 pub mod memento;
-mod memento_throttle;
 pub mod memento_writer_guard;
 mod runtime_state;
 
@@ -9,24 +7,21 @@ use std::pin::Pin;
 
 use serde_json::Value;
 
-use crate::domain::memory::{MemoryBackendKind, ResolvedMemorySettings};
+use crate::domain::memory::ResolvedMemorySettings;
 use crate::services::provider::ProviderKind;
 
-pub(crate) use local::LocalMemoryBackend;
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use memento::load_session_anchor_prompt;
 #[cfg(any(test, feature = "test-support"))]
 pub use memento::load_session_anchor_prompt;
-#[cfg(any(test, feature = "test-support"))]
-pub use memento::with_memento_test_endpoint;
 pub use memento::{
     MementoBackend, MementoRememberRequest, SessionAnchorRequest, load_session_anchor_snapshot,
     resolve_memento_agent_id, resolve_memento_workspace, sanitize_memento_workspace_segment,
 };
-pub use memento_throttle::{memento_call_metrics_snapshot, note_memento_tool_feedback_trigger};
+
+#[cfg(any(test, feature = "test-support"))]
+pub use runtime_state::with_memento_test_endpoint;
 pub use runtime_state::{
-    ExternalMemoryBackendState, backend_is_active, backend_state, refresh_backend_health,
+    ExternalMemoryBackendState, MementoRuntimeConfig, backend_is_active, backend_state,
+    refresh_backend_health,
 };
 
 pub const UNBOUND_MEMORY_ROLE_ID: &str = "__unbound_role__";
@@ -56,29 +51,8 @@ pub struct CaptureRequest {
     pub role_id: String,
     pub channel_id: u64,
     pub session_id: String,
-    pub dispatch_id: Option<String>,
     pub user_text: String,
     pub assistant_text: String,
-}
-
-enum_labels!(
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum SessionEndReason {
-        IdleExpiry => "idle_expiry",
-        LocalSessionReset => "local_session_reset",
-    }
-    pub fn as_str(self) -> &'static str
-);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReflectRequest {
-    pub provider: ProviderKind,
-    pub role_id: String,
-    pub channel_id: u64,
-    pub channel_name: Option<String>,
-    pub session_id: String,
-    pub reason: SessionEndReason,
-    pub transcript: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -89,39 +63,29 @@ pub struct CaptureResult {
 }
 
 pub trait MemoryBackend: Send + Sync {
-    fn capture<'a>(&'a self, request: CaptureRequest) -> MemoryFuture<'a, CaptureResult>;
-    fn reflect<'a>(&'a self, request: ReflectRequest) -> MemoryFuture<'a, CaptureResult> {
-        Box::pin(async move {
-            let _ = request;
-            CaptureResult {
-                skipped: true,
-                ..CaptureResult::default()
-            }
-        })
+    fn capture<'a>(&'a self, request: CaptureRequest) -> MemoryFuture<'a, CaptureResult> {
+        let _ = request;
+        skipped_capture()
     }
+}
+
+fn skipped_capture<'a>() -> MemoryFuture<'a, CaptureResult> {
+    Box::pin(std::future::ready(CaptureResult {
+        skipped: true,
+        ..CaptureResult::default()
+    }))
 }
 
 pub fn build_resolved_memory_backend(
     settings: &ResolvedMemorySettings,
 ) -> Box<dyn MemoryBackend + Send + Sync> {
-    match settings.backend {
-        MemoryBackendKind::File => Box::new(LocalMemoryBackend),
-        MemoryBackendKind::Memento => Box::new(MementoBackend::new(settings.clone())),
-    }
+    Box::new(MementoBackend::new(settings.clone()))
 }
 
 pub fn resolve_memory_role_id(role_id: Option<&str>) -> String {
     role_id
         .map(|role_id| role_id.to_string())
         .unwrap_or_else(|| UNBOUND_MEMORY_ROLE_ID.to_string())
-}
-
-pub fn resolve_memory_session_id(session_id: Option<&str>, channel_id: u64) -> String {
-    session_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| channel_id.to_string())
 }
 
 fn parse_token_count(value: &Value) -> Option<u64> {

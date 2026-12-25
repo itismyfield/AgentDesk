@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::config::test_instance::environment as instance_env;
 use crate::services::provider::ProviderKind;
@@ -17,6 +16,8 @@ mod direct_spawn_tests;
 pub mod fallback;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod instance_env_tests;
+mod profile_root;
+pub use profile_root::codex_profile_for_sessions;
 
 use crate::domain::provider_auth_profile::ProfileOverrides;
 pub use crate::domain::provider_auth_profile::{
@@ -404,34 +405,6 @@ fn resolve_at(
     Ok(overlay)
 }
 
-pub fn merge_overlay_env(
-    base: Vec<(String, String)>,
-    overlay: &ProviderAuthOverlay,
-) -> Vec<(String, String)> {
-    let mut map: BTreeMap<String, String> = base.into_iter().collect();
-    for key in &overlay.unset {
-        map.remove(key);
-    }
-    for (key, value) in &overlay.env {
-        map.insert(key.clone(), value.clone());
-    }
-    map.into_iter().collect()
-}
-
-pub fn apply_overlay_to_command(
-    command: &mut Command,
-    overlay: &ProviderAuthOverlay,
-) -> Result<(), String> {
-    validate_instance_overlay(overlay)?;
-    for key in &overlay.unset {
-        command.env_remove(key);
-    }
-    for (key, value) in &overlay.env {
-        command.env(key, value);
-    }
-    crate::config::test_instance::environment::configure_child_command(command)
-}
-
 fn validate_instance_overlay(overlay: &ProviderAuthOverlay) -> Result<(), String> {
     crate::config::test_instance::environment::validate_overlay(
         overlay.provider.as_str(),
@@ -476,21 +449,10 @@ pub fn default_home_path(provider: &ProviderKind) -> Option<PathBuf> {
 }
 
 pub fn extra_accounts_root() -> Result<PathBuf, AuthProfileError> {
-    if let Some(root) = crate::config::test_instance::environment::managed_profiles_root()
-        .map_err(AuthProfileError::Io)?
-    {
-        return Ok(root);
-    }
-    // Test fixtures isolate managed homes through HOME, including on Windows.
-    #[cfg(any(test, feature = "test-support"))]
-    let home = std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .or_else(dirs::home_dir);
-    #[cfg(not(any(test, feature = "test-support")))]
-    let home = dirs::home_dir();
-    home.map(|home| home.join(".adk").join("profiles"))
-        .ok_or(AuthProfileError::UserHomeUnavailable)
+    profile_root::resolve(
+        instance_env::managed_profiles_root(),
+        profile_root::home_dir,
+    )
 }
 
 pub fn extra_account_home(
@@ -872,8 +834,6 @@ mod tests {
         assert!(overlay.is_default());
         assert_eq!(overlay.profile_id, "default");
         assert!(overlay.env.is_empty());
-        let merged = merge_overlay_env(vec![("PATH".into(), "/bin".into())], &overlay);
-        assert_eq!(merged, vec![("PATH".into(), "/bin".into())]);
     }
 
     #[test]
@@ -927,16 +887,8 @@ mod tests {
         .expect("named profile");
 
         assert!(overlay.unset.contains("OPENAI_API_KEY"));
-        let merged = merge_overlay_env(
-            vec![("OPENAI_API_KEY".to_string(), "parent-secret".to_string())],
-            &overlay,
-        );
-        assert!(merged.iter().all(|(key, _)| key != "OPENAI_API_KEY"));
         assert_eq!(
-            merged
-                .iter()
-                .find(|(key, _)| key == "CODEX_HOME")
-                .map(|(_, value)| value),
+            overlay.env.get("CODEX_HOME"),
             Some(&home.display().to_string())
         );
     }
@@ -1192,19 +1144,6 @@ mod tests {
             Some(&"from-secret".to_string())
         );
         assert!(overlay.home.is_none());
-    }
-
-    #[test]
-    fn apply_overlay_sets_and_unsets() {
-        let mut overlay = ProviderAuthOverlay::default_for(ProviderKind::Codex);
-        overlay.env.insert("CODEX_HOME".into(), "/tmp/x".into());
-        overlay.unset.insert("OPENAI_API_KEY".into());
-        let mut command = Command::new("true");
-        apply_overlay_to_command(&mut command, &overlay).unwrap();
-        let debug = format!("{overlay:?}");
-        assert!(debug.contains("CODEX_HOME"));
-        assert!(!debug.contains("/tmp/x"));
-        let _ = fs::metadata("/tmp");
     }
 
     #[test]

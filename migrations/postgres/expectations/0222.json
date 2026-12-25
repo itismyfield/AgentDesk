@@ -1,0 +1,5 @@
+[
+  "column:audit_logs.detail",
+  "column:audit_logs.discord_event_key",
+  "constraint:audit_logs_discord_event_key_key"
+]

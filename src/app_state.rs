@@ -11,13 +11,11 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 
-use crate::engine::PolicyEngine;
 use crate::error::{AppError, AppResult, ErrorCode};
 
 /// Shared application state passed to all route handlers; `R` is the runtime health registry.
 pub struct AppState<R> {
     pub pg_pool: Option<sqlx::PgPool>,
-    pub engine: PolicyEngine,
     pub config: Arc<crate::config::Config>,
     pub broadcast_tx: crate::eventbus::BroadcastTx,
     pub batch_buffer: crate::eventbus::BatchBuffer,
@@ -29,7 +27,6 @@ impl<R> Clone for AppState<R> {
     fn clone(&self) -> Self {
         Self {
             pg_pool: self.pg_pool.clone(),
-            engine: self.engine.clone(),
             config: self.config.clone(),
             broadcast_tx: self.broadcast_tx.clone(),
             batch_buffer: self.batch_buffer.clone(),
@@ -44,6 +41,11 @@ impl<R> AppState<R> {
         self.pg_pool.as_ref()
     }
 
+    pub fn database_pool(&self) -> AppResult<&sqlx::PgPool> {
+        self.pg_pool_ref()
+            .ok_or_else(|| AppError::database("postgres pool unavailable"))
+    }
+
     pub fn require_pg_pool(&self) -> AppResult<&sqlx::PgPool> {
         self.pg_pool_ref().ok_or_else(|| {
             AppError::new(
@@ -52,14 +54,6 @@ impl<R> AppState<R> {
                 "canonical PostgreSQL pool unavailable",
             )
         })
-    }
-
-    pub fn dispatch_service(&self) -> crate::services::dispatches::DispatchService {
-        crate::services::dispatches::DispatchService::new(self.engine.clone())
-    }
-
-    pub fn auto_queue_service(&self) -> crate::services::auto_queue::AutoQueueService {
-        crate::services::auto_queue::AutoQueueService::new(self.engine.clone())
     }
 
     pub fn queue_service(&self) -> crate::services::queue::QueueService {

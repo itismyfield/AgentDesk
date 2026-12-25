@@ -14,8 +14,10 @@ pub(super) async fn handle_component_if_applicable(
     component: &serenity::ComponentInteraction,
     data: &Data,
 ) -> Result<bool, Error> {
-    #[cfg(unix)]
-    if super::super::herdr_consent::component(ctx, component, data).await? {
+    if crate::services::discord::chat_cards::component(ctx, component, data).await? {
+        return Ok(true);
+    }
+    if crate::services::discord::decisions::discussion::component(ctx, component, data).await? {
         return Ok(true);
     }
     if crate::services::discord::delegation_card::component(ctx, component, data).await? {

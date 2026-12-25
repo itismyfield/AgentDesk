@@ -1,4 +1,6 @@
 # InputNativeStop — 외부 입력 소유와 pre-RuntimeReady live root의 중단
+<!-- doc-path-refs: removed src/services/discord/inflight/native_stop_pin/tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/native_stop_pin.rs src/services/discord/turn_bridge/mod.rs -->
 
 현재 source 미기입 회귀의 코드 좌표 기준 SHA는 `cbcad30ec3739d543c5da0e1d932f0acef9e87d4`다. `InputNativeStopSourceBefore.cfg`가 fresh live root의 미기입 source를 불일치로 오판하는 현재 코드를 분리한다. fixed는 source 미기입을 허용하되 확인된 충돌과 restored token의 근거 요구는 유지하는 수리 계약이며 Rust 시험 PASS를 뜻하지 않는다.
 
@@ -58,10 +60,10 @@ summary를 읽은 token-root, 다른 episode/parent child, 근거 없는 restore
 
 | 단계 | 코드 대조 (기준 SHA) |
 |---|---|
-| 1 | `owned_input_stop.rs:103–144`가 InputFacts의 열린 opener를 찾는다. |
-| 2 | `busy_inject.rs:559–589`가 durable frame 등록과 실제 paste/Enter를 수행한다. 등록만으로 흡수를 가정하지 않는다. |
+| 1 | [T3 이전 owned input stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/owned_input_stop.rs#L103-L144)가 InputFacts의 열린 opener를 찾는다. |
+| 2 | `claude_tui/busy_inject.rs`의 `inject_locked`가 durable frame 등록과 실제 paste/Enter를 수행한다. 등록만으로 흡수를 가정하지 않는다. |
 | 3 | 기존 `input_facts/queued.rs:31–32,207–210`은 Command가 없거나 앞/뒤에 오는 `absorbed_mid_turn` 형식을 지원한다. `:147–168`은 같은 입력의 absorption을 대응시킨다. |
-| 4 | 기준 `claude_stop_identity.rs:214–230`은 attachment/queued_command가 아닌 행을 Neutral로 둔다. `owned_input_rows():168–175`는 owns=false가 되고, `history.rs:551–590`의 기존 taken_rows도 user/Command+UUID만 읽으므로 remove를 row_owner에 그대로 넘기는 것으로 해결되지 않는다. |
+| 4 | 기준 `claude_stop_identity.rs`은 attachment/queued_command가 아닌 행을 Neutral로 둔다. `owned_input_rows():168–175`는 owns=false가 되고, `history.rs:551–590`의 기존 taken_rows도 user/Command+UUID만 읽으므로 remove를 row_owner에 그대로 넘기는 것으로 해결되지 않는다. |
 
 ### 외부 remove-only: NoForeignEscape 위반, 4단계
 
@@ -94,8 +96,8 @@ EpisodeBefore의 각 shortest path는 4단계다.
 |---|---|---|
 | 1 | ExternalOpen | 실제 시험 `native_stop_pin/tests.rs:516–521`이 native root와 busy input을 가진 inflight를 저장한다. |
 | 2 | OwnerPasteRunning | root의 native pin은 `claude_stop_identity.rs:60–72`로 현재 turn identity가 된다. pin 존재와 birth child 소유는 별개다. |
-| 3 | OtherEpisodeChild / OtherParentChild | 시험 `:528–531`은 child의 turn_nonce 또는 user_msg_id만 바꾼다. `NativeBusyChildren::owned_by`(`native_stop_pin.rs:82–87`) 및 복구 필터(`:178–183`)는 child를 token에 복원하지 않는다. 그러나 `claude_stop_identity.rs:358–366`은 token.is_busy_child가 FALSE인 Command를 durable Discord fallback으로 다시 BusyChild라 판정한다. |
-| 4 | Stop(sent) | `pinned_still_current`(`claude_stop_identity.rs:94–103`)의 clean 판정이 성공해 native 전달을 허용한다. CI 실제 `begin_user_stop`(`native_stop_pin/tests.rs:603–614`)에서 other-episode의 key count 1이 expected 0에 걸린다. parent도 같은 판독 경계다. |
+| 3 | OtherEpisodeChild / OtherParentChild | 시험 `:528–531`은 child의 turn_nonce 또는 user_msg_id만 바꾼다. `NativeBusyChildren::owned_by`(`native_stop_pin.rs:82–87`) 및 복구 필터(`:178–183`)는 child를 token에 복원하지 않는다. 그러나 `claude_stop_identity.rs`은 token.is_busy_child가 FALSE인 Command를 durable Discord fallback으로 다시 BusyChild라 판정한다. |
+| 4 | Stop(sent) | `pinned_still_current`(`claude_stop_identity.rs`)의 clean 판정이 성공해 native 전달을 허용한다. CI 실제 `begin_user_stop`(`native_stop_pin/tests.rs:603–614`)에서 other-episode의 key count 1이 expected 0에 걸린다. parent도 같은 판독 경계다. |
 
 `NoForeignEscape`와 `NoOtherEpisodeEscape`의 반례는 같은 episode 경로이며 parent는 `NoOtherParentEscape`로 별도 표시한다. fixed는 두 경로 모두 denied다. 이 모델 PASS는 parent 레인의 main 기준선·PR RED·수리 GREEN 및 episode 가드 제거 mutant 실행을 대신하지 않는다.
 
@@ -103,7 +105,7 @@ EpisodeBefore의 각 shortest path는 4단계다.
 
 H1은 preclaim A → claim → restart(children 없음), H2는 claim → A child 저장 실패 → restart(children 없음)다. transcript·frame ledger·현재 inflight에 A가 똑같이 남을 수 있으므로 이를 구분하는 숨은 과거 변수나 새 durable ledger를 만들지 않는다. 결정2는 restored token에서 두 경우 모두 Escape 0이며, live nonrestored claim-gap N1과 tokenless N2는 유지한다.
 
-새 `restoredToken`은 `ReceiptSink.restored`에 대응하는 별도 사실이다. 기존 `restarted`(프로세스 재시작 관측), `pinned`(현재 native pin), direct pin만으로 이 값을 추론하지 않는다. 기준 bda의 `provider/native_stop.rs:62,154–156`은 restored candidate를 별도로 보존하고 `:160–179`는 재검증 뒤 direct accepted pin이 있어도 restored candidate가 있었다는 사실을 지우지 않는다. 모델도 두 사실을 분리한다.
+새 `restoredToken`은 `ReceiptSink.restored`에 대응하는 별도 사실이다. 기존 `restarted`(프로세스 재시작 관측), `pinned`(현재 native pin), direct pin만으로 이 값을 추론하지 않는다. 기준 bda의 `provider/native_stop.rs`은 restored candidate를 별도로 보존하고, 재검증 뒤 direct accepted pin이 있어도 restored candidate가 있었다는 사실을 지우지 않는다. 모델도 두 사실을 분리한다.
 
 `RestoreUnprovenChild`는 relay가 가진 외부 root의 복구 snapshot에 `restoredToken=TRUE`, `child=FALSE`, `ledgerChild=TRUE`를 세운다. 여기서 `attempt=none`은 A가 실제로 없다는 뜻이 아니다. A의 durable 존재는 ledgerChild에 남지만 현재 restored native root의 child membership 또는 paired own attempt를 증명하지 못한다는 뜻이다. 이는 H1/H2를 구분하지 못한다는 결정의 입력 분류이며, `OwnInputStops` 식을 수정해 PASS를 만드는 것이 아니다. 기존 441상태와 모든 전이를 그대로 두고 이 snapshot의 2상태/3전이만 더했다. 다섯 기존 불변식 식은 s1-7 소스와 문자 단위로 동일함을 확인했다.
 
@@ -116,7 +118,7 @@ RestoredBefore shortest path는 4단계다.
 | 1 | ExternalOpen | 사람이 연 P의 transcript/source가 있다. |
 | 2 | RelayClaim | 현재 mailbox token이 P를 맡는다. 아직 restored membership 증거가 생긴 것은 아니다. |
 | 3 | RestoreUnprovenChild | H1/H2가 같은 durable snapshot으로 복원된다. `native_stop_pin.rs:178–183`의 persisted child 복원 근거는 없고 ledger에는 A가 남는다. `ReceiptSink.restored`는 별도 사실이다. |
-| 4 | Stop(sent) | 기준 `claude_stop_identity.rs:358–366`의 ledger fallback이 token child 거절을 다시 승인한다. 결정2의 고친 설정은 같은 snapshot에서 denied다. 실제 Rust 가드·mutant·진입점 시험은 parent 레인 증거가 맡는다. |
+| 4 | Stop(sent) | 기준 `claude_stop_identity.rs`의 ledger fallback이 token child 거절을 다시 승인한다. 결정2의 고친 설정은 같은 snapshot에서 denied다. 실제 Rust 가드·mutant·진입점 시험은 parent 레인 증거가 맡는다. |
 
 live claim-gap 경로 `ExternalOpen → OwnerPaste → Absorb → RelayClaim → Stop`은 restoredToken이 FALSE라 기존 N1을 유지한다. tokenless 경로 `ExternalOpen → OwnerPaste → Absorb → Restart(readable) → Stop`도 relay가 없고 restoredToken이 FALSE라 N2를 유지한다. 새 모델은 이 양성 흐름을 삭제하거나 `OwnInputStops`·`NoForeignEscape`·`EnqueueNotAuthority`를 약화하지 않았다. O-on 전달 정책과 실제 source/attempt/parent 비교는 계속 구현 시험의 범위다.
 
@@ -132,9 +134,9 @@ SourceBefore의 두 위반은 같은 3단계 shortest path다.
 
 | 단계 | 모델 사실 | 기준 CBC 코드 대조 |
 |---|---|---|
-| 1 | ExternalOpen | 기존 Claude 세션이 있다. prelaunch는 `router/message_handler/provider_isolation.rs:153–164`에서 ClaudeTui의 transcript path를 미기입으로 두며, intake는 `intake_turn.rs:1933–1953`에서 그 seed와 token birth를 저장한다. |
+| 1 | ExternalOpen | 기존 Claude 세션이 있다. prelaunch는 `router/message_handler/provider_isolation.rs:153–164`에서 ClaudeTui의 transcript path를 미기입으로 두며, intake는 `intake_turn.rs`에서 그 seed와 token birth를 저장한다. |
 | 2 | LiveRootBeforeRuntimeReady | 실제 정상 submit receipt가 live root를 얻는다. `turn_bridge/mod.rs:243–249`의 observer와 `inflight/native_stop_pin.rs:21–32,208–247`은 `matches_owner`인 같은 birth의 accepted pin을 source 기입 이전에도 저장한다. |
-| 3 | Stop(denied) | `native_stop_pin.rs:44–53,97–100`의 `matches_source`는 output_path Some을 요구하고 `claude_stop_identity.rs:115–122`가 restored 판독 전 Err로 거절한다. `pinned_still_current(:179–185)`가 false가 되어 `tmux_runtime/native_stop.rs:386–419`에서 Escape0·미확인으로 끝난다. fixed는 fresh의 미기입만 분리해 live accepted pin/current source 검증을 유지하면서 Escape1을 허용한다. |
+| 3 | Stop(denied) | `native_stop_pin.rs:44–53,97–100`의 `matches_source`는 output_path Some을 요구하고 `claude_stop_identity.rs`가 restored 판독 전 Err로 거절한다. `pinned_still_current(:179–185)`가 false가 되어 [T3 이전 native stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/native_stop.rs#L376-L409)에서 Escape0·미확인으로 끝난다. fixed는 fresh의 미기입만 분리해 live accepted pin/current source 검증을 유지하면서 Escape1을 허용한다. |
 
 이 경로는 반례를 코드와 대조한 정적 매핑이다. 실제 idle submit→pin callback→실제 `!stop`의 수정 전 RED/후 GREEN, source 충돌·복원 H1의 거절 및 guard mutant는 parent 레인의 진입점 시험 증거로 별도 확인한다.
 
@@ -158,7 +160,7 @@ for cfg in InputNativeStop.cfg InputNativeStopBefore.cfg InputNativeStopRunningB
 done
 ```
 
-레인 `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i7755/` 아래 `sc-out/s1-6-{fixed,before,running-before,absorption-before,summary-before}/`에 tool chart/report/tlc 원문이 있다. 로그는 `logs/s1-6-statechart-<이름>.log`, 5cfg 수·rc·경로는 `s1-6-statechart-evidence.json`이다. 이 실행은 구현 시험의 GREEN을 대신하지 않는다.
+레인 `/Users/example/.adk/release/lane-runs/hl-20260925/i7755/` 아래 `sc-out/s1-6-{fixed,before,running-before,absorption-before,summary-before}/`에 tool chart/report/tlc 원문이 있다. 로그는 `logs/s1-6-statechart-<이름>.log`, 5cfg 수·rc·경로는 `s1-6-statechart-evidence.json`이다. 이 실행은 구현 시험의 GREEN을 대신하지 않는다.
 
 전체 checker는 새 cfg 2개를 포함해 **rc0 / 불일치0 / 85cfg / 201.5초**로 완료했다. 원시 로그는 `logs/s1-6-statecharts-all.log`다. 실행 명령은 `python3 scripts/ci/statecharts_tlc.py --java "$JAVA" --jar "$TLA2TOOLS"`이며 모든 cfg가 등록된 기대 위반 집합과 일치했다. 이후 main 병합이 모델/cfg/expected를 바꾸면 이 증거를 새 입력의 결과로 재사용하지 않는다.
 

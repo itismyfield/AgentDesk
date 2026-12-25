@@ -100,7 +100,7 @@
           "source": "src/services/claude_tui/hook_relay.rs",
           "function": "handoff_hook_relay_failure",
           "stdout": "null",
-          "sha256": "64ac4eeb2691d4b12d479237a29be6ae4b590271a942289096ce06598c27a32d",
+          "sha256": "2bf1184206683e8cf94d98b6f96b6f4614054f569e80dd28f99a408887368b28",
           "ignored_args": 1
         }
       ]
@@ -117,7 +117,7 @@
           "source": "src/services/claude_tui/hook_relay.rs",
           "function": "claude_non_wait_hanging_transport_returns_after_stdout_within_750ms",
           "stdout": "inherited",
-          "sha256": "bb0e5e79aab3ce9f8c92c9840c93ad1e0d7dd5764303411d7e94feb8af42dd09",
+          "sha256": "66d36ac9ca8ef7aa49197de5537b325a5d6fab946080fa35a5c1b79bbeb22956",
           "ignored_args": 1
         }
       ]
@@ -139,22 +139,7 @@
           "source": "src/services/claude_tui/hook_relay/ordered_queue.rs",
           "function": "start_ordered_hook_relay_worker",
           "stdout": "null",
-          "sha256": "691d2e7660f64c2725a0affa221072fc53366637934936ba3f798c47acd505cb",
-          "ignored_args": 1
-        }
-      ]
-    },
-    {
-      "id": "services::discord::session_relay_sink::tests::dc1_isolated_scanner_child",
-      "source": "src/services/discord/session_relay_sink/tests.rs",
-      "platform": "linux",
-      "parents": [],
-      "calls": [
-        {
-          "source": "src/services/discord/session_relay_sink/tests.rs",
-          "function": "dc1_actual_scanner_contract",
-          "stdout": "captured",
-          "sha256": "9f3bdb89e7edd4b44bcf985abe1ead0d04f15d2e8ebc69ccfeeccc37e7606df7",
+          "sha256": "ee015d868893004b2b82e9ead8f7ad34a14985ea617c56933335ce339c933511",
           "ignored_args": 1
         }
       ]
@@ -170,21 +155,6 @@
           "function": "helper",
           "stdout": "piped",
           "sha256": "53c2989cadc3cc998e8479d87357998320ebb46f6e69ce216e3421c10529ad75",
-          "ignored_args": 1
-        }
-      ]
-    },
-    {
-      "id": "services::tui_input::submission_tmux::guarded::transport_tests::cgb2_fixture_reaps_after_sigkill_within_600_seconds",
-      "source": "src/services/tui_input/submission_tmux/guarded/transport_tests.rs",
-      "platform": "linux",
-      "parents": [],
-      "calls": [
-        {
-          "source": "src/services/tui_input/submission_tmux/guarded/transport_tests.rs",
-          "function": "verify_cgb2_fixture_teardown",
-          "stdout": "piped",
-          "sha256": "96c32db8194e6b6e52443bbd59db3d06de4b49ad510bb01d3686726ae953aee7",
           "ignored_args": 1
         }
       ]

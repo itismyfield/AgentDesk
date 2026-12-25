@@ -6,7 +6,7 @@ const RUN_MODE: &str = "I3A_RUN_IDENTITY_MODE";
 const NAMES: [&str; 4] = [
     "claude_bot_token",
     "codex_bot_token",
-    "announce_bot_token",
+    "command_bot_token",
     "notify_bot_token",
 ];
 
@@ -106,6 +106,32 @@ impl RunFixture {
 
 fn child_mode() -> Option<String> {
     std::env::var(RUN_MODE).ok()
+}
+
+#[test]
+fn instance_token_read_leaves_no_legacy_link_for_down() {
+    let name = concat!(
+        module_path!(),
+        "::instance_token_read_leaves_no_legacy_link_for_down"
+    );
+    if child_mode().is_some() {
+        let _env = initialized_scope();
+        let root = &instance::current().unwrap().unwrap().root;
+        crate::runtime_layout::ensure_runtime_layout(root).unwrap();
+        assert!(crate::credential::read_bot_token("claude").is_some());
+        assert_eq!(
+            std::fs::symlink_metadata(root.join("config/credential"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+        return;
+    }
+    let fixture = RunFixture::new(false);
+    fixture::assert_single_test_passed(
+        &fixture.execute(name, "token", &fixture.run),
+        selector(name),
+    );
 }
 
 #[test]

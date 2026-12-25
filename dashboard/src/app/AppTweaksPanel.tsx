@@ -190,7 +190,7 @@ export function AppTweaksPanel({
                         active
                           ? {
                               background: "var(--th-accent-primary-soft)",
-                              color: "var(--th-accent-primary)",
+                              color: "var(--accent-fg)",
                             }
                           : { color: "var(--th-text-muted)" }
                       }

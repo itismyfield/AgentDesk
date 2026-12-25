@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { request, SLOW_AGGREGATE_GET } from "./httpClient";
+import { requestUnchecked, SLOW_AGGREGATE_GET } from "./httpClient";
 import { getTokenAnalytics } from "./stats";
 
 // A fetch that answers after `delayMs`, or never, and rejects like the browser once aborted.
@@ -32,7 +32,7 @@ describe("slow aggregate GETs", () => {
   it("sends one request and gives up at the timeout without retrying", async () => {
     const fetchMock = serverTaking(null);
     vi.stubGlobal("fetch", fetchMock);
-    const outcome = settled(request("/api/receipt?period=month", { ...SLOW_AGGREGATE_GET, suppressErrorToast: true }));
+    const outcome = settled(requestUnchecked("/api/receipt?period=month", { ...SLOW_AGGREGATE_GET, suppressErrorToast: true }));
 
     await vi.advanceTimersByTimeAsync(119_000);
     expect(outcome.done).toBe(false);
@@ -45,7 +45,7 @@ describe("slow aggregate GETs", () => {
   it("accepts an answer that takes the measured 78 seconds", async () => {
     const fetchMock = serverTaking(78_000);
     vi.stubGlobal("fetch", fetchMock);
-    const outcome = settled(request("/api/receipt?period=month", { ...SLOW_AGGREGATE_GET, suppressErrorToast: true }));
+    const outcome = settled(requestUnchecked("/api/receipt?period=month", { ...SLOW_AGGREGATE_GET, suppressErrorToast: true }));
 
     await vi.advanceTimersByTimeAsync(78_000);
     expect(outcome).toEqual({ value: { ok: true }, done: true });
@@ -68,7 +68,7 @@ describe("slow aggregate GETs", () => {
   it("leaves other GETs on their 15 second timeout with two retries", async () => {
     const fetchMock = serverTaking(null);
     vi.stubGlobal("fetch", fetchMock);
-    const outcome = settled(request("/api/stats", { suppressErrorToast: true }));
+    const outcome = settled(requestUnchecked("/api/stats", { suppressErrorToast: true }));
     // [elapsed ms, fetches sent by then]: a 15s timeout, then 500ms and 1000ms backoff before each retry.
     const schedule: Array<[number, number]> = [
       [14_999, 1], [15_499, 1], [15_500, 2], [30_499, 2], [31_499, 2], [31_500, 3], [46_499, 3],

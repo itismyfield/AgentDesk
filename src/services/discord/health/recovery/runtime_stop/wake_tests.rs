@@ -1,18 +1,13 @@
-//! A stop fallback resumes waiting input once, after its cleanup: its token release wakes no queue,
-//! an owned queue wakes once its row is gone, and an unowned backlog keeps its kickoff.
-
 use std::sync::{Arc, Mutex};
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-use super::super::stop_judgement::judged_finish_tests::{Channel, claude, run};
-use crate::services::discord::health::HealthRegistry;
+use super::super::stop_judgement::judged_finish_tests::{claude, force_kill, run};
+use crate::services::discord;
 use crate::services::discord::health::test_support::WakeHook;
 use crate::services::discord::queue_io::cancel_backstop_test_support as support;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
-use crate::services::discord::{self as discord, inflight};
 use crate::services::provider::CancelToken;
-use crate::services::turn_lifecycle::TurnLifecycleTarget;
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
@@ -52,18 +47,13 @@ fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
     for (id, case) in cases {
         run(async move {
             let shared = discord::make_shared_data_for_tests();
-            let registry = Arc::new(HealthRegistry::new());
-            registry
-                .register("claude".to_string(), shared.clone())
-                .await;
             let channel = ChannelId::new(id);
             let judged = Arc::new(CancelToken::new());
             let user_msg = MessageId::new(id + 1);
             let start = discord::mailbox_try_start_turn;
             assert!(start(&shared, channel, judged, UserId::new(7), user_msg).await);
-            super::super::stall_watchdog_auto_heal_tests::seed_runtime_session(&shared, channel)
+            crate::services::discord::health::test_support::seed_runtime_session(&shared, channel)
                 .await;
-            let row = Channel::row(channel, 1);
             let mailbox = shared.mailbox(channel);
             if case.legacy_backlog {
                 let queued = ChannelMailboxRegistry::queued_for_test(id + 7);
@@ -80,31 +70,29 @@ fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
                 .unwrap();
                 let _ = admit(&mailbox, &front, AdmissionTicket::new()).await;
             }
-            // Each owner wake records whether the stop's row was still on disk at that moment.
-            let wakes = Arc::new(Mutex::new(Vec::new()));
+            let wakes = Arc::new(Mutex::new(0));
             let seen = wakes.clone();
-            let probe = row.clone();
-            let hook = Arc::new(move || seen.lock().unwrap().push(probe.exists()));
+            let hook = Arc::new(move || *seen.lock().unwrap() += 1);
             support::set_owner_wake_for_tests(channel, Some(hook));
             let _unhook = WakeHook(channel);
             let completion = support::KickoffCompletion::install(channel);
+            let kicks = Arc::new(Mutex::new(Vec::new()));
+            let recorded = kicks.clone();
+            let kickoff = discord::queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(
+                move |_, _, at, reason| {
+                    if at == channel {
+                        recorded.lock().unwrap().push(reason);
+                    }
+                    Box::pin(async { None })
+                },
+            ));
             let mut events =
                 discord::turn_completion_events::subscribe_turn_completion_events(&shared);
 
-            let target = TurnLifecycleTarget {
-                provider: Some(claude()),
-                channel_id: Some(channel),
-                tmux_name: String::new(),
-            };
-            let kill = crate::services::turn_lifecycle::force_kill_turn;
-            let result = kill(Some(&registry), &target, "stop_wake", "stop_wake_force").await;
-            assert!(
-                !result.host_guard_kept(),
+            let result = force_kill(&shared, channel).await;
+            assert_eq!(
+                result.lifecycle_path, "runtime-fallback",
                 "{case:?}: the judged turn was stopped"
-            );
-            assert!(
-                !inflight::inflight_state_file_exists(&claude(), id),
-                "{case:?}: row gone"
             );
 
             // Only an emptied bus ends the count; a lagged or closed one could hide an event.
@@ -120,21 +108,23 @@ fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
                 }
             }
             assert_eq!(eligible, 0, "{case:?}: the token release wakes no queue");
+            await_within(completion.processed(0, WAIT_CAP), WAIT_CAP).await;
+            assert_eq!(
+                completion.started_requests(),
+                1,
+                "{case:?}: one release request"
+            );
+            drop(kickoff);
             if case.owned {
-                await_within(completion.processed(0, WAIT_CAP), WAIT_CAP).await;
-                let wakes = wakes.lock().unwrap().clone();
-                assert_eq!(
-                    wakes,
-                    [false],
-                    "{case:?}: one owner wake, after the row went"
-                );
+                assert!(kicks.lock().unwrap().is_empty());
+                assert_eq!(*wakes.lock().unwrap(), 1, "{case:?}: one owner wake");
             } else {
-                assert!(
-                    wakes.lock().unwrap().is_empty(),
-                    "{case:?}: no owner to wake"
+                assert_eq!(*wakes.lock().unwrap(), 0, "{case:?}: no owner to wake");
+                assert_eq!(
+                    *kicks.lock().unwrap(),
+                    ["runtime_stop_fallback"],
+                    "{case:?}: one legacy kickoff after cleanup"
                 );
-                let kicked = shared.restart.deferred_hook_channels.contains_key(&channel);
-                assert!(kicked, "{case:?}: the legacy backlog keeps its kickoff");
                 let depth = discord::mailbox_snapshot(&shared, channel)
                     .await
                     .queue_depth();

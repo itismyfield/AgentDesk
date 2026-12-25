@@ -59,7 +59,7 @@ async fn manual_delivery_posts_preserve_discord_length_rejection() {
     let content = "manual notification";
     let post = await_within(client.post_message(&channel, content), WAIT_CAP).await;
     let nonce_post = await_within(
-        client.post_message_with_nonce(&channel, content, "manual-length-test", true),
+        client.post_message_with_nonce(&channel, content, "manual-length-test"),
         WAIT_CAP,
     )
     .await;
@@ -71,6 +71,110 @@ async fn manual_delivery_posts_preserve_discord_length_rejection() {
             "{operation}"
         );
         assert_eq!(error.to_string(), detail, "{operation}");
+    }
+}
+
+#[tokio::test]
+async fn manual_delivery_reports_missing_access_as_a_permanent_refusal() {
+    let api = await_within(
+        MockDiscord::start_with(Arc::new(|_, _| {
+            Some((
+                403,
+                serde_json::json!({"code": 50001, "message": r#"Missing Access for "announce""#}),
+            ))
+        })),
+        WAIT_CAP,
+    )
+    .await;
+    let client = production_manual_outbound_client(api.http.clone());
+    let channel = CHANNEL_ID.to_string();
+    let request = super::ResolvedManualMessage {
+        channel_id_raw: CHANNEL_ID,
+        target: &format!("channel:{CHANNEL_ID}"),
+        pg_pool: None,
+        record_transcript: false,
+        transcript_source_label: None,
+        notification: super::ManualNotification {
+            channel_id: &channel,
+            content: "routine attention",
+            source: "routine-runtime",
+            bot: "antigravity",
+            summary: None,
+            delivery_id: None,
+            headless_nonce_enabled: false,
+            attachment: None,
+        },
+    };
+    let (status, body) = await_within(
+        send_resolved_manual_message(&client, &OutboundDeduper::new(), request),
+        WAIT_CAP,
+    )
+    .await;
+    assert_eq!(status, "422 Unprocessable Entity", "{body}");
+    let error: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains(r#"Missing Access for "announce""#),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn oversize_manual_delivery_distinguishes_discord_refusal_from_retry() {
+    let content = "x".repeat(2001);
+    let channel = CHANNEL_ID.to_string();
+    let target = format!("channel:{CHANNEL_ID}");
+    for (code, status) in [
+        (403, "422 Unprocessable Entity"),
+        (503, "500 Internal Server Error"),
+    ] {
+        let api = await_within(
+            MockDiscord::start_with(Arc::new(move |_, _| {
+                Some((
+                    code,
+                    serde_json::json!({"code":50001,"message":"test send rejection"}),
+                ))
+            })),
+            WAIT_CAP,
+        )
+        .await;
+        let client = production_manual_outbound_client(api.http.clone());
+        for bot in ["announce", "notify"] {
+            let (actual, body) = await_within(
+                send_resolved_manual_message(
+                    &client,
+                    &OutboundDeduper::new(),
+                    super::ResolvedManualMessage {
+                        channel_id_raw: CHANNEL_ID,
+                        target: &target,
+                        pg_pool: None,
+                        record_transcript: false,
+                        transcript_source_label: None,
+                        notification: super::ManualNotification {
+                            channel_id: &channel,
+                            content: &content,
+                            source: "routine-runtime",
+                            bot,
+                            summary: None,
+                            delivery_id: None,
+                            headless_nonce_enabled: false,
+                            attachment: None,
+                        },
+                    },
+                ),
+                WAIT_CAP,
+            )
+            .await;
+            assert_eq!(actual, status, "{bot}: {body}");
+            assert!(body.contains("test send rejection"), "{body}");
+        }
+        let requests = api.requests_for(CHANNEL_ID);
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("name=\"payload_json\""));
+        assert!(!requests[1].contains("name=\"payload_json\""));
+        assert!(api.successful_requests_for(CHANNEL_ID).is_empty());
     }
 }
 
@@ -132,20 +236,7 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
                 attachment: None,
             },
         };
-        let result = if source == "boot_custody_notice" {
-            super::send_authorized_manual_message(
-                client,
-                &dedup,
-                request,
-                &crate::services::discord::outbound::send_gate::ManualOutboundOptions {
-                    trusted_internal_outbox: enabled,
-                    ..Default::default()
-                },
-            )
-            .await
-        } else {
-            send_resolved_manual_message(client, &dedup, request).await
-        };
+        let result = send_resolved_manual_message(client, &dedup, request).await;
         assert_eq!(result.0, "200 OK");
     }
 
@@ -194,25 +285,10 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
         true,
     )
     .await;
-    for (content, trusted) in [
-        ("custody warning", true),
-        ("retried custody warning", true),
-        ("untrusted caller", false),
-    ] {
-        send(
-            &client,
-            "boot_custody_notice",
-            "45",
-            "boot_custody.notice:boot_custody/claude/",
-            content,
-            trusted,
-        )
-        .await;
-    }
     server.abort();
 
     let payloads = payloads.lock().expect("payload lock");
-    assert_eq!(payloads.len(), 8);
+    assert_eq!(payloads.len(), 5);
     let expected_41 = outbound_fingerprint(&["headless-message-outbox-delivery", "41"]);
     let expected_42 = outbound_fingerprint(&["headless-message-outbox-delivery", "42"]);
     assert_eq!(payloads[0]["nonce"], expected_41);
@@ -227,9 +303,93 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
         assert!(payload.get("nonce").is_none());
         assert_eq!(payload.get("enforce_nonce"), Some(&Value::Bool(false)));
     }
-    assert_eq!(payloads[5]["enforce_nonce"], true);
-    assert_eq!(payloads[6]["enforce_nonce"], true);
-    assert_eq!(payloads[5]["nonce"], payloads[6]["nonce"]);
-    assert_ne!(payloads[5]["nonce"], payloads[0]["nonce"]);
-    assert!(payloads[7].get("nonce").is_none());
+}
+
+#[tokio::test]
+async fn oversize_routine_incident_attachment_and_chunked_delivery_carry_durable_row_nonces() {
+    use super::{ManualNotification, ResolvedManualMessage, send_authorized_manual_message};
+    use crate::services::discord::outbound::send_gate::{ManualOutboundOptions, wire_support};
+
+    let (wire, client, server) = wire_support::client().await;
+    let content = "장문 알림 🧪".repeat(550);
+    let chunk_count = crate::domain::message_split::split_message(&content).len();
+    assert!(chunk_count > 1);
+    let channel = CHANNEL_ID.to_string();
+    let target = format!("channel:{channel}");
+    let delivery_id = ManualOutboundDeliveryId {
+        correlation_id: "message_outbox:routine-runtime:routine_failure_incident:routine:r1:failure_incident:run-1",
+        semantic_event_id: "message_outbox:41:deliver",
+    };
+
+    for trusted_internal_outbox in [true, true, false] {
+        let options = ManualOutboundOptions {
+            trusted_internal_outbox,
+            ..Default::default()
+        };
+        for (bot, delivery) in [("announce", "summary+txt"), ("notify", "chunked")] {
+            let dedup = OutboundDeduper::new();
+            let (status, body) = await_within(
+                send_authorized_manual_message(
+                    &client,
+                    &dedup,
+                    ResolvedManualMessage {
+                        channel_id_raw: CHANNEL_ID,
+                        target: &target,
+                        pg_pool: None,
+                        record_transcript: false,
+                        transcript_source_label: None,
+                        notification: ManualNotification {
+                            channel_id: &channel,
+                            content: &content,
+                            bot,
+                            source: "routine-runtime",
+                            summary: None,
+                            delivery_id: Some(delivery_id),
+                            headless_nonce_enabled: false,
+                            attachment: None,
+                        },
+                    },
+                    &options,
+                ),
+                WAIT_CAP,
+            )
+            .await;
+            assert_eq!(status, "200 OK", "{body}");
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(body["delivery"], delivery);
+        }
+    }
+    server.abort();
+
+    let payloads = wire.payloads.lock().unwrap();
+    let base = outbound_fingerprint(&["routine-incident-message-outbox-delivery", "41"]);
+    let mut nonces = std::collections::HashSet::from([base.clone()]);
+    let stride = 1 + chunk_count;
+    assert_eq!(payloads.len(), 3 * stride);
+    for attempt in 0..3 {
+        let offset = attempt * stride;
+        let (attachment, raw) = &payloads[offset];
+        assert!(String::from_utf8_lossy(raw).contains("name=\"payload_json\""));
+        if attempt < 2 {
+            assert_eq!(attachment["nonce"], base);
+            assert_eq!(attachment["enforce_nonce"], true);
+        }
+        for index in 0..chunk_count {
+            let (chunk, raw) = &payloads[offset + 1 + index];
+            assert_eq!(raw.first(), Some(&b'{'));
+            if attempt < 2 {
+                let nonce = outbound_fingerprint(&[&base, &index.to_string()]);
+                assert!(nonce.len() <= 16);
+                assert_eq!(chunk["nonce"], nonce);
+                assert_eq!(chunk["enforce_nonce"], true);
+                if attempt == 0 {
+                    assert!(nonces.insert(nonce));
+                }
+            }
+        }
+    }
+    for (payload, _) in &payloads[2 * stride..] {
+        assert!(payload.get("nonce").is_none());
+        assert_eq!(payload["enforce_nonce"], false);
+    }
 }

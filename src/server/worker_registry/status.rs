@@ -45,7 +45,6 @@ pub(crate) fn leader_only_worker_status_json() -> serde_json::Value {
         "worker_local_terminal_signal_count": WORKER_LOCAL_TERMINAL_SIGNAL_COUNT.load(Ordering::Acquire),
         "worker_local_unexpected_terminal_signal_count": WORKER_LOCAL_UNEXPECTED_TERMINAL_SIGNAL_COUNT.load(Ordering::Acquire),
         "last_worker_local_terminal_signal": last_worker_local_signal,
-        // #4515 PR2: worker-local restart/exhaustion recovery counters.
         "worker_local_recovery": super::super::worker_recovery::recovery_runtime_json(),
         // Backward-compatible aliases for clients deployed before #4515.
         "worker_local_loop_owned_terminal_signal_count": WORKER_LOCAL_TERMINAL_SIGNAL_COUNT.load(Ordering::Acquire),
@@ -68,8 +67,6 @@ pub(super) fn record_worker_local_terminal_signal(
     spec: WorkerSpec,
     reason: WorkerLocalTerminalReason,
     expected_shutdown: bool,
-    auto_restart: bool,
-    restart_attempt: usize,
 ) {
     if spec.execution_scope != WorkerExecutionScope::WorkerLocal {
         return;
@@ -91,63 +88,24 @@ pub(super) fn record_worker_local_terminal_signal(
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(signal);
 
     if expected_shutdown {
-        tracing::info!(
-            worker = spec.name,
-            target = spec.target,
-            observability_target = spec.target,
-            kind = spec.kind.as_doc_str(),
-            stage = spec.start_stage.as_doc_str(),
-            order = spec.start_order,
-            restart = spec.restart_policy.as_doc_str(),
-            shutdown = spec.shutdown_policy.as_doc_str(),
-            execution_scope = spec.execution_scope.as_doc_str(),
-            owner = spec.owner,
-            health = spec.health_owner,
-            responsibility = spec.responsibility,
-            notes = spec.notes,
+        worker_event!(
+            info,
+            spec,
             reason,
-            auto_restart,
-            restart_attempt,
             "worker-local loop-owned worker future exited after shutdown"
         );
     } else if reason == WorkerLocalTerminalReason::Panicked.as_doc_str() {
-        tracing::error!(
-            worker = spec.name,
-            target = spec.target,
-            observability_target = spec.target,
-            kind = spec.kind.as_doc_str(),
-            stage = spec.start_stage.as_doc_str(),
-            order = spec.start_order,
-            restart = spec.restart_policy.as_doc_str(),
-            shutdown = spec.shutdown_policy.as_doc_str(),
-            execution_scope = spec.execution_scope.as_doc_str(),
-            owner = spec.owner,
-            health = spec.health_owner,
-            responsibility = spec.responsibility,
-            notes = spec.notes,
+        worker_event!(
+            error,
+            spec,
             reason,
-            auto_restart,
-            restart_attempt,
             "worker-local loop-owned worker future panicked"
         );
     } else {
-        tracing::warn!(
-            worker = spec.name,
-            target = spec.target,
-            observability_target = spec.target,
-            kind = spec.kind.as_doc_str(),
-            stage = spec.start_stage.as_doc_str(),
-            order = spec.start_order,
-            restart = spec.restart_policy.as_doc_str(),
-            shutdown = spec.shutdown_policy.as_doc_str(),
-            execution_scope = spec.execution_scope.as_doc_str(),
-            owner = spec.owner,
-            health = spec.health_owner,
-            responsibility = spec.responsibility,
-            notes = spec.notes,
+        worker_event!(
+            warn,
+            spec,
             reason,
-            auto_restart,
-            restart_attempt,
             "worker-local loop-owned worker future exited unexpectedly"
         );
     }
@@ -161,22 +119,7 @@ pub(super) fn record_leader_only_worker_started(spec: WorkerSpec) {
     }
     LEADER_ONLY_WORKER_LAST_SPAWN_UNIX_MS
         .store(chrono::Utc::now().timestamp_millis(), Ordering::Release);
-    tracing::info!(
-        worker = spec.name,
-        target = spec.target,
-        observability_target = spec.target,
-        kind = spec.kind.as_doc_str(),
-        stage = spec.start_stage.as_doc_str(),
-        order = spec.start_order,
-        restart = spec.restart_policy.as_doc_str(),
-        shutdown = spec.shutdown_policy.as_doc_str(),
-        execution_scope = spec.execution_scope.as_doc_str(),
-        owner = spec.owner,
-        health = spec.health_owner,
-        responsibility = spec.responsibility,
-        notes = spec.notes,
-        "leader-only worker epoch started"
-    );
+    worker_event!(info, spec, "leader-only worker epoch started");
 }
 
 pub(super) fn record_leader_only_worker_stopped(spec: WorkerSpec, reason: &str) {
@@ -188,23 +131,7 @@ pub(super) fn record_leader_only_worker_stopped(spec: WorkerSpec, reason: &str) 
     if spec.id == ServerWorkerId::RateLimitSync {
         RATE_LIMIT_SYNC_ACTIVE.store(false, Ordering::Release);
     }
-    tracing::warn!(
-        worker = spec.name,
-        target = spec.target,
-        observability_target = spec.target,
-        kind = spec.kind.as_doc_str(),
-        stage = spec.start_stage.as_doc_str(),
-        order = spec.start_order,
-        restart = spec.restart_policy.as_doc_str(),
-        shutdown = spec.shutdown_policy.as_doc_str(),
-        execution_scope = spec.execution_scope.as_doc_str(),
-        owner = spec.owner,
-        health = spec.health_owner,
-        responsibility = spec.responsibility,
-        notes = spec.notes,
-        reason,
-        "leader-only worker epoch stopped"
-    );
+    worker_event!(warn, spec, reason, "leader-only worker epoch stopped");
 }
 
 pub(super) struct LeaderOnlyWorkerEpoch {
@@ -238,7 +165,7 @@ pub(super) async fn wait_until_leader_or_shutdown(
         if shutdown.load(Ordering::Acquire) {
             return false;
         }
-        if cluster_runtime.is_leader() {
+        if cluster_runtime.leader_epoch().is_some() {
             return true;
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;

@@ -1,6 +1,5 @@
 # AgentDesk Module Structure
-
-<!-- doc-path-refs: removed src/db/schema.rs -->
+<!-- doc-path-refs: removed github_dashboard.rs messages.rs -->
 
 ```plantuml
 @startuml AgentDesk Module Structure
@@ -42,7 +41,6 @@ package "CLI  (src/cli/)" as CLIPkg #Lavender {
     [dcserver.rs] as DcServer
     [doctor.rs] as Doctor
     [init.rs] as Init
-    [migrate/] as Migrate
     [discord.rs\n(send helpers)] as CliDiscord
     [client.rs\n(direct API)] as CliClient
 }
@@ -53,17 +51,11 @@ package "CLI  (src/cli/)" as CLIPkg #Lavender {
 package "Server  (src/server/)" as ServerPkg #Honeydew {
     [mod.rs\n(Axum boot)] as ServerBoot
     [ws.rs\n(WebSocket /ws)] as WS
-    [policy_tick.rs policy_tick_loop\n(3-Tier Tick)] as Tick
     [worker_registry.rs] as Workers
 
     package "Routes  (src/server/routes/)" as RoutesPkg #MintCream {
         [mod.rs\n(route registration)] as RouteMod
-        [kanban.rs] as RKanban
         [agents.rs / agents_crud.rs] as RAgents
-        [dispatches/\n(CRUD, outbox, delivery)] as RDispatches
-        [review_verdict/\n(verdict, decision)] as RReview
-        [auto_queue.rs] as RAutoQueue
-        [pipeline.rs] as RPipeline
         [github.rs / github_dashboard.rs] as RGithub
         [analytics.rs / stats.rs] as RAnalytics
         [settings.rs / onboarding.rs] as RSettings
@@ -74,73 +66,12 @@ package "Server  (src/server/)" as ServerPkg #Honeydew {
 }
 
 ' ============================================================
-' Policy Engine (QuickJS)
-' ============================================================
-package "Policy Engine  (src/engine/)" as EnginePkg #LavenderBlush {
-    [mod.rs\n(QuickJS runtime)] as EngineCore
-    [hooks.rs\n(10 lifecycle hooks)] as EngineHooks
-    [loader.rs\n(hot-reload watcher)] as EngineLoader
-    [transition.rs\n(state transitions)] as EngineTransition
-    [intent.rs\n(deferred mutations)] as EngineIntent
-    [sql_guard.rs] as SqlGuard
-
-    package "Bridge Ops  (src/engine/ops/)" as OpsPkg #MistyRose {
-        [db_ops] as OpsDb
-        [kanban_ops] as OpsKanban
-        [cards_ops] as OpsCards
-        [dispatch_ops] as OpsDispatch
-        [review_ops] as OpsReview
-        [queue_ops] as OpsQueue
-        [auto_queue_ops] as OpsAutoQueue
-        [pipeline_ops] as OpsPipeline
-        [message_ops] as OpsMessage
-        [agent_ops] as OpsAgent
-        [config_ops] as OpsConfig
-        [kv_ops] as OpsKv
-        [exec_ops] as OpsExec
-        [http_ops] as OpsHttp
-        [log_ops] as OpsLog
-        [dm_reply_ops] as OpsDmReply
-        [runtime_ops] as OpsRuntime
-    }
-}
-
-' ============================================================
-' JavaScript Policies
-' ============================================================
-package "JS Policies  (policies/)" as PoliciesPkg #LemonChiffon {
-    [kanban-rules.js] as PKanban
-    [review-automation.js] as PReview
-    [auto-queue.js] as PAutoQueue
-    [timeouts.js] as PTimeouts
-    [deploy-pipeline.js] as PDeploy
-    [ci-recovery.js] as PCiRecovery
-    [triage-rules.js] as PTriage
-    [pipeline.js] as PPipeline
-}
-
-' ============================================================
 ' Database Layer
 ' ============================================================
 package "Database  (src/db/)" as DbPkg #OldLace {
-    [mod.rs\n(Arc<Mutex<Connection>>)] as DbMod
-    [schema.rs\n(migrations)] as DbSchema
-    [kanban.rs] as DbKanban
+    [mod.rs\n(Postgres pool)] as DbMod
     [agents.rs] as DbAgents
-    [auto_queue.rs] as DbAutoQueue
     [session_transcripts.rs] as DbTranscripts
-}
-
-' ============================================================
-' Kanban & Dispatch (top-level orchestration)
-' ============================================================
-package "Orchestration" as OrchPkg #AliceBlue {
-    [kanban.rs\n(card orchestration)] as KanbanTop
-    [dispatch/mod.rs\n(dispatch context)] as DispatchMod
-    [pipeline.rs\n(stage resolution)] as PipelineTop
-    [reconcile.rs\n(boot reconciliation)] as Reconcile
-    [runtime.rs\n(SessionRuntime)] as RuntimeMod
-    [supervisor/mod.rs] as Supervisor
 }
 
 ' ============================================================
@@ -152,17 +83,11 @@ package "Discord Service  (src/services/discord/)" as DiscordPkg #AliceBlue {
     package "Router  (router/)" as RouterPkg {
         [message_handler.rs] as MsgHandler
         [intake_gate.rs] as IntakeGate
-        [thread_binding.rs] as ThreadBind
     }
 
-    package "Turn Bridge  (turn_bridge/)" as TurnPkg {
-        [mod.rs\n(turn lifecycle)] as TurnMod
-        [completion_guard.rs] as CompGuard
-        [tmux_runtime.rs] as TmuxRT
-        [retry_state.rs] as RetryState
-        [memory_lifecycle.rs] as MemLife
-        [context_window.rs] as CtxWindow
-        [skill_usage.rs] as SkillUsage
+    package "Turn Settlement  (turn_finalizer/)" as TurnPkg {
+        [finalize.rs\n(turn end)] as TurnEnd
+        [native_completion.rs\n(transcript, memory capture)] as TurnDone
     }
 
     package "Slash Commands  (commands/)" as CmdsPkg {
@@ -173,12 +98,11 @@ package "Discord Service  (src/services/discord/)" as DiscordPkg #AliceBlue {
         [receipt] as CmdReceipt
     }
 
+    [turn_stop/mod.rs] as TurnStop
     [gateway.rs] as Gateway
     [discord_io.rs] as DiscordIO
     [queue_io.rs] as QueueIO
-    [tmux.rs\n(session watcher)] as Tmux
-    [tmux_reaper.rs] as TmuxReaper
-    [recovery_engine.rs] as Recovery
+    [recovery_engine.rs\n(Herdr reattachment)] as Recovery
     [session_runtime.rs] as SessRT
     [prompt_builder/] as PromptBuilder
     [shared_memory.rs] as SharedMem
@@ -195,14 +119,13 @@ package "Discord Service  (src/services/discord/)" as DiscordPkg #AliceBlue {
 package "Providers  (src/services/)" as ProvidersPkg #Cornsilk {
     [claude.rs] as Claude
     [codex.rs] as Codex
-    [gemini.rs] as Gemini
     [provider.rs\n(ProviderKind)] as Provider
     [provider_exec.rs] as ProvExec
-    [session_backend.rs\n(ProcessBackend)] as SessBackend
-    [tmux_wrapper.rs] as TmuxWrap
-    [codex_tmux_wrapper.rs] as CodexTmuxWrap
+    [session_backend.rs] as SessBackend
     [process.rs] as Process
     [turn_orchestrator.rs] as TurnOrch
+    [tui_o/writer/\n(answer writer)] as Writer
+    [session_host/] as SessionHost
     [turn_lifecycle.rs] as TurnLife
     [queue.rs] as Queue
 }
@@ -213,9 +136,7 @@ package "Providers  (src/services/)" as ProvidersPkg #Cornsilk {
 package "Support Services" as SupportPkg #Ivory {
     package "Memory  (services/memory/)" as MemPkg {
         [mod.rs\n(backend dispatch)] as MemMod
-        [local.rs] as MemLocal
         [memento.rs] as MemMemento
-        [runtime_state.rs] as MemRTState
     }
 
     package "Platform  (services/platform/)" as PlatPkg {
@@ -225,10 +146,6 @@ package "Support Services" as SupportPkg #Ivory {
         [dump_tool.rs] as DumpTool
     }
 
-    [auto_queue/runtime.rs] as AQRuntime
-    [dispatches/] as SvcDispatches
-    [kanban.rs] as SvcKanban
-    [retrospectives.rs] as Retro
     [api_friction/] as ApiFriction
 }
 
@@ -237,7 +154,6 @@ package "Support Services" as SupportPkg #Ivory {
 ' ============================================================
 package "GitHub  (src/github/)" as GithubPkg #Honeydew {
     [sync.rs\n(issue sync)] as GhSync
-    [triage.rs\n(auto-triage)] as GhTriage
 }
 
 ' ============================================================
@@ -257,38 +173,14 @@ Main --> Bootstrap : initialize()
 Bootstrap --> Config : load yaml
 Bootstrap --> Credential : read tokens
 Bootstrap --> DbMod : open DB
-Bootstrap --> EngineCore : init QuickJS
 Main --> Launch : run(state)
 Launch --> ServerBoot : start Axum
 
 ' --- Server internals ---
 ServerBoot --> RouteMod : mount /api
 ServerBoot --> WS : mount /ws
-ServerBoot --> Tick : spawn tick loops
 ServerBoot --> Workers : register workers
 ServerBoot --> DashApp : serve static\n/dashboard/dist/
-
-' --- Tick -> Policy Engine ---
-Tick --> EngineCore : fire_hook\n(OnTick30s/1min/5min)
-
-' --- Policy Engine internals ---
-EngineCore --> EngineHooks : dispatch hooks
-EngineCore --> EngineLoader : watch & reload .js
-EngineCore --> EngineTransition : state transitions
-EngineCore --> EngineIntent : deferred mutations
-EngineCore --> OpsPkg : register globals
-
-' --- Engine <-> JS Policies (bidirectional) ---
-EngineHooks -[#Blue,bold]-> PoliciesPkg : <b>fire hooks</b>\nonCardTransition\nonReviewVerdict\nonTick*\n...
-PoliciesPkg -[#Red,bold]-> OpsPkg : <b>call bridge</b>\nagentdesk.kanban.*\nagentdesk.db.*\nagentdesk.dispatch.*\nagentdesk.review.*\nagentdesk.queue.*\n...
-
-' --- Bridge Ops -> DB ---
-OpsDb --> DbMod
-OpsKanban --> DbMod
-OpsCards --> DbMod
-OpsDispatch --> DbMod
-OpsReview --> DbMod
-OpsKv --> DbMod
 
 ' --- DB -> Postgres ---
 DbMod --> PostgresDB : sqlx
@@ -296,50 +188,36 @@ DbMod --> PostgresDB : sqlx
 ' --- Discord Service -> External ---
 Gateway --> DiscordAPI : Serenity/Poise
 DiscordIO --> DiscordAPI : send messages
-MsgHandler --> TurnMod : spawn turn
-TurnMod --> Claude : execute
-TurnMod --> Codex : execute
-TurnMod --> Gemini : execute
+MsgHandler --> Claude : hand over input
+MsgHandler --> Codex : hand over input
+Writer --> DiscordAPI : post answer
+Writer --> TurnEnd : evidence of the end
 SessRT --> SessBackend : spawn process
-SessRT --> TmuxWrap : tmux session
-Tmux --> TmuxReaper : cleanup stale
 
 ' --- Providers -> Platform ---
 Claude --> Shell : shell commands
-Codex --> CodexTmuxWrap
-TmuxWrap --> PlatTmux : tmux control
+Claude --> SessionHost : TUI session
+Codex --> SessionHost : TUI session
 Process --> Shell
 
 ' --- Turn orchestration ---
 TurnOrch --> Queue : per-channel queue
 TurnOrch --> TurnLife : bookkeeping
 
-' --- Kanban orchestration ---
-KanbanTop --> EngineCore : fire OnCardTransition
-KanbanTop --> DbKanban
-DispatchMod --> DbMod
-PipelineTop --> EngineCore
-
 ' --- GitHub ---
 GhSync --> GitHubAPI : gh CLI
-GhTriage --> GitHubAPI
 GhSync --> DbMod
 
 ' --- Memory backends ---
 PromptBuilder --> SharedMem
-MemLife --> MemMod
-MemMod --> MemLocal
+TurnDone --> MemMod
 MemMod --> MemMemento
 
 ' --- Recovery ---
-Recovery --> Tmux : restore inflight
-Recovery --> TurnMod
+Recovery --> SessionHost : read panes
+Recovery --> TurnOrch : start the queue again
 
 ' --- Route handlers -> services ---
-RKanban --> KanbanTop
-RDispatches --> DispatchMod
-RAutoQueue --> AQRuntime
-RPipeline --> PipelineTop
 RGithub --> GhSync
 
 ' --- Dashboard -> Server ---
@@ -348,8 +226,6 @@ DashApp -[#Gray]-> ServerBoot : HTTP API + /ws
 ' --- Legend ---
 legend right
   |= Arrow |= Meaning |
-  | <color:Blue><b>Blue</b></color> | Rust fires lifecycle hooks into JS policies |
-  | <color:Red><b>Red</b></color> | JS policies call Rust bridge (agentdesk.*) |
   | Black | Rust module dependency |
   | <color:Gray>Gray</color> | Frontend to backend |
 endlegend

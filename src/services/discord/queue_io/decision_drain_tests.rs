@@ -4,9 +4,12 @@ use crate::db::decisions::{self, AttemptState, SOURCE, Unsettled};
 use crate::services::discord::queue_io::decision_drain::{
     fail_for_test as fail, settle_for_test as settle, *,
 };
-#[cfg(unix)]
-use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
+#[cfg(unix)]
+use crate::services::discord::queue_io::input_owner::{
+    drive::{Front, Handoff},
+    refusal::{Attempt, Cause, Failure, NoKey, Refusal},
+};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
 use sqlx::PgPool;
 use std::sync::atomic::Ordering;
@@ -18,6 +21,9 @@ use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
+
+#[cfg(unix)]
+const CLOSED: &str = "NotSent(\"decision_closed\")";
 
 /// The service entry refuses before it reads the agent, so a caller that skips the HTTP route
 /// reaches no backend either: the lazy pool below would fail any query.
@@ -41,10 +47,11 @@ async fn decision_handoff_service_entry_refuses_before_any_backend() {
             "to-agent",
             "prompt",
             AgentHandoffChannelKind::Cc,
-            true,
+            Some(crate::domain::agent_handoff::HandoffMessageKind::Request),
             None,
             source,
             metadata,
+            &crate::services::agents::delegation::DelegationTerms::default(),
             None,
         )
         .await;
@@ -247,7 +254,7 @@ fn context(row: &Unsettled) -> serde_json::Value {
 fn idle(
     pool: &PgPool,
     row: &Unsettled,
-    result: Result<(), String>,
+    result: Attempt,
 ) -> (
     Handoff,
     Arc<AtomicUsize>,
@@ -279,68 +286,81 @@ fn idle(
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn decision_front_is_journaled_before_its_one_write_pg() {
+    async fn select(
+        rig: &Rig,
+        row: &Unsettled,
+        front: &Front,
+        idle: &Handoff,
+    ) -> Result<(), String> {
+        hand_front(
+            Some(&rig.pool),
+            &rig.mailbox,
+            Some(&context(row)),
+            front.clone(),
+            |front| idle(front),
+        )
+        .await
+        .map_err(String::from)
+    }
+
     let rig = Rig::new().await;
     let row = rig.event("normal_wait", true).await;
     let front = rig.front().await;
-    // The pane is in use: the leaf proved no key was sent and the original stays queued.
-    let held = Err("NotSent(\"Modal\")".to_string());
-    let (busy, busy_calls, journal) = idle(&rig.pool, &row, held.clone());
-    let kept = context(&row);
-    let waited = hand_idle(
-        Some(&rig.pool),
-        &rig.mailbox,
-        Some(&kept),
-        front.clone(),
-        &busy,
-    )
-    .await;
-    assert_eq!(waited, held);
-    assert_eq!(*journal.lock().unwrap(), ["may_have_sent"]);
-    assert_eq!(
-        rig.state(&row).await.0,
-        "normal_wait",
-        "proven unsent: it waits again"
-    );
-    assert_eq!(rig.queued_ids().await, [front.1.message_id]);
+    for refusal in [Failure::veto(NoKey::new(Cause::Modal, "Modal"))] {
+        let error = refusal.as_str().to_owned();
+        let held = Err(error.clone());
+        let (busy, calls, journal) = idle(&rig.pool, &row, Err(refusal));
+        let waited = select(&rig, &row, &front, &busy).await;
+        assert_eq!(waited, held);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(*journal.lock().unwrap(), ["may_have_sent"]);
+        assert_eq!(rig.state(&row).await.0, "normal_wait", "{error}");
+        assert_eq!(rig.queued_ids().await, [front.1.message_id], "{error}");
+    }
     // The input is ready: the same original is written once and the event ends delivered.
     let (ready, ready_calls, journal) = idle(&rig.pool, &row, Ok(()));
-    let sent = hand_idle(
-        Some(&rig.pool),
-        &rig.mailbox,
-        Some(&kept),
-        front.clone(),
-        &ready,
-    )
-    .await;
+    let sent = select(&rig, &row, &front, &ready).await;
     assert_eq!(sent, Ok(()));
     assert_eq!(*journal.lock().unwrap(), ["may_have_sent"]);
     assert_eq!(rig.state(&row).await.0, "delivered");
     // The same selection arrives again: nothing is written and the leftover original leaves.
-    let again = hand_idle(
-        Some(&rig.pool),
-        &rig.mailbox,
-        Some(&kept),
-        front.clone(),
-        &ready,
-    )
-    .await;
+    let again = select(&rig, &row, &front, &ready).await;
     assert_eq!(again, Err(CLOSED.to_string()));
-    assert_eq!(
-        (
-            busy_calls.load(Ordering::SeqCst),
-            ready_calls.load(Ordering::SeqCst)
-        ),
-        (1, 1)
-    );
+    assert_eq!(ready_calls.load(Ordering::SeqCst), 1);
     assert_eq!(rig.queued_ids().await, [0u64; 0]);
     assert_eq!(rig.state(&row).await.0, "delivered");
+    for error in [
+        "NotSent(\"Modal\")",
+        "wrapped: NotSent(\"Modal\")",
+        "Failed",
+        "WriteUncertain(\"paste_failed\")",
+    ] {
+        let row = rig.event("normal_wait", true).await;
+        let front = rig.front().await;
+        let (attempt, calls, journal) = idle(&rig.pool, &row, Err(error.into()));
+        assert_eq!(
+            select(&rig, &row, &front, &attempt).await,
+            Err(error.into())
+        );
+        assert_eq!(*journal.lock().unwrap(), ["may_have_sent"]);
+        assert_eq!(rig.state(&row).await.0, "may_have_sent", "{error}");
+        assert_eq!(rig.queued_ids().await, [front.1.message_id], "{error}");
+        assert_eq!(
+            select(&rig, &row, &front, &attempt).await,
+            Err(CLOSED.into()),
+            "{error}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "{error}");
+        assert_eq!(rig.state(&row).await.0, "unknown_closed", "{error}");
+        assert!(rig.queued_ids().await.is_empty(), "{error}");
+    }
     // An ordinary input passes straight through and reads no PG.
     let other = rig.other_input(1).await;
     let front = rig.front().await;
     assert_eq!(front.1.message_id, other);
     let (plain, plain_calls, _) = idle(&rig.pool, &row, Ok(()));
     assert_eq!(
-        hand_idle(None, &rig.mailbox, None, front, &plain).await,
+        hand_front(None, &rig.mailbox, None, front, |front| plain(front)).await,
         Ok(())
     );
     assert_eq!(plain_calls.load(Ordering::SeqCst), 1);
@@ -401,14 +421,24 @@ async fn decision_front_is_written_only_as_its_event_approved_it_pg() {
     ];
     for (name, kept, front) in cases {
         let (runs, calls, _) = idle(&rig.pool, &row, Ok(()));
-        let refused = hand_idle(Some(&rig.pool), &rig.mailbox, Some(&kept), front, &runs).await;
+        let refused = hand_front(Some(&rig.pool), &rig.mailbox, Some(&kept), front, |front| {
+            runs(front)
+        })
+        .await;
         assert!(refused.is_err(), "{name}: {refused:?}");
         assert_eq!(calls.load(Ordering::SeqCst), 0, "{name}: wrote");
         assert_eq!(rig.state(&row).await.0, "normal_wait", "{name}: moved");
     }
     let (runs, calls, _) = idle(&rig.pool, &row, Ok(()));
     let kept = context(&row);
-    let sent = hand_idle(Some(&rig.pool), &rig.mailbox, Some(&kept), genuine, &runs).await;
+    let sent = hand_front(
+        Some(&rig.pool),
+        &rig.mailbox,
+        Some(&kept),
+        genuine,
+        |front| runs(front),
+    )
+    .await;
     assert_eq!(sent, Ok(()));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(rig.state(&row).await.0, "delivered");
@@ -435,8 +465,20 @@ async fn decision_closed_event_is_removed_unrun_and_never_asks_for_a_resend_pg()
         let front: Front = (None, serde_json::from_value(queued).unwrap());
         let (runs, calls, _) = idle(&rig.pool, &row, Ok(()));
         let kept = context(&row);
-        let refused = hand_idle(Some(&rig.pool), &rig.mailbox, Some(&kept), front, &runs).await;
-        assert_eq!(refused, Err(CLOSED.to_string()), "{state}");
+        let refused = hand_front(Some(&rig.pool), &rig.mailbox, Some(&kept), front, |front| {
+            runs(front)
+        })
+        .await;
+        assert_eq!(
+            refused.as_ref().unwrap_err().proof(),
+            Refusal::BeforeKey(Cause::DecisionClosed),
+            "{state}"
+        );
+        assert_eq!(
+            refused.map_err(String::from),
+            Err(CLOSED.to_string()),
+            "{state}"
+        );
         assert_eq!(
             calls.load(Ordering::SeqCst),
             0,
@@ -458,7 +500,10 @@ async fn decision_closed_event_is_removed_unrun_and_never_asks_for_a_resend_pg()
     });
     assert_eq!(requeued.await, Ok(0));
     let drain = crate::services::discord::queue_io::input_owner::notice::drain;
-    assert_eq!(drain(&rig.pool, &restarted, "claude", CHANNEL).await, Ok(0));
+    assert_eq!(
+        drain(&rig.pool, &restarted, "claude", CHANNEL, None).await,
+        Ok(0)
+    );
     assert_eq!(rig.notices().await, 0);
     let queue = restarted.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
     let queue = queue.await.unwrap();
@@ -495,7 +540,7 @@ async fn decision_failure_discards_its_original_and_keeps_other_inputs_pg() {
     note_open();
     rig.attempt_front("other", true).await;
     assert_eq!(
-        drain(&rig.pool, &rig.mailbox, "claude", CHANNEL).await,
+        drain(&rig.pool, &rig.mailbox, "claude", CHANNEL, None).await,
         Ok(1)
     );
     assert_eq!(rig.notices().await, 1);
@@ -503,7 +548,7 @@ async fn decision_failure_discards_its_original_and_keeps_other_inputs_pg() {
     let unknown = rig.event("may_have_sent", true).await;
     rig.attempt_front("decision", true).await;
     assert_eq!(
-        drain(&rig.pool, &rig.mailbox, "claude", CHANNEL).await,
+        drain(&rig.pool, &rig.mailbox, "claude", CHANNEL, None).await,
         Ok(0)
     );
     assert_eq!(rig.state(&unknown).await.0, "unknown_closed");
@@ -516,7 +561,10 @@ async fn decision_failure_discards_its_original_and_keeps_other_inputs_pg() {
     // Its kept original left the owner, body included, and stays gone after a restart; the other
     // user's unconfirmed original is still kept.
     for owner in [rig.mailbox.clone(), Rig::adopt(&rig.file).await] {
-        assert_eq!(drain(&rig.pool, &owner, "claude", CHANNEL).await, Ok(0));
+        assert_eq!(
+            drain(&rig.pool, &owner, "claude", CHANNEL, None).await,
+            Ok(0)
+        );
         let queue = owner.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
         let queue = queue.await.unwrap();
         let kept: Vec<u64> = (queue["retained_inputs"].as_array().unwrap().iter())
@@ -623,7 +671,7 @@ async fn decision_original_closed_before_its_owner_adopted_leaves_at_adoption_pg
     let adopted = Rig::adopt(&rig.file).await;
     for owed in [1, 0] {
         assert_eq!(
-            drain(&rig.pool, &adopted, "claude", CHANNEL).await,
+            drain(&rig.pool, &adopted, "claude", CHANNEL, None).await,
             Ok(owed)
         );
         assert_eq!(rig.notices().await, 1, "only the other user's notice");
@@ -653,19 +701,19 @@ async fn decision_cleanup_that_failed_after_its_close_is_found_again_pg() {
     let other = rig.other_input(1).await;
     note_open();
     fail_commits(&rig.mailbox).await.unwrap();
-    let first = drain(&rig.pool, &rig.mailbox, "claude", CHANNEL).await;
+    let first = drain(&rig.pool, &rig.mailbox, "claude", CHANNEL, None).await;
     assert_eq!(rig.state(&unknown).await.0, "unknown_closed");
     assert_eq!(rig.notices().await, 0, "its notice did not wait: {first:?}");
     // Another user's write goes unconfirmed while the removal still fails.
     rig.mailbox = Rig::adopt(&rig.file).await;
     rig.attempt_front("other", true).await;
     fail_commits(&rig.mailbox).await.unwrap();
-    let _ = drain(&rig.pool, &rig.mailbox, "claude", CHANNEL).await;
+    let _ = drain(&rig.pool, &rig.mailbox, "claude", CHANNEL, None).await;
     assert_eq!(rig.notices().await, 1, "the other user's notice is posted");
     // The storage works again.
     rig.mailbox = Rig::adopt(&rig.file).await;
     for owed in [1, 0] {
-        let drained = drain(&rig.pool, &rig.mailbox, "claude", CHANNEL).await;
+        let drained = drain(&rig.pool, &rig.mailbox, "claude", CHANNEL, None).await;
         assert_eq!(drained, Ok(owed));
         assert_eq!(rig.notices().await, 1, "no notice for the closed decision");
         assert_eq!(Rig::kept(&rig.mailbox).await, (vec![other], false));

@@ -1,0 +1,10 @@
+[
+  "!trigger:intake_outbox:intake_execution_capacity",
+  "!trigger:node_execution_leases:provider_execution_capacity",
+  "!function:guard_intake_execution_capacity",
+  "!function:guard_provider_execution_capacity",
+  "!function:reserve_node_execution",
+  "function:node_execution_occupancy",
+  "table:node_execution_leases",
+  "table:node_execution_assignments"
+]

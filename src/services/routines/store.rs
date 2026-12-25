@@ -1,120 +1,96 @@
-use anyhow::{Result, anyhow};
-mod agent_start;
-mod automation_inventory;
+macro_rules! routine_columns {
+    () => {
+        "id, agent_id, script_ref, name, status, execution_strategy, schedule, next_due_at,
+         last_run_at, last_result, checkpoint, discord_thread_id, timeout_secs, fallback_agent_id,
+         max_retries, in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot,
+         expires_at, created_at, updated_at"
+    };
+}
+macro_rules! claim_columns {
+    () => {
+        "'' AS run_id, id AS routine_id, agent_id, fallback_agent_id, max_retries,
+         COALESCE(script_ref, '') AS script_ref, name, execution_strategy, checkpoint,
+         discord_thread_id, timeout_secs, NOW() AS lease_expires_at,
+         NULL::bigint AS screen_generation"
+    };
+}
+
+mod decision_wait;
 mod definition_reads;
+mod scheduled_claim;
+mod screen_wait;
+pub use screen_wait::ScreenWaitRef;
+mod terminal_outcomes;
+use anyhow::{Result, anyhow};
+mod automation_inventory;
+
 mod definition_writes;
 mod execution_modes;
 mod hook;
-pub use hook::{HookClaim, hook_token_hash};
-mod metrics;
+pub use hook::{HookClaim, RunPlacement, hook_token_hash};
+
 mod observation_values;
 mod observations;
+mod once;
+pub use once::INPUT_LOCK;
+use once::routine_input_origin;
 mod pause_resume;
-mod placement;
 mod records;
 mod recovery;
 mod retirement;
 mod run_discord_log;
-mod run_heartbeats;
-mod run_retry;
-mod scheduled_claim;
-mod session_interrupt;
-mod stale_run_recovery;
-mod teardown_guards;
-mod terminal_outcomes;
-mod thread_choices;
-#[macro_use]
-mod failure_escalation;
+
 mod run_history;
+mod stop;
+pub use stop::{AutomationRow, RoutineStop};
+
 use chrono::{DateTime, Utc};
-#[cfg(any(test, feature = "test-support"))]
-pub use failure_escalation::incident_content;
 use observation_values::{
     bounded_observation_push, precomputed_observation_from_kv, truncate_chars,
 };
-pub use records::{RoutineMetrics, RoutineRecord, RoutineRunRecord, RoutineRunSearchRecord};
-pub use retirement::DeleteRoutineResult;
+pub(super) use records::CloseOutcome;
+pub use records::{
+    RoutineLifecycle, RoutineMetrics, RoutineRecord, RoutineRequester, RoutineRunDayCounts,
+    RoutineRunRecord, RoutineRunSearchRecord,
+};
+pub use run_history::RUNS_STARTED_BETWEEN_SQL;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::db::decisions::requests::NewRequest;
 use crate::services::scheduling::{next_due_after, next_due_after_anchor, validate_schedule};
 
 use super::execution_mode::{ExecutionDefinition, ProviderChoice};
 
 pub const ROUTINE_RUN_LEASE_SECS: u64 = 30 * 60;
 const RUN_LEASE_SECS: i64 = ROUTINE_RUN_LEASE_SECS as i64;
-const RESUME_NEXT_DUE_REQUIRED_MESSAGE: &str =
-    "next_due_at required to resume schedule-less routine";
 pub(super) const ROUTINE_HISTORY_GUIDANCE: &str =
     "대시보드의 ‘루틴’ 화면에서 해당 루틴의 실행 이력과 오류를 확인해 주세요.";
 
-/// pause_reason column values written to `routines.pause_reason`.
-/// The column is nullable: pre-existing paused rows retain NULL (unknown cause)
-/// and are conservatively excluded from auto-resume.
 pub const PAUSE_REASON_FAILURE: &str = "failure";
 pub const PAUSE_REASON_MANUAL: &str = "manual";
-pub const PAUSE_REASON_MIGRATION_INVALID: &str = "migration_invalid";
+pub const PAUSE_REASON_DECISION: &str = "decision";
 
 pub(crate) fn terminal_failure_should_pause(pause_on_terminal_failure: bool) -> bool {
-    terminal_failure_pause_reason(pause_on_terminal_failure).is_some()
+    pause_on_terminal_failure
 }
 
-fn terminal_failure_pause_reason(pause_on_terminal_failure: bool) -> Option<&'static str> {
-    pause_on_terminal_failure.then_some(PAUSE_REASON_FAILURE)
-}
-
-const CONFIRM_AGENT_TURN_STARTED_QUERY: &str = r#"
-            UPDATE routine_runs
-            SET result_json = jsonb_set(
-                    COALESCE(result_json, '{}'::jsonb),
-                    '{fresh_context_guaranteed}',
-                    'true'::jsonb,
-                    true
-                ),
-                updated_at = NOW()
-            WHERE id = $1
-              AND turn_id = $2
-              AND action = 'agent'
-            "#;
-
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("next_due_at required to resume schedule-less routine")]
 pub struct ResumeRoutineRequiresNextDueAt;
 
-impl std::fmt::Display for ResumeRoutineRequiresNextDueAt {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(RESUME_NEXT_DUE_REQUIRED_MESSAGE)
-    }
-}
-
-impl std::error::Error for ResumeRoutineRequiresNextDueAt {}
-
 pub fn is_resume_routine_requires_next_due_at(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<ResumeRoutineRequiresNextDueAt>()
-        .is_some()
+    error.is::<ResumeRoutineRequiresNextDueAt>()
 }
 
-fn resume_without_next_due_is_invalid(
-    schedule: Option<&str>,
-    next_due_at: Option<DateTime<Utc>>,
-) -> bool {
-    schedule.is_none() && next_due_at.is_none()
-}
-
-/// Durable PG-backed store for routines and routine_runs.
-///
-/// All mutating operations are transaction-scoped. Callers never hold a
-/// connection across JS execution — claim and finish are always separate
-/// transactions (see M-1 in PRD review notes).
 #[derive(Clone)]
 pub struct RoutineStore {
     pool: Arc<PgPool>,
     default_timezone: String,
     max_checkpoint_bytes: usize,
-    claim_node: Option<placement::ClaimNode>,
 }
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -131,26 +107,7 @@ pub struct ClaimedRoutineRun {
     pub discord_thread_id: Option<String>,
     pub timeout_secs: Option<i32>,
     pub lease_expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct RunningAgentRoutineRun {
-    pub run_id: String,
-    pub routine_id: String,
-    pub agent_id: Option<String>,
-    pub fallback_agent_id: Option<String>,
-    pub max_retries: i32,
-    pub retry_count: i32,
-    pub script_ref: String,
-    pub name: String,
-    pub execution_strategy: String,
-    pub discord_thread_id: Option<String>,
-    pub turn_id: Option<String>,
-    pub next_retry_at: Option<DateTime<Utc>>,
-    pub attempts: Value,
-    pub result_json: Option<Value>,
-    pub started_at: DateTime<Utc>,
-    pub timeout_secs: Option<i32>,
+    pub screen_generation: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -161,49 +118,6 @@ pub struct RecoveredRoutineRun {
     pub script_ref: String,
     pub name: String,
     pub discord_thread_id: Option<String>,
-    /// Routine execution strategy (`fresh` | `persistent`). Only `fresh` runs
-    /// own a throwaway session that boot recovery should reap (#3022).
-    pub execution_strategy: String,
-    /// The ownership token of the session this run created, if it started an
-    /// agent turn (#3022). This is a full `session_key` (`host:<tmux>`) when the
-    /// session row was resolvable at turn-start, or a bare tmux name otherwise.
-    /// `None` means the run owns nothing to reap (it never started a turn, or
-    /// predates ownership tracking), so recovery leaves all sessions alone.
-    pub owned_tmux_session: Option<String>,
-}
-
-impl RecoveredRoutineRun {
-    /// The ownership token recovery must reap for this interrupted run, or
-    /// `None` if the run owns nothing reapable.
-    ///
-    /// Positive ownership proof is required (`owned_tmux_session` set) before
-    /// any teardown, so an interrupted run can never tear down a session it did
-    /// not create. The strategy is re-checked defensively: only `fresh` runs
-    /// create throwaway sessions, and a persistent routine's session must
-    /// survive a restart. The token is trimmed and empty tokens are treated as
-    /// "owns nothing" so a blank legacy value cannot resolve to a wildcard.
-    pub fn boot_recovery_owned_session(&self) -> Option<&str> {
-        if self.execution_strategy != "fresh" {
-            return None;
-        }
-        self.owned_tmux_session
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct RunDiscordLogState {
-    pub message_id: Option<String>,
-    pub sections: Value,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct RunDiscordLogFailure {
-    pub status: Option<String>,
-    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -211,7 +125,7 @@ pub struct NewRoutine {
     pub agent_id: Option<String>,
     pub fallback_agent_id: Option<String>,
     pub max_retries: Option<i32>,
-    pub script_ref: String,
+    pub script_ref: Option<String>,
     pub name: String,
     pub status: Option<String>,
     pub execution_strategy: String,
@@ -220,6 +134,7 @@ pub struct NewRoutine {
     pub checkpoint: Option<Value>,
     pub discord_thread_id: Option<String>,
     pub timeout_secs: Option<i32>,
+    pub post_prompt: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -233,31 +148,13 @@ pub struct RoutinePatch {
     pub checkpoint: Option<Option<Value>>,
     pub discord_thread_id: Option<Option<String>>,
     pub timeout_secs: Option<Option<i32>>,
-    /// An explicit definition also forces `execution_strategy = 'fresh'`.
+    pub post_prompt: Option<bool>,
     #[serde(skip)]
     pub execution_definition: Option<ExecutionDefinition>,
     pub headless_failure_notice_limit: Option<i32>,
     pub agent_id: Option<String>,
-    /// Replaces both provider and model; the route validated it against the routine's agents.
     #[serde(skip)]
     pub provider_choice: Option<ProviderChoice>,
-    /// Omission preserves the selector; null clears it.
-    #[serde(skip)]
-    pub execution_node: Option<Option<String>>,
-}
-
-#[derive(Debug, Clone, sqlx::FromRow)]
-struct RoutineClaimCandidate {
-    id: String,
-    agent_id: Option<String>,
-    fallback_agent_id: Option<String>,
-    max_retries: i32,
-    script_ref: String,
-    name: String,
-    execution_strategy: String,
-    checkpoint: Option<Value>,
-    discord_thread_id: Option<String>,
-    timeout_secs: Option<i32>,
 }
 
 impl RoutineStore {
@@ -270,7 +167,6 @@ impl RoutineStore {
             pool,
             default_timezone: default_timezone.into(),
             max_checkpoint_bytes: max_checkpoint_bytes.max(1),
-            claim_node: None,
         }
     }
 
@@ -278,284 +174,144 @@ impl RoutineStore {
         self.pool.as_ref()
     }
 
-    /// Routines that have been stuck in `paused` since before `threshold`.
-    ///
-    /// A `paused` routine is excluded from claims, so `updated_at` stops moving
-    /// the moment it pauses — it is therefore an accurate "paused_since" proxy
-    /// and no new column/migration is needed. Used by the runtime tick to alert
-    /// operators when a failed/timed-out routine would otherwise stay paused
-    /// forever (#3564).
-    ///
-    /// The cap is a generous safety ceiling rather than a real batch limit: a
-    /// deployment runs on the order of dozens of routines, so 500 comfortably
-    /// covers the entire paused set in one pass. A small `LIMIT 50` would cause
-    /// tail starvation — this tick never mutates the routine row it processes,
-    /// so once the paused backlog exceeds the limit the same oldest
-    /// (`updated_at ASC`) rows are returned every tick and the routines past the
-    /// cutoff would never get an alert. The cap only exists to bound a
-    /// pathological backlog; alert spam is already prevented by the per-routine
-    /// dedupe TTL on the outbox, not by this limit.
     pub async fn list_stale_paused_routines(
         &self,
         threshold: DateTime<Utc>,
     ) -> Result<Vec<RoutineRecord>> {
-        sqlx::query_as(
-            r#"
-            SELECT id, agent_id, script_ref, name, status, execution_strategy,
-                   schedule, next_due_at, last_run_at, last_result, checkpoint,
-                   discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason,
-                   created_at, updated_at
-            FROM routines
-            WHERE status = 'paused'
-              AND updated_at < $1
-            ORDER BY updated_at ASC
-            LIMIT 500
-            "#,
-        )
-        .bind(threshold)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("list stale paused routines: {e}"))
+        self.list_paused_before(threshold, false).await
     }
 
-    /// Return routines eligible for opt-in auto-resume: `pause_reason =
-    /// 'failure'` and `updated_at < threshold` (so the backoff window has
-    /// elapsed). Pre-existing rows with `pause_reason IS NULL` and rows with
-    /// `pause_reason = 'manual'` or `'migration_invalid'` are NOT returned,
-    /// so the caller never accidentally resumes an intentionally paused routine.
     pub async fn list_failure_paused_routines(
         &self,
         threshold: DateTime<Utc>,
     ) -> Result<Vec<RoutineRecord>> {
-        sqlx::query_as(
+        self.list_paused_before(threshold, true).await
+    }
+
+    async fn list_paused_before(
+        &self,
+        threshold: DateTime<Utc>,
+        auto_resumable: bool,
+    ) -> Result<Vec<RoutineRecord>> {
+        sqlx::query_as(concat!(
+            "SELECT ",
+            routine_columns!(),
             r#"
-            SELECT id, agent_id, script_ref, name, status, execution_strategy,
-                   schedule, next_due_at, last_run_at, last_result, checkpoint,
-                   discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason,
-                   created_at, updated_at
             FROM routines
             WHERE status = 'paused'
-              AND pause_reason = $1
-              AND updated_at < $2
-              -- Skip schedule-less rows with no next_due_at: they can never be
-              -- resumed (ResumeRequiresNextDueAt guard) and would otherwise be
-              -- re-attempted (and warn-logged) every tick — a tight loop (#3573).
-              AND (schedule IS NOT NULL OR next_due_at IS NOT NULL)
+              AND updated_at < $1
+              AND CASE WHEN $2 THEN
+                      pause_reason = 'failure'
+                      AND (expires_at IS NULL OR expires_at > clock_timestamp())
+                      AND (schedule IS NOT NULL OR next_due_at IS NOT NULL)
+                  ELSE COALESCE(pause_reason, '')
+                      NOT IN ('completed', 'expired', 'decision', 'screen')
+                  END
             ORDER BY updated_at ASC
             LIMIT 500
-            "#,
-        )
-        .bind(PAUSE_REASON_FAILURE)
+            "#
+        ))
         .bind(threshold)
+        .bind(auto_resumable)
         .fetch_all(&*self.pool)
         .await
-        .map_err(|e| anyhow!("list failure-paused routines: {e}"))
+        .map_err(|e| anyhow!("list paused routines (auto_resumable={auto_resumable}): {e}"))
     }
 
-    /// Auto-resume a single failure-paused routine.
-    ///
-    /// Guards applied (defence-in-depth):
-    /// 1. `status = 'paused'` — only paused rows are touched.
-    /// 2. `pause_reason = 'failure'` — manual/migration_invalid/NULL rows are
-    ///    excluded, even if the caller somehow provided the wrong id.
-    /// 3. `schedule IS NOT NULL OR next_due_at IS NOT NULL` — mirrors the
-    ///    `ResumeRequiresNextDueAt` guard: schedule-less routines with no
-    ///    `next_due_at` cannot be resumed (they would never fire again).
-    /// 4. `updated_at < threshold` — re-checks the backoff window *atomically*
-    ///    under the row lock. Without this, a concurrent update that refreshes
-    ///    `updated_at` between the list scan and this call could be resumed
-    ///    before the configured backoff elapsed (#3573).
-    ///
-    /// `threshold` must be the same cutoff used by `list_failure_paused_routines`.
-    ///
-    /// Returns `true` if exactly one row was updated (resume applied).
-    pub async fn auto_resume_failure_paused_routine(
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn claim_run_now(&self, routine_id: &str) -> Result<Option<ClaimedRoutineRun>> {
+        let Some(placement) = self.run_placement(routine_id, None).await? else {
+            return Ok(None);
+        };
+        self.claim_placed_run_now(routine_id, &placement, None)
+            .await
+    }
+
+    pub async fn claim_placed_run_now(
         &self,
         routine_id: &str,
-        threshold: DateTime<Utc>,
-    ) -> Result<bool, anyhow::Error> {
-        // Check the ResumeRequiresNextDueAt guard first so we can return the
-        // typed error rather than silently returning false.
+        placement: &RunPlacement,
+        caller: Option<crate::services::session_forwarding::AuditCaller>,
+    ) -> Result<Option<ClaimedRoutineRun>> {
         let mut tx = self.pool.begin().await?;
-        let row = sqlx::query(
+        let candidate: Option<ClaimedRoutineRun> = sqlx::query_as(concat!(
+            "SELECT ",
+            claim_columns!(),
             r#"
-            SELECT schedule, next_due_at
             FROM routines
-            WHERE id = $1
-              AND status = 'paused'
-              AND pause_reason = $2
-              AND updated_at < $3
-            FOR UPDATE
-            "#,
-        )
-        .bind(routine_id)
-        .bind(PAUSE_REASON_FAILURE)
-        .bind(threshold)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| anyhow!("auto-resume failure-paused routine {routine_id}: {e}"))?;
-
-        let Some(row) = row else {
-            tx.commit().await?;
-            return Ok(false);
-        };
-
-        let schedule: Option<String> = row
-            .try_get("schedule")
-            .map_err(|e| anyhow!("auto-resume routine {routine_id}: {e}"))?;
-        let existing_next_due_at: Option<DateTime<Utc>> = row
-            .try_get("next_due_at")
-            .map_err(|e| anyhow!("auto-resume routine {routine_id}: {e}"))?;
-        if resume_without_next_due_is_invalid(schedule.as_deref(), existing_next_due_at) {
-            return Err(ResumeRoutineRequiresNextDueAt.into());
-        }
-
-        let result = sqlx::query(
-            r#"
-            UPDATE routines
-            SET status = 'enabled',
-                pause_reason = NULL,
-                updated_at = NOW()
-            WHERE id = $1
-              AND status = 'paused'
-              AND pause_reason = $2
-              AND updated_at < $3
-            "#,
-        )
-        .bind(routine_id)
-        .bind(PAUSE_REASON_FAILURE)
-        .bind(threshold)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| anyhow!("auto-resume routine {routine_id}: {e}"))?;
-
-        tx.commit().await?;
-        Ok(result.rows_affected() == 1)
-    }
-
-    /// Claim one enabled routine immediately, independent of its schedule.
-    pub async fn claim_run_now(&self, routine_id: &str) -> Result<Option<ClaimedRoutineRun>> {
-        let mut tx = self.pool.begin().await?;
-        let candidate: Option<RoutineClaimCandidate> = sqlx::query_as(
-            r#"
-            SELECT id, agent_id, fallback_agent_id, max_retries, script_ref, name,
-                   execution_strategy, checkpoint, discord_thread_id, timeout_secs
-            FROM routines
-            WHERE id = $1
+            WHERE id = $1 AND agent_id IS NOT DISTINCT FROM $2 AND execution_mode IS NOT DISTINCT FROM $3
+              AND provider IS NOT DISTINCT FROM $4
               AND status = 'enabled'
               AND in_flight_run_id IS NULL
+              AND NOT wake_on_check
+              AND (expires_at IS NULL OR expires_at > clock_timestamp())
             FOR UPDATE SKIP LOCKED
-            "#,
-        )
-        .bind(routine_id)
+            "#
+        ))
+        .bind(routine_id).bind(&placement.agent_id).bind(&placement.execution_mode).bind(&placement.choice.provider)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| anyhow!("claim run-now routine {routine_id}: select candidate: {e}"))?;
 
         let claimed = match candidate {
-            Some(candidate) => Some(self.insert_running_run(&mut tx, candidate, false).await?),
+            Some(candidate) => Some(Self::insert_running_run(&mut tx, candidate, false).await?),
             None => None,
         };
 
+        if let (Some(run), Some(caller)) = (&claimed, caller) {
+            let snowflake = crate::config::channel_snowflake;
+            let mut channel = run.discord_thread_id.as_deref().and_then(snowflake);
+            if let Some(agent) = run.agent_id.as_deref()
+                && (placement.execution_mode.as_deref() == Some("channel") || channel.is_none())
+            {
+                channel = crate::db::agents::load_agent_channel_bindings_on(&mut *tx, agent)
+                    .await?
+                    .and_then(|bindings| match placement.choice.provider.as_deref() {
+                        Some(name) => crate::domain::provider::ProviderKind::from_str(name)
+                            .filter(|kind| kind.is_supported())
+                            .and_then(|kind| bindings.bound_parent_channel(&kind)),
+                        None => bindings.primary_channel(),
+                    })
+                    .as_deref()
+                    .and_then(snowflake);
+            }
+            let mut detail = json!({"routine_id":routine_id, "run_id":run.run_id});
+            let (entity, key) = if let Some(channel) = channel {
+                detail["channel_id"] = json!(channel.to_string());
+                ("channel", channel.to_string())
+            } else {
+                (
+                    "session",
+                    format!("routine:{routine_id}:run:{}", run.run_id),
+                )
+            };
+            let actor = caller.actor(&mut detail);
+            sqlx::query("INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail) VALUES ($1, $2, 'run_now', $3, $4)")
+                .bind(entity).bind(key).bind(actor).bind(detail).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         Ok(claimed)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn update_discord_thread_id(
-        &self,
-        routine_id: &str,
-        discord_thread_id: &str,
-    ) -> Result<bool> {
-        let normalized = normalize_optional_text(Some(discord_thread_id.to_string()))
-            .ok_or_else(|| anyhow!("discord_thread_id must not be empty"))?;
-        // The in-flight run that created the thread keeps targeting it on retries.
-        let result: Option<i32> = sqlx::query_scalar(
-            r#"
-            WITH routine AS (
-                UPDATE routines
-                SET discord_thread_id = $2,
-                    updated_at = NOW()
-                WHERE id = $1
-                  AND status <> 'detached'
-                RETURNING in_flight_run_id
-            ),
-            pinned AS (
-                UPDATE routine_runs rr
-                SET run_spec = jsonb_set(rr.run_spec, '{discord_thread_id}', to_jsonb($2::text))
-                FROM routine
-                WHERE rr.id = routine.in_flight_run_id
-                  AND rr.status = 'running'
-                  AND rr.run_spec IS NOT NULL
-            )
-            SELECT 1 FROM routine
-            "#,
-        )
-        .bind(routine_id)
-        .bind(normalized)
-        .fetch_optional(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("update routine {routine_id} discord_thread_id: {e}"))?;
-
-        Ok(result.is_some())
-    }
-
-    async fn next_due_from_schedule(&self, schedule: &str) -> Result<DateTime<Utc>> {
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT NOW()")
-            .fetch_one(&*self.pool)
-            .await
-            .map_err(|e| anyhow!("load database time for routine schedule: {e}"))?;
-        next_due_after(schedule, &self.default_timezone, now)
-    }
-
-    async fn next_due_from_schedule_tx(
-        tx: &mut Transaction<'_, Postgres>,
-        schedule: &str,
-        default_timezone: &str,
-    ) -> Result<DateTime<Utc>> {
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT NOW()")
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|e| anyhow!("load database time for routine schedule in tx: {e}"))?;
-        next_due_after(schedule, default_timezone, now)
-    }
-
-    async fn next_due_from_schedule_anchor_tx(
-        tx: &mut Transaction<'_, Postgres>,
-        schedule: &str,
-        default_timezone: &str,
-        anchor: DateTime<Utc>,
-    ) -> Result<DateTime<Utc>> {
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT NOW()")
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|e| anyhow!("load database time for anchored routine schedule: {e}"))?;
-        next_due_after_anchor(schedule, default_timezone, anchor, now)
-    }
-
     async fn insert_running_run(
-        &self,
         tx: &mut Transaction<'_, Postgres>,
-        candidate: RoutineClaimCandidate,
+        mut run: ClaimedRoutineRun,
         from_hook: bool,
     ) -> Result<ClaimedRoutineRun> {
-        let run_id = Uuid::new_v4().to_string();
-
-        let lease_expires_at: DateTime<Utc> = sqlx::query_scalar(
+        run.run_id = Uuid::new_v4().to_string();
+        run.lease_expires_at = sqlx::query_scalar(
             r#"
             INSERT INTO routine_runs (id, routine_id, status, lease_expires_at)
             VALUES ($1, $2, 'running', NOW() + ($3::bigint * INTERVAL '1 second'))
             RETURNING lease_expires_at
             "#,
         )
-        .bind(&run_id)
-        .bind(&candidate.id)
+        .bind(&run.run_id)
+        .bind(&run.routine_id)
         .bind(RUN_LEASE_SECS)
         .fetch_one(&mut **tx)
         .await
-        .map_err(|e| anyhow!("claim routine {}: insert running run: {e}", candidate.id))?;
+        .map_err(|e| anyhow!("claim routine {}: insert running run: {e}", run.routine_id))?;
 
         let updated = sqlx::query(
             r#"
@@ -567,39 +323,24 @@ impl RoutineStore {
               AND in_flight_run_id IS NULL
             "#,
         )
-        .bind(&run_id)
-        .bind(&candidate.id)
+        .bind(&run.run_id)
+        .bind(&run.routine_id)
         .execute(&mut **tx)
         .await
-        .map_err(|e| anyhow!("claim routine {}: mark in-flight: {e}", candidate.id))?;
+        .map_err(|e| anyhow!("claim routine {}: mark in-flight: {e}", run.routine_id))?;
 
         if updated.rows_affected() != 1 {
             return Err(anyhow!(
                 "claim routine {}: in-flight guard rejected locked candidate",
-                candidate.id
+                run.routine_id
             ));
         }
-        self.pin_run_spec(tx, &run_id, &candidate.id, from_hook)
-            .await?;
-
-        Ok(ClaimedRoutineRun {
-            run_id,
-            routine_id: candidate.id,
-            agent_id: candidate.agent_id,
-            fallback_agent_id: candidate.fallback_agent_id,
-            max_retries: candidate.max_retries,
-            script_ref: candidate.script_ref,
-            name: candidate.name,
-            execution_strategy: candidate.execution_strategy,
-            checkpoint: candidate.checkpoint,
-            discord_thread_id: candidate.discord_thread_id,
-            timeout_secs: candidate.timeout_secs,
-            lease_expires_at,
-        })
+        Self::pin_run_spec(tx, &run.run_id, &run.routine_id, from_hook).await?;
+        Ok(run)
     }
 
     async fn close_run(&self, run_id: &str, close: CloseRun<'_>) -> Result<bool> {
-        self.close_run_guarded(run_id, close, None).await
+        Ok(self.close_run_guarded(run_id, close, None, false).await? != CloseOutcome::Unchanged)
     }
 }
 
@@ -611,27 +352,6 @@ fn normalize_optional_text(value: Option<String>) -> Option<String> {
     value
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-}
-
-fn preserve_fresh_context_evidence(
-    mut closing_result: Option<Value>,
-    current_result: Option<&Value>,
-) -> Option<Value> {
-    let verified = current_result
-        .and_then(|value| value.get("fresh_context_guaranteed"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if !verified {
-        return closing_result;
-    }
-
-    if closing_result.is_none() {
-        closing_result = Some(json!({}));
-    }
-    if let Some(object) = closing_result.as_mut().and_then(Value::as_object_mut) {
-        object.insert("fresh_context_guaranteed".to_string(), Value::Bool(true));
-    }
-    closing_result
 }
 
 fn checkpoint_size_error(
@@ -650,30 +370,32 @@ fn checkpoint_size_error(
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub enum NextDueAtUpdate {
-    Preserve,
-    Set(DateTime<Utc>),
-    Clear,
+async fn next_due_on(
+    db: impl PgExecutor<'_>,
+    schedule: &str,
+    timezone: &str,
+    anchor: Option<DateTime<Utc>>,
+) -> Result<DateTime<Utc>> {
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT NOW()")
+        .fetch_one(db)
+        .await
+        .map_err(|e| anyhow!("load database time for routine schedule: {e}"))?;
+    next_due(schedule, timezone, anchor, now)
 }
 
-impl NextDueAtUpdate {
-    fn from_optional_preserve(next_due_at: Option<DateTime<Utc>>) -> Self {
-        next_due_at.map(Self::Set).unwrap_or(Self::Preserve)
-    }
-
-    fn should_update(&self) -> bool {
-        !matches!(self, Self::Preserve)
-    }
-
-    fn value(&self) -> Option<DateTime<Utc>> {
-        match self {
-            Self::Preserve | Self::Clear => None,
-            Self::Set(value) => Some(*value),
-        }
+fn next_due(
+    schedule: &str,
+    timezone: &str,
+    anchor: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<DateTime<Utc>> {
+    match anchor {
+        Some(anchor) => next_due_after_anchor(schedule, timezone, anchor, now),
+        None => next_due_after(schedule, timezone, now),
     }
 }
 
+#[derive(Default)]
 struct CloseRun<'a> {
     run_status: &'a str,
     action: Option<&'a str>,
@@ -681,100 +403,219 @@ struct CloseRun<'a> {
     error: Option<&'a str>,
     checkpoint: Option<Value>,
     last_result: Option<&'a str>,
-    next_due_at: NextDueAtUpdate,
+    next_due_at: Option<Option<DateTime<Utc>>>,
+    preserve_due: bool,
     pause_routine: bool,
-    /// Written to `routines.pause_reason` when `pause_routine` is true.
-    /// `None` is safe (leaves the column unchanged) for non-pause close paths.
     pause_reason: Option<&'a str>,
+    decision: Option<&'a NewRequest<'a>>,
+}
+
+impl RoutineStore {
+    pub async fn metrics(
+        &self,
+        agent_id: Option<&str>,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<RoutineMetrics> {
+        sqlx::query_as(
+            r#"
+            SELECT *
+            FROM (
+                SELECT
+                    COUNT(*)::BIGINT AS routines_total,
+                    COUNT(*) FILTER (WHERE status = 'enabled')::BIGINT AS routines_enabled,
+                    COUNT(*) FILTER (WHERE status = 'paused')::BIGINT AS routines_paused,
+                    COUNT(*) FILTER (WHERE status = 'detached')::BIGINT AS routines_detached
+                FROM routines
+                WHERE ($1::text IS NULL OR agent_id = $1)
+            ) definitions
+            CROSS JOIN (
+                SELECT
+                    COUNT(rr.id)::BIGINT AS runs_total,
+                    COUNT(rr.id) FILTER (WHERE rr.status = 'running')::BIGINT AS runs_running,
+                    COUNT(rr.id) FILTER (WHERE rr.status = 'succeeded')::BIGINT AS runs_succeeded,
+                    COUNT(rr.id) FILTER (WHERE rr.status = 'failed')::BIGINT AS runs_failed,
+                    COUNT(rr.id) FILTER (WHERE rr.status = 'skipped')::BIGINT AS runs_skipped,
+                    COUNT(rr.id) FILTER (WHERE rr.status = 'paused')::BIGINT AS runs_paused,
+                    COUNT(rr.id) FILTER (WHERE rr.status = 'interrupted')::BIGINT AS runs_interrupted,
+                    COUNT(rr.id) FILTER (
+                        WHERE rr.status IN ('failed', 'interrupted') OR rr.error IS NOT NULL
+                    )::BIGINT AS runs_error,
+                    AVG(EXTRACT(EPOCH FROM (rr.finished_at - rr.started_at)) * 1000.0)
+                        FILTER (WHERE rr.finished_at IS NOT NULL)::DOUBLE PRECISION AS avg_latency_ms
+                FROM routine_runs rr
+                JOIN routines r ON r.id = rr.routine_id
+                WHERE ($1::text IS NULL OR r.agent_id = $1)
+                  AND ($2::timestamptz IS NULL OR rr.created_at >= $2)
+            ) runs
+            "#,
+        )
+        .bind(agent_id)
+        .bind(since)
+        .fetch_one(&*self.pool)
+        .await
+        .map_err(|e| anyhow!("load routine metrics: {e}"))
+    }
+}
+
+impl RoutineStore {
+    pub async fn heartbeat_run(&self, run_id: &str) -> Result<bool> {
+        self.extend_run_lease(run_id, false).await
+    }
+
+    pub(in crate::services::routines) async fn claim_agent_input(
+        &self,
+        run_id: &str,
+    ) -> Result<bool> {
+        self.extend_run_lease(run_id, true).await
+    }
+
+    pub(in crate::services::routines) async fn input_admission_live(
+        &self,
+        run_id: &str,
+    ) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id
+             WHERE rr.id = $1 AND rr.status = 'running' AND rr.action = 'agent'
+             AND r.status = 'enabled' AND r.in_flight_run_id = rr.id AND rr.lease_expires_at > clock_timestamp()
+             AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp()))",
+        )
+        .bind(run_id)
+        .fetch_one(self.pool())
+        .await?)
+    }
+
+    async fn extend_run_lease(&self, run_id: &str, claim_input: bool) -> Result<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE routine_runs
+            SET lease_expires_at = NOW() + ($2::bigint * INTERVAL '1 second'),
+                updated_at = NOW(),
+                action = CASE WHEN $3 THEN 'agent' ELSE action END
+            WHERE id = $1
+              AND status = 'running'
+              AND lease_expires_at > NOW()
+              AND (NOT $3 OR action IS NULL)
+              AND EXISTS (
+                  SELECT 1 FROM routines r WHERE r.id = routine_runs.routine_id
+                  AND r.in_flight_run_id = routine_runs.id
+                  AND (NOT $3 OR (r.status = 'enabled' AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())))
+              )
+            "#,
+        )
+        .bind(run_id)
+        .bind(RUN_LEASE_SECS)
+        .bind(claim_input)
+        .execute(&*self.pool)
+        .await
+        .map_err(|e| anyhow!("heartbeat routine run {run_id}: {e}"))?;
+
+        Ok(result.rows_affected() == 1)
+    }
+}
+
+impl RoutineStore {
+    pub async fn recover_stale_running_runs(&self) -> Result<Vec<RecoveredRoutineRun>> {
+        sqlx::query_as(
+            r#"
+            WITH expired AS (
+                SELECT id
+                FROM routine_runs
+                WHERE status = 'running'
+                  AND lease_expires_at IS NOT NULL
+                  AND lease_expires_at < NOW()
+                FOR UPDATE SKIP LOCKED
+            ),
+            closed AS (
+                UPDATE routine_runs AS rr
+                SET status = 'interrupted',
+                    finished_at = NOW(),
+                    updated_at = NOW(),
+                    lease_expires_at = NULL,
+                    error = 'interrupted by expired routine lease'
+                FROM expired
+                WHERE rr.id = expired.id
+                  AND rr.status = 'running'
+                  AND rr.lease_expires_at IS NOT NULL
+                  AND rr.lease_expires_at < NOW()
+                RETURNING rr.id, rr.routine_id, rr.run_spec
+            ),
+            cleared AS (
+                UPDATE routines AS r
+                SET in_flight_run_id = NULL,
+                    updated_at = NOW()
+                FROM closed
+                WHERE r.id = closed.routine_id
+                  AND r.in_flight_run_id = closed.id
+            )
+            SELECT closed.id AS run_id,
+                   r.id AS routine_id,
+                   CASE WHEN closed.run_spec IS NULL THEN r.agent_id
+                        ELSE closed.run_spec ->> 'agent_id' END AS agent_id,
+                   COALESCE(r.script_ref, '') AS script_ref,
+                   r.name,
+                   CASE WHEN closed.run_spec IS NULL THEN r.discord_thread_id
+                        ELSE closed.run_spec ->> 'discord_thread_id' END AS discord_thread_id
+            FROM closed
+            JOIN routines r ON r.id = closed.routine_id
+            "#,
+        )
+        .fetch_all(&*self.pool)
+        .await
+        .map_err(|e| anyhow!("recover: close expired routine leases: {e}"))
+    }
+}
+
+impl RoutineStore {
+    pub async fn update_choice_discord_thread_id(
+        &self,
+        routine_id: &str,
+        thread_id: &str,
+        agent_id: &str,
+        choice: &ProviderChoice,
+    ) -> Result<bool> {
+        let thread = thread_id.trim();
+        if thread.is_empty() {
+            return Err(anyhow!("discord_thread_id must not be empty"));
+        }
+        let found: Option<i32> = sqlx::query_scalar(
+            "WITH routine AS (
+                UPDATE routines SET discord_thread_id = $2, updated_at = NOW()
+                WHERE id = $1 AND status <> 'detached'
+                  AND agent_id IS NOT DISTINCT FROM $3::text
+                  AND provider IS NOT DISTINCT FROM $4::text
+                RETURNING in_flight_run_id
+             ), pinned AS (
+                UPDATE routine_runs rr
+                SET run_spec = jsonb_set(rr.run_spec, '{discord_thread_id}', to_jsonb($2::text))
+                FROM routine WHERE rr.id = routine.in_flight_run_id
+                  AND rr.status = 'running' AND rr.run_spec IS NOT NULL
+                  AND rr.run_spec ->> 'agent_id' IS NOT DISTINCT FROM $3::text
+                  AND rr.run_spec ->> 'provider' IS NOT DISTINCT FROM $4::text
+             ) SELECT 1 FROM routine",
+        )
+        .bind(routine_id)
+        .bind(thread)
+        .bind(agent_id)
+        .bind(&choice.provider)
+        .fetch_optional(&*self.pool)
+        .await
+        .map_err(|error| anyhow!("save routine {routine_id} provider thread: {error}"))?;
+        Ok(found.is_some())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::observations::API_FRICTION_OBSERVATION_QUERY;
-    use super::retirement::{
-        RoutineDeleteScopeGate, RoutineHardDeleteGate, routine_delete_identity_consumption_fields,
-        routine_delete_scope_gate, routine_hard_delete_gate,
-    };
-    use super::{
-        CONFIRM_AGENT_TURN_STARTED_QUERY, checkpoint_size_error, precomputed_observation_from_kv,
-        preserve_fresh_context_evidence, resume_without_next_due_is_invalid, truncate_chars,
-    };
-    use crate::api_caller_observability::{AuthStrength, LOG_TARGET, RequestPrincipal};
+    use super::{checkpoint_size_error, precomputed_observation_from_kv, truncate_chars};
     use chrono::{TimeZone, Utc};
     use serde_json::Value;
-
-    // Integration tests that require a live PG connection live in
-    // src/integration_tests.rs and are gated on the `integration` feature.
-    // The store SQL is compiled by `cargo check`; concurrent claim/recovery
-    // behavior should be covered by PG integration tests once the runtime
-    // harness starts executing routines.
-
-    #[test]
-    fn resume_omitted_next_due_rejects_legacy_schedule_less_rows() {
-        assert!(resume_without_next_due_is_invalid(None, None));
-        assert!(!resume_without_next_due_is_invalid(Some("@every 1h"), None));
-        assert!(!resume_without_next_due_is_invalid(
-            None,
-            Some(Utc.with_ymd_and_hms(2026, 5, 17, 12, 0, 0).unwrap())
-        ));
-    }
 
     #[test]
     fn checkpoint_size_error_reports_oversized_payload() {
         let checkpoint = serde_json::json!({"payload": "abcdef"});
         assert!(checkpoint_size_error(&checkpoint, 8).unwrap().is_some());
         assert!(checkpoint_size_error(&checkpoint, 128).unwrap().is_none());
-    }
-
-    #[test]
-    fn confirmation_can_merge_evidence_after_terminal_close_for_matching_turn() {
-        assert!(CONFIRM_AGENT_TURN_STARTED_QUERY.contains("AND turn_id = $2"));
-        assert!(CONFIRM_AGENT_TURN_STARTED_QUERY.contains("AND action = 'agent'"));
-        assert!(!CONFIRM_AGENT_TURN_STARTED_QUERY.contains("status = 'running'"));
-        assert!(CONFIRM_AGENT_TURN_STARTED_QUERY.contains("jsonb_set"));
-        assert!(
-            !CONFIRM_AGENT_TURN_STARTED_QUERY.contains("result_json = $3"),
-            "late confirmation must merge evidence without replacing terminal result metadata"
-        );
-    }
-
-    #[test]
-    fn close_preserves_verified_fresh_context_evidence_from_locked_row() {
-        let closing = Some(serde_json::json!({
-            "status": "completed",
-            "fresh_context_guaranteed": false
-        }));
-        let current = serde_json::json!({
-            "status": "started",
-            "fresh_context_guaranteed": true
-        });
-
-        let merged = preserve_fresh_context_evidence(closing, Some(&current)).expect("result");
-
-        assert_eq!(merged.get("status"), Some(&serde_json::json!("completed")));
-        assert_eq!(
-            merged.get("fresh_context_guaranteed"),
-            Some(&serde_json::json!(true))
-        );
-    }
-
-    #[test]
-    fn close_does_not_invent_unverified_fresh_context_evidence() {
-        let closing = Some(serde_json::json!({
-            "status": "completed",
-            "fresh_context_guaranteed": false
-        }));
-        let current = serde_json::json!({
-            "status": "started",
-            "fresh_context_guaranteed": false
-        });
-
-        let merged = preserve_fresh_context_evidence(closing, Some(&current)).expect("result");
-
-        assert_eq!(
-            merged.get("fresh_context_guaranteed"),
-            Some(&serde_json::json!(false))
-        );
     }
 
     #[test]
@@ -962,8 +803,6 @@ mod tests {
             Some(87)
         );
         assert!(obs.pointer("/value/secret_field").is_none());
-        // source defaults to "precomputed_digest" for unknown source_kinds;
-        // the key itself is the authoritative route for JS to identify the marker type.
         assert_eq!(
             obs.get("key").and_then(Value::as_str),
             Some("routine_observation:candidate_approved:candidate-b")
@@ -999,8 +838,6 @@ mod tests {
             "dispatched_at must pass through so executor and recommender can read actual dispatch time"
         );
         assert!(obs.pointer("/value/internal_state").is_none());
-        // source defaults to "precomputed_digest" for unknown source_kinds;
-        // the key itself is the authoritative route for JS to identify the marker type.
         assert_eq!(
             obs.get("key").and_then(Value::as_str),
             Some("routine_observation:candidate_dispatched:candidate-c")
@@ -1044,7 +881,7 @@ mod tests {
         let mut total_bytes = 0usize;
         let item = serde_json::json!({"summary": "aaaa"});
         let item_size = item.to_string().len();
-        let cap = item_size + 1; // only room for 1 item
+        let cap = item_size + 1;
         assert!(bounded_observation_push(
             &mut obs,
             &mut total_bytes,
@@ -1079,270 +916,25 @@ mod tests {
     }
 
     #[test]
-    fn routine_hard_delete_gate_allows_only_detached_without_inflight() {
-        assert_eq!(
-            routine_hard_delete_gate("detached", None, false),
-            RoutineHardDeleteGate::Allowed
-        );
-        assert_eq!(
-            routine_hard_delete_gate("paused", None, false),
-            RoutineHardDeleteGate::NotDetached {
-                status: "paused".to_string()
-            }
-        );
-        assert_eq!(
-            routine_hard_delete_gate("enabled", None, false),
-            RoutineHardDeleteGate::NotDetached {
-                status: "enabled".to_string()
-            }
-        );
-    }
-
-    #[test]
-    fn routine_hard_delete_gate_rejects_inflight_signals() {
-        assert_eq!(
-            routine_hard_delete_gate("detached", Some("run-1"), false),
-            RoutineHardDeleteGate::InFlight
-        );
-        assert_eq!(
-            routine_hard_delete_gate("detached", Some("  "), true),
-            RoutineHardDeleteGate::InFlight
-        );
-        assert_eq!(
-            routine_hard_delete_gate("enabled", Some("run-1"), true),
-            RoutineHardDeleteGate::InFlight
-        );
-    }
-
-    #[test]
-    fn routine_hard_delete_scope_gate_fails_closed_for_owned_routine() {
-        assert_eq!(
-            routine_delete_scope_gate(Some("codex"), Some("codex"), None),
-            RoutineDeleteScopeGate::Allowed
-        );
-        assert_eq!(
-            routine_delete_scope_gate(None, None, None),
-            RoutineDeleteScopeGate::Allowed
-        );
-        assert_eq!(
-            routine_delete_scope_gate(Some("codex"), None, None),
-            RoutineDeleteScopeGate::Unresolved {
-                owner: "codex".to_string()
-            }
-        );
-        assert_eq!(
-            routine_delete_scope_gate(Some("codex"), Some("claude"), None),
-            RoutineDeleteScopeGate::OtherAgent {
-                owner: "codex".to_string(),
-                caller: "claude".to_string()
-            }
-        );
-    }
-
-    #[test]
-    fn routine_delete_scope_gate_preserves_typed_audit_projection() {
-        let principal = RequestPrincipal {
-            auth_strength: AuthStrength::ServerAdmin,
-            claimed_agent_id: Some("codex".to_string()),
-            claimed_channel_id: Some("manager-channel".to_string()),
-        };
-
-        assert_eq!(
-            routine_delete_scope_gate(Some("codex"), Some("resolved-codex"), Some(&principal)),
-            RoutineDeleteScopeGate::OtherAgent {
-                owner: "codex".to_string(),
-                caller: "resolved-codex".to_string()
-            }
-        );
-
-        // This asserts the projection helper's own output for the DELETE
-        // argument shape, without the flaky formatted tracing capture. It does
-        // NOT observe the production call site: the helper is invoked here with
-        // arguments this test supplies, so changing what the DELETE handler
-        // actually passes — say, its `caller_agent_id` — leaves this test green.
-        // Nor does it inspect subscriber output or see fields added directly
-        // inside `tracing::info!`. Closing either gap needs a seam that reports
-        // the emitted values back from the production path; tracked as a site on
-        // umbrella #5003.
-        assert_eq!(LOG_TARGET, "agentdesk::api_caller_observability");
-        assert_eq!(
-            routine_delete_identity_consumption_fields(Some(&principal), Some("resolved-codex"))
-                .named_values(),
-            vec![
-                ("endpoint", "DELETE /api/routines/{id}".to_string()),
-                ("auth_strength", "ServerAdmin".to_string()),
-                ("claimed_agent_id", "codex".to_string()),
-                ("claimed_channel_id", "manager-channel".to_string()),
-                ("consumed_agent_id", "resolved-codex".to_string()),
-                (
-                    "manager_channel_check_relied_on_claimed_header",
-                    "false".to_string(),
-                ),
-            ]
-        );
-    }
-
-    fn recovered_run(
-        execution_strategy: &str,
-        owned_tmux_session: Option<&str>,
-    ) -> super::RecoveredRoutineRun {
-        super::RecoveredRoutineRun {
-            run_id: "run-1".to_string(),
-            routine_id: "routine-1".to_string(),
-            agent_id: Some("agent-1".to_string()),
-            script_ref: "monitoring/x.js".to_string(),
-            name: "Routine".to_string(),
-            discord_thread_id: Some("123".to_string()),
-            execution_strategy: execution_strategy.to_string(),
-            owned_tmux_session: owned_tmux_session.map(ToOwned::to_owned),
-        }
-    }
-
-    #[test]
-    fn boot_recovery_reaps_only_fresh_runs_with_owned_session() {
-        // #3022: positive ownership proof targets the exact orphaned session.
-        assert_eq!(
-            recovered_run("fresh", Some("AgentDesk-claude-routine-x"))
-                .boot_recovery_owned_session(),
-            Some("AgentDesk-claude-routine-x")
-        );
-    }
-
-    #[test]
-    fn boot_recovery_skips_run_without_owned_session() {
-        // A fresh run that never started an agent turn (or predates ownership
-        // tracking) owns nothing reapable — leave every session alone.
-        assert_eq!(
-            recovered_run("fresh", None).boot_recovery_owned_session(),
-            None
-        );
-    }
-
-    #[test]
-    fn boot_recovery_never_reaps_persistent_run() {
-        // A persistent routine's session must survive a restart, even if a
-        // stale owned-session value somehow lingered on the row.
-        assert_eq!(
-            recovered_run("persistent", Some("AgentDesk-claude-persistent"))
-                .boot_recovery_owned_session(),
-            None
-        );
-    }
-
-    #[test]
-    fn boot_recovery_treats_blank_owned_session_as_nothing() {
-        // A blank/whitespace owned-session must not resolve to a wildcard that
-        // could match an unrelated session; it means "owns nothing".
-        assert_eq!(
-            recovered_run("fresh", Some("   ")).boot_recovery_owned_session(),
-            None
-        );
-        assert_eq!(
-            recovered_run("fresh", Some("")).boot_recovery_owned_session(),
-            None
-        );
-    }
-
-    #[test]
-    fn boot_recovery_trims_owned_session_name() {
-        assert_eq!(
-            recovered_run("fresh", Some("  AgentDesk-claude-routine-x  "))
-                .boot_recovery_owned_session(),
-            Some("AgentDesk-claude-routine-x")
-        );
-    }
-
-    // --- pause_reason field tests ---
-
-    #[test]
     fn pause_reason_constants_have_correct_values() {
         assert_eq!(super::PAUSE_REASON_FAILURE, "failure");
         assert_eq!(super::PAUSE_REASON_MANUAL, "manual");
-        assert_eq!(super::PAUSE_REASON_MIGRATION_INVALID, "migration_invalid");
-    }
-
-    #[test]
-    fn terminal_failure_pause_gate_controls_failure_pause_reason() {
-        assert!(!super::terminal_failure_should_pause(false));
-        assert_eq!(super::terminal_failure_pause_reason(false), None);
-
-        assert!(super::terminal_failure_should_pause(true));
-        assert_eq!(
-            super::terminal_failure_pause_reason(true),
-            Some(super::PAUSE_REASON_FAILURE)
-        );
     }
 
     #[test]
     fn close_run_pause_reason_is_set_only_when_pausing() {
-        // The pause_reason field must be Some on pause paths and None on
-        // non-pause paths; the SQL only writes it when pause_routine = true.
-        // This test validates the shape of the CloseRun values we construct
-        // for the four public close paths:
-        //   fail_run_and_pause_routine  → pause_routine=true, pause_reason=Some("failure")
-        //   fail_run_and_pause_as_migration_invalid → pause_routine=true, pause_reason=Some("migration_invalid")
-        //   pause_after_run             → pause_routine=true, pause_reason=Some("manual")
-        //   fail_run / finish_run / skip_run / fail_agent_run / complete_agent_run
-        //                               → pause_routine=false, pause_reason=None
-        //
-        // We can't call these async fns without a pool, so we verify the
-        // constants and the guard predicate (resume_without_next_due_is_invalid)
-        // that auto_resume_failure_paused_routine relies on.
         assert_eq!(super::PAUSE_REASON_FAILURE, "failure");
         assert_eq!(super::PAUSE_REASON_MANUAL, "manual");
-        assert_eq!(super::PAUSE_REASON_MIGRATION_INVALID, "migration_invalid");
-    }
-
-    #[test]
-    fn auto_resume_guard_rejects_schedule_less_no_next_due() {
-        // auto_resume_failure_paused_routine applies resume_without_next_due_is_invalid.
-        // Verify the predicate behaviour for the auto-resume eligibility check:
-        // a routine with neither schedule nor next_due_at must be rejected.
-        assert!(
-            resume_without_next_due_is_invalid(None, None),
-            "schedule-less + no next_due_at must be invalid (ResumeRequiresNextDueAt)"
-        );
-    }
-
-    #[test]
-    fn auto_resume_guard_allows_scheduled_routine() {
-        // A routine with a schedule is always resumable (the store will derive
-        // next_due_at from the schedule expression).
-        assert!(
-            !resume_without_next_due_is_invalid(Some("@every 1h"), None),
-            "scheduled routine must be valid even without explicit next_due_at"
-        );
-    }
-
-    #[test]
-    fn auto_resume_guard_allows_explicit_next_due_at() {
-        use chrono::{TimeZone, Utc};
-        let ts = Utc.with_ymd_and_hms(2026, 7, 1, 9, 0, 0).unwrap();
-        assert!(
-            !resume_without_next_due_is_invalid(None, Some(ts)),
-            "schedule-less routine with explicit next_due_at must be valid"
-        );
     }
 
     #[test]
     fn pause_reason_failure_is_the_only_auto_resume_eligible_value() {
-        // Document the eligibility contract: only "failure" is eligible;
-        // "manual", "migration_invalid", and NULL must NOT be eligible.
-        // The SQL WHERE clause `pause_reason = PAUSE_REASON_FAILURE` enforces
-        // this at the DB layer; this unit test pins the constant values so a
-        // refactor cannot silently widen the eligible set.
         let failure = super::PAUSE_REASON_FAILURE;
         let manual = super::PAUSE_REASON_MANUAL;
-        let migration_invalid = super::PAUSE_REASON_MIGRATION_INVALID;
 
         assert_ne!(failure, manual);
-        assert_ne!(failure, migration_invalid);
-        assert_ne!(manual, migration_invalid);
 
-        // The auto-resume SQL binds exactly PAUSE_REASON_FAILURE.
-        // Any value that differs from it is excluded from auto-resume.
         assert_eq!(failure, "failure");
         assert_ne!(manual, "failure");
-        assert_ne!(migration_invalid, "failure");
     }
 }

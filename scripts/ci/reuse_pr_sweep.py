@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify complete GitHub Actions sweep evidence before bypassing test jobs."""
 
-from collections import Counter
+from datetime import datetime
 import hashlib
 from io import BytesIO
 import json
@@ -25,14 +25,14 @@ MAX_ZIP_BYTES = 32 * 1024 * 1024
 MAX_EXPANDED_BYTES = 4 * MAX_ZIP_BYTES
 MISS = (ValueError, KeyError, TypeError, AttributeError, OSError, BadZipFile,
         subprocess.SubprocessError, nextest.PlanError)
-COMMON_JOBS = {"Rust tests build and plan", "Rust tests evidence"}
-SCRIPT_SUFFIXES = ("", " (guards)", " (census)", " (contracts)", " (contracts2)", " (contracts3)")
+COMMON_JOBS = {"Rust tests build and plan", "Rust tests evidence", "fake_e2e / Fake Discord and Herdr"}
+SCRIPT_SUFFIXES = tuple("" if job == "scripts" else f" ({shard})" for job, shard in nextest.nextest_required.SCRIPT_JOBS.items())
 PR_JOBS = COMMON_JOBS | {
-    "Rust tests base comparison", "Non-lib tests", "Lint runner", "CI required",
+    "Rust tests base comparison", "Lint runner", "CI required",
     *(f"Script checks runner{suffix}" for suffix in SCRIPT_SUFFIXES),
 }
 MAIN_JOBS = COMMON_JOBS | {
-    "Main non-lib tests", "Main lint and non-lib tests",
+    "Main lint",
     *(f"Main script checks{suffix}" for suffix in SCRIPT_SUFFIXES),
 }
 
@@ -70,7 +70,7 @@ def eligible_run(run, repo):
     return (eligible_event and valid_id(run.get("id")) and valid_sha(run.get("head_sha"))
             and (run.get("repository") or {}).get("full_name") == repo
             and (run.get("head_repository") or {}).get("full_name") == repo
-            and run.get("run_attempt") == 1 and run.get("status") == "completed"
+            and valid_id(run.get("run_attempt")) and run.get("status") == "completed"
             and run.get("conclusion") == "success")
 
 
@@ -83,19 +83,44 @@ def source_artifacts(repo, tree):
             yield run_id, proof
 
 
+def is_original_execution(job, executions):
+    created, start, end = (datetime.strptime(job[key], "%Y-%m-%dT%H:%M:%SZ")
+                           for key in ("created_at", "started_at", "completed_at"))
+    require(start <= end and (created <= start or end < created), "ambiguous job execution time")
+    identity = (start, end, job["runner_id"])
+    require(valid_id(job["runner_id"]) and executions.setdefault(job["name"], identity) == identity,
+            "carried job does not match its original execution")
+    return created <= start
+
+
 def verify_jobs(repo, run, plan):
-    jobs = api(repo, f"actions/runs/{run['id']}/attempts/1/jobs?per_page=100")
-    require(jobs["total_count"] == len(jobs["jobs"]), "incomplete Actions job listing")
-    completed = [job for job in jobs["jobs"]
-                 if job["status"] == "completed" and job["conclusion"] == "success"]
-    names = Counter(job["name"] for job in completed)
-    required = PR_JOBS if run["path"] == PR_WORKFLOW else MAIN_JOBS
-    workers = {f"Rust tests (worker {worker['index']})" for worker in plan["workers"]}
-    require(all(names[name] == 1 for name in required | workers), "required sweep jobs did not all succeed")
-    evidence = next(job for job in completed if job["name"] == "Rust tests evidence")
-    steps = {step["name"]: step["conclusion"] for step in evidence["steps"]}
-    require(steps.get("Audit worker results") == steps.get("Confirm reusable sweep publication") == "success",
-            "Actions did not report a successful audit and publication receipt")
+    workers = {f"Rust tests (worker {w['index']})": w["index"] for w in plan["workers"]}
+    pending = (PR_JOBS if run["path"] == PR_WORKFLOW else MAIN_JOBS) | workers.keys()
+    attempts, executions = {}, {}
+    for attempt in range(run["run_attempt"], 0, -1):
+        listing = api(repo, f"actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100")
+        require(listing["total_count"] == len(listing["jobs"]), "incomplete Actions job listing")
+        seen = set()
+        for job in listing["jobs"]:
+            name = job["name"]
+            if name not in pending:
+                continue
+            require(name not in seen and job["status"] == "completed" and job["conclusion"] == "success",
+                    "required sweep jobs did not all succeed")
+            seen.add(name)
+            require(valid_id(job["run_id"]) and job["run_id"] == run["id"] and valid_id(job["run_attempt"])
+                    and job["run_attempt"] == attempt and job["head_sha"] == run["head_sha"],
+                    "job does not match the source run and attempt")
+            if name == "Rust tests evidence":
+                steps = {step["name"]: step["conclusion"] for step in job["steps"]}
+                require(steps.get("Audit worker results") == steps.get("Confirm reusable sweep publication") == "success",
+                        "Actions did not report a successful audit and publication receipt")
+            if is_original_execution(job, executions):
+                attempts[name] = str(attempt)
+        pending -= attempts.keys()
+        if not pending:
+            return {index: attempts[name] for name, index in workers.items()}
+    raise ValueError("required sweep jobs did not all succeed")
 
 
 def verify_source(repo, run_id, proof, tree, base_tree, work):
@@ -131,9 +156,9 @@ def verify_source(repo, run_id, proof, tree, base_tree, work):
             directory = results / name
             directory.mkdir(parents=True)
             for filename in ("worker.json", "exit-code", "junit.xml"):
-                (directory / filename).write_bytes(bundle.read(f"nextest-results/{name}/{filename}"))
-            require(json.loads((directory / "worker.json").read_text())["run_attempt"] == "1",
-                    "worker evidence came from another attempt")
+                with (bundle.open(f"nextest-results/{name}/{filename}") as source,
+                      open(directory / filename, "wb") as target):
+                    shutil.copyfileobj(source, target)
 
     tested = api(repo, f"git/commits/{tested_sha}")
     parents = [parent["sha"] for parent in tested["parents"]]
@@ -144,10 +169,13 @@ def verify_source(repo, run_id, proof, tree, base_tree, work):
     base = api(repo, f"git/commits/{parents[0]}")
     require(base["sha"] == parents[0] and base["tree"]["sha"] == base_tree,
             "comparison base tree differs")
-    verify_jobs(repo, run, plan)
-    require(nextest.audit(plan, results)["verdict"] == "pass", "worker evidence failed the nextest audit")
+    attempts = verify_jobs(repo, run, plan)
+    recorded = {}
+    require(nextest.audit(plan, results, run_attempts=recorded)["verdict"] == "pass",
+            "worker evidence failed the nextest audit")
+    require(recorded == attempts, "worker evidence came from another attempt")
     latest = api(repo, f"actions/runs/{run_id}")
-    require(eligible_run(latest, repo) and all(latest[key] == run[key] for key in ("id", "head_sha", "path")),
+    require(eligible_run(latest, repo) and all(latest[key] == run[key] for key in ("id", "head_sha", "path", "run_attempt")),
             "source run changed during verification")
     return run, plan, results, context, parents[0]
 
@@ -164,10 +192,11 @@ def emit(filename, line):
 def record():
     event = event_data()
     context = {}
+    results = Path(os.environ["RUNNER_TEMP"]) / "nextest-results"
     if "pull_request" in event:
+        require(not any(results.glob("worker-*/base-failed-tests.json")), "PR base exceptions are not reusable sweeps")
         require(os.environ.get("FULL_SCRIPT_CHECKS") == "true", "PR proof requires full script checks")
         context = {"pr": event["number"], "script_checks": "full"}
-    results = Path(os.environ["RUNNER_TEMP"]) / "nextest-results"
     (results / "sweep-context.json").write_text(json.dumps(context) + "\n")
     emit("GITHUB_OUTPUT", f"tree={git('rev-parse', 'HEAD^{tree}')}")
 
@@ -231,8 +260,6 @@ def lookup_main(repo, sha, destination):
     before = event_data()["before"]
     require(valid_sha(before) and git("rev-parse", "HEAD", "HEAD^1").splitlines() == [sha, before],
             "push does not match the checkout and its first parent")
-    require(not git("diff", "--name-only", before, sha, "--", *PROTECTED_PATHS),
-            "push changes the protected CI definition")
     pulls = api(repo, f"commits/{sha}/pulls?per_page=100")
     landed = [pr for pr in pulls if pr["merged_at"] and pr["merge_commit_sha"] == sha
               and pr["base"]["ref"] == "main" and pr["base"]["repo"]["full_name"] == repo

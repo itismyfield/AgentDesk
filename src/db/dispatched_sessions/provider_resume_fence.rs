@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 #[cfg(unix)]
@@ -29,7 +29,6 @@ struct Payload {
     cause: String,
 }
 
-#[cfg(unix)]
 pub fn new_payload() -> Value {
     serde_json::json!({
         "token": Uuid::new_v4(),
@@ -103,7 +102,6 @@ pub async fn set_for_channel_pg(
                 model: None,
                 tokens: None,
                 cwd: None,
-                active_dispatch_id: None,
                 thread_channel_id: None,
                 channel_id: Some(identity.channel_id),
                 claude_session_id: None,
@@ -162,6 +160,7 @@ pub async fn set_for_execution_pg(
     pool: &PgPool,
     session_row_id: i64,
     record: &HostedExecution,
+    selector: Option<&str>,
 ) -> Result<bool, String> {
     let raw = serde_json::to_value(record).map_err(|error| error.to_string())?;
     let owner = &record.owner;
@@ -174,7 +173,8 @@ pub async fn set_for_execution_pg(
              raw_provider_transcript_watermark_session_id = NULL,
              raw_provider_transcript_growth_proven = FALSE
          WHERE id = $1 AND provider = $2 AND identity_kind = 'discord_channel'
-           AND discord_token_hash = $3 AND channel_id = $4 AND hosted_execution = $5",
+           AND discord_token_hash = $3 AND channel_id = $4 AND hosted_execution = $5
+           AND ($7::TEXT IS NULL OR raw_provider_session_id = $7)",
     )
     .bind(session_row_id)
     .bind(&owner.provider)
@@ -182,6 +182,7 @@ pub async fn set_for_execution_pg(
     .bind(&owner.channel_id)
     .bind(raw)
     .bind(new_payload())
+    .bind(selector)
     .execute(pool)
     .await
     .map_err(|error| format!("set exact execution provider resume fence: {error}"))?;
@@ -217,15 +218,12 @@ pub async fn load_by_resolved_key_pg(
     pool: &PgPool,
     resolved_key: &str,
 ) -> Result<Option<ResumeFence>, String> {
-    let row = sqlx::query("SELECT id, provider_resume_fence FROM sessions WHERE session_key = $1")
-        .bind(resolved_key)
-        .fetch_one(pool)
-        .await
-        .map_err(|error| format!("load selector provider resume fence: {error}"))?;
-    let id = row.try_get("id").map_err(|error| error.to_string())?;
-    let raw = row
-        .try_get("provider_resume_fence")
-        .map_err(|error| error.to_string())?;
+    let (id, raw): (i64, Option<Value>) =
+        sqlx::query_as("SELECT id, provider_resume_fence FROM sessions WHERE session_key = $1")
+            .bind(resolved_key)
+            .fetch_one(pool)
+            .await
+            .map_err(|error| format!("load selector provider resume fence: {error}"))?;
     decode(id, raw)
 }
 

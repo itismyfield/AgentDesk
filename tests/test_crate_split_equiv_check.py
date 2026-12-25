@@ -2,12 +2,14 @@
 
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 
 SCRIPT = os.path.join(os.path.dirname(__file__), "..", "scripts", "crate_split", "equiv_check.py")
 BODY = "    let total = compute_the_total(first_value, second_value);\n    total * 2\n"
@@ -365,12 +367,59 @@ class AllowListTest(RepoCase):
         self.assert_c(base, head, "impl method namesake")
 
 
+class CloseOfTest(unittest.TestCase):
+    def test_close_of_skips_strings_without_copying_suffixes(self):
+        from scripts.crate_split.equiv_check import close_of
+
+        class TrackedText(str):
+            suffixes = 0
+
+            def __getitem__(self, key):
+                if isinstance(key, slice) and key.stop is None:
+                    self.suffixes += 1
+                return super().__getitem__(key)
+
+        statement = r'    borrow(buffer, ["}", "\"]"], b")", r#""("#, br##""#]"##);'
+        text = TrackedText("fn run() {\n" + (statement + "\n") * 64 + "}\nfn next() {}")
+        self.assertEqual(close_of(text, text.index("{")), text.index("}\n"))
+        self.assertEqual(text.suffixes, 0)
+
+
 class WindowsAutoTest(RepoCase):
     """KR-C1 review P2-4: platform cfgs that span lines or gate the changed body."""
 
     def needed(self, base, head):
         _, out = self.check({"src/lib.rs": base}, {"src/lib.rs": head})
         return "windows target needed" in out
+
+    def test_platform_lines_avoid_recounting_prefixes(self):
+        with patch.object(sys, "path", sys.path.copy()), patch.dict(sys.modules):
+            platform_lines = runpy.run_path(SCRIPT)["platform_lines"]
+
+        class CountedText(str):
+            scanned = 0
+
+            def count(self, sub, start=0, end=None):
+                if sub == "\n":
+                    self.scanned += len(range(*slice(start, end).indices(len(self))))
+                return super().count(sub, start, end)
+
+        items = 64
+        many = "".join(f"#[cfg(unix)]\nfn f{i}() {{}}\n\n" for i in range(items))
+        nested = ("#[cfg_attr(windows, allow(dead_code))]\nmod m {\n    #[cfg(unix)]\n"
+                  "    fn f() {\n        let x = cfg!(windows);\n    }\n}\nfn outside() {}\n")
+        for name, source, expected in (
+            ("many", many, {i for i in range(1, 3 * items + 1) if i % 3}),
+            ("nested", nested, set(range(1, 8))),
+            ("macro", "fn f() {\n    let x = cfg!(\n        unix\n    );\n}", {2, 3, 4}),
+            ("incomplete item", "#[cfg(windows)]\nfn f()\n", {1, 2}),
+            ("inner", "#![cfg(unix)]\nfn f() {}\n", {1, 2, 3}),
+            ("no platform", "#[cfg(test)]\nfn f() {}\ncfg!(windows", set()),
+        ):
+            with self.subTest(name=name):
+                text = CountedText(source)
+                self.assertEqual(platform_lines(text), expected)
+                self.assertLessEqual(text.scanned, len(text))
 
     def test_multiline_cfg_change_selects_windows(self):
         base = "#[cfg(any(\n    unix,\n))]\npub fn f() -> u32 {\n    1\n}\n"

@@ -1,0 +1,6 @@
+[
+  "column:intake_outbox.routing_plan",
+  "column:intake_session_owners.routing_notice_outbox_id",
+  "constraint:input_fallback_plan_object",
+  "constraint:input_fallback_notice_pointer"
+]

@@ -1,6 +1,7 @@
+import hashlib
 import json
 import os
-import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -9,151 +10,84 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+MIGRATION = ROOT / "scripts/portable-operator-migration-dry-run.py"
+REPLAY = ROOT / "scripts/e2e/smoke_replay.py"
 
 
 class PortableOperatorMigrationTests(unittest.TestCase):
-    def test_dry_run_emits_env_overrides_without_private_defaults(self):
-        with tempfile.TemporaryDirectory() as temp:
-            legacy_home = Path(temp) / "legacy-home"
-            root = legacy_home / ".adk" / "release"
-            agents_src = legacy_home / "vault" / "RemoteVault" / "adk-config" / "agents"
+    def plan(self, *args, env=None):
+        return subprocess.run([sys.executable, str(MIGRATION), *args], env=env,
+                              check=False, capture_output=True, text=True)
 
-            output = subprocess.check_output(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts" / "portable-operator-migration-dry-run.py"),
-                    "--legacy-home",
-                    str(legacy_home),
-                    "--root",
-                    str(root),
-                    "--obsidian-agents-src",
-                    str(agents_src),
-                ],
-                text=True,
-            )
+    def test_dry_run_emits_only_explicit_migration_inputs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = Path(temporary)
+            root = fixture / "release"
+            routine_root = fixture / "operator routines"
+            agents = fixture / "literal $(command) 'quoted'"
+            result = self.plan("--root", str(root), "--routine-root", str(routine_root),
+                               "--routine", "maintenance/weekly.js", "--obsidian-agents-src", str(agents))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            plan = json.loads(result.stdout)
+            self.assertTrue(plan["dry_run"])
+            self.assertEqual(plan["env_overrides"], {
+                "AGENTDESK_ROOT_DIR": root.as_posix(), "AGENTDESK_OBSIDIAN_AGENTS_SRC": agents.as_posix(),
+            })
+            self.assertEqual(plan["additional_dirs"], [routine_root.as_posix()])
+            self.assertEqual(plan["routine_overrides"], {
+                "maintenance/weekly.js": {"script": (routine_root / "maintenance/weekly.js").as_posix()},
+            })
+            self.assertIn(["export", f"AGENTDESK_OBSIDIAN_AGENTS_SRC={agents.as_posix()}"],
+                          [shlex.split(line) for line in plan["launchd_env_lines"]])
+            self.assertEqual(list(fixture.iterdir()), [])
 
-        plan = json.loads(output)
-        self.assertTrue(plan["dry_run"])
-        self.assertEqual(plan["env_overrides"]["AGENTDESK_ROOT_DIR"], root.as_posix())
-        self.assertEqual(
-            plan["env_overrides"]["AGENTDESK_OBSIDIAN_AGENTS_SRC"],
-            agents_src.as_posix(),
-        )
-        self.assertIn("migrated-launchd/memento-hygiene.js", plan["routine_overrides"])
-        rendered = json.dumps(plan)
-        self.assertNotIn("/Users/itismyfield", rendered)
-        self.assertNotIn("mac-mini-release", rendered)
+    def test_legacy_env_cannot_select_a_layout_without_an_explicit_argument(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = Path(temporary)
+            vault = fixture / "previous"
+            env = {**os.environ, "OBSIDIAN_VAULT_ROOT": str(vault),
+                   "AGENTDESK_OBSIDIAN_AGENTS_SRC": str(vault / "prompts")}
+            plain = self.plan("--root", str(fixture), env=env)
+            self.assertEqual(plain.returncode, 0, plain.stderr)
+            self.assertEqual(json.loads(plain.stdout)["env_overrides"], {"AGENTDESK_ROOT_DIR": fixture.as_posix()})
+            explicit = self.plan("--root", str(fixture), "--obsidian-remote-root", str(vault), env=env)
+            self.assertEqual(explicit.returncode, 0, explicit.stderr)
+            self.assertEqual(json.loads(explicit.stdout)["env_overrides"]["AGENTDESK_OBSIDIAN_SKILL_ROOT"],
+                             (vault / "99_Skills").as_posix())
+            self.assertFalse(vault.exists())
 
-    def test_shell_resolver_preserves_legacy_env_overrides(self):
-        bash_path = shutil.which("bash")
-        if bash_path is None:
-            self.skipTest("bash is unavailable")
-        if os.name == "nt" and Path(bash_path).resolve().as_posix().lower().endswith(
-            "/windows/system32/bash.exe"
-        ):
-            self.skipTest("Windows WSL bash launcher does not reliably inherit env overrides")
+    def test_routine_escape_is_rejected_without_writing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            result = self.plan("--root", temporary, "--routine-root", temporary, "--routine", "../outside.js")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(list(Path(temporary).iterdir()), [])
 
-        with tempfile.TemporaryDirectory() as temp:
-            legacy_home = Path(temp) / "legacy-home"
-            root = legacy_home / ".adk" / "release"
-            vault = legacy_home / "ObsidianVault"
-            agents_src = vault / "RemoteVault" / "adk-config" / "agents"
-            command = (
-                "source scripts/launchd-migrated/_portable-resolver.sh; "
-                "agentdesk_source_portable_resolver; "
-                'printf "%s\\n%s\\n%s\\n" '
-                '"$AGENTDESK_ROOT_DIR" "$OBSIDIAN_VAULT_ROOT" "$AGENTDESK_OBSIDIAN_AGENTS_SRC"'
-            )
-            env = os.environ.copy()
-            env.update(
-                {
-                    "HOME": str(Path(temp) / "fresh-home"),
-                    "AGENTDESK_ROOT_DIR": str(root),
-                    "OBSIDIAN_VAULT_ROOT": str(vault),
-                    "AGENTDESK_OBSIDIAN_AGENTS_SRC": str(agents_src),
-                    "AGENTDESK_SOURCE_ZPROFILE": "0",
-                }
-            )
-            output = subprocess.check_output(
-                [bash_path, "-lc", command],
-                cwd=ROOT,
-                env=env,
-                encoding="utf-8",
-                text=True,
-            ).splitlines()
-
-        self.assertEqual(output, [str(root), str(vault), str(agents_src)])
-
-    def test_shell_resolver_reapplies_launchd_env_after_zprofile(self):
-        bash_path = shutil.which("bash")
-        if bash_path is None:
-            self.skipTest("bash is unavailable")
-        if os.name == "nt" and Path(bash_path).resolve().as_posix().lower().endswith(
-            "/windows/system32/bash.exe"
-        ):
-            self.skipTest("Windows WSL bash launcher does not reliably inherit env overrides")
-
-        with tempfile.TemporaryDirectory() as temp:
-            home = Path(temp) / "home"
-            home.mkdir()
-            root = Path(temp) / "release"
-            remote = root / "ObsidianVault" / "RemoteVault"
-            stale = Path(temp) / "stale"
-            (home / ".zprofile").write_text(
-                "\n".join(
-                    [
-                        f"export AGENTDESK_ROOT_DIR={stale / 'release'}",
-                        f"export OBSIDIAN_REMOTE_VAULT_ROOT={stale / 'RemoteVault'}",
-                        f"export PATH={stale / 'bin'}",
-                    ]
-                ),
-                encoding="utf-8",
-            )
-            command = (
-                "source scripts/launchd-migrated/_portable-resolver.sh; "
-                "agentdesk_source_portable_resolver; "
-                'printf "%s\\n%s\\n%s\\n" '
-                '"$AGENTDESK_ROOT_DIR" "$OBSIDIAN_REMOTE_VAULT_ROOT" "$PATH"'
-            )
-            env = os.environ.copy()
-            env.update(
-                {
-                    "HOME": str(home),
-                    "AGENTDESK_ROOT_DIR": str(root),
-                    "OBSIDIAN_REMOTE_VAULT_ROOT": str(remote),
-                    "PATH": "/launchd/bin",
-                }
-            )
-            output = subprocess.check_output(
-                [bash_path, "-lc", command],
-                cwd=ROOT,
-                env=env,
-                encoding="utf-8",
-                text=True,
-            ).splitlines()
-
-        self.assertEqual(output[0], str(root))
-        self.assertEqual(output[1], str(remote))
-        self.assertIn("/launchd/bin", output[2])
-        self.assertNotIn(str(stale), output[2])
-
-    def test_shell_resolver_declares_legacy_override_defaults(self):
-        resolver = (ROOT / "scripts" / "launchd-migrated" / "_portable-resolver.sh").read_text(
-            encoding="utf-8"
-        )
-
-        self.assertIn(
-            'export AGENTDESK_ROOT_DIR="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"',
-            resolver,
-        )
-        self.assertIn(
-            '$AGENTDESK_ROOT_DIR/ObsidianVault',
-            resolver,
-        )
-        self.assertIn(
-            'export AGENTDESK_OBSIDIAN_AGENTS_SRC="${AGENTDESK_OBSIDIAN_AGENTS_SRC:-$OBSIDIAN_REMOTE_VAULT_ROOT/adk-config/agents}"',
-            resolver,
-        )
+    def test_smoke_replay_uses_only_the_explicit_snapshot_hosts_and_hashes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            snapshot = root / "capture.log"
+            snapshot.write_text("post-deploy-smoke-turns-20261106T090000Z-42\n"
+                                "relay E-50 cell=fixture result=PASS\n"
+                                "turn scenarios: E-50=PASS E-51=SKIPPED\n")
+            entry = {"copy": snapshot.name, "sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest(),
+                     "mtime": 0, "bytes": snapshot.stat().st_size}
+            inventory = root / "inventory.json"
+            inventory.write_text(json.dumps({"snapshot_at": "2026-11-08T09:00:00Z", "files": [entry]}))
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({"cutoff_utc": "20261106T000000Z",
+                                           "hosts": [{"id": "worker-z", "inventory": inventory.name}]}))
+            output = root / "out.json"
+            args = [sys.executable, str(REPLAY), "--snapshot", str(root), "--manifest", str(manifest),
+                    "--json", str(output), "--markdown", str(root / "out.md")]
+            result = subprocess.run(args, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(output.read_text())
+            self.assertEqual(report["counts"], {"replay-node-1/E-50/PASS": 1, "replay-node-1/E-51/SKIPPED": 1})
+            self.assertEqual(sum(row["attempted"] for row in report["records"]), 1)
+            snapshot.write_text("changed")
+            bad = subprocess.run(args, capture_output=True, text=True)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("changed source snapshot", bad.stderr)
 
 
 if __name__ == "__main__":

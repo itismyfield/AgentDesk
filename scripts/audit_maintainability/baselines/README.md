@@ -7,8 +7,7 @@ are not ready to require zero findings.
 
 `generated/low_level_accessors/*.json` freezes the production call/reference
 sites for raw endpoint, launch-selection and boot-inventory access outside
-their owners. Each rule records its accessor and exact owner paths. Output
-membership stays with `scripts/check_tui_o_writer_census.py`; naming and
+their owners. Each rule records its accessor and exact owner paths. Naming and
 reaction policy migrations keep their existing guards.
 
 The scanner follows the non-test Rust module graph, including inline cfg

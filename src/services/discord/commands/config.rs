@@ -1,13 +1,17 @@
+use crate::services::discord::text_reply;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
 
+use super::super::e2e_control::is_e2e_channel;
 use super::super::model_catalog::{
     SOURCE_DISPATCH_ROLE, SOURCE_PROVIDER_DEFAULT, SOURCE_ROLE_MAP, SOURCE_RUNTIME_OVERRIDE,
     is_default_picker_value,
 };
-use super::super::settings::{load_last_session_path, resolve_role_binding, save_bot_settings};
+use super::super::settings::{
+    RoleBinding, load_last_session_path_async, resolve_role_binding, save_bot_settings,
+};
 use super::super::{Context, Error, SharedData, check_auth, check_owner};
 use super::model_ui::{
     build_model_picker_options, build_model_picker_summary_lines, has_pending_model_change,
@@ -16,10 +20,6 @@ use super::model_ui::{
 use crate::services::provider::ProviderKind;
 
 const MODEL_PICKER_PENDING_TTL: Duration = Duration::from_secs(30 * 60);
-pub(in crate::services::discord) const MODEL_PICKER_CUSTOM_ID: &str = "agentdesk:model-picker";
-pub(in crate::services::discord) const MODEL_SUBMIT_CUSTOM_ID: &str = "agentdesk:model-submit";
-pub(in crate::services::discord) const MODEL_RESET_CUSTOM_ID: &str = "agentdesk:model-reset";
-pub(in crate::services::discord) const MODEL_CANCEL_CUSTOM_ID: &str = "agentdesk:model-cancel";
 const MODEL_PICKER_SUBMIT_LABEL: &str = "저장";
 const MODEL_PICKER_RESET_LABEL: &str = "기본값";
 const MODEL_PICKER_CANCEL_LABEL: &str = "취소";
@@ -58,17 +58,9 @@ fn session_reset_required_for_model_change(
     true
 }
 
-// Source-label constants live in model_catalog; re-export locally for test readability.
-use SOURCE_DISPATCH_ROLE as DISPATCH_ROLE_OVERRIDE_SOURCE;
-use SOURCE_PROVIDER_DEFAULT as PROVIDER_DEFAULT_SOURCE;
-use SOURCE_ROLE_MAP as ROLE_MAP_SOURCE;
-use SOURCE_RUNTIME_OVERRIDE as RUNTIME_OVERRIDE_SOURCE;
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::services::discord) struct EffectiveModelSnapshot {
     pub(in crate::services::discord) override_model: Option<String>,
-    pub(in crate::services::discord) dispatch_role_model: Option<String>,
-    pub(in crate::services::discord) role_model: Option<String>,
     pub(in crate::services::discord) effective: String,
     pub(in crate::services::discord) source: &'static str,
     pub(in crate::services::discord) default_model: String,
@@ -81,26 +73,13 @@ fn resolve_effective_model(
     role_model: Option<&str>,
 ) -> (String, &'static str) {
     if let Some(model) = override_model {
-        (model.to_string(), RUNTIME_OVERRIDE_SOURCE)
+        (model.to_string(), SOURCE_RUNTIME_OVERRIDE)
     } else if let Some(model) = dispatch_role_model {
-        (model.to_string(), DISPATCH_ROLE_OVERRIDE_SOURCE)
+        (model.to_string(), SOURCE_DISPATCH_ROLE)
     } else if let Some(model) = role_model {
-        (model.to_string(), ROLE_MAP_SOURCE)
+        (model.to_string(), SOURCE_ROLE_MAP)
     } else {
-        ("default".to_string(), PROVIDER_DEFAULT_SOURCE)
-    }
-}
-
-fn resolve_default_model(
-    dispatch_role_model: Option<&str>,
-    role_model: Option<&str>,
-) -> (String, &'static str) {
-    if let Some(model) = dispatch_role_model {
-        (model.to_string(), DISPATCH_ROLE_OVERRIDE_SOURCE)
-    } else if let Some(model) = role_model {
-        (model.to_string(), ROLE_MAP_SOURCE)
-    } else {
-        ("default".to_string(), PROVIDER_DEFAULT_SOURCE)
+        ("default".to_string(), SOURCE_PROVIDER_DEFAULT)
     }
 }
 
@@ -144,10 +123,6 @@ pub(in crate::services::discord) fn native_fast_mode_supported(provider: &Provid
     matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
 }
 
-pub(in crate::services::discord) fn codex_goals_supported(provider: &ProviderKind) -> bool {
-    matches!(provider, ProviderKind::Codex)
-}
-
 pub(in crate::services::discord) fn session_toggle_reset_line(reset_pending: bool) -> &'static str {
     if reset_pending {
         "다음 사용자 턴 시작 전 세션 리셋이 필요합니다(맥락 소실). 리셋 후 새 세션에 반영됩니다."
@@ -160,25 +135,8 @@ pub(in crate::services::discord) async fn fallback_channel_name_for_feature_togg
     ctx: Context<'_>,
     channel_id: serenity::ChannelId,
 ) -> Option<String> {
-    let http = ctx.serenity_context().http.clone();
-    if let Some((parent_id, parent_name)) =
-        super::super::resolve_thread_parent(&http, channel_id).await
-    {
-        let parent_name = parent_name.unwrap_or_else(|| parent_id.get().to_string());
-        return Some(super::super::synthetic_thread_channel_name(
-            &parent_name,
-            channel_id,
-        ));
-    }
-
-    channel_id
-        .to_channel(&http)
+    super::super::session_runtime::fallback_channel_name(&ctx.serenity_context().http, channel_id)
         .await
-        .ok()
-        .and_then(|channel| match channel {
-            serenity::Channel::Guild(guild_channel) => Some(guild_channel.name),
-            _ => None,
-        })
 }
 
 pub(in crate::services::discord) async fn channel_fast_mode_setting(
@@ -196,32 +154,8 @@ pub(in crate::services::discord) async fn channel_fast_mode_setting(
         .copied()
 }
 
-pub(in crate::services::discord) async fn channel_codex_goals_setting(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> Option<bool> {
-    let settings = shared.settings.read().await;
-    settings
-        .channel_codex_goals
-        .get(&channel_id.get().to_string())
-        .or_else(|| {
-            provider_settings::feature_settings_parent(channel_id)
-                .and_then(|parent| settings.channel_codex_goals.get(&parent.get().to_string()))
-        })
-        .copied()
-}
-
-// #3038 S2: the session-override bookkeeping helpers (the fast-mode
-// reset-entry codec, the reset-pending probes/clears, the fast-mode /
-// Codex-goals enablement probes, and `sync_session_reset_pending`) moved
-// verbatim to the `shared_state` sibling module alongside
-// `SessionOverrideState` — they are the free-function surface that
-// exclusively owns that cluster. Re-exported here so every existing
-// `super::config::*` importer (control.rs / fast_mode.rs / goals.rs) and
-// every unqualified call site in this module stays frozen.
 pub(in crate::services::discord) use super::super::shared_state::{
-    channel_codex_goals_enabled, channel_fast_mode_enabled,
-    clear_codex_goals_reset_pending_for_channel, clear_fast_mode_reset_pending_for_channel,
+    channel_fast_mode_enabled, clear_fast_mode_reset_pending_for_channel,
     clear_fast_mode_reset_pending_for_provider, fast_mode_reset_entry_matches_provider,
     fast_mode_reset_pending_for_provider, fast_mode_reset_pending_key, sync_session_reset_pending,
 };
@@ -229,36 +163,92 @@ pub(in crate::services::discord) async fn effective_model_snapshot(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
 ) -> EffectiveModelSnapshot {
-    let override_model = shared
-        .overrides
-        .model_overrides
-        .get(&channel_id)
-        .map(|value| value.clone());
-    let dispatch_role_model = resolve_dispatch_role_model(shared, channel_id);
-    let channel_name = {
-        let data = shared.core.lock().await;
-        data.sessions
-            .get(&channel_id)
-            .and_then(|session| session.channel_name.clone())
+    channel_launch_settings(shared, channel_id).await.model
+}
+
+pub(in crate::services::discord) struct ChannelLaunchSettings {
+    channel: serenity::ChannelId,
+    model: EffectiveModelSnapshot,
+    saved_effort: Option<String>,
+    yaml_effort: Option<String>,
+}
+
+impl ChannelLaunchSettings {
+    pub(in crate::services::discord) fn model_for_turn(
+        &self,
+        provider: &ProviderKind,
+    ) -> Option<String> {
+        runtime_model_for_turn(provider, &self.model.effective, self.model.source)
+    }
+
+    pub(in crate::services::discord) async fn model_and_effort(
+        self,
+        provider: &ProviderKind,
+    ) -> (Option<String>, Option<String>) {
+        let model = self.model_for_turn(provider);
+        let effort = channel_effort_level(self, provider, model.as_deref()).await;
+        (model, effort)
+    }
+}
+
+async fn channel_launch_settings(
+    shared: &Arc<SharedData>,
+    channel: serenity::ChannelId,
+) -> ChannelLaunchSettings {
+    let (name, _) = effort::session_facts(shared, channel).await;
+    let binding = resolve_role_binding(channel, name.as_deref());
+    let dispatch = resolve_dispatch_role_model(shared, channel);
+    launch_settings(shared, channel, channel, binding.as_ref(), dispatch).await
+}
+
+pub(in crate::services::discord) async fn turn_launch_settings(
+    shared: &Arc<SharedData>,
+    channel: serenity::ChannelId,
+    model_channel: serenity::ChannelId,
+    binding: Option<&RoleBinding>,
+) -> ChannelLaunchSettings {
+    launch_settings(shared, channel, model_channel, binding, None).await
+}
+
+async fn launch_settings(
+    shared: &Arc<SharedData>,
+    channel: serenity::ChannelId,
+    model_channel: serenity::ChannelId,
+    binding: Option<&RoleBinding>,
+    dispatch_role_model: Option<String>,
+) -> ChannelLaunchSettings {
+    let role_model = binding.and_then(|role| role.model.clone());
+    let yaml_effort = binding.and_then(|role| role.reasoning_effort.clone());
+    let (override_model, saved_effort) = if is_e2e_channel(channel) || is_e2e_channel(model_channel)
+    {
+        (None, None)
+    } else {
+        let settings = shared.settings.read().await;
+        let models = &shared.overrides.model_overrides;
+        let saved = models.get(&model_channel).map(|v| v.clone());
+        let levels = &settings.channel_effort_levels;
+        (saved, levels.get(&channel.to_string()).cloned())
     };
-    let role_model =
-        resolve_role_binding(channel_id, channel_name.as_deref()).and_then(|binding| binding.model);
     let (effective, source) = resolve_effective_model(
         override_model.as_deref(),
         dispatch_role_model.as_deref(),
         role_model.as_deref(),
     );
     let (default_model, default_source) =
-        resolve_default_model(dispatch_role_model.as_deref(), role_model.as_deref());
+        resolve_effective_model(None, dispatch_role_model.as_deref(), role_model.as_deref());
 
-    EffectiveModelSnapshot {
+    let model = EffectiveModelSnapshot {
         override_model,
-        dispatch_role_model,
-        role_model,
         effective,
         source,
         default_model,
         default_source,
+    };
+    ChannelLaunchSettings {
+        model,
+        saved_effort,
+        yaml_effort,
+        channel,
     }
 }
 
@@ -266,6 +256,7 @@ pub(in crate::services::discord) async fn current_working_dir(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
 ) -> Option<String> {
+    let deadline = crate::utils::bridge_deadline::current();
     if let Some(path) = {
         let data = shared.core.lock().await;
         data.sessions
@@ -275,11 +266,13 @@ pub(in crate::services::discord) async fn current_working_dir(
         return Some(path);
     }
 
-    load_last_session_path(
+    load_last_session_path_async(
         shared.pg_pool.as_ref(),
         &shared.token_hash,
         channel_id.get(),
+        deadline,
     )
+    .await
 }
 
 fn runtime_model_for_turn(
@@ -287,7 +280,7 @@ fn runtime_model_for_turn(
     effective_model: &str,
     source: &'static str,
 ) -> Option<String> {
-    if source == PROVIDER_DEFAULT_SOURCE && effective_model.eq_ignore_ascii_case("default") {
+    if source == SOURCE_PROVIDER_DEFAULT && effective_model.eq_ignore_ascii_case("default") {
         provider
             .default_model_behavior()
             .runtime_model
@@ -299,13 +292,14 @@ fn runtime_model_for_turn(
 
 mod effort;
 pub(super) mod provider_settings;
+#[cfg(test)]
+pub(in crate::services::discord) use effort::channel_model_and_effort;
 pub(in crate::services::discord) use effort::{
-    channel_effort_level, effort_entry_choices, herdr_codex, herdr_codex_thread_refusal, herdr_now,
-    update_channel_effort, validate_effort_entry,
+    channel_effort_level, effort_entry_choices, herdr_now, update_channel_effort,
+    validate_effort_entry,
 };
 pub(in crate::services::discord) use provider_settings::{
-    claude_local_tui_relaunch_applies, pending_relaunch, update_channel_codex_goals,
-    update_channel_fast_mode, update_channel_model_override,
+    herdr_codex, update_channel_fast_mode, update_channel_model_override,
 };
 
 pub(in crate::services::discord) fn would_channel_model_override_change(
@@ -326,8 +320,9 @@ pub(in crate::services::discord) async fn resolve_model_for_turn(
     channel_id: serenity::ChannelId,
     provider: &ProviderKind,
 ) -> Option<String> {
-    let snapshot = effective_model_snapshot(shared, channel_id).await;
-    runtime_model_for_turn(provider, &snapshot.effective, snapshot.source)
+    channel_launch_settings(shared, channel_id)
+        .await
+        .model_for_turn(provider)
 }
 
 fn prune_model_picker_pending(shared: &Arc<SharedData>) {
@@ -386,61 +381,42 @@ pub(in crate::services::discord) fn model_picker_pending_to_override(
     }
 }
 
-pub(in crate::services::discord) fn build_model_picker_custom_id(
-    target_channel_id: serenity::ChannelId,
-) -> String {
-    format!("{}:{}", MODEL_PICKER_CUSTOM_ID, target_channel_id.get())
-}
+impl ModelPickerAction {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Select => "agentdesk:model-picker",
+            Self::Submit => "agentdesk:model-submit",
+            Self::Reset => "agentdesk:model-reset",
+            Self::Cancel => "agentdesk:model-cancel",
+        }
+    }
 
-pub(in crate::services::discord) fn build_model_submit_custom_id(
-    target_channel_id: serenity::ChannelId,
-) -> String {
-    format!("{}:{}", MODEL_SUBMIT_CUSTOM_ID, target_channel_id.get())
-}
-
-pub(in crate::services::discord) fn build_model_reset_custom_id(
-    target_channel_id: serenity::ChannelId,
-) -> String {
-    format!("{}:{}", MODEL_RESET_CUSTOM_ID, target_channel_id.get())
-}
-
-pub(in crate::services::discord) fn build_model_cancel_custom_id(
-    target_channel_id: serenity::ChannelId,
-) -> String {
-    format!("{}:{}", MODEL_CANCEL_CUSTOM_ID, target_channel_id.get())
+    fn custom_id(self, target: serenity::ChannelId) -> String {
+        format!("{}:{}", self.prefix(), target.get())
+    }
 }
 
 pub(in crate::services::discord) fn parse_model_picker_custom_id(
     custom_id: &str,
     fallback_channel_id: serenity::ChannelId,
 ) -> Option<(ModelPickerAction, serenity::ChannelId)> {
-    fn parse_target(
-        custom_id: &str,
-        prefix: &str,
-        fallback_channel_id: serenity::ChannelId,
-    ) -> Option<serenity::ChannelId> {
-        if custom_id == prefix {
-            return Some(fallback_channel_id);
-        }
-
-        let raw_id = custom_id.strip_prefix(prefix)?.strip_prefix(':')?;
-        let parsed = raw_id.parse::<u64>().ok()?;
-        Some(serenity::ChannelId::new(parsed))
-    }
-
-    parse_target(custom_id, MODEL_PICKER_CUSTOM_ID, fallback_channel_id)
-        .map(|channel_id| (ModelPickerAction::Select, channel_id))
-        .or_else(|| {
-            parse_target(custom_id, MODEL_SUBMIT_CUSTOM_ID, fallback_channel_id)
-                .map(|channel_id| (ModelPickerAction::Submit, channel_id))
-        })
-        .or_else(|| {
-            parse_target(custom_id, MODEL_RESET_CUSTOM_ID, fallback_channel_id)
-                .map(|channel_id| (ModelPickerAction::Reset, channel_id))
-        })
-        .or_else(|| {
-            parse_target(custom_id, MODEL_CANCEL_CUSTOM_ID, fallback_channel_id)
-                .map(|channel_id| (ModelPickerAction::Cancel, channel_id))
+    use ModelPickerAction::*;
+    [Select, Submit, Reset, Cancel]
+        .into_iter()
+        .find_map(|action| {
+            let suffix = custom_id.strip_prefix(action.prefix())?;
+            let target = if suffix.is_empty() {
+                fallback_channel_id
+            } else {
+                serenity::ChannelId::new(
+                    suffix
+                        .strip_prefix(':')?
+                        .parse::<std::num::NonZeroU64>()
+                        .ok()?
+                        .get(),
+                )
+            };
+            Some((action, target))
         })
 }
 
@@ -449,7 +425,6 @@ pub(in crate::services::discord) fn build_model_picker_embed_from_snapshot(
     provider: &ProviderKind,
     pending_model: Option<&str>,
     notice: Option<&str>,
-    working_dir: Option<&str>,
 ) -> serenity::CreateEmbed {
     let lines = build_model_picker_summary_lines(
         provider,
@@ -458,7 +433,6 @@ pub(in crate::services::discord) fn build_model_picker_embed_from_snapshot(
         pending_model,
         snapshot.override_model.as_deref(),
         notice,
-        working_dir,
     );
     serenity::CreateEmbed::new()
         .title("Model Picker")
@@ -473,10 +447,9 @@ pub(in crate::services::discord) fn build_model_picker_action_rows(
     override_model: Option<&str>,
     default_model: &str,
     default_source: &'static str,
-    working_dir: Option<&str>,
 ) -> Vec<serenity::CreateActionRow> {
     let menu = serenity::CreateSelectMenu::new(
-        build_model_picker_custom_id(target_channel_id),
+        ModelPickerAction::Select.custom_id(target_channel_id),
         serenity::CreateSelectMenuKind::String {
             options: build_model_picker_options(
                 provider,
@@ -484,7 +457,6 @@ pub(in crate::services::discord) fn build_model_picker_action_rows(
                 override_model,
                 default_model,
                 default_source,
-                working_dir,
             ),
         },
     )
@@ -495,20 +467,21 @@ pub(in crate::services::discord) fn build_model_picker_action_rows(
     let can_submit = has_pending_model_change(pending_model, override_model);
 
     let submit_button =
-        serenity::CreateButton::new(build_model_submit_custom_id(target_channel_id))
+        serenity::CreateButton::new(ModelPickerAction::Submit.custom_id(target_channel_id))
             .label(MODEL_PICKER_SUBMIT_LABEL)
             .style(serenity::ButtonStyle::Primary)
             .disabled(!can_submit);
 
     let can_reset = override_model.is_some()
         || pending_model.is_some_and(|pending| !is_default_picker_value(pending));
-    let reset_button = serenity::CreateButton::new(build_model_reset_custom_id(target_channel_id))
-        .label(MODEL_PICKER_RESET_LABEL)
-        .style(serenity::ButtonStyle::Secondary)
-        .disabled(!can_reset);
+    let reset_button =
+        serenity::CreateButton::new(ModelPickerAction::Reset.custom_id(target_channel_id))
+            .label(MODEL_PICKER_RESET_LABEL)
+            .style(serenity::ButtonStyle::Secondary)
+            .disabled(!can_reset);
 
     let cancel_button =
-        serenity::CreateButton::new(build_model_cancel_custom_id(target_channel_id))
+        serenity::CreateButton::new(ModelPickerAction::Cancel.custom_id(target_channel_id))
             .label(MODEL_PICKER_CANCEL_LABEL)
             .style(serenity::ButtonStyle::Danger);
 
@@ -523,7 +496,6 @@ pub(in crate::services::discord) fn build_model_picker_components_from_snapshot(
     target_channel_id: serenity::ChannelId,
     provider: &ProviderKind,
     pending_model: Option<&str>,
-    working_dir: Option<&str>,
 ) -> Vec<serenity::CreateActionRow> {
     build_model_picker_action_rows(
         target_channel_id,
@@ -532,7 +504,6 @@ pub(in crate::services::discord) fn build_model_picker_components_from_snapshot(
         snapshot.override_model.as_deref(),
         &snapshot.default_model,
         snapshot.default_source,
-        working_dir,
     )
 }
 
@@ -566,7 +537,7 @@ pub(in crate::services::discord) async fn cmd_allowall(
         return Ok(());
     }
     if !check_owner(author_id, &ctx.data().shared).await {
-        ctx.say("Only the owner can change public access.").await?;
+        text_reply::say(ctx, "Only the owner can change public access.").await?;
         return Ok(());
     }
 
@@ -599,8 +570,11 @@ pub(in crate::services::discord) async fn cmd_allowall(
         }
     };
 
-    ctx.say(format!("{response}\n\n{}", build_allowall_policy_note()))
-        .await?;
+    text_reply::say(
+        ctx,
+        format!("{response}\n\n{}", build_allowall_policy_note()),
+    )
+    .await?;
     if action != AllowAllAction::Status {
         log_info_event!(
             "discord_public_access_changed",
@@ -672,6 +646,36 @@ mod session_override_cluster_characterization_tests {
     }
 
     #[test]
+    fn model_picker_actions_keep_legacy_channel_and_explicit_target() {
+        use ModelPickerAction::*;
+        let (current, target) = (serenity::ChannelId::new(41), serenity::ChannelId::new(77));
+        for (action, prefix) in [
+            (Select, "agentdesk:model-picker"),
+            (Submit, "agentdesk:model-submit"),
+            (Reset, "agentdesk:model-reset"),
+            (Cancel, "agentdesk:model-cancel"),
+        ] {
+            assert_eq!(
+                parse_model_picker_custom_id(prefix, current),
+                Some((action, current))
+            );
+            let id = action.custom_id(target);
+            assert_eq!(id, format!("{prefix}:77"));
+            assert_eq!(
+                parse_model_picker_custom_id(&id, current),
+                Some((action, target))
+            );
+        }
+        for value in [
+            "agentdesk:model-reset:",
+            "agentdesk:model-reset:invalid",
+            "agentdesk:model-other",
+        ] {
+            assert_eq!(parse_model_picker_custom_id(value, current), None);
+        }
+    }
+
+    #[test]
     fn truthful_foreign_owner_cannot_publish_a_setting() {
         let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
@@ -680,14 +684,16 @@ mod session_override_cluster_characterization_tests {
             crate::config::session_hosts::force_for_test(Some("local"), &[(6487, "remote")]);
         let shared = make_shared_data_for_tests();
         let channel = serenity::ChannelId::new(6487);
-        let result = test_rt().block_on(update_channel_codex_goals(
+        let result = test_rt().block_on(update_channel_fast_mode(
             &shared,
             "test-token",
             channel,
+            &ProviderKind::Codex,
             true,
+            channel,
         ));
         assert!(result.is_err());
-        assert!(!shared.overrides.codex_goals_channels.contains(&channel));
+        assert!(!shared.overrides.fast_mode_channels.contains(&channel));
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
     }
 }

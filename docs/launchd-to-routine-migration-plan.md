@@ -1,19 +1,18 @@
+<!-- doc-path-refs: removed scripts/queue-stability-batch.sh -->
 # launchd → AgentDesk Routine Migration Plan (#2202 §2/§3)
 
 This document tracks the remaining launchd cron jobs migrated to AgentDesk
 routines. **The launchd plists are intentionally left in place during the
 24h+ verification window**; routines and launchd both fire, the operator
-de-duplicates by removing the launchd plist once parity is confirmed.
+de-duplicates by removing the launchd plist once parity is confirmed. Operator-specific names and schedules in this historical example are synthetic.
 
 ## Routine scripts
 
-All routine scripts live under `routines/migrated-launchd/`. Each routine's
-`tick()` returns `action: "agent"` with a prompt instructing the attached
-agent to invoke the repo-deployed entrypoint under
-`${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/`. The entrypoints
-were copied from the original `~/.local/bin/*.sh` launchd targets and are
-deployed by `adk-release`, so leadership can move between eligible nodes
-without a manual script rsync.
+The original migration below is historical. Current migrated routines and
+their entrypoints are operator-owned and are not included in the release asset
+contract. Place the registration and its entrypoint under the same configured
+routine root, preserving the `script_ref`. Use `routines.additional_dirs` for
+operator-owned roots.
 
 ### Entry scripts vs Node helpers
 
@@ -53,20 +52,20 @@ from the runtime root (and peer nodes) too.
 
 | # | launchd label | routine script_ref | cron (KST) | agent_id | status |
 |---|---|---|---|---|---|
-| 2 | `com.itismyfield.ai-integrated-briefing` | `migrated-launchd/ai-integrated-briefing.js` | `10 9,21 * * *` | `project-newsbot` | cutover (stage-paused) |
-| 3 | `com.itismyfield.banchan-day-reminder.prep` | `migrated-launchd/banchan-day-reminder-prep.js` | `0 8 * * *` | `family-routine` | cutover (stage-paused) |
-| 4 | `com.itismyfield.banchan-day-reminder.cook` | `migrated-launchd/banchan-day-reminder-cook.js` | `0 18 * * *` | `family-routine` | cutover (stage-paused) |
-| 5 | `com.itismyfield.cookingheart-daily-briefing` | `migrated-launchd/cookingheart-daily-briefing.js` | `0 19 * * *` | `project-agentdesk` | cutover (stage-paused) |
-| 6 | `com.itismyfield.family-morning-briefing.obujang` | `migrated-launchd/family-morning-briefing-obujang.js` | `30 6 * * *` | `personal-obiseo` | cutover (stage-paused) |
-| 7 | `com.itismyfield.family-morning-briefing.yohoejang` | `migrated-launchd/family-morning-briefing-yohoejang.js` | `31 6 * * *` | `personal-yobiseo` | cutover (stage-paused) |
-| 8 | `com.itismyfield.memento-daily-report` | `migrated-launchd/memento-daily-report.js` | `0 9 * * *` | `personal-obiseo` | cutover (stage-paused) |
-| 9 | `com.itismyfield.memento-hygiene` | `migrated-launchd/memento-hygiene.js` | `0 6 * * *` | `personal-obiseo` | cutover (stage-paused) |
-| 10 | `com.itismyfield.memory-merge` | — | — | — | 폐기(11-09): skill and entrypoint removed, never attach |
-| 11 | `com.itismyfield.token-daily-report` | `migrated-launchd/token-daily-report.js` | `0 7 * * *` | `token-manager` | cutover (stage-paused) |
+| 2 | `com.example.ai-integrated-briefing` | `migrated-launchd/ai-integrated-briefing.js` | `10 9,21 * * *` | `project-newsbot` | cutover (stage-paused) |
+| 3 | `com.example.banchan-day-reminder.prep` | `migrated-launchd/banchan-day-reminder-prep.js` | `6 10 * * *` | `sample-automation` | cutover (stage-paused) |
+| 4 | `com.example.banchan-day-reminder.cook` | `migrated-launchd/banchan-day-reminder-cook.js` | `6 20 * * *` | `sample-automation` | cutover (stage-paused) |
+| 5 | `com.example.cookingheart-daily-briefing` | `migrated-launchd/cookingheart-daily-briefing.js` | `0 19 * * *` | `project-agentdesk` | cutover (stage-paused) |
+| 6 | `com.example.family-morning-briefing.team-green` | `migrated-launchd/sample-morning-green.js` | `36 8 * * *` | `personal-alpha` | cutover (stage-paused) |
+| 7 | `com.example.family-morning-briefing.team-blue` | `migrated-launchd/sample-morning-blue.js` | `37 8 * * *` | `personal-beta` | cutover (stage-paused) |
+| 8 | `com.example.sample-daily-report` | `migrated-launchd/sample-daily-report.js` | `6 11 * * *` | `personal-alpha` | cutover (stage-paused) |
+| 9 | `com.example.sample-store-sync` | `migrated-launchd/sample-store-sync.js` | `6 8 * * *` | `personal-alpha` | cutover (stage-paused) |
+| 10 | `com.example.memory-merge` | — | — | — | 폐기(11-09): skill and entrypoint removed, never attach |
+| 11 | `com.example.token-daily-report` | `migrated-launchd/token-daily-report.js` | `0 7 * * *` | `token-manager` | cutover (stage-paused) |
 | 12 | `com.agentdesk.queue-stability-batch` | `migrated-launchd/queue-stability-batch.js` | `0 4 * * *` | `project-agentdesk` | parallel-run (idempotent) |
 
 Owner decision for jobs 8/9: the two Memento store jobs belong to
-`personal-obiseo` because they operate on the operator-private Memento
+`personal-alpha` because they operate on the operator-private Memento
 store/reporting channel. They still use the stage-paused cutover flow because
 they mutate external memory state and must not true-parallel-run with launchd.
 Job 10 (`memory-merge`) was retired 2026-11-09 with the file-based memory
@@ -75,22 +74,22 @@ skills; its script and skill no longer exist.
 ## Routine cron timezone
 
 Routines use `routines.default_timezone = "Asia/Seoul"` (see
-`src/config.rs`). Cron expressions in the table above match the original
-launchd `StartCalendarInterval` wall-clock times exactly. DST is not a
+`src/config.rs`). Cron expressions in the table above are illustrative; take the
+actual times from each saved plist's `StartCalendarInterval`. DST is not a
 factor in Asia/Seoul (KST is UTC+9 year-round, no DST), so no off-by-one
 hour shift is possible between launchd and the routine scheduler.
 
 ## Operator: attach routines (once dcserver is up + release is deployed)
 
 This section is for the legacy operator cutover from the original
-`com.itismyfield.*` launchd labels. New installs should leave migrated
+`com.example.*` launchd labels. New installs should leave migrated
 launchd routines unattached until each optional connector is configured
 and validated.
 
-Run on whichever node is the cluster leader. The workspace containing
-`routines/migrated-launchd/` must be deployed before the script loader
-will see the new files, and `scripts/launchd-migrated/` must be deployed
-under `${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/`.
+The grouped commands below document the historical cutover. For current
+installs, validate the selected operator-owned files and their metadata on all
+eligible nodes before attaching. The release does not provision those files or
+automatically enable a job based on its name.
 
 The attach commands are split into three groups: Group A
 (parallel-run-safe, attach with schedule), Group B (cutover via
@@ -155,41 +154,41 @@ ID5=$(curl -sf "$API/api/routines" -X POST -H 'Content-Type: application/json' -
 }' | jq -r '.routine.id')
 curl -sf "$API/api/routines/$ID5/pause" -X POST
 
-# Job 6 — family-morning-briefing-obujang (cutover schedule: 30 6 * * *)
+# Job 6 — sample-morning-green (cutover schedule: 36 8 * * *)
 ID6=$(curl -sf "$API/api/routines" -X POST -H 'Content-Type: application/json' -d '{
-  "script_ref": "migrated-launchd/family-morning-briefing-obujang.js",
-  "name": "family-morning-briefing-obujang",
-  "agent_id": "personal-obiseo",
+  "script_ref": "migrated-launchd/sample-morning-green.js",
+  "name": "sample-morning-green",
+  "agent_id": "personal-alpha",
   "execution_strategy": "fresh",
   "timeout_secs": 1800
 }' | jq -r '.routine.id')
 curl -sf "$API/api/routines/$ID6/pause" -X POST
 
-# Job 7 — family-morning-briefing-yohoejang (cutover schedule: 31 6 * * *)
+# Job 7 — sample-morning-blue (cutover schedule: 37 8 * * *)
 ID7=$(curl -sf "$API/api/routines" -X POST -H 'Content-Type: application/json' -d '{
-  "script_ref": "migrated-launchd/family-morning-briefing-yohoejang.js",
-  "name": "family-morning-briefing-yohoejang",
-  "agent_id": "personal-yobiseo",
+  "script_ref": "migrated-launchd/sample-morning-blue.js",
+  "name": "sample-morning-blue",
+  "agent_id": "personal-beta",
   "execution_strategy": "fresh",
   "timeout_secs": 1800
 }' | jq -r '.routine.id')
 curl -sf "$API/api/routines/$ID7/pause" -X POST
 
-# Job 3 — banchan-day-reminder-prep (cutover schedule: 0 8 * * *)
+# Job 3 — banchan-day-reminder-prep (cutover schedule: 6 10 * * *)
 ID3=$(curl -sf "$API/api/routines" -X POST -H 'Content-Type: application/json' -d '{
   "script_ref": "migrated-launchd/banchan-day-reminder-prep.js",
   "name": "banchan-day-reminder-prep",
-  "agent_id": "family-routine",
+  "agent_id": "sample-automation",
   "execution_strategy": "fresh",
   "timeout_secs": 900
 }' | jq -r '.routine.id')
 curl -sf "$API/api/routines/$ID3/pause" -X POST
 
-# Job 4 — banchan-day-reminder-cook (cutover schedule: 0 18 * * *)
+# Job 4 — banchan-day-reminder-cook (cutover schedule: 6 20 * * *)
 ID4=$(curl -sf "$API/api/routines" -X POST -H 'Content-Type: application/json' -d '{
   "script_ref": "migrated-launchd/banchan-day-reminder-cook.js",
   "name": "banchan-day-reminder-cook",
-  "agent_id": "family-routine",
+  "agent_id": "sample-automation",
   "execution_strategy": "fresh",
   "timeout_secs": 900
 }' | jq -r '.routine.id')
@@ -214,27 +213,27 @@ done
 
 ### Group C — stage-paused attach without schedule (memory-state jobs: 8, 9)
 
-The launchd plists for memento-daily-report and memento-hygiene keep firing
+The launchd plists for sample-daily-report and sample-store-sync keep firing
 until cutover. Attach these via the Group B pattern (no schedule, then pause,
 then PATCH schedule at cutover) because they mutate the memento store, so true
 parallel-run is not safe. Job 10 (memory-merge) is retired; do not attach it.
 
 ```bash
-# Job 8 — memento-daily-report (cutover schedule: 0 9 * * *)
+# Job 8 — sample-daily-report (cutover schedule: 6 11 * * *)
 ID8=$(curl -sf "$API/api/routines" -X POST -H 'Content-Type: application/json' -d '{
-  "script_ref": "migrated-launchd/memento-daily-report.js",
-  "name": "memento-daily-report",
-  "agent_id": "personal-obiseo",
+  "script_ref": "migrated-launchd/sample-daily-report.js",
+  "name": "sample-daily-report",
+  "agent_id": "personal-alpha",
   "execution_strategy": "fresh",
   "timeout_secs": 1800
 }' | jq -r '.routine.id')
 curl -sf "$API/api/routines/$ID8/pause" -X POST
 
-# Job 9 — memento-hygiene (cutover schedule: 0 6 * * *)
+# Job 9 — sample-store-sync (cutover schedule: 6 8 * * *)
 ID9=$(curl -sf "$API/api/routines" -X POST -H 'Content-Type: application/json' -d '{
-  "script_ref": "migrated-launchd/memento-hygiene.js",
-  "name": "memento-hygiene",
-  "agent_id": "personal-obiseo",
+  "script_ref": "migrated-launchd/sample-store-sync.js",
+  "name": "sample-store-sync",
+  "agent_id": "personal-alpha",
   "execution_strategy": "fresh",
   "timeout_secs": 1800
 }' | jq -r '.routine.id')
@@ -243,90 +242,20 @@ curl -sf "$API/api/routines/$ID9/pause" -X POST
 
 ## Cross-leader prerequisite — script availability
 
-Migrated shell jobs now invoke scripts staged by `adk-release` at
-`${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/*.sh`; the
-helper `run-claude-message-job.sh` is staged in the same directory and
-called via the script's own directory. Cross-leader failover therefore
-uses the release artifact instead of host-local `~/.local/bin` state.
+Provide the same routine definition, entrypoint, and required local settings
+on each node eligible for the `routine-runtime` lease. Check that the existing
+`script_ref` resolves to the intended configured root on each host. Release
+staging never copies or deletes the old `scripts/launchd-migrated/` (removed) directory.
+Active runs and historical rows are not re-executed by the migration.
 
-Before attaching any migrated job, deploy the release on every node
-eligible to hold the `routine-runtime` lease and verify the directory:
+## Checkpoint on confirmed delivery
 
-```bash
-ls -l "${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/"*.sh | sort
-```
-
-No supported `preferred-leader` / `execution_scope` knob currently exists
-to pin `routine-runtime` to mac-mini (`WORKER_SPECS` declares it
-hardcoded `LeaderOnly`; the only way to keep the lease on mac-mini is to
-keep mac-book down or out of the cluster). The release-deployed
-entrypoint directory is the supported source of truth for routine
-execution.
-
-## Enable-time validation for migrated routines
-
-`POST /api/routines/<id>/resume` now validates migrated launchd routines
-before flipping the row from `paused` to `enabled`. Validation failure
-returns `409 Conflict`, leaves that routine paused, and does not affect
-core daemon health or other routines.
-
-The built-in checks verify the release-deployed shell entrypoint exists.
-By default the entrypoint is
-`scripts/launchd-migrated/<routine-stem>.sh`, but routine metadata can
-declare a repo-relative override for jobs such as
-`queue-stability-batch`:
-
-```js
-agentdesk.routines.register({
-  name: "queue-stability-batch",
-  metadata: {
-    migrated_launchd: {
-      entrypoint: "scripts/queue-stability-batch.sh"
-    }
-  },
-  tick(ctx) {
-    // ...
-  }
-});
-```
-
-Memory-state jobs also require the resolved
-`AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR` directory.
-
-If a migrated routine depends on an operator-specific vault, prompt,
-connector, or workdir, declare the stable contract in routine metadata
-or record an operator override in the routine checkpoint before resume:
-
-```bash
-curl -sf "$API/api/routines/<id>" -X PATCH \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "checkpoint": {
-      "migrated_launchd": {
-        "required_connectors": ["obsidian_skill_root"],
-        "required_paths": [
-          {
-            "label": "operator vault",
-            "path": "$OBSIDIAN_VAULT_ROOT",
-            "kind": "dir"
-          }
-        ]
-      }
-    }
-  }'
-```
-
-`required_connectors` accepts connector IDs or objects with
-`id`/`connector`/`capability`, optional `label`, and
-`"required": false`. Current connector IDs include
-`obsidian_agent_prompts` and `obsidian_skill_root`. A required connector
-must be `ready`; `skipped` and `invalid` produce a `409 Conflict` with
-the same setup actions shown by doctor and dashboard settings.
-
-`required_paths` accepts either strings or objects. Object `kind` may be
-`path`, `file`, or `dir`; set `"required": false` for documented optional
-legacy paths. Environment prefixes like `$OBSIDIAN_VAULT_ROOT/foo` and
-`${AGENTDESK_ROOT_DIR}/foo` are expanded without invoking a shell.
+An operator routine can write a complete replacement object in
+`checkpoint.checkpointAfterDelivery`. The runtime applies it only when the
+existing same-turn assistant transcript evidence confirms delivery. An admitted
+turn without that evidence retains the pending checkpoint. Prepare that replacement
+in the routine definition rather than relying on a per-job product hook.
+Existing checkpoint data is not migrated or replayed by deployment.
 
 ## Verification window (≥24 hours)
 
@@ -337,11 +266,7 @@ protocol instead:
 
 ### Stage-paused → cutover protocol (jobs with Discord side effects: 2, 5, 6, 7, 11)
 
-`POST /api/routines` inserts migrated launchd rows as `status='paused'`.
-Older releases inserted every row as `status='enabled'`, which created a
-claim race if attach landed near the cron fire time. The current cutover
-protocol still attaches without a schedule first, then verifies the paused
-row, then PATCHes the schedule in:
+Attach without a schedule, explicitly pause the new routine, and only then set the schedule.
 
 **Critical ordering:** PATCH the schedule **before** booting out
 launchd, so the routine's `next_due_at` is computed and verifiable
@@ -366,8 +291,7 @@ re-runs at dcserver boot).
    ```
    Note `schedule` is omitted — the routine has no `next_due_at`, so it
    cannot fire.
-2. Verify the row is paused. Calling pause again is idempotent but no
-   longer required for migrated launchd routines:
+2. Pause the row before setting its schedule:
    ```bash
    curl -sf "$API/api/routines/<id>/pause" -X POST
    ```
@@ -389,7 +313,7 @@ re-runs at dcserver boot).
    ```bash
    NEXT_DUE=$(curl -sf "$API/api/routines/<id>" | jq -r '.routine.next_due_at')
    ```
-5. SSH mac-mini and bootout launchd for the affected label only:
+5. SSH example-peer and bootout launchd for the affected label only:
    ```bash
    launchctl bootout user/$(id -u)/<launchd-label>
    launchctl print user/$(id -u)/<launchd-label> 2>&1 | head -1
@@ -495,7 +419,7 @@ between the rollback moment and the next schedule.
 
 Required order:
 
-1. SSH mac-mini.
+1. SSH example-peer.
 2. Re-bootstrap launchd for the affected label (the plist file is
    still in `~/Library/LaunchAgents/` because the cutover protocol
    explicitly does **not** `rm` it until after the 24h window):
@@ -513,12 +437,12 @@ Required order:
 
 ### Rollback C — Post-removal state (plist file deleted)
 
-1. SSH mac-mini.
+1. SSH example-peer.
 2. Recreate the plist file in `~/Library/LaunchAgents/<label>.plist`
    from the recorded content (every plist content is captured verbatim
-   in the original issue #2202 §2 table; the schedules in this doc's
-   table at the top are the canonical source of truth for cron
-   timing).
+   in the original issue #2202 §2 table; verify deployment-specific
+   schedules against the saved plist rather than the illustrative
+   cron values above).
 3. `launchctl bootstrap user/$(id -u) ~/Library/LaunchAgents/<label>.plist`.
 4. After bootstrap confirms loaded, `curl -sf "$API/api/routines/<id>/pause" -X POST`.
 

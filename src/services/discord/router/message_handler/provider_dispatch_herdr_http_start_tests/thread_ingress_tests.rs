@@ -58,107 +58,6 @@ async fn thread_app(fx: &Fixture, intake: &Intake) -> Router {
     app(fx, intake).await
 }
 
-pub(in crate::services::discord::router::message_handler) fn run_persistent_thread_routine() {
-    use crate::db::dispatched_sessions::hosted_execution::{
-        HostedLookup, HostedLookupKey, load_hosted_execution_pg,
-    };
-    use crate::services::discord::health::routine_ports::build_routine_agent_executor;
-    use crate::services::discord::router::message_handler::provider_dispatch::OwnerTurn;
-    use crate::services::routines::{NewRoutine, RoutineStore};
-    use crate::test_support::wait::{await_within, poll_within};
-
-    let fx = Fixture::new("persistent-thread", None);
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch(&fx, &launcher);
-    let before = fx.rig.sends().len();
-    let _registry = fx.rig.registry_on_this_thread();
-    let _admission = open_admission();
-    let hosting = HostingFixture::new();
-    let intake = Intake::thread(&fx, &started, THREAD_PARENT, false);
-    hosting.install();
-    let heads = answer_input(&fx, &intake, &started);
-    let fallback = FallbackCount::new();
-    intake.runtime.block_on(async {
-        crate::db::agents::insert_agent_channels_for_tests(
-            &fx.pool, "busy-entry", Some(&THREAD_PARENT.to_string()), None,
-        ).await;
-        let _app = app(&fx, &intake).await;
-        let registry = Arc::new(HealthRegistry::new());
-        registry.register("claude".into(), intake.shared.clone()).await;
-        registry.register_http("claude".into(), intake.shared.serenity_http_or_token_fallback().unwrap()).await;
-        let pool = Arc::new(fx.pool.clone());
-        let store = RoutineStore::new_with_timezone_and_checkpoint_limit(pool.clone(), "UTC", 262144);
-        let executor = build_routine_agent_executor(pool, Some(registry), 60);
-        let channel = ChannelId::new(CHANNEL);
-        assert!(intake.shared.core.lock().await.sessions.get(&channel).and_then(|s| s.channel_name.as_ref()).is_none());
-        let expected_key = session_key(&fx.owner);
-
-        for n in 1..=2 {
-            let prompt = format!("{INPUT}: persistent run {n}");
-            let routine = store.attach_routine(NewRoutine {
-                name: format!("Nightly thread report {n}"),
-                script_ref: "settlement.js".into(),
-                agent_id: Some("busy-entry".into()),
-                fallback_agent_id: None,
-                max_retries: Some(0),
-                status: None,
-                execution_strategy: "persistent".into(),
-                schedule: None,
-                next_due_at: None,
-                checkpoint: None,
-                discord_thread_id: Some(CHANNEL.to_string()),
-                timeout_secs: Some(60),
-            }).await.unwrap();
-            let run = store.claim_run_now(&routine.id).await.unwrap().unwrap();
-            let drives = OwnerTurn::drive_results(CHANNEL).len();
-            let launch = executor.start_agent_run(&store, run, prompt.clone(), None, None, None, None, false);
-            let outcome = await_within(discord::OWNER_ADOPTS_FOR_TEST.scope(true, launch), LIMIT).await.unwrap();
-            assert_eq!(outcome.status, "running", "{outcome:?}");
-            let result = outcome.result_json.unwrap();
-            assert_eq!(result["discord_thread_id"], CHANNEL.to_string());
-            let turn_id = result["turn_id"].as_str().unwrap();
-            let driven = await_within(async {
-                loop {
-                    if let Some(result) = OwnerTurn::drive_results(CHANNEL).iter().skip(drives)
-                        .find(|result| result.starts_with("Err(") || (result.as_str() == "Ok(())" && fx.rig.sends().len() >= before + 2 * n)) {
-                        break result.clone();
-                    }
-                    tokio::task::yield_now().await;
-                }
-            }, LIMIT).await;
-            let sends = fx.rig.sends();
-            let state = intake.mailbox.v2_request(|slot| slot.as_ref().unwrap().json()).await.unwrap();
-            let retained = state["retained_inputs"].as_array().unwrap().iter()
-                .find(|item| item["input"]["original"]["text"] == prompt);
-            let queued = state["items"].as_array().unwrap().iter().any(|item| item["text"] == prompt);
-            let foreign_keys = sends[before..].iter().filter(|send| send["pane_id"] != PANE).count();
-            let original_loss = usize::from(sends.len() < before + 2 * n && retained.is_none() && !queued);
-            let reason = retained.map(|item| &item["reason"]);
-            eprintln!("persistent thread turn={turn_id} drive={driven} foreign_keys={foreign_keys} original_loss={original_loss} retained_reason={reason:?} writes={}", sends.len() - before);
-            assert_eq!(foreign_keys, 0);
-            assert_eq!(original_loss, 0);
-            assert_eq!(sends.len(), before + 2 * n, "drive={driven} retained_reason={reason:?}");
-            assert!(sends[before + 2 * (n - 1)]["text"].as_str().unwrap().contains(&prompt));
-            assert_eq!(sends[before + 2 * n - 1]["keys"], json!(["enter"]));
-            completed(&intake, n).await;
-            let (key, user, response): (String, String, String) = poll_within(async || {
-                sqlx::query_as(
-                    "SELECT session_key, user_message, assistant_message FROM session_transcripts
-                     WHERE turn_id = $1 AND BTRIM(assistant_message) <> ''",
-                ).bind(turn_id).fetch_optional(&fx.pool).await.unwrap().ok_or_else(|| "routine transcript pending".into())
-            }, LIMIT, "routine transcript with its registered session key").await.unwrap();
-            assert_eq!(key, expected_key);
-            assert!(user.contains(&prompt));
-            assert_eq!(response.trim(), format!("HTTP session answered {n}"));
-            let observed = load_hosted_execution_pg(&fx.pool, HostedLookupKey::SessionKey(&expected_key)).await;
-            assert!(matches!(observed, HostedLookup::Found(row) if matches!(&row.record, HostedRecord::Known(record) if record.execution_nonce == nonce)));
-        }
-        assert_eq!(heads.lock().unwrap().len(), 4);
-        assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-        fallback.assert_none();
-    });
-}
-
 #[test]
 fn external_thread_http_start_and_deliver_use_live_child_pg() {
     let fx = Fixture::new("thread-http-live", None);
@@ -171,7 +70,6 @@ fn external_thread_http_start_and_deliver_use_live_child_pg() {
     let intake = Intake::new_thread(&fx, &started, THREAD_PARENT);
     hosting.install();
     let heads = answer_input(&fx, &intake, &started);
-    let fallback = FallbackCount::new();
     intake.runtime.block_on(async {
         let app = thread_app(&fx, &intake).await;
         let cases = [
@@ -215,6 +113,7 @@ fn external_thread_http_start_and_deliver_use_live_child_pg() {
                     replay, result,
                     "a replay does not reacquire child execution"
                 );
+                assert_eq!(fx.rig.sends().len(), before + 2 * (i + 1));
                 intake
                     .shared
                     .restart
@@ -224,198 +123,86 @@ fn external_thread_http_start_and_deliver_use_live_child_pg() {
         }
         assert!(intake.posts.to(THREAD_PARENT).is_empty());
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-        fallback.assert_none();
     });
 }
 
 #[test]
-fn external_thread_http_unavailable_has_no_effect_pg() {
-    let fx = Fixture::new("thread-http-unavailable", None);
-    let launcher = Arc::new(Launcher::default());
-    let (_, started) = reconnect::launch(&fx, &launcher);
-    let before = fx.rig.sends().len();
+fn rowless_writer_thread_first_input_releases_after_writer_resumes_pg() {
+    use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
+
+    let fx = Fixture::new("thread-first-input", None);
+    let (_, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
     let hosting = HostingFixture::new();
     let intake = Intake::new_thread(&fx, &started, THREAD_PARENT);
     hosting.install();
+    answer_input(&fx, &intake, &started);
     intake.runtime.block_on(async {
-        let app = thread_app(&fx, &intake).await;
-        let channels = || async {
-            intake
-                .shared
-                .mailboxes
-                .snapshot_all()
-                .await
-                .into_keys()
-                .collect::<std::collections::BTreeSet<_>>()
-        };
-        let before_channels = channels().await;
-        for endpoint in ["start", "deliver"] {
-            let origin = format!("cold-thread-{endpoint}");
-            let cold = call_target(&app, endpoint, &origin, "imessage", Some(COLD_THREAD)).await;
-            assert_eq!(
-                cold.0,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "{endpoint}: {}",
-                cold.1
-            );
-        }
-        intake
-            .shared
-            .restart
-            .reconcile_done
-            .store(false, Ordering::Release);
-        for endpoint in ["start", "deliver"] {
-            let origin = format!("boot-thread-{endpoint}");
-            let boot = call_target(&app, endpoint, &origin, "imessage", Some(CHANNEL)).await;
-            assert_eq!(
-                boot.0,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "boot/{endpoint}: {}",
-                boot.1
-            );
-        }
-        intake
-            .shared
-            .restart
-            .reconcile_done
-            .store(true, Ordering::Release);
-        sqlx::query(
-            "INSERT INTO intake_session_owners
-            (provider, raw_channel_id, owner_instance_id, generation)
-            VALUES ('claude', $1, 'another-node', 1)",
-        )
-        .bind(CHANNEL.to_string())
-        .execute(&fx.pool)
-        .await
-        .unwrap();
-        for endpoint in ["start", "deliver"] {
-            let remote =
-                call_target(&app, endpoint, "remote-child", "imessage", Some(CHANNEL)).await;
-            assert_eq!(
-                remote.0,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "{endpoint}: {}",
-                remote.1
-            );
-            let foreign = call_target(
-                &app,
-                endpoint,
-                "foreign-child",
-                "imessage",
-                Some(FOREIGN_THREAD),
-            )
-            .await;
-            assert_eq!(
-                foreign.0,
-                StatusCode::FORBIDDEN,
-                "{endpoint}: {}",
-                foreign.1
-            );
-            let not_thread = call_target(
-                &app,
-                endpoint,
-                "not-thread",
-                "imessage",
-                Some(FOREIGN_PARENT),
-            )
-            .await;
-            assert_eq!(
-                not_thread.0,
-                StatusCode::FORBIDDEN,
-                "{endpoint}: {}",
-                not_thread.1
-            );
-            intake.mock.fail_channel(CHANNEL);
-            let unread =
-                call_target(&app, endpoint, "unread-child", "imessage", Some(CHANNEL)).await;
-            intake.mock.heal_channel(CHANNEL);
-            assert_eq!(
-                unread.0,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "{endpoint}: {}",
-                unread.1
-            );
-            assert_eq!(unread.1["status"], "thread_parent_unverified");
-            assert_eq!(unread.1["retryable"], true);
-        }
-        let origins: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM imsg_reply_obligations")
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
-        let unexpected_sessions: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE channel_id = ANY($1)")
-                .bind([THREAD_PARENT.to_string(), COLD_THREAD.to_string()])
-                .fetch_one(&fx.pool)
-                .await
-                .unwrap();
-        assert_eq!(unexpected_sessions, 0);
-        assert_eq!(channels().await, before_channels);
-        assert_eq!(origins, 0);
-        assert_eq!(fx.rig.sends().len(), before);
-        assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-        assert!(intake.posts.to(CHANNEL).is_empty());
+        let _app = thread_app(&fx, &intake).await;
+        let front = intake.front().await;
+        let (entered, release) = dispatch::OwnerTurn::pause_late(CHANNEL);
+        let start = tokio::spawn(dispatch::start_idle_for_test(
+            intake.shared.clone(),
+            ChannelId::new(CHANNEL),
+            front,
+        ));
+        crate::test_support::wait::recv_within(&entered, LIMIT);
+        intake.writer_gate.uncertain_for_test();
+        assert!(cutover::owns_output(CHANNEL) && !host::channel_accepts(CHANNEL));
+        release.send(()).unwrap();
+        let submitted = tokio::time::timeout(LIMIT, start).await;
+        intake.writer_gate.acquired();
+        submitted.unwrap().unwrap().unwrap();
+        completed(&intake, 1).await;
+        assert_eq!(
+            intake.shared.restart.global_active.load(Ordering::SeqCst),
+            0
+        );
         assert!(intake.posts.to(THREAD_PARENT).is_empty());
-        let state = intake
-            .mailbox
-            .v2_request(|slot| slot.as_ref().unwrap().json())
-            .await
-            .unwrap();
-        assert_eq!(state["items"], json!([]));
-        assert!(state["head_injection"].is_null());
     });
 }
 
 #[test]
-fn external_thread_http_revalidates_herdr_pane_before_first_key_pg() {
-    let fx = Fixture::new("thread-http-locator", None);
-    let launcher = Arc::new(Launcher::default());
-    let (_, started) = reconnect::launch(&fx, &launcher);
-    let before = fx.rig.sends().len();
+fn cold_thread_http_start_resumes_when_writer_recovers_pg() {
+    let fx = Fixture::new("cold-thread-writer", None);
+    let (_, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
     let hosting = HostingFixture::new();
-    let intake = Intake::new_thread(&fx, &started, THREAD_PARENT);
+    let intake = Intake::thread(&fx, &started, THREAD_PARENT, false);
     hosting.install();
-    let fallback = FallbackCount::new();
-    let context = match fx.record() {
-        HostedRecord::Known(record) => context_of(&record.execution_nonce),
-        other => panic!("{other:?}"),
-    };
+    answer_input(&fx, &intake, &started);
     intake.runtime.block_on(async {
         let app = thread_app(&fx, &intake).await;
-        let (entered, release) = super::super::super::super::OwnerTurn::pause_late(CHANNEL);
-        let reply = call_target(
+        intake
+            .shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .remove(&ChannelId::new(CHANNEL));
+        intake.writer_gate.uncertain_for_test();
+        let (status, body) = call_target(
             &app,
             "start",
-            "late-thread-locator",
+            "cold-thread-writer",
             "imessage",
             Some(CHANNEL),
         )
         .await;
-        assert_eq!(reply.0, StatusCode::OK, "{}", reply.1);
-        entered
-            .recv_timeout(LIMIT)
-            .expect("the actual owner reaches the pre-key observer");
-        assert_eq!(fx.rig.sends().len(), before);
-        fx.rig.run_provider(&context, true);
-        release.send(()).unwrap();
-        wait_for_idle_turn_to_unwind(&intake).await;
-        assert_eq!(
-            fx.rig.sends().len(),
-            before,
-            "the stale locator has no key effect"
-        );
-        assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-        assert!(
-            !intake
-                .posts
-                .to(CHANNEL)
-                .iter()
-                .any(|post| post.contains("HTTP session answered"))
-        );
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "accepted");
+        tokio::time::timeout(LIMIT, async {
+            use discord::queue_io::input_owner::held_watch;
+            while !held_watch::has_watch(CHANNEL) || held_watch::armed(CHANNEL) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("writer hold under observation");
+        intake.writer_gate.acquired();
+        completed(&intake, 1).await;
         assert!(intake.posts.to(THREAD_PARENT).is_empty());
-        fallback.assert_none();
     });
 }

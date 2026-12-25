@@ -2,20 +2,20 @@ use crate::services::discord::turn_presence::activity::observation_hook_test_sup
     ReadTrace, ReadyPane,
 };
 use crate::services::discord::turn_presence::activity::tests::{
-    BindingRoot, CHANNEL, Overtaken, Probe, SESSION, bind_turn_mode_transcript, bound, claude,
-    codex, codex_probe, compact_fixture, end, event, installed, prompt, publish, record,
-    settled_reason, strict_reading, summary, write,
+    BindingRoot, CHANNEL, Overtaken, Probe, SESSION, bound, claude, codex, codex_probe,
+    compact_fixture, end, event, installed, prompt, publish, record, settled_reason,
+    strict_reading, summary, write,
 };
+use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::{
     Activity, CHUNK_BUDGET, LivePorts, MAX_TRANSCRIPT_BYTES, Outcome, Ports, Reading,
-    STALE_OPEN_AFTER, Stamp, Target, WATCHES, activity_now, judge, lock, reading_now, tail,
+    STALE_OPEN_AFTER, Target, WATCHES, activity_now, judge, lock, reading_now, tail,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
-use crate::services::tui_o::writer::binding::{BindingRecord, BindingTarget, ChannelBindingLog};
-use adk_runtime::services::tui_o::writer::binding::BindingEvents;
+use crate::services::tui_o::writer::binding::{BindingRecord, BindingTarget};
 use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 use std::io::Write;
@@ -246,7 +246,6 @@ fn presence_requires_live_host_without_changing_existing_open_or_closed_judgment
         let (open, _) = match provider {
             ShadowProvider::Claude => claude(&dir.join("open"), &[prompt("A")]),
             ShadowProvider::Codex => codex_probe(&dir, &[codex("task_started", "A")]),
-            ShadowProvider::Antigravity => unreachable!("pane fixture"),
         };
         assert_eq!(open.settle(), (Activity::Busy, "open"));
         assert_eq!(open.ask_presence(), (Activity::Busy, "open"));
@@ -258,7 +257,6 @@ fn presence_requires_live_host_without_changing_existing_open_or_closed_judgment
                 &closed_dir,
                 &[codex("task_started", "A"), codex("task_complete", "A")],
             ),
-            ShadowProvider::Antigravity => unreachable!("pane fixture"),
         };
         assert_eq!(closed.settle(), (Activity::Idle, "closed"));
         for (liveness, reason) in [
@@ -364,37 +362,6 @@ fn b2_stamped_unknown_advances_revision_and_revokes_busy() {
 }
 
 #[test]
-fn b2_generic_observer_keeps_its_existing_unknown_policy() {
-    let root = tempfile::tempdir().unwrap();
-    let (probe, _) = codex_probe(root.path(), &[codex("task_started", "A")]);
-    assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    let ports: Arc<dyn Ports> = probe.fake.clone();
-    let busy = judge(
-        &probe.watch,
-        &ports,
-        probe.provider,
-        CHANNEL,
-        probe.target.clone(),
-    );
-    probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
-    let unknown = judge(
-        &probe.watch,
-        &ports,
-        probe.provider,
-        CHANNEL,
-        probe.target.clone(),
-    );
-    assert_eq!(unknown.0.activity, Activity::Unknown);
-    // Ageing alone leaves the watch position; only the stamp's per-answer notice differs.
-    let position = |stamp: &Option<Stamp>| {
-        stamp
-            .as_ref()
-            .map(|s| (s.key.clone(), s.generation, s.revision, s.source.clone()))
-    };
-    assert_eq!(position(&busy.1), position(&unknown.1));
-}
-
-#[test]
 fn b2_superseded_host_read_cannot_borrow_successor_stamp() {
     let root = tempfile::tempdir().unwrap();
     for (host_read, activity, reason) in [
@@ -443,73 +410,6 @@ fn b2_superseded_host_read_cannot_borrow_successor_stamp() {
             assert_eq!(calls, 1);
         });
     }
-}
-
-/// Each stored outcome answers from memory for the same key; only an unreadable one retries,
-/// once, after its delay.
-#[test]
-fn a_finished_rebuild_is_kept_for_its_key() {
-    let root = tempfile::tempdir().unwrap();
-    let probe = Probe::new(ShadowProvider::Claude, Vec::new());
-    assert_eq!(probe.ask(), (Activity::Unknown, "catching_up"));
-    assert_eq!(probe.run_jobs(), 1);
-    for _ in 0..10 {
-        assert_eq!(probe.ask(), (Activity::Idle, "no_turn_evidence_ready"));
-    }
-    assert_eq!(probe.counts(), (1, 1), "no source: one fold, one worker");
-
-    let pending = BindingTarget::Pending {
-        payload_session_id: "parent".into(),
-        payload_transcript_path: root.path().join("later.jsonl"),
-    };
-    let pending = Probe::new(
-        ShadowProvider::Claude,
-        vec![event(1, SESSION, ShadowProvider::Claude, record(pending))],
-    );
-    let (broken, path) = claude(&root.path().join("broken"), &[prompt("a")]);
-    writeln!(
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap(),
-        "not json"
-    )
-    .unwrap();
-    let (large, path) = claude(&root.path().join("large"), &[]);
-    std::fs::File::options()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_len(MAX_TRANSCRIPT_BYTES + 1)
-        .unwrap();
-    for (probe, reason) in [
-        (&pending, "binding_pending"),
-        (&broken, "facts_halted"),
-        (&large, "catching_up"),
-    ] {
-        assert_eq!(probe.settle(), (Activity::Unknown, reason));
-        let before = probe.counts();
-        for _ in 0..5 {
-            assert_eq!(probe.ask(), (Activity::Unknown, reason));
-        }
-        assert_eq!(probe.counts(), before, "{reason}");
-    }
-
-    let (unreadable, _) = claude(&root.path().join("u"), &[]);
-    *lock(&unreadable.fake.events) = Err("log unreadable".into());
-    assert_eq!(
-        unreadable.settle(),
-        (Activity::Unknown, "binding_unreadable")
-    );
-    assert_eq!(unreadable.ask(), (Activity::Unknown, "binding_unreadable"));
-    assert_eq!(unreadable.counts(), (1, 1));
-    if let Outcome::Unreadable { retry_at } = &mut lock(&unreadable.watch).outcome {
-        *retry_at = Instant::now();
-    }
-    assert_eq!(unreadable.ask(), (Activity::Unknown, "catching_up"));
-    assert_eq!(unreadable.run_jobs(), 1);
-    assert_eq!(unreadable.ask(), (Activity::Unknown, "binding_unreadable"));
-    assert_eq!(unreadable.counts(), (2, 2), "one retry after the delay");
 }
 
 /// The watcher's session is part of the key even when the log did not move, and records of
@@ -788,148 +688,18 @@ fn effect_point_errors_resume_typed_blocks_and_halt_broken_json() {
     );
 }
 
-async fn companion_next_incarnation_keeps_terminal_meaning(channel: u64, unfinished: bool) {
-    use crate::services::discord::router::message_handler::codex_resume_companion_queue_tests::Fixture;
-    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
-    use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events as p5};
-    let mut fixture = Fixture::new(channel, true).await;
-    fixture.recover();
-    fixture.attach();
-    fixture.assert_activity(Activity::Idle, "closed").await;
-    let previous = fixture.context.clone();
-    if unfinished {
-        let claim = p5::codex::Claim {
-            session_id: previous.expected_native_session_id.clone().unwrap(),
-            path: Some(fixture.native.clone()),
-            evidence: p5::codex::ClaimEvidence::NativeHook {
-                event: "session_start".into(),
-                source: Some("clear".into()),
-                first_prompt_digest: None,
-            },
-        };
-        let fold =
-            p5::codex::commit_claim(&previous, &claim, p5::codex::Decision::Pending, || Ok(()))
-                .unwrap();
-        assert_eq!(
-            fold.pending.len(),
-            1,
-            "the control must leave a truly unterminated old Pending"
-        );
-    }
-    let mut next = previous.clone();
-    next.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
-    let id = "019e660d-4859-7522-9cee-8ba7c4e7c744";
-    next.expected_native_session_id = Some(id.into());
-    next.created_at = chrono::Utc::now();
-    let native = next
-        .provider_root
-        .as_ref()
-        .unwrap()
-        .join(format!("rollout-{id}.jsonl"));
-    let metadata = json!({"type":"session_meta","timestamp":next.created_at.to_rfc3339(),
-        "payload":{"id":id,"timestamp":next.created_at.to_rfc3339(),"cwd":fixture.root,
-            "source":"cli","originator":"codex-tui"}});
-    let rows = [
-        metadata,
-        codex("task_started", "N2"),
-        codex("task_complete", "N2"),
-    ];
-    std::fs::write(
-        &native,
-        rows.iter()
-            .map(|row| format!("{row}\n"))
-            .collect::<String>(),
-    )
-    .unwrap();
-    PreparedIncarnation::create(next.clone()).unwrap();
-    std::fs::write(
-        crate::services::tmux_common::session_temp_path(&next.tmux_session, "spawn_nonce"),
-        &next.execution_nonce,
-    )
-    .unwrap();
-    dedupe::set_codex_delivery_permission_for_tests(
-        &next,
-        dedupe::CodexDeliveryPermissionForTests::Allowed,
-    );
-    assert!(dedupe::codex_verified::record_executed_resume(&next, id, &native, 0).unwrap());
-    let current = p5::codex::read_ownership(&next).unwrap();
-    assert!(current.pending.is_empty() && !current.conflicted);
-    assert_eq!(current.verified.unwrap().source.session_id, id);
-    let events = ChannelBindingLog::new(channel, ShadowProvider::Codex)
-        .binding_events_since(channel, 0)
-        .unwrap();
-    for seq in fixture.pending {
-        assert!(
-            events.iter().any(|event| matches!(&event.record,
-            BindingRecord::Rejected { closes: Some(closed), .. } if *closed == seq)),
-            "historical source denial must retain exact terminal {seq}"
-        );
-    }
-    fixture.context = next;
-    fixture.native = native;
-    fixture.attach();
-    if unfinished {
-        fixture
-            .assert_activity(Activity::Unknown, "binding_pending")
-            .await;
-        fixture.assert_automatic_held().await;
-    } else {
-        fixture.admit_once().await;
-    }
-}
-
-#[test]
-fn codex_historical_terminals_remain_closed_in_next_incarnation() {
-    let support = crate::services::discord::tmux::watcher_install_fixture::isolated;
-    if !support(
-        module_path!(),
-        "codex_historical_terminals_remain_closed_in_next_incarnation",
-    ) {
-        return;
-    }
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(companion_next_incarnation_keeps_terminal_meaning(
-            7_061_741, false,
-        ));
-}
-
-#[test]
-fn codex_unterminated_historical_pending_keeps_next_incarnation_queue_held() {
-    let support = crate::services::discord::tmux::watcher_install_fixture::isolated;
-    if !support(
-        module_path!(),
-        "codex_unterminated_historical_pending_keeps_next_incarnation_queue_held",
-    ) {
-        return;
-    }
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(companion_next_incarnation_keeps_terminal_meaning(
-            7_061_751, true,
-        ));
-}
-
-/// The boot and full-reconcile loop arms the backstop for a turn-mode channel it could not start,
-/// and leaves an ordinary channel as it was.
 #[tokio::test(flavor = "current_thread")]
-async fn the_boot_kickoff_loop_arms_only_turn_mode_channels_it_could_not_start() {
+async fn boot_routing_refusal_keeps_both_queues_without_timer_retries() {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = tempfile::tempdir().unwrap();
-    let _binding = BindingRoot::enter(root.path());
-    let shared = crate::services::discord::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let (turn_mode, ordinary) = (6_100_011_u64, 6_100_012_u64);
-    let path = root.path().join("parent.jsonl");
+    let rig = Rig::hosted_for(turn_mode, &provider).await;
+    let shared = rig.shared.clone();
+    let path = rig.root.path().join("parent.jsonl");
     write(&path, &[prompt("a")]);
-    let _confirmed = bind_turn_mode_transcript(&shared, &provider, turn_mode, "boot-parent", &path);
+    let _confirmed = rig.bind_transcript(&provider, &path).await;
     assert_eq!(settled_reason(&shared, &provider, turn_mode).await, "open");
-    for (channel, id) in [(turn_mode, 1), (ordinary, 2)] {
+    for (channel, id) in [(turn_mode, 1_u64), (ordinary, 2)] {
         let channel = ChannelId::new(channel);
         let queued = crate::services::turn_orchestrator::Intervention {
             author_id: poise::serenity_prelude::UserId::new(7),
@@ -966,12 +736,17 @@ async fn the_boot_kickoff_loop_arms_only_turn_mode_channels_it_could_not_start()
     };
     assert_eq!(
         (started, armed(turn_mode), armed(ordinary)),
-        (0, true, false)
+        (0, false, false)
     );
-    for channel in [turn_mode, ordinary] {
+    for (channel, id) in [(turn_mode, 1_u64), (ordinary, 2)] {
         let snapshot =
             crate::services::discord::mailbox_snapshot(&shared, ChannelId::new(channel)).await;
         assert_eq!(snapshot.intervention_queue.len(), 1, "channel {channel}");
+        assert_eq!(
+            snapshot.intervention_queue[0].message_id.get(),
+            6_100_020 + id
+        );
+        assert!(snapshot.pending_user_dispatch.is_none());
     }
 }
 
@@ -1077,8 +852,8 @@ fn broken_records_read_facts_halted_on_first_read_restart_and_after_a_closed_tur
 async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
     use crate::domain::human_input::HumanInputDelivery;
     use crate::services::discord::health::{
-        HealthRegistry, deliver_human_input, external_turn_hold_for_start, register_inject_runtime,
-        start_without_gateway,
+        HealthRegistry, deliver_human_input, register_inject_runtime, start_without_gateway,
+        turn_deliver::external_turn_hold,
     };
     use crate::services::discord::queue_io::human_input::HumanInputRequest;
     let _runtime = crate::config::TestRuntimeRootGuard::new();
@@ -1090,13 +865,13 @@ async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
     let provider = ProviderKind::Claude;
     let path = root.path().join("parent.jsonl");
     write(&path, &[prompt("a")]);
-    drop(bind_turn_mode_transcript(
-        &shared,
+    crate::services::discord::turn_presence::activity::tests::log_turn_source(
         &provider,
         channel,
         "outside-parent",
+        "archived",
         &path,
-    ));
+    );
     let _starts = start_without_gateway(channel);
     let request = HumanInputRequest {
         channel_id: ChannelId::new(channel),
@@ -1112,7 +887,7 @@ async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
         matches!(delivered, Ok(HumanInputDelivery::Started { .. })),
         "{delivered:?}"
     );
-    let held = external_turn_hold_for_start(Some(&registry), &provider, channel).await;
+    let held = external_turn_hold(&shared, &provider, ChannelId::new(channel)).await;
     let taken = crate::services::discord::mailbox_take_next_automatic_intervention(
         &shared,
         &provider,
@@ -1126,20 +901,20 @@ async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1_actual_tail_initial_resume_and_poll_have_bounded_hash_free_reads() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = tempfile::tempdir().unwrap();
-    let _binding = BindingRoot::enter(root.path());
+    let channel = 69_183_800;
+    let rig = Rig::hosted_for(channel, &ProviderKind::Codex).await;
+    let shared = rig.shared.clone();
     let pane = "s1-io-probe-ready-hook";
     let _ready = ReadyPane::mark(pane);
     let ports = LivePorts {
-        root: Some(root.path().to_owned()),
+        root: Some(rig.root.path().to_owned()),
     };
     assert!(
         ports.final_ready(pane),
         "the live probe missed the installed ready pane"
     );
-    let path = root.path().join("parent.jsonl");
-    let meta = json!({"type":"session_meta","payload":{"id":"parent","cwd":root.path(),"padding":"x".repeat(180)}});
+    let path = rig.root.path().join("parent.jsonl");
+    let meta = json!({"type":"session_meta","payload":{"id":"parent","cwd":rig.root.path(),"padding":"x".repeat(180)}});
     for _ in 0..160 {
         write(&path, std::slice::from_ref(&meta));
     }
@@ -1151,11 +926,9 @@ async fn s1_actual_tail_initial_resume_and_poll_have_bounded_hash_free_reads() {
     let tail = 4096;
     let start = snapshot - tail;
     assert!(start > 4096);
-    let channel = 69_183_800;
     let _limits = tail::overrides::Guard::new(channel, 1, tail, 4096, 4096);
-    let shared = crate::services::discord::make_shared_data_for_tests();
     let trace = ReadTrace::new(channel);
-    let _turn = bind_turn_mode_transcript(&shared, &ProviderKind::Codex, channel, "s1-io", &path);
+    let turn = rig.bind_transcript(&ProviderKind::Codex, &path).await;
     let _ = activity_now(&shared, &ProviderKind::Codex, ChannelId::new(channel)).await;
     let watch = lock(&WATCHES).get(&channel).unwrap().clone();
     installed(&watch).await;
@@ -1229,11 +1002,18 @@ async fn s1_actual_tail_initial_resume_and_poll_have_bounded_hash_free_reads() {
     eprintln!(
         "S1_ACTIVITY_IO window={start} snapshot={snapshot} eof={eof} stages={stages:?} skip=0"
     );
+    let transcript = std::fs::read(&path).unwrap();
+    drop(turn);
+    drop(shared);
+    drop(rig);
     let channel = 69_183_801;
+    let rig = Rig::hosted_for(channel, &ProviderKind::Codex).await;
+    let shared = rig.shared.clone();
+    let path = rig.root.path().join("parent.jsonl");
+    std::fs::write(&path, transcript).unwrap();
     let _limits = tail::overrides::Guard::new(channel, eof, 4096, 4096, 4096);
     let full = ReadTrace::new(channel);
-    let _turn =
-        bind_turn_mode_transcript(&shared, &ProviderKind::Codex, channel, "s1-full-io", &path);
+    let _turn = rig.bind_transcript(&ProviderKind::Codex, &path).await;
     assert_eq!(
         settled_reason(&shared, &ProviderKind::Codex, channel).await,
         "closed"

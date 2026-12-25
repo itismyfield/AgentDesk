@@ -3,7 +3,7 @@ title: 스트리밍 중 dev 재기동 — sentinel marker 후 restart, 청크 �
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-pipe, claude-tui, codex-pipe, codex-tui]
+cells: [claude-herdr, codex-herdr]
 isolation: required
 destructive: true
 sentinel:
@@ -16,20 +16,11 @@ steps:
   - wait_for_discord_text: "[E2E:E9:STREAM_OK]"
     timeout_s: 180
   # The run picks dev or release from --base-url or --restart-target-override.
-  - restart_dcserver:
-      # Same bulk inventory baseline as E-54; any other degraded reason still fails.
-      require_status: &bulk_status [healthy, degraded]
-      allowed_degraded_reasons: operator_baseline
+  - restart_dcserver: {}
   - wait_for_discord_text: "[E2E:E9:END]"
     timeout_s: 300
   - wait_idle_s: 5
-  - assert_health:
-      require_status: *bulk_status
-      allowed_degraded_reasons: operator_baseline
-      forbid_degraded_reasons:
-        - global_active_counter_out_of_bounds
-      global_active_max: 0
-      global_finalizing_max: 0
+  - assert_health: {}
 assertions:
   - raw_message_count_between_markers:
       min: 1

@@ -1,52 +1,67 @@
 //! Local control work is independent of provider execution and the gateway role.
+use super::owner_execution::Settled;
 use super::*;
 use crate::logging::pg_census;
 use crate::services::claude_tui::hook_relay::failure_sweep;
 use crate::services::cluster::intake_router_hook::owner_record::cleanup;
+use crate::services::discord::pg_wakeup::{self, Topic};
 use std::collections::HashSet;
 use std::sync::Mutex;
+use tokio::time::{self, Instant};
 use tracing::Instrument as _;
 
 pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
+    spawn_with_tick(shared, provider, TICK);
+}
+
+fn spawn_with_tick(shared: &Arc<SharedData>, provider: &ProviderKind, tick: Duration) {
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
     let shared = shared.clone();
     let provider = provider.clone();
     let running = Arc::new(Mutex::new(HashSet::new()));
+    #[cfg(unix)]
+    crate::services::resident_loops::spawn_resident(
+        format!("{}:external_settle", provider.as_str()),
+        settle_external(shared.clone(), pool.clone(), provider.clone()),
+    );
     crate::services::resident_loops::spawn_resident(
         format!("{}:owner_cleanup", provider.as_str()),
         async move {
+            let mut wake = pg_wakeup::subscribe(&pool, Topic::OwnerControl);
             let mut cadence = ControlCadence::default();
+            let maintenance = local_control(&shared, &provider);
+            tokio::pin!(maintenance);
             loop {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                // Claude and Codex TUI relays each sweep their own marker directory.
-                let marker_provider = match &provider {
-                    ProviderKind::Claude => Some("claude"),
-                    ProviderKind::Codex => Some("codex"),
-                    _ => None,
+                let periodic = tokio::select! {
+                    biased;
+                    () = &mut maintenance => return,
+                    () = wake.changed(), if cadence.idle.is_some() => false,
+                    () = time::sleep_until(cadence.deadline()), if cadence.idle.is_some() => false,
+                    () = time::sleep(tick) => true,
                 };
-                if let Some(marker_provider) = marker_provider
-                    && let Some(root) = crate::config::runtime_root()
-                {
-                    drop(failure_sweep::sweep_due(
-                        root,
-                        marker_provider,
-                        chrono::Utc::now(),
-                    ));
-                }
-                publish_routing_owner(&shared, &provider).await;
                 let busy = !running.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
-                let control = cadence
-                    .advance_control(&pool, provider.as_str(), busy, || {
-                        crate::db::postgres::pressure_snapshot(&pool).should_yield()
-                    })
-                    .await;
                 let config = crate::config_live_reload::current();
                 let tui_o = config
                     .as_ref()
                     .map(|config| crate::services::tui_o::channel_policy::tui_o_of(config));
-                refresh_writers(&shared, &provider, tui_o).await;
+                if periodic
+                    && !busy
+                    && !pool.is_closed()
+                    && let Some((until, settled)) = &cadence.idle
+                    && Instant::now() < *until
+                    && settled.unchanged(&shared, &provider, tui_o.is_some()).await
+                {
+                    continue;
+                }
+                wake.begin_read();
+                let control = cadence
+                    .advance_control(&pool, provider.as_str(), busy, || {
+                        crate::db::postgres::background_should_yield(&pool)
+                    })
+                    .await;
+                let settled = refresh_writers(&shared, &provider, tui_o).await;
                 let configured = crate::services::tui_o::cutover::boot_snapshot()
                     .and_then(|s| s.configured_id().map(str::to_owned));
                 let Some(keep_active) = control else {
@@ -58,9 +73,9 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
                 else {
                     continue;
                 };
-                let rows = match tokio::time::timeout(
+                let (rows, scheduled) = match tokio::time::timeout(
                     Duration::from_secs(3),
-                    cleanup::due(&pool, provider.as_str(), &local)
+                    cleanup::schedule(&pool, provider.as_str(), &local)
                         .instrument(pg_census::path("owner_cleanup.due")),
                 )
                 .await
@@ -71,7 +86,7 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
                         continue;
                     }
                 };
-                cadence.finish_control(keep_active || !rows.is_empty());
+                cadence.finish_control(keep_active || scheduled || !rows.is_empty(), settled);
                 for row in rows {
                     if !running
                         .lock()
@@ -105,46 +120,67 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
     );
 }
 
-const IDLE_PASSES: u32 = 3;
+const TICK: Duration = Duration::from_secs(2);
+#[cfg(unix)]
+const EXTERNAL_SETTLE: Duration = Duration::from_secs(10);
 const MAX_PRESSURE_SKIPS: u32 = 3;
+
+#[cfg(unix)]
+async fn settle_external(shared: Arc<SharedData>, pool: sqlx::PgPool, provider: ProviderKind) {
+    loop {
+        time::sleep(EXTERNAL_SETTLE).await;
+        crate::services::discord::external_adopt::settle_ended(&shared, &pool, &provider).await;
+    }
+}
+
+async fn local_control(shared: &SharedData, provider: &ProviderKind) {
+    loop {
+        time::sleep(TICK).await;
+        let marker_provider = match provider {
+            ProviderKind::Claude => Some("claude"),
+            ProviderKind::Codex => Some("codex"),
+            _ => None,
+        };
+        if let Some(marker_provider) = marker_provider
+            && let Some(root) = crate::config::runtime_root()
+        {
+            drop(failure_sweep::sweep_due(
+                root,
+                marker_provider,
+                chrono::Utc::now(),
+            ));
+        }
+        publish_routing_owner(shared, provider).await;
+    }
+}
 
 #[derive(Default)]
 struct ControlCadence {
-    idle: u32,
+    idle: Option<(Instant, Settled)>,
     pressure_skips: u32,
 }
 
 impl ControlCadence {
+    fn deadline(&self) -> Instant {
+        self.idle
+            .as_ref()
+            .map_or_else(Instant::now, |(until, _)| *until)
+    }
+
     fn control_due(&mut self, busy: bool, pressured: impl FnOnce() -> bool) -> bool {
-        if busy {
-            self.idle = 0;
-            self.pressure_skips = 0;
-            return true;
-        }
-        // Count pressure on every tick so idle backoff cannot delay the forced pass.
-        if pressured() {
-            if self.pressure_skips < MAX_PRESSURE_SKIPS {
-                self.pressure_skips = self.pressure_skips.saturating_add(1);
-                return false;
-            }
-            self.pressure_skips = 0;
-            return true;
-        }
-        self.pressure_skips = 0;
-        if self.idle >= IDLE_PASSES && self.idle < IDLE_PASSES + 2 {
-            self.idle = self.idle.saturating_add(1);
+        self.idle = None;
+        if !busy && self.pressure_skips < MAX_PRESSURE_SKIPS && pressured() {
+            self.pressure_skips += 1;
             return false;
         }
+        self.pressure_skips = 0;
         true
     }
 
-    /// A completed pass with held or due work restores the normal cadence.
-    fn finish_control(&mut self, keep_active: bool) {
-        self.idle = if keep_active {
-            0
-        } else {
-            self.idle.saturating_add(1).min(IDLE_PASSES)
-        };
+    fn finish_control(&mut self, keep_active: bool, settled: Option<Settled>) {
+        self.idle = settled
+            .filter(|_| !keep_active)
+            .map(|state| (Instant::now() + pg_wakeup::FALLBACK, state));
     }
 
     /// Returns whether the pass should stay active, or skips the control reads for this tick.
@@ -158,21 +194,9 @@ impl ControlCadence {
         if !self.control_due(busy, pressured) {
             return None;
         }
-        let result = async {
-            // Remember held work before advancement can remove it from the queue.
-            let held: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND routing_state='held')",
-            )
-            .bind(provider)
-            .fetch_one(pool)
-            .await?;
-            if held {
-                cleanup::advance_pending(pool, provider).await?;
-            }
-            Ok::<_, sqlx::Error>(held)
-        }
-        .instrument(pg_census::path("owner_cleanup.advance_pending"))
-        .await;
+        let result = cleanup::advance_pending(pool, provider)
+            .instrument(pg_census::path("owner_cleanup.advance_pending"))
+            .await;
         let held = match result {
             Ok(held) => held,
             Err(error) => {
@@ -180,9 +204,6 @@ impl ControlCadence {
                 true
             }
         };
-        if held {
-            self.idle = 0;
-        }
         Some(busy || held)
     }
 }
@@ -191,14 +212,15 @@ pub(super) async fn refresh_writers(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     config: Option<&crate::services::tui_o::shadow::tap::TuiOConfig>,
-) {
-    super::owner_execution::refresh(provider, shared.pg_pool.as_ref())
+) -> Option<Settled> {
+    let settled = super::owner_execution::refresh(provider, shared.pg_pool.as_ref())
         .instrument(pg_census::path("owner_cleanup.execution_refresh"))
         .await;
     super::o_writer_host::resume_gateway(shared, provider, config).await;
     if config.is_some() {
         super::o_writer_host::spawn_execution(shared, provider, config);
     }
+    settled
 }
 
 /// This runtime vouches only for itself: control is this loop, REST is its own prepared client.
@@ -231,30 +253,257 @@ mod tests {
     use crate::services::cluster::intake_router_hook::owner_record::cleanup::tests::Fixture;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover};
 
-    /// idle control reads (`advance_pending` + `due`) drop to every third tick; due work
-    /// or an in-flight cleanup restores the 2 s cadence, and pool pressure yields the tick.
-    #[test]
-    fn i8468_idle_owner_control_reads_back_off_and_resume_on_work() {
+    #[tokio::test(start_paused = true)]
+    async fn i8468_idle_owner_control_reads_back_off_and_resume_on_work() {
         let mut cadence = ControlCadence::default();
-        let mut empty_tick = || {
-            let run = cadence.control_due(false, || false);
-            if run {
-                cadence.finish_control(false);
-            }
-            run
-        };
-        let ran: Vec<bool> = (0..12).map(|_| empty_tick()).collect();
-        assert_eq!(ran.iter().filter(|run| **run).count(), 6, "{ran:?}");
+        cadence.finish_control(false, None);
+        assert!(
+            cadence.idle.is_none(),
+            "missing authority cannot enter idle"
+        );
+        cadence.finish_control(true, Some(Settled::default()));
+        assert!(cadence.idle.is_none(), "scheduled work cannot enter idle");
+        cadence.finish_control(false, Some(Settled::default()));
+        assert_eq!(cadence.deadline(), Instant::now() + Duration::from_secs(60));
         assert!(
             cadence.control_due(true, || false),
             "in-flight cleanup polls at once"
         );
-        assert_eq!(cadence.idle, 0);
+        assert!(cadence.idle.is_none());
         assert!(
             !cadence.control_due(false, || true),
             "pool pressure yields the tick"
         );
     }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn owner_cleanup_idle_wakes_on_authority_change_pg() {
+        use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+        if !cutover::test_override::isolated_binding_case(concat!(
+            module_path!(),
+            "::owner_cleanup_idle_wakes_on_authority_change_pg"
+        )) {
+            return;
+        }
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let channel = 73_369_323;
+        let fx = Fixture::with_native(channel, None).await;
+        let row = fx.row().await;
+        let pending = row.routing_cleanup.pending;
+        sqlx::query("UPDATE intake_outbox SET routing_state='superseded' WHERE id=$1")
+            .bind(pending)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE intake_session_owners SET routing_cleanup_state='ended' WHERE id=$1")
+            .bind(row.id)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "cluster": {"enabled": true, "instance_id": "mac-a", "gateway_preferred_instance_id": "mac-b"},
+            "agents": [{"id": "custody-agent", "name": "owner", "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}}],
+            "tui_o": {"writer": {"channels": [channel]}}
+        })).unwrap();
+        let _selection =
+            cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
+            fx.pool.clone(),
+        ));
+        let provider = ProviderKind::Claude;
+        let view = || {
+            cutover::boot_snapshot()
+                .unwrap()
+                .execution(channel)
+                .unwrap()
+                .permit
+        };
+        let mut hub = pg_wakeup::subscribe(&fx.pool, Topic::OwnerControl);
+        await_within(hub.changed(), WAIT_CAP).await;
+        let (dispatch, count) = pg_census::test_access::statement_census();
+        let _capture = tracing::dispatcher::set_default(&dispatch);
+        let reads = || {
+            [
+                "owner_cleanup.execution_authority",
+                "owner_cleanup.advance_pending",
+                "owner_cleanup.due",
+            ]
+            .map(&count)
+        };
+        let tick = Duration::from_millis(500);
+        spawn_with_tick(&shared, &provider, tick);
+        poll_within(
+            async || {
+                reads()
+                    .iter()
+                    .all(|&n| n != 0)
+                    .then_some(())
+                    .ok_or_else(|| format!("{:?}", reads()))
+            },
+            WAIT_CAP,
+            "first complete control pass",
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(view().unwrap().executor, "mac-a");
+        let before = reads();
+        sqlx::query(
+            "UPDATE intake_outbox SET routing_state=routing_state,updated_at=NOW() WHERE id=$1",
+        )
+        .bind(pending)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        let start = Instant::now();
+        poll_within(
+            async || {
+                assert_eq!(reads(), before, "settled control issued idle SQL");
+                (start.elapsed() >= tick * 5)
+                    .then_some(())
+                    .ok_or_else(|| "idle window".into())
+            },
+            WAIT_CAP,
+            "five ticks of idle control",
+        )
+        .await
+        .unwrap();
+        let mut tx = fx.pool.begin().await.unwrap();
+        sqlx::query("ALTER TABLE intake_session_owners DISABLE TRIGGER adk_owner_control_wakeup")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE intake_session_owners SET owner_instance_id='mac-b' WHERE id=$1")
+            .bind(row.id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE intake_session_owners ENABLE TRIGGER adk_owner_control_wakeup")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let silent = Instant::now();
+        poll_within(
+            async || {
+                assert_eq!(reads(), before);
+                (silent.elapsed() > tick)
+                    .then_some(())
+                    .ok_or_else(|| "muted wake".into())
+            },
+            WAIT_CAP,
+            "no notification before fallback",
+        )
+        .await
+        .unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61).saturating_sub(start.elapsed())).await;
+        tokio::time::resume();
+        let bound = Duration::from_secs(2);
+        poll_within(
+            async || {
+                (view().err().as_deref() == Some("channel execution owner is mac-b"))
+                    .then_some(())
+                    .ok_or_else(|| format!("{:?}", view()))
+            },
+            bound,
+            "fallback observes a missed owner transfer",
+        )
+        .await
+        .unwrap();
+
+        let settle = async || {
+            let mut seen = reads();
+            let mut since = Instant::now();
+            poll_within(
+                async || {
+                    if reads() != seen {
+                        since = Instant::now();
+                        seen = reads();
+                    }
+                    (since.elapsed() > tick + Duration::from_millis(250))
+                        .then_some(())
+                        .ok_or_else(|| format!("{seen:?}"))
+                },
+                WAIT_CAP,
+                "control returns to idle",
+            )
+            .await
+            .unwrap();
+        };
+        settle().await;
+        sqlx::query("UPDATE intake_session_owners SET owner_instance_id='mac-a' WHERE id=$1")
+            .bind(row.id)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        poll_within(
+            async || {
+                (view()?.executor == "mac-a")
+                    .then_some(())
+                    .ok_or_else(|| "owner not restored".into())
+            },
+            bound,
+            "owner change wakes execution",
+        )
+        .await
+        .unwrap();
+
+        settle().await;
+        sqlx::query("UPDATE intake_session_owners SET routing_cleanup_state='pending',routing_cleanup_next=NOW() WHERE id=$1")
+            .bind(row.id).execute(&fx.pool).await.unwrap();
+        poll_within(
+            async || {
+                let state = fx.row().await.routing_cleanup_state;
+                (state == "needs_operator").then_some(()).ok_or(state)
+            },
+            bound,
+            "unbound cleanup wakes without a held delivery",
+        )
+        .await
+        .unwrap();
+
+        settle().await;
+        sqlx::query("UPDATE intake_session_owners SET routing_cleanup_state='retry',routing_cleanup_next=NOW()+INTERVAL '1 second',routing_cleanup_seen=NULL WHERE id=$1")
+            .bind(row.id).execute(&fx.pool).await.unwrap();
+        poll_within(
+            async || {
+                let row = fx.row().await;
+                (row.routing_cleanup_state == "needs_operator"
+                    && row.routing_cleanup_seen.is_some())
+                .then_some(())
+                .ok_or(row.routing_cleanup_state)
+            },
+            Duration::from_secs(4),
+            "scheduled retry survives an empty due set",
+        )
+        .await
+        .unwrap();
+
+        settle().await;
+        sqlx::query("UPDATE intake_outbox SET routing_state='held' WHERE id=$1")
+            .bind(pending)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        poll_within(
+            async || {
+                let state: String =
+                    sqlx::query_scalar("SELECT routing_state FROM intake_outbox WHERE id=$1")
+                        .bind(pending)
+                        .fetch_one(&fx.pool)
+                        .await
+                        .unwrap();
+                (state == "admitted").then_some(()).ok_or(state)
+            },
+            bound,
+            "held delivery wakes promotion",
+        )
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn owner_cleanup_pool_pressure_regression_pg() {
         let fixture = Fixture::with_native(73369322, None).await;
@@ -275,10 +524,8 @@ mod tests {
         };
         assert_eq!(routing_state().await.unwrap(), "held");
 
-        let mut cadence = ControlCadence {
-            idle: 3,
-            ..Default::default()
-        };
+        let mut cadence = ControlCadence::default();
+        cadence.finish_control(false, Some(Settled::default()));
         for _ in 0..MAX_PRESSURE_SKIPS {
             assert_eq!(
                 cadence
@@ -290,14 +537,16 @@ mod tests {
         }
         assert_eq!(
             cadence
-                .advance_control(&fixture.pool, "claude", false, || true)
+                .advance_control(&fixture.pool, "claude", false, || panic!(
+                    "forced pass is not a yield"
+                ))
                 .await,
             Some(true),
             "persistent pressure must allow a control pass within four ticks"
         );
         assert_eq!(routing_state().await.unwrap(), "admitted");
-        assert_eq!(
-            cadence.idle, 0,
+        assert!(
+            cadence.idle.is_none(),
             "processing held work restores the active cadence"
         );
         assert!(
@@ -318,10 +567,16 @@ mod tests {
         let channel = 73369320;
         let binding =
             super::super::super::commands::control::execution_cleanup::tests::native(channel);
-        let fake = crate::services::provider_teardown::test_support::FakeTmux::install(
-            binding["owner"].as_str().unwrap(),
-        );
-        fake.fail_kills();
+        let owner = binding["owner"].as_str().unwrap().to_owned();
+        let (locked, held) = std::sync::mpsc::sync_channel(1);
+        let (allow, release) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            crate::services::session_host::with_tmux_source_authority(&owner, |_| {
+                locked.send(()).unwrap();
+                let _ = release.recv_timeout(crate::test_support::wait::WAIT_CAP);
+            })
+        });
+        crate::test_support::wait::recv_within(&held, crate::test_support::wait::WAIT_CAP);
         let fx = Fixture::with_native(channel, Some(binding)).await;
         let config:crate::config::Config=serde_json::from_value(serde_json::json!({"server":{},"cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-b"},"agents":[{"id":"custody-agent","name":"owner","channels":{"claude":{"id":channel.to_string(),"runtime":"tui"}}}],"tui_o":{"writer":{"channels":[channel]}}})).unwrap();
         let _selection =
@@ -362,11 +617,8 @@ mod tests {
         .await
         .expect("the first physical normal end must fail without claiming success");
         assert_ne!(failed.routing_cleanup_state, "ended");
-        let owner = failed.routing_cleanup.native.as_ref().unwrap()["owner"]
-            .as_str()
-            .unwrap();
-        let recovered = crate::services::provider_teardown::test_support::FakeTmux::install(owner);
-        recovered.become_missing_after_kill();
+        allow.send(()).unwrap();
+        crate::test_support::wait::join_within(holder, crate::test_support::wait::WAIT_CAP);
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if fx.row().await.routing_cleanup_state == "ended" {
@@ -383,12 +635,6 @@ mod tests {
             failed.routing_cleanup.operation
         );
         assert!(ended.routing_cleanup_attempts > failed.routing_cleanup_attempts);
-        assert!(
-            recovered
-                .take_calls()
-                .iter()
-                .any(|call| call.starts_with("kill-session"))
-        );
         tokio::time::timeout(Duration::from_secs(10),async{
             loop{
                 let target:Option<String>=sqlx::query_scalar("SELECT target_instance_id FROM intake_outbox WHERE channel_id=$1 AND routing_state='admitted' AND status='pending'").bind(channel.to_string()).fetch_optional(&fx.pool).await.unwrap();
@@ -417,16 +663,13 @@ mod tests {
         crate::db::intake_outbox::mark_spawned(&fx.pool, row.id, "periodic-fixture")
             .await
             .unwrap();
-        let binding = serde_json::json!({"native":"fresh-on-peer"});
-        let permit=crate::services::cluster::intake_router_hook::owner_record::input_start::prepare(&fx.pool,crate::services::cluster::intake_router_hook::owner_record::input_start::StartRequest{delivery_id:row.id,executor:"mac-b",claim_owner:"periodic-fixture",incarnation:"periodic-runtime",frame:"new source",native_binding:&binding}).await.unwrap();
-        let count = std::sync::atomic::AtomicUsize::new(0);
-        permit
-            .submit("new source", &binding, |_| async {
-                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            })
-            .await
-            .unwrap();
-        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        crate::services::cluster::intake_router_hook::owner_record::output::tests::start_delivery(
+            &fx.pool,
+            row.id,
+            ("mac-b", "periodic-fixture", "periodic-runtime"),
+            &serde_json::json!({"native":"fresh-on-peer"}),
+        )
+        .await;
     }
     #[tokio::test]
     async fn owner_cleanup_healthy_peer_advances_without_old_end_ack_pg() {

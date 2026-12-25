@@ -16,10 +16,16 @@ use super::model::{
 };
 use super::traits::InteractiveSessionHost;
 
+pub use super::idle_cleanup::{
+    CleanupHostRefusal, HostedIdleGuard, HostedIdlePolicy, HostedIdlePort,
+    confirm_idle_cleanup_key_pg, eligible_hosted_pg, idle_cleanup_support,
+};
+
 pub struct HerdrHost<T: HerdrTransport> {
     endpoint: HerdrEndpoint,
     transport: T,
     next_id: AtomicU64,
+    pinned_key_target: Option<super::HerdrTarget>,
 }
 
 /// Herdr writes the typed Enter key as a carriage return.
@@ -28,14 +34,8 @@ pub(super) fn typed_key_name(key: super::HostKey) -> &'static str {
     match key {
         HostKey::Enter => "enter",
         HostKey::Escape => "esc",
-        HostKey::CtrlU => "ctrl+u",
-        HostKey::CtrlE => "ctrl+e",
         HostKey::CtrlS => "ctrl+s",
-        HostKey::Left => "left",
-        HostKey::Right => "right",
-        HostKey::Up => "up",
-        HostKey::Down => "down",
-        HostKey::Backspace => "backspace",
+        HostKey::CtrlU => "ctrl+u",
     }
 }
 
@@ -65,6 +65,19 @@ impl<T: HerdrTransport> HerdrHost<T> {
             endpoint,
             transport,
             next_id: AtomicU64::new(1),
+            pinned_key_target: None,
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn with_pinned_keys(
+        endpoint: HerdrEndpoint,
+        transport: T,
+        target: super::HerdrTarget,
+    ) -> Self {
+        Self {
+            pinned_key_target: Some(target),
+            ..Self::new(endpoint, transport)
         }
     }
 
@@ -127,9 +140,9 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
 
     fn capabilities(&self) -> HostCapabilities {
         HostCapabilities {
-            idle_cleanup: false,
+            idle_cleanup: cfg!(unix),
             send_text: false,
-            send_keys: false,
+            send_keys: self.pinned_key_target.is_some(),
             interrupt: false,
             capture_screen: true,
             current_working_dir: true,
@@ -149,7 +162,17 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
         gated()
     }
 
-    fn send_keys(&self, _: HostSessionRef<'_>, _: &[&str]) -> Result<HostMutation, HostError> {
+    fn send_keys(
+        &self,
+        session: HostSessionRef<'_>,
+        keys: &[&str],
+    ) -> Result<HostMutation, HostError> {
+        if let Some(target) = &self.pinned_key_target {
+            if session == HostSessionRef::herdr_pane(target.pane_id()) && keys == ["Escape"] {
+                return target.interrupt();
+            }
+            target.discard_pin();
+        }
         gated()
     }
 
@@ -178,9 +201,10 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
         let request = |pane_id| HerdrRequest::PaneProcessInfo { pane_id };
         self.exchange(session, request, contract::execution_pid_result)
     }
-    #[cfg(unix)]
-    fn verify_stale_turn_execution(&self, target: &super::HerdrTarget) -> bool {
-        target.execution_alive()
+
+    fn window_title(&self, session: HostSessionRef<'_>) -> Result<Option<String>, HostError> {
+        let request = |pane_id| HerdrRequest::PaneGet { pane_id };
+        self.exchange(session, request, contract::window_title_result)
     }
 }
 
@@ -254,7 +278,7 @@ fn idle_workspace_panes<'a>(
     workspace: &super::herdr::model::HerdrWorkspace,
     request: &super::IdleWorkspaceSweep<'_>,
 ) -> Option<Vec<&'a super::herdr::model::HerdrPane>> {
-    use crate::services::herdr_launch::unplaced::candidate_label;
+    use crate::services::herdr_launch::unplaced::{candidate_label, other_launch_marker};
     use crate::services::herdr_launch::workspace_marker;
 
     let bare = workspace.label == request.logical_key;
@@ -263,6 +287,10 @@ fn idle_workspace_panes<'a>(
         .filter(|_| bare)
         .map(|token| workspace_marker(&workspace.label, token));
     if !candidate_label(request.logical_key, &workspace.label)
+        || snapshot.checked_tabs().ok()?.iter().any(|tab| {
+            tab.workspace_id == workspace.workspace_id
+                && other_launch_marker(request.logical_key, &tab.label)
+        })
         || request.current.iter().any(|(id, label)| {
             label == &workspace.label
                 || marked_label.as_ref() == Some(label)
@@ -278,13 +306,9 @@ fn idle_workspace_panes<'a>(
         .collect();
     (!panes.is_empty()
         && panes.len() == workspace.pane_count as usize
-        && panes.iter().all(|pane| {
-            !request.current.iter().any(|(id, _)| id == &pane.pane_id)
-                && matches!(
-                    pane.agent_status.as_deref(),
-                    Some("idle" | "done" | "unknown")
-                )
-        }))
+        && panes
+            .iter()
+            .all(|pane| !request.current.iter().any(|(id, _)| id == &pane.pane_id)))
     .then_some(panes)
 }
 

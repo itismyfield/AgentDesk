@@ -34,8 +34,6 @@ pub fn keep_stoppable(handles: Vec<ManagedWriterHandle>) -> Vec<JoinHandle<()>> 
     detached
 }
 
-/// What thread_gc pins before its row delete: the child's lifecycle ticket and the writer
-/// generation hosting it. It grants nothing over a successor, the parent or a sibling.
 #[derive(Debug)]
 pub struct RetirementRequest {
     ticket: RetirementTicket,
@@ -87,8 +85,6 @@ impl Drop for Transition<'_> {
     }
 }
 
-/// After the row's exact delete: fresh zero debt, the pinned writer stopped and joined, no
-/// successor row, then the durable mark. Any doubt keeps the store active and is the `Err`.
 async fn retire_child(
     request: RetirementRequest,
     successor: impl Future<Output = Result<bool, String>> + Send,
@@ -109,23 +105,7 @@ async fn retire_child(
         return Err("another writer generation hosts the child".into());
     }
     // An absent actor or a stale poll is no proof that nothing is owed.
-    let owed = readiness
-        .undelivered_after(channel, OWED_READ_LIMIT)
-        .await
-        .ok_or("no fresh read of what the child writer owes")?;
-    let debt = [
-        owed.owed,
-        owed.notice_owed,
-        owed.prepared,
-        owed.unsealed,
-        owed.uncaptured,
-        owed.binding_pending,
-        owed.verified_work,
-        owed.posting,
-    ];
-    if debt.iter().any(|count| *count != 0) {
-        return Err(format!("the child writer still owes output: {debt:?}"));
-    }
+    no_debt(channel, None).await?;
     let kept = {
         let mut kept = locked(&KEPT);
         match kept.get(&channel) {
@@ -138,11 +118,57 @@ async fn retire_child(
         .await
         .map_err(|_| "the child writer did not settle in time".to_owned())??;
     if successor.await? {
-        return Err("a successor session row exists for the thread".into());
+        return Err("the surviving session rows no longer authorize thread retirement".into());
     }
     transition.committed = true;
     match snapshot.commit_child_retirement(&ticket)? {
         true => Ok(stopped),
         false => Err("an input superseded the retirement".into()),
+    }
+}
+
+pub async fn no_debt(
+    channel: u64,
+    exited: Option<&crate::domain::human_input::native_source::Source>,
+) -> Result<(), String> {
+    let owed = process_readiness()
+        .undelivered_after(channel, OWED_READ_LIMIT)
+        .await
+        .ok_or("no fresh read of what the child writer owes")?;
+    let incomplete = owed
+        .torn_tails
+        .iter()
+        .filter(|tail| {
+            exited.is_some_and(|source| {
+                tail.path == source.transcript
+                    && [tail.dev, tail.ino] == source.file
+                    && tail.session_id == source.session_id
+            })
+        })
+        .count();
+    let debt = [
+        owed.owed,
+        owed.notice_owed,
+        owed.prepared,
+        owed.unsealed,
+        owed.uncaptured - incomplete,
+        owed.binding_pending,
+        owed.posting,
+    ];
+    if debt.iter().any(|count| *count != 0) {
+        return Err(format!("the child writer still owes output: {debt:?}"));
+    }
+    Ok(())
+}
+
+pub async fn drained(channel: u64, limit: Duration) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        match no_debt(channel, None).await {
+            Err(_) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            settled => return settled,
+        }
     }
 }

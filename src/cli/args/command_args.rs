@@ -3,10 +3,7 @@
 
 use clap::Args;
 
-use super::{
-    AgentHandoffChannelKindArg, DoctorProfileArg, FastModeStateArg, FeatureStateArg, InputModeArg,
-    QueryAction, ReportProvider,
-};
+use super::{AgentHandoffChannelKindArg, DoctorProfileArg, ReportProvider};
 
 #[derive(Args)]
 pub(crate) struct DcserverArgs {
@@ -53,19 +50,6 @@ pub(crate) struct DiscordSendmessageArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct DiscordSenddmArgs {
-    /// Discord user ID
-    #[arg(long)]
-    pub(crate) user: u64,
-    /// Message text
-    #[arg(long)]
-    pub(crate) message: String,
-    /// Authentication key hash (optional; without it, configured bot tokens are tried sequentially until one succeeds)
-    #[arg(long)]
-    pub(crate) key: Option<String>,
-}
-
-#[derive(Args)]
 pub(crate) struct SendArgs {
     #[arg(
         long,
@@ -81,6 +65,8 @@ pub(crate) struct SendArgs {
     /// Message body
     #[arg(long)]
     pub(crate) content: String,
+    #[arg(long, help = "Operation ID to reuse only when retrying the same send")]
+    pub(crate) delivery_id: Option<String>,
 }
 
 #[derive(Args)]
@@ -104,11 +90,17 @@ pub(crate) struct SendToAgentArgs {
     #[arg(long = "expect-reply", action = clap::ArgAction::Set, required = true)]
     pub(crate) expect_reply: bool,
     /// #3556 — reserve a headless turn on the target mailbox instead of
-    /// posting an announce message. Authoritative wake-up: exits non-zero
+    /// posting a command-bot message. Authoritative wake-up: exits non-zero
     /// on 409 (mailbox busy). Mutually exclusive with the default
-    /// announce-post behavior.
+    /// message-post behavior.
     #[arg(long = "start-turn")]
     pub(crate) start_turn: bool,
+    #[arg(
+        long,
+        conflicts_with = "start_turn",
+        help = "Operation ID to reuse only when retrying the same command-bot message (not with --start-turn)"
+    )]
+    pub(crate) delivery_id: Option<String>,
 }
 
 #[derive(Args)]
@@ -121,90 +113,16 @@ pub(crate) struct DocsArgs {
 }
 
 #[derive(Args)]
+pub(crate) struct GuideArgs {
+    #[arg(help = "Guide topic (omit to list topics)")]
+    pub(crate) topic: Option<String>,
+}
+
+#[derive(Args)]
 pub(crate) struct ForceKillArgs {
     /// Session key
     #[arg(long = "session-key")]
     pub(crate) session_key: String,
-    /// Requeue card after force-kill
-    #[arg(long)]
-    pub(crate) retry: bool,
-}
-
-#[derive(Args)]
-pub(crate) struct CherryMergeArgs {
-    /// Source branch to merge into main
-    pub(crate) branch: String,
-    /// Close the linked GitHub issue when it can be inferred uniquely
-    #[arg(long)]
-    pub(crate) close_issue: bool,
-}
-
-#[derive(Args)]
-pub(crate) struct TmuxWrapperArgs {
-    /// Path to the output capture file
-    #[arg(long)]
-    pub(crate) output_file: String,
-    /// Path to the input FIFO
-    #[arg(long)]
-    pub(crate) input_fifo: String,
-    /// Path to the prompt file
-    #[arg(long)]
-    pub(crate) prompt_file: String,
-    /// Working directory (defaults to ".")
-    #[arg(long, default_value = ".")]
-    pub(crate) cwd: String,
-    /// Input mode: fifo on Unix or pipe on all platforms
-    #[arg(long, value_enum, default_value_t = InputModeArg::default())]
-    pub(crate) input_mode: InputModeArg,
-    /// Claude command and arguments (after --)
-    #[arg(last = true)]
-    pub(crate) claude_cmd: Vec<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct CodexTmuxWrapperArgs {
-    /// Path to the output capture file
-    #[arg(long)]
-    pub(crate) output_file: String,
-    /// Path to the input FIFO
-    #[arg(long)]
-    pub(crate) input_fifo: String,
-    /// Path to the prompt file
-    #[arg(long)]
-    pub(crate) prompt_file: String,
-    /// Path to codex binary
-    #[arg(long)]
-    pub(crate) codex_bin: String,
-    /// Optional codex model override
-    #[arg(long)]
-    pub(crate) codex_model: Option<String>,
-    /// Optional reasoning effort (low, normal, high, xhigh)
-    #[arg(long)]
-    pub(crate) reasoning_effort: Option<String>,
-    /// Optional developer instructions passed through Codex config
-    #[arg(long)]
-    pub(crate) developer_instructions: Option<String>,
-    /// Optional resume session id for the first turn
-    #[arg(long)]
-    pub(crate) resume_session_id: Option<String>,
-    /// Override Codex native fast mode for every turn in this wrapper session
-    #[arg(long, value_enum)]
-    pub(crate) fast_mode_state: Option<FastModeStateArg>,
-    /// Override Codex goals feature flag for every turn in this wrapper session
-    #[arg(long, value_enum)]
-    pub(crate) goals_state: Option<FeatureStateArg>,
-    /// Working directory (defaults to ".")
-    #[arg(long, default_value = ".")]
-    pub(crate) cwd: String,
-    /// Additional directory writable alongside the primary workspace
-    #[arg(long = "add-dir")]
-    pub(crate) add_dirs: Vec<String>,
-    /// Input mode: fifo on Unix or pipe on all platforms
-    #[arg(long, value_enum, default_value_t = InputModeArg::default())]
-    pub(crate) input_mode: InputModeArg,
-    /// Auto-compact token limit (absolute token count)
-    #[arg(long)]
-    pub(crate) compact_token_limit: Option<u64>,
 }
 
 #[derive(Args)]
@@ -240,42 +158,6 @@ pub(crate) struct CodexHookRelayArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct IsmcptoolArgs {
-    /// Tool names to check
-    #[arg(required = true)]
-    pub(crate) tools: Vec<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct AddmcptoolArgs {
-    /// Tool names to add
-    #[arg(required = true)]
-    pub(crate) tools: Vec<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct AdvanceArgs {
-    /// GitHub issue number
-    pub(crate) issue_number: String,
-}
-
-#[derive(Args)]
-pub(crate) struct QueryArgs {
-    #[command(subcommand)]
-    pub(crate) action: Option<QueryAction>,
-    /// Filter result rows. Repeatable. Format: `key:value`
-    /// (e.g. `--filter status:pending`, `--filter dispatch_type:review`).
-    #[arg(long = "filter", global = true)]
-    pub(crate) filters: Vec<String>,
-    /// Restrict to a specific agent_id when applicable.
-    #[arg(long, global = true)]
-    pub(crate) agent: Option<String>,
-    /// Maximum rows to render per section (0 = unlimited).
-    #[arg(long, global = true, default_value_t = 0)]
-    pub(crate) limit: usize,
-}
-
-#[derive(Args)]
 pub(crate) struct DiagArgs {
     /// Agent ID or Discord channel ID
     pub(crate) identifier: String,
@@ -283,6 +165,8 @@ pub(crate) struct DiagArgs {
 
 #[derive(Args)]
 pub(crate) struct ApiArgs {
+    #[arg(long, value_name = "ID", help = "Send this agent ID in X-Agent-Id")]
+    pub(crate) agent: Option<String>,
     /// HTTP method (GET, POST, PATCH, PUT, DELETE)
     pub(crate) method: String,
     /// API path (e.g. /api/health)
@@ -299,9 +183,6 @@ pub(crate) struct DoctorArgs {
     /// Allow doctor --fix to restart the dcserver service
     #[arg(long)]
     pub(crate) allow_restart: bool,
-    /// Allow doctor --fix to run SQLite schema repair and remove stale SQLite cache files
-    #[arg(long)]
-    pub(crate) repair_sqlite_cache: bool,
     /// Allow sending configured auth tokens to a non-loopback AGENTDESK_API_URL
     #[arg(long)]
     pub(crate) allow_remote: bool,
@@ -311,21 +192,24 @@ pub(crate) struct DoctorArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct ActivityArgs {
-    /// Window start. Accepts RFC3339 (`2026-05-19T23:10:00+09:00`),
-    /// duration suffix (`24h`, `90m`, `7d`), or `since:<sha>` to anchor
-    /// on a commit (commit time becomes the start).
+#[group(required = true, multiple = false)]
+pub(crate) struct CardSource {
     #[arg(long)]
-    pub(crate) since: String,
-    /// Optional window end (RFC3339). Defaults to `now` when omitted.
+    pub(crate) file: Option<std::path::PathBuf>,
     #[arg(long)]
-    pub(crate) until: Option<String>,
-    /// Repository in owner/repo form. Defaults to the current
-    /// repo's `origin` remote when omitted.
+    pub(crate) stdin: bool,
+    #[arg(
+        value_name = "CARD",
+        requires = "json",
+        help = "Inline card supplied with --json <CARD>"
+    )]
+    pub(crate) inline: Option<String>,
+}
+
+#[derive(Args)]
+pub(crate) struct DiscordSendcardArgs {
     #[arg(long)]
-    pub(crate) repo: Option<String>,
-    /// Skip the AgentDesk-side deploy / incident lookup (useful when
-    /// the local API is offline). Pure git + gh report.
-    #[arg(long = "no-agentdesk")]
-    pub(crate) no_agentdesk: bool,
+    pub(crate) channel: u64,
+    #[command(flatten)]
+    pub(crate) source: CardSource,
 }

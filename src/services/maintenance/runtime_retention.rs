@@ -1,4 +1,3 @@
-use serde::de::DeserializeOwned;
 use std::time::{Duration, SystemTime};
 use std::{fs, io, path::Path};
 
@@ -24,7 +23,6 @@ pub fn regular_file_expired(path: &Path, cutoff: SystemTime) -> bool {
     regular_file_modified(path).is_some_and(|timestamp| expired(timestamp, cutoff))
 }
 
-/// Atomically move a locked record out of its active scan directory.
 pub fn archive(path: &Path, age: Duration, reason: &str) -> io::Result<()> {
     let active = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let scope = active.file_name().ok_or(io::ErrorKind::InvalidInput)?;
@@ -43,7 +41,6 @@ pub fn archive(path: &Path, age: Duration, reason: &str) -> io::Result<()> {
     let slot = scoped.join(uuid::Uuid::new_v4().to_string());
     fs::create_dir(&slot)?;
     let destination = slot.join(name);
-    // A failed rename leaves only an empty slot under archive/, which no sweep scans.
     fs::rename(path, &destination)?;
     tracing::info!(
         path = %path.display(),
@@ -53,25 +50,4 @@ pub fn archive(path: &Path, age: Duration, reason: &str) -> io::Result<()> {
         "expired runtime record archived"
     );
     Ok(())
-}
-
-pub fn checked_owner_file<T: DeserializeOwned>(
-    path: &Path,
-    matches_owner: impl FnOnce(&T) -> bool,
-) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => {}
-        Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    }
-    let record = serde_json::from_slice(&fs::read(path)?)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    if !matches_owner(&record) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "owner record identity does not match its path",
-        ));
-    }
-    Ok(true)
 }

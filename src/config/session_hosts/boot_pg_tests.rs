@@ -1,5 +1,5 @@
 use crate::config::session_hosts::approval_store::{ApprovalStore, FileApprovalStore, Loaded};
-use crate::config::session_hosts::migration::{self, NoHoldStore, PgRows, RowSource};
+use crate::config::session_hosts::migration::{self, PgRows, RowSource};
 use crate::config::session_hosts::{self, BootSessionHosts};
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
@@ -13,7 +13,7 @@ fn config(root: &std::path::Path, socket: &str) -> crate::config::Config {
         "agents": [{"id": "fixture", "name": "fixture", "channels": {
             "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "42", "runtime": "tui"}
         }}], "session_hosts": {"herdr": {
-            "endpoints": {"herdr.default": {"execution_node": "test-node", "socket_path": root.join(socket),
+            "endpoints": {"herdr.default": {"execution_node": "test-node", "mode": "user_default", "socket_path": root.join(socket),
                 "herdr_home": root.join("herdr"), "herdr_session": "agentdesk"}},
             "channels": {"41": "herdr.default", "42": "herdr.default"}
         }}
@@ -49,12 +49,9 @@ async fn seed(
 }
 
 async fn herdr_health(config: &crate::config::Config, pool: &sqlx::PgPool) -> serde_json::Value {
-    let mut engine_config = crate::config::Config::default();
-    engine_config.policies.hot_reload = false;
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = crate::app_state::AppState {
         pg_pool: Some(pool.clone()),
-        engine: crate::ke_engine_test_host::policy_engine(&engine_config).unwrap(),
         config: std::sync::Arc::new(config.clone()),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
@@ -91,6 +88,7 @@ async fn migration_run(pool: &sqlx::PgPool) -> String {
 // Exercise the server-owned boot boundaries in isolated children; neither installs global state in the parent.
 #[test]
 fn boot_entries_select_approved_hosts_pg() {
+    const MCP_URL: &str = "http://127.0.0.1:0/mcp";
     const CELL: &str = "ADK_TEST_HOSTS_BOOT_CELL";
     const MIGRATION_RUN: &str = "boot-migration-run=";
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -113,6 +111,16 @@ fn boot_entries_select_approved_hosts_pg() {
                     "unreadable",
                     "no-pool",
                 ] {
+                    use std::os::unix::fs::PermissionsExt;
+                    let home = tempfile::tempdir().unwrap();
+                    let codex = home.path().join("codex");
+                    std::fs::write(
+                        &codex,
+                        "#!/bin/sh\necho \"$*\" > \"$HOME/codex.args\"\nexit 1\n",
+                    )
+                    .unwrap();
+                    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700))
+                        .unwrap();
                     let output = template
                         .with_clone_for_child(|database| {
                             std::process::Command::new(std::env::current_exe().unwrap())
@@ -121,6 +129,10 @@ fn boot_entries_select_approved_hosts_pg() {
                                     "bootstrap::tests::boot_entries_select_approved_hosts_pg",
                                     "--nocapture",
                                 ])
+                                .env("HOME", home.path())
+                                .env("CODEX_HOME", home.path().join(".codex"))
+                                .env("AGENTDESK_CODEX_PATH", &codex)
+                                .env("NO_PROXY", "127.0.0.1")
                                 .env(CELL, format!("{entry}:{scenario}:{database}"))
                                 .output()
                                 .unwrap()
@@ -133,6 +145,17 @@ fn boot_entries_select_approved_hosts_pg() {
                         String::from_utf8_lossy(&output.stderr)
                     );
                     assert!(stdout.contains("1 passed; 0 failed"));
+                    if entry != "cli" && scenario == "first" {
+                        let args = std::fs::read_to_string(home.path().join("codex.args"))
+                            .expect("boot must attempt Codex MCP publication");
+                        assert_eq!(args.trim(), format!("mcp add memento --url {MCP_URL}"));
+                        let published: serde_json::Value = serde_json::from_slice(
+                            &std::fs::read(home.path().join(".gemini/config/mcp_config.json"))
+                                .expect("Antigravity publication must survive Codex failure"),
+                        )
+                        .unwrap();
+                        assert_eq!(published["mcpServers"]["memento"]["serverUrl"], MCP_URL);
+                    }
                     let run = stdout
                         .lines()
                         .find_map(|line| line.strip_prefix(MIGRATION_RUN))
@@ -176,7 +199,9 @@ fn boot_entries_select_approved_hosts_pg() {
             if scenario == "first" {
                 herdr.channels.clear();
                 herdr.default_endpoint = Some("herdr.default".into());
-                old_config.session_hosts.tmux_channels.push("42".into());
+                let claude = old_config.agents[0].channels.get("claude").unwrap().clone();
+                old_config.agents[0].channels =
+                    crate::config::AgentChannels::new().with("claude", claude);
             } else {
                 for (raw, padded) in [("41", " 41"), ("42", "42 ")] {
                     let endpoint = herdr.channels.remove(raw).unwrap();
@@ -213,7 +238,9 @@ fn boot_entries_select_approved_hosts_pg() {
             let herdr = &mut candidate.session_hosts.herdr;
             herdr.channels.clear();
             herdr.default_endpoint = Some("herdr.default".into());
-            candidate.session_hosts.tmux_channels.push("42".into());
+            let claude = candidate.agents[0].channels.get("claude").unwrap().clone();
+            candidate.agents[0].channels =
+                crate::config::AgentChannels::new().with("claude", claude);
         }
         if scenario == "removed-agent" {
             candidate.agents.clear();
@@ -222,6 +249,15 @@ fn boot_entries_select_approved_hosts_pg() {
         if scenario == "unreadable" {
             std::fs::create_dir_all(store.0.as_ref().unwrap()).unwrap();
             std::fs::write(store.0.as_ref().unwrap().join("current.json"), "{").unwrap();
+        }
+        if entry != "cli" && scenario == "first" {
+            candidate.mcp_servers.insert(
+                "memento".into(),
+                crate::config::McpServerConfig {
+                    url: MCP_URL.into(),
+                    auth: None,
+                },
+            );
         }
         let passed_pool = (scenario != "no-pool").then_some(&pool);
         if entry == "cli" {
@@ -259,7 +295,7 @@ fn boot_entries_select_approved_hosts_pg() {
                 Some("no-such-session"),
             )
             .await;
-            if matches!(result, TurnHost::Tmux) {
+            if matches!(result, TurnHost::NonTerminal) {
                 tmux += 1;
             }
             assert!(
@@ -309,7 +345,7 @@ fn boot_entries_select_approved_hosts_pg() {
                 Relation, force_relation_for_test,
             };
             use crate::services::turn_host::{TurnHost, for_observation};
-            let vacant = Some("no-such-session");
+            let vacant = Some("mac-mini:boot-vacant");
             assert_eq!(health["configured_channels"], serde_json::json!(["41"]));
             assert!(matches!(
                 for_observation(Some(&pool), &Claude, 41, vacant).await,
@@ -317,12 +353,12 @@ fn boot_entries_select_approved_hosts_pg() {
             ));
             assert!(matches!(
                 for_observation(Some(&pool), &Codex, 42, vacant).await,
-                TurnHost::Tmux
+                TurnHost::Refused(crate::services::turn_host::HerdrRefusal::HostUnconfigured)
             ));
             let _thread = force_relation_for_test(43, Relation::Child { parent: 41 });
             assert!(matches!(
                 for_observation(Some(&pool), &Claude, 43, vacant).await,
-                TurnHost::Tmux
+                TurnHost::Herdr(_)
             ));
             if entry != "cli" {
                 let Loaded::Known(approved, None) = store.load() else {
@@ -387,7 +423,6 @@ fn boot_entries_select_approved_hosts_pg() {
                     BootSessionHosts::from_config(&candidate).unwrap(),
                     &store,
                     &PgRows(Some(&pool)),
-                    &NoHoldStore,
                     true,
                 )
                 .await

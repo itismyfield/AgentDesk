@@ -1,6 +1,7 @@
 //! Verifies and publishes Codex hook sources under the existing pane authority.
 
 use super::*;
+use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_authority};
 
 #[cfg(all(test, unix))]
 #[path = "codex_hook/herdr_resume_tests.rs"]
@@ -8,40 +9,26 @@ mod herdr_resume_tests;
 
 /// Launch paths let the execution's context name the cause of a new source.
 pub fn register_launched_tmux_runtime_binding(tmux_session_name: &str, binding: TuiRuntimeBinding) {
-    crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
+    with_tmux_source_authority(tmux_session_name, |authority| {
         register_launched_tmux_runtime_binding_under_source_authority(authority, binding)
     });
 }
 
 pub fn register_launched_tmux_runtime_binding_under_source_authority(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     binding: TuiRuntimeBinding,
 ) -> bool {
-    let published =
-        publish_runtime_binding(authority, binding, None, CauseSource::Launch, Record::Stat)
-            .is_some_and(Persisted::published);
-    #[cfg(unix)]
-    if published {
-        crate::services::codex_tui::execution_end::producer::binding_published_under(authority);
-    }
-    published
+    publish_runtime_binding(authority, binding, None, CauseSource::Launch, Record::Stat)
+        .is_some_and(Persisted::published)
 }
 
 /// A Herdr Codex pane before its first prompt: the hook that records its source finds a Codex pane
 /// on the channel, while the empty path gives no reader or relay and logs no binding event.
 pub fn register_codex_herdr_placeholder(logical: &str, channel_id: u64) {
     super::register_tmux_channel(logical, channel_id);
-    crate::services::tmux_common::with_tmux_source_authority(logical, |authority| {
+    with_tmux_source_authority(logical, |authority| {
         with_runtime_binding_state_under_source_authority(authority, |state| {
-            let placeholder = TuiRuntimeBinding {
-                runtime_kind: RuntimeHandoffKind::CodexTui,
-                output_path: String::new(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: None,
-                last_offset: 0,
-                relay_last_offset: None,
-            };
+            let placeholder = TuiRuntimeBinding::codex("", None, 0, (None, None));
             let recorded_at = Instant::now();
             let entry = TimedValue {
                 value: placeholder,
@@ -105,7 +92,7 @@ pub fn observe_codex_shadow(
     });
     let mut generic_precedent_seqs = Vec::new();
     let result = context.zip(payload_session).and_then(|(captured, id)| {
-        crate::services::tmux_common::with_tmux_source_authority(&captured.tmux_session, |_| {
+        with_tmux_source_authority(&captured.tmux_session, |_| {
             #[cfg(test)]
             SHADOW_IO_CALLS.with(|calls| calls.set(calls.get() + 1));
             let prepared = match execution_context("codex", &captured.execution_nonce) {
@@ -310,7 +297,7 @@ pub fn observe_codex_hook(
             payload_session,
         );
     }
-    crate::services::tmux_common::with_tmux_source_authority(&context.tmux_session, |authority| {
+    with_tmux_source_authority(&context.tmux_session, |authority| {
         observe_codex_hook_under_source_authority(authority, payload_session, hook, context)
     })
 }
@@ -324,7 +311,7 @@ pub fn observe_codex_herdr_hook(
     let CapturedContext::Captured(context) = &envelope?.context else {
         return None;
     };
-    crate::services::tmux_common::with_tmux_source_authority(&context.tmux_session, |authority| {
+    with_tmux_source_authority(&context.tmux_session, |authority| {
         if !herdr_execution_is(&context.tmux_session, &context.execution_nonce) {
             return None;
         }
@@ -338,7 +325,7 @@ pub fn observe_codex_herdr_hook(
 }
 
 fn observe_codex_hook_under_source_authority(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     payload_session: &str,
     hook: &HookSignal,
     context: &BindingContext,
@@ -561,7 +548,7 @@ fn observe_codex_hook_under_source_authority(
 
 /// The hook-recorded source of this execution when `binding` names one it already retired.
 fn retiring_source(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     channel_id: u64,
     binding: &TuiRuntimeBinding,
 ) -> std::io::Result<Option<binding_events::SourceId>> {
@@ -580,57 +567,9 @@ fn retiring_source(
     )
 }
 
-/// A finished tail must not republish a source that a later hook already replaced,
-/// nor, with hooks on, one whose hook history cannot be read.
-pub fn codex_tail_source_retired(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
-    binding: &TuiRuntimeBinding,
-) -> bool {
-    let channel = with_runtime_binding_state_under_source_authority(authority, |state| {
-        state
-            .channel_by_tmux
-            .get(authority.session())
-            .map(|c| c.value)
-    });
-    let Some(channel) = channel else {
-        return false;
-    };
-    match retiring_source(authority, channel, binding) {
-        Ok(retired) => retired.is_some(),
-        // With hooks off no hook can have moved the pane, so the tail installs as before.
-        Err(error) if !crate::services::codex::codex_direct_tui_hook_overrides_enabled() => {
-            tracing::warn!(%error, tmux_session = authority.session(), "Codex binding history unreadable");
-            false
-        }
-        Err(error) => {
-            tracing::error!(
-                %error,
-                tmux_session = authority.session(),
-                "Codex binding history unreadable; the tail source is held"
-            );
-            true
-        }
-    }
-}
-
-/// Runs `publish` unless a hook replaced `binding`'s source; the check and `publish` share one authority.
-pub fn publish_unless_codex_tail_retired(
-    binding: &TuiRuntimeBinding,
-    tmux_session_name: &str,
-    publish: impl FnOnce(),
-) -> bool {
-    crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
-        let publishes = !codex_tail_source_retired(authority, binding);
-        if publishes {
-            publish();
-        }
-        publishes
-    })
-}
-
 /// Restore completes a hook source whose event is durable but whose marker was never written.
 pub(super) fn restored_source(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     provider: &str,
     channel_id: u64,
     binding: TuiRuntimeBinding,

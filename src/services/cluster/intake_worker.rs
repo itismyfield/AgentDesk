@@ -1,68 +1,40 @@
-//! Worker-side intake polling loop. Phase 3 of intake-node-routing
-//! (docs/design/intake-node-routing.md).
-//!
-//! Polls `intake_outbox` for rows where `target_instance_id == self`,
-//! atomically claims them, transitions through the 5-state machine
-//! (`pending → claimed → accepted → spawned → done | failed_pre_accept |
-//! failed_post_accept`), and runs the Discord turn through the router's
-//! `execute_intake_turn_core`, handed in as `IntakeTurnPort`.
-//!
-//! Runtime bootstrap starts the loop in observe/enforce mode when PostgreSQL is available.
-//!
-//! Critical invariants enforced here:
-//!   - Workers MUST abort before spawning when `mark_accepted` returns `Ok(false)`:
-//!     the claim, replay authority, or stamped owner generation no longer admits it.
-//!   - Once a row reaches `accepted`, auto-retry is forbidden
-//!     (round-2 P0 #2). Post-accept failures call `mark_failed_post_accept`
-//!     and the operator alert path takes over.
-
 use super::intake_turn::{IntakeExecution, IntakeRequest, TurnKind};
 use crate::db::intake_outbox::{
-    IntakeOutboxRow, claim_pending_for_target_except, mark_accepted, mark_done,
-    mark_failed_post_accept, mark_failed_pre_accept, mark_spawned, return_claimed_to_pending,
+    IntakeOutboxRow, claim_pending_for_worker, has_pending_worker_candidate, mark_accepted,
+    mark_done, mark_failed_post_accept, mark_failed_pre_accept, mark_spawned,
+    return_claimed_to_pending,
 };
 use crate::db::intake_outbox_dispatch_stamp::observe_status;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use crate::services::tui_o::cutover::intake_route;
+use futures::{Stream, StreamExt as _};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 use sqlx::PgPool;
 use std::sync::Arc;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tracing::Instrument as _;
+mod consent_scope;
 mod host;
 mod o_input;
 #[cfg(unix)]
 pub use crate::intake_consent_authority::BeforeEffects;
 pub use host::{
-    CheckpointWaits, ExecuteIntakeTurn, IntakeHost, IntakeTurnFuture, IntakeTurnPort,
-    IntakeWorkerRuntime, ResolveRuntimeFuture, ShutdownProbe,
+    ExecuteIntakeTurn, IntakeHost, IntakeTurnFuture, IntakeTurnPort, IntakeWorkerRuntime,
+    ResolveRuntimeFuture, ShutdownProbe, WorkerTurn,
 };
-use o_input::{execute_before_effects as execute_intake_turn_core, hold_off_o_gateway};
+use o_input::execute_before_effects as execute_intake_turn_core;
+use o_input::hold_off_o_gateway;
 #[cfg(unix)]
-pub use o_input::{scope_key::WorkerScopeKey, take_before_effects};
+pub use o_input::scope_key::WorkerScopeKey;
 
-#[derive(Default)]
-struct MarkDoneMissCounters {
-    stamp_handoff_observed: AtomicU64,
-    lost_to_settlement: AtomicU64,
-    divergence: AtomicU64,
-}
-
-static MARK_DONE_MISS_COUNTERS: OnceLock<MarkDoneMissCounters> = OnceLock::new();
-
-fn mark_done_miss_counters() -> &'static MarkDoneMissCounters {
-    MARK_DONE_MISS_COUNTERS.get_or_init(MarkDoneMissCounters::default)
-}
+const EMPTY_QUEUE_FALLBACK: Duration = Duration::from_secs(15);
 
 async fn classify_mark_done_miss(pool: &PgPool, row_id: i64, channel_id: &str, user_msg_id: &str) {
     match observe_status(pool, row_id).await {
         Ok(Some(IntakeOutboxStatus::Dispatched)) => {
-            mark_done_miss_counters()
-                .stamp_handoff_observed
-                .fetch_add(1, Ordering::Relaxed);
             tracing::debug!(
                 counter = "worker_stamp_handoff_observed",
                 row_id,
@@ -72,9 +44,6 @@ async fn classify_mark_done_miss(pool: &PgPool, row_id: i64, channel_id: &str, u
             );
         }
         Ok(Some(IntakeOutboxStatus::Done)) => {
-            mark_done_miss_counters()
-                .lost_to_settlement
-                .fetch_add(1, Ordering::Relaxed);
             tracing::info!(
                 counter = "worker_mark_done_lost_to_settlement",
                 row_id,
@@ -84,9 +53,6 @@ async fn classify_mark_done_miss(pool: &PgPool, row_id: i64, channel_id: &str, u
             );
         }
         Ok(observed) => {
-            mark_done_miss_counters()
-                .divergence
-                .fetch_add(1, Ordering::Relaxed);
             tracing::warn!(
                 counter = "worker_mark_done_divergence",
                 row_id,
@@ -97,9 +63,6 @@ async fn classify_mark_done_miss(pool: &PgPool, row_id: i64, channel_id: &str, u
             );
         }
         Err(error) => {
-            mark_done_miss_counters()
-                .divergence
-                .fetch_add(1, Ordering::Relaxed);
             tracing::warn!(
                 counter = "worker_mark_done_divergence",
                 row_id,
@@ -112,9 +75,6 @@ async fn classify_mark_done_miss(pool: &PgPool, row_id: i64, channel_id: &str, u
     }
 }
 
-/// Provider-local worker activity used by the restart marker poller. The
-/// process-global shutdown counters remain separate; each provider waits only
-/// for its own accepted intake tick before consuming its barrier slot.
 pub struct IntakeWorkerLifecycle {
     admission_fenced: AtomicBool,
     active_ticks: std::sync::atomic::AtomicUsize,
@@ -137,9 +97,6 @@ impl IntakeWorkerLifecycle {
         self.try_begin_tick()
     }
 
-    /// Acquire admission for one complete worker tick. The post-increment fence
-    /// check closes the load-before-fence race: either the tick is counted before
-    /// the poller drains, or it relinquishes admission without touching the DB.
     pub(crate) fn try_begin_tick(&self) -> Option<IntakeWorkerTickGuard<'_>> {
         if self.admission_fenced.load(Ordering::SeqCst) {
             return None;
@@ -148,9 +105,9 @@ impl IntakeWorkerLifecycle {
     }
 
     fn finish_admission_after_open_check(&self) -> Option<IntakeWorkerTickGuard<'_>> {
-        self.active_ticks.fetch_add(1, Ordering::SeqCst);
+        self.hold_drain();
         if self.admission_fenced.load(Ordering::SeqCst) {
-            self.finish_tick();
+            self.release_drain();
             return None;
         }
         Some(IntakeWorkerTickGuard { lifecycle: self })
@@ -173,15 +130,16 @@ impl IntakeWorkerLifecycle {
         self.admission_fenced.load(Ordering::SeqCst)
     }
 
-    fn finish_tick(&self) {
+    pub fn hold_drain(&self) {
+        self.active_ticks.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn release_drain(&self) {
         if self.active_ticks.fetch_sub(1, Ordering::SeqCst) == 1 {
             self.drained.notify_waiters();
         }
     }
 
-    /// Wait for all active ticks. Create `Notified` before checking the count:
-    /// `notify_waiters` reaches futures created before the broadcast, even if
-    /// not polled yet, but retains no permit for futures created afterwards.
     pub async fn wait_until_drained(&self) {
         loop {
             let notified = self.drained.notified();
@@ -201,7 +159,7 @@ pub(crate) struct IntakeWorkerTickGuard<'a> {
 
 impl Drop for IntakeWorkerTickGuard<'_> {
     fn drop(&mut self) {
-        self.lifecycle.finish_tick();
+        self.lifecycle.release_drain();
     }
 }
 
@@ -232,52 +190,31 @@ fn admission_action(
     }
 }
 
-/// Poll-loop tunables. Defaults reflect the design doc's adaptive
-/// polling: tight cadence right after a successful claim so a burst
-/// of forwarded intakes drains fast, slower idle cadence so the
-/// worker does not pin its DB pool.
 #[derive(Clone, Copy, Debug)]
 pub struct IntakeWorkerConfig {
-    /// Sleep between poll attempts when the queue had no rows to claim.
-    pub idle_poll_interval: Duration,
-    /// Sleep between poll attempts when the previous tick claimed a row.
+    pub retry_interval: Duration,
     pub busy_poll_interval: Duration,
 }
 
 impl Default for IntakeWorkerConfig {
     fn default() -> Self {
         Self {
-            idle_poll_interval: Duration::from_secs(2),
+            retry_interval: Duration::from_secs(2),
             busy_poll_interval: Duration::from_millis(250),
         }
     }
 }
 
-/// Outcome of running a single claimed row through the executor. Used
-/// by the loop to decide the next sleep interval.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TickOutcome {
-    /// No row was eligible for claim. Loop should sleep longer.
     QueueEmpty,
-    /// Loop claimed a row and the executor ran (whether it succeeded
-    /// or failed terminally). Loop should sleep shorter to drain.
     Processed,
-    /// Loop claimed a row but lost the claim before accept. The leader's
-    /// stale-claim sweep got there first; this is operationally
-    /// distinguishable from a normal Processed for metrics.
     LostClaimBeforeAccept,
-    /// The restart admission fence stopped the tick before claim, or returned
-    /// its owned claim to pending before accept.
     Cancelled,
-    /// The row's O channel cannot run here now; its claim went back to pending.
     Held,
 }
 
-/// Run a single poll cycle: claim one row, run it through accept →
-/// spawn → execute → done/failed transitions, return the outcome.
-///
-/// This is the unit a poll loop schedules — extracted so tests can
-/// drive single-tick scenarios without spawning a long-running task.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn run_intake_worker_tick<S: IntakeHost>(
     pool: &PgPool,
     shared: &Arc<S>,
@@ -287,12 +224,31 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
     cancelled: &(dyn Fn() -> bool + Sync),
     port: IntakeTurnPort<S>,
 ) -> Result<TickOutcome, sqlx::Error> {
+    worker_tick(
+        pool,
+        shared,
+        target_instance_id,
+        provider,
+        claim_owner,
+        cancelled,
+        port,
+    )
+    .await
+}
+
+async fn worker_tick<S: IntakeHost, T: From<WorkerTurn>>(
+    pool: &PgPool,
+    shared: &Arc<S>,
+    target_instance_id: &str,
+    provider: &str,
+    claim_owner: &str,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    port: IntakeTurnPort<S, T>,
+) -> Result<TickOutcome, sqlx::Error> {
     let Some(_active_tick) = shared.intake_lifecycle().try_begin_tick() else {
         return Ok(TickOutcome::Cancelled);
     };
 
-    // The lifecycle gate is the atomic admission boundary. The cancel check is
-    // retained as a belt-and-suspenders fence for signal-driven shutdown.
     if admission_action(
         cancelled,
         shared.intake_lifecycle(),
@@ -305,12 +261,40 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
     let mut held = intake_route::held_input_channels(provider)
         .await
         .map_err(sqlx::Error::Protocol)?;
+    held.retain(|raw| {
+        !raw.parse().ok().is_some_and(|channel| {
+            intake_route::dormant_routed_child(provider, channel, target_instance_id)
+        })
+    });
     held.sort_unstable();
     held.dedup();
-    let claimed =
-        claim_pending_for_target_except(pool, target_instance_id, provider, claim_owner, &held)
-            .await?;
-    super::readiness::record_poller_progress(provider);
+    let claim_started = std::time::Instant::now();
+    let o_home_only = intake_route::worker_required(provider)
+        && !super::intake_router_hook::effective_intake_routing_config()
+            .worker_consumer_should_spawn();
+    let claimed = claim_pending_for_worker(
+        pool,
+        target_instance_id,
+        provider,
+        claim_owner,
+        &held,
+        o_home_only,
+    )
+    .await?;
+    if let Some(message) = claimed
+        .as_ref()
+        .and_then(|row| row.user_msg_id.parse().ok())
+    {
+        crate::logging::intake_stage::Span::since(message, "worker_claim", claim_started)
+            .finish("claimed");
+    }
+    if super::readiness::record_poller_progress(provider)
+        && let Err(error) =
+            super::node_registry::refresh_worker_node_runtime_capabilities(pool, target_instance_id)
+                .await
+    {
+        tracing::warn!("[intake_worker] first poll readiness publish failed: {error}");
+    }
     let Some(row) = claimed else {
         return Ok(TickOutcome::QueueEmpty);
     };
@@ -318,8 +302,6 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
     #[cfg(any(test, feature = "test-support"))]
     test_executor::checkpoint(test_executor::Checkpoint::AfterClaim).await;
 
-    // A marker can land while the claim transaction is in flight. Return only
-    // this worker's row to pending and stop before payload work or spawning.
     if admission_action(
         cancelled,
         shared.intake_lifecycle(),
@@ -330,15 +312,9 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
         return Ok(TickOutcome::Cancelled);
     }
 
-    // Round-2 P0 #2: pre-accept failure (cwd validation, payload
-    // conversion) is retryable; post-accept failure is operator-only.
-    let request = match intake_request_from_row(&row, port.checkpoint_waits) {
+    let request = match intake_request_from_row(&row) {
         Ok(req) => req,
         Err(error) => {
-            if error.starts_with("replay source") {
-                tracing::warn!(row_id = row.id, %error, "worker replay source custody needs reconciliation");
-                return Ok(TickOutcome::Held);
-            }
             let msg = format!("payload conversion: {error}");
             tracing::warn!(
                 row_id = row.id,
@@ -377,7 +353,6 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
             return Ok(TickOutcome::Processed);
         }
     };
-    // Both the queue poller and selected channel owner must drain on restart.
     let Some(_owner_tick) = runtime.shared.intake_lifecycle().try_begin_tick() else {
         release_cancelled_claim(pool, &row, claim_owner).await?;
         return Ok(TickOutcome::Cancelled);
@@ -406,9 +381,6 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
         }
     };
 
-    // Payload conversion can race the marker too. Recheck at the final
-    // pre-accept boundary; after acceptance the lifecycle guard makes marker
-    // acknowledgement wait for execute/final DB transition to drain.
     if admission_action(
         &owner_cancelled,
         runtime.shared.intake_lifecycle(),
@@ -419,7 +391,6 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
         return Ok(TickOutcome::Cancelled);
     }
 
-    // Readiness may have changed while the runtime and uploads resolved.
     if hold_off_o_gateway(
         pool,
         &row,
@@ -437,11 +408,8 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
     #[cfg(any(test, feature = "test-support"))]
     test_executor::checkpoint(test_executor::Checkpoint::PreAccept).await;
 
-    // Transition: claimed → accepted. If the sweep beat us to it,
-    // ABORT (do not spawn) — Ok(false) means we lost ownership.
     let advanced = mark_accepted(pool, row.id, claim_owner).await?;
     if !advanced {
-        // Rearm only if the claim and stamped owner still admit the rollback.
         if return_claimed_to_pending(pool, row.id, claim_owner).await? {
             tracing::warn!(
                 row_id = row.id,
@@ -459,13 +427,8 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
         return Ok(TickOutcome::LostClaimBeforeAccept);
     }
 
-    // Transition: accepted → spawned. From here on, a failure is
-    // post-accept and is NOT auto-retried.
     let spawned_advanced = mark_spawned(pool, row.id, claim_owner).await?;
     if !spawned_advanced {
-        // accepted but couldn't reach spawned. This usually means the
-        // operator already force-failed the row via transition 12. Log
-        // and bail without invoking the executor.
         tracing::warn!(
             row_id = row.id,
             "[intake_worker] claim or owner authority refused accepted → spawned — aborting"
@@ -550,26 +513,6 @@ async fn release_cancelled_claim(
     Ok(())
 }
 
-/// Run the poll loop forever. Returns when the shutdown probe reads true.
-/// Each tick claims at most one row; backoff between ticks adapts to
-/// whether the previous tick had work.
-///
-/// Cancellation semantics (codex Phase 3 review):
-/// - Between ticks (during the adaptive sleep), the loop polls
-///   the shutdown probe in slices of `max(busy_poll_interval, 50ms)`
-///   so a flag flip unblocks within ~250ms by default.
-/// - Before acceptance, the tick rechecks at the claim boundary and returns an
-///   owned claim to `pending` when cancellation races the claim transaction.
-/// - After `accepted`, cancellation does not interrupt execution. The active
-///   tick guard makes restart acknowledgement wait for the executor and final
-///   DB transition to drain. Operators with a stuck turn should use Phase 5's
-///   force-fail CLI rather than relying on cancel-mid-execute.
-///
-/// What flips the cancel flag: the loop reads its host's shutdown flag through
-/// `IntakeHost::shutdown_probe`, a read-only view that cannot set the flag.
-/// Both the signal path and the shared gateway/standby restart-marker poller
-/// set it before restart acknowledgement, fencing new poll ticks while an
-/// active tick drains to completion.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_intake_worker_loop<S: IntakeHost>(
     pool: PgPool,
@@ -577,18 +520,19 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
     target_instance_id: String,
     provider: String,
     claim_owner: String,
-    config: IntakeWorkerConfig,
-    port: IntakeTurnPort<S>,
+    (config, wakeups): (IntakeWorkerConfig, impl Stream<Item = ()> + Send),
+    port: IntakeTurnPort<S, WorkerTurn>,
 ) {
-    // Own the probe for the lifetime of the loop; `cancelled` is the single
-    // live probe handed to every checkpoint, so the loop and the tick can never
-    // read different snapshots of the same flag.
     let cancelled = shared.shutdown_probe();
+    let wakeups = wakeups.fuse();
+    tokio::pin!(wakeups);
+    let mut wakeup = IntakeWakeups(wakeups);
     tracing::info!(
         target_instance_id,
         provider,
         claim_owner,
-        idle_ms = config.idle_poll_interval.as_millis() as u64,
+        fallback_ms = EMPTY_QUEUE_FALLBACK.as_millis() as u64,
+        retry_ms = config.retry_interval.as_millis() as u64,
         busy_ms = config.busy_poll_interval.as_millis() as u64,
         "[intake_worker] poll loop started"
     );
@@ -598,7 +542,7 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
             return;
         }
 
-        let tick = run_intake_worker_tick(
+        let tick = worker_tick(
             &pool,
             &shared,
             &target_instance_id,
@@ -610,10 +554,23 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
         .instrument(crate::logging::pg_census::path("intake_worker"))
         .await;
 
-        let sleep_for = match tick {
-            Ok(TickOutcome::QueueEmpty) | Ok(TickOutcome::Held) => config.idle_poll_interval,
+        let (sleep_for, accept_wake) = match tick {
+            Ok(TickOutcome::QueueEmpty) => {
+                match has_pending_worker_candidate(&pool, &target_instance_id, &provider)
+                    .instrument(crate::logging::pg_census::path("intake_worker"))
+                    .await
+                {
+                    Ok(false) => (EMPTY_QUEUE_FALLBACK, true),
+                    Ok(true) => (config.retry_interval, true),
+                    Err(error) => {
+                        tracing::warn!(%error, "[intake_worker] pending work probe failed");
+                        (config.retry_interval, false)
+                    }
+                }
+            }
+            Ok(TickOutcome::Held) => (config.retry_interval, true),
             Ok(TickOutcome::Processed) | Ok(TickOutcome::LostClaimBeforeAccept) => {
-                config.busy_poll_interval
+                (config.busy_poll_interval, false)
             }
             Ok(TickOutcome::Cancelled) => {
                 tracing::info!(target_instance_id, "[intake_worker] cancelled — exiting");
@@ -621,40 +578,64 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
             }
             Err(error) => {
                 tracing::warn!("[intake_worker] tick error (pool/sqlx): {error} — backing off");
-                config.idle_poll_interval
+                (config.retry_interval, false)
             }
         };
 
-        // Sleep in small slices so a cancel flag flip unblocks within
-        // ~busy_poll_interval rather than waiting out the full idle
-        // interval. Codex Phase 3 #1: the slice is clamped to a
-        // 50ms minimum so a misconfigured `busy_poll_interval = 0`
-        // can never produce a zero-step infinite loop.
-        const MIN_SLICE: Duration = Duration::from_millis(50);
-        let slice = config.busy_poll_interval.max(MIN_SLICE).min(sleep_for);
-        let mut remaining = sleep_for;
-        while remaining > Duration::ZERO {
-            if cancelled() {
-                return;
-            }
-            let step = remaining.min(slice).max(MIN_SLICE);
-            tokio::time::sleep(step).await;
-            remaining = remaining.saturating_sub(step);
+        if accept_wake {
+            wait_for_intake_work(
+                wakeup.changed(),
+                &cancelled,
+                config.busy_poll_interval,
+                sleep_for,
+            )
+            .await;
+        } else {
+            wait_for_retry(&cancelled, config.busy_poll_interval, sleep_for).await;
         }
     }
 }
 
-/// Convert an `IntakeOutboxRow` into the `IntakeRequest` shape that
-/// `execute_intake_turn_core` accepts. Returns a string error on
-/// schema-shape problems (unparseable u64, unknown turn_kind, etc.)
-/// so the caller can transition the row to `failed_pre_accept` rather
-/// than panic. Phase 2-pre.3 codex note follow-up: handles nullable
-/// `request_owner_name` by substituting `request_owner_id` (the only
-/// other identity available) when DB had NULL.
-fn intake_request_from_row(
-    row: &IntakeOutboxRow,
-    checkpoint_waits: CheckpointWaits,
-) -> Result<IntakeRequest, String> {
+struct IntakeWakeups<S>(S);
+
+impl<S: Stream<Item = ()> + Unpin> IntakeWakeups<S> {
+    async fn changed(&mut self) {
+        if self.0.next().await.is_none() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+async fn wait_for_intake_work(
+    wakeup: impl std::future::Future<Output = ()>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    cancel_interval: Duration,
+    sleep_for: Duration,
+) {
+    tokio::select! {
+        () = wakeup => {},
+        () = wait_for_retry(cancelled, cancel_interval, sleep_for) => {},
+    }
+}
+
+async fn wait_for_retry(
+    cancelled: &(dyn Fn() -> bool + Sync),
+    cancel_interval: Duration,
+    sleep_for: Duration,
+) {
+    const MIN_SLICE: Duration = Duration::from_millis(50);
+    let slice = cancel_interval.max(MIN_SLICE).min(sleep_for);
+    let deadline = tokio::time::Instant::now() + sleep_for;
+    while !cancelled() {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return;
+        }
+        tokio::time::sleep_until((now + slice).min(deadline)).await;
+    }
+}
+
+fn intake_request_from_row(row: &IntakeOutboxRow) -> Result<IntakeRequest, String> {
     let channel_id: u64 = row
         .channel_id
         .parse()
@@ -679,12 +660,7 @@ fn intake_request_from_row(
         intake_outbox_id: Some(row.id),
         channel_id: ChannelId::new(channel_id),
         user_msg_id: MessageId::new(user_msg_id),
-        source_message_ids: replay_sources_from_row(
-            row,
-            channel_id,
-            user_msg_id,
-            checkpoint_waits,
-        )?,
+        source_message_ids: Vec::new(),
         busy_followup_retry_user_msg_id: MessageId::new(user_msg_id),
         request_owner: UserId::new(request_owner),
         request_owner_name: owner_name,
@@ -697,50 +673,11 @@ fn intake_request_from_row(
         has_reply_boundary: row.has_reply_boundary,
         dm_hint: row.dm_hint,
         turn_kind,
-        // NULL is the pre-0093/older-producer shape: the durable row has no
-        // author-classification proof, so fail safe to the historical
-        // drop-on-cancel behavior instead of guessing human intent. New
-        // leaders always persist Some(true/false).
+        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: row.preserve_on_cancel.unwrap_or(false),
     })
 }
 
-/// Active workers carry every forwarded source; dormant and legacy rows keep the old payload.
-fn replay_sources_from_row(
-    row: &IntakeOutboxRow,
-    channel_id: u64,
-    user_msg_id: u64,
-    checkpoint_waits: CheckpointWaits,
-) -> Result<Vec<MessageId>, String> {
-    if !checkpoint_waits(ChannelId::new(channel_id)) {
-        return Ok(Vec::new());
-    }
-    let Some(stored) = row.replay_source_message_ids.as_ref() else {
-        return Ok(Vec::new());
-    };
-    let mut sources = stored
-        .iter()
-        .map(|source| {
-            source
-                .parse::<u64>()
-                .ok()
-                .filter(|source| *source > 0)
-                .map(MessageId::new)
-                .ok_or_else(|| format!("replay source `{source}` is not a Discord message id"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if !sources.iter().any(|source| source.get() == user_msg_id) {
-        return Err("replay sources do not contain the representative message".into());
-    }
-    sources.sort_unstable();
-    sources.dedup();
-    Ok(sources)
-}
-
-/// Decode the `intake_outbox.turn_kind` text column into the typed
-/// enum. The DB schema does not constrain valid values (Phase 1
-/// migration uses TEXT), so we tolerate unknown values defensively
-/// by erroring rather than silently coercing.
 fn parse_turn_kind(raw: &str) -> Result<TurnKind, String> {
     match raw {
         "standard" | "foreground" => Ok(TurnKind::Foreground),
@@ -784,6 +721,7 @@ mod tests {
             attempt_no: 1,
             parent_outbox_id: None,
             retry_count: 0,
+            routing_plan: None,
             owner_generation: None,
             owner_instance_id: None,
             admission_kind: "forwarded".to_string(),
@@ -795,8 +733,7 @@ mod tests {
         for (stored, expected) in [(Some(true), true), (Some(false), false), (None, false)] {
             let mut row = fake_row();
             row.preserve_on_cancel = stored;
-            let request = intake_request_from_row(&row, test_executor::CHECKPOINT_WAITS)
-                .expect("convert preservation");
+            let request = intake_request_from_row(&row).expect("convert preservation");
             assert_eq!(request.preserve_on_cancel, expected);
         }
     }
@@ -844,10 +781,6 @@ mod tests {
         assert!(!spawned, "a fenced claimed row must not spawn");
     }
 
-    /// #5485 S2a A3: the probe handed to both checkpoints is LIVE, not a
-    /// snapshot. The same closure must see a flag flip that happens after the
-    /// BeforeClaim decision, so a shutdown racing the claim transaction still
-    /// releases the owned row instead of accepting it.
     #[test]
     fn live_probe_flip_after_claim_releases_before_accept() {
         let flag = AtomicBool::new(false);
@@ -878,10 +811,6 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-#[path = "intake_worker/dispatch_stamp_tests.rs"]
-mod dispatch_stamp_tests;
 
 #[cfg(test)]
 #[path = "intake_worker/drain_tests.rs"]

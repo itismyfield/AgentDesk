@@ -103,6 +103,7 @@ async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting()
     unit_key.channel_id = store.init().channel;
     for entry in [
         LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
             serial: 0,
@@ -111,12 +112,14 @@ async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting()
             payload: "excluded".into(),
             anchor_id: store.ledger().anchor(),
             epoch: 1,
+            nonce: None,
             local_retry: Some(LocalRetryMark::Budget),
         },
         LedgerEntry::NotFound { serial: 0 },
         LedgerEntry::Excluded {
             unit_key,
             reason: "excluded".into(),
+            settled_coord: None,
         },
     ] {
         store.append_ledger(entry).unwrap();
@@ -134,7 +137,6 @@ async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting()
         resumed
     ));
 
-    // The only budget root is excluded, so its one piece lookup measures the pending scan.
     PIECE_READS.with(|reads| reads.set(0));
     assert!(futures::poll!(&mut actor).is_pending());
     assert!(*resumed_rx.borrow());
@@ -143,5 +145,5 @@ async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting()
         Some((0, 1))
     );
     assert!(harness.port.posts().is_empty());
-    assert_eq!(PIECE_READS.with(std::cell::Cell::get), 1);
+    assert_eq!(PIECE_READS.with(std::cell::Cell::get), 0);
 }

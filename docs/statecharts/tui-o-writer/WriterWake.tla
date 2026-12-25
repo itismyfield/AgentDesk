@@ -349,7 +349,6 @@ BootRouteNoBlockedSelfWake == ~routeBadWake
 BootRouteEligibleHeldExecutes ==
     (bootHeld /\ bootReady /\ routeGateway) ~> (bootExecutions = 1)
 
-\* One source, one old opener, a later prompt, and one bounded writer process restart.
 RestartExactScope == restart.scope = "exact"
 RestartCheckedScope == RestartExactScope \/
     (Case = "restart-unscoped" /\ restart.scope \in {"nonce", "cutoff"})
@@ -357,11 +356,17 @@ RestartFrame == UNCHANGED <<vars, bootVars, routeVars, transient>>
 RestartInit ==
     /\ BaseInit /\ BootDormant /\ RouteDormant /\ TransientDormant
     /\ \E scope \in (IF Case = "restart-guarded"
-                     THEN {"nonce", "cutoff", "source", "prefix", "opener"}
+                     THEN {"nonce", "cutoff", "source", "prefix", "opener", "range", "inode"}
                      ELSE IF Case = "restart-unscoped" THEN {"nonce", "cutoff"}
                      ELSE {"exact"}) :
        \E seen \in (IF Case = "restart-fixed" THEN {0, 1} ELSE {0}) :
-       restart = [scope |-> scope, stage |-> "start", physicalEnd |-> FALSE,
+       \E tail \in (CASE Case = "restart-fixed" -> {"body", "torn", "opener"}
+                    [] Case = "restart-native" -> {"closer", "closerLF"}
+                    [] OTHER -> {"body"}) :
+       restart = [tail |-> tail, folds |-> 0, secondFolds |-> 0, secondCut |-> 0, drained |-> FALSE,
+           lateLF |-> FALSE, stale |-> FALSE, separator |-> 0, nativeCount |-> 0,
+           successorEffects |-> 0, wrongOrder |-> FALSE,
+           scope |-> scope, stage |-> "start", physicalEnd |-> FALSE,
            witness |-> FALSE, witnessEver |-> FALSE, installed |-> FALSE,
            accepted |-> FALSE, applied |-> FALSE, oldIdle |-> FALSE,
            open |-> 0, opener |-> 0, nativeRead |-> FALSE, nativeWrites |-> 0,
@@ -382,8 +387,8 @@ RestartInit ==
 RestartPhysicalEnd ==
     /\ RestartFrame /\ restart.stage = "start"
     /\ restart' = [restart EXCEPT !.physicalEnd = TRUE, !.stage = "install",
-        !.witness = Case \notin {"restart-current", "restart-native"},
-        !.witnessEver = Case \notin {"restart-current", "restart-native"}]
+        !.witness = Case # "restart-current" /\ restart.tail # "closerLF",
+        !.witnessEver = Case # "restart-current" /\ restart.tail # "closerLF"]
 RestartInstall ==
     /\ RestartFrame /\ restart.stage = "install"
     /\ LET scopeOK == RestartCheckedScope /\
@@ -391,50 +396,80 @@ RestartInstall ==
        IN restart' = [restart EXCEPT
           !.installed = restart.witness /\ Case # "restart-late",
           !.accepted = scopeOK /\ Case # "restart-late",
-          !.live = scopeOK,
+          !.live = scopeOK, !.stale = FALSE,
           !.stage = IF scopeOK THEN "old" ELSE "held"]
 RestartReadOld ==
     /\ RestartFrame /\ restart.stage = "old"
-    /\ restart' = [restart EXCEPT !.open = 1, !.opener = 1, !.stage = "boundary"]
+    /\ restart' = [restart EXCEPT !.open = 1, !.opener = 1,
+        !.stage = IF restart.tail = "torn" /\ ~restart.lateLF THEN "grow" ELSE "boundary",
+        !.drained = Case = "restart-order"]
+RestartGrow ==
+    /\ RestartFrame /\ restart.stage = "grow"
+    /\ restart' = [restart EXCEPT !.lateLF = TRUE, !.stale = TRUE, !.stage = "install",
+        !.installed = FALSE, !.accepted = FALSE]
 \* This runs before the next record whose start is at/after cutoff, or at cutoff EOF.
 RestartBoundary ==
     /\ RestartFrame /\ restart.stage = "boundary"
-    /\ LET native == Case = "restart-native"
-           apply == restart.installed /\ restart.accepted /\ restart.open = 1 /\ restart.opener = 1
-       IN restart' = [restart EXCEPT !.stage = "new",
+    /\ ~restart.stale
+    /\ LET native == restart.tail = "closerLF" \/ (restart.tail = "closer" /\ restart.installed /\ restart.accepted)
+           apply == ~native /\ restart.installed /\ restart.accepted /\ restart.open = 1 /\ restart.opener = 1
+       IN restart' = [restart EXCEPT !.stage = IF restart.lateLF THEN "separator" ELSE "new",
+          !.folds = IF restart.installed /\ restart.accepted THEN @ + 1 ELSE @,
+          !.nativeCount = IF native THEN @ + 1 ELSE @,
+          !.drained = @ \/ apply \/ native,
           !.applied = @ \/ apply,
           !.oldIdle = @ \/ apply \/ native,
           !.nativeRead = @ \/ native,
           !.open = IF apply \/ native THEN 0 ELSE @]
 \* Prompt inside Open is ignored by TurnTracker; only the reset lets the new prompt open.
+RestartSeparator ==
+    /\ RestartFrame /\ restart.stage = "separator"
+    /\ restart' = [restart EXCEPT !.separator = @ + 1, !.stage = "new"]
 RestartReadNew ==
     /\ RestartFrame /\ restart.stage = "new"
-    /\ restart' = [restart EXCEPT !.stage = "seal",
+    /\ restart' = [restart EXCEPT !.stage = IF Case = "restart-fixed" THEN "second" ELSE "seal",
         !.promptRead = restart.newPrompt,
         !.absorbed = @ \/ (restart.newPrompt /\ restart.open # 0),
         !.newOpened = restart.newPrompt /\ restart.open = 0,
         !.open = IF restart.newPrompt /\ restart.open = 0 THEN 2 ELSE @,
         !.opener = IF restart.newPrompt /\ restart.open = 0 THEN 2 ELSE @]
+RestartSecondCut ==
+    /\ RestartFrame /\ restart.stage = "second"
+    /\ restart.open = 2 /\ restart.opener = 2 /\ restart.folds = 1
+    /\ restart' = [restart EXCEPT !.stage = "secondBoundary",
+        !.secondCut = IF @ = 0 THEN restart.currentNonce ELSE @]
+RestartSecondBoundary ==
+    /\ RestartFrame /\ restart.stage = "secondBoundary"
+    /\ restart.secondCut = 2 /\ restart.open = restart.secondCut /\ restart.installed
+    /\ restart' = [restart EXCEPT !.stage = "seal",
+        !.secondFolds = @ + 1, !.open = 0]
 RestartSeal ==
     /\ RestartFrame /\ restart.stage = "seal"
     /\ restart' = [restart EXCEPT !.stage = "ready", !.sealTried = TRUE,
-        !.installedAtSeal = restart.installed,
+        !.installedAtSeal = restart.installed /\ ~restart.stale,
         !.prepared = @ \/ restart.oldIdle,
         !.preparedEver = @ \/ restart.oldIdle,
         !.freshPrepared = @ \/ (restart.oldIdle /\ ~restart.preparedEver)]
 RestartLateInstall ==
     /\ RestartFrame /\ Case = "restart-late" /\ restart.stage = "ready" /\ ~restart.installed
     /\ restart' = [restart EXCEPT !.installed = TRUE, !.accepted = TRUE,
-        !.applied = TRUE, !.oldIdle = TRUE,
+        !.applied = TRUE, !.oldIdle = TRUE, !.folds = @ + 1, !.drained = TRUE,
         !.open = IF restart.open = 1 THEN 0 ELSE @]
 RestartReplayOld ==
-    /\ RestartFrame /\ restart.stage = "ready" /\ restart.newOpened /\ ~restart.replayed
+    /\ RestartFrame /\ restart.stage = "ready" /\ restart.promptRead /\ restart.installed /\ ~restart.replayed
     /\ restart' = [restart EXCEPT !.replayed = TRUE,
         !.open = IF Case = "restart-new-open" THEN 0 ELSE @]
 \* Prepared and Posted identities survive; network effect may precede its ledger ack.
+RestartSuccessor ==
+    /\ RestartFrame /\ restart.live /\ restart.successorEffects = 0
+    /\ restart.drained
+    /\ ((restart.stage = "boundary" /\ ~restart.oldIdle)
+        \/ (restart.stage = "ready" /\ restart.acked))
+    /\ restart' = [restart EXCEPT !.successorEffects = @ + 1,
+        !.wrongOrder = restart.effects = 0 \/ ~restart.acked]
 RestartPost ==
     /\ RestartFrame /\ restart.live /\ restart.prepared /\ ~restart.acked
-    /\ (~restart.restarted \/ restart.stage = "ready")
+    /\ restart.stage = "ready"
     /\ (restart.freshPrepared \/
         (Case = "restart-repost" /\ restart.restarted /\ restart.effectBeforeCrash))
     /\ \E outcome \in {"created", "uncertain"} :
@@ -445,7 +480,7 @@ RestartConfirm ==
     /\ RestartFrame /\ restart.live /\ restart.prepared /\ ~restart.acked
     /\ ~restart.freshPrepared /\ restart.response # "created"
     /\ restart.confirmed \in {"none", "unknown"}
-    /\ (~restart.restarted \/ restart.stage = "ready")
+    /\ restart.stage = "ready"
     /\ restart' = [restart EXCEPT
         !.confirmed = IF restart.effects > 0 THEN "posted" ELSE "missing"]
 RestartHistoryUnavailable ==
@@ -468,7 +503,8 @@ RestartRecordPosted ==
 RestartCrash ==
     /\ RestartFrame /\ restart.physicalEnd /\ ~restart.restarted
     /\ restart' = [restart EXCEPT !.restarted = TRUE, !.stage = "boot", !.live = FALSE,
-        !.effectBeforeCrash = restart.effects > 0,
+        !.effectBeforeCrash = restart.effects > 0, !.folds = 0, !.secondFolds = 0,
+        !.nativeCount = 0, !.separator = 0, !.stale = FALSE, !.drained = FALSE,
         !.freshPrepared = FALSE, !.confirmed = "none", !.response = "none",
         !.witness = IF Case = "restart-witness-lost" THEN FALSE ELSE @,
         !.installed = FALSE, !.accepted = FALSE, !.applied = FALSE, !.oldIdle = FALSE,
@@ -480,7 +516,8 @@ RestartBoot ==
     /\ restart' = [restart EXCEPT !.stage = "install"]
 RestartRest == UNCHANGED bootAll
 RestartNext == RestartPhysicalEnd \/ RestartInstall \/ RestartReadOld \/ RestartBoundary \/
-    RestartReadNew \/ RestartSeal \/ RestartLateInstall \/ RestartReplayOld \/
+    RestartGrow \/ RestartSeparator \/ RestartReadNew \/ RestartSecondCut \/ RestartSecondBoundary \/ RestartSeal \/
+    RestartLateInstall \/ RestartReplayOld \/ RestartSuccessor \/
     RestartPost \/ RestartConfirm \/ RestartHistoryUnavailable \/ RestartRecordMissing \/
     RestartPrepareRetry \/ RestartRecordPosted \/ RestartCrash \/ RestartBoot \/ RestartRest
 RestartSpec == RestartInit /\ [][RestartNext]_bootAll
@@ -490,15 +527,28 @@ RestartSpec == RestartInit /\ [][RestartNext]_bootAll
     /\ WF_bootAll(RestartLateInstall) /\ WF_bootAll(RestartPost)
     /\ WF_bootAll(RestartConfirm) /\ WF_bootAll(RestartRecordMissing)
     /\ WF_bootAll(RestartPrepareRetry) /\ WF_bootAll(RestartRecordPosted)
-    /\ WF_bootAll(RestartBoot)
-RestartReplyOnce == restart.effects <= 1
+    /\ WF_bootAll(RestartGrow) /\ WF_bootAll(RestartSeparator) /\ WF_bootAll(RestartSecondCut) /\ WF_bootAll(RestartSecondBoundary)
+    /\ WF_bootAll(RestartSuccessor) /\ WF_bootAll(RestartReplayOld) /\ WF_bootAll(RestartBoot)
+RestartReplyOnce == restart.effects <= 1 /\ restart.successorEffects <= 1
+RestartSourceOrder == ~restart.wrongOrder
+RestartReplayVerified == restart.replayed => ~restart.absorbed
+RestartRangeOnce ==
+    /\ restart.folds <= 1 /\ restart.secondFolds <= 1 /\ restart.separator <= 1
+    /\ (restart.stale => restart.folds = 0)
+    /\ (restart.secondFolds = 1 => restart.folds = 1 /\ restart.opener = 2)
+    /\ (Case = "restart-fixed" /\ restart.stage = "ready" =>
+        restart.secondCut = 2 /\ restart.secondFolds = 1 /\ (restart.lateLF => restart.separator = 1))
+RestartSuccessorEventuallyPosted == restart.physicalEnd ~> (restart.successorEffects = 1)
 RestartExactEndOnly == restart.applied => RestartExactScope
 RestartNewPromptNotAbsorbed == ~restart.absorbed
-RestartOldEndCannotCloseNewOpen == restart.newOpened => restart.open = 2
+RestartOldEndCannotCloseNewOpen == restart.newOpened => (restart.open = 2 \/ (restart.secondCut = 2 /\ restart.secondFolds = 1 /\ restart.opener = 2))
 RestartWitnessBeforeSeal == (restart.sealTried /\ restart.witnessEver) => restart.installedAtSeal
 RestartPreparedNotLost == (restart.preparedEver /\ ~restart.acked) => restart.prepared
 RestartWitnessSurvivesBoot == restart.witnessEver => restart.witness
-RestartNoNativeForgery == restart.nativeWrites = 0 /\ (restart.nativeRead => Case = "restart-native")
+RestartNoNativeForgery ==
+    /\ restart.nativeWrites = 0 /\ restart.nativeCount <= 1
+    /\ (restart.nativeRead => Case = "restart-native" /\ ~restart.applied)
+    /\ (Case = "restart-native" /\ restart.stage = "ready" => restart.nativeCount = 1)
 RestartExactEndEventuallyCloses == (restart.physicalEnd /\ RestartExactScope) ~> restart.oldIdle
 RestartPreparedEventuallyPosted == restart.prepared ~> restart.acked
 

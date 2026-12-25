@@ -10,11 +10,15 @@
 
 | Gate | ci-main.yml job | ci-pr.yml job | ci-nightly.yml 대응 | 실행 조건 |
 | --- | --- | --- | --- | --- |
-| **Full tests** | `rust_build` → 계획이 지정한 `rust_tests` 12 worker → `test_evidence` (+ 병렬 `lint` fmt/clippy/policy 및 `test_non_lib` non-lib tests/doctests) | `rust_build` → 선택적 `rust_scope` → `rust_tests` → `test_evidence`, main 대상과 `land/` PR은 12 worker 한 번으로 실행한다. `base_compare`와 `test_non_lib`는 병렬 실행. 판정은 `required_contexts`(`CI required`) (+ `lint` compile/fmt/clippy/policy) | Linux 6 worker + `full_macos` + `full_windows` | Linux의 모든 lib 시험을 nextest로 실행한다(N). Main과 PR은 [검증된 동일 tree의 스윕](main-sweep-reuse.md)을 재사용할 수 있다. 샤드 분배에는 원래 스윕의 모든 worker가 남긴 JUnit 시간을 사용한다. PR은 `rust_tests`가 true일 때 N을 실행한다. 각 worker는 자기 PostgreSQL 서비스를 시작한다. Windows는 `scripts/ci/nextest-native.sh`의 worker 하나에서 `pg_test_classifier.py`가 고른 non-PG lib 시험을 계획·실행·감사한다. macOS와 Windows 모두 non-PG 비-lib 대상을 실행하며, macOS lib 시험은 호스팅 러너의 메모리 부족으로 잠정 중단했다(#6082). |
+| **Full tests** | `rust_build` → 계획이 지정한 `rust_tests` 12 worker → `test_evidence` (+ 병렬 `lint` fmt/clippy/policy 및 `fake_e2e` non-lib tests/doctests) | `rust_build` → 병렬 `rust_scope`(선택)·`rust_tests` → `test_evidence`, main 대상과 `land/` PR은 12 worker 한 번으로 실행한다. `base_compare`와 `fake_e2e`는 병렬 실행. 판정은 `required_contexts`(`CI required`) (+ `lint` compile/fmt/clippy/policy) | Linux 6 worker + `full_macos` + `full_windows` | Linux의 모든 lib 시험을 nextest로 실행한다(N). Main과 PR은 [검증된 동일 tree의 스윕](main-sweep-reuse.md)을 재사용할 수 있다. 샤드 분배에는 원래 스윕의 모든 worker가 남긴 JUnit 시간을 사용한다. PR은 `rust_tests`가 true일 때 N을 실행한다. 각 worker는 자기 PostgreSQL 서비스를 시작한다. Windows는 `scripts/ci/nextest-native.sh`의 worker 하나에서 `pg_test_classifier.py`가 고른 non-PG lib 시험을 계획·실행·감사한다. macOS와 Windows 모두 non-PG 비-lib 대상을 실행하며, macOS lib 시험은 호스팅 러너의 메모리 부족으로 잠정 중단했다(#6082). |
 | **PostgreSQL tests** | 같은 N의 PG 시험 | 같은 N의 PG 시험 | 같은 N + `postgres_full`(e2e) | N에 PG 시험이 들어 있다. nightly `postgres_full`은 PostgreSQL이 필요한 e2e smoke만 경계 진단과 함께 돈다. PR은 이에 더해 `pg15_owner_proof`가 PostgreSQL 15를 따로 확인한다. |
 | **High-risk recovery** | 같은 N (조건 없음) | N (선택자는 `scripts/ci/targeted-test-selectors.txt`) | 같은 N | Main은 경로 필터 없이 전체 스윕을 실행하거나 검증된 스윕을 사용한다. Nightly는 전체 스윕을 실행한다. PR은 `rust_tests`와 `high_risk_recovery` 중 하나라도 켜지면 N을 요구한다. |
 
-**시험 삭제·ignore 대조.** PR `base_compare` job의 `Compare tests with the comparison base` 단계(`scripts/ci/nextest-base-diff.sh`)가 `rust_build`가 올린 plan을 받아 head 계획을 comparison base(merge ref의 첫 부모)의 계획과 비교한다. head 계획의 SHA·run ID가 이 run의 `GITHUB_SHA`·`GITHUB_RUN_ID`와 다르면 비교 없이 실패한다. base 계획은 그 SHA의 CI Main run(push·dispatch)이 14일 보존하는 `nextest-baseline` artifact에서 받는다. 이 artifact는 CI Main `rust_build`가 계획을 마친 직후 올라가므로, 아직 시험 중이거나 뒤에 실패·취소된 run의 것도 같은 ID 목록이라 받는다(최신 run부터, artifact가 없는 run은 건너뜀). 받지 못하거나 SHA·scope·build identity가 다르면 그 job에서 base 계획을 다시 만들고, 경고와 step summary에 fallback을 남긴다. 다시 만들기가 실패하면 단계가 실패한다. 다만 base가 컴파일되지 않는 경우(`cargo nextest archive`가 exit 101로 끝나고 `could not compile … due to N previous error` 진단이 있으며 linker 실패·signal 흔적이 없는 경우)에는 base의 first-parent 조상 30개 안에서 가장 가까운 CI Main baseline으로 비교하고, 쓴 조상 SHA와 거리를 경고와 step summary에 남긴다. 이 자동 복구 정책은 linker 실패와 signal 종료를 원인과 상관없이 제외한다. 조상 비교에서는 base→head 소스의 Linux 삭제·runnable→ignored도 손실로 센다. 처음 받은 조상 baseline의 비교 결과(손실·비교 불가)는 그대로 판정이며 더 오래된 조상으로 넘어가지 않고, 조상 baseline이 없으면 base 빌드 실패를 summary에 적고 실패한다. 조상 비교는 조상 계획이나 base 소스 인벤토리에 나타나지 않는 시험(조상 이후 추가되었거나 다시 runnable이 된 매크로 생성 시험 등)의 삭제·ignore 전환을 놓칠 수 있다. base 소스 판독은 head를 먼저 엄격히 읽고, base에서는 없는 `mod`·`include!` 대상 파일만 허용한다. 그때도 `src/` 아래 시험 파일이 crate root에서 도달 불가능해지면 비교하지 않고 실패한다(누락된 부모 아래 시험 파일이 남은 정상 복원도 자동 통과 범위에서 빠진다). 단계가 실패하면 summary 끝에 멈춘 단계(`sources`·`main-baseline`·`base-build`·`ancestor-baseline`·`diff`)를 적어, base 탓과 head 쪽 손실을 구분한다. 시험 worker는 이 job을 기다리지 않고, `CI required`가 N의 하나로 그 성공을 요구한다. Linux 삭제·runnable→ignored는 두 계획으로, macOS·Windows의 삭제와 runnable→ignored(`#[ignore]`, `#[ignore = "…"]`, `#[cfg_attr(<cfg>, ignore)]`를 플랫폼별로 판정)는 `rust_test_sources.py removed`로 base·head 소스를 비교해 찾는다. 판정할 수 없는 cfg나 ignore는 실패한다. 소스의 ignore 판정은 각 플랫폼 `compare`가 실제 nextest 목록의 ignored 표시와 대조한다(`ignore_mismatch`). 각 손실은 `scripts/ci/test-removal-justifications.txt`의 `<binary-id> <test> \| removed\|runnable->ignored \| <이유>` 행과 ID·종류가 정확히 맞아야 하고, 손실에 맞지 않는 행(stale)도 실패다. 다만 그 시험이 base·head 계획과 양쪽 native 소스 어디에도 없으면(이미 착지한 제거) 행 전체를 경고 한 줄로 출력하고 통과하며, 그 행은 이후 아무 PR에서 지우면 된다. 보고 전용 모드는 없다. 매크로가 만든 시험은 소스 대조가 보지 못한다.
+**시험 삭제·ignore 대조.** PR `base_compare` job의 `Compare tests with the comparison base` 단계(`scripts/ci/nextest-base-diff.sh`)가 `rust_build`가 올린 plan을 받아 head 계획을 comparison base(merge ref의 첫 부모)의 계획과 비교한다. head 계획의 SHA·run ID가 이 run의 `GITHUB_SHA`·`GITHUB_RUN_ID`와 다르면 비교 없이 실패한다. 기준 SHA의 CI Main run(push·dispatch)을 최신순으로 확인한다. `rust_build`가 계획 직후 올리는 `nextest-baseline`은 진행 중이거나 이후 실패·취소된 run에서도 받을 수 있다. `nextest-reused`는 성공으로 끝난 run에서만 받는다. SHA·scope·build identity가 일치하는 첫 계획으로 비교하고 손실 판정도 그대로 반환한다.
+
+기준 SHA의 후보를 소진하면 재컴파일 없이 첫 부모를 따라 최대 30개 조상을 살핀다. 처음 다운로드한 조상 계획으로 한 번만 비교한다. 그 계획이 호환되지 않거나 아티팩트를 하나도 받지 못하면 실패한다. 경고와 단계 요약에 조상 SHA와 거리를 기록하고 요약에 run ID와 비교 시간을 남긴다.
+
+기준 소스에 누락된 모듈 파일이 없으면 조상 계획의 정적 Linux 시험을 기준 소스의 시험 ID와 ignore 상태로 갱신한다. 이미 착지한 이동·삭제·ignore 전환은 후속 PR의 손실로 세지 않는다. 소스에서 찾을 수 없는 조상 계획의 시험은 계속 비교한다. 기준 소스에 파일이 빠진 경우에는 조상 계획을 유지한다. 두 경우 모두 기준→head 소스에서 확인한 Linux 삭제·runnable→ignored도 손실로 센다. 조상 비교는 조상 계획이나 base 소스 인벤토리에 나타나지 않는 시험(조상 이후 추가되었거나 다시 runnable이 된 매크로 생성 시험 등)의 삭제·ignore 전환을 놓칠 수 있다. base 소스 판독은 head를 먼저 엄격히 읽고, base에서는 없는 `mod`·`include!` 대상 파일만 허용한다. 그때도 `src/` 아래 시험 파일이 crate root에서 도달 불가능해지면 비교하지 않고 실패한다(누락된 부모 아래 시험 파일이 남은 정상 복원도 자동 통과 범위에서 빠진다). 단계가 실패하면 summary 끝에 멈춘 단계(`sources`·`main-baseline`·`ancestor-baseline`·`diff`)를 적어, base 탓과 head 쪽 손실을 구분한다. 시험 worker는 이 job을 기다리지 않고, `CI required`가 N의 하나로 그 성공을 요구한다. 기준 SHA의 계획을 쓸 때 Linux 삭제·runnable→ignored는 두 계획으로 판정한다. macOS·Windows의 삭제와 runnable→ignored(`#[ignore]`, `#[ignore = "…"]`, `#[cfg_attr(<cfg>, ignore)]`를 플랫폼별로 판정)는 `rust_test_sources.py removed`로 base·head 소스를 비교해 찾는다. 판정할 수 없는 cfg나 ignore는 실패한다. 소스의 ignore 판정은 각 플랫폼 `compare`가 실제 nextest 목록의 ignored 표시와 대조한다(`ignore_mismatch`). 각 손실은 `scripts/ci/test-removal-justifications.txt`의 `<binary-id> <test> \| removed\|runnable->ignored \| <이유>` 행과 ID·종류가 정확히 맞아야 하고, 손실에 맞지 않는 행(stale)도 실패다. 다만 그 시험이 base·head 계획과 양쪽 native 소스 어디에도 없으면(이미 착지한 제거) 행 전체를 경고 한 줄로 출력하고 통과하며, 그 행은 이후 아무 PR에서 지우면 된다. 보고 전용 모드는 없다. 매크로가 만든 시험은 소스 대조가 보지 못한다.
 
 **주석 전용 PR.** `ci-pr.yml`의 `changes` job은 `scripts/ci/comment_only_gate.py`로
 PR이 주석만 바꾼 `.rs`(+ 어떤 path filter도 고르지 않는 `*.md`)인지 판정한다. 참이면
@@ -39,9 +43,8 @@ Selection observer required gate가 red로 만드는 observer 사망은 **프로
 ### PG15 exact owner proof의 판정 wrapper (#5185)
 
 PR·main·nightly는 nextest 한 번으로 모든 lib 시험을 돌린다. `scripts/run_test_lane.py`는 PR의
-`PostgreSQL 15 exact owner proof`만 감싸며, 기대 집합은 lib 바이너리마다 하나인 `--expected-ids` 파일
-(`scripts/ci/pg15_required_ids.txt`, `-p adk-engine`용 `scripts/ci/pg15_required_engine_ids.txt`,
-`-p adk-runtime`용 `scripts/ci/pg15_required_runtime_ids.txt`)이다.
+`PostgreSQL 15 exact owner proof`만 감싸며, 기대 집합은 `-p adk-runtime`용
+`scripts/ci/pg15_required_runtime_ids.txt`를 `--expected-ids`로 지정해 읽는다.
 
 이 wrapper는 **실행 건수 임계를 쓰지
 않는다.** 임계는 집합의 스칼라 요약이고, 실측된 두 회피가 모두 임계를 통과했다:
@@ -166,7 +169,7 @@ invocation 하한은 이 게이트가 보장하지 않는다.
 lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대조
 (`scripts/ci/rust_test_sources.py compare`), 그리고 `test_evidence` 감사가 맡는다. Main의
 12개 worker의 실행 의존성은 `rust_build` 하나다. 소스 배선은 병렬 `scripts_contracts`에서
-검사하고, 컴파일된 시험 목록과 소스 및 relay authority 계약의 대조는 `test_evidence`에서 실행한다. 시험 삭제나
+검사하고, 컴파일된 시험 목록과 소스 및 relay authority 계약의 대조는 Main은 `test_inventory`, PR은 `base_compare`에서 실행한다. 시험 삭제나
 `#[ignore]` 전환은 `scripts/ci/test-removal-justifications.txt`의 정확한 ID·종류 행이 있어야 통과한다.
 
 ### Gate ↔ 실제 커맨드
@@ -175,15 +178,16 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 | --- | --- | --- |
 | Full tests | `rust_tests` worker의 `cargo nextest run`(계획된 exact ID, worker당 PostgreSQL 서버 하나) → `test_evidence` 감사 | PostgreSQL 환경에서 `cargo nextest run --lib --profile ci` |
 | Lint (main) | `lint`의 `npm run test:policies`, `just fmt-check`, `just lint` | `just check` |
-| Non-lib tests and doctests (main) | `lint`와 병렬로 self-hosted `test_non_lib`에서 `cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres`, `cargo test --doc ClaudeBinary` | `just test-non-pg` |
+| Non-lib tests and doctests (main, PR) | `lint`와 병렬로 `ubuntu-24.04` `fake_e2e`에서 `cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres`, `cargo test --doc ClaudeBinary` | `just test-non-pg` |
 | PostgreSQL tests | 같은 `rust_tests` 실행 | PostgreSQL 환경에서 `cargo nextest run --lib --profile ci` |
-| High-risk recovery | 같은 `rust_tests` 실행 | `cargo nextest run --lib --profile ci high_risk_recovery::` |
+| High-risk recovery | 같은 `rust_tests` 실행 | `cargo nextest run --lib --profile ci <선택자>` (`scripts/ci/targeted-test-selectors.txt`의 `High-risk recovery` 절) |
 
 ### 필수 check `CI required`
 
 브랜치 보호의 필수 check는 `ci-pr.yml`의 `required_contexts` job 하나, 이름 `CI required`다.
 모든 PR 이벤트(fork·Dependabot 포함)에서 같은 native job이고, Checks API로 게시하지 않는다.
-- `if: ${{ always() }}`로 돈다. needs 가운데 하나가 failure·cancelled면 `CI required`가 실패한다.
+- `always()`로 돈다. `ci-retest`가 아닌 라벨 이벤트만 건너뛰고, 그때 이름은 `CI required (label ignored)`라 필수 check를 채우지 않는다.
+  `ci-retest` 라벨은 head를 바꾸지 않고 최신 main과의 병합 결과로 전체를 다시 돌린다. 이미 붙어 있으면 떼었다 다시 붙인다. needs 가운데 하나가 failure·cancelled면 `CI required`가 실패한다.
   `success()` 기본값이면 그 경우 job이 skip되고, 필수 check의 skip은 통과로 읽힌다.
 - 판정은 `nextest_required.py required-gate`가 `toJSON(needs)`로 한다. `Lint`·`Script checks` 등 9개 하위 판정을
   로그와 step summary에 이름·결과·근거로 남기고, 하나라도 FAIL이면 job이 실패한다. 어느 하위 판정도 읽지 않는
@@ -216,9 +220,6 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 만들었다. 선택 규칙의 계약(선두 `!` 패턴 금지, SUT 의 1-hop import 전수 포함)은 같은
 테스트가 단언한다.
 
-중요: `src/services/auto_queue.rs` (파일)과 `src/services/auto_queue/**`
-(디렉터리), `src/services/scheduled_messages.rs`와
-`src/services/scheduled_messages/**`는 서로 다른 경로다. `src/kanban/**`와
 `src/services/message_outbox.rs`도 recovery 경계로 포함한다.
 
 ### Generated docs / architecture drift
@@ -237,10 +238,8 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 - `ci-nightly.yml`의 `scripts` job은 `Generated tracked-doc drift (warn)` step에서
   `python3 scripts/generate_inventory_docs.py`를 실행하고 inventory docs가 stale이면
   명시적으로 GitHub warning을 내보낸다. 이 step은 `--check`를 사용하지 않는다.
-- `.github/workflows/regen-docs.yml` owns the scheduled refresh path. It runs
-  weekly, commits regenerated `ARCHITECTURE.md` / `docs/generated/**` output to a
-  maintenance branch, and opens a reviewable PR. This keeps generated docs useful
-  without forcing unrelated feature/fix PRs to carry mechanical report churn.
+- PR head에서는 생성 문서, cfg 기준선, E2E `scenario_catalog`가 재생성 결과와 달라도 통과한다. cfg 상한 증가, 생성기 실패, 수기 영역 훼손, 병합에서 삭제된 허용 행의 부활은 여전히 실패다.
+  그날 첫 착지 묶음에서 `scripts/landing/regen_after_merge.py`를 실행해 바뀐 산출물을 같은 묶음에 담는다. 실패하면 다음 묶음에서 다시 시도한다. `--check` 단독 실행은 모든 산출물의 차이를 보고한다.
 
 ### Script checks Python runtime
 
@@ -249,25 +248,20 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 
 ### Script checks 샤드
 
-- PR CI는 `ci-script-checks.sh`의 각 검사를 `if run_check <shard> "<title>"; then … fi`로 `guards`·`census`·`contracts`·`contracts2`·`contracts3`·`cargo` 중 하나에 고정한다. 별도 잡(`scripts_guards`, `scripts_census`, `scripts_contracts`, `scripts_contracts2`, `scripts_contracts3`, `cargo`는 기존 `scripts`)이 `SCRIPT_CHECK_SHARD`로 자기 샤드를 실행한다. Rust toolchain·캐시는 `cargo` 잡에 있다. `check-ci-runner-hardening.sh`는 샤드 잡의 실행 구조와 시간 한도(`guards`·`census` 45분, `contracts`·`contracts2`·`contracts3` 60분)를 검사한다.
+- 검사 등록은 `scripts/ci/checks.d/<NNNN>-<이름>.sh` 한 파일에 `if run_check <shard> "<title>"; then … fi` 블록 하나씩 둔다. `ci-script-checks.sh`는 공용 러너(Python 확인·샤드 선택·시간 기록·실패 보고)만 갖고, 끝에서 `checks.d/*.sh`를 파일 이름 순서로 `source`한다. 검사 하나를 더하려면 새 파일 하나만 만들고 네 자리 숫자 접두사로 실행 순서를 정한다(러너 수정 없음). 제목은 전체에서 유일해야 하고 파일 밖 명령·파일당 두 블록은 `tests/test_ci_script_checks_registry.py`가 막는다. PR 변경 경로로 건너뛸 수 있는 자체 시험은 같은 파일 블록 안에 `# self-test-inputs: <glob> …` 한 줄로 입력을 선언한다(`@script-tests`·`@user-feature-map`은 `scripts/ci/script_check_inputs.py`의 공용 묶음). 이 선언이 PR 입력 선택과 nightly 자체 시험 실행(`SCRIPT_CHECK_SELF_TESTS_ONLY=1`)을 함께 정한다.
+- PR CI는 각 검사를 `run_check` 블록으로 `guards`·`contracts`·`cargo`·`windows` 중 하나에 고정한다. 별도 잡(`scripts_guards`, `scripts_contracts`, `scripts_windows`, `cargo`는 `scripts`)이 `SCRIPT_CHECK_SHARD`로 자기 샤드를 실행한다. Rust toolchain·캐시는 `cargo`·`windows` 잡에 있다. `check-ci-runner-hardening.sh`는 샤드 잡의 실행 구조와 시간 한도(`guards` 45분, `contracts` 60분, `windows` 12분)를 검사한다.
+- 러너는 선택된 검사를 동시에 최대 4개(`SCRIPT_CHECK_JOBS`) 실행한다. 검사마다 임시 폴더·stdout·stderr·실패 기록이 따로 있고, 로그(건너뛴 검사 포함)와 `FAILED_CHECKS`는 파일 이름 순서로 나온다. 앞 검사가 아직 도는 동안 뒤 검사가 실패하면 그 로그를 stderr에 먼저 한 번 더 남긴다. 같은 포트·생성 문서·cargo target을 쓰는 검사는 파일 블록 안에 `# serial-group: <이름> …`을 선언하며, 같은 이름끼리는 파일 순서대로 하나씩 돈다. 여러 검사를 함께 돌릴 때 검사 안쪽 병렬 수(`SCRIPT_CHECK_INNER_JOBS`) 기본값은 2다.
 - 샤드가 없는 검사(`banner`만 연 검사)와 모르는 샤드 이름은 모든 샤드·목록 실행에서 실패한다. `run_check` 블록 밖 최상위 명령은 DEBUG trap이 실행 전에 막지만, 바로 앞 블록을 소유한 샤드에서는 그 블록 안으로 간주돼 실행된다. 다른 샤드와 목록 실행은 실패하므로 보장은 `CI required`의 `Script checks` 하위 판정이 FAIL이 되는 것이다. `SCRIPT_CHECK_LIST=1`은 `shard<TAB>title` 목록만 출력하고, `--shard <name>` 또는 `SCRIPT_CHECK_SHARD`로 선택하며, 둘 다 미설정인 로컬 실행은 전 검사를 돈다.
 - 이 가드가 `Script checks` 하위 판정(곧 `CI required`)을 FAIL로 만드는 것은 배정 누락·미등록 banner·목록 밖 추가 명령이다. 등록된 검사 본문을 조건으로 건너뛰는 형태(`if run_check … && false; then`, 본문 안 `if false`)는 기계로 막지 않으며 리뷰 대상이다.
-- main push CI(`ci-main.yml`)도 같은 여섯 샤드를 별도 잡에서 병렬 실행한다. 여섯 잡은 main 전용 env(`GFP_EVENT_NAME`·`GFP_REPOSITORY`·`GFP_CANDIDATE_SHA`, `TEST_LANE_BASELINE_REF=HEAD`)를 공유한다. 생성한 statechart index와 user feature map은 두 워크플로 모두 `contracts` 잡이 업로드한다. main의 배포 게이트는 run 전체 결론을 읽으므로 모든 샤드가 통과해야 한다. `check-ci-runner-hardening.sh`가 잡 집합·env·업로드 위치를 검사한다.
-- `CI required`의 `Script checks` 하위 판정은 여섯 샤드 잡에서 모두 success를 요구한다. `tests/test_ci_script_check_shards.py`가 샤드별 검사 목록의 합집합과 관문 집계를 검증한다.
+- main push CI(`ci-main.yml`)도 같은 네 샤드를 별도 잡에서 병렬 실행한다. 네 잡은 main 전용 env(`GFP_EVENT_NAME`·`GFP_REPOSITORY`·`GFP_CANDIDATE_SHA`, `TEST_LANE_BASELINE_REF=HEAD^1`)를 공유한다. 생성한 statechart index와 user feature map은 두 워크플로 모두 `contracts` 잡이 업로드한다. main의 배포 게이트는 run 전체 결론을 읽으므로 모든 샤드가 통과해야 한다. `check-ci-runner-hardening.sh`가 잡 집합·env·업로드 위치를 검사한다.
+- `CI required`의 `Script checks` 하위 판정은 네 샤드 잡에서 모두 success를 요구한다. `tests/test_ci_script_check_shards.py`가 샤드별 검사 목록의 합집합과 관문 집계를 검증한다.
 - 로컬에서 `python3` 이 3.10 이하이면 `PYTHON=/path/to/python3.11 ./scripts/ci-script-checks.sh` 로 같은 정책을 재현한다. 지원하지 않는 Python 은 check 본문 실행 전에 명확한 오류로 실패해야 한다.
 
 ## 3. High-risk recovery lane test axes
 
-`#1011`/`#974` 감사로그는 release gate 의 high-risk recovery lane 이 아래 **4 축**을 회귀 방지선으로 유지해야 한다고 명시한다. 레거시 SQLite 기반 `src/integration_tests/tests/high_risk_recovery.rs` (삭제됨) 시나리오 하네스는 #3035 Phase 1 에서 제거되었으며, PG-only 회귀 보호는 `src/high_risk_recovery.rs` 로 이전된다. 아래 시나리오 매트릭스(`failure_recovery` / `outbox_boundary` / `delayed_worker` / `idle_session_cleanup` 축)는 제거된 레거시 하네스 기준 기록이며 PG 스위트 재매핑은 후속 Phase 에서 진행한다. 축별 대표 시나리오는 [`docs/high-risk-recovery-lane.md`](../high-risk-recovery-lane.md#release-gate-축-매핑) 참고.
+`#1011`/`#974` 감사로그는 release gate 의 high-risk recovery lane 이 **4 축**(Live turn 보존 / Watcher reattach / Dispatch/outbox idempotency / Queue loss 방지)을 회귀 방지선으로 유지해야 한다고 명시한다. 레거시 SQLite 기반 `src/integration_tests/tests/high_risk_recovery.rs` (삭제됨) 시나리오 하네스는 #3035 Phase 1 에서 제거되었다.
 
-| Axis | What it guards | Representative scenarios (cargo test filters) |
-| --- | --- | --- |
-| **Live turn 보존** | restart 직후 in-flight turn / dispatch 가 손실되거나 broken pointer 로 복원되지 않도록 | `high_risk_recovery::failure_recovery::scenario_3_restart_recovery_reconciles_broken_state`, `failure_recovery::scenario_667_restart_recovery_reconciles_duplicate_review_dispatches` |
-| **Watcher reattach** | tmux 출력 watcher / deadlock watchdog 가 재시작 후 정상 재부착되고 stale 입력에 잘못 알림 보내지 않도록 | `high_risk_recovery::delayed_worker::scenario_421_deadlock_recent_output_extends_watchdog`, `delayed_worker::scenario_421_deadlock_stale_output_only_marks_suspected_deadlock`, `delayed_worker::scenario_421_long_turn_alerts_start_at_30_minutes` |
-| **Dispatch/outbox idempotency** | notify outbox 가 정확히 1회 전달되고 fallback / duplicate / mixed action / completed 상태가 깨지지 않도록 | `high_risk_recovery::outbox_boundary::scenario_160_1_outbox_batch_delivers_exactly_once`, `outbox_boundary::scenario_160_2_recovery_fallback_completes_dispatch`, `outbox_boundary::scenario_160_4_outbox_processes_all_entries_including_duplicates`, `outbox_boundary::scenario_160_6_notify_success_keeps_completed_dispatch_terminal` |
-| **Queue loss 방지** | boot reconcile 이 누락된 review dispatch / notify outbox / 깨진 auto-queue entry 를 backfill 하고, idle 세션 정리가 active dispatch 를 잘라먹지 않도록 | `high_risk_recovery::failure_recovery::scenario_251_boot_reconcile_backfills_missing_notify_outbox`, `failure_recovery::scenario_251_boot_reconcile_refires_missing_review_dispatch`, `failure_recovery::scenario_251_boot_reconcile_resets_broken_auto_queue_entries`, `idle_session_cleanup::scenario_492_idle_session_with_active_dispatch_uses_180_minute_safety_ttl` |
-
-이 4 축 중 하나라도 시나리오가 0 개로 줄어들면 lane 자체가 release gate 자격을 잃는다고 본다. 새 시나리오는 위 표 + `docs/high-risk-recovery-lane.md` 동시 갱신 후 PR 에 동봉.
+현재 활성 `High-risk recovery` 선택자 목록의 단일 정본은 [`scripts/ci/targeted-test-selectors.txt`](../../scripts/ci/targeted-test-selectors.txt) 의 `High-risk recovery` 절이며, 이 문서에 선택자 사본을 두지 않는다(`test_evidence` 가 모든 선택자가 계획된 시험과 일치하는지 검증한다). 실행 레이어 모델과 P0 coverage inventory 는 [`docs/high-risk-recovery-lane.md`](../high-risk-recovery-lane.md) 를 참고한다.
 
 ## 4. Resource Contention Policy
 
@@ -275,10 +269,11 @@ nextest worker 와 PR `pg15_owner_proof` 는 **각자의 job 에서 `Start Postg
 
 ### Serial execution
 
-- PR `pg15_owner_proof`(`PostgreSQL 15 owner proof`)는 `rust_build`와 같은 `needs`·`if`로 `postgres:15`를 띄우고, `server_version_num`이 15가 아니면 실패한다. `scripts/ci/pg15_required_ids.txt`(루트 lib)·`scripts/ci/pg15_required_engine_ids.txt`(`-p adk-engine`)·`scripts/ci/pg15_required_runtime_ids.txt`(`-p adk-runtime`)의 시험만 lib 바이너리마다 `--exact`·`--test-threads=1`로 실행하며 `run_test_lane.py --expected-ids`가 누락·추가·미실행·빈 목록을 실패로 판정한다. `required_contexts`의 `Fast targeted tests (ubuntu-latest)` 판정이 `rust_tests` 필터로 이 결과도 확인한다(`docs/ci/postgres-service-image.md`).
-- PR infra retry는 `Rust tests (worker N)` 워커만 후보로 본다. 로그가 infra로 분류된 워커만 `classify-worker --infra-evidence`로 넘기고, 워커 아티팩트에 시험 실패·읽을 수 없는 결과가 있거나 분류되지 않은 워커·내려받기 실패·만료된 아티팩트·plan 부재가 있거나, 워커의 시험 단계 로그에 nextest 실패(`LEAK-FAIL`, `error: test run failed`, runner의 `##[error]Process completed with exit code 100.` 줄)가 있으면 아티팩트가 없어도 모든 워커의 재시도를 막는다. 최초 attempt에서만 한 번 요청하며 default branch checkout과 요청 전 stale-attempt·PR head 검사는 유지한다.
-- PR `check_fast_cross_os_targets`(`Windows exact targets`)의 `Writer namespace exact Windows targets` step 예산은 `timeout-minutes: 60` 이고 job 수준 timeout 은 두지 않는다. 값은 `check-ci-runner-hardening.sh` 가 고정한다. 2026-10-15~16 PR CI 실측 약 40회가 24~46분(p90 약 42분)이었고 45분 예산에서 #7021(2회) 등 세 건이 시간 초과로 끊겼다. p90 이 40분을 넘었으므로 step 분할을 후속으로 검토한다. 그 뒤 같은 job 이 Windows nextest list 로 `rust_test_sources.py compare --platform windows` 를 30분 예산으로 실행한다.
-- nextest worker 는 `.config/nextest.toml` 의 `ci` profile(`test-threads = 1`)로 계획된 시험을 하나씩 실행한다 — `high_risk_recovery::` 도 같다.
+- PR `pg15_owner_proof`(`PostgreSQL 15 owner proof`)는 `rust_build`와 같은 `needs`·`if`로 `postgres:15`를 띄우고, `server_version_num`이 15가 아니면 실패한다. `scripts/ci/pg15_required_runtime_ids.txt`(`-p adk-runtime`)의 시험만 `--exact`·`--test-threads=1`로 실행하며 `run_test_lane.py --expected-ids`가 누락·추가·미실행·빈 목록을 실패로 판정한다. `required_contexts`의 `Fast targeted tests (ubuntu-latest)` 판정이 `rust_tests` 필터로 이 결과도 확인한다(`docs/ci/postgres-service-image.md`).
+- PR infra retry는 `Rust tests (worker N)`의 인프라 장애와 모든 잡의 명시적 시간 초과를 후보로 본다. Actions 잡의 결론이 `timed_out`이거나 잡 로그에 최대 실행 시간 초과가 명시돼야 시간 초과로 판정한다. 취소 신호와 경과 시간만으로는 자동 재실행하지 않는다. 판정 잡 외에 별도 실패가 있으면 시간 초과 잡도 재실행하지 않는다. #5207에 따라 저장소 설정 오류는 장애 신호가 함께 있거나 실행 단계가 없어도 인프라 장애로 분류하지 않는다. 로그가 infra로 분류된 워커만 `classify-worker --infra-evidence`로 넘기고, 워커 아티팩트에 시험 실패·읽을 수 없는 결과가 있거나 분류되지 않은 워커·내려받기 실패·만료된 아티팩트·plan 부재가 있거나, 워커의 시험 단계 로그에 nextest 실패(`LEAK-FAIL`, `error: test run failed`, runner의 `##[error]Process completed with exit code 100.` 줄)가 있으면 아티팩트가 없어도 모든 워커의 재시도를 막는다. 최초 attempt에서만 한 번 요청하며 default branch checkout과 요청 전 stale-attempt·PR head 검사는 유지한다.
+- PR과 Main의 Linux MinGW 교차 검사 `scripts_windows`는 12분으로 제한한다. GitHub 호스팅 러너의 MinGW 패키지 캐시는 PR·Main·Nightly 모두 이미지 버전이 바뀌면 이전 Ubuntu 24.04 캐시를 복원하고 필요한 패키지만 갱신한다.
+- PR 네이티브 Windows 잡은 `check_fast_cross_os`에 45분, `check_fast_cross_os_targets`에 95분을 배정한다. `check_fast_cross_os_targets`(`Windows exact targets`)의 `Writer namespace exact Windows targets` step 예산은 `timeout-minutes: 60`이다. 값은 `check-ci-runner-hardening.sh` 가 고정한다. 2026-10-15~16 PR CI 실측 약 40회가 24~46분(p90 약 42분)이었고 45분 예산에서 #7021(2회) 등 세 건이 시간 초과로 끊겼다. p90 이 40분을 넘었으므로 step 분할을 후속으로 검토한다. 그 뒤 같은 job 이 Windows nextest list 로 `rust_test_sources.py compare --platform windows` 를 30분 예산으로 실행한다.
+- nextest worker 는 `.config/nextest.toml` 의 `[profile.ci]`(`test-threads = 4`)로 계획된 시험을 실행하되, 직렬 PG 시험은 모듈 경계로 나눈 `serial-pg-a`·`serial-pg-b`, 미분류 비PG 시험은 `serial-other` test group(각각 `max-threads = 1`)으로 직렬화한다. 세 줄은 서로 병렬로 돌고, 워커 분배는 묶음마다 따로 균형을 잡는다. 병렬 안전성이 검증된 `_pg` 모듈과 감사된 순수/읽기 전용 모듈만 세 묶음에서 제외된다.
 - 이유(#974, `683db919f`): `PgRecoveryTestDatabase::create()` 가 시나리오마다 admin PG connection 을 열어 새 DB 를 만드는데, 기본 병렬 executor 에서는 **admin pool 이 고갈**되어 `pool timed out while waiting for an open connection` 으로 실패했다. `--test-threads=1` 이 순차 실행을 강제해 admin connection 을 재사용하게 한다. 즉 원인은 "테스트 간 lifecycle race" 가 아니라 **connection pool 고갈**이다.
 - #973(`24a0e1cb0`)은 이 항목의 근거가 아니다 — non-PG lane 의 skip 필터가 너무 좁아(`_pg_`, `postgres_`) `*_pg`/`pg_*`/`*postgres` 가 새어 들어간 것과 brittle assertion 을 고친 건이다.
 
@@ -286,12 +281,11 @@ nextest worker 와 PR `pg15_owner_proof` 는 **각자의 job 에서 `Start Postg
 
 - `PgRecoveryTestDatabase::create` 는 test마다 `agentdesk_pg_recovery_<uuid>` 데이터베이스를 신규 생성 → 독립 pool → drop 순으로 정리.
 - `crate::db::postgres::lock_test_lifecycle()` lifecycle guard 로 동시 create/drop 직렬화.
-- `seed_*` 헬퍼(`seed_agent_pg`, `seed_card_pg` — `src/high_risk_recovery.rs:207`, `:232`)는 `&sqlx::PgPool` 을 받아 **PostgreSQL 에 직접 INSERT 한다.** SQLite `test_db()` fixture 를 쓰지 않는다.
 
 ### Pool sizing
 
 - pool=1 은 `src/db/postgres.rs`의 공용 상수 `TEST_POSTGRES_POOL_MAX_CONNECTIONS`가 강제한다. 단일 connection 이므로 startup reconcile 이 runtime pool 을 점유한 채 끝나면 곧바로 pool timeout 으로 드러난다.
-- ⚠️ 이전 판이 인용하던 `pg_recovery_test_config` 와 `scenario_969_pg_boot_reconcile_uses_startup_pool_without_pool_timeout_logs` 는 **코드에 존재하지 않는다**(`git grep` 0건). 이 문서에 심볼을 적을 때는 실재를 확인하고 적는다.
+- ⚠️ 이 문서에 심볼을 적을 때는 코드 실재를 확인하고 적는다.
 
 ## 5. Triage 분류 규약
 
@@ -302,7 +296,7 @@ nextest worker 와 PR `pg15_owner_proof` 는 **각자의 job 에서 `Start Postg
 | Full tests 개별 케이스 red | `<mod>::<test>` (e.g. `pipeline::tests::…`) | `cargo test -p agentdesk <identifier> -- --exact --nocapture` | `agent:project-agentdesk` |
 | PG tests 개별 케이스 red | `<mod>::…_pg_…` / `postgres_…` | `cargo test -p agentdesk <identifier> -- --exact --nocapture` | `agent:project-agentdesk` |
 | High-risk recovery job 자체 red (로그에서 test id 추출 실패) | `job::High-risk recovery` (job 이름의 ` (main)` 접미사는 식별자에서 제거) | `_job-level failure; see failing workflow job_` | `agent:project-agentdesk` |
-| High-risk recovery 개별 시나리오 red | `high_risk_recovery::<submod>::scenario_…` | `cargo test -p agentdesk <identifier> -- --exact --nocapture` | `agent:project-agentdesk` |
+| High-risk recovery 개별 시나리오 red | `<mod>::<test>` (`scripts/ci/targeted-test-selectors.txt` 의 `High-risk recovery` 선택자 일치 시험) | `cargo test -p agentdesk <identifier> -- --exact --nocapture` | `agent:project-agentdesk` |
 | 인프라 종료(job-level, test id 추출 실패 + SIGTERM/signal 15/exit 143/cancel, **real-failure 신호 없음**) | 2회까지 flaky skip, 같은 job 3회 연속이면 `infra::job::<name>` | `_job-level failure; see failing workflow job_` (승격 시) | `agent:project-agentdesk` (승격 시) |
 | Job-level red + 공유 술어 `scripts/ci/real-failure-predicate.sh` 의 real-failure 신호 — SIGTERM 노이즈 혼재 여부 무관 | `job::<name>` | `_job-level failure; see failing workflow job_` | `agent:project-agentdesk` |
 
@@ -331,7 +325,7 @@ Self-test (`bash scripts/main-ci-triage.sh --self-test`) 는 위 분류가 red �
 ## 7. 변경 이력 힌트
 
 - #973 / #974: release gate B-12 도입.
-- #1011 (이 문서): path filter gap 보강 (`src/kanban/**`, `src/services/auto_queue.rs`, `src/services/message_outbox.rs`), triage classifier self-test 확장, 4 축 (live turn / watcher reattach / dispatch-outbox idempotency / queue loss) 명시.
+- #1011 (이 문서): 당시 칸반·자동 큐·`src/services/message_outbox.rs` 경로 필터 보강, triage classifier self-test 확장, 4 축 (live turn / watcher reattach / dispatch-outbox idempotency / queue loss) 명시.
 - #3991: job-level 폴백에서 인프라 종료(SIGTERM/signal 15/exit 143/canceled) 로그를 flaky 로 분류해 ci-red 미승격 (`log_has_infra_termination`), self-test 2건 추가.
 - #3996: flaky skip 에 real-failure 우선 가드 추가 (`log_has_real_failure`) — 인프라 종료 skip 은 `log_has_infra_termination && ! log_has_real_failure` 일 때만 적용. 공유 술어 `scripts/ci/real-failure-predicate.sh` 가 정본인 결정적 실패 신호가 섞이면 (SIGTERM 노이즈 무관) 정상 승격. 컴파일 회귀 job-level 폴백이 SIGTERM 혼재로 오분류되던 false-negative 차단, self-test 1건 추가 (`scenario_compile_error_with_sigterm_noise_still_creates_issue`).
 
@@ -340,13 +334,13 @@ Self-test (`bash scripts/main-ci-triage.sh --self-test`) 는 위 분류가 red �
 The CI gates above cannot use live Discord credentials, so live relay continuity
 is an operational release smoke instead of a required CI job. For relay-adjacent
 or restart-adjacent deploys, run the post-deploy TUI relay continuity smoke
-from the release worktree after the build is ready. Export
-`AGENTDESK_E2E_RELAY_POLICY` from the private deployment configuration before
-the live invocation. [Relay continuity runbook](../runbooks/post-deploy-relay-continuity-smoke.md#live-smoke)
+from the release worktree after the build is ready. [Relay continuity runbook](../runbooks/post-deploy-relay-continuity-smoke.md#live-smoke)
 
 ```bash
 python3 scripts/e2e/post_deploy_relay_continuity.py \
-  --cell claude-tui \
+  --cell claude-herdr \
+  --herdr-endpoint "$E2E_HERDR_ENDPOINT" \
+  --herdr-isolated-server \
   --confirm-live \
   --deploy-command 'AGENTDESK_DEPLOY_ALLOW_NON_MAIN=1 scripts/deploy-release.sh'
 ```

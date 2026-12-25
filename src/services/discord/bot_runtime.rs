@@ -3,24 +3,13 @@
 #[cfg(any(test, feature = "test-support"))]
 use super::fs;
 use super::{
-    Arc, AtomicUsize, ChannelId, Duration, MessageId, Ordering, ProviderKind, SharedData, inflight,
-    runtime_store, single_message_panel,
+    Arc, AtomicUsize, ChannelId, Duration, MessageId, Ordering, ProviderKind, SharedData,
+    runtime_store,
 };
 
 pub const UPLOAD_CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 pub const UPLOAD_MAX_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
-
-pub const SESSION_CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60); // 1 hour
-
-// #1085 (908-3): extended from 1h → 4h. Working agents idle between dispatch
-// turns and the prior 60-min cap forced the next user/dispatch turn to start a
-// fresh provider session, defeating cache reuse. 4h covers typical "go for
-// lunch / sync meeting" gaps while still bounding zombie growth via the
-// cleanup interval reaper at `mod.rs:2093`.
-pub const SESSION_MAX_IDLE: Duration = Duration::from_secs(4 * 60 * 60); // 4 hours
-
-pub const DEAD_SESSION_REAP_INTERVAL: Duration = Duration::from_secs(60); // 1 minute
 
 pub const RESTART_REPORT_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -42,54 +31,13 @@ pub fn advance_last_message_checkpoint(
     checkpoint
 }
 
-pub fn single_message_panel_enabled() -> bool {
-    single_message_panel::enabled()
-}
-
-/// Parse `var` as a `u64` seconds `Duration`, falling back to `default_secs`.
-pub(super) fn env_duration_secs(var: &str, default_secs: u64) -> Duration {
-    let secs = (std::env::var(var).ok()).and_then(|s| s.parse::<u64>().ok());
-    Duration::from_secs(secs.unwrap_or(default_secs))
-}
-
-/// Minimum interval between Discord placeholder progress edits (AGENTDESK_STATUS_INTERVAL_SECS, default 5s).
-pub fn status_update_interval() -> Duration {
-    static CACHED: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
-    *CACHED.get_or_init(|| env_duration_secs("AGENTDESK_STATUS_INTERVAL_SECS", 5))
-}
-
-pub fn clear_inflight_state_for_channel(provider: &ProviderKind, channel_id: u64) -> bool {
-    inflight::clear_inflight_state(provider, channel_id)
-}
-
-pub fn inflight_state_allows_idle_tmux_repair_for_channel(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Option<bool> {
-    inflight::inflight_state_allows_idle_tmux_repair(provider, channel_id)
-}
-
-/// Reads only `channel_id`'s rows and writes nothing, so probing one thread never saves another
-/// thread's row; a row that cannot be read or parsed counts as fresh.
-pub fn has_fresh_inflight_for_channel(channel_id: u64) -> bool {
-    let now_unix_secs = chrono::Local::now().timestamp();
-    [ProviderKind::Claude, ProviderKind::Codex]
+pub fn persist_last_message_checkpoints(shared: &SharedData, provider: &ProviderKind) {
+    let ids = shared
+        .last_message_ids
         .iter()
-        .any(
-            |provider| match inflight::load_channel_inflight_for_probe(provider, channel_id) {
-                Err(_) => true,
-                Ok(None) => false,
-                Ok(Some(state)) => {
-                    !state.rebind_origin
-                        && state.channel_id == channel_id
-                        && !inflight::inflight_state_is_stale(
-                            &state,
-                            now_unix_secs,
-                            inflight::INFLIGHT_STALENESS_THRESHOLD_SECS,
-                        )
-                }
-            },
-        )
+        .map(|entry| (entry.key().get(), *entry.value()))
+        .collect();
+    runtime_store::save_all_last_message_ids(provider.as_str(), &ids);
 }
 
 /// Consume a legacy deferred-restart signal.

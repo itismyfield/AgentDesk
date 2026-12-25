@@ -1,26 +1,48 @@
 import { ChevronLeft, ChevronRight, Minus, Plus } from "lucide-react";
 import { useState, type CSSProperties, type ReactNode } from "react";
-import { Cap, CardNote, CardSkeleton, CountBadge, KitCard, Row, RowButton, Well } from "../common/KitPrimitives";
+import { Cap, CardSkeleton, RowButton, StatusDot } from "../common/KitPrimitives";
 import { BottomSheet } from "../common/overlay/BottomSheet";
 import type { SettingsCategory } from "./SettingsCopy";
-import { baselineText, draftProblem, formatSettingValue, withRo, type CatalogItem, type CategoryFilter } from "./SettingsModel";
-import { ChoiceControl, ItemChip, ItemFacts, ItemHeading, ItemValue, RelatedSettings, currentValue, editableItem, resetLabel } from "./SettingsPanels";
+import { draftProblem, formatSettingValue, withRo, type CatalogItem, type CategoryFilter } from "./SettingsModel";
+import { ChoiceControl, ItemFacts, ItemValue, RelatedSettings, currentValue, editableItem, resetLabel } from "./SettingsPanels";
 import { SettingsButton, SettingsSwitch, SettingsTextField } from "./SettingsPrimitives";
+import { CATEGORY_ICONS, type CatalogGroup } from "./SettingsViewLayout";
 
 type Tr = (ko: string, en: string) => string;
 
+const PHONE_ROW_CLASS = "border-b border-[var(--line-soft)] px-0";
+
+function PhoneRow({ item, onOpen, tr }: { item: CatalogItem; onOpen: (key: string) => void; tr: Tr }) {
+  const flagged = item.draft !== null || item.overridden;
+  return (
+    <RowButton className={`${PHONE_ROW_CLASS} min-h-14`} data-testid={`setting-row-${item.key}`} onClick={() => onOpen(item.key)}>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm leading-5 break-keep text-[var(--fg)]">{item.label}</span>
+        {flagged ? (
+          <span className="mt-0.5 flex items-center gap-1.5 text-xs leading-[18px] text-[var(--fg-muted)]">
+            <StatusDot tone={item.draft !== null ? "info" : "neutral"} className="size-1.5" />
+            {item.draft !== null ? tr("저장 전", "Not saved yet") : tr("기본값과 다름", "Differs from default")}
+          </span>
+        ) : null}
+      </span>
+      <span className="flex max-w-[48%] min-w-0 justify-end text-right">
+        {item.input === "status" ? <ItemValue item={item} tr={tr} /> : (
+          <span className="block text-[13px] leading-5 text-[var(--fg-dim)] [overflow-wrap:anywhere]">{formatSettingValue(currentValue(item), item, tr)}</span>
+        )}
+      </span>
+      <ChevronRight size={16} aria-hidden className="shrink-0 text-[var(--fg-faint)]" />
+    </RowButton>
+  );
+}
+
 interface SettingsPhoneCatalogProps {
-  categories: Array<{ id: SettingsCategory; label: string; count: number }>;
+  categories: Array<{ id: SettingsCategory; label: string }>;
   category: CategoryFilter;
   onCategory: (id: CategoryFilter) => void;
-  /** Core operational rows surfaced first on the phone home view. */
-  essential?: CatalogItem[];
-  /** Rows that differ from their default, for the home view. */
-  differing: CatalogItem[];
-  /** Rows of the open category or the search result. */
-  rows: CatalogItem[];
-  selectedKey?: string | null;
-  searching: boolean;
+  heading: string;
+  tools: ReactNode;
+  groups: CatalogGroup[];
+  narrowed: boolean;
   loading: boolean;
   notice: ReactNode;
   blocks: ReactNode;
@@ -28,142 +50,59 @@ interface SettingsPhoneCatalogProps {
   tr: Tr;
 }
 
-function PhoneRow({
-  item,
-  selected = false,
-  onOpen,
-  tr,
-}: {
-  item: CatalogItem;
-  selected?: boolean;
-  onOpen: (key: string) => void;
-  tr: Tr;
-}) {
-  const value = formatSettingValue(currentValue(item), item, tr);
-  const baseline = baselineText(item, tr);
+export function SettingsPhoneCatalog({ categories, category, onCategory, heading, tools, groups, narrowed, loading, notice, blocks, onOpen, tr }: SettingsPhoneCatalogProps) {
+  const home = category === "all" && !narrowed;
   return (
-    <RowButton selected={selected} aria-current={selected ? "true" : undefined} className="min-h-14" data-testid={`setting-row-${item.key}`} onClick={() => onOpen(item.key)}>
-      <span className="min-w-0 flex-1">
-        <span className="block text-sm leading-5 break-keep text-[var(--fg)]">{item.label}</span>
-        {item.input === "status" ? (
-          <span className="mt-0.5 block text-xs"><ItemValue item={item} tr={tr} /></span>
-        ) : (
-          <Cap className="mt-0.5 block [overflow-wrap:anywhere]">{baseline ? `${value} · ${baseline}` : value}</Cap>
-        )}
-      </span>
-      <ItemChip item={item} tr={tr} />
-      <ChevronRight size={16} aria-hidden className="shrink-0 text-[var(--fg-muted)]" />
-    </RowButton>
-  );
-}
-
-/** Phone catalog: search above (page frame), then the differing rows and the category list, or one category's rows. */
-export function SettingsPhoneCatalog({
-  categories,
-  category,
-  onCategory,
-  essential = [],
-  differing,
-  rows,
-  selectedKey,
-  searching,
-  loading,
-  notice,
-  blocks,
-  onOpen,
-  tr,
-}: SettingsPhoneCatalogProps) {
-  if (category === "all" && !searching) {
-    const essentialKeys = new Set(essential.map((item) => item.key));
-    const nonEssentialDiffering = differing.filter((item) => !essentialKeys.has(item.key));
-    return (
-      <div className="flex min-w-0 flex-col gap-3" data-testid="settings-catalog">
-        {notice}
-        {loading ? (
-          <KitCard>
-            <CardSkeleton label={tr("설정을 불러오는 중…", "Loading settings…")} />
-          </KitCard>
-        ) : null}
-        <nav aria-label={tr("분류", "Categories")}>
-          <KitCard>
-            {categories.map((entry) => (
-              <div key={entry.id} className="border-t border-[var(--line-soft)] first:border-t-0">
-                <RowButton className="min-h-[52px]" data-testid={`settings-category-${entry.id}`} onClick={() => onCategory(entry.id)}>
-                  <span className="min-w-0 flex-1 text-sm leading-5 text-[var(--fg)]">{entry.label}</span>
-                  {!loading ? <Cap className="font-display tabular-nums">{entry.count}</Cap> : null}
-                  <ChevronRight size={16} aria-hidden className="shrink-0 text-[var(--fg-muted)]" />
-                </RowButton>
-              </div>
-            ))}
-          </KitCard>
-        </nav>
-        {essential.length > 0 ? (
-          <KitCard as="section" aria-label={tr("필수 운영 설정", "Essential settings")} data-testid="settings-tier-essential">
-            <Row className="min-h-[52px]">
-              <h2 className="m-0 flex-1 text-sm leading-5 font-semibold text-[var(--fg)]">{tr("필수 운영 설정", "Essential settings")}</h2>
-              <CountBadge count={essential.length} />
-            </Row>
-            {essential.map((item) => (
-              <div key={item.key} className="border-t border-[var(--line-soft)]">
-                <PhoneRow item={item} selected={selectedKey === item.key} onOpen={onOpen} tr={tr} />
-              </div>
-            ))}
-          </KitCard>
-        ) : null}
-        {nonEssentialDiffering.length > 0 ? (
-          <KitCard as="section" aria-label={tr("기본값과 다름", "Differs from default")} data-testid="settings-differing">
-            <Row className="min-h-[52px]">
-              <h2 className="m-0 flex-1 text-sm leading-5 font-semibold text-[var(--fg)]">{tr("기본값과 다름", "Differs from default")}</h2>
-              <CountBadge count={nonEssentialDiffering.length} tone="warn" />
-            </Row>
-            {nonEssentialDiffering.map((item) => (
-              <div key={item.key} className="border-t border-[var(--line-soft)]">
-                <PhoneRow item={item} selected={selectedKey === item.key} onOpen={onOpen} tr={tr} />
-              </div>
-            ))}
-          </KitCard>
-        ) : null}
-        {blocks}
-      </div>
-    );
-  }
-
-  const title = searching ? tr(`찾은 설정 ${rows.length}개`, `${rows.length} found`) : categories.find((entry) => entry.id === category)?.label ?? "";
-  return (
-    <div className="flex min-w-0 flex-col gap-3" data-testid="settings-catalog">
+    <div className="flex min-w-0 flex-col gap-4" data-testid="settings-catalog">
       {notice}
-      <div className="flex min-w-0 items-center gap-1">
-        {category !== "all" ? (
-          <button
-            type="button"
-            aria-label={tr("분류 목록으로", "Back to categories")}
-            onClick={() => onCategory("all")}
-            className="-ml-2 inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--fg-dim)] hover:bg-[color-mix(in_oklch,var(--fg)_5%,transparent)]"
-          >
-            <ChevronLeft size={20} aria-hidden />
-          </button>
-        ) : null}
-        <h2 className="m-0 min-w-0 flex-1 text-base leading-6 font-semibold text-[var(--fg)]" data-testid="settings-phone-title">{title}</h2>
-      </div>
-      {loading ? (
-        <KitCard>
-          <CardSkeleton label={tr("설정을 불러오는 중…", "Loading settings…")} />
-        </KitCard>
-      ) : null}
-      {rows.length > 0 ? (
-        <KitCard>
-          {rows.map((item) => (
-            <div key={item.key} className="border-t border-[var(--line-soft)] first:border-t-0">
-              <PhoneRow item={item} selected={selectedKey === item.key} onOpen={onOpen} tr={tr} />
+      {home ? (
+        <>
+          <nav aria-label={tr("분류", "Categories")}>
+            {categories.map((entry) => {
+              const Icon = CATEGORY_ICONS[entry.id];
+              return (
+                <RowButton key={entry.id} className={`${PHONE_ROW_CLASS} min-h-[52px]`} data-testid={`settings-category-${entry.id}`} onClick={() => onCategory(entry.id)}>
+                  <Icon size={18} strokeWidth={1.75} aria-hidden className="shrink-0 text-[var(--fg-muted)]" />
+                  <span className="min-w-0 flex-1 text-[15px] leading-5 text-[var(--fg)]">{entry.label}</span>
+                  <ChevronRight size={16} aria-hidden className="shrink-0 text-[var(--fg-faint)]" />
+                </RowButton>
+              );
+            })}
+          </nav>
+          {tools}
+        </>
+      ) : (
+        <>
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
+            {category !== "all" && !narrowed ? (
+              <button
+                type="button"
+                aria-label={tr("분류 목록으로", "Back to categories")}
+                onClick={() => onCategory("all")}
+                className="-ml-3 inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] border-0 bg-transparent text-[var(--fg-dim)]"
+              >
+                <ChevronLeft size={20} aria-hidden />
+              </button>
+            ) : null}
+            <h2 className="m-0 min-w-0 flex-1 text-base leading-6 font-semibold text-[var(--fg)]" data-testid="settings-phone-title">{heading}</h2>
+            {tools}
+          </div>
+          {groups.length > 0 ? (
+            <div className="min-w-0">
+              {groups.map((group) => (
+                <section key={group.id} aria-label={group.label} className="min-w-0">
+                  {narrowed ? <h3 className="m-0 pt-3 pb-1 text-xs leading-5 font-semibold text-[var(--fg-muted)]">{group.label}</h3> : null}
+                  {group.items.map((item) => <PhoneRow key={item.key} item={item} onOpen={onOpen} tr={tr} />)}
+                </section>
+              ))}
             </div>
-          ))}
-        </KitCard>
-      ) : loading ? null : (
-        <KitCard>
-          <CardNote className="border-t-0">{tr("맞는 설정이 없어요.", "No matching settings.")}</CardNote>
-        </KitCard>
+          ) : loading ? null : (
+            <Cap className="block py-4 text-[13px]">{tr("맞는 설정이 없어요.", "No matching settings.")}</Cap>
+          )}
+          {blocks}
+        </>
       )}
-      {searching ? null : blocks}
+      {loading ? <CardSkeleton label={tr("설정을 불러오는 중…", "Loading settings…")} /> : null}
     </div>
   );
 }
@@ -186,7 +125,6 @@ const SHEET_BUTTON_STYLE = {
 const SHEET_BUTTON_HEIGHT_CLASS = "[--aui-button-clean-h:48px]!";
 const SHEET_FIELD_HEIGHT_CLASS = "[--h:48px]!";
 
-/** Phone edit sheet: - / value / + (or a switch or field), the stored and default values, then save this one row. */
 export function SettingsEditSheet({ item, allItems, saving, onClose, onSave, onSelect, tr }: SettingsEditSheetProps) {
   const [value, setValue] = useState(currentValue(item));
   const problem = draftProblem(item, value, tr);
@@ -196,7 +134,6 @@ export function SettingsEditSheet({ item, allItems, saving, onClose, onSave, onS
     setValue(String(Math.min(item.max ?? Infinity, Math.max(item.min ?? -Infinity, next))));
   };
   const shown = formatSettingValue(value, item, tr);
-  // Saving locks every input and every way out; a blocked swipe remounts the sheet so it slides back up.
   const [held, setHeld] = useState(0);
   const close = () => (saving ? setHeld((count) => count + 1) : onClose());
 
@@ -210,8 +147,7 @@ export function SettingsEditSheet({ item, allItems, saving, onClose, onSave, onS
       closeButtonClassName={saving ? "pointer-events-none opacity-40" : undefined}
       title={item.label}
     >
-      <div className="flex min-w-0 flex-col gap-3" data-testid="settings-edit-sheet" aria-busy={saving || undefined}>
-        <ItemHeading item={item} showTitle={false} />
+      <div className="flex min-w-0 flex-col gap-4" data-testid="settings-edit-sheet" aria-busy={saving || undefined}>
         {item.input === "number" ? (
           <div className="flex items-center gap-2">
             <SettingsButton
@@ -229,6 +165,7 @@ export function SettingsEditSheet({ item, allItems, saving, onClose, onSave, onS
               inputMode="numeric"
               size="lg"
               value={value}
+              placeholder={item.baseline || tr("없음", "None")}
               min={item.min}
               max={item.max}
               disabled={saving}
@@ -247,17 +184,15 @@ export function SettingsEditSheet({ item, allItems, saving, onClose, onSave, onS
             />
           </div>
         ) : item.input === "toggle" ? (
-          <Well className="flex min-h-12 items-center px-3 py-2">
-            <SettingsSwitch
-              sheet
-              placement="end"
-              className="w-full"
-              label={shown}
-              checked={value === "true"}
-              disabled={saving}
-              onChange={(event) => setValue(String(event.target.checked))}
-            />
-          </Well>
+          <SettingsSwitch
+            sheet
+            placement="end"
+            className="min-h-12 w-full"
+            label={shown}
+            checked={value === "true"}
+            disabled={saving}
+            onChange={(event) => setValue(String(event.target.checked))}
+          />
         ) : item.input === "choice" ? (
           <ChoiceControl
             item={item}
@@ -278,10 +213,10 @@ export function SettingsEditSheet({ item, allItems, saving, onClose, onSave, onS
             inputClassName="font-mono"
             onChange={(event) => setValue(event.target.value)}
           />
-        ) : null}
-        <Well className="px-3 py-2.5">
-          <ItemFacts item={item} pending={editable ? value : null} problem={problem} tr={tr} />
-        </Well>
+        ) : (
+          <ItemValue item={item} tr={tr} />
+        )}
+        <ItemFacts item={item} pending={editable ? value : null} problem={problem} fullDescription tr={tr} />
         <RelatedSettings item={item} items={allItems} onSelect={onSelect} disabled={saving} tr={tr} />
         {editable ? (
           <div className="flex gap-2">

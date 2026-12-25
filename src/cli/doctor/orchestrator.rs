@@ -1,4 +1,5 @@
 use crate::services::provider::ProviderRuntimeExt;
+#[cfg(target_os = "macos")]
 mod fd_headroom;
 #[cfg(target_os = "macos")]
 mod fd_usage;
@@ -6,8 +7,7 @@ mod fd_usage;
 mod health_snapshot;
 use health_snapshot::fetch_health_snapshot;
 mod provider_bindings;
-mod provider_credentials;
-use provider_credentials::{check_claude_cswap_global_conflict, check_credential_permissions};
+use provider_bindings::build_provider_checks;
 mod runtime_checks;
 mod service_manager;
 
@@ -38,7 +38,6 @@ pub(crate) struct DoctorOptions {
     pub(crate) fix: bool,
     pub(crate) json: bool,
     pub(crate) allow_restart: bool,
-    pub(crate) repair_sqlite_cache: bool,
     pub(crate) allow_remote: bool,
     pub(crate) profile: Option<DoctorProfile>,
     pub(crate) run_context: RunContext,
@@ -94,30 +93,70 @@ struct Check {
     security_exposure: SecurityExposure,
 }
 
+impl Serialize for Check {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut out = serializer.serialize_struct("Check", 16)?;
+        out.serialize_field("id", self.id)?;
+        out.serialize_field("group", self.group.as_str())?;
+        out.serialize_field("name", self.name)?;
+        out.serialize_field("status", self.status.as_str())?;
+        out.serialize_field("severity", &self.severity)?;
+        out.serialize_field("subsystem", self.subsystem)?;
+        out.serialize_field("ok", &matches!(self.status, CheckStatus::Pass))?;
+        out.serialize_field("detail", &self.detail)?;
+        out.serialize_field("guidance", &self.guidance)?;
+        out.serialize_field("path", &self.path)?;
+        out.serialize_field("expected", &self.expected)?;
+        out.serialize_field("actual", &self.actual)?;
+        out.serialize_field("next_steps", &self.next_steps)?;
+        out.serialize_field("evidence", &self.evidence)?;
+        out.serialize_field("fix_safety", &self.fix_safety)?;
+        out.serialize_field("security_exposure", &self.security_exposure)?;
+        out.end()
+    }
+}
+
 impl Check {
+    fn new(
+        id: &'static str,
+        group: CheckGroup,
+        name: &'static str,
+        status: CheckStatus,
+        detail: impl Into<String>,
+        guidance: Option<String>,
+    ) -> Self {
+        let (severity, fix_safety) = match status {
+            CheckStatus::Pass => (Severity::Info, FixSafety::ReadOnly),
+            CheckStatus::Warn => (Severity::Warning, FixSafety::ReadOnly),
+            CheckStatus::Fail => (Severity::Error, FixSafety::NotFixable),
+        };
+        Self {
+            id,
+            group,
+            name,
+            status,
+            severity,
+            subsystem: group.default_subsystem(),
+            detail: detail.into(),
+            guidance,
+            path: None,
+            expected: None,
+            actual: None,
+            next_steps: Vec::new(),
+            evidence: None,
+            fix_safety,
+            security_exposure: SecurityExposure::None,
+        }
+    }
+
     fn ok(
         id: &'static str,
         group: CheckGroup,
         name: &'static str,
         detail: impl Into<String>,
     ) -> Self {
-        Self {
-            id,
-            group,
-            name,
-            status: CheckStatus::Pass,
-            severity: Severity::Info,
-            subsystem: group.default_subsystem(),
-            detail: detail.into(),
-            guidance: None,
-            path: None,
-            expected: None,
-            actual: None,
-            next_steps: Vec::new(),
-            evidence: None,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::None,
-        }
+        Self::new(id, group, name, CheckStatus::Pass, detail, None)
     }
 
     fn warn(
@@ -127,23 +166,14 @@ impl Check {
         detail: impl Into<String>,
         guidance: impl Into<String>,
     ) -> Self {
-        Self {
+        Self::new(
             id,
             group,
             name,
-            status: CheckStatus::Warn,
-            severity: Severity::Warning,
-            subsystem: group.default_subsystem(),
-            detail: detail.into(),
-            guidance: Some(guidance.into()),
-            path: None,
-            expected: None,
-            actual: None,
-            next_steps: Vec::new(),
-            evidence: None,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::None,
-        }
+            CheckStatus::Warn,
+            detail,
+            Some(guidance.into()),
+        )
     }
 
     fn fail(
@@ -153,23 +183,14 @@ impl Check {
         detail: impl Into<String>,
         guidance: impl Into<String>,
     ) -> Self {
-        Self {
+        Self::new(
             id,
             group,
             name,
-            status: CheckStatus::Fail,
-            severity: Severity::Error,
-            subsystem: group.default_subsystem(),
-            detail: detail.into(),
-            guidance: Some(guidance.into()),
-            path: None,
-            expected: None,
-            actual: None,
-            next_steps: Vec::new(),
-            evidence: None,
-            fix_safety: FixSafety::NotFixable,
-            security_exposure: SecurityExposure::None,
-        }
+            CheckStatus::Fail,
+            detail,
+            Some(guidance.into()),
+        )
     }
 
     fn icon(&self) -> &'static str {
@@ -234,6 +255,94 @@ impl Check {
     }
 }
 
+#[derive(Clone)]
+struct CheckTemplate {
+    id: &'static str,
+    group: CheckGroup,
+    name: &'static str,
+    subsystem: Option<&'static str>,
+    path: Option<String>,
+    fix_safety: Option<FixSafety>,
+    security_exposure: Option<SecurityExposure>,
+    evidence: Option<Value>,
+}
+
+impl CheckTemplate {
+    fn new(id: &'static str, group: CheckGroup, name: &'static str) -> Self {
+        Self {
+            id,
+            group,
+            name,
+            subsystem: None,
+            path: None,
+            fix_safety: None,
+            security_exposure: None,
+            evidence: None,
+        }
+    }
+
+    fn with_subsystem(mut self, subsystem: &'static str) -> Self {
+        self.subsystem = Some(subsystem);
+        self
+    }
+
+    fn with_path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+
+    fn with_fix_safety(mut self, fix_safety: FixSafety) -> Self {
+        self.fix_safety = Some(fix_safety);
+        self
+    }
+
+    fn with_security_exposure(mut self, security_exposure: SecurityExposure) -> Self {
+        self.security_exposure = Some(security_exposure);
+        self
+    }
+
+    fn with_evidence(mut self, evidence: Value) -> Self {
+        self.evidence = Some(evidence);
+        self
+    }
+
+    fn apply(&self, mut check: Check) -> Check {
+        if let Some(subsystem) = self.subsystem {
+            check = check.with_subsystem(subsystem);
+        }
+        if let Some(path) = &self.path {
+            check = check.with_path(path.clone());
+        }
+        if let Some(fix_safety) = self.fix_safety {
+            check = check.with_fix_safety(fix_safety);
+        }
+        if let Some(security_exposure) = self.security_exposure {
+            check = check.with_security_exposure(security_exposure);
+        }
+        if let Some(evidence) = &self.evidence {
+            check = check.with_evidence(evidence.clone());
+        }
+        check
+    }
+
+    fn ok(&self, detail: impl Into<String>) -> Check {
+        self.apply(Check::ok(self.id, self.group, self.name, detail))
+    }
+
+    fn warn(&self, detail: impl Into<String>, guidance: impl Into<String>) -> Check {
+        self.apply(Check::warn(
+            self.id, self.group, self.name, detail, guidance,
+        ))
+    }
+
+    fn fail(&self, detail: impl Into<String>, guidance: impl Into<String>) -> Check {
+        self.apply(Check::fail(
+            self.id, self.group, self.name, detail, guidance,
+        ))
+    }
+}
+
+#[derive(Clone, Serialize)]
 struct FixAction {
     id: &'static str,
     name: &'static str,
@@ -249,36 +358,52 @@ struct FixAction {
 }
 
 impl FixAction {
-    fn ok(id: &'static str, name: &'static str, detail: impl Into<String>) -> Self {
+    fn new(
+        id: &'static str,
+        name: &'static str,
+        status: &'static str,
+        ok: bool,
+        detail: impl Into<String>,
+        fix_safety: FixSafety,
+        safety_gate: &'static str,
+    ) -> Self {
         Self {
             id,
             name,
-            status: "applied",
-            ok: true,
+            status,
+            ok,
             detail: detail.into(),
             skipped: false,
             requires_explicit_consent: false,
-            fix_safety: FixSafety::SafeLocalRepair,
-            safety_gate: "safe_local_repair",
+            fix_safety,
+            safety_gate,
             skipped_reason: None,
             evidence: None,
         }
     }
 
-    fn fail(id: &'static str, name: &'static str, detail: impl Into<String>) -> Self {
-        Self {
+    fn ok(id: &'static str, name: &'static str, detail: impl Into<String>) -> Self {
+        Self::new(
             id,
             name,
-            status: "failed",
-            ok: false,
-            detail: detail.into(),
-            skipped: false,
-            requires_explicit_consent: false,
-            fix_safety: FixSafety::NotFixable,
-            safety_gate: "repair_failed",
-            skipped_reason: None,
-            evidence: None,
-        }
+            "applied",
+            true,
+            detail,
+            FixSafety::SafeLocalRepair,
+            "safe_local_repair",
+        )
+    }
+
+    fn fail(id: &'static str, name: &'static str, detail: impl Into<String>) -> Self {
+        Self::new(
+            id,
+            name,
+            "failed",
+            false,
+            detail,
+            FixSafety::NotFixable,
+            "repair_failed",
+        )
     }
 
     fn skipped(
@@ -288,35 +413,33 @@ impl FixAction {
         fix_safety: FixSafety,
         reason: impl Into<String>,
     ) -> Self {
-        Self {
+        let mut action = Self::new(
             id,
             name,
-            status: "skipped",
-            ok: true,
-            detail: detail.into(),
-            skipped: true,
-            requires_explicit_consent: !matches!(fix_safety, FixSafety::ReadOnly),
+            "skipped",
+            true,
+            detail,
             fix_safety,
-            safety_gate: "explicit_consent_required",
-            skipped_reason: Some(reason.into()),
-            evidence: None,
-        }
+            "explicit_consent_required",
+        );
+        action.skipped = true;
+        action.requires_explicit_consent = !matches!(fix_safety, FixSafety::ReadOnly);
+        action.skipped_reason = Some(reason.into());
+        action
     }
 
     fn partial(id: &'static str, name: &'static str, detail: impl Into<String>) -> Self {
-        Self {
+        let mut action = Self::new(
             id,
             name,
-            status: "partial_repair",
-            ok: false,
-            detail: detail.into(),
-            skipped: false,
-            requires_explicit_consent: true,
-            fix_safety: FixSafety::ExplicitRestartRequired,
-            safety_gate: "partial_repair_requires_operator",
-            skipped_reason: None,
-            evidence: None,
-        }
+            "partial_repair",
+            false,
+            detail,
+            FixSafety::ExplicitRestartRequired,
+            "partial_repair_requires_operator",
+        );
+        action.requires_explicit_consent = true;
+        action
     }
 
     fn with_safety_gate(mut self, safety_gate: &'static str) -> Self {
@@ -339,45 +462,10 @@ pub(crate) struct DoctorSummary {
 }
 
 #[derive(Serialize)]
-pub(crate) struct DoctorCheckReport {
-    id: &'static str,
-    group: &'static str,
-    name: &'static str,
-    status: &'static str,
-    severity: &'static str,
-    subsystem: &'static str,
-    ok: bool,
-    detail: String,
-    guidance: Option<String>,
-    path: Option<String>,
-    expected: Option<String>,
-    actual: Option<String>,
-    next_steps: Vec<String>,
-    evidence: Option<Value>,
-    fix_safety: &'static str,
-    security_exposure: &'static str,
-}
-
-#[derive(Serialize)]
 pub(crate) struct DoctorSectionReport {
     status: &'static str,
     summary: DoctorSummary,
     check_ids: Vec<&'static str>,
-}
-
-#[derive(Clone, Serialize)]
-pub(crate) struct DoctorFixReport {
-    id: &'static str,
-    name: &'static str,
-    status: &'static str,
-    ok: bool,
-    detail: String,
-    skipped: bool,
-    requires_explicit_consent: bool,
-    fix_safety: &'static str,
-    safety_gate: &'static str,
-    skipped_reason: Option<String>,
-    evidence: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -391,9 +479,9 @@ pub(crate) struct DoctorReport {
     profile: Option<&'static str>,
     summary: DoctorSummary,
     sections: BTreeMap<&'static str, DoctorSectionReport>,
-    checks: Vec<DoctorCheckReport>,
-    auto_fixes: Vec<DoctorFixReport>,
-    fixes: Vec<DoctorFixReport>,
+    checks: Vec<Check>,
+    auto_fixes: Vec<FixAction>,
+    fixes: Vec<FixAction>,
 }
 
 #[derive(Clone, Debug)]
@@ -401,46 +489,6 @@ struct HealthSnapshot {
     base: String,
     body: Option<Value>,
     error: Option<String>,
-}
-
-fn health_providers(snapshot: &HealthSnapshot) -> Option<&Vec<Value>> {
-    snapshot.body.as_ref()?.get("providers")?.as_array()
-}
-
-fn provider_connected(snapshot: &HealthSnapshot, provider: &ProviderKind) -> Option<bool> {
-    let provider_name = provider.as_str();
-    health_providers(snapshot)?
-        .iter()
-        .find(|entry| entry.get("name").and_then(Value::as_str) == Some(provider_name))
-        .and_then(|entry| entry.get("connected").and_then(Value::as_bool))
-}
-
-fn configured_provider_names(cfg: &config::Config, snapshot: &HealthSnapshot) -> BTreeSet<String> {
-    let mut configured = BTreeSet::new();
-    for agent in &cfg.agents {
-        if let Some(provider) = ProviderKind::from_str(&agent.provider) {
-            configured.insert(provider.as_str().to_string());
-        }
-    }
-
-    if let Some(providers) = health_providers(snapshot) {
-        for entry in providers {
-            if let Some(name) = entry.get("name").and_then(Value::as_str) {
-                configured.insert(name.to_string());
-            }
-        }
-    }
-
-    configured
-}
-
-// Guidance strings are written in Korean; this project targets Korean-primary operators.
-fn provider_runtime_guidance(provider: &ProviderKind) -> String {
-    let provider_name = provider.as_str();
-    let log_hint = dcserver_log_hint();
-    format!(
-        "Check {provider_name} CLI installation/PATH and service runtime PATH. If there are connection issues, check {log_hint} logs and provider authentication status."
-    )
 }
 
 fn dcserver_log_hint() -> String {
@@ -478,258 +526,8 @@ fn highest_reason_fix_safety(reasons: &[health::ClassifiedReason]) -> FixSafety 
         .unwrap_or(FixSafety::ReadOnly)
 }
 
-fn stale_zero_byte_db_candidates(
-    runtime_root: &std::path::Path,
-    canonical_db_path: &std::path::Path,
-) -> Vec<PathBuf> {
-    crate::compat::legacy_db_paths::LEGACY_LOCAL_DB_FILENAMES
-        .iter()
-        .map(|name| runtime_root.join(name))
-        .filter(|candidate| candidate != canonical_db_path)
-        .filter(|candidate| {
-            fs::metadata(candidate)
-                .map(|meta| meta.is_file() && meta.len() == 0)
-                .unwrap_or(false)
-        })
-        .collect()
-}
-
-fn provider_check_id(provider: &ProviderKind) -> &'static str {
-    provider.doctor_check_id()
-}
-
 mod herdr_policy;
 use herdr_policy::build_core_checks;
-
-fn build_provider_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
-    let configured = configured_provider_names(cfg, snapshot);
-    vec![
-        runtime_checks::check_runtime_path(),
-        check_provider_cli(
-            ProviderKind::Claude,
-            configured.contains("claude"),
-            snapshot,
-        ),
-        check_provider_cli(ProviderKind::Codex, configured.contains("codex"), snapshot),
-        provider_bindings::check_provider_bindings(cfg, snapshot),
-        check_claude_cswap_global_conflict(),
-        check_credential_permissions(cfg),
-    ]
-}
-
-fn check_health_db_dashboard(snapshot: &HealthSnapshot) -> Check {
-    let Some(body) = snapshot.body.as_ref() else {
-        return Check::fail(
-            "health_db_dashboard",
-            CheckGroup::Core,
-            "DB/Dashboard Health",
-            "health payload unavailable",
-            "The dcserver health detail endpoint must be reachable to summarize DB/dashboard status.",
-        )
-        .with_subsystem("health")
-        .with_fix_safety(FixSafety::NotFixable)
-        .with_security_exposure(SecurityExposure::OperationalMetadata);
-    };
-
-    let db_ok = body.get("db").and_then(Value::as_bool);
-    let dashboard_ok = body.get("dashboard").and_then(Value::as_bool);
-    let detail = format!(
-        "db={} dashboard={}",
-        db_ok.map_or("unknown".to_string(), |ok| ok.to_string()),
-        dashboard_ok.map_or("unknown".to_string(), |ok| ok.to_string())
-    );
-    let evidence = json!({
-        "db": db_ok,
-        "dashboard": dashboard_ok,
-        "server_up": body.get("server_up").and_then(Value::as_bool)
-    });
-
-    match (db_ok, dashboard_ok) {
-        (Some(true), Some(true)) => Check::ok(
-            "health_db_dashboard",
-            CheckGroup::Core,
-            "DB/Dashboard Health",
-            detail.clone(),
-        )
-        .with_subsystem("health")
-        .with_path(health_detail_endpoint(&snapshot.base))
-        .with_expected_actual("db=true dashboard=true", detail)
-        .with_evidence(evidence),
-        (Some(false), _) => Check::fail(
-            "health_db_dashboard",
-            CheckGroup::Core,
-            "DB/Dashboard Health",
-            detail.clone(),
-            "DB health is false. Check the Postgres source-of-truth status first.",
-        )
-        .with_subsystem("health")
-        .with_severity(Severity::Error)
-        .with_path(health_detail_endpoint(&snapshot.base))
-        .with_expected_actual("db=true", detail)
-        .with_evidence(evidence)
-        .with_security_exposure(SecurityExposure::OperationalMetadata),
-        (_, Some(false)) => Check::warn(
-            "health_db_dashboard",
-            CheckGroup::Core,
-            "DB/Dashboard Health",
-            detail.clone(),
-            "Dashboard dist is missing or unreadable. Even if the API is working, check the UI asset deployment status.",
-        )
-        .with_subsystem("health")
-        .with_path(health_detail_endpoint(&snapshot.base))
-        .with_expected_actual("dashboard=true", detail)
-        .with_evidence(evidence)
-        .with_security_exposure(SecurityExposure::OperationalMetadata),
-        _ => Check::warn(
-            "health_db_dashboard",
-            CheckGroup::Core,
-            "DB/Dashboard Health",
-            detail.clone(),
-            "The health detail payload does not provide a DB/dashboard summary.",
-        )
-        .with_subsystem("health")
-        .with_path(health_detail_endpoint(&snapshot.base))
-        .with_expected_actual("db/dashboard fields present", detail)
-        .with_evidence(evidence),
-    }
-}
-
-fn check_config_audit(snapshot: &HealthSnapshot) -> Check {
-    let Some(body) = snapshot.body.as_ref() else {
-        return Check::fail(
-            "config_audit",
-            CheckGroup::Core,
-            "Config Audit",
-            "health payload unavailable",
-            "Cannot read config audit report.",
-        )
-        .with_subsystem("config_audit")
-        .with_fix_safety(FixSafety::NotFixable);
-    };
-    let Some(report) = body.get("config_audit") else {
-        return Check::warn(
-            "config_audit",
-            CheckGroup::Core,
-            "Config Audit",
-            "no persisted config audit report in health detail",
-            "The dcserver startup config audit has not run yet, or there is no persisted report.",
-        )
-        .with_subsystem("config_audit")
-        .with_path(health_detail_endpoint(&snapshot.base))
-        .with_expected_actual("config_audit report present", "missing");
-    };
-    let status = report
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let warnings_count = report
-        .get("warnings_count")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let actions_count = report
-        .get("actions")
-        .and_then(Value::as_array)
-        .map(Vec::len)
-        .unwrap_or(0);
-    let db = report.get("db").cloned().unwrap_or_else(|| json!({}));
-    let evidence = json!({
-        "status": status,
-        "warnings_count": warnings_count,
-        "actions_count": actions_count,
-        "db": {
-            "missing_agents": db.get("missing_agents").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
-            "extra_agents": db.get("extra_agents").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
-            "mismatched_agents": db.get("mismatched_agents").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
-            "synced_agents": db.get("synced_agents").cloned().unwrap_or(Value::Null)
-        }
-    });
-    let detail = format!("status={status} warnings={warnings_count} actions={actions_count}");
-    if status == "ok" && warnings_count == 0 {
-        Check::ok(
-            "config_audit",
-            CheckGroup::Core,
-            "Config Audit",
-            detail.clone(),
-        )
-        .with_subsystem("config_audit")
-        .with_path(health_detail_endpoint(&snapshot.base))
-        .with_expected_actual("config audit ok", detail)
-        .with_evidence(evidence)
-        .with_security_exposure(SecurityExposure::OperationalMetadata)
-    } else {
-        Check::warn(
-            "config_audit",
-            CheckGroup::Core,
-            "Config Audit",
-            detail.clone(),
-            "agentdesk.yaml/legacy role map/bot settings drift summary를 확인하세요. public health에는 raw source path를 노출하지 않습니다.",
-        )
-        .with_subsystem("config_audit")
-        .with_path(health_detail_endpoint(&snapshot.base))
-        .with_expected_actual("config audit ok", detail)
-        .with_evidence(evidence)
-        .with_security_exposure(SecurityExposure::OperationalMetadata)
-        .with_next_steps(vec![format!("curl -s {}", health_detail_endpoint(&snapshot.base))])
-    }
-}
-
-#[derive(Debug)]
-struct PermissionFinding {
-    label: &'static str,
-    path: String,
-    exists: bool,
-    mode: Option<String>,
-    owner_is_current: Option<bool>,
-    risk: Option<String>,
-}
-
-fn permission_finding(label: &'static str, path: &Path, _sensitive: bool) -> PermissionFinding {
-    let metadata = fs::metadata(path);
-    let Ok(_metadata) = metadata else {
-        return PermissionFinding {
-            label,
-            path: path.display().to_string(),
-            exists: false,
-            mode: None,
-            owner_is_current: None,
-            risk: None,
-        };
-    };
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let mode = _metadata.mode() & 0o777;
-        let owner_is_current = _metadata.uid() == unsafe { libc::geteuid() };
-        let risk = if _sensitive && mode & 0o077 != 0 {
-            Some(format!("mode {mode:o} exposes group/other bits"))
-        } else if !owner_is_current {
-            Some("owner differs from current user".to_string())
-        } else {
-            None
-        };
-        PermissionFinding {
-            label,
-            path: path.display().to_string(),
-            exists: true,
-            mode: Some(format!("{mode:o}")),
-            owner_is_current: Some(owner_is_current),
-            risk,
-        }
-    }
-
-    #[cfg(not(unix))]
-    {
-        PermissionFinding {
-            label,
-            path: path.display().to_string(),
-            exists: true,
-            mode: None,
-            owner_is_current: None,
-            risk: None,
-        }
-    }
-}
 
 fn build_all_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
     let mut checks = build_core_checks(cfg, snapshot);
@@ -862,14 +660,10 @@ fn apply_service_fix(snapshot: &HealthSnapshot, options: &DoctorOptions) -> Vec<
     Vec::new()
 }
 
-mod dispatch_outbox;
 mod fix_apply;
-mod managed_herdr_config;
+mod observation_checks;
 mod repair_response;
 mod report_assembly;
-mod report_display;
-use dispatch_outbox::check_dispatch_outbox;
-mod observation_checks;
 use observation_checks::check_mailbox_consistency;
 #[cfg(test)]
 mod observation_tests;
@@ -912,301 +706,6 @@ fn print_fix_actions(actions: &[FixAction]) {
     println!();
 }
 
-fn provider_capability_summary(provider: &ProviderKind) -> String {
-    provider
-        .capabilities()
-        .map(|caps| {
-            let mut parts = Vec::new();
-            if caps.supports_structured_output {
-                parts.push("structured-output");
-            }
-            if caps.supports_resume {
-                parts.push("resume");
-            }
-            if caps.supports_tool_stream {
-                parts.push("tool-stream");
-            }
-            parts.join(", ")
-        })
-        .unwrap_or_else(|| "unsupported".to_string())
-}
-
-fn provider_credential_summary(probe: &ProviderRuntimeProbe) -> String {
-    match (probe.credential_present, probe.credential_source.as_deref()) {
-        (true, Some(source)) => {
-            format!("credentials=present source={source} (auth usability unverified)")
-        }
-        (true, None) => {
-            "credentials=present source=unknown (auth usability unverified)".to_string()
-        }
-        (false, _) => "credentials=not_observed (auth usability unverified)".to_string(),
-    }
-}
-
-fn provider_auth_check_command(provider: &ProviderKind, binary_name: &str) -> String {
-    crate::services::provider_auth::auth_check_hint(
-        provider
-            .registry_entry()
-            .and_then(|entry| entry.auth.auth_check_argv),
-        binary_name,
-    )
-}
-
-fn provider_runtime_evidence(probe: &ProviderRuntimeProbe) -> Value {
-    json!({
-        "provider": probe.provider.as_str(),
-        "credential_present": probe.credential_present,
-        "credential_source": probe.credential_source.clone(),
-        "credential_status_basis": "presence_only",
-        "auth_usability_verified": false,
-        "auth_check_argv": probe
-            .provider
-            .registry_entry()
-            .and_then(|entry| entry.auth.auth_check_argv)
-            .map(|argv| argv.join(" ")),
-        "binary_source": probe.resolution.source.clone(),
-        "resolved_path": probe.resolution.resolved_path.clone(),
-        "canonical_path": probe.resolution.canonical_path.clone(),
-        "probe_failure_kind": probe.probe_failure_kind.clone(),
-        "resolution_failure_kind": probe.resolution.failure_kind.clone(),
-        "resolution_attempts": probe.resolution.attempts.clone(),
-        "skipped_candidate_failures": probe.skipped_candidate_failures.clone(),
-    })
-}
-
-fn check_provider_cli(
-    provider: ProviderKind,
-    configured: bool,
-    snapshot: &HealthSnapshot,
-) -> Check {
-    let id = provider_check_id(&provider);
-    let name = super::provider_cli_name::provider_cli_check_name(&provider);
-    let capability_summary = provider_capability_summary(&provider);
-    let connected = provider_connected(snapshot, &provider);
-    let log_hint = dcserver_log_hint();
-    let binary_name = provider.as_str().to_string();
-    match provider.probe_runtime() {
-        Some(probe) => match (
-            probe.resolution.resolved_path.clone(),
-            probe.version.clone(),
-        ) {
-            (Some(path), Some(ver)) => {
-                let health_note = match connected {
-                    Some(true) => "health=connected".to_string(),
-                    Some(false) => "health=disconnected".to_string(),
-                    None => "health=unknown".to_string(),
-                };
-                let source = probe
-                    .resolution
-                    .source
-                    .as_deref()
-                    .unwrap_or("unknown_source");
-                let auth_note = provider_credential_summary(&probe);
-                let detail = format!(
-                    "{ver} — {path} [{source}; {capability_summary}; {health_note}; {auth_note}]"
-                );
-
-                if !configured {
-                    Check::ok(
-                        id,
-                        CheckGroup::ProviderRuntime,
-                        name,
-                        format!("{detail} — installed but not referenced by current config/health"),
-                    )
-                    .with_path(path)
-                    .with_expected_actual(
-                        "provider configured only when used",
-                        "binary exists but provider is unused",
-                    )
-                    .with_evidence(provider_runtime_evidence(&probe))
-                    .with_security_exposure(SecurityExposure::CredentialMetadata)
-                } else if !probe.credential_present {
-                    Check::warn(
-                        id,
-                        CheckGroup::ProviderRuntime,
-                        name,
-                        detail,
-                        provider_runtime_guidance(&provider),
-                    )
-                    .with_path(path)
-                    .with_expected_actual(
-                        "provider credential visible to doctor (auth usability unverified)",
-                        "credential not observed by doctor process",
-                    )
-                    .with_next_steps(vec![
-                        provider_auth_check_command(&provider, &binary_name),
-                        format!("which {}", binary_name),
-                        format!("tail -n 200 {}", log_hint),
-                    ])
-                    .with_evidence(provider_runtime_evidence(&probe))
-                    .with_security_exposure(SecurityExposure::CredentialMetadata)
-                } else if connected == Some(false) {
-                    Check::warn(
-                        id,
-                        CheckGroup::ProviderRuntime,
-                        name,
-                        detail,
-                        provider_runtime_guidance(&provider),
-                    )
-                    .with_path(path)
-                    .with_expected_actual("provider connected", "provider disconnected")
-                    .with_next_steps(vec![
-                        format!("which {}", binary_name),
-                        format!("tail -n 200 {}", log_hint),
-                    ])
-                    .with_evidence(provider_runtime_evidence(&probe))
-                    .with_security_exposure(SecurityExposure::CredentialMetadata)
-                } else {
-                    Check::ok(id, CheckGroup::ProviderRuntime, name, detail)
-                        .with_path(path)
-                        .with_expected_actual("provider binary usable", "provider binary usable")
-                        .with_evidence(provider_runtime_evidence(&probe))
-                        .with_security_exposure(SecurityExposure::CredentialMetadata)
-                }
-            }
-            (Some(path), None) => {
-                let source = probe
-                    .resolution
-                    .source
-                    .as_deref()
-                    .unwrap_or("unknown_source");
-                let probe_failure_kind = probe
-                    .probe_failure_kind
-                    .clone()
-                    .unwrap_or_else(|| "version_probe_failed".to_string());
-                let detail = format!(
-                    "{path} — version probe failed [{source}; {probe_failure_kind}; {capability_summary}; {}]",
-                    provider_credential_summary(&probe)
-                );
-                if configured {
-                    Check::fail(
-                        id,
-                        CheckGroup::ProviderRuntime,
-                        name,
-                        detail,
-                        provider_runtime_guidance(&provider),
-                    )
-                    .with_path(path)
-                    .with_expected_actual("provider version probe succeeds", "version probe failed")
-                    .with_next_steps(vec![
-                        format!("which {}", binary_name),
-                        format!("tail -n 200 {}", log_hint),
-                    ])
-                    .with_evidence(provider_runtime_evidence(&probe))
-                    .with_security_exposure(SecurityExposure::CredentialMetadata)
-                } else {
-                    Check::ok(id, CheckGroup::ProviderRuntime, name, detail)
-                        .with_path(path)
-                        .with_expected_actual(
-                            "provider probe required only when configured",
-                            "version probe failed for unused provider",
-                        )
-                        .with_evidence(provider_runtime_evidence(&probe))
-                        .with_security_exposure(SecurityExposure::CredentialMetadata)
-                }
-            }
-            (None, Some(ver)) => Check::ok(
-                id,
-                CheckGroup::ProviderRuntime,
-                name,
-                format!(
-                    "{ver} — unknown path [{capability_summary}; {}]",
-                    provider_credential_summary(&probe)
-                ),
-            )
-            .with_expected_actual("provider path known", "version known but path unknown")
-            .with_evidence(provider_runtime_evidence(&probe))
-            .with_security_exposure(SecurityExposure::CredentialMetadata),
-            (None, None) => {
-                let failure_kind = probe
-                    .resolution
-                    .failure_kind
-                    .clone()
-                    .unwrap_or_else(|| "not_found".to_string());
-                if configured {
-                    Check::fail(
-                        id,
-                        CheckGroup::ProviderRuntime,
-                        name,
-                        format!(
-                            "not found in runtime PATH [{failure_kind}; {capability_summary}; {}]",
-                            provider_credential_summary(&probe)
-                        ),
-                        provider_runtime_guidance(&provider),
-                    )
-                    .with_expected_actual(
-                        "provider binary exists in runtime PATH",
-                        "provider binary not found in runtime PATH",
-                    )
-                    .with_next_steps(vec![
-                        "echo $PATH".to_string(),
-                        format!("which {}", binary_name),
-                        format!("tail -n 200 {}", log_hint),
-                    ])
-                    .with_evidence(provider_runtime_evidence(&probe))
-                    .with_security_exposure(SecurityExposure::CredentialMetadata)
-                } else {
-                    Check::ok(
-                        id,
-                        CheckGroup::ProviderRuntime,
-                        name,
-                        format!(
-                            "not configured [{capability_summary}; {}]",
-                            provider_credential_summary(&probe)
-                        ),
-                    )
-                    .with_expected_actual(
-                        "provider configured if needed",
-                        "provider not configured",
-                    )
-                    .with_evidence(provider_runtime_evidence(&probe))
-                    .with_security_exposure(SecurityExposure::CredentialMetadata)
-                }
-            }
-        },
-        None => Check::fail(
-            id,
-            CheckGroup::ProviderRuntime,
-            name,
-            "unsupported provider",
-            "Unsupported provider.",
-        )
-        .with_expected_actual("supported provider", "unsupported provider"),
-    }
-}
-
-fn check_github_repo_registry(cfg: &config::Config) -> Check {
-    let db_path = cfg.data.dir.join(&cfg.data.db_name);
-    if crate::db::postgres::database_enabled(cfg) {
-        return Check::ok(
-            "github_repo_registry",
-            CheckGroup::Core,
-            "Legacy SQLite GitHub Repo Registry",
-            "demoted while Postgres is enabled",
-        )
-        .with_subsystem("sqlite_cache")
-        .with_fix_safety(FixSafety::ReadOnly)
-        .with_security_exposure(SecurityExposure::OperationalMetadata)
-        .with_path(db_path.display().to_string())
-        .with_expected_actual(
-            "Postgres source-of-truth active; SQLite github_repos is non-authoritative",
-            "legacy SQLite registry check demoted",
-        );
-    }
-    return Check::warn(
-        "github_repo_registry",
-        CheckGroup::Core,
-        "Legacy SQLite GitHub Repo Registry",
-        "retired from normal builds",
-        "Postgres is the AgentDesk source-of-truth; legacy SQLite github_repos comparison is no longer compiled.",
-    )
-    .with_subsystem("sqlite_cache")
-    .with_fix_safety(FixSafety::ReadOnly)
-    .with_security_exposure(SecurityExposure::OperationalMetadata)
-    .with_path(db_path.display().to_string())
-    .with_expected_actual("Postgres source-of-truth active", "SQLite registry check retired");
-}
-
 fn report_config() -> config::Config {
     config::runtime_config()
 }
@@ -1216,14 +715,14 @@ pub(crate) fn run_doctor_report(options: DoctorOptions) -> Result<DoctorReport, 
     let cfg = report_config();
     let mut actions = Vec::new();
     if options.fix {
-        actions = managed_herdr_config::fixed(&cfg, fix_apply::apply_safe_fixes(&cfg, &options));
+        actions = fix_apply::apply_safe_fixes(&cfg);
         let pre_fix_snapshot = fetch_health_snapshot(&options);
         actions.extend(apply_service_fix(&pre_fix_snapshot, &options));
         actions.extend(apply_stale_mailbox_fixes(&pre_fix_snapshot, &options));
     }
 
     let snapshot = fetch_health_snapshot(&options);
-    let mut checks = managed_herdr_config::checked(&cfg, build_all_checks(&cfg, &snapshot));
+    let mut checks = build_all_checks(&cfg, &snapshot);
     if let Some(profile) = options.profile {
         checks.retain(|check| doctor_profile_includes_check(profile, check));
     }
@@ -1234,7 +733,7 @@ fn doctor_profile_includes_check(profile: DoctorProfile, check: &Check) -> bool 
     match profile {
         DoctorProfile::Quick => matches!(
             check.subsystem,
-            "server" | "health" | "provider_runtime" | "dispatch_outbox" | "optional_connectors"
+            "server" | "health" | "provider_runtime" | "optional_connectors"
         ),
         DoctorProfile::Deep => true,
         DoctorProfile::Security => {
@@ -1243,14 +742,6 @@ fn doctor_profile_includes_check(profile: DoctorProfile, check: &Check) -> bool 
                 "security" | "config_audit" | "health" | "provider_runtime"
             ) || !matches!(check.security_exposure, SecurityExposure::None)
         }
-    }
-}
-
-fn check_group_from_report(group: &str) -> CheckGroup {
-    match group {
-        "provider_runtime" => CheckGroup::ProviderRuntime,
-        "optional_connectors" => CheckGroup::OptionalConnectors,
-        _ => CheckGroup::Core,
     }
 }
 
@@ -1273,24 +764,15 @@ pub fn cmd_doctor(options: DoctorOptions) -> Result<(), String> {
         );
     } else {
         if report.fix_requested {
-            let actions = report
-                .fixes
-                .iter()
-                .map(report_display::fix_action)
-                .collect::<Vec<_>>();
-            print_fix_actions(&actions);
+            print_fix_actions(&report.fixes);
         }
-        let checks = report
-            .checks
-            .iter()
-            .map(report_display::check)
-            .collect::<Vec<_>>();
         for (group, label) in [
             (CheckGroup::Core, "Core"),
             (CheckGroup::ProviderRuntime, "Provider Runtime"),
             (CheckGroup::OptionalConnectors, "Optional Connectors"),
         ] {
-            let group_checks: Vec<Check> = checks
+            let group_checks: Vec<Check> = report
+                .checks
                 .iter()
                 .filter(|check| check.group == group)
                 .cloned()
@@ -1322,17 +804,11 @@ mod profile_filter_tests {
     use super::db_checks::{checksum_mismatch_evidence, format_checksum_mismatches};
     use super::report_assembly::build_report;
     use super::{
-        Check, CheckGroup, DoctorOptions, HealthSnapshot, check_group_from_report,
-        check_mailbox_consistency, doctor_profile_includes_check,
+        Check, CheckGroup, DoctorOptions, HealthSnapshot, check_mailbox_consistency,
+        doctor_profile_includes_check,
     };
     use crate::cli::doctor::contract::{DoctorProfile, RunContext};
     use serde_json::json;
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn non_macos_fd_probes_are_empty() {
-        assert!(super::fd_headroom::check_file_descriptor_headroom().is_none());
-    }
 
     #[test]
     fn mailbox_consistency_findings_use_provider_runtime_group() {
@@ -1345,10 +821,8 @@ mod profile_filter_tests {
                     "has_cancel_token": true,
                     "queue_depth": 0,
                     "watcher_attached": false,
-                    "inflight_state_present": false,
                     "tmux_present": false,
-                    "process_present": false,
-                    "active_dispatch_present": false
+                    "process_present": false
                 }]
             })),
             error: None,
@@ -1364,45 +838,23 @@ mod profile_filter_tests {
     }
 
     #[test]
-    fn quick_profile_keeps_dispatch_outbox_checks() {
-        let dispatch_outbox = Check::ok(
-            "dispatch_outbox",
-            CheckGroup::Core,
-            "Dispatch Outbox",
-            "dispatch outbox is healthy",
-        )
-        .with_subsystem("dispatch_outbox");
-        let config_audit = Check::ok(
-            "config_paths",
-            CheckGroup::Core,
-            "Config Paths",
-            "config paths are healthy",
-        )
-        .with_subsystem("config_audit");
-
-        assert!(doctor_profile_includes_check(
-            DoctorProfile::Quick,
-            &dispatch_outbox
-        ));
-        assert!(!doctor_profile_includes_check(
-            DoctorProfile::Quick,
-            &config_audit
-        ));
-    }
-
-    #[test]
     fn quick_profile_keeps_portable_optional_state_checks() {
-        let optional_connector = Check::ok(
+        let audit = Check::ok("config_paths", CheckGroup::Core, "Config Paths", "ok")
+            .with_subsystem("config_audit");
+        let optional = Check::ok(
             "optional_obsidian_agents",
             CheckGroup::OptionalConnectors,
             "Obsidian agent prompts",
             "state=missing_config reason=missing_config",
         );
-
-        assert!(doctor_profile_includes_check(
-            DoctorProfile::Quick,
-            &optional_connector
-        ));
+        for (check, included) in [(audit, false), (optional, true)] {
+            assert_eq!(
+                doctor_profile_includes_check(DoctorProfile::Quick, &check),
+                included,
+                "{}",
+                check.id
+            );
+        }
     }
 
     #[test]
@@ -1428,7 +880,6 @@ mod profile_filter_tests {
             fix: false,
             json: true,
             allow_restart: false,
-            repair_sqlite_cache: false,
             allow_remote: false,
             profile: None,
             run_context: RunContext::ManualCli,
@@ -1443,13 +894,15 @@ mod profile_filter_tests {
             );
         }
         assert_eq!(report.sections["optional_connectors"].summary.total, 1);
-    }
-
-    #[test]
-    fn report_group_round_trip_keeps_portable_groups() {
+        let optional = report
+            .checks
+            .iter()
+            .find(|check| check.id == "optional_obsidian_agents")
+            .unwrap();
+        assert_eq!(optional.group, CheckGroup::OptionalConnectors);
         assert_eq!(
-            check_group_from_report("optional_connectors"),
-            CheckGroup::OptionalConnectors
+            serde_json::to_value(optional).unwrap()["group"],
+            "optional_connectors"
         );
     }
 

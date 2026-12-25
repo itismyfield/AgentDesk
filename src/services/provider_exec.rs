@@ -2,14 +2,7 @@
 //!
 //! This module is the single execution dispatch point for short-lived,
 //! prompt-in / text-out provider invocations (`execute_simple_with_timeout`).
-//! It owns the `ProviderKind` → provider-specific helper match, timeout/cancel
-//! wiring, and the small `collect_stream_result` helper.
-//!
 //! It deliberately does NOT own:
-//! - long-lived session lifecycle, child stdin handles, or the in-memory
-//!   process session registry — those live in
-//!   [`crate::services::session_backend`] (`SessionBackend` trait,
-//!   `ProcessBackend`, `insert_process_session`/`process_session_*`).
 //! - JSONL stream parsing — also in `session_backend`
 //!   (`parse_stream_message`, `process_stream_line`, …).
 //!
@@ -20,13 +13,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::services::agent_protocol::StreamMessage;
 use crate::services::platform::with_provider_execution_context;
 use crate::services::provider::{CancelToken, ProviderExecutionAdapter, ProviderKind};
 use crate::services::provider_cli::ProviderExecutionContext;
-use crate::services::stream_json_cli::{
-    ConfiguredToolPolicy, ProviderTurnRequest, execute_streaming,
-};
 use crate::services::{claude, codex};
 
 pub async fn execute_simple_with_timeout(
@@ -90,65 +79,12 @@ fn execute_simple_blocking_inner(
         ProviderExecutionAdapter::Codex => {
             codex::execute_command_simple_cancellable(&prompt, cancel_token)
         }
-        ProviderExecutionAdapter::StreamJsonCli(dialect) => {
-            let (sender, receiver) = std::sync::mpsc::channel::<StreamMessage>();
-            let request = ProviderTurnRequest {
-                provider: provider.clone(),
-                prompt,
-                system_prompt: None,
-                tool_policy: ConfiguredToolPolicy::for_new_stream_json_provider(),
-                model: None,
-                working_directory: std::env::current_dir().unwrap_or_else(|_| ".".into()),
-                session: None,
-                timeout: Duration::from_secs(300),
-                cancel: cancel_token,
-                auth_overlay:
-                    crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
-                        provider.clone(),
-                    ),
-            };
-            let result = execute_streaming(dialect, request, sender);
-            collect_stream_result(result, receiver)
+        ProviderExecutionAdapter::StreamJsonCli(_) => {
+            Err("Antigravity requires a registered ACP channel".into())
         }
     }
 }
 
 pub(crate) fn simple_timeout_error(stage_label: &str, timeout: Duration) -> String {
     format!("{stage_label} timed out after {}s", timeout.as_secs())
-}
-
-fn collect_stream_result(
-    provider_result: Result<(), String>,
-    receiver: std::sync::mpsc::Receiver<StreamMessage>,
-) -> Result<String, String> {
-    let mut text = String::new();
-    let mut done: Option<String> = None;
-    let mut error: Option<String> = provider_result.err();
-
-    for message in receiver.try_iter() {
-        match message {
-            StreamMessage::Text { content } => text.push_str(&content),
-            StreamMessage::Done { result, .. } => {
-                if !result.trim().is_empty() {
-                    done = Some(result);
-                }
-            }
-            StreamMessage::Error { message, .. } => {
-                error = Some(message);
-            }
-            _ => {}
-        }
-    }
-
-    if let Some(error) = error {
-        return Err(error);
-    }
-    if let Some(result) = done {
-        return Ok(result.trim().to_string());
-    }
-    let text = text.trim().to_string();
-    if !text.is_empty() {
-        return Ok(text);
-    }
-    Err(error.unwrap_or_else(|| "Empty response from provider".to_string()))
 }

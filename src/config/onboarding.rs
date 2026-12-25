@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 /// dropped into, and the channel-name suffix → CLI provider map used by
 /// dashboard / Discord wizard auto-detection. (#1110, Epic #912 Phase P6)
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct OnboardingConfig {
     /// Override for `discord.guild_id` when onboarding tooling needs to
     /// target a different guild than the runtime bots. Most setups leave
@@ -27,10 +27,6 @@ pub struct OnboardingConfig {
     /// Set a value to null to remove that suffix from routing.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub provider_suffix_map: std::collections::BTreeMap<String, Option<String>>,
-    /// Reserved compatibility field; currently has no runtime effect.
-    /// Dashboard provider-picker settings are maintained separately.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub provider_options: Vec<String>,
     /// Default provider id when nothing else (channel suffix, agent_id)
     /// gives a hint. When unset, falls back to the registry's
     /// `default_channel_provider` (currently `claude`).
@@ -40,11 +36,7 @@ pub struct OnboardingConfig {
 
 impl OnboardingConfig {
     pub fn is_empty(&self) -> bool {
-        self.guild_id.is_none()
-            && self.default_categories.is_empty()
-            && self.provider_suffix_map.is_empty()
-            && self.provider_options.is_empty()
-            && self.default_provider.is_none()
+        *self == Self::default()
     }
 
     /// Derive the built-in suffix table from the provider registry itself.
@@ -121,16 +113,12 @@ impl OnboardingConfig {
     /// Resolve a category label or raw Discord category ID.
     pub fn resolve_category(&self, label_or_id: &str) -> Option<String> {
         let trimmed = label_or_id.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        if let Some(id) = self.default_categories.get(trimmed) {
-            return Some(id.trim().to_string());
-        }
-        if trimmed.chars().all(|c| c.is_ascii_digit()) {
-            return Some(trimmed.to_string());
-        }
-        None
+        let raw_id = trimmed.chars().all(|c| c.is_ascii_digit());
+        let named = self.default_categories.get(trimmed).map(|id| id.trim());
+        named
+            .or(raw_id.then_some(trimmed))
+            .filter(|_| !trimmed.is_empty())
+            .map(str::to_string)
     }
 
     /// Effective guild ID: prefer the onboarding override, fall back to

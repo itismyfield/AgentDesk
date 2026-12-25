@@ -4,8 +4,7 @@ Contributor guide to the repository. Generate the inventories under `docs/genera
 
 ## Repository Map
 
-- `src/` — runtime code: CLI, HTTP server, Discord bot, orchestration, policy engine, persistence.
-- `policies/` — JavaScript lifecycle hooks loaded by `src/engine`.
+- `src/` — runtime code: CLI, HTTP server, Discord bot, orchestration, persistence.
 - `dashboard/` — React/Vite UI for the web dashboard.
 - `docs/generated/module-inventory.md` — generated Rust module inventory (untracked; build it with the generator above).
 - `docs/generated/route-inventory.md` — generated HTTP/WebSocket route inventory.
@@ -35,11 +34,11 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 | --- | --- |
 | `src/services/discord/mod.rs` | Shared bot state, boot wiring, cross-module exports. |
 | `src/services/discord/router/` | Message intake, thread binding, dispatch guard, control intent parsing. |
-| `src/services/discord/turn_bridge/` | Turn execution lifecycle, completion guard, retry handling, memory capture. |
+| `src/services/discord/turn_finalizer/` | Turn settlement: claim of the active turn, receipts, stored transcripts, memory capture. |
+| `src/services/tui_o/writer/` | The answer writer: posts transcript pieces under a delivery lease and settles unclear results from the channel history. |
 | `src/services/discord/session_runtime.rs` | Session bootstrap, path/worktree resolution, per-channel session state. |
-| `src/services/discord/tmux.rs` / `tmux_reaper.rs` | tmux watcher lifecycle, stale session cleanup, reaping. |
-| `src/services/discord/recovery_engine.rs` | Restart-time inflight turn recovery. |
-| `src/services/discord/placeholder_controller/queued_card_gate.rs` | #5035: sole enforcement point for destroying a channel's queued `📬` card. Evaluates contract G (G1 ∧ G2) under the channel persist lock over the whole mailbox queue and hands out a `QueuedCardTeardown` token no other module can construct. |
+| [pre-T3 tmux](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux.rs) | Watcher lifecycle and restore. |
+| `src/services/discord/recovery_engine.rs` | Restart-time reattachment and retirement of Herdr executions. |
 | `src/services/discord/gateway.rs` / `discord_io.rs` / `queue_io.rs` | Discord gateway bridge and outbound/inbound message plumbing. |
 | `src/services/discord/commands/` | Slash command handlers for session, config, diagnostics, models, receipts, skills. |
 | `src/services/discord/agentdesk_config.rs` | YAML/DB/legacy config source-of-truth handling. |
@@ -49,10 +48,10 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 
 | Path | Purpose |
 | --- | --- |
-| `src/services/claude.rs`, `codex.rs`, `src/services/stream_json_cli/dialects/agy.rs` | Provider-specific session execution and stream handling. |
+| `src/services/claude.rs`, `codex.rs`, `src/services/agy_acp/mod.rs` | Provider-specific session execution and stream handling. |
 | `src/services/provider.rs` / `provider_exec.rs` | Provider abstraction, dispatch, runtime metadata. |
 | `src/services/session_backend.rs` | Child-process session backend for non-tmux execution paths. |
-| `src/services/tmux_wrapper.rs`, `codex_tmux_wrapper.rs` | Provider wrappers used inside tmux-managed sessions. |
+| `src/services/claude.rs`, `src/services/codex.rs` | Launch provider TUIs in tmux via `execute_streaming_local_tui_tmux`. |
 | `src/services/process.rs` / `platform/` | Process-tree control, shell helpers, binary resolution, tmux/platform utilities. |
 | `src/services/queue.rs` / `turn_orchestrator.rs` / `turn_lifecycle.rs` | Per-channel queueing, cancellation, active turn bookkeeping. |
 
@@ -62,8 +61,6 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 | --- | --- |
 | `src/server/mod.rs` | Axum boot, router assembly, background/tick startup. |
 | `src/server/routes/mod.rs` | API route registration under `/api`. |
-| `src/server/routes/dispatches/` | Dispatch CRUD, Discord delivery, outbox, thread reuse. |
-| `src/server/routes/review_verdict/` | Review verdict and decision routes plus review-state storage helpers. |
 | `src/server/ws.rs` | Top-level WebSocket endpoint and broadcast plumbing. |
 | `src/server/worker_registry.rs` | Supervised worker specs; mirrored to `docs/generated/worker-inventory.md`. |
 
@@ -79,28 +76,19 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 ### Discord turn did not start
 
 1. `src/services/discord/router/message_handler.rs` — intake, session/worktree selection, dispatch context hints.
-2. `src/services/discord/turn_bridge/mod.rs` — turn spawn, stream loop, completion path.
-3. Provider file: `src/services/claude.rs`, `codex.rs`, or `src/services/stream_json_cli/dialects/agy.rs`.
+2. `src/services/discord/router/message_handler/writer_turn.rs` — hands the input to the provider and waits for the end of the turn; `src/services/tui_o/writer/` posts the answer.
+3. Provider file: `src/services/claude.rs`, `codex.rs`, or `src/services/agy_acp/mod.rs`.
 
 ### Session died or output stopped
 
-1. `src/services/discord/tmux.rs` — watcher, session kill, resume, orphan handling.
-2. `src/services/discord/turn_bridge/tmux_runtime.rs` — active token and watcher handoff helpers.
-3. `src/services/tmux_diagnostics.rs` / `src/services/process.rs` — exit diagnostics and process-tree cleanup.
-4. `src/services/discord/recovery_engine.rs` — restart-time restoration.
+1. `src/services/discord/recovery_engine/herdr_reader.rs` — exact Herdr execution reattachment and retirement.
+2. `src/services/discord/turn_stop/mod.rs` — active turn cancellation and provider interruption.
+3. `src/services/discord/herdr_terminate.rs` — Herdr pane termination and durable row retirement.
+4. `src/services/process.rs` — nonterminal provider process-tree cleanup.
 
 ### Worktree or cwd is wrong
 
-1. `src/services/discord/session_runtime.rs` — session path/worktree creation.
-2. `src/dispatch/mod.rs` — card-scoped worktree resolution and dispatch context injection.
-3. `src/cli/client.rs` — completion payload fallback for `completed_worktree_path`.
-
-### Kanban or review state is wrong
-
-1. `src/kanban/` — high-level card orchestration (`transition_core.rs`, `transition_cleanup.rs`, `hooks.rs`).
-2. `src/engine/transition.rs` — canonical state transitions.
-3. `src/engine/ops/kanban_ops.rs` — review-state sync bridge and SQL-side helpers.
-4. `src/server/routes/review_verdict/` — review verdict/decision HTTP surface.
+See `src/services/discord/session_runtime.rs` for session path and worktree creation.
 
 ### API endpoint is missing or behaving unexpectedly
 
@@ -116,28 +104,17 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 3. `src/db/mod.rs` and `src/db/postgres.rs` (`POSTGRES_MIGRATOR`, which embeds `migrations/postgres/`) — DB open/migrations.
 4. `src/launch.rs`, `src/server/mod.rs` (`run`) — runtime and HTTP boot.
 
-## Policy and Runtime Flow
+## Runtime Maintenance
 
-- Policy definitions live in `policies/*.js`.
-- Hook contracts live in `src/engine/hooks.rs`.
-- Policy loading and execution live in `src/engine/loader.rs` and `src/engine/mod.rs`.
-- Rust bridge functions live in `src/engine/ops.rs` plus `src/engine/ops/*.rs`.
-- Tick orchestration lives in `src/server/policy_tick.rs` (`policy_tick_loop`) and the supervised workers in `src/server/worker_registry.rs`.
+- Tick orchestration lives in `src/server/maintenance_tick.rs` (`policy_tick_loop`) and the supervised workers in `src/server/worker_registry.rs`.
 
 ## Session Execution Paths
 
-### tmux-backed providers
+### Interactive and headless providers
 
-1. Message intake: `src/services/discord/router/message_handler.rs`
-2. Turn spawn: `src/services/discord/turn_bridge/mod.rs`
-3. Provider execution: provider module + `*_tmux_wrapper.rs`
-4. Watch/recovery: `src/services/discord/tmux.rs` and `src/services/discord/recovery_engine.rs`
-
-### Child-process backend
-
-1. Message intake: `src/services/discord/router/message_handler.rs`
-2. Session spawn: `src/services/session_backend.rs`
-3. Cleanup: `src/services/process.rs`
+1. Message intake: `src/services/discord/router/message_handler.rs`.
+2. Interactive turns launch the provider directly on a supported TUI host, including Herdr; Claude and Codex read native transcripts and send input through the verified host.
+3. Antigravity uses its ACP or existing headless path. Explicit headless execution uses the provider process and structured output, not a persistent wrapper or FIFO.
 
 ### Verified Codex fresh placement (B1b)
 
@@ -145,62 +122,21 @@ N4 stamp 뒤 N3 잔여는 배달하지 않는다. 같은 actor는 Hold와 경보
 
 Fresh placement and source consumption use separate gates. A proven fresh root may suspend denied historical cursors; their bytes and cursor metadata remain intact. Tool card rows and eligible unfinished summaries hold in-place rescope, while a cross-nonce bootstrap emits a preservation warning and continues without replaying denied sources.
 
-### Session runtime state (issue #892)
+### Session runtime state
 
-Tmux-backed sessions keep four kinds of runtime state alongside each pane:
-the provider jsonl stream (`.jsonl`), the input FIFO (`.input`), the launch
-script (`.sh`), and an owner marker (`.owner`). These files live in a
-**persistent** per-runtime directory rather than `/tmp/` so that a dcserver
-restart does not render a still-alive tmux pane "unusable":
+Interactive hosts retain provider transcripts and session identity data. AgentDesk
+keeps the launch and ownership artifacts needed to verify and recover the same
+session under `runtime_root()/runtime/sessions/`. Existing path resolution
+continues to support retained artifacts; external provider transcripts are not
+AgentDesk-owned files.
 
-- **Persistent path:** `runtime_root()/runtime/sessions/` (mode `0o700`),
-  resolved via `tmux_common::session_temp_path(session_name, ext)`. The
-  directory is created at dcserver startup in `src/cli/dcserver.rs` and
-  lazily re-created inside `agentdesk_temp_dir()` for early callers.
-- **Legacy `/tmp/` fallback:** wrappers spawned before this migration
-  still hold open fds on `/tmp/agentdesk-*` files. Readers go through
-  `tmux_common::resolve_session_temp_path` which prefers the new path
-  and falls back to the legacy `/tmp` location so `session_usable`
-  checks (`claude::execute_streaming_local_tmux`,
-  `codex::execute_streaming_local_tmux`,
-  `qwen::execute_streaming_local_tmux`) keep re-attaching to live panes.
-  Legacy files are **never** swept at startup — pre-migration wrappers
-  may still be writing into them.
-- **Size cap policy:** 20 MB rolling head-truncate, **only on the relay jsonl
-  AgentDesk owns**. The watcher loop
-  (`tmux_watcher/loop_poll_prologue.rs`) periodically — every
-  `ROTATION_CHECK_EVERY` = 120 loop ticks, ~30s at the 250 ms base cadence —
-  reaches `jsonl_rotation::rotate_owned_jsonl`, which calls
-  `truncate_jsonl_head_safe(path, 20 MB, 15 MB)` to keep only the last ~15 MB
-  worth of complete lines; a partial leading line is dropped so stream-json
-  parsers never observe half-records. That rotation is gated on
-  `tmux_common::classify_watcher_jsonl_owner` and rewrites only an `Owned`
-  verdict's own resolved path — this session's `session_temp_path` /
-  `legacy_tmp_session_path` jsonl. A TUI-direct watcher points at the provider's
-  rollout transcript under the Claude/Codex home instead; that, and every other
-  file AgentDesk does not own (operator override paths included), is refused,
-  reported as "nothing rewritten", and left byte-for-byte (#5452).
-- **Cleanup triggers:**
-  - Recreate path inside each provider module calls
-    `cleanup_session_temp_files(session_name)` before building a fresh
-    session; it hits both persistent and legacy locations.
-  - `turn_lifecycle::stop_turn_with_policy` calls
-    `cleanup_session_temp_files` after a successful forced kill
-    (force_kill_turn, `/clear`, etc).
-  - `discord::tmux_reaper::reap_orphan_tmux_files` uses the same helper.
-  - Startup orphan sweep: `discord::tmux::sweep_orphan_session_files`
-    removes files in the persistent sessions dir whose stem has no
-    matching live tmux session and whose oldest mtime is older than
-    10 minutes. Deliberately skips `/tmp/` to avoid stomping on
-    pre-migration wrappers.
-- **Key helpers:** `src/services/tmux_common.rs`
-  (`session_temp_path`, `legacy_tmp_session_path`,
-  `resolve_session_temp_path`, `cleanup_session_temp_files`,
-  `truncate_jsonl_head_safe`, `ensure_sessions_dir_on_startup`,
-  `persistent_sessions_dir`).
+The Claude/Codex wrapper commands and their FIFO transport are retired (#8705).
+Old recordings may still be decoded as historical data, but cannot start or
+recover a wrapper turn. Old wrapper foregrounds are not direct-provider
+evidence, and old wrapper process types are not eligible for live adoption.
 
 ## Data Model Anchors
 
 - `migrations/postgres/` is the authoritative schema; `src/db/postgres.rs` (`POSTGRES_MIGRATOR`) applies it.
-- Most operational state hangs off `agents`, `kanban_cards`, `task_dispatches`, `sessions`, `auto_queue_runs`, `auto_queue_entries`, `github_repos`, and `kv_meta`.
+- Most operational state hangs off `agents`, `sessions`, `github_repos`, and `kv_meta`.
 - If a doc or handler disagrees with the schema, trust `migrations/postgres/` and update the doc.

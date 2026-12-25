@@ -5,9 +5,10 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
+#[cfg(unix)]
+use crate::services::discord::health::hold_busy_channel;
 use crate::services::discord::health::{
-    HealthRegistry, InjectPane, queue_texts, register_inject_runtime_for_provider,
-    seed_external_turn_row_for_tests,
+    HealthRegistry, queue_texts, register_inject_runtime_for_provider,
 };
 use crate::services::imsg_reply::agy_input::{self, SELECTED_WRITER, WriterGate, WriterSelection};
 use crate::services::provider::ProviderKind;
@@ -118,6 +119,7 @@ fn assistant_input(destination: u64) -> Value {
     })
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_pg() {
     let fixture = Fixture::new(7_896_450).await;
@@ -135,7 +137,7 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
     );
     assert_eq!(std::fs::read_dir(fixture.spool.path()).unwrap().count(), 0);
 
-    seed_external_turn_row_for_tests(&ProviderKind::Antigravity, fixture.destination);
+    let _busy = hold_busy_channel(&fixture.shared, fixture.destination).await;
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let probe = DeliveryProbe {
@@ -158,7 +160,7 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
     assert_eq!(racing.1["error"], "admission_pending");
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
     assert_eq!(first.1["delivery"], "queued", "{}", first.1);
-    assert_eq!(first.1["reason"], "external_turn_active");
+    assert_eq!(first.1["reason"], "turn_active");
     assert_eq!(
         fixture
             .request_with_gate(input.clone(), WriterGate::unready(fixture.destination))
@@ -226,38 +228,7 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
     fixture.finish().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn s1b_watcher_409_deliver_injects_once_into_busy_claude_pane_pg() {
-    let fixture = Fixture::with_provider(7_896_453, ProviderKind::Claude).await;
-    let pane = InjectPane::new(fixture.destination, "external");
-    let mut input = assistant_input(fixture.destination);
-    input["provider"] = json!("claude");
-
-    let start = fixture.watcher_start(&input).await;
-    assert_eq!(start.0, StatusCode::CONFLICT, "{}", start.1);
-    assert_eq!(start.1["reason"], "external_turn_active");
-    assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 0);
-    assert!(pane.records().is_empty());
-
-    let body = input.to_string();
-    let request = || ADMISSION_ENABLED_FOR_TEST.scope(false, deliver(&fixture.app, AGENT, &body));
-    let response = request().await;
-    assert_eq!(response.0, StatusCode::OK, "{}", response.1);
-    assert_eq!(response.1["delivery"], "injected");
-    assert_eq!(pane.records().len(), 1);
-    assert!(pane.transcript_recorded_the_paste());
-    assert_eq!(request().await, response);
-    assert_eq!(pane.records().len(), 1);
-    assert!(
-        queue_texts(&fixture.shared, fixture.destination)
-            .await
-            .is_empty()
-    );
-    assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 1);
-    drop(pane);
-    fixture.finish().await;
-}
-
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn s1b_activated_originless_and_unproved_http_input_has_no_effect_pg() {
     let fixture = Fixture::new(7_896_451).await;
@@ -285,6 +256,19 @@ async fn s1b_activated_originless_and_unproved_http_input_has_no_effect_pg() {
         let result = fixture.request(input.clone()).await;
         assert_eq!((result.0, result.1["error"].as_str().unwrap()), expected);
     }
+    let unavailable = router(Some(fixture.pool.clone()), None);
+    let body = input.to_string();
+    let denied_without_runtime = SELECTED_WRITER
+        .scope(
+            WriterGate::unready(fixture.destination),
+            ADMISSION_ENABLED_FOR_TEST.scope(false, deliver(&unavailable, AGENT, &body)),
+        )
+        .await;
+    assert_eq!(denied_without_runtime.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        denied_without_runtime.1["error"],
+        "unsupported_input_origin"
+    );
     let mut denied = assistant_input(fixture.destination);
     denied["author_discord_user_id"] = json!("201");
     assert_eq!(fixture.request(denied).await.0, StatusCode::FORBIDDEN);
@@ -303,7 +287,7 @@ async fn s1b_activated_originless_and_unproved_http_input_has_no_effect_pg() {
             .is_empty()
     );
 
-    seed_external_turn_row_for_tests(&ProviderKind::Antigravity, fixture.destination);
+    let _busy = hold_busy_channel(&fixture.shared, fixture.destination).await;
     input["source"] = json!("imessage");
     input["origin_id"] = Value::Null;
     let disabled = ADMISSION_ENABLED_FOR_TEST
@@ -313,4 +297,79 @@ async fn s1b_activated_originless_and_unproved_http_input_has_no_effect_pg() {
     assert_eq!(disabled.1["delivery"], "queued");
     assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 0);
     fixture.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn agy_card_origin_delivers_once_pg() {
+    for (channel, prefix) in [(7_896_459, "a2ui"), (7_896_460, "a2ui-modal")] {
+        let fixture = Fixture::new(channel).await;
+        let _busy = hold_busy_channel(&fixture.shared, fixture.destination).await;
+        let mut body = assistant_input(fixture.destination);
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let origin = format!("{prefix}:{token}:r1:0");
+        body["origin_id"] = json!(origin);
+        body["source"] = json!("a2ui_card");
+        sqlx::query("INSERT INTO discord_chat_cards(card_token,channel_id,agent_id,provider,card_message_id,snapshot,revision,pending_origin,pending_user_id,pending_payload,delivery_state,expires_at)
+        VALUES ($1,$2,$3,'antigravity',19,'{}',1,$4,200,$5,'pending',now()+interval '1 hour')")
+        .bind(&token).bind(fixture.destination as i64).bind(AGENT).bind(&origin).bind(&body).execute(&fixture.pool).await.unwrap();
+        let probe = DeliveryProbe::default();
+        let first = DELIVERY_PROBE_FOR_TEST
+            .scope(probe.clone(), fixture.request(body.clone()))
+            .await;
+        assert_eq!(first.1["delivery"], "queued", "{first:?}");
+        assert_eq!(
+            DELIVERY_PROBE_FOR_TEST
+                .scope(probe.clone(), fixture.request(body.clone()))
+                .await,
+            first
+        );
+        assert_eq!(probe.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            queue_texts(&fixture.shared, fixture.destination).await,
+            ["status?"]
+        );
+        let row = crate::db::imsg_reply::read_obligation(&fixture.pool, &origin)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.source, "external");
+        assert!(
+            agy_input::restore_queued(
+                &row,
+                &ProviderKind::Antigravity,
+                fixture.destination,
+                row.queued_message_id.as_ref().unwrap().parse().unwrap(),
+                200,
+                "status?"
+            )
+            .is_none()
+        );
+        SELECTED_WRITER
+            .scope(fixture.selection(), async {
+                let claimed = agy_input::restore_queued(
+                    &row,
+                    &ProviderKind::Antigravity,
+                    fixture.destination,
+                    row.queued_message_id.as_ref().unwrap().parse().unwrap(),
+                    200,
+                    "status?",
+                )
+                .unwrap();
+                assert_eq!(claimed.guid, origin);
+                assert_eq!(
+                    sqlx::query_scalar::<_, i64>(
+                        "SELECT COUNT(*) FROM imsg_reply_obligations WHERE source='imessage'"
+                    )
+                    .fetch_one(&fixture.pool)
+                    .await
+                    .unwrap(),
+                    0
+                );
+            })
+            .await;
+        body["author_discord_user_id"] = json!("201");
+        assert_eq!(fixture.request(body).await.0, StatusCode::FORBIDDEN);
+        fixture.finish().await;
+    }
 }

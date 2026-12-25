@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 
@@ -36,6 +37,11 @@ def record(binary: Path, source: str, target: str) -> dict:
     if not SOURCE.fullmatch(source) or not TARGET.fullmatch(target):
         raise ValueError("invalid release source identity")
     return dict(schema_version=1, source_sha=source, target=target, sha256=digest(binary))
+
+
+def measurement_record(source: str, sha256: str) -> dict:
+    return dict(schema_version=2, source_sha=source, target="agentdesk", sha256=sha256,
+                evidence="cargo-bin-artifact-v1")
 
 
 def verified(metadata: Path, binary: Path, *, peer: bool = False) -> dict | None:
@@ -113,20 +119,66 @@ class BuildWitness:
         self.target = target
         self.env: Mapping[str, str] = {}
         self.source = ""
+        self.measuring = False
+
+    @classmethod
+    def measurement(cls) -> BuildWitness:
+        binary = Path.cwd() / "target/debug/agentdesk"
+        witness = cls(str(binary), str(sidecar(binary)), "agentdesk")
+        witness.measuring = True
+        return witness
 
     def begin(self, env: Mapping[str, str]) -> None:
+        if self.measuring and self.binary.parent.resolve() != self.binary.parent:
+            raise OSError("measurement output directory is not canonical")
         self.metadata.unlink(missing_ok=True)
         self.env = env
         self.source = _release_checkout_sha(env)
+        self.artifact = None
+        self.complete = False
 
-    def finish(self) -> None:
+    def observe(self, line: bytes) -> None:
+        try:
+            event = json.loads(line)
+            if self.complete:
+                raise ValueError
+            if event["reason"] == "build-finished":
+                if event["success"] is not True or self.artifact is None:
+                    raise ValueError
+                self.complete = True
+            elif (event["reason"] == "compiler-artifact" and event["target"]["name"] == "agentdesk"
+                  and event["target"]["kind"] == ["bin"] and event["profile"]["test"] is False
+                  and event["manifest_path"] == str(Path.cwd() / "Cargo.toml")):
+                if self.artifact is not None or event["executable"] != str(self.binary):
+                    raise ValueError
+                self.artifact = Path(event["executable"]).lstat()
+        except (ValueError, KeyError, TypeError, RecursionError, OSError):
+            self.source = ""
+
+    def _measurement_record(self) -> dict:
+        if not self.complete or self.binary.resolve(strict=True) != self.binary:
+            raise ValueError
+        fd = os.open(self.binary, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as image:
+            opened = os.fstat(fd)
+            if (not stat.S_ISREG(opened.st_mode) or not os.access(self.binary, os.X_OK)
+                    or not os.path.samestat(self.artifact, opened)):
+                raise ValueError
+            checksum = hashlib.file_digest(image, "sha256").hexdigest()
+            if not os.path.samestat(opened, self.binary.lstat()):
+                raise ValueError
+            return measurement_record(self.source, checksum)
+
+    def finish(self) -> bool:
         if self.source:
             try:
-                data = record(self.binary, self.source, self.target)
+                data = self._measurement_record() if self.measuring else record(self.binary, self.source, self.target)
             except (OSError, ValueError):
-                return
+                return False
             if _release_checkout_sha(self.env) == self.source:
                 write(self.metadata, data)
+                return True
+        return False
 
 
 def main() -> None:

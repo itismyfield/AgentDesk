@@ -3,8 +3,6 @@ turn-presence/TurnPresenceM1.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgre
 turn-presence/TurnPresenceM2.cfg	TurnPresence	-	PublicationContinues
 turn-presence/TurnPresenceM3.cfg	TurnPresence	NoOldProofAfterObservedBoundary,NoWrongAdmission,NoWrongPublication	-
 turn-presence/TurnPresenceMain.cfg	TurnPresence	NoProgressIdentityUnknown,NoProgressIdentityNotice	EventuallyStableBusy,PublicationContinues
-turn-presence/TurnPresenceOperatorReleaseBefore.cfg	TurnPresence	ReleaseIdleNeedsSameStop,ReleaseSameStopSettles	-
-turn-presence/TurnPresenceOperatorReleaseFixed.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceRestart.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceRetiredBefore.cfg	TurnPresence	RetiredOnlyQuietNotUnknown	NewInputEventuallyStarts
 turn-presence/TurnPresenceRetiredBeforeLiveness.cfg	TurnPresence	-	NewInputEventuallyStarts
@@ -16,6 +14,3 @@ turn-presence/TurnPresenceRetiredRestartBeforeLiveness.cfg	TurnPresence	-	NewInp
 turn-presence/TurnPresenceRetiredRestartFixed.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceRetiredSweep.cfg	TurnPresence	RetiredOnlyQuietNotUnknown	NewInputEventuallyStarts
 turn-presence/TurnPresenceRetiredUnsafe.cfg	TurnPresence	NoForeignMarkerRemoval,NoLiveMarkerRemoval	-
-turn-presence/TurnPresenceWatchdogRebindBefore.cfg	TurnPresence	WatchdogNoNativeLegacyRebind	-
-turn-presence/TurnPresenceWatchdogRebindBeforeLiveness.cfg	TurnPresence	-	WatchdogNextInputStarts
-turn-presence/TurnPresenceWatchdogRebindFixed.cfg	TurnPresence	-	-

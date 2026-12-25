@@ -1,3 +1,4 @@
+use crate::domain::bot_role::UtilityBotRole;
 use std::path::{Path, PathBuf};
 
 fn agentdesk_root() -> Option<PathBuf> {
@@ -39,7 +40,6 @@ pub fn is_valid_bot_name(name: &str) -> bool {
 }
 
 /// Read a bot token from the canonical runtime credential path.
-/// Legacy `config/credential/` entries are migrated into `credential/` on read.
 ///
 /// Returns `None` (without touching disk) when `name` fails
 /// [`is_valid_bot_name`] — see Issue #2047 Finding 8.
@@ -57,6 +57,10 @@ pub fn read_bot_token(name: &str) -> Option<String> {
     read_trimmed_token(&path)
 }
 
+pub fn read_utility_bot_token(role: UtilityBotRole) -> Option<String> {
+    read_bot_token(role.alias())
+}
+
 /// Prefer a nonblank configured token, then try the runtime credential file.
 pub fn resolve_bot_token(name: &str, configured_token: Option<&str>) -> Option<String> {
     configured_token
@@ -64,6 +68,14 @@ pub fn resolve_bot_token(name: &str, configured_token: Option<&str>) -> Option<S
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .or_else(|| read_bot_token(name))
+}
+
+pub fn resolved_config_bot_name(config: &crate::config::Config, token: &str) -> Option<String> {
+    let mut bots = config.discord.bots.iter().collect::<Vec<_>>();
+    bots.sort_unstable_by_key(|(name, _)| *name);
+    bots.into_iter()
+        .find(|(name, bot)| resolve_bot_token(name, bot.token.as_deref()).as_deref() == Some(token))
+        .map(|(name, _)| name.clone())
 }
 
 #[cfg(test)]
@@ -107,26 +119,18 @@ mod tests {
 
     #[test]
     fn configured_bot_token_takes_precedence_over_file() {
-        for (path, source) in [
-            (
-                "discord/agentdesk_config.rs",
-                include_str!("services/discord/agentdesk_config.rs"),
-            ),
-            (
-                "discord/settings.rs",
-                include_str!("services/discord/settings.rs"),
-            ),
-            (
-                "discord_config_audit.rs",
-                include_str!("services/discord_config_audit.rs"),
-            ),
-        ] {
-            assert!(
-                source.contains("adk_runtime::credential::resolve_bot_token(")
-                    && !source.contains("fn resolve_bot_token("),
-                "{path} must use the shared bot token resolver without a local copy"
-            );
-        }
+        let source = include_str!("services/discord/agentdesk_config.rs");
+        assert!(
+            source.contains("adk_runtime::credential::resolve_bot_token(")
+                && !source.contains("fn resolve_bot_token("),
+            "discord/agentdesk_config.rs must use the shared bot token resolver without a local copy"
+        );
+        let source = include_str!("services/discord/settings.rs");
+        assert!(
+            source.contains("use adk_runtime::credential::resolved_config_bot_name;")
+                && !source.contains("fn resolved_config_bot_name("),
+            "discord/settings.rs must use the shared bot name resolver without a local copy"
+        );
 
         let temp = TempDir::new().expect("create credential test root");
         let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
@@ -147,6 +151,44 @@ mod tests {
         ] {
             assert_eq!(resolve_bot_token(name, configured).as_deref(), expected);
         }
+
+        let mut config = crate::config::Config::default();
+        for (name, configured) in [
+            ("zeta", "fixture-config-token"),
+            ("alpha", "  fixture-config-token\t"),
+            ("fixture_bot", " \t\n"),
+        ] {
+            config
+                .discord
+                .bots
+                .entry(name.to_owned())
+                .or_default()
+                .token = Some(configured.to_owned());
+        }
+        for (token, expected) in [
+            ("fixture-config-token", Some("alpha")),
+            ("fixture-file-token", Some("fixture_bot")),
+            (" fixture-config-token ", None),
+            ("missing-token", None),
+        ] {
+            assert_eq!(
+                resolved_config_bot_name(&config, token).as_deref(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn command_credential_ignores_the_former_announce_file() {
+        let temp = TempDir::new().unwrap();
+        let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
+        crate::runtime_layout::ensure_credential_layout(temp.path()).unwrap();
+        let path = |name| crate::runtime_layout::credential_token_path(temp.path(), name);
+        let read = || read_utility_bot_token(UtilityBotRole::Command);
+        fs::write(path("announce"), "former").unwrap();
+        assert_eq!(read(), None);
+        fs::write(path("command"), "current").unwrap();
+        assert_eq!(read().as_deref(), Some("current"));
     }
 
     #[test]
@@ -183,7 +225,7 @@ mod tests {
 
     #[test]
     fn is_valid_bot_name_accepts_canonical_names() {
-        assert!(is_valid_bot_name("announce"));
+        assert!(is_valid_bot_name("command"));
         assert!(is_valid_bot_name("notify"));
         assert!(is_valid_bot_name("agent_alpha-7"));
         assert!(is_valid_bot_name("A"));
@@ -201,8 +243,8 @@ mod tests {
         assert!(!is_valid_bot_name("notify\\windows"));
         assert!(!is_valid_bot_name("notify\0"));
         assert!(!is_valid_bot_name("notify.token"));
-        assert!(!is_valid_bot_name(" announce"));
-        assert!(!is_valid_bot_name("announce "));
+        assert!(!is_valid_bot_name(" command"));
+        assert!(!is_valid_bot_name("command "));
         assert!(!is_valid_bot_name(&"a".repeat(33)));
     }
 

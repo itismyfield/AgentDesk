@@ -101,3 +101,23 @@ async fn ensure_refuses_another_node_and_a_non_default_socket_before_any_reading
     assert_eq!(home.tree(), before, "neither wrote anything");
     assert_eq!(last(&home.socket()).unwrap()["reason"], "remote");
 }
+
+#[tokio::test(start_paused = true)]
+async fn held_in_process_socket_gate_times_out_without_starting_or_unlocking() {
+    let home = Home::new(Some(FALSE));
+    let socket = home.socket();
+    let records = home.home.join("records");
+    let context = context(&home, Some(records.clone()));
+    let gate = spawn::socket_gate(&socket);
+    let held = gate.clone().lock_owned().await;
+    let now = tokio::time::Instant::now();
+    assert_eq!(
+        spawn::ensure_at(&socket, &context).await,
+        Ensured::Refused("lock_timeout")
+    );
+    assert_eq!(now.elapsed(), context.lock_wait);
+    assert!(!records.exists());
+    assert!(gate.try_lock().is_err());
+    drop(held);
+    assert!(gate.try_lock().is_ok());
+}

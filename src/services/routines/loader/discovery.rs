@@ -24,10 +24,6 @@ pub(super) fn stable_absolute_path(path: &Path) -> PathBuf {
     normalized
 }
 
-fn root_config_identity(root: &Path) -> PathBuf {
-    stable_absolute_path(root)
-}
-
 pub(super) fn candidate_failure_key(path: &Path) -> PathBuf {
     path.canonicalize()
         .unwrap_or_else(|_| stable_absolute_path(path))
@@ -36,7 +32,7 @@ pub(super) fn candidate_failure_key(path: &Path) -> PathBuf {
 pub(super) fn routine_roots_identity(roots: &[PathBuf]) -> PathBuf {
     let identities = roots
         .iter()
-        .map(|root| root_config_identity(root).to_string_lossy().into_owned())
+        .map(|root| stable_absolute_path(root).to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("\0");
     PathBuf::from(full_source_version(&identities))
@@ -73,28 +69,22 @@ pub(super) fn add_cached_candidates_for_root(
     }
 }
 
+pub(super) type DiscoveryCache = HashMap<PathBuf, (std::time::SystemTime, u64, bool)>;
 pub(super) fn collect_routine_script_paths(
-    root: &Path,
-    loaded: &HashMap<String, LoadedRoutineScript>,
-    out: &mut Vec<PathBuf>,
-) -> Result<()> {
-    collect_routine_script_paths_inner(root, root, loaded, out)
-}
-
-fn collect_routine_script_paths_inner(
     root: &Path,
     current_dir: &Path,
     loaded: &HashMap<String, LoadedRoutineScript>,
     out: &mut Vec<PathBuf>,
+    cache: &mut DiscoveryCache,
 ) -> Result<()> {
     for entry in std::fs::read_dir(current_dir)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
         let path = entry.path();
         if file_type.is_dir() {
-            collect_routine_script_paths_inner(root, &path, loaded, out)?;
+            collect_routine_script_paths(root, &path, loaded, out, cache)?;
         } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "js") {
-            if is_routine_entry(root, &path, loaded) {
+            if is_routine_entry(root, &path, loaded, cache) {
                 out.push(path);
             } else {
                 tracing::debug!(
@@ -107,22 +97,42 @@ fn collect_routine_script_paths_inner(
     Ok(())
 }
 
-// Unreadable files and already-loaded scripts stay candidates so the loader's
-// failure path keeps their last-known-good registration.
 fn is_routine_entry(
     root: &Path,
     path: &Path,
     loaded: &HashMap<String, LoadedRoutineScript>,
+    cache: &mut DiscoveryCache,
 ) -> bool {
-    loaded
+    if loaded
         .get(&script_ref(root, path))
         .is_some_and(|script| script.file == path)
-        || std::fs::read_to_string(path).map_or(true, |source| declares_quickjs_routine(&source))
+    {
+        return true;
+    }
+    let stamp = path
+        .metadata()
+        .ok()
+        .and_then(|m| Some((m.modified().ok()?, m.len())));
+    if let Some(&(time, len, entry)) = cache.get(path)
+        && Some((time, len)) == stamp
+    {
+        return entry;
+    }
+    let Ok(source) = std::fs::read_to_string(path) else {
+        cache.remove(path);
+        return true;
+    };
+    let entry = declares_quickjs_routine(&source);
+    if let Some((time, len)) = stamp {
+        cache.insert(path.to_owned(), (time, len, entry));
+    }
+    entry
 }
 
-/// Whether code (not comments, strings, template text or regex literals) calls
-/// `agentdesk.routines.register(`, optionally through `globalThis.`.
 fn declares_quickjs_routine(source: &str) -> bool {
+    if !source.contains("register") {
+        return false;
+    }
     let tokens = code_tokens(source);
     tokens.windows(6).enumerate().any(|(start, window)| {
         let [agentdesk, dot1, routines, dot2, register, open] = window else {
@@ -145,7 +155,6 @@ fn declares_quickjs_routine(source: &str) -> bool {
 enum Token {
     Ident(String),
     Punct(char),
-    /// A `)` closing an `if`/`while`/`for`/`with` head, so a statement follows.
     HeadClose,
     Literal,
 }
@@ -154,6 +163,45 @@ impl Token {
     fn is_ident(&self, name: &str) -> bool {
         matches!(self, Token::Ident(ident) if ident == name)
     }
+}
+
+pub(super) fn tick_inputs(source: &str) -> (bool, bool) {
+    use Token::{Ident, Punct};
+    let tokens = code_tokens(source);
+    let mut ticks = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.is_ident("tick"));
+    let Some((start, _)) = ticks.next() else {
+        return (true, true);
+    };
+    if ticks.next().is_some()
+        || source.contains(r"\u")
+        || tokens
+            .iter()
+            .any(|t| t.is_ident("arguments") || t.is_ident("eval"))
+    {
+        return (true, true);
+    }
+    let parameter = match &tokens[start + 1..] {
+        [Punct('('), Punct(')'), Punct('{'), ..] => return (false, false),
+        [Punct('('), Ident(name), Punct(')'), Punct('{'), ..] => name,
+        _ => return (true, true),
+    };
+    let mut inputs = (false, false);
+    for (index, token) in tokens.iter().enumerate() {
+        if index == start + 2 || !token.is_ident(parameter) {
+            continue;
+        }
+        match &tokens[index + 1..] {
+            [Punct('.'), Ident(field), ..] | [Punct('?'), Punct('.'), Ident(field), ..] => {
+                inputs.0 |= field == "observations";
+                inputs.1 |= field == "automationInventory";
+            }
+            _ => return (true, true),
+        }
+    }
+    inputs
 }
 
 const REGEX_PRECEDING_KEYWORDS: [&str; 14] = [
@@ -175,15 +223,11 @@ const REGEX_PRECEDING_KEYWORDS: [&str; 14] = [
 
 const CONTROL_HEAD_KEYWORDS: [&str; 4] = ["if", "while", "for", "with"];
 
-/// Minimal JS lexer: drops comments and literal contents, keeps identifiers and
-/// punctuation, and lexes `${...}` template substitutions as code.
 fn code_tokens(source: &str) -> Vec<Token> {
     let chars: Vec<char> = source.chars().collect();
     let mut tokens = Vec::new();
-    // Brace depth at which each open template substitution resumes its template.
     let mut templates: Vec<usize> = Vec::new();
     let mut depth = 0usize;
-    // Whether each open `(` starts a control-statement head.
     let mut parens: Vec<bool> = Vec::new();
     let mut i = usize::from(chars.first() == Some(&'\u{feff}'));
     if chars.get(i) == Some(&'#') && chars.get(i + 1) == Some(&'!') {
@@ -248,8 +292,6 @@ fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$' || (!c.is_ascii() && !c.is_whitespace())
 }
 
-// `if (`, `while (`, `for (`, `for await (` or `with (`, but not a property
-// call such as `o.if(`.
 fn opens_control_head(tokens: &[Token]) -> bool {
     let mut end = tokens.len();
     if end >= 2 && tokens[end - 1].is_ident("await") && tokens[end - 2].is_ident("for") {
@@ -262,8 +304,6 @@ fn opens_control_head(tokens: &[Token]) -> bool {
         && (end < 2 || tokens[end - 2] != Token::Punct('.'))
 }
 
-// A `/` starts a regex unless it follows something that ends an expression,
-// including a postfix `++`/`--` and a `)` other than a control-statement head's.
 fn regex_allowed(tokens: &[Token]) -> bool {
     match tokens.last() {
         None | Some(Token::HeadClose) => true,
@@ -293,7 +333,6 @@ fn skip_block_comment(chars: &[char], mut i: usize) -> usize {
     i
 }
 
-// Unterminated strings and regexes end at the line break, as in JS.
 fn skip_string(chars: &[char], mut i: usize, quote: char) -> usize {
     while i < chars.len() {
         match chars[i] {
@@ -312,12 +351,8 @@ fn skip_regex(chars: &[char], mut i: usize) -> usize {
         match chars[i] {
             '\\' => i += 2,
             '\n' => return i,
-            '[' => {
-                in_class = true;
-                i += 1;
-            }
-            ']' => {
-                in_class = false;
+            bracket @ ('[' | ']') => {
+                in_class = bracket == '[';
                 i += 1;
             }
             '/' if !in_class => {
@@ -333,8 +368,6 @@ fn skip_regex(chars: &[char], mut i: usize) -> usize {
     i
 }
 
-// Skips template text up to its closing backtick or the next `${`, which opens a
-// code substitution that the matching `}` returns from.
 fn lex_template(
     chars: &[char],
     mut i: usize,
@@ -376,7 +409,6 @@ mod tests {
         )
     }
 
-    // Node-only helpers that mention the register call only outside code.
     const HELPERS: [(&str, &str); 7] = [
         (
             "line-comment.js",

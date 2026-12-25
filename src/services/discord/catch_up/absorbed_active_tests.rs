@@ -118,14 +118,9 @@ async fn t_f1a_undelivered_absorbing_turn_does_not_lose_h_case(with_dispatch_evi
     }
 }
 
-/// Without durable dispatch evidence the original race/recovery expectation remains.
 #[tokio::test(flavor = "current_thread")]
 async fn t_f1a_undelivered_absorbing_turn_does_not_lose_h() {
-    t_f1a_undelivered_absorbing_turn_does_not_lose_h_case(false).await;
-}
-
-/// Durable claim evidence prevents replay without proving delivery.
-#[tokio::test(flavor = "current_thread")]
-async fn t_f1a_undelivered_absorbing_turn_does_not_lose_h_with_dispatch_evidence_is_not_replayed() {
-    t_f1a_undelivered_absorbing_turn_does_not_lose_h_case(true).await;
+    for with_dispatch_evidence in [false, true] {
+        t_f1a_undelivered_absorbing_turn_does_not_lose_h_case(with_dispatch_evidence).await;
+    }
 }

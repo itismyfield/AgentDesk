@@ -1,16 +1,13 @@
-use std::collections::BTreeSet;
 use std::io::Write;
-use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
-use super::reactions::ReactionPort;
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
-use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
 
 fn binding(path: &std::path::Path, provider: ShadowProvider, channel_id: u64) -> SourceBinding {
-    let (dev, ino) = file_identity(&std::fs::metadata(path).unwrap());
+    let (dev, ino) = file_identity(&stat::path(path).unwrap());
     SourceBinding {
         channel_id,
         provider,
@@ -40,35 +37,6 @@ fn idle() -> Value {
 
 fn codex(kind: &str, id: &str) -> Value {
     json!({"type":"event_msg", "payload":{"type":kind, "turn_id":id}})
-}
-
-#[derive(Default)]
-struct Reactions {
-    visible: Mutex<BTreeSet<(u64, u64, char)>>,
-    calls: Mutex<Vec<(char, bool)>>,
-    fail: Mutex<Option<(char, bool)>>,
-}
-
-impl ReactionPort for Reactions {
-    async fn set(
-        &self,
-        channel: u64,
-        message: u64,
-        emoji: char,
-        present: bool,
-    ) -> Result<(), String> {
-        self.calls.lock().unwrap().push((emoji, present));
-        if *self.fail.lock().unwrap() == Some((emoji, present)) {
-            return Err("reaction unavailable".into());
-        }
-        let mut visible = self.visible.lock().unwrap();
-        if present {
-            visible.insert((channel, message, emoji));
-        } else {
-            visible.remove(&(channel, message, emoji));
-        }
-        Ok(())
-    }
 }
 
 #[test]

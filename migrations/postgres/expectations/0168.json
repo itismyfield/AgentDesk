@@ -1,0 +1,7 @@
+[
+  "!table:meetings",
+  "!table:meeting_transcripts",
+  "!table:agent_quality_daily",
+  "!table:quality_regression_cooldowns",
+  "!table:agent_prompt_commits"
+]

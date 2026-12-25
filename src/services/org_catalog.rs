@@ -1,4 +1,3 @@
-//! Org read ownership. Auth readers receive only owned projections.
 mod auth_projection;
 mod document;
 
@@ -7,12 +6,11 @@ pub use auth_projection::{
     provider_primary_profile,
 };
 
-// Compatibility wire access is confined to services while Discord consumers migrate.
 pub(super) use document::{
     AgentDef, ChannelBinding, OrgSchema, fallback_candidates, load_runtime_document_at,
 };
 
-pub use document::parse_org_schema;
+pub use document::{RegistrationDocument, parse_org_schema};
 
 pub(crate) fn read_auth_catalog_at(
     path: &std::path::Path,

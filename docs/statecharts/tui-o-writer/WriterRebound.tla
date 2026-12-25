@@ -1,6 +1,6 @@
 --------------------------- MODULE WriterRebound ---------------------------
 EXTENDS Naturals, Sequences, FiniteSets
-CONSTANT LogCurrent
+CONSTANTS LogCurrent, AtomicBinding
 VARIABLES scenario, phase, presence, log, checkpoint, cursors, birth, rotation,
           missing, readable, continuous, view, viewTarget, viewTail, parked,
           writer, alarm, ready, decided, viewValid, required, lateParkedBind,
@@ -65,25 +65,28 @@ BindB == /\ phase = "adopted" /\ scenario \in {"cycle", "interrupted", "laterC"}
          /\ UNCHANGED <<scenario,presence,missing,readable,continuous,view,viewTarget,
                          viewTail,parked,writer,alarm,ready,decided,viewValid,required,
                          lateParkedBind,retired,frontier,prefixHash,spool>>
+Rebound == [rotation EXCEPT !["A"] = "none", !["B"] = "A"]
 SaveRebindRotation == /\ phase = "boundB" /\ phase' = "rotationSaved"
                      /\ log' = Append(log, "A")
-                     /\ rotation' = [rotation EXCEPT !["A"] = "none", !["B"] = "A"]
+                     /\ rotation' = (IF AtomicBinding THEN rotation ELSE Rebound)
                      /\ UNCHANGED <<scenario,presence,checkpoint,cursors,birth,missing,
                                      readable,continuous,view,viewTarget,viewTail,parked,
                                      writer,alarm,ready,decided,viewValid,required,
                                      lateParkedBind,retired,frontier,prefixHash,spool>>
 CommitCheckpoint == /\ phase = "rotationSaved" /\ scenario # "interrupted"
-                    /\ checkpoint' = 3
+                    /\ checkpoint' = 3 /\ rotation' = Rebound
                     /\ phase' = (IF scenario = "laterC" THEN "reboundA" ELSE "prepared")
-                    /\ UNCHANGED <<scenario,presence,log,cursors,birth,rotation,missing,
+                    /\ UNCHANGED <<scenario,presence,log,cursors,birth,missing,
                                     readable,continuous,view,viewTarget,viewTail,parked,
                                     writer,alarm,ready,decided,viewValid,required,
                                     lateParkedBind,retired,frontier,prefixHash,spool>>
 InterruptAfterRotation == /\ phase = "rotationSaved" /\ scenario = "interrupted"
                          /\ phase' = "prepared"
-                         /\ UNCHANGED <<scenario,presence,log,checkpoint,cursors,birth,
-                                         rotation,missing,readable,continuous,view,viewTarget,
-                                         viewTail,parked,writer,alarm,ready,decided,viewValid,
+                         /\ (UNCHANGED <<checkpoint,rotation>>
+                             \/ (AtomicBinding /\ checkpoint' = 3 /\ rotation' = Rebound))
+                         /\ UNCHANGED <<scenario,presence,log,cursors,birth,
+                                         missing,readable,continuous,view,viewTarget,viewTail,
+                                         parked,writer,alarm,ready,decided,viewValid,
                                          required,lateParkedBind,retired,frontier,prefixHash,spool>>
 BindC == /\ phase = "reboundA" /\ phase' = "prepared"
          /\ log' = Append(log, "C") /\ checkpoint' = 4
@@ -140,7 +143,9 @@ FollowBeforeReady == /\ phase = "following" /\ phase' = "checked"
                      /\ ready' = ~HasMissingApply /\ alarm' = HasMissingApply
                      /\ checkpoint' = (IF HasMissingApply THEN checkpoint ELSE required)
                      /\ cursors' = (IF HasMissingApply THEN cursors ELSE cursors \cup NeedsOpen)
-                     /\ UNCHANGED <<scenario,presence,log,birth,rotation,missing,readable,continuous,
+                     /\ rotation' = (IF AtomicBinding /\ scenario = "interrupted" /\ ~HasMissingApply
+                                       THEN Rebound ELSE rotation)
+                     /\ UNCHANGED <<scenario,presence,log,birth,missing,readable,continuous,
                                      view,viewTarget,viewTail,parked,viewValid,required,
                                      lateParkedBind,retired,frontier,prefixHash,spool>>
 BindParkedAfterView == /\ scenario = "parkRebind" /\ phase = "checked" /\ ready /\ "A" \in parked
@@ -172,4 +177,8 @@ UnknownNeedsAbsence == (decided /\ view = "unknown" /\ parked # {}) => presence 
 ReadyAfterFollow == ready => checkpoint # 0 /\ checkpoint >= required
 ParkedReboundHalts == lateParkedBind => writer = "halted" /\ alarm /\ ~ready
 ParkPreservesEvidence == Evidence = OriginalEvidence
+AtomicRebindVisibility ==
+    scenario \in {"cycle", "interrupted", "laterC"} =>
+        /\ (checkpoint = 2 => rotation["A"] = "B" /\ rotation["B"] = "none")
+        /\ (checkpoint = 3 => rotation["A"] = "none" /\ rotation["B"] = "A")
 =============================================================================

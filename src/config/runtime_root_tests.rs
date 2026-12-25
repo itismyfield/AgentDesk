@@ -29,7 +29,7 @@ fn guard_keeps_approval_debug_and_children_in_tmp_and_restores_fallback_after_dr
                     "agents": [{"id": "fixture", "name": "fixture", "channels": {
                         "claude": {"id": "41", "runtime": "tui"}
                     }}], "session_hosts": {"herdr": {
-                        "endpoints": {"isolated": {"execution_node": "test-node", "socket_path": root.join("herdr.sock"),
+                        "endpoints": {"isolated": {"mode": "user_default", "execution_node": "other-node", "socket_path": root.join("herdr.sock"),
                             "herdr_home": root.join("managed"), "herdr_session": "agentdesk"}},
                         "channels": {"41": "isolated"}
                     }}
@@ -52,12 +52,6 @@ fn guard_keeps_approval_debug_and_children_in_tmp_and_restores_fallback_after_dr
                         root.join("managed").to_str().unwrap()
                     );
                 }
-                crate::services::claude::debug_log_to("claude_tui.log", "guarded fixture");
-                assert!(
-                    std::fs::read_to_string(root.join("debug/claude_tui.log"))
-                        .unwrap()
-                        .contains("guarded fixture")
-                );
                 let output = Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", TEST, "--nocapture"])
                     .env(CELL, "inherited")

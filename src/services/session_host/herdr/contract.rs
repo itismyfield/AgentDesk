@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use super::model::{
     ControlPlane, ExecutionState, HERDR_PROTOCOL, HerdrCall, HerdrErrorBody, HerdrObservation,
-    HerdrPane, HerdrReadFormat, HerdrReadSource, HerdrReply, HerdrRequest, HerdrResult, PaneState,
+    HerdrPane, HerdrReadSource, HerdrReply, HerdrRequest, HerdrResult, PaneState,
 };
 use super::observe::RestoreUnverified;
 use super::provenance::StartIdentity;
@@ -24,6 +24,9 @@ pub enum HerdrTransportError {
 }
 
 pub type HerdrOutcome = Result<HerdrReply, HerdrTransportError>;
+pub(crate) type FrameWrite<'a> = Box<dyn FnOnce() -> Result<(), HerdrTransportError> + 'a>;
+pub(crate) type WriteAdmission =
+    dyn Fn(FrameWrite<'_>) -> Result<(), HerdrTransportError> + Send + Sync;
 
 /// One request per connection: Herdr answers one and closes, so the transport dials anew
 /// for each call, and every answer comes with the server that gave it.
@@ -34,6 +37,19 @@ pub trait HerdrTransport: Send + Sync {
     /// Writes `call` only on a connection whose server is `expected`; a different or
     /// unreadable server gets 0 bytes and `NotSent`.
     fn call_with_witness(&self, call: &HerdrCall, expected: &ServerWitness) -> HerdrOutcome;
+    fn call_with_admission(
+        &self,
+        call: &HerdrCall,
+        expected: &ServerWitness,
+        admission: Option<&WriteAdmission>,
+    ) -> HerdrOutcome {
+        if admission.is_some() {
+            return Err(HerdrTransportError::NotSent(
+                "guarded Herdr write unsupported".into(),
+            ));
+        }
+        self.call_with_witness(call, expected)
+    }
     /// A ping on its own connection. A transport that cannot name its peer never lets E7
     /// read `Off`.
     fn hello(&self) -> Result<ServerHello, RestoreUnverified> {
@@ -223,17 +239,22 @@ pub(crate) fn working_dir_result(
     }
 }
 
+pub(crate) fn window_title_result(
+    call: &HerdrCall,
+    outcome: HerdrOutcome,
+    pane_id: &str,
+) -> Result<Option<String>, HostError> {
+    match reply_result(call, outcome)? {
+        HerdrResult::PaneInfo { pane } => {
+            same_pane(pane_id, &pane.pane_id)?;
+            Ok(pane.terminal_title)
+        }
+        other => Err(unexpected(&other).into()),
+    }
+}
+
 /// `scroll_back` < 0 asks for that many unwrapped history lines, capped.
 pub(crate) fn capture_request(pane_id: &str, scroll_back: i32) -> HerdrRequest {
-    read_request(pane_id, scroll_back, None)
-}
-
-/// The same read with the screen's SGR styling kept; Herdr keeps it only for `format: ansi`.
-pub(crate) fn capture_ansi_request(pane_id: &str, scroll_back: i32) -> HerdrRequest {
-    read_request(pane_id, scroll_back, Some(HerdrReadFormat::Ansi))
-}
-
-fn read_request(pane_id: &str, scroll_back: i32, format: Option<HerdrReadFormat>) -> HerdrRequest {
     let (source, lines) = if scroll_back < 0 {
         let lines = scroll_back.unsigned_abs().min(CAPTURE_MAX_LINES);
         (HerdrReadSource::RecentUnwrapped, Some(lines))
@@ -244,8 +265,7 @@ fn read_request(pane_id: &str, scroll_back: i32, format: Option<HerdrReadFormat>
         pane_id: pane_id.to_string(),
         source,
         lines,
-        strip_ansi: format.is_none(),
-        format,
+        strip_ansi: true,
     }
 }
 
@@ -334,7 +354,21 @@ pub(crate) enum CreatedPane {
 
 pub(crate) fn created_result(call: &HerdrCall, outcome: HerdrOutcome) -> CreatedPane {
     match reply_result(call, outcome) {
-        Ok(HerdrResult::WorkspaceCreated { root_pane }) if !root_pane.pane_id.trim().is_empty() => {
+        Ok(HerdrResult::WorkspaceCreated { root_pane })
+            if matches!(&call.request, HerdrRequest::WorkspaceCreate { .. })
+                && !root_pane.pane_id.trim().is_empty() =>
+        {
+            CreatedPane::Root(root_pane)
+        }
+        Ok(HerdrResult::TabCreated { tab, root_pane })
+            if matches!(&call.request, HerdrRequest::TabCreate { workspace_id, label, focus: false, .. }
+                if workspace_id == &tab.workspace_id && label == &tab.label)
+                && tab.workspace_id == root_pane.workspace_id
+                && tab.tab_id == root_pane.tab_id
+                && tab.pane_count == 1
+                && !tab.tab_id.trim().is_empty()
+                && !root_pane.pane_id.trim().is_empty() =>
+        {
             CreatedPane::Root(root_pane)
         }
         Err(Fault::Transport(HerdrTransportError::NotSent(message))) => {

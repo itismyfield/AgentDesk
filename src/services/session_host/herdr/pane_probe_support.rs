@@ -49,6 +49,13 @@ impl FakeOs {
         }
     }
 
+    #[cfg(unix)]
+    pub(crate) fn without_provider_child(mut self) -> Self {
+        self.parents.remove(&CHILD);
+        self.starts.get_mut().unwrap().remove(&CHILD);
+        self
+    }
+
     pub fn starting(self, pid: u32, starts: &[ProcessStart]) -> Self {
         self.starts
             .lock()
@@ -113,9 +120,13 @@ impl ProcessOs for FakeOs {
 
 /// Launch context `nonce`'s file under the test runtime root, as a launch publishes it.
 pub fn context(nonce: &str) -> PathBuf {
+    context_for("claude", nonce)
+}
+
+pub fn context_for(provider: &str, nonce: &str) -> PathBuf {
     let context = BindingContext {
         schema: 1,
-        provider: "claude".into(),
+        provider: provider.into(),
         created_at: chrono::Utc::now(),
         execution_nonce: nonce.into(),
         tmux_session: "AgentDesk-claude-probe".into(),
@@ -136,7 +147,7 @@ pub const NONCE: &str = "0123456789abcdef0123456789abcdef";
 
 pub fn env_naming(path: &Path) -> Vec<String> {
     vec![
-        "HOME=/Users/x".into(),
+        "HOME=/Users/user".into(),
         format!("AGENTDESK_BINDING_CONTEXT={}", path.display()),
     ]
 }

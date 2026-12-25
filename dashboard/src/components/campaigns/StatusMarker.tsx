@@ -1,17 +1,4 @@
-import { CAMPAIGN_STAGES, campaignStageStep } from "./campaignModel";
-
 export type MarkerTone = "plan" | "open" | "progress" | "warn" | "err" | "done";
-
-/** Where a kanban status sits on the way to done: a dashed ring before ready, then a growing pie, a full disc at done. */
-const CARD_STEPS = ["ready", "in_progress", "review", "qa_pending", "qa_in_progress", "done"];
-export function cardMarker(status: string): { tone: MarkerTone; ratio: number } {
-  if (status === "backlog") return { tone: "plan", ratio: 0 };
-  if (status === "failed" || status === "qa_failed") return { tone: "err", ratio: 0 };
-  const step = CARD_STEPS.indexOf(status === "requested" ? "ready" : status);
-  if (step < 0) return { tone: "open", ratio: 0 };
-  const ratio = step / (CARD_STEPS.length - 1);
-  return { tone: ratio >= 1 ? "done" : ratio > 0 ? "progress" : "open", ratio };
-}
 
 const NODE_MARKERS: Record<string, { tone: MarkerTone; ratio: number }> = {
   pending: { tone: "open", ratio: 0 },
@@ -21,12 +8,9 @@ const NODE_MARKERS: Record<string, { tone: MarkerTone; ratio: number }> = {
   completed: { tone: "done", ratio: 1 },
   skipped: { tone: "plan", ratio: 0 },
 };
-/** A running task's pie grows with its stage on the way from investigation to the deploy check; it never reads as done. */
-export function nodeMarker(status: string, stage?: string) {
+export function nodeMarker(status: string, ratio?: number) {
   const marker = NODE_MARKERS[status] ?? NODE_MARKERS.pending;
-  if (status !== "running" || stage === undefined) return marker;
-  const step = campaignStageStep(stage).index;
-  return step < 0 ? marker : { tone: marker.tone, ratio: (step + 1) / (CAMPAIGN_STAGES.length + 1) };
+  return status === "running" && ratio !== undefined ? { tone: marker.tone, ratio } : marker;
 }
 
 const TONE_CLASS: Record<MarkerTone, string> = {

@@ -15,3 +15,10 @@ tui-o-writer/WriterArchivedSourceBootNoUnsealedGuard.cfg	WriterArchivedSource	No
 tui-o-writer/WriterArchivedSourceNoDrain.cfg	WriterArchivedSource	NoUnsentTailLost
 tui-o-writer/WriterArchivedSourceRebindAfter.cfg	WriterArchivedSource	-	-
 tui-o-writer/WriterArchivedSourceRebindBefore.cfg	WriterArchivedSource	-	NewBindingProgress
+tui-o-writer/WriterArchivedSourceReplayAfter.cfg	WriterArchivedSource	-	-
+tui-o-writer/WriterArchivedSourceReplayBackfillMut.cfg	WriterArchivedSource	NoLostDebt	-
+tui-o-writer/WriterArchivedSourceReplayBefore.cfg	WriterArchivedSource	NoRetiredBootOpen	-
+tui-o-writer/WriterArchivedSourceReplayHoleMut.cfg	WriterArchivedSource	NoLostDebt	-
+tui-o-writer/WriterArchivedSourceReplaySeedMut.cfg	WriterArchivedSource	NoLostDebt	RetiredGrowthEventuallyResumes
+tui-o-writer/WriterArchivedSourceReplaySplitMut.cfg	WriterArchivedSource	NoHalfSettlement	-
+tui-o-writer/WriterArchivedSourceReplayWatchMut.cfg	WriterArchivedSource	-	RetiredGrowthEventuallyResumes

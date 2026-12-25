@@ -22,11 +22,7 @@ impl Drop for ReadFault {
     }
 }
 
-pub(super) fn read<T>(
-    path: &str,
-    offset: u64,
-    read: impl FnOnce() -> std::io::Result<T>,
-) -> std::io::Result<T> {
+pub(super) fn check(path: &str, offset: u64) -> std::io::Result<()> {
     let mut fault = FAULT.lock().unwrap();
     if fault
         .as_ref()
@@ -35,6 +31,5 @@ pub(super) fn read<T>(
         *fault = None;
         return Err(std::io::Error::other("scoped transcript read failure"));
     }
-    drop(fault);
-    read()
+    Ok(())
 }

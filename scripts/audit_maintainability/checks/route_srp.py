@@ -23,7 +23,6 @@ from ..common import Finding, read_text, rel_posix, strip_rust_comments
 from . import CheckSpec
 
 ROUTE_DIR_PARTS = ("server", "routes")
-AUTO_QUEUE_ROUTE_FILE = "src/server/routes/auto_queue.rs"
 BASELINE_REL_PATH = "scripts/audit_maintainability/baselines/route_srp.json"
 
 SQL_HINT = re.compile(
@@ -31,7 +30,6 @@ SQL_HINT = re.compile(
     r"\"\s*(?:SELECT|INSERT|UPDATE|DELETE)\b",
     re.IGNORECASE,
 )
-MUTATION_SQL_HINT = re.compile(r"\b(?:INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
 JSON_HINT = re.compile(r"\bjson!\s*\(")
 DOMAIN_HINT = re.compile(r"crate::services::[A-Za-z0-9_]+")
 
@@ -54,26 +52,9 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
         if not _is_route_file(rel):
             continue
         raw = read_text(path)
-        is_auto_queue = rel == AUTO_QUEUE_ROUTE_FILE
-        if not is_auto_queue and not _may_call_services(raw):
+        if not _may_call_services(raw):
             continue
         text = strip_rust_comments(raw)
-        if is_auto_queue:
-            mutations = len(MUTATION_SQL_HINT.findall(text))
-            if mutations > 0:
-                findings.append(
-                    Finding(
-                        rule="route_srp_violations",
-                        severity="error",
-                        file=rel,
-                        line=None,
-                        message=(
-                            "auto_queue route must stay HTTP-only; move direct "
-                            "INSERT/UPDATE/DELETE SQL into services::auto_queue"
-                        ),
-                        extra={"mutation_sql": str(mutations)},
-                    )
-                )
         if rel in allowlist:
             continue
         sql = len(SQL_HINT.findall(text))

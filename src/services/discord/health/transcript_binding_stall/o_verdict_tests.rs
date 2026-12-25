@@ -16,9 +16,9 @@ fn o_view(
         relay_attached: true,
         tmux_alive: true,
         bound_transcript_idle_secs: Some(idle),
-        inflight_present: true,
         turn_age_secs: Some(turn_age),
-        o: Some(OTurn { witness, turn_open }),
+        turn_open,
+        o: Some(witness),
         ..Default::default()
     }
 }
@@ -72,13 +72,13 @@ fn a_continuing_stall_warns_once_across_consumers_and_ticks() {
             Some("AgentDesk-codex-7333-warn-once"),
             Some(&path),
             None,
-            true,
+            |_| false,
             Some(true),
             TurnFacts {
                 channel_id: 7_333_201,
+                relay_attached: true,
                 turn_open: true,
                 turn_age_secs: Some(turn_age_secs),
-                inflight_present: true,
             },
         )
     };
@@ -124,13 +124,13 @@ async fn an_o_delivery_stall_reaches_health_and_leaves_when_o_moves() {
             Some("AgentDesk-codex-7333-o-health"),
             None,
             None,
-            false,
+            |_| false,
             Some(true),
             TurnFacts {
                 channel_id: channel,
+                relay_attached: false,
                 turn_open: true,
                 turn_age_secs: Some(900),
-                inflight_present: false,
             },
         )
     };
@@ -140,7 +140,9 @@ async fn an_o_delivery_stall_reaches_health_and_leaves_when_o_moves() {
         TranscriptBindingStall::None,
         "a process that just started has not seen the ledger stand still"
     );
-    o_witness::backdate_for_tests(channel, 10, T + 100);
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(T + 100)).await;
+    tokio::time::resume();
     assert_eq!(read(), TranscriptBindingStall::ODeliveryStalled);
     assert!(health_reasons().contains(&reason), "{:?}", health_reasons());
     actor.publish(at(11));

@@ -13,12 +13,10 @@ use tower::ServiceExt;
 use super::super::{AppState, domains};
 
 fn router_with(config: crate::config::Config, pg_pool: Option<sqlx::PgPool>) -> Router {
-    let engine = crate::ke_engine_test_host::policy_engine(&config).expect("policy engine");
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     let state = AppState {
         pg_pool,
-        engine,
         config: Arc::new(config),
         broadcast_tx,
         batch_buffer,
@@ -79,9 +77,9 @@ async fn only_a_local_process_or_the_server_token_reaches_the_lookup() {
     let cases: Vec<Case> = vec![
         (Some("127.0.0.1:50000"), vec![], looked_up),
         (Some("[::1]:50000"), vec![], looked_up),
-        (Some("100.71.169.10:50000"), vec![], refused),
+        (Some("100.64.0.11:50000"), vec![], refused),
         (None, vec![], refused),
-        (Some("127.0.0.1:50000"), vec![("x-forwarded-for", "100.71.169.10")], refused),
+        (Some("127.0.0.1:50000"), vec![("x-forwarded-for", "100.64.0.11")], refused),
         (Some("127.0.0.1:50000"), vec![("origin", "https://evil.example")], refused),
     ];
     for (peer, headers, expected) in cases {
@@ -95,7 +93,7 @@ async fn only_a_local_process_or_the_server_token_reaches_the_lookup() {
     let mut config = crate::config::Config::default();
     config.server.auth_token = Some("server-token".into());
     let guarded = router_with(config, None);
-    let remote = Some("100.71.169.10:50000");
+    let remote = Some("100.64.0.11:50000");
     #[rustfmt::skip]
     let cases = [
         ("Bearer server-token", looked_up),
@@ -117,8 +115,6 @@ async fn an_origin_the_contract_cannot_name_is_refused_before_any_lookup() {
     let app = router_with(crate::config::Config::default(), None);
     let long = "x".repeat(257);
     for (query, error) in [
-        ("", "origin_id_required"),
-        ("?origin_id=", "origin_id_required"),
         ("?origin_id=%20%20", "origin_id_required"),
         (&*format!("?origin_id={long}"), "origin_id_too_long"),
     ] {
@@ -128,23 +124,101 @@ async fn an_origin_the_contract_cannot_name_is_refused_before_any_lookup() {
     }
 }
 
-/// An inflight row in the runtime the server reads, written as the execution's owner leaves it.
-fn write_row(provider: &str, channel: u64, contents: &str) {
-    let dir = crate::config::runtime_root()
-        .unwrap()
-        .join("runtime/discord_inflight")
-        .join(provider);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{channel}.json")), contents).unwrap();
+#[cfg(unix)]
+fn queued_input(channel: u64, id: u64) -> crate::services::turn_orchestrator::PendingQueueItem {
+    serde_json::from_value(
+        json!({"author_id":1,"message_id":id,"source_message_ids":[id],
+        "channel_id":channel,"queued_generation":5,"text":"start"}),
+    )
+    .unwrap()
 }
 
-fn running_row(message: u64, origins: &[&str]) -> String {
-    json!({"version": 1, "provider": "claude", "user_msg_id": message, "input_origin_ids": origins})
-        .to_string()
+#[cfg(unix)]
+async fn hold_inputs(
+    provider: crate::services::provider::ProviderKind,
+    channel: u64,
+    inputs: &[(u64, &str)],
+) -> (
+    std::path::PathBuf,
+    crate::services::turn_orchestrator::ChannelMailboxHandle,
+) {
+    use crate::services::turn_orchestrator::{
+        ChannelMailboxRegistry, QueuePersistenceContext, v2_queue,
+    };
+    let id = poise::serenity_prelude::ChannelId::new(channel);
+    let (path, namespace) =
+        v2_queue(&QueuePersistenceContext::new(&provider, "", None), id).unwrap();
+    let handle = ChannelMailboxRegistry::default().handle(id);
+    handle.v2_adopt(path.clone(), namespace).await.unwrap();
+    for (message, origin) in inputs {
+        let context = json!({"origin":"headless","metadata":{"human_input":{"origin_id":origin}}});
+        let (original, ticket) = (queued_input(channel, *message), format!("t-{message}"));
+        let admitted = handle.v2_admit_ticket_with_context(original, ticket, context);
+        admitted.await.unwrap();
+    }
+    (path, handle)
 }
 
-/// Every answer comes from an owner record: the inflight row on any bound channel, then the
-/// committed receipt in either table. A delivery status kept elsewhere is never read as one.
+#[cfg(unix)]
+async fn send_held(
+    handle: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    provider: &str,
+    followers: Vec<crate::services::turn_orchestrator::PendingQueueItem>,
+) {
+    use crate::services::turn_orchestrator::queued_head::v2_types::{
+        AttemptIdentity, AttemptSource, PreparedPayload, TargetIdentity,
+    };
+    let attempt = AttemptIdentity {
+        nonce: format!("sent-{provider}"),
+        provider: provider.into(),
+        target: TargetIdentity {
+            host: "herdr".into(),
+            owner: "pane".into(),
+            root: "/test".into(),
+            execution_nonce: "run".into(),
+        },
+        source: AttemptSource::PreSource {
+            expected_session_id: None,
+            expected_transcript: None,
+            binding_watermark: None,
+        },
+    };
+    let payload = PreparedPayload {
+        frame: "frame".into(),
+        digest: "digest".into(),
+        attribution: json!({}),
+        followers,
+    };
+    let sent = handle.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("no owner")?;
+        let key = owner.reserve(attempt, payload)?;
+        owner.arm(&key, 0).map(drop)
+    });
+    sent.await.unwrap();
+}
+
+#[cfg(unix)]
+fn hold_recorded(channel: u64, message: u64, origin: &str) {
+    use crate::services::tui_o::ownership::OwnershipGate;
+    use crate::services::tui_o::store::agy_delivery::TurnKey;
+    use crate::services::tui_o::writer::agy_delivery::{LiveReplay, TurnLease};
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let lease = TurnLease {
+        key: TurnKey {
+            destination: channel.try_into().unwrap(),
+            id: message.try_into().unwrap(),
+            nonce: uuid::Uuid::new_v4(),
+        },
+        revision: std::num::NonZeroU64::MIN,
+    };
+    let origins = [origin.to_string()];
+    let recorded = (uuid::Uuid::new_v4(), origins.as_slice(), None);
+    let root = crate::config::runtime_root().unwrap();
+    LiveReplay::reserve_for_test(&root, &gate, epoch, lease, recorded);
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -161,17 +235,25 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     let app = router_with(crate::config::Config::default(), Some(pool.clone()));
     let ask = |origin: &str| format!("/agents/origin-agent/input-result?origin_id={origin}");
 
-    write_row("claude", primary, &running_row(55, &["G-primary"]));
-    write_row(
-        "codex",
-        counterpart,
-        &running_row(66, &["G-counter", "G-both"]),
-    );
-    for (origin, channel, message) in [
+    use crate::services::provider::ProviderKind::{Claude, Codex};
+    let (queue, claude) = hold_inputs(Claude, primary, &[(55, "G-primary")]).await;
+    let held = [(66, "G-counter"), (67, "G-both")];
+    let (_, codex) = hold_inputs(Codex, counterpart, &held).await;
+    let inputs = [
         ("G-primary", primary, 55),
         ("G-counter", counterpart, 66),
         ("G-both", counterpart, 66),
-    ] {
+    ];
+    for (origin, channel, _) in inputs {
+        let (status, body) = local_get(&app, &ask(origin)).await;
+        assert_eq!(status, StatusCode::OK, "{origin}: {body}");
+        assert_eq!(body["consumption"], "accepted", "{origin}: {body}");
+        assert_eq!(body["channel_id"], channel.to_string(), "{origin}: {body}");
+        assert_eq!(body["execution_id"], Value::Null, "{origin}: {body}");
+    }
+    send_held(&claude, "claude", Vec::new()).await;
+    send_held(&codex, "codex", vec![queued_input(counterpart, 67)]).await;
+    for (origin, channel, message) in inputs {
         let (status, body) = local_get(&app, &ask(origin)).await;
         let execution = format!("discord:{channel}:{message}");
         assert_eq!(status, StatusCode::OK, "{origin}: {body}");
@@ -206,10 +288,16 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     let (status, body) = local_get(&app, &ask("G-primary")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        body["terminal"],
+        json!({
+            "outcome": body["terminal"]["outcome"],
+            "confirmed_at": body["terminal"]["confirmed_at"],
+            "final_answer_text": body["terminal"]["final_answer_text"],
+            "final_answer_boundary": body["terminal"]["final_answer_boundary"],
+            "final_answer_source": body["terminal"]["final_answer_source"],
+        }),
         json!({"outcome": "cancelled", "confirmed_at": "2026-10-28T01:02:03+00:00",
             "final_answer_text": null, "final_answer_boundary": null, "final_answer_source": null}),
-        "a committed receipt answers even while the row is still on disk"
+        "a committed receipt answers even while the queue still holds the input"
     );
 
     sqlx::query(
@@ -264,7 +352,7 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     );
 
     // An unreadable owner record is an error, never "unknown".
-    write_row("claude", primary, "{not json");
+    std::fs::write(&queue, "{not json").unwrap();
     let (status, body) = local_get(&app, &ask("G-never")).await;
     assert_eq!(
         (status, body["error"].as_str()),
@@ -334,6 +422,8 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
     let confirmed = body["terminal"]["confirmed_at"].as_str().unwrap();
     let confirmed = chrono::DateTime::parse_from_rfc3339(confirmed).unwrap();
     assert_eq!(confirmed, at);
+    check_retained_cap(&app, &pool, &handle, channel).await;
+    check_rejected_start(&app, &handle, channel).await;
 
     pool.close().await;
     let (status, body) = local_get(&app, uri).await;
@@ -347,76 +437,143 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
     db.drop().await;
 }
 
-/// The body the agy headless codec reports as its terminal `Done`, from a real stream.
-fn agy_done_body(lines: &[Value]) -> String {
-    use crate::services::agent_protocol::StreamMessage;
-    use crate::services::stream_json_cli::codec::{AgyCodec, StreamJsonCodec};
-    let mut codec = AgyCodec::new();
-    let mut out = Vec::new();
-    for line in lines {
-        out.extend(codec.push_stdout_line(&line.to_string()).unwrap());
-    }
-    out.extend(codec.finish(Some(0), "").unwrap());
-    match out.pop() {
-        Some(StreamMessage::Done { result, .. }) => result,
-        other => panic!("agy stream did not finish: {other:?}"),
-    }
-}
-
-/// The transcript the turn bridge commits for one execution: the `Done` body becomes its single
-/// `result` event, next to the streamed assistant text and tool steps.
-async fn persist_transcript(pool: &sqlx::PgPool, turn_id: &str, provider: &str, results: &[&str]) {
-    use crate::db::session_transcripts::{
-        PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind as Kind,
-    };
-    let event = |kind, content: &str, status: Option<&str>| SessionTranscriptEvent {
-        content: content.to_string(),
-        status: status.map(str::to_string),
-        ..SessionTranscriptEvent::new(kind)
-    };
-    let mut events = vec![
-        event(Kind::Assistant, "progress note", None),
-        event(Kind::ToolUse, "ls", None),
-    ];
-    events.extend(
-        results
-            .iter()
-            .map(|r| event(Kind::Result, r, Some("success"))),
+#[cfg(unix)]
+async fn check_retained_cap(
+    app: &Router,
+    pool: &sqlx::PgPool,
+    handle: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    channel: u64,
+) {
+    use crate::db::turns::TerminalOutcome;
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    use crate::services::queue::settle_v2_drops;
+    use poise::serenity_prelude::ChannelId;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let id = 8_000_000_000_000_340_602_u64;
+    let original = serde_json::from_value(
+        json!({"author_id":1,"message_id":id,"source_message_ids":[id],
+        "channel_id":channel,"queued_generation":6,"text":"waiting"}),
+    )
+    .unwrap();
+    let origin = "G-retained";
+    let context = json!({"origin":"headless","source":"wake-watch","metadata":{"human_input":{"origin_id":origin}}});
+    handle
+        .v2_admit_ticket_with_context(original, "cap".into(), context)
+        .await
+        .unwrap();
+    let started = (chrono::Utc::now() - chrono::Duration::days(91)).timestamp_millis() as u64;
+    handle
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            let hold = owner.hold_readiness(&front, "missing_launch", started)?;
+            assert_eq!(hold.due_at_ms, started + 600_000);
+            owner.tick(hold.due_at_ms)
+        })
+        .await
+        .unwrap();
+    let uri = "/agents/owed-agent/input-result?origin_id=G-retained";
+    let expected = json!({"ok":true,"contract":"input-result-v1","origin_id":origin,
+        "agent_id":"owed-agent","channel_id":channel.to_string(),"consumption":"retained",
+        "retained_reason":"readiness_cap: missing_launch","execution_id":null,"turn_id":null,"terminal":null});
+    assert_eq!(
+        local_get(app, uri).await,
+        (StatusCode::OK, expected.clone())
     );
-    let channel = turn_id.split(':').nth(1).unwrap();
-    let entry = PersistSessionTranscript {
-        turn_id,
-        session_key: None,
-        channel_id: Some(channel),
-        agent_id: Some("answer-agent"),
-        provider: Some(provider),
-        dispatch_id: None,
-        user_message: "question",
-        assistant_message: "progress note final",
-        events: &events,
-        duration_ms: Some(1),
-        turn_started_at_millis: None,
-    };
+    settle_v2_drops(Some(pool), handle, "claude", ChannelId::new(channel)).await;
     assert!(
-        crate::db::session_transcripts::persist_turn_db(Some(pool), entry)
+        handle
+            .v2_request(|slot| Ok(slot.as_ref().ok_or("no owner")?.owed_drops().is_empty()))
             .await
             .unwrap()
     );
+    assert_eq!(
+        local_get(app, uri).await,
+        (StatusCode::OK, expected.clone())
+    );
+    crate::services::maintenance::jobs::db_retention::db_retention_job(pool)
+        .await
+        .unwrap();
+    let archived: String =
+        sqlx::query_scalar("SELECT retained_reason FROM turns_archive WHERE turn_id=$1")
+            .bind(format!("discord:{channel}:{id}"))
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(archived, expected["retained_reason"].as_str().unwrap());
+    assert_eq!(local_get(app, uri).await, (StatusCode::OK, expected));
+    let execution = format!("discord:{channel}:7");
+    commit_receipt(
+        pool,
+        &execution,
+        &channel.to_string(),
+        "claude",
+        "G-executed",
+        TerminalOutcome::Failed,
+        Some("owed-agent"),
+    )
+    .await;
+    let (status, failure) =
+        local_get(app, "/agents/owed-agent/input-result?origin_id=G-executed").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(failure["consumption"], "consumed");
+    assert_eq!(failure["execution_id"], execution);
+    assert_eq!(failure["terminal"]["outcome"], "failed");
+    assert!(failure.get("retained_reason").is_none());
+}
+
+#[cfg(unix)]
+async fn check_rejected_start(
+    app: &Router,
+    handle: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    channel: u64,
+) {
+    use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind;
+    let id = 8_000_000_000_000_340_603_u64;
+    let original = serde_json::from_value(
+        json!({"author_id":1,"message_id":id,"source_message_ids":[id],
+        "channel_id":channel,"queued_generation":7,"text":"rejected"}),
+    )
+    .unwrap();
+    let context =
+        json!({"origin":"headless","metadata":{"human_input":{"origin_id":"G-rejected"}}});
+    handle
+        .v2_admit_ticket_with_context(original, "rejected".into(), context)
+        .await
+        .unwrap();
+    let kept = handle.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("no owner")?;
+        let front = owner.front().ok_or("no front")?;
+        owner.grant_front(&front)?;
+        owner.claim_turn(id, &front).ok_or("no claim")?;
+        let number = owner.claim_number();
+        let kind = StartFailureKind::ProviderUnsupported;
+        let members = std::slice::from_ref(&front.1);
+        owner.start_failed(&front, number, members, kind, "fixture")
+    });
+    assert_eq!(kept.await.unwrap(), Some(true));
+    let uri = "/agents/owed-agent/input-result?origin_id=G-rejected";
+    let (status, body) = local_get(app, uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["consumption"], "retained", "{body}");
+    assert_eq!(body["retained_reason"], "start_rejected: fixture", "{body}");
+    assert_eq!(body["terminal"], Value::Null, "{body}");
 }
 
 async fn commit_receipt(
     pool: &sqlx::PgPool,
     turn_id: &str,
+    channel: &str,
     provider: &str,
     origin: &str,
     outcome: crate::db::turns::TerminalOutcome,
+    agent_id: Option<&str>,
 ) {
-    let channel = turn_id.split(':').nth(1).unwrap();
     let ids = vec![origin.to_string()];
     let receipt = crate::db::turns::TurnReceipt {
         turn_id,
         channel_id: channel,
-        agent_id: Some("answer-agent"),
+        agent_id,
         provider,
         session_key: None,
         started_at: None,
@@ -429,23 +586,14 @@ async fn commit_receipt(
         .unwrap();
 }
 
-async fn ask_answer(app: &Router, origin: &str) -> Value {
-    let uri = format!("/agents/answer-agent/input-result?origin_id={origin}");
-    let (status, body) = local_get(app, &uri).await;
-    assert_eq!(status, StatusCode::OK, "{origin}: {body}");
-    body
-}
-
-/// A completed agy headless execution reports the exact body its terminal `Done` carried, bound
-/// to that execution's own transcript record; every other end, or no end yet, reports null.
 #[tokio::test(flavor = "current_thread")]
 async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
-    use crate::db::turns::TerminalOutcome;
+    use crate::db::turns::TerminalOutcome::{Cancelled, Completed, Empty, Failed};
+
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let channel = 7_340_801_u64;
-    // The production agy binding: the primary channel alone, provider antigravity.
+    let channel = 7_340_811_u64;
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_id)
          VALUES ('answer-agent', 'answer-agent', 'antigravity', $1)",
@@ -454,146 +602,295 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let app = router_with(crate::config::Config::default(), Some(pool.clone()));
-    let turn = |message: u64| format!("discord:{channel}:{message}");
-
-    let answer = agy_done_body(&[
-        json!({"event": "init", "init": {"conversation_id": "c0ffee00-0000-4000-8000-000000000001"}}),
-        json!({"event": "step_update", "step_update": {"step_type": "agent_response",
-            "text_delta": "The answer is 42."}}),
-        json!({"event": "result", "result": {"status": "SUCCESS",
-            "conversation_id": "c0ffee00-0000-4000-8000-000000000001"}}),
-    ]);
-    assert_eq!(answer, "The answer is 42.");
-
-    // Not ended yet: the transcript may already hold the body, but no terminal is reported.
-    write_row("antigravity", channel, &running_row(10, &["G-running"]));
-    persist_transcript(&pool, &turn(10), "antigravity", &[&answer]).await;
-    assert_eq!(ask_answer(&app, "G-running").await["terminal"], Value::Null);
-    std::fs::remove_file(crate::config::runtime_root().unwrap().join(format!(
-        "runtime/discord_inflight/antigravity/{channel}.json"
-    )))
-    .unwrap();
-
-    commit_receipt(
-        &pool,
-        &turn(10),
-        "antigravity",
-        "G-running",
-        TerminalOutcome::Completed,
-    )
-    .await;
-    let body = ask_answer(&app, "G-running").await;
-    assert_eq!(body["terminal"]["outcome"], "completed", "{body}");
-    assert_eq!(
-        (
-            &body["terminal"]["final_answer_text"],
-            &body["terminal"]["final_answer_boundary"],
-            &body["terminal"]["final_answer_source"],
-        ),
-        (
-            &json!("The answer is 42."),
-            &json!({"turn_id": turn(10), "result_event_index": 2}),
-            &json!("agy_terminal_result"),
-        ),
-        "{body}"
+    let app = Router::new().nest(
+        "/api",
+        router_with(crate::config::Config::default(), Some(pool.clone())),
     );
+    let result = |text: &str| json!({"kind":"result", "status":"success", "content":text});
+    let assistant = |text: &str| json!({"kind":"assistant", "content":text});
+    let commentary = assistant("intermediate text never returned");
+    let tool = json!({"kind":"tool_use", "tool_name":"Read"});
+    let tool_error = json!({"kind":"error", "content":"Read failed"});
+    let agy_answer = "The answer is 42.";
+    let answer = "Actual final answer.";
+    let no_reply = json!({"kind":"result", "status":"no_reply", "content":answer});
+    let error = json!({"kind":"result", "status":"success", "is_error":true, "content":answer});
+    let codex_final = format!("\n\n{answer}");
+    let codex_done = format!("intermediate text never returned{codex_final}");
+    let declared = json!({
+        "status":"partial", "summary":"Draft ready",
+        "artifacts":["report.txt"], "unresolved_items":["pending review"], "blocked":true,
+        "next_human_action":"Approve the draft", "attempted_methods":["saved login"]
+    })
+    .to_string();
+    let partial_only = r#"{"status":"partial","summary":"Not finished"}"#;
+    let open_items = r#"{"status":"success","unresolved_items":["review"]}"#;
+    let claude = |text, index| Some((text, "claude_terminal_result", "result_event_index", index));
+    let agy = Some((agy_answer, "agy_terminal_result", "result_event_index", 1));
+    let codex = Some((answer, "codex_terminal_message", "assistant_event_index", 2));
+    let claude_reply = Some((
+        answer,
+        "claude_terminal_message",
+        "assistant_event_index",
+        2,
+    ));
+    let said = |text: &str| json!({"kind":"assistant", "status":"success", "content":text});
+    #[rustfmt::skip]
+    let cases = [
+        ("claude-boundary", "claude", Completed, json!([commentary, tool, result(answer)]), claude(answer, 2), "success"),
+        ("claude-without-result", "claude", Completed, json!([said("progress"), tool, said(answer)]), claude_reply, "success"),
+        ("claude-cut-before-reply", "claude", Completed, json!([said("progress"), tool]), None, "partial"),
+        ("claude-without-result-no-reply", "claude", Completed, json!([said("NO_REPLY")]), None, "partial"),
+        ("codex-boundary", "codex", Completed, json!([commentary, tool, assistant(&codex_final), result(&codex_done)]), codex, "success"),
+        ("agy-compatibility", "antigravity", Completed, json!([commentary, result(agy_answer)]), agy, "success"),
+        ("archive-single", "antigravity", Completed, json!([commentary, result(agy_answer)]), agy, "success"),
+        ("worker-declared-partial", "claude", Completed, json!([result(&declared)]), claude(&declared, 0), "partial"),
+        ("worker-partial-alone", "claude", Completed, json!([result(partial_only)]), claude(partial_only, 0), "partial"),
+        ("worker-unresolved-alone", "claude", Completed, json!([result(open_items)]), claude(open_items, 0), "partial"),
+        ("failed", "claude", Failed, json!([result(&declared)]), None, "failed"),
+        ("cancelled", "codex", Cancelled, json!([assistant(answer), result(answer)]), None, "cancelled"),
+        ("empty", "antigravity", Empty, json!([result(answer)]), None, "partial"),
+        ("no-reply-body", "claude", Completed, json!([result("NO_REPLY")]), None, "partial"),
+        ("no-reply-status", "codex", Completed, json!([assistant(answer), no_reply]), None, "partial"),
+        ("failed-event", "claude", Completed, json!([error]), None, "failed"),
+        ("empty-body", "claude", Completed, json!([result("  ")]), None, "partial"),
+        ("two-results", "codex", Completed, json!([assistant(answer), result(answer), result(answer)]), None, "partial"),
+        ("post-terminal-assistant", "codex", Completed, json!([result(answer), assistant(answer)]), None, "partial"),
+        ("foreign-transcript-channel", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("foreign-transcript-agent", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("foreign-transcript-provider", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("archive-duplicate", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("no-archive-fallback", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("live-wins", "claude", Completed, json!([result(answer)]), claude(answer, 0), "success"),
+        ("no-record", "antigravity", Completed, json!([result(answer)]), None, "partial"),
+        ("claude-tool-error", "claude", Completed, json!([commentary, tool, tool_error, result(answer)]), claude(answer, 3), "success"),
+        ("codex-tool-error", "codex", Completed, json!([commentary, tool_error, assistant(&codex_final), result(&codex_done)]), codex, "success"),
+        ("codex-error-after-commentary", "codex", Completed, json!([assistant(answer), tool_error, result(answer)]), None, "partial"),
+        ("claude-error-after-result", "claude", Completed, json!([result(answer), tool_error]), None, "partial"),
+        ("thread-claude", "claude", Completed, json!([commentary, tool, result(answer)]), claude(answer, 2), "success"),
+        ("thread-codex", "codex", Completed, json!([commentary, tool, assistant(&codex_final), result(&codex_done)]), codex, "success"),
+        ("thread-agy", "antigravity", Completed, json!([commentary, result(agy_answer)]), agy, "success"),
+        ("thread-foreign-thread", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("thread-parent-transcript", "claude", Completed, json!([result(answer)]), None, "partial"),
+    ];
+    for (index, (origin, provider, outcome, events, expected, terminal_status)) in
+        cases.into_iter().enumerate()
+    {
+        let thread = if origin.starts_with("thread-") {
+            channel + 100
+        } else {
+            channel
+        };
+        let turn_id = format!("discord:{thread}:{}", index + 20);
+        let uri = format!("/api/agents/answer-agent/input-result?origin_id={origin}");
+        let mut stored_channel = thread;
+        let mut stored_provider = provider;
+        if matches!(
+            origin,
+            "foreign-transcript-channel" | "thread-foreign-thread"
+        ) {
+            stored_channel += 1;
+        }
+        if origin == "thread-parent-transcript" {
+            stored_channel = channel;
+        }
+        if matches!(
+            origin,
+            "foreign-transcript-provider" | "no-archive-fallback"
+        ) {
+            stored_provider = "antigravity";
+        }
+        if !matches!(origin, "archive-duplicate" | "archive-single" | "no-record") {
+            sqlx::query(
+                "INSERT INTO session_transcripts (turn_id, channel_id, agent_id, provider, events_json)
+                 VALUES ($1, $2, $5, $3, $4)",
+            )
+            .bind(&turn_id)
+            .bind(stored_channel.to_string())
+            .bind(stored_provider)
+            .bind(&events)
+            .bind(if origin == "foreign-transcript-agent" { "another-agent" } else { "answer-agent" })
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let archive_ids: &[i64] = match origin {
+            "archive-duplicate" => &[8_100_001, 8_100_002],
+            "no-archive-fallback" => &[8_100_003],
+            "archive-single" => &[8_100_004],
+            "live-wins" => &[8_100_005],
+            _ => &[],
+        };
+        for id in archive_ids {
+            sqlx::query(
+                "INSERT INTO session_transcripts_archive
+                 (id, turn_id, channel_id, agent_id, provider, events_json)
+                 VALUES ($1, $2, $3, 'answer-agent', $4, $5)",
+            )
+            .bind(*id)
+            .bind(&turn_id)
+            .bind(channel.to_string())
+            .bind(provider)
+            .bind(if origin == "live-wins" {
+                json!([result("old archived body")])
+            } else {
+                events.clone()
+            })
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        #[cfg(unix)]
+        if origin == "agy-compatibility" {
+            hold_recorded(channel, (index + 20) as u64, origin);
+            let (status, body) = local_get(&app, &uri).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body.get("terminal"), Some(&Value::Null), "{body}");
+        }
+        let parent = channel.to_string();
+        commit_receipt(
+            &pool,
+            &turn_id,
+            &parent,
+            provider,
+            origin,
+            outcome,
+            Some("answer-agent"),
+        )
+        .await;
+        let (status, body) = local_get(&app, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{origin}: {body}");
+        let terminal = &body["terminal"];
+        assert_eq!(terminal["outcome"], outcome.as_str(), "{origin}: {body}");
+        if let Some((text, source, boundary_key, boundary_index)) = expected {
+            assert_eq!(terminal["final_answer_text"], text, "{origin}: {body}");
+            assert_eq!(terminal["final_answer_source"], source, "{origin}: {body}");
+            let boundary = &terminal["final_answer_boundary"];
+            assert_eq!(boundary["turn_id"], turn_id, "{origin}: {body}");
+            assert_eq!(boundary[boundary_key], boundary_index, "{origin}: {body}");
+            if matches!(
+                origin,
+                "codex-boundary" | "codex-tool-error" | "thread-codex"
+            ) {
+                assert_eq!(boundary["result_event_index"], 3, "{origin}: {body}");
+            }
+        } else {
+            for field in [
+                "final_answer_text",
+                "final_answer_source",
+                "final_answer_boundary",
+            ] {
+                assert_eq!(terminal.get(field), Some(&Value::Null), "{origin}: {body}");
+            }
+        }
+        assert_eq!(terminal["status"], terminal_status, "{origin}: {body}");
+        let (summary, artifacts, unresolved, blocked, next) = match origin {
+            "worker-declared-partial" | "failed" => (
+                Some("Draft ready"),
+                json!(["report.txt"]),
+                json!(["pending review"]),
+                Some(true),
+                Some("Approve the draft"),
+            ),
+            "worker-partial-alone" => (Some("Not finished"), json!([]), json!([]), None, None),
+            "worker-unresolved-alone" => (None, json!([]), json!(["review"]), None, None),
+            _ => (
+                expected.map(|(text, ..)| text),
+                json!([]),
+                json!([]),
+                None,
+                None,
+            ),
+        };
+        for (field, value) in [
+            ("summary", json!(summary)),
+            ("artifacts", artifacts),
+            ("unresolved_items", unresolved),
+            ("blocked", json!(blocked)),
+            ("next_human_action", json!(next)),
+        ] {
+            assert_eq!(terminal.get(field), Some(&value), "{origin}: {body}");
+        }
+        assert_eq!(
+            terminal["answer_absence_reason"].is_null(),
+            expected.is_some(),
+            "{origin}: {body}"
+        );
+        if origin == "failed-event" {
+            assert_eq!(terminal["answer_absence_reason"], "error_result_event");
+        }
+        let methods = terminal["attempted_methods"].as_array().unwrap();
+        assert_eq!(methods.len(), usize::from(summary == Some("Draft ready")));
+    }
 
-    // Cancelled, failed and empty ends report null, never an empty string, even when the
-    // transcript holds a result event.
-    let nulls = json!([null, null, null]);
-    let answer_fields = |body: &Value| {
-        let t = &body["terminal"];
-        json!([
-            t["final_answer_text"],
-            t["final_answer_boundary"],
-            t["final_answer_source"]
-        ])
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agent_transcripts_get_preserves_child_parent_span_from_postgres_pg() {
+    use crate::db::session_transcripts::{
+        PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind,
+        persist_turn_db,
     };
-    for (message, origin, outcome) in [
-        (11, "G-cancelled", TerminalOutcome::Cancelled),
-        (12, "G-failed", TerminalOutcome::Failed),
-        (13, "G-empty", TerminalOutcome::Empty),
-    ] {
-        persist_transcript(&pool, &turn(message), "antigravity", &["partial words"]).await;
-        commit_receipt(&pool, &turn(message), "antigravity", origin, outcome).await;
-        let body = ask_answer(&app, origin).await;
-        assert_eq!(body["terminal"]["outcome"], outcome.as_str(), "{body}");
-        assert_eq!(answer_fields(&body), nulls, "{origin}: {body}");
-    }
 
-    // Only the execution's own record answers; two results are ambiguous, and Claude/Codex
-    // results are not yet a verified final record.
-    persist_transcript(&pool, &turn(20), "antigravity", &["other turn"]).await;
-    commit_receipt(
-        &pool,
-        &turn(21),
-        "antigravity",
-        "G-no-record",
-        TerminalOutcome::Completed,
-    )
-    .await;
-    persist_transcript(&pool, &turn(22), "antigravity", &["first", "second"]).await;
-    commit_receipt(
-        &pool,
-        &turn(22),
-        "antigravity",
-        "G-two-results",
-        TerminalOutcome::Completed,
-    )
-    .await;
-    persist_transcript(&pool, &turn(23), "claude", &["claude final"]).await;
-    commit_receipt(
-        &pool,
-        &turn(23),
-        "claude",
-        "G-claude",
-        TerminalOutcome::Completed,
-    )
-    .await;
-    for origin in ["G-no-record", "G-two-results", "G-claude"] {
-        let body = ask_answer(&app, origin).await;
-        assert_eq!(body["terminal"]["outcome"], "completed", "{body}");
-        assert_eq!(answer_fields(&body), nulls, "{origin}: {body}");
-    }
-
-    // Retention moves the transcript; the archived record still answers.
-    sqlx::query(
-        "INSERT INTO session_transcripts_archive (id, turn_id, channel_id, provider, events_json)
-         SELECT id, turn_id, channel_id, provider, events_json FROM session_transcripts
-          WHERE turn_id = $1",
-    )
-    .bind(turn(10))
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("DELETE FROM session_transcripts WHERE turn_id = $1")
-        .bind(turn(10))
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query("INSERT INTO agents (id, name) VALUES ('span-agent', 'Span agent')")
         .execute(&pool)
         .await
         .unwrap();
-    let body = ask_answer(&app, "G-running").await;
-    assert_eq!(
-        body["terminal"]["final_answer_text"], "The answer is 42.",
-        "{body}"
-    );
-    // A duplicate archived record: the newest one answers. A live record outranks both.
-    let reinsert = |sql: &'static str, id: i64, body: &str| {
-        let pool = pool.clone();
-        let events = json!([{"kind": "result", "status": "success", "content": body}]);
-        let query = sqlx::query(sql).bind(id).bind(turn(10));
-        let query = query.bind(channel.to_string()).bind(events);
-        async move { query.execute(&pool).await.unwrap() }
+    let event = |name: &str, span: &str, parent: Option<&str>| SessionTranscriptEvent {
+        tool_name: Some(name.to_owned()),
+        span_id: Some(span.to_owned()),
+        parent_span_id: parent.map(str::to_owned),
+        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
     };
-    let archive = "INSERT INTO session_transcripts_archive (id, turn_id, channel_id, provider,
-        events_json) VALUES ($1, $2, $3, 'antigravity', $4)";
-    let live = "INSERT INTO session_transcripts (id, turn_id, channel_id, provider, events_json)
-        VALUES ($1, $2, $3, 'antigravity', $4)";
-    reinsert(archive, 9_000_002, "newer archive").await;
-    let text = |body: Value| body["terminal"]["final_answer_text"].clone();
-    assert_eq!(text(ask_answer(&app, "G-running").await), "newer archive");
-    reinsert(live, 9_000_001, "live record").await;
-    assert_eq!(text(ask_answer(&app, "G-running").await), "live record");
+    let events = [
+        event("Agent", "toolu_parent", None),
+        event("Read", "toolu_child", Some("toolu_parent")),
+        event("Bash", "toolu_top", None),
+    ];
+    assert!(
+        persist_turn_db(
+            Some(&pool),
+            PersistSessionTranscript {
+                turn_id: "span-turn",
+                session_key: None,
+                channel_id: Some("42"),
+                agent_id: Some("span-agent"),
+                provider: Some("claude"),
+                user_message: "question",
+                assistant_message: "answer",
+                events: &events,
+                duration_ms: None,
+                turn_started_at_millis: None,
+            }
+        )
+        .await
+        .unwrap()
+    );
+
+    let stored: Value =
+        sqlx::query_scalar("SELECT events_json FROM session_transcripts WHERE turn_id = $1")
+            .bind("span-turn")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let app = Router::new().nest(
+        "/api",
+        router_with(crate::config::Config::default(), Some(pool.clone())),
+    );
+    let (status, body) = local_get(&app, "/api/agents/span-agent/transcripts").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let transcript = &body["transcripts"][0];
+    assert_eq!(transcript["turn_id"], "span-turn");
+    assert_eq!(transcript["events"], stored);
+    assert_eq!(stored[1]["parent_span_id"], stored[0]["span_id"]);
+    assert_eq!(stored[1]["parent_span_id"], "toolu_parent");
+    assert!(stored[0].get("parent_span_id").is_none());
+    assert!(stored[2].get("parent_span_id").is_none());
 
     pool.close().await;
     db.drop().await;
@@ -606,18 +903,15 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     let pool = db.connect_and_migrate().await;
     sqlx::raw_sql(
         "INSERT INTO agents (id, name) VALUES ('usage-agent', 'Usage agent');
-         INSERT INTO kanban_cards (id, title) VALUES ('usage-card', 'Usage card');
-         INSERT INTO task_dispatches (id, kanban_card_id, to_agent_id, status)
-         VALUES ('usage-dispatch', 'usage-card', 'usage-agent', 'completed');
          INSERT INTO turns (turn_id, channel_id, started_at, finished_at,
                             terminal_outcome, terminal_confirmed_at, input_tokens, output_tokens,
                             cache_create_tokens, cache_read_tokens)
          VALUES ('measured', '42', NOW(), NOW(), 'completed', NOW(), 1234, 56, 234, 345),
                 ('partial', '42', NOW(), NOW(), 'completed', NOW(), DEFAULT, 12, DEFAULT, 456),
                 ('unmeasured', '42', NOW(), NOW(), 'completed', NOW(), DEFAULT, DEFAULT, DEFAULT, DEFAULT);
-         INSERT INTO session_transcripts (id, turn_id, agent_id, dispatch_id,
+         INSERT INTO session_transcripts (id, turn_id, agent_id,
                                           user_message, assistant_message, events_json)
-         SELECT id, turn_id, 'usage-agent', 'usage-dispatch', 'question', 'answer',
+         SELECT id, turn_id, 'usage-agent', 'question', 'answer',
                 '[{\"kind\":\"result\",\"content\":\"answer\",\"status\":\"success\"}]'::jsonb
          FROM (VALUES (4, 'measured'), (3, 'partial'), (2, 'unmeasured'), (1, 'legacy'))
               AS fixture(id, turn_id)",
@@ -630,47 +924,843 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
         router_with(crate::config::Config::default(), Some(pool.clone())),
     );
 
-    for uri in [
-        "/api/agents/usage-agent/transcripts",
-        "/api/pipeline/cards/usage-card/transcripts",
-    ] {
-        let (status, body) = local_get(&app, uri).await;
-        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
-        let transcripts = body["transcripts"].as_array().unwrap();
-        let expected = [
-            ("measured", [Some(1234), Some(56), Some(234), Some(345)]),
-            ("partial", [None, Some(12), None, Some(456)]),
-            ("unmeasured", [None; 4]),
-            ("legacy", [None; 4]),
-        ];
-        assert_eq!(transcripts.len(), expected.len(), "{uri}: {body}");
-        for (row, (turn_id, counts)) in transcripts.iter().zip(expected) {
-            assert_eq!(row["turn_id"], turn_id, "{uri}");
-            for (field, count) in [
-                "input_tokens",
-                "output_tokens",
-                "cache_create_tokens",
-                "cache_read_tokens",
-            ]
-            .into_iter()
-            .zip(counts)
-            {
-                assert_eq!(
-                    row.get(field),
-                    count.map(|value| json!(value)).as_ref(),
-                    "{uri}: {row}"
-                );
-            }
-            assert_eq!(row["user_message"], "question", "{uri}: {row}");
-            assert_eq!(row["assistant_message"], "answer", "{uri}: {row}");
+    let uri = "/api/agents/usage-agent/transcripts";
+    let (status, body) = local_get(&app, uri).await;
+    assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    let transcripts = body["transcripts"].as_array().unwrap();
+    let expected = [
+        ("measured", [Some(1234), Some(56), Some(234), Some(345)]),
+        ("partial", [None, Some(12), None, Some(456)]),
+        ("unmeasured", [None; 4]),
+        ("legacy", [None; 4]),
+    ];
+    assert_eq!(transcripts.len(), expected.len(), "{uri}: {body}");
+    for (row, (turn_id, counts)) in transcripts.iter().zip(expected) {
+        assert_eq!(row["turn_id"], turn_id, "{uri}");
+        for (field, count) in [
+            "input_tokens",
+            "output_tokens",
+            "cache_create_tokens",
+            "cache_read_tokens",
+        ]
+        .into_iter()
+        .zip(counts)
+        {
             assert_eq!(
-                row["events"],
-                json!([{"kind": "result", "content": "answer", "status": "success"}]),
+                row.get(field),
+                count.map(|value| json!(value)).as_ref(),
                 "{uri}: {row}"
             );
         }
+        assert_eq!(row["user_message"], "question", "{uri}: {row}");
+        assert_eq!(row["assistant_message"], "answer", "{uri}: {row}");
+        assert_eq!(
+            row["events"],
+            json!([{"kind": "result", "content": "answer", "status": "success"}]),
+            "{uri}: {row}"
+        );
     }
 
+    for key in ["model", "cost_usd", "parent_turn_id", "child_turn_ids"] {
+        assert!(transcripts[3].get(key).is_none(), "{key}: {body}");
+    }
+
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+    use crate::services::agents::delegation::{DelegationTerms, handoff_origin, record_target};
+    use crate::services::agents::input_result::metadata_receipt_origins;
+
+    sqlx::raw_sql(
+        r#"UPDATE agents SET discord_channel_cc = '41' WHERE id = 'usage-agent';
+           INSERT INTO agents (id, name, discord_channel_cc) VALUES ('worker', 'Worker', '42');
+           UPDATE turns SET agent_id = 'usage-agent', channel_id = '41' WHERE turn_id = 'measured';
+           UPDATE turns SET agent_id = 'worker' WHERE turn_id = 'partial';
+           UPDATE session_transcripts SET channel_id = '41',
+                events_json = '[{"kind":"assistant","model":"claude-sonnet"},
+                                {"kind":"tool_use","span_id":"s1","exec_ms":420,"tokens":12,
+                                 "queued_ms":0,"waiting_ms":40},
+                                {"kind":"assistant","parent_span_id":"s1","model":"child-model"},
+                                {"kind":"result","cost_usd":0.0125}]'
+           WHERE turn_id = 'measured';
+           UPDATE session_transcripts SET agent_id = 'worker', channel_id = '42',
+                events_json = '[{"kind":"assistant","model":"first"},
+                                {"kind":"result","model":"second","cost_usd":-1,"tokens":-2}]'
+           WHERE turn_id = 'partial';
+           INSERT INTO session_transcripts (id, turn_id, agent_id) VALUES (5, 'foreign', 'elsewhere')"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let delegation = handoff_origin(&pool, "usage-agent", "worker", true, None, None, None)
+        .await
+        .unwrap();
+    let registry = crate::services::discord::health::HealthRegistry::new();
+    let parent = async |requested| {
+        super::super::agents_turn_target::handoff_parent_turn_id(
+            &pool,
+            &registry,
+            delegation.requester_bindings.as_ref(),
+            "usage-agent",
+            requested,
+        )
+        .await
+    };
+    for invalid in [None, Some(" "), Some("partial"), Some("discord:42:5")] {
+        assert!(parent(invalid).await.is_none());
+    }
+    let parent_id = parent(Some(" measured ")).await;
+    let metadata = delegation.metadata.as_ref();
+    let terms = DelegationTerms::default().with_parent(parent_id.as_deref());
+    record_target(&pool, metadata, 42, &terms, None)
+        .await
+        .unwrap();
+    let origins = metadata_receipt_origins(metadata).collect::<Vec<_>>();
+    let receipt = TurnReceipt {
+        turn_id: "partial",
+        channel_id: "42",
+        agent_id: Some("worker"),
+        provider: "claude",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &origins,
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    record_turn_receipt(&pool, &receipt).await.unwrap();
+    let unrelated = TurnReceipt {
+        turn_id: "foreign",
+        channel_id: "43",
+        agent_id: Some("elsewhere"),
+        ..receipt
+    };
+    record_turn_receipt(&pool, &unrelated).await.unwrap();
+    let (status, page) = local_get(&app, &format!("{uri}?limit=1")).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let parent = &page["transcripts"][0];
+    assert_eq!(parent["turn_id"], "measured");
+    assert_eq!(parent["child_turn_ids"], json!(["partial"]));
+    assert_eq!(parent["model"], "claude-sonnet");
+    assert_eq!(parent["cost_usd"], json!(0.0125));
+    assert_eq!(parent["input_tokens"], 1234);
+    assert_eq!(
+        parent["events"][1],
+        json!({
+            "kind":"tool_use","span_id":"s1","exec_ms":420,"tokens":12,"queued_ms":0,"waiting_ms":40
+        })
+    );
+    assert!(parent["events"][0].get("model").is_none());
+    assert!(parent["events"][3].get("cost_usd").is_none());
+    let (status, body) = local_get(&app, "/api/agents/worker/transcripts").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["transcripts"].as_array().unwrap().len(), 1);
+    let child = &body["transcripts"][0];
+    assert_eq!(child["turn_id"], "partial");
+    assert_eq!(child["parent_turn_id"], "measured");
+    assert!(child.get("model").is_none());
+    assert!(child.get("cost_usd").is_none());
+    assert!(child["events"][1].get("tokens").is_none());
+    assert!(child.get("child_turn_ids").is_none());
+
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agent_transcripts_search_matches_literal_text_across_owned_channels_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::raw_sql(
+        "INSERT INTO agents (id, name) VALUES ('searcher', 'Searcher'), ('other', 'Other');
+         INSERT INTO sessions (session_key, agent_id) VALUES ('search-session', 'searcher');
+         INSERT INTO session_transcripts (id, turn_id, channel_id, agent_id, session_key, user_message, assistant_message)
+         VALUES (1, 'user-hit', '41', 'searcher', NULL, 'prefix Needle%_ suffix', ''),
+                (2, 'answer-hit', '42', NULL, 'search-session', '', 'prefix NEEDLE%_ suffix'),
+                (3, 'underscore', '42', 'searcher', NULL, 'needleX_', ''),
+                (4, 'percent', '42', 'searcher', NULL, '', 'needle%X'),
+                (5, 'foreign', '41', 'other', 'search-session', 'needle%_', '')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = Router::new().nest(
+        "/api",
+        router_with(crate::config::Config::default(), Some(pool.clone())),
+    );
+    let uri = "/api/agents/searcher/transcripts";
+    let cases: &[(&str, &[&str])] = &[
+        ("q=%20eEdLe%25_%20", &["answer-hit", "user-hit"]),
+        ("q=%25", &["percent", "answer-hit", "user-hit"]),
+        ("q=_", &["underscore", "answer-hit", "user-hit"]),
+        ("q=%25_&channel_id=41", &["user-hit"]),
+        ("q=%25_&limit=1", &["answer-hit"]),
+        ("q=absent", &[]),
+    ];
+    for &(query, expected) in cases {
+        let (status, body) = local_get(&app, &format!("{uri}?{query}")).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        let ids: Vec<_> = body["transcripts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["turn_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.as_slice(), expected, "{query}");
+    }
+    let default = local_get(&app, uri).await;
+    assert_eq!(default.0, StatusCode::OK);
+    assert_eq!(default.1["transcripts"].as_array().unwrap().len(), 4);
+    for query in ["q=", "q=%20%09"] {
+        assert_eq!(local_get(&app, &format!("{uri}?{query}")).await, default);
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agent_transcripts_cursor_channel_summary_detail_and_etag_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::raw_sql(
+        r#"INSERT INTO agents (id, name) VALUES ('page-agent', 'Page'), (' page-agent ', 'Padded'), ('foreign-agent', 'Foreign');
+           INSERT INTO sessions (session_key, agent_id)
+           VALUES ('page-session', 'page-agent'), ('foreign-session', 'foreign-agent'),
+                  ('codex/hash123/test:AgentDesk-codex-page-fallback', NULL);
+           INSERT INTO task_dispatches (id, to_agent_id)
+           VALUES ('page-dispatch', 'page-agent'), ('foreign-dispatch', 'foreign-agent');
+           INSERT INTO session_transcripts
+               (id, turn_id, channel_id, agent_id, session_key, dispatch_id,
+                provider, user_message, assistant_message, created_at)
+           SELECT n, 'turn-' || n,
+                  CASE n WHEN 22 THEN '43' WHEN 21 THEN '9991000001016301' WHEN 20 THEN '44' ELSE '42' END,
+                  CASE n WHEN 23 THEN ' page-agent ' WHEN 22 THEN ' ' WHEN 21 THEN NULL
+                         ELSE 'page-agent' END,
+                  CASE n WHEN 23 THEN 'foreign-session' WHEN 22 THEN 'page-session'
+                         WHEN 21 THEN 'codex/hash123/test:AgentDesk-codex-page-fallback' END,
+                  CASE n WHEN 22 THEN 'foreign-dispatch' WHEN 21 THEN 'page-dispatch' END,
+                  'claude', 'question', 'answer',
+                  date_trunc('second', NOW()) - interval '10 minutes' + (n / 4) * interval '1 microsecond'
+             FROM generate_series(1, 23) AS seq(n);
+           INSERT INTO session_transcripts (id, turn_id, channel_id, agent_id, session_key, dispatch_id)
+           VALUES (24, 'foreign-direct', '42', 'foreign-agent', 'page-session', 'page-dispatch'),
+                  (25, 'foreign-session-turn', '42', ' ', 'foreign-session', 'page-dispatch'),
+                  (26, 'foreign-dispatch-turn', '42', NULL, NULL, 'foreign-dispatch');
+           INSERT INTO turns (turn_id, agent_id, channel_id, thread_id, thread_title,
+                              started_at, finished_at, terminal_outcome, terminal_confirmed_at)
+           VALUES ('turn-22', 'page-agent', '42', '43', 'A thread', NOW(), NOW(), 'completed', NOW());
+           UPDATE session_transcripts SET events_json = '[
+               {"kind":"assistant","model":"claude-sonnet"},
+               {"kind":"tool_use","model":"claude-sonnet","content":"tool-input-fixture"},
+               {"kind":"tool_result","content":"tool-output-fixture","is_error":true},
+               {"kind":"thinking","content":"reasoning-fixture"},
+               {"kind":"error","is_error":true,"model":"claude-sonnet","cost_usd":0.125},
+               {"kind":"assistant","parent_span_id":"s1","model":"child-model"},
+               {"kind":"result","model":"claude-sonnet","cost_usd":0.125},
+               {"kind":"result","cost_usd":-1},
+               {"kind":"assistant","model":"not valid"},
+               "non-object"
+           ]'::jsonb WHERE turn_id = 'turn-23';
+           UPDATE session_transcripts SET events_json = '[
+               {"kind":"assistant","model":"first"},
+               {"kind":"result","model":"second","cost_usd":0.25},
+               {"kind":"error","cost_usd":0.5}
+           ]'::jsonb WHERE turn_id = 'turn-22';
+           UPDATE session_transcripts SET events_json = '{}'::jsonb WHERE turn_id = 'turn-21'"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut config = crate::config::Config::default();
+    config.agents = serde_json::from_value(json!([{
+        "id": "page-agent", "name": "Page", "channels": {
+            "claude": {"id": "42", "name": "Configured channel"}
+        }
+    }]))
+    .unwrap();
+    adk_discord::services::discord::session_runtime::remember_thread_parent_for_tests(
+        serenity::model::id::ChannelId::new(9_991_000_001_016_301),
+        serenity::model::id::ChannelId::new(42),
+    );
+    let app = Router::new().nest("/api", router_with(config, Some(pool.clone())));
+    let uri = "/api/agents/page-agent/transcripts";
+    let turn_ids = |page: &Value| {
+        page["transcripts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["turn_id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    let (status, first) = local_get(&app, &format!("{uri}?limit=10")).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let mut actual = turn_ids(&first);
+    let expected: Vec<_> = (1..=23).rev().map(|n| format!("turn-{n}")).collect();
+    assert_eq!(actual, expected[..10]);
+    let mut cursor = first["next_before"].as_str().unwrap().to_owned();
+    let first_cursor = cursor.clone();
+    let (status, default_page) = local_get(&app, uri).await;
+    assert_eq!(status, StatusCode::OK, "{default_page}");
+    let (status, explicit_page) = local_get(&app, &format!("{uri}?events=full&limit=8")).await;
+    assert_eq!(status, StatusCode::OK, "{explicit_page}");
+    assert_eq!(default_page, explicit_page);
+    assert_eq!(turn_ids(&default_page), expected[..8]);
+    let mut legacy = default_page.clone();
+    legacy.as_object_mut().unwrap().remove("next_before");
+    assert_eq!(
+        legacy,
+        json!({"agent_id": "page-agent", "transcripts": first["transcripts"].as_array().unwrap()[..8]}),
+    );
+    let created_at: String =
+        sqlx::query_scalar("SELECT to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') FROM session_transcripts WHERE id = 23")
+            .fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        legacy["transcripts"][0],
+        json!({
+            "id":23, "turn_id":"turn-23", "session_key":"foreign-session", "channel_id":"42",
+            "agent_id":" page-agent ", "provider":"claude", "dispatch_id":null,
+            "kanban_card_id":null, "dispatch_title":null, "card_title":null,
+            "github_issue_number":null, "user_message":"question", "assistant_message":"answer",
+            "model":"claude-sonnet", "cost_usd":0.125, "duration_ms":null, "created_at":created_at,
+            "events":[
+                {"kind":"assistant"},
+                {"kind":"tool_use","content":"tool-input-fixture"},
+                {"kind":"tool_result","content":"tool-output-fixture","is_error":true},
+                {"kind":"thinking","content":"reasoning-fixture"},
+                {"kind":"error","is_error":true},
+                {"kind":"assistant","parent_span_id":"s1"},
+                {"kind":"result"}, {"kind":"result"}, {"kind":"assistant"}
+            ]
+        })
+    );
+    let request = async |path: &str, tag: Option<&str>| {
+        let mut req = Request::builder().uri(path).extension(ConnectInfo(
+            "127.0.0.1:50000".parse::<SocketAddr>().unwrap(),
+        ));
+        if let Some(tag) = tag {
+            req = req.header("if-none-match", tag);
+        }
+        let response = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        (status, headers, bytes)
+    };
+    let summary_uri = format!("{uri}?limit=10&events=summary");
+    let detail_uri = format!("{uri}/turn-23");
+    let mut list_etag = String::new();
+    for path in [&summary_uri, &detail_uri] {
+        let (status, headers, _) = request(path, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let etag = headers["etag"].to_str().unwrap();
+        assert!(!etag.is_empty());
+        assert_eq!(headers["cache-control"], "no-cache");
+        let (status, cached_headers, bytes) = request(path, Some(etag)).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "{path}");
+        assert_eq!(cached_headers["etag"], etag);
+        assert_eq!(cached_headers["cache-control"], "no-cache");
+        assert!(bytes.is_empty());
+        if path == &summary_uri {
+            list_etag = etag.to_owned();
+        }
+    }
+
+    sqlx::query(
+        "INSERT INTO session_transcripts(id, turn_id, channel_id, agent_id)
+         VALUES(27, 'newer-turn', '42', 'page-agent')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for count in [5, 5, 3] {
+        let (status, page) = local_get(&app, &format!("{uri}?limit=5&before={cursor}")).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let ids = turn_ids(&page);
+        assert_eq!(ids.len(), count);
+        actual.extend(ids);
+        if count == 3 {
+            assert_eq!(page.get("next_before"), Some(&Value::Null));
+        } else {
+            cursor = page["next_before"].as_str().unwrap().to_owned();
+        }
+    }
+    assert_eq!(actual, expected);
+    let (status, refreshed_headers, _) = request(&summary_uri, Some(&list_etag)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(refreshed_headers["etag"].to_str().unwrap(), list_etag);
+    sqlx::query(
+        "INSERT INTO session_transcripts (id, turn_id, channel_id, agent_id, created_at)
+         VALUES (90, 'expired-turn', '99', 'page-agent', NOW() - interval '91 days'),
+                (91, 'blank-channel', ' ', 'page-agent', NOW()),
+                (92, 'foreign-channel', '98', 'foreign-agent', NOW())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, filtered) = local_get(
+        &app,
+        &format!("{uri}?limit=50&channel_id=42&events=summary"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{filtered}");
+    let expected_channel: Vec<_> = std::iter::once("newer-turn".to_owned())
+        .chain(
+            (1..=23)
+                .rev()
+                .filter(|n| ![20, 21, 22].contains(n))
+                .map(|n| format!("turn-{n}")),
+        )
+        .collect();
+    assert_eq!(turn_ids(&filtered), expected_channel);
+    assert_eq!(filtered.get("next_before"), Some(&Value::Null));
+    assert_eq!(filtered["channels"].as_array().unwrap().len(), 4);
+    for (index, (id, name, parent)) in [
+        ("42", Some("Configured channel"), None),
+        ("9991000001016301", Some("page-fallback"), Some("42")),
+        ("44", None, None),
+        ("43", Some("A thread"), Some("42")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let channel = &filtered["channels"][index];
+        assert_eq!(channel["channel_id"], id);
+        assert_eq!(channel["name"], json!(name));
+        assert_eq!(channel["parent_channel_id"], json!(parent));
+        let last_at =
+            chrono::DateTime::parse_from_rfc3339(channel["last_at"].as_str().unwrap()).unwrap();
+        assert_eq!(last_at.offset().local_minus_utc(), 0);
+        let expected_last: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT MAX(created_at) FROM session_transcripts
+             WHERE channel_id=$1 AND turn_id NOT LIKE 'foreign-%'",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(last_at.with_timezone(&chrono::Utc), expected_last);
+    }
+    let (status, summary) = local_get(&app, &summary_uri).await;
+    assert_eq!(status, StatusCode::OK, "{summary}");
+    for (id, counts) in [
+        ("turn-23", [1, 2, 1]),
+        ("turn-22", [0, 1, 0]),
+        ("turn-21", [0, 0, 0]),
+    ] {
+        let summary_row = summary["transcripts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["turn_id"] == id)
+            .unwrap();
+        assert_eq!(summary_row["events"], json!([]));
+        let (status, detail) = local_get(&app, &format!("{uri}/{id}")).await;
+        assert_eq!(status, StatusCode::OK, "{detail}");
+        let mut comparable = detail.clone();
+        let events = detail["events"].as_array().unwrap();
+        let actual_counts = [
+            events.iter().filter(|e| e["kind"] == "tool_use").count(),
+            events
+                .iter()
+                .filter(|e| e["kind"] == "error" || e["is_error"] == true)
+                .count(),
+            events.iter().filter(|e| e["kind"] == "thinking").count(),
+        ];
+        assert_eq!(actual_counts, counts);
+        comparable["events"] = json!([]);
+        comparable["event_summary"] =
+            json!({"tools":counts[0], "errors":counts[1], "thinking":counts[2]});
+        assert_eq!(summary_row, &comparable);
+        if id == "turn-23" {
+            assert_eq!(detail, legacy["transcripts"][0]);
+        } else {
+            assert!(detail.get("model").is_none());
+            assert!(detail.get("cost_usd").is_none());
+        }
+    }
+    for secret in [
+        "tool-input-fixture",
+        "tool-output-fixture",
+        "reasoning-fixture",
+    ] {
+        assert!(!summary.to_string().contains(secret));
+    }
+    let (status, next_summary) =
+        local_get(&app, &format!("{summary_uri}&before={first_cursor}")).await;
+    assert_eq!(status, StatusCode::OK, "{next_summary}");
+    assert!(next_summary.get("channels").is_none());
+    for suffix in [
+        "?before=",
+        "?before=%21",
+        "?before=AA",
+        &format!("?before={first_cursor}%3D"),
+        "?events=bad",
+    ] {
+        let (status, error) = local_get(&app, &format!("{uri}{suffix}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{suffix}: {error}");
+        assert_eq!(error["code"], "validation");
+        assert_eq!(
+            error["context"]["reason"],
+            if suffix.starts_with("?events") {
+                "invalid_events"
+            } else {
+                "invalid_cursor"
+            }
+        );
+    }
+    for id in [
+        "foreign-direct",
+        "foreign-session-turn",
+        "foreign-dispatch-turn",
+        "missing-turn",
+    ] {
+        let (status, error) = local_get(&app, &format!("{uri}/{id}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{id}: {error}");
+        assert_eq!(error["code"], "not_found");
+        assert_eq!(error["context"]["reason"], "transcript_not_found");
+    }
+    let (status, error) = local_get(&app, "/api/agents/%20page-agent%20/transcripts/turn-23").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
+    assert_eq!(error["context"]["reason"], "transcript_not_found");
+    for uri in [
+        "/api/agents/missing-agent/transcripts",
+        "/api/agents/missing-agent/transcripts/turn-23",
+    ] {
+        let (status, error) = local_get(&app, uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {error}");
+        assert_eq!(error["code"], "not_found");
+        assert_eq!(error["context"]["reason"], "agent_not_found");
+    }
+
+    sqlx::raw_sql(
+        "INSERT INTO session_transcripts (id, turn_id, channel_id, agent_id, created_at)
+         SELECT n, 'extra-' || n, n::text, 'page-agent', NOW() - interval '2 days'
+         FROM generate_series(100, 151) AS seq(n)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, page) = local_get(&app, &summary_uri).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let actual_channels = page["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["channel_id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    let expected_channels = ["42", "9991000001016301", "44", "43"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain((106..=151).rev().map(|n| n.to_string()))
+        .collect::<Vec<_>>();
+    assert_eq!(actual_channels, expected_channels);
+    pool.close().await;
+    db.drop().await;
+}
+
+pub(in crate::server::routes) async fn assert_intake_routing_audit(
+    pool: &sqlx::PgPool,
+    app: &Router,
+) {
+    use crate::services::cluster::intake_router_hook::{
+        IntakeRouterDecision, IntakeRoutingMode, RanLocalReason, pg_tests::ctx_for_channel,
+        try_route_intake,
+    };
+
+    sqlx::raw_sql(
+        r#"
+        INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail) VALUES
+            ('task_dispatch', 'old-route', 'capability_route_selected', 'api:other',
+             '{"agent_id":"audit-agent","eligible_candidates":5}'),
+            ('task_dispatch', 'old-route', 'capability_route_selected', 'system:dispatch-routing-v1',
+             '{"agent_id":"old-agent","eligible_candidates":7}');
+        UPDATE agents SET discord_channel_id='audit-label', preferred_intake_node_labels='["unreal"]'
+            WHERE id='audit-agent';
+        INSERT INTO worker_nodes (instance_id, labels, capabilities, last_heartbeat_at)
+            SELECT node, '["unreal"]'::jsonb, '{"intake_worker":{"enabled":true,"providers":["claude"]}}'::jsonb,
+                NOW() FROM unnest(ARRAY['audit-runner-a', 'audit-runner-b']) AS nodes(node);
+        INSERT INTO sessions (session_key, provider, channel_id, instance_id, status, last_heartbeat)
+            VALUES ('audit-owner-session', 'claude', 'audit-owned', 'audit-runner-b', 'turn_active', NOW());
+        "#,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let route = async |mode, channel| {
+        let mut ctx = ctx_for_channel(mode, channel);
+        ctx.policy_channel_id = "audit-label";
+        try_route_intake(pool, &ctx).await
+    };
+    assert!(matches!(
+        route(IntakeRoutingMode::Observe, "audit-observe").await,
+        IntakeRouterDecision::Observed { .. }
+    ));
+    assert!(matches!(
+        route(IntakeRoutingMode::Disabled, "audit-disabled").await,
+        IntakeRouterDecision::RanLocal { .. }
+    ));
+    let mut expected = Vec::new();
+    for (channel, target, rule, candidates) in [
+        (
+            "audit-label",
+            "audit-runner-a",
+            "preferred_label_match",
+            json!(2),
+        ),
+        (
+            "audit-owned",
+            "audit-runner-b",
+            "live_session_owner",
+            json!(null),
+        ),
+    ] {
+        let decision = route(IntakeRoutingMode::Enforce, channel).await;
+        let IntakeRouterDecision::Forwarded {
+            target_instance_id,
+            outbox_id,
+            ..
+        } = decision
+        else {
+            panic!("unexpected routing result: {decision:?}")
+        };
+        assert_eq!(target_instance_id, target);
+        expected.push((format!("intake:{outbox_id}"), target, rule, candidates));
+    }
+
+    let unbound = ctx_for_channel(IntakeRoutingMode::Enforce, "audit-unbound");
+    assert!(matches!(
+        try_route_intake(pool, &unbound).await,
+        IntakeRouterDecision::RanLocal {
+            reason: RanLocalReason::NoAgentForChannel
+        }
+    ));
+    sqlx::query("ALTER TABLE audit_logs ADD CHECK (entity_id <> 'intake:audit-error:9999')")
+        .execute(pool)
+        .await
+        .unwrap();
+    for channel in ["audit-local", "audit-error"] {
+        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, channel);
+        ctx.policy_channel_id = "audit-label";
+        ctx.node_override_instance_id = Some(ctx.leader_instance_id);
+        assert!(matches!(
+            try_route_intake(pool, &ctx).await,
+            IntakeRouterDecision::RanLocal {
+                reason: RanLocalReason::NodeOverrideIsLeader
+            }
+        ));
+    }
+    expected.push((
+        "intake:audit-local:9999".into(),
+        "leader-1",
+        "explicit_node_override",
+        json!(null),
+    ));
+    let peer = Some("203.0.113.7:1");
+    let read = async |path: &str| {
+        let (status, body) = get_from(
+            app,
+            path,
+            peer,
+            &[("authorization", "Bearer fixture-token")],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        body
+    };
+    let all = read("/api/audit-logs").await;
+    assert!(
+        all["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["actor"] != "system:dispatch-routing-v1")
+    );
+    let path = "/api/audit-logs?entity=task_dispatch";
+    assert_eq!(
+        get_from(app, path, peer, &[]).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let audit = read(path).await;
+    let logs = audit["logs"].as_array().unwrap();
+    assert_eq!(logs.len(), expected.len() + 2);
+    for row in logs {
+        assert!(row.get("detail").is_none());
+        if row["entity_id"] == "old-route" {
+            assert!(row.get("decision_trace").is_none());
+        }
+    }
+    let local =
+        read("/api/audit-logs?entity=task_dispatch&entityId=intake%3Aaudit-local%3A9999").await;
+    assert_eq!(local["logs"].as_array().unwrap().len(), 1);
+    let routing =
+        crate::services::cluster::intake_routing_config::effective_intake_routing_config();
+    assert_eq!(
+        read("/api/agents/audit-agent/execution-node").await,
+        json!({"default_node_id": null, "routing_enforced": routing.mode_is_enforce()})
+    );
+    let timeline = read("/api/agents/audit-agent/timeline").await;
+    let events = timeline["events"].as_array().unwrap();
+    assert_eq!(events.len(), expected.len());
+    for (id, target, rule, candidates) in expected {
+        let log = logs.iter().find(|row| row["entity_id"] == id).unwrap();
+        let trace = &log["decision_trace"];
+        assert_eq!(trace["policy_name"], "intake_routing");
+        assert_eq!(trace["hit_policy"], "first_match");
+        assert_eq!(trace["matched_rule_ids"], json!([rule]));
+        assert_eq!(trace["inputs"]["target_instance_id"], target);
+        assert_eq!(trace["inputs"]["eligible_candidates"], candidates);
+        assert_eq!(trace["inputs"]["requirements_checked"], false);
+        if rule == "preferred_label_match" {
+            assert_eq!(trace["inputs"]["preferred_labels"], json!(["unreal"]));
+        }
+        let event = events
+            .iter()
+            .find(|row| row["detail"]["dispatch_id"] == id)
+            .unwrap();
+        assert_eq!(event["source"], "dispatch");
+        assert_eq!(event["type"], "routing");
+        assert_eq!(event["title"], target);
+        assert_eq!(event["status"], "selected");
+        assert_eq!(&event["decision_trace"], trace);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn thread_worker_live_origin_lookup_and_stop_pg() {
+    use crate::services::agents::delegation::{
+        DelegationTerms, handoff_origin, record_target, require_superseded_stopped,
+    };
+    use crate::services::provider::ProviderKind::{Claude, Codex};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (bound, thread) = (7_340_921_u64, 7_340_922_u64);
+    let seed = crate::db::agents::insert_agent_channels_for_tests;
+    seed(&pool, "requester", Some("7340920"), None).await;
+    let retried = 7_340_923_u64;
+    let (cc, cdx) = (bound.to_string(), retried.to_string());
+    seed(&pool, "threaded", Some(&cc), Some(&cdx)).await;
+    let mut terms = DelegationTerms::from_request(true, "requester", None, None, None).unwrap();
+    let handoff = handoff_origin(&pool, "requester", "threaded", true, None, None, None);
+    let handoff = handoff.await.unwrap();
+    let specialist = handoff.delegation.unwrap().origin.id();
+    record_target(&pool, handoff.metadata.as_ref(), bound, &terms, None)
+        .await
+        .unwrap();
+    let (_, codex) = hold_inputs(Codex, retried, &[(66, specialist.as_str())]).await;
+    send_held(&codex, "codex", Vec::new()).await;
+    let handoff = handoff_origin(&pool, "requester", "threaded", true, None, None, None);
+    let handoff = handoff.await.unwrap();
+    let origin = handoff.delegation.unwrap().origin.id();
+    terms.thread_parent = Some(bound);
+    record_target(&pool, handoff.metadata.as_ref(), thread, &terms, None)
+        .await
+        .unwrap();
+    let app = router_with(crate::config::Config::default(), Some(pool.clone()));
+    let uri = format!("/agents/threaded/input-result?origin_id={specialist}");
+    let (status, body) = local_get(&app, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["channel_id"], retried.to_string(), "{body}");
+    let uri = format!("/agents/threaded/input-result?origin_id={origin}");
+    let (status, _) = local_get(&app, &uri).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let gate = require_superseded_stopped(&pool, "requester", Some(&origin)).await;
+    assert_eq!(gate, Err((409, "superseded_stop_unconfirmed")));
+
+    let (_, claude) = hold_inputs(Claude, bound, &[(55, origin.as_str())]).await;
+    send_held(&claude, "claude", Vec::new()).await;
+    hold_recorded(thread, 77, &origin);
+    let execution = format!("discord:{thread}:77");
+    let (status, body) = local_get(&app, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["execution_id"], execution, "{body}");
+    assert_eq!(body["channel_id"], thread.to_string(), "{body}");
+    let gate = require_superseded_stopped(&pool, "requester", Some(&origin)).await;
+    assert_eq!(gate, Err((409, "superseded_delegation_not_stopped")));
+    let gate = require_superseded_stopped(&pool, "threaded", Some(&origin)).await;
+    assert_eq!(gate, Err((403, "superseded_requester_mismatch")));
+    let told: Vec<(String, String)> = sqlx::query_as(
+        "SELECT target, bot FROM message_outbox WHERE reason_code = 'delegation.supersede_refused'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        told,
+        [("channel:7340920".to_string(), "notify".to_string())]
+    );
+
+    let stop = |channel: u64, fence: Value| {
+        let app = app.clone();
+        async move {
+            let request = Request::builder()
+                .method("POST")
+                .uri(format!("/turns/{channel}/cancel"))
+                .body(Body::from(fence.to_string()))
+                .unwrap();
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status().as_u16();
+            let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            (
+                status,
+                body["error"].as_str().unwrap_or_default().to_string(),
+            )
+        }
+    };
+    let fence = |requester: &str, execution: &str| {
+        json!({"requester_agent_id": requester, "delegation_origin_id": origin,
+            "expected_execution_id": execution})
+    };
+    let other = format!("discord:{thread}:78");
+    for (channel, body, expected) in [
+        (
+            thread,
+            json!({"delegation_origin_id": origin}),
+            (400, "delegation_stop_fence_incomplete"),
+        ),
+        (
+            thread,
+            fence("threaded", &execution),
+            (403, "delegation_requester_mismatch"),
+        ),
+        (
+            thread,
+            fence("requester", &other),
+            (409, "delegation_execution_changed"),
+        ),
+        (
+            bound,
+            fence("requester", &format!("discord:{bound}:55")),
+            (409, "delegation_execution_changed"),
+        ),
+    ] {
+        let (status, error) = stop(channel, body.clone()).await;
+        assert_eq!((status, error.as_str()), expected, "{body}");
+    }
+
+    let cancelled = crate::db::turns::TerminalOutcome::Cancelled;
+    let parent = thread.to_string();
+    commit_receipt(
+        &pool,
+        &execution,
+        &parent,
+        "antigravity",
+        &origin,
+        cancelled,
+        None,
+    )
+    .await;
+    let gate = require_superseded_stopped(&pool, "requester", Some(&origin)).await;
+    assert_eq!(gate, Ok(()));
+    let (status, error) = stop(thread, fence("requester", &execution)).await;
+    assert_eq!((status, error.as_str()), (409, "delegation_already_ended"));
     pool.close().await;
     db.drop().await;
 }

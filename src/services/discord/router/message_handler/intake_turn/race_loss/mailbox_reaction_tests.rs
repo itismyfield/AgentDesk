@@ -56,10 +56,18 @@ async fn busy_result_warns_without_claiming_queue_reaction() {
     for (_gate, error, reason) in [
         (
             Some(open_gate(channel.get())),
-            "NotSent(private busy error)",
+            crate::services::discord::queue_io::input_owner::refusal::Failure::before_key(
+                "private busy error",
+            ),
             "busy_inject_queue_lookup_failed",
         ),
-        (None, "private busy error", "busy_inject_result_not_routed"),
+        (
+            None,
+            crate::services::discord::queue_io::input_owner::refusal::Failure::from(
+                "private busy error",
+            ),
+            "busy_inject_result_not_routed",
+        ),
     ] {
         let output = tempfile::NamedTempFile::new().unwrap();
         let subscriber = tracing_subscriber::fmt()
@@ -75,7 +83,7 @@ async fn busy_result_warns_without_claiming_queue_reaction() {
                 channel,
                 &originals,
                 &[],
-                &Err(error.to_owned()),
+                &Err(error),
             )
             .with_subscriber(subscriber),
             WAIT_CAP,

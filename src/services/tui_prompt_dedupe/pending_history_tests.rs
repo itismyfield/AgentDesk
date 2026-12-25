@@ -7,6 +7,7 @@ use crate::services::claude_tui::hook_server::observation_ingress::{
 };
 use crate::services::claude_tui::hook_server::relay_receipts::RELAY_PUBLISHED_AT_HEADER;
 use crate::services::claude_tui::source_verify::SourceHistory;
+use crate::services::tui_prompt_dedupe::binding_context::observe_spawn_nonce_marker;
 use crate::services::tui_prompt_dedupe::binding_events::{BindingCause, claude_history};
 use chrono::{DateTime, Utc};
 
@@ -16,9 +17,6 @@ const PENDING: AdoptionHttp = AdoptionHttp::Durable(DurableKind::Pending);
 const REGRESSION: AdoptionHttp =
     AdoptionHttp::Skipped(AdoptSkip::SourceRejected(SourceRejection::Regression));
 const CONFLICT: AdoptionHttp = AdoptionHttp::Skipped(AdoptSkip::ResumeConflict);
-/// What a waiting Pending's own later hook answers once it resolves.
-const RESOLVED: AdoptionHttp = AdoptionHttp::Durable(DurableKind::AlreadyRecorded);
-
 fn at(secs: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(T0 + secs, 0).unwrap()
 }

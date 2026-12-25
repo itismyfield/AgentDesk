@@ -1,8 +1,17 @@
+pub(crate) mod child_group;
+pub use child_group::ProcessGroupProbe;
+#[cfg(unix)]
+pub use child_group::process_group_probe;
+#[cfg(unix)]
+pub(crate) use child_group::unix_process_presence;
 pub mod reaping;
 pub mod stream_child;
 
 mod output;
-pub use output::{wait_with_bounded_output_timeout, wait_with_output_timeout};
+pub use output::{
+    CapturedStream, GroupOutput, GroupStop, capture_group_output, output_within,
+    wait_with_output_timeout,
+};
 
 use std::process::Command;
 use std::sync::Arc;
@@ -24,12 +33,7 @@ pub struct SimpleCancelWatcher {
 
 impl SimpleCancelWatcher {
     /// Stop polling the cancel token. Idempotent.
-    pub fn disarm(mut self) {
-        self.armed.store(false, Ordering::Relaxed);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
+    pub fn disarm(self) {}
 }
 
 impl Drop for SimpleCancelWatcher {
@@ -48,7 +52,7 @@ impl Drop for SimpleCancelWatcher {
 ///
 /// If `cancel_token` is `None`, no thread is spawned and the returned handle
 /// is a no-op.
-pub fn spawn_simple_cancel_watcher(
+pub(crate) fn spawn_simple_cancel_watcher(
     cancel_token: Option<Arc<CancelToken>>,
     child_pid: u32,
 ) -> SimpleCancelWatcher {
@@ -82,6 +86,39 @@ pub fn spawn_simple_cancel_watcher(
     SimpleCancelWatcher { armed, handle }
 }
 
+pub(crate) fn run_simple_cancellable_command(
+    mut command: Command,
+    token: Option<Arc<CancelToken>>,
+    prompt: Option<&str>,
+    provider: &str,
+    read_error: &str,
+) -> Result<std::process::Output, String> {
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Failed to start {provider}: {e}"))?;
+    let pid = child.id();
+    crate::services::provider::register_child_pid(token.as_deref(), pid);
+    let cancelled = || format!("{provider} request cancelled");
+    if cancel_requested(token.as_deref()) {
+        kill_child_tree(&mut child);
+        return Err(cancelled());
+    }
+    let watcher = spawn_simple_cancel_watcher(token.clone(), pid);
+    if let Some(prompt) = prompt
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let _ = std::io::Write::write_all(&mut stdin, prompt.as_bytes());
+    }
+    let result = child.wait_with_output();
+    watcher.disarm();
+    let was_cancelled = cancel_requested(token.as_deref());
+    let output = result.map_err(|e| format!("{read_error}: {e}"))?;
+    if was_cancelled {
+        return Err(cancelled());
+    }
+    Ok(output)
+}
+
 /// Configure a child command so `kill_pid_tree(child.id())` can clean up descendants.
 pub fn configure_child_process_group(command: &mut Command) {
     #[cfg(unix)]
@@ -98,20 +135,34 @@ pub fn configure_child_process_group(command: &mut Command) {
     }
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Clone)]
-pub struct ProcessInfo {
-    pub pid: i32,
-    pub user: String,
-    pub cpu: f32,
-    pub mem: f32,
-    pub vsz: u64,
-    pub rss: u64,
-    pub tty: String,
-    pub stat: String,
-    pub start: String,
-    pub time: String,
-    pub command: String,
+pub fn process_is_alive(pid: u32) -> bool {
+    if pid == 0 || i32::try_from(pid).is_err() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        unix_process_presence(pid) == ProcessGroupProbe::Live
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE,
+        };
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let mut exit_code = 0u32;
+        // SAFETY: the handle is checked before use and closed exactly once.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return GetLastError() == ERROR_ACCESS_DENIED;
+            }
+            let read = GetExitCodeProcess(handle, &mut exit_code) != 0;
+            CloseHandle(handle);
+            !read || exit_code == STILL_ACTIVE as u32
+        }
+    }
 }
 
 /// Opaque process-identity snapshot captured at SIGTERM dispatch time.
@@ -124,7 +175,6 @@ pub struct ProcessInfo {
 #[derive(Debug, Clone, Copy)]
 pub struct ProcessIdentity {
     starttime: Option<u128>,
-    #[cfg(target_os = "macos")]
     macos_lstart_hash: Option<u128>,
 }
 
@@ -135,22 +185,22 @@ pub enum ProcessIdentityProbe {
     ProbeError,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProcessGroupProbe {
-    Live,
-    Gone,
-    ProbeError,
-}
-
 impl ProcessIdentity {
     /// Capture identity for `pid` (best-effort; returns an empty snapshot on
     /// unsupported platforms or if the read fails).
     pub fn capture(pid: u32) -> Self {
         Self {
             starttime: read_process_starttime(pid),
-            #[cfg(target_os = "macos")]
             macos_lstart_hash: read_lstart_hash_macos(pid),
         }
+    }
+
+    fn compare(&self, pid: u32) -> Option<bool> {
+        let same = |saved: Option<u128>, read: fn(u32) -> Option<u128>| {
+            saved.and_then(|saved| read(pid).map(|current| current == saved))
+        };
+        same(self.starttime, read_process_starttime)
+            .or_else(|| same(self.macos_lstart_hash, read_lstart_hash_macos))
     }
 
     /// Returns true if the process at `pid` still matches this snapshot's
@@ -167,73 +217,31 @@ impl ProcessIdentity {
     ///    target either already exited (SIGKILL is now a no-op or worse, a
     ///    PID-reuse hit) or its identity has changed.
     pub fn matches(&self, pid: u32) -> bool {
-        if let Some(saved) = self.starttime {
-            match read_process_starttime(pid) {
-                Some(current) => return current == saved, // case 2/3a
-                None => {
-                    #[cfg(target_os = "macos")]
-                    {
-                        if let Some(saved_lstart) = self.macos_lstart_hash {
-                            return read_lstart_hash_macos(pid) == Some(saved_lstart);
-                        }
-                    }
-                    return false; // case 3b: fail closed
-                }
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            if let Some(saved_lstart) = self.macos_lstart_hash {
-                return read_lstart_hash_macos(pid) == Some(saved_lstart);
-            }
-        }
-        // Case 1: no baseline — defer to legacy behaviour.
-        true
+        !self.has_baseline() || self.compare(pid) == Some(true)
     }
 
     /// Three-state identity probe for replay barriers. Unlike [`Self::matches`],
     /// an unreadable identity for a still-present PID is `ProbeError`, not
     /// evidence that the original process exited.
-    #[cfg(unix)]
     pub fn probe(&self, pid: u32) -> ProcessIdentityProbe {
+        #[cfg(unix)]
         match unix_process_presence(pid) {
             ProcessGroupProbe::Gone => return ProcessIdentityProbe::GoneOrReused,
             ProcessGroupProbe::ProbeError => return ProcessIdentityProbe::ProbeError,
             ProcessGroupProbe::Live => {}
         }
-        if let Some(saved) = self.starttime {
-            return match read_process_starttime(pid) {
-                Some(current) if current == saved => ProcessIdentityProbe::Same,
-                Some(_) => ProcessIdentityProbe::GoneOrReused,
-                None => {
-                    #[cfg(target_os = "macos")]
-                    if let Some(saved_lstart) = self.macos_lstart_hash {
-                        return match read_lstart_hash_macos(pid) {
-                            Some(current) if current == saved_lstart => ProcessIdentityProbe::Same,
-                            Some(_) => ProcessIdentityProbe::GoneOrReused,
-                            None => ProcessIdentityProbe::ProbeError,
-                        };
-                    }
-                    ProcessIdentityProbe::ProbeError
-                }
-            };
+        match self.compare(pid) {
+            Some(true) => ProcessIdentityProbe::Same,
+            Some(false) => ProcessIdentityProbe::GoneOrReused,
+            None => ProcessIdentityProbe::ProbeError,
         }
-        #[cfg(target_os = "macos")]
-        if let Some(saved_lstart) = self.macos_lstart_hash {
-            return match read_lstart_hash_macos(pid) {
-                Some(current) if current == saved_lstart => ProcessIdentityProbe::Same,
-                Some(_) => ProcessIdentityProbe::GoneOrReused,
-                None => ProcessIdentityProbe::ProbeError,
-            };
-        }
-        ProcessIdentityProbe::ProbeError
     }
+
     #[cfg(any(test, unix))]
-    pub(crate) fn from_persisted(starttime: Option<u128>, _lstart_hash: Option<u128>) -> Self {
+    pub(crate) fn from_persisted(starttime: Option<u128>, lstart_hash: Option<u128>) -> Self {
         Self {
             starttime,
-            #[cfg(target_os = "macos")]
-            macos_lstart_hash: _lstart_hash,
+            macos_lstart_hash: lstart_hash.filter(|_| cfg!(target_os = "macos")),
         }
     }
 
@@ -242,27 +250,11 @@ impl ProcessIdentity {
     }
 
     pub(crate) fn persisted_macos_lstart_hash(&self) -> Option<u128> {
-        #[cfg(target_os = "macos")]
-        {
-            self.macos_lstart_hash
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            None
-        }
+        self.macos_lstart_hash
     }
 
     fn has_baseline(&self) -> bool {
-        self.starttime.is_some() || {
-            #[cfg(target_os = "macos")]
-            {
-                self.macos_lstart_hash.is_some()
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                false
-            }
-        }
+        self.starttime.is_some() || self.macos_lstart_hash.is_some()
     }
 
     /// Test-only inspector for the captured snapshot. Used to verify that
@@ -272,14 +264,7 @@ impl ProcessIdentity {
     /// guard silently disabled".
     #[cfg(any(test, feature = "test-support"))]
     pub fn raw_starttime(&self) -> Option<u128> {
-        #[cfg(target_os = "macos")]
-        {
-            self.starttime.or(self.macos_lstart_hash)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            self.starttime
-        }
+        self.starttime.or(self.macos_lstart_hash)
     }
 
     /// Test-only synthetic constructor used to pin the mismatch-skip path.
@@ -287,33 +272,24 @@ impl ProcessIdentity {
     pub fn from_raw_for_test(starttime: Option<u128>) -> Self {
         Self {
             starttime,
-            #[cfg(target_os = "macos")]
             macos_lstart_hash: None,
         }
     }
 }
 
 #[cfg(unix)]
-#[allow(unsafe_code)]
-fn unix_kill_zero_probe(target: libc::pid_t) -> ProcessGroupProbe {
-    if unsafe { libc::kill(target, 0) } == 0 {
-        return ProcessGroupProbe::Live;
+pub fn recorded_group_gone(
+    pid: u32,
+    pgid: u32,
+    starttime: Option<u128>,
+    macos_lstart_hash: Option<u128>,
+) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 || pgid == 0 || pgid > i32::MAX as u32 {
+        return false;
     }
-    match std::io::Error::last_os_error().raw_os_error() {
-        Some(libc::ESRCH) => ProcessGroupProbe::Gone,
-        Some(libc::EPERM) => ProcessGroupProbe::Live,
-        _ => ProcessGroupProbe::ProbeError,
-    }
-}
-
-#[cfg(unix)]
-pub(crate) fn unix_process_presence(pid: u32) -> ProcessGroupProbe {
-    unix_kill_zero_probe(pid as libc::pid_t)
-}
-
-#[cfg(unix)]
-pub fn process_group_probe(pgid: u32) -> ProcessGroupProbe {
-    unix_kill_zero_probe(-(pgid as libc::pid_t))
+    ProcessIdentity::from_persisted(starttime, macos_lstart_hash).probe(pid)
+        == ProcessIdentityProbe::GoneOrReused
+        && process_group_probe(pgid) == ProcessGroupProbe::Gone
 }
 
 /// Cross-platform starttime reader returning a stable monotonic-ish value
@@ -326,7 +302,9 @@ fn read_process_starttime(pid: u32) -> Option<u128> {
     }
     #[cfg(target_os = "macos")]
     {
-        return read_starttime_macos(pid);
+        return bsdinfo_macos(pid).map(|info| {
+            u128::from(info.pbi_start_tvsec) * 1_000_000 + u128::from(info.pbi_start_tvusec)
+        });
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -337,7 +315,7 @@ fn read_process_starttime(pid: u32) -> Option<u128> {
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
-fn read_starttime_macos(pid: u32) -> Option<u128> {
+fn bsdinfo_macos(pid: u32) -> Option<libc::proc_bsdinfo> {
     use std::mem::MaybeUninit;
     let mut info: MaybeUninit<libc::proc_bsdinfo> = MaybeUninit::uninit();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
@@ -356,8 +334,12 @@ fn read_starttime_macos(pid: u32) -> Option<u128> {
         return None;
     }
     // SAFETY: proc_pidinfo wrote a full struct.
-    let info = unsafe { info.assume_init() };
-    Some((info.pbi_start_tvsec as u128) * 1_000_000 + info.pbi_start_tvusec as u128)
+    Some(unsafe { info.assume_init() })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_lstart_hash_macos(_pid: u32) -> Option<u128> {
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -383,18 +365,6 @@ fn read_lstart_hash_macos(pid: u32) -> Option<u128> {
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
-fn pid_exists(pid: u32) -> bool {
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
-}
-
-#[cfg(unix)]
-#[allow(unsafe_code)]
-fn process_group_exists(pgid: u32) -> bool {
-    unsafe { libc::kill(-(pgid as libc::pid_t), 0) == 0 }
-}
-
-#[cfg(unix)]
-#[allow(unsafe_code)]
 fn pid_has_process_group(pid: u32) -> bool {
     unsafe { libc::getpgid(pid as libc::pid_t) >= 0 }
 }
@@ -412,25 +382,8 @@ fn pid_is_zombie(pid: u32) -> bool {
 }
 
 #[cfg(all(unix, target_os = "macos"))]
-#[allow(unsafe_code)]
 fn pid_is_zombie(pid: u32) -> bool {
-    use std::mem::MaybeUninit;
-    let mut info: MaybeUninit<libc::proc_bsdinfo> = MaybeUninit::uninit();
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    let ret = unsafe {
-        libc::proc_pidinfo(
-            pid as libc::c_int,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            info.as_mut_ptr() as *mut libc::c_void,
-            size,
-        )
-    };
-    if ret <= 0 || ret < size {
-        return false;
-    }
-    let info = unsafe { info.assume_init() };
-    info.pbi_status == libc::SZOMB
+    bsdinfo_macos(pid).is_some_and(|info| info.pbi_status == libc::SZOMB)
 }
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
@@ -473,17 +426,8 @@ fn should_escalate_process_group_after_grace(
 /// the PID-reuse race where the original child exits during the grace
 /// window and the OS recycles its PID for an unrelated process before our
 /// SIGKILL fires. See issue #2320.
-#[allow(unsafe_code)]
 pub fn kill_pid_tree(pid: u32) {
-    #[cfg(unix)]
-    {
-        let identity = ProcessIdentity::capture(pid);
-        let _ = kill_pid_tree_with_identity(pid, identity);
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = kill_pid_tree_with_identity(pid);
-    }
+    kill_pid_tree_with_identity(pid, ProcessIdentity::capture(pid));
 }
 
 #[cfg(unix)]
@@ -507,8 +451,8 @@ pub fn kill_pid_tree_if_identity_matches(pid: u32, identity: ProcessIdentity) ->
 }
 
 #[cfg(not(unix))]
-pub(crate) fn kill_pid_tree_if_identity_matches(pid: u32, _identity: ProcessIdentity) -> bool {
-    kill_pid_tree_with_identity(pid)
+pub(crate) fn kill_pid_tree_if_identity_matches(pid: u32, identity: ProcessIdentity) -> bool {
+    kill_pid_tree_with_identity(pid, identity)
 }
 
 #[cfg(unix)]
@@ -533,11 +477,11 @@ fn kill_pid_tree_with_identity(pid: u32, identity: ProcessIdentity) -> bool {
             // group remains, the group still belongs to the original
             // cancellation target and needs SIGKILL cleanup.
             let leader_exists =
-                pid_exists(pid) && pid_has_process_group(pid) && !pid_is_zombie(pid);
+                process_is_alive(pid) && pid_has_process_group(pid) && !pid_is_zombie(pid);
             if should_escalate_process_group_after_grace(
                 leader_exists,
                 leader_exists && identity.matches(pid),
-                !leader_exists && process_group_exists(pid),
+                !leader_exists && process_group_probe(pid) == ProcessGroupProbe::Live,
             ) {
                 libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
             }
@@ -547,7 +491,7 @@ fn kill_pid_tree_with_identity(pid: u32, identity: ProcessIdentity) -> bool {
 }
 
 #[cfg(not(unix))]
-fn kill_pid_tree_with_identity(pid: u32) -> bool {
+fn kill_pid_tree_with_identity(pid: u32, _identity: ProcessIdentity) -> bool {
     std::process::Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .output()
@@ -569,180 +513,6 @@ pub fn kill_child_tree(child: &mut std::process::Child) {
 /// Internal single quotes are replaced with `'\''`.
 pub fn shell_escape(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-/// Result type for process list operations
-pub type ProcessListResult = Result<Vec<ProcessInfo>, String>;
-
-/// Get list of running processes
-pub fn get_process_list() -> Vec<ProcessInfo> {
-    get_process_list_result().unwrap_or_default()
-}
-
-/// Get list of running processes with error handling
-pub fn get_process_list_result() -> ProcessListResult {
-    #[cfg(target_os = "windows")]
-    let output = Command::new("tasklist")
-        .args(["/FO", "CSV", "/NH", "/V"])
-        .output()
-        .map_err(|e| format!("Failed to execute tasklist command: {}", e))?;
-
-    #[cfg(not(target_os = "windows"))]
-    let output = Command::new("ps")
-        .args(["aux"])
-        .output()
-        .map_err(|e| format!("Failed to execute ps command: {}", e))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        #[cfg(target_os = "windows")]
-        {
-            return Err(format!("tasklist command failed: {}", stderr.trim()));
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            return Err(format!("ps command failed: {}", stderr.trim()));
-        }
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    #[cfg(target_os = "windows")]
-    let mut processes = stdout
-        .lines()
-        .filter_map(parse_tasklist_line)
-        .collect::<Vec<_>>();
-
-    #[cfg(not(target_os = "windows"))]
-    let mut processes = stdout
-        .lines()
-        .skip(1) // Skip header line (compatible with both Linux and macOS)
-        .filter_map(parse_process_line)
-        .collect::<Vec<_>>();
-
-    // Sort by CPU usage descending by default, then RSS as a fallback for
-    // Windows tasklist rows where CPU percentages are unavailable.
-    processes.sort_by(|a, b| {
-        b.cpu
-            .partial_cmp(&a.cpu)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| b.rss.cmp(&a.rss))
-    });
-
-    Ok(processes)
-}
-
-fn parse_process_line(line: &str) -> Option<ProcessInfo> {
-    let parts: Vec<&str> = line.split_whitespace().collect();
-    if parts.len() < 11 {
-        return None;
-    }
-
-    let pid = parts[1].parse::<i32>().ok()?;
-    let cpu = parts[2].parse::<f32>().ok()?;
-    let mem = parts[3].parse::<f32>().ok()?;
-    let vsz = parts[4].parse::<u64>().ok()?;
-    let rss = parts[5].parse::<u64>().ok()?;
-
-    Some(ProcessInfo {
-        pid,
-        user: parts[0].to_string(),
-        cpu,
-        mem,
-        vsz,
-        rss,
-        tty: parts[6].to_string(),
-        stat: parts[7].to_string(),
-        start: parts[8].to_string(),
-        time: parts[9].to_string(),
-        command: parts[10..].join(" "),
-    })
-}
-
-// #3034: Windows-only — reached solely from the tasklist branch of
-// `get_process_list_result`; gated so the non-Windows build does not flag it.
-#[cfg(target_os = "windows")]
-fn parse_tasklist_line(line: &str) -> Option<ProcessInfo> {
-    let fields = parse_csv_record(line)?;
-    if fields.len() < 5 {
-        return None;
-    }
-
-    let pid = fields.get(1)?.parse::<i32>().ok()?;
-    let rss = fields
-        .get(4)
-        .map(|value| parse_tasklist_memory_kb(value))
-        .unwrap_or(0);
-    let image_name = fields.first()?.clone();
-    let session_name = fields.get(2).cloned().unwrap_or_default();
-    let status = fields.get(5).cloned().unwrap_or_default();
-    let user = fields.get(6).cloned().unwrap_or_default();
-    let cpu_time = fields.get(7).cloned().unwrap_or_default();
-    let window_title = fields.get(8).cloned().unwrap_or_default();
-
-    let command = if window_title.is_empty() || window_title.eq_ignore_ascii_case("N/A") {
-        image_name
-    } else {
-        format!("{image_name} [{window_title}]")
-    };
-
-    Some(ProcessInfo {
-        pid,
-        user,
-        cpu: 0.0,
-        mem: 0.0,
-        vsz: 0,
-        rss,
-        tty: session_name,
-        stat: status,
-        start: String::new(),
-        time: cpu_time,
-        command,
-    })
-}
-
-// #3034: Windows-only — CSV splitter for tasklist output (see parse_tasklist_line).
-#[cfg(target_os = "windows")]
-fn parse_csv_record(line: &str) -> Option<Vec<String>> {
-    let mut fields = Vec::new();
-    let mut current = String::new();
-    let mut chars = line.chars().peekable();
-    let mut in_quotes = false;
-
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' => {
-                if in_quotes && matches!(chars.peek(), Some('"')) {
-                    current.push('"');
-                    chars.next();
-                } else {
-                    in_quotes = !in_quotes;
-                }
-            }
-            ',' if !in_quotes => {
-                fields.push(current.trim().to_string());
-                current.clear();
-            }
-            _ => current.push(ch),
-        }
-    }
-
-    if in_quotes {
-        return None;
-    }
-
-    fields.push(current.trim().to_string());
-    Some(fields)
-}
-
-// #3034: Windows-only — parses tasklist "Mem Usage" KB column (see parse_tasklist_line).
-#[cfg(target_os = "windows")]
-fn parse_tasklist_memory_kb(value: &str) -> u64 {
-    value
-        .chars()
-        .filter(|ch| ch.is_ascii_digit())
-        .collect::<String>()
-        .parse::<u64>()
-        .unwrap_or(0)
 }
 
 /// Get process start time from /proc/[pid]/stat for additional PID validation
@@ -777,6 +547,7 @@ mod process_group_tests {
         let child_identity = ProcessIdentity::capture(child_pid);
 
         assert_eq!(child_identity.probe(child_pid), ProcessIdentityProbe::Same);
+        assert!(process_is_alive(child_pid));
         assert_eq!(process_group_probe(child_pid), ProcessGroupProbe::Live);
 
         let grandchild_pid =
@@ -788,6 +559,7 @@ mod process_group_tests {
 
         kill_pid_tree(child_pid);
         let _ = child.wait();
+        assert!(!process_is_alive(child_pid));
 
         assert!(
             wait_until_not_running(grandchild_pid, Duration::from_secs(3)),
@@ -888,8 +660,8 @@ mod simple_cancel_watcher_tests {
     /// signal does not actually terminate the child.
     #[test]
     fn watcher_kills_sleeping_child_when_token_is_cancelled() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "sleep 30"]);
+        let mut command = Command::new("sleep");
+        command.arg("30");
         configure_child_process_group(&mut command);
         let mut child = command.spawn().expect("sleep should spawn");
         let pid = child.id();
@@ -1003,7 +775,7 @@ mod simple_cancel_watcher_tests {
                 r#"
                 trap 'exit 0' TERM
                 sh -c 'trap "" TERM; printf "%s\n" "$$" > "$DESCENDANT_PID_FILE"; exec sleep 60' &
-                while :; do sleep 1; done
+                wait
                 "#,
             )
             .env("DESCENDANT_PID_FILE", &descendant_pid_path);
@@ -1059,7 +831,7 @@ mod simple_cancel_watcher_tests {
         // would orphan the sleep; only a group kill reaps it within the
         // assertion window.
         let mut command = Command::new("sh");
-        command.args(["-c", "sleep 30 & wait"]);
+        command.args(["-c", "exec sleep 30 & wait"]);
         configure_child_process_group(&mut command);
         let mut child = command.spawn().expect("sh wrapper should spawn");
         let pid = child.id();
@@ -1103,8 +875,8 @@ mod simple_cancel_watcher_tests {
     fn process_identity_captures_real_starttime_on_supported_platforms() {
         use super::ProcessIdentity;
 
-        let mut child = Command::new("sh")
-            .args(["-c", "sleep 5"])
+        let mut child = Command::new("sleep")
+            .arg("5")
             .spawn()
             .expect("sleep should spawn");
         let pid = child.id();
@@ -1163,8 +935,8 @@ mod simple_cancel_watcher_tests {
     fn process_identity_mismatch_returns_false_for_live_pid() {
         use super::ProcessIdentity;
 
-        let mut child = Command::new("sh")
-            .args(["-c", "sleep 5"])
+        let mut child = Command::new("sleep")
+            .arg("5")
             .spawn()
             .expect("sleep should spawn");
         let pid = child.id();
@@ -1191,8 +963,8 @@ mod simple_cancel_watcher_tests {
     fn simple_cancel_identity_guard_skips_initial_sigterm_for_mismatched_pid() {
         use super::ProcessIdentity;
 
-        let mut child = Command::new("sh")
-            .args(["-c", "sleep 5"])
+        let mut child = Command::new("sleep")
+            .arg("5")
             .spawn()
             .expect("sleep should spawn");
         let pid = child.id();

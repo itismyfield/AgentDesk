@@ -1,5 +1,5 @@
 //! Read-only checks over the runtime prompt mirror and managed skill manifests.
-use super::{Check, CheckGroup};
+use super::{Check, CheckGroup, CheckTemplate};
 use crate::services::skills_manifest_audit as skills;
 use std::path::Path;
 
@@ -86,23 +86,16 @@ fn prompt_result(code: Option<i32>, output: String) -> Check {
     } else {
         format!("확인 불가 / inspection_unavailable: {output}")
     };
-    let check = if code == Some(0) {
-        Check::ok(
-            "prompt_api_routes",
-            CheckGroup::Core,
-            "Prompt API Routes",
-            detail,
-        )
+    let tmpl = CheckTemplate::new("prompt_api_routes", CheckGroup::Core, "Prompt API Routes")
+        .with_subsystem("config_audit");
+    if code == Some(0) {
+        tmpl.ok(detail)
     } else {
-        Check::warn(
-            "prompt_api_routes",
-            CheckGroup::Core,
-            "Prompt API Routes",
+        tmpl.warn(
             detail,
             "Inspect the runtime config/agents mirror and the workspaces/agentdesk API endpoint JSON catalog.",
         )
-    };
-    check.with_subsystem("config_audit")
+    }
 }
 
 fn doctor_manifest_report(cfg: &crate::config::Config) -> skills::ManifestAuditReport {
@@ -142,22 +135,16 @@ fn doctor_manifest_report(cfg: &crate::config::Config) -> skills::ManifestAuditR
 
 fn skill_manifest_check(report: &skills::ManifestAuditReport) -> Check {
     let evidence = report.to_json();
-    let check = match report.warning() {
-        None => Check::ok(
-            "skill_manifest",
-            CheckGroup::Core,
-            "Skill Manifest",
-            "findings=0",
-        ),
-        Some(_) => Check::warn(
-            "skill_manifest",
-            CheckGroup::Core,
-            "Skill Manifest",
+    let tmpl = CheckTemplate::new("skill_manifest", CheckGroup::Core, "Skill Manifest")
+        .with_subsystem("config_audit")
+        .with_evidence(evidence.clone());
+    match report.warning() {
+        None => tmpl.ok("findings=0"),
+        Some(_) => tmpl.warn(
             format!("skill manifest audit: {evidence}"),
             "Review manifest agents and unlisted SKILL.md directories; audit_skipped/inspection_errors mean inspection unavailable.",
         ),
-    };
-    check.with_subsystem("config_audit").with_evidence(evidence)
+    }
 }
 
 #[cfg(test)]

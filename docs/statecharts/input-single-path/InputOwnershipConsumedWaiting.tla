@@ -12,7 +12,7 @@ VARIABLE cw
 
 cwvars == <<vars, cw>>
 CWFixed == <<mode, src, natOwner, pend, reader, obsOk, route, plain, sentInto, win, rcv,
-             userRow, twin, claim, lp, screen, draft, notices, timer, byTimer, timed,
+             userRow, twin, claim, lp, screen, timer, byTimer, timed,
              heldBy, watch, aged, twinPend, envLeft, stale, old, acct, leak, outside, observer,
              nr, ev, prov, seen>>
 
@@ -20,7 +20,7 @@ CWInit ==
     /\ Init
     /\ mode = "turn" /\ src = "start" /\ mbx = "idle" /\ nat = "busy"
     /\ old = "none" /\ obsOk /\ ~twin /\ ~twinPend /\ screen = "ok"
-    /\ draft = "none" /\ ~stale /\ ~acct /\ row = "none" /\ ~ep /\ ~leak
+    /\ ~stale /\ ~acct /\ row = "none" /\ ~ep /\ ~leak
     /\ \E owner \in OutputOwners, source \in PinSources,
           ending \in NativeEnds, stamp \in AStamps, session \in ASessions,
           seed \in ASeeds :

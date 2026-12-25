@@ -1,5 +1,6 @@
 //! Volatile first-attempt tickets. Eviction and restart lose a claim, never create an End.
 
+use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_authority};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -8,8 +9,6 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use super::herdr::PendingPublication;
-use super::producer::Candidate;
-use crate::services::tmux_common as tc;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct Scope {
@@ -44,7 +43,7 @@ impl AttemptId {
     pub(crate) fn root(&self) -> &Path {
         &self.scope.root
     }
-    fn matches(&self, authority: &tc::TmuxSourceAuthority<'_>) -> bool {
+    fn matches(&self, authority: &TmuxSourceAuthority<'_>) -> bool {
         Scope::new(self.channel(), authority.session()).as_ref() == Some(&self.scope)
     }
 }
@@ -59,11 +58,6 @@ pub enum Phase {
 
 struct PendingEndTicket(String);
 
-struct CandidateSlot {
-    id: AttemptId,
-    value: Candidate,
-}
-
 type HerdrPending = Arc<Mutex<Option<PendingPublication>>>;
 
 #[derive(Default)]
@@ -72,7 +66,6 @@ struct Entry {
     active: HashMap<u64, Phase>,
     claims: HashMap<u64, PendingEndTicket>,
     ticket: Option<PendingEndTicket>,
-    candidate: Option<CandidateSlot>,
     bound: Option<(u64, String)>,
     done: Option<u64>,
     herdr_pending: Option<HerdrPending>,
@@ -162,7 +155,7 @@ impl AttemptGuard {
         let Some((id, true)) = &self.observed else {
             return;
         };
-        tc::with_tmux_source_authority(id.pane(), |_| {
+        with_tmux_source_authority(id.pane(), |_| {
             let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(phase) = registry
                 .scopes
@@ -205,17 +198,11 @@ pub fn begin(channel: Option<u64>, pane: Option<&str>) -> AttemptGuard {
     let Some(scope) = Scope::new(channel, pane) else {
         return AttemptGuard::new(None);
     };
-    let observed = tc::with_tmux_source_authority(pane, |_| {
+    let observed = with_tmux_source_authority(pane, |_| {
         let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
         let token = registry.serial();
         let tracked = if let Some(entry) = registry.entry(&scope) {
             let overlapping = entry.active.values().any(|phase| *phase == Phase::MaySpawn);
-            if let Some(candidate) = &entry.candidate {
-                candidate
-                    .value
-                    .discarded(pane, "Bound:Discarded", "superseded by next attempt");
-            }
-            entry.candidate = None;
             entry.claims.clear();
             entry.epoch = token;
             entry.bound = None;
@@ -256,31 +243,13 @@ pub fn current(channel: u64, pane: &str) -> Option<AttemptId> {
     })
 }
 
-/// A retry may be due without a new binding or a transcript write.
-pub(crate) fn bound_candidate_pending(channel: u64, pane: &str) -> bool {
-    let Some(scope) = Scope::new(channel, pane) else {
-        return false;
-    };
-    let registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-    registry.untracked == 0
-        && registry.scopes.get(&scope).is_some_and(|entry| {
-            entry.candidate.as_ref().is_some_and(|slot| {
-                entry.valid(&slot.id)
-                    && entry
-                        .bound
-                        .as_ref()
-                        .is_some_and(|(token, _)| *token == slot.id.token)
-            })
-        })
-}
-
 pub fn take_ticket(id: &AttemptId) -> Option<String> {
-    tc::with_tmux_source_authority(id.pane(), |authority| take_ticket_under(id, authority))
+    with_tmux_source_authority(id.pane(), |authority| take_ticket_under(id, authority))
 }
 
 pub(super) fn take_ticket_under(
     id: &AttemptId,
-    authority: &tc::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
 ) -> Option<String> {
     if !id.matches(authority) {
         return None;
@@ -299,7 +268,7 @@ pub(super) fn take_ticket_under(
 
 pub(crate) fn bound_under(
     id: &AttemptId,
-    authority: &tc::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     nonce: &str,
 ) -> bool {
     if nonce.is_empty() || !id.matches(authority) {
@@ -329,115 +298,21 @@ pub(crate) fn bound_under(
     true
 }
 
-pub fn phase_under(id: &AttemptId, authority: &tc::TmuxSourceAuthority<'_>) -> Option<Phase> {
-    if !id.matches(authority) {
-        return None;
-    }
-    let registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-    let entry = registry.scopes.get(&id.scope)?;
-    if entry.epoch != id.token {
-        return None;
-    }
-    entry
-        .active
-        .get(&id.token)
-        .cloned()
-        .or_else(|| (entry.done == Some(id.token)).then_some(Phase::Done))
-}
-
-pub(super) fn put_candidate_under(
-    id: &AttemptId,
-    authority: &tc::TmuxSourceAuthority<'_>,
-    value: Candidate,
-) -> bool {
-    if !id.matches(authority) {
-        return false;
-    }
-    let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-    if registry.untracked != 0 {
-        return false;
-    }
-    let Some(entry) = registry.scopes.get_mut(&id.scope) else {
-        return false;
-    };
-    if !entry.valid(id) || entry.candidate.is_some() {
-        return false;
-    }
-    entry.candidate = Some(CandidateSlot {
-        id: id.clone(),
-        value,
-    });
-    true
-}
-
-/// The callback may write the End store; it never runs while the registry mutex is held.
-pub(super) fn with_candidate_under(
-    channel: u64,
-    authority: &tc::TmuxSourceAuthority<'_>,
-    nonce: &str,
-    operation: impl FnOnce(Candidate) -> Option<Candidate>,
-) -> bool {
-    let Some(scope) = Scope::new(channel, authority.session()) else {
-        return false;
-    };
-    let slot = {
-        let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-        if registry.untracked != 0 {
-            return false;
-        }
-        let Some(entry) = registry.scopes.get_mut(&scope) else {
-            return false;
-        };
-        let Some(slot) = entry.candidate.as_ref() else {
-            return false;
-        };
-        if !entry.valid(&slot.id)
-            || entry.bound.as_ref() != Some(&(slot.id.token, nonce.to_owned()))
-        {
-            return false;
-        }
-        entry.candidate.take().expect("candidate checked")
-    };
-    if let Some(value) = operation(slot.value) {
-        let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-        if registry.untracked == 0
-            && let Some(entry) = registry.scopes.get_mut(&scope)
-            && entry.valid(&slot.id)
-            && entry.candidate.is_none()
-            && entry.bound.as_ref() == Some(&(slot.id.token, nonce.to_owned()))
-        {
-            entry.candidate = Some(CandidateSlot { id: slot.id, value });
-        } else {
-            value.discarded(
-                authority.session(),
-                "Bound:Discarded",
-                "candidate reinsertion failed",
-            );
-        }
-    }
-    true
-}
-
 impl Drop for AttemptGuard {
     fn drop(&mut self) {
         CURRENT.with_borrow_mut(|state| state.stack.retain(|(key, _)| *key != self.context));
         let Some((id, tracked)) = self.observed.take() else {
             return;
         };
-        tc::with_tmux_source_authority(id.pane(), |_| {
+        with_tmux_source_authority(id.pane(), |_| {
             let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
             if !tracked {
                 registry.untracked = registry.untracked.saturating_sub(1);
                 return;
             }
             if let Some(entry) = registry.scopes.get_mut(&id.scope) {
-                let phase = entry.active.remove(&id.token);
+                entry.active.remove(&id.token);
                 entry.claims.remove(&id.token);
-                if matches!(phase, Some(Phase::MaySpawn))
-                    && entry.candidate.as_ref().is_some_and(|slot| slot.id == id)
-                {
-                    entry.candidate = None;
-                }
                 if entry.epoch == id.token {
                     entry.done = Some(id.token);
                 }
@@ -447,7 +322,7 @@ impl Drop for AttemptGuard {
 }
 
 /// Caller holds this pane's source authority, so dispatch cannot race the snapshot.
-pub fn generation(channel: u64, authority: &tc::TmuxSourceAuthority<'_>) -> u64 {
+pub fn generation(channel: u64, authority: &TmuxSourceAuthority<'_>) -> u64 {
     let Some(scope) = Scope::new(channel, authority.session()) else {
         return 0;
     };
@@ -461,7 +336,7 @@ pub fn generation(channel: u64, authority: &tc::TmuxSourceAuthority<'_>) -> u64 
 /// Bound streams cannot spawn again; only MaySpawn blocks a clear's ticket installation.
 pub fn install_ticket(
     channel: u64,
-    authority: &tc::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     epoch: u64,
     end_id: &str,
 ) -> bool {
@@ -478,20 +353,12 @@ pub fn install_ticket(
     if entry.epoch != epoch || entry.active.values().any(|phase| *phase == Phase::MaySpawn) {
         return false;
     }
-    if let Some(candidate) = &entry.candidate {
-        candidate.value.discarded(
-            authority.session(),
-            "Bound:Discarded",
-            "superseded by confirmed clear",
-        );
-    }
-    entry.candidate = None;
     entry.claims.clear();
     entry.ticket = Some(PendingEndTicket(end_id.to_owned()));
     true
 }
 
-pub(super) fn revoke_ticket(channel: u64, authority: &tc::TmuxSourceAuthority<'_>) {
+pub(super) fn revoke_ticket(channel: u64, authority: &TmuxSourceAuthority<'_>) {
     let Some(scope) = Scope::new(channel, authority.session()) else {
         return;
     };
@@ -504,7 +371,7 @@ pub(super) fn revoke_ticket(channel: u64, authority: &tc::TmuxSourceAuthority<'_
 
 pub(super) fn herdr_pending(
     channel: u64,
-    authority: &tc::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     create: bool,
 ) -> Option<HerdrPending> {
     let scope = Scope::new(channel, authority.session())?;

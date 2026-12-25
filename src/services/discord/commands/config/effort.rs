@@ -1,9 +1,8 @@
-use super::provider_settings::ProviderSettingsExt;
+use super::super::effort_capability::for_model;
+use super::provider_settings::{ProviderSettingsExt, herdr_claude_tui};
 use super::*;
+use crate::services::discord::model_catalog::effort::LEVELS as EFFORT_LEVELS;
 use std::io;
-
-pub(in crate::services::discord) const EFFORT_LEVELS: [&str; 6] =
-    ["low", "medium", "high", "xhigh", "max", "ultra"];
 
 /// The channel's session name and the folder its next launch starts in.
 pub(super) async fn session_facts(
@@ -22,9 +21,13 @@ pub(super) fn model_for_write(
     provider: &ProviderKind,
     channel: serenity::ChannelId,
     channel_name: Option<&str>,
-    dispatch_role: Option<serenity::ChannelId>,
+    role_entry: &dashmap::mapref::entry::Entry<'_, serenity::ChannelId, serenity::ChannelId>,
     explicit: Option<&str>,
 ) -> Option<String> {
+    let dispatch_role = match role_entry {
+        dashmap::mapref::entry::Entry::Occupied(entry) => Some(*entry.get()),
+        dashmap::mapref::entry::Entry::Vacant(_) => None,
+    };
     let dispatch = dispatch_role
         .and_then(|id| resolve_role_binding(id, None))
         .and_then(|binding| binding.model);
@@ -48,7 +51,7 @@ pub(super) fn check_saved_model(
                     && EFFORT_LEVELS.contains(&level.as_str())
         })
     {
-        super::super::effort_capability::for_model(provider, model, channel, cwd)
+        for_model(provider, model, channel, cwd)
             .supports(level)
             .map_err(|reason| {
                 io::Error::other(format!(
@@ -59,88 +62,51 @@ pub(super) fn check_saved_model(
     Ok(())
 }
 
-pub(in crate::services::discord) async fn channel_effort_level(
+#[cfg(test)]
+pub(in crate::services::discord) async fn channel_model_and_effort(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: serenity::ChannelId,
+) -> (Option<String>, Option<String>) {
+    channel_launch_settings(shared, channel)
+        .await
+        .model_and_effort(provider)
+        .await
+}
+
+pub(in crate::services::discord) async fn channel_effort_level(
+    settings: ChannelLaunchSettings,
+    provider: &ProviderKind,
+    model: Option<&str>,
 ) -> Option<String> {
     if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return None;
     }
-    let saved = shared.settings.read().await;
-    let level = saved.channel_effort_levels.get(&channel.to_string());
-    let level = level
-        .filter(|level| EFFORT_LEVELS.contains(&level.as_str()))
-        .cloned()?;
-    drop(saved);
-    // A role can change the channel's model under a saved level without passing the save check,
-    // so a launch drops a level its model is known to lack.
-    let (model, cwd) = launch_model(shared, provider, channel).await;
-    let (provider, asked) = (provider.clone(), level.clone());
-    let lacks = tokio::task::spawn_blocking(move || {
-        let for_model = super::super::effort_capability::for_model;
-        for_model(&provider, model.as_deref(), channel, cwd.as_deref()).lacks(&asked)
-    });
-    if lacks.await.unwrap_or(false) {
-        tracing::warn!(
-            channel_id = channel.get(),
-            %level,
-            "saved effort dropped at launch: the channel's model does not support it"
-        );
-        return None;
-    }
-    Some(level)
-}
-
-/// The model and folder the channel's next launch uses.
-async fn launch_model(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: serenity::ChannelId,
-) -> (Option<String>, Option<std::path::PathBuf>) {
-    let (name, cwd) = session_facts(shared, channel).await;
-    let dispatch_role = shared
-        .dispatch
-        .role_overrides
-        .get(&channel)
-        .map(|role| *role);
-    let explicit = shared
-        .overrides
-        .model_overrides
-        .get(&channel)
-        .map(|value| value.clone());
-    let role = dispatch_role;
-    let model = model_for_write(
-        provider,
+    let ChannelLaunchSettings {
         channel,
-        name.as_deref(),
-        role,
-        explicit.as_deref(),
-    );
-    (model, cwd)
-}
-
-/// `herdr`: the channel's operation acts on a Herdr execution now.
-fn local_tui(provider: &ProviderKind, channel: serenity::ChannelId, herdr: bool) -> bool {
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
-    matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-        && !herdr
-        && resolve_provider_session_selection_with_channel(provider, true, Some(channel.get()))
-            .driver
-            == ProviderSessionDriver::TuiHosting
-}
-
-fn herdr_claude_tui(provider: &ProviderKind, channel: serenity::ChannelId, herdr: bool) -> bool {
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
-    matches!(provider, ProviderKind::Claude)
-        && herdr
-        && resolve_provider_session_selection_with_channel(provider, true, Some(channel.get()))
-            .driver
-            == ProviderSessionDriver::TuiHosting
+        saved_effort,
+        yaml_effort,
+        ..
+    } = settings;
+    let mut levels = [saved_effort, yaml_effort]
+        .into_iter()
+        .flatten()
+        .filter(|level| EFFORT_LEVELS.contains(&level.as_str()))
+        .peekable();
+    levels.peek()?;
+    let model = model.map(str::to_owned);
+    let provider = provider.clone();
+    let capability =
+        tokio::task::spawn_blocking(move || for_model(&provider, model.as_deref(), channel, None))
+            .await
+            .ok();
+    levels.find(|level| {
+        let lacks = capability.as_ref().is_some_and(|caps| caps.lacks(level));
+        if lacks {
+            tracing::warn!(channel_id = channel.get(), %level, "channel effort unsupported by launch model");
+        }
+        !lacks
+    })
 }
 
 /// Whether `channel`'s operation acts on a Herdr execution now.
@@ -154,43 +120,9 @@ pub(in crate::services::discord) async fn herdr_now(
         .is_herdr()
 }
 
-/// A Herdr Codex TUI channel of its own boot entry: `/effort` ends its exact execution and
-/// resumes the thread. `herdr` is [`herdr_now`]'s answer.
-pub(in crate::services::discord) fn herdr_codex(
-    provider: &ProviderKind,
-    channel: serenity::ChannelId,
-    herdr: bool,
-) -> bool {
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
-    matches!(provider, ProviderKind::Codex)
-        && herdr
-        && herdr_codex_thread_refusal(provider, channel, herdr).is_none()
-        && crate::services::turn_host::herdr_turn_switched_on_for(provider)
-        && resolve_provider_session_selection_with_channel(provider, true, Some(channel.get()))
-            .driver
-            == ProviderSessionDriver::TuiHosting
-}
-
-const THREAD_CODEX_NOT_YET: &str = "Herdr 부모 채널 아래 스레드의 Codex 세션은 아직 /effort 변경을 적용할 수 없습니다. 지금 세션은 그대로 둡니다.";
-
-/// Why `/effort` is refused on a Codex thread whose Herdr pane runs on its parent's endpoint: an
-/// effort restart would end that pane while its next turn cannot resume it yet.
-pub(in crate::services::discord) fn herdr_codex_thread_refusal(
-    provider: &ProviderKind,
-    channel: serenity::ChannelId,
-    herdr: bool,
-) -> Option<&'static str> {
-    let thread = matches!(provider, ProviderKind::Codex)
-        && herdr
-        && !crate::config::session_hosts::has_herdr_endpoint(channel.get());
-    thread.then_some(THREAD_CODEX_NOT_YET)
-}
-
 fn not_local(provider: &ProviderKind) -> String {
     format!(
-        "/effort는 로컬 {} TUI 채널에서만 저장할 수 있습니다.",
+        "/effort는 Herdr {} TUI 채널에서만 저장할 수 있습니다.",
         provider.display_name()
     )
 }
@@ -203,26 +135,25 @@ async fn read_entry_capability<T: Send + 'static>(
     channel: serenity::ChannelId,
     read: impl FnOnce(&super::super::effort_capability::Capability) -> T + Send + 'static,
 ) -> Result<T, String> {
-    use super::super::effort_capability::{for_model, refused};
+    use super::super::effort_capability::refused;
     if let Err(error) = shared.check_settings_owner(provider, channel).await {
         return Ok(read(&refused(error.to_string())));
     }
-    let (model, cwd) = launch_model(shared, provider, channel).await;
+    let model = resolve_model_for_turn(shared, channel, provider).await;
+    let (_, cwd) = session_facts(shared, channel).await;
     let herdr = herdr_now(shared, provider, channel).await;
     let codex = herdr_codex(provider, channel, herdr);
-    let thread_codex = herdr_codex_thread_refusal(provider, channel, herdr);
+
     let provider = provider.clone();
     tokio::task::spawn_blocking(move || {
         let known = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
         let capability = if known && herdr {
             if herdr_claude_tui(&provider, channel, herdr) || codex {
                 for_model(&provider, model.as_deref(), channel, cwd.as_deref())
-            } else if let Some(reason) = thread_codex {
-                refused(reason.into())
             } else {
                 refused("Herdr /effort는 live Claude TUI pane에서만 지원합니다.".into())
             }
-        } else if known && !local_tui(&provider, channel, herdr) {
+        } else if known {
             refused(not_local(&provider))
         } else {
             for_model(&provider, model.as_deref(), channel, cwd.as_deref())
@@ -276,12 +207,8 @@ pub(in crate::services::discord) async fn update_channel_effort(
 ) -> io::Result<bool> {
     shared.check_settings_owner(provider, channel).await?;
     let herdr = herdr_now(shared, provider, channel).await;
-    if let Some(reason) = herdr_codex_thread_refusal(provider, channel, herdr) {
-        return Err(io::Error::other(reason));
-    }
-    let local = local_tui(provider, channel, herdr);
-    let claude_launch = level == "ultra" && herdr_claude_tui(provider, channel, herdr);
-    if !local && !claude_launch && !herdr_codex(provider, channel, herdr) {
+    let claude_launch = herdr_claude_tui(provider, channel, herdr);
+    if !claude_launch && !herdr_codex(provider, channel, herdr) {
         return Err(io::Error::other(not_local(provider)));
     }
     if !EFFORT_LEVELS.contains(&level) {
@@ -293,10 +220,6 @@ pub(in crate::services::discord) async fn update_channel_effort(
     let mut settings = shared.settings.write().await;
     // Route publication uses this slot; keep it stable through the synchronous settings commit.
     let role = shared.dispatch.role_overrides.entry(channel);
-    let dispatch_role = match &role {
-        dashmap::mapref::entry::Entry::Occupied(entry) => Some(*entry.get()),
-        dashmap::mapref::entry::Entry::Vacant(_) => None,
-    };
     let explicit = shared
         .overrides
         .model_overrides
@@ -306,10 +229,10 @@ pub(in crate::services::discord) async fn update_channel_effort(
         provider,
         channel,
         name.as_deref(),
-        dispatch_role,
+        &role,
         explicit.as_deref(),
     );
-    super::super::effort_capability::for_model(provider, model.as_deref(), channel, cwd.as_deref())
+    for_model(provider, model.as_deref(), channel, cwd.as_deref())
         .supports(level)
         .map_err(io::Error::other)?;
     let key = channel.to_string();
@@ -320,12 +243,7 @@ pub(in crate::services::discord) async fn update_channel_effort(
     candidate
         .channel_effort_levels
         .insert(key.clone(), level.to_string());
-    // A Herdr pane is ended by the command itself; only a local TUI relaunches on the next turn.
-    if local {
-        candidate.channel_relaunch_pending.insert(key);
-    }
     candidate.try_save_bot_settings(token)?;
-    super::super::control::forget_relaunch_failures(channel);
     *settings = candidate;
     Ok(true)
 }

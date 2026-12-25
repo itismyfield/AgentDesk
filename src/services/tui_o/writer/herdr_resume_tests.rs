@@ -1,8 +1,4 @@
-//! A Herdr launch on a selected channel, then a writer stop: the restarted host takes the channel
-//! back from its store and posts each recorded result once, while Legacy's body claim stays O's.
-
 use super::*;
-use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send};
 
 /// The startup event a Herdr launch logs, naming its execution.
 fn herdr_launch(source: SourceId) -> Vec<u8> {
@@ -11,8 +7,6 @@ fn herdr_launch(source: SourceId) -> Vec<u8> {
     [serde_json::to_vec(&event).unwrap(), b"\n".to_vec()].concat()
 }
 
-// A new boot where Legacy sends a body before the host sees the store holds the channel: the
-// recorded result stays unposted in store and transcript; the next adoption posts it once.
 #[tokio::test(start_paused = true)]
 async fn a_released_boot_holds_the_herdr_store_and_the_next_adoption_posts_its_result_once() {
     let (harness, path) = fresh(herdr_launch);
@@ -30,12 +24,10 @@ async fn a_released_boot_holds_the_herdr_store_and_the_next_adoption_posts_its_r
     let written = std::fs::read(init_path(&harness, CHANNEL)).unwrap();
 
     let released = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
-    let claim = Some(BodyClaim::new(CHANNEL, Some(ClaudeTui)));
-    let legacy = claim_then_send(claim, || async { "a Legacy body" }).await;
-    assert!(
-        matches!(legacy, Ok(BodySend::Sent(_))),
-        "Legacy took the new boot"
-    );
+    test_override::with_channels(|boot| {
+        let candidate = boot.unwrap().candidate(CHANNEL).unwrap();
+        candidate.release_for_test(CHANNEL);
+    });
     assert_eq!(adoption(CHANNEL), Adoption::Released);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
     let tasks = start_host(&harness, &io, &ready);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CampaignNode } from "../../api/campaigns";
-import { CAMPAIGN_STAGES, campaignIssueLabel, campaignProgress, campaignStageStep, dependencyNeighborhood, groupCampaignNodes, safeCampaignLink } from "./campaignModel";
-import { legacyEntry, legacyTask, openGates, statusSentence } from "./campaignOverviewModel";
+import { CAMPAIGN_STAGES, campaignIssueLabel, campaignProgress, campaignStageStep, dependencyNeighborhood, groupCampaignNodes, ledgerPhase, safeCampaignLink } from "./campaignModel";
+import { legacyEntry, legacyTask, taskCounts } from "./campaignOverviewModel";
 import { makeCampaignNode, makeLargeCampaign } from "./campaignTestFixtures";
 
 function node(id: string, dependencies: string[] = [], status: CampaignNode["status"] = "pending"): CampaignNode {
@@ -15,9 +15,11 @@ describe("campaign progress", () => {
   });
   it("keeps skipped, failed and blocked tasks distinct from actual completion", () => {
     const result = campaignProgress([node("a", [], "completed"), node("b", [], "skipped"), node("c", [], "failed"), node("d", [], "blocked")]);
-    expect(result.percent).toBe(25);
+    expect(result.percent).toBe(33);
     expect(result.counts).toEqual({ completed: 1, skipped: 1, failed: 1, blocked: 1, running: 0, pending: 0 });
     expect(campaignProgress([]).percent).toBe(0);
+    expect(campaignProgress([node("a", [], "completed"), node("b", [], "skipped")]).percent).toBe(100);
+    expect(campaignProgress([node("a", [], "skipped")]).percent).toBe(0);
   });
 });
 
@@ -60,6 +62,29 @@ it("allows only safe issue and PR links", () => {
 });
 
 describe("first-screen glance", () => {
+  it("shows the ledger phase and repair count independently of the note and round", () => {
+    const stage = "CI 실패 수리 중";
+    const cases = [
+      ["repair", 2, "수리 · 2회", "Repair · 2 repairs"],
+      ["design", 0, "설계 · 수리 0회", "Design · 0 repairs"],
+      ["implement", 1, "구현 · 수리 1회", "Implement · 1 repair"],
+      ["review", 0, "리뷰 · 수리 0회", "Review · 0 repairs"],
+      ["landing_prep", 2, "착지 준비 · 수리 2회", "Landing prep · 2 repairs"],
+      ["ci", 2, "CI · 수리 2회", "CI · 2 repairs"],
+      ["deploy_check", 2, "배포 확인 · 수리 2회", "Deploy check · 2 repairs"],
+      [null, 0, "단계 미기록 · 수리 0회", "Phase not recorded · 0 repairs"],
+      ["repair", null, "수리 · 횟수 미기록", "Repair · Repairs not recorded"],
+      ["review", null, "리뷰 · 수리 횟수 미기록", "Review · Repairs not recorded"],
+      [null, null, "단계 미기록 · 수리 횟수 미기록", "Phase not recorded · Repairs not recorded"],
+    ] as const;
+    for (const [phase, attempts, ko, en] of cases) {
+      const n = makeCampaignNode("i8249", { status: "running", round: 8, stage, phase, attempts });
+      const task = legacyTask(n);
+      expect(task.step).toEqual(phase ? [ko.split(" · ")[0], en.split(" · ")[0]] : null);
+      expect(task.stage).toBe(stage);
+      expect(ledgerPhase(n).caption).toEqual([ko, en]);
+    }
+  });
   const stageOf = (stage: string) => { const step = campaignStageStep(stage); return step.index < 0 ? step.raw : CAMPAIGN_STAGES[step.index].key; };
   it("maps real free-text ledger stages to the standard step the writer put first", () => {
     expect(stageOf("merge_ready (relay hold; order #6226 -> #6250)")).toBe("merge");
@@ -87,7 +112,7 @@ describe("first-screen glance", () => {
       blocker(node("p1"), "선행: #1"), blocker(node("p2"), "없음"), node("c", [], "completed")].map((value) => legacyTask(value));
     expect(tasks.filter((task) => task.attention).map((task) => task.id)).toEqual(["b", "r1"]);
     expect(tasks.map((task) => task.blocker)).toEqual([null, "waits on deploy", null, "선행: #1", null, null]);
-    expect(statusSentence("Running", tasks, (_, en) => en)).toBe("Running · 2 running, 2 blocked");
+    expect(taskCounts(tasks)).toMatchObject({ running: 2, blocked: 2, failed: 0, done: 1 });
   });
   it("counts the list card's attention with the live map, as the overview does", () => {
     const live = { card_id: "card", card_status: "in_progress", dispatch_type: "implementation", dispatch_status: "dispatched", session_status: "turn_active", session_seen_at: null, running: true, queue_status: null };
@@ -95,15 +120,7 @@ describe("first-screen glance", () => {
     const working = Object.fromEntries(nodes.filter((value) => value.id.endsWith("-1")).map((value) => [value.id, live]));
     const tr = (_: string, en: string) => en;
     expect(legacyEntry({ ...makeLargeCampaign(), nodes }, working, tr).attention).toBe("1 failed · 4 blocked");
-    expect(legacyEntry({ ...makeLargeCampaign(), nodes }, working, tr).split?.map(({ key, count, tone }) => `${key} ${count} ${tone}`)).toEqual(["completed 2 done", "running 3 now", "blocked 1 wait", "failed 1 fail", "pending 1 todo"]);
-    expect(statusSentence("Running", nodes.map((value) => legacyTask(value, working[value.id])), tr)).toBe("Running · 3 running, 4 blocked, 1 failed");
-  });
-  it("keeps a gate open from its opening event until the same run, node and gate is approved", () => {
-    const event = (sequence: number, event: string, run_id: string, node_id: string, gate: string) =>
-      ({ sequence, run_id, command_id: `c${sequence}`, observed_at: `2026-11-18T07:0${sequence}:00Z`, kind: { event, binding: { run_id, node_id, gate } } });
-    const events = [event(1, "approval_gate_opened", "run-1", "A", "review"), event(2, "approval_gate_opened", "run-1", "B", "merge"),
-      event(3, "approval_gate_approved", "run-1", "A", "review"), event(4, "approval_gate_opened", "run-0", "C", "deploy"), event(5, "node_failed", "run-1", "D", "start")];
-    expect([...openGates(events, "run-1")]).toEqual([["B", { gate: "merge", openedAt: "2026-11-18T07:02:00Z" }]]);
+    expect(taskCounts(nodes.map((value) => legacyTask(value, working[value.id])))).toMatchObject({ running: 3, blocked: 4, failed: 1, done: 2 });
   });
   it("counts open nodes with work running now as running, and leaves closed and quiet ones alone", () => {
     const live = (running: boolean) => ({ card_id: "card", card_status: "in_progress", dispatch_type: "implementation", dispatch_status: "dispatched", session_status: running ? "turn_active" : "idle", session_seen_at: null, running, queue_status: null });

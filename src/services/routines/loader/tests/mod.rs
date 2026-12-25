@@ -6,6 +6,19 @@ use std::sync::Barrier;
 use std::thread;
 use tracing_subscriber::fmt::writer::MakeWriter;
 
+impl RoutineScriptLoader {
+    fn execute_tick(
+        &self,
+        script_ref: &str,
+        tick_context: RoutineTickContext,
+    ) -> Result<crate::services::routines::RoutineAction> {
+        let script = self
+            .get_script(script_ref)?
+            .ok_or_else(|| anyhow!("routine script {script_ref} is not loaded"))?;
+        self.execute_loaded_tick(&script, tick_context)
+    }
+}
+
 #[test]
 fn discover_routine_script_refs_walks_roots_and_skips_non_js() {
     let temp = tempfile::tempdir().unwrap();
@@ -135,7 +148,7 @@ fn captures_registered_routine_metadata() {
               name: "Portable",
               metadata: {
                 migrated_launchd: {
-                  entrypoint: "scripts/launchd-migrated/portable.sh",
+                  entrypoint: "bin/portable.sh",
                   required_connectors: ["obsidian_skill_root"]
                 }
               },
@@ -153,7 +166,7 @@ fn captures_registered_routine_metadata() {
 
     assert_eq!(
         script.metadata["migrated_launchd"]["entrypoint"],
-        "scripts/launchd-migrated/portable.sh"
+        "bin/portable.sh"
     );
     assert_eq!(
         script.metadata["migrated_launchd"]["required_connectors"][0],
@@ -168,7 +181,7 @@ fn rejects_cyclic_registered_routine_metadata() {
     std::fs::write(
         &path,
         r#"
-            const metadata = { migrated_launchd: { entrypoint: "scripts/launchd-migrated/test.sh" } };
+            const metadata = { migrated_launchd: { entrypoint: "bin/check.sh" } };
             metadata.self = metadata;
             agentdesk.routines.register({
               name: "Metadata Cycle",
@@ -257,7 +270,6 @@ fn load_dir_recurses_into_nested_script_dirs() {
     assert_eq!(loader.state.evaluation_attempts.load(Relaxed), 1);
     assert!(!logs.contains("loaded routine script"), "logs={logs}");
 
-    // Equal-length source changes must not be mistaken for unchanged content.
     let source = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, source.replace("Nested", "수정")).unwrap();
     assert_eq!(loader.load_dir(dir.path()).unwrap(), 1);
@@ -273,7 +285,6 @@ fn load_dir_recurses_into_nested_script_dirs() {
     assert_eq!(loader.load_dir(dir.path()).unwrap(), 0);
     assert_eq!(loader.state.evaluation_attempts.load(Relaxed), 2);
 
-    // Restoring the last good bytes clears failure state without evaluation.
     std::fs::write(&path, "throw new Error('broken');").unwrap();
     assert_eq!(loader.load_dir(dir.path()).unwrap(), 0);
     assert_eq!(loader.state.evaluation_attempts.load(Relaxed), 3);
@@ -282,16 +293,14 @@ fn load_dir_recurses_into_nested_script_dirs() {
     assert_eq!(loader.state.evaluation_attempts.load(Relaxed), 3);
     assert!(loader.state.failed_scripts.lock().unwrap().is_empty());
 
-    *loader.source_reader.lock().unwrap() = Some(Arc::new(|_| {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "read failure",
-        ))
-    }));
-    assert_eq!(loader.load_dir(dir.path()).unwrap(), 0);
+    let loaded = loader
+        .load_dirs_with_reader(&[dir.path().to_path_buf()], |_| {
+            Err(io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap();
+    assert_eq!(loaded, 0);
     assert_eq!(loader.state.evaluation_attempts.load(Relaxed), 3);
     assert!(!loader.state.failed_scripts.lock().unwrap().is_empty());
-    *loader.source_reader.lock().unwrap() = None;
     assert_eq!(loader.load_dir(dir.path()).unwrap(), 0);
     assert!(loader.state.failed_scripts.lock().unwrap().is_empty());
     assert_eq!(loader.state.evaluation_attempts.load(Relaxed), 3);
@@ -301,28 +310,20 @@ fn load_dir_recurses_into_nested_script_dirs() {
 fn load_dir_hashes_and_evaluates_the_same_source_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("atomic-source.js");
-    std::fs::write(
-        &path,
-        "throw new Error('broken snapshot'); agentdesk.routines.register({});",
-    )
-    .unwrap();
+    let original = "throw new Error('broken snapshot'); agentdesk.routines.register({});";
+    let replacement = "agentdesk.routines.register({ name: 'Replacement', tick() { return { action: 'skip' }; } });";
+    std::fs::write(&path, original).unwrap();
 
     let loader = RoutineScriptLoader::new().unwrap();
-    let replacement_path = path.clone();
-    *loader
-        .source_read_hook
-        .lock()
-        .unwrap_or_else(recover_poisoned_lock) = Some(Arc::new(move |candidate| {
-        if candidate == replacement_path {
-            std::fs::write(
-                candidate,
-                "agentdesk.routines.register({ name: 'Replacement', tick() { return { action: 'skip' }; } });",
-            )
-            .unwrap();
-        }
-    }));
+    let loaded = loader
+        .load_dirs_with_reader(&[dir.path().to_path_buf()], |candidate| {
+            let source = std::fs::read_to_string(candidate)?;
+            std::fs::write(candidate, replacement)?;
+            Ok(source)
+        })
+        .unwrap();
 
-    assert_eq!(loader.load_dir(dir.path()).unwrap(), 0);
+    assert_eq!(loaded, 0);
     assert_eq!(
         loader
             .state
@@ -332,9 +333,7 @@ fn load_dir_hashes_and_evaluates_the_same_source_snapshot() {
             .get(&candidate_failure_key(&path))
             .unwrap()
             .source_version,
-        Some(full_source_version(
-            "throw new Error('broken snapshot'); agentdesk.routines.register({});"
-        ))
+        Some(full_source_version(original))
     );
     assert!(!loader.has_script("atomic-source.js").unwrap());
 }
@@ -700,7 +699,6 @@ fn load_dirs_supports_operator_override_dirs() {
     assert_eq!(loader.load_dirs(&roots).unwrap(), 0);
     assert_eq!(loader.state.evaluation_attempts.load(Relaxed), 3);
 
-    // The selected path changes even when both files have identical bytes.
     let source = std::fs::read_to_string(operator_nested.join("shared.js")).unwrap();
     std::fs::write(bundled_nested.join("shared.js"), &source).unwrap();
     std::fs::remove_file(operator_nested.join("shared.js")).unwrap();
@@ -898,6 +896,8 @@ fn load_dir_prunes_removed_scripts_and_keeps_failed_seen_script() {
 
 #[test]
 fn read_failure_emits_one_error_during_backoff() {
+    use std::sync::atomic::Ordering::Relaxed;
+
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("unreadable.js");
     std::fs::write(
@@ -907,22 +907,19 @@ fn read_failure_emits_one_error_during_backoff() {
     .unwrap();
 
     let loader = RoutineScriptLoader::new().unwrap();
-    let read_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let observed_attempts = Arc::clone(&read_attempts);
-    *loader
-        .source_reader
-        .lock()
-        .unwrap_or_else(recover_poisoned_lock) = Some(Arc::new(move |_| {
-        observed_attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "test read failure",
-        ))
-    }));
-
+    let roots = [dir.path().to_path_buf()];
+    let mut read_attempts = 0;
     let logs = capture_debug_logs(|| {
-        assert_eq!(loader.load_dir(dir.path()).unwrap(), 0);
-        assert_eq!(loader.load_dir(dir.path()).unwrap(), 0);
+        for _ in 0..2 {
+            let loaded = loader
+                .load_dirs_with_reader(&roots, |candidate| {
+                    assert_eq!(candidate, path);
+                    read_attempts += 1;
+                    Err(io::ErrorKind::PermissionDenied.into())
+                })
+                .unwrap();
+            assert_eq!(loaded, 0);
+        }
     });
     assert_eq!(
         logs.matches("failed to read routine script; keeping last-known-good registry")
@@ -931,14 +928,10 @@ fn read_failure_emits_one_error_during_backoff() {
         "logs={logs}"
     );
     assert_eq!(
-        loader
-            .state
-            .load_error_emissions
-            .load(std::sync::atomic::Ordering::Relaxed),
+        loader.state.load_error_emissions.load(Relaxed),
         1,
         "only the first failed read may emit an ERROR during backoff"
     );
-    assert_eq!(read_attempts.load(std::sync::atomic::Ordering::Relaxed), 2);
     let failure = loader
         .state
         .failed_scripts
@@ -949,6 +942,12 @@ fn read_failure_emits_one_error_during_backoff() {
         .clone();
     assert_eq!(failure.source_version, None);
     assert_eq!(failure.consecutive_failures, 1);
+
+    let loaded = loader.load_dir(dir.path()).unwrap();
+    assert_eq!(read_attempts, 2);
+    assert_eq!(loaded, 1);
+    assert!(loader.has_script("unreadable.js").unwrap());
+    assert!(loader.state.failed_scripts.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -983,8 +982,6 @@ fn executes_tick_and_validates_action() {
                     agent_id: None,
                     script_ref: "complete.js".to_string(),
                     name: "Complete".to_string(),
-                    execution_strategy: "fresh".to_string(),
-                    fresh_context_guaranteed: false,
                 },
                 run: RoutineTickRun {
                     id: "run-1".to_string(),
@@ -1038,8 +1035,6 @@ fn tick_error_includes_primitive_throw_value() {
                     agent_id: None,
                     script_ref: "primitive-tick.js".to_string(),
                     name: "Primitive Tick".to_string(),
-                    execution_strategy: "fresh".to_string(),
-                    fresh_context_guaranteed: false,
                 },
                 run: RoutineTickRun {
                     id: "run-1".to_string(),
@@ -1105,8 +1100,6 @@ fn legacy_automation_executor_v2_ref_resolves_to_canonical_script() {
                     agent_id: None,
                     script_ref: LEGACY_AUTOMATION_CANDIDATE_EXECUTOR_REF.to_string(),
                     name: "Legacy Automation Executor".to_string(),
-                    execution_strategy: "fresh".to_string(),
-                    fresh_context_guaranteed: false,
                 },
                 run: RoutineTickRun {
                     id: "run-legacy".to_string(),
@@ -1178,8 +1171,6 @@ fn exposes_tick_agent_idle_state_to_js() {
             agent_id: Some("monitoring".to_string()),
             script_ref: "agent-idle.js".to_string(),
             name: "Agent Idle".to_string(),
-            execution_strategy: "fresh".to_string(),
-            fresh_context_guaranteed: false,
         },
         run: RoutineTickRun {
             id: "run-1".to_string(),
@@ -1263,8 +1254,6 @@ fn rejects_cyclic_action_result_payloads() {
                     agent_id: None,
                     script_ref: "cycle.js".to_string(),
                     name: "Cycle".to_string(),
-                    execution_strategy: "fresh".to_string(),
-                    fresh_context_guaranteed: false,
                 },
                 run: RoutineTickRun {
                     id: "run-1".to_string(),
@@ -1290,8 +1279,6 @@ fn rejects_cyclic_action_result_payloads() {
 
 #[test]
 fn bundled_sample_routines_load_and_validate() {
-    // Operator routines live in gitignored `routines/` in real deployments.
-    // Keep this battery hermetic by validating the tracked fixture contract.
     let root = fixture_routines_root();
     let loader = RoutineScriptLoader::new().unwrap();
     assert_eq!(loader.load_dir(&root).unwrap(), 8);
@@ -1299,12 +1286,12 @@ fn bundled_sample_routines_load_and_validate() {
         loader.script_refs().unwrap(),
         vec![
             "agent-checkpoint-review.js".to_string(),
-            "family-profile-probe-obujang.js".to_string(),
-            "family-profile-probe-yohoejang.js".to_string(),
-            "migrated-launchd/cookingheart-daily-briefing.js".to_string(),
             "migrated-launchd/queue-stability-batch.js".to_string(),
+            "migrated-launchd/sample-project-digest.js".to_string(),
             "monitoring/automation-candidate-recommender.js".to_string(),
             "monitoring/working-watchdog.js".to_string(),
+            "sample-delivery-probe-peer.js".to_string(),
+            "sample-delivery-probe.js".to_string(),
             "script-summary.js".to_string(),
         ]
     );
@@ -1315,8 +1302,6 @@ fn bundled_sample_routines_load_and_validate() {
             agent_id: Some("maker".to_string()),
             script_ref: script_ref.to_string(),
             name: name.to_string(),
-            execution_strategy: "fresh".to_string(),
-            fresh_context_guaranteed: false,
         },
         run: RoutineTickRun {
             id: "run-1".to_string(),
@@ -1373,14 +1358,13 @@ fn bundled_sample_routines_load_and_validate() {
             .unwrap(),
         crate::services::routines::RoutineAction::Agent { .. }
     ));
-    // Spot-check one of the migrated launchd routines: must return Agent.
     assert!(matches!(
         loader
             .execute_tick(
-                "migrated-launchd/cookingheart-daily-briefing.js",
+                "migrated-launchd/sample-project-digest.js",
                 context_for(
-                    "migrated-launchd/cookingheart-daily-briefing.js",
-                    "cookingheart-daily-briefing"
+                    "migrated-launchd/sample-project-digest.js",
+                    "sample-project-digest"
                 )
             )
             .unwrap(),
@@ -1401,30 +1385,28 @@ fn bundled_sample_routines_load_and_validate() {
 }
 
 #[test]
-fn family_profile_probe_agent_action_defers_daily_marker_until_delivery() {
+fn family_profile_probe_agent_action_cannot_fall_back_to_a_channel() {
     let root = fixture_routines_root();
     let loader = RoutineScriptLoader::new().unwrap();
     loader
-        .load_script(&root, &root.join("family-profile-probe-obujang.js"))
+        .load_script(&root, &root.join("sample-delivery-probe.js"))
         .unwrap();
 
     let now = chrono::DateTime::parse_from_rfc3339("2026-05-30T03:00:00Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    let action = loader
+    let error = loader
         .execute_tick(
-            "family-profile-probe-obujang.js",
+            "sample-delivery-probe.js",
             RoutineTickContext {
                 routine: RoutineTickRoutine {
-                    id: "routine-family-profile".to_string(),
-                    agent_id: Some("family-counsel".to_string()),
-                    script_ref: "family-profile-probe-obujang.js".to_string(),
-                    name: "family-profile-probe-obujang".to_string(),
-                    execution_strategy: "fresh".to_string(),
-                    fresh_context_guaranteed: false,
+                    id: "routine-delivery-example".to_string(),
+                    agent_id: Some("sample-agent".to_string()),
+                    script_ref: "sample-delivery-probe.js".to_string(),
+                    name: "sample-delivery-probe".to_string(),
                 },
                 run: RoutineTickRun {
-                    id: "run-family-profile".to_string(),
+                    id: "run-delivery-example".to_string(),
                     lease_expires_at: now,
                 },
                 agent: None,
@@ -1438,35 +1420,11 @@ fn family_profile_probe_agent_action_defers_daily_marker_until_delivery() {
                 limits: ObservationLimits::default(),
             },
         )
-        .unwrap();
-
-    match action {
-        crate::services::routines::RoutineAction::Agent {
-            dm_user_id,
-            checkpoint,
-            ..
-        } => {
-            assert_eq!(dm_user_id.as_deref(), Some("000000000000847601"));
-            let checkpoint = checkpoint.expect("agent checkpoint");
-            assert!(
-                checkpoint.get("lastTriggeredDate").is_none(),
-                "generated-but-undelivered DM must not consume today's marker"
-            );
-            assert_eq!(
-                checkpoint
-                    .pointer("/pendingDelivery/kind")
-                    .and_then(serde_json::Value::as_str),
-                Some("family-profile-probe")
-            );
-            assert_eq!(
-                checkpoint
-                    .pointer("/pendingDelivery/triggerDate")
-                    .and_then(serde_json::Value::as_str),
-                Some("2026-05-30")
-            );
-        }
-        other => panic!("unexpected action: {other:?}"),
-    }
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "unsupported RoutineAction field 'dmUserId'"
+    );
 }
 
 fn automation_recommender_context(
@@ -1481,8 +1439,6 @@ fn automation_recommender_context(
             agent_id: Some("maker".to_string()),
             script_ref: "monitoring/automation-candidate-recommender.js".to_string(),
             name: "automation-candidate-recommender".to_string(),
-            execution_strategy: "fresh".to_string(),
-            fresh_context_guaranteed: false,
         },
         run: RoutineTickRun {
             id: "run-automation".to_string(),

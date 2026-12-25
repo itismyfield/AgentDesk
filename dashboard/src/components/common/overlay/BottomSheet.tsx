@@ -58,7 +58,7 @@ export function BottomSheet({
       dismissible
     >
       <VaulDrawer.Portal>
-        <VaulDrawer.Overlay className="fixed inset-0 z-[70] bg-black/45" />
+        <VaulDrawer.Overlay className="fixed inset-0 z-[70] bg-black/30" />
         <VaulDrawer.Content
           aria-label={accessibleTitle}
           onEscapeKeyDown={(event) => {
@@ -68,22 +68,20 @@ export function BottomSheet({
             if (!closeOnBackdrop) event.preventDefault();
           }}
           onCloseAutoFocus={returnFocus}
-          className="fixed inset-x-0 bottom-0 z-[80] mx-auto flex max-h-[min(90dvh,720px)] w-full max-w-2xl flex-col rounded-t-xl border-t bg-[var(--th-card-bg,_var(--bg-2))] text-[var(--th-text,_var(--fg))] shadow-lg outline-none"
+          className="fixed inset-x-0 bottom-0 z-[80] mx-auto flex max-h-[min(90dvh,720px)] w-full max-w-2xl flex-col rounded-t-xl border-t bg-[var(--bg-2)] text-[var(--fg)] border-[var(--line-soft)] shadow-[var(--shadow-md)] outline-none"
           style={{
-            borderColor: "var(--th-border, rgba(148,163,184,0.18))",
             paddingBottom: "env(safe-area-inset-bottom)",
           }}
         >
           <div className="flex items-center justify-center pt-3">
             <VaulDrawer.Handle
-              className="h-1 w-10 rounded-full bg-th-text-muted"
+              className="h-1 w-10 rounded-full bg-[var(--line)]"
               aria-hidden="true"
             />
           </div>
           {title ? (
             <div
-              className="flex items-center justify-between gap-3 border-b px-5 py-3"
-              style={{ borderColor: "var(--th-border, rgba(148,163,184,0.12))" }}
+              className="flex items-center justify-between gap-3 border-b border-[var(--line-soft)] px-5 py-3"
             >
               <VaulDrawer.Title className="min-w-0 text-base font-semibold [overflow-wrap:anywhere]">
                 {title}
@@ -91,8 +89,7 @@ export function BottomSheet({
               <VaulDrawer.Close asChild>
                 <button
                   type="button"
-                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border text-[var(--th-text-muted,_#94a3b8)] hover:bg-[var(--th-overlay-light)] hover:text-[var(--th-text)] transition-colors ${closeButtonClassName ?? ""}`}
-                  style={{ borderColor: "var(--th-border, rgba(148,163,184,0.16))" }}
+                  className={`flex size-8 shrink-0 items-center justify-center rounded-[var(--r-sm)] border-0 bg-transparent text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-1)] hover:text-[var(--fg)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] pointer-coarse:size-11 ${closeButtonClassName ?? ""}`}
                   aria-label={closeLabel ?? t({ ko: "닫기", en: "Close", ja: "閉じる", zh: "关闭" })}
                 >
                   <X size={14} />

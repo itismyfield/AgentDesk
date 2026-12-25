@@ -22,27 +22,33 @@ const START_UNPROVEN: &str = "start_unproven";
 
 /// Whether the staged pre-key hold policy governs `original`'s channel: its due retains, not refuses.
 pub(super) fn uncapped(original: &PendingQueueItem) -> bool {
-    use crate::services::claude_tui::owner_input::pre_key_hold_enabled;
-    original.channel_id.is_some_and(pre_key_hold_enabled)
+    original.channel_id.is_some_and(uncapped_channel)
 }
 
-fn queued_binds<'a>(
+pub(super) fn uncapped_channel(channel: u64) -> bool {
+    crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel)
+}
+
+fn queued_executions<'a>(
     snapshot: &'a SnapshotV2,
     index: usize,
     member: &'a RefusedMember,
-) -> impl Iterator<Item = &'a AdmissionBind> {
-    snapshot.admission_binds.iter().filter(move |bind| {
-        matches!(&bind.at, BindAt::Queued { index: at, item }
-            if *at == index && *item == member.fingerprint)
+) -> impl Iterator<Item = (&'a AdmissionBind, Option<&'a Value>)> {
+    let binds = snapshot.queued_binds(index).filter(
+        move |bind| matches!(&bind.at, BindAt::Queued { item } if *item == member.fingerprint),
+    );
+    binds.map(|bind| {
+        (
+            bind,
+            bind.context.as_ref().and_then(|c| c.execution.as_ref()),
+        )
     })
 }
 
-fn execution(bind: &AdmissionBind) -> Option<&Value> {
-    bind.context.as_ref()?.execution.as_ref()
-}
-
-fn automatic_headless_start(context: &Value) -> bool {
-    context["origin"] == "headless" && !ChannelMailboxHandle::person_input(Some(context))
+fn automatic_headless_receipt(context: &Value) -> bool {
+    context["origin"] == "headless"
+        && !ChannelMailboxHandle::person_input(Some(context))
+        && metadata_origin_id(context.get("metadata")).is_some()
 }
 
 impl SnapshotV2 {
@@ -57,13 +63,10 @@ impl SnapshotV2 {
     ) -> bool {
         let member = refused::refused_member(original);
         let start = {
-            let mut binds = queued_binds(self, index, &member);
-            binds
-                .next()
-                .filter(|_| binds.next().is_none())
-                .and_then(|bind| execution(bind).map(|context| (bind, context)))
+            let mut binds = queued_executions(self, index, &member);
+            binds.next().filter(|_| binds.next().is_none())
         };
-        let Some((bind, context)) = start else {
+        let Some((bind, Some(context))) = start else {
             return false;
         };
         if context["origin"] == "routine"
@@ -72,23 +75,31 @@ impl SnapshotV2 {
                 .filter(|id| !id.trim().is_empty())
         {
             let origins = vec![run_id.to_owned()];
-            let receipt = bind.receipt.clone();
             let rejection = (
                 source_admission::digest(context),
                 false,
                 Some(reason.to_owned()),
             );
-            self.remember_routine_withdrawal(receipt, rejection);
-            self.owe(original.message_id, origins, TerminalOutcome::Failed, now);
+            self.remember_routine_withdrawal(bind.receipt.clone(), rejection);
+            self.owe(
+                original.message_id,
+                origins,
+                TerminalOutcome::Failed,
+                now,
+                None,
+            );
             return true;
         }
-        automatic_headless_start(context)
-            && matches!(context["source"].as_str(), Some("routine" | "wake-watch"))
-            && metadata_origin_id(context.get("metadata")).is_some()
+        automatic_headless_receipt(context)
     }
 }
 
 impl ReadinessHold {
+    pub(crate) fn matches_item(&self, item: &PendingQueueItem) -> bool {
+        self.identity == sources::identity(item)
+            && self.fingerprint == source_admission::original_digest(item)
+    }
+
     fn cap_at(&self) -> u64 {
         self.started_at_ms.saturating_add(HOLD_DEADLINE_MS)
     }
@@ -126,13 +137,13 @@ impl Owner {
             return Err("not the owner's unattempted front".into());
         }
         if let Some(hold) = self.snapshot.readiness_hold(&front.1).cloned() {
-            self.finish_boot_read(&front.1);
+            Self::finish_boot_read(&mut self.unread_boot_holds, &front.1);
             return Ok(hold);
         }
         let mut next = self.snapshot.clone();
         let followers = self.followers();
         let members = std::iter::once(&front.1).chain(followers.iter());
-        let hold = next.remember_readiness_hold(members, cause, now);
+        let hold = next.remember_readiness_hold(members, cause, now)?.clone();
         self.commit(next)?;
         Ok(hold)
     }
@@ -158,18 +169,14 @@ impl Owner {
         let mut next = self.snapshot.clone();
         let mut started = now;
         if let Some(old) = held {
-            next.readiness_holds.retain(|saved| saved != old);
+            next.items[0].entry.readiness = None;
             if uncapped(&front.1) {
                 started = old.started_at_ms;
             }
         }
         let followers = self.followers();
         let members = std::iter::once(&front.1).chain(followers.iter());
-        next.remember_readiness_hold(members, cause, started);
-        let hold = next
-            .readiness_holds
-            .last_mut()
-            .ok_or("identity hold not recorded")?;
+        let hold = next.remember_readiness_hold(members, cause, started)?;
         hold.identity_held_at_ms = Some(now);
         let hold = hold.clone();
         self.commit(next)?;
@@ -194,11 +201,13 @@ impl Owner {
             return Err("not the owner's unattempted front".into());
         }
         let mut next = self.snapshot.clone();
-        match uncapped(&front.1) || hold.cold_pane.is_some() {
-            true => (next.readiness_holds.iter_mut())
-                .filter(|saved| **saved == *hold)
-                .for_each(|saved| saved.identity_held_at_ms = None),
-            false => next.readiness_holds.retain(|saved| saved != hold),
+        let slot = &mut next.items[0].entry.readiness;
+        if uncapped(&front.1) || hold.cold_pane.is_some() {
+            if let Some(saved) = slot {
+                saved.identity_held_at_ms = None;
+            }
+        } else {
+            *slot = None;
         }
         self.commit(next)
     }
@@ -229,11 +238,12 @@ impl Owner {
         next: &mut SnapshotV2,
         original: &PendingQueueItem,
         followers: &[PendingQueueItem],
-    ) {
+    ) -> Result<(), String> {
         if let Some(started) = self.granted_start(original) {
             let unit = std::iter::once(original).chain(followers.iter());
-            next.remember_readiness_hold(unit, FIRST_ATTEMPT, started);
+            next.remember_readiness_hold(unit, FIRST_ATTEMPT, started)?;
         }
+        Ok(())
     }
 
     /// Keeps the front's wait clock through a start wait no live turn explains: a first wait
@@ -267,7 +277,7 @@ impl Owner {
         let mut next = self.snapshot.clone();
         if next.end_episode(&member) {
             self.commit(next)?;
-            self.finish_boot_read(&front.1);
+            Self::finish_boot_read(&mut self.unread_boot_holds, &front.1);
         }
         if (self.granted.as_ref()).is_some_and(|(granted, _)| *granted == member) {
             self.granted = None;
@@ -287,11 +297,15 @@ impl Owner {
     /// already made by this owner.
     pub(super) fn remember_boot_holds(&mut self, now: u64) {
         self.unread_boot_holds.get_or_insert_with(|| {
-            let staged = self.snapshot.uncapped();
             self.snapshot
-                .readiness_holds
+                .items
                 .iter()
-                .filter(|hold| staged && now >= hold.cap_at())
+                .filter_map(|item| {
+                    item.entry
+                        .readiness
+                        .as_deref()
+                        .filter(|hold| now >= hold.cap_at() && uncapped(item))
+                })
                 .map(|hold| {
                     let member = RefusedMember {
                         identity: hold.identity.clone(),
@@ -319,20 +333,11 @@ impl Owner {
             .is_some_and(|hold| self.awaits_boot_read(hold))
     }
 
-    /// A different execution leaves the same original waiting on its existing cap.
-    #[cfg(unix)]
-    pub fn hold_cold_execution_mismatch(&mut self, front: &Front) -> Result<(), String> {
-        self.hold_front(front)?;
-        self.finish_boot_read(&front.1);
-        Ok(())
-    }
-
-    pub(super) fn finish_boot_read(&mut self, original: &PendingQueueItem) {
-        if let Some(holds) = self
-            .unread_boot_holds
-            .as_mut()
-            .filter(|holds| !holds.is_empty())
-        {
+    pub(super) fn finish_boot_read(
+        unread: &mut Option<Vec<(RefusedMember, u64)>>,
+        original: &PendingQueueItem,
+    ) {
+        if let Some(holds) = unread.as_mut().filter(|holds| !holds.is_empty()) {
             let member = refused::refused_member(original);
             holds.retain(|(unread, _)| *unread != member);
         }
@@ -353,7 +358,6 @@ impl Owner {
             .cloned()
             .collect();
         let mut next = self.snapshot.clone();
-        let scheduled_receipts = next.scheduled_refusal_receipts(unit.iter(), None);
         next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
         let reason = format!("readiness_deadline: {}", expected.cause);
         let mut notice_satisfied = true;
@@ -363,17 +367,15 @@ impl Owner {
         }
         for item in &unit {
             next.items.remove(0);
-            next.unbind_item(0);
             next.handoff_input_left(&sources::identity(item));
         }
         next.cancel_refused_continuation(&unit);
-        next.readiness_holds.retain(|hold| hold != expected);
-        next.refused_fronts.push(RefusedFront {
-            input: FrontRef {
+        next.closed.refuse(RefusedInput {
+            input: RefusalKey {
+                attempt: None,
                 identity: expected.identity.clone(),
             },
             members: unit.iter().map(refused::refused_member).collect(),
-            scheduled_receipts,
             reason,
             notice: NoticeIntent {
                 kind: refused::READINESS_UNPROVEN.into(),
@@ -412,6 +414,32 @@ impl Owner {
         }
     }
 
+    #[cfg(unix)]
+    pub(super) fn retain_host_retry_front(
+        &mut self,
+        front: &Front,
+        now: u64,
+    ) -> Result<(), String> {
+        if !self
+            .front()
+            .is_some_and(|current| is_front(&current, front))
+        {
+            return Err("host retry cap lost its unattempted front".into());
+        }
+        let member = refused::refused_member(&front.1);
+        let hold = ReadinessHold {
+            identity: member.identity,
+            fingerprint: member.fingerprint,
+            cause: "host_retry_cap".into(),
+            started_at_ms: now,
+            due_at_ms: now,
+            identity_held_at_ms: None,
+            cold_pane: None,
+            members: None,
+        };
+        self.retain_capped_front(&hold, now)
+    }
+
     /// At the cap, retains the front's unit unsent and commits the origin receipts and notice intents.
     /// Withdrawing its grant or claim prevents a late writer from reserving and sending a key.
     pub(super) fn retain_capped_front(
@@ -424,56 +452,25 @@ impl Owner {
             .cloned()
             .collect();
         let mut next = self.snapshot.clone();
-        next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
+        let reason = format!("readiness_cap: {}", expected.cause);
+        next.owe_queued_with_reason(0..unit.len(), TerminalOutcome::Failed, now, Some(&reason));
         for (index, original) in unit.iter().enumerate() {
             let member = refused::refused_member(original);
-            let automatic_start = queued_binds(&next, index, &member)
-                .filter_map(execution)
-                .any(automatic_headless_start);
-            next.retained_inputs.push(RetainedInput {
-                input: InputAttempt {
-                    identity: member.identity,
-                    original: original.clone(),
-                    phase: HeadPhase::Reserved,
-                    attempt: None,
-                    payload: None,
-                    confirmation_deadline_ms: None,
-                    resolved_source: None,
-                    payload_window: None,
-                    routine_delivery: None,
-                    resolved_target: None,
-                    preparation_hold: None,
-                    legacy_attempt: None,
-                },
-                reason: RetainedReason::Rejected {
-                    reason: format!("readiness_cap: {}", expected.cause),
-                    start_failure: None,
-                },
-                disposition: Some(RetainedDisposition::KnownNotSent),
-                notice: NoticeIntent {
-                    kind: "retained_retry_required".into(),
-                    // The automatic start's failure receipt satisfies its reporting obligation.
-                    enqueued: automatic_start,
-                },
-            });
+            let receipt_owed = queued_executions(&next, index, &member)
+                .any(|(_, context)| context.is_some_and(automatic_headless_receipt));
+            next.retained_inputs.push(RetainedInput::unattempted(
+                original,
+                reason.clone(),
+                None,
+                receipt_owed,
+            ));
         }
-        for bind in &mut next.admission_binds {
-            if let BindAt::Queued { index, .. } = &mut bind.at {
-                if *index < unit.len() {
-                    // The receipt still names the retained original and carries its execution context.
-                    bind.at = BindAt::Opaque;
-                } else {
-                    *index -= unit.len();
-                }
-            }
-        }
-        next.items.drain(..unit.len());
+        next.retain_unattempted(unit.len());
         let dropped = super::effort_continue::Dropped::Only(&unit);
         super::effort_continue::close_dropped(&mut next, dropped);
         for item in &unit {
             next.handoff_input_left(&sources::identity(item));
         }
-        next.readiness_holds.retain(|hold| hold != expected);
         self.commit(next)?;
         self.revoke_front();
         self.granted = None;
@@ -505,6 +502,26 @@ impl Owner {
 
     /// Approves `key`'s first key (C-s included) before its readiness and routine delivery deadlines.
     /// The clock is read only when the original has an applicable deadline.
+    pub fn approve_native_first_key(
+        &mut self,
+        key: &AttemptRef,
+        now: &dyn Fn() -> u64,
+    ) -> Result<(), String> {
+        if self.pending.is_some()
+            || !self.snapshot.head_injection.as_ref().is_some_and(|head| {
+                key.matches(head)
+                    && head.phase == HeadPhase::MayHaveSent
+                    && head
+                        .payload
+                        .as_ref()
+                        .is_some_and(|payload| payload.attribution.get("native_intent").is_some())
+            })
+        {
+            return Err("native first key reservation changed".into());
+        }
+        self.approve_first_key(key, now)
+    }
+
     pub fn approve_first_key(
         &mut self,
         key: &AttemptRef,
@@ -539,20 +556,6 @@ impl Owner {
                 .attempt_readiness_hold(key)
                 .is_some_and(|hold| now() >= hold.due_at_ms)
     }
-
-    /// Marks an attemptless front refusal's notice sent; `None` when none names `identity`.
-    pub(super) fn front_refusal_told(
-        &mut self,
-        identity: &QueueIdentity,
-    ) -> Option<Result<(), String>> {
-        let mut next = self.snapshot.clone();
-        let entry = (next.refused_fronts.iter_mut()).find(|r| r.input.identity == *identity)?;
-        if entry.notice.enqueued {
-            return Some(Ok(()));
-        }
-        entry.notice.enqueued = true;
-        Some(self.commit(next))
-    }
 }
 
 impl SnapshotV2 {
@@ -561,34 +564,39 @@ impl SnapshotV2 {
     }
 
     fn hold_for_member(&self, member: &RefusedMember) -> Option<&ReadinessHold> {
-        self.readiness_holds
+        self.items
             .iter()
+            .filter_map(|item| item.entry.readiness.as_deref())
             .find(|hold| hold.identity == member.identity && hold.fingerprint == member.fingerprint)
-    }
-
-    /// Whether the staged pre-key hold policy governs the channel whose inputs this snapshot keeps.
-    pub(super) fn uncapped(&self) -> bool {
-        let attempts =
-            (self.head_injection.iter()).chain(self.retained_inputs.iter().map(|r| &r.input));
-        let mut kept = (self.items.iter()).chain(attempts.map(|input| &input.original));
-        kept.next().is_some_and(uncapped)
     }
 
     /// Drops the hold timing the original `member` names; an identity re-read keeps its own.
     pub(super) fn end_episode(&mut self, member: &RefusedMember) -> bool {
-        // A cold retry carries execution authority until the queued original leaves this hold.
-        if self
-            .hold_for_member(member)
-            .is_some_and(|hold| hold.cold_pane.is_some())
-        {
-            return false;
+        let slot = self
+            .items
+            .iter_mut()
+            .map(|item| &mut item.entry.readiness)
+            .find(|slot| {
+                slot.as_ref().is_some_and(|hold| {
+                    hold.identity == member.identity && hold.fingerprint == member.fingerprint
+                })
+            });
+        if let Some(slot) = slot {
+            if slot.as_ref().is_some_and(|hold| hold.cold_pane.is_some()) {
+                return false;
+            }
+            if slot
+                .take_if(|hold| hold.identity_held_at_ms.is_none())
+                .is_some()
+            {
+                self.end_notice_episode(member);
+                return true;
+            }
         }
-        let before = self.readiness_holds.len();
-        self.readiness_holds.retain(|hold| {
-            hold.identity_held_at_ms.is_some()
-                || hold.identity != member.identity
-                || hold.fingerprint != member.fingerprint
-        });
+        self.end_notice_episode(member)
+    }
+
+    pub(super) fn end_notice_episode(&mut self, member: &RefusedMember) -> bool {
         // Its notice keeps its message, but a later episode times its stages from its own start;
         // a request still open keeps the pin until it settles.
         let mut unpinned = false;
@@ -602,7 +610,7 @@ impl SnapshotV2 {
                 None => notice.started_at_ms = None,
             }
         }
-        self.readiness_holds.len() != before || unpinned
+        unpinned
     }
 
     /// A retry keeps the first deadline and the first unit it covers.
@@ -611,60 +619,34 @@ impl SnapshotV2 {
         members: impl Iterator<Item = &'a PendingQueueItem>,
         cause: &str,
         now: u64,
-    ) -> ReadinessHold {
-        let mut members = members.peekable();
-        let window = match members.peek().is_some_and(|front| uncapped(front)) {
+    ) -> Result<&mut ReadinessHold, String> {
+        let mut members = members.map(refused::refused_member);
+        let original = members.next().ok_or("empty readiness unit")?;
+        let item = self
+            .items
+            .first_mut()
+            .filter(|item| refused::refused_member(item) == original)
+            .ok_or("readiness hold lost its front")?;
+        let window = match uncapped(item) {
             true => HOLD_DEADLINE_MS,
             false => READINESS_HOLD_MS,
         };
-        let mut members = members.map(refused::refused_member);
-        let original = members.next().expect("held unit has a front");
-        if let Some(hold) = self.hold_for_member(&original) {
-            return hold.clone();
-        }
-        let hold = ReadinessHold {
-            identity: original.identity.clone(),
-            fingerprint: original.fingerprint.clone(),
-            members: Some(std::iter::once(original).chain(members).collect()),
-            cause: cause.into(),
-            started_at_ms: now,
-            due_at_ms: now.saturating_add(window),
-            identity_held_at_ms: None,
-            cold_pane: None,
-        };
-        self.readiness_holds.push(hold.clone());
-        hold
-    }
-
-    /// Drops holds whose original the owner no longer queues, attempts or retains. An uncapped
-    /// hold lives only while that exact original, body included, is queued or attempted.
-    pub(super) fn prune_readiness_holds(&mut self) {
-        if self.readiness_holds.is_empty() {
-            return;
-        }
-        if self.uncapped() {
-            let head = self.head_injection.iter();
-            let live: Vec<RefusedMember> = (self.items.iter())
-                .chain(head.flat_map(InputAttempt::members))
-                .map(refused::refused_member)
-                .collect();
-            let lives = |hold: &ReadinessHold| {
-                let same = |m: &RefusedMember| {
-                    m.identity == hold.identity && m.fingerprint == hold.fingerprint
-                };
-                live.iter().any(same)
-            };
-            self.readiness_holds.retain(lives);
-            return;
-        }
-        let attempts =
-            (self.head_injection.iter()).chain(self.retained_inputs.iter().map(|r| &r.input));
-        let live: Vec<QueueIdentity> = (self.items.iter())
-            .chain(attempts.flat_map(InputAttempt::members))
-            .map(sources::identity)
-            .collect();
-        self.readiness_holds
-            .retain(|hold| live.contains(&hold.identity));
+        Ok(item
+            .entry
+            .readiness
+            .get_or_insert_with(|| {
+                Box::new(ReadinessHold {
+                    identity: original.identity.clone(),
+                    fingerprint: original.fingerprint.clone(),
+                    members: Some(std::iter::once(original).chain(members).collect()),
+                    cause: cause.into(),
+                    started_at_ms: now,
+                    due_at_ms: now.saturating_add(window),
+                    identity_held_at_ms: None,
+                    cold_pane: None,
+                })
+            })
+            .as_mut())
     }
 }
 

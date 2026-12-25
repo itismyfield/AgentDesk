@@ -34,31 +34,33 @@ pub(super) fn turn_nonce_guard_matches(
     }
 }
 
-pub enum ReleaseCommit {
-    Verify(Box<dyn FnOnce() -> Result<(), String> + Send>),
-    HoldBound {
-        notice_id: uuid::Uuid,
-        apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
-    },
+pub(super) enum ReleaseCommit {
+    #[cfg(unix)]
+    Native(
+        Box<(
+            native_settlement::EffectClaim,
+            native_settlement::OriginalGroup,
+        )>,
+    ),
+}
+
+impl ChannelMailboxState {
+    pub(super) fn permit_ordinary_release(&self) -> Result<(), String> {
+        #[cfg(unix)]
+        if self
+            .active_user_message_id
+            .zip(self.active_turn_nonce.as_deref())
+            .is_some_and(|(message, nonce)| {
+                self.queued_head.holds_native_primary(message, nonce, None)
+            })
+        {
+            return Err("native lease requires its committed release effect".into());
+        }
+        Ok(())
+    }
 }
 
 impl ChannelMailboxHandle {
-    /// One policy close on this actor incarnation only; a lost send and a lost reply stay
-    /// apart, and neither is retried on another actor.
-    pub async fn commit_policy_close(
-        &self,
-        request: policy_close::PolicyCloseRequest,
-    ) -> Result<policy_close::PolicyMailboxOutcome, policy_close::PolicyStage> {
-        let (reply, answer) = oneshot::channel();
-        let request = Box::new(request);
-        (self.sender)
-            .send(ChannelMailboxMsg::PolicyClose { request, reply })
-            .map_err(|_| policy_close::PolicyStage::MailboxSend)?;
-        answer
-            .await
-            .map_err(|_| policy_close::PolicyStage::MailboxReply)
-    }
-
     /// Recovery re-mint: the actor refuses an episode that did not start after
     /// its last exact release in the same step as the claim, so no release can
     /// land between check and mint.
@@ -107,37 +109,36 @@ impl ChannelMailboxHandle {
         .unwrap_or_default()
     }
 
-    /// Operator recovery preserves queue payloads, ordering and pending claims.
-    pub async fn release_turn_lease_if_matches(
-        &self,
-        expected_actor: Arc<CancelToken>,
-        expected_user_message_id: MessageId,
-        expected_turn_nonce: String,
-        active_started_before: Instant,
-        persistence: QueuePersistenceContext,
-        commit: Option<ReleaseCommit>,
-    ) -> FinishTurnResult {
+    async fn request_finish_if_matches(&self, request: FinishIfMatches) -> FinishTurnResult {
         self.request(|reply| ChannelMailboxMsg::FinishTurnIfMatches {
-            request: Box::new(FinishIfMatches {
-                expected_actor: Some(expected_actor),
-                expected_user_message_id,
-                active_started_before: Some(active_started_before),
-                turn_nonce_guard: TurnNonceGuard::exact(Some(expected_turn_nonce)),
-                preserve_queue: true,
-                commit,
-                persistence,
-            }),
+            request: Box::new(request),
             reply,
         })
         .await
-        .unwrap_or(FinishTurnResult {
-            removed_token: None,
-            has_pending: false,
-            mailbox_online: false,
-            queue_exit_events: Vec::new(),
-            persistence_error: None,
-        })
+        .unwrap_or_default()
     }
+
+    #[cfg(unix)]
+    pub async fn finish_native_primary(
+        &self,
+        claim: native_settlement::EffectClaim,
+        original: native_settlement::OriginalGroup,
+        actor: Arc<CancelToken>,
+        before: Instant,
+        persistence: QueuePersistenceContext,
+    ) -> Option<FinishTurnResult> {
+        let episode = claim.episode()?;
+        let request = FinishIfMatches {
+            expected_actor: Some(actor),
+            expected_user_message_id: MessageId::new(episode.user_message_id),
+            active_started_before: Some(before),
+            turn_nonce_guard: TurnNonceGuard::exact(Some(episode.turn_nonce.clone())),
+            commit: Some(ReleaseCommit::Native(Box::new((claim, original)))),
+            persistence,
+        };
+        Some(self.request_finish_if_matches(request).await)
+    }
+
     /// Episode-identity + monotonic-start guarded finish for durable repair.
     /// The actor compares both axes before taking the active token, so a stale
     /// row cannot release a same-message-id successor admitted before the sweep.
@@ -166,26 +167,15 @@ impl ChannelMailboxHandle {
         expected_actor: Option<Arc<CancelToken>>,
         persistence: QueuePersistenceContext,
     ) -> FinishTurnResult {
-        self.request(|reply| ChannelMailboxMsg::FinishTurnIfMatches {
-            request: Box::new(FinishIfMatches {
-                expected_actor,
-                expected_user_message_id,
-                active_started_before: Some(active_started_before),
-                turn_nonce_guard: TurnNonceGuard::exact(expected_turn_nonce),
-                preserve_queue: false,
-                commit: None,
-                persistence,
-            }),
-            reply,
+        self.request_finish_if_matches(FinishIfMatches {
+            expected_actor,
+            expected_user_message_id,
+            active_started_before: Some(active_started_before),
+            turn_nonce_guard: TurnNonceGuard::exact(expected_turn_nonce),
+            commit: None,
+            persistence,
         })
         .await
-        .unwrap_or(FinishTurnResult {
-            removed_token: None,
-            has_pending: false,
-            mailbox_online: false,
-            queue_exit_events: Vec::new(),
-            persistence_error: None,
-        })
     }
 
     /// #3016 — identity-guarded finish. Finalizes the active turn ONLY when
@@ -198,26 +188,15 @@ impl ChannelMailboxHandle {
         expected_user_message_id: MessageId,
         persistence: QueuePersistenceContext,
     ) -> FinishTurnResult {
-        self.request(|reply| ChannelMailboxMsg::FinishTurnIfMatches {
-            request: Box::new(FinishIfMatches {
-                expected_actor: None,
-                expected_user_message_id,
-                active_started_before: None,
-                turn_nonce_guard: TurnNonceGuard::Ignore,
-                preserve_queue: false,
-                commit: None,
-                persistence,
-            }),
-            reply,
+        self.request_finish_if_matches(FinishIfMatches {
+            expected_actor: None,
+            expected_user_message_id,
+            active_started_before: None,
+            turn_nonce_guard: TurnNonceGuard::Ignore,
+            commit: None,
+            persistence,
         })
         .await
-        .unwrap_or(FinishTurnResult {
-            removed_token: None,
-            has_pending: false,
-            mailbox_online: false,
-            queue_exit_events: Vec::new(),
-            persistence_error: None,
-        })
     }
 
     /// Identity + monotonic-start guarded finish (nonce-agnostic base predicate).
@@ -233,33 +212,20 @@ impl ChannelMailboxHandle {
         active_started_before: Instant,
         persistence: QueuePersistenceContext,
     ) -> FinishTurnResult {
-        self.request(|reply| ChannelMailboxMsg::FinishTurnIfMatches {
-            request: Box::new(FinishIfMatches {
-                expected_actor: None,
-                expected_user_message_id,
-                active_started_before: Some(active_started_before),
-                turn_nonce_guard: TurnNonceGuard::Ignore,
-                preserve_queue: false,
-                commit: None,
-                persistence,
-            }),
-            reply,
+        self.request_finish_if_matches(FinishIfMatches {
+            expected_actor: None,
+            expected_user_message_id,
+            active_started_before: Some(active_started_before),
+            turn_nonce_guard: TurnNonceGuard::Ignore,
+            commit: None,
+            persistence,
         })
         .await
-        .unwrap_or(FinishTurnResult {
-            removed_token: None,
-            has_pending: false,
-            mailbox_online: false,
-            queue_exit_events: Vec::new(),
-            persistence_error: None,
-        })
     }
 }
 
-/// One finish keyed to the expected episode (`FinishTurnIfMatches`).
 pub(super) struct FinishIfMatches {
     pub(super) expected_actor: Option<Arc<CancelToken>>,
-    pub(super) preserve_queue: bool,
     pub(super) commit: Option<ReleaseCommit>,
     pub(super) expected_user_message_id: MessageId,
     pub(super) active_started_before: Option<Instant>,
@@ -267,18 +233,14 @@ pub(super) struct FinishIfMatches {
     pub(super) persistence: QueuePersistenceContext,
 }
 
-/// Finalizes the active turn only while it is the expected one; `before_release` runs only on
-/// that match, before the token leaves, in this same actor step.
 pub(super) fn finish_turn_if_matches(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
     request: FinishIfMatches,
-    before_release: Option<Box<dyn super::witnessed_release::ReleaseWithdrawal>>,
-    reply: impl FnOnce(FinishTurnResult, Vec<ChannelId>),
+    reply: oneshot::Sender<FinishTurnResult>,
 ) {
     let FinishIfMatches {
         expected_actor,
-        preserve_queue,
         commit,
         expected_user_message_id,
         active_started_before,
@@ -295,55 +257,47 @@ pub(super) fn finish_turn_if_matches(
         &turn_nonce_guard,
     );
     if !matches || (commit.is_some() && state.cancel_token.is_none()) {
-        let has_pending =
-            (state.intervention_queue.iter()).any(|item| item.mode == InterventionMode::Soft);
-        let unchanged = FinishTurnResult {
-            removed_token: None,
-            has_pending,
-            mailbox_online: true,
-            queue_exit_events: Vec::new(),
-            persistence_error: None,
-        };
-        reply(unchanged, Vec::new());
+        let _ = reply.send(state.finish_status());
         return;
     }
     // Commit only after the actor owns the exact match. No other message can run before token removal.
-    let admit = |notice| {
-        super::policy_close::admit_control_with_notice(state, channel_id, preserve_queue, notice)
-    };
+    #[cfg(unix)]
+    let preserve_v1 = matches!(&commit, Some(ReleaseCommit::Native(_)));
+    #[cfg(not(unix))]
+    let preserve_v1 = false;
     let allowed = match commit {
-        Some(ReleaseCommit::Verify(prove)) => {
-            if state.control_custody.is_some() {
-                prove().and_then(|()| admit(None))
+        #[cfg(unix)]
+        Some(ReleaseCommit::Native(release)) => {
+            let (claim, (key, originals)) = *release;
+            if let Some(episode) = claim.episode().filter(|episode| {
+                claim.step() == native_settlement::EffectStep::ReleaseLease
+                    && claim.channel() == channel_id.get()
+                    && episode.user_message_id == expected_user_message_id.get()
+                    && turn_nonce_guard.named_nonce() == Some(episode.turn_nonce.as_str())
+            }) {
+                state.queued_head.settle_native_release(
+                    expected_user_message_id,
+                    &episode.turn_nonce,
+                    (&claim.attempt().namespace, &claim.attempt().key),
+                    &key,
+                    &originals,
+                )
             } else {
-                Err("native control custody missing".into())
+                Err("native lease release claim changed".into())
             }
         }
-        Some(ReleaseCommit::HoldBound { notice_id, apply }) => {
-            admit(Some(notice_id)).and_then(|()| apply())
-        }
-        None => admit(None),
+        None => state.permit_ordinary_release(),
     };
     if let Err(error) = allowed {
-        reply(
-            FinishTurnResult {
-                removed_token: None,
-                has_pending: state
-                    .intervention_queue
-                    .iter()
-                    .any(|i| i.mode == InterventionMode::Soft),
-                mailbox_online: true,
-                queue_exit_events: vec![],
-                persistence_error: Some(error),
-            },
-            vec![],
-        );
+        let _ = reply.send(FinishTurnResult {
+            persistence_error: Some(error),
+            ..state.finish_status()
+        });
         return;
     }
-    let withdrawn = before_release.map_or_else(Vec::new, |step| step.withdraw());
     state.last_persistence = Some(persistence.clone());
     let finished_user_message_id = state.active_user_message_id;
-    let finished = finalize_turn_state(state, channel_id, Some(&persistence), preserve_queue);
+    let finished = finalize_turn_state(state, channel_id, Some(&persistence), preserve_v1);
     if finished.removed_token.is_some()
         && let Some(nonce) = turn_nonce_guard.named_nonce()
     {
@@ -351,8 +305,8 @@ pub(super) fn finish_turn_if_matches(
             .remint_fence
             .note_exact_release(expected_user_message_id, nonce);
     }
-    reply(finished, withdrawn);
-    if !preserve_queue && let Some(user_message_id) = finished_user_message_id {
+    let _ = reply.send(finished);
+    if let Some(user_message_id) = finished_user_message_id {
         consume_pending_dispatch_marker_if_matches(
             state,
             channel_id,
@@ -466,7 +420,7 @@ pub(super) fn finish_turn_if_token(
         let _ = reply.send(TokenFinish::TokenMismatch { has_pending });
         return;
     }
-    if let Err(error) = super::policy_close::admit_control(state, channel_id, false) {
+    if let Err(error) = state.permit_ordinary_release() {
         tracing::warn!(%channel_id, %error, "native control retained its turn");
         let _ = reply.send(TokenFinish::Unavailable);
         return;
@@ -495,18 +449,13 @@ impl ChannelMailboxState {
             active_turn_kind: self.active_turn_kind,
             intervention_queue: self.intervention_queue.clone(),
             v2_queue: self.v2_queue(),
+            #[cfg(unix)]
+            v2_front: self.v2_front(),
             pending_user_dispatch: self.pending_user_dispatch,
             pending_user_dispatch_source_ids: self.pending_user_dispatch_source_ids.clone(),
             active_absorbed_source_ids: self.active_absorbed_source_ids.clone(),
-            clear_takes_injection_reservation: super::injected_inputs::clear_discards_reservation(
-                self,
-                &super::clear_channel::running_turn_ids(
-                    self.active_user_message_id,
-                    &self.active_absorbed_source_ids,
-                ),
-            ),
             claim_observation: self.claim_log.observation(),
-            pending_user_dispatch_since: self.pending_user_dispatch_since,
+            pending_user_dispatch_orphaned_at: self.pending_user_dispatch_orphaned_at,
             pending_user_dispatch_lease_held_by_caller: self
                 .pending_user_dispatch_lease
                 .as_ref()
@@ -578,37 +527,55 @@ mod tests {
     async fn stale_cancel_cannot_target_same_nonce_successor() {
         for (case, reasoned) in [(6, false), (7, true)] {
             let f = cancel_owner_successor(case, Some("same-episode")).await;
-            let stale = if reasoned {
-                f.handle
-                    .cancel_active_turn_if_current_with_reason(
-                        f.old.clone(),
-                        "5056 test".to_owned(),
-                    )
-                    .await
-            } else {
-                f.handle.cancel_active_turn_if_current(f.old.clone()).await
+            let cancel = async |token| {
+                if reasoned {
+                    f.handle
+                        .cancel_active_turn_if_current_with_reason(token, "5056 test".to_owned())
+                        .await
+                } else {
+                    f.handle.cancel_current_without_reason_for_test(token).await
+                }
             };
+            let stale = cancel(f.old.clone()).await;
             assert!(stale.token.is_none());
             assert!(!f.current.cancelled.load(Relaxed));
-            let current = if reasoned {
-                f.handle
-                    .cancel_active_turn_if_current_with_reason(
-                        f.current.clone(),
-                        "5056 test".to_owned(),
-                    )
-                    .await
-            } else {
-                f.handle
-                    .cancel_active_turn_if_current(f.current.clone())
-                    .await
-            };
+            let current = cancel(f.current.clone()).await;
             assert!(Arc::ptr_eq(&current.token.unwrap(), &f.current));
             assert!(f.current.cancelled.load(Relaxed));
+            assert_eq!(
+                f.current.cancel_source().as_deref(),
+                reasoned.then_some("5056 test")
+            );
         }
     }
 
     fn persistence(label: &str) -> QueuePersistenceContext {
         QueuePersistenceContext::new(&ProviderKind::Claude, label, None)
+    }
+
+    #[tokio::test]
+    async fn conditional_finishes_report_a_closed_mailbox() {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        drop(receiver);
+        let handle = ChannelMailboxHandle {
+            sender,
+            recovery_done: Arc::new(RecoveryDoneSignal::new()),
+        };
+        let id = MessageId::new(51);
+        for result in [
+            handle
+                .finish_turn_if_matches(id, persistence("plain"))
+                .await,
+            handle
+                .finish_turn_if_matches_started_before(id, Instant::now(), persistence("cutoff"))
+                .await,
+        ] {
+            assert!(result.removed_token.is_none());
+            assert!(!result.has_pending);
+            assert!(!result.mailbox_online);
+            assert!(result.queue_exit_events.is_empty());
+            assert!(result.persistence_error.is_none());
+        }
     }
 
     fn pending_intervention(message_id: u64) -> Intervention {
@@ -702,46 +669,37 @@ mod tests {
     }
 }
 
-pub(super) fn finish_cancelled(
+pub(super) fn finish_turn(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
+    persistence: Option<QueuePersistenceContext>,
     reply: oneshot::Sender<FinishTurnResult>,
 ) {
-    let should_finish = state
-        .cancel_token
-        .as_ref()
-        .is_some_and(|token| token.cancelled.load(std::sync::atomic::Ordering::Relaxed));
-    if should_finish
-        && let Err(error) = super::policy_close::admit_control(state, channel_id, false)
-    {
+    if persistence.is_none() && !state.active_cancelled() {
+        let _ = reply.send(state.finish_status());
+        return;
+    }
+    if let Err(error) = state.permit_ordinary_release() {
         let _ = reply.send(FinishTurnResult {
-            removed_token: None,
-            has_pending: false,
             mailbox_online: true,
-            queue_exit_events: vec![],
             persistence_error: Some(error),
+            ..Default::default()
         });
         return;
     }
-    if should_finish {
-        let persistence = state.last_persistence.clone();
-        let _ = reply.send(finalize_turn_state(
-            state,
-            channel_id,
-            persistence.as_ref(),
-            false,
-        ));
-        mark_turn_finished_signal_done(channel_id);
-    } else {
-        let _ = reply.send(FinishTurnResult {
-            removed_token: None,
-            has_pending: state
-                .intervention_queue
-                .iter()
-                .any(|item| item.mode == InterventionMode::Soft),
-            mailbox_online: true,
-            queue_exit_events: Vec::new(),
-            persistence_error: None,
-        });
+    let marker = persistence.as_ref().and(state.active_user_message_id);
+    if let Some(context) = persistence {
+        state.last_persistence = Some(context);
     }
+    let persistence = state.last_persistence.clone();
+    let _ = reply.send(finalize_turn_state(
+        state,
+        channel_id,
+        persistence.as_ref(),
+        false,
+    ));
+    if let Some(message) = marker {
+        consume_pending_dispatch_marker_if_matches(state, channel_id, message, "finish_turn");
+    }
+    mark_turn_finished_signal_done(channel_id);
 }

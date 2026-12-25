@@ -37,17 +37,6 @@ async fn begin(pool: &PgPool) -> Result<Transaction<'_, Postgres>, sqlx::Error> 
         .await
 }
 
-async fn lock_owner(
-    tx: &mut Transaction<'_, Postgres>,
-    id: &OwnerIdentity,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(id.advisory_key())
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
-}
-
 // Bind Rust's normalized identity; SQL btrim/lower do not have identical Unicode semantics.
 fn push_fence(sql: &mut QueryBuilder<Postgres>, row: &WorkerSnapshot, stamp: &Stamp) {
     sql.push(" AND io.provider = ")
@@ -85,13 +74,60 @@ fn push_fence(sql: &mut QueryBuilder<Postgres>, row: &WorkerSnapshot, stamp: &St
 const HOME_CLAIM_FENCE: &str = "io.home_epoch IS NULL";
 const REPLAY_CLAIM_FENCE: &str = "NOT replay_sources_blocked(io.provider, io.channel_id, COALESCE(io.replay_source_message_ids, ARRAY[io.user_msg_id]))";
 
+const STAMPED_CLAIM_ROUTE: &str = "(io.admission_kind='forwarded' OR (io.admission_kind='local' AND io.routing_receipt_id IS NOT NULL AND io.routing_state='admitted')) AND io.target_instance_id=io.owner_instance_id";
+
+pub(crate) async fn has_pending_worker_candidate(
+    pool: &PgPool,
+    target: &str,
+    provider: &str,
+) -> Result<bool, sqlx::Error> {
+    let provider_identity = OwnerIdentity::new(provider, "");
+    let mut sql = QueryBuilder::new(
+        "SELECT EXISTS (SELECT 1 FROM intake_outbox io WHERE io.target_instance_id=",
+    );
+    sql.push_bind(target)
+        .push(" AND io.provider=")
+        .push_bind(provider)
+        .push(" AND io.status='pending' AND ")
+        .push(HOME_CLAIM_FENCE)
+        .push(" AND ")
+        .push(REPLAY_CLAIM_FENCE)
+        .push(" AND ((io.owner_instance_id IS NULL AND io.owner_generation IS NULL) OR (io.owner_generation >= 0 AND btrim(io.owner_instance_id) <> '' AND ")
+        .push(STAMPED_CLAIM_ROUTE)
+        .push(" AND EXISTS (SELECT 1 FROM intake_session_owners o WHERE o.provider=")
+        .push_bind(provider_identity.provider())
+        .push(" AND o.raw_channel_id = io.channel_id AND o.status='active'
+                  AND o.owner_instance_id=io.owner_instance_id AND o.generation=io.owner_generation))))");
+    sql.build_query_scalar().fetch_one(pool).await
+}
+
 /// Claim the oldest eligible row without waiting on row or owner locks.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn claim_pending_for_target_except(
     pool: &PgPool,
     target_instance_id: &str,
     provider: &str,
     claim_owner: &str,
     held_channels: &[String],
+) -> Result<Option<IntakeOutboxRow>, sqlx::Error> {
+    claim_pending_for_worker(
+        pool,
+        target_instance_id,
+        provider,
+        claim_owner,
+        held_channels,
+        false,
+    )
+    .await
+}
+
+pub(crate) async fn claim_pending_for_worker(
+    pool: &PgPool,
+    target_instance_id: &str,
+    provider: &str,
+    claim_owner: &str,
+    held_channels: &[String],
+    o_home_only: bool,
 ) -> Result<Option<IntakeOutboxRow>, sqlx::Error> {
     let mut rejected = Vec::<i64>::new();
     loop {
@@ -103,6 +139,9 @@ pub async fn claim_pending_for_target_except(
                 .push(" AND io.provider=")
                 .push_bind(provider)
                 .push(" AND io.status='pending'");
+            if o_home_only {
+                sql.push(" AND io.owner_instance_id=io.target_instance_id AND io.routing_plan #>> '{home_proof,o_home}' = io.target_instance_id");
+            }
             if !held_channels.is_empty() {
                 sql.push(" AND NOT (io.channel_id = ANY(")
                     .push_bind(held_channels)
@@ -169,9 +208,7 @@ async fn confirm_selected(
             .push(REPLAY_CLAIM_FENCE);
         push_fence(&mut sql, row, &stamp);
         if matches!(stamp, Stamp::Owned(_)) {
-            sql.push(
-                " AND (io.admission_kind='forwarded' OR (io.admission_kind='local' AND io.routing_receipt_id IS NOT NULL AND io.routing_state='admitted')) AND io.target_instance_id=io.owner_instance_id",
-            );
+            sql.push(" AND ").push(STAMPED_CLAIM_ROUTE);
         }
         sql.push(" RETURNING io.*");
         let claimed = sql.build_query_as().fetch_optional(&mut **tx).await?;
@@ -250,7 +287,7 @@ async fn update_status(
     let stamp = row.stamp();
     match &stamp {
         Stamp::Invalid => return Ok(false),
-        Stamp::Owned(identity) => lock_owner(tx, identity).await?,
+        Stamp::Owned(identity) => crate::db::channel_custody_lock::lock(tx, identity).await?,
         Stamp::Legacy => {}
     }
     // This statement gets its snapshot after the owner lock and keeps that lock through commit.
@@ -361,29 +398,14 @@ pub async fn mark_failed_post_accept(
     .await
 }
 
-/// Existing maintenance API; no production sweep is started here. Errors may follow partial commits.
-#[cfg(any(test, feature = "test-support"))]
 pub async fn sweep_stale_pre_accept_claims(
-    pool: &PgPool,
-    stale_after_secs: i64,
-) -> Result<u64, sqlx::Error> {
-    let result = sqlx::query("UPDATE intake_outbox io SET status='pending', claim_owner=NULL, claimed_at=NULL
-        WHERE io.status='claimed' AND io.owner_instance_id IS NULL AND io.owner_generation IS NULL
-          AND io.claimed_at < NOW() - ($1::BIGINT * INTERVAL '1 second')
-          AND NOT replay_sources_blocked(io.provider, io.channel_id, COALESCE(io.replay_source_message_ids, ARRAY[io.user_msg_id]))")
-        .bind(stale_after_secs.max(1)).execute(pool).await?;
-    Ok(result.rows_affected() + sweep_stamped_claims(pool, stale_after_secs).await?)
-}
-
-/// Stamped-only maintenance. Each row commits independently; an error can leave earlier rows rearmed.
-pub async fn sweep_stamped_claims(
     pool: &PgPool,
     stale_after_secs: i64,
 ) -> Result<u64, sqlx::Error> {
     let age = stale_after_secs.max(1);
     let candidates: Vec<WorkerSnapshot> = sqlx::query_as(
         "SELECT * FROM intake_outbox
-        WHERE status='claimed' AND (owner_instance_id IS NOT NULL OR owner_generation IS NOT NULL)
+        WHERE status='claimed'
           AND claimed_at < NOW() - ($1::BIGINT * INTERVAL '1 second') ORDER BY id",
     )
     .bind(age)

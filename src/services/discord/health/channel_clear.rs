@@ -8,6 +8,7 @@ pub(crate) struct ChannelClearOutcome {
     pub(crate) refused: bool,
     pub(crate) turn_stopped: bool,
     pub(crate) discarded_count: Option<usize>,
+    pub(crate) failed: Vec<String>,
     pub(crate) reason: Option<String>,
     pub(crate) provider: String,
     pub(crate) notice: String,
@@ -20,6 +21,40 @@ pub(crate) enum ChannelClearError {
 }
 
 impl HealthRegistry {
+    pub(crate) async fn invalidate_selector(
+        &self,
+        row: &crate::db::dispatched_sessions::SelectorClear,
+    ) -> Result<(), String> {
+        let provider = ProviderKind::from_str(&row.provider).ok_or("unknown selector provider")?;
+        let id = row
+            .channel
+            .as_deref()
+            .and_then(|id| id.parse::<u64>().ok())
+            .filter(|id| *id != 0)
+            .ok_or("invalid selector channel")?;
+        let channel = ChannelId::new(id);
+        let mut candidates =
+            super::runtime_resolve::collect_provider_runtimes(self, provider.as_str()).await;
+        if let Some(token) = row.token.as_deref().filter(|token| !token.is_empty()) {
+            candidates.retain(|(_, shared)| shared.token_hash == token);
+        }
+        let (shared, _) =
+            super::runtime_resolve::select_direct_channel_shared(&candidates, channel, &provider)
+                .await?;
+        let mut core = shared.core.lock().await;
+        let session = core.sessions.get_mut(&channel);
+        let current = session
+            .as_ref()
+            .and_then(|session| session.session_id.as_ref());
+        if current.is_some() && current != row.shared.as_ref() && current != row.raw.as_ref() {
+            return Ok(());
+        }
+        if let Some(session) = session {
+            session.clear_provider_session();
+        }
+        Ok(())
+    }
+
     pub(crate) async fn clear_channel(
         &self,
         channel_id: ChannelId,
@@ -36,36 +71,76 @@ impl HealthRegistry {
         let (http, shared) = resolve_direct_channel_runtime(self, channel_id, &provider)
             .await
             .map_err(ChannelClearError::Runtime)?;
+        Ok(Self::clear_resolved_target(&http, &shared, channel_id, actor, reason).await)
+    }
+
+    pub(super) async fn clear_resolved_target(
+        http: &std::sync::Arc<poise::serenity_prelude::Http>,
+        shared: &std::sync::Arc<super::SharedData>,
+        channel_id: ChannelId,
+        actor: &str,
+        reason: String,
+    ) -> ChannelClearOutcome {
+        let provider = &shared.provider;
         let result = ClearCommand::Http { reason }
-            .run(&http, &shared, &provider, channel_id, actor)
+            .run(http, shared, provider, channel_id, actor)
             .await;
-        let (cleared, refused, turn_stopped, discarded_count, notice, reason) = match result {
+        let (cleared, refused, turn_stopped, discarded_count, failed, notice, reason) = match result
+        {
             Ok(report) => {
                 let cleared = report.confirmed();
                 let reason = report
                     .warning()
                     .or_else(|| (!cleared).then(|| report.reply()));
                 let (stopped, count) = (report.stopped_turn(), report.discarded_count());
-                (cleared, false, stopped, count, report.reply(), reason)
+                let failed = report.failed_writes();
+                (
+                    cleared,
+                    false,
+                    stopped,
+                    count,
+                    failed,
+                    report.reply(),
+                    reason,
+                )
             }
             Err(error) => {
                 let error = error.to_string();
-                (false, true, false, None, error.clone(), Some(error))
+                (
+                    false,
+                    true,
+                    false,
+                    None,
+                    Vec::new(),
+                    error.clone(),
+                    Some(error),
+                )
             }
         };
-        let posted = channel_id.say(&http, &notice).await;
+        if !cleared {
+            tracing::warn!(
+                channel_id = channel_id.get(),
+                refused,
+                ?failed,
+                reason = reason.as_deref().unwrap_or_default(),
+                "channel clear not confirmed"
+            );
+        }
+        let posted =
+            crate::services::discord::http::send_channel_message(http, channel_id, &notice).await;
         if let Err(error) = &posted {
             tracing::warn!(channel_id = channel_id.get(), %error, "clear notice not posted");
         }
-        Ok(ChannelClearOutcome {
+        ChannelClearOutcome {
             cleared,
             refused,
             turn_stopped,
             discarded_count,
+            failed,
             reason,
             provider: provider.as_str().to_string(),
             notice,
             notice_message_id: posted.ok().map(|message| message.id.get().to_string()),
-        })
+        }
     }
 }

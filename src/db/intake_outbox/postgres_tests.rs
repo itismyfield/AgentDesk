@@ -144,51 +144,6 @@ async fn preserve_on_cancel_round_trips_true_false_and_legacy_null() {
     pg_db.drop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn family_max_attempt_returns_zero_when_no_rows() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    let max = family_max_attempt(&pool, "ch-empty", "msg-empty")
-        .await
-        .expect("read max");
-    assert_eq!(max, 0);
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn family_max_attempt_tracks_highest_attempt_in_family() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    // Drive first attempt to terminal so we can stack a second.
-    let id1 = insert_pending(&pool, &payload("ch-fam", "msg-fam"), 1, None)
-        .await
-        .expect("seed attempt 1");
-    sqlx::query("UPDATE intake_outbox SET status='failed_pre_accept' WHERE id=$1")
-        .bind(id1)
-        .execute(&pool)
-        .await
-        .expect("terminate attempt 1");
-
-    let id2 = insert_pending(&pool, &payload("ch-fam", "msg-fam"), 2, Some(id1))
-        .await
-        .expect("seed attempt 2");
-    assert!(id2 > id1);
-
-    let max = family_max_attempt(&pool, "ch-fam", "msg-fam")
-        .await
-        .expect("read max");
-    assert_eq!(max, 2);
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
 /// Parameter types of each claim candidate statement the server prepared on the connection.
 async fn prepared_claim_parameters(pool: &PgPool) -> Vec<Vec<String>> {
     let mut prepared: Vec<Vec<String>> = sqlx::query_scalar(
@@ -210,10 +165,10 @@ async fn a_claim_holding_no_channel_runs_the_original_two_parameter_statement() 
     let older = insert_pending(&pool, &payload("ch-held", "msg-A"), 1, None)
         .await
         .expect("seed row 1");
-    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
     let newer = insert_pending(&pool, &payload("ch-open", "msg-B"), 1, None)
         .await
         .expect("seed row 2");
+    owner_fence_pg_tests::order_rows(&pool, &[older, newer]).await;
     let (text, texts) = (["text", "text"], ["text", "text", "text[]"]);
 
     let held = ["ch-held".to_string()];
@@ -238,37 +193,28 @@ async fn claim_pending_for_target_picks_oldest_pending_and_promotes_to_claimed()
     let pool = pg_db.connect_and_migrate().await;
     seed_default_test_agent(&pool).await;
 
+    assert!(
+        claim_pending_for_target(&pool, "worker-1", "claude", "worker-1.local")
+            .await
+            .expect("empty claim")
+            .is_none()
+    );
+
     let id1 = insert_pending(&pool, &payload("ch-claim-1", "msg-A"), 1, None)
         .await
         .expect("seed row 1");
-    // Slight delay so the second row's created_at is strictly later.
-    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-    let _id2 = insert_pending(&pool, &payload("ch-claim-2", "msg-B"), 1, None)
+    let id2 = insert_pending(&pool, &payload("ch-claim-2", "msg-B"), 1, None)
         .await
         .expect("seed row 2");
+    owner_fence_pg_tests::order_rows(&pool, &[id2, id1]).await;
 
     let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "worker-1.local")
         .await
         .expect("claim")
         .expect("must claim something");
-    assert_eq!(claimed.id, id1);
+    assert_eq!(claimed.id, id2);
     assert_eq!(claimed.status, IntakeOutboxStatus::Claimed);
     assert_eq!(claimed.claim_owner.as_deref(), Some("worker-1.local"));
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn claim_pending_for_target_returns_none_when_queue_empty() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "worker-1.local")
-        .await
-        .expect("claim ok");
-    assert!(claimed.is_none());
 
     pool.close().await;
     pg_db.drop().await;
@@ -493,7 +439,7 @@ async fn issue_5057_pr1_skips_oldest_unsupported_family_for_capable_family() {
     .await
     .expect("fail capable family"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
 
-    let outcome = sweep_failed_pre_accept_once(&pool, "leader-1", 5, 60, None)
+    let outcome = sweep_failed_pre_accept_once(&pool, 5, 60, None)
         .await
         .expect("sweep capable family"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
     let FailedPreAcceptSweepOutcome::Retried {
@@ -593,9 +539,8 @@ async fn issue_5057_pr1_capability_loss_rotates_source_then_next_tick_progresses
     .expect("remove claude capability without committing"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
 
     let sweep_pool = pool.clone();
-    let sweep = tokio::spawn(async move {
-        sweep_failed_pre_accept_once(&sweep_pool, "leader-1", 5, 60, None).await
-    });
+    let sweep =
+        tokio::spawn(async move { sweep_failed_pre_accept_once(&sweep_pool, 5, 60, None).await });
     // The old FOR UPDATE NOWAIT probe could lock rotated_id, making the sweep's
     // FOR UPDATE ... SKIP LOCKED pick later_id. Observe the held worker row instead.
     let wait_for_worker_lock = async {
@@ -653,7 +598,7 @@ async fn issue_5057_pr1_capability_loss_rotates_source_then_next_tick_progresses
         "fairness rotation must advance updated_at"
     );
 
-    let next = sweep_failed_pre_accept_once(&pool, "leader-1", 5, 60, None)
+    let next = sweep_failed_pre_accept_once(&pool, 5, 60, None)
         .await
         .expect("run next sweep tick"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
     assert!(
@@ -679,7 +624,7 @@ async fn issue_5057_pr1_leader_maintenance_inputs_route_to_current_owner() {
     .execute(&pool)
     .await
     .expect("seed maintenance workers"); // agentdesk-audit: allow-unwrap — PG production-entry regression
-    let source = insert_pending(&pool, &payload("ch-entry", "msg-entry"), 1, None)
+    let observed = insert_pending(&pool, &payload("ch-observe", "msg-observe"), 1, None)
         .await
         .expect("production insert"); // agentdesk-audit: allow-unwrap — PG production-entry regression
     let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "legacy-worker")
@@ -704,8 +649,20 @@ async fn issue_5057_pr1_leader_maintenance_inputs_route_to_current_owner() {
         None
     );
     let observe: (String, String, i64) = sqlx::query_as("SELECT (SELECT status FROM worker_nodes WHERE instance_id='stale-worker'),status,(SELECT COUNT(*) FROM intake_outbox WHERE parent_outbox_id=$1) FROM intake_outbox WHERE id=$1")
-        .bind(source).fetch_one(&pool).await.expect("observe state"); // agentdesk-audit: allow-unwrap — enforce gate regression
+        .bind(observed).fetch_one(&pool).await.expect("observe state"); // agentdesk-audit: allow-unwrap — enforce gate regression
     assert_eq!(observe, ("offline".into(), "failed_pre_accept".into(), 0));
+    insert_pending(&pool, &payload("ch-entry", "msg-entry"), 1, None)
+        .await
+        .expect("production insert"); // agentdesk-audit: allow-unwrap — PG production-entry regression
+    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "legacy-worker")
+        .await
+        .expect("legacy claim") // agentdesk-audit: allow-unwrap — PG production-entry regression
+        .expect("claim row"); // agentdesk-audit: allow-unwrap — PG production-entry regression
+    assert!(
+        mark_failed_pre_accept(&pool, claimed.id, "legacy-worker", "retryable")
+            .await
+            .expect("fail pre-accept") // agentdesk-audit: allow-unwrap — PG production-entry regression
+    );
     let outcome =
         crate::services::cluster::node_registry::run_leader_intake_retry_maintenance_once(
             &pool,
@@ -752,7 +709,7 @@ async fn issue_5057_pr1_leader_maintenance_inputs_route_to_current_owner() {
         .expect("race source"); // agentdesk-audit: allow-unwrap — owner-transfer regression
     sqlx::query("UPDATE intake_outbox SET status='failed_pre_accept',admission_kind='forwarded',owner_instance_id='fresh-owner',owner_generation=NULL,completed_at=NOW() WHERE id=$1").bind(race_id).execute(&pool).await.expect("partial stamp"); // agentdesk-audit: allow-unwrap — malformed owner regression
     assert_eq!(
-        sweep_failed_pre_accept_once(&pool, "leader", 5, 5, Some(300))
+        sweep_failed_pre_accept_once(&pool, 5, 5, Some(300))
             .await
             .expect("partial sweep"), // agentdesk-audit: allow-unwrap — malformed owner regression
         FailedPreAcceptSweepOutcome::NoCapableTarget { source_id: race_id }
@@ -780,15 +737,8 @@ async fn issue_5057_pr1_leader_maintenance_inputs_route_to_current_owner() {
     )
     .await
     .expect("transfer"); // agentdesk-audit: allow-unwrap — owner-transfer regression
-    let race_pool = pool.clone();
-    let race = tokio::spawn(async move {
-        sweep_failed_pre_accept_once(&race_pool, "leader", 5, 5, Some(300)).await
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-    assert!(!race.is_finished());
-    transfer.commit().await.expect("commit transfer"); // agentdesk-audit: allow-unwrap — owner-transfer regression
     assert_eq!(
-        race.await.expect("join").expect("sweep"), // agentdesk-audit: allow-unwrap — owner-transfer regression
+        owner_fence_pg_tests::sweep_during_transfer(&pool, transfer).await,
         FailedPreAcceptSweepOutcome::NoCapableTarget { source_id: race_id }
     ); // agentdesk-audit: allow-unwrap — owner-transfer regression
     assert_eq!(
@@ -812,7 +762,7 @@ async fn issue_5057_pr1_leader_maintenance_inputs_route_to_current_owner() {
     sqlx::query("UPDATE intake_outbox SET status='failed_pre_accept',admission_kind='local',completed_at=NOW()-INTERVAL '301 seconds' WHERE id=$1")
         .bind(expired).execute(&pool).await.expect("expire source"); // agentdesk-audit: allow-unwrap — PG production-entry regression
     assert_eq!(
-        sweep_failed_pre_accept_once(&pool, "leader-1", 5, 5, Some(300))
+        sweep_failed_pre_accept_once(&pool, 5, 5, Some(300))
             .await
             .expect("bounded sweep"), // agentdesk-audit: allow-unwrap — PG production-entry regression
         FailedPreAcceptSweepOutcome::Empty
@@ -1038,51 +988,6 @@ async fn sweep_stale_pre_accept_claims_resets_only_stale_rows() {
         .await
         .expect("read fresh");
     assert_eq!(fresh_status, "claimed", "fresh claim must not reset");
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn list_accepted_unspawned_sla_returns_only_overdue_rows() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    // Stale: accepted long ago, never spawned.
-    insert_pending(&pool, &payload("ch-sla1", "msg-sla1"), 1, None)
-        .await
-        .expect("insert sla1");
-    let row1 = claim_pending_for_target(&pool, "worker-1", "claude", "owner-1")
-        .await
-        .expect("claim")
-        .expect("row1");
-    mark_accepted(&pool, row1.id, "owner-1")
-        .await
-        .expect("accept");
-    sqlx::query(
-        "UPDATE intake_outbox SET accepted_at = NOW() - INTERVAL '600 seconds' WHERE id = $1",
-    )
-    .bind(row1.id)
-    .execute(&pool)
-    .await
-    .expect("backdate accepted_at");
-
-    // Fresh accepted row — should NOT be flagged.
-    insert_pending(&pool, &payload("ch-sla2", "msg-sla2"), 1, None)
-        .await
-        .expect("insert sla2");
-    let row2 = claim_pending_for_target(&pool, "worker-1", "claude", "owner-1")
-        .await
-        .expect("claim")
-        .expect("row2");
-    mark_accepted(&pool, row2.id, "owner-1")
-        .await
-        .expect("accept");
-
-    let stale = list_accepted_unspawned_sla(&pool, 60).await.expect("list");
-    assert_eq!(stale.len(), 1);
-    assert_eq!(stale[0].0, row1.id);
 
     pool.close().await;
     pg_db.drop().await;
@@ -1397,73 +1302,6 @@ async fn force_fail_and_retry_as_new_refuses_pending_and_claimed_states() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn claim_pending_for_target_filters_by_row_provider() {
-    // Codex Phase 5 P0 #1: a single AgentDesk process can host
-    // claude AND codex bots; both call `run_intake_worker_loop`
-    // with the same `target_instance_id`. The provider filter
-    // ensures a claude bot's worker only claims rows forwarded by
-    // the claude bot and never picks up a codex row (which would
-    // run with the wrong Http/SharedData/token).
-    //
-    // #4349: the filter reads `intake_outbox.provider`, not
-    // `agents.provider`.
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-
-    // Seed two agents with different providers.
-    sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_id)
-         VALUES ('agent-claude', 'Claude bot', 'claude', 'unused-ch-claude'),
-                ('agent-codex', 'Codex bot', 'codex', 'unused-ch-codex')",
-    )
-    .execute(&pool)
-    .await
-    .expect("seed agents");
-
-    // Insert a row for each provider — both targeted at worker-1.
-    let mut claude_payload = payload("ch-claude", "msg-claude");
-    claude_payload.agent_id = "agent-claude".to_string();
-    claude_payload.provider = "claude".to_string();
-    insert_pending(&pool, &claude_payload, 1, None)
-        .await
-        .expect("insert claude row");
-
-    let mut codex_payload = payload("ch-codex", "msg-codex");
-    codex_payload.agent_id = "agent-codex".to_string();
-    codex_payload.provider = "codex".to_string();
-    insert_pending(&pool, &codex_payload, 1, None)
-        .await
-        .expect("insert codex row");
-
-    // Claude worker polls — must see ONLY the claude row.
-    let claude_claimed = claim_pending_for_target(&pool, "worker-1", "claude", "owner-claude")
-        .await
-        .expect("claude claim ok")
-        .expect("must claim something");
-    assert_eq!(claude_claimed.agent_id, "agent-claude");
-    assert_eq!(claude_claimed.channel_id, "ch-claude");
-
-    // Claude polls again — codex row must STILL be invisible.
-    let again = claim_pending_for_target(&pool, "worker-1", "claude", "owner-claude")
-        .await
-        .expect("second claude claim ok");
-    assert!(
-        again.is_none(),
-        "claude worker must not see codex's pending row"
-    );
-
-    // Codex worker polls — picks up the codex row.
-    let codex_claimed = claim_pending_for_target(&pool, "worker-1", "codex", "owner-codex")
-        .await
-        .expect("codex claim ok")
-        .expect("must claim something");
-    assert_eq!(codex_claimed.agent_id, "agent-codex");
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claim_scopes_on_row_provider_not_agent_provider_for_paired_agent() {
     // #4349 regression. A cc/cdx paired agent has ONE `agents.provider`
     // but TWO bots. `project-agentdesk` is stored with provider='codex'
@@ -1511,56 +1349,49 @@ async fn claim_scopes_on_row_provider_not_agent_provider_for_paired_agent() {
     assert_eq!(claimed.provider, "claude");
     assert_eq!(claimed.agent_id, "agent-paired");
 
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn force_fail_and_retry_as_new_preserves_row_provider() {
-    // #4349: a retry must stay on the bot that forwarded the original.
-    // Rebuilding the row from `agents.provider` would silently move the
-    // retry to the other bot on a paired agent.
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-
-    sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
-         VALUES ('agent-paired', 'Paired', 'codex', 'ch-cdx2', 'ch-cc2')",
-    )
-    .execute(&pool)
-    .await
-    .expect("seed paired agent"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-
-    let mut cc_row = payload("ch-cc2", "msg-retry");
-    cc_row.agent_id = "agent-paired".to_string();
-    cc_row.provider = "claude".to_string();
-    insert_pending(&pool, &cc_row, 1, None).await.expect("seed"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-
-    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "owner-1")
+    let mut cdx_row = payload("ch-cdx", "msg-cdx");
+    cdx_row.agent_id.clone_from(&cc_row.agent_id);
+    cdx_row.provider = "codex".to_string();
+    let cdx = insert_pending(&pool, &cdx_row, 1, None)
         .await
-        .expect("claim") // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-        .expect("row"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-    mark_accepted(&pool, claimed.id, "owner-1")
-        .await
-        .expect("accept"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-    mark_spawned(&pool, claimed.id, "owner-1")
-        .await
-        .expect("spawn"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-
-    let new_id = force_fail_and_retry_as_new(&pool, claimed.id, "operator: hung")
-        .await
-        .expect("force-fail"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-
-    let retry_provider: String =
-        sqlx::query_scalar("SELECT provider FROM intake_outbox WHERE id = $1")
-            .bind(new_id)
-            .fetch_one(&pool)
+        .expect("insert cdx row");
+    assert!(
+        claim_pending_for_target(&pool, "worker-1", "claude", "owner-claude")
             .await
-            .expect("read retry provider"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-    assert_eq!(
-        retry_provider, "claude",
-        "retry must stay on the forwarding bot, not fall back to agents.provider"
+            .expect("second claude claim")
+            .is_none(),
+        "the other provider's row is not eligible"
     );
+
+    mark_accepted(&pool, claimed.id, "owner-claude")
+        .await
+        .expect("accept");
+    mark_spawned(&pool, claimed.id, "owner-claude")
+        .await
+        .expect("spawn");
+    let retry = force_fail_and_retry_as_new(&pool, claimed.id, "operator: hung")
+        .await
+        .expect("retry paired input");
+    let codex_claimed = claim_pending_for_target(&pool, "worker-1", "codex", "owner-codex")
+        .await
+        .expect("codex claim")
+        .expect("codex worker claims its own row");
+    assert_eq!(
+        (codex_claimed.id, codex_claimed.provider.as_str()),
+        (cdx, "codex")
+    );
+    assert!(
+        claim_pending_for_target(&pool, "worker-1", "codex", "owner-codex")
+            .await
+            .expect("second codex claim")
+            .is_none(),
+        "a paired agent's retry must not be reassigned to the default provider"
+    );
+    let retried = claim_pending_for_target(&pool, "worker-1", "claude", "owner-claude")
+        .await
+        .expect("retry claim")
+        .expect("the forwarding provider still receives the retry");
+    assert_eq!((retried.id, retried.provider.as_str()), (retry, "claude"));
 
     pool.close().await;
     pg_db.drop().await;
@@ -1572,14 +1403,12 @@ async fn list_recent_rows_supports_channel_filter_and_orders_descending() {
     let pool = pg_db.connect_and_migrate().await;
     seed_default_test_agent(&pool).await;
 
-    let _id_a1 = insert_pending(&pool, &payload("ch-A", "msg-A1"), 1, None)
+    let id_a1 = insert_pending(&pool, &payload("ch-A", "msg-A1"), 1, None)
         .await
         .expect("seed A1");
-    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
     let id_b = insert_pending(&pool, &payload("ch-B", "msg-B1"), 1, None)
         .await
         .expect("seed B");
-    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
     sqlx::query("UPDATE intake_outbox SET status='done' WHERE channel_id='ch-A'")
         .execute(&pool)
         .await
@@ -1588,6 +1417,7 @@ async fn list_recent_rows_supports_channel_filter_and_orders_descending() {
         .await
         .expect("seed A2");
 
+    owner_fence_pg_tests::order_rows(&pool, &[id_a1, id_b, id_a2]).await;
     let all = list_recent_rows(&pool, None, 10).await.expect("list all");
     assert_eq!(all.len(), 3);
     assert_eq!(all[0].id, id_a2, "newest first");
@@ -1828,7 +1658,7 @@ async fn residual_home_rows_do_not_route_new_input_and_historical_stamps_stay_he
         .execute(&pool)
         .await?;
         assert_eq!(
-            sweep_failed_pre_accept_once(&pool, "leader-1", 5, 300, None).await?,
+            sweep_failed_pre_accept_once(&pool, 5, 300, None).await?,
             FailedPreAcceptSweepOutcome::Empty,
             "historical stamp never becomes an automatic retry"
         );
@@ -1863,4 +1693,166 @@ async fn residual_home_rows_do_not_route_new_input_and_historical_stamps_stay_he
     pool.close().await;
     fixture.drop().await;
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leader_maintenance_recovers_a_dead_claim_that_runs_once_pg() {
+    use crate::services::cluster::node_registry::run_leader_intake_retry_maintenance_once;
+    let pg_db = TestPostgresDb::create().await;
+    let pool = pg_db.connect_and_migrate().await;
+    seed_default_test_agent(&pool).await;
+    let unstamped = insert_pending(&pool, &payload("7651001", "7651101"), 1, None)
+        .await
+        .unwrap();
+    let stamped = owner_fence_pg_tests::seed(&pool, "7651002", "pending", true).await;
+    for (id, node) in [(unstamped, "worker-1"), (stamped, "fence-worker")] {
+        let dead = claim_pending_for_target(&pool, node, "claude", "dead-worker")
+            .await
+            .unwrap()
+            .expect("first claim");
+        assert_eq!(dead.id, id);
+        let maintain = || {
+            run_leader_intake_retry_maintenance_once(&pool, "leader-1", 60, 60, || Some((5, 300)))
+        };
+        maintain().await.unwrap();
+        assert_eq!(
+            owner_fence_pg_tests::snapshot(&pool, id).await["status"],
+            "claimed",
+            "a fresh claim keeps its worker"
+        );
+        sqlx::query(
+            "UPDATE intake_outbox SET claimed_at = NOW() - INTERVAL '61 seconds' WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        maintain().await.unwrap();
+        let successor = claim_pending_for_target(&pool, node, "claude", "next-worker")
+            .await
+            .unwrap()
+            .expect("the recovered input is claimable again");
+        assert_eq!(successor.id, id);
+        assert!(!mark_accepted(&pool, id, "dead-worker").await.unwrap());
+        assert!(
+            !return_claimed_to_pending(&pool, id, "dead-worker")
+                .await
+                .unwrap()
+        );
+        assert!(mark_accepted(&pool, id, "next-worker").await.unwrap());
+        assert!(mark_spawned(&pool, id, "next-worker").await.unwrap());
+        assert!(!mark_spawned(&pool, id, "dead-worker").await.unwrap());
+        assert!(mark_done(&pool, id, "next-worker").await.unwrap());
+    }
+    pool.close().await;
+    pg_db.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_exhausted_forward_asks_for_one_resend_and_never_retries_pg() {
+    use crate::services::cluster::node_registry::run_leader_intake_retry_maintenance_once;
+    let pg_db = TestPostgresDb::create().await;
+    let pool = pg_db.connect_and_migrate().await;
+    seed_default_test_agent(&pool).await;
+    let notices = |channel: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM message_outbox WHERE target = $1")
+                .bind(format!("channel:{channel}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let delivered = [crate::db::turns::discord_delivery_origin(
+        7_651_016, 7_651_016,
+    )];
+    crate::db::turns::record_turn_receipt(
+        &pool,
+        &crate::db::turns::TurnReceipt {
+            turn_id: "discord:7651016:7651999",
+            channel_id: "7651016",
+            agent_id: None,
+            provider: "claude",
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &delivered,
+            outcome: crate::db::turns::TerminalOutcome::Completed,
+            confirmed_at: chrono::Utc::now(),
+        },
+    )
+    .await
+    .unwrap();
+    let enforce = Some((5_u32, 300_u64));
+    let mut sent = Vec::new();
+    for (channel, attempt, age_secs, retry) in [
+        ("7651014", 1, 0, None),
+        ("7651011", 1, 0, enforce),
+        ("7651012", 5, 0, enforce),
+        ("7651013", 1, 301, enforce),
+        ("7651015", 1, 90_000, enforce),
+        ("7651016", 5, 0, enforce),
+    ] {
+        let id = insert_pending(&pool, &payload(channel, channel), attempt, None)
+            .await
+            .unwrap();
+        claim_pending_for_target(&pool, "worker-1", "claude", "refusing-worker")
+            .await
+            .unwrap()
+            .expect("claim");
+        assert!(
+            mark_failed_pre_accept(&pool, id, "refusing-worker", "runtime ownership")
+                .await
+                .unwrap()
+        );
+        sqlx::query(
+            "UPDATE intake_outbox SET completed_at = NOW() - ($2::BIGINT * INTERVAL '1 second')
+              WHERE id = $1",
+        )
+        .bind(id)
+        .bind(age_secs)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for _ in 0..3 {
+            run_leader_intake_retry_maintenance_once(&pool, "leader-1", 60, 60, || retry)
+                .await
+                .unwrap();
+        }
+        sent.push((channel, notices(channel).await));
+    }
+    assert_eq!(
+        sent,
+        [
+            ("7651014", 1),
+            ("7651011", 0),
+            ("7651012", 1),
+            ("7651013", 1),
+            ("7651015", 1),
+            ("7651016", 0),
+        ],
+        "one notice per exhausted input, none for one a merged turn delivered"
+    );
+    sqlx::query(
+        "INSERT INTO worker_nodes (instance_id,status,labels,capabilities,last_heartbeat_at)
+         VALUES ('late-worker','online','[\"unreal\"]',$1,NOW())",
+    )
+    .bind(json!({"intake_worker":{"enabled":true,"providers":["claude"]}}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    for _ in 0..5 {
+        run_leader_intake_retry_maintenance_once(&pool, "leader-1", 60, 60, || Some((9, 3_600)))
+            .await
+            .unwrap();
+    }
+    let retried: Vec<String> = sqlx::query_scalar(
+        "SELECT channel_id FROM intake_outbox WHERE parent_outbox_id IS NOT NULL",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(retried, ["7651011"], "a resend request ends the retries");
+    pool.close().await;
+    pg_db.drop().await;
 }

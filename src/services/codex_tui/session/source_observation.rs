@@ -3,81 +3,6 @@ use super::*;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use std::io::{BufRead, BufReader, Read};
 
-// Install holds source authority: bounded bytes/lines, no waiting or retries.
-const HEADER_BYTES: u64 = 64 * 1024;
-const HEADER_LINES: usize = 16;
-
-pub(super) fn observe(path: &Path, supplied: Option<&str>) -> &'static str {
-    let root = default_codex_sessions_dir().and_then(|p| p.canonicalize().ok());
-    let canonical = path.canonicalize().ok();
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options.open(path).ok();
-    let identity = file.as_ref().map(SourceFileIdentity::from_open_file);
-    let verdict = match (root.as_ref(), canonical.as_ref(), file) {
-        (Some(root), Some(path), Some(file)) if path.starts_with(root) => compare(file, supplied),
-        _ => "pending",
-    };
-    // This install log is the consumer, not durable source selection evidence.
-    tracing::info!(
-        scope = "source_metadata_only",
-        launch_verified = false,
-        verdict,
-        ?root,
-        ?canonical,
-        ?identity,
-        "Codex rollout metadata observation"
-    );
-    verdict
-}
-
-pub(super) fn compare(file: std::fs::File, supplied: Option<&str>) -> &'static str {
-    let Some(supplied) = supplied.and_then(|id| uuid::Uuid::parse_str(id.trim()).ok()) else {
-        return "pending";
-    };
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return "pending";
-    }
-    let mut reader = BufReader::new(file.take(HEADER_BYTES));
-    let mut line = String::new();
-    for _ in 0..HEADER_LINES {
-        line.clear();
-        if reader.read_line(&mut line).is_err() || !line.ends_with('\n') {
-            return "pending";
-        }
-        let Ok(value) = serde_json::from_str::<Value>(&line) else {
-            return "pending";
-        };
-        if value["type"] != "session_meta" {
-            continue;
-        }
-        let meta = &value["payload"];
-        let Some(id) = meta["id"]
-            .as_str()
-            .and_then(|id| uuid::Uuid::parse_str(id).ok())
-        else {
-            return "pending";
-        };
-        if id != supplied {
-            return "rejected";
-        }
-        let source = &meta["source"];
-        if source.get("subagent").is_some() || meta["parent_thread_id"].as_str().is_some() {
-            return "child";
-        }
-        return match source.as_str() {
-            Some("cli" | "vscode" | "exec") => "matched",
-            _ => "pending",
-        };
-    }
-    "pending"
-}
-
 enum_labels!(
     /// Which Codex front end a launch expects the rollout header to name.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,19 +66,42 @@ impl CodexHookSourceRejection {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static BEFORE_FINAL_IDENTITY: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Accepts a hook's rollout only when its file name, root, header id and source all agree.
 pub fn verify_codex_hook_source(
     sessions_root: &Path,
     claim: &CodexHookSourceClaim<'_>,
 ) -> Result<VerifiedCodexHookSource, CodexHookSourceRejection> {
+    #[cfg(any(test, feature = "test-support"))]
+    let hook = BEFORE_FINAL_IDENTITY.take();
+    let before_identity = move || {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hook) = hook {
+            hook();
+        }
+    };
     let id = uuid::Uuid::parse_str(claim.session_id)
         .ok()
         .filter(|id| id.hyphenated().to_string() == claim.session_id)
         .ok_or(CodexHookSourceRejection::InvalidSessionId)?;
     let suffix = format!("-{id}.jsonl");
+    let verify = |path: &Path| {
+        verify_rollout(
+            sessions_root,
+            path,
+            id,
+            &suffix,
+            claim.expected_source,
+            before_identity,
+        )
+    };
     if let Some(path) = claim.transcript_path {
-        return verify_rollout(sessions_root, path, id, &suffix, claim.expected_source)
-            .map(|source| source.via(CodexHookSourceRoute::PayloadPath));
+        return verify(path).map(|source| source.via(CodexHookSourceRoute::PayloadPath));
     }
     let indexed =
         crate::services::codex_tui::rollout_index::complete_indexed_rollouts(sessions_root)
@@ -175,8 +123,7 @@ pub fn verify_codex_hook_source(
     candidates.dedup();
     match candidates.as_slice() {
         [] => Err(CodexHookSourceRejection::NoCandidate),
-        [path] => verify_rollout(sessions_root, path, id, &suffix, claim.expected_source)
-            .map(|source| source.via(CodexHookSourceRoute::RolloutIndex)),
+        [path] => verify(path).map(|source| source.via(CodexHookSourceRoute::RolloutIndex)),
         many => Err(CodexHookSourceRejection::AmbiguousCandidates(many.len())),
     }
 }
@@ -213,33 +160,14 @@ fn rooted_rollout(
 }
 
 fn open_regular_file(path: &Path) -> Option<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options.open(path).ok()?;
-    file.metadata()
-        .is_ok_and(|meta| meta.is_file())
-        .then_some(file)
+    crate::services::tui_input::provider_io::ReadMode::Observation
+        .open_regular_readonly(path)
+        .ok()
 }
-
 fn path_identity(path: &Path) -> SourceFileIdentity {
     #[cfg(unix)]
     if let Ok(metadata) = std::fs::metadata(path) {
-        use std::os::unix::fs::MetadataExt;
-        return SourceFileIdentity::Unix {
-            #[cfg(any(test, feature = "test-support"))]
-            dev: crate::services::tui_o::shadow::capture::renumber::dev(
-                metadata.dev(),
-                metadata.ino(),
-            ),
-            #[cfg(not(any(test, feature = "test-support")))]
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-        };
+        return SourceFileIdentity::from_metadata(&metadata);
     }
     let _ = path;
     SourceFileIdentity::Unavailable
@@ -298,56 +226,13 @@ fn first_record_session_meta(
     }
 }
 
-/// Points inside `verify_rollout` where tests may swap files under the open descriptor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VerifyStep {
-    AfterOpen,
-    AfterHeader,
-    BeforeFinalIdentity,
-    #[cfg(test)]
-    AfterVerified,
-}
-
-#[cfg(test)]
-type VerifyHook = (VerifyStep, Box<dyn FnOnce()>);
-
-#[cfg(test)]
-thread_local! {
-    static VERIFY_HOOKS: std::cell::RefCell<Vec<VerifyHook>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[cfg(test)]
-fn at_verify_step(step: VerifyStep, hook: impl FnOnce() + 'static) {
-    VERIFY_HOOKS.with(|hooks| hooks.borrow_mut().push((step, Box::new(hook))));
-}
-
-#[cfg(test)]
-fn before_final_identity(hook: impl FnOnce() + 'static) {
-    at_verify_step(VerifyStep::BeforeFinalIdentity, hook);
-}
-
-#[cfg(test)]
-fn run_verify_step(step: VerifyStep) {
-    let hook = VERIFY_HOOKS.with(|hooks| {
-        let mut hooks = hooks.borrow_mut();
-        let index = hooks.iter().position(|(at, _)| *at == step)?;
-        Some(hooks.remove(index).1)
-    });
-    if let Some(hook) = hook {
-        hook();
-    }
-}
-
-#[cfg(not(test))]
-fn run_verify_step(_step: VerifyStep) {}
-
 fn verify_rollout(
     sessions_root: &Path,
     path: &Path,
     id: uuid::Uuid,
     suffix: &str,
     expected: CodexRolloutSource,
+    before_identity: impl FnOnce(),
 ) -> Result<VerifiedCodexHookSource, CodexHookSourceRejection> {
     use CodexHookSourceRejection as Reject;
     if !rollout_file_name_matches(path, suffix) {
@@ -358,13 +243,11 @@ fn verify_rollout(
         .map_err(|_| Reject::RolloutUnavailable)?;
     let canonical = rooted_rollout(&root, path, suffix)?;
     let file = open_regular_file(&canonical).ok_or(Reject::RolloutUnavailable)?;
-    run_verify_step(VerifyStep::AfterOpen);
     let identity = SourceFileIdentity::from_open_file(&file);
     if identity == SourceFileIdentity::Unavailable {
         return Err(Reject::RolloutUnavailable);
     }
     let (meta, created_at) = first_record_session_meta(&file)?;
-    run_verify_step(VerifyStep::AfterHeader);
     let meta_id = meta
         .id
         .as_deref()
@@ -380,14 +263,12 @@ fn verify_rollout(
             found: source.map(ToString::to_string),
         });
     }
-    run_verify_step(VerifyStep::BeforeFinalIdentity);
+    before_identity();
     // The header came from this descriptor; the path must still resolve, inside root, to it.
     let current = rooted_rollout(&root, path, suffix)?;
     if current != canonical || path_identity(&current) != identity {
         return Err(Reject::RolloutReplaced);
     }
-    #[cfg(test)]
-    run_verify_step(VerifyStep::AfterVerified);
     Ok(VerifiedCodexHookSource {
         session_id: id.hyphenated().to_string(),
         rollout_path: canonical,
@@ -401,43 +282,23 @@ fn verify_rollout(
 pub enum CodexSourceMode {
     Legacy,
     Shadow,
-    Verified,
     Invalid,
 }
-
-enum_labels!(
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum SourceLaunchPolicy {
-        Legacy => "legacy",
-        Shadow => "shadow",
-        Verified => "verified",
-    }
-    pub(crate) fn as_str(self) -> &'static str
-);
 
 impl CodexSourceMode {
     pub(crate) fn parse(value: Option<&str>) -> Self {
         match value {
             None | Some("legacy") => Self::Legacy,
             Some("shadow") => Self::Shadow,
-            Some("verified") => Self::Verified,
             _ => Self::Invalid,
         }
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn launch_policy_for_test(self) -> Result<&'static str, &'static str> {
-        self.launch_policy()
-    }
 
-    pub(crate) fn launch_policy(self) -> Result<&'static str, &'static str> {
-        self.launch_decision().map(SourceLaunchPolicy::as_str)
-    }
-
-    pub(crate) fn launch_decision(self) -> Result<SourceLaunchPolicy, &'static str> {
+    #[cfg(unix)]
+    pub(crate) fn herdr_launch_policy(self) -> Result<&'static str, &'static str> {
         match self {
-            Self::Legacy => Ok(SourceLaunchPolicy::Legacy),
-            Self::Shadow => Ok(SourceLaunchPolicy::Shadow),
-            Self::Verified => Err("SourceModeVerifiedNotLanded"),
+            Self::Legacy => Ok("legacy"),
+            Self::Shadow => Ok("shadow"),
             Self::Invalid => Err("SourceModeInvalid"),
         }
     }
@@ -455,7 +316,7 @@ pub fn codex_source_mode_snapshot() -> CodexSourceMode {
         let mode = CodexSourceMode::parse(value.as_ref().map(|v| v.to_str().unwrap_or("invalid")));
         tracing::info!(
             ?mode,
-            eligible = mode.launch_policy().is_ok(),
+            eligible = matches!(mode, CodexSourceMode::Legacy | CodexSourceMode::Shadow),
             "Codex source-mode startup snapshot"
         );
         mode
@@ -522,10 +383,7 @@ pub(crate) fn codex_first_proof_candidate(
         || !launch.no_prior_claim_or_transition
         || launch.prepared.launch_mode != "fresh"
         || launch.prepared.expected_native_session_id.is_some()
-        || !matches!(
-            launch.prepared.source_policy.as_deref(),
-            Some("shadow" | "verified")
-        )
+        || !matches!(launch.prepared.source_policy.as_deref(), Some("shadow"))
         || claim.expected_source != CodexRolloutSource::Cli
         || !match launch.event {
             "SessionStart" => launch.source == Some("startup"),

@@ -1,4 +1,5 @@
 # TUI Relay 안정화 — 이중 트랙 계획 (rev2)
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stale_resume.rs -->
 
 > 목적: Claude TUI / Codex TUI direct relay의 긴꼬리 버그를 통제. **Rust 단위/통합 트랙**으로 내부 로직(classifier/dedupe/chunking/offset/rehydrate)을 잠그고, **Python E2E smoke 트랙**으로 실제 Discord+tmux+restart 한 바퀴 관통만 검증.
 > 통과 기준: 두 트랙 각각의 grade 조건 모두 충족.
@@ -23,8 +24,8 @@
 
 | Surface | 파일:라인 | 핵심 |
 |---|---|---|
-| Claude input | `src/services/claude_tui/input.rs:88-100` | `plan_prompt_submit`, paste 1800자, control char **reject** |
-| Codex input | `src/services/codex_tui/input.rs:1-100` | rounded-box composer, fresh=120s/followup=45s |
+| Claude input | `src/services/claude/herdr_turn/composer.rs`, `src/services/claude_tui/host_input/busy/herdr.rs` | 화면을 읽지 않음. 새 세션은 `SessionStart` 훅을 기다리고, 떠 있는 세션과 작업 중 턴에는 바로 넣음. 들어갔는지는 transcript로 확인 |
+| Codex input | `src/services/codex/herdr_turn.rs`, `src/services/codex_tui/signal.rs` | 화면을 읽지 않음. 새 세션은 창 제목을 15초까지 기다리고, 떠 있는 세션에는 바로 넣음 |
 | Notification strip | `format_ssh_direct_prompt_notification` @ `session_notice/injected_prompt_policy.rs`, `strip_terminal_controls` @ `tui_task_card.rs` | 표시용 control char strip — #2699 |
 | Claude tail | `src/services/claude_tui/transcript_tail.rs` + `tui_prompt_relay.rs:247,373,584,631` | offset JSON, rehydrate grace |
 | Codex tail | `src/services/codex_tui/rollout_tail.rs` | composer_ready, tool deadline 5m |
@@ -33,7 +34,7 @@
 | Dedupe | `src/services/tui_prompt_dedupe.rs:9-12` | TTL 10s/24h/30m, channel anchor |
 | Explicit turn-finished (#2625) | `TurnFinishedSignal`, `mark_turn_finished_signal_done`, `ChannelMailboxRegistry::turn_finished` @ `turn_orchestrator.rs:1419,1481,1556`; 이벤트명 `turn_finished` @ `observability/emit.rs:91` | inflight cleanup |
 | Stale resume / draft (#2635) | `src/services/discord/turn_bridge/stale_resume.rs:21-62` | unknown transcript recovery |
-| tmux watcher | `src/services/discord/tmux_watcher.rs:11-42` | dead marker, ready sentinel |
+| tmux watcher | [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs#L11-L42) | dead marker, ready sentinel |
 | Discord I/O | API release 8791 | `POST /api/discord/send`, `GET .../messages` |
 
 ## 2. 두 개 트랙

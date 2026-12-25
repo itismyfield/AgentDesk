@@ -34,7 +34,7 @@ const ACTUAL_WAIT: Duration = Duration::from_secs(60);
 #[ignore = "requires approved pinned scratch Herdr, native client monitoring and throwaway PostgreSQL"]
 fn codex_actual_client_and_executor_keep_one_live_execution_pg() {
     let _ = tracing_subscriber::fmt()
-        .with_env_filter("agentdesk::services::discord::tui_prompt_relay=debug,agentdesk::services::discord::turn_bridge=debug")
+        .with_env_filter("agentdesk::services::discord::tui_prompt_relay=debug")
         .with_test_writer()
         .with_ansi(false)
         .try_init();
@@ -96,11 +96,11 @@ fn codex_actual_client_and_executor_keep_one_live_execution_pg() {
         "agents": [{"id":"t14", "name":"T14", "provider":"codex", "channels":{
             "codex":{"id":CHANNEL.to_string(), "name":FALLBACK, "workspace":cwd, "runtime":"tui"}}}],
         "tui_o":{"writer":{"channels":[CHANNEL]}},
-        "session_hosts":{"herdr":{"endpoints":{"mini":{"execution_node":NODE,
+        "session_hosts":{"herdr":{"endpoints":{"mini":{"mode":"user_default","execution_node":NODE,
             "socket_path":server.socket(), "herdr_home":server.home(), "herdr_session":server.session()}},
             "channels":{CHANNEL.to_string():KEY}}}
     })).unwrap();
-    crate::config::validate_config(&config).expect("complete supported Legacy binding");
+    crate::config::validate_config(&config).expect("complete supported user_default binding");
     std::fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
     crate::config::session_hosts::install(&config).unwrap();
     let boot = crate::config::session_hosts::BootSessionHosts::from_config(&config).unwrap();
@@ -146,7 +146,7 @@ async fn scenario(server: &mut RealServer, home: &Path) {
         settings.owner_user_id = Some(sample.author.id.get());
     }
     let mock = discord_mock::DiscordMockState::new();
-    mock.park_first_placeholder.store(false, Ordering::SeqCst);
+    mock.name_channel(CHANNEL, FALLBACK);
     let (proxy, gateway, http_server) = discord_mock::start(mock.clone()).await;
     let _http = AbortServer(http_server.abort_handle());
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
@@ -213,7 +213,6 @@ async fn scenario(server: &mut RealServer, home: &Path) {
         "the ordinary Legacy row has no hosted execution"
     );
     let first_id = recent_id();
-    let mut completed = shared.inflight_signals.subscribe();
     let mut first = FullEventTask::spawn(&ctx, &shared, first_id, FIRST_ACTUAL);
     let provider = server.provider_ready();
     let auth =
@@ -253,12 +252,8 @@ async fn scenario(server: &mut RealServer, home: &Path) {
     assert_eq!(bound.expected.as_ref().unwrap().provider_process.pid, pid);
     server.release_answer(1);
     first.finish().await;
-    settled(&shared, &mock, &mut completed, first_id, ANSWERS_ACTUAL[0]).await;
+    settled(&shared, &mock, ANSWERS_ACTUAL[0]).await;
     writer.drained().await;
-    let original = hosted_source::capture("codex", &logical, CHANNEL, &path, Some(&session))
-        .expect("actual HTTP SessionStart commits the real input-driven source");
-    assert!(original.hosted_admission_required);
-    assert_eq!(original.execution_nonce, bound.execution_nonce);
     let options =
         crate::services::codex_tui::session::read_codex_tui_launch_options_fingerprint(&logical);
     assert!(options.is_some());
@@ -300,43 +295,18 @@ async fn scenario(server: &mut RealServer, home: &Path) {
             .as_ref()
             .is_some_and(|turn| !turn.is_empty())
     );
-    assert_eq!(observation.hosted_source.as_ref(), Some(&original));
-    let claim = tokio::time::timeout(ACTUAL_WAIT, async {
-        loop {
-            if let Some(row) =
-                inflight::load_inflight_state_read_only(&ProviderKind::Codex, CHANNEL)
-            {
-                break row;
-            }
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-    })
-    .await;
-    assert!(
-        claim.is_ok(),
-        "t14_codex_actual_direct_live_relay_once_contract"
-    );
-    let claim = claim.unwrap();
-    assert_eq!(
-        claim.hosted_execution_nonce.as_deref(),
-        Some(original.execution_nonce.as_str())
-    );
-    assert_eq!(claim.native_turn_id, observation.native_turn_id);
-    assert_ne!(claim.user_msg_id, 0);
+    let original = observation
+        .hosted_source
+        .expect("actual HTTP SessionStart commits the real input-driven source");
+    assert!(original.hosted_admission_required);
+    assert_eq!(original.execution_nonce, bound.execution_nonce);
     assert_eq!(
         server.inputs().len(),
         2,
         "observation submits no duplicate input"
     );
     server.release_answer(2);
-    settled(
-        &shared,
-        &mock,
-        &mut completed,
-        claim.user_msg_id,
-        ANSWERS_ACTUAL[1],
-    )
-    .await;
+    settled(&shared, &mock, ANSWERS_ACTUAL[1]).await;
     writer.drained().await;
     assert_eq!(
         announcement_count(&mock),
@@ -356,13 +326,9 @@ async fn scenario(server: &mut RealServer, home: &Path) {
     wait_input(server, 3, FOLLOWUP_ACTUAL).await;
     server.release_answer(3);
     later.finish().await;
-    settled(&shared, &mock, &mut completed, later_id, ANSWERS_ACTUAL[2]).await;
+    settled(&shared, &mock, ANSWERS_ACTUAL[2]).await;
     writer.drained().await;
     assert_eq!(current_record(&pool, &owner).await.unwrap(), bound);
-    assert_eq!(
-        hosted_source::capture("codex", &logical, CHANNEL, &path, Some(&session)),
-        Some(original)
-    );
     assert_eq!(
         crate::services::codex_tui::session::read_codex_tui_launch_options_fingerprint(&logical),
         options
@@ -410,17 +376,9 @@ async fn scenario(server: &mut RealServer, home: &Path) {
     }
     assert_eq!(announcement_count(&mock), 1);
     assert!(mock.unhandled.lock().unwrap().is_empty());
-    assert!(
-        completed.try_recv().is_err(),
-        "no late duplicate completion"
-    );
-    assert!(dedupe::prompt_anchor_for_response("codex", &logical, CHANNEL).is_none());
-    assert!(!dedupe::external_input_relay_lease_present(
-        "codex", &logical, CHANNEL
-    ));
     eprintln!(
         "T14_ACTUAL_CODEX {}",
-        json!({"mode":"legacy_dedicated", "ingress":"mock_full_event",
+        json!({"mode":"user_default", "ingress":"mock_full_event",
         "provider_pid":pid, "nonce":bound.execution_nonce, "pane":pane, "source":path,
         "input_receipts":server.input_receipts_path(), "native_client_screen":client.screen_path(),
         "native_client_receipt":client.receipt_path(), "provider":provider,
@@ -496,7 +454,7 @@ async fn current_record(pool: &PgPool, owner: &HostedOwner) -> Option<HostedExec
     };
     match load_hosted_execution_pg(pool, key).await {
         HostedLookup::Found(found) => match found.record {
-            HostedRecord::Known(record) => Some(record),
+            HostedRecord::Known(record) => Some(*record),
             _ => None,
         },
         _ => None,
@@ -570,18 +528,12 @@ fn announcement_count(mock: &discord_mock::DiscordMockState) -> usize {
 async fn settled(
     shared: &Arc<discord::SharedData>,
     mock: &discord_mock::DiscordMockState,
-    completed: &mut tokio::sync::broadcast::Receiver<inflight::InflightSignal>,
-    id: u64,
     answer: &str,
 ) {
     let result = tokio::time::timeout(ACTUAL_WAIT, async {
         loop {
-            let active = inflight::load_inflight_state_read_only(&ProviderKind::Codex, CHANNEL);
             let mailbox = discord::mailbox_snapshot(shared, ChannelId::new(CHANNEL)).await;
-            if answer_count(mock, answer) == 1
-                && active.is_none()
-                && mailbox.active_user_message_id.is_none()
-            {
+            if answer_count(mock, answer) == 1 && mailbox.active_user_message_id.is_none() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -589,23 +541,15 @@ async fn settled(
     })
     .await;
     if result.is_err() {
-        let active = inflight::load_inflight_state_read_only(&ProviderKind::Codex, CHANNEL);
         let mailbox = discord::mailbox_snapshot(shared, ChannelId::new(CHANNEL)).await;
         eprintln!(
             "T14_SETTLEMENT {}",
-            json!({"anchor":id,"answer":answer,
+            json!({"answer":answer,
             "answer_count":answer_count(mock, answer),"messages":mock.message_snapshot(),
-            "inflight":active,"mailbox_active":mailbox.active_user_message_id})
+            "mailbox_active":mailbox.active_user_message_id})
         );
     }
     result.expect("actual native answer REST post and natural lifecycle completion");
-    let signal = tokio::time::timeout(ACTUAL_WAIT, completed.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        matches!(signal, inflight::InflightSignal::Completed { channel_id:CHANNEL, turn_id } if turn_id == id)
-    );
 }
 
 struct ActualIo {
@@ -639,13 +583,7 @@ impl HostIo for ActualIo {
     fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
         Ok(Custody::Free)
     }
-    fn legacy(&self) -> Arc<dyn crate::services::tui_o::writer::adoption::LegacyView> {
-        Arc::new(crate::services::tui_o::writer::adoption::NoLegacy)
-    }
-    async fn legacy_busy(&self, _: u64) -> bool {
-        false
-    }
-    fn relaying(&self, _: u64) -> bool {
+    async fn intake_busy(&self, _: u64) -> bool {
         false
     }
 }

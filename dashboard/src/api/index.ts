@@ -14,23 +14,7 @@ export {
   getSettingsConfig,
   patchSettingsConfig,
   getStats,
-  getKanbanCards,
-  createKanbanCard,
-  updateKanbanCard,
-  deleteKanbanCard,
-  retryKanbanCard,
-  redispatchKanbanCard,
-  patchKanbanDeferDod,
-  assignKanbanIssue,
-  getKanbanRepoSources,
-  addKanbanRepoSource,
-  updateKanbanRepoSource,
-  deleteKanbanRepoSource,
-  getTaskDispatches,
-  getDispatchDeliveryEvents,
   getDispatchedSessions,
-  assignDispatchedSession,
-  getAgentCron,
   getAgentDispatchedSessions,
   getAgentTurn,
   getAgentTranscripts,
@@ -43,54 +27,26 @@ export {
   getCachedSkillRanking,
   getDiscordBindings,
   getDiscordChannelInfo,
-  getCronJobs,
-  getGitHubIssues,
-  closeGitHubIssue,
-  getCachedGitHubRepos,
-  getGitHubRepos,
   getSkillCatalog,
   getCachedSkillCatalog,
-  getPipelineStages,
-  savePipelineStages,
-  deletePipelineStages,
-  getCardPipelineStatus,
-  getCardTranscripts,
   getRuntimeConfig,
-  saveRuntimeConfig,
+  patchRuntimeConfig,
   getOperatorConnectors,
-  getDefaultPipeline,
-  getEffectivePipeline,
-  getRepoPipeline,
-  setRepoPipeline,
-  getAgentPipeline,
-  setAgentPipeline,
-  createDispatch,
-  getKanbanReviews,
-  saveReviewDecisions,
-  triggerDecidedRework,
-  getStalledCards,
-  bulkKanbanAction,
   getAgentTimeline,
-  getCardAuditLog,
-  getCardGitHubComments,
   onApiError,
   ApiRequestError,
 
   // #2050 P3 finding 16 — surface helpers some components were importing
   // from "../api/client" directly. Re-exporting here lets the dashboard
   // converge on a single import path.
-  getHomeKpiTrends,
   getRoutines,
   getRoutineRuns,
   getRoutineMetrics,
   pauseRoutine,
   resumeRoutine,
 } from "./client";
+export type { RoutingDecisionTrace } from "./generated/dashboardResponses";
 export type {
-  AutoQueueThreadLink,
-  CronJob,
-  CronSchedule,
-  CronJobState,
   AgentTurnToolEvent,
   AgentTurnState,
   SessionTranscriptEventKind,
@@ -104,20 +60,10 @@ export type {
   SkillRankingResponse,
   DiscordBinding,
   DiscordChannelInfo,
-  CronJobGlobal,
-  GitHubIssue,
-  GitHubIssuesResponse,
-  GitHubRepoOption,
-  GitHubReposResponse,
-  KanbanRepoSource,
-  KanbanReview,
-  CardAuditLogEntry,
-  GitHubComment,
   CachedApiSnapshot,
-  DispatchDeliveryEvent,
-  DispatchDeliveryEventsResponse,
   AgentSetupRequest,
   AgentSetupResponse,
+  AgentDuplicateResponse,
   DuplicateAgentRequest,
   RuntimeConfigMap,
   RuntimeConfigResponse,
@@ -127,17 +73,9 @@ export type {
   OperatorConnectorsResponse,
   HealthResponse,
   HealthProviderStatus,
-  HealthDispatchOutboxStats,
   PromptManifestRetentionStatus,
   TokenAnalyticsResponse,
   TimelineEvent,
-  PipelineConfigResponse,
-
-  // #2050 P3 finding 16 — type companions to getHomeKpiTrends.
-  HomeKpiTrendsResponse,
-  HomeKpiSeries,
-  HomeKpiRateLimit,
-  HomeKpiRateLimitProvider,
   RoutineRecord,
   RoutineRunRecord,
   RoutineStatus,
@@ -151,19 +89,3 @@ export {
   removeProviderAuthProfile,
   setProviderAuthPrimaryProfile,
 } from "./providers";
-
-// ── Error type guard ──
-// #2050 P2 finding 9 — defer to the real ApiRequestError class. The previous
-// guard tested for a `code` field the thrown Error never had, so it was dead
-// code. Now treats `instanceof ApiRequestError` *or* any error-like with a
-// `string` code as a match (the latter for HMR-boundary safety).
-import { ApiRequestError as ApiRequestErrorClass } from "./client";
-export function isApiRequestError(e: unknown): e is ApiRequestErrorClass {
-  if (e instanceof ApiRequestErrorClass) return true;
-  return (
-    typeof e === "object" &&
-    e !== null &&
-    "code" in e &&
-    typeof (e as { code: unknown }).code === "string"
-  );
-}

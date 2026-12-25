@@ -1,4 +1,7 @@
+<!-- doc-path-refs: removed policies/kanban-rules.js src/services/retrospectives.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/memory_lifecycle.rs -->
 # Memento writer recurrence prevention
+<!-- doc-path-refs: removed memento_throttle.rs src/services/memory/memento_throttle.rs -->
 
 Historical initial-phase notes. The reviewed follow-up changes and release status
 are in [memento-writer-followup-20260921.md](memento-writer-followup-20260921.md);
@@ -104,9 +107,10 @@ python3 scripts/build_token.py -- env -u AGENTDESK_ROOT_DIR \
   memento_writer_hook_identity \
   memento_turn_plan_never_schedules_raw_capture \
   --test-threads=1
-bash -n scripts/launchd-migrated/memento-hygiene.sh
 git diff --check
 ```
+
+Historical shell syntax check: `bash -n` on `scripts/launchd-migrated/memento-hygiene.sh` (removed).
 
 **Final result: 47 passed, 0 failed (1.41 seconds after compilation).**
 Duplicate normalized/source/importance-only writes dispatch exactly once across
@@ -138,7 +142,7 @@ safety, and atomic confirmation publication. Final review found no blocking issu
 | `src/services/claude_tui/hook_relay.rs` | Run the narrow write gate before provider hook output |
 | `src/services/claude_tui/mod.rs` | Register model write hook module |
 | `src/services/mcp_config.rs` | Resolve actual managed MCP identity |
-| `scripts/launchd-migrated/memento-hygiene.sh` | Stop routine re-saving existing errors as new procedures |
+| `scripts/launchd-migrated/memento-hygiene.sh` (removed) | Stop routine re-saving existing errors as new procedures |
 | `docs/reports/memento-writer-recurrence-20260921.md` | Findings, tests, and deployment boundaries |
 
 The Codex hook payload/deny contract was checked against the installed version's

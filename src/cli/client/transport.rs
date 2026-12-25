@@ -2,12 +2,28 @@
 use super::*;
 
 pub(super) fn request_json(method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
-    request_json_at(&api_base(), method, path, body)
+    request_json_at(&api_base(), method, path, body, Caller::Client)
 }
 
 /// Use a caller-resolved target for local startup diagnostics as well as CLI requests.
 pub(crate) fn get_json_at(base: &str, path: &str) -> Result<Value, String> {
-    request_json_at(base, "GET", path, None)
+    request_json_at(base, "GET", path, None, Caller::Client)
+}
+
+pub fn cmd_api(
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    agent: Option<&str>,
+) -> Result<(), String> {
+    let value = request_json_at(&api_base(), method, path, body, Caller::Api(agent))?;
+    print_json(&value);
+    Ok(())
+}
+
+enum Caller<'a> {
+    Client,
+    Api(Option<&'a str>),
 }
 
 fn request_json_at(
@@ -15,6 +31,7 @@ fn request_json_at(
     method: &str,
     path: &str,
     body: Option<&str>,
+    caller: Caller<'_>,
 ) -> Result<Value, String> {
     config::test_instance::environment::validate_api_target(base)?;
     let url = if path.starts_with('/') {
@@ -40,6 +57,9 @@ fn request_json_at(
         req = req.set("Authorization", &format!("Bearer {token}"));
     }
 
+    if let Caller::Api(Some(id)) = caller {
+        req = req.set("X-Agent-Id", id);
+    }
     let method_upper = method.to_ascii_uppercase();
     let resp = if let Some(b) = body {
         req.set("Content-Type", "application/json").send_string(b)
@@ -54,7 +74,14 @@ fn request_json_at(
         Ok(resp) => resp,
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
-            return Err(status_error_message(code, &body));
+            let message = status_error_message(code, &body);
+            if matches!(caller, Caller::Api(_))
+                && let Ok(json) = serde_json::from_str::<Value>(&body)
+                && let Some(context) = json.get("context")
+            {
+                return Err(format!("{message}\n{context}"));
+            }
+            return Err(message);
         }
         Err(ureq::Error::Transport(err)) => {
             return Err(connection_error_hint(
@@ -112,7 +139,17 @@ pub(crate) fn post_local_with(
     read_timeout: std::time::Duration,
     header: Option<(&str, &str)>,
 ) -> Result<(u16, Value), LocalPostError> {
-    local_request(base, path, Some(body), read_timeout, header)
+    local_request(base, path, Sent::Json(body), read_timeout, header)
+}
+
+pub(crate) fn put_local_with(
+    base: &str,
+    path: &str,
+    body: &Value,
+    read_timeout: std::time::Duration,
+    header: (&str, &str),
+) -> Result<(u16, Value), LocalPostError> {
+    local_request(base, path, Sent::Put(body), read_timeout, Some(header))
 }
 
 /// A GET under the same loopback-only rules, carrying one request header.
@@ -122,14 +159,77 @@ pub(crate) fn get_local_with(
     read_timeout: std::time::Duration,
     header: (&str, &str),
 ) -> Result<(u16, Value), LocalPostError> {
-    local_request(base, path, None, read_timeout, Some(header))
+    local_request(base, path, Sent::Nothing, read_timeout, Some(header))
 }
 
-/// One loopback-only request: a POST of `body`, or a GET without one.
+pub(crate) fn put_local_file(
+    base: &str,
+    path: &str,
+    (file, media): (std::fs::File, &str),
+    read_timeout: std::time::Duration,
+    header: (&str, &str),
+) -> Result<(u16, Value), LocalPostError> {
+    local_request(
+        base,
+        path,
+        Sent::File(file, media),
+        read_timeout,
+        Some(header),
+    )
+}
+
+enum Sent<'a> {
+    Nothing,
+    Json(&'a Value),
+    Put(&'a Value),
+    File(std::fs::File, &'a str),
+}
+
+pub(crate) fn post_full(path: &str, body: Value, action: &str) -> Result<(), String> {
+    let base = api_base();
+    if !url::Url::parse(&format!("{base}{path}")).is_ok_and(|url| {
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == path
+            && url.query().is_none()
+            && url.fragment().is_none()
+    }) {
+        return Err("invalid loopback Full server URL".into());
+    }
+    let failure = |error| match error {
+        LocalPostError::NotLoopback => "loopback Full server required",
+        LocalPostError::Redirect(_) => "loopback API redirect rejected",
+        LocalPostError::Transport(_) | LocalPostError::Body(_) => {
+            "Full 서버 응답을 확인할 수 없습니다. 장애 알림은 discord-sendmessage"
+        }
+    };
+    let media = path.ends_with("/force-kill").then_some((
+        "Content-Type",
+        crate::services::cluster::node_registry::force_kill::CLI_MEDIA,
+    ));
+    let (status, reply) =
+        post_local_with(&base, path, &body, LOCAL_POST_READ, media).map_err(failure)?;
+    if !(200..300).contains(&status) {
+        if action == "discord-sendcard"
+            && let Some(detail) = reply["detail"].as_str()
+        {
+            return Err(format!("invalid_card: {detail}"));
+        }
+        if action == "send-to-agent"
+            && let Some(line) = crate::domain::agent_handoff::one_line(&reply)
+        {
+            return Err(line);
+        }
+        return Err(crate::cli::utils::reply_error(&reply, action, status));
+    }
+    print_json(&reply);
+    Ok(())
+}
+
 fn local_request(
     base: &str,
     path: &str,
-    body: Option<&Value>,
+    body: Sent<'_>,
     read_timeout: std::time::Duration,
     header: Option<(&str, &str)>,
 ) -> Result<(u16, Value), LocalPostError> {
@@ -145,9 +245,11 @@ fn local_request(
         .timeout_connect(std::time::Duration::from_secs(5))
         .timeout_read(read_timeout)
         .build();
-    let mut request = match body {
-        Some(_) => agent.post(&url).set("Content-Type", "application/json"),
-        None => agent.get(&url),
+    let mut request = match &body {
+        Sent::Json(_) => agent.post(&url).set("Content-Type", "application/json"),
+        Sent::Put(_) => agent.put(&url).set("Content-Type", "application/json"),
+        Sent::File(_, media) => agent.put(&url).set("Content-Type", media),
+        Sent::Nothing => agent.get(&url),
     };
     if let Some(token) = auth_token().filter(|token| !token.is_empty()) {
         request = request.set("Authorization", &format!("Bearer {token}"));
@@ -156,8 +258,9 @@ fn local_request(
         request = request.set(name, value);
     }
     let sent = match body {
-        Some(body) => request.send_string(&body.to_string()),
-        None => request.call(),
+        Sent::Json(body) | Sent::Put(body) => request.send_string(&body.to_string()),
+        Sent::File(file, _) => request.send(file),
+        Sent::Nothing => request.call(),
     };
     let response = match sent {
         Ok(response) | Err(ureq::Error::Status(_, response)) => response,

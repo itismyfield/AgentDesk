@@ -1,9 +1,8 @@
 use super::*;
 use crate::db::{intake_outbox as outbox, test_postgres_db::TestPostgresDb};
-use crate::services::cluster::intake_router_hook::owner_record::{custody, input_start};
+use crate::services::cluster::intake_router_hook::owner_record::{custody, output};
 use custody::SwitchReadiness::{Unavailable, Wait};
 use serde_json::json;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn payload(channel: &str, message: &str, gateway: &str) -> outbox::InsertPendingPayload {
     outbox::InsertPendingPayload {
@@ -115,16 +114,12 @@ fn request(row: &outbox::IntakeOutboxRow) -> IntakeRequest {
         reply_context: None,
         has_reply_boundary: false,
         dm_hint: Some(false),
-        turn_kind: TurnKind::Foreground,
+        turn_kind: crate::services::cluster::intake_turn::TurnKind::Foreground,
+        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: false,
     }
 }
-async fn prepare(
-    pool: &sqlx::PgPool,
-    id: i64,
-    executor: &str,
-    frame: &str,
-) -> input_start::OwnerStartPermit {
+async fn start(pool: &sqlx::PgPool, id: i64, executor: &str) {
     let status: String = sqlx::query_scalar("SELECT status FROM intake_outbox WHERE id=$1")
         .bind(id)
         .fetch_one(pool)
@@ -137,19 +132,13 @@ async fn prepare(
                 .unwrap()
         );
     }
-    input_start::prepare(
+    output::tests::start_delivery(
         pool,
-        input_start::StartRequest {
-            delivery_id: id,
-            executor,
-            claim_owner: "worker-token",
-            incarnation: "runtime-one",
-            frame,
-            native_binding: &json!({"native":"exact-session","driver":"tui"}),
-        },
+        id,
+        (executor, "worker-token", "runtime-one"),
+        &json!({"native":"exact-session","driver":"tui"}),
     )
-    .await
-    .unwrap()
+    .await;
 }
 
 struct RuntimeRoot {
@@ -207,7 +196,7 @@ async fn custody_pg_preexisting_unreceipted_open_delivery_is_preserved_not_repla
         let identity = OwnerIdentity::new("claude", &channel);
         let mut tx = pool.begin().await.unwrap();
         custody::lock(&mut tx, &identity).await.unwrap();
-        acquire_owner_in_tx(&mut tx, &identity, "old", |_| true)
+        acquire_owner_in_tx(&mut tx, &identity, "old")
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -230,19 +219,7 @@ async fn custody_pg_preexisting_unreceipted_open_delivery_is_preserved_not_repla
                 .await
                 .unwrap()
         );
-        let permit = prepare(&pool, fresh, "home", "fresh").await;
-        let count = AtomicUsize::new(0);
-        permit
-            .submit(
-                "fresh",
-                &json!({"native":"exact-session","driver":"tui"}),
-                |_| async {
-                    count.fetch_add(1, Ordering::SeqCst);
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(count.load(Ordering::SeqCst), 1);
+        start(&pool, fresh, "home").await;
         let preserved: (String, String) =
             sqlx::query_as("SELECT status,replay_disposition FROM intake_outbox WHERE id=$1")
                 .bind(old)
@@ -285,9 +262,7 @@ async fn owner_cleanup_unclaimed_legacy_pending_keeps_fifo_and_executes_once_pg(
         let channel = (73369410 + index).to_string();
         let identity = OwnerIdentity::new("claude", &channel);
         let mut tx = pool.begin().await.unwrap();
-        acquire_owner_in_tx(&mut tx, &identity, old, |_| true)
-            .await
-            .unwrap();
+        acquire_owner_in_tx(&mut tx, &identity, old).await.unwrap();
         tx.commit().await.unwrap();
         let original = payload(&channel, "701", old);
         let old_id = outbox::insert_pending(&pool, &original, 1, None)
@@ -343,23 +318,7 @@ async fn owner_cleanup_unclaimed_legacy_pending_keeps_fifo_and_executes_once_pg(
                 .await
                 .unwrap()
         );
-        let counter = AtomicUsize::new(0);
-        let permit = prepare(&pool, old_id, target, &row.user_text).await;
-        permit
-            .submit(
-                &row.user_text,
-                &json!({"native":"exact-session","driver":"tui"}),
-                |_| async {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            counter.load(Ordering::SeqCst),
-            1,
-            "actual first effect must run once after handoff"
-        );
+        start(&pool, old_id, target).await;
         assert!(
             outbox::claim_pending_for_target_except(&pool, old, "claude", "old-control", &[])
                 .await
@@ -374,4 +333,132 @@ async fn owner_cleanup_unclaimed_legacy_pending_keeps_fifo_and_executes_once_pg(
         );
     }
     pool.close().await;
+}
+
+#[tokio::test]
+async fn adopted_thread_input_runs_once_on_its_own_node_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::external::{AdoptRow, adopt_external_pg};
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::cluster::intake_router_hook::{
+        IntakeRouterDecision, IntakeRoutingMode, owner_record::snapshot::tests::Fixture,
+        pg_tests::ctx_for_channel, try_route_intake,
+    };
+    use crate::services::discord::queue_io::cancel_backstop_test_support as wakes;
+
+    const PARENT: &str = "826500";
+    let runtime = RuntimeRoot::new();
+    let _generation =
+        crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests(
+            true,
+        );
+    let f = Fixture::new(PARENT).await;
+    let pool = &f.pool;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let http = Arc::new(serenity::Http::new("fixture"));
+    let mut stopped = Vec::new();
+    for (thread, node) in [(826_601_u64, "mac-a"), (826_602, "mac-b")] {
+        let raw = thread.to_string();
+        let sid = uuid::Uuid::new_v4().to_string();
+        let transcript = runtime.root.path().join(format!("{sid}.jsonl"));
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let mut owner = test_support::owner(&raw);
+        owner.owner_node = node.into();
+        owner.runtime_root = runtime.root.path().display().to_string();
+        owner.logical_key = format!("AgentDesk-claude-ops-t{raw}");
+        let bound = test_support::record(&owner, &format!("{thread:032}"), HostedState::Bound);
+        let mut record = test_support::externally_owned(&bound, &transcript, &sid);
+        let location = record.location.as_mut().unwrap();
+        location.execution_node = node.into();
+        location.pane_id = format!("pane-{raw}");
+        let session_key = format!("claude/hash/{node}:{raw}");
+        let row = AdoptRow {
+            session_key: &session_key,
+            agent_id: None,
+            cwd: "/work",
+            record: &record,
+        };
+        adopt_external_pg(pool, row, async { Ok(()) })
+            .await
+            .unwrap()
+            .unwrap();
+
+        let message = format!("{raw}01");
+        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, &raw);
+        ctx.leader_instance_id = "mac-a";
+        ctx.policy_channel_id = PARENT;
+        ctx.user_msg_id = &message;
+        let channel = ChannelId::new(thread);
+        match try_route_intake(pool, &ctx).await {
+            IntakeRouterDecision::RanLocal { .. } => assert_eq!(node, "mac-a"),
+            IntakeRouterDecision::Forwarded {
+                target_instance_id,
+                outbox_id,
+                ..
+            } => {
+                assert_eq!(target_instance_id, node);
+                let row = claim(pool, node).await;
+                assert_eq!(row.id, outbox_id);
+                let (fence, open, _) =
+                    crate::db::o_channel_activation::owner::facts(pool, "claude", &raw, node, 1)
+                        .await
+                        .unwrap();
+                fence.release().await.unwrap();
+                assert_eq!(open.open_intake, 0, "{node} may start its writer meanwhile");
+                for advanced in [
+                    outbox::mark_accepted(pool, outbox_id, "worker-token").await,
+                    outbox::mark_spawned(pool, outbox_id, "worker-token").await,
+                ] {
+                    assert!(advanced.unwrap());
+                }
+                wakes::set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+                let ran = ingress::ADOPTS
+                    .scope(
+                        true,
+                        execute_intake_turn_core(&http, &shared, "fixture", request(&row), vec![]),
+                    )
+                    .await
+                    .unwrap();
+                wakes::set_owner_wake_for_tests(channel, None);
+                if ran != IntakeExecution::Executed {
+                    stopped.push((node, ran));
+                    continue;
+                }
+                let queued = shared
+                    .mailbox(channel)
+                    .v2_request(|slot| slot.as_ref().ok_or("owner absent")?.json())
+                    .await
+                    .unwrap();
+                assert_eq!(queued["items"].as_array().unwrap().len(), 1, "{queued}");
+                assert!(
+                    outbox::mark_done(pool, outbox_id, "worker-token")
+                        .await
+                        .unwrap()
+                );
+                assert!(matches!(
+                    try_route_intake(pool, &ctx).await,
+                    IntakeRouterDecision::SkippedDuplicate { .. }
+                ));
+            }
+            other => panic!("{node}: {other:?}"),
+        }
+        let left: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM intake_outbox WHERE channel_id=$1 AND status<>'done'",
+        )
+        .bind(&raw)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0, "{node} keeps no custody after the input ran");
+        let reply = output::Scope {
+            pool: pool.clone(),
+            provider: "claude".into(),
+        };
+        assert!(
+            reply.acquire_for_test(&raw, "answer", None).await.is_ok(),
+            "{node} may post its reply"
+        );
+    }
+    assert!(stopped.is_empty(), "inputs never ran: {stopped:?}");
+    f.finish().await;
 }

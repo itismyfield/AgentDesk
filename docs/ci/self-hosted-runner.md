@@ -1,16 +1,13 @@
 # Self-hosted Rust CI runner
 
-The **Rust tests build and plan** job uses the self-hosted `adk-wsl-rust` label
-for pushes to main, manual dispatches, and pull requests from branches in this
-repository. The workflow routes fork pull requests to `ubuntu-24.04`.
-For same-repository PRs, the nextest scope and sweep workers, **Script checks runner**,
-and its guards, census, contracts, contracts2, and contracts3 shards use the `adk-test` label on gcp3.
-Those jobs use `ubuntu-24.04` for fork PRs. Main uses `ubuntu-24.04` for nextest
-workers and script checks. **Lint runner** in PRs and **Main lint and non-lib tests**
-on main also use `ubuntu-24.04`.
-The separate **Main non-lib tests** job uses the self-hosted `adk-wsl-lint`
-label for main pushes and manual dispatches. It runs the non-lib tests and
-doctests after lint succeeds.
+The **Rust tests build and plan** job defaults to `ubuntu-24.04`.
+Setting `ADK_CI_BUILD_RUNNER=wsl` selects `adk-wsl-rust` only for pushes to
+main, manual dispatches, and pull requests from branches in this repository.
+Fork PRs always use `ubuntu-24.04`. For same-repository PRs, the current
+`ADK_CI_WORKER_MODE=hosted` keeps nextest workers on hosted runners. Script
+checks and their shards use `adk-test` only if `ADK_CI_SCRIPTS_RUNNER=self-hosted`
+on a same-repository PR. Main workers and script checks, as well as lint and
+non-lib tests in both workflows, use `ubuntu-24.04`.
 
 ## Fork workflow approval
 
@@ -34,8 +31,8 @@ An approved fork can supply changes to workflow code and runner selection.
 GitHub's runner still evaluates conditions such as `if: always()` after a hook
 failure. The approval review is therefore part of the trust boundary. The
 start hook adds defense in depth. Runner services use the dedicated `adk-ci`
-account and keep worktrees and build targets separate per runner. On gcp3 the
-account has Docker access to start PostgreSQL for `adk-test`. Each runner's `.env`
+account and keep worktrees and build targets separate per runner. Self-hosted
+`adk-test` runners need Docker access to start PostgreSQL. Each runner's `.env`
 sets a unique `POSTGRES_SERVICE_PORT` and `POSTGRES_SERVICE_CONTAINER`. Start and stop
 require both settings on self-hosted runners. Hosted jobs default to port 5432
 and container `agentdesk-postgres`.
@@ -51,10 +48,10 @@ falls back to install-action, as on hosted runners.
 
 | Tool | Version | Host path | Installed by |
 | --- | --- | --- | --- |
-| cargo-nextest | 0.9.149 | `/home/adk-ci/.cargo/bin/cargo-nextest` | runner `install.sh prepare` (digest pinned) |
+| cargo-nextest | 0.9.149 | `~adk-ci/.cargo/bin/cargo-nextest` | runner `install.sh prepare` (digest pinned) |
 | just | 1.51.0 | `/usr/local/bin/just` (root, 0755) | release tarball, checked against its `SHA256SUMS` |
 
-Check on the host: `sudo -u adk-ci /home/adk-ci/.cargo/bin/cargo-nextest nextest --version`
+Check on the host: `sudo -u adk-ci ~adk-ci/.cargo/bin/cargo-nextest nextest --version`
 and `/usr/local/bin/just --version`. To bump a version, change the install step
 and its `Check preinstalled` step together (`scripts/ci/preinstalled_tools_wiring.rb`
 rejects a mismatch). Then install the new prebuilt binary on the host. Until the

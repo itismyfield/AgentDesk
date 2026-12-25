@@ -51,18 +51,6 @@ impl ResumeRebindError {
                     )
                 })),
             ),
-            ResumeRebindError::TargetCwdMissing(path) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({"error": format!("target cwd does not exist: {path}")})),
-            ),
-            ResumeRebindError::AutoUnsupportedProvider(provider) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({
-                    "error": format!(
-                        "auto previous-session selection is only supported for Claude; provider={provider}. Pass an explicit session_id."
-                    )
-                })),
-            ),
             ResumeRebindError::HostUnsupported(reason) => (
                 StatusCode::CONFLICT,
                 Json(json!({

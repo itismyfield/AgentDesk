@@ -35,6 +35,13 @@ if either side deletes it, including when the other side edits that row.
 Different edits to the same surviving key require manual resolution on the source
 branches.
 
+Landing regeneration also clears unscoped removal reasons for tests absent from
+both the merge base and the merged sources on Linux, macOS and Windows. It checks
+the reasons even when neither parent edited the list. A PR head can contain the
+driver's exact merge or the regenerated list. The guard checks missing reasons
+against the supplied base and result directory or tree. If it cannot establish
+absence, it requires the row. Extra and modified rows still fail.
+
 ```bash
 python3 "$merged/scripts/ci/list_merge_guard.py" --base "$merge_base" --ours "$ours" --theirs "$theirs" --merged "$merged" --repo "$merged"
 ```

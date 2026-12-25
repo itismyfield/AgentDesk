@@ -101,12 +101,42 @@ fn child() {}
         self.assertTrue(any("parent absent from inventory" in error for error in N.check(self.root)))
 
     def test_check_analyzes_each_source_once_and_rereads_on_next_check(self):
-        with mock.patch.object(N, "functions", wraps=N.functions) as analyzed:
+        (self.root / "src/unrelated.rs").write_text("fn unrelated() {}\n")
+        cache = N.SourceCache(self.root)
+        with (mock.patch.object(N, "SourceCache", return_value=cache),
+              mock.patch.object(N, "functions", wraps=N.functions) as analyzed):
             self.assertEqual(N.check(self.root), [])
-        self.assertEqual(analyzed.call_count, 1)
+        self.assertEqual(set(cache.texts), {"src/lib.rs"})
+        analyzed.assert_called_once_with(cache.texts["src/lib.rs"])
         source = self.root / "src/lib.rs"
         source.write_text(source.read_text().replace('"--exact", "tests::child"', '"--exact", "tests::other"'))
         self.assertTrue(any("not named by its spawn function" in error for error in N.check(self.root)))
+
+    def test_undeclared_sources_are_read_only_for_the_module_edges_to_declared_ones(self):
+        source = self.root / "src/lib.rs"
+        nested = self.root / "src/outer/tests.rs"
+        nested.parent.mkdir()
+        nested.write_text(source.read_text().split("mod tests {\n", 1)[1].rsplit("}\n", 1)[0]
+                          .replace('"tests::child"', '"outer::tests::child"'))
+        source.write_text("mod plain;\nmod outer;\n")
+        (self.root / "src/plain.rs").write_text("fn plain() {}\n")
+        (self.root / "src/body.rs").write_text('#[path = "outer/tests.rs"] mod tests;\n')
+        call = N.source_calls(self.root)[("src/outer/tests.rs", "parent")]
+        self.table["children"][0].update(id="outer::tests::child", source="src/outer/tests.rs",
+                                         parents=["outer::tests::parent"], calls=[{
+                                             "source": "src/outer/tests.rs", "function": "parent", **call}])
+        self.save()
+        for edge in ("mod tests;", "mod first {}\nmod tests\n;", "mod /* mod x; */ tests;",
+                     "mod tests // mod x;\n;", 'include!("body.rs");', 'include /* mod x; */ !("body.rs");'):
+            with self.subTest(edge=edge):
+                (self.root / "src/outer.rs").write_text(f"fn before() {{}}\n{edge}\nfn after() {{}}\n")
+                with mock.patch.object(N.sources, "rust_tokens", wraps=N.sources.rust_tokens) as tokenized:
+                    self.assertEqual(N.check(self.root), [])
+                self.assertFalse(any("fn plain" in call.args[0] for call in tokenized.call_args_list))
+        (self.root / "src/outer.rs").write_text("#[cfg(windows)]\nmod tests;\nfn after() {}\n")
+        self.assertIn("child absent from inventory: outer::tests::child", N.check(self.root))
+        (self.root / "src/outer.rs").write_text("fn before() {}\n// mod tests;\n")
+        self.assertTrue(any("child inventory source differs" in error for error in N.check(self.root)))
 
     def test_comments_and_raw_prose_are_not_new_spawn_sites(self):
         source = self.root / "src/lib.rs"
@@ -119,6 +149,46 @@ fn child() {}
         self.table["children"][0]["parents"] = ["tests::other"]
         self.save()
         self.assertTrue(any("do not match inherited test call owners" in error for error in N.check(self.root)))
+
+    def test_inherited_calls_scan_parent_sites_once_per_library(self):
+        source = self.root / "src/lib.rs"
+        source.write_text(source.read_text().replace("fn child() {}", '''fn child() {}
+#[test]
+#[cfg(windows)]
+fn second() {
+    Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "tests::child"])
+        .status().unwrap();
+}
+#[test]
+fn other() {}'''))
+        child = self.table["children"][0]
+        child["calls"].append({"source": "src/lib.rs", "function": "second",
+                               **N.source_calls(self.root)[("src/lib.rs", "second")]})
+        child["parents"].append("tests::second")
+        self.save()
+        scans = 0
+        platform_split = N.sources.platform_split
+
+        class CountedTests(dict):
+            def items(self):
+                nonlocal scans
+                scans += 1
+                return super().items()
+
+        def split(inventory, *args):
+            result = platform_split(inventory, *args)
+            inventory.tests = CountedTests(inventory.tests)
+            return result
+
+        with mock.patch.object(N.sources, "platform_split", split):
+            self.assertEqual(N.check(self.root), [])
+            self.assertEqual(scans, 1)
+            child["parents"][1] = "tests::other"
+            self.save()
+            self.assertEqual(N.check(self.root), [
+                "declared parents do not match inherited test call owners: tests::child"])
+            self.assertEqual(scans, 2)
 
     def test_child_identity_is_bound_to_its_own_source_and_spawn_selector(self):
         (self.root / "src/other.rs").write_text('#[test] #[ignore] fn child() {}\n')
@@ -147,8 +217,8 @@ fn child() {}
         self.assertEqual(N.check(ROOT), [])
         self.assertEqual(N.inherited_pairs(ROOT), ((PARENT, CHILD),))
         rows = N.declarations(ROOT)
-        self.assertEqual(len(rows), 11)
-        self.assertEqual(sum(call["ignored_args"] for row in rows for call in row["calls"]), 16)
+        self.assertEqual(len(rows), 9)
+        self.assertEqual(sum(call["ignored_args"] for row in rows for call in row["calls"]), 14)
 
 
 class RealTranscriptTests(unittest.TestCase):

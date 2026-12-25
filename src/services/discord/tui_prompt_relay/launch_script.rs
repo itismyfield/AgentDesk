@@ -2,6 +2,8 @@
 //! from it.
 
 use super::*;
+#[cfg(test)]
+use crate::services::session_host::session_temp_path;
 
 #[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,103 +28,17 @@ pub(super) fn parse_claude_tui_launch_script(path: &Path) -> Result<ClaudeTuiLau
         .ok_or_else(|| format!("parse Claude TUI launch script {}", path.display()))
 }
 
-/// The launch session of `tmux_session_name` and where its transcript is, whether or not it exists.
-#[cfg(unix)]
-pub(super) fn claude_tui_launch_transcript(
-    tmux_session_name: &str,
-    home: Option<&Path>,
-) -> Option<crate::services::tui_prompt_dedupe::pending::LaunchTranscript> {
-    let launch = claude_tui_launch_info(tmux_session_name)?;
-    transcript_for_launch(&launch, home)
-}
-
-#[cfg(unix)]
-fn claude_tui_launch_info(tmux: &str) -> Option<ClaudeTuiLaunchInfo> {
-    let launch_script_path = crate::services::tmux_common::resolve_session_temp_path(
-        tmux,
-        crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
-    )?;
-    parse_claude_tui_launch_script(Path::new(&launch_script_path)).ok()
-}
-
-#[cfg(unix)]
-fn transcript_for_launch(
-    launch: &ClaudeTuiLaunchInfo,
-    home: Option<&Path>,
-) -> Option<crate::services::tui_prompt_dedupe::pending::LaunchTranscript> {
-    let transcript = crate::services::claude_tui::transcript_tail::claude_transcript_path(
-        &launch.working_dir,
-        &launch.session_id,
-        home,
-    )
-    .ok()?;
-    let session_id = launch.session_id.clone();
-    Some(
-        crate::services::tui_prompt_dedupe::pending::LaunchTranscript {
-            session_id,
-            transcript,
-        },
-    )
-}
-
-#[cfg(unix)]
-fn claude_rehydrate_home() -> Option<PathBuf> {
-    #[cfg(test)]
-    {
-        super::rehydration::claude_pass_tests::claude_home()
-    }
-    #[cfg(not(test))]
-    {
-        None
-    }
-}
-
-#[cfg(unix)]
-pub(super) fn claude_launch_transcript(
-    tmux: &str,
-) -> Option<crate::services::tui_prompt_dedupe::pending::LaunchTranscript> {
-    claude_tui_launch_transcript(tmux, claude_rehydrate_home().as_deref())
-}
-
-#[cfg(unix)]
-pub(super) fn rehydrated_claude_tui_binding_for_tmux_session(
-    tmux: &str,
-) -> Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding> {
-    claude_launch_observation(tmux).0
-}
-
-/// The selector and its immutable context path come from one launch-script read.
-#[cfg(unix)]
-pub(super) fn claude_launch_observation(
-    tmux: &str,
-) -> (
-    Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
-    Option<PathBuf>,
-) {
-    let Some(launch) = claude_tui_launch_info(tmux) else {
-        return (None, None);
-    };
-    let binding = transcript_for_launch(&launch, claude_rehydrate_home().as_deref())
-        .filter(|launch| launch.transcript.exists())
-        .map(|launch| claude_tui_rehydrated_binding(&launch.session_id, &launch.transcript));
-    (binding, launch.binding_context_path)
-}
-
 /// The binding a rehydrate registers for `session_id`, read from the transcript's current end.
 #[cfg(unix)]
 pub(super) fn claude_tui_rehydrated_binding(
     session_id: &str,
     transcript_path: &Path,
 ) -> crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-    crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::ClaudeTui,
-        output_path: transcript_path.display().to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some(session_id.to_owned()),
-        last_offset: claude_tui_rehydrate_start_offset(transcript_path),
-        relay_last_offset: None,
-    }
+    crate::services::tui_prompt_dedupe::TuiRuntimeBinding::claude(
+        transcript_path.display().to_string(),
+        Some(session_id.to_owned()),
+        claude_tui_rehydrate_start_offset(transcript_path),
+    )
 }
 
 #[cfg(unix)]
@@ -250,10 +166,7 @@ mod tests {
         let mut next = previous.context.clone();
         next.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
         let next = PreparedIncarnation::create(next).unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(
-            &previous.context.tmux_session,
-            "spawn_nonce",
-        );
+        let marker = session_temp_path(&previous.context.tmux_session, "spawn_nonce");
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, &next.context.execution_nonce).unwrap();
         let captured = HookBindingEnvelope::capture_from_env("claude", |key| {

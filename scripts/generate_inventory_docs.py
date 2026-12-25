@@ -87,46 +87,34 @@ def cfg_requires_test(predicate: str) -> bool:
 TOP_LEVEL_MODULE_PURPOSES = {
     "adk_base_lib.rs": "Library root of the `adk-base` workspace crate; builds the seed `domain` value contracts and `utils` pure helpers in place, which the parent re-exports under their old paths.",
     "adk_discord_lib.rs": "Library root of the `adk-discord` workspace crate; builds the Discord delivery, recovery, queue and session relay modules in place, which the parent re-exports under their old paths.",
-    "adk_engine_lib.rs": "Library root of the `adk-engine` workspace crate; builds the engine modules (policy engine, dispatch, kanban, auto-queue, turn orchestration, services) in place, which the parent re-exports under their old paths.",
+    "adk_engine_lib.rs": "Library root of the `adk-engine` workspace crate; builds turn orchestration, routines and shared services in place, which the parent re-exports under their old paths.",
     "adk_runtime_lib.rs": "Library root of the `adk-runtime` workspace crate; builds the runtime modules (config, db, logging, the provider/TUI/session services) in place, which the parent re-exports under their old paths.",
     "adk_test_support_lib.rs": "Library root of the `adk-test-support` workspace crate; builds the `test_support` capped waits, serialized runtimes, lock holder records and source lexer in place for dev-dependencies only, which the parent re-exports under `#[cfg(test)]`.",
     "upper_relay_lib.rs": "Library root of the `adk-upper-relay` workspace crate; builds the relay lib tests that left the root lib-test binary in place under their root module paths, so a moved test keeps its name and only its binary ID changes.",
     "api_caller_observability.rs": "Request-principal classification and uniform log-only API caller attribution records for identity-consuming mutation paths.",
-    "bootstrap.rs": "Builds config, database, policy engine, and shared app state before launch.",
+    "bootstrap.rs": "Builds config, database, and shared app state before launch.",
     "cli/": "Operator-facing CLI commands, direct API shims, migrations, and Discord send helpers.",
-    "compat/": "Centralised home for compatibility/legacy/fallback shims (#1076). Each public item carries a `REMOVE_WHEN` comment so retirement is grep-driven.",
+    "cluster_join.rs": "Shared cluster-join request types and validation for node IDs, tailnet origins, and PostgreSQL destinations.",
     "app_state.rs": "Shared HTTP route-handler state (`AppState`); lives at crate root below server+services so service-layer handlers reference it without a service→server backflow.",
     "config/": "Config newtypes extracted from the `config.rs` facade, including the provider-keyed `AgentChannels` map.",
     "config.rs": "`agentdesk.yaml` parsing, configuration defaults, and shared test env helpers.",
     "config_live_reload.rs": "Hot-reloads `agentdesk.yaml` without a restart: a debounced `notify` watcher pre-validates edits and atomically swaps a process-global config snapshot, keeping the running config on failure and reporting restart-required infra changes.",
     "credential.rs": "Reads runtime credential files such as Discord bot tokens from the AgentDesk root.",
     "db/": "PostgreSQL access layer, migration helpers, and schema authority.",
-    "dispatch/": "Dispatch context construction, review metadata, and worktree targeting.",
     "domain/": "Shared pure values and static contracts.",
-    "engine/": "QuickJS policy runtime, hook wiring, transition logic, and Rust-JS bridge ops.",
     "enum_label_macros.rs": "Shared macro that defines enum variants alongside their string labels and generates an exhaustive `as_str` method.",
-    "error.rs": "Shared HTTP and policy error type with typed codes and JSON response helpers.",
+    "error.rs": "Shared HTTP error type with typed codes and JSON response helpers.",
     "eventbus.rs": "In-process broadcast event bus (history/replay/batching) shared by the WS server layer and background services without a service→server backflow.",
     "github/": "GitHub sync, issue triage, and Definition-of-Done mirroring.",
-    "high_risk_recovery.rs": "PG-only high-risk recovery tests for boot reconciliation and review refire paths.",
-    "ke_assembly_test_host.rs": "Mounts KE assembly tests that use the root Discord registry and runtime fixtures.",
-    "ke_auto_queue_test_host.rs": "Test-only host for KE auto-queue, dispatch, and database tests that use root-crate items.",
-    "ke_auto_queue_unix_test_host.rs": "Unix test host for KE auto-queue and database tests that use root-crate items.",
-    "ke_engine_test_host.rs": "Test-only host for KE policy engine tests that use root-crate items.",
-    "ke_engine_test_support.rs": "Supplies the root test policy engine constructor with the Discord slot-row guard.",
-    "ke_engine_unix_test_host.rs": "Unix test host for KE policy engine tests gated on `cfg(all(test, unix))`.",
+    "ke_auto_queue_test_host.rs": "Test-only host for dispatched session, campaign and transcript tests that use root-crate items.",
     "ke_services_test_host.rs": "Mounts KE service tests that use root and Discord fixtures.",
     "ke_services_unix_test_host.rs": "Mounts KE service tests under `cfg(all(test, unix))`.",
     "ke_routines_tests.rs": "Test-only host that declares KE routine and scheduled-message tests calling root-crate items.",
-    "krx_claude_tests.rs": "Shares the Claude Herdr first-input fixtures with KE, ROOT, and Discord tests.",
-    "krx_claude_tests/": "Test files moved out of KRX claude modules because they call root-crate items.",
     "krx_config_tests.rs": "Test-only host that declares KRX config/services tests calling root-crate items, so they leave the KRX crate.",
     "krx_config_tests/": "Test functions moved out of KRX config/services inline test modules because they call root-crate items.",
     "krx_config_unix_tests.rs": "Test-only host for KRX config tests (config_live_reload, test_instance) declared under cfg(all(test, unix)) that call root-crate items.",
-    "krx_db_b_tests.rs": "Test-only host that declares the second slice of KRX db tests calling root-crate items.",
     "krx_db_tests.rs": "Test-only host that declares KRX db tests calling root-crate items, so they leave the KRX crate.",
     "krx_services_tests.rs": "Test-only host that declares KRX services tests (cluster) calling root-crate items, so they leave the KRX crate.",
-    "krx_services_tests/": "Test functions moved out of KRX services test files because they call root-crate items.",
     "krx_session_host_tests.rs": "Test-only host that declares KRX session_host tests calling root-crate items, so they leave the KRX crate.",
     "krx_tui_o_tests.rs": "Test-only host that declares KRX tui_o tests calling root-crate items, so they leave the KRX crate.",
     "krx_tui_o_unix_tests.rs": "Test-only host for KRX tui_o tests originally gated on `cfg(all(test, unix))` that call root-crate items.",
@@ -134,24 +122,16 @@ TOP_LEVEL_MODULE_PURPOSES = {
     "test_support.rs": "Test-only Rust source lexer that strips comments and masks literals for `include_str!` guards.",
     "test_support/": "Test runtime that holds fixture serialization for the whole async body.",
     "intake_consent_authority.rs": "Owns the opaque before-effects consent proof and mounts the service issuer gated by worker-private scope keys.",
-    "kanban/": "High-level kanban orchestration, state machine facade, and shared test support.",
     "launch.rs": "Starts the Tokio runtime and hands off to server boot.",
     "launch/": "Test-only hosts that declare KE tests calling root-crate items, so they leave the KE crate.",
     "lib.rs": "Library crate boundary that exposes the server/CLI modules for the slim binary entry point and tests.",
     "logging/": "Shared tracing adapters and tests for structured correlation fields.",
     "logging.rs": "Tracing span helpers that stamp dispatch, card, agent, and hook context onto logs.",
     "main.rs": "Binary entry point. Dispatches CLI commands or boots the server runtime.",
-    "phase_gate.rs": "Immutable typed phase-gate declarations and snapshot compatibility checks shared by HTTP, policy dispatch, and durable reducers.",
-    "pipeline.rs": "Pipeline stage loading, resolution, and transition helpers.",
-    "queue_contract.rs": "Queue field compatibility contracts shared by planner prompts, API documentation, and runtime-facing consumers.",
     "receipt.rs": "Receipt parsing and workspace attribution helpers.",
-    "reconcile.rs": "Boot-time reconciliation for persisted state and dispatch-runtime drift.",
-    "reconcile/": "Reconcile tests moved out of the inline module because they call root-crate items.",
-    "manual_intervention.rs": "Manual intervention parsing and helpers shared by Discord reply/requeue flows.",
     "runtime_layout/": "Managed runtime layout, memory-path migration, shared prompt sync, and skill deployment.",
     "server/": "Axum server boot, routes, workers, background loops, and WebSocket broadcast.",
     "services/": "Core runtime services: provider runners, Discord bot, queueing, memory, and platform helpers.",
-    "supervisor/": "Runtime supervisor signals and recovery decisions for orphaned or stalled work.",
     "ui/": "Compatibility shims for persisted UI/session types used by the Discord runtime.",
     "utils/": "Shared formatting and Unicode-safe string utilities.",
 }
@@ -723,13 +703,13 @@ def resolve_function_source(
 # kept as an alias for callers/tests that intentionally inspect this parser.
 # Attributes start at `#`, so a whitespace run (blanked prose) is not rescanned at every offset.
 _MOD_DECL_RE = re.compile(
-    r"(?P<attrs>(?:#\[[^\]]*\]\s*)*)"
+    r"(?P<attrs>(?:#\s*\[[^\]]*\]\s*)*)"
     r"(?:pub(?:\([^)]*\))?\s+)?mod\s+"
     r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*"
     r"(?P<kind>[{;])",
     re.MULTILINE,
 )
-_PATH_ATTR_RE = re.compile(r'#\[\s*path\s*=\s*"(?P<path>[^"]+)"\s*\]')
+_PATH_ATTR_RE = re.compile(r'#\s*\[\s*path\s*=\s*"(?P<path>[^"]+)"\s*\]')
 
 
 @dataclass(frozen=True)
@@ -754,11 +734,6 @@ def _active_attrs(pattern: re.Pattern[str], code: str, view: str) -> Iterator[re
     return (match for match in pattern.finditer(view) if code[match.start()] == "#")
 
 
-def _path_attr(code: str, view: str) -> str | None:
-    match = next(_active_attrs(_PATH_ATTR_RE, code, view), None)
-    return match.group("path") if match else None
-
-
 _WORKSPACE_LIB_ROOT_RE = re.compile(r"adk_[a-z0-9_]+_lib\.rs")
 
 
@@ -769,28 +744,13 @@ def _file_module_dir(parent: Path) -> Path:
     return parent.parent / parent.stem
 
 
-def _declared_child_paths(
-    parent: Path,
-    name: str,
-    *,
-    base: Path | None = None,
-    path_attr: str | None = None,
-) -> tuple[Path, ...]:
-    """Resolve the file(s) a `mod <name>;` declaration in ``parent`` points to."""
-
-    if path_attr is not None:
-        path_base = base if base is not None else parent.parent
-        return ((path_base / path_attr).resolve(),)
-    base = base or _file_module_dir(parent)
-    return ((base / f"{name}.rs").resolve(), (base / name / "mod.rs").resolve())
-
-
 def _module_file_declarations(
     parent: Path,
     text: str,
     *,
     parent_requires_test: bool = False,
     views: tuple[str, str] | None = None,
+    path_targets: dict[int, Path] | None = None,
 ) -> list[ModuleFileDeclaration]:
     declarations: list[ModuleFileDeclaration] = []
     contexts: list[_InlineModuleContext] = []
@@ -806,33 +766,36 @@ def _module_file_declarations(
         gate = cfg_conditions_gate(conditions)
         requires_test = parent_requires_test or gate is not None
         name = match.group("name")
+        base = contexts[-1].module_dir if contexts else _file_module_dir(parent)
+        redirect = None
+        attr = next(_active_attrs(_PATH_ATTR_RE, attrs_code, attrs), None)
+        if attr is not None:
+            redirect = ((base if contexts else parent.parent) / attr.group("path")).resolve()
+            if path_targets is not None:
+                path_targets[match.start("attrs") + attr.start()] = redirect
 
         if match.group("kind") == "{":
             try:
                 _body, end = scan_balanced(text, match.end() - 1, "{", "}")
             except ParseError:
                 continue
-            base = contexts[-1].module_dir if contexts else _file_module_dir(parent)
             contexts.append(
                 _InlineModuleContext(
                     end=end,
-                    module_dir=base / name,
+                    module_dir=redirect or base / name,
                     requires_test=requires_test,
                     conditions=conditions,
                 )
             )
             continue
 
-        base = contexts[-1].module_dir if contexts else None
         declarations.append(
             ModuleFileDeclaration(
                 parent=parent,
                 name=name,
-                child_paths=_declared_child_paths(
-                    parent,
-                    name,
-                    base=base,
-                    path_attr=_path_attr(attrs_code, attrs),
+                child_paths=(redirect,) if redirect else (
+                    (base / f"{name}.rs").resolve(),
+                    (base / name / "mod.rs").resolve(),
                 ),
                 requires_test=requires_test,
                 conditions=conditions,
@@ -1799,33 +1762,26 @@ def collect_workers() -> list[WorkerEntry]:
     workers: list[WorkerEntry] = []
 
     array_match = re.search(
-        r"pub\(crate\)\s+const\s+WORKER_SPECS\s*:[^=]*=\s*\[(?P<body>.*?)\n\];",
+        r"pub\(crate\)\s+const\s+WORKER_SPECS\s*:\s*\[WorkerSpec;\s*(?P<count>\d+)\]\s*=\s*\[(?P<body>.*?)\n\];",
         text,
         re.DOTALL,
     )
     if array_match is None:
         raise ParseError("could not locate WORKER_SPECS definition")
 
-    spec_re = re.compile(r"WorkerSpec\s*\{(?P<body>.*?)\n\s*\}", re.DOTALL)
+    defaults = re.search(r"const DEFAULT_WORKER_SPEC:\s*WorkerSpec\s*=\s*WorkerSpec\s*\{(.*?)\n\};", text, re.DOTALL)
     kind_labels = {
         "TokioTask": "tokio::spawn",
         "DedicatedThread": "std::thread::spawn",
         "SpawnHelper": "spawn helper",
     }
-    stage_labels = {
-        "AfterBootReconcile": "after_boot_reconcile",
-        "AfterWebsocketBroadcast": "after_websocket_broadcast",
-    }
+    stage_labels = {"AfterBootReconcile": "after_boot_reconcile", "AfterWebsocketBroadcast": "after_websocket_broadcast"}
     restart_labels = {
         "SkipWhenDisabled": "skip_when_disabled",
         "LoopOwned": "loop_owned",
-        "RestartableWithBudget": "restartable_with_budget",
         "ManualProcessRestart": "manual_process_restart",
     }
-    shutdown_labels = {
-        "RuntimeShutdown": "runtime_shutdown",
-        "ProcessExit": "process_exit",
-    }
+    shutdown_labels = {"RuntimeShutdown": "runtime_shutdown", "ProcessExit": "process_exit"}
 
     def capture(body: str, pattern: str, field: str) -> str:
         match = re.search(pattern, body)
@@ -1834,8 +1790,15 @@ def collect_workers() -> list[WorkerEntry]:
         return match.group(1)
 
     array_body = array_match.group("body")
-    for match in spec_re.finditer(array_body):
-        body = match.group("body")
+    for match in re.finditer(r"(?m)^ *worker_spec!\(", array_body):
+        sections = split_top_level(scan_balanced(array_body, match.end() - 1)[0], ";", maxsplit=4)
+        header = split_top_level(sections[0], ",", maxsplit=2)
+        if defaults is None or len(sections) not in (4, 5) or len(header) != 3 or "=>" not in header[0]:
+            raise ParseError(f"malformed worker_spec! registration: {sections!r}")
+        fields = ("name", "target", "start_order", "responsibility", "health_owner", "notes")
+        values = (header[0].split("=>", 1)[1], *header[1:], *sections[1:4])
+        body = "\n".join(f"{field}: {value.strip()}," for field, value in zip(fields, values))
+        body += "\n" + "".join(sections[4:]) + defaults.group(1)
         full_offset = array_match.start("body") + match.start()
         line = offset_to_line(text, full_offset)
         worker = capture(body, r'name:\s*"([^"]+)"', "name")
@@ -1858,7 +1821,7 @@ def collect_workers() -> list[WorkerEntry]:
             )
         ]
         responsibility = capture(body, r'responsibility:\s*"([^"]+)"', "responsibility")
-        owner = capture(body, r'owner:\s*"([^"]+)"', "owner")
+        owner = capture(body, r'\bowner:\s*"([^"]+)"', "owner")
         health_owner = capture(body, r'health_owner:\s*"([^"]+)"', "health_owner")
         notes = capture(body, r'notes:\s*"([^"]*)"', "notes")
         workers.append(
@@ -1874,6 +1837,8 @@ def collect_workers() -> list[WorkerEntry]:
             )
         )
 
+    if len(workers) != int(array_match.group("count")):
+        raise ParseError("worker inventory does not cover every registered spec")
     workers.sort(key=lambda item: int(item.source.rsplit(":", 1)[-1].rstrip("`")))
     return workers
 

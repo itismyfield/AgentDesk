@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import sys
 import tempfile
 import unittest
@@ -19,50 +20,58 @@ class ConfigResolution(unittest.TestCase):
 agents:
   - id: adk-claude-tui-e2e
     channels:
-      claude: {id: "111"}
-  - id: adk-claude-tui-2-e2e
-    channels:
       claude: {id: "222"}
   - id: adk-codex-tui-e2e
     channels:
       codex: {id: "555"}
 """
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "agentdesk.yaml"
+            path = Path(tmp) / "fixture.yaml"
             path.write_text(yaml, encoding="utf-8")
 
             self.assertEqual(
-                smoke.load_channel_id_from_config(path, "claude-tui"),
+                smoke.load_channel_id_from_config(path, "claude-herdr"),
                 "222",
             )
             self.assertEqual(
-                smoke.load_channel_id_from_config(path, "codex-tui"),
+                smoke.load_channel_id_from_config(path, "codex-herdr"),
                 "555",
             )
-            self.assertEqual(smoke.load_channel_id_from_config(path, "claude-herdr"), "111")
 
     def test_herdr_mapping_uses_exact_cell_channel_and_one_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "fixture.yaml"
-            config = "agents: [{id: adk-claude-tui-2-e2e, channels: {claude: {id: '222'}}}]\n"
+            config = "agents: [{id: adk-claude-tui-e2e, channels: {claude: {id: '222'}}}]\n"
             for mapping in ("{222: local}", "{'222': local}"):
                 path.write_text(config + "session_hosts: {herdr: {channels: " + mapping + "}}")
-                self.assertTrue(smoke.channel_is_herdr(path, "claude-tui", "222"))
+                self.assertTrue(smoke.channel_is_herdr(path, "claude-herdr", "222"))
             path.write_text(config + "session_hosts: {herdr: {endpoints: {local: {}}, channels: {333: local}}}")
-            self.assertFalse(smoke.channel_is_herdr(path, "claude-tui", "222"))
+            self.assertFalse(smoke.channel_is_herdr(path, "claude-herdr", "222"))
             with self.assertRaises(smoke.SmokeConfigError):
-                smoke.channel_is_herdr(path, "claude-tui", "333")
+                smoke.channel_is_herdr(path, "claude-herdr", "333")
             path.write_text(config + "session_hosts: {herdr: {channels: []}}")
             with self.assertRaises(smoke.SmokeConfigError):
-                smoke.channel_is_herdr(path, "claude-tui", "222")
+                smoke.channel_is_herdr(path, "claude-herdr", "222")
+
+    def test_default_never_masks_an_invalid_or_ambiguous_explicit_binding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fixture.yaml"
+            config = "agents: [{id: adk-claude-tui-e2e, channels: {claude: {id: '222'}}}]\n"
+            config += "session_hosts: {herdr: {default_endpoint: fallback, channels: %s}}"
+            for mapping in ("{222: null}", "{222: primary, '222': primary}", "{'0222': primary}", "[]"):
+                path.write_text(config % mapping)
+                with self.subTest(mapping=mapping), self.assertRaises(ValueError):
+                    smoke.cell_herdr_endpoint(path, "claude-herdr", "222")
+            path.write_text(config % "{222: primary}")
+            self.assertEqual(smoke.cell_herdr_endpoint(path, "claude-herdr", "222"), "primary")
 
     def test_strict_self_check_requires_restart_boundary(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Path(tmp) / "agentdesk.yaml"
+            config = Path(tmp) / "fixture.yaml"
             config.write_text(
                 """
 agents:
-  - id: adk-claude-tui-2-e2e
+  - id: adk-claude-tui-e2e
     channels:
       claude: {id: "222"}
 """,
@@ -124,6 +133,44 @@ class FixtureValidation(unittest.TestCase):
 
         self.assertEqual(smoke.validate_fixture_evidence(evidence), [])
 
+    def test_restart_evidence_refuses_missing_or_changed_pane_and_nonce(self):
+        for field, value in (("pane_id", None), ("pane_id", "replacement"),
+                             ("nonce", ""), ("nonce", "another-execution")):
+            with self.subTest(field=field, value=value):
+                evidence = smoke._load_fixture("pass")
+                evidence["herdr_restart_continuity"]["after"]["row"][field] = value
+                self.assertTrue(smoke.validate_fixture_evidence(evidence))
+
+    def test_restart_evidence_ignores_node_aggregate_and_refuses_unpublished_target_or_unchanged_boot(self):
+        evidence = smoke._load_fixture("pass")
+        evidence["herdr_restart_continuity"]["after"]["herdr"]["reconnect"] = {
+            "channels": 9, "published": 1, "pending": 3, "unknown": 2, "withheld": 3,
+        }
+        self.assertEqual(smoke.validate_fixture_evidence(evidence), [])
+        for field, value in (("state", "pending"), ("input_hold", {"recorded_at": "now"}),
+                             ("pane", "unknown"), ("channel", "999"), ("provider", "codex")):
+            with self.subTest(field=field):
+                evidence = smoke._load_fixture("pass")
+                evidence["herdr_restart_continuity"]["after"]["row"][field] = value
+                self.assertTrue(smoke.validate_fixture_evidence(evidence))
+        evidence = smoke._load_fixture("pass")
+        evidence["herdr_restart_continuity"]["after"]["server_values"]["boot_incarnation"] = "boot-1"
+        self.assertIn("dcserver boot incarnation unchanged", smoke.validate_fixture_evidence(evidence))
+
+    def test_restart_evidence_refuses_bad_http_or_missing_foreign_or_changed_endpoint(self):
+        for location in ("before", "after"):
+            for field, value in (("http_status", 503), ("http_status", None),
+                                 ("herdr", {}), ("herdr", {"admission": "open", "configured_channels": ["222"],
+                                     "channel_endpoints": {"222": "foreign"},
+                                     "endpoints": {"foreign": {"local": False}}}),
+                                 ("herdr", {"admission": "open", "configured_channels": ["222"],
+                                     "channel_endpoints": {"222": "different"},
+                                     "endpoints": {"different": {"local": True}}})):
+                with self.subTest(location=location, field=field, value=value):
+                    evidence = smoke._load_fixture("pass")
+                    evidence["herdr_restart_continuity"][location][field] = value
+                    self.assertTrue(smoke.validate_fixture_evidence(evidence))
+
     def test_relay_missing_fixture_distinguishes_local_output_from_discord_gap(self):
         evidence = smoke._load_fixture("relay-missing")  # noqa: SLF001
 
@@ -140,7 +187,7 @@ class FixtureValidation(unittest.TestCase):
         violations = smoke.validate_fixture_evidence(evidence)
 
         self.assertTrue(
-            any("ownerless_inflight" in violation for violation in violations),
+            any("relay_health.delivery_active=true" in violation for violation in violations),
             violations,
         )
         self.assertTrue(
@@ -156,7 +203,7 @@ class FixtureValidation(unittest.TestCase):
 class DriverReportValidation(unittest.TestCase):
     def test_driver_report_requires_e9_and_e19_evidence(self):
         report = {
-            "cell": "claude-tui",
+            "cell": "claude-herdr",
             "channel_id": "222",
             "real_provider_contacted": True,
             "totals": {"pass": 2, "fail": 0, "skipped": 0},
@@ -168,6 +215,7 @@ class DriverReportValidation(unittest.TestCase):
                     "status": "pass",
                     "relay_count": 2,
                     "post_scenario_idle": {"status": "idle"},
+                    "herdr_restart_continuity": copy.deepcopy(smoke._FIXTURE_PASS["herdr_restart_continuity"]),
                 },
                 {
                     "id": "E-19",
@@ -175,9 +223,7 @@ class DriverReportValidation(unittest.TestCase):
                     "real_provider_contacted": True,
                     "status": "pass",
                     "post_scenario_idle": {"status": "idle"},
-                    "session_preserved": {
-                        "before_restart": {"session_name": "AgentDesk-claude"}
-                    },
+                    "herdr_restart_continuity": copy.deepcopy(smoke._FIXTURE_PASS["herdr_restart_continuity"]),
                 },
             ],
         }
@@ -209,7 +255,7 @@ class DriverReportValidation(unittest.TestCase):
 
         violations = smoke.validate_driver_report(report)
 
-        self.assertIn("E-19 missing tmux session preservation evidence", violations)
+        self.assertIn("E-19: Herdr restart continuity evidence missing", violations)
 
 
 if __name__ == "__main__":

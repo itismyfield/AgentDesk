@@ -6,6 +6,10 @@ stateDiagram-v2
     Native --> Busy: Provider adopts channel and observes Busy
     Native --> Idle: Provider adopts channel and observes Idle
     Native --> [*]: Matching completion or timeout
+    [*] --> RecordedBusy: Recorded ACP prompt starts native typing
+    RecordedBusy --> RecordedBusy: Unknown outcome or another episode ends
+    RecordedBusy --> RecordedIdle: Exact prompt sealed or rejected before admission
+    RecordedIdle --> [*]: No refresh during footer delivery or custody replay
     Busy --> Busy: Refresh current generation with or without mailbox token
     Busy --> Idle: Publish Idle and cancel the pending send
     Idle --> Idle: Discard send from the closed generation

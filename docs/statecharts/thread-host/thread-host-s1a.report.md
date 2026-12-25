@@ -37,7 +37,7 @@ Entries come from the design's entry table and nowhere else.
 |---|---|
 | `JournalKept` | A journal is dropped only on a channel whose policy is tmux |
 | `ConsumersAgree` | A reader answers what the turn host judged at the moment it read |
-| `NoUnknownAsTmux` | With nothing judged, a Bound Herdr thread is never read as tmux |
+| `NoUnknownAsUnconfigured` | With nothing judged, a Bound Herdr thread is never read as tmux |
 | `BootStartResolves` (liveness) | An own boot Herdr channel with no execution starts its next input |
 | `BoundThreadSeenAfterRestart` | A Bound Herdr thread is always read as Herdr (known gap, below) |
 
@@ -47,7 +47,7 @@ TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`, 11 configs, none skipped.
 
 | Config | Expected | Broken rules |
 |---|---|---|
-| `ThreadHostS1aBeforeAll` | RED | `JournalKept`, `ConsumersAgree`, `NoUnknownAsTmux` |
+| `ThreadHostS1aBeforeAll` | RED | `JournalKept`, `ConsumersAgree`, `NoUnknownAsUnconfigured` |
 | `ThreadHostS1aRev3All` | RED | `BootStartResolves` |
 | `ThreadHostS1aAfterAll` | GREEN | none |
 | `ThreadHostS1aBeforeJournal` | RED | `JournalKept` |
@@ -55,7 +55,7 @@ TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`, 11 configs, none skipped.
 | `ThreadHostS1aBeforeBoot` | GREEN (control) | none |
 | `ThreadHostS1aRev3Boot` | RED | `BootStartResolves` |
 | `ThreadHostS1aAfterBoot` | GREEN | none |
-| `ThreadHostS1aBeforeBusy` | RED | `ConsumersAgree`, `NoUnknownAsTmux` |
+| `ThreadHostS1aBeforeBusy` | RED | `ConsumersAgree`, `NoUnknownAsUnconfigured` |
 | `ThreadHostS1aAfterBusy` | GREEN | none |
 | `ThreadHostS1aAfterRestartGap` | RED (known gap) | `BoundThreadSeenAfterRestart` |
 
@@ -69,12 +69,11 @@ TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`, 11 configs, none skipped.
 | The same readers with nothing judged | Read tmux | Read `Unknown`, never tmux |
 | Own boot Herdr channel, no execution, input after restart | Starts | Starts (Rev3 would watch forever) |
 
-## Known gap
+## Historical restart gap and exact boot publication
 
-`ThreadHostS1aAfterRestartGap` stays RED.
-After a restart a Bound Herdr thread reads `Unknown` until its next turn judgement, because boot restore does not seed the judged record.
-No Herdr thread can be created before the activation slice, so the gap has no production path yet.
-The activation slice must seed the record from the boot restore of Bound rows, and this config then turns GREEN.
+`ThreadHostS1aAfterRestartGap` remains the frozen RED control. Without boot seeding, a Bound thread reads Unknown until its next turn judgment. The #8280 configuration keeps that Unknown interval and adds two distinct events: verification of the inherited parent policy and publication of the same Bound execution. Mere parent agreement does not seed a different nonce, and an unknown parent does not seed anything.
+
+`ThreadHostS1aAfterExactBootReattach` holds `NoForeignThreadPublication`, `AttachedThreadReadable` and `ExactThreadEventuallyPublished`. A correctly observed thread can be read as Herdr after publication while there has been no turn judgment in that daemon. TLC 1.7.4 reproduced the historical failure and passed the new config; this does not claim a real gateway restart.
 
 ## Outside the model
 
@@ -82,3 +81,5 @@ The activation slice must seed the record from the boot restore of Bound rows, a
 - `covers` (`busy_inject.rs`), which S1a leaves on the caller's parent.
 - The asynchronous row-based execution read, which the command slice introduces.
 - Codex threads, launch, placement, the first input and tmux probe failure.
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs src/services/discord/health/turn_deliver/inject/herdr.rs -->

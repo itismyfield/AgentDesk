@@ -1,6 +1,7 @@
 use super::*;
 use crate::db::{intake_outbox as outbox, test_postgres_db::TestPostgresDb};
-use crate::services::cluster::intake_router_hook::owner_record::{input_start, output};
+use crate::services::cluster::intake_router_hook::owner_record::output;
+use crate::services::session_host;
 use crate::services::tui_o::writer::{DiscordPort, PostOutcome};
 use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership::execution};
 use serde_json::{Value, json};
@@ -112,6 +113,13 @@ fn select(
         "tui_o":{"writer":{"channels":[channel]}}})).unwrap();
     cutover::test_override::force_boot(BootChannels::validate(&config).unwrap())
 }
+#[cfg(unix)]
+fn native_boot(shared: &SharedData) {
+    crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
+        shared,
+        &crate::services::discord::runtime_store::agentdesk_root().unwrap(),
+    );
+}
 async fn runtime(
     pool: &sqlx::PgPool,
     provider: ProviderKind,
@@ -176,7 +184,7 @@ async fn origin(
     };
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let owner = format!("owner-http-native-{channel}");
-    let root = crate::services::tmux_common::current_tmux_owner_marker();
+    let root = session_host::current_tmux_owner_marker();
     let _context = PreparedIncarnation::create(BindingContext {
         schema: 1,
         provider: provider.into(),
@@ -194,35 +202,18 @@ async fn origin(
         resume_start: None,
     })
     .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(&owner, "spawn_nonce");
+    let marker = session_host::session_temp_path(&owner, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, &nonce).unwrap();
     let binding =
-        json!({"host":"tmux","endpoint":local,"owner":owner,"root":root,"execution_nonce":nonce});
-    let permit = input_start::prepare(
+        json!({"host":"herdr","endpoint":local,"owner":owner,"root":root,"execution_nonce":nonce});
+    output::tests::start_delivery(
         pool,
-        input_start::StartRequest {
-            delivery_id: delivery,
-            executor: local,
-            claim_owner: "owner-http",
-            incarnation: "owner-http-runtime",
-            frame: "frame",
-            native_binding: &binding,
-        },
+        delivery,
+        (local, "owner-http", "owner-http-runtime"),
+        &binding,
     )
     .await
-    .unwrap();
-    let origin = permit.output_origin();
-    let submitted = Arc::new(AtomicUsize::new(0));
-    let count = submitted.clone();
-    permit
-        .submit("frame", &binding, move |_| async move {
-            count.fetch_add(1, Ordering::SeqCst);
-        })
-        .await
-        .unwrap();
-    assert_eq!(submitted.load(Ordering::SeqCst), 1);
-    origin
 }
 
 #[tokio::test]

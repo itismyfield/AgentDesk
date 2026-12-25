@@ -1,4 +1,3 @@
-resolver | src/services/discord/inflight/removal/custody_notice_test_support.rs
 resolver | src/services/discord/queue_io/v2_cold_fixture_test_support.rs
 resolver | src/services/discord/shared_data/test_fixture.rs
 resolver | src/services/discord/test_fixtures/discord_http.rs

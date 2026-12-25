@@ -1,53 +1,100 @@
 use std::ops::Range;
 
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
+use crate::db::turns::TerminalOutcome;
 use crate::domain::message_split::split_with_source_ranges;
+use crate::services::agy_acp::{dialect::Dialect, protocol::RecordedToolSpan};
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Origin};
-use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, TurnKey};
+use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, Stage, State, TurnKey};
+pub(crate) use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
+use crate::services::tui_o::store::{StoreError, damage};
+use crate::utils::format::is_no_reply_only;
 
-/// Terminal output after the spool reader verifies custody and the committed prefix.
-pub(crate) struct Seal {
-    pub key: TurnKey,
-    pub last_seq: u64,
-    pub terminal: Terminal,
-}
-
-pub(crate) enum Terminal {
-    Done {
-        conversation: Uuid,
-        body: String,
-        sha256: Hash,
-        split_version: u32,
-    },
-    Failed,
-}
-
+#[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
     pub key: TurnKey,
     pub last_seq: u64,
     pub fingerprint: Hash,
+    legacy_fingerprint: Hash,
+    recorded: Recorded,
     pub body: Vec<Piece>,
     pub footer: Piece,
 }
 
 /// The footer after a completed body; it reports progress, not the reply.
+pub(super) const FAILED_FOOTER: &str = "-# Antigravity 실행 실패";
 pub const DONE_FOOTER: &str = "-# 완료";
+pub(super) const STOPPED_FOOTER: &str = "-# 중단했습니다";
+pub(super) const DONE_SPLIT_VERSION: u32 = 2;
+pub(super) const STEERING_NOTICE: &str =
+    "작업 중에 접수한 추가 입력 중 처리하지 못한 것이 있습니다. 자동으로 다시 보내지 않았습니다.";
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct Piece {
     pub source: Range<usize>,
     pub payload: String,
-    pub correlation: String,
+    pub nonce: String,
     pub payload_hash: Hash,
     pub output_origin: Option<Artifact>,
 }
 
+pub(super) fn failed_footer(dialect: Dialect) -> String {
+    format!("-# {} 실행 실패", dialect.label())
+}
+
+impl State {
+    pub(crate) fn restore_plan(&self) -> Result<Plan, StoreError> {
+        let (seal, recorded) = self.recorded_source()?;
+        let plan = Plan::record(
+            seal,
+            recorded.output_origin.as_ref(),
+            recorded.footer.clone(),
+            recorded.usage,
+        )
+        .and_then(|plan| plan.with_metadata(recorded.model.clone(), recorded.tool_spans.clone()))
+        .map_err(damage)?;
+        self.validate_plan(plan.stamp())?;
+        Ok(plan)
+    }
+
+    pub(crate) fn delivered(&self) -> bool {
+        self.is_terminal() && (self.ended != Some(Stage::Complete) || self.restore_plan().is_ok())
+    }
+}
+
 impl Plan {
-    pub(super) fn stamp(&self) -> PlanStamp {
+    pub(super) fn done_body(&self) -> Option<&str> {
+        match &self.recorded.terminal {
+            Terminal::Done { body, .. } => Some(body.as_str()),
+            Terminal::Failed => None,
+        }
+    }
+
+    pub(super) fn outcome(&self) -> TerminalOutcome {
+        let shows = |text: &str| self.footer.payload.lines().next() == Some(text);
+        match &self.recorded.terminal {
+            Terminal::Done { .. } if shows(STOPPED_FOOTER) => TerminalOutcome::Cancelled,
+            Terminal::Done { .. } if !Dialect::ALL.iter().any(|d| shows(&failed_footer(*d))) => {
+                TerminalOutcome::Completed
+            }
+            _ => TerminalOutcome::Failed,
+        }
+    }
+
+    pub(crate) fn stamp(&self) -> PlanStamp<'_> {
         PlanStamp {
             key: self.key,
             fingerprint: self.fingerprint,
+            legacy_fingerprint: self.legacy_fingerprint,
+            recorded: &self.recorded,
+            version: match self.recorded.terminal {
+                _ if self.recorded.tool_spans.iter().any(|s| s.exec_ms.is_some()) => 8,
+                _ if !self.recorded.tool_spans.is_empty() => 7,
+                Terminal::Done { posted: 1.., .. } => 6,
+                _ if self.recorded.footer.is_some() => 5,
+                _ => 3,
+            },
             last_seq: self.last_seq,
             pieces: self.body.len(),
         }
@@ -55,25 +102,79 @@ impl Plan {
 
     /// `output_origin` comes from the turn's original admission, including on replay.
     pub(crate) fn derive(seal: Seal, output_origin: Option<&Origin>) -> Result<Self, &'static str> {
-        if seal.key.nonce.is_nil() || seal.last_seq == 0 {
+        Self::record(seal, output_origin, None, None)
+    }
+
+    pub(crate) fn record(
+        seal: Seal,
+        output_origin: Option<&Origin>,
+        recorded_footer: Option<String>,
+        usage: Option<crate::db::turns::TurnTokenUsage>,
+    ) -> Result<Self, &'static str> {
+        let unsent = seal.last_seq == 0
+            && matches!(&seal.terminal, Terminal::Failed)
+            && recorded_footer.as_deref() == Some(FAILED_FOOTER);
+        if seal.key.nonce.is_nil() || (seal.last_seq == 0 && !unsent) {
             return Err("invalid agy seal identity");
         }
+        if seal.steered.windows(2).any(|ids| ids[0] >= ids[1])
+            || seal
+                .steered
+                .iter()
+                .any(|id| *id == 0 || *id == seal.key.id.get())
+        {
+            return Err("invalid agy steering membership");
+        }
         let mut fingerprint = Sha256::new();
+        for id in &seal.steered {
+            fingerprint.update(id.to_be_bytes());
+        }
         fingerprint.update(seal.last_seq.to_be_bytes());
-        let (body, footer) = match seal.terminal {
+        let silent = recorded_footer.as_deref() == Some("")
+            && !crate::services::tui_input::input_key::is_discord_key(seal.key.id.get())
+            && matches!(&seal.terminal, Terminal::Done { body, split_version: DONE_SPLIT_VERSION, .. } if body.is_empty());
+        let (body, posted, footer) = match &seal.terminal {
             Terminal::Done {
                 conversation,
                 body,
                 sha256,
-                split_version: 1,
-            } if !conversation.is_nil() && !body.trim().is_empty() && hash(&body) == sha256 => {
-                fingerprint.update([1]);
+                split_version: version @ (1 | DONE_SPLIT_VERSION),
+                posted,
+            } if !conversation.is_nil()
+                && (silent || !body.trim().is_empty())
+                && hash(body) == *sha256 =>
+            {
+                fingerprint.update([*version as u8]);
                 fingerprint.update(conversation.as_bytes());
                 fingerprint.update(sha256);
-                (split_with_source_ranges(&body), DONE_FOOTER)
+                let rest = body.get(*posted..).ok_or("invalid agy posted offset")?;
+                let pieces = if *version == DONE_SPLIT_VERSION
+                    && (rest.trim().is_empty() || is_no_reply_only(rest))
+                {
+                    Vec::new()
+                } else {
+                    split_with_source_ranges(rest)
+                };
+                (pieces, *posted, DONE_FOOTER)
             }
             Terminal::Done { .. } => return Err("invalid or unsupported agy Done"),
-            Terminal::Failed => (Vec::new(), "-# Antigravity 실행 실패"),
+            Terminal::Failed => (Vec::new(), 0, FAILED_FOOTER),
+        };
+        let footer_text = match recorded_footer.as_deref() {
+            Some(text)
+                if (matches!(&seal.terminal, Terminal::Done { .. })
+                    || text == footer
+                    || text
+                        .strip_prefix(footer)
+                        .and_then(|v| v.strip_prefix("\n-# "))
+                        == Some(STEERING_NOTICE))
+                    && (silent || !text.trim().is_empty())
+                    && text.encode_utf16().count() <= 2000 =>
+            {
+                text
+            }
+            Some(_) => return Err("invalid agy footer"),
+            None => footer,
         };
         let mut identity = Sha256::new();
         identity.update(b"agy-delivery-v1");
@@ -89,11 +190,12 @@ impl Plan {
             .map(|(index, (payload, range))| {
                 let mut key = identity.clone();
                 key.update((index as u64).to_be_bytes());
-                Piece::new(key, range, payload, output_origin)
+                let source = posted + range.start..posted + range.end;
+                Piece::new(key, source, payload, output_origin)
             })
             .collect();
-        identity.update(b"footer");
-        let footer = Piece::new(identity, 0..0, footer.into(), output_origin);
+        let footer_key = identity.clone().chain_update(b"footer");
+        let footer = Piece::new(footer_key, 0..0, footer_text.into(), output_origin);
 
         let mut fingerprint = Sha256::new();
         fingerprint.update(terminal);
@@ -101,25 +203,87 @@ impl Plan {
             fingerprint.update((piece.source.end as u64).to_be_bytes());
             fingerprint.update(piece.payload_hash);
         }
+        let legacy_fingerprint: Hash = fingerprint.finalize().into();
+        identity.update(if recorded_footer.is_some() {
+            b"journal-v4"
+        } else {
+            b"journal-v3"
+        });
+        identity.update(legacy_fingerprint);
+        identity.update(serde_json::to_vec(&output_origin).map_err(|_| "invalid agy origin")?);
+        if let Some(usage) = usage {
+            identity.update(b"agy-usage-v1");
+            for count in [
+                usage.input_tokens,
+                usage.cache_create_tokens,
+                usage.cache_read_tokens,
+                usage.output_tokens,
+            ] {
+                identity.update(count.to_be_bytes());
+            }
+        }
         Ok(Self {
             key: seal.key,
             last_seq: seal.last_seq,
-            fingerprint: fingerprint.finalize().into(),
+            fingerprint: identity.finalize().into(),
+            legacy_fingerprint,
+            recorded: Recorded {
+                steered: seal.steered,
+                terminal: seal.terminal,
+                output_origin: output_origin.cloned(),
+                footer: recorded_footer,
+                usage,
+                model: None,
+                tool_spans: Vec::new(),
+            },
             body,
             footer,
         })
     }
+
+    pub(super) fn with_metadata(
+        mut self,
+        model: Option<String>,
+        tool_spans: Vec<RecordedToolSpan>,
+    ) -> Result<Self, &'static str> {
+        if let Some(model) = &model {
+            let mut identity = Sha256::new();
+            identity.update(self.fingerprint);
+            identity.update(b"agy-model-v1");
+            identity.update(model);
+            self.fingerprint = identity.finalize().into();
+        }
+        if !tool_spans.is_empty() {
+            let mut identity = Sha256::new();
+            identity.update(self.fingerprint);
+            identity.update(b"agy-tool-spans-v1");
+            identity.update(serde_json::to_vec(&tool_spans).map_err(|_| "invalid agy tool spans")?);
+            self.fingerprint = identity.finalize().into();
+        }
+        self.recorded.model = model;
+        self.recorded.tool_spans = tool_spans;
+        Ok(self)
+    }
+}
+
+pub fn hash_echo(content: &str) -> Hash {
+    hash(super::super::confirm::echo_text(content))
 }
 
 impl Piece {
-    fn new(key: Sha256, source: Range<usize>, payload: String, origin: Option<&Origin>) -> Self {
+    pub(super) fn new(
+        key: Sha256,
+        source: Range<usize>,
+        payload: String,
+        origin: Option<&Origin>,
+    ) -> Self {
         let key = format!("{:x}", key.finalize());
         Self {
             source,
             payload_hash: hash(&payload),
             output_origin: origin.map(|origin| origin.seal(&payload)),
             payload,
-            correlation: format!("agy:{}", &key[..32]),
+            nonce: format!("agy:{}", &key[..21]),
         }
     }
 }

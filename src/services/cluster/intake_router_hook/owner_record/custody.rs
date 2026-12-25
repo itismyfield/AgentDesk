@@ -1,5 +1,6 @@
-//! Shared custody is acknowledged only after the full regular delivery commits.
 use super::*;
+use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, external};
+use crate::db::intake_outbox::IntakeOutboxRow;
 use crate::db::replay_disposition::write;
 use crate::services::cluster::attachment_transfer::{store, uploads::BundleRef};
 
@@ -60,11 +61,11 @@ pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx
         return Err(invalid("bundle is not an input source"));
     }
     let canonical = canonical(p, &id, sources);
-    let receipt = write::register_or_reuse(pool, &canonical, &p.forwarded_by_instance_id)
-        .await
-        .map_err(invalid)?;
     let mut tx = pool.begin().await?;
     lock(&mut tx, &id).await?;
+    let receipt = write::register_or_reuse_on_tx(&mut tx, &canonical, &p.forwarded_by_instance_id)
+        .await
+        .map_err(invalid)?;
     if let Some(row) =
         sqlx::query_scalar::<_, i64>("SELECT id FROM intake_outbox WHERE routing_receipt_id=$1")
             .bind(receipt.id)
@@ -100,17 +101,8 @@ pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx
         }
     }
     let key = format!("routing:{}", receipt.id);
-    let AdmissionOutcome::Inserted { outbox_id } = insert_admission_savepoint(
-        &mut tx,
-        p,
-        AdmissionKind::Held,
-        "",
-        0,
-        &p.target_instance_id,
-        &key,
-        1,
-    )
-    .await?
+    let AdmissionOutcome::Inserted { outbox_id } =
+        insert_admission_savepoint(&mut tx, p, &p.target_instance_id, &key, 1, None).await?
     else {
         return Err(invalid("input already has another admission"));
     };
@@ -118,6 +110,46 @@ pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx
         .bind(outbox_id).bind(receipt.id).bind(revision).bind(request.wait_generation).bind(request.grace_seconds).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(outbox_id)
+}
+
+pub async fn forward_adopted(
+    pool: &PgPool,
+    p: &InsertPendingPayload,
+    plan: &super::plan::Plan,
+) -> Result<AdmissionOutcome, sqlx::Error> {
+    let id = OwnerIdentity::new(&p.provider, &p.channel_id);
+    let node = &p.target_instance_id;
+    let mut tx = pool.begin().await?;
+    lock(&mut tx, &id).await?;
+    let adopted = external::load_external_by_thread_pg(&mut *tx, id.raw_channel_id()).await?;
+    let generation = read_latest_owner_in_tx(&mut tx, &id)
+        .await?
+        .filter(|owner| {
+            owner.status == "active"
+                && owner.owner_instance_id == *node
+                && adopted.is_some_and(|adopted| {
+                    matches!(&adopted.record, HostedRecord::Known(record) if record.adopted_by(
+                        id.provider(), id.raw_channel_id(), node, owner.generation))
+                })
+        })
+        .ok_or_else(|| invalid("external session is no longer bound"))?
+        .generation;
+    let key = format!(
+        "adopted:{}:{}:{}",
+        id.provider(),
+        id.raw_channel_id(),
+        p.user_msg_id
+    );
+    let outcome = insert_admission_savepoint(&mut tx, p, node, &key, 1, Some(generation)).await?;
+    if let AdmissionOutcome::Inserted { outbox_id } = outcome {
+        sqlx::query("UPDATE intake_outbox SET routing_plan=$2 WHERE id=$1")
+            .bind(outbox_id)
+            .bind(sqlx::types::Json(plan))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(outcome)
 }
 
 pub use crate::db::channel_custody_lock::lock;
@@ -129,7 +161,6 @@ pub enum SwitchReadiness {
     Unavailable,
 }
 
-/// Readiness comes from the control plane; unavailable requires the stored deadline and old stamp.
 pub async fn promote(
     pool: &PgPool,
     delivery: i64,
@@ -177,12 +208,9 @@ pub async fn promote(
     if readiness == SwitchReadiness::Wait && closing {
         return Ok(false);
     }
-    // A planned switch proves its home before it may retire, transfer or admit anything.
     let plan = super::plan::read_on_tx(&mut tx, &id, delivery).await?;
     if let Some(plan) = plan.as_ref() {
-        if plan.target != target
-            || !super::snapshot::proof_holds_on_tx(&mut tx, &id, &plan.home_proof).await?
-        {
+        if plan.target != target || !plan.proof_holds_on_tx(&mut tx, &id).await? {
             return Ok(false);
         }
     }
@@ -207,7 +235,7 @@ pub async fn promote(
             new_generation
         }
         Some(old) if old.status == "active" && old.owner_instance_id == target => old.generation,
-        _ => match acquire_owner_in_tx(&mut tx, &id, target, |_| true).await? {
+        _ => match acquire_owner_in_tx(&mut tx, &id, target).await? {
             AcquireOutcome::AcquiredLocal { generation } => generation,
             _ => return Ok(false),
         },
@@ -225,7 +253,6 @@ pub async fn promote(
         .bind(generation)
         .execute(&mut *tx)
         .await?;
-    // Retired inputs that now head the queue are re-planned by advance_pending before promotion.
     if let Some(plan) = plan.as_ref() {
         announce_on_tx(&mut tx, &id, plan, target, prior_generation, generation).await?;
     }
@@ -250,7 +277,6 @@ pub async fn promote(
     Ok(true)
 }
 
-/// The routing notice rides the owner change itself, so an early commit cannot drop it.
 async fn announce_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -259,12 +285,10 @@ async fn announce_on_tx(
     prior_generation: Option<i64>,
     generation: i64,
 ) -> Result<(), sqlx::Error> {
-    // Input admitted to the owner that already held the channel is not a transition.
     let unchanged = prior_generation == Some(generation);
     if unchanged {
         return Ok(());
     }
-    // An earlier event's home tells a /node change apart from a home that came back.
     let previous_home: Option<String> = sqlx::query_scalar("SELECT COALESCE(routing_notice->>'home',owner_instance_id) FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND generation<$3 ORDER BY generation DESC LIMIT 1")
         .bind(id.provider()).bind(id.raw_channel_id()).bind(generation).fetch_optional(&mut **tx).await?;
     super::event::reserve_on_tx(
@@ -293,7 +317,6 @@ pub struct StoredDelivery {
     matches_input: bool,
 }
 
-/// Read prior custody even while new routing producers are disabled.
 pub async fn lookup_source(
     pool: &PgPool,
     input: &write::CanonicalInput,
@@ -395,7 +418,6 @@ async fn retire_open_on_tx(
     Ok(())
 }
 
-/// Refreshes only unstarted held custody. The caller commits; repeat observations never extend a deadline.
 pub async fn refresh_stage_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     delivery: i64,

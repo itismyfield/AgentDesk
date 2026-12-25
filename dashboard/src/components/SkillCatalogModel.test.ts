@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { SkillCatalogEntry } from "../types";
 import { categorizeSkill, plainSkillText, skillUsers, topSkillItems } from "./SkillCatalogModel";
 
-const skill = (name: string, description: string): SkillCatalogEntry => ({ name, description, description_ko: description, total_calls: 0, last_used_at: null });
-const ranked = (name: string, calls: number) => ({ skill_name: name, skill_desc_ko: name, calls, last_used_at: 0 });
+const skill = (name: string, description: string): SkillCatalogEntry => ({ name, description, description_ko: description, total_calls: 0, disk_present: true, last_used_at: null });
+const ranked = (name: string, calls: number) => ({ skill_name: name, skill_desc_ko: name, calls, disk_present: true, last_used_at: 0 });
 
 describe("SkillCatalogModel", () => {
   it("matches English category terms as whole words", () => {
@@ -24,10 +24,10 @@ describe("SkillCatalogModel", () => {
 
   it("lists a skill's agents by calls and finds them by role id or id", () => {
     const byAgent = [
-      { agent_role_id: "ops-role", agent_name: "Ops", skill_name: "hub", skill_desc_ko: "", calls: 1, last_used_at: 0 },
-      { agent_role_id: "agent-b", agent_name: "B", skill_name: "hub", skill_desc_ko: "", calls: 5, last_used_at: 0 },
-      { agent_role_id: "gone", agent_name: "Gone", skill_name: "hub", skill_desc_ko: "", calls: 2, last_used_at: 0 },
-      { agent_role_id: "agent-b", agent_name: "B", skill_name: "other", skill_desc_ko: "", calls: 9, last_used_at: 0 },
+      { agent_role_id: "ops-role", agent_name: "Ops", skill_name: "hub", skill_desc_ko: "", calls: 1, disk_present: true, last_used_at: 0 },
+      { agent_role_id: "agent-b", agent_name: "B", skill_name: "hub", skill_desc_ko: "", calls: 5, disk_present: true, last_used_at: 0 },
+      { agent_role_id: "gone", agent_name: "Gone", skill_name: "hub", skill_desc_ko: "", calls: 2, disk_present: true, last_used_at: 0 },
+      { agent_role_id: "agent-b", agent_name: "B", skill_name: "other", skill_desc_ko: "", calls: 9, disk_present: true, last_used_at: 0 },
     ];
     const agents = [{ id: "agent-a", role_id: "ops-role" }, { id: "agent-b", role_id: null }];
     expect(skillUsers(byAgent, "hub", agents).map(({ row, agent }) => [row.agent_name, agent?.id ?? null])).toEqual([

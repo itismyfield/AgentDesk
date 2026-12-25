@@ -210,6 +210,16 @@ def prepare_nextest(directory, source, root=ROOT):
 
 def validate(directory, root=ROOT, package=None):
     """Validate provenance and every packaged binary's inventory, then return the requested binary."""
+    binary, _ = _validate(directory, root, package)
+    return binary
+
+
+def _validated_list(directory, root, ignored):
+    _, text = _validate(directory, root, list_name="ignored.list" if ignored else "plain.list")
+    return text
+
+
+def _validate(directory, root, package=None, *, list_name=None):
     root = root.resolve()
     metadata = json.loads((directory / "metadata.json").read_text())
     expected = _contract(root)
@@ -222,6 +232,7 @@ def validate(directory, root=ROOT, package=None):
     if metadata.get("checksums") != {name: _checksum(directory / name) for name in _files(metadata)}:
         raise ValueError("artifact checksum mismatch")
     folders = {ROOT_PACKAGE: directory, **{name: directory / "packages" / name for name in metadata.get("packages", [])}}
+    selected = None
     for folder in folders.values():
         binary = (folder / "lib-tests").resolve()
         if not os.access(binary, os.X_OK):
@@ -234,12 +245,14 @@ def validate(directory, root=ROOT, package=None):
             actual = _capture([str(binary), *args], root)
             if actual != stored:
                 raise ValueError("live binary inventory differs from artifact")
+            if folder == directory and name == list_name:
+                selected = stored
             inventories.append(ids)
         if not inventories[0] or not inventories[1] <= inventories[0]:
             raise ValueError("empty or inconsistent compiled inventory")
     if (package or ROOT_PACKAGE) not in folders:
         raise ValueError(f"artifact lacks the {package} lib binary")
-    return (folders[package or ROOT_PACKAGE] / "lib-tests").resolve()
+    return (folders[package or ROOT_PACKAGE] / "lib-tests").resolve(), selected
 
 
 def validated_inventory(root, ignored=False):
@@ -247,9 +260,7 @@ def validated_inventory(root, ignored=False):
     if not directory:
         return None
     try:
-        directory = Path(directory)
-        validate(directory, Path(root))
-        return (directory / ("ignored.list" if ignored else "plain.list")).read_text()
+        return _validated_list(Path(directory), Path(root), ignored)
     except (OSError, ValueError, TypeError, KeyError) as error:
         print(f"lib-test artifact: inventory fallback: {error}", file=sys.stderr)
         return None
@@ -359,9 +370,7 @@ def main(argv=None):
         elif args.operation == "validate":
             print(validate(args.directory))
         else:
-            validate(args.directory)
-            print((args.directory / ("ignored.list" if args.ignored else "plain.list")).read_text(),
-                  end="")
+            print(_validated_list(args.directory, ROOT, args.ignored), end="")
         return 0
     except (OSError, ValueError, TypeError, KeyError) as error:
         print(f"lib-test artifact: {error}", file=sys.stderr)

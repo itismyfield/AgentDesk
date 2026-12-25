@@ -24,12 +24,8 @@ test:
 
 # Active Claude usage compact-trigger contract.
 test-active-usage-4631:
-    cargo test --lib claude_compact_trigger::tests
-    cargo test --lib assistant_usage_emits_complete_active_snapshot_before_done
-
-# Mutate the Rust framing rules against the golden corpus.
-reachability-mutation-runner:
-    python3 scripts/check_reachability_canonical_equivalence.py --with-rust
+    cargo test -p adk-runtime --lib claude_compact_trigger::tests
+    cargo test -p adk-runtime --lib assistant_usage_emits_complete_active_snapshot_before_done
 
 # Lib tests the source PG classifier leaves out, through the native CI run (plan, run, audit),
 # then every non-lib test and the ClaudeBinary compile-fail doctests.

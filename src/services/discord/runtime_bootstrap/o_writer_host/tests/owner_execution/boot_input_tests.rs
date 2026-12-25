@@ -1,6 +1,6 @@
 //! A real PG-owned host and the live intake/queue drain, with only provider execution replaced.
 use super::*;
-use crate::services::discord::router::{IntakeRequest, TurnKind, herdr_consent};
+use crate::services::discord::router::{IntakeRequest, TurnKind, boot_probe};
 use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -76,14 +76,8 @@ impl<I: HostIo> HostIo for Paused<I> {
     ) -> Result<host::Custody, String> {
         self.io.local_custody(channel, provider)
     }
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        self.io.legacy()
-    }
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        self.io.legacy_busy(channel)
-    }
-    fn relaying(&self, channel: u64) -> bool {
-        self.io.relaying(channel)
+    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
+        self.io.intake_busy(channel)
     }
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         self.io.adopted(channel, provider);
@@ -199,7 +193,7 @@ async fn owner_boot_live_input_waits_in_custody_and_starts_once_after_distinct_g
     let effects = Arc::new(AtomicUsize::new(0));
     let completed = Arc::new(tokio::sync::Notify::new());
     let effect_probe =
-        herdr_consent::boot_input_effect_probe_for_tests(effects.clone(), completed.clone());
+        boot_probe::boot_input_effect_probe_for_tests(effects.clone(), completed.clone());
     let pane_probe = crate::services::discord::router::set_hosted_tui_promote_busy_for_tests(false);
     let checkpoints = Arc::new(AtomicUsize::new(0));
     let checkpoint = checkpoints.clone();
@@ -210,7 +204,7 @@ async fn owner_boot_live_input_waits_in_custody_and_starts_once_after_distinct_g
         shared: &shared,
         token: "test-token",
     };
-    herdr_consent::dispatch_boot_live_for_tests(
+    boot_probe::dispatch_boot_live_for_tests(
         &deps,
         IntakeRequest {
             intake_outbox_id: None,
@@ -229,6 +223,7 @@ async fn owner_boot_live_input_waits_in_custody_and_starts_once_after_distinct_g
             has_reply_boundary: true,
             dm_hint: Some(false),
             turn_kind: TurnKind::Foreground,
+            prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
             preserve_on_cancel: true,
         },
         move || {

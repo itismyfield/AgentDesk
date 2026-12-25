@@ -132,6 +132,7 @@ fn input_notice_origin_survives_read_only_observer_for_legacy_and_current_prepar
         };
         channel
             .append_ledger(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 reply_to: None,
                 serial: 0,
                 unit_key: key.clone(),
@@ -139,6 +140,7 @@ fn input_notice_origin_survives_read_only_observer_for_legacy_and_current_prepar
                 payload: "retained content".into(),
                 anchor_id: 100,
                 epoch: 3,
+                nonce: None,
                 local_retry: None,
                 notice_origin: origin.clone(),
             })
@@ -147,35 +149,28 @@ fn input_notice_origin_survives_read_only_observer_for_legacy_and_current_prepar
             .append_ledger(LedgerEntry::Posted {
                 serial: 0,
                 msg_id: 200,
+                tool_card_members: Vec::new(),
                 confirmation: None,
+                settled_coord: None,
             })
-            .unwrap();
-        let expected = channel
-            .ledger()
-            .latest_piece(&key, 0)
-            .map(|(serial, record)| (serial, record.clone()))
             .unwrap();
         drop(channel);
         let path = runtime.path().join("o_store/7/ledger.jsonl");
         let before = std::fs::read(&path).unwrap();
-        let first: serde_json::Value =
-            serde_json::from_slice(before.split(|byte| *byte == b'\n').next().unwrap()).unwrap();
-        assert_eq!(first["entry"].get("notice_origin").is_some(), with_origin);
-        let snapshot = delivery_evidence::local(
-            runtime.path(),
-            7,
-            &[(key.clone(), 0)],
-            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
-        )
-        .unwrap();
-        let actual = snapshot.latest_piece(&key, 0).unwrap();
-        assert_eq!(actual.0, expected.0);
-        assert_eq!(actual.1.notice_origin, origin);
-        assert_eq!(actual.1.payload, "retained content");
-        let mut compact = actual.1.clone();
-        compact.release_posted_payload();
-        assert_eq!(compact, expected.1);
-        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let first = before.split(|byte| *byte == b'\n').next().unwrap();
+        let raw: serde_json::Value = serde_json::from_slice(first).unwrap();
+        assert_eq!(raw["entry"].get("notice_origin").is_some(), with_origin);
+        let line: super::ledger::LedgerLine = serde_json::from_slice(first).unwrap();
+        let LedgerEntry::Prepared {
+            payload,
+            notice_origin,
+            ..
+        } = line.entry
+        else {
+            panic!("the first line is the prepared piece");
+        };
+        assert_eq!(payload, "retained content");
+        assert_eq!(notice_origin, origin);
     }
 }
 
@@ -307,6 +302,7 @@ fn notice_replay_does_not_retain_duplicate_prompt() {
     }
     channel
         .append_ledger(LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             serial: 0,
             unit_key: key.clone(),
@@ -314,6 +310,7 @@ fn notice_replay_does_not_retain_duplicate_prompt() {
             payload: payload.into(),
             anchor_id: 100,
             epoch: 3,
+            nonce: None,
             local_retry: None,
             notice_origin: Some(origin.clone()),
         })
@@ -322,7 +319,9 @@ fn notice_replay_does_not_retain_duplicate_prompt() {
         .append_ledger(LedgerEntry::Posted {
             serial: 0,
             msg_id: 200,
+            tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         })
         .unwrap();
     drop(channel);

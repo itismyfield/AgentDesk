@@ -18,7 +18,12 @@ fn old_launch() -> Rig {
 }
 #[cfg(test)]
 fn restored(r: &Rig) -> Option<bool> {
-    observe_restored(&r.session, Some(&r.path)).map(|proof| proof.restart())
+    observe_restored(&r.session, Some(&r.path)).map(|proof| {
+        matches!(
+            proof.origin,
+            ProofOrigin::RestoredHard | ProofOrigin::RestoredReply
+        )
+    })
 }
 
 #[test]
@@ -71,4 +76,23 @@ fn an_away_recap_after_the_turn_keeps_its_hard_terminal() {
     recap(&r);
     daemon_restart(&r.session);
     assert!(restored(&r) == Some(true), "the restart floor rests on it");
+}
+
+#[test]
+fn local_control_first_start_and_restored_idle_require_no_busy_or_draft_chrome() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let fresh = Rig::new();
+    assert!(control_ready(
+        &fresh.session,
+        Some(&fresh.ctx.execution_nonce)
+    ));
+    let r = old_launch();
+    finished(&r);
+    daemon_restart(&r.session);
+    assert!(!r.ready());
+    assert!(!control_ready(&r.session, Some("another-execution")));
+    assert!(control_ready(&r.session, Some(&r.ctx.execution_nonce)));
+    r.append(json!({"type":"user","timestamp":Utc::now(),
+        "message":{"role":"user","content":"still working"}}));
+    assert!(!control_ready(&r.session, Some(&r.ctx.execution_nonce)));
 }

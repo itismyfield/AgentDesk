@@ -1,193 +1,26 @@
 use super::*;
-use std::{path::Path, sync::MutexGuard};
-use tempfile::TempDir;
-
-struct EnvVarGuard {
-    key: String,
-    previous_value: Option<std::ffi::OsString>,
-    _lock: MutexGuard<'static, ()>,
-}
-
-impl EnvVarGuard {
-    fn set_path(key: &str, path: &Path) -> Self {
-        let lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let previous_value = std::env::var_os(key);
-        unsafe { std::env::set_var(key, path) };
-        Self {
-            key: key.to_string(),
-            previous_value,
-            _lock: lock,
-        }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        match &self.previous_value {
-            Some(value) => unsafe { std::env::set_var(&self.key, value) },
-            None => unsafe { std::env::remove_var(&self.key) },
-        }
-    }
-}
-
-// Probe candidates are the hashes of the provider's own runtimes in any role, each once.
-#[tokio::test]
-async fn registered_token_hashes_are_the_providers_own_in_any_role() {
-    let registry = HealthRegistry::new();
-    let runtime = |hash: &str| {
-        let mut shared = crate::services::discord::make_shared_data_for_tests();
-        Arc::get_mut(&mut shared).unwrap().token_hash = hash.to_string();
-        shared
-    };
-    registry.register("claude".into(), runtime("h-b")).await;
-    registry
-        .register_standby("Claude".into(), runtime("h-a"))
-        .await;
-    registry
-        .register_worker("claude".into(), runtime("h-b"))
-        .await;
-    registry.register("codex".into(), runtime("h-c")).await;
-    let hashes = |provider| registry.registered_token_hashes(provider);
-    assert_eq!(hashes(&ProviderKind::Claude).await, ["h-a", "h-b"]);
-    assert_eq!(hashes(&ProviderKind::Codex).await, ["h-c"]);
-    assert!(hashes(&ProviderKind::Antigravity).await.is_empty());
-}
-
-fn write_test_bot_token(root: &Path, bot_name: &str, token: &str) {
-    crate::runtime_layout::ensure_credential_layout(root).unwrap();
-    let path = crate::runtime_layout::credential_token_path(root, bot_name);
-    crate::utils::secret_file::write_secret_file(&path, format!("{token}\n"))
-        .expect("write test bot token");
-}
-
-#[test]
-fn reload_bot_tokens_reports_success_and_invalidates_user_id_cache() {
-    let temp = TempDir::new().expect("temp runtime root");
-    let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-    write_test_bot_token(temp.path(), "announce", "announce-token");
-    write_test_bot_token(temp.path(), "notify", "notify-token");
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("test runtime");
-    runtime.block_on(async {
-        let registry = HealthRegistry::new();
-        *registry
-            .utility_bot(UtilityBotRole::Announce)
-            .user_id
-            .lock()
-            .await = Some((11, 0));
-        *registry
-            .utility_bot(UtilityBotRole::Notify)
-            .user_id
-            .lock()
-            .await = Some((22, 0));
-
-        let report = registry.reload_bot_tokens().await;
-
-        assert!(report.runtime_root_available);
-        assert!(report.any_reloaded);
-        assert!(report.utility_bot_user_ids_invalidated);
-        assert_eq!(report.announce.status, BotTokenReloadStatus::Reloaded);
-        assert!(report.announce.reloaded);
-        assert!(report.announce.user_id_cache_invalidated);
-        assert_eq!(
-            *registry
-                .utility_bot(UtilityBotRole::Announce)
-                .user_id
-                .lock()
-                .await,
-            None
-        );
-        assert_eq!(report.notify.status, BotTokenReloadStatus::Reloaded);
-        assert!(report.notify.reloaded);
-        assert!(report.notify.user_id_cache_invalidated);
-        assert_eq!(
-            *registry
-                .utility_bot(UtilityBotRole::Notify)
-                .user_id
-                .lock()
-                .await,
-            None
-        );
-        assert!(resolve_bot_http(&registry, "announce").await.is_ok());
-        assert!(resolve_bot_http(&registry, "notify").await.is_ok());
-    });
-}
-
-#[test]
-fn reload_bot_tokens_keeps_previous_client_when_credential_is_missing() {
-    let temp = TempDir::new().expect("temp runtime root");
-    let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-    write_test_bot_token(temp.path(), "announce", "announce-token");
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("test runtime");
-    runtime.block_on(async {
-        let registry = HealthRegistry::new();
-        let first = registry.reload_bot_tokens().await;
-        assert_eq!(first.announce.status, BotTokenReloadStatus::Reloaded);
-        assert!(resolve_bot_http(&registry, "announce").await.is_ok());
-
-        std::fs::remove_file(crate::runtime_layout::credential_token_path(
-            temp.path(),
-            "announce",
-        ))
-        .expect("remove announce token");
-        let second = registry.reload_bot_tokens().await;
-
-        assert_eq!(
-            second.announce.status,
-            BotTokenReloadStatus::MissingOrInvalid
-        );
-        assert!(!second.announce.reloaded);
-        assert!(second.announce.previous_client_kept);
-        assert!(resolve_bot_http(&registry, "announce").await.is_ok());
-    });
-}
+use std::path::Path;
 
 #[tokio::test]
 async fn utility_bot_user_id_cache_rejects_stale_http_after_reload() {
     let registry = HealthRegistry::new();
-    let runtime = registry.utility_bot(UtilityBotRole::Announce);
-    let old_http = Arc::new(serenity::Http::new("Bot old-token"));
-    let new_http = Arc::new(serenity::Http::new("Bot new-token"));
-
-    *runtime.http.lock().await = Some(old_http.clone());
-    let old_generation = runtime.token_generation.load(Ordering::SeqCst);
-    assert!(
-        HealthRegistry::cache_utility_bot_user_id_if_current(
-            &runtime.http,
-            &runtime.user_id,
-            &runtime.token_generation,
-            old_generation,
-            &old_http,
-            11,
-        )
-        .await
+    let role = UtilityBotRole::Command;
+    let runtime = registry.utility_bot(role);
+    assert_eq!(
+        registry.utility_bot_user_id_resolution(role).await,
+        UtilityBotUserIdResolution::Unconfigured
     );
-    assert_eq!(*runtime.user_id.lock().await, Some((11, old_generation)));
-
-    runtime.token_generation.fetch_add(1, Ordering::SeqCst);
-    *runtime.http.lock().await = Some(new_http);
-    *runtime.user_id.lock().await = None;
-    assert!(
-        !HealthRegistry::cache_utility_bot_user_id_if_current(
-            &runtime.http,
-            &runtime.user_id,
-            &runtime.token_generation,
-            old_generation,
-            &old_http,
-            22,
-        )
-        .await
-    );
-    assert_eq!(*runtime.user_id.lock().await, None);
+    registry
+        .set_utility_bot_http_for_tests(role, Arc::new(serenity::Http::new("Bot old-token")))
+        .await;
+    let old = runtime.client().clone();
+    registry
+        .set_utility_bot_http_for_tests(role, Arc::new(serenity::Http::new("Bot new-token")))
+        .await;
+    old.user_id.set(11).unwrap();
+    assert!(runtime.client().user_id.get().is_none());
+    registry.set_utility_bot_user_id_for_tests(role, 22).await;
+    assert_eq!(registry.utility_bot_user_id(role).await, Some(22));
 }
 
 #[cfg(unix)]
@@ -330,10 +163,33 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
         })),
         WAIT_CAP,
     ).await;
-    let mut transcript = tempfile::NamedTempFile::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut transcript = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
+    let children = transcript.path().with_extension("").join("subagents");
+    std::fs::create_dir_all(&children).unwrap();
+    let mut child = std::fs::File::create(children.join("agent-child.jsonl")).unwrap();
+    for row in [
+        json!({"type":"fork-context-ref","parentSessionId":"parent","agentId":"child"}),
+        json!({"type":"assistant","timestamp":"2026-12-05T14:07:59Z","message":{"content":[{"type":"tool_use","name":"Agent","input":{}}]}}),
+        json!({"type":"user","message":{"content":"private prompt"}}),
+        json!({"type":"assistant","sessionId":"other","message":{"content":"wrong parent"}}),
+        json!({"type":"assistant","agentId":"other","message":{"content":"wrong child"}}),
+    ] {
+        writeln!(child, "{row}").unwrap();
+    }
+    writeln!(
+        child,
+        "{}",
+        json!({"type":"assistant", "sessionId":"parent", "agentId":"child","message":{"content":[
+            {"type":"tool_use","name":"Read","input":{"file_path":"sample.rs"}},
+            {"type":"thinking","thinking":"hidden"},
+            {"type":"text","text":"first reply"}
+        ]}})
+    )
+    .unwrap();
     let ack = |tool: &str, result: serde_json::Value| {
         json!({
-            "timestamp": AT, "type":"user", "message":{"content":[{"type":"tool_result","tool_use_id":tool}]},
+            "timestamp": AT, "sessionId":"parent", "type":"user", "message":{"content":[{"type":"tool_result","tool_use_id":tool}]},
             "toolUseResult":result,
         })
     };
@@ -359,11 +215,12 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
     .unwrap();
     let main = ChannelId::new(MAIN);
     let first = MessageId::new(FIRST);
+    let user = serenity::UserId::new(7);
     let (left, right) = await_within(
         async {
             tokio::join!(
-                connect_card(&mock.http, main, first),
-                connect_card(&mock.http, main, first)
+                connect_card(&mock.http, main, first, user),
+                connect_card(&mock.http, main, first, user)
             )
         },
         WAIT_CAP,
@@ -372,10 +229,55 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
     assert_eq!(left.unwrap().get(), FIRST);
     assert_eq!(right.unwrap().get(), FIRST);
 
+    let relayed = || {
+        mock.successful_requests_for(FIRST)
+            .into_iter()
+            .filter_map(|call| {
+                let body = call.strip_prefix("POST /api/v10/channels/871411/messages ")?;
+                let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+                Some(payload["content"].as_str().unwrap().to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(relayed(), ["-# ▸ Read  sample.rs  ·", "first reply"]);
+    assert!(
+        mock.successful_requests_for(FIRST)
+            .iter()
+            .any(|call| call.starts_with("PUT /api/v10/channels/871411/thread-members/7 "))
+    );
+    assert!(crate::services::discord::subagent_card::is_output_thread(
+        ChannelId::new(FIRST)
+    ));
     let queued = ack("message", json!({"success":true,"queuedForAgent":true}));
     let resume = ack("resume", json!({"success":true,"resumedAgentId":"child"}));
     let failed = completion("second-completion", "resume", "failed");
-    writeln!(transcript, "{queued}\n{resume}\n{done}\n{failed}").unwrap();
+    writeln!(transcript, "{queued}\n{resume}\n{done}").unwrap();
+    let long = "가".repeat(2200);
+    write!(
+        child,
+        "{}",
+        json!({"type":"assistant","message":{"content":long}})
+    )
+    .unwrap();
+    let tick = tail.tick(&mock.http, ChannelId::new(SOURCE), transcript.path(), since);
+    await_within(tick, WAIT_CAP).await.unwrap();
+    await_within(connect_card(&mock.http, main, first, user), WAIT_CAP)
+        .await
+        .unwrap();
+    assert_eq!(relayed().len(), 2);
+    writeln!(child).unwrap();
+    for _ in 0..2 {
+        let tick = tail.tick(&mock.http, ChannelId::new(SOURCE), transcript.path(), since);
+        await_within(tick, WAIT_CAP).await.unwrap();
+    }
+    await_within(connect_card(&mock.http, main, first, user), WAIT_CAP)
+        .await
+        .unwrap();
+    let replies = relayed();
+    assert_eq!(replies.len(), 4);
+    assert!(replies.iter().all(|s| s.encode_utf16().count() <= 2000));
+    assert_eq!(replies[2..].concat(), long);
+    writeln!(transcript, "{failed}").unwrap();
     await_within(
         tail.tick(&mock.http, ChannelId::new(SOURCE), transcript.path(), since),
         WAIT_CAP,
@@ -383,30 +285,80 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
     .await
     .unwrap();
     let reused = await_within(
-        connect_card(&mock.http, main, MessageId::new(FIRST + 1)),
+        connect_card(&mock.http, main, MessageId::new(FIRST + 1), user),
         WAIT_CAP,
     )
     .await;
     assert_eq!(reused.unwrap().get(), FIRST);
+    assert_eq!(relayed(), replies);
 
     let calls = mock.successful_requests_for(MAIN);
-    assert_eq!(calls.len(), 5, "{calls:?}");
-    for request in [&calls[0], &calls[3]] {
-        let payload: serde_json::Value = serde_json::from_str(
-            request
-                .strip_prefix("POST /api/v10/channels/871401/messages ")
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(payload["content"].as_str().unwrap().contains("진행 중"));
-        assert_eq!(payload["components"], json!([]));
+    assert!(
+        calls.iter().all(|call| {
+            call.starts_with("GET ")
+                || call.starts_with("POST /api/v10/channels/871401/messages ")
+                || call.starts_with("POST /api/v10/channels/871401/messages/871411/threads ")
+                || call.starts_with("PATCH ")
+        }),
+        "{calls:?}"
+    );
+    let posts = calls
+        .iter()
+        .filter_map(|request| request.strip_prefix("POST /api/v10/channels/871401/messages "))
+        .collect::<Vec<_>>();
+    assert_eq!(posts.len(), 2, "{calls:?}");
+    for body in posts {
+        let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+        let parts = &payload["components"][0]["components"];
+        assert!(parts[0]["content"].as_str().unwrap().contains("진행 중"));
+        let button = &parts[1]["components"][0];
+        assert_eq!(
+            button["custom_id"],
+            format!(
+                "{}:{SOURCE}",
+                crate::services::discord::subagent_card::CONNECT
+            )
+        );
+        assert_eq!(button["label"], "스레드 연결");
     }
-    assert!(calls[1].starts_with("PATCH /api/v10/channels/871401/messages/871411 "));
-    assert!(calls[1].contains("완료") && calls[1].contains("Done (3 tools · 4s)"));
-    assert!(calls[2].starts_with("POST /api/v10/channels/871401/messages/871411/threads "));
-    assert!(calls[4].starts_with("PATCH /api/v10/channels/871401/messages/871412 "));
-    assert!(calls[4].contains("실패"));
-    assert!(mock.successful_requests_for(SOURCE).is_empty());
+    let edits: Vec<_> = calls
+        .iter()
+        .filter(|call| call.starts_with("PATCH ") && !call.contains("연결됨"))
+        .collect();
+    assert_eq!(edits.len(), 2, "{calls:?}");
+    for (path, status, usage) in [
+        (
+            "PATCH /api/v10/channels/871401/messages/871411 ",
+            "완료",
+            Some("도구 3회 · 4초"),
+        ),
+        (
+            "PATCH /api/v10/channels/871401/messages/871412 ",
+            "실패",
+            Some("도구 3회 · 4초"),
+        ),
+    ] {
+        assert!(
+            edits.iter().any(|call| {
+                call.starts_with(path)
+                    && call.contains(status)
+                    && usage.is_none_or(|summary| call.contains(summary))
+                    && (status == "완료" || !call.contains("완료"))
+            }),
+            "{calls:?}"
+        );
+    }
+    let threads: Vec<_> = calls
+        .iter()
+        .filter(|call| call.starts_with("POST /api/v10/channels/871401/messages/871411/threads "))
+        .collect();
+    assert_eq!(threads.len(), 1);
+    assert!(threads[0].contains(r#""name":"Scout""#), "{threads:?}");
+    assert!(
+        mock.successful_requests_for(SOURCE)
+            .iter()
+            .all(|call| call.starts_with("GET "))
+    );
 }
 
 #[cfg(unix)]
@@ -424,6 +376,7 @@ mod subagent_card_regressions {
     async fn discord(channel: u64, fail: Option<&'static str>) -> MockDiscord {
         let calls = AtomicU64::new(0);
         let failed = AtomicBool::new(false);
+        let unknown = AtomicBool::new(false);
         await_within(
             MockDiscord::start_with(Arc::new(move |method, path| {
                 let root = format!("/api/v10/channels/{channel}");
@@ -453,7 +406,24 @@ mod subagent_card_regressions {
                         json!({"id":"44","username":"bot","discriminator":"0001","bot":true}),
                     )),
                     "GET" if path == messages => Some((200, json!([]))),
-                    "GET" if path == format!("{messages}/871491") => Some((200, message(871491))),
+                    "GET" if path == format!("{messages}/871491") => {
+                        let mut card = message(871491);
+                        if fail == Some("boxed") {
+                            card["content"] = json!("");
+                            card["components"] = json!([{"type":17,"components":[
+                                {"type":10,"content":"**Scout**\n-# 백그라운드 서브에이전트 · 기다리는 중 · <t:1:R>"},
+                                {"type":1,"components":[{"type":2,"style":1,"custom_id":"kept","label":"연결됨"}]}]}]);
+                        }
+                        if unknown.load(Ordering::Relaxed) {
+                            card["content"] = json!("**백그라운드 서브에이전트 · 알 수 없음**");
+                            card["edited_timestamp"] = json!(chrono::Utc::now());
+                        }
+                        Some((200, card))
+                    }
+                    "PATCH" if fail == Some("PATCH") && path == format!("{messages}/871491") => {
+                        unknown.store(true, Ordering::Relaxed);
+                        Some((200, message(871491)))
+                    }
                     "POST" if path == messages => {
                         Some((200, message(871491 + calls.fetch_add(1, Ordering::Relaxed))))
                     }
@@ -500,6 +470,11 @@ mod subagent_card_regressions {
         })
     }
 
+    fn card_writes(mut requests: Vec<String>) -> Vec<String> {
+        requests.retain(|call| !call.starts_with("GET "));
+        requests
+    }
+
     #[tokio::test]
     async fn subagent_card_finishes_on_native_notice_after_waiting() {
         let channel = 871_490;
@@ -508,7 +483,7 @@ mod subagent_card_regressions {
         let mut tail = Tail::default();
         launch(&mut parent);
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let running = mock.requests_for(channel);
+        let running = card_writes(mock.requests_for(channel));
         assert_eq!(running.len(), 1, "{running:?}");
         assert!(running[0].starts_with("POST") && running[0].contains("진행 중"));
 
@@ -521,11 +496,9 @@ mod subagent_card_regressions {
         );
         writeln!(parent, "{waiting}").unwrap();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        assert_eq!(
-            mock.requests_for(channel),
-            running,
-            "waiting edited the card"
-        );
+        let calls = card_writes(mock.requests_for(channel));
+        assert_eq!(calls.len(), 2, "waiting should edit once: {calls:?}");
+        assert!(calls[1].contains("기다리는 중") && !calls[1].contains("완료"));
 
         let finished = task_notification(
             "2026-12-05T14:08:02Z",
@@ -535,10 +508,10 @@ mod subagent_card_regressions {
         );
         writeln!(parent, "{finished}").unwrap();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.requests_for(channel);
-        assert_eq!(calls.len(), 2, "finished should edit once: {calls:?}");
-        assert!(calls[1].starts_with("PATCH") && calls[1].contains("/messages/871491"));
-        assert!(calls[1].contains("완료"));
+        let calls = card_writes(mock.requests_for(channel));
+        assert_eq!(calls.len(), 3, "finished should edit once: {calls:?}");
+        assert!(calls[2].starts_with("PATCH") && calls[2].contains("/messages/871491"));
+        assert!(calls[2].contains("완료"));
     }
 
     #[tokio::test]
@@ -557,21 +530,24 @@ mod subagent_card_regressions {
         );
         writeln!(parent, "{spoof}").unwrap();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.requests_for(channel);
+        let calls = card_writes(mock.requests_for(channel));
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
     }
 
     #[tokio::test]
     async fn subagent_card_finishes_from_child_rollout_before_parent_notice_and_reopens() {
+        use crate::services::discord::status_panel_orphan_store::subagent_cards;
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = 871_481;
+        let token = "child-rollout-before-parent".to_owned();
         let mock = discord(channel, None).await;
         let dir = tempfile::tempdir().unwrap();
         let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
         let children = parent.path().with_extension("").join("subagents");
         std::fs::create_dir_all(&children).unwrap();
         launch(&mut parent);
-        let mut tail = Tail::default();
+        let mut tail = Tail::for_bot(token.clone());
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
 
         std::fs::write(children.join("agent-child.jsonl"), format!("{}\n", json!({
@@ -579,7 +555,12 @@ mod subagent_card_regressions {
             "message":{"stop_reason":"end_turn"}
         }))).unwrap();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        assert!(mock.successful_requests_for(channel)[1].contains("완료"));
+        assert!(mock.successful_requests_for(channel).iter().any(|call| {
+            call.starts_with("PATCH ")
+                && call.contains("/messages/871491 ")
+                && call.contains("완료")
+        }));
+        assert_eq!(subagent_cards(&token), [(channel, 871491)]);
 
         append(
             &mut parent,
@@ -595,11 +576,12 @@ mod subagent_card_regressions {
             "completed",
         );
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.successful_requests_for(channel);
+        let calls = card_writes(mock.successful_requests_for(channel));
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].contains("/messages/871491") && calls[1].contains("완료"));
         assert!(calls[2].starts_with("POST") && calls[2].contains("진행 중"));
-        let running = mock.requests_for(channel);
+        assert_eq!(subagent_cards(&token), [(channel, 871492)]);
+        let running = card_writes(mock.requests_for(channel));
         let late = task_notification(
             "2026-12-05T14:08:03.500Z",
             "late-native",
@@ -609,7 +591,7 @@ mod subagent_card_regressions {
         writeln!(parent, "{late}").unwrap();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         assert_eq!(
-            mock.requests_for(channel),
+            card_writes(mock.requests_for(channel)),
             running,
             "late native notice edited the resumed card"
         );
@@ -619,14 +601,296 @@ mod subagent_card_regressions {
             "second-completion",
             "resumed",
             "2026-12-05T14:08:04Z",
-            "failed",
+            "killed",
         );
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.requests_for(channel);
-        assert_eq!(calls.len(), running.len() + 1, "{calls:?}");
-        let edit = calls.last().unwrap();
+        let calls = card_writes(mock.requests_for(channel));
+        let new_writes = calls.strip_prefix(running.as_slice()).unwrap();
+        let [edit] = new_writes else {
+            panic!("expected one new card edit: {new_writes:?}");
+        };
         assert!(edit.starts_with("PATCH") && edit.contains("/messages/871492"));
-        assert!(edit.contains("실패"));
+        assert!(edit.contains("멈춤"));
+        assert!(subagent_cards(&token).is_empty());
+    }
+
+    #[tokio::test]
+    async fn subagent_card_stays_running_while_child_waits_on_its_own_work() {
+        use crate::services::discord::status_panel_orphan_store::subagent_cards;
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let token = "child-waits-on-background".to_owned();
+        for (channel, ended_first) in [(871_494, true), (871_495, false)] {
+            let mock = discord(channel, None).await;
+            let dir = tempfile::tempdir().unwrap();
+            let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
+            let children = parent.path().with_extension("").join("subagents");
+            std::fs::create_dir_all(&children).unwrap();
+            let start = if ended_first {
+                json!({"status":"async_launched","agentId":"child"})
+            } else {
+                json!({"success":true,"resumedAgentId":"child"})
+            };
+            append(&mut parent, "first", AT, start);
+            let mut tail = Tail::for_bot(token.clone());
+            assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+            let ended = json!({"sessionId":"parent","agentId":"child","type":"assistant",
+                "timestamp":"2026-12-05T14:08:01Z","message":{"stop_reason":"end_turn"}});
+            std::fs::write(children.join("agent-child.jsonl"), format!("{ended}\n")).unwrap();
+            if ended_first {
+                assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+            }
+            assert_eq!(subagent_cards(&token), [(channel, 871491)]);
+            let origin = json!({"kind":"task-notification"});
+            let waiting = task_notification(
+                "2026-12-05T14:08:02Z",
+                "waiting",
+                origin.clone(),
+                "<tool-use-id>first</tool-use-id><status>completed</status><summary>Agent \"Scout\" is waiting on its own background work</summary>",
+            );
+            writeln!(parent, "{waiting}").unwrap();
+            for _ in 0..2 {
+                assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+            }
+            let calls = card_writes(mock.successful_requests_for(channel));
+            assert!(calls.last().unwrap().contains("기다리는 중"), "{calls:?}");
+            assert_eq!(subagent_cards(&token), [(channel, 871491)]);
+
+            let failed = task_notification(
+                "2026-12-05T14:08:03Z",
+                "failed",
+                origin,
+                "<status>failed</status><summary>Agent \"Scout\" failed</summary>",
+            );
+            writeln!(parent, "{failed}").unwrap();
+            assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+            let calls = card_writes(mock.successful_requests_for(channel));
+            let looks = calls
+                .iter()
+                .map(|call| {
+                    let body: Value =
+                        serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap();
+                    assert!(body.get("content").is_none(), "{call}");
+                    assert_eq!(body["flags"], (1 << 15) | 4, "{call}");
+                    let card = &body["components"][0];
+                    let parts = &card["components"];
+                    assert_eq!(
+                        (&card["type"], &parts[1]["components"][0]["label"]),
+                        (&json!(17), &json!("스레드 연결"))
+                    );
+                    let text = parts[0]["content"].as_str().unwrap();
+                    let (title, small) = text.split_once("\n-# ").unwrap();
+                    assert!(title.starts_with("**") && title.ends_with("**"), "{text}");
+                    let status = small.split(" · ").nth(1).unwrap().to_owned();
+                    (status, card["accent_color"].as_u64().unwrap())
+                })
+                .collect::<Vec<_>>();
+            let mut expected = vec![
+                ("진행 중", 0x3498DB),
+                ("완료", 0x2ECC71),
+                ("기다리는 중", 0x95A5A6),
+                ("실패", 0xE74C3C),
+            ];
+            if !ended_first {
+                expected.remove(1);
+            }
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|(s, c)| (s.to_owned(), c))
+                .collect();
+            assert_eq!(looks, expected);
+            assert!(subagent_cards(&token).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn connecting_an_existing_subagent_thread_adds_the_clicker_and_disables_the_button() {
+        use crate::services::discord::subagent_card::{CONNECT, connect_card};
+        for boxed in [true, false] {
+            let marker = if boxed {
+                format!("{CONNECT}:871498")
+            } else {
+                CONNECT.to_owned()
+            };
+            let row = json!({"type":1,"components":[{"type":2,"style":1,
+                "custom_id":marker,"label":"스레드 연결"}]});
+            let text = json!({"type":10,"content":"**Scout**"});
+            let components = if boxed {
+                json!([{"type":17,"accent_color":7,"components":[text,row]}])
+            } else {
+                json!([row])
+            };
+            let mock = await_within(
+                MockDiscord::start_with(Arc::new(move |method, path| {
+                    if method.as_str() != "GET" {
+                        return None;
+                    }
+                    if path == "/api/v10/channels/871497" {
+                        return Some((
+                            200,
+                            json!({"id":871497,"type":11,"parent_id":871496,
+                        "guild_id":"42","name":"test"}),
+                        ));
+                    }
+                    let mut card = message_json(871497, 871496, 44, "", AT);
+                    card["components"] = components.clone();
+                    Some((200, card))
+                })),
+                WAIT_CAP,
+            )
+            .await;
+            let (parent, card) = (ChannelId::new(871_496), serenity::MessageId::new(871_497));
+            let link = connect_card(&mock.http, parent, card, serenity::UserId::new(7));
+            assert_eq!(await_within(link, WAIT_CAP).await.unwrap().get(), 871_497);
+            assert!(
+                mock.successful_requests_for(871_497)
+                    .iter()
+                    .any(|call| call.starts_with("PUT /api/v10/channels/871497/thread-members/7 "))
+            );
+            let edits = card_writes(mock.successful_requests_for(871_496));
+            let [edit] = edits.as_slice() else {
+                panic!("{edits:?}")
+            };
+            let body: Value = serde_json::from_str(&edit[edit.find('{').unwrap()..]).unwrap();
+            assert!(body.get("content").is_none());
+            let outer = &body["components"][0];
+            let row = if boxed {
+                assert_eq!(
+                    (&outer["accent_color"], &outer["components"][0]),
+                    (&json!(7), &text)
+                );
+                &outer["components"][1]
+            } else {
+                outer
+            };
+            let button = &row["components"][0];
+            assert_eq!(
+                (&button["custom_id"], &button["label"], &button["disabled"]),
+                (&json!(marker), &json!("연결됨"), &json!(true))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn clear_archives_only_subagent_card_threads_without_saved_state() {
+        use crate::services::discord::{commands, subagent_card::CONNECT};
+        const PARENT: u64 = 871_500;
+        const SOURCE: u64 = 871_506;
+        const BOXED: u64 = 871_504;
+        const FLAT: u64 = 871_505;
+        const PARENT_CARD: u64 = 871_507;
+        const SOURCE_CARD: u64 = 871_508;
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("claude");
+        let future =
+            ((chrono::Utc::now().timestamp_millis() + 3_600_000 - 1_420_070_400_000) as u64) << 22;
+        for clearing in [SOURCE, PARENT] {
+            let expected = if clearing == PARENT {
+                vec![BOXED, FLAT, PARENT_CARD]
+            } else {
+                vec![SOURCE_CARD]
+            };
+            let last = *expected.last().unwrap();
+            let archived = Arc::new(tokio::sync::Notify::new());
+            let done = archived.clone();
+            let mock = await_within(
+                MockDiscord::start_with(Arc::new(move |method, path| {
+                    let thread = |id: u64, parent: u64, owner: u64| {
+                        json!({"id":id,"type":11,
+                        "parent_id":parent,"owner_id":owner,"guild_id":"42","name":"test"})
+                    };
+                    let mut threads = vec![
+                        thread(871_501, PARENT, 44),
+                        thread(871_502, PARENT, 45),
+                        thread(871_503, 871_599, 44),
+                        thread(SOURCE, PARENT, 45),
+                        thread(871_509, PARENT, 44),
+                        thread(871_510, PARENT, 44),
+                        thread(871_511, PARENT, 44),
+                        thread(871_512, PARENT, 44),
+                        thread(future, PARENT, 44),
+                        thread(BOXED, PARENT, 44),
+                        thread(FLAT, PARENT, 44),
+                        thread(PARENT_CARD, PARENT, 44),
+                        thread(SOURCE_CARD, PARENT, 44),
+                    ];
+                    if clearing == PARENT {
+                        let len = threads.len();
+                        threads.swap(len - 2, len - 1);
+                    }
+                    let tail = path.strip_prefix("/api/v10/")?;
+                    match (method.as_str(), tail) {
+                        ("GET", "users/@me") => Some((
+                            200,
+                            json!({"id":"44","username":"bot","discriminator":"0001","bot":true}),
+                        )),
+                        ("GET", "channels/871500") => Some((
+                            200,
+                            json!({"id":PARENT,"type":0,"guild_id":"42","name":"test"}),
+                        )),
+                        ("GET", "guilds/42/threads/active") => Some((
+                            200,
+                            json!({"threads":threads,"members":[],"has_more":false}),
+                        )),
+                        (verb, _) => {
+                            let id = tail.rsplit('/').next()?.parse::<u64>().ok()?;
+                            if tail.contains("/messages/") {
+                                assert!(tail.starts_with("channels/871500/messages/"));
+                                let author = if id == 871_509 { 45 } else { 44 };
+                                let mut message = message_json(id, PARENT, author, "", AT);
+                                let custom_id = match id {
+                                    PARENT_CARD => format!("{CONNECT}:{PARENT}"),
+                                    SOURCE_CARD => format!("{CONNECT}:{SOURCE}"),
+                                    871_502 | 871_503 | 871_509 => format!("{CONNECT}:{clearing}"),
+                                    871_510 => format!("{CONNECT}:"),
+                                    871_511 => format!("{CONNECT}:bad"),
+                                    871_512 => format!("{CONNECT}:0"),
+                                    _ if id == future => format!("{CONNECT}:{clearing}"),
+                                    _ => CONNECT.to_owned(),
+                                };
+                                let row = json!({"type":1,"components":[{"type":2,"style":1,
+                                "custom_id":custom_id,"label":"연결됨","disabled":true}]});
+                                let text = json!({"type":10,"content":"**Scout**"});
+                                match id {
+                                    BOXED | PARENT_CARD | SOURCE_CARD => {
+                                        message["components"] =
+                                            json!([{"type":17,"components":[text,row]}])
+                                    }
+                                    871_501 => {
+                                        message["components"] =
+                                            json!([{"type":17,"components":[text]}])
+                                    }
+                                    _ => message["components"] = json!([row]),
+                                }
+                                return Some((200, message));
+                            }
+                            if verb == "PATCH" && id == last {
+                                done.notify_one();
+                            }
+                            let thread = threads.into_iter().find(|thread| thread["id"] == id)?;
+                            Some((200, thread))
+                        }
+                    }
+                })),
+                WAIT_CAP,
+            )
+            .await;
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let clear = commands::clear_channel_session_state(
+                &mock.http,
+                &shared,
+                &ProviderKind::Claude,
+                ChannelId::new(clearing),
+                "/clear",
+            );
+            await_within(clear, WAIT_CAP).await.unwrap();
+            await_within(archived.notified(), WAIT_CAP).await;
+            let writes = mock.every_write();
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|id| format!("PATCH /api/v10/channels/{id} {{\"archived\":true}}"))
+                .collect();
+            assert_eq!(writes, expected, "clearing source {clearing}");
+        }
     }
 
     fn notice(file: &mut tempfile::NamedTempFile, uuid: &str, tool: &str, at: &str, status: &str) {
@@ -665,7 +929,11 @@ mod subagent_card_regressions {
                 writeln!(parent, "{}", completion("original", "first", DONE, 3)).unwrap();
             }
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-            assert!(mock.successful_requests_for(channel)[1].contains("완료"));
+            assert!(mock.successful_requests_for(channel).iter().any(|call| {
+                call.starts_with("PATCH ")
+                    && call.contains("/messages/871491 ")
+                    && call.contains("완료")
+            }));
 
             append(
                 &mut parent,
@@ -678,7 +946,7 @@ mod subagent_card_regressions {
                 writeln!(parent, "{same_payload}").unwrap();
             }
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-            let calls = mock.successful_requests_for(channel);
+            let calls = card_writes(mock.successful_requests_for(channel));
             assert_eq!(calls.len(), 3, "{calls:?}");
             assert!(calls[2].starts_with("POST") && calls[2].contains("진행 중"));
 
@@ -687,17 +955,14 @@ mod subagent_card_regressions {
             let current = completion("resumed-completion", "resumed", finished_at, tools);
             writeln!(parent, "{current}").unwrap();
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-            let calls = mock.successful_requests_for(channel);
+            let calls = card_writes(mock.successful_requests_for(channel));
             assert_eq!(calls.len(), 4, "{calls:?}");
             assert!(calls[3].contains("/messages/871492") && calls[3].contains("완료"));
-            assert!(
-                calls[3].contains(&format!("Done ({tools} tools)")),
-                "{calls:?}"
-            );
+            assert!(calls[3].contains(&format!("도구 {tools}회")), "{calls:?}");
             if rollout_first {
                 writeln!(parent, "{}", completion("late", "first", FINAL, 3)).unwrap();
                 assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-                assert_eq!(mock.successful_requests_for(channel), calls);
+                assert_eq!(card_writes(mock.successful_requests_for(channel)), calls);
             }
         }
     }
@@ -735,7 +1000,7 @@ mod subagent_card_regressions {
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         assert!(subagent_cards(&token_hash).is_empty());
-        let calls = mock.successful_requests_for(channel);
+        let calls = card_writes(mock.successful_requests_for(channel));
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].starts_with("POST") && calls[1].contains("진행 중"));
         assert!(calls[2].contains("/messages/871492") && calls[2].contains("완료"));
@@ -746,6 +1011,169 @@ mod subagent_card_regressions {
                 .count(),
             1
         );
+    }
+
+    fn append_history(file: &mut tempfile::NamedTempFile, at: &str) {
+        let row =
+            json!({"type":"assistant","timestamp":at,"message":{"content":"x".repeat(67_000)}})
+                .to_string();
+        for _ in 0..32 {
+            writeln!(file, "{row}").unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn subagent_card_cold_tick_seeks_recent_launch_and_keeps_unfinished_line() {
+        use adk_discord::services::discord::subagent_events::{Event, read_events};
+
+        let channel = 871_551;
+        let mock = discord(channel, None).await;
+        let mut parent = tempfile::NamedTempFile::new().unwrap();
+        let old = "2026-12-05T12:08:00Z";
+        append_history(&mut parent, old);
+        writeln!(
+            parent,
+            "{}",
+            json!({"type":"file-history-snapshot","timestamp":old,"payload":"x".repeat(350_000)})
+        )
+        .unwrap();
+        let before = parent.as_file().metadata().unwrap().len();
+        launch(&mut parent);
+        let launched = parent.as_file().metadata().unwrap().len();
+        writeln!(
+            parent,
+            "{}",
+            json!({"type":"user","isSidechain":true,"timestamp":old})
+        )
+        .unwrap();
+        writeln!(
+            parent,
+            "{}",
+            json!({"type":"file-history-snapshot","timestamp":old})
+        )
+        .unwrap();
+        let complete = parent.as_file().metadata().unwrap().len();
+        let note = task_notification(
+            AT,
+            "new",
+            json!({"kind":"task-notification"}),
+            "<tool-use-id>first</tool-use-id><status>completed</status>",
+        );
+        write!(parent, "{note}").unwrap();
+        let since = AT.parse().unwrap();
+        let first = read_events(parent.path(), None, since).unwrap();
+        assert!(first.start > 0 && first.start <= before && first.next == complete);
+        assert!(first.modified.is_none());
+        assert!(matches!(&first.events[..], [Event::Start {offset, ..}] if *offset == launched));
+        assert_eq!(read_events(parent.path(), Some(0), since).unwrap().start, 0);
+
+        let mut tail = Tail::default();
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        writeln!(parent).unwrap();
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        let calls = card_writes(mock.successful_requests_for(channel));
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].starts_with("POST ") && calls[0].contains("진행 중"));
+        assert!(
+            calls[1].starts_with("PATCH ")
+                && calls[1].contains("/messages/871491 ")
+                && calls[1].contains("완료")
+        );
+    }
+
+    #[test]
+    fn subagent_card_seek_keeps_since_launch_before_the_final_read_window() {
+        use adk_discord::services::discord::subagent_events::{Event, read_events};
+
+        let mut parent = tempfile::NamedTempFile::new().unwrap();
+        append_history(&mut parent, "2026-12-05T12:08:00Z");
+        let began = parent.as_file().metadata().unwrap().len();
+        launch(&mut parent);
+        append(
+            &mut parent,
+            "large",
+            AT,
+            json!({"output":"x".repeat(300_000)}),
+        );
+        notice(&mut parent, "finished", "first", AT, "completed");
+        let since = AT.parse().unwrap();
+        let first = read_events(parent.path(), None, since).unwrap();
+        assert!(0 < first.start && first.start <= began && first.modified.is_none());
+        assert!(matches!(&first.events[..], [Event::Start { tool, .. }] if tool == "first"));
+        let second = read_events(parent.path(), Some(first.next), since).unwrap();
+        assert!(second.modified.is_some());
+        assert!(matches!(
+            &second.events[..],
+            [Event::End { success: true, .. }]
+        ));
+    }
+
+    #[tokio::test]
+    async fn subagent_card_restart_keeps_pre_since_card_and_applies_its_late_notice() {
+        use crate::services::discord::status_panel_orphan_store as store;
+        use adk_discord::services::discord::subagent_events::{Event, read_events};
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let token = &shared.token_hash;
+        let channel = 871_552;
+        let mock = discord(channel, None).await;
+        let mut parent = tempfile::NamedTempFile::new().unwrap();
+        let since = chrono::Utc::now();
+        let launched = since - chrono::Duration::milliseconds(1);
+        append_history(
+            &mut parent,
+            &(launched - chrono::Duration::hours(1)).to_rfc3339(),
+        );
+        append(
+            &mut parent,
+            "first",
+            &launched.to_rfc3339(),
+            json!({"status":"async_launched","agentId":"child"}),
+        );
+        {
+            let mut prior = Tail::for_bot(token.clone());
+            await_within(
+                prior.tick(&mock.http, ChannelId::new(channel), parent.path(), launched),
+                WAIT_CAP,
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(store::subagent_cards(token), [(channel, 871491)]);
+        notice(
+            &mut parent,
+            "finished",
+            "first",
+            &since.to_rfc3339(),
+            "completed",
+        );
+        let fresh = read_events(parent.path(), None, since).unwrap();
+        assert!(matches!(
+            &fresh.events[..],
+            [Event::End { success: true, .. }]
+        ));
+        let mut restarted = Tail::for_bot(token.clone());
+        await_within(
+            restarted.tick(&mock.http, ChannelId::new(channel), parent.path(), since),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+        await_within(
+            store::drain(&mock.http, &shared, &ProviderKind::Claude, token),
+            WAIT_CAP,
+        )
+        .await;
+        let calls = card_writes(mock.successful_requests_for(channel));
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].starts_with("POST ") && calls[0].contains("진행 중"));
+        assert!(
+            calls[1].starts_with("PATCH ")
+                && calls[1].contains("/messages/871491 ")
+                && calls[1].contains("완료")
+        );
+        assert!(store::subagent_cards(token).is_empty());
     }
 
     #[tokio::test]
@@ -764,54 +1192,419 @@ mod subagent_card_regressions {
 
         let mut tail = Tail::default();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.successful_requests_for(channel);
+        let calls = card_writes(mock.successful_requests_for(channel));
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.successful_requests_for(channel);
+        let calls = card_writes(mock.successful_requests_for(channel));
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert!(calls[1].contains("/messages/871491") && calls[1].contains("완료"));
     }
 
     #[tokio::test]
-    async fn subagent_card_restart_patch_is_retried_by_orphan_drain() {
-        use crate::services::discord::{
-            startup_reclaim::reclaim_subagent_cards_for_test, status_panel_orphan_store,
+    async fn subagent_thread_delivers_backlog_after_completion_outage() {
+        use crate::services::discord::subagent_card::connect_card;
+        const CHANNEL: u64 = 871_460;
+        const THREAD: u64 = 871_461;
+        use crate::services::discord::test_fixtures::discord_http::serve_recording_rest;
+        use axum::{Json, Router, http::StatusCode, routing::post};
+        let blocked = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let started = blocked.clone();
+        let resume = release.clone();
+        let app = Router::new()
+            .route("/api/v10/channels/871460/messages/871461/threads", post(|| async {
+                Json(json!({"id":THREAD,"type":11,"parent_id":CHANNEL,"guild_id":"42","name":"test"}))
+            }))
+            .route("/api/v10/channels/871461/messages", post(move || async move {
+                started.notify_one();
+                resume.notified().await;
+                (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"code":0,"message":"Unavailable"})))
+            }));
+        let (proxy, server) = await_within(serve_recording_rest(app), WAIT_CAP).await;
+        let slow = Arc::new(
+            serenity::HttpBuilder::new("test-token")
+                .proxy(proxy)
+                .ratelimiter_disabled(true)
+                .build(),
+        );
+        let mock = await_within(
+            MockDiscord::start_with(Arc::new(move |method, path| {
+                match (method.as_str(), path) {
+                    ("GET", "/api/v10/channels/871460") => Some((
+                        200,
+                        json!({"id":CHANNEL,"type":0,"guild_id":"42","name":"test"}),
+                    )),
+                    ("POST", "/api/v10/channels/871460/messages") => {
+                        Some((200, message_json(THREAD, CHANNEL, 44, "", AT)))
+                    }
+                    _ => None,
+                }
+            })),
+            WAIT_CAP,
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
+        let children = parent.path().with_extension("").join("subagents");
+        std::fs::create_dir_all(&children).unwrap();
+        let mut child = std::fs::File::create(children.join("agent-child.jsonl")).unwrap();
+        let reply = |text| json!({"type":"assistant","message":{"content":text}});
+        writeln!(child, "{}", reply("backlog")).unwrap();
+        launch(&mut parent);
+        let mut tail = Tail::default();
+        assert!(tick(&mut tail, &mock, CHANNEL, parent.path()).await);
+        let link = await_within(
+            connect_card(
+                &slow,
+                ChannelId::new(CHANNEL),
+                serenity::MessageId::new(THREAD),
+                serenity::UserId::new(7),
+            ),
+            WAIT_CAP,
+        )
+        .await;
+        await_within(blocked.notified(), WAIT_CAP).await;
+        writeln!(
+            child,
+            "{}",
+            json!({"type":"user","content":"x".repeat(300_000)})
+        )
+        .unwrap();
+        writeln!(child, "{}", reply("final reply")).unwrap();
+        append(
+            &mut parent,
+            "first",
+            AT,
+            json!({"agentId":"child","totalToolUseCount":3}),
+        );
+        assert!(tick(&mut tail, &mock, CHANNEL, parent.path()).await);
+        assert!(
+            mock.successful_requests_for(CHANNEL)
+                .iter()
+                .any(|call| call.starts_with("PATCH") && call.contains("완료"))
+        );
+        release.notify_one();
+        let sync = || {
+            connect_card(
+                &mock.http,
+                ChannelId::new(CHANNEL),
+                serenity::MessageId::new(THREAD),
+                serenity::UserId::new(7),
+            )
         };
+        await_within(sync(), WAIT_CAP).await.unwrap();
+        server.abort();
+        for _ in 0..2 {
+            assert!(tick(&mut tail, &mock, CHANNEL, parent.path()).await);
+            await_within(sync(), WAIT_CAP).await.unwrap();
+        }
+        let replies = mock
+            .successful_requests_for(THREAD)
+            .into_iter()
+            .filter_map(|call| {
+                let body = call.strip_prefix("POST /api/v10/channels/871461/messages ")?;
+                Some(serde_json::from_str::<Value>(body).unwrap()["content"].clone())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(replies, [json!("backlog"), json!("final reply")]);
+        assert_eq!(link.unwrap().get(), THREAD);
+    }
+
+    #[tokio::test]
+    async fn subagent_thread_permission_loss_requires_reconnect_to_deliver_pending_output() {
+        use crate::services::discord::subagent_card::connect_card;
+        let denied = Arc::new(tokio::sync::Notify::new());
+        let failure = denied.clone();
+        let forbidden = AtomicBool::new(true);
+        let mock = await_within(MockDiscord::start_with(Arc::new(move |method,path| {
+            match (method.as_str(),path) {
+                ("GET","/api/v10/channels/871474") => Some((200,json!({"id":871474,"type":0,"guild_id":"42","name":"test"}))),
+                ("POST","/api/v10/channels/871474/messages") => Some((200,message_json(871475,871474,44,"",AT))),
+                ("POST","/api/v10/channels/871474/messages/871475/threads") => Some((200,json!({"id":871475,"type":11,"parent_id":871474,"guild_id":"42","name":"test"}))),
+                ("POST","/api/v10/channels/871475/messages") if forbidden.swap(false,Ordering::Relaxed) => {
+                    failure.notify_one();
+                    Some((403,json!({"code":50013,"message":"Missing Permissions"})))
+                }
+                _ => None,
+            }
+        })),WAIT_CAP).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
+        let children = parent.path().with_extension("").join("subagents");
+        std::fs::create_dir_all(&children).unwrap();
+        std::fs::write(
+            children.join("agent-child.jsonl"),
+            format!(
+                "{}\n",
+                json!({"type":"assistant","timestamp":AT,"message":{"content":"pending reply"}})
+            ),
+        )
+        .unwrap();
+        launch(&mut parent);
+        let mut tail = Tail::default();
+        assert!(tick(&mut tail, &mock, 871474, parent.path()).await);
+        let click = || {
+            connect_card(
+                &mock.http,
+                ChannelId::new(871474),
+                serenity::MessageId::new(871475),
+                serenity::UserId::new(7),
+            )
+        };
+        let replies = || {
+            let mut calls = mock.successful_requests_for(871475);
+            calls.retain(|call| call.starts_with("POST "));
+            calls
+        };
+        await_within(click(), WAIT_CAP).await.unwrap();
+        await_within(denied.notified(), WAIT_CAP).await;
+        assert!(tick(&mut tail, &mock, 871474, parent.path()).await);
+        notice(&mut parent, "done", "first", AT, "completed");
+        assert!(tick(&mut tail, &mock, 871474, parent.path()).await);
+        assert!(replies().is_empty());
+        await_within(click(), WAIT_CAP).await.unwrap();
+        await_within(click(), WAIT_CAP).await.unwrap();
+        let replies = replies();
+        assert!(
+            matches!(replies.as_slice(), [reply] if reply.contains("pending reply")),
+            "{replies:?}"
+        );
+        let mut buttons: Vec<_> = mock
+            .successful_requests_for(871474)
+            .into_iter()
+            .filter(|call| call.starts_with("PATCH "))
+            .map(|call| call.contains("연결됨"))
+            .collect();
+        buttons.dedup();
+        assert_eq!(buttons, [true, false, true]);
+    }
+
+    #[tokio::test]
+    async fn subagent_unknown_card_retires_after_parent_loss_or_expiry() {
+        use crate::services::discord::status_panel_orphan_store as store;
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let token = &shared.token_hash;
+        for (channel, age) in [(871_462, 1), (871_463, 25)] {
+            let mock = discord(channel, Some("PATCH")).await;
+            let mut parent = tempfile::NamedTempFile::new().unwrap();
+            let at = chrono::Utc::now() - chrono::Duration::hours(age);
+            append(
+                &mut parent,
+                "first",
+                &at.to_rfc3339(),
+                json!({"status":"async_launched","agentId":"child"}),
+            );
+            let mut tail = Tail::for_bot(token.clone());
+            assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+            drop(tail);
+            let drain = || store::drain(&mock.http, &shared, &ProviderKind::Claude, token);
+            await_within(drain(), WAIT_CAP).await;
+            await_within(drain(), WAIT_CAP).await;
+            if age == 1 {
+                assert!(
+                    card_writes(mock.successful_requests_for(channel))
+                        .last()
+                        .unwrap()
+                        .contains("진행 중")
+                );
+                parent.close().unwrap();
+                await_within(drain(), WAIT_CAP).await;
+                await_within(drain(), WAIT_CAP).await;
+            }
+            assert!(
+                card_writes(mock.successful_requests_for(channel))
+                    .last()
+                    .unwrap()
+                    .contains("알 수 없음")
+            );
+            assert!(store::subagent_cards(token).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn subagent_card_child_end_before_restart_yields_to_parent_wait_and_final_notice() {
+        use crate::services::discord::status_panel_orphan_store as store;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let token = &shared.token_hash;
+        let channel = 871_472;
+        let message = 871_473;
+        let stored = Arc::new(std::sync::Mutex::new(message_json(
+            message, channel, 44, "", AT,
+        )));
+        let get_card = stored.clone();
+        let mock = await_within(
+            MockDiscord::start_with(Arc::new(move |method, path| {
+                match (method.as_str(), path) {
+                    ("GET", "/api/v10/channels/871472") => Some((
+                        200,
+                        json!({"id":channel,"type":0,"guild_id":"42","name":"test"}),
+                    )),
+                    ("GET", "/api/v10/users/@me") => Some((
+                        200,
+                        json!({"id":"44","username":"bot","discriminator":"0001","bot":true}),
+                    )),
+                    ("GET" | "PATCH", "/api/v10/channels/871472/messages/871473")
+                    | ("POST", "/api/v10/channels/871472/messages") => {
+                        Some((200, get_card.lock().unwrap().clone()))
+                    }
+                    _ => None,
+                }
+            })),
+            WAIT_CAP,
+        )
+        .await;
+        let displayed = || {
+            let calls = card_writes(mock.successful_requests_for(channel));
+            let last = calls.last().unwrap();
+            let body: Value = serde_json::from_str(&last[last.find('{').unwrap()..]).unwrap();
+            stored.lock().unwrap()["components"] = body["components"].clone();
+            body["components"][0]["components"][0]["content"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
+        let children = parent.path().with_extension("").join("subagents");
+        std::fs::create_dir_all(&children).unwrap();
+        let launched = chrono::Utc::now() - chrono::Duration::minutes(1);
+        append(
+            &mut parent,
+            "first",
+            &launched.to_rfc3339(),
+            json!({"success":true,"resumedAgentId":"child"}),
+        );
+        {
+            let mut tail = Tail::for_bot(token.clone());
+            assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+            std::fs::write(
+                children.join("agent-child.jsonl"),
+                format!(
+                    "{}\n",
+                    json!({
+                        "sessionId":"parent","agentId":"child","type":"assistant",
+                        "timestamp":launched + chrono::Duration::seconds(1),
+                        "message":{"stop_reason":"end_turn"}
+                    })
+                ),
+            )
+            .unwrap();
+            assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+            assert!(displayed().contains("완료"));
+        }
+        assert_eq!(store::subagent_cards(token), [(channel, message)]);
+        let drain = || store::drain(&mock.http, &shared, &ProviderKind::Claude, token);
+        let origin = json!({"kind":"task-notification"});
+        let late = task_notification(
+            &chrono::Utc::now().to_rfc3339(),
+            "late",
+            origin.clone(),
+            "<status>failed</status><summary>Earlier run failed</summary>",
+        );
+        writeln!(parent, "{late}").unwrap();
+        await_within(drain(), WAIT_CAP).await;
+        assert_eq!(card_writes(mock.successful_requests_for(channel)).len(), 2);
+        assert_eq!(store::subagent_cards(token), [(channel, message)]);
+
+        let waiting = task_notification(
+            &chrono::Utc::now().to_rfc3339(),
+            "waiting",
+            origin.clone(),
+            "<tool-use-id>first</tool-use-id><status>completed</status><summary>Agent \"Scout\" is waiting on its own background work</summary>",
+        );
+        writeln!(parent, "{waiting}").unwrap();
+        await_within(drain(), WAIT_CAP).await;
+        let waiting = displayed();
+        assert!(
+            waiting.contains("기다리는 중")
+                && !waiting.contains("완료")
+                && !waiting.contains("Done"),
+            "{waiting}"
+        );
+        assert_eq!(store::subagent_cards(token), [(channel, message)]);
+        let writes = card_writes(mock.successful_requests_for(channel));
+        await_within(drain(), WAIT_CAP).await;
+        assert_eq!(card_writes(mock.successful_requests_for(channel)), writes);
+
+        let final_notice = task_notification(
+            &chrono::Utc::now().to_rfc3339(),
+            "final",
+            origin,
+            "<status>failed</status><summary>Agent failed</summary>",
+        );
+        writeln!(parent, "{final_notice}").unwrap();
+        await_within(drain(), WAIT_CAP).await;
+        let failed = displayed();
+        assert!(
+            failed.contains("실패") && !failed.contains("Done"),
+            "{failed}"
+        );
+        assert!(store::subagent_cards(token).is_empty());
+        assert_eq!(card_writes(mock.successful_requests_for(channel)).len(), 4);
+    }
+
+    #[tokio::test]
+    async fn subagent_card_restart_patch_is_retried_by_orphan_drain() {
+        use crate::services::discord::status_panel_orphan_store;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = 871_489;
         let mock = discord(channel, Some("PATCH")).await;
-        let mut parent = tempfile::NamedTempFile::new().unwrap();
-        launch(&mut parent);
+        let dir = tempfile::tempdir().unwrap();
+        let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
+        let launched = chrono::Utc::now() - chrono::Duration::minutes(1);
+        append(
+            &mut parent,
+            "first",
+            &launched.to_rfc3339(),
+            json!({"status":"async_launched","agentId":"child"}),
+        );
         let shared = crate::services::discord::make_shared_data_for_tests();
         let token = &shared.token_hash;
         {
             let mut tail = Tail::for_bot(token.clone());
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         }
-        await_within(
-            reclaim_subagent_cards_for_test(&mock.http, &shared, chrono::Utc::now().timestamp()),
-            WAIT_CAP,
-        )
-        .await;
-        assert_eq!(
-            status_panel_orphan_store::subagent_cards(token),
-            [(channel, 871491)]
+        let drain =
+            || status_panel_orphan_store::drain(&mock.http, &shared, &ProviderKind::Claude, token);
+        notice(
+            &mut parent,
+            "old",
+            "other",
+            &chrono::Utc::now().to_rfc3339(),
+            "failed",
         );
-        assert_eq!(
-            await_within(
-                status_panel_orphan_store::drain(&mock.http, &shared, &ProviderKind::Claude, token),
-                WAIT_CAP
-            )
-            .await,
-            1
-        );
-        let calls = mock.successful_requests_for(channel);
+        await_within(drain(), WAIT_CAP).await;
         assert!(
-            calls
-                .iter()
-                .any(|call| call.starts_with("PATCH") && call.contains("알 수 없음")),
+            card_writes(mock.requests_for(channel))
+                .last()
+                .unwrap()
+                .contains("진행 중")
+        );
+        notice(
+            &mut parent,
+            "finished",
+            "first",
+            &chrono::Utc::now().to_rfc3339(),
+            "completed",
+        );
+        await_within(drain(), WAIT_CAP).await;
+        assert!(
+            card_writes(mock.successful_requests_for(channel))
+                .last()
+                .unwrap()
+                .contains("진행 중")
+        );
+        await_within(drain(), WAIT_CAP).await;
+        let calls = card_writes(mock.successful_requests_for(channel));
+        assert!(
+            calls.last().is_some_and(|call| call.starts_with("PATCH")
+                && call.contains("/messages/871491")
+                && call.contains("완료")),
             "{calls:?}"
         );
         assert!(status_panel_orphan_store::subagent_cards(token).is_empty());
@@ -832,11 +1625,11 @@ mod subagent_card_regressions {
             let mut tail = Tail::default();
             assert!(!tick(&mut tail, &mock, channel, parent.path()).await);
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-            let calls = mock.successful_requests_for(channel);
+            let calls = card_writes(mock.successful_requests_for(channel));
             assert_eq!(calls.len(), 2, "{calls:?}");
             assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
             assert!(calls[1].starts_with("PATCH") && calls[1].contains("/messages/871491"));
-            assert!(calls[1].contains("완료") && calls[1].contains("Done (3 tools)"));
+            assert!(calls[1].contains("완료") && calls[1].contains("도구 3회"));
             assert_eq!(
                 mock.requests_for(channel)
                     .iter()
@@ -849,37 +1642,90 @@ mod subagent_card_regressions {
 
     #[tokio::test]
     async fn subagent_card_is_finalized_on_restart_outside_the_recent_page() {
+        use crate::services::discord::status_panel_orphan_store as store;
+
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let channel = 871_484;
-        let mock = discord(channel, None).await;
-        let mut parent = tempfile::NamedTempFile::new().unwrap();
-        launch(&mut parent);
         let shared = crate::services::discord::make_shared_data_for_tests();
-        {
-            let mut tail = Tail::for_bot(shared.token_hash.clone());
-            assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        }
-        await_within(
-            crate::services::discord::startup_reclaim::reclaim_subagent_cards_for_test(
+        for (channel, outcome, status) in [
+            (871_484, "completed", "완료"),
+            (871_480, "failed", "실패"),
+            (871_470, "killed", "멈춤"),
+            (871_471, "completed", "완료"),
+        ] {
+            let boxed = channel == 871_471;
+            let mock = discord(channel, boxed.then_some("boxed")).await;
+            let dir = tempfile::tempdir().unwrap();
+            let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
+            launch(&mut parent);
+            {
+                let mut tail = Tail::for_bot(shared.token_hash.clone());
+                assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+            }
+            let children = parent.path().with_extension("").join("subagents");
+            std::fs::create_dir_all(&children).unwrap();
+            let start = if outcome == "failed" {
+                json!({"sessionId":"parent","type":"user","agentId":"child","timestamp":AT})
+            } else {
+                json!({"type":"fork-context-ref","agentId":"child","parentSessionId":"parent"})
+            };
+            let end = if outcome == "killed" {
+                json!({"type":"user","sessionId":"parent","agentId":"child","timestamp":AT})
+            } else {
+                let stop = if outcome == "failed" {
+                    "stop_sequence"
+                } else {
+                    "end_turn"
+                };
+                json!({"sessionId":"parent","agentId":"child","timestamp":AT,"type":"assistant","message":{"stop_reason":stop}})
+            };
+            std::fs::write(
+                children.join("agent-child.jsonl"),
+                format!("{start}\n{end}\n"),
+            )
+            .unwrap();
+            append(
+                &mut parent,
+                "large",
+                AT,
+                json!({"output":"x".repeat(300_000)}),
+            );
+            notice(
+                &mut parent,
+                "done",
+                "first",
+                "2026-12-05T14:08:01Z",
+                outcome,
+            );
+            let drain = store::drain(
                 &mock.http,
                 &shared,
-                chrono::Utc::now().timestamp(),
-            ),
-            WAIT_CAP,
-        )
-        .await;
-        let calls = mock.successful_requests_for(channel);
-        assert!(
-            calls
-                .iter()
-                .any(|call| call.starts_with("POST") && call.contains("진행 중")),
-            "{calls:?}"
-        );
-        assert!(
-            calls.iter().any(|call| call.starts_with("PATCH")
-                && call.contains("/messages/871491")
-                && call.contains("알 수 없음")),
-            "{calls:?}"
-        );
+                &ProviderKind::Claude,
+                &shared.token_hash,
+            );
+            await_within(drain, WAIT_CAP).await;
+            let calls = card_writes(mock.successful_requests_for(channel));
+            assert_eq!(calls.len(), 2, "{calls:?}");
+            assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
+            assert!(
+                calls[1].starts_with("PATCH")
+                    && calls[1].contains("/messages/871491")
+                    && calls[1].contains(status)
+            );
+            let body: Value =
+                serde_json::from_str(&calls[1][calls[1].find('{').unwrap()..]).unwrap();
+            let parts = &body["components"][0]["components"];
+            if boxed {
+                let text = "**Scout**\n-# 백그라운드 서브에이전트 · 완료 · <t:1:R>";
+                assert_eq!(parts[0]["content"], text);
+                assert_eq!(parts[1]["components"][0]["custom_id"], "kept");
+                assert_eq!(body["components"][0]["accent_color"], 0x2ECC71);
+                assert!(body.get("content").is_none());
+            } else {
+                let content = format!("**백그라운드 서브에이전트 · {status}**");
+                assert_eq!(body["content"], content);
+                assert!(body.get("components").is_none());
+            }
+            assert!(store::subagent_cards(&shared.token_hash).is_empty());
+        }
     }
 }

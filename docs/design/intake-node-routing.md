@@ -1,10 +1,12 @@
+<!-- doc-path-refs: removed src/db/dispatches/outbox/claim.rs src/services/dispatches/outbox_claiming.rs src/services/dispatches/outbox_queue.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/mod.rs -->
 # Intake-Message Routing to Worker Nodes — Design
 
 > Status: **Draft v5** — codex-reviewed (rounds 1 + 2 + 3 + 4),
 > addressing same-target no-op message drop, family-attempt cap
 > enforcement, post-accept retry transition, and stale post-accept
 > SLA prose.
-> Awaiting human review (요부장) and codex high-effort review round 5.
+> Awaiting human review (예시 운영자) and codex high-effort review round 5.
 > Owner: project-agentdesk (adk-cc).
 > Related issues: #1984 retro (cluster IDENTIFY constraint), #1946 retro
 > (publication routing). Codex review summaries in
@@ -131,7 +133,7 @@ function on a worker. We need a refactor that separates
 |---|---|---|
 | `worker_nodes` table (labels JSONB, last_heartbeat_at, status) | `migrations/postgres/0029_worker_nodes.sql` | Health + label match |
 | `lease_ttl_secs` staleness (default 180s) | `src/services/cluster/node_registry.rs` (`list_worker_nodes`) | Stale worker exclusion |
-| `cluster.dispatch_routing` policy shape | `src/config.rs:731-788` | Mirror for `intake_routing` |
+| `cluster.dispatch_routing` policy shape | `src/config.rs:728-785` | Mirror for `intake_routing` |
 | `RoutingEngine::route()` capability matching | `src/services/dispatches/outbox_claiming.rs:75-99` | Same label scoring fn |
 | `FOR UPDATE SKIP LOCKED` claim pattern | `src/db/dispatches/outbox/claim.rs:38,108` | Same SQL idiom |
 | Adaptive 500ms→5s polling backoff | `src/services/dispatches/outbox_queue.rs:397` | Same loop tempo |
@@ -643,8 +645,8 @@ authority is activated. The 0109 journal-binding index is forward-compatible
 substrate; its binding writer does not exist before the future S-W1
 binding-writer slice. S-R1 itself adds no such writer or reconciler. Recovery
 that records an already-applied manual migration must never copy the 64-hex
-SHA-256 from `immutable-checksums.json`
-into `_sqlx_migrations`; that manifest verifies exact migration file bytes
+SHA-256 printed by the migration checksum guard
+into `_sqlx_migrations`; it verifies exact migration file bytes
 only. `_sqlx_migrations.checksum` must be the 96-hex SHA-384 resolved from those
 bytes by the exact pinned SQLx migrator. For diagnosis and any approved guarded
 row repair, follow the
@@ -1217,7 +1219,7 @@ cwd updates, queue handoff, placeholder ownership, watchdogs,
 inflight persistence, provider spawn, bridge wiring. It also passes
 `LiveDiscordTurnContext { ctx, token, request_owner }` into
 `DiscordGateway` (`router/message_handler/intake_turn.rs`), and
-`gateway.rs:495` recursively calls back into `handle_text_message`
+`gateway.rs` recursively calls back into `handle_text_message`
 for queued-turn dispatch with that same live context.
 
 **This is not a single-PR refactor.** Budget as 3 sequential PRs:
@@ -1239,7 +1241,7 @@ for queued-turn dispatch with that same live context.
     companion call invoked over PG, or (b) declare the dependent
     feature unsupported on forwarded intakes (with proof no current
     agent uses it).
-- Update the recursive callback at `gateway.rs:495` to take
+- Update the recursive callback at `gateway.rs` to take
   `IntakeDeps` instead of `LiveDiscordTurnContext`.
 - Still no behaviour change for the leader; tests must pass.
 
@@ -1260,7 +1262,7 @@ depend on 2-pre.3 specifically — it can ship in parallel with
 2-pre.1/2 since it touches different files.
 
 ### Phase 2 — Routing primitives (no behaviour change)
-- `src/services/cluster/intake_routing.rs` (new) — pure functions:
+- `src/services/cluster/placement.rs` (new) — pure functions:
   `resolve_intake_target(...) -> IntakeTarget`.
 - `src/db/intake_outbox/` (new) — INSERT (with pg_advisory_xact_lock),
   claim (FOR UPDATE SKIP LOCKED, instance-locked), state transitions
@@ -1418,7 +1420,7 @@ Codex high-effort review at every phase boundary.
   multiple PG primaries, log error and refuse to start with
   intake_routing enabled.
 
-## Open questions for round-5 review (요부장 + codex)
+## Open questions for round-5 review (예시 운영자 + codex)
 
 1. **Phase 2-pre.2 audit outcome**: if the `serenity::Context` audit
    finds gateway-only call sites we cannot REST-replace, the
@@ -1541,7 +1543,7 @@ addresses:
    compare-and-set queries, plus a CHECK constraint on `status`.
 
 4. **Phase 2-pre under-scoped**: `handle_text_message` is 2,379
-   lines and has a recursive callback from `gateway.rs:495` that
+   lines and has a recursive callback from `gateway.rs` that
    hard-requires `LiveDiscordTurnContext`. v3 splits Phase 2-pre
    into 3 sub-phases (dependency extraction → REST-only refactor →
    worker-callable surface).
@@ -1612,7 +1614,7 @@ addresses:
 - `updated_at` BEFORE-UPDATE trigger is safe under MVCC + the
   CHECK constraint.
 - The `dispatch_queued_turn` recursive callback at
-  `gateway.rs:495` is the only major hard gateway dependency
+  `gateway.rs` is the only major hard gateway dependency
   found by the audit; Phase 2-pre.2 must replace it. No
   typing/presence-style design breaker exists.
 
@@ -1726,4 +1728,4 @@ and naming patches landed in this same v5 file (no v6 spin-up):
 
 ---
 *End of draft v5 (post-round-5 patches). Phase 1 PR can now ship
-once the user (요부장) signs off on the 9 open questions.*
+once the user (예시 운영자) signs off on the 9 open questions.*

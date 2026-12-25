@@ -96,18 +96,20 @@ impl Case {
             "agents": [{"id": "mm", "name": "mm", "provider": "claude", "channels": {
                 "claude": {"id": CHANNEL.to_string(), "name": "missing-marker-test", "runtime": "tui"}}}],
             "session_hosts": {"herdr": {"endpoints": {"missing-marker": {
-                "execution_node": "mac-mini", "socket_path": server.socket(),
+                "mode": "user_default", "execution_node": "mac-mini", "socket_path": server.socket(),
                 "herdr_home": server.socket().parent().unwrap().parent().unwrap().join("home"),
                 "herdr_session": "adk"}}, "channels": {CHANNEL.to_string(): "missing-marker"}}}
         })).unwrap();
         crate::config::session_hosts::install(&config).unwrap();
         crate::config_live_reload::install(config);
         let binding_root = root.path().to_path_buf();
+        let registry: &'static HerdrRegistry =
+            Box::leak(Box::new(crate::config::session_hosts::with_boot(|boot| {
+                HerdrRegistry::build(boot.unwrap())
+            })));
         let install = move || {
             crate::services::tui_prompt_dedupe::binding_events::set_test_root(Some(&binding_root));
-            let registry =
-                crate::config::session_hosts::with_boot(|boot| HerdrRegistry::build(boot.unwrap()));
-            std::mem::forget(herdr_registry::force_for_test(registry));
+            std::mem::forget(herdr_registry::force_shared_for_test(registry));
         };
         install();
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -176,7 +178,7 @@ impl Case {
         });
     }
     pub(crate) fn marker(&self) -> PathBuf {
-        crate::services::tmux_common::session_temp_path(LOGICAL, "host_kind").into()
+        crate::services::session_host::session_temp_path(LOGICAL, "host_kind").into()
     }
     pub(crate) fn lose_marker(&self) {
         std::fs::remove_file(self.marker()).unwrap();

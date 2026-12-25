@@ -2,17 +2,16 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
 };
-use crate::services::session_host::herdr_endpoints;
-use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
+use crate::services::session_host::herdr_socket_rig_tests::{
+    HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
+};
+use crate::services::session_host::{self, herdr_endpoints};
 
 const NONCE: &str = "00112233445566778899aabbccddee01";
-fn pane(above: &str, input: &str) -> String {
-    format!(
-        "{above}\n\n────────────────────────────────────────────────────\n❯ {input}\n────────────────────────────────────────────────────\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
-    )
-}
+const PERMISSION_WINDOW: &str =
+    "Bash command\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel";
 
-fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedOwner, HerdrTarget) {
+fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedExecution, HerdrTarget) {
     let owner = HostedOwner {
         provider: "claude".into(),
         discord_token_hash: "hash".into(),
@@ -22,10 +21,11 @@ fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedOwner, HerdrTarget) {
         runtime_root: "test".into(),
     };
     let record = HostedExecution {
+        ownership: Default::default(),
         schema: 1,
         state: HostedState::Bound,
         execution_nonce: NONCE.into(),
-        owner: owner.clone(),
+        owner,
         location: Some(HostedLocation {
             host: "herdr".into(),
             execution_node: NODE.into(),
@@ -45,177 +45,149 @@ fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedOwner, HerdrTarget) {
             baseline_event_seq: None,
         },
     };
-    (owner, herdr_endpoints().target(&record).unwrap())
+    let target = herdr_endpoints().target(&record).unwrap();
+    (record, target)
+}
+
+fn tell_session_state(
+    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
+    payload: &serde_json::Value,
+) {
+    use crate::services::claude_tui::hook_server::{HookServerState, relay_receipts};
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BINDING_HEADER, CapturedContext, HookBindingEnvelope,
+    };
+    use tower::ServiceExt;
+
+    let envelope = HookBindingEnvelope {
+        context: CapturedContext::Captured(context.clone().into()),
+        observed: Default::default(),
+    };
+    let now = chrono::Utc::now();
+    let request = axum::http::Request::post("/hooks/claude/SessionState?session_id=launch")
+        .header("content-type", "application/json")
+        .header(BINDING_HEADER, envelope.encode().unwrap())
+        .header(
+            relay_receipts::RELAY_REQUEST_ID_HEADER,
+            uuid::Uuid::new_v4().to_string(),
+        )
+        .header(relay_receipts::RELAY_PUBLISHED_AT_HEADER, now.to_rfc3339())
+        .header(
+            relay_receipts::RELAY_DEADLINE_HEADER,
+            (now + chrono::Duration::minutes(30)).to_rfc3339(),
+        )
+        .body(axum::body::Body::from(payload.to_string()))
+        .unwrap();
+    let router = crate::services::claude_tui::hook_server::hook_receiver_router_with_state(
+        HookServerState::new(),
+    );
+    let response = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(router.oneshot(request))
+        .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
 }
 
 #[test]
-fn herdr_claude_entry_holds_draft_modal_and_busy_without_paste_or_enter() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
-    let context = rig.context(NONCE);
-    rig.run_provider(&context, false);
-    let logical = "e-claude-composer";
-    std::fs::write(
-        crate::services::tmux_common::session_temp_path(logical, "host_kind"),
-        "herdr",
-    )
-    .unwrap();
-    let (owner, target) = bound_target(&rig, logical);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _entered = runtime.enter();
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .connect_lazy("postgres://localhost/unused_composer_test")
-        .unwrap();
-    let cancel = std::sync::Arc::new(CancelToken::new());
-    let on_send = cancel.clone();
-    rig.on_send(move |_| {
-        on_send
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    });
-    let _admission = crate::services::herdr_admission::force_for_test(
-        crate::services::herdr_admission::Admission::new(true, Some(root.path().join("no-stop"))),
-    );
-    let endpoint = crate::services::herdr_launch::HerdrLaunchEndpoint {
-        execution_node: NODE.into(),
-        config_key: KEY.into(),
-        socket_addr: rig.socket().display().to_string(),
-        herdr_session: SESSION.into(),
+fn a_started_or_live_session_takes_each_message_once_without_reading_the_pane() {
+    use crate::services::claude_tui::hook_server::HookEventKind;
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BindingContext, PreparedIncarnation,
     };
-    for (name, screen) in [
-        ("draft", Some(pane("✻ Baked for 2s", "my unsent draft"))),
-        (
-            "modal",
-            Some(pane(
-                "Do you want to proceed?\n❯ 1. Yes\nEnter to confirm",
-                "",
-            )),
-        ),
-        (
-            "busy",
-            Some(pane("✳ Architecting… (12s · esc to interrupt)", "")),
-        ),
-    ] {
-        if let Some(capture) = screen.as_deref() {
-            if name == "draft" {
-                assert_eq!(
-                    composer_owner(capture),
-                    ComposerOwner::Person,
-                    "draft_fixture_has_measured_person_ownership_contract"
-                );
-            }
-            if name == "modal" {
-                assert!(
-                    crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(capture),
-                    "modal_fixture_reaches_actual_modal_detector_contract"
-                );
-            }
+    use serde_json::json;
+
+    for live in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        readiness::initialize();
+        let rig = HerdrRig::start();
+        let _registry = rig.registry_on_this_thread();
+        let logical = format!("i8081-no-screen-{}", uuid::Uuid::new_v4().simple());
+        let native = uuid::Uuid::new_v4().to_string();
+        let projects = root.path().join("projects");
+        let path = projects.join("workspace").join(format!("{native}.jsonl"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let context: BindingContext = serde_json::from_value(json!({
+            "schema":1,"provider":"claude","created_at":chrono::Utc::now(),"execution_nonce":NONCE,
+            "tmux_session":logical,"channel_id":1,"owner_runtime_root":"test","host":null,
+            "expected_native_session_id":native,"launch_mode":"fresh","provider_root":projects
+        }))
+        .unwrap();
+        let launch = PreparedIncarnation::create(context.clone()).unwrap();
+        rig.run_provider(&launch.path, false);
+        for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
+            std::fs::write(session_host::session_temp_path(&logical, marker), value).unwrap();
         }
-        cancel
-            .cancelled
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        let result = screen.map_or_else(|| serde_json::json!({"type":"ok"}), |text| serde_json::json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped", "text":text, "revision":1, "truncated":false}}));
-        rig.answer("pane.read", result);
-        let reads_before = rig
-            .requests()
-            .iter()
-            .filter(|request| request["method"] == "pane.read")
-            .count();
-        let turn = super::super::HerdrTurn {
-            pool: &pool,
-            owner: owner.clone(),
-            channel_id: 1,
-            endpoint: endpoint.clone(),
-            row: None,
-            prompt: "preserve queued input",
-            working_dir: "/tmp",
-            session_id: None,
-            force_fresh: false,
-            system_prompt: None,
-            model: None,
-            effort: None,
-            hook_endpoint: None,
-            cancel: Some(cancel.clone()),
-        };
-        let attached = super::super::Attached {
-            nonce: NONCE.into(),
-            session_id: "same-session".into(),
-            transcript: root.path().join("same-transcript.jsonl"),
-            target: target.clone(),
-            bound: true,
-            resumed: false,
-            awaiting_clear: false,
-            physical: None,
-        };
-        let path = attached.transcript.clone();
-        crate::services::claude_tui::readiness::test_support::pre_source(logical, &path);
-        if name == "busy" {
-            std::fs::write(
-                &path,
-                "{\"type\":\"assistant\",\"message\":{\"content\":\"running\"}}\n",
-            )
-            .unwrap();
-        } else if path.exists() {
-            std::fs::remove_file(&path).unwrap();
+        let _admission = crate::services::herdr_admission::force_for_test(
+            crate::services::herdr_admission::Admission::new(
+                true,
+                Some(root.path().join("no-stop")),
+            ),
+        );
+        readiness::note_hook(
+            "claude",
+            &HookEventKind::SessionStart,
+            &logical,
+            &json!({"session_id":native,"transcript_path":path,"source":"startup"}),
+            Some(&context),
+            Some(chrono::Utc::now()),
+            false,
+        );
+        if live {
+            let running = json!({"type":"assistant","sessionId":native,"message":{
+                "role":"assistant","content":[{"type":"text","text":"running"}]}});
+            std::fs::write(&path, format!("{running}\n")).unwrap();
         }
+        rig.answer(
+            "pane.read",
+            json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped",
+                "text":PERMISSION_WINDOW,"revision":1,"truncated":false}}),
+        );
+        let (_, target) = bound_target(&rig, &logical);
+        let menu = |context: &BindingContext, status: &str, waiting_for: Option<&str>| {
+            tell_session_state(context, &json!({"status":status,"waiting_for":waiting_for}));
+        };
+        menu(&context, "waiting", Some("dialog open"));
+        let mut stranger = context.clone();
+        stranger.execution_nonce = "ffeeddccbbaa99887766554433221100".into();
+        menu(&stranger, "idle", None);
+        READY_WAIT_FOR_TESTS.set(Some(Duration::from_millis(50)));
+        let submit = if live { run_followup } else { run_ready };
+        let blocked = submit(&logical, &path, &target, &[TuiInputAction::Enter], None);
+        READY_WAIT_FOR_TESTS.set(None);
+        assert!(
+            matches!(
+                blocked,
+                InputRun::Refused(InputRefusal::Unknown | InputRefusal::Waits(_))
+            ),
+            "live={live}: {blocked:?}"
+        );
+        assert!(rig.sends().is_empty(), "live={live}");
+        menu(&context, "waiting", Some("permission prompt"));
+        let attached =
+            super::super::Attached::for_test(NONCE.into(), native, path, target, live, false, None);
         let (sender, _receiver) = std::sync::mpsc::channel();
-        assert!(
-            super::super::prompt_and_read(
-                &turn,
-                runtime.handle(),
-                attached,
-                (
-                    crate::services::claude_tui::owner_input::Lineage::Existing,
-                    None
-                ),
-                sender
-            )
-            .is_err(),
-            "composer_guard_refuses_before_input_contract: {name}"
+        let submitted = super::super::first_input::write_for_test(
+            &logical,
+            None,
+            attached,
+            "one message",
+            &sender,
+            None,
         );
         assert!(
-            rig.sends().is_empty(),
-            "composer_guard_zero_mutation_contract: {name}"
+            matches!(submitted, Ok(Some(_))),
+            "live={live}: {:?}",
+            submitted.err()
         );
-        if matches!(name, "draft" | "modal") {
-            let reads_after = rig
-                .requests()
-                .iter()
-                .filter(|request| request["method"] == "pane.read")
-                .count();
-            assert_eq!(
-                reads_after,
-                reads_before + 1,
-                "human_composer_refuses_immediately_contract: {name}"
-            );
-        }
-        assert!(
-            super::super::not_held(NONCE).is_ok(),
-            "an untouched refusal releases only its own transient hold"
-        );
+        let sends = rig.sends();
+        assert_eq!(sends.len(), 2, "live={live}: {sends:?}");
+        assert_eq!(sends[0]["text"], "\u{1b}[200~one message\u{1b}[201~");
+        assert_eq!(sends[1]["keys"], json!(["enter"]));
+        assert!(!rig.requests().iter().any(|r| r["method"] == "pane.read"));
+        assert!(super::super::not_held(NONCE).is_ok());
     }
-    let ready_screen = pane("✻ Baked for 2s", "").replace("❯", "\x1b[36m❯\x1b[0m");
-    rig.answer("pane.read", serde_json::json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped", "text":ready_screen, "revision":2, "truncated":false}}));
-    let plan = [
-        TuiInputAction::PasteBuffer("after human draft".into()),
-        TuiInputAction::Enter,
-    ];
-    let path = root.path().join("same-transcript.jsonl");
-    std::fs::write(
-        &path,
-        "{\"type\":\"assistant\",\"message\":{\"content\":\"done\"}}\n{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
-    )
-    .unwrap();
-    assert_eq!(
-        run_ready(logical, &path, &target, &plan, None),
-        InputRun::Applied
-    );
-    assert_eq!(rig.sends().len(), 2);
 }
 
 #[test]
@@ -228,7 +200,7 @@ fn herdr_claude_composer_waits_from_busy_to_ready_before_exactly_one_submit() {
     rig.run_provider(&context, false);
     let logical = "i7309-claude-composer";
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(logical, "host_kind"),
+        session_host::session_temp_path(logical, "host_kind"),
         "herdr",
     )
     .unwrap();
@@ -253,30 +225,12 @@ fn herdr_claude_composer_waits_from_busy_to_ready_before_exactly_one_submit() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
         run_ready(logical, &path, &target, &plan, Some(&cancel)),
-        InputRun::Cancelled { confirmed: 0 },
-        "cancel_before_composer_capture_contract"
+        InputRun::Cancelled { confirmed: 0 }
     );
-    assert!(
-        rig.requests().is_empty(),
-        "cancelled_composer_reads_zero_contract"
-    );
-    assert!(
-        rig.sends().is_empty(),
-        "cancelled_composer_sends_zero_contract"
-    );
+    assert!(rig.requests().is_empty());
     cancel
         .cancelled
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    let response = |text| {
-        serde_json::json!({"type":"pane_read", "read":{
-            "pane_id":PANE, "source":"recent_unwrapped", "text":text,
-            "revision":1, "truncated":false
-        }})
-    };
-    rig.answer(
-        "pane.read",
-        response(pane("✳ Architecting… (12s · esc to interrupt)", "")),
-    );
     let writes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = writes.clone();
     rig.on_send(move |_| {
@@ -290,85 +244,11 @@ fn herdr_claude_composer_waits_from_busy_to_ready_before_exactly_one_submit() {
     });
     assert_eq!(
         run_ready(logical, &path, &target, &plan, Some(&cancel)),
-        InputRun::Applied,
-        "busy_then_ready_composer_applies_contract"
+        InputRun::Applied
     );
-    assert_eq!(
-        rig.sends().len(),
-        2,
-        "busy_then_ready_composer_sends_two_contract"
-    );
+    assert_eq!(rig.sends().len(), 2);
     crate::test_support::wait::join_within(finish, Duration::from_secs(5));
-    let reads = rig
-        .requests()
-        .iter()
-        .filter(|request| request["method"] == "pane.read")
-        .count();
-    assert_eq!(
-        reads, 1,
-        "transcript completion leads to one pre-paste capture"
-    );
-}
-
-#[test]
-fn herdr_ready_revalidates_a_source_changed_by_the_capture_before_any_key() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
-    let context = rig.context(NONCE);
-    rig.run_provider(&context, false);
-    let logical = "composer-source-flip";
-    std::fs::write(
-        crate::services::tmux_common::session_temp_path(logical, "host_kind"),
-        "herdr",
-    )
-    .unwrap();
-    let (_, target) = bound_target(&rig, logical);
-    let _admission = crate::services::herdr_admission::force_for_test(
-        crate::services::herdr_admission::Admission::new(true, Some(root.path().join("no-stop"))),
-    );
-    let path = root.path().join("original.jsonl");
-    crate::services::claude_tui::readiness::test_support::pre_source(logical, &path);
-    let original = path.clone();
-    std::fs::write(
-        &path,
-        "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
-    )
-    .unwrap();
-    let replacement = root.path().join("replacement.jsonl");
-    std::fs::write(
-        &replacement,
-        "{\"type\":\"assistant\",\"message\":{\"content\":\"new source is Running\"}}\n",
-    )
-    .unwrap();
-    rig.answer("pane.read", serde_json::json!({"type":"pane_read", "read":{"pane_id":PANE,"source":"recent_unwrapped","text":pane("✻ Baked for 2s", ""),"revision":1,"truncated":false}}));
-    let switched = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let seen = switched.clone();
-    rig.on_reply(move |_| {
-        if seen.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            return;
-        }
-        std::fs::rename(&replacement, &original).unwrap();
-    });
-    let plan = [
-        TuiInputAction::PasteBuffer("one original".into()),
-        TuiInputAction::Enter,
-    ];
-    let result = run_ready(logical, &path, &target, &plan, None);
-    eprintln!(
-        "changed_source_got_keys={} outcome={result:?}",
-        rig.sends().len()
-    );
-    assert!(
-        switched.load(std::sync::atomic::Ordering::SeqCst),
-        "must reach the real capture after current-source observation"
-    );
-    assert!(
-        rig.sends().is_empty(),
-        "source changed after observation must get zero keys"
-    );
-    assert!(matches!(result, InputRun::Refused(_)));
+    assert!(!rig.requests().iter().any(|r| r["method"] == "pane.read"));
 }
 
 // A Herdr execution relaunched with `--resume` idles at its composer over whatever its old
@@ -426,7 +306,7 @@ fn a_resumed_execution_takes_its_first_input_before_any_new_turn_ends() {
         let launch = binding_context::PreparedIncarnation::create(context.clone()).unwrap();
         rig.run_provider(&launch.path, false);
         for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
-            let marker = crate::services::tmux_common::session_temp_path(&logical, marker);
+            let marker = session_host::session_temp_path(&logical, marker);
             std::fs::write(marker, value).unwrap();
         }
         let (_owner, target) = bound_target(&rig, &logical);
@@ -459,7 +339,6 @@ fn a_resumed_execution_takes_its_first_input_before_any_new_turn_ends() {
             },
         );
         rows(&[json!({"type":"tools-used"})]);
-        rig.answer("pane.read", json!({"type":"pane_read", "read":{"pane_id":PANE,"source":"recent_unwrapped","text":pane("✻ Baked for 2s", ""),"revision":1,"truncated":false}}));
         let plan = [
             TuiInputAction::PasteBuffer("queued while it resumed".into()),
             TuiInputAction::Enter,
@@ -473,14 +352,6 @@ fn a_resumed_execution_takes_its_first_input_before_any_new_turn_ends() {
         tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
     }
 }
-
-/// Q5, isolated Claude Code v2.1.325 pane: a UserPromptSubmit hook still running.
-const HOOK_RUNNING: &str = "❯ reply with the single word pong\n✽ Marinating… (running UserPromptSubmit hooks… 1/2 · 2s)\n                                                    ● high · /effort";
-/// Q5: the turn right after its prompt, before any transcript row can be read back.
-const TURN_STARTING: &str = "❯ reply with the single word pong\n✽ Fiddle-faddling…";
-/// Q6, 게임-cc 2026-11-15 17:22: the turn ended, one background shell still runs.
-const BACKGROUND_SHELL: &str =
-    "  그때 따로 처리할게요.\n\n✻ Worked for 2m 10s · done 5:19 PM · 1 shell\n  still running";
 
 #[test]
 fn a_current_terminal_authorizes_one_input_without_a_capture() {
@@ -501,16 +372,10 @@ fn a_current_terminal_authorizes_one_input_without_a_capture() {
     assert!(readiness::observe_terminal_completion(session, &path));
     let mut submissions = 0;
     READY_WAIT_FOR_TESTS.with(|wait| wait.set(Some(Duration::from_millis(300))));
-    let result = when_idle(
-        session,
-        &path,
-        || None,
-        None,
-        || {
-            submissions += 1;
-            InputRun::Applied
-        },
-    );
+    let result = when_idle(session, &path, None, || {
+        submissions += 1;
+        InputRun::Applied
+    });
     READY_WAIT_FOR_TESTS.with(|wait| wait.set(None));
     assert_eq!((result, submissions), (InputRun::Applied, 1));
 }
@@ -529,48 +394,13 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
         json!({"type":"system","subtype":"stop_hook_summary","timestamp":old}),
         json!({"type":"system","subtype":"turn_duration","timestamp":old}),
     ];
-    let mcp = "✻ Baked for 2s\n\n ⚠ 1 MCP server needs authentication · run /mcp";
-    use crate::services::claude_tui::host_input::InputRefusal::{Unknown, Unproven, Waits};
-    // `None` is admitted. The capture can still protect a visible draft or modal.
+    use crate::services::claude_tui::host_input::InputRefusal::Unproven;
+    let retained = Unproven(readiness::Unproven::Retained);
     let cases = [
-        ("idle", true, pane("✻ Baked for 2s", ""), None),
-        ("stale MCP auth banner", true, pane(mcp, ""), None),
-        ("background shell", true, pane(BACKGROUND_SHELL, ""), None),
-        (
-            "MCP banner + draft",
-            true,
-            pane(mcp, "a person's draft"),
-            Some(Unknown),
-        ),
-        (
-            "MCP banner + modal",
-            true,
-            pane(
-                &format!("{mcp}\nDo you want to proceed?\n❯ 1. Yes\nEnter to confirm"),
-                "",
-            ),
-            Some(Waits(readiness::WaitCause::Modal)),
-        ),
-        (
-            "MCP banner + hook running",
-            true,
-            pane(&format!("{mcp}\n{HOOK_RUNNING}"), ""),
-            None,
-        ),
-        (
-            "MCP banner + turn starting",
-            true,
-            pane(&format!("{mcp}\n{TURN_STARTING}"), ""),
-            None,
-        ),
-        (
-            "new incarnation",
-            false,
-            pane("✻ Baked for 2s", ""),
-            Some(Unproven(readiness::Unproven::Retained)),
-        ),
+        ("older than this run", true, None),
+        ("new incarnation", false, Some(retained)),
     ];
-    for (name, older, screen, refused) in cases {
+    for (name, older, refused) in cases {
         let root = tempfile::tempdir().unwrap();
         let _root = crate::config::set_agentdesk_root_for_test(root.path());
         readiness::initialize();
@@ -601,10 +431,10 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
         let launch = binding_context::PreparedIncarnation::create(context).unwrap();
         rig.run_provider(&launch.path, false);
         for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
-            let marker = crate::services::tmux_common::session_temp_path(&logical, marker);
+            let marker = session_host::session_temp_path(&logical, marker);
             std::fs::write(marker, value).unwrap();
         }
-        let (_owner, target) = bound_target(&rig, &logical);
+        let (record, target) = bound_target(&rig, &logical);
         tui_prompt_dedupe::register_tmux_runtime_binding(
             &logical,
             TuiRuntimeBinding {
@@ -622,7 +452,11 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
             readiness::observe(&logical, Some(&path)).is_none(),
             "{name}: the shared observe keeps the restart floor"
         );
-        rig.answer("pane.read", json!({"type":"pane_read", "read":{"pane_id":PANE,"source":"recent_unwrapped","text":screen,"revision":1,"truncated":false}}));
+        rig.provider_seen(&launch.path, true);
+        rig.foreground(&[PROVIDER, PROVIDER + 1]);
+        assert!(!target.closed_episode_process_idle(&record), "{name}");
+        rig.foreground(&[PROVIDER]);
+        assert_eq!(target.closed_episode_process_idle(&record), older, "{name}");
         let plan = [
             TuiInputAction::PasteBuffer("one original".into()),
             TuiInputAction::Enter,
@@ -644,48 +478,29 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
     }
 }
 
-/// A wait that ends names its open cause; an older launch's lost source settles. The dialog, a
-/// background agent's permission prompt over the composer, holds at once as a dialog.
 #[test]
 fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
     use crate::services::claude_tui::host_input::InputRefusal::{Unproven, Waits};
     use crate::services::claude_tui::readiness::{self, WaitCause};
     use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding, binding_context};
     use serde_json::json;
-    let dialog = "─────────────────────────────────────────────\n Bash command · from the adk-lane agent\n Recapture r3 shots on final build\n │ cd /tmp/dashboard && node capture.mjs\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend · ctrl+x ctrl+k twice to stop background agen…";
     let old = chrono::Utc::now() - chrono::Duration::hours(6);
-    // (name, launched before this run, binding kept, screen, expected refusal)
     let cases = [
-        (
-            "dialog over a proven source",
-            true,
-            true,
-            dialog.to_string(),
-            Some(Waits(WaitCause::Modal)),
-        ),
-        (
-            "an answer naming Esc to cancel over an empty composer",
-            true,
-            true,
-            pane("Press \u{1b}[1mEsc\u{1b}[0m to cancel the operation.", ""),
-            None,
-        ),
+        ("a proven source", true, true, None),
         (
             "older launch lost its source",
             true,
             false,
-            pane("✻ Baked for 2s", ""),
             Some(Unproven(readiness::Unproven::Lost)),
         ),
         (
             "this run's launch has no source yet",
             false,
             false,
-            pane("✻ Baked for 2s", ""),
             Some(Waits(WaitCause::NoSource)),
         ),
     ];
-    for (name, older, bound, screen, refused) in cases {
+    for (name, older, bound, refused) in cases {
         let root = tempfile::tempdir().unwrap();
         let _root = crate::config::set_agentdesk_root_for_test(root.path());
         readiness::initialize();
@@ -728,7 +543,7 @@ fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
         let launch = binding_context::PreparedIncarnation::create(context).unwrap();
         rig.run_provider(&launch.path, false);
         for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
-            let marker = crate::services::tmux_common::session_temp_path(&logical, marker);
+            let marker = session_host::session_temp_path(&logical, marker);
             std::fs::write(marker, value).unwrap();
         }
         let (_owner, target) = bound_target(&rig, &logical);
@@ -757,7 +572,6 @@ fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
                 "{name}: proven"
             );
         }
-        rig.answer("pane.read", json!({"type":"pane_read", "read":{"pane_id":PANE,"source":"recent_unwrapped","text":screen,"revision":1,"truncated":false}}));
         let plan = [
             TuiInputAction::PasteBuffer("one original".into()),
             TuiInputAction::Enter,
@@ -784,199 +598,215 @@ fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
     }
 }
 
-const EFFORT_SELECTOR: &str = "  Effort   low ─ medium ─ [high] ─ xhigh ─ max\n\n  ←/→ to adjust · Enter to confirm · Esc to cancel";
+#[test]
+fn idle_compaction_actual_preparation_submits_one_original() {
+    use crate::services::claude_tui::readiness::tests::Rig;
+    use crate::services::tui_turn_state::idle_compaction_tests::{end_turn, tail};
+    use std::io::Write;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let ready = Rig::new();
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    rig.run_provider(&rig.context(NONCE), false);
+    std::fs::write(
+        session_host::session_temp_path(&ready.session, "host_kind"),
+        "herdr",
+    )
+    .unwrap();
+    let _admission = crate::services::herdr_admission::force_for_test(
+        crate::services::herdr_admission::Admission::new(
+            true,
+            Some(root.path().join("absent-admission-stop")),
+        ),
+    );
+    let (_, target) = bound_target(&rig, &ready.session);
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&ready.path)
+        .unwrap();
+    for mut record in std::iter::once(end_turn()).chain(tail()) {
+        record["sessionId"] = serde_json::json!(ready.ctx.expected_native_session_id);
+        writeln!(file, "{record}").unwrap();
+    }
+    drop(file);
+    assert!(
+        ready.ready(),
+        "current compacted transcript authorizes the next input without a hook"
+    );
+    let plan = [
+        TuiInputAction::PasteBuffer("one original".into()),
+        TuiInputAction::Enter,
+    ];
+    assert_eq!(
+        run_ready(&ready.session, &ready.path, &target, &plan, None),
+        InputRun::Applied
+    );
+    let sends = rig.sends();
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[0]["text"], "\u{1b}[200~one original\u{1b}[201~");
+    assert_eq!(sends[1]["keys"], serde_json::json!(["enter"]));
+    assert!(
+        !ready.ready(),
+        "the successful input consumed its current readiness"
+    );
+}
 
 #[test]
-fn session_paused_screen_holds_the_first_key() {
-    use crate::services::claude_tui::busy_inject::Screen;
-    use crate::services::claude_tui::dialog::DialogKind;
-    use crate::services::claude_tui::readiness::{self, WaitCause};
-    use crate::services::session_host::HostSessionRef;
-    use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding, binding_context};
-    use serde_json::json;
-
-    let paused = "Session paused
-
-Sonnet 5.5's safeguards flagged this session.
-
-❯ 1. Switch to Sonnet 4.6
-  2. Edit prompt and retry with Sonnet 5.5";
-    let permission = "Bash command\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel";
-    let cases = [
-        ("paused", paused.to_owned(), Some(DialogKind::SessionPaused)),
-        (
-            "permission",
-            permission.to_owned(),
-            Some(DialogKind::Numbered),
-        ),
-        ("idle", pane("✻ Baked for 2s", ""), None),
-        ("dismissed in scrollback", pane(paused, ""), None),
-        (
-            "chat",
-            pane(
-                "Session paused\nThe model's safeguards flagged this session.",
-                "",
-            ),
-            None,
-        ),
-    ];
-
-    readiness::initialize();
-    let old = chrono::Utc::now() - chrono::Duration::hours(6);
-    for (name, screen, kind) in cases {
-        let root = crate::config::TestRuntimeRootGuard::new();
+fn uncertain_paste_or_enter_never_retries_or_claims_the_prompt_was_not_sent() {
+    use crate::services::claude_tui::{
+        host_input::{InputRun, StopCause, run_herdr},
+        input::TuiInputAction,
+    };
+    for answered in [0, 1] {
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        let rig = HerdrRig::start();
+        let _registry = rig.registry_on_this_thread();
+        let owner = rig.context(NONCE);
+        rig.run_provider(&owner, false);
+        let (_, target) = bound_target(&rig, "uncertain-claude-paste");
+        std::fs::write(
+            session_host::session_temp_path("uncertain-claude-paste", "host_kind"),
+            "herdr",
+        )
+        .unwrap();
         let _admission = crate::services::herdr_admission::force_for_test(
             crate::services::herdr_admission::Admission::new(
                 true,
-                Some(root.path().join("no-stop")),
+                Some(root.path().join("unrequested-stop")),
             ),
         );
-        let rig = HerdrRig::start();
-        let _registry = rig.registry_on_this_thread();
-        let logical = format!("i8888-{}", uuid::Uuid::new_v4().simple());
-        let native = uuid::Uuid::new_v4().to_string();
-        let projects = root.path().join("projects");
-        let path = projects.join("workspace").join(format!("{native}.jsonl"));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, format!("{}\n{}\n{}\n",
-            json!({"type":"user", "sessionId":native, "timestamp":old, "message":{"role":"user", "content":"Earlier input"}}),
-            json!({"type":"assistant", "sessionId":native, "timestamp":old, "message":{"role":"assistant", "content":[{"type":"text", "text":"Earlier answer"}]}}),
-            json!({"type":"system", "subtype":"turn_duration", "sessionId":native, "timestamp":old}),
-        )).unwrap();
-        let context: binding_context::BindingContext = serde_json::from_value(json!({
-            "schema":1,"provider":"claude","created_at":old,"execution_nonce":NONCE,
-            "tmux_session":logical,"channel_id":1,"owner_runtime_root":"test","host":null,
-            "expected_native_session_id":native,"launch_mode":"resume","provider_root":projects
-        }))
-        .unwrap();
-        let launch = binding_context::PreparedIncarnation::create(context).unwrap();
-        rig.run_provider(&launch.path, false);
-        for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
-            std::fs::write(
-                crate::services::tmux_common::session_temp_path(&logical, marker),
-                value,
-            )
-            .unwrap();
-        }
-        tui_prompt_dedupe::register_tmux_runtime_binding(
-            &logical,
-            TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                output_path: path.display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some(native),
-                last_offset: 0,
-                relay_last_offset: None,
-            },
-        );
-        let (_, target) = bound_target(&rig, &logical);
-        assert!(
-            readiness::observe_restored(&logical, Some(&path)).is_some(),
-            "{name}"
-        );
-        let read = |source, text: &str| {
-            json!({"type":"pane_read", "read":{
-                "pane_id":PANE, "source":source, "text":text, "revision":1, "truncated":false
-            }})
-        };
-        let reply = |source| read(source, &screen);
-        rig.answer("pane.read", reply("recent_unwrapped"));
-        let captures = || {
-            std::fs::read_dir(root.path().join("captures").join("session-paused"))
-                .map(|dir| {
-                    dir.map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        };
-        let recheck = super::super::first_input::held_input_screen(
-            &logical, &target, false, NONCE, &path, &path,
-        );
-        let kept = if kind == Some(DialogKind::SessionPaused) {
-            vec![screen.clone()]
-        } else {
-            Vec::new()
-        };
-        assert_eq!(captures(), kept, "{name}: kept screen");
-        let result = run_ready(
-            &logical,
-            &path,
+        let frame = "reader stays with its first\ninput";
+        rig.answer_sends_then_leave_unanswered(answered);
+        let run = run_herdr(
             &target,
             &[
-                TuiInputAction::PasteBuffer("queued input".into()),
+                TuiInputAction::PasteBuffer(frame.into()),
                 TuiInputAction::Enter,
             ],
             None,
         );
-        let (expected_keys, expected_result, expected_recheck) = if kind.is_some() {
-            (
-                0,
-                InputRun::Refused(InputRefusal::Waits(WaitCause::Modal)),
-                Screen::Unknown,
-            )
-        } else {
-            (2, InputRun::Applied, Screen::Ready)
-        };
-        assert_eq!(
-            rig.sends().len(),
-            expected_keys,
-            "{name}: first keys ({result:?})"
+        assert!(
+            matches!(run, InputRun::Indeterminate { confirmed, cause: StopCause::Send(_) } if confirmed == answered)
         );
-        assert_eq!(result, expected_result, "{name}");
-        assert_eq!(recheck, expected_recheck, "{name}: held input recheck");
-        assert_eq!(captures(), kept, "{name}: kept once while paused");
-        rig.answer("pane.read", reply("visible"));
-        let registry = herdr_endpoints();
-        let host = registry.sole_host_for_test().unwrap();
-        assert_eq!(
-            host.capture_claude_dialog(HostSessionRef::herdr_pane(PANE))
-                .unwrap(),
-            kind,
-            "{name}"
-        );
-        if kind == Some(DialogKind::SessionPaused) {
-            use std::os::unix::fs::MetadataExt;
-            let meta = std::fs::metadata(&path).unwrap();
-            let file = (meta.dev(), meta.ino());
-            crate::services::claude::herdr_unanswered_stop::record_settled(
-                &path,
-                file,
-                meta.len(),
-                None,
-            );
-            for (screen, count) in [("✻ Baked for 2s", 1), (paused, 2)] {
-                rig.answer("pane.read", read("recent_unwrapped", screen));
-                super::super::first_input::held_input_screen(
-                    &logical, &target, false, NONCE, &path, &path,
-                );
-                assert_eq!(captures().len(), count, "{name}: re-entry after {screen:?}");
-            }
+        let sends = rig.sends();
+        assert_eq!(sends.len(), answered + 1);
+        assert_eq!(sends[0]["text"], format!("\u{1b}[200~{frame}\u{1b}[201~"));
+        if answered == 1 {
+            assert_eq!(sends[1]["keys"], serde_json::json!(["enter"]));
         }
-        tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
     }
 }
 
-// A modal that hides the box after a settled stop is no unread composer the input may pass.
 #[test]
-fn a_modal_over_a_settled_stop_keeps_the_composer_held() {
-    use crate::services::claude::herdr_unanswered_stop::record_settled;
-    use std::os::unix::fs::MetadataExt;
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let path = root.path().join("settled.jsonl");
+fn owner_changed_after_an_acknowledged_paste_never_claims_unsent_or_enters() {
+    use crate::services::claude_tui::host_input::{
+        InputRefusal, InputTarget, MutationGate, StopCause, run_plan,
+    };
+    use crate::services::claude_tui::input::TuiInputAction;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct Owner<'a>(&'a HerdrTarget, Arc<AtomicBool>);
+    impl MutationGate for Owner<'_> {
+        fn admit(&self, session: &str) -> Result<(), InputRefusal> {
+            if self.1.load(Ordering::Acquire) {
+                Err(InputRefusal::IdentityMismatch)
+            } else {
+                self.0.admit(session)
+            }
+        }
+    }
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    rig.run_provider(&rig.context(NONCE), false);
+    let _admission = crate::services::herdr_admission::force_for_test(
+        crate::services::herdr_admission::Admission::new(
+            true,
+            Some(root.path().join("absent-admission-stop")),
+        ),
+    );
+    let (_, target) = bound_target(&rig, "changed-after-paste");
     std::fs::write(
-        &path,
-        "{\"type\":\"user\",\"message\":{\"content\":\"stop me\"}}\n",
+        session_host::session_temp_path("changed-after-paste", "host_kind"),
+        "herdr",
     )
     .unwrap();
-    let meta = std::fs::metadata(&path).unwrap();
-    record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None);
-    assert!(unread_after_settled_stop(&path, None), "no screen passes");
-    assert!(crate::services::claude_tui::busy_inject::composer_unreadable(EFFORT_SELECTOR));
-    assert!(!dialog_open(EFFORT_SELECTOR));
-    assert!(
-        !unread_after_settled_stop(&path, Some(EFFORT_SELECTOR)),
-        "the selector still holds"
+    let moved = Arc::new(AtomicBool::new(false));
+    let writer = moved.clone();
+    rig.on_send(move |_| writer.store(true, Ordering::Release));
+    let run = run_plan(
+        &InputTarget::Herdr(target.clone()),
+        &Owner(&target, moved),
+        &[
+            TuiInputAction::PasteBuffer("one draft".into()),
+            TuiInputAction::Enter,
+        ],
+        None,
     );
+    assert_eq!(
+        run,
+        InputRun::Indeterminate {
+            confirmed: 1,
+            cause: StopCause::Refused(InputRefusal::IdentityMismatch),
+        }
+    );
+    assert!(!run.unsent());
+    let sends = rig.sends();
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0]["text"], "\x1b[200~one draft\x1b[201~");
+}
+
+fn native_pane(
+    ready: &crate::services::claude_tui::readiness::tests::Rig,
+    rig: &HerdrRig,
+) -> (HerdrTarget, HerdrTarget) {
+    use crate::services::tui_prompt_dedupe::binding_context::context_path;
+    let nonce = &ready.ctx.execution_nonce;
+    rig.run_provider(&context_path("claude", nonce).unwrap(), false);
+    std::fs::write(
+        session_host::session_temp_path(&ready.session, "host_kind"),
+        "herdr",
+    )
+    .unwrap();
+    let (mut record, unrelated) = bound_target(rig, &ready.session);
+    record.execution_nonce.clone_from(nonce);
+    record.source_ref.execution_nonce.clone_from(nonce);
+    record.expected = Some(rig.expected(nonce));
+    (herdr_endpoints().target(&record).unwrap(), unrelated)
+}
+
+#[test]
+fn a_turn_that_starts_inside_compact_stops_its_next_key() {
+    use crate::services::claude_tui::input::compact::{Outcome, Target};
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let ready = crate::services::claude_tui::readiness::tests::Rig::new();
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    let _admission = crate::services::herdr_admission::force_for_test(
+        crate::services::herdr_admission::Admission::new(
+            true,
+            Some(root.path().join("absent-admission-stop")),
+        ),
+    );
+    let (target, _) = native_pane(&ready, &rig);
+    ready.assistant("done");
+    ready.terminal();
+    assert!(ready.ready());
+    let outcome = Target::Herdr(target).send(&ready.session, &|| {
+        if rig.sends().len() == 1 {
+            ready.assistant("another turn runs");
+        }
+        true
+    });
+    assert_ne!(outcome, Outcome::Sent);
+    let sends = rig.sends();
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert!(sends[0]["text"].is_null());
 }

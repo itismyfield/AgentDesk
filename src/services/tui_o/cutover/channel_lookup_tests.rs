@@ -133,7 +133,7 @@ async fn checked_thread_relation_is_independent_of_writer_selection() {
             ..
         }
     ));
-    assert_eq!(parent_policy(83), PolicyHost::Tmux);
+    assert_eq!(parent_policy(83), PolicyHost::Unconfigured);
 
     boot.reserve_boot_children(&[(86, 81)]);
     let mut text = discord(85, 81);
@@ -143,7 +143,7 @@ async fn checked_thread_relation_is_independent_of_writer_selection() {
     assert!(record_thread_child_by_id(81, 81).await.is_err());
     for channel in [81, 85, 86] {
         assert_eq!(relation(channel), Relation::NotChild);
-        assert_eq!(parent_policy(channel), PolicyHost::Tmux);
+        assert_eq!(parent_policy(channel), PolicyHost::Unconfigured);
     }
 
     assert!(record_thread_child_by_id(84, 81).await.is_err());
@@ -153,4 +153,59 @@ async fn checked_thread_relation_is_independent_of_writer_selection() {
         assert!(matches!(parent_policy(channel), PolicyHost::Unknown(_)));
         assert!(!boot.hosts_output(channel));
     }
+}
+
+#[test]
+fn every_writer_observation_refuses_only_lost_custody_and_intake_checks_agree() {
+    use crate::services::tui_o::{ownership::GatewayOwnership::*, writer::host::WriterState};
+    use intake_route::{Claim, Observed};
+    let owned = Owned { epoch: 1 };
+    let executing = ExecutionOwned {
+        epoch: 1,
+        generation: 1,
+    };
+    let claims = [
+        Claim::NoSnapshot,
+        Claim::OtherKind,
+        Claim::Foreign,
+        Claim::Home,
+        Claim::Prelaunch,
+        Claim::Reading,
+        Claim::Unverified,
+        Claim::OtherIdentity,
+    ]
+    .into_iter()
+    .chain([owned, executing, Unknown, Lost].map(Claim::Permitted));
+    let mut wrong = Vec::new();
+    for claim in claims {
+        for gateway in [owned, Unknown, Lost] {
+            for writer in [
+                WriterState::Absent,
+                WriterState::Starting,
+                WriterState::Ready,
+                WriterState::Down,
+                WriterState::Failed,
+            ] {
+                let seen = Observed {
+                    gateway,
+                    writer,
+                    claim,
+                };
+                let entitled = gateway != Lost
+                    && !matches!(writer, WriterState::Down | WriterState::Failed)
+                    && matches!(
+                        claim,
+                        Claim::Home
+                            | Claim::Prelaunch
+                            | Claim::Reading
+                            | Claim::Permitted(Owned { .. } | ExecutionOwned { .. } | Unknown)
+                    );
+                let (wait, hold) = (seen.wait(), seen.hold());
+                if hold.is_ok() != entitled || wait.is_some() != entitled {
+                    wrong.push(format!("{seen:?} wait={wait:?} hold={hold:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
 }

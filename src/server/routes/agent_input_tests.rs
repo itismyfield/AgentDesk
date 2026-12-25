@@ -14,12 +14,8 @@ use tower::ServiceExt;
 
 fn state(root: &std::path::Path) -> AppState {
     let mut config = crate::config::Config::default();
-    config.policies.dir = root.join("policies");
-    config.policies.hot_reload = false;
     config.data.dir = root.join("data");
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
     AppState {
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: None,
         broadcast_tx: crate::eventbus::new_broadcast(),
@@ -82,7 +78,11 @@ async fn existing_agent_ids_reach_lookup_and_new_duplicate_ids_stay_validated() 
         let response = agents_crud::get_agent(State(state.clone()), Path(id.to_string()))
             .await
             .into_response();
-        assert_eq!(response.status(), StatusCode::OK, "get {id}");
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "get {id}"
+        );
         let body = serde_json::from_value(serde_json::json!({"prompt_content": "test"})).unwrap();
         let response =
             agents_crud::update_agent(State(state.clone()), Path(id.to_string()), Json(body))
@@ -208,6 +208,7 @@ async fn duplicate_copies_managed_vault_prompt_symlink_pg() {
         agents_crud::duplicate_agent(State(fixture.state.clone()), Path("x".into()), Json(body))
             .await;
     let (status, Json(result)) = response.unwrap();
+    let result = serde_json::json!(result);
     assert_eq!(status, StatusCode::CREATED, "{result}");
     assert_eq!(result["ok"], true);
     let copied = fixture
@@ -237,6 +238,7 @@ async fn agent_crud_ignores_retired_department_writes_pg() {
         .await
         .unwrap();
     assert_eq!(status, StatusCode::CREATED);
+    let created = serde_json::json!(created);
     let created = &created["agent"];
     assert_eq!(created["name"], "New Agent");
     assert_eq!(created["name_ko"], "신규");
@@ -255,6 +257,7 @@ async fn agent_crud_ignores_retired_department_writes_pg() {
             .await
             .unwrap();
     assert_eq!(status, StatusCode::OK);
+    let updated = serde_json::json!(updated);
     assert_eq!(updated["agent"]["name"], "Updated Source");
     assert_eq!(updated["agent"]["discord_channel_id"], "101");
     assert_eq!(updated["prompt"]["changed"], true);
@@ -272,6 +275,7 @@ async fn agent_crud_ignores_retired_department_writes_pg() {
             agents_crud::duplicate_agent(State(state.clone()), Path("x".into()), Json(request))
                 .await
                 .unwrap();
+        let duplicated = serde_json::json!(duplicated);
         assert_eq!(status, StatusCode::CREATED, "{duplicated}");
         let agent = &duplicated["agent"];
         assert_eq!(agent["name"], "Updated Source");
@@ -331,8 +335,6 @@ async fn agent_crud_ignores_retired_department_writes_pg() {
             "Updated prompt 한글"
         );
     }
-    let source = config.agents.iter().find(|agent| agent.id == "x").unwrap();
-    assert_eq!(source.department.as_deref(), Some("legacy-department"));
     fixture.finish().await;
 }
 
@@ -358,6 +360,7 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
             .await
             .unwrap();
         assert_eq!(status, StatusCode::OK);
+        let agent = serde_json::json!(agent);
         assert_eq!(agent["agent"]["id"], id);
         assert!(agent["agent"]["prompt_path"].is_null());
         assert!(agent["agent"]["prompt_content"].is_null());
@@ -367,6 +370,7 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
                 .await
                 .unwrap();
         assert_eq!(status, StatusCode::OK);
+        let agent = serde_json::json!(agent);
         assert_eq!(agent["agent"]["name"], "Updated");
         let (status, _) = agents_crud::delete_agent(State(state.clone()), Path(id.into()))
             .await
@@ -394,7 +398,6 @@ fn app() -> Router {
     let mut config = Config::default();
     config.server.auth_token = Some("decision-api-server-fixture".into());
     let state = AppState {
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: None,
         broadcast_tx: crate::eventbus::new_broadcast(),
@@ -434,7 +437,7 @@ async fn provider(headers: HeaderMap, Json(body): Json<Value>) -> (StatusCode, J
     let question = &body["questions"]["q"];
     let text = body["input"][0]["text"].as_str().unwrap();
     let key = headers["x-goog-api-key"].to_str().unwrap();
-    assert_eq!(body["model"], "gemini-decision-1");
+    assert_eq!(body["model"], "gemini-decision-2");
     assert!(question["instructions"].as_str().is_some());
     if let Ok(status) = text.parse::<u16>() {
         if key == PRIMARY {
@@ -603,5 +606,1388 @@ pub(super) fn run_decision_http_contract() {
             "{mode}: {stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+}
+
+#[cfg(unix)]
+mod desktop_handoff {
+    use super::super::desktop_handoff::tests::fixture::Fake;
+    use super::*;
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use axum::extract::ConnectInfo;
+    use axum::http::header;
+    use futures::StreamExt;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+    const LOCAL: &str = "127.0.0.1:50000";
+    const TAILNET: &str = "100.64.0.12:50000";
+    const BEARER: &str = "Bearer desktop-handoff-fixture";
+    const SERVING: &str = "http://100.64.0.11:8791";
+    const FAKE_DRIVER: &str = r#"#!/usr/bin/env python3
+import json, sys, time
+from pathlib import Path
+tool, args = sys.argv[2], json.load(sys.stdin)
+with Path(__file__).with_name("driver.log").open("a") as log:
+    log.write(json.dumps([tool, args]) + "\n")
+marker = Path(__file__).with_name(tool + ".fail")
+if marker.exists():
+    marker.unlink()
+    sys.exit(1)
+marker = Path(__file__).with_name(tool + ".slow")
+if marker.exists():
+    marker.unlink()
+    time.sleep(1)
+marker = Path(__file__).with_name(tool + (".foreground" if args.get("delivery_mode") == "foreground" else ".refuse"))
+if marker.exists():
+    marker_code = marker.read_text() or "background_unavailable"
+    marker.unlink()
+    print(json.dumps({"code": marker_code, "effect": "refused"}))
+    sys.exit(1)
+context = Path(__file__).with_name(args["session"])
+if tool == "get_window_state":
+    assert args["max_image_dimension"] == 0 and args["include_accessibility_tree"] is False
+    Path(sys.argv[sys.argv.index("--screenshot-out-file") + 1]).write_bytes(b"discard")
+    context.touch()
+if tool in ("click", "drag") and not context.exists():
+    print(json.dumps({"code":"screenshot_context_missing", "reason":"window_never_read"}))
+    sys.exit(1)
+if tool == "end_session":
+    context.unlink(missing_ok=True)
+print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "drag") else "confirmed"}))
+"#;
+
+    fn handoff_app(
+        root: &std::path::Path,
+        pool: Option<sqlx::PgPool>,
+        registry: Option<Arc<HealthRegistry>>,
+        link_base: &str,
+        capture: Fake,
+    ) -> Router {
+        let mut state = state(root);
+        let mut config = (*state.config).clone();
+        config.server.auth_token = Some("desktop-handoff-fixture".into());
+        config.server.host = "0.0.0.0".into();
+        config.server.allow_insecure_nonloopback_bind = true;
+        config.cluster.api_base_url = Some(link_base.into());
+        config.discord.owner_id = Some(200);
+        state.config = Arc::new(config);
+        state.pg_pool = pool;
+        state.health_registry = registry;
+        let driver = root.join("fake-cua");
+        std::fs::write(&driver, FAKE_DRIVER).unwrap();
+        std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o700)).unwrap();
+        Router::new().nest(
+            "/api",
+            capture
+                .router(state.clone(), driver)
+                .merge(crate::server::routes::protected_api_domain(
+                    Router::new().route(
+                        "/routines/{id}/runs",
+                        axum::routing::get(crate::server::routes::routines::list_routine_runs),
+                    ),
+                    state.clone(),
+                ))
+                .with_state(state),
+        )
+    }
+
+    async fn send(
+        app: &Router,
+        method: &str,
+        path: &str,
+        peer: &str,
+        headers: &[(&str, &str)],
+        body: Value,
+    ) -> axum::response::Response {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json");
+        for (key, value) in headers {
+            builder = builder.header(*key, *value);
+        }
+        let mut request = builder.body(Body::from(body.to_string())).unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(peer.parse::<std::net::SocketAddr>().unwrap()));
+        await_within(app.clone().oneshot(request), WAIT_CAP)
+            .await
+            .unwrap()
+    }
+
+    async fn json_body(response: axum::response::Response) -> Value {
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn desktop_handoff_rejects_untrusted_peers_and_browser_creators() {
+        let root = tempfile::tempdir().unwrap();
+        let app = handoff_app(root.path(), None, None, SERVING, Fake::default());
+        let loopback_only = handoff_app(
+            root.path(),
+            None,
+            None,
+            "http://127.0.0.1:8791",
+            Fake::default(),
+        );
+        let refused = send(
+            &loopback_only,
+            "POST",
+            "/api/handoffs",
+            LOCAL,
+            &[("authorization", BEARER)],
+            json!({}),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            json_body(refused).await["error"],
+            "handoff_node_not_serving"
+        );
+        let frame = "/api/handoff/AAAAAAAAAAAAAAAAAAAAAA/screen";
+        for (method, path, peer, headers, expected) in [
+            (
+                "GET",
+                frame,
+                "192.168.0.5:50000",
+                vec![],
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "GET",
+                frame,
+                LOCAL,
+                vec![("forwarded", "for=100.71.169.11")],
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "GET",
+                frame,
+                TAILNET,
+                vec![("x-forwarded-for", "192.168.0.5")],
+                StatusCode::FORBIDDEN,
+            ),
+            ("GET", frame, TAILNET, vec![], StatusCode::GONE),
+            (
+                "POST",
+                "/api/handoffs",
+                LOCAL,
+                vec![],
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "POST",
+                "/api/handoffs",
+                TAILNET,
+                vec![("authorization", BEARER)],
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "POST",
+                "/api/handoffs",
+                LOCAL,
+                vec![
+                    ("authorization", BEARER),
+                    ("origin", "http://localhost:8791"),
+                ],
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            let response = send(&app, method, path, peer, &headers, json!({})).await;
+            assert_eq!(
+                response.status(),
+                expected,
+                "{method} {path} {peer} {headers:?}"
+            );
+        }
+    }
+
+    async fn pg_app(
+        root: &std::path::Path,
+    ) -> (Router, sqlx::PgPool, TestPostgresDb, Fake, impl Sized) {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        crate::db::agents::insert_agent_channels_for_tests(
+            &pool,
+            "handoff-agent",
+            Some("7896451"),
+            None,
+        )
+        .await;
+        let registry = Arc::new(HealthRegistry::new());
+        let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
+        let capture = Fake::default();
+        let app = handoff_app(
+            root,
+            Some(pool.clone()),
+            Some(registry),
+            SERVING,
+            capture.clone(),
+        );
+        (app, pool, db, capture, runtime)
+    }
+
+    struct ScreenFixture {
+        app: Router,
+        pool: sqlx::PgPool,
+        db: TestPostgresDb,
+        store: crate::services::routines::RoutineStore,
+        loader: crate::services::routines::RoutineScriptLoader,
+        id: String,
+    }
+
+    impl ScreenFixture {
+        async fn new(root: &std::path::Path, rounds: u8) -> Self {
+            Self::scheduled(root, rounds, chrono::Utc::now()).await
+        }
+
+        async fn scheduled(
+            root: &std::path::Path,
+            rounds: u8,
+            due: chrono::DateTime<chrono::Utc>,
+        ) -> Self {
+            use crate::services::routines::{NewRoutine, RoutineScriptLoader, RoutineStore};
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            crate::db::agents::insert_agent_channels_for_tests(
+                &pool,
+                "handoff-agent",
+                Some("7896451"),
+                None,
+            )
+            .await;
+            let app = handoff_app(root, Some(pool.clone()), None, SERVING, Fake::default());
+            let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
+                Arc::new(pool.clone()),
+                "UTC",
+                4096,
+            );
+            let loader = RoutineScriptLoader::new().unwrap();
+            let path = root.join("gate.js");
+            std::fs::write(&path,r#"agentdesk.routines.register({
+                name: "Screen gate",
+                tick(ctx) {
+                    const cp = ctx.checkpoint;
+                    if (cp.round > 0 &&
+                        (cp.id !== ctx.run.id || ctx.trigger?.source !== "human_gate" ||
+                         ctx.trigger.type !== "screen" || ctx.trigger.outcome !== "done" ||
+                         ctx.trigger.generation !== cp.round)) throw Error("wrong screen continuation");
+                    if (cp.round === cp.rounds) return {action:"complete",result:{id:ctx.run.id, trigger:ctx.trigger, checkpoint:cp}};
+                    return {action:"pause",human_gate:{type:"screen"},checkpoint:{round:cp.round+1,rounds:cp.rounds,id:ctx.run.id}};
+                }
+            });"#).unwrap();
+            let script_ref = loader.load_script(root, &path).unwrap();
+            let routine = store
+                .attach_routine(NewRoutine {
+                    agent_id: Some("handoff-agent".into()),
+                    fallback_agent_id: None,
+                    max_retries: None,
+                    script_ref: Some(script_ref),
+                    name: "Screen gate".into(),
+                    status: None,
+                    execution_strategy: "fresh".into(),
+                    schedule: None,
+                    next_due_at: Some(due),
+                    checkpoint: Some(json!({"round":0,"rounds":rounds})),
+                    discord_thread_id: None,
+                    timeout_secs: None,
+                    post_prompt: None,
+                })
+                .await
+                .unwrap();
+            Self {
+                app,
+                pool,
+                db,
+                store,
+                loader,
+                id: routine.id,
+            }
+        }
+
+        async fn tick(&self) -> crate::services::routines::runtime::RoutineRunOutcome {
+            let (count, mut results) = crate::services::routines::run_due_tick(
+                &self.store,
+                &self.loader,
+                None,
+                None,
+                1,
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!((count, results.len()), (1, 1));
+            results.pop().unwrap()
+        }
+
+        async fn reference(&self) -> crate::services::routines::store::ScreenWaitRef {
+            let response = send(
+                &self.app,
+                "GET",
+                &format!("/api/routines/{}/runs", self.id),
+                LOCAL,
+                &[("authorization", BEARER)],
+                Value::Null,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = json_body(response).await;
+            let row = &body["runs"][0];
+            assert_eq!(row["status"], "paused", "{row}");
+            assert!(row["finished_at"].is_null() && row["lease_expires_at"].is_null());
+            serde_json::from_value(row["routine_wait"].clone()).unwrap()
+        }
+
+        async fn request(
+            &self,
+            agent: &str,
+            wait: &crate::services::routines::store::ScreenWaitRef,
+        ) -> axum::response::Response {
+            send(
+                &self.app,
+                "POST",
+                "/api/handoffs",
+                LOCAL,
+                &[("authorization", BEARER)],
+                json!({"agent_id":agent,"pid":41,"window_id":93,"routine_wait":wait}),
+            )
+            .await
+        }
+
+        async fn link(
+            &self,
+            wait: &crate::services::routines::store::ScreenWaitRef,
+        ) -> (String, String) {
+            let response = self.request("handoff-agent", wait).await;
+            assert_eq!(response.status(), StatusCode::CREATED);
+            let issued = json_body(response).await;
+            let id = issued["url"].as_str().unwrap().rsplit('/').next().unwrap();
+            let path = format!("/api/handoff/{id}");
+            let first = send(
+                &self.app,
+                "GET",
+                &format!("{path}/screen"),
+                TAILNET,
+                &[],
+                Value::Null,
+            )
+            .await;
+            assert_eq!(first.status(), StatusCode::OK);
+            let viewer = first.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned();
+            (format!("{path}/done"), viewer)
+        }
+
+        async fn done(&self, path: &str, cookie: &str) -> axum::response::Response {
+            send(
+                &self.app,
+                "POST",
+                path,
+                TAILNET,
+                &[("cookie", cookie)],
+                json!({}),
+            )
+            .await
+        }
+
+        async fn dispose(self) {
+            self.pool.close().await;
+            self.db.drop().await;
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn desktop_handoff_screen_gate_early_expiry_preserves_booking_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let future = chrono::Utc::now() + chrono::Duration::hours(2);
+        let fx = ScreenFixture::scheduled(root.path(), 1, future).await;
+        let booked = fx
+            .store
+            .get_routine(&fx.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .next_due_at
+            .unwrap();
+        let run = fx.store.claim_run_now(&fx.id).await.unwrap().unwrap();
+        crate::services::routines::execute_claimed_script_run(
+            &fx.store, &fx.loader, None, run, false, None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (done, cookie) = fx.link(&fx.reference().await).await;
+        assert_eq!(
+            fx.store
+                .expire_screen_waits(Some(future - chrono::Duration::hours(1)))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::GONE);
+        let screen = send(
+            &fx.app,
+            "GET",
+            &done.replace("/done", "/screen"),
+            TAILNET,
+            &[("cookie", &cookie)],
+            Value::Null,
+        )
+        .await;
+        let routine = fx.store.get_routine(&fx.id).await.unwrap().unwrap();
+        assert_eq!(
+            (screen.status(), routine.next_due_at),
+            (StatusCode::GONE, Some(booked))
+        );
+        fx.dispose().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn desktop_handoff_screen_gate_manual_pause_releases_run_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let fx = ScreenFixture::new(root.path(), 1).await;
+        let run = fx.store.claim_run_now(&fx.id).await.unwrap().unwrap();
+        assert!(fx.store.pause_routine(&fx.id).await.unwrap());
+        let outcome = crate::services::routines::execute_claimed_script_run(
+            &fx.store, &fx.loader, None, run, true, None,
+        )
+        .await
+        .unwrap();
+        let routine = fx.store.get_routine(&fx.id).await.unwrap().unwrap();
+        assert_eq!(routine.pause_reason.as_deref(), Some("manual"));
+        assert!(fx.store.resume_routine(&fx.id, None).await.unwrap());
+        let next = fx
+            .store
+            .claim_run_now(&fx.id)
+            .await
+            .unwrap()
+            .expect("manual resume must allow immediate execution");
+        assert_ne!(next.run_id, outcome.unwrap().run_id);
+        fx.dispose().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn desktop_handoff_screen_gate_resumes_same_run_once_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let fx = ScreenFixture::new(root.path(), 1).await;
+        let paused = fx.tick().await;
+        assert_eq!(paused.status, "paused");
+        let reference = fx.reference().await;
+        assert_eq!(
+            (&reference.run_id, reference.generation),
+            (&paused.run_id, 1)
+        );
+        assert_eq!(
+            fx.request("other-agent", &reference).await.status(),
+            StatusCode::GONE
+        );
+        for prompt in [Value::Null, json!("ordinary input")] {
+            let response = send(&fx.app, "POST", "/api/handoffs", LOCAL, &[("authorization", BEARER)],
+                json!({"agent_id":"handoff-agent","pid":41,"window_id":93,"routine_wait":reference,"resume_prompt":prompt})).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        let (done, cookie) = fx.link(&reference).await;
+        assert_eq!(
+            fx.request("handoff-agent", &reference).await.status(),
+            StatusCode::GONE
+        );
+        assert_eq!(fx.done(&done, "").await.status(), StatusCode::GONE);
+        assert!(!fx.store.resume_routine(&fx.id, None).await.unwrap());
+        assert!(!fx.store.pause_routine(&fx.id).await.unwrap());
+        let (a, b) = tokio::join!(fx.done(&done, &cookie), fx.done(&done, &cookie));
+        let (ok, duplicate) = if a.status() == StatusCode::OK {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert_eq!(
+            (ok.status(), duplicate.status()),
+            (StatusCode::OK, StatusCode::GONE)
+        );
+        assert_eq!(json_body(ok).await["resume_status"], "delivered");
+        let restart =
+            crate::services::routines::RoutineStore::new_with_timezone_and_checkpoint_limit(
+                Arc::new(fx.pool.clone()),
+                "UTC",
+                4096,
+            );
+        assert_eq!(
+            restart
+                .expire_screen_waits(Some(chrono::Utc::now() + chrono::Duration::hours(1)))
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(
+            restart
+                .claim_placed_due_runs(1, async |_| Ok(false))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let (a, b) = tokio::join!(restart.claim_due_runs(1), fx.store.claim_due_runs(1));
+        let claims: Vec<_> = a.unwrap().into_iter().chain(b.unwrap()).collect();
+        assert_eq!(claims.len(), 1);
+        let (_, outcomes) = crate::services::routines::execute_due_runs(
+            &restart, &fx.loader, None, None, None, false, claims,
+        )
+        .await;
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(
+            (&outcomes[0].run_id, outcomes[0].status.as_str()),
+            (&reference.run_id, "succeeded")
+        );
+        let result = outcomes[0].result_json.as_ref().unwrap();
+        assert_eq!(result["id"], reference.run_id.as_str());
+        assert_eq!(result["checkpoint"]["round"].as_f64(), Some(1.0));
+        let generation = &result["trigger"]["generation"];
+        assert_eq!(generation.as_f64(), Some(1.0));
+        assert_eq!(
+            result["trigger"],
+            json!({"source":"human_gate","type":"screen","outcome":"done","generation":generation})
+        );
+        assert!(restart.claim_due_runs(1).await.unwrap().is_empty());
+        assert_eq!(restart.list_runs(&fx.id, 10).await.unwrap().len(), 1);
+        let inputs: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM intake_outbox)+(SELECT count(*) FROM message_outbox)",
+        )
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(inputs, 0);
+        fx.dispose().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn desktop_handoff_screen_gate_restart_expires_and_rejects_stale_done_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let mut fx = ScreenFixture::new(root.path(), 2).await;
+        assert_eq!(fx.tick().await.status, "paused");
+        let lost = fx.reference().await;
+        let (done, cookie) = fx.link(&lost).await;
+        fx.app = handoff_app(
+            root.path(),
+            Some(fx.pool.clone()),
+            None,
+            SERVING,
+            Fake::default(),
+        );
+        assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::GONE);
+        assert_eq!(
+            fx.request("handoff-agent", &lost).await.status(),
+            StatusCode::GONE
+        );
+        let due: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar("SELECT screen_expires_at FROM routine_runs WHERE id=$1")
+                .bind(&lost.run_id)
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            fx.store
+                .expire_screen_waits(Some(due - chrono::Duration::microseconds(1)))
+                .await
+                .unwrap(),
+            0
+        );
+        let mut owner = fx.pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM routines WHERE id=$1 FOR UPDATE")
+            .bind(&fx.id)
+            .fetch_one(&mut *owner)
+            .await
+            .unwrap();
+        let skipped = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            fx.store.expire_screen_waits(Some(due)),
+        )
+        .await
+        .expect("expiry must skip a locked routine")
+        .unwrap();
+        assert_eq!(skipped, 0);
+        owner.rollback().await.unwrap();
+        assert_eq!(fx.store.expire_screen_waits(Some(due)).await.unwrap(), 1);
+        let closed = fx.store.list_runs(&fx.id, 1).await.unwrap().pop().unwrap();
+        assert_eq!(closed.status, "skipped");
+        assert_eq!(closed.result_json.unwrap()["reason"], "screen_expired");
+        assert!(closed.finished_at.is_some() && closed.routine_wait.is_none());
+        let routine = fx.store.get_routine(&fx.id).await.unwrap().unwrap();
+        assert!(routine.in_flight_run_id.is_none() && routine.next_due_at.is_none());
+        assert_eq!(routine.checkpoint.unwrap()["round"], 0);
+        let new_run = fx.store.claim_run_now(&fx.id).await.unwrap().unwrap();
+        assert_ne!(new_run.run_id, lost.run_id);
+        let paused = crate::services::routines::execute_claimed_script_run(
+            &fx.store, &fx.loader, None, new_run, false, None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(paused.status, "paused");
+        let first = fx.reference().await;
+        assert_eq!(
+            fx.request("handoff-agent", &lost).await.status(),
+            StatusCode::GONE
+        );
+        let (done, cookie) = fx.link(&first).await;
+        assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::OK);
+        let second_pause = fx.tick().await;
+        assert_eq!(second_pause.run_id, first.run_id);
+        let second = fx.reference().await;
+        assert_eq!((first.generation, second.generation), (1, 2));
+        assert_ne!(first.handoff_ref, second.handoff_ref);
+        let (done, cookie) = fx.link(&second).await;
+        assert!(!first.complete(&fx.pool, "handoff-agent").await.unwrap());
+        assert!(fx.store.claim_due_runs(1).await.unwrap().is_empty());
+        assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::OK);
+        let outcome = fx.tick().await;
+        assert_eq!(
+            (outcome.run_id, outcome.status),
+            (second.run_id, "succeeded".to_owned())
+        );
+        assert_eq!(
+            outcome.result_json.unwrap()["trigger"]["generation"].as_f64(),
+            Some(2.0)
+        );
+        fx.dispose().await;
+    }
+
+    async fn create_link(app: &Router) -> axum::response::Response {
+        let create = json!({
+            "agent_id": "handoff-agent", "channel_id": "7896451", "provider": "claude",
+            "pid": 41, "window_id": 93, "resume_prompt": "Continue after checking the window."
+        });
+        send(
+            app,
+            "POST",
+            "/api/handoffs",
+            LOCAL,
+            &[("authorization", BEARER)],
+            create,
+        )
+        .await
+    }
+
+    async fn issue(app: &Router) -> String {
+        let response = create_link(app).await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let url = json_body(response).await["url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let id = url
+            .strip_prefix("http://100.64.0.11:8791/handoff/")
+            .unwrap()
+            .to_owned();
+        assert_eq!(id.len(), 22);
+        format!("/api/handoff/{id}")
+    }
+
+    async fn connect(
+        app: &Router,
+        link: &str,
+        cookie: &str,
+    ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let service = app
+            .clone()
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
+        let task = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let request = || {
+            let mut req = format!("ws://{addr}{link}/stream")
+                .into_client_request()
+                .unwrap();
+            req.headers_mut()
+                .insert(header::COOKIE, cookie.parse().unwrap());
+            req
+        };
+        for (name, value) in [
+            ("origin", "https://foreign.example"),
+            ("sec-fetch-site", "cross-site"),
+        ] {
+            let mut foreign = request();
+            foreign.headers_mut().insert(name, value.parse().unwrap());
+            let refused = await_within(tokio_tungstenite::connect_async(foreign), WAIT_CAP).await;
+            assert!(
+                matches!(refused, Err(tokio_tungstenite::tungstenite::Error::Http(ref response)) if response.status() == StatusCode::FORBIDDEN),
+                "{name}"
+            );
+        }
+        let mut req = request();
+        req.headers_mut()
+            .insert(header::ORIGIN, format!("http://{addr}").parse().unwrap());
+        let (socket, _) = await_within(tokio_tungstenite::connect_async(req), WAIT_CAP)
+            .await
+            .unwrap();
+        task.abort();
+        socket
+    }
+
+    #[tokio::test]
+    async fn desktop_handoff_link_drives_one_window_resumes_once_and_closes_pg() {
+        let runtime_root = crate::config::TestRuntimeRootGuard::new();
+        let root = tempfile::tempdir().unwrap();
+        let (app, pool, db, capture, guards) = pg_app(root.path()).await;
+        let link = issue(&app).await;
+        let auth = [("authorization", BEARER)];
+        let active = async || {
+            json_body(send(&app, "GET", "/api/handoffs", LOCAL, &auth, Value::Null).await).await["active"].clone()
+        };
+        assert_eq!(active().await, 1);
+        let at = |op: &str| format!("{link}/{op}");
+
+        let first = send(&app, "GET", &at("screen"), TAILNET, &[], Value::Null).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(first.headers()[header::CONTENT_TYPE], "image/jpeg");
+        let set_cookie = first.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Strict"));
+        assert!(set_cookie.contains(&format!("Path={link}")));
+        let cookie = set_cookie.split(';').next().unwrap().to_owned();
+        let viewer = [("cookie", cookie.as_str())];
+        let second_device = send(&app, "GET", &at("screen"), TAILNET, &[], Value::Null).await;
+        assert_eq!(second_device.status(), StatusCode::GONE);
+
+        for (method, op) in [
+            ("GET", "frame"),
+            ("GET", "stream"),
+            ("POST", "input"),
+            ("POST", "done"),
+        ] {
+            let old = format!("{}/{op}", link.replace("/handoff/", "/handoffs/"));
+            let removed = send(&app, method, &old, TAILNET, &viewer, json!({})).await;
+            assert_eq!(removed.status(), StatusCode::NOT_FOUND, "{old}");
+        }
+
+        let mut stream = connect(&app, &link, &cookie).await;
+        let first_frame = await_within(stream.next(), WAIT_CAP)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            first_frame,
+            Message::Binary(vec![0xff, 0xd8, 3, 0xff, 0xd9].into())
+        );
+        let mut ticks = tokio::time::interval(std::time::Duration::from_secs_f64(1.0 / 30.0));
+        for width in 34..64 {
+            ticks.tick().await;
+            capture.resize(width);
+            let frame = await_within(stream.next(), WAIT_CAP)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                frame,
+                Message::Binary(vec![0xff, 0xd8, width as u8, 0xff, 0xd9].into())
+            );
+        }
+        for width in 4..=33 {
+            capture.resize(width);
+        }
+        let latest = await_within(stream.next(), WAIT_CAP)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            latest,
+            Message::Binary(vec![0xff, 0xd8, 33, 0xff, 0xd9].into())
+        );
+        let mut replaced = std::mem::replace(&mut stream, connect(&app, &link, &cookie).await);
+        assert!(matches!(
+            await_within(stream.next(), WAIT_CAP).await,
+            Some(Ok(Message::Binary(_)))
+        ));
+        let replaced_close = await_within(replaced.next(), WAIT_CAP).await;
+        let tap = json!({"u": 1.0, "v": 0.0});
+        let tapped = send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone()).await;
+        assert_eq!(tapped.status(), StatusCode::NO_CONTENT);
+        std::fs::write(root.path().join("click.refuse"), "").unwrap();
+        std::fs::write(root.path().join("click.foreground"), "no_effect").unwrap();
+        let refused = send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone()).await;
+        std::fs::write(root.path().join("type_text.refuse"), "no_effect").unwrap();
+        let text = send(
+            &app,
+            "POST",
+            &at("input"),
+            TAILNET,
+            &viewer,
+            json!({"text":"fixture"}),
+        )
+        .await;
+        let close_code = match replaced_close {
+            Some(Ok(Message::Close(Some(frame)))) => Some(u16::from(frame.code)),
+            _ => None,
+        };
+        assert_eq!(
+            (close_code, text.status(), refused.status()),
+            (Some(4003), StatusCode::CONFLICT, StatusCode::CONFLICT)
+        );
+        assert_eq!(json_body(text).await["error"], "input_refused");
+        assert_eq!(json_body(refused).await["error"], "input_refused");
+        let recovered = send(&app, "GET", &at("screen"), TAILNET, &viewer, Value::Null).await;
+        assert_eq!(recovered.status(), StatusCode::OK);
+        std::fs::write(
+            root.path().join("type_text.refuse"),
+            "no_focused_text_input",
+        )
+        .unwrap();
+        let unfocused = send(
+            &app,
+            "POST",
+            &at("input"),
+            TAILNET,
+            &viewer,
+            json!({"text": "fixture"}),
+        )
+        .await;
+        assert_eq!(unfocused.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(unfocused).await["error"], "no_focused_text_input");
+        for payload in [
+            json!({"u": 0.0, "v": 0.0, "pid": 99}),
+            json!({"text": "fixture", "window_id": 999}),
+            json!({"key": "Home"}),
+        ] {
+            let response = send(
+                &app,
+                "POST",
+                &at("input"),
+                TAILNET,
+                &viewer,
+                payload.clone(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{payload}");
+        }
+        for payload in [json!({"text": "fixture"}), json!({"key": "Return"})] {
+            assert_eq!(
+                send(&app, "POST", &at("input"), TAILNET, &viewer, payload)
+                    .await
+                    .status(),
+                StatusCode::NO_CONTENT
+            );
+        }
+
+        let done = at("done");
+        let input = at("input");
+        let after = |millis: u64| tokio::time::sleep(std::time::Duration::from_millis(millis));
+        let finish = async || {
+            after(100).await;
+            send(&app, "POST", &done, TAILNET, &viewer, json!({})).await
+        };
+        std::fs::write(root.path().join("press_key.slow"), "").unwrap();
+        let (busy, left, right, late) = tokio::join!(
+            send(
+                &app,
+                "POST",
+                &input,
+                TAILNET,
+                &viewer,
+                json!({"key": "Return"})
+            ),
+            finish(),
+            finish(),
+            async {
+                after(200).await;
+                send(
+                    &app,
+                    "POST",
+                    &input,
+                    TAILNET,
+                    &viewer,
+                    json!({"text": "late"}),
+                )
+                .await
+            }
+        );
+        assert_eq!(busy.status(), StatusCode::NO_CONTENT);
+        assert_eq!(late.status(), StatusCode::GONE);
+        let mut statuses = [left.status(), right.status()];
+        statuses.sort();
+        assert_eq!(statuses, [StatusCode::OK, StatusCode::GONE]);
+        let resumed = json_body(if left.status() == StatusCode::OK {
+            left
+        } else {
+            right
+        })
+        .await;
+        assert_eq!(
+            (
+                resumed["resume_status"].as_str(),
+                resumed["resume_error"].as_str()
+            ),
+            (Some("failed"), Some("runtime_unavailable"))
+        );
+        assert_eq!(active().await, 0);
+        let closed = send(&app, "POST", &at("input"), TAILNET, &viewer, tap).await;
+        assert_eq!(closed.status(), StatusCode::GONE);
+
+        assert!(
+            matches!(await_within(stream.next(),WAIT_CAP).await,Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code)==4001)
+        );
+        let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
+        let calls: Vec<Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let named = |tool: &str| {
+            calls
+                .iter()
+                .filter(|call| call[0] == tool)
+                .collect::<Vec<_>>()
+        };
+        let clicks = named("click");
+        assert_eq!(clicks.len(), 3);
+        assert_eq!(clicks[1][1]["delivery_mode"], "background");
+        assert_eq!(clicks[2][1]["delivery_mode"], "foreground");
+        assert_eq!(
+            (clicks[0][1]["x"].as_u64(), clicks[0][1]["y"].as_u64()),
+            (Some(32), Some(0))
+        );
+        assert!(
+            named("type_text")
+                .iter()
+                .any(|call| call[1]["text"] == "fixture")
+        );
+        assert!(
+            named("press_key")
+                .iter()
+                .any(|call| call[1]["key"] == "Return")
+        );
+        assert_eq!(named("end_session").len(), 1);
+        let session = &named("end_session")[0][1]["session"];
+        for call in calls.iter().filter(|call| call[0] != "end_session") {
+            assert_eq!(
+                (call[1]["pid"].as_u64(), call[1]["window_id"].as_u64()),
+                (Some(41), Some(93)),
+                "{call}"
+            );
+            assert_eq!(&call[1]["session"], session, "{call}");
+        }
+
+        let expiring = issue(&app).await;
+        let restarted = handoff_app(
+            root.path(),
+            Some(pool.clone()),
+            None,
+            SERVING,
+            Fake::default(),
+        );
+        let first = send(
+            &app,
+            "GET",
+            &format!("{expiring}/screen"),
+            TAILNET,
+            &[],
+            Value::Null,
+        )
+        .await;
+        let cookie = first.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let mut stream = connect(&app, &expiring, cookie).await;
+        assert!(matches!(
+            await_within(stream.next(), WAIT_CAP).await,
+            Some(Ok(Message::Binary(_)))
+        ));
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(600)).await;
+        tokio::time::resume();
+        let expired = await_within(
+            stream
+                .by_ref()
+                .skip_while(|message| std::future::ready(matches!(message, Ok(Message::Ping(_)))))
+                .next(),
+            WAIT_CAP,
+        )
+        .await;
+        assert!(
+            matches!(expired, Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code) == 4001)
+        );
+        for (router, link) in [(&app, &expiring), (&restarted, &expiring), (&app, &link)] {
+            let response = send(
+                router,
+                "GET",
+                &format!("{link}/screen"),
+                TAILNET,
+                &[],
+                Value::Null,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::GONE);
+            let message = json_body(response).await["message"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert!(
+                message.contains("아이메시지로 \"했어\"라고 답해 주세요"),
+                "{message}"
+            );
+        }
+        assert_eq!(active().await, 0);
+        crate::test_support::wait::poll_within(
+            async || {
+                let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
+                (log.matches("end_session").count() == 2)
+                    .then_some(())
+                    .ok_or(log)
+            },
+            WAIT_CAP,
+            "expiry ends the driver",
+        )
+        .await
+        .unwrap();
+        drop((app, restarted, guards));
+        pool.close().await;
+        db.drop().await;
+        drop(runtime_root);
+    }
+
+    #[tokio::test]
+    async fn desktop_handoff_applies_five_taps_in_order_across_a_window_resize_pg() {
+        let runtime_root = crate::config::TestRuntimeRootGuard::new();
+        let root = tempfile::tempdir().unwrap();
+        let (app, pool, db, capture, guards) = pg_app(root.path()).await;
+        std::fs::write(root.path().join("get_window_state.fail"), "").unwrap();
+        assert_eq!(
+            create_link(&app).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
+        assert_eq!(log.matches("end_session").count(), 1);
+        std::fs::write(root.path().join("driver.log"), "").unwrap();
+        let link = issue(&app).await;
+        let input = format!("{link}/input");
+        let first = send(
+            &app,
+            "GET",
+            &format!("{link}/screen"),
+            TAILNET,
+            &[],
+            Value::Null,
+        )
+        .await;
+        assert_eq!(first.headers()["x-px-w"], "3");
+        let cookie = first.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let viewer = [("cookie", cookie.as_str())];
+        capture.resize(5);
+        for u in [0.8, 0.2, 0.8, 0.6, 0.0] {
+            let body = json!({"u": u, "v": 0.0});
+            let tapped = send(&app, "POST", &input, TAILNET, &viewer, body).await;
+            assert_eq!(tapped.status(), StatusCode::NO_CONTENT);
+            let screen = send(
+                &app,
+                "GET",
+                &format!("{link}/screen"),
+                TAILNET,
+                &viewer,
+                Value::Null,
+            )
+            .await;
+            assert_eq!(screen.headers()["x-px-w"], "5");
+        }
+        capture.resize(2000);
+        let screen = send(
+            &app,
+            "GET",
+            &format!("{link}/screen"),
+            TAILNET,
+            &viewer,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(screen.headers()["x-px-w"], "2000");
+        let drag = json!({"start_x":0.2,"start_y":0.5,"end_x":0.8,"end_y":0.5,"duration_ms":220});
+        assert_eq!(
+            send(&app, "POST", &input, TAILNET, &viewer, drag.clone())
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
+        let clicked: Vec<u64> = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|call| call[0] == "click")
+            .map(|call| call[1]["x"].as_u64().unwrap())
+            .collect();
+        assert_eq!(clicked, [2, 1, 4, 3, 0]);
+        assert_eq!(log.matches("get_window_state").count(), 1);
+        let drags: Vec<Value> = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|call| call[0] == "drag")
+            .collect();
+        let modes: Vec<_> = drags
+            .iter()
+            .map(|call| call[1]["delivery_mode"].as_str().unwrap())
+            .collect();
+        assert_eq!(modes, ["background", "foreground"]);
+        let last = &drags[1];
+        assert_eq!(last[1]["from_x"], 400);
+        assert_eq!(last[1]["from_y"], 500);
+        assert_eq!(last[1]["to_x"], 1600);
+        assert_eq!(last[1]["to_y"], 500);
+        std::fs::write(root.path().join("drag.refuse"), "no_effect").unwrap();
+        std::fs::write(root.path().join("drag.foreground"), "").unwrap();
+        let refused = send(&app, "POST", &input, TAILNET, &viewer, drag.clone()).await;
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(refused).await["error"], "input_refused");
+        for (pixel, expected) in [
+            (2000_u32 as u8, StatusCode::CONFLICT),
+            (42, StatusCode::NO_CONTENT),
+        ] {
+            std::fs::write(root.path().join("drag.slow"), "").unwrap();
+            std::fs::write(
+                root.path().join("drag.foreground"),
+                "target_focus_unconfirmed",
+            )
+            .unwrap();
+            let (moved, ()) = tokio::join!(
+                send(&app, "POST", &input, TAILNET, &viewer, drag.clone()),
+                async {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    capture.paint(2000, pixel);
+                }
+            );
+            assert_eq!(moved.status(), expected);
+            if expected == StatusCode::CONFLICT {
+                assert_eq!(json_body(moved).await["error"], "input_refused");
+            }
+        }
+        let mut stream = connect(&app, &link, &cookie).await;
+        assert!(matches!(
+            await_within(stream.next(), WAIT_CAP).await,
+            Some(Ok(Message::Binary(_)))
+        ));
+        std::fs::write(root.path().join("click.refuse"), "window_id_not_found").unwrap();
+        let lost = send(
+            &app,
+            "POST",
+            &input,
+            TAILNET,
+            &viewer,
+            json!({"u":0.0,"v":0.5}),
+        )
+        .await;
+        assert_eq!(json_body(lost).await["error"], "window_closed");
+        assert!(
+            matches!(await_within(stream.next(),WAIT_CAP).await,Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code)==4002)
+        );
+        drop((app, guards));
+        pool.close().await;
+        db.drop().await;
+        drop(runtime_root);
+    }
+}
+
+mod dashboard_response_types {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use ts_rs::{Config, TS, TypeVisitor};
+
+    use super::super::{
+        agents_crud, campaigns::dashboard_response as campaigns, health_api, release_notes,
+        routines::handlers,
+    };
+    use crate::services::{
+        dispatched_sessions::DispatchedSessionListResponse,
+        routines::execution_mode::ExecutionProjection,
+    };
+
+    struct Bindings {
+        config: Config,
+        responses: Vec<String>,
+        types: BTreeMap<String, String>,
+    }
+
+    impl TypeVisitor for Bindings {
+        fn visit<T: TS + 'static + ?Sized>(&mut self) {
+            if T::output_path().is_none() {
+                return;
+            }
+            let name = T::ident(&self.config);
+            let declaration = T::decl(&self.config);
+            if let Some(previous) = self.types.insert(name, declaration.clone()) {
+                assert_eq!(previous, declaration);
+            } else {
+                T::visit_dependencies(self);
+            }
+        }
+    }
+
+    impl Bindings {
+        fn response<T: TS + 'static>(&mut self) {
+            self.visit::<T>();
+            self.responses.push(T::ident(&self.config));
+        }
+
+        fn optional_flatten<T: TS + 'static, U: TS + 'static>(&mut self) {
+            self.visit::<U>();
+            let declaration = self.types.get_mut(&T::ident(&self.config)).unwrap();
+            *declaration = format!(
+                "{} & Partial<{}>;",
+                declaration.trim_end_matches(';'),
+                U::ident(&self.config)
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_response_types_match_rust() {
+        use agents_crud::dashboard_response::{AgentListResponse, SessionListResponse};
+        let mut bindings = Bindings {
+            responses: Vec::new(),
+            config: Config::default().with_large_int("number"),
+            types: BTreeMap::new(),
+        };
+        bindings.response::<super::super::onboarding::JoinInstructions>();
+        bindings.response::<crate::services::onboarding::OnboardingConnectionStatus>();
+        bindings.response::<super::super::auth::DashboardSession>();
+        bindings.response::<super::super::auth::DashboardSocketTicket>();
+        bindings.response::<crate::services::settings::SettingsDocument>();
+        bindings.response::<crate::services::settings::SettingsOkResponse>();
+        bindings.response::<crate::services::settings::SettingsConfigEntriesResponse>();
+        bindings.response::<crate::services::settings::SettingsConfigPatchResponse>();
+        bindings.response::<crate::services::settings::RuntimeConfigResponse>();
+        bindings.response::<crate::services::operator_connectors::OptionalConnectorsResponse>();
+        bindings.response::<crate::db::prompt_manifests::PromptManifestStorageStats>();
+        bindings.visit::<crate::services::discord::health::DiscordHealthSnapshot>();
+        bindings.response::<super::super::skills_api::SkillCatalogResponse>();
+        bindings.response::<super::super::skills_api::SkillRankingResponse>();
+        bindings.response::<crate::services::agents::serialization::AgentSkillsResponse>();
+        bindings.response::<AgentListResponse>();
+        bindings.response::<agents_crud::AgentResponse>();
+        bindings.response::<agents_crud::AgentUpdateResponse>();
+        bindings.response::<agents_crud::AgentDeleteResponse>();
+        bindings.response::<super::super::agents_setup::AgentSetupResponse>();
+        bindings.response::<agents_crud::AgentDuplicateResponse>();
+        bindings.response::<SessionListResponse>();
+        bindings.response::<DispatchedSessionListResponse>();
+        bindings.response::<campaigns::CampaignListResponse>();
+        bindings.response::<campaigns::CampaignDetailResponse<'static>>();
+        bindings.response::<health_api::dashboard_response::PublicHealthResponse>();
+        bindings.response::<handlers::RoutineListResponse>();
+        bindings.response::<handlers::RoutineMetricsResponse>();
+        bindings.response::<handlers::RoutineRunsResponse>();
+        bindings.response::<handlers::RoutineRunArchive>();
+        bindings.response::<handlers::RoutineLifecycleResult>();
+        bindings.response::<release_notes::ReleaseNoteList>();
+        bindings.response::<release_notes::ReleaseNote>();
+        bindings
+            .response::<crate::services::agents::serialization::AgentDispatchedSessionsResponse>();
+        bindings.response::<super::super::discord::DiscordBindingsResponse>();
+        bindings.response::<super::super::discord::DiscordChannelInfo>();
+        bindings.response::<super::super::stats::DashboardStats>();
+        bindings.response::<crate::services::dispatched_sessions::ForceKillResponse>();
+        bindings.response::<super::super::provider_auth_profiles::ProviderLoginStartResponse>();
+        bindings.response::<super::super::provider_auth_profiles::ProviderLoginCompleteResponse>();
+        bindings.response::<super::super::provider_auth_profiles::ProviderProfileRemovedResponse>();
+        bindings.response::<super::super::provider_auth_profiles::ProviderPrimaryProfileResponse>();
+        bindings.response::<crate::services::onboarding::OnboardingValidateTokenResponse>();
+        bindings.response::<crate::services::onboarding::OnboardingProviderCheckResponse>();
+        bindings.response::<crate::services::onboarding::OnboardingChannelsResponse>();
+        bindings.response::<crate::services::onboarding::OnboardingPromptResponse>();
+        bindings.response::<crate::services::onboarding::OnboardingCompleteResponse>();
+        bindings.response::<crate::services::onboarding::OnboardingDraftResponse>();
+        bindings.response::<crate::services::onboarding::OnboardingDraftSavedResponse>();
+        bindings.response::<crate::services::onboarding::OnboardingDraftDeletedResponse>();
+        bindings.response::<crate::receipt::ReceiptData>();
+        bindings.response::<crate::receipt::TokenAnalyticsData>();
+        bindings.response::<super::super::provider_auth_profiles::ProviderAuthProfilesResponse>();
+        bindings.response::<super::super::provider_cli_api::ProviderCliStatusResponse>();
+        bindings.response::<super::super::prompt_audit::projection::PromptResponse>();
+        bindings.response::<super::super::prompt_audit::anchors::AnchorResponse>();
+        bindings.response::<crate::services::agents::serialization::AgentTranscriptsResponse>();
+        bindings.response::<adk_runtime::services::transcript_view::TranscriptView>();
+        bindings.visit::<crate::db::session_transcripts::SessionTranscriptEvent>();
+        bindings.response::<crate::services::agents::serialization::AgentTimelineResponse>();
+        bindings.response::<super::super::agents::AgentTurnResponse>();
+        bindings.response::<super::super::agents::AgentTurnStopResponse>();
+        bindings.response::<crate::services::analytics::AuditLogsResponse>();
+        bindings.response::<crate::services::analytics::RateLimitsResponse>();
+        bindings.response::<super::super::execution_requirements::AgentExecutionNodeResponse>();
+        bindings.response::<crate::services::cluster::agent_execution_node::AgentExecutionNode>();
+        bindings.response::<campaigns::CampaignWriteResponse>();
+        bindings.response::<campaigns::CampaignDeleteResponse>();
+        bindings.response::<super::super::dispatched_sessions::SessionReconcileResponse>();
+        bindings.response::<super::super::projects::WorkspaceToolsResponse<'static>>();
+        bindings.visit::<crate::db::projects::runs::ItemView>();
+        bindings.response::<super::super::projects::ProjectWorkspacesResponse>();
+        bindings.response::<super::super::projects::ProjectListResponse>();
+        bindings.response::<super::super::projects::ProjectResponse>();
+        bindings.response::<super::super::projects::ProjectStopResponse>();
+        bindings.response::<super::super::projects::ProjectEventsResponse>();
+        bindings.response::<super::super::projects::items::ProjectItemListResponse>();
+        bindings.response::<super::super::projects::items::ProjectItemResponse>();
+        bindings.response::<super::super::projects::items::ProjectItemMoveResponse>();
+        bindings.response::<super::super::projects::items::ProjectItemActionResponse>();
+        bindings.response::<super::super::projects::items::ProjectRunResponse>();
+        bindings.response::<super::super::projects::runs::ProjectRunsResponse>();
+        bindings.response::<super::super::projects::runs::ProjectRunDetailResponse>();
+        bindings.response::<super::super::projects::runs::ProjectNextRunsResponse>();
+        bindings.response::<super::super::projects::runs::ProjectRunSubmitResponse>();
+        bindings.response::<super::super::projects::runs::ProjectEvalBatchResponse>();
+        bindings.response::<super::super::projects::artifacts::ProjectArtifactResponse>();
+        bindings.response::<crate::db::projects::evals::ProjectEvalReportResponse>();
+        bindings.response::<super::super::projects::PipelineResponse>();
+        bindings.response::<super::super::projects::PipelineRevisionsResponse>();
+        bindings.response::<crate::db::projects::pipelines::Saved>();
+        bindings.response::<super::super::decision_inbox::DecisionPageResponse>();
+        bindings.response::<super::super::decision_inbox::DecisionDetailResponse>();
+        bindings.response::<super::super::decision_inbox::DecisionSelectionResponse>();
+        bindings.response::<super::super::decision_inbox::DecisionOpinionResponse>();
+        bindings.response::<super::super::user_session::UserSessionResponse<'static>>();
+        bindings.response::<super::super::user_session::PairingResponse>();
+        bindings.response::<super::super::user_session::SessionRevokedResponse>();
+        bindings.response::<super::super::users::UserListResponse>();
+        bindings.response::<super::super::users::UserResponse>();
+        bindings.optional_flatten::<handlers::RoutineListItem, ExecutionProjection>();
+        let docs = regex::Regex::new(r"(?s)\n/\*\*.*?\*/\s*").unwrap();
+        let mut generated: String = bindings
+            .types
+            .values()
+            .map(|decl| format!("export {}\n", docs.replace_all(decl, "")))
+            .collect();
+        let omitted = super::super::campaigns::SUMMARY_OMITTED_NODE_FIELDS
+            .map(|field| format!("{field:?}"))
+            .join(" | ");
+        generated.push_str(&format!("export type SummaryOmissions = {omitted};\n"));
+        generated.push_str("export type CampaignSummaryNode = Omit<Node, SummaryOmissions> & Partial<Pick<Node, SummaryOmissions>>;\n");
+        generated.push_str("export type CampaignSummaryList = Omit<CampaignListResponse, 'campaigns'> & { campaigns: Array<Omit<Campaign, 'nodes'> & { nodes: CampaignSummaryNode[], nodes_partial: true }> };\n");
+        generated.push_str("export type DashboardHealthDetail = Pick<PublicHealthResponse, 'db' | 'dashboard' | 'startup_degraded_reasons'> & Pick<DiscordHealthSnapshot, 'status' | 'version' | 'deferred_hooks' | 'queue_depth' | 'recovery_duration' | 'degraded_reasons'> & Partial<Pick<DiscordHealthSnapshot, 'uptime_secs' | 'global_active' | 'global_finalizing' | 'providers'>>;\n");
+        bindings
+            .responses
+            .extend(["CampaignSummaryList".into(), "DashboardHealthDetail".into()]);
+        generated.push_str("\nexport interface DashboardResponses {\n");
+        for name in bindings.responses {
+            generated.push_str(&format!("  {name}: {name};\n"));
+        }
+        generated.push_str("}\n");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("dashboard/src/api/generated/dashboardResponses.ts");
+        if std::env::var_os("WRITE_DASHBOARD_TYPES").is_some() {
+            std::fs::write(path, generated).unwrap();
+        } else {
+            assert!(
+                std::fs::read_to_string(path).is_ok_and(|file| file == generated),
+                "Run WRITE_DASHBOARD_TYPES=1 cargo test -p agentdesk --lib dashboard_response_types_match_rust"
+            );
+        }
     }
 }

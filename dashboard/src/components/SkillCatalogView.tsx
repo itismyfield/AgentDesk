@@ -6,16 +6,17 @@ import { Button } from "../kit/free/button-clean";
 import { EmptyState } from "../kit/free/empty-state-clean";
 import { SegmentedControl } from "../kit/free/segmented-control-clean";
 import { TextField } from "../kit/free/text-field-clean";
-import { CompactBreakdown } from "../kit/pro/compact-breakdown";
 import AgentPersona from "./AgentPersona";
 import { PERSONA } from "./agent-manager/AgentRow";
 import type { Translator } from "./agent-manager/types";
-import { Cap, CardNote, CardSkeleton, Row, RowButton, SectionCard } from "./common/KitPrimitives";
+import { ShareRows } from "./ShareRows";
+import { Cap, CardNote, CardSkeleton, KitCard, Row, RowButton, SectionCard } from "./common/KitPrimitives";
 import type { HomeAgent } from "./home/homeModel";
 import {
   SKILL_CATEGORIES,
   categorizeSkill,
   compareSkills,
+  formatDateShort,
   normalizeSkillText,
   plainSkillText,
   skillUsers,
@@ -26,22 +27,10 @@ import {
 const RANKING_DAYS = 30;
 
 const readCatalog = () => api.getSkillCatalog();
-// The catalog holds a few dozen skills, so 50 rows cover every skill called in the window.
 const readRanking = () => api.getSkillRanking("30d", 50);
-function formatDateShortKst(ts: number | null, isKo: boolean, now = Date.now()): string {
-  if (!ts) return isKo ? "기록 없음" : "No record";
-  const hours = Math.floor((now - ts) / 3_600_000);
-  const days = Math.floor(hours / 24);
-  if (hours < 1) return isKo ? "방금" : "Just now";
-  if (hours < 24) return isKo ? `${hours}시간 전` : `${hours}h ago`;
-  if (days === 1) return isKo ? "어제" : "Yesterday";
-  if (days < 7) return isKo ? `${days}일 전` : `${days}d ago`;
-  return new Date(ts).toLocaleDateString(isKo ? "ko-KR" : "en-US", { month: "short", day: "numeric", timeZone: "Asia/Seoul" });
-}
 
 type Load<T> = { status: "loading" } | { status: "error" } | { status: "ready"; data: T };
 
-/** One GET per attempt; a new attempt reads as loading until it answers. */
 function useRead<T>(read: () => Promise<T>, attempt: number): Load<T> {
   const [result, setResult] = useState<{ attempt: number; load: Load<T> } | null>(null);
   useEffect(() => {
@@ -57,12 +46,9 @@ function useRead<T>(read: () => Promise<T>, attempt: number): Load<T> {
   return result?.attempt === attempt ? result.load : { status: "loading" };
 }
 
-/** Skills tab (read-only): the most used skills (a row lists who used it), then the catalog.
- * Text follows the settings language through `tr`, not the browser. */
 export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
   tr: Translator;
   locale: string;
-  /** Real agents with home's states, so avatars read as on the other tabs. */
   roster: HomeAgent[];
   onOpenAgent: (agentId: string) => void;
 }) {
@@ -95,29 +81,28 @@ export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
     (category === "all" || entry.category === category)
     && (!query || entry.text.includes(query) || label(entry.category).toLowerCase().includes(query)));
 
-  const drill = picked ? (
+  const drill = (
     <div data-testid="skills-picked" className="flex min-w-0 flex-col">
-      <Cap className="px-1 pb-1">{tr(`쓴 에이전트 · ${picked}`, `Used by · ${picked}`)}</Cap>
-      {users.length === 0 ? <Cap className="px-1">{tr("에이전트 기록이 없어요.", "No agent recorded it.")}</Cap> : null}
+      {users.length === 0 ? <Cap>{tr("에이전트 기록이 없어요.", "No agent recorded it.")}</Cap> : null}
       {users.map(({ row, agent }) => {
         const body = (
           <>
-            {agent ? <span aria-hidden className="flex"><AgentPersona agent={agent} state={PERSONA[roster.find((entry) => entry.agent.id === agent.id)?.state ?? "unknown"]} size={24} /></span> : null}
-            <span className="min-w-0 flex-1 truncate text-sm">{agent ? localeName(locale, agent) : row.agent_name}</span>
+            {agent ? <span aria-hidden className="flex"><AgentPersona agent={agent} state={PERSONA[roster.find((entry) => entry.agent.id === agent.id)?.state ?? "unknown"]} size={20} /></span> : null}
+            <span className="min-w-0 flex-1 truncate text-[13px]">{agent ? localeName(locale, agent) : row.agent_name}</span>
             <Cap className="font-display tabular-nums">{tr(`${row.calls}회`, `${row.calls}`)}</Cap>
           </>
         );
         return agent ? (
-          <RowButton key={row.agent_role_id} className="px-1 sm:px-1" onClick={() => onOpenAgent(agent.id)}>
+          <RowButton key={row.agent_role_id} className="rounded-(--r-sm) px-2 py-1.5 sm:min-h-9 sm:px-2" onClick={() => onOpenAgent(agent.id)}>
             {body}
-            <ChevronRight aria-hidden size={15} className="shrink-0 text-(--fg-faint)" />
+            <ChevronRight aria-hidden size={14} className="shrink-0 text-(--fg-faint)" />
           </RowButton>
         ) : (
-          <Row key={row.agent_role_id} density="sm" className="px-1 sm:px-1">{body}</Row>
+          <Row key={row.agent_role_id} density="sm" divider={false} className="px-2 py-1.5 sm:px-2">{body}</Row>
         );
       })}
     </div>
-  ) : null;
+  );
 
   const list = catalogLoad.status === "loading" ? (
     <CardSkeleton label={tr("스킬을 불러오는 중", "Loading skills")} rows={4} />
@@ -127,8 +112,9 @@ export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
       <Button variant="secondary" size="sm" onClick={() => setAttempt((value) => value + 1)}>{tr("다시 불러오기", "Reload")}</Button>
     </CardNote>
   ) : shown.length === 0 ? (
-    <div className="border-t border-(--line-soft) p-3 sm:p-4">
+    <div className="p-3 sm:p-4">
       <EmptyState
+        bare
         icon={catalog.length ? <Search size={18} /> : <BookOpen size={18} />}
         title={catalog.length ? tr("찾는 스킬이 없어요", "No skills found") : tr("등록된 스킬이 없어요", "No skills yet")}
         action={catalog.length ? (
@@ -137,20 +123,20 @@ export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
       />
     </div>
   ) : (
-    <ul data-testid="skills-list" className="m-0 min-w-0 list-none border-t border-(--line-soft) p-0">
+    <ul data-testid="skills-list" className="m-0 min-w-0 list-none p-0">
       {shown.map(({ skill, category: kind }) => {
         const description = plainSkillText(isKo ? skill.description_ko || skill.description : skill.description);
         return (
-          <li key={skill.name} data-testid={`skills-row-${skill.name}`} className="flex min-w-0 items-start gap-3 border-t border-(--line-soft) px-3 py-3 first:border-t-0 sm:px-4">
+          <li key={skill.name} data-testid={`skills-row-${skill.name}`} className="flex min-w-0 items-start gap-4 border-t border-(--line-soft) px-3 py-2.5 first:border-t-0 sm:px-4">
             <span className="min-w-0 flex-1">
-              <span className="block text-sm leading-5 font-medium text-(--fg) [overflow-wrap:anywhere]">{skill.name}</span>
-              {description ? <span className="mt-0.5 line-clamp-2 text-xs leading-4 text-(--fg-muted) [overflow-wrap:anywhere]">{description}</span> : null}
+              <span className="block text-[13.5px] leading-5 font-medium text-(--fg) [overflow-wrap:anywhere]">{skill.name}</span>
+              {description ? <span className="line-clamp-2 text-xs leading-[18px] sm:line-clamp-1 text-(--fg-muted) [overflow-wrap:anywhere]">{description}</span> : null}
             </span>
             <span className="flex shrink-0 flex-col items-end gap-0.5 text-right">
               <span className="font-display text-xs leading-4 text-(--fg) tabular-nums">
                 {skill.total_calls > 0 ? tr(`누적 ${skill.total_calls.toLocaleString()}회`, `${skill.total_calls.toLocaleString()} calls`) : tr("쓴 기록 없음", "Never used")}
               </span>
-              <Cap>{[label(kind), skill.total_calls > 0 ? formatDateShortKst(skill.last_used_at, isKo) : null].filter(Boolean).join(" · ")}</Cap>
+              <Cap>{[label(kind), skill.total_calls > 0 ? formatDateShort(skill.last_used_at, isKo) : null].filter(Boolean).join(" · ")}</Cap>
             </span>
           </li>
         );
@@ -158,48 +144,36 @@ export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
     </ul>
   );
 
+  const rankingNote = rankingLoad.status === "loading"
+    ? tr("순위를 불러오는 중이에요.", "Loading the ranking.")
+    : rankingLoad.status === "error"
+      ? tr("순위를 불러오지 못했어요.", "Could not load the ranking.")
+      : tr("이 기간에 기록된 호출이 없어요.", "No calls recorded in this range.");
+  const topCalls = top.items.reduce((sum, item) => sum + item.value, 0);
+
   return (
-    <SectionCard
-      title={tr("스킬", "Skills")}
-      count={catalogLoad.status === "ready" ? catalog.length : null}
-      aside={catalogLoad.status === "loading" ? <Cap>—</Cap> : undefined}
-      testId="skills-catalog"
-    >
-      <div data-testid="skills-top" className="flex min-w-0 flex-col gap-2 border-t border-(--line-soft) px-3 py-3 sm:px-4 [&_.aui-compact-breakdown]:max-w-none!">
-        <CompactBreakdown
-          items={top.items}
-          title={tr(`많이 쓴 스킬 · ${RANKING_DAYS}일`, `Most used · ${RANKING_DAYS} days`)}
-          totalLabel={rankingLoad.status === "ready" ? tr(`상위 ${top.items.length}개 합계`, `Top ${top.items.length} sum`) : "—"}
-          format={(value) => (rankingLoad.status === "ready" ? value.toLocaleString() : "—")}
-          onSelect={(id) => setPicked((current) => (current === id ? null : id))}
-          selectedId={picked}
-          hideFooter
-          labels={{
-            list: tr("스킬별 호출과 비중", "Calls and share by skill"),
-            row: (name, value, share) => tr(`${name}, ${value}회, 상위 스킬 호출의 ${share}`, `${name}, ${value} calls, ${share} of the top skills`),
-            summary: (total, amount) => (rankingLoad.status === "ready" ? `${total}: ${amount}` : "—"),
-            empty: rankingLoad.status === "loading"
-              ? tr("순위를 불러오는 중이에요.", "Loading the ranking.")
-              : rankingLoad.status === "error"
-                ? tr("순위를 불러오지 못했어요.", "Could not load the ranking.")
-                : tr("이 기간에 기록된 호출이 없어요.", "No calls recorded in this range."),
-            selectHint: tr("누르면 이 스킬을 쓴 에이전트가 보여요.", "Shows the agents that used this skill."),
-          }}
-        />
-        {ranking ? (
-          <Cap className="px-1">
-            {tr(
-              `${RANKING_DAYS}일 동안 직접 부른 스킬은 ${top.called}개예요.`,
-              `${top.called} skills were called directly in ${RANKING_DAYS} days.`,
-            )}
-          </Cap>
-        ) : null}
-        {drill}
-      </div>
-      <div className="@container border-t border-(--line-soft) px-3 py-3 sm:px-4">
-        <div className="grid min-w-0 grid-cols-1 items-center gap-2 @3xl:grid-cols-2">
+    <div data-testid="skills-catalog" className="grid min-w-0 gap-3 sm:gap-4">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="min-w-0 basis-full sm:w-[34rem] sm:max-w-full sm:basis-auto">
+          <SegmentedControl<SkillCategoryId>
+            kind="tabs"
+            variant="tray"
+            size="sm"
+            aria-label={tr("스킬 분류", "Skill categories")}
+            value={category}
+            onChange={setCategory}
+            options={categoryKeys.map((id) => ({
+              value: id,
+              label: label(id),
+              count: catalogLoad.status === "ready" ? (counts[id] ?? 0) : "—",
+              controls: panelId,
+            }))}
+          />
+        </div>
+        <div className="min-w-0 flex-1 sm:ml-auto sm:w-56 sm:flex-none">
           <TextField
             type="search"
+            size="sm"
             aria-label={tr("스킬 검색", "Search skills")}
             placeholder={tr("스킬 검색", "Search skills")}
             prefix={<Search size={14} aria-hidden />}
@@ -207,29 +181,37 @@ export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
             onChange={(event) => setSearch(event.target.value)}
             clearable
             onClear={() => setSearch("")}
-            className="min-w-0"
           />
-          {/* The kit control is an inline-size container, so its slot needs a definite width. */}
-          <div className="min-w-0">
-            <SegmentedControl<SkillCategoryId>
-              kind="tabs"
-              variant="tray"
-              aria-label={tr("스킬 분류", "Skill categories")}
-              value={category}
-              onChange={setCategory}
-              options={categoryKeys.map((id) => ({
-                value: id,
-                label: label(id),
-                count: catalogLoad.status === "ready" ? (counts[id] ?? 0) : "—",
-                controls: panelId,
-              }))}
-            />
-          </div>
         </div>
       </div>
-      <div id={panelId} role="tabpanel" aria-label={label(category)} className="min-w-0">
+      {query || category !== "all" ? null : (
+        <SectionCard
+          title={tr(`많이 쓴 스킬 · ${RANKING_DAYS}일`, `Most used · ${RANKING_DAYS} days`)}
+          testId="skills-top"
+          aside={ranking && top.items.length > 0 ? (
+            <Cap className="ml-auto tabular-nums">
+              {tr(`상위 ${top.items.length}개 합계 ${topCalls.toLocaleString()}회 · 부른 스킬 ${top.called}개`, `Top ${top.items.length} sum ${topCalls.toLocaleString()} · ${top.called} skills called`)}
+            </Cap>
+          ) : undefined}
+        >
+          {top.items.length === 0 ? <CardNote>{rankingNote}</CardNote> : (
+            <ShareRows
+              className="border-t border-(--line-soft)"
+              items={top.items}
+              ariaLabel={tr("스킬별 호출과 비중", "Calls and share by skill")}
+              format={(value) => value.toLocaleString()}
+              rowLabel={(name, value, share) => tr(`${name}, ${value}회, 상위 스킬 호출의 ${share}`, `${name}, ${value} calls, ${share} of the top skills`)}
+              selectedId={picked}
+              onSelect={(id) => setPicked((current) => (current === id ? null : id))}
+              renderDetail={() => drill}
+              moreLabel={(rest) => tr(`${rest}개 더 보기`, `Show ${rest} more`)}
+            />
+          )}
+        </SectionCard>
+      )}
+      <KitCard id={panelId} role="tabpanel" aria-label={label(category)}>
         {list}
-      </div>
-    </SectionCard>
+      </KitCard>
+    </div>
   );
 }

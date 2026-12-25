@@ -3,10 +3,25 @@ use std::sync::Arc;
 use poise::serenity_prelude::{ChannelId, Http};
 use sqlx::PgPool;
 
+use super::super::session_owner::check_clear_owner;
 use super::clear_report::ClearReport;
 use crate::db::discord_audit::{self, Event};
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
+
+pub(in crate::services::discord) const SESSION_CLEAR_FAILED_RESPONSE: &str =
+    "세션을 초기화하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요.";
+
+#[derive(Debug, thiserror::Error)]
+#[error("세션을 초기화하지 않았어요. {0}")]
+struct ClearOwnerRefused(String);
+
+pub(in crate::services::discord) fn failure_reply(error: &anyhow::Error) -> String {
+    error
+        .downcast_ref::<ClearOwnerRefused>()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| SESSION_CLEAR_FAILED_RESPONSE.to_owned())
+}
 
 pub(in crate::services::discord) enum ClearCommand {
     Slash,
@@ -28,6 +43,9 @@ impl ClearCommand {
             Self::Text => ("!clear", None),
             Self::Http { reason } => ("POST /api/channels/{id}/clear", Some(reason)),
         };
+        check_clear_owner(shared, provider, channel)
+            .await
+            .map_err(|error| ClearOwnerRefused(error.to_string()))?;
         let Some(pool) = shared.pg_pool.as_ref() else {
             return super::clear_channel_session_state(http, shared, provider, channel, command)
                 .await;
@@ -40,7 +58,6 @@ impl ClearCommand {
             provider,
             channel,
             command,
-            None,
             Some(&mut audit),
         )
         .await?;

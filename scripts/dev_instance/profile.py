@@ -18,14 +18,13 @@ PROFILES = {
 }
 
 ENV_FLAGS = {
-    "ADK_BUSY_INJECT": {"off", "external", "all"},
-    "ADK_QUEUED_HEAD_INJECT": {"0", "1"},
     "ADK_TURN_PRESENCE_TAIL": {"0", "1"},
     "ADK_INTAKE_ROUTING_MODE": {"disabled", "observe", "enforce"},
     "ADK_IMSG_OBLIGATIONS": {"0"},
 }
-CHANNEL_FLAGS = {"ADK_BUSY_INJECT_DISCORD_CHANNELS", "ADK_BUSY_INJECT_STASH_CHANNELS"}
-FEATURE_KEYS = {"env", "tui_writer", "tui_turn", "capacity_aware", "preferred_node"}
+CHANNEL_FLAGS = {"ADK_BUSY_INJECT_DISCORD_CHANNELS"}
+FEATURE_KEYS = {"env", "tui_writer", "tui_turn", "preferred_node"}
+OPTIONAL_FEATURE_KEYS = {"routines", "capacity_aware", "herdr_claude", "herdr_codex"}
 
 
 class Unevaluable(InstanceError):
@@ -64,11 +63,23 @@ def spec_for_bots(bots):
     raise InstanceError("declared bot roles match no profile")
 
 
+def home_cycle(profile):
+    features = profile.get("features", {})
+    return profile.get("name") == AGY_ACP_PROFILE and features.get("preferred_node") == "test-home"
+
+
+def home_move(manifest, run):
+    phase = run.get("home_phase") if run else None
+    if home_cycle(manifest["profile"]) and type(phase) is int and phase in (0, 1):
+        return {"root": manifest["root"], "nonce": run["nonce"], "pid": run["pid"],
+                "action": ("agy-standby", "agy-home")[phase]}
+    return None
+
+
 def validate_profile(profile):
     if isinstance(profile, dict) and set(profile) == {"schema_version", "name", "bots", "channels"}:
         raise Unevaluable("missing feature declarations")
-    # agy-acp may name the one human user allowed to deliver its HTTP inputs (the E-66 driver's author).
-    human = isinstance(profile, dict) and profile.get("name") == AGY_ACP_PROFILE and "human_user" in profile
+    human = isinstance(profile, dict) and profile.get("name") in (AGY_ACP_PROFILE, "tui-live") and "human_user" in profile
     exact_keys(profile, {"schema_version", "name", "bots", "channels", "features", *(("human_user",) if human else ())})
     spec = profile_spec(profile)
     if type(profile["schema_version"]) is not int or profile["schema_version"] != 1:
@@ -86,9 +97,9 @@ def validate_profile(profile):
     if len(set(bot_ids + channels)) != len(bot_ids) + len(channels):
         raise InstanceError("test IDs must be distinct")
     features = profile["features"]
-    if not isinstance(features, dict) or set(features) - FEATURE_KEYS:
+    if not isinstance(features, dict) or set(features) - FEATURE_KEYS - OPTIONAL_FEATURE_KEYS:
         raise InstanceError("invalid feature fields")
-    if set(features) != FEATURE_KEYS:
+    if FEATURE_KEYS - set(features):
         raise Unevaluable("missing feature declarations")
     flags = features["env"]
     if not isinstance(flags, dict) or set(flags) - (ENV_FLAGS.keys() | CHANNEL_FLAGS):
@@ -107,13 +118,18 @@ def validate_profile(profile):
         if any(snowflake(value) not in channels for value in selected):
             raise InstanceError("feature channel outside test allowlist")
         applied[key] = ",".join(selected)
-    for key in ("tui_writer", "tui_turn", "capacity_aware"):
-        if type(features[key]) is not bool:
+    for key in ("tui_writer", "tui_turn", "routines", "capacity_aware"):
+        if key in features and type(features[key]) is not bool:
             raise InstanceError("feature switches must be explicit booleans")
+    for key in ("herdr_claude", "herdr_codex"):
+        if key in features and (
+                profile["name"] != "tui-live" or type(features[key]) is not bool
+                or (features[key] and not (features["tui_writer"] and features["tui_turn"]))):
+            raise InstanceError(f"{key} requires a boolean in tui-live and both TUI writer and turn when enabled")
     if profile["name"] == AGY_ACP_PROFILE and not features["tui_writer"]:
         raise InstanceError("agy-acp requires its test channel in the writer list")
-    if features["preferred_node"] != "local":
-        raise InstanceError("only the instance local node may be preferred")
+    if features["preferred_node"] != "local" and not home_cycle(profile):
+        raise InstanceError("invalid test node preference")
     return applied
 
 
@@ -134,10 +150,8 @@ def require_preconditions(manifest, witness):
     features = manifest["profile"]["features"]
     if not profile_spec(manifest["profile"])["gated"]:
         return
-    if (not all(features[key] for key in ("tui_writer", "tui_turn", "capacity_aware"))
-            or manifest["applied_env"]["ADK_BUSY_INJECT"] == "off"
+    if (not all(features[key] for key in ("tui_writer", "tui_turn"))
             or manifest["applied_env"]["ADK_INTAKE_ROUTING_MODE"] != "enforce"
-            or manifest["applied_env"]["ADK_QUEUED_HEAD_INJECT"] != "1"
             or manifest["applied_env"]["ADK_TURN_PRESENCE_TAIL"] != "1"
             or set(manifest["applied_env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"].split(","))
             != set(manifest["profile"]["channels"])):

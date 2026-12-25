@@ -11,16 +11,15 @@ import AgentFormModal from "../src/components/agent-manager/AgentFormModal";
 import { AgentInfoCardContent } from "../src/components/agent-manager/AgentInfoCardContent";
 import { turnMonitorSteps } from "../src/components/agent-manager/AgentInfoCardModel";
 import AgentPromptEditor, { hasMaskedPromptValue, parsePromptHeadings } from "../src/components/agent-manager/AgentPromptEditor";
-import { AgentsSummaryPane } from "../src/components/agent-manager/AgentsSummaryPane";
+import { AgentsUnlinkedSessions } from "../src/components/agent-manager/AgentsUnlinkedSessions";
 import { useDiscordChannels } from "../src/components/agent-manager/useAgentDetailData";
 import { AnchorAuditDetail } from "../src/components/audit/AnchorAuditPanel";
 import { PromptAuditDetail } from "../src/components/audit/PromptAuditPanel";
-import { UnlinkedSessions } from "../src/components/session-panel/SessionPanel";
 import type { Agent, DispatchedSession } from "../src/types";
 
 vi.mock("../src/api/httpClient", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/api/httpClient")>();
-  return { ...actual, request: vi.fn() };
+  return { ...actual, request: vi.fn(actual.request) };
 });
 
 vi.mock("../src/api", () => ({
@@ -30,7 +29,6 @@ vi.mock("../src/api", () => ({
       { agent_role_id: "agent-ada", agent_name: "Ada", skill_name: "shared-ops", calls: 3 },
     ],
   })),
-  getAgentCron: vi.fn(async () => []),
   getAgentSkills: vi.fn(async () => ({
     skills: [{ name: "agents-hub", description: "Dedicated roster hub skill" }],
     sharedSkills: [{ name: "shared-ops", description: "Shared ops runbook skill" }],
@@ -40,7 +38,6 @@ vi.mock("../src/api", () => ({
   getAgentTimeline: vi.fn(async () => []),
   getAuditLogs: vi.fn(async () => []),
   getDiscordChannelInfo: vi.fn(async () => null),
-  getTaskDispatches: vi.fn(async () => []),
   updateAgent: vi.fn(async () => ({})),
 }));
 
@@ -53,9 +50,6 @@ vi.mock("../src/api/promptAudit", async (importOriginal) => {
   };
 });
 
-vi.mock("../src/contexts/KanbanContext", () => ({
-  useKanban: () => ({ kanbanCards: [], kanbanCardsState: "ready" }),
-}));
 vi.mock("../src/api/providers", () => ({
   catalogLabel: (_entries: unknown, id: string) => id,
   getProviderAuthProfiles: vi.fn(async () => ({ providers: [] })),
@@ -77,7 +71,6 @@ const ADA: Agent = {
   id: "agent-ada",
   name: "Ada",
   name_ko: "아다",
-  alias: "ada",
   cli_provider: "claude",
   avatar_emoji: "🤖",
   personality: null,
@@ -127,40 +120,12 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   document.body.innerHTML = "";
+  vi.mocked(request).mockReset();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
 
-describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prompt editor & audit kit", () => {
-  it("renders provider distribution in AgentsSummaryPane and rounds CompactBreakdown headcount to whole integers", async () => {
-    const entries = [
-      { agent: { ...ADA, id: "a1", cli_provider: "claude" as const }, state: "working" as const, info: null, seenAt: null },
-      { agent: { ...ADA, id: "a2", cli_provider: "claude" as const }, state: "resting" as const, info: null, seenAt: null },
-      { agent: { ...ADA, id: "a3", cli_provider: "codex" as const }, state: "resting" as const, info: null, seenAt: null },
-    ];
-    act(() => {
-      root.render(
-        <AgentsSummaryPane
-          counted={entries}
-          entries={entries}
-          locale="ko"
-          tr={ko}
-          isKo
-          unlinkedSessions={[]}
-        />,
-      );
-    });
-    await flush();
-    const cardText = Array.from(
-      container.querySelectorAll(".aui-compact-breakdown-number, .aui-compact-breakdown-value, .aui-compact-breakdown-label"),
-      (el) => el.textContent ?? "",
-    ).join(" | ");
-    expect(cardText).toContain("Claude");
-    expect(cardText).toContain("Codex");
-    expect(cardText).not.toContain("부서");
-    expect(cardText).not.toMatch(/\d+\.\d+/);
-  });
-
+describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audit kit", () => {
   it("shows honest outer unlinked-session counts without re-flagging reconciled idle notes, previews /output?lines=80, and reconciles stale turns", async () => {
     const baseKey = "claude/discord_1/mac-mini:AgentDesk-claude-adk-cc-t9000000000000008476";
     const sessions = [
@@ -187,7 +152,7 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
         avatar_emoji: "📡",
         tokens: 0,
         connected_at: NOW - 2 * 3_600_000,
-        last_seen_at: NOW - 45 * 60_000,
+        last_seen_at: NOW - 7 * 3_600_000,
         linked_agent_id: null,
       },
       {
@@ -238,7 +203,7 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
     const onSessionsChange = vi.fn();
     act(() => {
       root.render(
-        <UnlinkedSessions
+        <AgentsUnlinkedSessions
           sessions={sessions}
           locale="ko"
           tr={ko}
@@ -249,18 +214,18 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
     });
     await flush();
 
-    // Row 103 (`reconciled stale ...` with fresh signal) counts as resting; 102 (45m turn_active) + 104 (9d idle) count as stale
-    expect(container.querySelector('[data-testid="unlinked-sessions-summary"]')?.textContent).toBe("작업 중 1 · 멈춤 2 · 쉬는 중 1");
+    // Rows 103 (`reconciled stale ...` with fresh signal) and 104 (9d idle) count as resting; 102 (7h turn_active) is stale
+    expect(container.querySelector('[data-testid="unlinked-sessions-summary"]')?.textContent).toBe("작업 중 1 · 멈춤 1 · 쉬는 중 2");
 
     act(() => {
-      Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "보기")!.click();
+      container.querySelector<HTMLButtonElement>('[data-testid="agents-unlinked"] button')!.click();
     });
     await flush();
 
     const sheet = document.body;
     expect(sheet.textContent).not.toContain("#8373");
     expect(sheet.textContent).toContain("#adk-cc-t9000000000000008476 · toolu_01Alpha");
-    expect(sheet.textContent).toContain("7일 넘게 멈춤");
+    expect(sheet.textContent).toContain("7일 넘게 안 씀");
     // Already-reconciled row 103 and 9d-idle row 104 must NOT show a reconcile button (only stale active turns do)
     expect(sheet.querySelector('[data-testid="reconcile-session-103"]')).toBeNull();
     expect(sheet.querySelector('[data-testid="reconcile-session-104"]')).toBeNull();
@@ -277,7 +242,7 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
     );
     expect(sheet.querySelector('[data-testid="session-output-101"]')?.textContent).toContain("cargo test --workspace");
 
-    // Reconcile genuinely stuck active turn row 102 (turn_active, 45m without heartbeat)
+    // Reconcile genuinely stuck active turn row 102 (turn_active, 7h without heartbeat)
     const reconcileBtn = sheet.querySelector<HTMLButtonElement>('[data-testid="reconcile-session-102"]')!;
     expect(reconcileBtn).not.toBeNull();
     await act(async () => {
@@ -317,14 +282,13 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
       { label: "Run vitest", kind: "run", status: "running", tool: "Bash", output: "npx vitest run" },
     ]);
 
-    vi.mocked(api.getAgentCron)
+    vi.mocked(api.getAgentTimeline)
       .mockRejectedValueOnce(new Error("transient network error"))
-      .mockResolvedValueOnce([{ id: "c1", name: "Nightly check", enabled: true, schedule: { kind: "every", everyMs: 3_600_000 } }] as never);
+      .mockResolvedValueOnce([{ id: "e1", source: "session", type: "session", title: "Nightly check", status: "completed", timestamp: NOW, duration_ms: null }] as never);
 
-    vi.mocked(request).mockImplementation(async (url: string) => {
-      if (url === "/api/agents/agent-ada/turn/stop") return { ok: true };
-      throw new Error(`Unexpected: ${url}`);
-    });
+    const send = vi.fn(async () => Response.json({ ok: true }));
+    vi.stubGlobal("fetch", send);
+    const stopPath = "/api/agents/agent-ada/turn/stop";
 
     confirmMock.mockClear().mockReturnValueOnce(false).mockReturnValueOnce(true);
     const onUpdated = vi.fn();
@@ -360,7 +324,7 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
       stopDialog.querySelector<HTMLButtonElement>(".aui-dialog-clean__btn:not([data-tone])")!.click();
     });
     await flush();
-    expect(vi.mocked(request)).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalledWith(stopPath, expect.anything());
 
     // Accepting AlertDialog calls POST /api/agents/agent-ada/turn/stop
     await act(async () => { cancelBtn.click(); });
@@ -370,14 +334,10 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
       stopDialog2.querySelector<HTMLButtonElement>('.aui-dialog-clean__btn[data-tone="danger"]')!.click();
     });
     await flush();
-    expect(vi.mocked(request)).toHaveBeenCalledWith(
-      "/api/agents/agent-ada/turn/stop",
-      expect.objectContaining({ method: "POST" }),
-    );
+    expect(send).toHaveBeenCalledWith(stopPath, expect.objectContaining({ method: "POST" }));
     expect(container.querySelector('[data-testid="agent-stop-feedback"]')?.textContent).toContain("턴 중단 요청을 보냈어요");
     expect(onUpdated).toHaveBeenCalled();
 
-    // Skill CompactBreakdown onSelect opens drilldown and filters skills
     const skillBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="agent-detail-skills"] button'))
       .find((b) => (b.getAttribute("aria-label") ?? "").startsWith("shared-ops,"))!;
     act(() => skillBtn.click());
@@ -386,26 +346,25 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
     expect(drill.textContent).toContain("공유 스킬");
     expect(drill.textContent).toContain("Shared ops runbook skill");
 
-    // Open Cron section -> fails once -> click Retry while keeping section open -> loads job
-    const cronToggle = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="agent-detail-cron"] h3 button'))[0]!;
-    act(() => cronToggle.click());
+    const activity = () => container.querySelector<HTMLElement>('[data-testid="agent-detail-activity"]')!;
+    act(() => activity().querySelector<HTMLButtonElement>("h3 button")!.click());
     await flush();
-    expect(container.querySelector('[data-testid="agent-detail-cron"]')?.textContent).toContain("크론을 불러오지 못했어요");
-    const retryBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="agent-detail-cron"] button'))
-      .find((b) => b.textContent?.includes("다시 시도"))!;
+    expect(activity().textContent).toContain("활동 기록을 불러오지 못했어요");
+    const retryBtn = Array.from(activity().querySelectorAll("button")).find((b) => b.textContent?.includes("다시 시도"))!;
     act(() => retryBtn.click());
     await flush();
-    expect(container.querySelector('[data-testid="agent-detail-cron"]')?.textContent).toContain("Nightly check");
+    expect(activity().textContent).toContain("Nightly check");
+    expect(container.textContent).not.toContain("크론");
 
     // 401 channel lookup is NOT cached permanently and retries on auth recovery (focus)
     vi.mocked(api.getDiscordChannelInfo)
       .mockReset()
       .mockRejectedValueOnce(new ApiRequestError("unauthorized", { status: 401 }))
-      .mockResolvedValueOnce({ id: "1490145076658307999", name: "recovered-channel", guild_id: "1", parent_id: null });
+      .mockResolvedValueOnce({ id: "1495000000000000101", name: "recovered-channel", guild_id: "1", parent_id: null });
 
     function ChannelProbe() {
-      const map = useDiscordChannels(["1490145076658307999"]);
-      return <div data-testid="channel-probe">{map["1490145076658307999"]?.name ?? "fallback-id"}</div>;
+      const map = useDiscordChannels(["1495000000000000101"]);
+      return <div data-testid="channel-probe">{map["1495000000000000101"]?.name ?? "fallback-id"}</div>;
     }
     act(() => root.render(<ChannelProbe />));
     await flush();
@@ -552,7 +511,7 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
     });
     await flush();
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(container.querySelector('[data-testid="router-loc"]')?.textContent).toBe("/audit?agent=agent-ada");
+    expect(container.querySelector('[data-testid="router-loc"]')?.textContent).toBe("/agents/prompts?agent=agent-ada");
   });
 
   it("aligns PromptAuditDetail TreeView line numbers with trimmed CodeBlock lines and suppresses false session-copy notice on 0-anchor sessions", async () => {

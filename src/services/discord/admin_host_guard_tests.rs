@@ -1,7 +1,6 @@
 //! Admin commands and diagnostics on every stored host case, through their real entries.
 
-use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt as _;
+use crate::services::session_host;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -126,6 +125,49 @@ pub(crate) fn api_child(test: &str) -> bool {
     false
 }
 
+pub(crate) async fn start_writer_session(
+    shared: &crate::services::discord::SharedData,
+    turn: &crate::services::discord::turn_finalizer::execution_context::ExecutionContext,
+) -> String {
+    use crate::services::discord::{adk_session, health::HealthRegistry, internal_api};
+    let pool = shared.pg_pool.as_ref().unwrap();
+    let api = crate::krx_session_host_tests::herdr_terminate_real_tests::serve_api(
+        Arc::new(HealthRegistry::new()),
+        pool.clone(),
+    )
+    .await;
+    internal_api::init(api.port(), Some(pool.clone()));
+    let key = turn.session_key.clone().unwrap();
+    adk_session::record_turn_start_origin(
+        shared,
+        Some(&key),
+        &shared.provider,
+        ChannelId::new(turn.channel_id),
+        turn.turn_nonce.as_deref(),
+    )
+    .await;
+    let active: (String, Option<String>) =
+        sqlx::query_as("SELECT status, active_turn_nonce FROM sessions WHERE session_key = $1")
+            .bind(&key)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        active,
+        ("turn_active".into(), Some(turn.turn_nonce.clone().unwrap()))
+    );
+    key
+}
+
+pub(crate) async fn assert_writer_idle(pool: &sqlx::PgPool, key: &str) {
+    let status: String = sqlx::query_scalar("SELECT status FROM sessions WHERE session_key = $1")
+        .bind(key)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "idle");
+}
+
 async fn session_id(shared: &crate::services::discord::SharedData, channel: ChannelId) -> bool {
     let core = shared.core.lock().await;
     core.sessions[&channel].session_id.is_some()
@@ -142,78 +184,75 @@ pub(crate) fn process(name: &str, pid: u32) -> Arc<AtomicBool> {
     alive
 }
 
-// `/clear` resets and kills the session whatever host the guard reads; a provider reset still
-// refuses a session the guard keeps before it changes anything.
 #[tokio::test]
 async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN;
+    use crate::services::discord::host_teardown_gate::test_support::Stored;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
-    let shared = shared_on(&pool).await;
+    let mut shared = shared_on(&pool).await;
+    Arc::get_mut(&mut shared).unwrap().token_hash = TOKEN.into();
     let (provider, http) = (ProviderKind::Claude, Arc::new(Http::new("")));
     for (n, case) in Case::ALL.into_iter().enumerate() {
-        let channel = ChannelId::new(1_479_671_302_387_061_000 + n as u64);
+        let channel = ChannelId::new(1_479_671_302_589_000_000 + n as u64);
         let channel_name = format!("p4c2-clear-{n}");
         let name = provider.build_tmux_session_name(&channel_name);
         map_channel(&shared, channel, &channel_name).await;
-        let mut core = shared.core.lock().await;
-        core.sessions.get_mut(&channel).unwrap().session_id = Some("sid".into());
-        drop(core);
+        let remember = async || {
+            let mut core = shared.core.lock().await;
+            core.sessions.get_mut(&channel).unwrap().session_id = Some("sid".into());
+        };
+        remember().await;
         case.seed(&pool, &channel_key(&shared, &name), &name, channel.get())
             .await;
         let alive = process(&name, n as u32 + 64_000);
-        tmux.take_calls();
 
         let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
         clear.await.expect("a clear never refuses");
-        assert!(!alive.load(Ordering::SeqCst), "{case:?}: the clear kills");
         assert!(
             !session_id(&shared, channel).await,
             "{case:?}: the clear forgets"
         );
-        if case.admitted() {
-            continue;
-        }
-        let alive = process(&name, n as u32 + 64_500);
-        shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get_mut(&channel)
-            .unwrap()
-            .session_id = Some("sid".into());
-        tmux.take_calls();
-        let reset = reset_channel_provider_state(
-            &http, &shared, &provider, channel, "/restart", true, false, true,
+        let kept = matches!(
+            case,
+            Case::Conflict | Case::Stored(Stored::Hosted | Stored::Future)
         );
-        let reset = reset.await;
-        let refused = matches!(&reset, ManagedReset::Refused(reason) if reason.contains(&name));
-        assert!(refused, "{case:?}: {reset:?}");
-        let pending = &shared.overrides.model_session_reset_pending;
-        pending.insert(channel);
-        let discord = Recorder::start().await;
-        reset_provider_session_if_pending(&discord.http, &shared, &provider, channel, channel)
+        if kept {
+            remember().await;
+            let reset =
+                reset_channel_provider_state(&http, &shared, &provider, channel, true, None);
+            let reset = reset.await;
+            assert!(
+                matches!(reset, ManagedReset::Refused(_)),
+                "{case:?}: {reset:?}"
+            );
+            let pending = &shared.overrides.model_session_reset_pending;
+            pending.insert(channel);
+            let discord = Recorder::start().await;
+            reset_provider_session_if_pending(
+                &discord.http,
+                &shared,
+                &provider,
+                channel,
+                channel,
+                None,
+            )
             .await;
-        let notices = discord.take();
-        assert_eq!(notices.len(), 1, "{case:?}: {notices:?}");
-        assert!(
-            !notices[0].contains("model session reset pending"),
-            "{notices:?}"
-        );
-        assert!(
-            pending.contains(&channel),
-            "{case:?}: the pending reset is kept"
-        );
+            let notices = discord.take();
+            assert_eq!(notices.len(), 1, "{case:?}: {notices:?}");
+            assert!(
+                !notices[0].contains("model session reset pending"),
+                "{notices:?}"
+            );
+            assert!(
+                pending.contains(&channel),
+                "{case:?}: the pending reset is kept"
+            );
+            assert!(session_id(&shared, channel).await, "{case:?}: session kept");
+        }
         assert!(
             alive.load(Ordering::SeqCst),
-            "{case:?}: the process is kept"
-        );
-        assert!(session_id(&shared, channel).await, "{case:?}: session kept");
-        assert_eq!(
-            tmux.take_calls(),
-            Vec::<String>::new(),
-            "{case:?}: no tmux call"
+            "{case:?}: an unverified process is left alone"
         );
         crate::services::session_backend::remove_process_session(&name);
     }
@@ -231,7 +270,7 @@ async fn a_nameless_channel_clears_whatever_its_own_row_says_pg() {
     let (provider, http) = (ProviderKind::Claude, Arc::new(Http::new("")));
     let own = shared.token_hash.clone();
     for (n, case) in Nameless::ALL.into_iter().enumerate() {
-        let channel = ChannelId::new(1_479_671_302_387_066_000 + n as u64);
+        let channel = ChannelId::new(1_479_671_302_923_000_000 + n as u64);
         let name = provider.build_tmux_session_name(&format!("p4c2-nameless-{n}"));
         map_channel(&shared, channel, "unnamed").await;
         let mut core = shared.core.lock().await;
@@ -265,7 +304,7 @@ async fn reports_name_a_kept_host_without_probing_tmux_pg() {
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
     for (n, case) in Case::ALL.into_iter().enumerate() {
-        let channel = ChannelId::new(1_479_671_302_387_062_000 + n as u64);
+        let channel = ChannelId::new(1_479_671_302_672_000_000 + n as u64);
         let channel_name = format!("p4c2-report-{n}");
         let name = provider.build_tmux_session_name(&channel_name);
         map_channel(&shared, channel, &channel_name).await;
@@ -276,7 +315,7 @@ async fn reports_name_a_kept_host_without_probing_tmux_pg() {
         let health = build_health_report(&shared, &provider, channel).await;
         for report in [&status, &health] {
             assert!(
-                report.contains("- tmux: `unsupported-host`"),
+                report.contains("- pane: `unsupported-host`"),
                 "{case:?}: {report}"
             );
         }
@@ -286,7 +325,6 @@ async fn reports_name_a_kept_host_without_probing_tmux_pg() {
     db.drop().await;
 }
 
-/// The runtime API and Discord as a reset dispatch in `thread` under `parent` sees them.
 fn dispatch_api(thread: ChannelId, parent: ChannelId) -> Answer {
     Arc::new(move |method: &Method, path: &str| {
         let channel = |id: ChannelId, kind: u8, parent: Option<String>| {
@@ -298,10 +336,6 @@ fn dispatch_api(thread: ChannelId, parent: ChannelId) -> Answer {
             })
         };
         match (method.as_str(), path) {
-            ("GET", "/api/internal/card-thread") => Some(serde_json::json!({
-                "dispatch_type": "implementation",
-                "dispatch_context": r#"{"reset_provider_state":true}"#,
-            })),
             ("GET", path) if path == format!("/api/v10/channels/{thread}") => {
                 Some(channel(thread, 11, Some(parent.to_string())))
             }
@@ -313,232 +347,7 @@ fn dispatch_api(thread: ChannelId, parent: ChannelId) -> Answer {
     })
 }
 
-// A dispatch whose reset the host guard refuses reports it and stops before its turn: no
-// mailbox claim, the session's delivery pointer stays and the input it took goes back.
-#[tokio::test]
-async fn a_refused_dispatch_reset_stops_before_the_turn_pg() {
-    use crate::services::discord::host_teardown_gate::test_support::Stored;
-    let test = "services::discord::admin_host_guard::tests::a_refused_dispatch_reset_stops_before_the_turn_pg";
-    if !api_child(test) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _tmux = ScriptedTmux::install();
-    // A regression that reaches the turn launch must not start a real provider CLI.
-    let stubs = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .next()
-        .unwrap();
-    for cli in ["claude", "codex"] {
-        std::fs::write(stubs.join(cli), "#!/bin/sh\nexit 1\n").unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(stubs.join(cli), mode).unwrap();
-    }
-    let (db, pool) = postgres().await;
-    let shared = shared_on(&pool).await;
-    let (thread, parent) = (
-        ChannelId::new(1_479_671_302_387_070_001),
-        ChannelId::new(1_479_671_302_387_070_000),
-    );
-    let api = Recorder::start_with(dispatch_api(thread, parent)).await;
-    crate::services::discord::internal_api::init(api.port, None);
-    let provider = ProviderKind::Claude;
-    let name = provider.build_tmux_session_name("p4c2-dispatch");
-    map_channel(&shared, thread, "p4c2-dispatch").await;
-    let workdir = tempfile::tempdir().unwrap();
-    let mut core = shared.core.lock().await;
-    let session = core.sessions.get_mut(&thread).unwrap();
-    session.current_path = Some(workdir.path().display().to_string());
-    (session.pending_uploads, session.cleared) = (vec!["taken-upload".into()], true);
-    drop(core);
-    let key = channel_key(&shared, &name);
-    Case::Stored(Stored::Hosted)
-        .seed(&pool, &key, &name, thread.get())
-        .await;
-    let pointer = "UPDATE sessions SET active_turn_delivery_outbox_id = 4242, \
-                   thread_channel_id = $2 WHERE session_key = $1";
-    sqlx::query(pointer)
-        .bind(&key)
-        .bind(thread.get().to_string())
-        .execute(&pool)
-        .await
-        .expect("pointer");
-    let alive = process(&name, 67_000);
-    api.take();
-
-    let request = crate::services::cluster::intake_turn::IntakeRequest {
-        intake_outbox_id: None,
-        channel_id: thread,
-        user_msg_id: poise::serenity_prelude::MessageId::new(thread.get() + 7),
-        source_message_ids: Vec::new(),
-        busy_followup_retry_user_msg_id: poise::serenity_prelude::MessageId::new(thread.get() + 7),
-        request_owner: poise::serenity_prelude::UserId::new(4350),
-        request_owner_name: "p4c2-dispatch".to_string(),
-        user_text: "DISPATCH:p4c2-dispatch-1 implement it".to_string(),
-        reply_to_user_message: false,
-        defer_watcher_resume: false,
-        wait_for_completion: false,
-        merge_consecutive: false,
-        reply_context: None,
-        has_reply_boundary: false,
-        dm_hint: Some(false),
-        turn_kind: crate::services::discord::TurnKind::Foreground,
-        preserve_on_cancel: false,
-    };
-    let intake = crate::services::discord::execute_intake_turn_core;
-    let preloaded = vec!["preloaded-upload".into()];
-    intake(&api.http, &shared, "test-token", request, preloaded)
-        .await
-        .expect("intake");
-
-    let calls = api.take();
-    let reported = calls
-        .iter()
-        .any(|c| c.contains("dispatch reset을(를) 적용하지 않았어요"));
-    assert!(reported, "the refusal is reported: {calls:?}");
-    let active = shared.mailbox(thread).has_active_turn().await.unwrap();
-    assert!(!active, "no turn is claimed");
-    let pointer: Option<i64> = sqlx::query_scalar(
-        "SELECT active_turn_delivery_outbox_id FROM sessions WHERE session_key = $1",
-    )
-    .bind(&key)
-    .fetch_one(&pool)
-    .await
-    .expect("pointer");
-    assert_eq!(pointer, Some(4242), "the delivery pointer stays");
-    let core = shared.core.lock().await;
-    let session = &core.sessions[&thread];
-    assert_eq!(
-        session.pending_uploads,
-        ["taken-upload", "preloaded-upload"],
-        "input returned"
-    );
-    assert!(session.cleared, "the clear flag returns");
-    drop(core);
-    assert!(alive.load(Ordering::SeqCst), "the process is kept");
-    crate::services::session_backend::remove_process_session(&name);
-    db.drop().await;
-}
-
-/// One stored host case: the shared stored-row cases plus two `.host_kind` markers no
-/// tmux reading accepts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Host {
-    Case(Case),
-    /// The marker path is a directory, so the marker cannot be read.
-    MarkerUnreadable,
-    /// The marker names a host this build does not know.
-    MarkerZellij,
-}
-
-impl Host {
-    pub(crate) const ALL: [Self; 9] = [
-        Self::Case(Case::ALL[0]),
-        Self::Case(Case::ALL[1]),
-        Self::Case(Case::ALL[2]),
-        Self::Case(Case::ALL[3]),
-        Self::Case(Case::ALL[4]),
-        Self::Case(Case::ALL[5]),
-        Self::Case(Case::ALL[6]),
-        Self::MarkerUnreadable,
-        Self::MarkerZellij,
-    ];
-
-    pub(crate) fn admitted(self) -> bool {
-        matches!(self, Self::Case(case) if case.admitted())
-    }
-
-    /// Whether a tmux liveness probe of the session runs: a marker naming no tmux skips it.
-    pub(crate) fn probed(self) -> bool {
-        use crate::services::discord::host_teardown_gate::test_support::Stored;
-        matches!(
-            self,
-            Self::Case(Case::Conflict)
-                | Self::Case(Case::Stored(
-                    Stored::Legacy | Stored::Hosted | Stored::Future | Stored::Missing
-                ))
-        )
-    }
-
-    pub(crate) async fn seed(self, pool: &sqlx::PgPool, key: &str, name: &str, channel: u64) {
-        let marker = crate::services::tmux_common::session_temp_path(name, "host_kind");
-        match self {
-            Self::Case(case) => case.seed(pool, key, name, channel).await,
-            Self::MarkerUnreadable => std::fs::create_dir_all(&marker).unwrap(),
-            Self::MarkerZellij => {
-                std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-                std::fs::write(marker, "zellij").unwrap();
-            }
-        }
-    }
-}
-
-/// What tmux answers: every session up, a server without the session, no binary, no server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tmux {
-    Live,
-    Dead,
-    Missing,
-    NoSocket,
-}
-
-impl Tmux {
-    pub(crate) const ALL: [Self; 4] = [Self::Live, Self::Dead, Self::Missing, Self::NoSocket];
-}
-
-/// PATH-first tmux logging each call and answering as the current [`Tmux`] mode says.
-pub(crate) struct ModeTmux {
-    dir: tempfile::TempDir,
-    _env: crate::config::TestEnvVarGuard,
-}
-
-impl ModeTmux {
-    /// Needs the shared test-env lock held, e.g. by a `TestRuntimeRootGuard`.
-    pub(crate) fn install() -> Self {
-        let dir = tempfile::TempDir::new().expect("tmux dir");
-        let binary = dir.path().join("tmux");
-        let mut file = std::fs::File::create(&binary).expect("mode tmux");
-        writeln!(
-            file,
-            "#!/bin/sh\n[ \"$1\" = -u ] && shift\nd=\"$(dirname \"$0\")\"\n\
-             echo \"$*\" >> \"$d/calls\"\ncase \"$(cat \"$d/mode\")\" in\n\
-             missing) exit 127 ;;\n\
-             nosocket) echo \"no server running on $d/socket\" >&2; exit 1 ;;\n\
-             live) case \"$1\" in list-panes) echo 0 ;; capture-pane) echo pane ;; esac; exit 0 ;;\n\
-             esac\necho \"can't find session: $3\" >&2; exit 1"
-        )
-        .expect("mode tmux body");
-        drop(file);
-        let permissions = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(&binary, permissions).unwrap();
-        let mut paths = vec![dir.path().to_path_buf()];
-        paths.extend(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        ));
-        let path = std::env::join_paths(paths).expect("join PATH");
-        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
-        let env = set("PATH", std::path::Path::new(&path));
-        Self { dir, _env: env }
-    }
-
-    pub(crate) fn serve(&self, mode: Tmux) {
-        let mode = format!("{mode:?}").to_lowercase();
-        std::fs::write(self.dir.path().join("mode"), mode).unwrap();
-    }
-
-    /// The logged calls that would kill or type into a session, clearing the log.
-    pub(crate) fn take_writes(&self) -> Vec<String> {
-        let log = self.dir.path().join("calls");
-        let calls = std::fs::read_to_string(&log).unwrap_or_default();
-        let _ = std::fs::remove_file(log);
-        let writes = ["kill-", "send-keys", "respawn", "new-session"];
-        let write = |call: &&str| writes.iter().any(|verb| call.starts_with(verb));
-        calls.lines().filter(write).map(str::to_string).collect()
-    }
-}
-
-/// A channel with a legacy row whose live pane runs another runtime kind than the turn expects,
-/// so main's runtime recreate kills it; returns its pane name.
-async fn mismatched_live_pane(
+async fn stored_session(
     shared: &crate::services::discord::SharedData,
     pool: &sqlx::PgPool,
     channel: ChannelId,
@@ -568,24 +377,21 @@ async fn mismatched_live_pane(
         relay_last_offset: None,
     };
     crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(&name, binding);
-    let prompt = crate::services::tmux_common::session_temp_path(&name, "prompt");
+    let prompt = session_host::session_temp_path(&name, "prompt");
     std::fs::write(prompt, "pending prompt").unwrap();
     name
 }
 
-/// What a runtime recreate of `name` did: killed it, forgot its binding, removed its files.
-fn recreated(tmux: &ModeTmux, name: &str) -> [bool; 3] {
-    let writes = tmux.take_writes();
-    let killed = writes
-        .iter()
-        .any(|w| w.starts_with("kill-session") && w.contains(name));
+fn assert_untouched(tmux: &ScriptedTmux, name: &str) {
+    assert_eq!(
+        tmux.take_calls(),
+        Vec::<String>::new(),
+        "{name}: no tmux call"
+    );
     let bound = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(name);
-    let prompt = crate::services::tmux_common::session_temp_path(name, "prompt");
-    [
-        killed,
-        bound.is_none(),
-        !std::path::Path::new(&prompt).exists(),
-    ]
+    assert!(bound.is_some(), "{name}: the binding is kept");
+    let prompt = session_host::session_temp_path(name, "prompt");
+    assert!(std::path::Path::new(&prompt).exists(), "{name}: files kept");
 }
 
 /// A real provider CLI must not start if a regression reaches the launch.
@@ -622,12 +428,25 @@ fn intake_request(
         has_reply_boundary: false,
         dm_hint: Some(false),
         turn_kind: crate::services::discord::TurnKind::Foreground,
+        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: false,
     }
 }
 
-// A Herdr-configured channel's message, O writer ready or not, is refused through intake before
-// the runtime recreate touches its live pane, and its input goes back; unconfigured, main recreates.
+fn assert_refusal_notice(calls: &[String], channel: u64) {
+    let post = format!("POST /api/v10/channels/{channel}/messages ");
+    assert!(
+        calls.iter().any(|call| call.starts_with(&post)
+            && call.contains("요청을 시작하지 못했어요")
+            && call.contains("다시 시도해 주세요")),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call.contains("herdr turn refused")),
+        "{calls:?}"
+    );
+}
+
 #[tokio::test]
 async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
@@ -637,14 +456,13 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         return;
     }
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ModeTmux::install();
-    tmux.serve(Tmux::Live);
+    let tmux = ScriptedTmux::install();
     stub_provider_clis();
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let api = Recorder::start().await;
     let workdir = tempfile::tempdir().unwrap();
-    let base = 1_479_671_302_387_072_000;
+    let base = 1_479_671_303_256_000_000;
     let (unready, ready) = (base, base + 1);
     let runtime_root = crate::config::runtime_root().expect("a runtime root");
     let (store, era) = o_store_for_test(&runtime_root, &[ready]);
@@ -654,20 +472,20 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         crate::services::tui_o::cutover::test_override::force_channels(&[(ready, ClaudeTui)]);
     let _writer = force_writer_accepts(Some(true));
     let cases = [
-        (unready, Some("o_writer_not_ready")),
-        (ready, Some("executor_not_wired")),
-        (base + 2, None),
+        (unready, "o_writer_not_ready"),
+        (ready, "executor_not_wired"),
+        (base + 2, "host_unconfigured"),
     ];
     for (channel, refusal) in cases {
         let channel = ChannelId::new(channel);
-        let name = mismatched_live_pane(&shared, &pool, channel, workdir.path()).await;
-        let _hosts = refusal.map(|_| {
+        let name = stored_session(&shared, &pool, channel, workdir.path()).await;
+        let _hosts = (refusal != "host_unconfigured").then(|| {
             crate::config::session_hosts::force_for_test(
                 Some("mac-mini"),
                 &[(channel.get(), "mac-mini")],
             )
         });
-        tmux.take_writes();
+        tmux.take_calls();
         api.take();
 
         let intake = crate::services::discord::execute_intake_turn_core;
@@ -677,15 +495,7 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
             .await
             .expect("intake");
 
-        let effects = recreated(&tmux, &name);
-        let Some(refusal) = refusal else {
-            assert_eq!(effects, [true; 3], "main recreates an unconfigured pane");
-            continue;
-        };
-        assert_eq!(
-            effects, [false; 3],
-            "{refusal}: nothing of the pane is touched"
-        );
+        assert_untouched(&tmux, &name);
         let core = shared.core.lock().await;
         let session = &core.sessions[&channel];
         assert_eq!(session.session_id.as_deref(), Some("sid"), "{refusal}");
@@ -694,20 +504,15 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         assert!(session.cleared, "{refusal}: the clear flag returns");
         drop(core);
         assert!(!shared.mailbox(channel).has_active_turn().await.unwrap());
-        let calls = api.take();
-        let notice = format!("herdr turn refused: {refusal}");
-        let reported = calls.iter().any(|c| c.contains(&notice));
-        assert!(reported, "the typed refusal is reported: {calls:?}");
+        assert_refusal_notice(&api.take(), channel.get());
     }
     db.drop().await;
 }
 
-// A dispatch asking to reset a Herdr-configured channel is refused, with admission stopped,
-// before the reset kills its process or tmux session or drops its provider session.
 #[tokio::test]
-async fn a_configured_channel_refuses_a_dispatch_reset_before_any_change_pg() {
+async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
     use crate::services::discord::host_teardown_gate::test_support::Stored;
-    let test = "services::discord::admin_host_guard::tests::a_configured_channel_refuses_a_dispatch_reset_before_any_change_pg";
+    let test = "services::discord::admin_host_guard::tests::a_configured_channel_refuses_a_turn_before_any_change_pg";
     if !api_child(test) {
         return;
     }
@@ -717,8 +522,8 @@ async fn a_configured_channel_refuses_a_dispatch_reset_before_any_change_pg() {
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let (thread, parent) = (
-        ChannelId::new(1_479_671_302_387_073_001),
-        ChannelId::new(1_479_671_302_387_073_000),
+        ChannelId::new(1_479_671_303_340_000_001),
+        ChannelId::new(1_479_671_303_340_000_000),
     );
     let api = Recorder::start_with(dispatch_api(thread, parent)).await;
     crate::services::discord::internal_api::init(api.port, None);
@@ -762,17 +567,11 @@ async fn a_configured_channel_refuses_a_dispatch_reset_before_any_change_pg() {
         "the provider session is kept"
     );
     assert!(!shared.mailbox(thread).has_active_turn().await.unwrap());
-    let calls = api.take();
-    let reported = calls
-        .iter()
-        .any(|c| c.contains("herdr turn refused: admission_stopped(env)"));
-    assert!(reported, "the typed refusal is reported: {calls:?}");
+    assert_refusal_notice(&api.take(), thread.get());
     crate::services::session_backend::remove_process_session(&name);
     db.drop().await;
 }
 
-// A headless turn on a Herdr-configured channel fails as an invalid target before it claims the
-// mailbox or recreates the live pane; unconfigured, main starts it and recreates the pane.
 #[tokio::test]
 async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     use crate::services::discord::router::{
@@ -784,8 +583,7 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         return;
     }
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ModeTmux::install();
-    tmux.serve(Tmux::Live);
+    let tmux = ScriptedTmux::install();
     stub_provider_clis();
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
@@ -794,47 +592,69 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     let workdir = tempfile::tempdir().unwrap();
     for configured in [true, false] {
-        let channel = ChannelId::new(1_479_671_302_387_074_000 + u64::from(configured));
-        let name = mismatched_live_pane(&shared, &pool, channel, workdir.path()).await;
+        let channel = ChannelId::new(1_479_671_303_423_000_000 + u64::from(configured));
+        let name = stored_session(&shared, &pool, channel, workdir.path()).await;
         let _hosts = configured.then(|| {
             crate::config::session_hosts::force_for_test(
                 Some("mac-mini"),
                 &[(channel.get(), "mac-mini")],
             )
         });
-        tmux.take_writes();
+        tmux.take_calls();
 
-        let started = start_reserved_headless_turn_with_owner(
-            &ctx,
-            channel,
-            "status",
-            "p9b1-entry",
-            poise::serenity_prelude::UserId::new(1),
-            &shared,
-            "test-token",
-            None,
-            None,
-            None,
-            None,
-            Some(false),
-            reserve_headless_turn(),
-        )
-        .await;
+        let start = |reservation| {
+            start_reserved_headless_turn_with_owner(
+                &ctx,
+                channel,
+                "status",
+                "p9b1-entry",
+                poise::serenity_prelude::UserId::new(1),
+                &shared,
+                "test-token",
+                None,
+                None,
+                None,
+                Some(false),
+                reservation,
+            )
+        };
+        let started = start(reserve_headless_turn()).await;
 
-        let effects = recreated(&tmux, &name);
-        if !configured {
-            assert!(started.is_ok(), "{started:?}");
-            assert_eq!(effects, [true; 3], "main recreates an unconfigured pane");
-            continue;
-        }
-        assert_eq!(effects, [false; 3], "nothing of the pane is touched");
+        assert_untouched(&tmux, &name);
         assert!(!shared.mailbox(channel).has_active_turn().await.unwrap());
         assert!(
             session_id(&shared, channel).await,
             "the provider session is kept"
         );
-        let refused = "herdr turn refused: o_writer_not_ready".to_string();
-        assert_eq!(started, Err(HeadlessTurnStartError::InvalidTarget(refused)));
+        let code = if configured {
+            "o_writer_not_ready"
+        } else {
+            "host_unconfigured"
+        };
+        let refused = HeadlessTurnStartError::InvalidTarget(format!("herdr turn refused: {code}"));
+        assert_eq!(started, Err(refused.clone()));
+        let reservation = reserve_headless_turn().http_start();
+        let http = crate::services::discord::OWNER_ADOPTS_FOR_TEST
+            .scope(false, start(reservation))
+            .await;
+        assert_untouched(&tmux, &name);
+        if !configured {
+            assert_eq!(http, Err(refused));
+            let snapshot = shared.mailbox(channel).snapshot().await;
+            assert!(snapshot.intervention_queue.is_empty());
+            continue;
+        }
+        let queued = http.unwrap();
+        assert_eq!(queued.status.as_str(), "queued");
+        assert_eq!(queued.turn_id, reservation.turn_id(channel));
+        let snapshot = shared.mailbox(channel).snapshot().await;
+        assert!(snapshot.cancel_token.is_none());
+        assert_eq!(snapshot.intervention_queue.len(), 1);
+        assert_eq!(
+            snapshot.intervention_queue[0].message_id,
+            reservation.user_msg_id()
+        );
+        assert_eq!(snapshot.intervention_queue[0].text, "status");
     }
     db.drop().await;
 }
@@ -850,7 +670,7 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
     let agent = "INSERT INTO agents (id, name, provider, discord_channel_id) \
                  VALUES ('agent-h', 'Test', 'claude', 'unused')";
     sqlx::query(agent).execute(&pool).await.unwrap();
-    let channel = 1_479_671_302_387_075_000_u64;
+    let channel = 1_479_671_303_507_000_000_u64;
     let identity = AttachmentMessageIdentity {
         provider: "claude".into(),
         channel_id: channel.to_string(),
@@ -868,7 +688,7 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
         entries: vec![entry],
     };
     let bundle = validate_attachment_bundle_v1(bundle, &identity).unwrap();
-    let refs = vec![store::put(&pool, &bundle).await.unwrap()];
+    let refs = vec![store::put_checked(&pool, &bundle).await.unwrap()];
     let refs = serde_json::to_value(refs).unwrap();
     let payload = crate::db::intake_outbox::InsertPendingPayload {
         target_instance_id: "worker-1".into(),
@@ -947,20 +767,18 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
     assert_eq!(row.0, "failed_post_accept", "not done: {row:?}");
     assert_eq!(row.2, refs, "the row keeps its attachments");
     let error = row.1.unwrap_or_default();
-    assert!(error.contains("herdr turn refused"), "{error}");
+    assert!(error.contains("요청을 시작하지 못했어요"), "{error}");
+    assert!(!error.contains("herdr turn refused"), "{error}");
     let core = owner.core.lock().await;
     assert!(
         !core.sessions.contains_key(&ChannelId::new(channel)),
         "no session started"
     );
     drop(core);
-    let calls = api.take();
-    let reported = calls.iter().any(|c| c.contains("herdr turn refused"));
-    assert!(reported, "the typed refusal is reported: {calls:?}");
+    assert_refusal_notice(&api.take(), channel);
     db.drop().await;
 }
 
-/// The runtime API and Discord as a dispatch on `parent` whose card reuses an archived `thread`.
 fn reuse_api(parent: ChannelId, thread: ChannelId) -> Answer {
     Arc::new(move |method: &Method, path: &str| {
         let channel = |id: ChannelId, kind: u8, parent: Option<String>| {
@@ -972,10 +790,6 @@ fn reuse_api(parent: ChannelId, thread: ChannelId) -> Answer {
             })
         };
         match (method.as_str(), path) {
-            ("GET", "/api/internal/card-thread") => Some(serde_json::json!({
-                "dispatch_type": "implementation",
-                "active_thread_id": thread.to_string(),
-            })),
             ("GET", path) if path == format!("/api/v10/channels/{thread}") => {
                 Some(channel(thread, 11, Some(parent.to_string())))
             }
@@ -987,11 +801,10 @@ fn reuse_api(parent: ChannelId, thread: ChannelId) -> Answer {
     })
 }
 
-// A dispatch on an unconfigured channel reusing a Herdr-configured thread is refused before the
-// thread is unarchived, bootstrapped or mapped, with or without its session; input goes back.
 #[tokio::test]
-async fn a_dispatch_reusing_a_configured_thread_is_refused_before_its_bootstrap_pg() {
-    let test = "services::discord::admin_host_guard::tests::a_dispatch_reusing_a_configured_thread_is_refused_before_its_bootstrap_pg";
+async fn a_configured_thread_refuses_bootstrap_pg() {
+    let test =
+        "services::discord::admin_host_guard::tests::a_configured_thread_refuses_bootstrap_pg";
     if !api_child(test) {
         return;
     }
@@ -1002,16 +815,9 @@ async fn a_dispatch_reusing_a_configured_thread_is_refused_before_its_bootstrap_
     let shared = shared_on(&pool).await;
     let workdir = tempfile::tempdir().unwrap();
     for thread_has_session in [false, true] {
-        let base = 1_479_671_302_387_076_000 + 10 * u64::from(thread_has_session);
+        let base = 1_479_671_303_590_000_000 + 10 * u64::from(thread_has_session);
         let (parent, thread) = (ChannelId::new(base), ChannelId::new(base + 1));
         let api = Recorder::start_with(reuse_api(parent, thread)).await;
-        crate::services::discord::internal_api::init(api.port, None);
-        map_channel(&shared, parent, "p9b1-reuse-parent").await;
-        let mut core = shared.core.lock().await;
-        let session = core.sessions.get_mut(&parent).unwrap();
-        session.current_path = Some(workdir.path().display().to_string());
-        (session.pending_uploads, session.cleared) = (vec!["taken-upload".into()], true);
-        drop(core);
         if thread_has_session {
             map_channel(&shared, thread, "p9b1-reuse-thread").await;
         }
@@ -1020,40 +826,13 @@ async fn a_dispatch_reusing_a_configured_thread_is_refused_before_its_bootstrap_
             Some("mac-mini"),
             &[(thread.get(), "mac-mini")],
         );
-        api.take();
-
-        let intake = crate::services::discord::execute_intake_turn_core;
-        let request = intake_request(parent, "DISPATCH:p9b1-reuse-1 implement it");
-        let preloaded = vec!["preloaded-upload".into()];
-        intake(&api.http, &shared, "test-token", request, preloaded)
-            .await
-            .expect("intake");
-
-        let calls = api.take();
         let label = format!("thread session {thread_has_session}");
-        let unarchived = calls.iter().any(|c| c.starts_with("PATCH"));
-        assert!(!unarchived, "{label}: no unarchive: {calls:?}");
         let sessions = || async {
             let core = shared.core.lock().await;
             let session = core.sessions.get(&thread);
             session.map(|s| (s.current_path.clone(), s.worktree.is_some()))
         };
         let before = before.map(|s| (s.current_path, s.worktree.is_some()));
-        assert_eq!(sessions().await, before, "{label}: no bootstrap");
-        let mapped = shared.dispatch.thread_parents.get(&parent).map(|t| *t);
-        assert_eq!(mapped, None, "{label}: no mapping");
-        assert!(!shared.mailbox(thread).has_active_turn().await.unwrap());
-        let core = shared.core.lock().await;
-        let returned = &core.sessions[&parent].pending_uploads;
-        assert_eq!(returned, &["taken-upload", "preloaded-upload"], "{label}");
-        drop(core);
-        let reported = calls.iter().any(|c| c.contains("herdr turn refused"));
-        assert!(
-            reported,
-            "{label}: the typed refusal is reported: {calls:?}"
-        );
-
-        // Any other route into the thread's bootstrap creates no session for it either.
         let path = workdir.path().display().to_string();
         let bootstrap = crate::services::discord::bootstrap_thread_session;
         let fresh = bootstrap(&shared, thread, &path, &api.http, None).await;
@@ -1083,8 +862,8 @@ async fn an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tm
     let api = Recorder::start().await;
     crate::services::discord::internal_api::init(api.port, None);
     let (provider, http) = (ProviderKind::Antigravity, Arc::new(Http::new("")));
-    assert!(!provider.uses_managed_tmux_backend());
-    let channel = ChannelId::new(1_479_671_302_387_077_000);
+    assert!(!provider.supports_tui_hosting());
+    let channel = ChannelId::new(1_479_671_303_674_000_000);
     let _hosts = crate::config::session_hosts::force_for_test(
         Some("mac-mini"),
         &[(channel.get(), "mac-mini")],

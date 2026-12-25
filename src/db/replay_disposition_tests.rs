@@ -130,6 +130,72 @@ pub fn payload(channel: &str, message: &str) -> InsertPendingPayload {
 }
 
 #[tokio::test]
+async fn unlinked_session_updates_skip_replay_tables_and_keep_held_fences_pg() {
+    use crate::db::test_postgres_db::relation_scans;
+    let fixture = TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate_with_max_connections(1).await;
+    sqlx::query(
+        "INSERT INTO sessions(session_key,status)
+         SELECT 'unlinked-' || i, 'idle' FROM generate_series(1,16) AS i",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE task_dispatches, intake_outbox, sessions")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let tables = ["task_dispatches", "intake_outbox"];
+    let before = relation_scans(&pool, tables).await;
+    let changed =
+        sqlx::query("UPDATE sessions SET last_heartbeat=NOW() WHERE session_key LIKE 'unlinked-%'")
+            .execute(&pool)
+            .await
+            .unwrap();
+    assert_eq!(changed.rows_affected(), 16);
+    assert_eq!(relation_scans(&pool, tables).await, before);
+
+    let absent: (bool, bool) =
+        sqlx::query_as("SELECT replay_dispatch_blocked(NULL), replay_session_held(NULL,NULL)")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(absent, (false, false));
+
+    let held = receipt_on(&pool, "held", "claude", &["src"], "withheld")
+        .await
+        .unwrap();
+    dispatch(&pool, "held-dispatch-id", held, None).await;
+    sqlx::query(
+        "INSERT INTO sessions(session_key,status,active_dispatch_id,current_replay_receipt_id)
+         VALUES ('held-dispatch','turn_active','held-dispatch-id',NULL),
+                ('held-receipt','turn_active',NULL,$1)",
+    )
+    .bind(held)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for key in ["held-dispatch", "held-receipt"] {
+        assert_fenced(
+            sqlx::query("UPDATE sessions SET status='idle' WHERE session_key=$1")
+                .bind(key)
+                .execute(&pool)
+                .await,
+            key,
+        );
+        assert_fenced(
+            sqlx::query("DELETE FROM sessions WHERE session_key=$1")
+                .bind(key)
+                .execute(&pool)
+                .await,
+            key,
+        );
+    }
+    finish(fixture, pool).await;
+}
+
+#[tokio::test]
 async fn absorbed_sources_and_all_blocked_states_are_provider_and_channel_scoped_pg() {
     let (fixture, pool) = setup().await;
     for state in [
@@ -144,25 +210,6 @@ async fn absorbed_sources_and_all_blocked_states_are_provider_and_channel_scoped
         assert_eq!(
             receipt_disposition(&pool, id).await.unwrap().as_deref(),
             Some(state)
-        );
-        let sources = ["earlier", "last", "new"].map(String::from);
-        assert_eq!(
-            unblocked_sources(&pool, "claude", &channel, &sources)
-                .await
-                .unwrap(),
-            ["new"]
-        );
-        assert_eq!(
-            unblocked_sources(&pool, "codex", &channel, &sources)
-                .await
-                .unwrap(),
-            sources
-        );
-        assert_eq!(
-            unblocked_sources(&pool, "claude", "other-channel", &sources)
-                .await
-                .unwrap(),
-            sources
         );
         assert_fenced(
             legacy_on(&pool, &channel, "claude", "earlier", "pending").await,

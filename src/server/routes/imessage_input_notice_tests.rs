@@ -3,7 +3,9 @@ use super::agents_turn_deliver::{
 };
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::OWNER_ADOPTS_FOR_TEST as ADOPTS;
-use crate::services::discord::health::{HealthRegistry, InjectPane, register_inject_runtime};
+use crate::services::discord::health::{
+    HealthRegistry, HerdrReadyChannel, claim_kinded, register_inject_runtime,
+};
 use crate::services::provider::ProviderKind;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use axum::{
@@ -40,14 +42,27 @@ struct Fixture {
     backend: Arc<AtomicUsize>,
     enqueue: Arc<AtomicUsize>,
     discord_posts: Arc<AtomicUsize>,
+    dm_creations: Arc<AtomicUsize>,
     fail_posts: Arc<AtomicBool>,
     failed_post_started: Arc<Notify>,
     release_failed_post: Arc<Semaphore>,
+    _herdr: Option<HerdrReadyChannel>,
 }
 
 impl Fixture {
     async fn new(channel: u64, legacy: bool) -> Self {
-        Self::with_server_token(channel, legacy, None).await
+        let herdr = (!legacy).then(|| HerdrReadyChannel::claude(channel));
+        let mut fixture = Self::with_server_token(channel, legacy, None).await;
+        if herdr.is_some() {
+            crate::services::discord::host_defer_gate::tests::map_channel(
+                &fixture.shared,
+                poise::serenity_prelude::ChannelId::new(channel),
+                &format!("inject-{channel}"),
+            )
+            .await;
+        }
+        fixture._herdr = herdr;
+        fixture
     }
 
     async fn announce(channel: u64, token: &str) -> (crate::config::TestRuntimeRootGuard, Self) {
@@ -67,6 +82,14 @@ impl Fixture {
     }
 
     async fn post_announce(&self, token: &str, message: &str) -> axum::response::Response {
+        self.post_announce_json(
+            token,
+            json!({"from_agent_id":"imessage-sender", "message":message}),
+        )
+        .await
+    }
+
+    async fn post_announce_json(&self, token: &str, body: Value) -> axum::response::Response {
         let request = Request::builder()
             .method("POST")
             .uri("/agents/imessage-notice-agent/message")
@@ -75,9 +98,7 @@ impl Fixture {
             .extension(axum::extract::ConnectInfo(
                 "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
             ))
-            .body(Body::from(
-                json!({"from_agent_id":"imessage-sender", "message":message}).to_string(),
-            ))
+            .body(Body::from(body.to_string()))
             .unwrap();
         await_within(self.app.clone().oneshot(request), WAIT_CAP)
             .await
@@ -87,8 +108,8 @@ impl Fixture {
     async fn with_server_token(channel: u64, legacy: bool, token: Option<&str>) -> Self {
         let mut config = crate::config::Config::default();
         config.server.auth_token = token.map(str::to_owned);
-        config.providers.entry("claude".into()).or_default().runtime =
-            Some(if legacy { "pipe" } else { "tui" }.into());
+        let claude = config.providers.entry("claude".into()).or_default();
+        claude.tui_hosting = Some(!legacy);
         crate::services::provider_hosting::install_provider_hosting_config(&config);
         let execution =
             crate::services::discord::owner_execution_for_test(&ProviderKind::Claude, channel);
@@ -122,10 +143,12 @@ impl Fixture {
         let registry = Arc::new(HealthRegistry::new());
         let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
         let discord_posts = Arc::new(AtomicUsize::new(0));
+        let dm_creations = Arc::new(AtomicUsize::new(0));
         let fail_posts = Arc::new(AtomicBool::new(false));
         let failed_post_started = Arc::new(Notify::new());
         let release_failed_post = Arc::new(Semaphore::new(0));
         let posts = discord_posts.clone();
+        let dm = dm_creations.clone();
         let fail = fail_posts.clone();
         let started = failed_post_started.clone();
         let release = release_failed_post.clone();
@@ -134,6 +157,7 @@ impl Fixture {
                 ws.on_upgrade(|mut socket| async move { while socket.recv().await.is_some() {} })
             })).fallback(axum::routing::any(move |method: axum::http::Method, uri: axum::http::Uri| {
                 let posts = posts.clone();
+                let dm = dm.clone();
                 let fail = fail.clone();
                 let started = started.clone();
                 let release = release.clone();
@@ -144,6 +168,7 @@ impl Fixture {
                     return axum::Json(json!({"user":user(id),"nick":"notice-user","roles":[],"deaf":false,"mute":false,"flags":0})).into_response();
                 }
                 if method == axum::http::Method::POST && uri.path().ends_with("/users/@me/channels") {
+                    dm.fetch_add(1, Ordering::SeqCst);
                     return axum::Json(json!({"id":(channel+1000).to_string(),"type":1,"recipients":[user("200")]})).into_response();
                 }
                 if method == axum::http::Method::POST && uri.path().ends_with("/messages") {
@@ -173,7 +198,7 @@ impl Fixture {
             tokio::spawn(async move { axum::serve(listener, api).await.unwrap() }).abort_handle();
         registry
             .set_utility_bot_http_for_tests(
-                crate::domain::bot_role::UtilityBotRole::Announce,
+                crate::domain::bot_role::UtilityBotRole::Command,
                 http.clone(),
             )
             .await;
@@ -184,11 +209,9 @@ impl Fixture {
         )
         .await;
         crate::services::discord::ready_gateway_for_test(&shared, context);
-        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = super::AppState {
             pg_pool: Some(pool.clone()),
-            engine,
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
             broadcast_tx,
@@ -211,9 +234,11 @@ impl Fixture {
             backend: Arc::new(AtomicUsize::new(0)),
             enqueue: Arc::new(AtomicUsize::new(0)),
             discord_posts,
+            dm_creations,
             fail_posts,
             failed_post_started,
             release_failed_post,
+            _herdr: None,
         }
     }
 
@@ -228,6 +253,21 @@ impl Fixture {
         obligations: bool,
         inherited: bool,
     ) -> (StatusCode, Value) {
+        let response = self
+            .request_with_probe(suffix, body, obligations, inherited)
+            .await;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn request_with_probe(
+        &self,
+        suffix: &str,
+        body: &Value,
+        obligations: bool,
+        inherited: bool,
+    ) -> axum::response::Response {
         let request = Request::builder()
             .method("POST")
             .uri(format!("/agents/imessage-notice-agent/{suffix}"))
@@ -239,7 +279,7 @@ impl Fixture {
             calls: self.backend.clone(),
             ..Default::default()
         };
-        let response = ADOPTS
+        ADOPTS
             .scope(
                 true,
                 ADMISSION_ENABLED_FOR_TEST.scope(
@@ -256,10 +296,7 @@ impl Fixture {
                 ),
             )
             .await
-            .unwrap();
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap())
+            .unwrap()
     }
 
     async fn notices(&self) -> Vec<(String, String, String, Option<String>, Option<String>, bool)> {
@@ -303,7 +340,7 @@ fn input(text: &str, origin: Option<&str>) -> Value {
 async fn announce_audit_records_verified_actor_once_pg() {
     use crate::api_caller_observability::AuthStrength;
     use crate::domain::outbound::key::ManualOutboundDeliveryId;
-    use crate::services::discord::announce_audit::AnnounceActor;
+    use crate::services::discord::command_audit::CommandActor;
     use crate::services::discord::outbound::send_gate::{
         ManualOutboundOptions, send_message_with_backends_and_delivery_options,
     };
@@ -424,19 +461,52 @@ async fn announce_audit_records_verified_actor_once_pg() {
             None,
             Some(delivery_id),
             ManualOutboundOptions {
-                announce_audit_actor: Some(actor),
+                command_audit_actor: Some(actor),
                 ..Default::default()
             },
         )
     };
-    let (status, posted) = send(AnnounceActor::direct_cli()).await;
+    let (status, posted) = send(CommandActor::from(AuthStrength::Loopback)).await;
     assert_eq!(status, "200 OK", "{posted}");
     let posted: Value = serde_json::from_str(&posted).unwrap();
-    let (status, duplicate) = send(AnnounceActor::from(AuthStrength::ServerAdmin)).await;
+    let (status, duplicate) = send(CommandActor::from(AuthStrength::ServerAdmin)).await;
     assert_eq!(status, "200 OK", "{duplicate}");
     let duplicate: Value = serde_json::from_str(&duplicate).unwrap();
     assert_eq!(duplicate["delivery"], "duplicate");
     assert_eq!(duplicate["message_id"], posted["message_id"]);
+    let body = json!({
+        "from_agent_id":"imessage-sender", "message":MESSAGE, "prefix":false,
+        "correlation_id":delivery_id.correlation_id, "semantic_event_id":delivery_id.semantic_event_id,
+    });
+    let response = f.post_announce_json(TOKEN, body.clone()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let receipt: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap();
+    assert_eq!(receipt["message_id"], posted["message_id"]);
+    let mut changed = body.clone();
+    changed["message"] = json!("changed plan");
+    let response = f.post_announce_json(TOKEN, changed).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let conflict: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap();
+    assert_eq!(
+        conflict["error"],
+        "delivery ID already bound to another plan"
+    );
+    for field in ["correlation_id", "semantic_event_id"] {
+        let mut partial = body.clone();
+        partial.as_object_mut().unwrap().remove(field);
+        assert_eq!(
+            f.post_announce_json(TOKEN, partial).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        let mut blank = body.clone();
+        blank[field] = json!(" \t");
+        assert_eq!(
+            f.post_announce_json(TOKEN, blank).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
     assert_eq!(f.discord_posts.load(Ordering::SeqCst), 3);
 
     let rows: Vec<(String, Value)> =
@@ -445,8 +515,7 @@ async fn announce_audit_records_verified_actor_once_pg() {
             .await
             .unwrap();
     assert_eq!(rows.len(), 3, "the duplicate did not add an audit row");
-    let uid = unsafe { libc::geteuid() };
-    assert_eq!(rows[2].0, format!("cli:uid:{uid}"));
+    assert_eq!(rows[2].0, "api:loopback");
     assert_eq!(
         rows[2].1,
         json!({"channel_id": CHANNEL.to_string(), "message_id": posted["message_id"], "outcome": "discord_posted"})
@@ -468,7 +537,7 @@ async fn announce_audit_unwritable_spool_prevents_discord_post_pg() {
         .await
         .unwrap();
     let body: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(body["error"], "could not persist announce audit intent");
+    assert_eq!(body["error"], "could not persist command audit intent");
     assert_eq!(f.discord_posts.load(Ordering::SeqCst), 0);
     f.close().await;
 }
@@ -476,7 +545,7 @@ async fn announce_audit_unwritable_spool_prevents_discord_post_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn announce_audit_pre_post_intent_recovers_on_crash_and_clears_on_failure_pg() {
     use crate::api_caller_observability::AuthStrength;
-    use crate::services::discord::announce_audit::{self, AnnounceActor};
+    use crate::services::discord::command_audit::{self, CommandActor};
 
     const CHANNEL: u64 = 7_811_347;
     const TOKEN: &str = "announce-intent-fixture-bearer";
@@ -538,9 +607,9 @@ async fn announce_audit_pre_post_intent_recovers_on_crash_and_clears_on_failure_
     assert_eq!(audit_count().await.unwrap(), 0);
 
     let intent = await_within(
-        announce_audit::begin_post(
+        command_audit::begin_post(
             &f.pool,
-            AnnounceActor::from(AuthStrength::ServerAdmin),
+            CommandActor::from(AuthStrength::ServerAdmin),
             CHANNEL,
         ),
         WAIT_CAP,
@@ -577,17 +646,24 @@ async fn announce_audit_pre_post_intent_recovers_on_crash_and_clears_on_failure_
 
 #[tokio::test(flavor = "current_thread")]
 async fn imessage_start_echoes_one_input_notice_line_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for (channel, busy) in [(7_811_301, false), (7_811_302, true)] {
+    for (channel, busy, explicit_null) in [
+        (7_811_301, false, false),
+        (7_811_302, true, false),
+        (7_811_303, false, true),
+    ] {
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let f = Fixture::new(channel, false).await;
-        let pane = busy.then(|| InjectPane::new(channel, "external"));
-        let (status, body) = f
-            .call(
-                "turn/start",
-                &json!({"prompt":ENVELOPE,"source":"imessage"}),
-                false,
-            )
-            .await;
+        let active = if busy {
+            use crate::services::turn_orchestrator::ActiveTurnKind;
+            Some(claim_kinded(&f.shared, channel, ActiveTurnKind::UserOrAgent).await)
+        } else {
+            None
+        };
+        let mut request = json!({"prompt":ENVELOPE,"source":"imessage"});
+        if explicit_null {
+            request["dm_user_id"] = Value::Null;
+        }
+        let (status, body) = f.call("turn/start", &request, false).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["status"], "accepted", "{body}");
         assert!(
@@ -597,30 +673,106 @@ async fn imessage_start_echoes_one_input_notice_line_pg() {
             .await
             .unwrap()
         );
+        assert_eq!(f.enqueue.load(Ordering::SeqCst), 1);
+        assert_eq!(f.dm_creations.load(Ordering::SeqCst), 0);
         f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
             .await;
-        drop(pane);
+        drop(active);
         f.close().await;
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn imessage_start_conflict_echoes_nothing_pg() {
+async fn imessage_start_rejects_nonnull_dm_user_id_without_effects_pg() {
+    use crate::services::discord::{
+        health::queue_texts, input_mailbox_for_test, input_owner_installed_for_test,
+        input_queue_path_for_test,
+    };
+
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let f = Fixture::new(7_811_305, false).await;
+    let mailbox = input_mailbox_for_test(&f.shared, f.channel);
+    assert_eq!(input_owner_installed_for_test(&mailbox).await, Ok(false));
+    let reject = async |request: Value, error: &str| {
+        let response = f
+            .request_with_probe("turn/start", &request, false, false)
+            .await;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let raw = String::from_utf8_lossy(&bytes);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{request}: {raw}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).ok(),
+            Some(json!({"ok":false,"error":error})),
+            "{request}: {raw}"
+        );
+    };
+    let target = f.channel.to_string();
+    for recipient in [
+        json!("100000000000000001"),
+        json!(""),
+        json!("  "),
+        json!(200),
+        json!(false),
+        json!([]),
+        json!({}),
+    ] {
+        for (provider, channel) in [
+            (None, None),
+            (Some("claude"), None),
+            (None, Some(target.as_str())),
+            (Some("claude"), Some(target.as_str())),
+            (Some("codex"), Some("unbound-channel")),
+        ] {
+            let mut request = json!({"prompt":ENVELOPE,"source":"imessage","dm_user_id":recipient});
+            if let Some(provider) = provider {
+                request["provider"] = json!(provider);
+            }
+            if let Some(channel) = channel {
+                request["channel_id"] = json!(channel);
+            }
+            reject(request, "unsupported dm_user_id").await;
+        }
+    }
+    reject(
+        json!({"prompt":"  ","source":"imessage","dm_user_id":"100000000000000001"}),
+        "prompt is required",
+    )
+    .await;
+
+    assert_eq!(input_owner_installed_for_test(&mailbox).await, Ok(false));
+    let channels = [f.channel, f.channel + 1000];
+    for channel in channels {
+        assert!(queue_texts(&f.shared, channel).await.is_empty());
+        assert!(
+            !input_queue_path_for_test(&f.shared, channel)
+                .try_exists()
+                .unwrap()
+        );
+    }
+    assert_eq!(f.dm_creations.load(Ordering::SeqCst), 0);
+    assert_eq!(f.discord_posts.load(Ordering::SeqCst), 0);
+    assert_eq!(f.enqueue.load(Ordering::SeqCst), 0);
+    assert!(f.notices().await.is_empty());
+    f.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn imessage_start_refused_without_a_host_echoes_nothing_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_304, true).await;
-    let pane = InjectPane::new(f.channel, "external");
-    let (status, body) = f
-        .call(
-            "turn/start",
-            &json!({"prompt":ENVELOPE,"source":"imessage"}),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(f.enqueue.load(Ordering::SeqCst), 0);
-    assert!(pane.keys().is_empty());
+    let request = json!({"prompt":ENVELOPE,"source":"imessage","origin_id":"busy-notice"});
+    let (status, body) = f.call("turn/start", &request, false).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["status"], "invalid_target", "{body}");
     assert!(f.notices().await.is_empty());
-    drop(pane);
+    assert!(
+        crate::services::discord::health::queue_texts(&f.shared, f.channel)
+            .await
+            .is_empty()
+    );
+    assert_eq!(f.dm_creations.load(Ordering::SeqCst), 0);
+    assert_eq!(f.discord_posts.load(Ordering::SeqCst), 0);
     f.close().await;
 }
 
@@ -628,22 +780,24 @@ async fn imessage_start_conflict_echoes_nothing_pg() {
 async fn imessage_deliver_unconfirmed_still_echoes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_308, true).await;
-    let pane = InjectPane::new(f.channel, "external");
-    pane.set("fail_paste", "");
-    let (status, body) = f
-        .call(
-            "turn/deliver",
-            &input(ENVELOPE, Some("unconfirmed-notice")),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["delivery"], "unconfirmed", "{body}");
-    assert_eq!(f.backend.load(Ordering::SeqCst), 1);
-    assert_eq!(f.enqueue.load(Ordering::SeqCst), 1);
+    let line = super::imessage_input_notice::notice_line(Some("imessage"), ENVELOPE);
+    let unconfirmed = Ok(
+        crate::services::discord::health::HumanInputDelivery::Unconfirmed {
+            turn_id: None,
+            detail: "not_observed".into(),
+        },
+    );
+    let result = super::imessage_input_notice::delivered(
+        &f.pool,
+        f.channel,
+        "unconfirmed-notice",
+        line.as_deref(),
+        unconfirmed.clone(),
+    )
+    .await;
+    assert_eq!(result, unconfirmed);
     f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
         .await;
-    drop(pane);
     f.close().await;
 }
 
@@ -740,7 +894,6 @@ async fn imessage_echo_enqueue_failure_preserves_result_pg() {
 async fn imessage_owner_origin_conflict_echoes_nothing_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_326, false).await;
-    let pane = InjectPane::new(f.channel, "external");
     let request = input(ENVELOPE, Some("owner-ticket-conflict"));
     assert_eq!(
         f.call("turn/deliver", &request, false).await.0,
@@ -764,8 +917,6 @@ async fn imessage_owner_origin_conflict_echoes_nothing_pg() {
         .unwrap();
     assert_eq!(replies, 0);
     assert_eq!(f.enqueue.load(Ordering::SeqCst), 1);
-    assert!(pane.keys().is_empty());
-    drop(pane);
     f.close().await;
 }
 
@@ -782,8 +933,8 @@ pub(super) async fn before_legacy_prepare() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn imessage_deliver_concurrent_origin_has_one_backend_and_enqueue_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     for (obligations, channel) in [(true, 7_811_319), (false, 7_811_320)] {
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let f = Fixture::new(channel, false).await;
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());

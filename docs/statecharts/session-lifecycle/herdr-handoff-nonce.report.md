@@ -1,5 +1,8 @@
 # Herdr handoff nonce judgment after a tmux switch
 
+<!-- doc-path-refs: removed src/services/tui_prompt_dedupe/pending.rs -->
+<!-- doc-path-refs: removed herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end_live.rs -->
+
 Baseline: `94194fc65b`. Companion to [HerdrHandoffLaunch](herdr-handoff-launch.report.md):
 that model abstracts the launch outcome as `AlwaysFails`; this one models what decides it.
 
@@ -15,7 +18,7 @@ ran while the tmux lived.
 Rule after the change: a mismatch is refused unless the marker names a tmux execution
 (`.host_kind` = tmux) whose session is proven ended. Herdr writes `.host_kind` = herdr
 before its nonce (`herdr_launch.rs:495-499`) and a tmux turn is refused while `.host_kind`
-names another host (`host_gate.rs:20-36`), so a failed Herdr create never reads as tmux.
+names another host ([pre-T3 Claude host gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/host_gate.rs#L20-L36)), so a failed Herdr create never reads as tmux.
 
 ## Entrypoint census
 
@@ -23,20 +26,20 @@ names another host (`host_gate.rs:20-36`), so a failed Herdr create never reads 
 
 | Path | Code | Model value / action |
 |---|---|---|
-| Claude TUI tmux spawn: host marker, then nonce + context | `claude/tui_session_launch.rs:86,150`; `claude.rs:1833` | Init `marker = t1`, `hostKind = tmux` |
-| Plain tmux provider spawns (nonce only) | `claude.rs:2734`; `codex.rs:1642`; `qwen.rs:62` (removed) | same tmux marker; admitted only while `.host_kind` is absent/tmux |
+| Claude TUI tmux spawn: host marker, then nonce + context | `claude/tui_session_launch.rs:86,150`; `claude.rs` | Init `marker = t1`, `hostKind = tmux` |
+| Plain tmux provider spawns (nonce only) | `src/services/claude.rs` / [T3 이전 first input](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/tui_session_launch/first_input.rs)의 `stamp_spawn_markers` 호출; `qwen.rs:62` (removed) | same tmux marker; admitted only while `.host_kind` is absent/tmux |
 | Stat registration of the same source | `tui_prompt_dedupe/runtime_binding.rs:240-251` → `binding_events.rs:874-882` | `ResumeLogged = FALSE` (no record, `recorded = t0`) |
 | Herdr create: row Pending, host marker, nonce | `herdr_launch.rs:482-499` | `Launch` success: `marker = h2`, `hostKind = herdr` |
 | Herdr create failing after its markers | `herdr_launch.rs:531-548` (indeterminate / NotSent) | `Start = "failedcreate"` (`h1`, pane may run) |
 | Herdr marker write failing during create | `herdr_launch.rs:495-510` (host marker at :493, nonce stamp at :497, then `retire_unsent`) | NOT_MODELED: host may be `herdr` while the nonce is missing or removed |
 | Nonce write failure removes the nonce | `tmux_common/spawn_markers.rs:343-351` | NOT_MODELED: marker absent, so the judgment refuses as before |
-| kill-tmux API | `dispatched_sessions/tmux_cleanup.rs:338` | `KillTmux` (markers stay) |
-| Session temp cleanup (removes `.spawn_nonce`) | `tmux_common.rs:1186-1260`; callers `tmux_reaper.rs:344,687`, `turn_lifecycle.rs:503`, `tmux_recreate.rs:59`, `clear_teardown/execution_cleanup.rs:311`, `managed_reset.rs:145`, `claude.rs:2605`, `claude/tui_session_launch.rs:57` | marker absent: never refused (unchanged, not modeled) |
-| Input-owner handoff close | `queue_io/input_owner/claude_handoff.rs:138-197,241-258` → `pinned_tmux.rs:224-338` | `Begin`, `Close` (`CloseWorks`) |
+| kill-tmux API | [T3 이전 tmux cleanup](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/dispatched_sessions/tmux_cleanup.rs#L338) | `KillTmux` (markers stay) |
+| Session temp cleanup (removes `.spawn_nonce`) | [Session cleanup at baseline](https://github.com/itismyfield/AgentDesk/blob/94194fc65b814bb69746721f3ad7520c9f633336/src/services/tmux_common.rs#L1186-L1260); callers `tmux_reaper.rs` (removed; former lines 344,687), `turn_lifecycle.rs:503`, [T3 이전 tmux recreate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/tmux_recreate.rs#L59), `clear_teardown/execution_cleanup.rs`, `managed_reset.rs`, [Claude wrapper cleanup](https://github.com/itismyfield/AgentDesk/blob/94194fc65b814bb69746721f3ad7520c9f633336/src/services/claude.rs#L2605), [direct TUI cleanup](https://github.com/itismyfield/AgentDesk/blob/94194fc65b814bb69746721f3ad7520c9f633336/src/services/claude/tui_session_launch.rs#L57) | marker absent: never refused (unchanged, not modeled) |
+| Input-owner handoff close | `queue_io/input_owner/claude_handoff.rs,241-258` → [T3 이전 pinned tmux](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/session_handoff/pinned_tmux.rs#L224-L338) | `Begin`, `Close` (`CloseWorks`) |
 | Launch-time close of a live tmux | `herdr_turn/handoff.rs:74-86` | covered by `Direct` only as a judgment before close |
 | Binding judgment | `herdr_turn/handoff.rs:188-200,223-230` (`ended_tmux_execution`) | `Refused` |
 | dcserver restart / boot census | markers, log and journal are files; the writer fold is rebuilt from the log | `Boot` (restart without cleanup) |
-| Boot orphan sweep (removes stale session files when dead sessions were cleaned) | `watchers/lifecycle/restore.rs:690-719` → `tmux_session_files.rs:500` | NOT_MODELED |
+| Boot orphan sweep (removes stale session files when dead sessions were cleaned) | [T3 이전 restore](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/restore.rs#L690-L719) → [T3 이전 tmux session files](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_session_files.rs#L500) | NOT_MODELED |
 | Retired row (#8146) | `herdr_launch.rs:446-453` `retired_hold::before_fresh` | not changed; Herdr-side proof |
 
 Cancel, queue clear, Herdr Terminate, `/clear` and stop do not write `.host_kind` = tmux or
@@ -136,7 +139,7 @@ End-evidence census (`git grep -n -E 'retire_pg\(|retire_confirmed\(|\.state = H
 | Row end recovery | ended turn read | `recovery_engine/herdr_row_end.rs:488-493`, `herdr_row_end_live.rs:66-67` |
 | Server replaced / root replaced | placed pane Missing or Exited | `recovery_engine/herdr_server_replaced.rs:266-288`, `herdr_terminate/root_replaced.rs:182-188,410,536,554` |
 | Launch that never sent its create, unplaced resolution | no pane was created or placed | `herdr_launch.rs:588-610`, `herdr_launch/unplaced.rs:453-456`, `prepared.rs:25,53` |
-| Herdr return, CLI | after `/exit` end, operator end check | `claude/herdr_return.rs:79-90`, `cli/herdr.rs:305-326` |
+| Herdr return, CLI | after `/exit` end, operator end check | [T3 이전 herdr return](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/herdr_return.rs#L79-L90), `cli/herdr.rs:305-326` |
 | Readers | `herdr_launch.rs:440-453` (retired hold), `host_reconcile.rs:63`, `herdr_row_end.rs:396`, `runtime_marker.rs:25`, `herdr_turn/handoff.rs` (`PriorExecution::ended`) | |
 
 | Config | NoCapture | OwnTranscript | Delivered / DeliveredAgain |
@@ -236,3 +239,33 @@ request with the legacy end evidence. Both configurations use
 expects all enabled rules to hold. When the last resume goes unlogged and
 leaves a different nonce, the absent marker cannot prove tmux ownership at
 the earlier nonce check, so that combination remains outside the guarantee.
+
+## A resume whose provider exits before SessionStart (#8521)
+
+`Start = "deadresume"` starts like `killed` (tmux ended, `tmux` marker, renumbered transcript), but
+every resume's provider exits at once ("can't be resumed"). The failed execution h2 rewrites the
+marker, the host kind and the row (Retired h2), and the owner retries the same input.
+
+Before the fix the next judgment has no end proof: the marker names h2, the host kind is `herdr`
+and the Retired row names h2, not the binding's execution. Every retry is refused with
+`handoff transcript identity changed`, and even without that refusal the same session would be
+resumed forever. The fix adds two rules:
+
+- `SuccessorRetired`: a Retired row whose own launch resumed the recorded session proves the
+  binding's execution ended, since that launch was only made after it ended.
+- `Stale`: the next install counts a Retired never-started resume of the same session in the
+  original's resume plan (`resume_remaining`), whether or not the SessionStart wait saw the exit;
+  a started execution in between resets it. When the second such row is observed the launch skips
+  selection and starts fresh, and the channel is told once after the fresh pane is created.
+
+`ResumeOrFresh` asks that the input is eventually delivered, and that a fresh delivery was told.
+
+| Config | Mutant | `ResumeOrFresh` |
+|---|---|---|
+| DeadBefore | neither rule | RED |
+| DeadNoSuccessor | no `SuccessorRetired` | RED |
+| DeadNoFresh | no `Stale` | RED |
+| DeadWaitCount | counts only exits the wait saw | RED |
+| DeadFixed | none | GREEN |
+
+Earlier configs never set `succ` or `deaths`, so their results are unchanged.

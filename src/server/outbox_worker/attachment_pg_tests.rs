@@ -1,4 +1,5 @@
 use super::super::*;
+use super::settle::settle_outbox_lease_pg;
 use crate::services::message_outbox::*;
 
 type LegacyTextRow = (
@@ -26,7 +27,7 @@ fn message(reason: &str) -> OutboxMessage<'_> {
         target: "channel:7001",
         content: "unchanged text 한국어",
         bot: "notify",
-        source: "scheduled_message",
+        source: "headless_turn",
         reason_code: Some(reason),
         session_key: None,
     }
@@ -116,27 +117,18 @@ async fn image_outbox_paths_preserve_retry_restart_and_dedupe_pg() {
         "competing image producers must reuse the existing UNIQUE dedupe winner"
     );
 
-    let staged = stage_outbox_pg_with_ttl_and_attachment_for_test(
-        &pool,
-        message("staged"),
-        300,
-        Some(image()),
-    )
-    .await
-    .unwrap();
-    assert!(activate_staged_outbox_pg(&pool, staged).await.unwrap());
     let mut tx = pool.begin().await.unwrap();
     enqueue_outbox_pg_on_tx_with_attachment(&mut tx, message("plain"), Some(image()))
         .await
         .unwrap();
     tx.commit().await.unwrap();
     let mut claimed = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..5 {
         let batch = claim_pending_message_outbox_batch_pg(&pool, "before-restart").await;
         assert_eq!(batch.len(), 1, "image claim batch must contain one payload");
         claimed.extend(batch);
     }
-    assert_eq!(claimed.len(), 6);
+    assert_eq!(claimed.len(), 5);
     for row in &claimed {
         let attachment = row.attachment.as_ref().unwrap().as_ref().unwrap();
         assert_eq!(
@@ -157,17 +149,11 @@ async fn image_outbox_paths_preserve_retry_restart_and_dedupe_pg() {
     }
     let first = claimed.iter().find(|r| r.id == persistent).unwrap();
     let ids = first.delivery_ids();
-    schedule_message_outbox_retry_pg(
-        &pool,
-        first.id,
-        "lost response",
-        1,
-        0,
-        &first.claim_owner,
-        first.claimed_at,
-    )
-    .await
-    .unwrap();
+    let retry = MessageOutboxFailureAction::Retry {
+        retry_count: 1,
+        backoff_secs: 0,
+    };
+    assert!(settle_outbox_lease_pg(&pool, first, Some(("lost response", retry))).await);
     let retry = claim_pending_message_outbox_batch_pg(&pool, "after-restart").await;
     assert_eq!(retry.len(), 1);
     assert_eq!(retry[0].id, persistent);
@@ -190,50 +176,11 @@ async fn image_outbox_paths_preserve_retry_restart_and_dedupe_pg() {
     let reclaimed = claim_pending_message_outbox_batch_pg(&pool, "stale-restart").await;
     assert_eq!(reclaimed.len(), 1);
     assert_eq!(reclaimed[0].delivery_ids(), ids);
-    assert!(matches!(
-        mark_message_outbox_sent_pg(
-            &pool,
-            persistent,
-            &retry[0].claim_owner,
-            retry[0].claimed_at
-        )
-        .await,
-        Err(MessageOutboxLeaseUpdateError::StaleLeaseLost { .. })
-    ));
-    let row = &reclaimed[0];
-    mark_message_outbox_failed_pg(
-        &pool,
-        row.id,
-        "retry exhausted",
-        6,
-        &row.claim_owner,
-        row.claimed_at,
-    )
-    .await
-    .unwrap();
-    crate::services::message_outbox_recovery::redrive_failed_rows(
-        &pool,
-        &[persistent],
-        "image-redrive",
-        "test durable image replay",
-        false,
-    )
-    .await
-    .unwrap();
-    let redriven = claim_pending_message_outbox_batch_pg(&pool, "redriven-worker").await;
-    assert_eq!(redriven.len(), 1);
-    assert_eq!(redriven[0].id, persistent);
-    assert_eq!(
-        redriven[0]
-            .attachment
-            .as_ref()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .data,
-        image().data
+    assert!(!settle_outbox_lease_pg(&pool, &retry[0], None).await);
+    let exhausted = MessageOutboxFailureAction::Fail { retry_count: 6 };
+    assert!(
+        settle_outbox_lease_pg(&pool, &reclaimed[0], Some(("retry exhausted", exhausted))).await
     );
-    assert_eq!(redriven[0].delivery_ids(), ids);
     assert_ne!(persistent, ttl);
     pool.close().await;
     db.drop().await;
@@ -248,10 +195,11 @@ async fn legacy_enqueue_wrappers_keep_null_attachment_bytes_pg() {
     enqueue_outbox_pg_returning_id_with_persistent_dedupe(&pool, message("persistent"))
         .await
         .unwrap();
-    enqueue_outbox_pg_returning_outcome_with_exact_dedupe_and_cancel(
+    enqueue_outbox_pg_with_exact_dedupe_and_attachment(
         &pool,
         message("exact"),
         "legacy-exact",
+        None,
         None,
     )
     .await
@@ -264,11 +212,8 @@ async fn legacy_enqueue_wrappers_keep_null_attachment_bytes_pg() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    stage_outbox_pg_with_ttl(&pool, message("legacy-stage"), 300)
-        .await
-        .unwrap();
     let rows: Vec<LegacyTextRow> = sqlx::query_as("SELECT target,content,bot,source,attachment_filename,attachment_content_type,attachment_data FROM message_outbox ORDER BY id").fetch_all(&pool).await.unwrap();
-    assert_eq!(rows.len(), 6, "all compatibility wrappers must execute");
+    assert_eq!(rows.len(), 5, "all compatibility wrappers must execute");
     for row in rows {
         assert_eq!(
             (&*row.0, &*row.1, &*row.2, &*row.3),
@@ -312,13 +257,13 @@ async fn outbox_image_constraints_reject_partial_and_oversized_rows_pg() {
     for size in [
         0,
         1,
-        crate::db::scheduled_messages::MAX_IMAGE_BYTES,
-        crate::db::scheduled_messages::MAX_IMAGE_BYTES + 1,
+        crate::services::message_outbox::MAX_IMAGE_BYTES,
+        crate::services::message_outbox::MAX_IMAGE_BYTES + 1,
     ] {
         let result = sqlx::query("UPDATE message_outbox SET attachment_filename='image.png',attachment_content_type='image/png',attachment_data=$1 WHERE id=$2").bind(vec![42_u8;size]).bind(id).execute(&pool).await;
         assert_eq!(
             result.is_ok(),
-            (1..=crate::db::scheduled_messages::MAX_IMAGE_BYTES).contains(&size),
+            (1..=crate::services::message_outbox::MAX_IMAGE_BYTES).contains(&size),
             "outbox byte limit mismatch at {size}"
         );
     }
@@ -348,11 +293,9 @@ async fn image_prod_options_and_sent_cleanup_preserve_sentinel_pg() {
         "prod delivery options must preserve the claimed image Arc"
     );
     assert!(options.trusted_internal_outbox);
-    assert!(
-        mark_message_outbox_sent_pg(&pool, id, "stale-owner", row.claimed_at)
-            .await
-            .is_err()
-    );
+    let mut stale = row.clone();
+    stale.claim_owner = "stale-owner".into();
+    assert!(!settle_outbox_lease_pg(&pool, &stale, None).await);
     let before: bool =
         sqlx::query_scalar("SELECT attachment_data IS NOT NULL FROM message_outbox WHERE id=$1")
             .bind(id)
@@ -360,9 +303,7 @@ async fn image_prod_options_and_sent_cleanup_preserve_sentinel_pg() {
             .await
             .unwrap();
     assert!(before, "stale lease must retain image bytes");
-    mark_message_outbox_sent_pg(&pool, id, &row.claim_owner, row.claimed_at)
-        .await
-        .unwrap();
+    assert!(settle_outbox_lease_pg(&pool, row, None).await);
     let cleared: bool = sqlx::query_scalar("SELECT status='sent' AND attachment_filename IS NULL AND attachment_content_type IS NULL AND attachment_data IS NULL AND dedupe_key IS NOT NULL AND dedupe_expires_at IS NULL FROM message_outbox WHERE id=$1").bind(id).fetch_one(&pool).await.unwrap();
     assert!(
         cleared,
@@ -399,7 +340,7 @@ async fn image_prod_options_and_sent_cleanup_preserve_sentinel_pg() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(retained, "failed image must keep bytes for redrive");
+    assert!(retained, "failed image must keep bytes");
     pool.close().await;
     db.drop().await;
 }
@@ -605,93 +546,6 @@ async fn image_preflight_400_fails_first_attempt_pg() {
         ("failed".into(), 0, true),
         "image 400 must fail on the first attempt and preserve bytes"
     );
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn image_api_fire_outbox_authorized_wire_and_sent_cleanup_pg() {
-    use axum::{Json, extract::State};
-    use base64::Engine as _;
-    use serde_json::json;
-    let (db, pool) = image_pool().await;
-    let config = crate::config::Config::default();
-    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
-    let broadcast_tx = crate::eventbus::new_broadcast();
-    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-    let state = crate::server::routes::AppState {
-        pg_pool: Some(pool.clone()),
-        engine,
-        config: Arc::new(config),
-        broadcast_tx,
-        batch_buffer,
-        health_registry: None,
-        cluster_instance_id: None,
-    };
-    let body=serde_json::from_value(json!({"content":"body", "targetChannelId":"7001", "scheduledAt":(chrono::Utc::now()-chrono::Duration::seconds(1)).to_rfc3339(),
-        "imageAttachment":{"filename":"image.png","contentType":"image/png","dataBase64":base64::engine::general_purpose::STANDARD.encode(image().data)}
-    })).unwrap();
-    let (status, Json(response)) =
-        crate::server::routes::scheduled_messages::create_scheduled_message(
-            State(state),
-            Ok(Json(body)),
-        )
-        .await
-        .unwrap();
-    assert_eq!(status, axum::http::StatusCode::CREATED);
-    let id = response["scheduledMessage"]["id"].as_str().unwrap();
-    let mut fires = crate::db::scheduled_messages::claim_due_fires_pg(
-        &pool,
-        "image-e2e",
-        true,
-        10,
-        300,
-        chrono::Utc::now(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(fires.len(), 1);
-    crate::services::scheduled_messages::fire_claimed(
-        &pool,
-        None::<&crate::services::discord::health::HealthRegistry>,
-        fires.pop().unwrap(),
-        chrono::Utc::now(),
-    )
-    .await;
-    let parent: String = sqlx::query_scalar("SELECT status FROM scheduled_messages WHERE id=$1")
-        .bind(id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(parent, "sent");
-    let claimed = claim_pending_message_outbox_batch_pg(&pool, "image-e2e-outbox").await;
-    assert_eq!(claimed.len(), 1);
-    let row = &claimed[0];
-    let options = outbox_actionable_delivery::delivery_options(row).unwrap();
-    let (correlation, semantic) = row.delivery_ids();
-    let (status, _, payloads) =
-        crate::services::discord::outbound::send_gate::deliver_options_on_wire(
-            options,
-            &row.content,
-            &correlation,
-            &semantic,
-        )
-        .await;
-    assert_eq!(status, "200 OK");
-    assert_eq!(payloads.len(), 1);
-    assert_eq!(payloads[0].0["enforce_nonce"], true);
-    assert!(
-        payloads[0]
-            .1
-            .windows(image().data.len())
-            .any(|part| part == image().data),
-        "API image must reach the authorized binary upload unchanged"
-    );
-    mark_message_outbox_sent_pg(&pool, row.id, &row.claim_owner, row.claimed_at)
-        .await
-        .unwrap();
-    let cleared:bool=sqlx::query_scalar("SELECT status='sent' AND attachment_data IS NULL AND dedupe_key IS NOT NULL FROM message_outbox WHERE id=$1").bind(row.id).fetch_one(&pool).await.unwrap();
-    assert!(cleared);
     pool.close().await;
     db.drop().await;
 }

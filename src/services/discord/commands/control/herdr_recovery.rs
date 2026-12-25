@@ -1,11 +1,10 @@
 //! A replaced-root clear discards waiting input independently of execution retirement.
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use poise::serenity_prelude::{ChannelId, MessageId};
+use poise::serenity_prelude::ChannelId;
 use tokio::sync::OwnedMutexGuard;
 
-use super::super::super::{SharedData, inflight};
+use super::super::super::SharedData;
 use super::clear_audit::ClearAudit;
 use super::clear_report::ExecutionCleanup;
 use super::{ClearReport, native};
@@ -23,42 +22,39 @@ pub(super) async fn clear(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    guard: Option<&OwnedMutexGuard<()>>,
+    guard: &mut Option<OwnedMutexGuard<()>>,
     report: &mut ClearReport,
     audit: Option<&mut ClearAudit<'_>>,
 ) -> bool {
-    // A thread's execution runs on its parent's endpoint.
     use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
-    if !matches!(parent_policy(channel.get()), PolicyHost::Herdr { .. }) {
+    if !root_replaced::supports_recovery(provider) {
         return false;
     }
+    let PolicyHost::Herdr { via_parent, .. } = parent_policy(channel.get()) else {
+        return false;
+    };
     let Some(pool) = shared.pg_pool.as_ref() else {
         return false;
     };
     let key = channel.get().to_string();
-    let lookup = hosted_execution::load_hosted_execution_pg(
-        pool,
-        HostedLookupKey::Canonical {
-            provider: provider.as_str(),
-            identity: CanonicalSessionIdentity {
-                kind: SessionIdentityKind::DiscordChannel,
-                discord_token_hash: &shared.token_hash,
-                channel_id: &key,
-            },
+    let lookup = HostedLookupKey::Canonical {
+        provider: provider.as_str(),
+        identity: CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: &shared.token_hash,
+            channel_id: &key,
         },
-    )
-    .await;
-    let row = match lookup {
-        HostedLookup::Found(row) if matches!(&row.record, HostedRecord::Known(_)) => row,
-        _ => return false,
+    };
+    let HostedLookup::Found(row) = hosted_execution::load_hosted_execution_pg(pool, lookup).await
+    else {
+        return false;
     };
     let HostedRecord::Known(record) = &row.record else {
-        unreachable!()
+        return false;
     };
     if record.state == HostedState::Pending {
         return false;
     }
-    let logical = record.owner.logical_key.clone();
     let candidate = if record.state == HostedState::Retired {
         None
     } else {
@@ -84,10 +80,29 @@ pub(super) async fn clear(
         pool, provider, channel, &row,
     )
     .await;
-    let (original, excluded) = original_execution(shared, provider, channel).await;
-    let reason = original.err();
-    discard_waiting(shared, provider, channel, Some(&logical), &excluded, report).await;
+    let reason = original_execution(shared, channel).await.err();
+    discard_waiting(shared, provider, channel, report).await;
+    if via_parent.is_some() && record.state == HostedState::Retired {
+        use super::clear_teardown::{HerdrEnd, end_herdr};
+        if reason.is_some() || guard.is_none() {
+            report.end_unconfirmed = true;
+        } else if end_herdr(
+            shared,
+            provider,
+            (channel.get(), row.session_key()),
+            guard,
+            report,
+            Some(&row),
+        )
+        .await
+            == HerdrEnd::Ended
+        {
+            commit_conversation_reset(shared, channel, previous, report).await;
+        }
+        return true;
+    }
     let lease = guard
+        .as_ref()
         .and_then(|guard| SessionTransitionLease::borrow(shared.as_ref(), channel, guard).ok());
     let result = if let Some(reason) = reason {
         Recovery::Held(reason)
@@ -103,28 +118,18 @@ pub(super) async fn clear(
         // A successor must not inherit a predecessor clear's selector or memory writes.
         let mut expected = record.clone();
         expected.state = HostedState::Retired;
-        let retired = hosted_execution::load_hosted_execution_pg(
-            pool,
-            HostedLookupKey::Canonical {
-                provider: provider.as_str(),
-                identity: CanonicalSessionIdentity {
-                    kind: SessionIdentityKind::DiscordChannel,
-                    discord_token_hash: &shared.token_hash,
-                    channel_id: &key,
-                },
-            },
-        )
-        .await;
+        let retired = hosted_execution::load_hosted_execution_pg(pool, lookup).await;
         let same = match retired {
             HostedLookup::Found(ref retired)
                 if retired.session_id() == row.session_id()
-                    && retired.record == HostedRecord::Known(expected) =>
+                    && matches!(&retired.record, HostedRecord::Known(current) if current == &expected) =>
             {
                 root_replaced::current(pool, retired).await.is_ok()
             }
             _ => false,
         };
         if same {
+            super::clear_teardown::record_herdr_clear(channel.get(), &expected);
             // `current` already proved the exact key names this row; the keyed clear skips it.
             let cleared = hosted_execution::http_force::clear_retired_selector_pg(
                 pool,
@@ -143,18 +148,7 @@ pub(super) async fn clear(
         }
     } else {
         // Recovery may have retired this execution without finishing cleanup; never fence a successor.
-        let current = hosted_execution::load_hosted_execution_pg(
-            pool,
-            HostedLookupKey::Canonical {
-                provider: provider.as_str(),
-                identity: CanonicalSessionIdentity {
-                    kind: SessionIdentityKind::DiscordChannel,
-                    discord_token_hash: &shared.token_hash,
-                    channel_id: &key,
-                },
-            },
-        )
-        .await;
+        let current = hosted_execution::load_hosted_execution_pg(pool, lookup).await;
         let exact = match current {
             HostedLookup::Found(current) if current.session_id() == row.session_id() => {
                 match current.record {
@@ -175,6 +169,7 @@ pub(super) async fn clear(
                     pool,
                     row.session_id(),
                     &current,
+                    None,
                 )
                 .await
             }
@@ -203,54 +198,33 @@ async fn commit_conversation_reset(
     previous: Result<Option<crate::db::session_transcripts::PreviousProviderSession>, String>,
     report: &mut ClearReport,
 ) {
+    super::clear_teardown::write_boundary(shared, channel, previous, report).await;
     native::clear_session_memory(shared, channel).await;
     native::clear_process_reset_pending(shared, channel).await;
-    super::clear_teardown::write_boundary(shared, channel, previous, report).await;
 }
 
-async fn original_execution(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> (Result<(), String>, BTreeSet<MessageId>) {
-    let mut excluded = BTreeSet::new();
-    let mut reason = None;
-    if let Some(mailbox) = shared.mailbox_peek(channel) {
-        match mailbox.try_snapshot().await {
-            Ok(s) => {
-                excluded.extend(s.active_user_message_id);
-                excluded.extend(s.active_absorbed_source_ids.iter().copied());
-                if s.cancel_token.is_some()
-                    || s.active_user_message_id.is_some()
-                    || s.active_turn_nonce.is_some()
-                    || s.active_request_owner.is_some()
-                    || !s.active_absorbed_source_ids.is_empty()
-                {
-                    reason = Some("original actor is active".into());
-                }
-            }
-            Err(_) => reason = Some("original mailbox unreadable".into()),
-        }
+async fn original_execution(shared: &Arc<SharedData>, channel: ChannelId) -> Result<(), String> {
+    let Some(mailbox) = shared.mailbox_peek(channel) else {
+        return Ok(());
+    };
+    let Ok(s) = mailbox.try_snapshot().await else {
+        return Err("original mailbox unreadable".into());
+    };
+    if s.cancel_token.is_some()
+        || s.active_user_message_id.is_some()
+        || s.active_turn_nonce.is_some()
+        || s.active_request_owner.is_some()
+        || !s.active_absorbed_source_ids.is_empty()
+    {
+        return Err("original actor is active".into());
     }
-    match inflight::load_inflight_state_read_only_result(provider, channel.get()) {
-        Ok(Some(row)) => {
-            if row.user_msg_id != 0 {
-                excluded.insert(MessageId::new(row.user_msg_id));
-            }
-            reason = Some("original inflight execution exists".into());
-        }
-        Err(e) => reason = Some(format!("original inflight unreadable: {e}")),
-        Ok(None) => {}
-    }
-    (reason.map_or(Ok(()), Err), excluded)
+    Ok(())
 }
 
 async fn discard_waiting(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    logical: Option<&str>,
-    excluded: &BTreeSet<MessageId>,
     report: &mut ClearReport,
 ) {
     use crate::services::turn_orchestrator::QueuePersistenceContext;
@@ -265,66 +239,20 @@ async fn discard_waiting(
     )
     .await;
     match discarded {
-        Ok(mut cleared) => {
+        Ok(cleared) => {
             super::super::super::queue_io::clear_discarded_early(
                 shared,
                 channel,
                 &cleared.discarded_message_ids,
             )
             .await;
-            let mut excluded = excluded.clone();
-            excluded.extend(cleared.persistence.not_waiting.iter().copied());
-            let readable =
-                match inflight::load_inflight_state_read_only_result(provider, channel.get()) {
-                    Ok(Some(row)) => {
-                        if row.user_msg_id == 0 {
-                            false
-                        } else {
-                            excluded.insert(MessageId::new(row.user_msg_id));
-                            true
-                        }
-                    }
-                    Ok(None) => true,
-                    Err(_) => false,
-                };
-            if !readable {
-                cleared.persistence.count_unknown = true;
-                report.fail(
-                    "legacy_pending_discard",
-                    "original inflight identity unavailable",
-                );
-            }
-            if logical.is_none() {
-                cleared.persistence.count_unknown = true;
-                report.fail(
-                    "legacy_pending_identity",
-                    "original logical target unavailable",
-                );
-            }
-            if let Some(logical) = logical.filter(|_| readable) {
-                match super::super::super::tui_direct_pending_start::discard_legacy_waiting(
-                    provider.as_str(),
-                    channel.get(),
-                    logical,
-                    &excluded,
-                ) {
-                    Ok(ids) => cleared.discarded_message_ids.extend(ids),
-                    Err(error) => {
-                        cleared.persistence.count_unknown = true;
-                        report.fail("legacy_pending_discard", &error);
-                    }
-                }
-            }
             super::super::super::catch_up::retry_state::discard_cleared_backlog(
-                shared, provider, channel, &cleared,
+                shared,
+                provider,
+                channel,
+                cleared.discarded_message_ids.iter().map(|id| id.get()),
             );
             report.absorb(&cleared);
-            if !cleared.persistence.failed.is_empty() {
-                report.discarded = None;
-            }
-            report
-                .settle_consents(shared, provider, channel, &cleared)
-                .await;
             tracing::info!(channel_id = channel.get(), discarded_ids = ?cleared.discarded_message_ids, failed = ?report.failed, "herdr_clear_waiting_discard");
         }
         Err(_) => {

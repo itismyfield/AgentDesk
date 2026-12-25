@@ -1,27 +1,33 @@
 //! Slash stop execution keeps provider-owned settlement apart from legacy cleanup.
-use super::super::{SharedData, turn_bridge};
+use super::super::{SharedData, turn_stop};
 use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
-use turn_bridge::CommandStop;
+use turn_stop::CommandStop;
 
 pub(in crate::services::discord) struct StopReply {
     stop: CommandStop,
     cancelled_herdr: Option<Arc<CancelToken>>,
 }
 
+pub(super) fn command_text(stop: &CommandStop) -> &'static str {
+    match stop {
+        CommandStop::Observed(sent) => turn_stop::observed_stop_text(*sent),
+        CommandStop::Stop(_) => super::STOPPING_RESPONSE,
+        #[cfg(unix)]
+        CommandStop::Herdr(stop) => stop.reply(),
+        CommandStop::AlreadyStopping => super::ALREADY_STOPPING_RESPONSE,
+        CommandStop::HostRefused => super::HOST_REFUSED_STOP_RESPONSE,
+        CommandStop::ActiveTurnRefused => {
+            "이 세션의 호스트를 확인하지 못해 중지하지 않았어요. 턴은 계속 진행돼요."
+        }
+        CommandStop::NoActiveTurn => super::NO_ACTIVE_TURN_RESPONSE,
+    }
+}
+
 impl StopReply {
     pub(in crate::services::discord) fn text(&self) -> &'static str {
-        match &self.stop {
-            CommandStop::Native(stop) => stop.text(),
-            CommandStop::Observed(sent) => turn_bridge::NativeStop::observed_text(*sent),
-            CommandStop::Session(_) | CommandStop::Stop(_) => super::STOPPING_RESPONSE,
-            #[cfg(unix)]
-            CommandStop::Herdr(stop) => stop.reply(),
-            CommandStop::AlreadyStopping => super::ALREADY_STOPPING_RESPONSE,
-            CommandStop::HostRefused => super::HOST_REFUSED_STOP_RESPONSE,
-            CommandStop::NoActiveTurn => super::NO_ACTIVE_TURN_RESPONSE,
-        }
+        command_text(&self.stop)
     }
 
     /// The typed result a holder answers a forwarded stop with.
@@ -29,11 +35,10 @@ impl StopReply {
         let outcome =
             |outcome: &str| serde_json::json!({"outcome": outcome, "effect_started": false});
         match &self.stop {
-            CommandStop::Native(stop) => stop.wire(),
             CommandStop::Observed(sent) => {
                 serde_json::json!({"outcome": if *sent {"native_pending"} else {"unconfirmed"}, "effect_started": sent})
             }
-            CommandStop::Session(_) | CommandStop::Stop(_) => {
+            CommandStop::Stop(_) => {
                 serde_json::json!({"outcome": "stopping", "effect_started": true})
             }
             #[cfg(unix)]
@@ -44,7 +49,7 @@ impl StopReply {
                     "settlement": seen.settlement, "effect_started": seen.delivery != "not_sent"})
             }
             CommandStop::AlreadyStopping => outcome("already_stopping"),
-            CommandStop::HostRefused => outcome("host_refused"),
+            CommandStop::HostRefused | CommandStop::ActiveTurnRefused => outcome("host_refused"),
             CommandStop::NoActiveTurn => outcome("no_active_turn"),
         }
     }
@@ -64,15 +69,7 @@ impl StopReply {
         let _ = cancelled_herdr;
         {
             match stop {
-                CommandStop::Native(stop) => {
-                    if stop.finish().await.token.is_some() {
-                        after_native_publish(shared, provider, channel, None).await;
-                    }
-                }
                 CommandStop::Observed(_) => {}
-                CommandStop::Session(stop) => {
-                    stop.interrupt("/stop").await;
-                }
                 CommandStop::Stop(stop) => {
                     stop.stop(
                         crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,
@@ -92,6 +89,7 @@ impl StopReply {
                 }
                 CommandStop::AlreadyStopping
                 | CommandStop::HostRefused
+                | CommandStop::ActiveTurnRefused
                 | CommandStop::NoActiveTurn => {}
             }
         }
@@ -104,7 +102,7 @@ pub(in crate::services::discord) async fn run_slash_stop(
     channel: ChannelId,
 ) -> StopReply {
     let (stop, cancelled_herdr) =
-        turn_bridge::tmux_runtime::judged_stop::begin_slash_stop(shared, provider, channel).await;
+        turn_stop::judged_stop::begin_slash_stop(shared, provider, channel).await;
     StopReply {
         stop,
         cancelled_herdr,
@@ -122,7 +120,7 @@ pub(crate) async fn run_herdr_cancel(
     let shared = registry
         .shared_for_provider_on_channel(provider, channel)
         .await?;
-    let stop = turn_bridge::ChannelStop::herdr_user_stop(&shared, provider, channel).await?;
+    let stop = turn_stop::ChannelStop::herdr_user_stop(&shared, provider, channel).await?;
     let reply = StopReply {
         stop,
         cancelled_herdr: None,
@@ -146,7 +144,7 @@ pub(crate) async fn run_herdr_agent_stop(
         .shared_for_provider_on_channel(&provider, channel)
         .await?;
     let stop =
-        turn_bridge::ChannelStop::herdr_agent_stop(&shared, &provider, channel, expected).await?;
+        turn_stop::ChannelStop::herdr_agent_stop(&shared, &provider, channel, expected).await?;
     Some(
         StopReply {
             stop,
@@ -187,8 +185,8 @@ fn holder_reply(answer: &serde_json::Value) -> String {
             );
         }
         ("herdr", _) => "holder 노드의 중지 키 전달 결과를 확인하지 못했어요. 다시 보내지 않아요.",
-        ("unconfirmed", _) => turn_bridge::NativeStop::observed_text(false),
-        ("native_pending", _) => turn_bridge::NativeStop::observed_text(true),
+        ("unconfirmed", _) => turn_stop::observed_stop_text(false),
+        ("native_pending", _) => turn_stop::observed_stop_text(true),
         ("completed", _) => "중단 대상 작업이 이미 끝났거나 바뀌었어요.",
         ("stopping", _) => super::STOPPING_RESPONSE,
         ("already_stopping", _) => super::ALREADY_STOPPING_RESPONSE,
@@ -207,30 +205,16 @@ pub(in crate::services::discord) async fn after_native_publish(
     text_source: Option<&'static str>,
 ) {
     if let Some(source) = text_source {
-        crate::services::turn_cancel_finalizer::finalize_turn_cancel(
-            crate::services::turn_cancel_finalizer::FinalizeTurnCancelRequest::from_text_stop(
-                provider.clone(),
-                channel,
-                source,
-                true,
-            ),
-        );
-        super::text_commands::schedule_text_stop_pending_queue_drain(
-            shared, provider, channel, source,
-        );
+        complete_text_stop(shared, provider, channel, source, true);
         return;
     }
     let release = super::super::zombie_foreground_release::release_zombie_foreground_turn(
         shared, provider, channel, "/stop",
     )
     .await;
-    if matches!(
-        release.verdict,
-        Some(
-            super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldInflightPresent
-                | super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle
-        )
-    ) {
+    if release.verdict
+        == Some(super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle)
+    {
         super::super::queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
             shared,
             provider,
@@ -249,4 +233,22 @@ pub(in crate::services::discord) async fn after_native_publish(
         queue_depth_after = release.queue_depth_after,
         queue_kickoff_scheduled = release.queue_kickoff_scheduled,
     );
+}
+
+pub(super) fn complete_text_stop(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    source: &'static str,
+    termination_recorded: bool,
+) {
+    crate::services::turn_cancel_finalizer::finalize_turn_cancel(
+        crate::services::turn_cancel_finalizer::FinalizeTurnCancelRequest::from_text_stop(
+            provider.clone(),
+            channel,
+            source,
+            termination_recorded,
+        ),
+    );
+    super::text_commands::schedule_text_stop_pending_queue_drain(shared, provider, channel, source);
 }

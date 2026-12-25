@@ -90,7 +90,16 @@ fn open_window_end(
 }
 
 pub(super) fn stage_agent_checkpoint(action: &mut RoutineAction, until: Option<DateTime<Utc>>) {
-    if let (RoutineAction::Agent { checkpoint, .. }, Some(until)) = (action, until) {
+    if let (
+        RoutineAction::Agent { checkpoint, .. }
+        | RoutineAction::Pause {
+            screen: true,
+            checkpoint,
+            ..
+        },
+        Some(until),
+    ) = (action, until)
+    {
         *checkpoint = Some(with_quiet_until(checkpoint.take(), until));
     }
 }

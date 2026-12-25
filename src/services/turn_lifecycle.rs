@@ -1,3 +1,4 @@
+use crate::db::dispatched_sessions::termination::KillExecution;
 use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
@@ -8,37 +9,8 @@ use crate::services::discord::health::health_port::{
     TurnStopPort,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::ChannelTeardown;
-#[cfg(unix)]
-use crate::services::tmux_diagnostics::record_tmux_exit_reason;
-
 const DIRECT_FALLBACK_PATH: &str = "direct-fallback";
 pub const HOST_GUARD_KEPT_PATH: &str = "host-guard-kept";
-
-#[cfg(any(test, feature = "test-support"))]
-static FORCE_KILL_PRESERVE_TMUX_FOR_TESTS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashSet<String>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn set_force_kill_preserve_tmux_for_test(tmux_session_name: &str, preserve: bool) {
-    let mut sessions = FORCE_KILL_PRESERVE_TMUX_FOR_TESTS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    if preserve {
-        sessions.insert(tmux_session_name.to_string());
-    } else {
-        sessions.remove(tmux_session_name);
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn force_kill_preserves_tmux_for_test(tmux_session_name: &str) -> bool {
-    FORCE_KILL_PRESERVE_TMUX_FOR_TESTS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .contains(tmux_session_name)
-}
 
 #[derive(Debug, Clone)]
 pub struct TurnLifecycleTarget {
@@ -57,11 +29,6 @@ pub struct TurnLifecycleStopResult {
     pub queue_preserved: Option<bool>,
     pub termination_recorded: bool,
     /// #1672: best-effort tmux session name resolved at cancel time.
-    /// Populated even when the caller passed an empty `tmux_name`, by
-    /// looking up the watcher binding / inflight state / channel session
-    /// before the cancel runs. Used by the cancel API response so
-    /// operators can no longer see `tmux_session: ""` while the runtime
-    /// knows perfectly well which session is being stopped.
     pub tmux_session_observed: Option<String>,
     /// #1672: in-memory mailbox queue depth captured *before* the cancel
     /// ran (`None` when the registry had no shared runtime for this
@@ -118,27 +85,8 @@ async fn stop_turn_preserving_queue_with_cancel_event<R: TurnStopPort>(
         target,
         None,
         reason,
-        TmuxCleanupPolicy::PreserveSessionAndInflight {
-            restart_mode: crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff,
-        },
+        TmuxCleanupPolicy::PreserveSessionForQueue,
         emit_cancel_observability,
-    )
-    .await
-}
-
-pub async fn force_kill_turn<R: TurnStopPort>(
-    health_registry: Option<&R>,
-    target: &TurnLifecycleTarget,
-    reason: &str,
-    termination_reason_code: &'static str,
-) -> TurnLifecycleStopResult {
-    force_kill_turn_with_cancel_event(
-        health_registry,
-        target,
-        None,
-        reason,
-        termination_reason_code,
-        true,
     )
     .await
 }
@@ -151,19 +99,6 @@ pub struct ForceKillRow<'a> {
     pub stored_provider: Option<&'a str>,
 }
 
-/// [`force_kill_turn`] for a caller holding its target's row: with no runtime to key the
-/// session, that row alone decides whether the host guard admits the kill.
-pub async fn force_kill_turn_for_row<R: TurnStopPort>(
-    health_registry: Option<&R>,
-    target: &TurnLifecycleTarget,
-    row: ForceKillRow<'_>,
-    reason: &str,
-    termination_reason_code: &'static str,
-) -> TurnLifecycleStopResult {
-    let code = termination_reason_code;
-    force_kill_turn_with_cancel_event(health_registry, target, Some(row), reason, code, true).await
-}
-
 pub(crate) async fn force_kill_turn_without_cancel_event<R: TurnStopPort>(
     health_registry: Option<&R>,
     target: &TurnLifecycleTarget,
@@ -171,10 +106,20 @@ pub(crate) async fn force_kill_turn_without_cancel_event<R: TurnStopPort>(
     reason: &str,
     termination_reason_code: &'static str,
 ) -> TurnLifecycleStopResult {
-    force_kill_turn_with_cancel_event(
+    let verdict = force_kill_verdict(health_registry, target, row).await;
+    let _lock = match (row, verdict.execution.as_ref()) {
+        (Some(row), Some(execution)) => {
+            let Some(lock) = execution.lock(row.pool, None).await else {
+                return kept_by_host_guard(None);
+            };
+            Some(lock)
+        }
+        (Some(_), None) if !verdict.idle => return kept_by_host_guard(None),
+        _ => None,
+    };
+    force_kill_on_verdict(
         health_registry,
-        target,
-        row,
+        verdict,
         reason,
         termination_reason_code,
         false,
@@ -182,104 +127,108 @@ pub(crate) async fn force_kill_turn_without_cancel_event<R: TurnStopPort>(
     .await
 }
 
-async fn force_kill_turn_with_cancel_event<R: TurnStopPort>(
-    health_registry: Option<&R>,
-    target: &TurnLifecycleTarget,
-    row: Option<ForceKillRow<'_>>,
-    reason: &str,
-    termination_reason_code: &'static str,
-    emit_cancel_observability: bool,
-) -> TurnLifecycleStopResult {
-    let verdict = force_kill_verdict(health_registry, target, row).await;
-    let code = termination_reason_code;
-    let emit = emit_cancel_observability;
-    force_kill_on_verdict(health_registry, verdict, reason, code, emit).await
-}
-
-/// A force-kill's host verdict with the target and tmux name it judged, taken before the
-/// caller changes anything; the kill it admits runs on these values without judging again.
 #[must_use]
 pub struct ForceKillVerdict<S> {
+    execution: Option<KillExecution>,
     target: TurnLifecycleTarget,
-    observed: Option<String>,
-    backfill: bool,
-    host: ForceKillHost<S>,
+    runtime: Option<Arc<S>>,
+    idle: bool,
 }
 
 impl<S> ForceKillVerdict<S> {
-    /// The host guard keeps the session: the caller must change nothing for this kill.
+    pub(crate) fn bind_execution(&mut self, execution: &KillExecution) -> bool {
+        !self.kept() && self.execution.as_ref() == Some(execution)
+    }
+
     pub fn kept(&self) -> bool {
-        matches!(self.host, ForceKillHost::Gate(ChannelTeardown::Kept, _))
+        self.runtime.is_none()
     }
 }
 
-/// The host verdict a force-kill of `target` gets, read without writing anything.
+fn force_kill_channel_matches(
+    channel: ChannelId,
+    source_channel: Option<&String>,
+    stored_channel: Option<&String>,
+) -> bool {
+    let names_channel = |id: &String| id.trim().parse() == Ok(channel.get());
+    if let Some(stored) = stored_channel {
+        names_channel(stored)
+    } else {
+        source_channel.is_some_and(names_channel)
+    }
+}
+
 pub async fn force_kill_verdict<R: TurnStopPort>(
-    health_registry: Option<&R>,
+    registry: Option<&R>,
     target: &TurnLifecycleTarget,
     row: Option<ForceKillRow<'_>>,
-) -> ForceKillVerdict<<R as TurnStopPort>::Shared> {
-    let (observed, backfill) = match guard_observed(health_registry, target).await {
-        Ok(observed) => observed,
-        Err(error) => {
-            tracing::warn!(
-                error,
-                "host guard kept a force-kill whose inflight is unreadable"
-            );
-            let host = ForceKillHost::Gate(ChannelTeardown::Kept, None);
-            let (target, observed, backfill) = (target.clone(), None, false);
-            return ForceKillVerdict {
-                target,
-                observed,
-                backfill,
-                host,
-            };
+) -> ForceKillVerdict<R::Shared> {
+    let judged = async {
+        let provider = target.provider.as_ref()?;
+        let channel = target.channel_id?;
+        let execution = if let Some(row) = row {
+            let (source, selected) =
+                crate::db::dispatched_sessions::termination::load_force_kill_session_hosted_pg(
+                    row.pool,
+                    row.session_key,
+                )
+                .await
+                .ok()??;
+            let [.., stored_channel] = &selected.identity;
+            if selected.hosted.is_some()
+                || !force_kill_channel_matches(channel, source.1.as_ref(), stored_channel.as_ref())
+                || source
+                    .2
+                    .as_deref()
+                    .and_then(ProviderKind::from_str)
+                    .as_ref()
+                    != Some(provider)
+                || row.stored_provider.is_some_and(|s| s != provider.as_str())
+            {
+                return None;
+            }
+            Some(selected.execution)
+        } else if target.tmux_name.is_empty() {
+            None
+        } else {
+            return None;
+        };
+        let registry = registry?;
+        if let Some(runtime) = registry.idle_runtime(provider, channel).await {
+            return Some((Some(runtime), None, true));
         }
-    };
-    let name = observed.clone().filter(|name| !name.is_empty());
-    let name = name.unwrap_or_else(|| target.tmux_name.clone());
-    let host = force_kill_host_gate(health_registry, target, row, &name).await;
-    let target = target.clone();
+        if execution.as_ref().is_some_and(|row| !row.active()) {
+            return None;
+        }
+        let runtime = registry
+            .nameless_runtime_teardown(provider, channel, "turn_lifecycle_force_kill")
+            .await?;
+        Some((Some(runtime), execution, false))
+    }
+    .await
+    .unwrap_or_default();
     ForceKillVerdict {
-        target,
-        observed,
-        backfill,
-        host,
+        target: target.clone(),
+        runtime: judged.0,
+        execution: judged.1,
+        idle: judged.2,
     }
 }
 
-/// [`force_kill_verdict`] for a sessions row read as stored: its raw provider and thread.
-pub async fn force_kill_row_verdict<R: TurnStopPort>(
-    registry: Option<&R>,
-    pool: &sqlx::PgPool,
-    stored_provider: Option<&str>,
-    channel_id: Option<&str>,
-    session_key: &str,
-    tmux_name: &str,
-) -> ForceKillVerdict<<R as TurnStopPort>::Shared> {
-    let channel_id = channel_id.and_then(|raw| raw.parse::<u64>().ok());
-    let target = TurnLifecycleTarget {
-        provider: stored_provider.and_then(ProviderKind::from_str),
-        channel_id: channel_id.map(ChannelId::new),
-        tmux_name: tmux_name.to_string(),
-    };
-    let row = ForceKillRow {
-        pool,
-        session_key,
-        stored_provider,
-    };
-    force_kill_verdict(registry, &target, Some(row)).await
-}
-
-/// [`force_kill_turn`] of the target `verdict` judged, run on that verdict.
 pub async fn force_kill_turn_with_verdict<R: TurnStopPort>(
     health_registry: Option<&R>,
     verdict: ForceKillVerdict<<R as TurnStopPort>::Shared>,
     reason: &str,
     termination_reason_code: &'static str,
 ) -> TurnLifecycleStopResult {
-    let code = termination_reason_code;
-    force_kill_on_verdict(health_registry, verdict, reason, code, true).await
+    force_kill_on_verdict(
+        health_registry,
+        verdict,
+        reason,
+        termination_reason_code,
+        true,
+    )
+    .await
 }
 
 async fn force_kill_on_verdict<R: TurnStopPort>(
@@ -321,10 +270,9 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
     // A force-kill runs on the verdict taken before it, so nothing here judges the host again.
     // A preserve stop judges the channel's turn before its first write and keeps a refused host.
     let keys = (health_registry, target.provider.as_ref(), target.channel_id);
-    let judged = match (
-        verdict.is_none() && !cleanup_policy.should_cleanup_tmux(),
-        keys,
-    ) {
+    let idle = verdict.as_ref().is_some_and(|verdict| verdict.idle);
+    let judges = idle || (verdict.is_none() && !cleanup_policy.should_cleanup_tmux());
+    let judged = match (judges, keys) {
         (true, (Some(registry), Some(provider), Some(channel))) => {
             let judged = registry.judge_provider_channel_stop(provider.as_str(), channel);
             Some(judged.await)
@@ -342,71 +290,53 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
         }
         return result;
     }
-    let (tmux_session_observed, backfill, host) = match verdict {
-        Some(verdict) => (verdict.observed, verdict.backfill, verdict.host),
-        None if cleanup_policy.should_cleanup_tmux() => return kept_by_host_guard(None),
-        None => {
-            let observed = resolve_tmux_session_observed(health_registry, target).await;
-            (observed, false, ForceKillHost::NotKill)
-        }
-    };
-    let probe_session_owned = tmux_session_observed
-        .clone()
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| target.tmux_name.clone());
-    if matches!(host, ForceKillHost::Gate(ChannelTeardown::Kept, _)) {
-        return kept_by_host_guard(tmux_session_observed);
+    if idle && !judged.as_ref().is_some_and(|judged| judged.idle()) {
+        return kept_by_host_guard(None);
     }
-    // A kill on a channel's runtime stops only the runtime and session its verdict approved.
-    let approved = host.approved(&probe_session_owned);
-    if let (true, Some(_), Some(provider), Some(channel)) =
-        (cleanup_policy.should_cleanup_tmux(), keys.0, keys.1, keys.2)
-    {
-        let holds = match approved {
-            Some((shared, name)) => {
-                <R as TurnStopPort>::runtime_target_holds(shared, provider, channel, name).await
+    let tmux_session_observed = judged.as_ref().and_then(|judged| judged.session());
+    let (approved, execution) = match verdict {
+        Some(_) if idle => (None, None),
+        Some(verdict) => {
+            let Some(runtime) = verdict.runtime else {
+                return kept_by_host_guard(None);
+            };
+            let (Some(_), Some(channel)) = (keys.1, keys.2) else {
+                return kept_by_host_guard(None);
+            };
+            if !R::runtime_target_holds(&runtime, channel, None).await {
+                return kept_by_host_guard(None);
             }
-            None => false,
-        };
-        if !holds {
-            tracing::warn!(
-                ?channel,
-                "host guard kept a force-kill: its runtime moved on"
-            );
-            return kept_by_host_guard(tmux_session_observed);
+            (Some(runtime), verdict.execution)
         }
-    }
-    if let (true, Some(provider), Some(channel)) = (backfill, &target.provider, target.channel_id) {
-        <R as TurnStopPort>::backfill_inflight_after_guard(provider, channel);
-    }
+        None if cleanup_policy.should_cleanup_tmux() => return kept_by_host_guard(None),
+        None => (None, None),
+    };
     let pre_snapshot = pending_queue_pre_snapshot(health_registry, target).await;
 
     let mut lifecycle_path = DIRECT_FALLBACK_PATH;
     let mut queue_depth = None;
     let mut termination_recorded = false;
-    let mut runtime_persistent_inflight_cleared = false;
     let mut mailbox_foreground_free = None;
-    let tmux_was_alive = !probe_session_owned.is_empty()
-        && crate::services::platform::tmux::has_session(&probe_session_owned);
     let cleanup_tmux = cleanup_policy.should_cleanup_tmux();
 
     if let (Some(registry), Some(provider), Some(channel_id)) =
         (health_registry, target.provider.as_ref(), target.channel_id)
     {
-        let runtime = if cleanup_tmux {
+        let runtime = if cleanup_tmux && !idle {
             let termination_reason_code = match cleanup_policy {
                 TmuxCleanupPolicy::CleanupSession {
                     termination_reason_code,
                 } => termination_reason_code.unwrap_or("force_kill"),
-                TmuxCleanupPolicy::PreserveSession
-                | TmuxCleanupPolicy::PreserveSessionAndInflight { .. } => "force_kill",
+                TmuxCleanupPolicy::PreserveSession | TmuxCleanupPolicy::PreserveSessionForQueue => {
+                    "force_kill"
+                }
             };
             let policy = TmuxCleanupPolicy::CleanupSession {
                 termination_reason_code: Some(termination_reason_code),
             };
-            match approved {
-                Some((shared, name)) => {
-                    let approved = Some(name);
+            match approved.as_ref() {
+                Some(shared) => {
+                    let approved = (Some(None), execution.as_ref());
                     let stop = registry.stop_channel_runtime(
                         shared, provider, channel_id, reason, policy, approved,
                     );
@@ -427,35 +357,18 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
                 let observed = tmux_session_observed;
                 return stop_result::native_preserved(path, runtime.queue_depth, free, observed);
             }
-            // A stop that was not a legacy one leaves the turn's row and session to its owner.
             if runtime.inflight == InflightDisposition::PreservedByHostGuard {
                 return kept_by_host_guard(tmux_session_observed);
             }
             lifecycle_path = runtime.lifecycle_path;
             queue_depth = Some(runtime.queue_depth);
             termination_recorded = runtime.termination_recorded;
-            runtime_persistent_inflight_cleared = runtime.inflight == InflightDisposition::Cleared;
             mailbox_foreground_free = Some(runtime.mailbox_foreground_free);
         }
     }
 
-    // A preserve stop that only knows the tmux name clears the runtime turn found by that name.
-    // A force-kill never looks a runtime up by name: with none approved it acts on its row only.
-    if lifecycle_path == DIRECT_FALLBACK_PATH
-        && !cleanup_tmux
-        && let Some(registry) = health_registry
-    {
-        let cleanup_path = registry
-            .stop_runtime_turn_preserving_watcher(
-                target.provider.as_ref().map(|provider| provider.as_str()),
-                target.channel_id.map(|channel_id| channel_id.get()),
-                Some(&target.tmux_name),
-                "turn_lifecycle_preserve_direct_fallback",
-            )
-            .await;
-        if cleanup_path != "runtime_unavailable_fallback" {
-            lifecycle_path = cleanup_path;
-        }
+    if lifecycle_path == DIRECT_FALLBACK_PATH {
+        return kept_by_host_guard(tmux_session_observed);
     }
     // A turn whose finish went unobserved is kept; a force-kill never kills a superseded turn's host.
     match lifecycle_path {
@@ -466,76 +379,7 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
         _ => {}
     }
 
-    if let Some(channel_id) = target.channel_id {
-        let tmux_session_name = (!target.tmux_name.is_empty()).then_some(target.tmux_name.as_str());
-        <R as TurnStopPort>::record_stop_tombstone(channel_id, tmux_session_name, reason).await;
-    }
-    let tmux_killed = if cleanup_tmux {
-        let kill_target = if !probe_session_owned.is_empty() {
-            probe_session_owned.as_str()
-        } else {
-            target.tmux_name.as_str()
-        };
-        #[cfg(unix)]
-        if crate::services::platform::tmux::has_session(kill_target) {
-            record_tmux_exit_reason(kill_target, &format!("explicit cleanup via {reason}"));
-        }
-
-        #[cfg(any(test, feature = "test-support"))]
-        let preserve_for_test = force_kill_preserves_tmux_for_test(kill_target);
-        #[cfg(not(any(test, feature = "test-support")))]
-        let preserve_for_test = false;
-        let killed_now = if preserve_for_test {
-            false
-        } else if crate::services::platform::tmux::has_session(kill_target) {
-            adk_runtime::services::provider_teardown::kill_tmux_preserving_claude_end(
-                kill_target,
-                &format!("explicit cleanup via {reason}"),
-            )
-        } else {
-            #[cfg(unix)]
-            if tmux_was_alive {
-                adk_runtime::services::provider_teardown::preserve_claude_end_before_missing_cleanup(
-                    kill_target,
-                );
-            }
-            tmux_was_alive
-        };
-        // Delete persistent + legacy session temp files alongside the kill
-        // so /tmp and ~/.adk/release/runtime/sessions/ don't accumulate
-        // stale jsonl/FIFO/owner markers after forced termination (#892).
-        if killed_now {
-            match &host {
-                ForceKillHost::Gate(ChannelTeardown::Cleared(session), _) => {
-                    crate::services::tmux_common::cleanup_cleared_session_temp_files(session)
-                }
-                _ => crate::services::tmux_common::cleanup_session_temp_files(kill_target),
-            }
-        }
-        killed_now
-    } else {
-        // #1672: even with a "preserve session" policy, the underlying
-        // C-c → SIGKILL → child cleanup path can take the tmux session
-        // down (e.g. the wrapper for Claude TUI also dies when claude
-        // exits). Re-check after the stop so the cancel API response
-        // stops misreporting `tmux_killed=false` for sessions that died.
-        tmux_was_alive
-            && !probe_session_owned.is_empty()
-            && !crate::services::platform::tmux::has_session(&probe_session_owned)
-    };
-
-    // Only the target's own channel row: a row found by tmux name may be another runtime's.
-    let inflight_cleared = if runtime_persistent_inflight_cleared {
-        true
-    } else if cleanup_policy.should_clear_inflight() {
-        let keys = (target.provider.as_ref(), target.channel_id);
-        let clear = |(provider, channel_id)| {
-            <R as TurnStopPort>::clear_inflight_by_channel(provider, channel_id)
-        };
-        keys.0.zip(keys.1).is_some_and(clear)
-    } else {
-        false
-    };
+    let tmux_killed = false;
 
     // #1672: assert the queue-preservation invariant by observation, not
     // by hardcoded contract. A canonical/runtime cancel that quietly
@@ -557,7 +401,7 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
     let result = TurnLifecycleStopResult {
         lifecycle_path,
         tmux_killed,
-        inflight_cleared,
+        inflight_cleared: false,
         queue_depth,
         queue_preserved,
         termination_recorded,
@@ -614,7 +458,6 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
                 crate::services::turn_cancel_finalizer::TurnCancelCorrelation {
                     provider: target.provider.clone(),
                     channel_id: target.channel_id,
-                    dispatch_id: None,
                     session_key: None,
                     turn_id: None,
                 },
@@ -631,14 +474,13 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
 pub fn cleanup_policy_observability_surface(cleanup_policy: TmuxCleanupPolicy) -> &'static str {
     match cleanup_policy {
         TmuxCleanupPolicy::PreserveSession => "preserve_session_cancel",
-        TmuxCleanupPolicy::PreserveSessionAndInflight { .. } => "queue_cancel_preserve",
+        TmuxCleanupPolicy::PreserveSessionForQueue => "queue_cancel_preserve",
         TmuxCleanupPolicy::CleanupSession { .. } => "force_kill_cancel",
     }
 }
 
 #[cfg(test)]
 mod policy_observability_tests {
-    use crate::domain::lifecycle::InflightRestartMode;
     use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 
     #[test]
@@ -648,11 +490,7 @@ mod policy_observability_tests {
             "preserve_session_cancel"
         );
         assert_eq!(
-            super::cleanup_policy_observability_surface(
-                TmuxCleanupPolicy::PreserveSessionAndInflight {
-                    restart_mode: InflightRestartMode::HotSwapHandoff,
-                },
-            ),
+            super::cleanup_policy_observability_surface(TmuxCleanupPolicy::PreserveSessionForQueue,),
             "queue_cancel_preserve"
         );
         assert_eq!(
@@ -662,70 +500,18 @@ mod policy_observability_tests {
             "force_kill_cancel"
         );
     }
-}
 
-/// What the host guard lets a stop do before it touches anything.
-#[must_use]
-enum ForceKillHost<S> {
-    /// The policy keeps tmux: not a kill.
-    NotKill,
-    /// A keyed channel holding no tmux name, on the runtime the nameless gate admits.
-    Nameless(Arc<S>),
-    /// The gate's verdict; a kill it admits on a channel's runtime holds that runtime.
-    Gate(ChannelTeardown, Option<Arc<S>>),
-}
-
-impl<S> ForceKillHost<S> {
-    /// The runtime and session name an admitted kill on a channel's runtime may stop.
-    fn approved<'a>(&'a self, name: &'a str) -> Option<(&'a Arc<S>, Option<&'a str>)> {
-        match self {
-            Self::Nameless(shared) => Some((shared, None)),
-            Self::Gate(_, Some(shared)) => Some((shared, Some(name))),
-            Self::NotKill | Self::Gate(_, None) => None,
-        }
-    }
-}
-
-/// The host guard for a force-kill: on a channel's runtime, that runtime's targets with the
-/// caller's row, the runtime's key and the channel's row; else the caller's own row alone.
-async fn force_kill_host_gate<R: TurnStopPort>(
-    registry: Option<&R>,
-    target: &TurnLifecycleTarget,
-    row: Option<ForceKillRow<'_>>,
-    tmux_name: &str,
-) -> ForceKillHost<<R as TurnStopPort>::Shared> {
-    let caller = "turn_lifecycle_force_kill";
-    match (registry, target.provider.as_ref(), target.channel_id) {
-        (Some(registry), Some(provider), Some(channel)) if tmux_name.is_empty() => {
-            let nameless = registry.nameless_runtime_teardown(provider, channel, caller);
-            match nameless.await {
-                Some(shared) => ForceKillHost::Nameless(shared),
-                None => ForceKillHost::Gate(ChannelTeardown::Kept, None),
-            }
-        }
-        (Some(registry), Some(provider), Some(channel)) => {
-            let key = row.map(|row| row.session_key);
-            let gate = registry.runtime_teardown(provider, channel, tmux_name, key, caller);
-            let (gate, runtime) = gate.await;
-            ForceKillHost::Gate(gate, runtime)
-        }
-        _ => match row.filter(|_| !tmux_name.is_empty()) {
-            Some(row) => {
-                let (provider, key) = (row.stored_provider, row.session_key);
-                let channel = target.channel_id.map_or(0, ChannelId::get);
-                let gate = <R as TurnStopPort>::row_gate;
-                let gate = gate(row.pool, provider, channel, key, tmux_name, caller);
-                ForceKillHost::Gate(gate.await.0, None)
-            }
-            None => {
-                tracing::warn!(
-                    caller,
-                    tmux_name,
-                    "host guard kept a force-kill holding no key"
-                );
-                ForceKillHost::Gate(ChannelTeardown::Kept, None)
-            }
-        },
+    #[test]
+    fn force_kill_channel_matches_rejects_mismatched_stored_channel() {
+        let ch_a = serenity::model::id::ChannelId::new(100);
+        let a = "100".to_string();
+        let b = "200".to_string();
+        assert!(!super::force_kill_channel_matches(ch_a, Some(&a), Some(&b)));
+        assert!(super::force_kill_channel_matches(ch_a, Some(&a), Some(&a)));
+        assert!(super::force_kill_channel_matches(ch_a, None, Some(&a)));
+        assert!(super::force_kill_channel_matches(ch_a, Some(&a), None));
+        assert!(!super::force_kill_channel_matches(ch_a, Some(&b), None));
+        assert!(!super::force_kill_channel_matches(ch_a, None, None));
     }
 }
 
@@ -747,40 +533,6 @@ fn kept_by_host_guard(tmux_session_observed: Option<String>) -> TurnLifecycleSto
         mailbox_foreground_free: None,
         queue_dropped_message_ids: Vec::new(),
     }
-}
-
-/// #1672: best-effort tmux session name lookup at cancel time. Used by
-/// the cancel API response so `tmux_session` can never be reported as
-/// `""` while the runtime knows perfectly well which session is being
-/// stopped.
-/// [`resolve_tmux_session_observed`] for a force-kill, read only; the flag asks for the
-/// inflight backfill the normal lookup writes once the guard admits.
-async fn guard_observed<R: TurnStopPort>(
-    registry: Option<&R>,
-    target: &TurnLifecycleTarget,
-) -> Result<(Option<String>, bool), String> {
-    if !target.tmux_name.is_empty() {
-        return Ok((Some(target.tmux_name.clone()), false));
-    }
-    let keys = (registry, target.provider.as_ref(), target.channel_id);
-    let (Some(registry), Some(provider), Some(channel)) = keys else {
-        return Ok((None, false));
-    };
-    registry.guard_tmux_name(provider, channel).await
-}
-
-async fn resolve_tmux_session_observed<R: TurnStopPort>(
-    health_registry: Option<&R>,
-    target: &TurnLifecycleTarget,
-) -> Option<String> {
-    if !target.tmux_name.is_empty() {
-        return Some(target.tmux_name.clone());
-    }
-    let registry = health_registry?;
-    let provider = target.provider.as_ref()?;
-    let channel_id = target.channel_id?;
-    let resolved = registry.resolve_tmux_session_for_cancel(provider.as_str(), channel_id);
-    resolved.await
 }
 
 pub async fn pending_queue_pre_snapshot<R: TurnStopPort>(

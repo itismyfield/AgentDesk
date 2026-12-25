@@ -12,8 +12,6 @@ use super::protocol::{ErrorClass, classify_error, names_session};
 
 pub type Version = [u64; 3];
 
-/// 1.5.0 steers a running turn with the next prompt; the 1.4 harness queues it.
-pub const PROMPT_STEERING_RELEASE: Version = [1, 5, 0];
 /// 1.5.23 answers an unknown `sessionId` with -32002 instead of -32602.
 pub const RESOURCE_NOT_FOUND_RELEASE: Version = [1, 5, 23];
 
@@ -27,14 +25,6 @@ pub fn parse_version(version: Option<&str>) -> Option<Version> {
         caps[2].parse().ok()?,
         caps[3].parse().ok()?,
     ])
-}
-
-fn at_least(version: Option<&str>, release: Version) -> bool {
-    parse_version(version).is_some_and(|parsed| parsed >= release)
-}
-
-pub fn steers_with_prompt(version: Option<&str>) -> bool {
-    at_least(version, PROMPT_STEERING_RELEASE)
 }
 
 /// Whether a failed session request means the session is gone and the input was not delivered.

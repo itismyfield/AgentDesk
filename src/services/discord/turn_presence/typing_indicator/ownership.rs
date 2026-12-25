@@ -5,8 +5,8 @@ use std::sync::Arc;
 use poise::serenity_prelude::{ChannelId, Http};
 
 use super::spawn_native_typing_indicator;
-use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::{SharedData, inflight::InflightTurnState, scheduled_turn};
+use crate::services::discord::SharedData;
+use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_host::TurnHost;
 
@@ -14,59 +14,36 @@ pub fn start_launched_turn(
     shared: &Arc<SharedData>,
     http: Arc<Http>,
     provider: &ProviderKind,
-    state: &InflightTurnState,
+    turn: &ExecutionContext,
     host: &TurnHost,
-    channel_execution: bool,
 ) {
-    if state.silent_turn {
+    if turn.silent_turn {
         return;
     }
-    let tui = match host {
-        TurnHost::Herdr(_) => matches!(provider, ProviderKind::Claude | ProviderKind::Codex),
-        TurnHost::Tmux | TurnHost::Return(_) => state
-            .runtime_kind
-            .is_some_and(|runtime| provider_tui(provider, runtime)),
-        TurnHost::Refused(_) => false,
-    };
-    start(shared, http, provider, state, channel_execution && tui);
-}
-
-pub(in crate::services::discord) async fn start_restored_turn(
-    shared: &Arc<SharedData>,
-    http: Arc<Http>,
-    provider: &ProviderKind,
-    state: &InflightTurnState,
-) {
-    if state.silent_turn {
-        return;
-    }
-    let channel_tui = provider_tui(provider, state.runtime_kind_for_recovery())
-        && !scheduled_turn::channel_effects(shared.pg_pool.as_ref(), &[Some(state)])
-            .await
-            .suppressed();
-    start(shared, http, provider, state, channel_tui);
-}
-
-fn provider_tui(provider: &ProviderKind, runtime: RuntimeHandoffKind) -> bool {
-    matches!(
-        (provider, runtime),
-        (ProviderKind::Claude, RuntimeHandoffKind::ClaudeTui)
-            | (ProviderKind::Codex, RuntimeHandoffKind::CodexTui)
-    )
+    let tui = matches!(host, TurnHost::Herdr(_))
+        && matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
+    start(shared, http, provider, turn, tui);
 }
 
 fn start(
     shared: &Arc<SharedData>,
     http: Arc<Http>,
     provider: &ProviderKind,
-    state: &InflightTurnState,
+    turn: &ExecutionContext,
     channel_tui: bool,
 ) {
+    let episode = match provider {
+        ProviderKind::Antigravity => turn
+            .turn_nonce
+            .as_deref()
+            .and_then(|nonce| nonce.parse().ok()),
+        _ => None,
+    };
     spawn_native_typing_indicator(
         shared,
         http,
-        ChannelId::new(state.channel_id),
-        state.effective_finalizer_turn_id(),
+        ChannelId::new(turn.channel_id),
+        (turn.user_msg_id, episode),
         channel_tui.then(|| provider.clone()),
     );
 }

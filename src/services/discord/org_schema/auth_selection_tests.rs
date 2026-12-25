@@ -7,6 +7,7 @@ use crate::services::discord::org_schema::{
 use crate::services::provider::ProviderKind;
 use crate::services::provider_auth_profile::ProviderAuthProfileDef;
 use crate::services::provider_auth_profile::fallback::FallbackPolicyRuntime;
+use adk_runtime::services::org_catalog::AuthCatalogSnapshot;
 use std::collections::HashMap;
 
 #[test]
@@ -85,9 +86,7 @@ fn normalized_selection_inputs_preserve_launch_and_fallback_results() {
                         .provider_auth_fallbacks
                         .insert("codex".into(), policy.clone());
                     let (overlay, route) = launch_overlay_parts(
-                        Some(&crate::services::org_catalog::AuthCatalogSnapshot::from(
-                            &schema,
-                        )),
+                        Some(&AuthCatalogSnapshot::from(&schema)),
                         &ProviderKind::Codex,
                         Some(61018514),
                         Some("coder"),
@@ -126,24 +125,18 @@ fn normalized_selection_inputs_preserve_launch_and_fallback_results() {
         "other".into(),
         serde_yaml::from_str("display_name: Other\nauth_profile: a").unwrap(),
     );
-    let (profile, pinned) = configured_launch_profile(
-        Some(&crate::services::org_catalog::AuthCatalogSnapshot::from(
-            &schema,
-        )),
+    let profile = configured_launch_profile(
+        Some(&AuthCatalogSnapshot::from(&schema)),
         &ProviderKind::Codex,
         Some(61018514),
         Some("other"),
-    )
-    .unwrap();
+    );
     assert_eq!(profile.as_deref(), Some("a"));
-    assert!(!pinned);
     // Named typos must fail before any fallback can make the launch look successful.
     schema.agents.get_mut("other").unwrap().auth_profile = Some("missing".into());
     assert!(
         launch_overlay_parts(
-            Some(&crate::services::org_catalog::AuthCatalogSnapshot::from(
-                &schema
-            )),
+            Some(&AuthCatalogSnapshot::from(&schema)),
             &ProviderKind::Codex,
             Some(61018514),
             Some("other"),
@@ -154,9 +147,7 @@ fn normalized_selection_inputs_preserve_launch_and_fallback_results() {
     );
     assert!(
         launch_overlay_parts(
-            Some(&crate::services::org_catalog::AuthCatalogSnapshot::from(
-                &schema
-            )),
+            Some(&AuthCatalogSnapshot::from(&schema)),
             &ProviderKind::Codex,
             None,
             Some("other"),
@@ -184,12 +175,6 @@ fn legacy_auth_paths_reexport_the_same_items() {
     assert!(std::ptr::fn_addr_eq(
         write,
         org_writer::set_provider_primary_profile_at as fn(_, _, _) -> _
-    ));
-    let channel_write: fn(&std::path::Path, &str, Option<&str>) -> Result<(), String> =
-        repository::set_channel_auth_profile_at;
-    assert!(std::ptr::fn_addr_eq(
-        channel_write,
-        org_writer::set_channel_auth_profile_at as fn(_, _, _) -> _
     ));
     let read: fn() -> HashMap<String, ProviderAuthProfileDef> =
         crate::services::provider_auth_profile::queries::provider_auth_catalog;

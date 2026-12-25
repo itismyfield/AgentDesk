@@ -1,4 +1,4 @@
-import type { AutoQueueThreadLink, DiscordChannelInfo } from "../../api";
+import type { DiscordChannelInfo } from "../../api";
 import type { DiscordBinding } from "../../api/client";
 import type { DispatchedSession } from "../../types";
 
@@ -77,26 +77,6 @@ export function buildDiscordChannelLinks(
   return {
     webUrl: formatDiscordWebUrl(normalizedGuildId, normalizedChannelId),
     deepLink: formatDiscordDeepLink(normalizedGuildId, normalizedChannelId),
-  };
-}
-
-export function buildDiscordThreadLinks(
-  link: Pick<AutoQueueThreadLink, "url">,
-): Pick<DiscordTargetSummary, "webUrl" | "deepLink"> {
-  if (!link.url) {
-    return {
-      webUrl: null,
-      deepLink: null,
-    };
-  }
-
-  const parsed = parseDiscordChannelUrl(
-    link.url,
-    /^https:\/\/discord\.com\/channels\/([^/]+)\/([^/]+)$/,
-  );
-  return {
-    webUrl: parsed ? formatDiscordWebUrl(parsed.guildId, parsed.channelId) : null,
-    deepLink: parsed ? formatDiscordDeepLink(parsed.guildId, parsed.channelId) : null,
   };
 }
 

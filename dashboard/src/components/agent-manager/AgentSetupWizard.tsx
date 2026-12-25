@@ -1,8 +1,9 @@
 import { Check, X } from "lucide-react";
 import type { CliProvider } from "../../types";
-import { summarizeRollback } from "../../api/agentsSetup";
 import { catalogLabel, useProviderCatalog } from "../../api/providers";
 import { useEffect, useState, type ReactNode } from "react";
+import { useDraftLeaveGuard } from "../../lib/useDraftLeaveGuard";
+import { DiscardEditsDialog } from "./DiscardEditsDialog";
 import { StatusDot, cn } from "../common/KitPrimitives";
 import { Button } from "../../kit/free/button-clean";
 import { Checkbox } from "../../kit/free/checkbox-clean";
@@ -10,13 +11,13 @@ import { IconButton } from "../../kit/free/icon-button-clean";
 import { Select } from "../../kit/free/select-clean";
 import { TextArea } from "../../kit/free/text-area-clean";
 import { TextField } from "../../kit/free/text-field-clean";
-import { SectionWell } from "./AgentInfoCardSections";
 import { AgentDetailGate, AgentOverlay } from "./AgentOverlay";
 import AgentPromptEditor from "./AgentPromptEditor";
 import {
   parseSkills,
 } from "./setupWizardHelpers";
 import {
+  buildDefaultDraft,
   labelForStep,
   steps,
   useAgentSetupWizardState,
@@ -86,6 +87,11 @@ export default function AgentSetupWizard({
     runConfirm,
   } = useAgentSetupWizardState({ open: open && !pending, mode, sourceAgent, onDone });
   const providerCatalog = useProviderCatalog(draft.provider);
+  const initial = buildDefaultDraft(sourceAgent);
+  const dirty = open && !pending && (Object.keys(initial) as Array<keyof typeof initial>)
+    .some((key) => (key === "provider" ? providerTouchedRef.current : true) && draft[key] !== initial[key]);
+  const guard = useDraftLeaveGuard(dirty);
+  const close = () => guard.confirmLeave(onClose);
   const [roleTouched, setRoleTouched] = useState(false);
   const [channelTouched, setChannelTouched] = useState(false);
 
@@ -123,10 +129,11 @@ export default function AgentSetupWizard({
         : undefined;
 
   return (
+    <>
     <AgentOverlay
       variant="sheet"
       ariaLabel={tr("에이전트 설정 마법사", "Agent setup wizard")}
-      onClose={onClose}
+      onClose={close}
       widthClassName="sm:max-w-4xl"
       flushBody
       testId="agent-setup-wizard"
@@ -140,13 +147,13 @@ export default function AgentSetupWizard({
             </div>
             <h2 className="m-0 mt-0.5 text-[15px] font-semibold leading-6 text-(--fg)">{title}</h2>
           </div>
-          <IconButton icon={<X size={15} />} label={tr("닫기", "Close")} onClick={onClose} />
+          <IconButton icon={<X size={15} />} label={tr("닫기", "Close")} onClick={close} />
         </div>
       }
       footer={
         <div className="flex items-center justify-end">
           <div className="flex flex-wrap justify-end gap-2">
-            <Button variant="ghost" size="md" onClick={onClose} disabled={busy}>
+            <Button variant="ghost" size="md" onClick={close} disabled={busy}>
               {tr("취소", "Cancel")}
             </Button>
             <Button
@@ -187,7 +194,7 @@ export default function AgentSetupWizard({
     >
         <div className="grid min-w-0 grid-cols-1 md:grid-cols-[220px_minmax(0,1fr)]">
           <nav aria-label={tr("설정 단계", "Setup steps")} className="border-b border-(--line-soft) p-4 md:border-r md:border-b-0">
-            <ol className="m-0 grid list-none grid-cols-2 gap-2 p-0 sm:grid-cols-1">
+            <ol className="m-0 grid list-none grid-cols-2 gap-1 p-0 sm:grid-cols-1">
               {steps.map((step, index) => (
                 <li key={step} className="min-w-0">
                   <button
@@ -198,10 +205,10 @@ export default function AgentSetupWizard({
                       setStepIndex(index);
                     }}
                     aria-current={stepIndex === index ? "step" : undefined}
-                    className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-(--r-md) px-3 py-2 text-left text-xs text-(--fg) transition-colors hover:bg-(--bg-2) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--accent) motion-reduce:transition-none ${
+                    className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-(--r-sm) px-2.5 py-2 text-left text-[13px] text-(--fg) transition-colors hover:bg-(--bg-3) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))] motion-reduce:transition-none ${
                       stepIndex === index
-                        ? "bg-(--accent-soft) shadow-[inset_0_0_0_1px_var(--accent)]"
-                        : "shadow-[inset_0_0_0_1px_var(--line-soft)]"
+                        ? "bg-(--accent-soft) font-medium"
+                        : ""
                     }`}
                   >
                     <span className="min-w-0 truncate">{index + 1}. {labelForStep(step, tr)}</span>
@@ -297,7 +304,7 @@ export default function AgentSetupWizard({
                         onChange={(promptContent) => setDraft({ ...draft, promptContent })}
                         minHeight={320}
                       />
-                      <SectionWell>
+                      <div className="min-w-0">
                         <div className="text-xs font-medium text-(--fg-muted)">
                           {tr("_shared 병합 순서", "_shared merge order")}
                         </div>
@@ -306,14 +313,14 @@ export default function AgentSetupWizard({
                         </p>
                         <ol className="mt-3 space-y-2 text-xs text-(--fg)">
                           <li>
-                            <span className="font-mono text-(--accent)">1.</span>{" "}
+                            <span className="font-mono text-(--fg-muted)">1.</span>{" "}
                             <span className="font-mono">{draft.promptTemplatePath || "_shared.prompt.md"}</span>
                             <div className="text-[11px] text-(--fg-muted)">
                               {tr("조직 공용 머리말(만들 때 복사)", "Org-wide header (copied on setup)")}
                             </div>
                           </li>
                           <li>
-                            <span className="font-mono text-(--accent)">2.</span>{" "}
+                            <span className="font-mono text-(--fg-muted)">2.</span>{" "}
                             <span className="font-mono">agents/{draft.agentId || "{role_id}"}.prompt.md</span>
                             <div className="text-[11px] text-(--fg-muted)">
                               {draft.promptContent.trim()
@@ -322,7 +329,7 @@ export default function AgentSetupWizard({
                             </div>
                           </li>
                         </ol>
-                      </SectionWell>
+                      </div>
                     </div>
                   </div>
                 </WizardSection>
@@ -343,22 +350,22 @@ export default function AgentSetupWizard({
                       maxRows={10}
                       className="md:col-span-2"
                     />
-                    <SectionWell>
+                    <div className="min-w-0">
                       <div className="text-xs font-medium text-(--fg-dim)">
                         {tr("작업 폴더", "Workspace")}
                       </div>
                       <div className="mt-2 text-sm text-(--fg)">
                         ~/.adk/release/config/agents/{draft.agentId || "{role_id}"}
                       </div>
-                    </SectionWell>
-                    <SectionWell>
+                    </div>
+                    <div className="min-w-0">
                       <div className="text-xs font-medium text-(--fg-dim)">
                         MCP
                       </div>
                       <div className="mt-2 text-sm text-(--fg)">
                         {parseSkills(draft.skillsText).length || tr("기본값", "Default")}
                       </div>
-                    </SectionWell>
+                    </div>
                   </div>
                 </WizardSection>
               )}
@@ -390,7 +397,7 @@ export default function AgentSetupWizard({
                   description={tr("dry-run으로 바뀔 파일과 설정을 먼저 봐요. 실패하면 되돌린 결과를 보고 여기서 다시 해요.", "A dry-run shows the file and config changes first. On failure, check what was rolled back and retry here.")}
                 >
                   <div className="grid gap-4 @3xl:grid-cols-[minmax(0,1fr)_minmax(280px,0.8fr)]">
-                    <SectionWell>
+                    <div className="min-w-0">
                       <div className="grid gap-2 text-xs text-(--fg-dim)">
                         <div>{tr("역할 ID", "Role ID")}: <span className="text-(--fg)">{draft.agentId}</span></div>
                         <div>{tr("채널 ID", "Channel ID")}: <span className="text-(--fg)">{draft.channelId || "--"}</span></div>
@@ -399,10 +406,10 @@ export default function AgentSetupWizard({
                         <div>{tr("스킬", "Skills")}: <span className="text-(--fg)">{parseSkills(draft.skillsText).join(", ") || "--"}</span></div>
                         <div>
                           {tr("충돌 검사", "Conflict check")}:{" "}
-                          <span className={liveValidationError ? "text-(--err)" : "text-(--fg)"}>
+                          <span className={liveValidationError || liveValidation?.errors.length ? "text-(--err)" : "text-(--fg)"}>
                             {validating
                               ? tr("확인하는 중…", "Checking…")
-                              : liveValidationError
+                              : liveValidationError || liveValidation?.errors.length
                                 ? tr("충돌 있음", "Conflict")
                                 : liveValidation
                                   ? tr("충돌 없음", "No conflict")
@@ -410,8 +417,8 @@ export default function AgentSetupWizard({
                           </span>
                         </div>
                       </div>
-                    </SectionWell>
-                    <SectionWell className="max-h-80 overflow-auto">
+                    </div>
+                    <div className="max-h-80 min-w-0 overflow-auto">
                       <div className="text-xs font-medium text-(--fg-muted)">
                         {tr("Dry-run 결과", "Dry-run result")}
                       </div>
@@ -422,7 +429,7 @@ export default function AgentSetupWizard({
                             ? JSON.stringify(liveValidation, null, 2)
                             : tr("아직 미리 본 결과가 없어요.", "No preview yet.")}
                       </pre>
-                    </SectionWell>
+                    </div>
                   </div>
                   {(preview?.errors?.length || liveValidation?.errors?.length) ? (
                     <WizardNotice tone="warn" className="mt-3">
@@ -436,42 +443,14 @@ export default function AgentSetupWizard({
                       </div>
                     </WizardNotice>
                   ) : null}
-                  {rollback ? (
+                  {rollback.length > 0 ? (
                     <WizardNotice tone="err" className="mt-3">
                       <div className="text-xs">
                         <div className="font-semibold">{tr("되돌린 결과", "Rollback summary")}</div>
-                        {(() => {
-                          const summary = summarizeRollback(rollback);
-                          return (
-                            <div className="mt-1 space-y-1">
-                              {summary.attempted.length > 0 && (
-                                <div>
-                                  <span className="font-medium">{tr("시도", "Attempted")}:</span>{" "}
-                                  {summary.attempted.join(", ")}
-                                </div>
-                              )}
-                              {summary.reverted.length > 0 && (
-                                <div>
-                                  <span className="font-medium">{tr("복구 완료", "Reverted")}:</span>{" "}
-                                  {summary.reverted.join(", ")}
-                                </div>
-                              )}
-                              {summary.failed.length > 0 && (
-                                <div className="text-(--err)">
-                                  <span className="font-medium">{tr("복구 실패", "Failed to revert")}:</span>{" "}
-                                  {summary.failed.join(", ")}
-                                </div>
-                              )}
-                              {summary.attempted.length === 0 &&
-                                summary.reverted.length === 0 &&
-                                summary.failed.length === 0 && (
-                                  <pre className="whitespace-pre-wrap text-[11px]">
-                                    {JSON.stringify(rollback, null, 2)}
-                                  </pre>
-                                )}
-                            </div>
-                          );
-                        })()}
+                        <div className="mt-1">
+                          <span className="font-medium">{tr("복구 완료", "Reverted")}:</span>{" "}
+                          {rollback.map((record) => `${record.step}: ${record.target}`).join(", ")}
+                        </div>
                       </div>
                     </WizardNotice>
                   ) : null}
@@ -494,5 +473,7 @@ export default function AgentSetupWizard({
           </div>
         </div>
     </AgentOverlay>
+    <DiscardEditsDialog guard={guard} tr={tr} />
+    </>
   );
 }

@@ -2,17 +2,19 @@
 
 ## Scheduled checks
 
-Declare `metadata: {check: {entrypoint: "checks/example.sh"}}` in the QuickJS routine. The executable must resolve to a regular executable file inside the configured root that supplied the script. The server uses that root as the working directory, supplies `HOME` and `PATH=/usr/bin:/bin:/opt/homebrew/bin`, closes stdin, and passes no arguments.
+Declare `metadata: {check: {entrypoint: "checks/example.sh"}}` in the QuickJS routine. The executable must resolve to a regular executable file inside the configured root that supplied the script. The server uses that root as the working directory, supplies `HOME` and `PATH=/usr/bin:/bin:/opt/homebrew/bin`, and passes no arguments. With optional `check_input`, stdin contains compact JSON (at most 2 KiB) followed by EOF. Otherwise stdin is closed.
 
 Scheduled runs and manual run-now calls execute the check and pass its result to `tick(ctx)` as `ctx.trigger`. The trigger contains `source: "check"`, `status` (`exited`, `timeout`, or `error`), `exitCode`, `stdout`, `stdoutTruncated`, `stderr`, and `durationMs`. Errors include an `error` code. Text is lossy UTF-8, capped at 4 KiB for stdout and 1 KiB for stderr. At 15 seconds the server kills the process group and allows up to two more seconds for output cleanup. Checks run serially in the scheduled batch. The JS decides whether to `skip`, `agent`, or `complete` even when the command fails.
 
-For example, compare successful stdout with `ctx.checkpoint?.seen` before returning an agent action that records the new value in `checkpoint.seen`. A crash between turn start and checkpoint settlement can repeat the action. This also applies to one-shot routines that use a checkpoint flag.
+For example, compare successful stdout with `ctx.checkpoint?.seen` before returning an agent action that records the new value in `checkpoint.seen`. For an Agent action, the checkpoint and the single outbox input commit together. An enqueue failure does not save the proposed checkpoint. Do not use a committed checkpoint as proof that Discord accepted the post or that the agent replied.
 
 ### Check windows and one Agent action per window
 
 Set `metadata.check.window` to limit scheduled and manual checks to the listed weekdays and hours in KST (UTC+09:00). Use `Mon` through `Sun` and 24-hour `HH:MM` values. The start is inclusive and the end is exclusive. An end earlier than the start is on the following day, and `days` selects the day on which that window starts. An invalid window, including equal start and end, produces a `check_window_invalid` skip. An omitted window allows checks at any time.
 
-Set `metadata.check.oncePerWindow: true` with a window to stop checks for its remaining duration after an Agent turn settles with a transcript, including a no-reply transcript. This option defaults to `false`. The routine stores the window end as `checkpoint.$adk.quiet_until` alongside the detection ID in the same settlement. A terminal `empty_response` saves the detection ID and leaves the window available. Failed runs and commands consumed before turn submission leave the window available and do not save the proposed detection ID. An explicit checkpoint PATCH, including `checkpoint: null`, replaces the script checkpoint and preserves the engine-owned quiet period until its original end. The server records a `check_window_closed` or `quiet_until` skip without starting the check process. In the next open window the check runs again, so the script should still compare the detection ID with the saved checkpoint. The server reserves `$adk` and omits it from `ctx.checkpoint`.
+Set `metadata.check.oncePerWindow: true` with a window to stop checks for its remaining duration after an Agent input is queued. This option defaults to `false`. The routine commits the outbox input, detection ID, and window end (`checkpoint.$adk.quiet_until`) together. If enqueue fails, the proposed detection ID and quiet period are not committed. A later Discord delivery failure does not undo the committed quiet period. When there is nothing to send, return `skip` from the script rather than asking an agent to reply with `NO_REPLY`.
+
+An explicit checkpoint PATCH, including `checkpoint: null`, replaces the script checkpoint and preserves the engine-owned quiet period until its original end. The server records a `check_window_closed` or `quiet_until` skip without starting the check process. In the next open window the check runs again, so the script should still compare the detection ID with the saved checkpoint. The server reserves `$adk` and omits it from `ctx.checkpoint`.
 
 ```js
 agentdesk.routines.register({
@@ -33,16 +35,118 @@ agentdesk.routines.register({
 });
 ```
 
+## Wake an agent when a command succeeds
+
+Install a declaration and its executable on the agent's execution node and any node its existing input policy can fail over to:
+
+```js
+agentdesk.routines.register({
+  name: "Watch for a new result",
+  metadata: {
+    check: {
+      wake_on_check: true,
+      entrypoint: "checks/new-result.sh",
+      prompt: "Review the detected result.",
+    },
+  },
+});
+```
+
+Attach the routine with `agent_id`, its locally installed `script_ref`, a schedule (or an explicit next due time), and `wake_on_check: true`. Use `execution_mode: "channel"` for the agent's channel or `"thread"` for a fresh thread. This declaration has no JS tick. Only scheduled execution can run it; the attach API does not accept a shell command and the watch cannot be invoked by run-now or a webhook.
+
+Exit 0 sends the registered prompt and bounded stdout as one input. Exit nonzero means no detection; launch failures, timeout and a signal exit are execution errors. Keep credentials out of stdout: detection output is included in the channel input, not in routine diagnostics. No hash-based repeat suppression or extra decision step is applied.
+
+Set `one_shot: true` to finish on the first committed input and `expires_at` to an RFC 3339 time with an offset to stop without sending at or after that time. The routine shows `pause_reason: "completed"` or `"expired"` and cannot be resumed. An input accepted before the cutoff can still reach its channel afterward. Register a new routine to watch again.
+
+## Built-in watches
+
+Use `POST /api/routines` with a scheduled check. Choose a name that tells the agent what to do when the condition holds. The name becomes the prompt.
+
+```json
+{
+  "agent_id": "example-agent",
+  "name": "Review the changed notice",
+  "script_ref": "builtin/watch-web",
+  "execution_mode": "channel",
+  "schedule": "@every 5m",
+  "wake_on_check": true,
+  "one_shot": true,
+  "expires_at": "2027-01-10T18:00:00+09:00",
+  "check_input": {"url":"https://example.com/notice","expect":{"changed":true}}
+}
+```
+
+| Script | Example check_input | When the watch fires |
+| --- | --- | --- |
+| `builtin/watch-web` | `{"url":"https://example.com/notice","expect":{"status":200}}` | The final status matches. Alternatively use `{"contains":"published"}` for a substring or `{"changed":true}` for a difference from the fixed registration hash. |
+| `builtin/watch-build` | `{"repo":"example/project","run_id":123}` | The run completes. The prompt includes its conclusion, including failure. Authenticate the node's `gh` CLI and make it available on PATH. |
+| `builtin/watch-mail` | `{"from_contains":"example.org","subject_contains":"release"}` | The configured checker finds a matching message after the optional RFC 3339 `after` timestamp, which defaults to registration time. |
+
+All checks have a 15-second limit. Web requests require public HTTPS without credentials. Each redirect is checked again. Body checks require a successful response of at most 4 KiB. A failed baseline read rejects registration with HTTP 422. Only status and substring watches can repeat. They fire on every matching tick.
+
+Set `AGENTDESK_WATCH_MAIL_COMMAND` to an absolute executable path on the registering node and every eligible execution node. The command receives the normalized JSON on stdin, inherits the node environment and manages its own credentials. Exit 0 indicates a match, 1 indicates no match and 75 or another unexpected code indicates failure. Missing configuration rejects registration with HTTP 422 and `mail_not_connected`. Keep credentials out of check inputs.
+
+One-shot inputs use `routine:{id}:once`. After an interrupted delivery, the next tick checks the previous node and recorded channel or thread before evaluating the condition. The authenticated node lookup uses `GET /api/routines/runs/{run}/receipt`. A missing response leaves `delivery_unconfirmed` and defers delivery. An accepted turn consumes the watch even when that turn later fails. Drain outstanding one-shot executions before switching from a server that used run-specific origins.
+
+## List and stop automations
+
+Pass `requester_channel_id` when an agent turn registers a routine. It must be a channel or thread of `agent_id`. The server records the person whose turn is running there. A registration without it has no known requester.
+
+`GET /api/automations` lists watches, schedules, routines, delegations, running turns and queued inputs of every node. `complete: false` means a node in `sources` did not answer. Add `caller_channel_id` and `requester=me` to see only what the person behind the current turn started.
+
+```json
+{"action":"stop","scope":"requester","caller_channel_id":"123"}
+```
+
+Send this body to `POST /api/automations/control` to stop all of it, or use `"scope":"item"` with an `id` from the list. Watches and schedules end. Recurring routines pause. The calling turn is kept. A stopped delegation no longer wakes its requester for `next_check_at`. HTTP 207 means some results are `failed` or `unconfirmed`; send the same request again. A repeated request checks an open input admission again.
+
+The caller channel narrows a request, but it does not authenticate a person. Anyone who holds the API token can act as the operator. Do not give the token to users who must not see or stop each other's work.
+
+## Wait for a decision
+
+Return `pause` with `decision` to ask the operator in the Decision forum and stop until they answer:
+
+```js
+tick(ctx) {
+  if (ctx.trigger?.source === "decision") {
+    if (ctx.trigger.outcome !== "selected") return { action: "skip", reason: "not_approved" };
+    return { action: "agent", prompt: `Continue with ${ctx.trigger.option_key}` };
+  }
+  return {
+    action: "pause",
+    decision: {
+      title: "Ship build 42?",
+      context: "Tests pass. Shipping restarts the service once.",
+      options: [{ label: "Ship", key: "ship" }, { label: "Do not ship", key: "reject" }],
+      expiresAt: new Date(Date.parse(ctx.now) + 6 * 3600 * 1000).toISOString(),
+    },
+  };
+}
+```
+
+`title`, `context`, `options` and `expiresAt` are required, and `expiresAt` must be in the future. Options follow the `POST /api/decisions` rules: two to five, distinct names, optional `key`, `detail` and `recommendation_percent`, and the same 1,400-unit limit on the whole question. The option key `reject` means rejection. The routine needs an agent, whose primary channel selects the forum. An invalid question fails the run and stores no request.
+
+The request and the pause commit together. While waiting, the routine has `pause_reason: "decision"` and raises no long-pause alert. The wait ends as follows:
+
+| Outcome | Waiting run | Routine |
+|---|---|---|
+| `selected` | `succeeded` | enabled and due immediately |
+| `rejected` (key `reject`, or closed without a choice) | `skipped`, `result_json.reason` `decision_rejected` | enabled on its normal schedule |
+| `expired` | `skipped`, `decision_expired` | enabled on its normal schedule |
+| `post_failed` (Discord refused the post) | `skipped`, `decision_post_failed` | enabled on its normal schedule |
+
+A choice committed before the expiry is processed wins, even past `expiresAt`. A routine without a schedule waits for a manual run after any outcome except `selected`.
+
+The next scheduled or manual tick receives `ctx.trigger` with `source: "decision"`, `outcome`, `option_key`, `label` and `request_id`. `option_key` and `label` are null when nothing was chosen. That tick does not run the declared check. The answer is given again until a tick that received it ends as `succeeded`, `skipped` or `paused`, so an interrupted or failed tick does not lose it. Webhook runs neither receive nor consume it. If an operator pauses or resumes the routine during the wait, the answer ends only the waiting run and leaves the routine as the operator set it; an answer that arrives after a later tick has finished is recorded but not delivered.
+
 ## Token webhooks
 
 Declare `metadata: {hook: true}` and attach with `"hook": true`. Save `hook.path` from the 201 response to use as the POST URL. The response uses `Cache-Control: no-store`. Reattach to obtain a new token if the original is lost. Use a browser-guard-approved Host and a direct loopback or tailnet connection. The sender uses the issued URL as delivered. Dashboard and CLI users on the tokenless tailnet installation do not enter a server bearer token.
 
 The body limit is 64 KiB. A hook tick receives `source: "hook"`, `deliveryKey`, `deliveryId`, `contentType`, `body`, `text`, and `bytes`. A parsed JSON value appears in `body` and other payloads appear in `text`. This path leaves `next_due_at` intact so the scheduler can still run any pending check. Run history includes the trigger source and status under `discord_log_sections.js_inputs`.
 
-A duplicate delivery returns 200 with `action: "skip"`, `reason: "duplicate_delivery"`, and a null `run_id`. A new delivery while the routine is busy returns 409 with `Retry-After: 60`. The sender must retry that request. Use `Idempotency-Key` or `X-GitHub-Delivery` to distinguish events with identical bodies. With neither header, a matching content type and body count as the same delivery. The server retains the latest 64 accepted keys. A claim consumes its key even if evaluation or agent startup fails. Use a new key to retry such an event explicitly.
+A duplicate delivery returns 200 with `action: "skip"`, `reason: "duplicate_delivery"`, and a null `run_id`. A new delivery while the routine is busy returns 409 with `Retry-After: 60`. The sender must retry that request. Use `Idempotency-Key` or `X-GitHub-Delivery` to distinguish events with identical bodies. With neither header, a matching content type and body count as the same delivery. The server retains the latest 64 accepted keys. A claim consumes its key even if evaluation or enqueue fails. Use a new key to retry such an event explicitly.
 
-## Deployment and rollback
+## Deployment
 
-Upgrade eligible scheduler and agent-settlement leaders before enabling conditional routines. A pre-K1 leader cannot supply check inputs or apply the webhook scheduling rule during agent settlement. The token hash and delivery window are stored under `routines.runner.$adk.hook` and are omitted from routine and run responses. Pre-K1 routine settlement only replaces `checkpoint`, and the baseline API cannot replace a runner through PATCH because explicit modes are unavailable. Both writes therefore preserve token state. The top-level checkpoint key `$adk` is reserved.
-
-A rollback can leave the token path in request-rejection warning logs on a pre-K1 receiver. An in-flight tick uses the script loaded at dispatch for metadata and evaluation. During script rollout a receiver or scheduler can briefly select a different version as its loader refreshes. Put the script and executable in place on eligible nodes before switching the sender or retiring the prior check.
+Put the script and executable on eligible scheduler nodes before enabling the routine or redirecting its webhook sender. An in-flight tick uses the script loaded at dispatch for metadata and evaluation; nodes can briefly pick different versions while loaders refresh. The token hash and delivery window are stored under `routines.runner.$adk.hook` and omitted from routine and run responses.

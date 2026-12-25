@@ -16,7 +16,7 @@ pub fn exact(body: &str, expected: &str) -> bool {
 }
 
 /// The inside of one whole paste block, bare or with Claude's measured outer separators.
-pub(crate) fn pasted_inner(body: &str) -> Option<&str> {
+pub fn pasted_inner(body: &str) -> Option<&str> {
     unwrap_paste(body).or_else(|| {
         // Claude writes exactly two leading LFs and one trailing LF around a folded paste.
         body.strip_prefix("\n\n")
@@ -36,6 +36,12 @@ fn unwrap_paste(body: &str) -> Option<&str> {
     }
     let inner = rest.strip_prefix("\">\n")?;
     inner.strip_suffix(&format!("\n{CLOSE}{token}\">"))
+}
+
+pub(crate) fn question_answer(record: &serde_json::Value) -> Option<&str> {
+    let answers = record["toolUseResult"]["answers"].as_object()?;
+    let mut texts = answers.values().filter_map(serde_json::Value::as_str);
+    texts.find(|text| text.starts_with("[User: "))
 }
 
 /// Mixed rows (our frame plus other composer text) an attempt already took, per transcript, so a

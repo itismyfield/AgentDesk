@@ -1,6 +1,3 @@
-//! A loopback PostgreSQL wire proxy for health tests: it delays every client message by a fixed
-//! one-way latency, records each executed statement, and can hold statements matching a needle.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,7 +17,6 @@ struct Shared {
     held: AtomicUsize,
 }
 
-/// One proxy in front of one upstream database; dropping it stops accepting connections.
 pub struct PgWireProxy {
     port: u16,
     shared: Arc<Shared>,
@@ -37,7 +33,6 @@ impl Drop for PgWireProxy {
 }
 
 impl PgWireProxy {
-    /// Proxies `database_url`, adding `delay` to every client message (so to every round trip).
     pub async fn start(database_url: &str, delay: Duration) -> Self {
         let upstream_options: sqlx::postgres::PgConnectOptions =
             database_url.parse().expect("test database url parses");
@@ -79,7 +74,6 @@ impl PgWireProxy {
         }
     }
 
-    /// A pool through the proxy with the runtime pool's `test_before_acquire` behavior.
     pub fn pool(&self, max_connections: u32) -> sqlx::PgPool {
         let options = self.connect_options();
         sqlx::postgres::PgPoolOptions::new()
@@ -113,19 +107,15 @@ impl PgWireProxy {
         *self.shared.delay.lock().unwrap() = delay;
     }
 
-    /// Holds every later execution whose SQL contains `needle` until [`Self::release`].
     pub fn stall(&self, needle: &str) {
         self.shared.stalls.lock().unwrap().push(needle.to_string());
     }
 
-    /// Clears every stall and lets held executions through.
     pub fn release(&self) {
         self.shared.stalls.lock().unwrap().clear();
         self.release.send_modify(|generation| *generation += 1);
     }
 
-    /// SQL texts of the Execute and simple Query messages seen since the last reset.
-    /// A `test_before_acquire` ping is a bare Sync, so it is not counted.
     pub fn executions(&self) -> Vec<String> {
         self.shared.executions.lock().unwrap().clone()
     }
@@ -134,12 +124,10 @@ impl PgWireProxy {
         self.shared.executions.lock().unwrap().clear();
     }
 
-    /// PostgreSQL v3 startups accepted since the proxy started.
     pub fn accepted(&self) -> usize {
         self.shared.accepted.load(Ordering::SeqCst)
     }
 
-    /// PostgreSQL connections still being relayed.
     pub fn open(&self) -> usize {
         self.shared.open.load(Ordering::SeqCst)
     }
@@ -160,7 +148,6 @@ async fn read_startup(
     from_client: &mut (impl tokio::io::AsyncRead + Unpin),
 ) -> std::io::Result<Vec<u8>> {
     let length = from_client.read_u32().await?;
-    // PostgreSQL caps the startup payload at 10,000 bytes, excluding its length word.
     if !(8..=10_000 + 4).contains(&length) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -168,7 +155,6 @@ async fn read_startup(
         ));
     }
     let protocol = from_client.read_u32().await?;
-    // Pools returned by this fixture disable TLS and send a plain protocol 3.0 startup.
     if protocol != 3 << 16 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -182,7 +168,6 @@ async fn read_startup(
     Ok(startup)
 }
 
-/// Reads client frames, stamping each with its due time and the SQL an Execute or Query runs.
 async fn read_client(
     mut from_client: tokio::net::tcp::OwnedReadHalf,
     queue: tokio::sync::mpsc::UnboundedSender<Queued>,
@@ -223,7 +208,6 @@ async fn read_client(
     }
 }
 
-/// Forwards each frame at its due time, holding a stalled execution until a release.
 async fn write_server(
     mut to_server: tokio::net::tcp::OwnedWriteHalf,
     mut queued: tokio::sync::mpsc::UnboundedReceiver<Queued>,
@@ -273,7 +257,6 @@ async fn relay(
     );
 }
 
-/// Counts one relayed connection as open until the relay ends.
 struct OpenConnection(Arc<Shared>);
 
 impl OpenConnection {

@@ -14,7 +14,8 @@ import sys
 from merge_autoresolve import generated_block
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
-from list_merge import LISTS, merge_text
+from list_merge import LISTS, REASONS, comments, merge_text, parse, render
+from nextest_removal import landed_rows
 from wait_allow_entries import dropped_entry_files
 
 BLOCKS = {
@@ -23,12 +24,14 @@ BLOCKS = {
 }
 FEATURE_MAP = "docs/user-feature-map.md"
 FEATURE_MAP_COMMAND = ("scripts/generate_user_feature_map.py", "--write", "--base-ref", "HEAD")
-WHOLE_FILES = (
-    "docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
-    "docs/generated/env-reference.md", "docs/generated/cli-reference.md",
-    FEATURE_MAP,
-    "scripts/crate_cfg_test_baseline.txt",
-)
+MERGED_BASELINES = ("scripts/try_get_swallow_baseline.json", "scripts/dead_code_allow_occurrences.json",
+                    "scripts/dead_code_inner_allow_occurrences.json", "scripts/error_string_baseline.json")
+MERGED_PRUNES = (("scripts/check_try_get_swallow_ratchet.py", "--prune"),
+                 ("scripts/check_dead_code_allow_ratchet.py", "--prune"),
+                 ("scripts/check_error_string_ratchet.py", "--prune"))
+WHOLE_FILES = ("docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
+               "docs/generated/env-reference.md", "docs/generated/cli-reference.md", FEATURE_MAP,
+               "scripts/crate_cfg_test_baseline.txt", "scripts/cfg_not_test_baseline.json", *MERGED_BASELINES)
 MIXED_JSON = {"docs/e2e-continuous/bundles.schema1.json": ("scenario_catalog",)}
 OUTPUTS = (*BLOCKS, *WHOLE_FILES, *MIXED_JSON)
 COMMANDS = (
@@ -38,6 +41,8 @@ COMMANDS = (
     ("scripts/e2e/generate_continuous_catalog.py", "--write"),
     FEATURE_MAP_COMMAND,
     ("scripts/check_crate_cfg_test.py", "--prune"),
+    ("scripts/check_cfg_not_test_ratchet.py", "--prune"),
+    *MERGED_PRUNES,
 )
 CONFLICT = re.compile(rb"^(?:<{7,}|={7}|>{7,}|\|{7,})(?: |\r?$)", re.MULTILINE)
 
@@ -47,7 +52,7 @@ def git(root: Path, *args: str) -> bytes:
                           capture_output=True).stdout
 
 
-def merged_lists(root: Path, parents: list[str], *, check_head: bool = False) -> dict[str, bytes]:
+def merged_lists(root: Path, parents: list[str], *, check_head: bool = False, pr_head: bool = False) -> dict[str, bytes]:
     if len(parents) != 2:
         return {}
     try:
@@ -60,12 +65,18 @@ def merged_lists(root: Path, parents: list[str], *, check_head: bool = False) ->
         return {}
     base = bases[0]
     refs = (*parents, "HEAD") if check_head else parents
-    changed = set()
+    changed = {REASONS} if not pr_head and (root / REASONS).is_file() else set()
     for ref in refs:
         changed.update(git(root, "diff", "--name-only", "-z", base, ref, "--", *LISTS).decode().split("\0"))
-    return {path: merge_text(path, *(git(root, "show", f"{ref}:{path}").decode()
-                                     for ref in (base, *parents))).encode()
-            for path in LISTS if path in changed}
+    lists = {path: merge_text(path, *(git(root, "show", f"{ref}:{path}").decode() for ref in (base, *parents)))
+             for path in LISTS if path in changed}
+    if REASONS in lists and (not pr_head or lists[REASONS].encode() != git(root, "show", f"HEAD:{REASONS}")):
+        text = lists[REASONS]
+        rows = parse(REASONS, text, REASONS)
+        for key in landed_rows(rows, root, base, root):
+            del rows[key]
+        lists[REASONS] = render(comments(text), rows)
+    return {path: text.encode() for path, text in lists.items()}
 
 
 def manual_bytes(data: bytes, names: tuple[str, ...]) -> bytes:
@@ -125,8 +136,18 @@ def snapshot(root: Path, outputs=OUTPUTS) -> dict[str, bytes | None]:
 
 def outside_hashes(root: Path, outputs) -> dict[str, str]:
     paths = git(root, "ls-files", "-z").decode().split("\0")
-    return {path: digest((root / path).read_bytes()) for path in paths
-            if path and path not in outputs and (root / path).is_file()}
+    buffer = memoryview(bytearray(64 * 1024))
+    hashes = {}
+    for name in paths:
+        path = root / name
+        if not name or name in outputs or not path.is_file():
+            continue
+        sha = hashlib.sha256()
+        with path.open("rb", buffering=0) as stream:
+            while size := stream.readinto(buffer):
+                sha.update(buffer[:size])
+        hashes[name] = sha.hexdigest()
+    return hashes
 
 
 def write_diff(path: Path, before: dict[str, bytes | None], after: dict[str, bytes | None]) -> None:
@@ -140,11 +161,11 @@ def write_diff(path: Path, before: dict[str, bytes | None], after: dict[str, byt
 
 
 def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = False, *, pr_head: bool = False) -> int:
-    outputs = tuple(path for path in OUTPUTS if not pr_head or path != FEATURE_MAP)
+    outputs = tuple(path for path in OUTPUTS if not pr_head or path not in MERGED_BASELINES)
     feature_map_output = artifact / "landing-feature-map.md"
     feature_map_command = (*FEATURE_MAP_COMMAND, "--markdown-output", str(feature_map_output))
     commands = tuple(feature_map_command if command == FEATURE_MAP_COMMAND else command
-                     for command in COMMANDS if not pr_head or command != FEATURE_MAP_COMMAND)
+                     for command in COMMANDS if not pr_head or command not in MERGED_PRUNES)
     artifact.mkdir(parents=True, exist_ok=True)
     if any(artifact.iterdir()):
         raise ValueError("artifact directory must be empty (one directory per attempt)")
@@ -161,7 +182,7 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
         merge_head = root / git(root, "rev-parse", "--git-path", "MERGE_HEAD").decode().strip()
         pending = merge_head.is_file()
         parents = ["HEAD", *merge_head.read_text(encoding="ascii").split()] if pending else report["parents"]
-        lists = {} if check and pending else merged_lists(root, parents, check_head=check)
+        lists = {} if check and pending else merged_lists(root, parents, check_head=check, pr_head=pr_head)
         # None deletes a per-row allowlist file whose row one parent removed.
         lists.update(dict.fromkeys(() if check and pending else dropped_entry_files(root, parents, check_head=check)))
         outputs += tuple(lists)
@@ -217,7 +238,8 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
         head_before = {name: git(root, "show", f"HEAD:{name}") if name in tracked else None for name in outputs}
         report["head_missing_outputs"] = [name for name in outputs if head_before[name] is None]
         write_diff(artifact / "head.diff", head_before, after)
-        if check and any(head_before[name] != after[name] for name in outputs):
+        required = (*lists, FEATURE_MAP) if pr_head else outputs
+        if check and any(head_before[name] != after[name] for name in required):
             report["status"] = "DRIFT"
             result = 1
         else:
@@ -273,7 +295,7 @@ def main() -> int:
     mode.add_argument("--check-merge", action="store_true",
                       help="validate an isolated merged worktree; preserve the index and record all regeneration diff")
     parser.add_argument("--pr-head", action="store_true",
-                        help="run the preliminary PR-head check without feature-map freshness")
+                        help="validate PR-head regeneration and require a current feature map and merged lists")
     args = parser.parse_args()
     if args.pr_head and not args.check:
         parser.error("--pr-head requires --check")

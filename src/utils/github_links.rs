@@ -44,14 +44,6 @@ pub fn normalize_github_repo_id(raw: &str) -> Option<String> {
     Some(format!("{owner}/{repo}"))
 }
 
-pub fn normalize_optional_github_repo_id(raw: Option<String>) -> Option<String> {
-    let trimmed = raw.map(|value| value.trim().to_string())?;
-    if trimmed.is_empty() {
-        return None;
-    }
-    normalize_github_repo_id(&trimmed).or(Some(trimmed))
-}
-
 fn issue_number_from_segments(segments: &[&str]) -> Option<i64> {
     segments.windows(2).find_map(|window| {
         if window[0] != "issues" {
@@ -60,16 +52,6 @@ fn issue_number_from_segments(segments: &[&str]) -> Option<i64> {
         let issue_number = window[1].parse::<i64>().ok()?;
         (issue_number > 0).then_some(issue_number)
     })
-}
-
-pub(crate) fn build_github_issue_url(repo_id: &str, issue_number: i64) -> Option<String> {
-    if issue_number <= 0 {
-        return None;
-    }
-    let repo_id = normalize_github_repo_id(repo_id)?;
-    Some(format!(
-        "https://github.com/{repo_id}/issues/{issue_number}"
-    ))
 }
 
 pub fn normalize_github_issue_url(raw: &str) -> Option<String> {
@@ -81,30 +63,15 @@ pub fn normalize_github_issue_url(raw: &str) -> Option<String> {
     ))
 }
 
-pub fn normalize_optional_github_issue_url(
-    raw_issue_url: Option<String>,
-    repo_id: Option<&str>,
-    issue_number: Option<i64>,
-) -> Option<String> {
-    let trimmed_issue_url = raw_issue_url
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-
-    if let Some(canonical) = trimmed_issue_url
-        .as_deref()
-        .and_then(normalize_github_issue_url)
-    {
-        return Some(canonical);
-    }
-
-    if let Some(canonical) = repo_id
-        .zip(issue_number)
-        .and_then(|(repo_id, issue_number)| build_github_issue_url(repo_id, issue_number))
-    {
-        return Some(canonical);
-    }
-
-    trimmed_issue_url
+pub fn pull_request(url: &str, repo: &str) -> Option<(String, i64)> {
+    let segments = github_path_segments(url)?;
+    let same = normalize_github_repo_id(url)?.eq_ignore_ascii_case(repo);
+    let ["pull", number] = segments.get(2..4)? else {
+        return None;
+    };
+    let number = number.parse().ok().filter(|_| same)?;
+    let url = format!("https://github.com/{repo}/pull/{number}");
+    Some((url, number))
 }
 
 #[cfg(test)]
@@ -136,19 +103,6 @@ mod tests {
             )
             .as_deref(),
             Some("https://github.com/itismyfield/AgentDesk/issues/1830")
-        );
-    }
-
-    #[test]
-    fn normalize_optional_github_issue_url_builds_from_repo_and_number() {
-        assert_eq!(
-            normalize_optional_github_issue_url(
-                None,
-                Some("https://github.com/itismyfield/AgentDesk"),
-                Some(1929),
-            )
-            .as_deref(),
-            Some("https://github.com/itismyfield/AgentDesk/issues/1929")
         );
     }
 }

@@ -1,0 +1,6 @@
+[
+  "column:routines.wake_on_check",
+  "column:routines.one_shot",
+  "column:routines.expires_at",
+  "constraint:routines_wake_lifecycle_check"
+]

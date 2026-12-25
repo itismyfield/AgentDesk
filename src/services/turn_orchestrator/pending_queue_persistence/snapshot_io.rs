@@ -1,4 +1,5 @@
 //! Legacy snapshot I/O refuses a future snapshot before any publish or removal.
+use super::super::queued_head::compat::{SnapshotRead, ownerless_v2_writable};
 use super::*;
 
 pub(super) fn save_channel_queue_locked(
@@ -17,7 +18,15 @@ pub(super) fn save_channel_queue_locked(
             channel_id.get()
         ));
     };
-    super::super::queued_head::compat::require_legacy_write(&path)?;
+    let ownerless = match super::super::queued_head::compat::read(&path)? {
+        Some(SnapshotRead::ReadOnlyV2(snapshot)) if ownerless_v2_writable(provider, &snapshot) => {
+            Some(snapshot)
+        }
+        Some(SnapshotRead::ReadOnlyV2(_)) => {
+            return Err(format!("read-only queue snapshot {}", path.display()));
+        }
+        _ => None,
+    };
     #[cfg(any(test, feature = "test-support"))]
     if save_fault::take(channel_id) {
         return Err(format!(
@@ -25,7 +34,7 @@ pub(super) fn save_channel_queue_locked(
             path.display()
         ));
     }
-    if queue.is_empty() && meta.is_none() {
+    if queue.is_empty() && meta.is_none() && ownerless.is_none() {
         return match fs::remove_file(&path).map(|()| runtime_store::sync_removed(&path)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -57,8 +66,17 @@ pub(super) fn save_channel_queue_locked(
             )
         })
         .collect();
-    let json = super::super::queued_head::snapshot_json(items, meta)
-        .map_err(|error| format!("serialize pending queue {}: {error}", path.display()))?;
+    let json = match ownerless {
+        Some(_) if meta.is_some() => {
+            return Err(format!("{} keeps no legacy metadata", path.display()));
+        }
+        Some(mut snapshot) => {
+            snapshot.items = items;
+            serde_json::to_string_pretty(&snapshot)
+        }
+        None => super::super::queued_head::snapshot_json(items, meta),
+    }
+    .map_err(|error| format!("serialize pending queue {}: {error}", path.display()))?;
     let context = runtime_store::AtomicWriteContext::new("discord_pending_queue")
         .provider(provider.as_str())
         .token_hash(token_hash)
@@ -86,20 +104,14 @@ pub(super) fn load_channel_pending_queue_checked(
             channel_id.get()
         )
     })?;
-    let content = match fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((Vec::new(), None));
+    let items = match super::super::queued_head::compat::read(&path)? {
+        None => return Ok((Vec::new(), None)),
+        Some(SnapshotRead::Legacy(items, _)) => items,
+        Some(SnapshotRead::ReadOnlyV2(snapshot)) if ownerless_v2_writable(provider, &snapshot) => {
+            snapshot.items
         }
-        Err(error) => {
-            return Err(format!(
-                "read pending queue file {}: {error}",
-                path.display()
-            ));
-        }
+        Some(_) => return Err(format!("read-only queue snapshot {}", path.display())),
     };
-    let (items, _) = parse_snapshot(&content)
-        .map_err(|error| format!("parse pending queue file {}: {error}", path.display()))?;
     let restored_override = items
         .iter()
         .find_map(|item| item.override_channel_id)

@@ -1,0 +1,422 @@
+pub mod artifacts;
+pub mod board;
+pub mod control;
+mod error;
+pub mod evals;
+pub mod events;
+pub mod items;
+pub mod moving;
+pub mod pipelines;
+pub mod runs;
+#[cfg(test)]
+mod tests;
+pub mod waiting;
+
+use std::collections::BTreeMap;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sqlx::types::Json;
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+
+use crate::config::WorkspaceConfig;
+use crate::domain::pipeline::Owner;
+use error::Result;
+pub use error::{Cause, ProjectError, conflict, invalid, missing};
+use events::{Place, record};
+
+pub type Workspaces = BTreeMap<String, WorkspaceConfig>;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+pub enum ProjectStatus {
+    #[default]
+    Planned,
+    Active,
+    Archived,
+}
+
+impl ProjectStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::Active => "active",
+            Self::Archived => "archived",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectControl"))]
+pub enum Control {
+    Running,
+    Stopping,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectStopMode"))]
+pub enum StopMode {
+    Immediate,
+    Finish,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+pub struct Project {
+    pub id: String,
+    pub workspace_id: String,
+    pub name: String,
+    pub repo: Option<String>,
+    pub umbrella_issue: Option<i64>,
+    pub status: ProjectStatus,
+    pub control: Control,
+    pub stop_mode: Option<StopMode>,
+    pub control_epoch: i64,
+    pub stage_owners: BTreeMap<String, Owner>,
+    pub max_active_items: i32,
+    pub decision_agent: Option<String>,
+    pub paid_cap_usd: Option<f64>,
+    pub pipeline_revision: i64,
+    pub revision: i64,
+    pub description: String,
+    pub private: bool,
+    pub owner_user_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectInput {
+    pub id: String,
+    pub workspace_id: String,
+    pub name: String,
+    pub repo: Option<String>,
+    pub umbrella_issue: Option<i64>,
+    pub status: ProjectStatus,
+    pub max_active_items: i32,
+    pub decision_agent: Option<String>,
+    pub description: String,
+    pub private: bool,
+    pub owner_user_id: String,
+}
+
+impl Default for ProjectInput {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            workspace_id: String::new(),
+            name: String::new(),
+            repo: None,
+            umbrella_issue: None,
+            status: ProjectStatus::Planned,
+            max_active_items: 2,
+            decision_agent: None,
+            description: String::new(),
+            private: false,
+            owner_user_id: "u_owner".to_owned(),
+        }
+    }
+}
+
+fn named(id: &str) -> Result<()> {
+    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_';
+    if (1..=64).contains(&id.len()) && id.bytes().all(plain) {
+        return Ok(());
+    }
+    Err(invalid("id_invalid", "ID는 영문 소문자, 숫자, -, _ 1~64자입니다.").with_context("id", id))
+}
+
+fn fresh(what: &str, expected: i64, stored: i64) -> Result<()> {
+    if expected == stored {
+        return Ok(());
+    }
+    let reason = format!("{what}_revision_conflict");
+    let changed = conflict(&reason, "그사이 바뀌었습니다. 다시 읽고 고치세요.");
+    Err(changed.with_context("revision", stored))
+}
+
+fn parsed<T: DeserializeOwned>(fields: Map<String, Value>) -> Result<T> {
+    let parsed = serde_json::from_value(Value::Object(fields));
+    parsed.map_err(|error| invalid("invalid_body", error.to_string()))
+}
+
+fn fields(source: &impl Serialize) -> Map<String, Value> {
+    match json!(source) {
+        Value::Object(fields) => fields,
+        _ => Map::new(),
+    }
+}
+
+fn overlaid<I, T>(row: &impl Serialize, patch: Map<String, Value>) -> Result<(I, T)>
+where
+    I: Default + DeserializeOwned + Serialize,
+    T: DeserializeOwned,
+{
+    let editable = fields(&I::default());
+    let mut row = fields(row);
+    let mut input = row.clone();
+    input.retain(|field, _| editable.contains_key(field));
+    input.extend(patch);
+    let input: I = parsed(input)?;
+    row.extend(fields(&input));
+    Ok((input, parsed(row)?))
+}
+
+impl Project {
+    pub fn editable(&self) -> Result<()> {
+        if self.control == Control::Stopping {
+            return Err(conflict(
+                "project_stopping",
+                "멈추는 중입니다. 멈춘 뒤에 고치세요.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn live(&self) -> bool {
+        self.status == ProjectStatus::Active && self.control == Control::Running
+    }
+
+    fn at(&self) -> Place<'_> {
+        Place {
+            project: &self.id,
+            item: None,
+            run: None,
+        }
+    }
+}
+
+async fn one<T>(conn: &mut PgConnection, sql: &'static str, id: &str) -> Result<Option<T>>
+where
+    T: DeserializeOwned + Send + Unpin + 'static,
+{
+    let row: Option<Json<T>> = sqlx::query_scalar(sql)
+        .bind(id)
+        .fetch_optional(conn)
+        .await?;
+    Ok(row.map(|row| row.0))
+}
+
+pub async fn find(conn: &mut PgConnection, id: &str) -> Result<Project> {
+    let found = one(conn, "SELECT to_jsonb(p) FROM projects p WHERE id = $1", id).await?;
+    found.ok_or_else(|| missing("project", id))
+}
+
+pub async fn list(pool: &PgPool) -> Result<Vec<Project>> {
+    let rows = sqlx::query_scalar("SELECT to_jsonb(p) FROM projects p ORDER BY id");
+    let rows: Vec<Json<Project>> = rows.fetch_all(pool).await?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+pub(super) async fn share(conn: &mut PgConnection, id: &str) -> Result<Project> {
+    let sql = "SELECT to_jsonb(p) FROM projects p WHERE id = $1 FOR SHARE";
+    let found = one(conn, sql, id).await?;
+    found.ok_or_else(|| missing("project", id))
+}
+
+pub async fn lock(conn: &mut PgConnection, id: &str) -> Result<Project> {
+    let sql = "SELECT to_jsonb(p) FROM projects p WHERE id = $1 FOR UPDATE";
+    let found = one(conn, sql, id).await?;
+    found.ok_or_else(|| missing("project", id))
+}
+
+macro_rules! columns {
+    () => {
+        "id, workspace_id, name, repo, umbrella_issue, status, control, stop_mode, control_epoch,
+         stage_owners, max_active_items, decision_agent, paid_cap_usd, pipeline_revision, revision,
+         description, private, owner_user_id"
+    };
+}
+
+async fn write(conn: &mut PgConnection, project: &Project) -> Result<()> {
+    sqlx::query(concat!(
+        "UPDATE projects SET (",
+        columns!(),
+        ", updated_at) = (SELECT ",
+        columns!(),
+        ", NOW() FROM jsonb_populate_record(NULL::projects, $1)) WHERE id = $1->>'id'"
+    ))
+    .bind(Json(project))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn revise(
+    conn: &mut PgConnection,
+    project: &Project,
+    definition: &Value,
+    actor: &str,
+    reason: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO project_pipeline_revisions (id, project_id, revision, definition, actor, reason)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(&project.id)
+    .bind(project.pipeline_revision)
+    .bind(definition)
+    .bind(actor)
+    .bind(reason)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn claim_issue(
+    conn: &mut PgConnection,
+    (repo, number): (&str, i64),
+    project: Option<&str>,
+    item: Option<Uuid>,
+) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('project_issue'))")
+        .execute(&mut *conn)
+        .await?;
+    let owner: Option<String> = sqlx::query_scalar(
+        "SELECT project_id FROM project_items
+         WHERE closes_issue AND repo = $1 AND issue_number = $2 AND uid IS DISTINCT FROM $4
+         UNION ALL
+         SELECT id FROM projects
+         WHERE repo = $1 AND umbrella_issue = $2 AND id IS DISTINCT FROM $3
+         LIMIT 1",
+    )
+    .bind(repo)
+    .bind(number)
+    .bind(project)
+    .bind(item)
+    .fetch_optional(conn)
+    .await?;
+    match owner {
+        Some(owner) => Err(error::taken().with_context("project_id", owner)),
+        None => Ok(()),
+    }
+}
+
+async fn admit(conn: &mut PgConnection, next: &Project, before: Option<&Project>) -> Result<()> {
+    let place = |by: &Project| (by.repo.clone(), by.umbrella_issue);
+    if before.map(place) == Some(place(next)) {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE projects SET umbrella_title = NULL, umbrella_state = NULL,
+             github_synced_at = NULL, github_error = NULL WHERE id = $1",
+    )
+    .bind(&next.id)
+    .execute(&mut *conn)
+    .await?;
+    let Some(repo) = &next.repo else {
+        return match next.umbrella_issue {
+            Some(_) => Err(invalid(
+                "project_invalid",
+                "엄브렐라 이슈에는 저장소가 있어야 합니다.",
+            )),
+            None => Ok(()),
+        };
+    };
+    let known =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM github_repos WHERE LOWER(id) = $1)");
+    if !known.bind(repo).fetch_one(&mut *conn).await? {
+        let refused = invalid("repo_not_registered", "등록한 저장소가 아닙니다.");
+        return Err(refused.with_context("repo", repo));
+    }
+    match next.umbrella_issue {
+        Some(number) => claim_issue(conn, (repo, number), Some(&next.id), None).await,
+        None => Ok(()),
+    }
+}
+
+fn valid(input: &ProjectInput) -> Result<()> {
+    named(&input.id)?;
+    if input.name.trim().is_empty() || !(1..=100).contains(&input.max_active_items) {
+        let rule = "이름이 있어야 하고 max_active_items는 1~100입니다.";
+        return Err(invalid("project_invalid", rule));
+    }
+    Ok(())
+}
+
+pub async fn create(
+    pool: &PgPool,
+    input: &ProjectInput,
+    definition: &Value,
+    actor: &str,
+) -> Result<Project> {
+    valid(input)?;
+    let project = Project {
+        id: input.id.clone(),
+        workspace_id: input.workspace_id.clone(),
+        name: input.name.clone(),
+        repo: input.repo.as_ref().map(|repo| repo.to_lowercase()),
+        umbrella_issue: input.umbrella_issue,
+        status: input.status,
+        control: Control::Running,
+        stop_mode: None,
+        control_epoch: 1,
+        stage_owners: BTreeMap::new(),
+        max_active_items: input.max_active_items,
+        decision_agent: input.decision_agent.clone(),
+        paid_cap_usd: None,
+        pipeline_revision: 1,
+        revision: 1,
+        description: input.description.clone(),
+        private: input.private,
+        owner_user_id: input.owner_user_id.clone(),
+    };
+    let mut tx = pool.begin().await?;
+    admit(&mut tx, &project, None).await?;
+    sqlx::query(concat!(
+        "INSERT INTO projects (",
+        columns!(),
+        ") SELECT ",
+        columns!(),
+        " FROM jsonb_populate_record(NULL::projects, $1)"
+    ))
+    .bind(Json(&project))
+    .execute(&mut *tx)
+    .await?;
+    revise(&mut tx, &project, definition, actor, "create").await?;
+    record(
+        &mut tx,
+        project.at(),
+        "project_created",
+        actor,
+        json!(input),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(project)
+}
+
+pub async fn patch(
+    pool: &PgPool,
+    id: &str,
+    expected: i64,
+    patch: Map<String, Value>,
+    actor: &str,
+) -> Result<Project> {
+    let mut tx = pool.begin().await?;
+    let project = lock(&mut tx, id).await?;
+    project.editable()?;
+    fresh("project", expected, project.revision)?;
+    let changes = json!(patch);
+    let (input, mut next): (ProjectInput, Project) = overlaid(&project, patch)?;
+    valid(&input)?;
+    if (&next.id, &next.workspace_id) != (&project.id, &project.workspace_id) {
+        let rule = "ID와 워크스페이스는 만든 뒤에 바꾸지 않습니다.";
+        return Err(invalid("project_invalid", rule));
+    }
+    next.repo = next.repo.map(|repo| repo.to_lowercase());
+    admit(&mut tx, &next, Some(&project)).await?;
+    next.revision += 1;
+    write(&mut tx, &next).await?;
+    record(&mut tx, next.at(), "project_changed", actor, changes).await?;
+    tx.commit().await?;
+    Ok(next)
+}

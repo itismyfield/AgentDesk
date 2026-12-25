@@ -40,6 +40,107 @@ fn observability_breaker() -> GatewayHandbackBreaker {
     )
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn expired_gateway_reacquire_keeps_the_keepalive_running_pg() {
+    use crate::config::runtime_profile::GatewayHandbackBreakerConfig;
+    use crate::db::postgres::AdvisoryLockLease;
+    use crate::services::tui_o::ownership::GatewayOwnership;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const TOKEN: &str = "discord_6b30386578707274";
+    let (root, _live, _paths) = snapshot_root();
+    let mut config = crate::config::Config::default();
+    config.data.dir = root.path().join("data");
+    config.cluster.gateway_lease_idle_expiry_secs = 1;
+    crate::config_live_reload::install(config);
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    tenure_gate::begin(&shared, Some("preferred"));
+    let provider = ProviderKind::Unsupported("gateway-reacquire-expiry-test".into());
+    let lease = AdvisoryLockLease::try_acquire_named_expiring(
+        &pool,
+        discord_gateway_lock_id(TOKEN),
+        "gateway expiry fixture",
+        gateway_lease_application_name(&provider),
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let pid = lease.session().pid;
+    let after_delay = Arc::new(tokio::sync::Notify::new());
+    let notify = after_delay.clone();
+    let calls = AtomicUsize::new(0);
+    let breaker = GatewayHandbackBreaker::with_sources(
+        provider.as_str(),
+        TOKEN,
+        None,
+        || 0,
+        move || {
+            if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                std::thread::sleep(Duration::from_secs(1));
+                notify.notify_one();
+            }
+            GatewayHandbackBreakerConfig {
+                enabled: false,
+                ..Default::default()
+            }
+        },
+    );
+    let task = run_bot_spawn_gateway_lease_keepalive(
+        lease,
+        &shared,
+        &provider,
+        TOKEN.into(),
+        test_shard_manager(),
+        breaker,
+    )
+    .expect("fixture starts with a valid grant");
+    tokio::task::yield_now().await;
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT pg_terminate_backend($1, 5000)")
+            .bind(pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    );
+
+    tokio::time::pause();
+    tokio::time::advance(DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL).await;
+    tokio::time::resume();
+    await_within(after_delay.notified(), WAIT_CAP).await;
+    let observed = shared.restart.gateway_lease_diagnostics.projection();
+    assert_eq!(observed.results.get(&LeaseResult::Acquired), Some(&1));
+    assert!(
+        !task.join.is_finished(),
+        "an expired re-acquisition must not retire the live run"
+    );
+    assert_eq!(task.gate.current(), GatewayOwnership::Unknown);
+    assert_eq!(task.gate.admit(|epoch| epoch), None);
+    assert_eq!(tenure_gate::tenure_sequence(&shared), Some(0));
+
+    let change = task.gate.gateway_change_for_test();
+    tokio::time::pause();
+    tokio::time::advance(DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL).await;
+    tokio::time::resume();
+    await_within(change, WAIT_CAP).await.unwrap();
+    let resumed = task.gate.admit(|epoch| epoch).unwrap();
+    assert!(resumed > task.run);
+    assert_eq!(tenure_gate::tenure_sequence(&shared), Some(1));
+    assert!(
+        task.gate
+            .apply_gateway(GatewayTransition::Close(task.run))
+            .is_ok()
+    );
+    task.join.abort();
+    let _ = await_within(task.join, WAIT_CAP).await;
+    pool.close().await;
+    fixture.drop().await;
+}
+
 #[tokio::test]
 async fn gateway_observability_snapshot_timeout_preserves_held_and_budget_pg() {
     use sqlx::Connection;
@@ -324,9 +425,89 @@ fn snapshot_root() -> (
     (root, live, paths)
 }
 
+#[tokio::test]
+async fn preferred_wait_recovers_from_acquire_error_after_held_but_never_calls_it_held_pg() {
+    let (root, _live, _paths) = snapshot_root();
+    let mut config = crate::config::Config::default();
+    config.data.dir = root.path().join("data");
+    crate::config_live_reload::install(config);
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Claude;
+    let token = "discord_preferred_wait_retry_fixture";
+    let mut held = try_acquire_discord_gateway_lease(&pool, token, &provider)
+        .await
+        .unwrap();
+    assert!(held.is_some());
+    let mut calls = 0;
+    let mut breaker = GatewayHandbackBreaker::for_owner("claude", token);
+    let result = acquire_as_preferred_gateway_with(
+        &pool,
+        token,
+        &provider,
+        &shared,
+        &mut breaker,
+        async |pool: &sqlx::PgPool,
+               token: &str,
+               provider: &ProviderKind,
+               breaker: &mut GatewayHandbackBreaker,
+               diagnostics: &Diagnostics| {
+            calls += 1;
+            if calls == 2 {
+                return Err("transient acquisition failure".into());
+            }
+            if calls == 3 {
+                held.take().unwrap().unlock().await.unwrap();
+            }
+            try_acquire_observing_handback(pool, token, provider, breaker, diagnostics).await
+        },
+    )
+    .await;
+    let Ok(GatewayLeaseAttempt::Acquired(grant)) = result else {
+        panic!("preferred wait must acquire after a confirmed held lease and one PG error");
+    };
+    assert_eq!(calls, 3);
+    assert!(grant.waiter.is_some());
+    grant.lease.unlock().await.unwrap();
+    drop(grant.waiter);
+    let initial_error = acquire_as_preferred_gateway_with(
+        &pool,
+        token,
+        &provider,
+        &shared,
+        &mut breaker,
+        async |_, _, _, _, _| Err("unconfirmed ownership".into()),
+    )
+    .await;
+    assert!(matches!(initial_error, Err(error) if error == "unconfirmed ownership"));
+
+    let mut calls = 0;
+    let stopped_error = acquire_as_preferred_gateway_with(
+        &pool,
+        token,
+        &provider,
+        &shared,
+        &mut breaker,
+        async |_, _, _, _, _| {
+            calls += 1;
+            if calls == 1 {
+                return Ok(None);
+            }
+            shared.restart.shutting_down.store(true, Ordering::SeqCst);
+            Err("unconfirmed during shutdown".into())
+        },
+    )
+    .await;
+    assert!(matches!(stopped_error, Err(error) if error == "unconfirmed during shutdown"));
+    assert_eq!(calls, 2);
+    pool.close().await;
+    fixture.drop().await;
+}
+
 mod gateway_admission {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     const TOKEN: &str = "discord_7465737467617465";
 
@@ -359,10 +540,7 @@ mod gateway_admission {
             &shared,
             TOKEN,
             &ProviderKind::Claude,
-            &Arc::new(AtomicUsize::new(0)),
-            &Arc::new(AtomicBool::new(true)),
-            &Arc::new(health::HealthRegistry::new()),
-            0,
+            &ReconcileBarrier::new(0, Arc::new(health::HealthRegistry::new()), 0),
             &mut observability_breaker(),
         )
         .await;
@@ -432,7 +610,6 @@ mod gateway_admission {
                 let node = runtime.block_on(crate::services::cluster::node_registry::bootstrap(
                     &config,
                     Some(pool),
-                    crate::services::dispatches::cluster_hooks::HOOKS,
                 ));
                 assert_eq!(node.instance_id(), "book");
                 runtime.shutdown_background();
@@ -641,6 +818,7 @@ async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
     let session = crate::services::discord::DiscordSession {
         session_id: Some("native-session".into()),
         memento_context_loaded: false,
+        selector_generation: 0,
         memento_reflected: false,
         current_path: None,
         history: Vec::new(),
@@ -754,7 +932,8 @@ async fn saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg() {
         TOKEN.to_owned(),
         test_shard_manager(),
         observability_breaker(),
-    );
+    )
+    .expect("live gateway");
     tokio::task::yield_now().await;
 
     let _busy = pool.acquire().await.unwrap();
@@ -778,7 +957,8 @@ async fn saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg() {
     tokio::time::resume();
     poll_within(
         async || {
-            task.is_finished()
+            task.join
+                .is_finished()
                 .then_some(())
                 .ok_or_else(|| "keepalive still serving the gateway".to_string())
         },
@@ -824,7 +1004,6 @@ mod preferred_holder {
     use super::*;
     use crate::db::postgres::AdvisoryLockLease;
     use crate::services::discord::runtime_bootstrap::gateway_lease_recovery::gateway_lease_application_name_for;
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     const TOKEN: &str = "discord_7465737467617465";
     const HOME_PID: u32 = 4242;
@@ -868,13 +1047,100 @@ mod preferred_holder {
             shared,
             TOKEN,
             &ProviderKind::Claude,
-            &Arc::new(AtomicUsize::new(0)),
-            &Arc::new(AtomicBool::new(true)),
-            &Arc::new(health::HealthRegistry::new()),
-            0,
+            &ReconcileBarrier::new(0, Arc::new(health::HealthRegistry::new()), 0),
             &mut GatewayHandbackBreaker::for_owner("claude", TOKEN),
         )
         .await
+    }
+
+    #[test]
+    fn gateway_application_name_preserves_legacy_names_and_bounds_opaque_keys() {
+        let name = |provider: &str| gateway_lease_application_name_for("abc", u32::MAX, provider);
+        let prefix = "agentdesk:gateway:ba7816bf8f01cfea:4294967295:";
+        for provider in ["claude", "codex", "antigravity"] {
+            assert_eq!(name(provider), format!("{prefix}{provider}"));
+        }
+        let at_limit = "a".repeat(63 - prefix.len());
+        let literal = format!("{prefix}{at_limit}");
+        assert_eq!(name(&at_limit), literal);
+        assert_eq!(literal.len(), 63);
+
+        let keys = [
+            format!("{at_limit}a"),
+            format!("{at_limit}b"),
+            format!("{at_limit}가"),
+            format!("{at_limit}나"),
+            String::from("가"),
+        ];
+        let mut encoded = std::collections::HashSet::new();
+        for key in &keys {
+            let marker = name(key);
+            assert!(marker.len() <= 63);
+            assert!(marker.bytes().all(|byte| byte.is_ascii_graphic()));
+            assert_eq!(marker, name(key));
+            assert_ne!(marker, literal);
+            assert!(encoded.insert(marker));
+        }
+    }
+
+    #[tokio::test]
+    async fn preferred_holder_matches_encoded_provider_and_current_process_pg() {
+        let (_root, _live, _paths) = snapshot_root();
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let process_id = std::process::id();
+        sqlx::query(
+            "INSERT INTO worker_nodes(instance_id, process_id, status, last_heartbeat_at)
+             VALUES ('home', $1, 'online', NOW()), ('other', $1, 'online', NOW())",
+        )
+        .bind(process_id as i32)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let provider = ProviderKind::Unsupported(format!("{}가", "alias".repeat(16)));
+        let alias = ProviderKind::Unsupported(format!("{}나", "alias".repeat(16)));
+        let key = discord_gateway_lock_id(TOKEN);
+        let held = AdvisoryLockLease::try_acquire_named_expiring(
+            &pool,
+            key,
+            "opaque gateway provider fixture",
+            gateway_lease_application_name_for("home", process_id, provider.as_str()),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        for (lock_id, instance, candidate, expected) in [
+            (key, "home", &provider, true),
+            (key, "home", &alias, false),
+            (key, "other", &provider, false),
+            (key + 1, "home", &provider, false),
+        ] {
+            assert_eq!(
+                preferred_gateway_holds_lease(&pool, lock_id, instance, candidate)
+                    .await
+                    .unwrap(),
+                expected,
+                "{instance} {} {lock_id}",
+                candidate.as_str()
+            );
+        }
+
+        sqlx::query(
+            "UPDATE worker_nodes SET process_id = process_id + 1 WHERE instance_id = 'home'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            !preferred_gateway_holds_lease(&pool, key, "home", &provider)
+                .await
+                .unwrap()
+        );
+        held.unlock().await.unwrap();
+        pool.close().await;
+        fixture.drop().await;
     }
 
     #[tokio::test]
@@ -1088,4 +1354,21 @@ mod preferred_holder {
             0
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn gateway_reacquire_deadline_rejects_stuck_and_late_authority_with_alarm() {
+    use adk_failure_policy::Disposition;
+
+    let (_capture, reader) = observability_capture();
+    let window = expiry::ReacquireWindow::begin();
+    assert_eq!(window.proof(async { 41 }).await, Some(41));
+    let (result, ()) = tokio::join!(
+        window.proof(std::future::pending::<u64>()),
+        tokio::time::advance(expiry::REACQUIRE_CAP),
+    );
+    assert_eq!(result, None);
+    assert_eq!(window.proof(async { 42 }).await, None);
+    assert_eq!(window.alarm("claude", 43), Disposition::Halt);
+    assert!(observability_logs(reader).contains("gateway lease re-acquire cap reached"));
 }

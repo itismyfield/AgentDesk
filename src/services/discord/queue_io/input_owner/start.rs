@@ -86,7 +86,6 @@ pub struct HeadlessProvenance<'a> {
     pub source: Option<&'a str>,
     pub metadata: Option<serde_json::Value>,
     pub channel_hint: Option<&'a str>,
-    pub label: Option<&'a str>,
     pub dm: Option<bool>,
 }
 
@@ -94,7 +93,7 @@ impl HeadlessProvenance<'_> {
     pub fn json(self, turn_id: &str) -> serde_json::Value {
         serde_json::json!({"origin":"headless","turn_id":turn_id,"request_owner":self.owner.0,
             "request_owner_name":self.owner.1,"source":self.source,"metadata":self.metadata,
-            "channel_name_hint":self.channel_hint,"synthetic_label":self.label,"is_dm":self.dm})
+            "channel_name_hint":self.channel_hint,"is_dm":self.dm})
     }
 }
 

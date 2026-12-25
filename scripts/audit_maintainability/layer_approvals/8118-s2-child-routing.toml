@@ -1,0 +1,10 @@
+schema_version = 1
+issue = 8118
+summary = "Herdr 자식의 Bind 확정 시 두 provider가 turn_host의 동일한 seed 계약을 사용한다. Codex가 Retired 이후 기존 부모 판정과 계획 발급을 재사용하며, turn_host는 Claude의 첫 출력 예약 자격을 확인한다."
+increase = [
+  { section = "reverse_dependencies", id = "98e9133488a886c5bc3c1f954872ffdd6706fd8ccf2c04e2be23e451c4ad1e52", source = "src/adk_runtime_lib.rs::crate::services::claude::herdr_turn::child", target = "src/adk_runtime_lib.rs::crate::services::turn_host", kind = "path", max_count = 1, reason = "accepted-debt" },
+  { section = "reverse_dependencies", id = "265a433a6e888f832925c133ff9f976577a18790d6e561fd086e7c6b778a0fc2", source = "src/adk_runtime_lib.rs::crate::services::codex::herdr_turn::first_input", target = "src/adk_runtime_lib.rs::crate::services::turn_host", kind = "path", max_count = 1, reason = "accepted-debt" },
+  { section = "reverse_dependencies", id = "d9eb4bad9112eac1389b4fcd225af8016a6364e65929f5112bae69749601dbbf", source = "src/adk_runtime_lib.rs::crate::services::codex::herdr_turn", target = "src/adk_runtime_lib.rs::crate::services::session_host::thread_host", kind = "import", max_count = 1, reason = "accepted-debt" },
+  { section = "reverse_dependencies", id = "b82c5ecb66431ed9347ed149ca4ec152be67d0200d8b2b74e4060678bb25da26", source = "src/adk_runtime_lib.rs::crate::services::codex::herdr_turn", target = "src/adk_runtime_lib.rs::crate::services::turn_host", kind = "path", max_count = 1, reason = "accepted-debt" },
+  { section = "reverse_dependencies", id = "f03f3da1dd75f89fa6857841621f1a33a93660c73322eb7733efc59c577e753d", source = "src/adk_runtime_lib.rs::crate::services::turn_host", target = "src/adk_runtime_lib.rs::crate::services::tui_o::cutover::claude_thread", kind = "path", max_count = 1, reason = "accepted-debt" },
+]

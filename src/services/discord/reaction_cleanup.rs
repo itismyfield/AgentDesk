@@ -1,49 +1,93 @@
 use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId};
 
-use super::SharedData;
+use super::{SharedData, turn_view_reconciler};
 
-pub(in crate::services::discord) async fn cleanup_recovered_catch_up_hourglass(
+pub(in crate::services::discord) fn cleanup_recovered_catch_up_hourglass(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-) {
-    super::turn_view_reconciler::note_intake_turn_cleared(
-        shared,
-        http,
-        channel_id,
-        message_id,
-        shared.restart.current_generation,
+    msg: &serenity::Message,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let cleanup = turn_view_reconciler::recovered_reaction_cleanup(shared, http, msg)?;
+    Some(super::task_supervisor::spawn_observed(
         "recovered_catch_up_hourglass",
-    )
-    .await;
+        cleanup,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn reaction(name: &str, me: bool) -> serenity::MessageReaction {
+        serde_json::from_value(serde_json::json!({
+            "count": 1, "count_details": {"normal": 1, "burst": 0}, "me": me, "me_burst": false,
+            "emoji": {"id": null, "name": name}, "burst_colors": []
+        }))
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn recovered_catch_up_message_removes_stale_hourglass() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let http = Arc::new(serenity::Http::new("Bot test-token"));
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(1514499617272627231);
-        let message_id = MessageId::new(1514500851761287319);
-
-        cleanup_recovered_catch_up_hourglass(&http, &shared, channel_id, message_id).await;
-
-        let ops = shared.turn_view_reconciler.ops();
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        let mut msg = serenity::Message::default();
+        msg.channel_id = serenity::ChannelId::new(1514980137932000000);
+        msg.id = serenity::MessageId::new(1515631448300000008);
+        assert!(cleanup_recovered_catch_up_hourglass(&http, &shared, &msg).is_none());
+        msg.reactions = vec![
+            reaction("⏳", false),
+            reaction("✅", true),
+            reaction("👀", true),
+        ];
+        assert!(cleanup_recovered_catch_up_hourglass(&http, &shared, &msg).is_none());
+        let target =
+            turn_view_reconciler::TurnViewTarget::intake_user_message(msg.channel_id, msg.id);
+        let prior = turn_view_reconciler::TurnViewOwner::for_message(msg.channel_id, msg.id, 1);
         assert!(
-            ops.iter().any(|op| {
-                op.target.channel_id == channel_id
-                    && op.target.message_id == message_id
-                    && op.emoji == '⏳'
-                    && !op.add
-            }),
-            "fresh cold-clear must issue a stale hourglass removal"
+            shared
+                .turn_view_reconciler
+                .note_turn_started(
+                    &shared,
+                    target,
+                    prior,
+                    turn_view_reconciler::TurnViewIdentity::IntakeHttp(http.clone()),
+                    "old_start"
+                )
+                .await
         );
+        let next = Arc::get_mut(&mut shared).unwrap();
+        next.turn_view_reconciler = Default::default();
+        next.restart.current_generation = 2;
+        msg.reactions
+            .extend([reaction("⏳", true), reaction("⚠", true)]);
+        let cleanup =
+            turn_view_reconciler::recovered_reaction_cleanup(&shared, &http, &msg).unwrap();
+        tokio::pin!(cleanup);
+        assert!(futures::poll!(cleanup.as_mut()).is_pending());
+        assert!(futures::poll!(cleanup.as_mut()).is_pending());
+        let writes = || {
+            shared
+                .turn_view_reconciler
+                .ops()
+                .into_iter()
+                .map(|op| (op.emoji, op.add))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(writes(), [('⏳', false)]);
+        let start = turn_view_reconciler::note_intake_turn_started_current_with_attempt(
+            &shared,
+            &http,
+            msg.channel_id,
+            msg.id,
+            "new_start",
+        )
+        .await;
+        assert!(start.attempt().is_some());
+        assert_eq!(writes(), [('⏳', false), ('⏳', true)]);
+        cleanup.await;
+        assert_eq!(writes(), [('⏳', false), ('⏳', true), ('⚠', false)]);
     }
 }

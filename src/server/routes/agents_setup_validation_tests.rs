@@ -173,6 +173,7 @@ async fn setup_dry_run_returns_ordered_plan_without_writing_pg() {
 
     let (status, Json(body)) =
         await_within(setup_agent(State(state), Json(request)), WAIT_CAP).await;
+    let body = json!(body);
     let mut planned: Vec<_> = steps
         .iter()
         .map(|step| step.record("planned", "validated"))
@@ -281,9 +282,8 @@ async fn setup_failures_report_created_skipped_and_rollback_order_pg() {
             }
             _ => unreachable!(),
         };
-        let report = await_within(execute_setup(&apply_state, ctx, plan.records), WAIT_CAP).await;
-        let Json(body) =
-            setup_json_response(StatusCode::INTERNAL_SERVER_ERROR, false, false, report).1;
+        let report = await_within(execute_setup(&apply_state, ctx, plan), WAIT_CAP).await;
+        let body = json!(report);
         let records = |indices: &[usize], status, validation: Option<&str>| {
             Value::Array(
                 indices
@@ -345,7 +345,10 @@ async fn assert_agent_absent(pool: &sqlx::PgPool) {
 #[tokio::test]
 async fn agents_read_omits_retired_departments_pg() {
     use tower::ServiceExt;
-    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let root = TestRuntimeRootGuard::with_isolated_config();
+    let prompt_path = root.path().join("config/agents/dept-agent/IDENTITY.md");
+    std::fs::create_dir_all(prompt_path.parent().unwrap()).unwrap();
+    std::fs::write(&prompt_path, "Dept Agent prompt").unwrap();
     let db = await_within(
         DispatchPostgresTestDb::create("agents_read_departments", "agents read departments"),
         WAIT_CAP,
@@ -355,8 +358,8 @@ async fn agents_read_omits_retired_departments_pg() {
     await_within(
         sqlx::raw_sql(
             "INSERT INTO departments (id, name, name_ko, color) VALUES ('eng', 'Engineering', '개발', '#123456');
-             INSERT INTO agents (id, name, department, provider, discord_channel_id)
-             VALUES ('dept-agent', 'Dept Agent', 'eng', 'codex', '123456789012345678');",
+             INSERT INTO agents (id, name, department, provider, discord_channel_id, discord_channel_cdx)
+             VALUES ('dept-agent', 'Dept Agent', 'eng', 'codex', '123456789012345678', '987654321098765432');",
         )
         .execute(&pool),
         WAIT_CAP,
@@ -387,7 +390,7 @@ async fn agents_read_omits_retired_departments_pg() {
         }
     };
     let list = await_within(fetch("/api/agents"), WAIT_CAP).await;
-    let detail = await_within(fetch("/api/agents/dept-agent"), WAIT_CAP).await;
+    let mut detail = await_within(fetch("/api/agents/dept-agent"), WAIT_CAP).await;
     for agent in [&list["agents"][0], &detail["agent"]] {
         assert_eq!(agent["id"], "dept-agent");
         assert_eq!(agent["name"], "Dept Agent");
@@ -402,6 +405,41 @@ async fn agents_read_omits_retired_departments_pg() {
         ] {
             assert!(agent.get(key).is_none(), "{key} leaked: {agent}");
         }
+    }
+    let agent = &list["agents"][0];
+    let fields = detail["agent"].as_object_mut().unwrap();
+    assert_eq!(fields.remove("prompt_path"), Some(json!(prompt_path)));
+    assert_eq!(
+        fields.remove("prompt_content"),
+        Some(json!("Dept Agent prompt"))
+    );
+    assert_eq!(agent, &detail["agent"]);
+    assert_eq!(agent["cli_provider"], agent["provider"]);
+    assert_eq!(agent["discord_channel_cdx"], "987654321098765432");
+    assert_eq!(
+        agent["discord_channel_id_codex"],
+        agent["discord_channel_cdx"]
+    );
+    assert_eq!(agent["role_id"], "dept-agent");
+    assert_eq!(agent["identity"]["agent_id"], "dept-agent");
+    assert_eq!(agent["status"], "idle");
+    assert_eq!(agent["visual_status_code"], "idle-no-pending");
+    assert_eq!(agent["stats_tasks_done"], 0);
+    assert_eq!(agent["stats_tokens"], 0);
+    for key in ["visual_status", "visual_status_emoji", "created_at"] {
+        assert!(agent[key].is_string(), "{key}: {agent}");
+    }
+    for key in [
+        "name_ko",
+        "avatar_emoji",
+        "discord_channel_alt",
+        "discord_channel_cc",
+        "sprite_number",
+        "personality",
+        "current_task_id",
+        "current_thread_channel_id",
+    ] {
+        assert_eq!(agent.get(key), Some(&Value::Null), "{key}");
     }
     await_within(pool.close(), WAIT_CAP).await;
     await_within(db.drop(), WAIT_CAP).await;

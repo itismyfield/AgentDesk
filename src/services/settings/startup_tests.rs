@@ -51,7 +51,7 @@ async fn runner_missing_shared_keys_matrix_pg() {
     config.cluster.enabled = true;
     config.server.port = 41001;
     config.runtime.reset_overrides_on_restart = true;
-    config.runtime.max_retries = Some(9);
+    config.runtime.rate_limit_warning_pct = Some(89);
     config.github.repos = vec!["fixture/runner-must-not-register".to_string()];
     config.agents.clear();
     let expected_error = "shared configuration is not initialized; start a node configured as \

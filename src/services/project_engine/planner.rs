@@ -1,0 +1,398 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Error, Result};
+use chrono::{DateTime, Utc};
+use futures::{Stream, StreamExt, stream};
+use serde_json::json;
+
+use super::tool::Runner;
+use super::{ACTOR, Engine, agent, cancel, decision, end, threaded, working};
+use crate::config::Config;
+use crate::db::projects::events::{Place, record};
+use crate::db::projects::items::Priority;
+use crate::db::projects::runs::{self, NO_SEAT, Open, Seat};
+use crate::db::projects::{Control, Project, StopMode, evals};
+use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::outbound::outbox::OutboxMessage;
+use crate::domain::pipeline::{Candidate, Executor, ItemStatus, Outcome, Owner, Run, Stage, State};
+use crate::services::cluster::node_registry::list_worker_nodes;
+use crate::services::discord::internal_api;
+use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
+use crate::services::provider_usage::{policy, snapshots};
+
+const TEND_LIMIT: Duration = Duration::from_secs(60);
+const FINISHED: &str = "SELECT MAX(e.seq) FROM project_events e
+     JOIN project_items i ON i.uid = e.item_uid AND i.project_id = $1 AND i.eval IS NULL
+     WHERE e.kind = 'item_status' AND e.payload->>'status' = 'done'
+       AND EXISTS (SELECT 1 FROM projects WHERE id = $1 AND status = 'active')
+       AND NOT EXISTS (SELECT 1 FROM project_items WHERE project_id = $1 AND eval IS NULL
+                       AND status NOT IN ('done', 'cancelled'))
+     HAVING MAX(e.seq) > COALESCE((SELECT MAX(seq) FROM project_events
+                                   WHERE project_id = $1 AND kind = 'project_done'), 0)";
+
+#[derive(Default)]
+struct Room {
+    open: Vec<Run>,
+    trusted: BTreeSet<String>,
+    limited: BTreeSet<String>,
+}
+
+pub async fn planner_loop(engine: Engine, wakeups: impl Stream<Item = ()> + Send, most: Duration) {
+    let engine = &engine;
+    let tick = |config: Arc<Config>| async move { engine.tick(&config).await };
+    each_wakeup(wakeups, most, tick).await;
+}
+
+pub async fn runner_loop(
+    runner: Arc<Runner>,
+    wakeups: impl Stream<Item = ()> + Send,
+    most: Duration,
+) {
+    let runner = &runner;
+    let round = |config| async move { runner.round(&config).await.map(|(next, _)| next) };
+    let called = async |()| Some((runner.called.notified().await, ()));
+    let called = stream::unfold((), called);
+    each_wakeup(stream::select(wakeups, called), most, round).await;
+}
+
+async fn each_wakeup<F: Future<Output = Result<Option<DateTime<Utc>>>>>(
+    wakeups: impl Stream<Item = ()> + Send,
+    most: Duration,
+    act: impl Fn(Arc<Config>) -> F,
+) {
+    let wakeups = wakeups.fuse();
+    tokio::pin!(wakeups);
+    loop {
+        let next = match crate::config::snapshot() {
+            Some(config) => act(config).await.unwrap_or_else(|error| {
+                tracing::warn!(%error, "project engine round failed");
+                None
+            }),
+            None => None,
+        };
+        let wait = next.and_then(|at| (at - Utc::now()).to_std().ok());
+        tokio::select! {
+            Some(()) = wakeups.next() => {}
+            () = tokio::time::sleep(wait.unwrap_or(most).clamp(Duration::from_secs(1), most)) => {}
+        }
+    }
+}
+
+impl Room {
+    fn threads(&self) -> usize {
+        self.open
+            .iter()
+            .filter(|run| working(run) && threaded(run))
+            .count()
+    }
+
+    fn load(
+        &self,
+        config: &Config,
+        open: &Open,
+        stage: &Stage,
+        role: &str,
+        by: &Candidate,
+    ) -> Result<usize, &'static str> {
+        let limits = &config.projects;
+        if limits.paused_providers.contains(&by.provider) {
+            return Err("provider_paused");
+        }
+        let asked = open.item.eval.as_ref().map(|eval| &eval["candidate"]);
+        let judged = stage.gate(role, by);
+        match asked {
+            Some(asked) if *asked != json!(by) => return Err("not_asked"),
+            None if judged.is_some_and(|key| !self.trusted.contains(&key)) => {
+                return Err("judge_not_evaluated");
+            }
+            _ => {}
+        }
+        if let Some(lane) = &by.lane {
+            let name = open
+                .case
+                .tools
+                .get(lane)
+                .and_then(|tool| tool.resource.as_ref());
+            let taken = self.open.iter().filter(|run| {
+                run.resource.as_ref() == name
+                    && (run.resource_held
+                        || run.state == State::Reserved
+                        || run.check_after.is_none())
+            });
+            let seats = name.and_then(|name| limits.resources.get(name));
+            if seats.is_some_and(|seats| taken.count() >= *seats as usize) {
+                return Err("lane_full");
+            }
+        } else if self.limited.contains(&by.provider) {
+            return Err("provider_limited");
+        } else if self.threads() >= limits.max_agent_runs as usize {
+            return Err("agent_runs_full");
+        }
+        Ok(self
+            .open
+            .iter()
+            .filter(|run| run.agent() == Some(by))
+            .filter(|run| {
+                by.lane.is_none()
+                    || run.resource_held
+                    || run.state == State::Reserved
+                    || run.check_after.is_none()
+            })
+            .count())
+    }
+}
+
+impl Engine {
+    pub async fn tick(&self, config: &Config) -> Result<Option<DateTime<Utc>>> {
+        runs::name_models(&self.pool).await?;
+        let opened = runs::live(&self.pool, &config.workspaces).await?;
+        let offline = self.offline(config).await?;
+        decision::close_ended(&self.pool).await?;
+        let mut room = self.room(config, &opened).await?;
+        let busy = |run: &&Run| run.state != State::Reserved && working(run) && threaded(run);
+        let busy = room.open.iter().filter(busy).count();
+        let mut slots = (config.projects.max_agent_runs as usize).saturating_sub(busy);
+        let ours = |run: &&Run| {
+            run.open() && (run.owner == Owner::Server || run.executor == Executor::Decision)
+        };
+        for open in &opened {
+            for run in open.case.runs.iter().filter(ours) {
+                let tended = self.tend(config, open, run, &offline, &mut slots);
+                let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
+                if let Err(error) = tended.map_err(Error::from).flatten() {
+                    tracing::warn!(run = %run.id, %error, "project run not advanced");
+                }
+            }
+        }
+        let next = self.plan(config, &opened, &mut room).await;
+        evals::conclude(&self.pool, &opened).await?;
+        let projects = crate::db::projects::list(&self.pool).await?;
+        for project in &projects {
+            if let Err(error) = self.tell_finished(config, &project.id).await {
+                tracing::warn!(project = %project.id, %error, "finished project not told");
+            }
+        }
+        self.close_sessions(&opened, &projects).await?;
+        Ok(next)
+    }
+
+    async fn tell_finished(&self, config: &Config, id: &str) -> Result<()> {
+        let finished = || sqlx::query_scalar::<_, i64>(FINISHED).bind(id);
+        if finished().fetch_optional(&self.pool).await?.is_none() {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        let project = crate::db::projects::lock(&mut tx, id).await?;
+        let Some(seq) = finished().fetch_optional(&mut *tx).await? else {
+            return Ok(());
+        };
+        let owner = decision::asker(config, &project);
+        let (_, channel) = agent::parent_of(&self.pool, owner, None).await?;
+        let at = Place {
+            project: id,
+            item: None,
+            run: None,
+        };
+        record(&mut tx, at, "project_done", ACTOR, json!({})).await?;
+        let name = &project.name;
+        let session = format!("project:{id}:done:{seq}");
+        let message = OutboxMessage {
+            target: &format!("channel:{channel}"),
+            content: &format!("프로젝트 {name}의 모든 일감이 끝났습니다. ({id})"),
+            bot: UtilityBotRole::Notify.alias(),
+            source: "system",
+            reason_code: Some("project_done"),
+            session_key: Some(&session),
+        };
+        enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(&mut tx, message).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn offline(&self, config: &Config) -> Result<BTreeSet<String>> {
+        let ttl = config.cluster.lease_ttl_secs;
+        let nodes = list_worker_nodes(&self.pool, ttl).await;
+        let nodes = nodes.map_err(Error::msg)?;
+        let gone = nodes.iter().filter(|node| node["status"] == "offline");
+        let gone = gone.filter_map(|node| node["instance_id"].as_str());
+        Ok(gone.map(str::to_owned).collect())
+    }
+
+    async fn room(&self, config: &Config, opened: &[Open]) -> Result<Room> {
+        let danger = policy::effective_danger_pct_pg(&self.pool).await;
+        let now = Utc::now().timestamp();
+        let roles = opened
+            .iter()
+            .flat_map(|open| open.case.definition.roles.values());
+        let providers = roles.flatten().map(|by| &by.provider);
+        let limited = providers.filter(|name| snapshots::is_deferring(name, danger, now));
+        let runs = opened.iter().flat_map(|open| &open.case.runs);
+        Ok(Room {
+            limited: limited.cloned().collect(),
+            open: runs.filter(|run| run.open()).cloned().collect(),
+            trusted: evals::trusted(&self.pool, &config.projects.judge_eval).await?,
+        })
+    }
+
+    async fn tend(
+        &self,
+        config: &Config,
+        open: &Open,
+        run: &Run,
+        offline: &BTreeSet<String>,
+        slots: &mut usize,
+    ) -> Result<()> {
+        if run.executor == Executor::Decision {
+            if open.item.eval.is_some() {
+                let why = "표본은 사람에게 묻지 않습니다.";
+                return end(&self.pool, config, run, Outcome::Cancelled, why).await;
+            }
+            return self.tend_decision(config, open, run).await;
+        }
+        let stopping = open.project.control == Control::Stopping;
+        let hurried = stopping && open.project.stop_mode == Some(StopMode::Immediate);
+        let stopped = hurried || open.item.status == ItemStatus::Cancelled;
+        if stopped && run.evidence["cancel"].is_null() {
+            return cancel(&self.pool, config, run).await;
+        }
+        if self.watch(config, open, run, offline, *slots == 0).await? {
+            return Ok(());
+        }
+        match run.agent() {
+            Some(by) if by.lane.is_none() => self.tend_thread(config, open, run, by, slots).await,
+            _ => Ok(()),
+        }
+    }
+
+    async fn plan(
+        &self,
+        config: &Config,
+        opened: &[Open],
+        room: &mut Room,
+    ) -> Option<DateTime<Utc>> {
+        let mut next: Option<DateTime<Utc>> = None;
+        let mut queues: BTreeMap<&str, Vec<&Open>> = BTreeMap::new();
+        let mut seats: HashMap<&str, i32> = HashMap::new();
+        let mut order = Vec::new();
+        for open in opened.iter().filter(|open| open.item.eval.is_none()) {
+            let project = &*open.project.id;
+            if open.case.runs.iter().any(working) {
+                *seats.entry(project).or_default() += 1;
+                order.push(open);
+            } else {
+                queues.entry(project).or_default().push(open);
+            }
+        }
+        for open in order {
+            self.plan_one(config, open, None, true, room, &mut next)
+                .await;
+        }
+        for queue in queues.values_mut() {
+            queue.sort_by_key(|open| open.item.pipeline_revision_id.is_none());
+            queue.reverse();
+        }
+        loop {
+            let running = |id: &str| {
+                let mine = opened.iter().filter(|open| open.project.id == id);
+                let uids: BTreeSet<_> = mine.map(|open| open.item.uid).collect();
+                let runs = room.open.iter().filter(|run| uids.contains(&run.item_uid));
+                runs.filter(|run| working(run)).count()
+            };
+            let heads = queues.iter().filter_map(|(id, queue)| {
+                let open = queue.last()?;
+                let full = seats
+                    .get(id)
+                    .is_some_and(|used| *used >= open.project.max_active_items);
+                let urgent = open.item.priority == Some(Priority::Now);
+                Some(((full, !urgent, running(id), *id), *open))
+            });
+            let Some(((full, .., id), open)) = heads.min_by_key(|(rank, _)| *rank) else {
+                break;
+            };
+            queues.get_mut(id)?.pop();
+            if self
+                .plan_one(config, open, None, !full, room, &mut next)
+                .await
+            {
+                *seats.entry(id).or_default() += 1;
+            }
+        }
+        for open in opened {
+            if let Some(eval) = evals::unasked(open) {
+                self.plan_one(config, open, Some(eval), true, room, &mut next)
+                    .await;
+            }
+        }
+        next
+    }
+
+    async fn plan_one(
+        &self,
+        config: &Config,
+        open: &Open,
+        only: Option<(&str, &str)>,
+        seat: bool,
+        room: &mut Room,
+        next: &mut Option<DateTime<Utc>>,
+    ) -> bool {
+        let load =
+            |stage: &Stage, role: &str, by: &Candidate| room.load(config, open, stage, role, by);
+        let seat = Seat {
+            only,
+            seat,
+            load: &load,
+            ..NO_SEAT
+        };
+        let planned = runs::plan(&self.pool, &config.workspaces, open.item.uid, seat, ACTOR).await;
+        let (plan, reserved) = match planned {
+            Ok(planned) => planned,
+            Err(error) => {
+                tracing::warn!(item = %open.item.id, %error, "project item not planned");
+                return false;
+            }
+        };
+        self.doubt(config, open, &plan).await;
+        for id in &plan.cancel {
+            let mut runs = open
+                .case
+                .runs
+                .iter()
+                .filter(|run| run.evidence["cancel"].is_null());
+            if let Some(run) = runs.find(|run| run.id == *id)
+                && let Err(error) = cancel(&self.pool, config, run).await
+            {
+                tracing::warn!(run = %run.id, %error, "project run not cancelled");
+            }
+        }
+        *next = plan
+            .waiting
+            .iter()
+            .filter_map(|by| by.until)
+            .chain(*next)
+            .min();
+        let seated = reserved.iter().any(working);
+        room.open.extend(reserved);
+        seated
+    }
+
+    async fn close_sessions(&self, opened: &[Open], projects: &[Project]) -> Result<()> {
+        for project in projects.iter().filter(|by| by.control == Control::Stopping) {
+            let busy = |open: &Open| open.project.id == project.id;
+            if opened.iter().any(busy) {
+                continue;
+            }
+            let mut conn = self.pool.acquire().await?;
+            let sessions = runs::sessions(&mut conn, &project.id).await?;
+            drop(conn);
+            for session in sessions {
+                if let Err(error) = internal_api::close_session(&session, "project stopped").await {
+                    tracing::warn!(project = %project.id, %error, "project session not closed");
+                }
+            }
+            runs::close_down(&self.pool, &project.id).await?;
+        }
+        Ok(())
+    }
+}

@@ -1,4 +1,3 @@
-//! A forced cancel on a channel whose queue the V2 owner holds.
 use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
@@ -223,8 +222,6 @@ async fn an_input_after_purge_capture_is_preserved_with_a_refusal_reason() {
     assert_eq!(committed_and_filed(&handle, &path).await, (3, 3));
 }
 
-/// The forced purge removes what the owner queued, so nothing the cancel meant to drop runs
-/// after it: the owner has no front left to start.
 #[tokio::test(flavor = "current_thread")]
 async fn a_forced_cancel_purges_the_v2_queue_and_nothing_reruns() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -257,8 +254,6 @@ async fn a_forced_cancel_purges_the_v2_queue_and_nothing_reruns() {
     );
 }
 
-/// A forced cancel commits a cancelled receipt for each removed origin at its removal instant,
-/// the input-result lookup reads it, and the owner owes nothing once the database holds it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_forced_cancel_settles_each_removed_origin_at_its_removal_instant_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -345,8 +340,6 @@ async fn a_forced_cancel_settles_each_removed_origin_at_its_removal_instant_pg()
     db.drop().await;
 }
 
-/// A stop settles the attempted head before the forced purge captures, or after: the head is never
-/// resent, only the untried input drops and is owed once, and an outdated capture purges nothing.
 #[tokio::test(flavor = "current_thread")]
 async fn a_stop_settle_on_either_side_of_the_purge_capture_resends_nothing() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -366,7 +359,6 @@ async fn a_stop_settle_on_either_side_of_the_purge_capture_resends_nothing() {
             admitted.await.unwrap();
         }
         handle.v2_arm_head_for_tests("stopped").await.unwrap();
-        // The stop's settlement of a write that may have landed: the head turns Unknown.
         let settle = |handle: ChannelMailboxHandle| async move {
             handle
                 .v2_request(|slot| {
@@ -388,7 +380,6 @@ async fn a_stop_settle_on_either_side_of_the_purge_capture_resends_nothing() {
             set_pre_purge_probe_for_test(channel, probe);
             force_purge_channel_mailbox(None::<&Arc<HealthRegistry>>, &target, None).await
         } else {
-            // The stop settles between this purge's own capture and its checked purge.
             let stopper = handle.clone();
             let settled = move || async move { settle(stopper).await.unwrap() };
             let stale = purge_v2(&handle, persistence.clone(), settled).await;
@@ -439,8 +430,6 @@ async fn a_stop_settle_on_either_side_of_the_purge_capture_resends_nothing() {
     }
 }
 
-/// A cancel without a session names another queue file than the owner's, so its purge is refused;
-/// the depth the owner measured while refusing still answers it, as the kept count, never as empty.
 #[tokio::test(flavor = "current_thread")]
 async fn a_refused_v2_purge_answers_with_the_depth_the_owner_kept() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -479,8 +468,6 @@ async fn a_refused_v2_purge_answers_with_the_depth_the_owner_kept() {
     }
 }
 
-/// An owner gone between the capture and the checked purge measured no depth, so the purge
-/// answers none rather than an empty queue.
 #[tokio::test(flavor = "current_thread")]
 async fn a_purge_whose_owner_left_after_the_capture_answers_no_depth() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -507,8 +494,6 @@ async fn a_purge_whose_owner_left_after_the_capture_answers_no_depth() {
     );
 }
 
-/// The owner's committed items and the items its queue file holds: a pending save shows as a
-/// published candidate the snapshot does not count.
 async fn committed_and_filed(
     handle: &ChannelMailboxHandle,
     path: &std::path::Path,
@@ -523,8 +508,6 @@ async fn committed_and_filed(
     )
 }
 
-/// A save left pending before the cancel published a candidate the snapshot does not count: the
-/// sessionless purge and the cancel route answer no depth, and recovery keeps that one input.
 #[tokio::test(flavor = "current_thread")]
 async fn a_purge_on_an_owner_whose_last_save_is_pending_answers_no_depth() {
     use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
@@ -557,7 +540,6 @@ async fn a_purge_on_an_owner_whose_last_save_is_pending_answers_no_depth() {
         channel_id: Some(channel),
         tmux_name: String::new(),
     };
-    // Even the owner's own namespace measures nothing while the save is unresolved.
     let expected = handle.try_capture_v2().await.unwrap().unwrap();
     let purge = handle.try_purge_queue_if_unchanged(owned.clone(), expected);
     let purge = purge.await.unwrap();
@@ -578,7 +560,6 @@ async fn a_purge_on_an_owner_whose_last_save_is_pending_answers_no_depth() {
         purged.is_none(),
         "a pending save is no confirmed depth: {purged:?}"
     );
-    // The cancel route publishes the loss depth, else the purge depth: here neither.
     let witness = CancelRemovalWitness::Purge(purged.clone());
     let reason = "queue_api_cancel_turn_force";
     let loss = record_queue_loss_after_cancel(&target, &capture, None, witness, reason).await;
@@ -596,8 +577,6 @@ async fn a_purge_on_an_owner_whose_last_save_is_pending_answers_no_depth() {
     );
 }
 
-/// A save that goes pending between the capture and the purge is judged at the purge, not at the
-/// capture: the sessionless purge answers no depth, and recovery keeps that one input.
 #[tokio::test(flavor = "current_thread")]
 async fn a_save_pending_since_the_capture_answers_no_depth() {
     use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
@@ -641,4 +620,92 @@ async fn a_save_pending_since_the_capture_answers_no_depth() {
         Some(input.message_id),
         "the one input survives, once"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agy_steering_member_cannot_get_a_waiting_drop_before_or_after_delivery_pg() {
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id};
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let a = 1_479_833_900_000_000_001;
+    let b = a + 1;
+    let c = b + 1;
+    let channel = 7904100;
+    let nonce = uuid::Uuid::new_v4();
+    let execution = uuid::Uuid::new_v4();
+    let channel_text = channel.to_string();
+    let a_turn = discord_turn_id(channel, a);
+    let b_turn = discord_turn_id(channel, b);
+    let c_turn = discord_turn_id(channel, c);
+    let origins = [b_turn.clone()];
+    let receipt = TurnReceipt {
+        turn_id: &b_turn,
+        channel_id: &channel_text,
+        agent_id: None,
+        provider: "antigravity",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &origins,
+        outcome: TerminalOutcome::Cancelled,
+        confirmed_at: chrono::Utc::now(),
+    };
+    sqlx::query(
+        "INSERT INTO agy_acp_steering (channel_id,message_id,turn_id,turn_nonce,execution_nonce,relay_log,original)
+         VALUES ($1,$2,$3,$4,$5,$6,'B')",
+    ).bind(&channel_text).bind(b.to_string()).bind(a.to_string()).bind(nonce).bind(execution)
+        .bind(uuid::Uuid::new_v4()).execute(&pool).await.unwrap();
+    commit_drop_for_test(&pool, &receipt).await.unwrap();
+    let terminal_rows = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM turns WHERE turn_id=$1")
+            .bind(&b_turn)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(terminal_rows().await, 0);
+    #[cfg(unix)]
+    {
+        let key = crate::services::tui_o::store::agy_delivery::TurnKey {
+            destination: std::num::NonZeroU64::new(channel).unwrap(),
+            id: std::num::NonZeroU64::new(a).unwrap(),
+            nonce,
+        };
+        adk_runtime::services::agy_acp::steering::delivered(
+            &pool,
+            key,
+            execution,
+            &TurnReceipt {
+                turn_id: &a_turn,
+                started_at: Some("2026-12-01T00:00:00Z"),
+                consumed_origin_ids: &[],
+                outcome: TerminalOutcome::Completed,
+                ..receipt
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        commit_drop_for_test(&pool, &receipt).await.unwrap();
+        assert_eq!(terminal_rows().await, 0);
+    }
+    #[cfg(not(unix))]
+    let _ = a_turn;
+    commit_drop_for_test(
+        &pool,
+        &TurnReceipt {
+            turn_id: &c_turn,
+            consumed_origin_ids: std::slice::from_ref(&c_turn),
+            ..receipt
+        },
+    )
+    .await
+    .unwrap();
+    let outcome: String = sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id=$1")
+        .bind(c_turn)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(outcome, "cancelled");
+    pool.close().await;
+    db.drop().await;
 }

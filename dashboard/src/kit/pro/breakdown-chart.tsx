@@ -359,7 +359,8 @@ const styles = `
 .aui-breakdown-chart-option svg { flex:none; }
 .aui-breakdown-chart-option > span, .aui-breakdown-chart-name { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .aui-breakdown-chart-option[aria-selected="true"] { color:var(--aui-breakdown-chart-accent); font-weight:500; }
-.aui-breakdown-chart-option:hover, .aui-breakdown-chart-option:focus { background:var(--aui-breakdown-chart-option-hover); outline:none!important; }
+.aui-breakdown-chart-option:hover, .aui-breakdown-chart-option:focus { background:var(--aui-breakdown-chart-option-hover); }
+.aui-breakdown-chart .aui-breakdown-chart-option:focus-visible { outline:2px solid var(--aui-breakdown-chart-focus); outline-offset:-2px; }
 .aui-breakdown-chart-chart { position:relative; margin:22px 18px 12px; padding-right:36px; }
 .aui-breakdown-chart-scroll { overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; touch-action:pan-x pan-y; padding:4px; margin:-4px; }
 .aui-breakdown-chart-plot { position:relative; }

@@ -7,20 +7,24 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use adk_runtime::services::discord_http::{Edit, HttpOutbound};
+use crate::services::discord::http::link_preview_flags;
+use adk_runtime::services::discord_http::{Edit, HttpOutbound, admitted};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
-use crate::domain::conversation::ConversationId;
+use crate::domain::conversation::{ConversationId, MessageRef};
 use crate::domain::outbound::intent::OutboundIntent;
 use crate::domain::outbound::port::{
-    DiscordOutboundClient, DispatchMessagePostError, DispatchMessagePostErrorKind, OutboundDelivery,
+    DiscordOutboundClient, DispatchMessagePostError, DispatchMessagePostErrorKind,
 };
 use crate::domain::outbound::result::DeliveryResult;
 use crate::services::discord::SharedData;
-use crate::services::discord::id_bridge::discord_channel_from_conversation;
+use crate::services::discord::http::classify_discord_post_error;
+use crate::services::discord::id_bridge::{
+    conversation_from_discord, discord_channel_from_conversation, discord_message_from_ref,
+};
 
 pub(in crate::services::discord) fn parse_channel_id(
     raw: &str,
@@ -36,46 +40,164 @@ pub(in crate::services::discord) fn parse_channel_id(
     })
 }
 
-pub async fn post_serenity_message_with_nonce(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    content: &str,
-    reference: Option<(ChannelId, MessageId)>,
-    nonce: &str,
-    enforce_nonce: bool,
-) -> Result<String, serenity::Error> {
-    let mut message = serenity::CreateMessage::new()
-        .content(content)
-        .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
-        .enforce_nonce(enforce_nonce)
-        .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions());
-    if let Some((reference_channel, reference_message)) = reference {
-        message = message.reference_message(
-            serenity::MessageReference::from((reference_channel, reference_message))
-                .fail_if_not_exists(false),
-        );
+pub(in crate::services::discord) struct SerenityOutboundClient {
+    http: Arc<serenity::Http>,
+    shared: Arc<SharedData>,
+}
+
+impl SerenityOutboundClient {
+    pub(in crate::services::discord) fn new(
+        http: Arc<serenity::Http>,
+        shared: Arc<SharedData>,
+    ) -> Self {
+        Self { http, shared }
     }
-    crate::services::discord::rate_limit_wait(shared, channel_id).await;
-    super::raw_output::request(
-        channel_id,
-        super::raw_output::Operation::Post,
-        channel_id.send_message(http, message),
-    )
-    .await
-    .map(|message| message.id.get().to_string())
+
+    async fn post(
+        &self,
+        target_channel: &str,
+        content: &str,
+        reference: Option<(&str, &str)>,
+        nonce: Option<&str>,
+    ) -> Result<String, DispatchMessagePostError> {
+        let channel_id = parse_channel_id(target_channel)?;
+        let reference = reference
+            .map(|(channel, message)| parse_reference(channel, message))
+            .transpose()?;
+        let mut message = crate::services::discord::http::text_message(None)
+            .content(content)
+            .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions());
+        if let Some(nonce) = nonce {
+            message = message
+                .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
+                .enforce_nonce(true);
+        }
+        if let Some((reference_channel, reference_message)) = reference {
+            message = message.reference_message(
+                serenity::MessageReference::from((reference_channel, reference_message))
+                    .fail_if_not_exists(false),
+            );
+        }
+        crate::services::discord::rate_limit_wait(&self.shared, channel_id).await;
+        admitted(channel_id.send_message(&self.http, message))
+            .await
+            .map(|message| message.id.get().to_string())
+            .map_err(classify_discord_post_error)
+    }
+}
+
+impl DiscordOutboundClient for SerenityOutboundClient {
+    async fn post_message(
+        &self,
+        target_channel: &str,
+        content: &str,
+    ) -> Result<String, DispatchMessagePostError> {
+        self.post(target_channel, content, None, None).await
+    }
+
+    async fn post_message_with_reference(
+        &self,
+        target_channel: &str,
+        content: &str,
+        reference_channel: &str,
+        reference_message: &str,
+    ) -> Result<String, DispatchMessagePostError> {
+        self.post(
+            target_channel,
+            content,
+            Some((reference_channel, reference_message)),
+            None,
+        )
+        .await
+    }
+
+    async fn post_message_with_nonce(
+        &self,
+        target_channel: &str,
+        content: &str,
+        nonce: &str,
+    ) -> Result<String, DispatchMessagePostError> {
+        self.post(target_channel, content, None, Some(nonce)).await
+    }
+
+    async fn post_message_with_reference_and_nonce(
+        &self,
+        target_channel: &str,
+        content: &str,
+        reference_channel: &str,
+        reference_message: &str,
+        nonce: &str,
+    ) -> Result<String, DispatchMessagePostError> {
+        self.post(
+            target_channel,
+            content,
+            Some((reference_channel, reference_message)),
+            Some(nonce),
+        )
+        .await
+    }
+
+    async fn edit_message(
+        &self,
+        target_channel: &str,
+        message_id: &str,
+        content: &str,
+    ) -> Result<String, DispatchMessagePostError> {
+        let channel_id = parse_channel_id(target_channel)?;
+        let message_id = parse_message_id(message_id).map_err(|error| {
+            DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error)
+        })?;
+        crate::services::discord::rate_limit_wait(&self.shared, channel_id).await;
+        admitted(
+            channel_id.edit_message(
+                &self.http,
+                message_id,
+                serenity::EditMessage::new()
+                    .suppress_embeds(true)
+                    .content(content)
+                    .allowed_mentions(
+                        crate::services::message_outbox::mentions::relay_allowed_mentions(),
+                    ),
+            ),
+        )
+        .await
+        .map(|message| message.id.get().to_string())
+        .map_err(classify_discord_post_error)
+    }
+}
+
+fn parse_reference(
+    raw_channel: &str,
+    raw_message: &str,
+) -> Result<(ChannelId, MessageId), DispatchMessagePostError> {
+    let reference = MessageRef {
+        conversation: conversation_from_discord(parse_channel_id(raw_channel)?),
+        raw: raw_message.to_owned(),
+    };
+    discord_message_from_ref(&reference).map_err(|error| {
+        DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error.to_string())
+    })
+}
+
+pub(in crate::services::discord) fn parse_message_id(raw: &str) -> Result<MessageId, String> {
+    raw.parse::<std::num::NonZeroU64>()
+        .map(|id| MessageId::new(id.get()))
+        .map_err(|error| format!("invalid Discord message id {raw}: {error}"))
 }
 
 /// Short stable fingerprint for outbound idempotency keys. Parts are separated
 /// before hashing so concatenated inputs cannot collide by boundary changes.
 pub fn outbound_fingerprint(parts: &[&str]) -> String {
+    outbound_full_fingerprint(parts).chars().take(16).collect()
+}
+
+pub(in crate::services::discord) fn outbound_full_fingerprint(parts: &[&str]) -> String {
     let mut hasher = Sha256::new();
     for part in parts {
         hasher.update(part.as_bytes());
         hasher.update([0]);
     }
-    let digest = hasher.finalize();
-    format!("{digest:x}").chars().take(16).collect()
+    format!("{:x}", hasher.finalize())
 }
 
 /// In-memory dedup table keyed on the serialized v3 outbound dedup key.
@@ -92,97 +214,88 @@ impl OutboundDeduper {
         Self::default()
     }
 
-    /// Returns the previously-delivered payload, if any.
     pub(crate) fn lookup(&self, key: &str) -> Option<String> {
-        let guard = self.inner.lock().ok()?;
-        match guard.get(key) {
-            Some(OutboundDedupState::Delivered(message_id)) => Some(message_id.clone()),
-            Some(OutboundDedupState::InFlight { .. }) | None => None,
-        }
+        self.inner.lock().ok()?.get(key)?.delivered.clone()
     }
 
     pub(crate) fn record(&self, key: &str, message_id: &str) {
-        let notify = if let Ok(mut guard) = self.inner.lock() {
-            let notify = match guard.get(key) {
-                Some(OutboundDedupState::InFlight { notify }) => Some(notify.clone()),
-                _ => None,
-            };
-            guard.insert(
-                key.to_string(),
-                OutboundDedupState::Delivered(message_id.to_string()),
-            );
-            notify
-        } else {
-            None
-        };
-        if let Some(notify) = notify {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let row = guard.entry(key.to_owned()).or_default();
+        row.delivered = Some(message_id.to_owned());
+        if let Some(notify) = row.active.take() {
             notify.notify_waiters();
         }
     }
 
-    /// Atomically claims `key` for a send attempt.
     pub(crate) fn reserve(&self, key: &str) -> OutboundDedupClaim {
-        if let Ok(mut guard) = self.inner.lock() {
-            match guard.get(key) {
-                Some(OutboundDedupState::Delivered(message_id)) => {
-                    return OutboundDedupClaim::Duplicate(message_id.clone());
-                }
-                Some(OutboundDedupState::InFlight { notify }) => {
-                    return OutboundDedupClaim::InFlight(OutboundDedupInFlight {
-                        key: key.to_string(),
-                        dedup: self.clone(),
-                        notify: notify.clone(),
-                    });
-                }
-                None => {
-                    let notify = Arc::new(Notify::new());
-                    guard.insert(key.to_string(), OutboundDedupState::InFlight { notify });
-                    return OutboundDedupClaim::Reserved(OutboundDedupReservation {
-                        key: key.to_string(),
-                        dedup: self.clone(),
-                        completed: false,
-                    });
-                }
-            }
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.claim(key, guard.entry(key.to_owned()).or_default())
+    }
+
+    pub(super) fn reserve_plan(
+        &self,
+        key: &str,
+        plan: Option<[u8; 32]>,
+    ) -> Option<OutboundDedupClaim> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let row = guard
+            .entry(key.to_owned())
+            .or_insert_with(|| OutboundDedupState {
+                plan,
+                ..Default::default()
+            });
+        (row.plan == plan).then(|| self.claim(key, row))
+    }
+
+    fn claim(&self, key: &str, row: &mut OutboundDedupState) -> OutboundDedupClaim {
+        if let Some(message_id) = &row.delivered {
+            OutboundDedupClaim::Duplicate(message_id.clone())
+        } else if let Some(notify) = &row.active {
+            OutboundDedupClaim::InFlight(OutboundDedupInFlight {
+                key: key.to_owned(),
+                dedup: self.clone(),
+                notify: notify.clone(),
+            })
+        } else {
+            row.active = Some(Arc::new(Notify::new()));
+            OutboundDedupClaim::Reserved(OutboundDedupReservation {
+                key: key.to_owned(),
+                dedup: self.clone(),
+                completed: false,
+                confirmed: row.confirmed,
+            })
         }
-        OutboundDedupClaim::InFlight(OutboundDedupInFlight {
-            key: key.to_string(),
-            dedup: self.clone(),
-            notify: Arc::new(Notify::new()),
-        })
     }
 
     fn release_inflight(&self, key: &str) {
-        let notify = if let Ok(mut guard) = self.inner.lock() {
-            match guard.get(key) {
-                Some(OutboundDedupState::InFlight { notify }) => {
-                    let notify = notify.clone();
-                    guard.remove(key);
-                    Some(notify)
-                }
-                _ => None,
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(row) = guard.get_mut(key)
+            && let Some(notify) = row.active.take()
+        {
+            if row.plan.is_none() {
+                guard.remove(key);
             }
-        } else {
-            None
-        };
-        if let Some(notify) = notify {
             notify.notify_waiters();
         }
     }
 
     fn inflight_matches(&self, key: &str, expected: &Arc<Notify>) -> Option<bool> {
         let guard = self.inner.lock().ok()?;
-        Some(matches!(
-            guard.get(key),
-            Some(OutboundDedupState::InFlight { notify }) if Arc::ptr_eq(notify, expected)
-        ))
+        Some(
+            guard
+                .get(key)
+                .and_then(|row| row.active.as_ref())
+                .is_some_and(|active| Arc::ptr_eq(active, expected)),
+        )
     }
 }
 
-#[derive(Clone)]
-enum OutboundDedupState {
-    InFlight { notify: Arc<Notify> },
-    Delivered(String),
+#[derive(Default)]
+struct OutboundDedupState {
+    active: Option<Arc<Notify>>,
+    delivered: Option<String>,
+    plan: Option<[u8; 32]>,
+    confirmed: usize,
 }
 
 pub enum OutboundDedupClaim {
@@ -201,9 +314,17 @@ pub struct OutboundDedupReservation {
     key: String,
     dedup: OutboundDeduper,
     completed: bool,
+    pub(super) confirmed: usize,
 }
 
 impl OutboundDedupReservation {
+    pub(super) fn confirm_chunk(&self) {
+        let mut guard = self.dedup.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(row) = guard.get_mut(&self.key) {
+            row.confirmed += 1;
+        }
+    }
+
     pub(crate) fn record(&mut self, message_id: &str) {
         self.dedup.record(&self.key, message_id);
         self.completed = true;
@@ -269,6 +390,7 @@ pub struct HttpOutboundClient {
     client: reqwest::Client,
     token: String,
     discord_api_base: String,
+    pub(in crate::services::discord) agent_channel: Option<ChannelId>,
 }
 
 impl HttpOutboundClient {
@@ -281,22 +403,8 @@ impl HttpOutboundClient {
             client,
             token: token.into(),
             discord_api_base: discord_api_base.into(),
+            agent_channel: None,
         }
-    }
-}
-
-/// Binds the process-wide deduper so callers cannot pick their own dedup store.
-impl OutboundDelivery for HttpOutboundClient {
-    fn deliver(
-        &self,
-        intent: OutboundIntent,
-    ) -> impl std::future::Future<Output = DeliveryResult> + Send {
-        super::delivery::deliver_outbound(
-            self,
-            super::shared_outbound_deduper(),
-            intent.into(),
-            None,
-        )
     }
 }
 
@@ -304,15 +412,10 @@ impl OutboundDelivery for HttpOutboundClient {
 pub(super) fn engine_http_deliver(
     conn: HttpOutbound,
     intent: OutboundIntent,
-    summary: Option<String>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = DeliveryResult> + Send>> {
     Box::pin(async move {
         let client = HttpOutboundClient::new(conn.client, conn.token, conn.discord_api_base);
-        let mut message = super::message::DiscordOutboundMessage::from(intent);
-        if let Some(summary) = summary {
-            message = message.with_summary(summary);
-        }
-        super::delivery::deliver_outbound(&client, super::shared_outbound_deduper(), message, None)
+        super::delivery::deliver_outbound(&client, super::shared_outbound_deduper(), intent.into())
             .await
     })
 }
@@ -331,26 +434,15 @@ impl DiscordOutboundClient for HttpOutboundClient {
         target_channel: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        super::raw_output::request_for_channel(
+        adk_runtime::services::discord_http::raw_message::post_raw_message_once(
+            &self.client,
+            &self.token,
+            &self.discord_api_base,
             target_channel,
-            super::raw_output::Operation::Post,
-            adk_runtime::services::discord_http::raw_message::post_raw_message_once(
-                &self.client,
-                &self.token,
-                &self.discord_api_base,
-                target_channel,
-                content,
-            ),
+            content,
+            link_preview_flags(self.agent_channel),
         )
         .await
-        .inspect(|id| {
-            if let (Ok(channel), Ok(message)) = (
-                target_channel.parse::<std::num::NonZeroU64>(),
-                id.parse::<std::num::NonZeroU64>(),
-            ) {
-                super::body_census::note_legacy_created(channel.get(), message.get());
-            }
-        })
     }
 
     async fn edit_message(
@@ -359,68 +451,15 @@ impl DiscordOutboundClient for HttpOutboundClient {
         message_id: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        super::raw_output::request_for_channel(
+        adk_runtime::services::discord_http::raw_message::edit_raw_message_once(
+            &self.client,
+            &self.token,
+            &self.discord_api_base,
             target_channel,
-            super::raw_output::Operation::Edit,
-            adk_runtime::services::discord_http::raw_message::edit_raw_message_once(
-                &self.client,
-                &self.token,
-                &self.discord_api_base,
-                target_channel,
-                message_id,
-                content,
-            ),
+            message_id,
+            content,
+            link_preview_flags(self.agent_channel),
         )
         .await
-    }
-
-    async fn resolve_dm_channel(&self, user_id: &str) -> Result<String, DispatchMessagePostError> {
-        let url = adk_runtime::services::discord_http::discord_api_url(
-            &self.discord_api_base,
-            "/users/@me/channels",
-        );
-        let response = self
-            .client
-            .post(url)
-            .header("Authorization", format!("Bot {}", self.token))
-            .json(&serde_json::json!({ "recipient_id": user_id }))
-            .send()
-            .await
-            .map_err(|error| {
-                DispatchMessagePostError::new(
-                    DispatchMessagePostErrorKind::Other,
-                    format!("failed to resolve DM channel for user {user_id}: {error}"),
-                )
-            })?;
-
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(DispatchMessagePostError::new(
-                DispatchMessagePostErrorKind::Other,
-                format!("failed to resolve DM channel for user {user_id}: HTTP {status} {body}"),
-            ));
-        }
-
-        let body = response
-            .json::<serde_json::Value>()
-            .await
-            .map_err(|error| {
-                DispatchMessagePostError::new(
-                    DispatchMessagePostErrorKind::Other,
-                    format!("failed to parse DM channel response for user {user_id}: {error}"),
-                )
-            })?;
-        body.get("id")
-            .and_then(|value| value.as_str())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| {
-                DispatchMessagePostError::new(
-                    DispatchMessagePostErrorKind::Other,
-                    format!("DM channel response for user {user_id} omitted channel id"),
-                )
-            })
     }
 }

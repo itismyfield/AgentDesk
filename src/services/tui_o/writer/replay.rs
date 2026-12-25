@@ -1,6 +1,7 @@
 //! Retained replay drops only durable acknowledgements after all derivation has finished.
 
 use super::pieces::Derived;
+use crate::services::tui_o::shadow::UnitKind;
 use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,6 +62,21 @@ pub(super) fn filter(
         }
     });
     summary
+}
+
+pub(super) fn independent_hole(item: &Derived) -> bool {
+    match item {
+        Derived::Piece(piece) => match piece.unit_key.kind {
+            UnitKind::Body => {
+                !piece.unit_key.native_key.ends_with("#safety_classifier")
+                    && !piece.unit_key.native_key.starts_with("omit:")
+            }
+            UnitKind::InputNotice => piece.notice_origin.is_some(),
+            _ => false,
+        },
+        Derived::Image(_, _) => true,
+        _ => false,
+    }
 }
 
 pub fn after_open(pending: &mut bool, ledger: &LedgerState) -> bool {

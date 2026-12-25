@@ -1,4 +1,4 @@
-import type { RoutineRecord, RoutineStatus } from "../../api";
+import type { RoutineRecord, RoutineRunRecord, RoutineStatus } from "../../api";
 import type { TFunction } from "./model";
 
 export type RoutineFilter = "all" | RoutineStatus;
@@ -224,9 +224,12 @@ export function describeRoutineSchedule(
 export function statusTone(routine: RoutineRecord): "info" | "success" | "warn" | "neutral" | "danger" {
   if (routine.in_flight_run_id) return "info";
   if (routine.status === "enabled") return "success";
-  if (routine.status === "paused") return "warn";
-  if (routine.status === "detached") return "neutral";
+  if (routine.status === "paused" || routine.status === "detached") return "neutral";
   return "danger";
+}
+
+export function isRoutineClosed(routine: RoutineRecord): boolean {
+  return routine.status === "paused" && (routine.pause_reason === "completed" || routine.pause_reason === "expired");
 }
 
 export function statusLabel(routine: RoutineRecord, t: TFunction): string {
@@ -237,6 +240,9 @@ export function statusLabel(routine: RoutineRecord, t: TFunction): string {
     return t({ ko: "활성", en: "Active", ja: "有効", zh: "活跃" });
   }
   if (routine.status === "paused") {
+    if (routine.pause_reason === "completed") return t({ ko: "완료", en: "Completed", ja: "完了", zh: "已完成" });
+    if (routine.pause_reason === "expired") return t({ ko: "만료", en: "Expired", ja: "期限切れ", zh: "已过期" });
+    if (routine.pause_reason === "decision") return t({ ko: "결정 대기", en: "Awaiting decision", ja: "決定待ち", zh: "等待决定" });
     return t({ ko: "일시정지", en: "Paused", ja: "一時停止", zh: "已暂停" });
   }
   if (routine.status === "detached") {
@@ -249,8 +255,20 @@ export function runStatusTone(status: string | null | undefined): "info" | "succ
   if (status === "succeeded") return "success";
   if (status === "running") return "info";
   if (status === "failed" || status === "interrupted") return "danger";
-  if (status === "paused") return "warn";
   return "neutral";
+}
+
+export function runInputQueued(run: Partial<Pick<RoutineRunRecord, "status" | "action" | "result_json">> | null | undefined): boolean {
+  const result = run?.result_json;
+  return run?.status === "succeeded" && run.action === "agent" &&
+    typeof result === "object" && result != null && "reason" in result &&
+    result.reason === "input_enqueued";
+}
+
+export function runSummaryLabel(run: RoutineRunRecord | null | undefined, t: TFunction): string | null {
+  return runInputQueued(run)
+    ? t({ ko: "입력 적재됨", en: "Input queued", ja: "入力をキューに追加済み", zh: "输入已入队" })
+    : runStatusLabel(run?.status, t);
 }
 
 export function runStatusLabel(status: string | null | undefined, t: TFunction): string | null {
@@ -286,6 +304,7 @@ export function formatDateTime(value: string | null, localeTag: string): string 
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    timeZone: "Asia/Seoul",
   });
 }
 
@@ -329,54 +348,6 @@ function humanizeRoutineName(name: string): string {
 
 export function describeRoutinePurpose(routine: RoutineRecord, t: TFunction): string {
   const haystack = `${routine.name} ${routine.script_ref}`.toLowerCase();
-  if (includesAny(haystack, ["family-morning-briefing"])) {
-    return t({
-      ko: "날씨, 캘린더, 리마인더를 모아 가족 아침 브리핑을 보냅니다.",
-      en: "Sends a family morning briefing from weather, calendar, and reminders.",
-      ja: "天気、カレンダー、リマインダーをまとめて朝のブリーフィングを送信します。",
-      zh: "汇总天气、日历和提醒事项并发送家庭晨报。",
-    });
-  }
-  if (includesAny(haystack, ["family-profile-probe"])) {
-    return t({
-      ko: "가족 프로필의 빈 정보를 찾아 DM 질문으로 보강합니다.",
-      en: "Fills missing family profile details through DM prompts.",
-      ja: "家族プロフィールの不足情報をDM質問で補完します。",
-      zh: "通过 DM 提问补全家庭档案中的缺失信息。",
-    });
-  }
-  if (includesAny(haystack, ["token-daily-report"])) {
-    return t({
-      ko: "토큰 사용량과 비용을 일일 리포트로 정리합니다.",
-      en: "Builds a daily token usage and cost report.",
-      ja: "トークン使用量とコストを日次レポートにまとめます。",
-      zh: "生成每日 token 使用量和成本报告。",
-    });
-  }
-  if (includesAny(haystack, ["memento-daily-report"])) {
-    return t({
-      ko: "Memento 기억 현황을 일일 리포트로 정리합니다.",
-      en: "Summarizes the Memento memory store in a daily report.",
-      ja: "Memento の記憶状況を日次レポートにまとめます。",
-      zh: "将 Memento 记忆状况整理为每日报告。",
-    });
-  }
-  if (includesAny(haystack, ["memento-hygiene"])) {
-    return t({
-      ko: "Memento 기억을 위생 정리하고 오래된 파편을 관리합니다.",
-      en: "Maintains Memento memory hygiene and stale fragments.",
-      ja: "Mementoメモリの衛生管理と古いフラグメント整理を行います。",
-      zh: "维护 Memento 记忆卫生并管理过期片段。",
-    });
-  }
-  if (includesAny(haystack, ["memento-scope-audit"])) {
-    return t({
-      ko: "Memento 파편의 스코프와 고정 상태를 주기적으로 감사합니다.",
-      en: "Audits Memento fragment scope and anchoring on a schedule.",
-      ja: "Mementoフラグメントのスコープと固定状態を定期監査します。",
-      zh: "定期审计 Memento 片段的范围和固定状态。",
-    });
-  }
   if (includesAny(haystack, ["worktree", "janitor", "local-worktree-gc"])) {
     return t({
       ko: "오래된 로컬 worktree와 임시 빌드 캐시를 안전 기준에 맞춰 정리합니다.",
@@ -393,52 +364,12 @@ export function describeRoutinePurpose(routine: RoutineRecord, t: TFunction): st
       zh: "跟踪 Agent CLI、核心 crate 和 CVE 等外部依赖更新。",
     });
   }
-  if (includesAny(haystack, ["banchan-day-reminder-prep"])) {
-    return t({
-      ko: "반찬데이 전날 장보기와 준비 알림을 보냅니다.",
-      en: "Sends grocery and prep reminders before banchan day.",
-      ja: "惣菜デー前日の買い物と準備リマインダーを送信します。",
-      zh: "在配菜日前发送采购和准备提醒。",
-    });
-  }
-  if (includesAny(haystack, ["banchan-day-reminder-cook"])) {
-    return t({
-      ko: "반찬데이 당일 조리 알림을 보냅니다.",
-      en: "Sends cooking reminders on banchan day.",
-      ja: "惣菜デー当日の調理リマインダーを送信します。",
-      zh: "在配菜日当天发送烹饪提醒。",
-    });
-  }
-  if (includesAny(haystack, ["ai-integrated-briefing"])) {
-    return t({
-      ko: "AI 제품/릴리즈 뉴스를 통합 브리핑으로 정리합니다.",
-      en: "Builds an integrated briefing of AI product and release news.",
-      ja: "AI製品とリリースニュースを統合ブリーフィングにまとめます。",
-      zh: "整理 AI 产品和发布新闻的综合简报。",
-    });
-  }
-  if (includesAny(haystack, ["cookingheart-daily-briefing"])) {
-    return t({
-      ko: "CookingHeart 개발 현황과 다음 액션을 일일 브리핑합니다.",
-      en: "Sends a daily CookingHeart development briefing and next actions.",
-      ja: "CookingHeart開発状況と次のアクションを日次ブリーフィングします。",
-      zh: "发送 CookingHeart 开发状态和下一步行动日报。",
-    });
-  }
   if (includesAny(haystack, ["queue-stability"])) {
     return t({
       ko: "큐 안정성 신호를 점검하고 필요한 복구 작업을 묶어 실행합니다.",
       en: "Checks queue stability signals and batches needed recovery work.",
       ja: "キュー安定性シグナルを確認し、必要な復旧作業をまとめます。",
       zh: "检查队列稳定性信号并批量执行必要恢复工作。",
-    });
-  }
-  if (includesAny(haystack, ["memory-merge"])) {
-    return t({
-      ko: "에이전트 메모리 파일을 정리하고 장기 기억 계층으로 분배합니다.",
-      en: "Cleans agent memory files and distributes them into long-term memory layers.",
-      ja: "エージェントメモリファイルを整理し長期記憶層へ分配します。",
-      zh: "整理智能体记忆文件并分配到长期记忆层。",
     });
   }
   if (includesAny(haystack, ["automation-candidate"])) {
@@ -458,21 +389,7 @@ export function describeRoutinePurpose(routine: RoutineRecord, t: TFunction): st
     });
   }
 
-  const owner = routine.agent_id ?? routine.fallback_agent_id;
-  const readableName = humanizeRoutineName(routine.name || routine.script_ref);
-  return owner
-    ? t({
-        ko: `${readableName} 작업을 ${owner}가 정해진 시간에 실행합니다.`,
-        en: `${readableName} is run by ${owner} on its schedule.`,
-        ja: `${readableName} を ${owner} がスケジュールに沿って実行します。`,
-        zh: `${readableName} 由 ${owner} 按计划执行。`,
-      })
-    : t({
-        ko: `${readableName} 작업을 정해진 시간에 실행합니다.`,
-        en: `${readableName} runs on its schedule.`,
-        ja: `${readableName} をスケジュールに沿って実行します。`,
-        zh: `${readableName} 按计划执行。`,
-      });
+  return humanizeRoutineName(routine.name || routine.script_ref || routine.id);
 }
 
 export function previewValue(value: unknown, fallback = "-"): string {
@@ -602,10 +519,6 @@ export function summarizeRoutineRunResult(
   addFact("reopt", firstResultString(result, ["reopt_count"], 40));
   addFact("target", firstResultString(result, ["targetKey", "target_key"], 80));
   addFact("summary_count", firstResultString(result, ["summaryCount", "summary_count"], 40));
-  addFact(
-    "fresh_context",
-    firstResultString(result, ["fresh_context_guaranteed", "freshContextGuaranteed"], 40),
-  );
 
   addNote("decision", firstResultString(result, ["decision_summary"], 260));
   addNote("evidence", firstResultString(result, ["top_evidence_summary"], 260));
@@ -679,8 +592,6 @@ export function runResultFactLabel(key: string, t: TFunction): string {
       return t({ ko: "대상", en: "Target", ja: "対象", zh: "目标" });
     case "summary_count":
       return t({ ko: "요약 횟수", en: "Summary count", ja: "要約回数", zh: "摘要次数" });
-    case "fresh_context":
-      return t({ ko: "fresh context", en: "Fresh context", ja: "fresh context", zh: "fresh context" });
     default:
       return key;
   }
@@ -701,104 +612,22 @@ export function runResultNoteLabel(key: string, t: TFunction): string {
   }
 }
 
-export function strategyLabel(strategy: string, t: TFunction): string {
-  if (strategy === "fresh") return t({ ko: "매번 새 세션", en: "New session each run", ja: "毎回新しいセッション", zh: "每次新会话" });
-  if (strategy === "persistent") return t({ ko: "같은 세션 이어서", en: "Reuse one session", ja: "同じセッションを継続", zh: "沿用同一会话" });
-  return strategy;
-}
-
-export function formatTimeout(seconds: number | null, t: TFunction): string {
-  if (!seconds) return "-";
-  if (seconds < 60) return t({ ko: `${seconds}초`, en: `${seconds}s`, ja: `${seconds}秒`, zh: `${seconds}秒` });
-  const minutes = Math.round(seconds / 60);
-  return t({ ko: `${minutes}분`, en: `${minutes} min`, ja: `${minutes}分`, zh: `${minutes}分钟` });
-}
-
 export type RoutineTone = "info" | "success" | "warn" | "neutral" | "danger";
-
-/** Kit Badge tone for a dashboard routine tone. */
-export function badgeTone(tone: RoutineTone): "info" | "success" | "warning" | "neutral" | "danger" {
-  return tone === "warn" ? "warning" : tone;
-}
 
 export function isRoutineRunning(routine: RoutineRecord): boolean {
   return Boolean(routine.in_flight_run_id) || routine.last_run?.status === "running";
 }
 
-const HOUR = 3_600_000;
 const DAY = 86_400_000;
-/** The timeline shows four hours back and eight hours ahead of now. */
-export const TIMELINE_PAST_MS = 4 * HOUR;
-export const TIMELINE_FUTURE_MS = 8 * HOUR;
-/** Touch target edge; markers in the same 44px column share one target. */
-export const MARKER_TARGET_PX = 44;
 
-export type RoutineMarkerState = "past" | "failed" | "running" | "future";
-
-export interface RoutineMarker {
-  routine: RoutineRecord;
-  at: number;
-  state: RoutineMarkerState;
-  tone: RoutineTone;
-  /** Position inside the window, 0 (start) to 1 (end). */
-  ratio: number;
-}
-
-/**
- * Markers from server data only: the last run start (past, failed or running) and `next_due_at` for enabled
- * routines. No run times are derived from the cron expression.
- */
-export function routineTimelineMarkers(routines: RoutineRecord[], now: number): RoutineMarker[] {
-  const start = now - TIMELINE_PAST_MS;
-  const end = now + TIMELINE_FUTURE_MS;
-  const ratio = (at: number) => (at - start) / (end - start);
-  const markers: RoutineMarker[] = [];
-  for (const routine of routines) {
-    const running = isRoutineRunning(routine);
-    const runAt = parseTime(routine.last_run?.started_at) ?? parseTime(routine.last_run_at);
-    if (running) {
-      const at = Math.min(now, Math.max(start, runAt ?? now));
-      markers.push({ routine, at, state: "running", tone: "info", ratio: ratio(at) });
-    } else if (runAt != null && runAt >= start && runAt <= now) {
-      const tone = runStatusTone(routine.last_run?.status);
-      markers.push({ routine, at: runAt, state: tone === "danger" ? "failed" : "past", tone, ratio: ratio(runAt) });
-    }
-    const due = parseTime(routine.next_due_at);
-    if (routine.status === "enabled" && due != null && due > now && due <= end) {
-      markers.push({ routine, at: due, state: "future", tone: "neutral", ratio: ratio(due) });
-    }
-  }
-  return markers.sort((left, right) => left.at - right.at || left.routine.name.localeCompare(right.routine.name));
-}
-
-export interface RoutineMarkerBucket {
-  index: number;
-  /** Centre of the 44px target in px. */
-  center: number;
-  markers: RoutineMarker[];
-}
-
-/** Groups markers into fixed 44px columns so every target is 44px wide and targets never overlap. */
-export function bucketRoutineMarkers(markers: RoutineMarker[], width: number): RoutineMarkerBucket[] {
-  const count = Math.max(1, Math.floor(width / MARKER_TARGET_PX));
-  const buckets = new Map<number, RoutineMarker[]>();
-  for (const marker of markers) {
-    const index = Math.min(count - 1, Math.max(0, Math.floor((marker.ratio * width) / MARKER_TARGET_PX)));
-    buckets.set(index, [...(buckets.get(index) ?? []), marker]);
-  }
-  return Array.from(buckets, ([index, group]) => ({ index, center: (index + 0.5) * MARKER_TARGET_PX, markers: group }));
-}
-
-function startOfDay(time: number): number {
-  const date = new Date(time);
-  date.setHours(0, 0, 0, 0);
-  return date.getTime();
-}
+export const KST_OFFSET_MS = 9 * 3_600_000;
+const kstDay = (time: number) => Math.floor((time + KST_OFFSET_MS) / DAY);
+const kstClock = (time: number) => new Date(time + KST_OFFSET_MS).toISOString().slice(11, 16);
 
 /** Today/tomorrow/yesterday, a short weekday within a week, otherwise month and day; then 24h HH:MM. */
 export function formatScheduleAbsolute(time: number, now: number, localeTag: string, t: TFunction): string {
   const date = new Date(time);
-  const days = Math.round((startOfDay(time) - startOfDay(now)) / DAY);
+  const days = kstDay(time) - kstDay(now);
   const day =
     days === 0
       ? t({ ko: "오늘", en: "Today", ja: "今日", zh: "今天" })
@@ -807,27 +636,10 @@ export function formatScheduleAbsolute(time: number, now: number, localeTag: str
         : days === -1
           ? t({ ko: "어제", en: "Yesterday", ja: "昨日", zh: "昨天" })
           : Math.abs(days) < 7
-            ? new Intl.DateTimeFormat(localeTag, { weekday: "short" }).format(date)
-            : new Intl.DateTimeFormat(localeTag, { month: "short", day: "numeric" }).format(date);
-  return `${day} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+            ? new Intl.DateTimeFormat(localeTag, { weekday: "short", timeZone: "Asia/Seoul" }).format(date)
+            : new Intl.DateTimeFormat(localeTag, { month: "short", day: "numeric", timeZone: "Asia/Seoul" }).format(date);
+  return `${day} ${kstClock(time)}`;
 }
 
-/** Hour ticks inside the window: every 2h, or every 4h on narrow charts. */
-export function timelineHourTicks(now: number, width: number): number[] {
-  const start = now - TIMELINE_PAST_MS;
-  const end = now + TIMELINE_FUTURE_MS;
-  const step = width < 420 ? 4 : 2;
-  const first = new Date(start);
-  first.setMinutes(0, 0, 0);
-  const ticks: number[] = [];
-  for (let time = first.getTime(); time < end; time += HOUR) {
-    if (time > start && new Date(time).getHours() % step === 0) ticks.push(time);
-  }
-  return ticks;
-}
-
-export function formatClock(time: number): string {
-  const date = new Date(time);
-  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-}
+export const formatClock = kstClock;
 

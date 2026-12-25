@@ -12,9 +12,8 @@ mod placeholder_tests {
         routing::any,
     };
     use std::sync::Mutex;
-    use std::time::Duration;
 
-    pub(super) async fn exercise(fail: bool) -> (Vec<String>, Vec<(String, String, String)>) {
+    pub(super) async fn exercise(fail: bool) -> (bool, Vec<(String, String, String)>) {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = calls.clone();
         let app = Router::new().route("/{*path}", any(move |method: Method, uri: Uri, body: Bytes| {
@@ -45,20 +44,17 @@ mod placeholder_tests {
             axum::serve(listener, app).await.unwrap();
         });
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let post = send_intake_placeholder(
-            http.clone(),
-            shared.clone(),
-            ChannelId::new(7),
-            Some((ChannelId::new(7), MessageId::new(8))),
-            false,
-        )
-        .await;
         let patch =
             edit_intake_placeholder(http, shared, ChannelId::new(7), MessageId::new(99)).await;
         server.abort();
-        let result = vec![format!("{post:?}"), format!("{}", patch.is_ok())];
-        let calls = calls.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        (result, calls)
+        let writes = calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(method, _, _)| method != "GET")
+            .cloned()
+            .collect();
+        (patch.is_ok(), writes)
     }
 
     pub(super) fn runtime() -> tokio::runtime::Runtime {
@@ -77,87 +73,26 @@ mod placeholder_tests {
             dir.path().as_os_str(),
         );
         for fail in [false, true] {
-            let (results, calls) = runtime().block_on(exercise(fail));
-            assert_eq!(calls.len(), 2);
-            assert_eq!(calls[0].0, "POST");
-            assert_eq!(calls[1].0, "PATCH");
-            assert_eq!(results[0].starts_with("Ok("), !fail, "{results:?}");
-            assert_eq!(results[1], (!fail).to_string());
-            let post: serde_json::Value = serde_json::from_str(&calls[0].2).unwrap();
-            assert_eq!(post["content"], "⠋ 계속 처리 중");
-            assert_eq!(post["message_reference"]["message_id"], "8");
-            let patch: serde_json::Value = serde_json::from_str(&calls[1].2).unwrap();
+            let (edited, calls) = runtime().block_on(exercise(fail));
+            let [(patch_method, patch_path, patch)] = calls.as_slice() else {
+                panic!("expected one placeholder PATCH: {calls:?}");
+            };
+            assert_eq!(patch_method, "PATCH");
+            assert_eq!(patch_path, "/api/v10/channels/7/messages/99");
+            assert_eq!(edited, !fail);
+            let patch: serde_json::Value = serde_json::from_str(patch).unwrap();
             assert_eq!(patch["content"], "⠋ 계속 처리 중");
+            assert_eq!(
+                patch["flags"],
+                serenity::MessageFlags::SUPPRESS_EMBEDS.bits()
+            );
         }
-    }
-
-    #[test]
-    fn queued_barrier_cancellation_prevents_http() {
-        runtime().block_on(async {
-            let shared = crate::services::discord::make_shared_data_for_tests();
-            let channel = ChannelId::new(7);
-            let _flush = shared.answer_flush_barrier.begin_flush(channel);
-            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let recorded = calls.clone();
-            let app = Router::new().route(
-                "/{*path}",
-                any(move || {
-                    recorded.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    async { StatusCode::BAD_REQUEST }
-                }),
-            );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let http = Arc::new(
-                serenity::HttpBuilder::new("test-token")
-                    .proxy(format!("http://{}", listener.local_addr().unwrap()))
-                    .ratelimiter_disabled(true)
-                    .build(),
-            );
-            let server = tokio::spawn(async move {
-                axum::serve(listener, app).await.unwrap();
-            });
-            let mut send = Box::pin(send_intake_placeholder(http, shared, channel, None, true));
-            assert!(
-                tokio::time::timeout(Duration::from_millis(10), &mut send)
-                    .await
-                    .is_err()
-            );
-            drop(send);
-            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-            server.abort();
-        });
     }
 }
 
 #[cfg(test)]
 #[path = "intake_placeholder_retirement_tests.rs"]
 mod intake_placeholder_retirement_tests;
-
-/// #3082 part B: only queued-turn notices wait behind an in-flight answer
-/// flush. The bounded barrier is shared by the intake placeholder helper.
-pub(super) async fn await_answer_flush_if_queued_notice(
-    barrier: &Arc<super::super::answer_flush_barrier::AnswerFlushBarrier>,
-    channel_id: ChannelId,
-    is_queued_notice: bool,
-) {
-    if !is_queued_notice {
-        return;
-    }
-    if !barrier
-        .wait_for_flush(
-            channel_id,
-            super::super::answer_flush_barrier::ANSWER_FLUSH_WAIT_TIMEOUT,
-            super::super::answer_flush_barrier::ANSWER_FLUSH_WAIT_HARD_CEILING,
-        )
-        .await
-    {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::warn!(
-            "  [{ts}] ⏱ INTAKE: answer-flush barrier timed out for channel {}; posting queued card anyway (no deadlock)",
-            channel_id
-        );
-    }
-}
 
 pub async fn edit_intake_placeholder(
     http: Arc<serenity::Http>,
@@ -167,42 +102,6 @@ pub async fn edit_intake_placeholder(
 ) -> Result<(), ClassifiedOutboundEditError> {
     let placeholder = super::super::formatting::build_processing_status_block("⠋");
     edit_outbound_message_classified(http, shared, channel_id, message_id, &placeholder).await
-}
-
-pub async fn send_intake_placeholder(
-    http: Arc<serenity::Http>,
-    shared: Arc<SharedData>,
-    channel_id: ChannelId,
-    reference: Option<(ChannelId, MessageId)>,
-    // Only the queued-turn "📬" notice waits. Active placeholders pass false.
-    is_queued_notice: bool,
-) -> Result<MessageId, String> {
-    await_answer_flush_if_queued_notice(&shared.answer_flush_barrier, channel_id, is_queued_notice)
-        .await;
-
-    let client = SerenityTurnOutboundClient { http, shared };
-    let placeholder = super::super::formatting::build_processing_status_block("⠋");
-    let mut msg = gateway_outbound_message(channel_id, &placeholder);
-    if let Some((reference_channel, reference_message)) = reference {
-        msg = msg.with_reference(OutboundReferenceContext::reply_to(
-            reference_channel,
-            reference_message,
-        ));
-    }
-    outbound_delivery_error(deliver_outbound(&client, shared_outbound_deduper(), msg, None).await)
-        .and_then(|id| id.ok_or_else(|| "intake placeholder delivery was skipped".to_string()))
-}
-
-pub async fn send_outbound_message(
-    http: Arc<serenity::Http>,
-    shared: Arc<SharedData>,
-    channel_id: ChannelId,
-    content: &str,
-) -> Result<MessageId, String> {
-    let client = SerenityTurnOutboundClient { http, shared };
-    let msg = gateway_outbound_message(channel_id, content);
-    outbound_delivery_error(deliver_outbound(&client, shared_outbound_deduper(), msg, None).await)?
-        .ok_or_else(|| "message delivery was skipped".to_string())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,9 +133,9 @@ pub async fn send_outbound_message_with_nonce_classified(
     content: &str,
     nonce: &str,
 ) -> Result<MessageId, ClassifiedOutboundPostError> {
-    let client = SerenityTurnOutboundClient { http, shared };
+    let client = SerenityOutboundClient::new(http, shared);
     let msg = task_card_outbound_message(channel_id, content, nonce);
-    let result = deliver_outbound(&client, shared_outbound_deduper(), msg, None).await;
+    let result = deliver_outbound(&client, shared_outbound_deduper(), msg).await;
     if let Some(error) = classify_terminal_post_result(&result) {
         return Err(error);
     }
@@ -254,7 +153,9 @@ pub async fn send_outbound_message_with_nonce_classified(
 #[cfg(test)]
 mod classified_post_tests {
     use super::*;
-    use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
+    use crate::domain::outbound::port::{
+        DiscordOutboundClient, DispatchMessagePostError, DispatchMessagePostErrorKind,
+    };
     use crate::services::discord::outbound::OutboundDeduper;
 
     #[tokio::test]
@@ -263,12 +164,12 @@ mod classified_post_tests {
         use crate::test_support::wait::{WAIT_CAP, await_within};
 
         let mock = fixture::Mock::start(vec![fixture::message(9001)]).await;
-        let client = SerenityTurnOutboundClient {
-            http: Arc::new(fixture::client(&mock)),
-            shared: crate::services::discord::make_shared_data_for_tests_with_storage(None),
-        };
+        let client = SerenityOutboundClient::new(
+            Arc::new(fixture::client(&mock)),
+            crate::services::discord::make_shared_data_for_tests_with_storage(None),
+        );
         let error = await_within(
-            client.post_message_with_nonce("0", "body", "nonce", true),
+            client.post_message_with_nonce("0", "body", "nonce"),
             WAIT_CAP,
         )
         .await
@@ -311,7 +212,6 @@ mod classified_post_tests {
             &FailingPostClient { status },
             &OutboundDeduper::new(),
             task_card_outbound_message(ChannelId::new(4055), "task card", "adktest4055"),
-            None,
         )
         .await;
         classify_terminal_post_result(&result).expect("failed POST must remain classified")
@@ -396,12 +296,10 @@ pub async fn edit_outbound_message_classified(
     message_id: MessageId,
     content: &str,
 ) -> Result<(), ClassifiedOutboundEditError> {
-    let client = SerenityTurnOutboundClient { http, shared };
+    let client = SerenityOutboundClient::new(http, shared);
     let msg = gateway_outbound_message(channel_id, content)
         .with_operation(OutboundOperation::Edit { message_id });
-    classify_outbound_edit_result(
-        deliver_outbound(&client, shared_outbound_deduper(), msg, None).await,
-    )
+    classify_outbound_edit_result(deliver_outbound(&client, shared_outbound_deduper(), msg).await)
 }
 
 #[cfg(test)]
@@ -439,20 +337,6 @@ mod classified_edit_tests {
             ));
         }
     }
-}
-
-pub async fn edit_outbound_message(
-    http: Arc<serenity::Http>,
-    shared: Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    content: &str,
-) -> Result<(), String> {
-    let client = SerenityTurnOutboundClient { http, shared };
-    let msg = gateway_outbound_message(channel_id, content)
-        .with_operation(OutboundOperation::Edit { message_id });
-    outbound_delivery_error(deliver_outbound(&client, shared_outbound_deduper(), msg, None).await)
-        .map(|_| ())
 }
 
 pub(super) fn outbound_delivery_error(result: DeliveryResult) -> Result<Option<MessageId>, String> {

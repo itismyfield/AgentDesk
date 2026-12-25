@@ -1,8 +1,3 @@
-//! #2049: `emit_*` family + invariant violation recorder split out of
-//! `mod.rs`. Each function still talks to the same global runtime via
-//! `super::runtime()`. Public re-exports preserve `crate::services::
-//! observability::emit_turn_started` import paths.
-
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
@@ -16,36 +11,10 @@ use super::{
     QueuedQualityEvent, WorkerMessage, runtime,
 };
 
-pub fn emit_turn_started(
-    provider: &str,
-    channel_id: u64,
-    dispatch_id: Option<&str>,
-    session_key: Option<&str>,
-    turn_id: Option<&str>,
-) {
-    // #1070: lightweight atomic counter for turn_bridge attempt entry.
-    metrics::record_attempt(channel_id, provider);
-    emit_event(
-        "turn_started",
-        Some(provider),
-        Some(channel_id),
-        dispatch_id,
-        session_key,
-        turn_id,
-        Some("started"),
-        CounterDelta {
-            turn_attempts: 1,
-            ..CounterDelta::default()
-        },
-        json!({}),
-    );
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn emit_turn_finished_with_dispatch_kind(
     provider: &str,
     channel_id: u64,
-    dispatch_id: Option<&str>,
     session_key: Option<&str>,
     turn_id: Option<&str>,
     outcome: &str,
@@ -59,7 +28,6 @@ pub fn emit_turn_finished_with_dispatch_kind(
         normalized_outcome.as_deref(),
         Some("completed") | Some("tmux_handoff")
     );
-    // #1070: atomic success/fail counters for dispatch outcome.
     if is_success {
         metrics::record_success(channel_id, provider);
     } else {
@@ -69,7 +37,6 @@ pub fn emit_turn_finished_with_dispatch_kind(
         "turn_finished",
         Some(provider),
         Some(channel_id),
-        dispatch_id,
         session_key,
         turn_id,
         normalized_outcome.as_deref(),
@@ -86,35 +53,6 @@ pub fn emit_turn_finished_with_dispatch_kind(
     );
 }
 
-pub fn emit_guard_fired(
-    provider: &str,
-    channel_id: u64,
-    dispatch_id: Option<&str>,
-    session_key: Option<&str>,
-    turn_id: Option<&str>,
-    guard_type: &str,
-) {
-    // #1070: atomic guard-fire counter.
-    metrics::record_guard_fire(channel_id, provider);
-    emit_event(
-        "guard_fired",
-        Some(provider),
-        Some(channel_id),
-        dispatch_id,
-        session_key,
-        turn_id,
-        normalize_string(guard_type).as_deref(),
-        CounterDelta {
-            guard_fires: 1,
-            ..CounterDelta::default()
-        },
-        json!({
-            "guard_type": normalize_string(guard_type),
-        }),
-    );
-}
-
-/// Cluster liveness event (DB reachability, lease self-fence); `component` and `reason` join the payload.
 pub fn record_cluster_event(
     event_type: &str,
     component: &str,
@@ -131,82 +69,21 @@ pub fn record_cluster_event(
         None,
         None,
         None,
-        None,
         reason,
         CounterDelta::default(),
         payload,
     );
 }
 
-pub fn emit_watcher_replaced(provider: &str, channel_id: u64, source: &str) {
-    // #1070: atomic watcher-replacement counter for claim_or_replace stale cancel.
-    metrics::record_watcher_replacement(channel_id, provider);
-    emit_event(
-        "watcher_replaced",
-        Some(provider),
-        Some(channel_id),
-        None,
-        None,
-        None,
-        Some("replaced"),
-        CounterDelta {
-            watcher_replacements: 1,
-            ..CounterDelta::default()
-        },
-        json!({
-            "source": normalize_string(source),
-        }),
-    );
-}
-
-pub fn emit_recovery_fired(
-    provider: &str,
-    channel_id: u64,
-    dispatch_id: Option<&str>,
-    session_key: Option<&str>,
-    turn_id: Option<&str>,
-    agent_id: Option<&str>,
-    reason: &str,
-) {
-    // #3562: thread the turn identity and agent role through so consumers can
-    // back-trace *which* agent/turn triggered the recovery. `turn_id` rides the
-    // dedicated correlation column (enrich_payload_with_correlation also mirrors
-    // it into payload_json for jsonl/dashboard parsers). `observability_events`
-    // has no `agent_id` column, so `agent_id` lives only in payload_json — a
-    // backward-compatible add (older rows simply omit the key).
-    emit_event(
-        "recovery_fired",
-        Some(provider),
-        Some(channel_id),
-        dispatch_id,
-        session_key,
-        turn_id,
-        normalize_string(reason).as_deref(),
-        CounterDelta {
-            recovery_fires: 1,
-            ..CounterDelta::default()
-        },
-        json!({
-            "reason": normalize_string(reason),
-            "agent_id": agent_id.and_then(normalize_string),
-        }),
-    );
-}
-
-/// Records a cancellation attempt/result from shared lifecycle paths. Callers
-/// should pass correlation IDs when they own them; lower-level stop helpers may
-/// only know provider/channel and still emit a channel-scoped event.
 pub fn emit_turn_cancelled(
     provider: Option<&str>,
     channel_id: Option<u64>,
-    dispatch_id: Option<&str>,
     session_key: Option<&str>,
     turn_id: Option<&str>,
     details: turn_lifecycle::TurnCancellationDetails,
 ) {
     let mut payload = serde_json::to_value(&details).unwrap_or_else(|_| json!({}));
     if let Value::Object(fields) = &mut payload {
-        fields.insert("dispatch_id".to_string(), json!(dispatch_id));
         fields.insert("session_key".to_string(), json!(session_key));
         fields.insert("turn_id".to_string(), json!(turn_id));
     }
@@ -214,7 +91,6 @@ pub fn emit_turn_cancelled(
         "turn_cancelled",
         provider,
         channel_id,
-        dispatch_id,
         session_key,
         turn_id,
         Some("cancelled"),
@@ -223,101 +99,28 @@ pub fn emit_turn_cancelled(
     );
 }
 
-/// Inflight lifecycle observability: pair-tracking events so external monitors
-/// can detect cleanup leaks. `kind` is the lifecycle phase identifier:
-/// `"delegated_to_watcher"`, `"delegated_to_standby_relay"`,
-/// `"cleared_by_bridge"`, `"cleared_by_watcher"`, `"cleared_by_standby_relay"`,
-/// `"leak_detected_completed_stale"`. Delegated/cleared events should pair
-/// 1:1 per owner; a sustained drift between counters indicates the bridge
-/// handed off cleanup but the delegated relay never executed it.
-/// `leak_detected_completed_stale` fires from the stall-watchdog when an
-/// inflight is healthy/synced but the mailbox is idle past the staleness
-/// threshold — the smoking-gun signal for the deadlock-manager alarm pattern.
-pub fn emit_inflight_lifecycle_event(
-    provider: &str,
-    channel_id: u64,
-    dispatch_id: Option<&str>,
-    session_key: Option<&str>,
-    turn_id: Option<&str>,
-    kind: &str,
-    extra: Value,
-) {
-    emit_event(
-        "inflight_lifecycle",
-        Some(provider),
-        Some(channel_id),
-        dispatch_id,
-        session_key,
-        turn_id,
-        normalize_string(kind).as_deref(),
-        CounterDelta::default(),
-        json!({
-            "kind": normalize_string(kind),
-            "extra": extra,
-        }),
-    );
-}
-
-/// Persist one relay root-cause counter increment. The hot-path atomic counter
-/// remains in `metrics`; this event gives operators a restart-safe stream they
-/// can aggregate across deploys (#2878).
-pub(super) fn emit_relay_root_cause_counter(provider: &str, channel_id: u64, counter: &str) {
-    let Some(counter) = normalize_string(counter) else {
-        return;
-    };
-    emit_event(
-        "relay_root_cause_counter",
-        Some(provider),
-        Some(channel_id),
-        None,
-        None,
-        None,
-        Some(counter.as_str()),
-        CounterDelta::default(),
-        json!({
-            "counter": counter,
-            "delta": 1,
-        }),
-    );
-}
-
 pub fn record_invariant_check(condition: bool, violation: InvariantViolation<'_>) -> bool {
     record_invariant_check_with_severity(condition, violation, InvariantSeverity::Error)
 }
 
 enum_labels!(
-    /// The tracing level and the persisted `invariant_violation` payload's `severity`.
-    ///
-    /// `record_invariant_check` defaults to `Error`; callers pick `Warn`/`Debug` for lower-level conditions.
-    /// All levels emit the event and share the `guard_fires` bucket; `Warn` adds `INVARIANT_WARN_DOWNGRADE_SUFFIX`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum InvariantSeverity {
         Error => "error",
         Warn => "warn",
         Debug => "debug",
     }
-    /// Stable wire name for the persisted `invariant_violation` payload.
-    ///
-    /// #5500: the analytics event previously carried no severity at all, so the
-    /// level a violation was logged at was unrecoverable from a stored event —
-    /// the WARN and ERROR records were byte-for-byte identical. These strings
-    /// are part of the event contract; changing them silently re-partitions
-    /// every stored event.
-    ///
-    /// The field reports the level the call site chose.
     pub fn as_str(self) -> &'static str
 );
 
 const INVARIANT_WARN_DOWNGRADE_SUFFIX: &str = "(downgraded to WARN)";
 
-// Keep the tracing call and its deterministic test witness together.
 macro_rules! emit_invariant_log {
     ($level:ident, $severity:ident, $invariant:expr, $violation:expr $(, $path:expr)?) => {{
         tracing::$level!(
             invariant = %$invariant,
             provider = $violation.provider.unwrap_or_default(),
             channel_id = $violation.channel_id.unwrap_or_default(),
-            dispatch_id = $violation.dispatch_id.unwrap_or_default(),
             session_key = $violation.session_key.unwrap_or_default(),
             turn_id = $violation.turn_id.unwrap_or_default(),
             code_location = $violation.code_location,
@@ -338,7 +141,6 @@ macro_rules! emit_invariant_log {
             invariant = %$invariant,
             provider = $violation.provider.unwrap_or_default(),
             channel_id = $violation.channel_id.unwrap_or_default(),
-            dispatch_id = $violation.dispatch_id.unwrap_or_default(),
             session_key = $violation.session_key.unwrap_or_default(),
             turn_id = $violation.turn_id.unwrap_or_default(),
             code_location = $violation.code_location,
@@ -453,7 +255,6 @@ pub fn record_invariant_check_with_severity(
         "invariant_violation",
         violation.provider,
         violation.channel_id,
-        violation.dispatch_id,
         violation.session_key,
         violation.turn_id,
         Some(invariant.as_str()),
@@ -465,14 +266,6 @@ pub fn record_invariant_check_with_severity(
             "invariant": invariant,
             "code_location": violation.code_location,
             "message": violation.message,
-            // #5500: carry the tracing level this call site chose. It used to
-            // exist ONLY as a log LEVEL, so every stored event was byte-for-byte
-            // identical across Error and Warn and the choice could not be read
-            // back off the record at all. What the level MEANS is the
-            // invariant's own business (see `InvariantSeverity`) — this field
-            // only makes the choice recoverable. Events written before this
-            // change have no `severity` key; absence means UNKNOWN, never
-            // "fine".
             "severity": severity.as_str(),
             "details": violation.details,
         }),
@@ -480,86 +273,10 @@ pub fn record_invariant_check_with_severity(
     false
 }
 
-pub fn emit_dispatch_result(
-    dispatch_id: &str,
-    kanban_card_id: Option<&str>,
-    dispatch_type: Option<&str>,
-    from_status: Option<&str>,
-    to_status: &str,
-    transition_source: &str,
-    payload: Option<&Value>,
-) {
-    emit_event(
-        "dispatch_result",
-        None,
-        None,
-        Some(dispatch_id),
-        None,
-        None,
-        Some(to_status),
-        CounterDelta::default(),
-        json!({
-            "kanban_card_id": normalize_string(kanban_card_id.unwrap_or_default()),
-            "dispatch_type": normalize_string(dispatch_type.unwrap_or_default()),
-            "from_status": normalize_string(from_status.unwrap_or_default()),
-            "to_status": normalize_string(to_status),
-            "transition_source": normalize_string(transition_source),
-            "payload": payload.cloned().unwrap_or_else(|| json!({})),
-        }),
-    );
-}
-
-/// #1984 (codex C — observation): record a structured event whenever a
-/// Discord placeholder POST fails inside one of the intake/queue/race code
-/// paths. Each call site sets a stable `phase` label so the resulting PG
-/// rows can be aggregated into a daily failure count, and a `recovery`
-/// label so we can confirm whether the user message stayed in queue, the
-/// mailbox slot was released, or it dropped on the floor.
-///
-/// This is the measurement instrumentation the retro asked for before
-/// considering whether to re-apply the rolled-back 7f8184b9 retry guard.
-/// The event payload is intentionally minimal — we want raw counts, not a
-/// full incident timeline.
-pub fn emit_intake_placeholder_post_failed(
-    provider: &str,
-    channel_id: u64,
-    user_msg_id: Option<u64>,
-    phase: &str,
-    recovery: &str,
-    error: &str,
-) {
-    emit_event(
-        "intake_placeholder_post_failed",
-        Some(provider),
-        Some(channel_id),
-        None,
-        None,
-        None,
-        normalize_string(phase).as_deref(),
-        CounterDelta::default(),
-        json!({
-            "phase": normalize_string(phase),
-            "recovery": normalize_string(recovery),
-            "user_msg_id": user_msg_id,
-            "error": normalize_string(error),
-        }),
-    );
-}
-
-/// #3813 Phase 1a: record the intake-side latency spans (observation-only) so
-/// the `claim → placeholder → prep → input` durations are PG-queryable and the
-/// downstream fast-lane tuning (Phase 2) can be made data-backed. `outcome`
-/// is `submitted` (input handed to the turn bridge) or `deferred_busy` (a
-/// pre-submission defer), and each `*_ms` is `None` when its milestone was not
-/// reached — a partial span, never a bogus zero. Emitted at most once per turn
-/// on the intake path (same non-blocking family as `emit_intake_placeholder_post_failed`).
-#[allow(clippy::too_many_arguments)]
 pub fn emit_intake_latency_spans(
     provider: &str,
     channel_id: u64,
     outcome: &str,
-    accept_to_placeholder_ms: Option<u64>,
-    placeholder_to_prep_ms: Option<u64>,
     prep_to_input_ms: Option<u64>,
     accept_to_input_ms: Option<u64>,
 ) {
@@ -569,113 +286,16 @@ pub fn emit_intake_latency_spans(
         Some(channel_id),
         None,
         None,
-        None,
         normalize_string(outcome).as_deref(),
         CounterDelta::default(),
         json!({
             "outcome": normalize_string(outcome),
-            "accept_to_placeholder_ms": accept_to_placeholder_ms,
-            "placeholder_to_prep_ms": placeholder_to_prep_ms,
             "prep_to_input_ms": prep_to_input_ms,
             "accept_to_input_ms": accept_to_input_ms,
         }),
     );
 }
 
-/// #3813 AC#1 tail: record the bridge-side latency spans (observation-only) so
-/// the trailing half of acceptance criterion #1 — first provider output observed
-/// and first Discord relay delivered — is PG-queryable alongside the intake
-/// spans (`emit_intake_latency_spans`). Both `*_ms` are measured from the
-/// bridge-entry `turn_start` anchor and are `None` when their waypoint was not
-/// reached on the bridge-owned relay path (a partial span, never a bogus zero).
-/// Emitted at most once per turn on the bridge streaming loop's exit; the caller
-/// suppresses the emit when neither waypoint was reached (e.g. a watcher-owned
-/// relay), so this is never an all-`None` row.
-pub fn emit_bridge_latency_spans(
-    provider: &str,
-    channel_id: u64,
-    turn_start_to_first_output_ms: Option<u64>,
-    turn_start_to_first_relay_ms: Option<u64>,
-    turn_id: Option<&str>,
-) {
-    emit_event(
-        "bridge_latency_spans",
-        Some(provider),
-        Some(channel_id),
-        None,
-        None,
-        turn_id,
-        None,
-        CounterDelta::default(),
-        json!({
-            "turn_start_to_first_output_ms": turn_start_to_first_output_ms,
-            "turn_start_to_first_relay_ms": turn_start_to_first_relay_ms,
-        }),
-    );
-}
-
-/// #2838 (relay-stability P0-1): record a structured event at each terminal
-/// relay delivery decision so the duplicate-emit (root cause #1) and
-/// missing-answer (root cause #4) vectors are PG-queryable and attributable to
-/// a specific owner. `owner` is one of `turn_bridge` | `watcher_direct` |
-/// `session_relay_sink` | `standby` | `recovery`; `op` is `edit` | `post` |
-/// `skip`; `committed` reflects whether the answer actually reached Discord.
-/// The bridge-side delivery decision is NOT covered by the watcher-side
-/// `relay_flight_recorder` tracing, so this closes that observability gap
-/// before the delivery-lease consolidation touches the hot path.
-#[allow(clippy::too_many_arguments)]
-pub fn emit_relay_delivery(
-    provider: &str,
-    channel_id: u64,
-    dispatch_id: Option<&str>,
-    session_key: Option<&str>,
-    turn_id: Option<&str>,
-    msg_id: Option<u64>,
-    owner: &str,
-    op: &str,
-    byte_range_start: Option<u64>,
-    byte_range_end: Option<u64>,
-    committed: bool,
-    detail: Option<&str>,
-) {
-    emit_event(
-        "relay_delivery",
-        Some(provider),
-        Some(channel_id),
-        dispatch_id,
-        session_key,
-        turn_id,
-        Some(if committed {
-            "committed"
-        } else {
-            "uncommitted"
-        }),
-        CounterDelta::default(),
-        json!({
-            "owner": normalize_string(owner),
-            "op": normalize_string(op),
-            "msg_id": msg_id,
-            "byte_range_start": byte_range_start,
-            "byte_range_end": byte_range_end,
-            "committed": committed,
-            "detail": detail.and_then(normalize_string),
-        }),
-    );
-}
-
-/// #3607 durable delete observability: record a structured event at each wired
-/// relay-message *delete* decision so terminal-anchor protections and orphan /
-/// panel / replay-prefix cleanups are PG-queryable and attributable. Mirrors
-/// [`emit_relay_delivery`] (which covers the answer-delivery side) for the
-/// destructive side: `source` is the call site (`turn_bridge_watcher_orphan_…`,
-/// `full_terminal_replay_prefix`, `placeholder_sweeper`, …), `operation_kind`
-/// reuses the `PlaceholderCleanupOperation` vocab (`delete_terminal` /
-/// `delete_nonterminal` / `edit_terminal` / `edit_preserve`) or a site-specific
-/// descriptive verb, and `outcome` is one of `committed` | `already_gone` |
-/// `failed` | `skipped_committed_terminal` | `skipped_terminal_retry_pending`.
-/// The outcome doubles as the event
-/// `status` (correlation column) so a query can split committed deletes from
-/// guard-skips without parsing the payload.
 #[allow(clippy::too_many_arguments)]
 pub fn emit_relay_delete(
     provider: &str,
@@ -692,7 +312,6 @@ pub fn emit_relay_delete(
         "relay_delete",
         Some(provider),
         Some(channel_id),
-        None,
         session_key,
         turn_id,
         normalize_string(outcome).as_deref(),
@@ -707,7 +326,6 @@ pub fn emit_relay_delete(
     );
 }
 
-/// Observe a delete result; an empty provider is valid for unscoped monitoring messages.
 pub fn emit_relay_delete_result<E: std::fmt::Display>(
     provider: &str,
     channel_id: u64,
@@ -750,7 +368,6 @@ pub fn emit_agent_quality_event(event: AgentQualityEvent) {
         provider: event.provider.as_deref().and_then(normalize_string),
         channel_id: event.channel_id.as_deref().and_then(normalize_string),
         card_id: event.card_id.as_deref().and_then(normalize_string),
-        dispatch_id: event.dispatch_id.as_deref().and_then(normalize_string),
         event_type,
         payload_json: serde_json::to_string(&event.payload).unwrap_or_else(|_| "{}".to_string()),
     };
@@ -771,11 +388,9 @@ pub fn emit_agent_quality_event(event: AgentQualityEvent) {
                 "provider": queued.provider.clone(),
                 "channel_id": queued.channel_id.clone(),
                 "card_id": queued.card_id.clone(),
-                "dispatch_id": queued.dispatch_id.clone(),
                 "quality_event_type": queued.event_type.clone(),
                 "payload": event.payload,
             }),
-            queued.dispatch_id.as_deref(),
             None,
             None,
             Some(queued.event_type.as_str()),
@@ -792,7 +407,6 @@ pub(super) fn emit_event(
     event_type: &str,
     provider: Option<&str>,
     channel_id: Option<u64>,
-    dispatch_id: Option<&str>,
     session_key: Option<&str>,
     turn_id: Option<&str>,
     status: Option<&str>,
@@ -805,7 +419,6 @@ pub(super) fn emit_event(
 
     let provider = provider.and_then(normalize_string);
     let channel_id_string = channel_id.map(|value| value.to_string());
-    let dispatch_id = dispatch_id.and_then(normalize_string);
     let session_key = session_key.and_then(normalize_string);
     let turn_id = turn_id.and_then(normalize_string);
     let status = status.and_then(normalize_string);
@@ -829,7 +442,6 @@ pub(super) fn emit_event(
         provider.as_deref(),
         enrich_payload_with_correlation(
             payload.clone(),
-            dispatch_id.as_deref(),
             session_key.as_deref(),
             turn_id.as_deref(),
             status.as_deref(),
@@ -841,7 +453,6 @@ pub(super) fn emit_event(
         event_type,
         provider,
         channel_id: channel_id_string,
-        dispatch_id,
         session_key,
         turn_id,
         status,
@@ -855,7 +466,6 @@ pub(super) fn emit_event(
 
 fn enrich_payload_with_correlation(
     payload: Value,
-    dispatch_id: Option<&str>,
     session_key: Option<&str>,
     turn_id: Option<&str>,
     status: Option<&str>,
@@ -869,7 +479,6 @@ fn enrich_payload_with_correlation(
         }
     };
 
-    insert_if_absent(&mut fields, "dispatch_id", dispatch_id);
     insert_if_absent(&mut fields, "session_key", session_key);
     insert_if_absent(&mut fields, "turn_id", turn_id);
     insert_if_absent(&mut fields, "status", status);
@@ -886,16 +495,12 @@ fn insert_if_absent(fields: &mut Map<String, Value>, key: &str, value: Option<&s
     }
 }
 
-/// Emit scenarios upper-crate stress tests drive (KRX-TS); the unit tests below wrap them.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::test_support::{
-        ROOT_CAUSE_ACTIONS, every_emit_surface_records_one_recent_event_scenario,
-        relay_root_cause_metric_wrappers_record_persistent_events_scenario,
-    };
+    use super::test_support::every_emit_surface_records_one_recent_event_scenario;
     use super::*;
 
     #[test]
@@ -920,7 +525,6 @@ pub(crate) mod tests {
                 InvariantViolation {
                     provider: Some("Claude"),
                     channel_id: Some(5500),
-                    dispatch_id: None,
                     session_key: None,
                     turn_id: None,
                     invariant: "response_sent_offset_monotonic",
@@ -931,9 +535,6 @@ pub(crate) mod tests {
                 severity,
             ));
 
-            // Isolation-robust: filter by this iteration's unique marker rather
-            // than demanding a single invariant_violation ring-wide — other tests
-            // push their own events into the shared global ring in parallel.
             let events = events::recent(50);
             let mine: Vec<_> = events
                 .iter()
@@ -957,11 +558,6 @@ pub(crate) mod tests {
 
     #[test]
     fn relay_delete_records_required_fields_and_outcome() {
-        // #3607: every wired delete site funnels through emit_relay_delete. The
-        // event must carry the required relay fields (channel_id / message_id /
-        // source / operation_kind / outcome) and surface the outcome as both the
-        // payload value and the correlation status so committed deletes and
-        // guard-skips are queryable apart.
         let _guard = super::super::test_runtime_lock();
         super::super::reset_for_tests();
 
@@ -992,29 +588,19 @@ pub(crate) mod tests {
         assert_eq!(event.payload["operation_kind"], "delete_nonterminal");
         assert_eq!(event.payload["outcome"], "skipped_committed_terminal");
         assert_eq!(event.payload["detail"], "guarded");
-        // outcome doubles as the correlation status.
         assert_eq!(event.payload["status"], "skipped_committed_terminal");
     }
 
     #[test]
     fn warn_severity_invariant_still_emits_event_without_error_level() {
-        // #3552: a violation recorded at WARN must keep structured-event
-        // visibility. With provider and channel present, it also updates the
-        // same `guard_fires` bucket as ERROR. Since #5500 the payload's
-        // `severity` field names the chosen level, so the two records are no
-        // longer indistinguishable; every other recorded field is unchanged.
-        // The recorder still returns `false` (violation observed), so
-        // callers/debug_asserts behave exactly as before.
         let _guard = super::super::test_runtime_lock();
         super::super::reset_for_tests();
 
-        // Holds true regardless of severity → no event recorded.
         assert!(record_invariant_check_with_severity(
             true,
             InvariantViolation {
                 provider: Some("Codex"),
                 channel_id: Some(7),
-                dispatch_id: None,
                 session_key: None,
                 turn_id: None,
                 invariant: "last_offset_monotonic",
@@ -1025,13 +611,11 @@ pub(crate) mod tests {
             InvariantSeverity::Warn,
         ));
 
-        // Violation downgraded to WARN → returns false AND records the event.
         assert!(!record_invariant_check_with_severity(
             false,
             InvariantViolation {
                 provider: Some("Codex"),
                 channel_id: Some(7),
-                dispatch_id: None,
                 session_key: None,
                 turn_id: None,
                 invariant: "last_offset_monotonic",
@@ -1042,17 +626,6 @@ pub(crate) mod tests {
             InvariantSeverity::Warn,
         ));
 
-        // Isolation-robust: assert THIS test's specific WARN-downgraded event is
-        // present in the (shared, global) recent-events ring — filtered by a
-        // unique marker (`details.downgraded` + the verbatim message) — rather
-        // than demanding exactly one `invariant_violation` event ring-wide. Other
-        // tests that don't hold `test_runtime_lock()` can concurrently push their
-        // own `invariant_violation` events into the same global ring on a parallel
-        // (self-hosted) runner, which would otherwise inflate the count past 1.
-        // Presence of this exact event — emitted despite the WARN downgrade — is
-        // what proves the test's intent; the `severity` field that now separates
-        // the two records is pinned by
-        // `invariant_violation_persists_its_severity_5500`.
         let events = events::recent(50);
         let downgraded_events: Vec<_> = events
             .iter()
@@ -1074,9 +647,6 @@ pub(crate) mod tests {
             downgraded_event.payload["invariant"],
             "last_offset_monotonic"
         );
-        // The downgrade changes the tracing level and, since #5500, the payload's
-        // `severity`; every other recorded field — provider/channel included — is
-        // unaffected by it.
         assert_eq!(downgraded_event.provider.as_deref(), Some("codex"));
         assert_eq!(downgraded_event.channel_id, Some(7));
     }
@@ -1084,15 +654,5 @@ pub(crate) mod tests {
     #[test]
     fn invariant_severity_routes_to_exact_log_level_and_suffix_4422() {
         super::test_support::invariant_severity_routes_to_exact_log_level_and_suffix_4422();
-    }
-
-    #[test]
-    fn relay_root_cause_metric_wrappers_record_persistent_events() {
-        let _ = crate::services::observability::events::test_capture::capture_sync(|| {
-            relay_root_cause_metric_wrappers_record_persistent_events_scenario(
-                &ROOT_CAUSE_ACTIONS,
-                || {},
-            )
-        });
     }
 }

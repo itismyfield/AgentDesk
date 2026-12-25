@@ -59,7 +59,7 @@ not a claim of a preexisting bug. Runtime traces are also tested at the actual e
 | `src/services/provider_auth_profile/repository.rs:96` | `let mut document = load_org_document(org_path)?;` |
 | `src/services/provider_auth_profile/repository.rs:145` | `let mut document = load_org_document(org_path)?;` |
 | `src/services/provider_auth_profile/repository.rs:208` | `let mut document = load_org_document(org_path)?;` |
-| `src/services/provider_auth_profile/repository.rs:260` | `pub(crate) fn read_org_schema(path: &Path) -> Result<Option<OrgSchema>, String> {` |
+| `src/services/provider_auth_profile/repository.rs` | `pub(crate) fn read_org_schema(path: &Path) -> Result<Option<OrgSchema>, String> {` |
 | [`repository.rs` L262 at 8896695e65](https://github.com/itismyfield/AgentDesk/blob/8896695e659467a2243fe7b09123e26ba8f033b8/src/services/provider_auth_profile/repository.rs#L262) | `Ok(content) => parse_org_schema(&content)` |
 | `src/services/provider_auth_profile/repository/document.rs:95` | `pub(crate) fn load_org_document(path: &Path) -> Result<OrgDocument, String> {` |
 
@@ -75,7 +75,7 @@ without recovery publication. All test and recovery-runtime call sites are retai
 | `src/services/org_catalog.rs:17` | `pub(crate) fn read_auth_catalog_at(` |
 | `src/services/org_catalog.rs:20` | `document::read_document_at(path).map(/document/ document.map(AuthCatalogSnapshot::from))` |
 | `src/services/org_catalog.rs:23` | `pub(crate) fn load_runtime_auth_catalog() -> Option<AuthCatalogSnapshot> {` |
-| `src/services/org_catalog.rs:26` | `document::load_runtime_document_at(path.as_deref()).map(AuthCatalogSnapshot::from)` |
+| `src/services/org_catalog.rs:24` | `document::load_runtime_document_at(path.as_deref()).map(AuthCatalogSnapshot::from)` |
 | `src/services/org_catalog/document.rs:77` | `pub(crate) fn parse_org_schema(content: &str) -> Result<OrgSchema, String> {` |
 | `src/services/org_catalog/document.rs:125` | `pub(in crate::services) fn read_document_at(path: &Path) -> Result<Option<OrgSchema>, String> {` |
 | `src/services/org_catalog/document.rs:127` | `Ok(content) => parse_org_schema(&content)` |

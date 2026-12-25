@@ -6,12 +6,12 @@ use uuid::Uuid;
 use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
+use crate::services::provider::ProviderKind;
 use crate::services::session_host::ServerWitness;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Driver {
-    /// `agy --print`.
-    Print,
+    Disabled,
     /// The resident `agy acp` client.
     Acp,
 }
@@ -20,6 +20,7 @@ pub enum Driver {
 /// Every field is fixed before launch; a create that names anything else is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedStdio {
+    pub logical_channel: u64,
     pub endpoint: HerdrLaunchEndpoint,
     /// The destination's canonical owner and its identity kind.
     pub owner: HostedOwner,
@@ -39,20 +40,48 @@ impl RecordedStdio {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionPlan {
     pub driver: Driver,
-    /// `None`: the existing direct child (Windows, or no recorded host was offered).
     pub recorded: Option<RecordedStdio>,
 }
 
+pub fn allows_input(enabled: bool, provider: &ProviderKind) -> bool {
+    enabled && *provider == ProviderKind::Antigravity
+}
+
+pub fn independent_task(provider: &ProviderKind, text: &str) -> bool {
+    *provider == ProviderKind::Antigravity && text.starts_with("DISPATCH:")
+}
+
 impl ExecutionPlan {
-    /// `enabled` is the boot switch, `eligible` the turn's own ACP admission, `host` a recorded
-    /// placement its caller already read. Off or ineligible is `--print` with no host.
     pub fn select(enabled: bool, eligible: bool, host: Option<RecordedStdio>) -> Self {
         let driver = if enabled && eligible {
             Driver::Acp
         } else {
-            Driver::Print
+            Driver::Disabled
         };
         let recorded = host.filter(|_| driver == Driver::Acp && cfg!(unix));
         Self { driver, recorded }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agy_channel_input_uses_acp_only_while_it_is_enabled() {
+        use Driver::{Acp, Disabled};
+        use ProviderKind::{Antigravity, Claude};
+        for (enabled, provider, expected) in [
+            (true, Antigravity, Acp),
+            (false, Antigravity, Disabled),
+            (true, Claude, Disabled),
+        ] {
+            let eligible = allows_input(enabled, &provider);
+            assert_eq!(eligible, expected == Driver::Acp);
+            assert_eq!(
+                ExecutionPlan::select(enabled, eligible, None).driver,
+                expected
+            );
+        }
     }
 }

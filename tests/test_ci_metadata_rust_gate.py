@@ -18,14 +18,14 @@ import rust_test_workflow_gate as workflow_gate
 
 
 WORKFLOW = ".github/workflows/ci-pr.yml"
-WORKERS = ("base_compare", "rust_scope", "rust_tests", "test_non_lib", "pg15_owner_proof")
+WORKERS = ("base_compare", "rust_scope", "rust_tests", "fake_e2e", "pg15_owner_proof")
 EXECUTION_FILES = (
     "scripts/ci/nextest_ci.py",
     "scripts/ci/nextest-pr-worker.sh",
     "scripts/ci/nextest-base-diff.sh",
     "scripts/ci/lib-test-artifact.py",
     "scripts/ci/rust_test_sources.py",
-    "scripts/ci/pg15_required_ids.txt",
+    "scripts/ci/pg15_required_runtime_ids.txt",
     "scripts/check_relay_authority_contract.py",
     "tests/fixtures/herdr_t14_fake_provider.py",
     "scripts/ci/new-worker-helper.py",

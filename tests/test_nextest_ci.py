@@ -11,10 +11,9 @@ import posixpath
 import random
 import re
 import sys
-import subprocess
 import hashlib
-import shutil
 import tempfile
+import tracemalloc
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -247,18 +246,20 @@ class SweepReuse(Fixture):
                     "repository": self.repo, "head_repository": self.repo, "head_sha": self.HEAD,
                     "head_branch": self.BRANCH, "run_attempt": 1, "status": "completed", "conclusion": "success"}
         names = ["Rust tests build and plan", "Rust tests base comparison", "Rust tests evidence",
-                 "Non-lib tests", "Lint runner", "CI required", "Script checks runner",
-                 *(f"Script checks runner ({shard})" for shard in ("guards", "census", "contracts", "contracts2", "contracts3"))]
+                 "Lint runner", "CI required", "fake_e2e / Fake Discord and Herdr", "Script checks runner",
+                 *(f"Script checks runner ({shard})" for shard in ("guards", "contracts", "windows"))]
         self.jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
+        self.history = {}
         self.audit_job = self.jobs[2]
         self.audit_job["steps"] = [
             {"name": "Audit worker results", "conclusion": "success"},
             {"name": "Confirm reusable sweep publication", "conclusion": "success"},
         ]
         self.base_tree = self.BASE_TREE
+        self.changed = ""
 
     def prepare_sweep(self, workers=12):
-        with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1", "GITHUB_RUN_ATTEMPT": "1",
+        with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1", "GITHUB_RUN_ATTEMPT": str(self.run["run_attempt"]),
                                           "ADK_CI_PR_WORKERS": str(workers)}):
             self.plan_data = self.plan_ok([f"m::t{i}" for i in range(workers)], workers=12,
                                           mode="all-once", pr_scope=True)
@@ -277,7 +278,7 @@ class SweepReuse(Fixture):
                     zipfile.write(path, path.relative_to(self.dir))
         return data.getvalue()
 
-    def invoke(self, mode, *, bundle=None):
+    def invoke(self, mode, *, bundle=None, rerun_during_verification=False):
         self.output.write_text("")
         data = self.bundle() if bundle is None else bundle
         name = "nextest-reuse-" + self.TREE
@@ -287,7 +288,6 @@ class SweepReuse(Fixture):
         github = {
             f"actions/artifacts?name={name}&per_page=30": {"artifacts": [artifact]},
             "actions/runs/7": self.run,
-            "actions/runs/7/attempts/1/jobs?per_page=100": {"total_count": len(self.jobs), "jobs": self.jobs},
             f"git/commits/{SHA}": {"sha": SHA, "tree": {"sha": self.TREE},
                                   "parents": [{"sha": self.BASE}, {"sha": self.HEAD}]},
             f"git/commits/{self.BASE}": {"sha": self.BASE, "tree": {"sha": self.base_tree}},
@@ -295,6 +295,14 @@ class SweepReuse(Fixture):
             f"compare/{self.BASE}...{self.HEAD}?per_page=1": {"merge_base_commit": {"sha": self.BASE}},
             f"commits/{self.LANDED}/pulls?per_page=100": [self.pr],
         }
+        for attempt in range(1, self.run["run_attempt"] + 1):
+            jobs = self.jobs if attempt == self.run["run_attempt"] else self.history.get(attempt, [])
+            clock = f"2026-12-23T{attempt:02d}:"
+            rows = [{"run_id": 7, "run_attempt": attempt, "head_sha": self.HEAD, "runner_id": 17,
+                     "created_at": clock + "00:00Z", "started_at": clock + "00:01Z",
+                     "completed_at": clock + "00:50Z", **job} for job in jobs]
+            github[f"actions/runs/7/attempts/{attempt}/jobs?per_page=100"] = {
+                "total_count": len(rows), "jobs": rows}
         local = {
             ("rev-list", "--parents", "-n1", "HEAD"): f"{SHA} {self.NEW_BASE} {self.HEAD}",
             ("rev-parse", "HEAD^{tree}", f"{self.NEW_BASE}^{{tree}}", f"{self.HEAD}^{{tree}}"):
@@ -305,23 +313,27 @@ class SweepReuse(Fixture):
         }
 
         def git(*command):
-            return "" if command[0] == "diff" else local[command]
+            return self.changed if command[0] == "diff" else local[command]
 
         def github_bytes(repo, endpoint):
             self.assertEqual(repo, self.REPO)
-            return data if endpoint == "actions/artifacts/8/zip" else json.dumps(github[endpoint]).encode()
+            zips = {"actions/artifacts/8/zip": data}
+            if rerun_during_verification and "/attempts/" in endpoint:
+                github["actions/runs/7"] = {**self.run, "run_attempt": self.run["run_attempt"] + 1}
+            return zips[endpoint] if endpoint in zips else json.dumps(github[endpoint]).encode()
 
         self.out = io.StringIO()
         with (mock.patch.object(self.sweep, "git", side_effect=git),
               mock.patch.object(self.sweep, "api_bytes", side_effect=github_bytes),
               mock.patch.dict(os.environ, GITHUB_REPOSITORY=self.REPO, GITHUB_EVENT_PATH=str(doc),
                               GITHUB_SHA=SHA if mode == "pr" else self.LANDED, GITHUB_OUTPUT=str(self.output),
-                              GITHUB_STEP_SUMMARY=str(self.dir / "github-summary"), RUNNER_TEMP=str(self.dir)),
+                              GITHUB_STEP_SUMMARY=str(self.dir / "github-summary"), RUNNER_TEMP=str(self.dir),
+                              GITHUB_RUN_ID="99"),
               contextlib.redirect_stdout(self.out)):
             self.sweep.main(mode)
         return self.output.read_text()
 
-    def test_pr_reuse_requires_first_attempt_full_evidence_from_the_matching_base(self):
+    def test_pr_reuse_requires_full_evidence_from_the_matching_base(self):
         self.prepare_sweep()
         self.assertEqual(self.invoke("pr"), "mode=full\n", self.out.getvalue())
         self.assertEqual(self.invoke("pr", bundle=self.bundle(pr_number=11)), "mode=sweep\n", self.out.getvalue())
@@ -329,7 +341,7 @@ class SweepReuse(Fixture):
             ("partial script proof", self.bundle(script_checks="partial"), None, None),
             ("non-lib failed", None, self.jobs[3], {"conclusion": "failure"}),
             ("publication skipped", None, self.audit_job["steps"][1], {"conclusion": "skipped"}),
-            ("rerun", None, self.run, {"run_attempt": 2}),
+            ("invalid attempt", None, self.run, {"run_attempt": 0}),
             ("fork", None, self.run, {"head_repository": {"full_name": "fork/repo"}}),
         )
         for label, bundle, target, patch in cases:
@@ -338,6 +350,94 @@ class SweepReuse(Fixture):
                     self.assertEqual(self.invoke("pr", bundle=bundle), "", self.out.getvalue())
         self.base_tree = "4" * 40
         self.assertEqual(self.invoke("pr"), "", self.out.getvalue())
+
+    def test_missing_windows_check_prevents_sweep_reuse(self):
+        self.prepare_sweep()
+        self.jobs = [job for job in self.jobs if job["name"] != "Script checks runner (windows)"]
+        for mode in ("pr", "main"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke(mode), "", self.out.getvalue())
+
+    def failed_only_rerun(self):
+        self.prepare_sweep()
+        self.run["run_attempt"] = 2
+        rerun = {"fake_e2e / Fake Discord and Herdr", "CI required"}
+        self.history[1] = [{**job, "conclusion": "failure" if job["name"] in rerun else "success"}
+                           for job in self.jobs]
+        for job in self.jobs:
+            if job["name"] not in rerun:
+                job.update(started_at="2026-12-23T01:00:01Z", completed_at="2026-12-23T01:00:50Z")
+
+    def test_pr_and_main_reuse_workers_carried_across_failed_jobs_rerun(self):
+        self.failed_only_rerun()
+        self.assertEqual(self.invoke("pr"), "mode=full\n", self.out.getvalue())
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+
+    def test_mixed_worker_rerun_needs_the_last_execution_of_each_worker(self):
+        self.failed_only_rerun()
+        worker = "Rust tests (worker 0)"
+        self.jobs = [j for j in self.jobs if j["name"] in ("CI required", "fake_e2e / Fake Discord and Herdr", worker)]
+        job = next(j for j in self.jobs if j["name"] == worker)
+        del job["started_at"], job["completed_at"]
+        self.history[1] = [{**j, "conclusion": "failure"} if j["name"] == worker else j for j in self.history[1]]
+        self.assertEqual(self.invoke("pr"), "", self.out.getvalue())
+        self.assertIn("worker evidence came from another attempt", self.out.getvalue())
+        path = self.dir / "nextest-results/worker-0/worker.json"
+        meta = json.loads(path.read_text())
+        for patch in ({"run_attempt": "0"}, {"run_attempt": "3"}, {"run_attempt": 2},
+                      {"run_attempt": "2", "run_id": "8"}, {"run_attempt": None}):
+            with self.subTest(patch=patch):
+                path.write_text(json.dumps({**meta, **patch}))
+                self.assertEqual(self.invoke("main"), "", self.out.getvalue())
+        path.write_text(json.dumps({**meta, "run_attempt": "2"}))
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+
+    def test_failed_duplicate_foreign_or_untraceable_job_is_not_reused(self):
+        self.failed_only_rerun()
+        worker = "Rust tests (worker 1)"
+        job = next(j for j in self.jobs if j["name"] == worker)
+        prior = next(j for j in self.history[1] if j["name"] == worker)
+        for target, patch in ((job, {"conclusion": "failure"}), (job, {"status": "in_progress"}),
+                              (prior, {"conclusion": "failure"}), (prior, {"run_id": 8}),
+                              (prior, {"run_attempt": 2}), (prior, {"head_sha": self.BASE}),
+                              (job, {"completed_at": "not-a-date"}), (job, {"runner_id": 18}),
+                              (job, {"started_at": "2026-12-23T01:00:02Z"}),
+                              (prior, {"created_at": "2026-12-23T01:00:20Z"})):
+            with self.subTest(patch=patch), mock.patch.dict(target, patch):
+                self.assertEqual(self.invoke("pr"), "", self.out.getvalue())
+        for previous in ([j for j in self.history[1] if j is not prior], [*self.history[1], prior]):
+            with mock.patch.dict(self.history, {1: previous}):
+                self.assertEqual(self.invoke("pr"), "", self.out.getvalue())
+
+    def test_main_reuses_complete_pr_rerun(self):
+        self.run["run_attempt"] = 2
+        self.prepare_sweep()
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+
+    def test_main_rejects_partial_pr_rerun(self):
+        self.run["run_attempt"] = 3
+        self.prepare_sweep()
+        for missing in ("Rust tests (worker 0)", "CI required"):
+            with self.subTest(missing=missing), mock.patch.object(
+                    self, "jobs", [job for job in self.jobs if job["name"] != missing]):
+                self.assertEqual(self.invoke("main"), "", self.out.getvalue())
+                self.assertIn("required sweep jobs did not all succeed", self.out.getvalue())
+        for step in self.audit_job["steps"]:
+            remaining = [item for item in self.audit_job["steps"] if item != step]
+            with self.subTest(missing=step["name"]), mock.patch.dict(self.audit_job, steps=remaining):
+                self.assertEqual(self.invoke("main"), "", self.out.getvalue())
+                self.assertIn("Actions did not report a successful audit and publication receipt", self.out.getvalue())
+        self.run["run_attempt"] = 4
+        self.assertEqual(self.invoke("main"), "", self.out.getvalue())
+        self.assertIn("worker evidence came from another attempt", self.out.getvalue())
+
+    def test_reuse_rejects_a_run_that_was_rerun_during_verification(self):
+        self.failed_only_rerun()
+        for mode, reused in (("pr", "mode=full\n"), ("main", "matched=true\n")):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke(mode, rerun_during_verification=True), "", self.out.getvalue())
+                self.assertIn("source run changed during verification", self.out.getvalue())
+                self.assertEqual(self.invoke(mode), reused, self.out.getvalue())
 
     def test_pr_reuses_a_complete_twenty_worker_sweep(self):
         self.prepare_sweep(workers=20)
@@ -351,7 +451,14 @@ class SweepReuse(Fixture):
 
     def test_main_publishes_landed_baseline_and_original_timings_for_every_worker(self):
         self.prepare_sweep()
-        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+        read = ZipFile.read
+
+        def read_without_junit(bundle, name, *args):
+            self.assertFalse(str(name).endswith("junit.xml"), name)
+            return read(bundle, name, *args)
+
+        with mock.patch.object(ZipFile, "read", read_without_junit):
+            self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
         published = self.dir / "nextest-reused"
         plan = self.sweep.nextest.load_plan(published / "plan.json")
         self.assertEqual(plan["identity"]["sha"], self.LANDED)
@@ -361,6 +468,24 @@ class SweepReuse(Fixture):
             original = self.dir / f"nextest-results/worker-{worker}/junit.xml"
             reused = published / f"nextest-worker-{worker}-attempt-1/junit.xml"
             self.assertEqual(reused.read_bytes(), original.read_bytes())
+
+
+    def test_reuse_requires_the_source_run_to_have_passed_fake_e2e(self):
+        self.prepare_sweep()
+        fake = next(job for job in self.jobs if job["name"] == "fake_e2e / Fake Discord and Herdr")
+        for conclusion in ("skipped", "failure"):
+            for mode in ("main", "pr"):
+                with self.subTest(conclusion=conclusion, mode=mode), mock.patch.dict(fake, conclusion=conclusion):
+                    self.assertEqual(self.invoke(mode), "", self.out.getvalue())
+                    self.assertIn("required sweep jobs did not all succeed", self.out.getvalue())
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+
+    def test_main_reuses_a_same_tree_landing_that_changes_ci_definitions(self):
+        self.prepare_sweep()
+        self.changed = ".github/workflows/ci-main.yml\nscripts/ci/reuse_pr_sweep.py"
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+        self.base_tree = "4" * 40
+        self.assertEqual(self.invoke("main"), "", self.out.getvalue())
 
 
 class Plan(Fixture):
@@ -520,6 +645,20 @@ class Plan(Fixture):
             self.assertEqual((ci["retries"], ci["test-threads"], ci["flaky-result"]), (0, 4, "fail"))
         self.assertEqual(plan["retry_mode"], "policy")
 
+    def test_plan_parses_the_base_config_once_for_every_worker(self):
+        import tomllib
+        for mode, retry in (("policy", (0, "fail", 1)), ("all-once", (1, "pass", 0))):
+            with self.subTest(mode), mock.patch.object(nci.tomllib, "loads", wraps=tomllib.loads) as loads:
+                plan = self.plan_ok(self.NAMES, workers=3, mode=mode, out=f"plan-{mode}")
+                self.assertEqual([c.args[0] for c in loads.call_args_list].count(BASE_CONFIG), 1)
+            self.assertEqual(len(plan["workers"]), 3)
+            for w in plan["workers"]:
+                ci = tomllib.loads((self.dir / f"plan-{mode}/worker-{w['index']}.toml").read_text())["profile"]["ci"]
+                self.assertEqual({s.split(")")[0] for s in ci["default-filter"].split("test(=")[1:]},
+                                 {t[1] for t in w["tests"]})
+                overrides = [o for o in ci["overrides"] if "retries" in o]
+                self.assertEqual((ci["retries"], ci["flaky-result"], len(overrides)), retry)
+
     def test_all_once_config_retries_every_test_once_and_passes_flaky(self):
         plan = self.plan_ok(self.NAMES, workers=2, mode="all-once")
         self.assertEqual((plan["retry_mode"], len(plan["retry_policy"])), ("all-once", 1))
@@ -533,20 +672,170 @@ class Plan(Fixture):
             self.assertEqual([o for o in ci["overrides"] if "retries" in o or "flaky-result" in o], [])
             self.assertEqual(cfg["default"]["retries"], 0)
 
-    def test_worker_config_preserves_the_narrow_shared_fixture_group(self):
+    def test_worker_config_preserves_the_three_narrow_serial_groups(self):
         import tomllib
 
         base = tomllib.loads(BASE_CONFIG)
-        group = [o for o in base["profile"]["ci"]["overrides"] if "test-group" in o]
-        self.assertEqual(base["test-groups"]["shared-fixture"]["max-threads"], 1)
-        self.assertEqual([o["test-group"] for o in group], ["shared-fixture"])
-        self.assertNotEqual(group[0]["filter"], "all()")
-        self.assertIn("test(/_pg$/)", group[0]["filter"])
+        groups = [o for o in base["profile"]["ci"]["overrides"] if "test-group" in o]
+        names = ["serial-pg-a", "serial-pg-b", "serial-other"]
+        self.assertEqual(base["test-groups"], {name: {"max-threads": 1} for name in names})
+        self.assertEqual([o["test-group"] for o in groups], names)
+        for override in groups:
+            self.assertEqual(override.get("priority"), 1)
+            self.assertNotEqual(override["filter"], "all()")
+            self.assertIn("test(/_pg$/)", override["filter"])
         plan = self.plan_ok(self.NAMES, workers=2)
         for worker in plan["workers"]:
             cfg = tomllib.loads((self.dir / f"plan/worker-{worker['index']}.toml").read_text())
             self.assertEqual(cfg["test-groups"], base["test-groups"])
-            self.assertEqual([o for o in cfg["profile"]["ci"]["overrides"] if "test-group" in o], group)
+            self.assertEqual([o for o in cfg["profile"]["ci"]["overrides"] if "test-group" in o], groups)
+
+    def test_base_config_splits_serial_pg_tests_by_module_and_keeps_parallel_tests_out(self):
+        import tomllib
+
+        from nextest_base_config import _filter_ids, base_config
+
+        discord = "services::discord::"
+        pg_a = {(BIN, f"{discord}{module}::tests::a_pg") for module in (
+            "router", "commands", "dl_turn_presence_test_host", "dl_herdr_terminate_test_host", "tui_prompt_relay")}
+        pg_a |= {("adk-discord", name) for name in (f"{discord}turn_finalizer::b_pg", f"{discord}router::b_pg", "outside::case_pg")}
+        pg_b = {(BIN, f"{discord}{module}::tests::b_pg") for module in (
+            "runtime_bootstrap", "dl_turn_finalizer_unix_test_host", "dl_recovery_engine_unix_test_host")}
+        pg_b |= {(BIN, "ke_assembly_test_host::slot_reset_host_pg_tests::b_pg"),
+                 ("adk-engine", f"{discord}b_pg"), ("adk-runtime", "services::tmux::b_pg"),
+                 ("adk-store", "db::tui_o::b_pg"), ("adk-store", "db::herdr::b_pg")}
+        other = {(BIN, f"{discord}router::a"), (BIN, "voice::b_pg_shape"),
+                 ("adk-discord", f"{discord}c"), ("adk-runtime", "services::tui_input::d")}
+        parallel = {(BIN, "services::store::e_pg"), (BIN, f"{discord}router_ports::e_pg"), ("adk-store", "db::f_pg"),
+                    ("adk-base", "utils::dag::g"), ("adk-runtime", "services::task_completion_v1::h")}
+        universe = pg_a | pg_b | other | parallel
+        _, serial, _ = base_config(BASE_CONFIG, universe)
+        self.assertEqual(list(serial), [pg_a, pg_b, other])
+        filters = {o["test-group"]: o["filter"] for o in tomllib.loads(BASE_CONFIG)["profile"]["ci"]["overrides"]
+                   if "test-group" in o}
+        self.assertEqual(_filter_ids(filters["serial-pg-b"], universe), pg_a | pg_b)
+
+    def test_plan_balances_each_serial_group_on_its_own(self):
+        pg_a = {f"services::discord::router::p{i}_pg": 100 for i in range(2)}
+        pg_b = {f"services::discord::runtime_bootstrap::p{i}_pg": 40 for i in range(4)}
+        other = {f"services::discord::router::o{i}": 60 for i in range(4)}
+        times = pg_a | pg_b | other
+        plan = self.plan_ok(list(times), workers=2, timings=[junit([(n, "", s) for n, s in times.items()])])
+        for group, seconds in ((pg_a, 100), (pg_b, 80), (other, 120)):
+            self.assertEqual([sum(group.get(n, 0) for _, n in w["tests"]) for w in plan["workers"]], [seconds] * 2)
+        expected = round(120 + 2 * nci.PER_TEST_OVERHEAD, 3)
+        self.assertEqual([w["expected_seconds"] for w in plan["workers"]], [expected] * 2)
+
+    def test_lpt_minimizes_the_longest_serial_group_instead_of_their_sum(self):
+        pg = {(BIN, "p0"): 100.0, (BIN, "p1"): 40.0, (BIN, "p2"): 40.0}
+        other = {(BIN, "o0"): 50.0, (BIN, "o1"): 50.0, (BIN, "o2"): 10.0}
+        buckets, loads = nci.lpt(pg | other, 2, serial=(set(pg), set(other)), test_threads=4)
+        self.assertEqual(buckets, [
+            [(BIN, "o1"), (BIN, "p0")],
+            [(BIN, "o0"), (BIN, "o2"), (BIN, "p1"), (BIN, "p2")],
+        ])
+        self.assertEqual(loads, [100.0, 80.0])
+
+    def test_unknown_group_filter_warns_and_only_unassigned_tests_default_to_serial(self):
+        base = BASE_CONFIG.split("[[profile.ci.overrides]]", 1)[0]
+        self.write("future.toml", base +
+                   "[test-groups.free]\nmax-threads = 4\n"
+                   "[[profile.ci.overrides]]\nfilter = 'test(=long)'\ntest-group = 'free'\n"
+                   "[[profile.ci.overrides]]\nfilter = 'package(=agentdesk)'\ntest-group = 'serial-other'\n")
+        times = {"long": 60, "a": 20, "b": 20, "c": 20}
+        report = junit([(n, "", s) for n, s in times.items()])
+        plan, err = self.plan(list(times), workers=2, timings=[report], base="future.toml")
+        self.assertIsNotNone(plan, err)
+        self.assertRegex(err, r"\A::warning::[^\n]+\n\Z")
+        serial = [sum(times[n] for _, n in w["tests"] if n != "long") for w in plan["workers"]]
+        self.assertEqual(sorted(serial), [20, 40])
+
+    def test_lpt_preserves_scalar_phase2_and_reports_wall_clock_bounds(self):
+        serial_ids = {(BIN, "s0"), (BIN, "s1")}
+        weights = {
+            (BIN, "s0"): 100.0,
+            (BIN, "s1"): 60.0,
+            (BIN, "p0"): 30.0,
+            (BIN, "p1"): 30.0,
+            (BIN, "p2"): 30.0,
+            (BIN, "p3"): 30.0,
+        }
+        buckets, loads = nci.lpt(weights, 2, serial=(serial_ids,), test_threads=4)
+        self.assertEqual(buckets, [
+            [(BIN, "p2"), (BIN, "s0")],
+            [(BIN, "p0"), (BIN, "p1"), (BIN, "p3"), (BIN, "s1")],
+        ])
+        self.assertEqual(loads, [100.0, 60.0])
+
+        parallel_floor_weights = {
+            (BIN, "p_big"): 60.0,
+            (BIN, "p0"): 5.0,
+            (BIN, "p1"): 5.0,
+            (BIN, "p2"): 5.0,
+            (BIN, "p3"): 5.0,
+        }
+        _, floor_loads = nci.lpt(parallel_floor_weights, 1, serial=frozenset(), test_threads=4)
+        self.assertEqual(floor_loads, [60.0])
+
+        throughput_weights = {(BIN, f"p{i}"): 10.0 for i in range(12)}
+        _, loads_4 = nci.lpt(throughput_weights, 2, serial=frozenset(), test_threads=4)
+        _, loads_2 = nci.lpt(throughput_weights, 2, serial=frozenset(), test_threads=2)
+        self.assertEqual(loads_4, [15.0, 15.0])
+        self.assertEqual(loads_2, [30.0, 30.0])
+
+        for bad in (0, -2, True):
+            with self.assertRaisesRegex(nci.PlanError, "test_threads"):
+                nci.lpt(weights, 2, serial=(serial_ids,), test_threads=bad)
+
+    def test_lpt_mixed_serial_and_parallel_tie_breaking_is_deterministic(self):
+        serial_ids = {(BIN, "s0"), (BIN, "s1")}
+        weights = {
+            (BIN, "s0"): 100.0,
+            (BIN, "s1"): 100.0,
+            (BIN, "p0"): 20.0,
+            (BIN, "p1"): 20.0,
+            (BIN, "p2"): 20.0,
+            (BIN, "p3"): 20.0,
+        }
+        forward = nci.lpt(weights, 2, serial=(serial_ids,), test_threads=4)
+        reverse = nci.lpt(dict(reversed(list(weights.items()))), 2, serial=(serial_ids,), test_threads=4)
+        self.assertEqual(forward, reverse)
+        buckets, loads = forward
+        self.assertEqual(buckets, [
+            [(BIN, "p0"), (BIN, "p2"), (BIN, "s0")],
+            [(BIN, "p1"), (BIN, "p3"), (BIN, "s1")],
+        ])
+        self.assertEqual(loads, [100.0, 100.0])
+
+    def test_plan_expected_seconds_plumbs_test_threads(self):
+        base = BASE_CONFIG.split("[[profile.ci.overrides]]", 1)[0]
+        self.write("parallel.toml", base)
+        times = {f"p{i}": 10.0 for i in range(12)}
+        report = junit([(n, "", s) for n, s in times.items()])
+        per_test = 10.0 + nci.PER_TEST_OVERHEAD
+
+        plan_4 = self.plan_ok(list(times), workers=2, timings=[report], base="parallel.toml", out="plan4")
+        for worker in plan_4["workers"]:
+            self.assertEqual(worker["expected_seconds"], round(6 * per_test / 4, 3))
+
+        import nextest_base_config
+        real_base_config = nextest_base_config.base_config
+
+        def base_config_two_threads(text, universe):
+            parsed_base, serial, threads = real_base_config(text, universe)
+            self.assertEqual(threads, 4)
+            return parsed_base, serial, 2
+
+        with mock.patch.object(nextest_base_config, "base_config", side_effect=base_config_two_threads):
+            plan_2 = self.plan_ok(list(times), workers=2, timings=[report], base="parallel.toml", out="plan2")
+        for worker in plan_2["workers"]:
+            self.assertEqual(worker["expected_seconds"], round(6 * per_test / 2, 3))
+
+        args = SimpleNamespace(workers=2, sha=SHA)
+        weights = {(BIN, name): per_test for name in times}
+        with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1"}, clear=False):
+            _, pr_loads, _ = nci.pr_nextest.phase_layout(nci, args, weights, frozenset(), test_threads=2)
+        self.assertEqual([round(x, 3) for x in pr_loads], [round(6 * per_test / 2, 3)] * 2)
 
     def test_base_config_may_not_carry_retries(self):
         self.write("bad.toml", BASE_CONFIG + '\n[[profile.ci.overrides]]\nfilter = "all()"\nretries = 2\n')
@@ -665,6 +954,30 @@ class Audit(Fixture):
         rc, verdict, _ = self.audit()
         self.assertEqual((rc, self.kinds(verdict)), (1, {"missing-junit"}))
 
+    def test_large_mixed_evidence_is_audited_in_bounded_memory(self):
+        self.p = self.plan_ok([f"m::t{i}" for i in range(400)], workers=2, mode="all-once")
+        output = f"<system-out>{'line of output ' * 2000}</system-out>"
+        flaky, failed = (self.p["workers"][0]["tests"][i][1] for i in (0, 1))
+        bodies = {flaky: f'<flakyFailure time="0.25">{output}</flakyFailure>',
+                  failed: f'<failure>boom</failure><rerunFailure time="0.25">{output}</rerunFailure>'}
+        self.worker_artifacts(self.p, overrides={
+            i: [(name, bodies.get(name, "") + output, seconds) for name, _, seconds in self.cases_for(i)] for i in (0, 1)})
+        truncated = self.dir / "results/worker-1/junit.xml"
+        truncated.write_text(truncated.read_text().removesuffix("</testsuites>"))
+        tracemalloc.start()
+        try:
+            rc, verdict, err = self.audit()
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(rc, 1, err)
+        self.assertEqual([(p["worker"], p["kind"], p.get("id")) for p in verdict["problems"]],
+                         [(0, "retry-exhausted", f"{BIN} {failed}"), (1, "missing-junit", None)])
+        self.assertEqual([r["id"] for r in verdict["retry_pass"]], [f"{BIN} {flaky}"])
+        self.assertEqual([(r["executed"], r["seconds"], r["total_attempt_seconds"]) for r in verdict["workers"]],
+                         [(200, 100.0, 100.5), (0, 0.0, 0.0)])
+        self.assertLess(peak, truncated.stat().st_size // 4)
+
     def test_failed_test_is_red(self):
         name = self.p["workers"][0]["tests"][0][1]
         self.worker_artifacts(self.p, overrides={0: self.cases_for(0, **{name: "<failure/>"})})
@@ -708,6 +1021,16 @@ class Audit(Fixture):
         self.assertEqual(row["total_attempt_seconds"] - row["seconds"], 120.0)
         timings, invalid = nci.load_timings([self.write("t.xml", junit(cases))])
         self.assertEqual((timings[(BIN, FLAKY)], invalid), (121.0, 0))
+
+    def test_retries_under_different_tags_count_toward_one_limit(self):
+        i = self.flaky_worker
+        body = '<flakyFailure time="2"/><rerunError time="3"/>'
+        self.worker_artifacts(self.p, overrides={i: self.cases_for(i, **{FLAKY: body})})
+        rc, verdict, _ = self.audit()
+        self.assertEqual((rc, self.kinds(verdict)), (1, {"retry-over-limit"}))
+        flaky = [p for p in verdict["problems"] if p["kind"] == "retry-over-limit"]
+        self.assertEqual(flaky[0]["detail"], "3 attempts; at most one retry is allowed")
+        self.assertEqual(verdict["workers"][i]["total_attempt_seconds"] - verdict["workers"][i]["seconds"], 5.0)
 
     def test_unreadable_retry_time_is_red(self):
         i = self.flaky_worker
@@ -908,18 +1231,16 @@ class BaseDiff(Fixture):
         self.assertEqual(rc, 1, err)
         self.assertIn("relocation disagrees with compiled plans", err)
 
-    def test_landed_removal_rows_warn_with_full_row_and_do_not_fail(self):
-        self.plan_ok(["m::a"], workers=1, out="base")
-        self.plan_ok(["m::a"], workers=1)
+    def test_landed_removals_warn_once_in_log_and_summary(self):
+        self.same_plans()
         rows = (f"{BIN} m::landed | removed | merged into m::a\n"
                 f"{BIN} m::typo | runnable->ignored | visibly misspelled row\n")
-        rc, err = self.diff(SHA, rows=rows, source=source_losses(present={}))
+        summary = self.dir / "summary.md"
+        with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+            rc, err = self.diff(SHA, rows=rows, source=source_losses(present={}))
         self.assertEqual(rc, 0, err)
-        self.assertNotIn("ERROR", err)
-        warnings = err.splitlines()
-        self.assertEqual(len(warnings), 2)
-        for row in rows.splitlines():
-            self.assertTrue(any(line.startswith("WARN ") and line.endswith(row) for line in warnings), err)
+        self.assertEqual(err.splitlines(), ["WARN justification rows: 2 landed (tests absent from base and head)"])
+        self.assertEqual([line for line in summary.read_text().splitlines() if "WARN" in line], [f"- {err.strip()}"])
         diff = json.loads((self.dir / "diff.json").read_text())
         self.assertEqual(diff["landed_justifications"],
                          [f"{BIN} m::landed | removed", f"{BIN} m::typo | runnable->ignored"])
@@ -989,16 +1310,14 @@ class BaseDiff(Fixture):
         self.same_plans()
         rows = f"{BIN} m::a | removed | still runnable\n" + "".join(
             self.scoped_row(p) for p in ("linux", "macos", "windows"))
+        rows += f"{BIN} m::gone::* | removed | no longer relevant\n"
         summary = self.dir / "summary.md"
         with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
             rc, err = self.diff(SHA, rows=rows, source=source_losses(present={}))
-            self.assertEqual(rc, 0, err)
-            self.assertEqual(err.count("WARN justification row"), 4, err)
-            rc, err = self.diff(SHA, rows=f"{BIN} m::gone::* | removed | no longer relevant\n",
-                                source=source_losses(present={}))
-            self.assertEqual(rc, 0, err)
-            self.assertEqual(err.count("WARN justification row"), 1, err)
-        self.assertEqual(summary.read_text().count("WARN justification row"), 5)
+        self.assertEqual(rc, 0, err)
+        for output in (err, summary.read_text()):
+            self.assertEqual(output.count("WARN justification row matches no loss"), 4)
+            self.assertIn("1 landed", output)
 
     def test_module_prefix_and_overlapping_test_row_are_duplicates(self):
         prefix = f"{BIN} m::tests::* | removed | module retired\n"
@@ -1008,6 +1327,15 @@ class BaseDiff(Fixture):
                 nci.load_justifications(self.write("justify.txt", rows))
         scoped = prefix.replace("module retired", "[platform=linux] module retired")
         self.assertEqual(len(nci.load_justifications(self.write("justify.txt", scoped + individual))), 2)
+
+    def test_disjoint_rows_enumerate_module_ancestors_once_per_row(self):
+        rows = {(f"{BIN} {name}", "removed", None): "r" for name in
+                [f"a{i}::t" for i in range(20)] + [f"p{i}::*" for i in range(20)] + [f"b{i}::t" for i in range(20)]}
+        removal = sys.modules["nextest_removal"]
+        with mock.patch.object(removal, "_module_targets", wraps=removal._module_targets) as ancestors:
+            parsed = nci.load_justifications(self.write("justify.txt", "".join(f"{t} | removed | r\n" for t, _, _ in rows)))
+        self.assertEqual(parsed, rows)
+        self.assertLessEqual(ancestors.call_count, 2 * len(rows))
 
     def test_stale_rows_warn_but_wrong_kind_leaves_the_loss_unjustified(self):
         self.plan_ok(["m::a", "m::b"], workers=1, out="base")
@@ -1141,7 +1469,7 @@ class BaseDiff(Fixture):
         self.assertEqual(self.diff(SHA, rows=row, source=source), (0, ""))
         rc, err = self.diff(SHA, rows=row, source=source_losses(present={}))
         self.assertEqual(rc, 0, err)
-        self.assertIn("WARN justification row refers to a test absent", err)
+        self.assertIn("1 landed", err)
         rc, err = self.diff(SHA, rows=row, source=source_losses(present={"macos": ["m::native"]}))
         self.assertEqual(rc, 0, err)
         self.assertIn("WARN justification row matches no loss", err)
@@ -1163,8 +1491,6 @@ class BaseDiff(Fixture):
 
 
 class NativePlan(Fixture):
-    """Native macOS/Windows runs plan only the classifier's non-PG tests; a base rebuild copies a plan's identity."""
-
     def test_only_plans_the_non_pg_names(self):
         self.write("pg.json", {"non_pg": ["m::a", "m::ign"]})
         plan = self.plan_ok(["m::a", "m::pg"], ignored=["m::ign"], workers=1,
@@ -1182,24 +1508,11 @@ class NativePlan(Fixture):
         _, err = self.plan(["m::same"], member=["m::same"], workers=1, build=args)
         self.assertIn("binary-qualified test ID", err)
 
-    def test_identity_from_copies_scope_and_build(self):
-        head = self.plan_ok(["m::a"], workers=1, build={**BUILD, "--features": "default,extra"})
-        rc, err = self.run_cli("plan", "--universe", self.dir / "list.json", "--archive", self.archive, "--workers", 1,
-                               "--sha", "b" * 40, "--identity-from", self.dir / "plan/plan.json",
-                               "--base-config", self.dir / "base.toml", "--retry-policy", self.dir / "empty.toml",
-                               "--output", self.dir / "rebuilt")
-        self.assertEqual(rc, 0, err)
-        rebuilt = json.loads((self.dir / "rebuilt/plan.json").read_text())["identity"]
-        drop = ("sha", "archive_sha256", "run_id")
-        self.assertEqual({k: v for k, v in rebuilt.items() if k not in drop},
-                         {k: v for k, v in head["identity"].items() if k not in drop})
-
 
 class ScriptRepo(Fixture):
     """A git checkout holding the CI scripts, with gh and cargo stubbed by the subclass texts."""
 
     LIB = "#[test]\nfn a() {}\n#[cfg(windows)]\n#[test]\nfn w() {}\n"
-    COMPILE_ERROR = "error: could not compile `agentdesk` (lib test) due to 1 previous error"
     # Like gh: `run list` filters by workflow, commit, status or conclusion and limit before --jq runs on
     # the --json fields; `run download` fails without the artifact and never overwrites a file.
     GH = """#!/usr/bin/env python3
@@ -1230,7 +1543,6 @@ else:
     CARGO = """#!/bin/sh
 echo "$*" >> "$CARGO_LOG"
 [ "$2" = --version ] && { echo "cargo-nextest 0.9.149"; exit 0; }
-if [ -n "$CARGO_FAIL" ]; then printf '%s\n' "$CARGO_FAIL_TEXT" >&2; exit "${CARGO_FAIL_CODE:-101}"; fi
 if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; echo bytes > "$2"; exit 0; fi
 [ "$2" = list ] && cat "$BASE_LIST"
 """
@@ -1246,7 +1558,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
                     "scripts/ci/nextest_removal.py", "scripts/ci/pr_nextest.py", "scripts/ci/nextest_archives.py",
                     "scripts/ci/nextest-base-diff.sh", ".config/nextest.toml",
                     "scripts/ci/nextest-native.sh", "scripts/ci/pg_test_classifier.py", "scripts/ci/workspace_deps.py",
-                    "scripts/ci/pg_self_exec.py",
+                    "scripts/ci/pg_self_exec.py", "scripts/ci/nextest_base_config.py",
                     "scripts/ci/nextest-retry-policy.toml"):
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, self.repo / rel)
@@ -1310,7 +1622,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
                 "GITHUB_SHA": head, "GITHUB_RUN_ID": "7", "GITHUB_REPOSITORY": "o/r", "GITHUB_WORKSPACE": str(cwd), "GITHUB_STEP_SUMMARY": str(summary),
                 "CARGO_LOG": str(self.dir / "cargo.log"), "BASE_LIST": str(self.dir / "base-list.json"),
                 "GH_RUNS": "[]", "GH_ARTIFACTS": str(self.dir / "artifacts"), "GH_LOG": str(self.dir / "gh.log"),
-                "CARGO_FAIL": "", "CARGO_FAIL_TEXT": self.COMPILE_ERROR, **env}
+                **env}
         full.pop("GITHUB_OUTPUT", None)
         done = self.sp.run(["bash", "scripts/ci/nextest-base-diff.sh", str(self.dir / "nextest")], cwd=cwd,
                            env=full, capture_output=True, text=True)
@@ -1320,7 +1632,6 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
 
 
 class BaseDiffScript(ScriptRepo):
-    """scripts/ci/nextest-base-diff.sh: CI Main's baseline for the exact base SHA, or a rebuild."""
     from tests.test_nextest_timings import test_older_compatible_baseline_keeps_removal_failure
 
     def test_main_baseline_is_used_when_it_matches(self):
@@ -1329,8 +1640,8 @@ class BaseDiffScript(ScriptRepo):
         (self.repo / "scripts/ci/test-removal-justifications.txt").write_text(row + "\n")
         rc, out, summary, cargo = self.run_script(head, **self.main_success(self.baseline(["m::a"])))
         self.assertEqual(rc, 0, out)
-        self.assertIn("WARN ", out)
-        self.assertIn(row, out)
+        self.assertIn("1 landed", out)
+        self.assertNotIn(row, out)
         self.assertIn("against CI Main's baseline", summary)
         self.assertNotIn("archive", cargo)
 
@@ -1364,32 +1675,26 @@ class BaseDiffScript(ScriptRepo):
         self.assertIn(f"lost without a justification row: {BIN} m::a | removed", out)
         self.assertNotIn("archive", cargo)
 
-    def test_missing_or_mismatched_baseline_rebuilds_the_base_plan(self):
+    def test_missing_or_mismatched_baseline_fails_without_an_ancestor(self):
         head = self.head_plan(["m::a", "m::b"])
-        cases = ({}, self.main_success(self.baseline(["m::a"], sha="c" * 40)),
-                 self.main_success(self.baseline(["m::a"], build={**BUILD, "--features": "x"})))
-        for env in cases:
-            with self.subTest(env=env):
-                (self.dir / "cargo.log").unlink(missing_ok=True)
+        cases = (None, self.baseline(["m::a"], out="wrong-sha", sha="c" * 40),
+                 self.baseline(["m::a"], build={**BUILD, "--features": "x"}))
+        for plan in cases:
+            with self.subTest(plan=plan):
                 self.sp.run(["rm", "-rf", str(self.dir / "nextest/base")], check=True)
                 self.git("worktree", "prune")
-                rc, out, summary, cargo = self.run_script(head, **env)
-                self.assertEqual(rc, 0, out)
+                rc, out, summary, cargo = self.run_script(head, **self.main_success(plan))
+                self.assertEqual(rc, 1, out)
                 self.assertIn("::warning title=nextest baseline fallback::", out)
-                self.assertIn("nextest baseline fallback:", summary)
-                self.assertIn("against the fallback base plan", summary)
-                self.assertIn("nextest archive --lib --workspace", cargo)
+                self.assertIn("no comparable baseline was found within 30 first-parent ancestors", summary)
+                self.assertNotIn("archive", cargo)
 
-    def test_loss_fails_on_either_path_and_a_failed_rebuild_never_passes(self):
+    def test_loss_fails_on_an_exact_baseline(self):
         head = self.head_plan(["m::b"])
-        rc, out, _, _ = self.run_script(head, **self.main_success(self.baseline(["m::a"])))
-        self.assertEqual(rc, 1)
+        rc, out, _, cargo = self.run_script(head, **self.main_success(self.baseline(["m::a"])))
+        self.assertEqual(rc, 1, out)
         self.assertIn(f"lost without a justification row: {BIN} m::a | removed", out)
-        self.sp.run(["rm", "-rf", str(self.dir / "nextest/base")], check=True)
-        self.git("worktree", "prune")
-        rc, out, summary, _ = self.run_script(head, CARGO_FAIL="1")
-        self.assertNotEqual(rc, 0)
-        self.assertNotIn("against the fallback base plan", summary)
+        self.assertNotIn("archive", cargo)
 
     def test_head_plan_of_another_sha_or_run_is_refused_without_a_rebuild(self):
         head = self.head_plan(["m::a", "m::b"])
@@ -1426,8 +1731,6 @@ class BaseDiffScript(ScriptRepo):
 
 
 class AncestorBaseDiffScript(ScriptRepo):
-    """nextest-base-diff.sh when the base does not compile: the nearest first-parent ancestor's CI Main baseline."""
-
     LIB = "#[test]\nfn still_here() {}\n"
     BROKEN = LIB + "mod missing;\n"
     REPAIR = {"src/missing.rs": "pub fn repaired() {}\n"}
@@ -1474,6 +1777,38 @@ class AncestorBaseDiffScript(ScriptRepo):
         diff = self.dir / "nextest/base/diff.json"
         return rc, out, summary, cargo, gh, json.loads(diff.read_text()) if diff.exists() else None
 
+    def test_missing_base_artifact_checks_linux_loss_since_ancestor_without_rebuilding(self):
+        ancestor = self.baseline(["still_here"], sha=self.a_sha)
+        base = self.base(self.LIB + '#[cfg(target_os = "linux")]\n#[test]\nfn added_on_base() {}\n')
+        self.write("base-list.json", nextest_list(["still_here", "added_on_base"]))
+        head = self.head(self.LIB)
+        rc, out, summary, cargo, _, diff = self.go(head, **self.runs(
+            ("9", base, "success", None), ("5", self.a_sha, "success", ancestor)))
+        self.assertEqual(cargo.count("nextest archive"), 0, out)
+        self.assertIn(f"nextest-baseline for {self.a_sha} from run 5", summary)
+        self.assertIn(f"base_sha={base} run_id=5 recompiled=no", summary)
+        self.assertEqual(rc, 1, out)
+        loss = f"{BIN} added_on_base | removed"
+        self.assertEqual(diff["platform_losses"], {loss: ["linux"]})
+        self.assertIn(f"lost without a justification row: {loss}", out)
+
+    def test_ancestor_excludes_landed_changes_but_keeps_head_losses(self):
+        old = self.LIB + "mod old { #[test] fn moved() {} }\n#[test] fn retired() {}\n#[test] fn paused() {}\n"
+        a = self.commit(old, "before main changes")
+        plan = self.baseline(["still_here", "old::moved", "retired", "paused", "dyn_g"], sha=a)
+        kept = self.LIB + "#[test] #[ignore] fn paused() {}\n"
+        base = kept + "mod new { #[test] fn moved() {} }\n"
+        for loses_tests in (False, True):
+            with self.subTest(loses_tests=loses_tests):
+                self.base(base, parent=a)
+                names = ("still_here",) if loses_tests else ("still_here", "new::moved", "dyn_g")
+                head = self.head(kept if loses_tests else base + "fn unrelated() {}\n", names=names, ignored=("paused",))
+                rc, out, _, cargo, _, diff = self.go(head, **self.runs(("5", a, "success", plan)))
+                self.assertEqual(rc, int(loses_tests), out)
+                expected = [f"{BIN} {name} | removed" for name in ("dyn_g", "new::moved")] if loses_tests else []
+                self.assertEqual(diff["unjustified"], expected)
+                self.assertNotIn("archive", cargo)
+
     def test_broken_base_compares_with_the_nearest_ancestor_baseline_and_keeps_its_verdict(self):
         a0 = self.a_sha
         a0_plan = self.baseline(["still_here"], out="a0", sha=a0)
@@ -1488,11 +1823,10 @@ class AncestorBaseDiffScript(ScriptRepo):
                 b = self.base(self.BROKEN + "// a1\n", parent=a1)
                 head = self.head(self.BROKEN + "// a1\n", self.REPAIR,
                                  ignored=("dyn_g",) if label == "cargo-only test ignored" else ())
-                rc, out, summary, cargo, gh, doc = self.go(head, CARGO_FAIL="1", **self.runs(
+                rc, out, summary, cargo, gh, doc = self.go(head, **self.runs(
                     ("9", b, "failure", None), ("6", a1, "success", a1_plan), ("5", a0, "success", a0_plan)))
                 self.assertIn(f"nextest base sources at {b} lack module files (src/lib.rs:3 mod missing:", summary)
-                self.assertIn(f"nextest base build failed at {b}: compiler errors", summary)
-                self.assertEqual(cargo.count("nextest archive"), 1)
+                self.assertNotIn("archive", cargo)
                 self.assertIn(f"--commit {a1}", gh)
                 self.assertNotIn(f"--commit {a0}", gh)
                 if label == "nearest":
@@ -1515,7 +1849,7 @@ class AncestorBaseDiffScript(ScriptRepo):
             with self.subTest(kind):
                 b = self.base(self.BROKEN + linux)
                 head = self.head(lib, self.REPAIR)
-                rc, out, *_ = self.go(head, CARGO_FAIL="1", **self.runs(("5", self.a_sha, "success", a_plan)))
+                rc, out, *_ = self.go(head, **self.runs(("5", self.a_sha, "success", a_plan)))
                 self.assertEqual(rc, 1, out)
                 self.assertIn(f"against the ancestor baseline at {self.a_sha} for base {b}", self.dir.joinpath("summary.md").read_text())
                 self.assertIn(f"lost without a justification row: {BIN} linux_only | {kind}", out)
@@ -1539,64 +1873,44 @@ class AncestorBaseDiffScript(ScriptRepo):
             with self.subTest(label):
                 self.base(base_lib, base_files)
                 head = self.head(head_lib, head_files)
-                rc, out, summary, cargo, gh, _ = self.go(head, CARGO_FAIL="1", **self.runs(("5", self.a_sha, "success", a_plan)))
+                rc, out, summary, cargo, gh, _ = self.go(head, **self.runs(("5", self.a_sha, "success", a_plan)))
                 self.assertEqual(rc, 1, out)
                 self.assertIn(needle, out)
                 self.assertIn("nextest base comparison stopped in sources (exit 1)", summary)
                 self.assertEqual((gh, cargo), ("", ""))
 
-    def test_build_failures_other_than_compiler_errors_never_use_an_ancestor(self):
-        a_plan = self.baseline(["still_here"], out="a", sha=self.a_sha)
-        cases = (("exit 1 with the footer", "1", self.COMPILE_ERROR),
-                 ("exit 101 without the footer", "101", "error[E0583]: file not found for module `missing`"),
-                 ("linker failure only", "101", "error: linking with `cc` failed: exit status: 1\n" + self.COMPILE_ERROR),
-                 ("signal only", "101", "process didn't exit successfully: `rustc` (signal: 9, SIGKILL: kill)\n"
-                                        + self.COMPILE_ERROR))
-        for label, code, text in cases:
-            with self.subTest(label):
-                b = self.base(self.BROKEN)
-                head = self.head(self.BROKEN, self.REPAIR)
-                rc, out, summary, cargo, gh, _ = self.go(head, CARGO_FAIL="1", CARGO_FAIL_CODE=code, CARGO_FAIL_TEXT=text,
-                                                         **self.runs(("5", self.a_sha, "success", a_plan)))
-                self.assertEqual(rc, int(code), out)
-                self.assertIn(f"nextest base build failed at {b} (exit {code}); the ancestor fallback takes only "
-                              "compiler errors without a linker or signal trace", summary)
-                self.assertIn(f"--commit {b}", gh)
-                self.assertNotIn(f"--commit {self.a_sha}", gh)
-        with self.subTest("no ancestor baseline"):
-            b = self.base(self.BROKEN)
-            head = self.head(self.BROKEN, self.REPAIR)
-            rc, out, summary, cargo, gh, _ = self.go(head, CARGO_FAIL="1", **self.runs(("5", self.a_sha, "success", None)))
-            self.assertEqual(rc, 101, out)
-            self.assertIn(f"--commit {self.a_sha}", gh)
-            self.assertIn(f"nextest base build failed at {b}: compiler errors", summary)
-            self.assertIn(f"nextest base build failed at {b} and no comparable baseline was found within 30 "
-                          "first-parent ancestors", summary)
-            self.assertIn("nextest base comparison stopped in ancestor-baseline (exit 101)", summary)
+    def test_missing_ancestor_artifact_fails_the_comparison(self):
+        b = self.base(self.BROKEN)
+        head = self.head(self.BROKEN, self.REPAIR)
+        rc, out, summary, cargo, gh, _ = self.go(head, **self.runs(("5", self.a_sha, "success", None)))
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"--commit {self.a_sha}", gh)
+        self.assertIn(f"nextest comparison at {b} failed: no comparable baseline was found within 30 "
+                      "first-parent ancestors", summary)
+        self.assertIn("nextest base comparison stopped in ancestor-baseline (exit 1)", summary)
+        self.assertNotIn("archive", cargo)
 
-    def test_compiling_base_keeps_its_own_baseline_or_rebuild(self):
-        a_plan = self.baseline(["still_here"], out="a", sha=self.a_sha)
+    def test_exact_baseline_takes_priority_unless_incompatible(self):
+        ancestor = self.baseline(["still_here"], out="a", sha=self.a_sha)
         base_lib = self.LIB + "#[test]\nfn b() {}\n"
-        self.write("base-list.json", nextest_list(["still_here", "b"]))
-        for label in ("exact", "rebuild"):
-            with self.subTest(label):
+        for build in (BUILD, {**BUILD, "--features": "x"}):
+            with self.subTest(build=build):
                 b = self.base(base_lib)
                 head = self.head(base_lib + "#[test]\nfn h() {}\n", names=("still_here", "b", "h"))
-                rows = [("5", self.a_sha, "success", a_plan)]
-                if label == "exact":
-                    rows.insert(0, ("9", b, "success", self.baseline(["still_here", "b"], out="b", sha=b)))
-                rc, out, summary, cargo, gh, doc = self.go(head, **self.runs(*rows))
+                exact = self.baseline(["still_here", "b"], out="b", sha=b, build=build)
+                rc, out, summary, cargo, gh, doc = self.go(head, **self.runs(
+                    ("9", b, "success", exact), ("5", self.a_sha, "success", ancestor)))
                 self.assertEqual(rc, 0, out)
-                self.assertNotIn(f"--commit {self.a_sha}", gh)
-                self.assertNotIn("ancestor", summary)
-                self.assertEqual((doc["comparison_base_sha"], doc["removed"], doc["added"]), (b, [], [f"{BIN} h"]))
-                self.assertNotIn("baseline_sha", doc)
-                if label == "exact":
+                self.assertNotIn("archive", cargo)
+                self.assertEqual(doc["comparison_base_sha"], b)
+                if build == BUILD:
+                    self.assertNotIn(f"--commit {self.a_sha}", gh)
                     self.assertIn(f"against CI Main's baseline at {b}: exit 0", summary)
-                    self.assertNotIn("archive", cargo)
+                    self.assertEqual((doc["removed"], doc["added"]), ([], [f"{BIN} h"]))
+                    self.assertNotIn("baseline_sha", doc)
                 else:
-                    self.assertIn(f"against the fallback base plan at {b}: exit 0", summary)
-                    self.assertIn("nextest archive --lib --workspace", cargo)
+                    self.assertIn("from run 9 (completed/success) is incompatible", summary)
+                    self.assertEqual(doc["baseline_sha"], self.a_sha)
 
     def test_shallow_merge_checkout_fetches_the_first_parent_line(self):
         a_plan = self.baseline(["still_here"], out="a", sha=self.a_sha)
@@ -1619,7 +1933,7 @@ class AncestorBaseDiffScript(ScriptRepo):
                 self.sp.run(["rm", "-rf", str(self.dir / "nextest/base")], check=True)
                 self.sp.run(["git", "-C", str(clone), "worktree", "prune"], check=True)
                 self.sp.run(["git", "-C", str(clone), "remote", "set-url", "origin", url], check=True)
-                rc, out, summary, *_ = self.run_script(merge, cwd=clone, PR_HEAD_SHA=pr, CARGO_FAIL="1", **rows)
+                rc, out, summary, *_ = self.run_script(merge, cwd=clone, PR_HEAD_SHA=pr, **rows)
                 if label == "fetch":
                     self.assertEqual(rc, 0, out)
                     self.assertIn(f"ancestor {self.a_sha} (2 first-parent commits below {b})", summary)
@@ -2023,12 +2337,16 @@ class UpperArchiveFeatureParity(unittest.TestCase):
                     frontier.append(dep)
         return {name: enabled.get(name, set()) for name in built}
 
-    def test_upper_archives_share_the_root_feature_set(self):
+    @staticmethod
+    def manifests():
         import tomllib
         workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())
         manifests = [workspace] + [tomllib.loads((ROOT / path / "Cargo.toml").read_text())
                                    for path in workspace["workspace"]["members"]]
-        members = {manifest["package"]["name"]: manifest for manifest in manifests}
+        return {manifest["package"]["name"]: manifest for manifest in manifests}
+
+    def test_upper_archives_share_the_root_feature_set(self):
+        members = self.manifests()
         _, *uppers = nci.nextest_archives.archive_groups(ROOT)
         self.assertTrue(uppers)
         upper_names = {selection[-1] for _, selection in uppers}
@@ -2038,6 +2356,27 @@ class UpperArchiveFeatureParity(unittest.TestCase):
             with self.subTest(archive=stem):
                 differing = {name: (sorted(root[name]), sorted(upper[name])) for name in root.keys() & upper.keys()
                              if root[name] != upper[name]}
+                self.assertEqual(differing, {})
+
+    def test_workspace_member_dev_deps_match_root_test_features(self):
+        import tomllib
+        members = self.manifests()
+        needs = {row["name"]: [dep.split()[0] for dep in row.get("dependencies", [])]
+                 for row in tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]}
+        needs |= {name: [dep for dep, _ in self.deps(manifest, ("dependencies", "build-dependencies"))]
+                  for name, manifest in members.items()}
+        root = self.features(members, ["agentdesk"])
+        for name in sorted(members.keys() - {"agentdesk"}):
+            built = self.features(members, [name])
+            reused, pending = set(), [dep for dep in built if dep in members and dep != name]
+            while pending:
+                package = pending.pop()
+                if package not in reused:
+                    reused.add(package)
+                    pending += [dep for dep in needs.get(package, []) if dep in built]
+            with self.subTest(member=name):
+                differing = {dep: (sorted(root[dep]), sorted(built[dep])) for dep in reused & root.keys()
+                             if root[dep] != built[dep]}
                 self.assertEqual(differing, {})
 
 
@@ -2823,6 +3162,45 @@ fn pure_pg() {
         self.assertEqual(problems, [])
         self.assertEqual(pg, {"caller::opens_fixture": "src/caller.rs"})
 
+    def test_a_sibling_fixture_module_behind_a_glob_is_pg_or_a_problem(self):
+        source = """#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn imported() { use fence_tests::{create_pool, entry}; create_pool(); entry(); }
+    #[test]
+    fn direct() { fence_tests::create_pool(); }
+    #[test]
+    fn plain() { use fence_tests::entry; entry(); }
+}
+#[cfg(test)]
+mod glob_tests {
+    use super::*;
+    use fence_tests::*;
+    #[test]
+    fn chained() { create_pool(); }
+}
+#[cfg(test)]
+mod body_glob_tests {
+    #[test]
+    fn local() { use super::*; fence_tests::create_pool(); }
+}
+#[cfg(test)]
+mod fence_tests {
+    pub fn create_pool() { TestPostgresDb::create(); }
+    pub fn entry() {}
+}
+"""
+        self.tree({"src/lib.rs": "mod owner;\n", "src/owner.rs": source})
+        pg, problems = pgc.classify(self.root, exempt={})
+        self.assertEqual(problems, [])
+        self.assertEqual(set(pg), {"owner::tests::imported", "owner::tests::direct",
+                                   "owner::glob_tests::chained", "owner::body_glob_tests::local"})
+        self.tree({"src/owner.rs": source.replace("    use super::*;\n", "", 1)})
+        _, problems = pgc.classify(self.root, exempt={})
+        self.assertTrue(any(problem.startswith("unresolved-test-support-item: owner::tests::")
+                            for problem in problems), problems)
+
     def test_unresolved_receiver_from_a_body_import_blocks_native_selection(self):
         self.scoped_import_tree("""
 #[test]
@@ -3145,186 +3523,6 @@ fn opaque() { run(&pick()); }
         self.assertIn("unresolved-external-test-module", err)
 
 
-
-
-class CensusEvidence(Fixture):
-    def evidence_fixture(self, outcome="pass"):
-        raw = json.loads((ROOT / "scripts/tui_o_body_probes.json").read_text())
-        names = set()
-        for group in ("probes", "transport_probes", "claim_probes"):
-            for index, row in enumerate(raw[group]):
-                if not row["verified_by"]:
-                    row["verified_by"] = [f"fixture::{group}_{index}"]
-                names.update(row["verified_by"])
-        self.write("scripts/tui_o_body_probes.json", raw)
-        shutil.copyfile(ROOT / "Cargo.lock", self.dir / "Cargo.lock")
-        self.write(".gitignore", "*\n!Cargo.lock\n!.gitignore\n!scripts/\n!scripts/tui_o_body_probes.json\n")
-        for argv in (["init", "-q"], ["add", "."], ["-c", "user.name=Evidence Test", "-c",
-                     "user.email=evidence@example.invalid", "commit", "-qm", "fixture"]):
-            subprocess.run(["git", "-C", str(self.dir), *argv], check=True, capture_output=True)
-        head = subprocess.check_output(["git", "-C", str(self.dir), "rev-parse", "HEAD"], text=True).strip()
-        binary = self.dir / "test-binary"
-        binary.write_bytes(b"actual fixture test binary")
-        with contextlib.chdir(self.dir), mock.patch.dict(os.environ):
-            # This synthetic worker has its own plan, independent of the enclosing nextest test.
-            for name in nci.FORBIDDEN_ENV:
-                os.environ.pop(name, None)
-            plan = self.plan_ok(sorted(names), sha=head, workers=1, mode="all-once")
-            doc = json.loads((self.dir / "list.json").read_text())
-            doc["rust-suites"][BIN]["binary-path"] = str(binary)
-            self.write("list.json", doc)
-            # Re-run the real planning entry with binary metadata present.
-            args = ["plan", "--universe", self.dir / "list.json", "--archive", self.archive,
-                    "--workers", 1, "--sha", head, "--scope", "linux-lib", "--run-id", "7",
-                    "--base-config", self.dir / "base.toml", "--retry-policy", self.dir / "empty.toml",
-                    "--retry-mode", "all-once", "--output", self.dir / "plan"]
-            args += [x for k, v in BUILD.items() for x in (k, v)]
-            self.assertEqual(self.run_cli(*args)[0], 0)
-            plan = json.loads((self.dir / "plan/plan.json").read_text())
-            rc, err = self.run_cli("verify-archive", "--plan", self.dir / "plan/plan.json",
-                "--worker", 0, "--archive", self.archive, "--config", self.dir / "plan/worker-0.toml",
-                "--sha", head, "--run-id", "7", "--record", self.dir / "results/worker-0")
-            self.assertEqual(rc, 0, err)
-            cases = [(name, "", 0.1) for name in sorted(names)]
-            if outcome != "pass":
-                name, _, seconds = cases[0]
-                body = {"skip":"<skipped/>", 'retry':'<flakyFailure time="0.1"/>', "fail":"<failure/>"}.get(outcome, "")
-                cases[0] = (name, body, seconds)
-                if outcome == "missing":
-                    cases.pop(0)
-            self.write("results/worker-0/exit-code", "0")
-            self.write("results/worker-0/junit.xml", junit(cases))
-        self.head, self.names = head, names
-        return plan
-
-    def evidence_audit(self):
-        output = self.dir / "github-output"
-        output.write_text("")
-        with contextlib.chdir(self.dir), mock.patch.dict(os.environ, {
-            "GITHUB_OUTPUT":str(output), "GITHUB_RUN_ID":"7", "GITHUB_RUN_ATTEMPT":"1"}):
-            rc, verdict, err = self.audit()
-        emitted = dict(line.split("=", 1) for line in output.read_text().splitlines())
-        self.assertIn("census_evidence_dir", emitted, err)
-        directory = Path(emitted["census_evidence_dir"])
-        self.evidence_directory = directory
-        return rc, directory, json.loads((directory / "legacy_body_census-test-evidence.json").read_text())
-
-    def test_execution_and_identity_are_required_for_census_artifacts(self):
-        for outcome in ("pass", "skip", "missing", "retry", "fail"):
-            with self.subTest(outcome=outcome):
-                # A separate checkout keeps every case independent, including output files.
-                case = CensusEvidence()
-                case.setUp()
-                try:
-                    case.evidence_fixture(outcome)
-                    rc, directory, proof = case.evidence_audit()
-                    if outcome in ("skip", "missing", "fail"):
-                        self.assertNotEqual(rc, 0)
-                        self.assertEqual(proof.get("available"), False)
-                        continue
-                    self.assertEqual(rc, 0)
-                    identity = json.loads((directory / "legacy_body_census-test-identity.json").read_text())
-                    self.assertEqual(proof["build_sha"], case.head)
-                    self.assertEqual(proof["binary_sha256"], hashlib.sha256(b"actual fixture test binary").hexdigest())
-                    self.assertEqual(set(proof["required_test_ids"]), case.names)
-                    sys.path.insert(0, str(ROOT / "scripts"))
-                    import check_tui_o_writer_census as census
-                    result = census.body_probe_snapshot(case.dir, proof, identity)
-                    self.assertEqual(result["coverage"], outcome == "pass")
-                finally:
-                    case.doCleanups()
-
-    def test_packaging_and_native_verifier_round_trip(self):
-        for ambient in ({}, {name: "1" for name in nci.FORBIDDEN_ENV}):
-            with self.subTest(ambient=bool(ambient)), mock.patch.dict(os.environ, ambient):
-                case = CensusEvidence()
-                case.setUp()
-                try:
-                    bundle = case.packaged_fixture()
-                    self.assertTrue(bundle["proof"]["tests"])
-                finally:
-                    case.doCleanups()
-
-    def packaged_fixture(self):
-        self.evidence_fixture()
-        _, directory, proof = self.evidence_audit()
-        self.write("Cargo.toml", '[package]\nname="agentdesk"\nversion="1.2.3"\n')
-        self.write("scripts/runtime-assets.txt", "policies\n")
-        sys.path.insert(0, str(ROOT / "scripts"))
-        import package_release as packaging
-        from tests.test_package_release import ReleasePackagingTests
-        binary = self.dir / "release-binary"
-        header = bytearray(64)
-        header[:6] = b"\x7fELF\x02\x01"
-        header[18] = 62
-        binary.write_bytes(header)
-        with mock.patch.dict(os.environ, {"AGENTDESK_CENSUS_EVIDENCE_DIR":str(directory),
-             "AGENTDESK_CENSUS_CI_RUN_ID":"7", "AGENTDESK_CENSUS_CI_RUN_ATTEMPT":"1"}):
-            archive = packaging.package(self.dir, binary, "x86_64-unknown-linux-gnu", self.dir / "dist", False)
-        files = ReleasePackagingTests.read_archive(self, archive)
-        prefix = "agentdesk-linux-x86_64/runtime/"
-        self.assertIn(prefix + "legacy_body_census-test-evidence.json", files)
-        packaged = json.loads(files[prefix + "legacy_body_census-test-evidence.json"])
-        self.assertEqual(packaged, proof)
-        return {"raw":(self.dir / "scripts/tui_o_body_probes.json").read_text(),
-                "proof":packaged, "identity":json.loads(files[prefix + "legacy_body_census-test-identity.json"]),
-                "source":json.loads(files[prefix + "release-source.json"]),
-                "files":{name.removeprefix(prefix):value.decode() for name, value in files.items() if name.startswith(prefix)},
-                "runtime_binary":binary.read_bytes().hex()}
-
-    def test_packaging_failure_is_optional_and_stale_identity_is_not_carried(self):
-        self.packaged_fixture()
-        import package_release as packaging
-        from tests.test_package_release import ReleasePackagingTests
-        directory = self.evidence_directory
-        original = {p:p.read_bytes() for p in directory.iterdir()}
-        environment = {"AGENTDESK_CENSUS_EVIDENCE_DIR":str(directory),
-                       "AGENTDESK_CENSUS_CI_RUN_ID":"7", "AGENTDESK_CENSUS_CI_RUN_ATTEMPT":"1"}
-        for case in ("missing", "build_sha", "dependency_hash", "census_hash", "ci_run_id", "ci_run_attempt", "write-error"):
-            for p, raw in original.items():
-                p.write_bytes(raw)
-            if case == "missing":
-                (directory / "legacy_body_census-test-evidence.json").unlink()
-            elif case != "write-error":
-                for kind in ("identity", "evidence"):
-                    p = directory / f"legacy_body_census-test-{kind}.json"
-                    doc = json.loads(p.read_text())
-                    doc[case] = "other"
-                    p.write_text(json.dumps(doc))
-            with self.subTest(case=case), mock.patch.dict(os.environ, environment):
-                # Failure is confined to optional proof copying, after normal source reads.
-                original_write = Path.write_bytes
-                def write(path, data):
-                    if case == "write-error" and path.name == "legacy_body_census-test-identity.json":
-                        raise OSError("fixture evidence I/O failure")
-                    return original_write(path, data)
-                with mock.patch.object(Path, "write_bytes", write):
-                    archive = packaging.package(self.dir, self.dir / "release-binary", "x86_64-unknown-linux-gnu", self.dir / "dist", False)
-                files = ReleasePackagingTests.read_archive(self, archive)
-                source = json.loads(files["agentdesk-linux-x86_64/runtime/release-source.json"])
-                self.assertEqual(source["legacy_body_census"]["available"], False)
-        for p, raw in original.items():
-            p.write_bytes(raw)
-        with contextlib.chdir(self.dir), mock.patch.dict(os.environ, {
-            "GITHUB_OUTPUT":str(self.dir / "github-output"), "GITHUB_RUN_ID":"7", "GITHUB_RUN_ATTEMPT":"2"}):
-            self.assertEqual(self.audit()[0], 0)
-        output = (self.dir / "github-output").read_text().splitlines()[-1].split("=",1)[1]
-        self.assertEqual(json.loads((Path(output) / "legacy_body_census-test-evidence.json").read_text())["available"], False)
-        with contextlib.chdir(self.dir), mock.patch.object(nci.tempfile, "mkdtemp", side_effect=OSError("full")):
-            self.assertEqual(self.audit()[0], 0)
-
-    def test_stale_source_and_dependency_cannot_emit_positive_evidence(self):
-        self.evidence_fixture()
-        for relative in ("Cargo.lock", "scripts/tui_o_body_probes.json"):
-            original = (self.dir / relative).read_bytes()
-            (self.dir / relative).write_bytes(original + b"\n")
-            with self.subTest(relative=relative):
-                self.assertEqual(self.evidence_audit()[2].get("available"), False)
-            (self.dir / relative).write_bytes(original)
-        subprocess.run(["git", "-C", str(self.dir), "-c", "user.name=Evidence Test", "-c",
-                        "user.email=evidence@example.invalid", "commit", "--allow-empty", "-qm", "new head"],
-                       check=True, capture_output=True)
-        self.assertEqual(self.evidence_audit()[2].get("available"), False)
 
 
 if __name__ == "__main__":

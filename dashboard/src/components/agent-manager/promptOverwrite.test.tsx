@@ -3,9 +3,11 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Agent } from "../../types";
+import { ApiRequestError } from "../../api/httpClient";
 
 const api = vi.hoisted(() => ({
   setupAgent: vi.fn(),
+  duplicateAgent: vi.fn(),
   updateAgent: vi.fn(),
   getAgent: vi.fn(),
   getDiscordChannel: vi.fn(),
@@ -52,6 +54,24 @@ it("creating with a body still saves it", async () => {
   act(() => wizard.current.setDraft((draft) => ({ ...draft, promptContent: "You are new." })));
   await act(() => wizard.current.runConfirm());
   expect(api.updateAgent.mock.calls[0][1]).toMatchObject({ prompt_content: "You are new." });
+});
+
+const report = (over: object) => ({ ok: false, dry_run: false, created: [], skipped: [], rolled_back: [], errors: [], planned: [], transaction: { audit_log: null }, ...over });
+
+it("a duplicate dry-run shows the conflict the server nests under setup", async () => {
+  api.duplicateAgent.mockResolvedValue({ ok: true, duplicate: true, source_agent_id: "a1", new_agent_id: "a1-copy", setup: report({ dry_run: true, errors: [{ step: "discord", message: "channel already bound", kind: "conflict" }] }) });
+  const wizard = renderHookOnce(() => useAgentSetupWizardState({ open: true, mode: "duplicate", sourceAgent: agent, onDone: () => undefined }));
+  await act(() => wizard.current.runPreview());
+  expect(wizard.current.preview).toMatchObject({ errors: [{ message: "channel already bound" }] });
+});
+
+it("a failed create shows what the server rolled back and why", async () => {
+  const record = { step: "config", idempotency_key: "k", target: "agentdesk config", action: "create", status: "rolled_back", rollback_available: true, validation: "rollback applied" };
+  api.setupAgent.mockRejectedValue(new ApiRequestError("HTTP 500", { status: 500, body: report({ rolled_back: [record], errors: [{ step: "db", message: "insert agent: boom", kind: "db" }] }) }));
+  const wizard = setupWizard();
+  await act(() => wizard.current.runConfirm());
+  expect(wizard.current.rollback).toEqual([record]);
+  expect(wizard.current.preview).toMatchObject({ errors: [{ message: "insert agent: boom" }] });
 });
 
 const editor = () =>

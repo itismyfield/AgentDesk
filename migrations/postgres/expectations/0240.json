@@ -1,0 +1,5 @@
+[
+  "function:adk_notify_owner_control",
+  "trigger:intake_session_owners:adk_owner_control_wakeup",
+  "trigger:intake_outbox:adk_owner_intake_wakeup"
+]

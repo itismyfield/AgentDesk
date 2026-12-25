@@ -7,6 +7,7 @@ import rust_test_sources
 
 
 TESTISH = re.compile(r"(?:^|::)(?:tests?|[a-z0-9_]+_tests?)(?:::|$)")
+CALLER_TEST = re.compile(r"(?:tests|[a-z0-9_]+_tests?)::")
 
 
 class MappingError(ValueError):
@@ -36,11 +37,19 @@ def own_modules(module):
 
 
 def matcher(changed, callers):
-    roots = sorted(changed | {m for m in callers if re.search(r"_tests?$", m)})
-    calls = sorted(callers - set(roots))
-    alternatives = [re.escape(m) + "::" for m in roots]
-    alternatives += [re.escape(m) + r"::(?:tests|[a-z0-9_]+_tests?)::" for m in calls]
-    return re.compile("^(?:" + "|".join(alternatives or ["(?!)"]) + ")")
+    direct = changed | {m for m in callers if m.endswith(("_test", "_tests"))}
+    indirect = callers - direct
+
+    def selects(name):
+        end = name.find("::")
+        while end != -1:
+            module = name[:end]
+            if module in direct or (module in indirect and CALLER_TEST.match(name, end + 2)):
+                return True
+            end = name.find("::", end + 2)
+        return False
+
+    return selects
 
 
 def _starts_item(tokens, index):
@@ -132,7 +141,7 @@ def select_modules(repo, head, changed_paths, runnable_names):
         own for path in caller_paths for module in inventory.modules.get(repo / path, ())
         if module for own in own_modules("::".join(module))
     }
-    selects = matcher(changed, callers).match
+    selects = matcher(changed, callers)
     touched = caller_paths | set(changed_paths)
     return {name for name in runnable_names if selects(name) or any(
         site.rsplit(":", 1)[0] in touched for site, _ in inventory.tests.get(name, ())

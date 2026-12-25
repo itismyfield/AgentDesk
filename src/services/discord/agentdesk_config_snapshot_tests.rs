@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::snapshot_reader_support::{Fixture, isolated};
+use crate::services::channel_roles::config_projection::channel_a2ui_enabled;
 
 const A: &str = "agents:\n  - {id: self, name: Self, provider: claude}\n  - {id: peer-a, name: Peer A, provider: claude}\n";
 const B: &str = "agents:\n  - {id: disk-b, name: Disk B, provider: claude}\n";
@@ -62,4 +63,19 @@ fn channel_a2ui_opt_in_tracks_validated_reload() {
         reload();
         assert!(!opted_in());
     });
+}
+
+#[test]
+fn remote_reply_slot_cannot_start_a_gateway() {
+    let config: Config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "agents": [{"id":"local","name":"Local","provider":"claude","channels":{"claude":"123"}}],
+        "discord":{"bots":{"reply_only":{},"claude":{},"provider":{"provider":"claude"}}},
+        "remote_agents":{"bindings":[{"channel_id":321,"ingress_bot_user_id":789,"service":"pilot","reply_bot":"reply_only"}]}
+    })).unwrap();
+    let mut rebound = config.clone();
+    rebound.remote_agents.bindings.clear();
+    let expected = HashSet::from(["claude".to_owned(), "provider".to_owned()]);
+    assert_eq!(agent_bot_names(&config), expected);
+    assert_eq!(agent_bot_names(&rebound), expected);
 }

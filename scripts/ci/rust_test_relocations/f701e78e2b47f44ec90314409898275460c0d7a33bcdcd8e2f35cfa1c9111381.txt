@@ -1,0 +1,1 @@
+agentdesk src/server/mod.rs server::claude_oauth_usage_tests::maps_fable_weekly_scoped_limit_without_synthesizing_missing_sonnet agentdesk src/server/rate_limit_sync.rs server::rate_limit_sync::tests::maps_fable_weekly_scoped_limit_without_synthesizing_missing_sonnet

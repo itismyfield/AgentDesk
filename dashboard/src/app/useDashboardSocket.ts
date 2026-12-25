@@ -71,11 +71,8 @@ function writePersistedLastEventId(id: string): void {
   }
 }
 
-export function useDashboardSocket(onEvent: (event: WSEvent) => void) {
+export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
   const [wsConnected, setWsConnected] = useState(false);
-  // Wall-clock timestamp (ms) of the most recently received WS event. Drives
-  // freshness indicators across the dashboard — null until the first event.
-  const [lastEventTs, setLastEventTs] = useState<number | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const wsRetryRef = useRef(0);
   const wsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -94,7 +91,6 @@ export function useDashboardSocket(onEvent: (event: WSEvent) => void) {
     const ticketRequest = new AbortController();
     let flushTimer: ReturnType<typeof setTimeout> | null = null;
     let lastFlushAt: number | null = null;
-    let pendingTs: number | null = null;
     let hasPendingEventId = false;
     let resetSocketState: (() => void) | null = null;
 
@@ -111,50 +107,34 @@ export function useDashboardSocket(onEvent: (event: WSEvent) => void) {
 
     function flushPersistedEventId() {
       clearFlushTimer();
-      pendingTs = null;
       if (hasPendingEventId && lastEventIdRef.current !== null && !auth.signal.aborted) {
         writePersistedLastEventId(lastEventIdRef.current);
         hasPendingEventId = false;
       }
     }
 
-    function flushEventMeta(now: number) {
-      clearFlushTimer();
-      lastFlushAt = now;
-      if (pendingTs !== null && !destroyed && !auth.signal.aborted) {
-        setLastEventTs(pendingTs);
-      }
-      pendingTs = null;
-      if (hasPendingEventId && lastEventIdRef.current !== null && !auth.signal.aborted) {
-        writePersistedLastEventId(lastEventIdRef.current);
-        hasPendingEventId = false;
-      }
-    }
-
-    function recordEventMeta(eventId: string | undefined) {
+    function recordEventId(eventId: string) {
+      lastEventIdRef.current = eventId;
+      hasPendingEventId = true;
       const now = Date.now();
-      pendingTs = now;
-      if (eventId) {
-        lastEventIdRef.current = eventId;
-        hasPendingEventId = true;
-      }
       const elapsed = lastFlushAt === null ? EVENT_META_FLUSH_INTERVAL_MS : now - lastFlushAt;
       if (elapsed >= EVENT_META_FLUSH_INTERVAL_MS) {
-        flushEventMeta(now);
+        lastFlushAt = now;
+        flushPersistedEventId();
         return;
       }
       if (flushTimer === null) {
         flushTimer = setTimeout(() => {
           flushTimer = null;
           if (destroyed || auth.signal.aborted) return;
-          flushEventMeta(Date.now());
+          lastFlushAt = Date.now();
+          flushPersistedEventId();
         }, EVENT_META_FLUSH_INTERVAL_MS - elapsed);
       }
     }
 
     const unsubscribeCredential = onCredentialChange(() => {
       clearFlushTimer();
-      pendingTs = null;
       hasPendingEventId = false;
       lastEventIdRef.current = null;
       resetSocketState?.();
@@ -246,8 +226,8 @@ export function useDashboardSocket(onEvent: (event: WSEvent) => void) {
               }
             }
           }
-          recordEventMeta(nextCursorId);
-          onEventRef.current(event);
+          if (nextCursorId) recordEventId(nextCursorId);
+          onEventRef.current?.(event);
           window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: event }));
         } catch {
           // ignore malformed ws payload
@@ -255,11 +235,7 @@ export function useDashboardSocket(onEvent: (event: WSEvent) => void) {
       };
 
       ws.onclose = () => {
-        if (!destroyed && !auth.signal.aborted && pendingTs !== null) {
-          flushEventMeta(Date.now());
-        } else {
-          flushPersistedEventId();
-        }
+        flushPersistedEventId();
         if (!destroyed) setWsConnected(false);
         wsRef.current = null;
         if (destroyed) return;
@@ -293,5 +269,5 @@ export function useDashboardSocket(onEvent: (event: WSEvent) => void) {
     };
   }, []);
 
-  return { wsConnected, wsRef, lastEventTs };
+  return { wsConnected, wsRef };
 }

@@ -1,7 +1,49 @@
 //! Scope of read-only Unbound observations.
 use super::*;
 
+pub(super) fn checked_child_parent(
+    provider: &ProviderKind,
+    channel: ChannelId,
+    registration: Option<u64>,
+) -> Option<u64> {
+    use crate::services::session_host::surface_policy::{self, Relation};
+    if !matches!(
+        provider,
+        ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity
+    ) {
+        return None;
+    }
+    let Relation::Child { parent } = surface_policy::relation(channel.get()) else {
+        return None;
+    };
+    let known = crate::services::discord::session_runtime::known_thread_parent(channel);
+    (parent != channel.get()
+        && registration.is_none_or(|id| id == parent)
+        && known.is_none_or(|id| id == parent))
+    .then_some(parent)
+}
+
+pub(super) fn pristine_child_init(
+    provider: &ProviderKind,
+    channel: u64,
+    parent: u64,
+) -> Option<crate::services::tui_o::store::Initialized> {
+    use crate::services::tui_o::store::OStore;
+    use crate::services::tui_prompt_dedupe::binding_events::claude_fold;
+
+    let root = crate::config::runtime_root()?;
+    let init = OStore::existing(&root)?.pristine_child_prelaunch(channel, parent)?;
+    (*provider != ProviderKind::Claude
+        || claude_fold::read_thread_resumes(channel).is_ok_and(|resumes| resumes.is_empty()))
+    .then_some(init)
+}
+
 impl Files {
+    pub(super) fn effective_registration(&self, id: ChannelId, raw: Option<u64>) -> u64 {
+        raw.or_else(|| self.pristine_child.as_ref()?.policy_parent)
+            .unwrap_or(id.get())
+    }
+
     pub(super) fn historical_binding_name(&self) -> Option<&str> {
         if !self.binding_only() {
             return None;
@@ -16,17 +58,20 @@ impl Files {
     }
 }
 
+pub(super) fn logical_name(provider: &ProviderKind, label: &str) -> bool {
+    label
+        .strip_prefix(&provider.build_tmux_session_name(""))
+        .is_some_and(|basis| !basis.is_empty() && provider.build_tmux_session_name(basis) == label)
+}
+
 impl Snapshot {
-    fn historical_scope(&self, candidates: &Candidates, absent: Scope) -> Scope {
-        if !registered_tui(&self.config, self.registration, &self.provider) {
+    fn historical_scope(&self, candidates: &Candidates, absent: Scope, registration: u64) -> Scope {
+        if !registered_tui(&self.config, registration, &self.provider) {
             return Scope::Hold("historical_scope_unresolved");
         }
-        let prefix = self.provider.build_tmux_session_name("");
         for candidate in &candidates.names {
             let label = &candidate.name;
-            if !label.strip_prefix(&prefix).is_some_and(|basis| {
-                !basis.is_empty() && self.provider.build_tmux_session_name(basis) == *label
-            }) {
+            if !logical_name(&self.provider, label) {
                 return Scope::Hold("historical_scope_unresolved");
             }
             let Some(trace) = self.files.traces.get(label) else {
@@ -46,10 +91,7 @@ impl Snapshot {
             };
             if trace.process.is_some()
                 || !runtime_matches
-                || !matches!(
-                    trace.marker,
-                    HostKindMarker::Absent | HostKindMarker::Known(HostKind::Tmux)
-                )
+                || !matches!(trace.marker, HostKindMarker::Absent)
             {
                 return Scope::Hold("foreign_candidate_trace");
             }
@@ -74,28 +116,39 @@ impl Snapshot {
     }
 
     pub fn scope(&self, shared: &SharedData) -> HostScope {
+        let registration = self
+            .files
+            .effective_registration(self.channel, self.registration);
         let candidates = self.files.candidates.as_ref().ok();
         let name = candidates.and_then(|c| c.current.as_deref());
+        if self
+            .ownership
+            .as_ref()
+            .is_some_and(|owners| owners.routine_thread_running())
+        {
+            return HostScope {
+                channel: self.channel.get(),
+                provider: self.provider.clone(),
+                name: name.unwrap_or_default().into(),
+                result: Scope::Hold("routine_running"),
+            };
+        }
+        let ended_legacy = match (&self.exact, &self.canonical_target, name) {
+            (HostedLookup::Found(row), Some(Ok(target)), Some(name)) => {
+                self.exact == self.canonical
+                    && row.record == HostedRecord::Legacy
+                    && target.ended_legacy(row.session_id(), name)
+            }
+            _ => false,
+        };
         let historical = match (&self.exact, &self.canonical) {
             (HostedLookup::Missing, HostedLookup::Missing) => self
                 .files
                 .historical_binding_name()
                 .map(|name| (name, Scope::HistoricalInventory)),
-            (HostedLookup::Found(row), HostedLookup::Found(_))
-                if self.exact == self.canonical
-                    && row.record == HostedRecord::Legacy
-                    && matches!(self.files.row, Ok(None))
-                    && crate::config::session_hosts::has_herdr_endpoint(self.channel.get()) =>
-            {
-                name.filter(|name| {
-                    self.canonical_target.as_ref().is_some_and(|target| {
-                        target
-                            .as_ref()
-                            .is_ok_and(|target| target.disconnected(row.session_id(), name))
-                    })
-                })
-                .map(|name| (name, Scope::HerdrHistorical))
-            }
+            _ if crate::config::session_hosts::has_herdr_endpoint(self.channel.get()) => name
+                .filter(|_| ended_legacy)
+                .map(|name| (name, Scope::HerdrHistorical)),
             _ => None,
         };
         if let (Some((name, absent)), Some(candidates)) = (historical, candidates) {
@@ -103,7 +156,7 @@ impl Snapshot {
                 channel: self.channel.get(),
                 provider: self.provider.clone(),
                 name: name.into(),
-                result: self.historical_scope(candidates, absent),
+                result: self.historical_scope(candidates, absent, registration),
             };
         }
         let hold = |reason| HostScope {
@@ -113,24 +166,23 @@ impl Snapshot {
             result: Scope::Hold(reason),
         };
         let Some(name) = name else {
-            let registered =
-                self.files.fallback.iter().any(|r| {
-                    r.channel_id == self.channel.get() && r.owner_provider == self.provider
-                });
-            return if registered
-                && candidates.is_some_and(|c| c.names.is_empty() && !c.inflight)
-                && matches!(self.files.row, Ok(None))
+            let child = self.child_session_free
+                && self.files.pristine_child.is_some()
+                && registered_tui(&self.config, registration, &self.provider)
+                && crate::services::session_host::thread_host::reattach_route(self.channel.get())
+                    .is_some()
+                && self
+                    .ownership
+                    .as_ref()
+                    .is_some_and(|owners| owners.recovery_reads_valid(std::iter::empty()));
+            return if child
+                && candidates.is_some_and(|c| c.names.is_empty())
                 && self.exact == HostedLookup::Missing
                 && self.canonical == HostedLookup::Missing
-                && local_registration(
-                    &self.config,
-                    self.channel.get(),
-                    self.registration,
-                    &self.provider,
-                ) {
+            {
                 HostScope {
-                    result: Scope::LocalNameless,
-                    ..hold("unused")
+                    result: Scope::HerdrFirstCreate,
+                    ..hold("current_unresolved")
                 }
             } else {
                 hold("current_unresolved")
@@ -144,10 +196,7 @@ impl Snapshot {
                 return hold("probe_failed");
             }
             if trace.process.is_some()
-                || !matches!(
-                    trace.marker,
-                    HostKindMarker::Absent | HostKindMarker::Known(HostKind::Tmux)
-                )
+                || !matches!(trace.marker, HostKindMarker::Absent)
                 || matches!(trace.runtime, Ok(Some(RuntimeHandoffKind::ProcessBackend)))
             {
                 return hold("foreign_candidate_trace");
@@ -175,6 +224,8 @@ impl Snapshot {
         };
         host_scope(HostReads {
             channel: self.channel.get(),
+            registration,
+            policy_host: &self.policy_host,
             provider: &self.provider,
             token_hash: &shared.token_hash,
             name,
@@ -184,6 +235,7 @@ impl Snapshot {
             exact: &self.exact,
             canonical: &self.canonical,
             legacy_absence: matches!(self.legacy_absence, Some(Ok(_))),
+            ended_legacy,
             evidence: Ok(raw_evidence(
                 Some(key.clone()),
                 Some(name.into()),
@@ -193,7 +245,6 @@ impl Snapshot {
                 trace.process.is_some(),
             )),
             marker: trace.marker.clone(),
-            inflight: &self.files.row,
         })
     }
 }

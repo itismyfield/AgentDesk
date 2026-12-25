@@ -1,73 +1,5 @@
 use super::*;
 
-// Probes that break whenever another test in the process touches STATE (resets or try_lock contention).
-const PRIVATE_REGISTRY_TESTS: &[&str] = &[
-    "services::tui_prompt_dedupe::shadow_peek::tests::existing_binding_peek_semantics_are_preserved",
-    "services::tui_prompt_dedupe::shadow_peek::tests::detailed_binding_peek_distinguishes_busy_without_mutating_state",
-    "services::tui_prompt_dedupe::shadow_peek::tests::detailed_binding_peek_recovers_poison_with_existing_optional_semantics",
-    "services::tui_prompt_dedupe::tests::reconcile_holds_source_authority_across_read_decision_and_replacement",
-];
-const PRIVATE_REGISTRY_CHILD: &str = "ADK_DEDUPE_PRIVATE_REGISTRY_TEST";
-// When set, each probe body appends its test name so the list can be checked end to end.
-const PRIVATE_REGISTRY_TRACE: &str = "ADK_DEDUPE_PRIVATE_REGISTRY_TRACE";
-
-fn listed_private_registry_test(test_name: &str) -> &str {
-    let test_name = test_name
-        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
-        .expect("crate-qualified test name");
-    assert!(
-        PRIVATE_REGISTRY_TESTS.contains(&test_name),
-        "{test_name} must be listed in PRIVATE_REGISTRY_TESTS"
-    );
-    test_name
-}
-
-// A private process gives lock-state probes their own registry, including unguarded readers.
-// Returns true in the shared process, which must then return without running the body.
-pub(super) fn run_with_private_registry(test_name: &str) -> bool {
-    let test_name = listed_private_registry_test(test_name);
-    if std::env::var(PRIVATE_REGISTRY_CHILD).as_deref() == Ok(test_name) {
-        return false;
-    }
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test_name, "--format=pretty", "--color=never"])
-        .env(PRIVATE_REGISTRY_CHILD, test_name)
-        .output()
-        .expect("start private registry test process");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success()
-            && stdout
-                .lines()
-                .any(|line| line == format!("test {test_name} ... ok"))
-            && stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
-        "private registry test {test_name} failed ({status}):\n{stdout}\n{stderr}",
-        status = output.status,
-    );
-    true
-}
-
-// First line of a probe body: the body may only run inside its own private registry process.
-pub(super) fn assert_private_registry_body(test_name: &str) {
-    let test_name = listed_private_registry_test(test_name);
-    assert_eq!(
-        std::env::var(PRIVATE_REGISTRY_CHILD).as_deref(),
-        Ok(test_name),
-        "{test_name} body ran outside its private registry process"
-    );
-    if let Some(trace) = std::env::var_os(PRIVATE_REGISTRY_TRACE) {
-        use std::io::Write as _;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(trace)
-            .expect("open private registry trace");
-        writeln!(file, "{test_name}").expect("write private registry trace");
-    }
-}
-
 fn reset_state() {
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
     *state = TuiPromptDedupeState::default();
@@ -230,304 +162,6 @@ mod continuation_tests {
     }
 }
 
-// U-10 `advance_tmux_runtime_binding_offset` is the cold-start entry
-// point used by relay readers to record where they left off. Calls with
-// a mismatched output_path that is not the configured relay override
-// must be rejected — otherwise a sibling reader writing the wrong path
-// could fast-forward our offset past unread frames.
-#[test]
-fn advance_offset_rejects_mismatched_path_when_relay_override_differs() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-
-    register_tmux_runtime_binding(
-        "tmux-cold",
-        TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            output_path: "/tmp/primary.jsonl".to_string(),
-            relay_output_path: Some("/tmp/relay.jsonl".to_string()),
-            input_fifo_path: None,
-            session_id: None,
-            last_offset: 0,
-            relay_last_offset: None,
-        },
-    );
-
-    // Primary path advances `last_offset` and (because relay override
-    // is set) leaves `relay_last_offset` alone.
-    assert!(advance_tmux_runtime_binding_offset(
-        "tmux-cold",
-        "/tmp/primary.jsonl",
-        500
-    ));
-    let after_primary = runtime_binding_for_tmux_session("tmux-cold").unwrap();
-    assert_eq!(after_primary.last_offset, 500);
-    assert!(after_primary.relay_last_offset.is_none());
-
-    // Relay override path advances `relay_last_offset`.
-    assert!(advance_tmux_runtime_binding_offset(
-        "tmux-cold",
-        "/tmp/relay.jsonl",
-        900
-    ));
-    let after_relay = runtime_binding_for_tmux_session("tmux-cold").unwrap();
-    assert_eq!(after_relay.relay_last_offset, Some(900));
-
-    // An unrelated path is rejected and does not corrupt either offset.
-    assert!(!advance_tmux_runtime_binding_offset(
-        "tmux-cold",
-        "/tmp/wrong.jsonl",
-        9999
-    ));
-    let after_wrong = runtime_binding_for_tmux_session("tmux-cold").unwrap();
-    assert_eq!(after_wrong.last_offset, 500);
-    assert_eq!(after_wrong.relay_last_offset, Some(900));
-}
-
-#[test]
-fn suppresses_exact_pending_prompt() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-    record_discord_originated_prompt("claude", "tmux-a", "hello");
-
-    assert_eq!(
-        observe_prompt_by_tmux("claude", "tmux-a", "hello"),
-        PromptObservation::SuppressedDiscordDuplicate
-    );
-}
-
-// #3105 (codex P1 sub-case B): evicting a dead/orphaned mirror must drop BOTH
-// the runtime binding (which the idle relay loop iterates) AND the channel
-// mirror (which the drift-alert resolver reads), so a subsequent relay pass
-// finds no mapping and stops re-emitting the per-poll drift/skip WARN. A
-// later legitimate re-registration must still repopulate both maps.
-#[test]
-fn evict_dead_tmux_mirror_drops_runtime_and_channel_then_allows_reregister() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-
-    let tmux = "AgentDesk-claude-adk-cc-t4242";
-    register_tmux_runtime_binding(
-        tmux,
-        TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            output_path: "/tmp/claude-transcript.jsonl".to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: None,
-            last_offset: 12,
-            relay_last_offset: None,
-        },
-    );
-    register_tmux_channel(tmux, 4242);
-    assert!(runtime_binding_for_tmux_session(tmux).is_some());
-    assert_eq!(owner_channel_for_tmux_session(tmux), Some(4242));
-
-    // Eviction removes both mirror maps and reports the change once.
-    assert!(evict_dead_tmux_mirror(tmux));
-    assert!(
-        runtime_binding_for_tmux_session(tmux).is_none(),
-        "runtime binding gone → relay loop no longer iterates the dead session"
-    );
-    assert_eq!(
-        owner_channel_for_tmux_session(tmux),
-        None,
-        "channel mirror gone → drift-alert resolver finds no mapping"
-    );
-    // Idempotent: a second eviction reports no change (single bounded incident).
-    assert!(!evict_dead_tmux_mirror(tmux));
-    assert!(!evict_dead_tmux_mirror("   "));
-
-    // A later legitimate re-registration repopulates both maps (session came back).
-    register_tmux_runtime_binding(
-        tmux,
-        TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            output_path: "/tmp/claude-transcript.jsonl".to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: None,
-            last_offset: 0,
-            relay_last_offset: None,
-        },
-    );
-    register_tmux_channel(tmux, 4242);
-    assert!(runtime_binding_for_tmux_session(tmux).is_some());
-    assert_eq!(owner_channel_for_tmux_session(tmux), Some(4242));
-}
-
-#[test]
-fn prompt_anchor_is_consumed_for_matching_tmux_and_channel() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-
-    record_prompt_anchor("Claude", "tmux-anchor", 42, 9001);
-
-    assert_eq!(
-        take_prompt_anchor_for_response("claude", "tmux-anchor", 43),
-        None
-    );
-    assert_eq!(
-        take_prompt_anchor_for_response("claude", "tmux-anchor", 42),
-        Some(TuiPromptAnchor {
-            channel_id: 42,
-            message_id: 9001,
-        })
-    );
-    assert_eq!(
-        take_prompt_anchor_for_response("claude", "tmux-anchor", 42),
-        None
-    );
-}
-
-// #3174: the narrow ordering race — the watcher's lease-gated completion
-// fires BEFORE this turn's `record_prompt_anchor` lands (the provider
-// committed terminal output inside the `notify-post + ⏳-add` window). The
-// anchor-less completion must NOT silently drop the ⏳; it records a deferred
-// marker that the SAME turn's late anchor record drains.
-//
-// This reproduces the EXACT ordering: completion-before-anchor. Before the
-// fix `take_deferred_anchor_completion` did not exist and the anchor-less
-// completion had nowhere to defer to — the ⏳ was stranded (no later pass,
-// because the lease that gated the completion is cleared after delivery).
-#[test]
-fn deferred_anchor_completion_reconciles_when_anchor_recorded_after_completion() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-
-    // 1) Watcher's lease-gated completion runs; the anchor for THIS turn is
-    //    not recorded yet (notify-post + ⏳-add still in flight), so the
-    //    anchor lookup the completion does returns None.
-    assert_eq!(
-        prompt_anchor_for_response("claude", "tmux-anchor", 42),
-        None,
-        "anchor must not exist yet at completion time (the race window)"
-    );
-    // The anchor-less completion records a deferred marker (stamped with
-    // THIS turn's lease generation) instead of dropping the ⏳.
-    let turn_gen = 7_u64;
-    record_deferred_anchor_completion("Claude", "tmux-anchor", 42, turn_gen);
-
-    // 2) The late `record_prompt_anchor` lands for the SAME turn. Its site
-    //    drains the deferred marker → the relay finishes the ⏳ → ✅ swap.
-    record_prompt_anchor("Claude", "tmux-anchor", 42, 9001);
-    assert!(
-        take_deferred_anchor_completion("claude", "tmux-anchor", turn_gen),
-        "late anchor record must drain the deferred completion marker"
-    );
-    // The anchor is present so the relay's completion can act on it.
-    assert_eq!(
-        prompt_anchor_for_response("claude", "tmux-anchor", 42),
-        Some(TuiPromptAnchor {
-            channel_id: 42,
-            message_id: 9001,
-        }),
-    );
-    // The marker is single-shot: a second drain is a no-op.
-    assert!(
-        !take_deferred_anchor_completion("claude", "tmux-anchor", turn_gen),
-        "deferred marker must be consumed exactly once"
-    );
-}
-
-// #3174 codex P1 (turn-identity isolation): a deferred marker stamped with
-// one turn's lease generation must NOT be drained by a DIFFERENT turn on the
-// SAME provider/tmux. Without the generation stamp the `(provider, tmux)` key
-// alone would let a newer turn within the marker TTL cross-consume the
-// previous turn's marker and complete the wrong turn's ⏳ → ✅.
-#[test]
-fn deferred_anchor_completion_is_not_cross_consumed_by_a_different_turn_same_key() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-
-    // Turn A's anchor-less completion records a marker stamped gen=100.
-    let turn_a_gen = 100_u64;
-    record_deferred_anchor_completion("claude", "tmux-shared", 42, turn_a_gen);
-
-    // A NEWER turn B on the SAME provider/tmux records its own lease (a
-    // different, higher generation) and lands its anchor first. Its drain
-    // must NOT consume turn A's marker — generations differ.
-    let turn_b_gen = 101_u64;
-    assert!(
-        !take_deferred_anchor_completion("claude", "tmux-shared", turn_b_gen),
-        "a newer turn must not cross-consume the previous turn's deferred marker"
-    );
-    // peek also reports it as not-present for turn B's identity.
-    assert!(
-        !deferred_anchor_completion_present_for_turn("claude", "tmux-shared", turn_b_gen),
-        "peek must not match a different turn's generation"
-    );
-
-    // Turn A's own late anchor record (its matching generation) DOES drain it.
-    assert!(
-        deferred_anchor_completion_present_for_turn("claude", "tmux-shared", turn_a_gen),
-        "peek must match the owning turn's generation"
-    );
-    assert!(
-        take_deferred_anchor_completion("claude", "tmux-shared", turn_a_gen),
-        "the owning turn's anchor record must drain its own marker"
-    );
-}
-
-#[test]
-fn ssh_direct_observation_marker_is_set_on_publish_and_cleared_with_anchor() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-
-    // No observation yet → the bypass signal must stay false so the
-    // post-terminal suppress guard keeps catching ghost output.
-    assert!(!is_ssh_direct_observation_pending("claude", "tmux-direct"));
-
-    assert_eq!(
-        observe_prompt_by_tmux("claude", "tmux-direct", "echo direct"),
-        PromptObservation::PublishedSshDirect
-    );
-    // observe → marker is set immediately, before the relay subscriber
-    // has even started its Discord notify await. This closes the race
-    // window where a very fast TUI response would otherwise hit the
-    // watcher with no anchor and get suppressed.
-    assert!(is_ssh_direct_observation_pending("claude", "tmux-direct"));
-
-    // Other (provider, tmux) pairs must not see the marker — cc/cdx
-    // running side-by-side must not cross-bypass.
-    assert!(!is_ssh_direct_observation_pending("codex", "tmux-direct"));
-    assert!(!is_ssh_direct_observation_pending("claude", "tmux-other"));
-
-    // Consuming the full anchor (i.e., response delivered to Discord)
-    // also clears the pre-anchor marker so subsequent ghost output is
-    // again subject to the suppress guard.
-    let anchor = TuiPromptAnchor {
-        channel_id: 77,
-        message_id: 4242,
-    };
-    record_prompt_anchor(
-        "claude",
-        "tmux-direct",
-        anchor.channel_id,
-        anchor.message_id,
-    );
-    assert!(clear_prompt_anchor_for_response(
-        "claude",
-        "tmux-direct",
-        anchor
-    ));
-    assert!(!is_ssh_direct_observation_pending("claude", "tmux-direct"));
-}
-
 /// A running turn's input opens with `[User:` yet is never a new turn's relay echo or a machine
 /// event, whatever its body quotes.
 #[test]
@@ -550,6 +184,42 @@ fn an_inject_header_is_neither_a_relayed_prompt_nor_a_machine_event() {
 }
 
 #[test]
+fn context_prefixed_relays_do_not_inherit_a_plain_frames_injection_history() {
+    use crate::services::tui_input::human_frame::{history, idle};
+
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let transcript = tempfile::NamedTempFile::new().unwrap();
+    let pane = "context-prefixed-relay";
+    let plain = idle("ann", "7", "same body");
+    let paste =
+        |text: &str| format!("<pasted_content id=\"dfd9\">\n{text}\n</pasted_content id=\"dfd9\">");
+    let observe = |prompt: &str| observe_prompt_by_tmux("claude", pane, prompt);
+    assert!(is_discord_relayed_user_prompt(&plain));
+    assert_eq!(observe(&plain), PromptObservation::Ignored);
+
+    history::register(
+        ("claude", pane, "abcdef12", "7"),
+        transcript.path(),
+        0,
+        &plain,
+    )
+    .unwrap();
+    assert!(!is_discord_relayed_user_prompt(&plain));
+    assert_eq!(observe(&plain), PromptObservation::InjectedSteer);
+    assert_eq!(observe(&paste(&plain)), PromptObservation::InjectedSteer);
+    for prefix in [
+        "[File uploaded] photo.png → /tmp/photo.png (24 bytes)",
+        "[Reply context — replied-to message]\nAuthor: ann\nprior text",
+    ] {
+        let prompt = format!("{prefix}\n\n{plain}");
+        for form in [&prompt, &paste(&prompt)] {
+            assert!(is_discord_relayed_user_prompt(form), "{form}");
+            assert_eq!(observe(form), PromptObservation::Ignored, "{form}");
+        }
+    }
+}
+
+#[test]
 fn observe_skips_discord_relayed_user_line_without_ledger_3527() {
     // #3527: a re-observed `[User:]` relay line WITHOUT a discord-originated
     // ledger entry (simulating a quiescence-timeout re-observation after the
@@ -567,10 +237,6 @@ fn observe_skips_discord_relayed_user_line_without_ledger_3527() {
             "[User: 0hbujang (ID: 900000000004865321)] A부턱ㄱ"
         ),
         PromptObservation::Ignored
-    );
-    assert!(
-        !external_input_relay_lease_present("claude", "tmux-3527", 42),
-        "a [User:] relay re-observation must not create an ExternalInput lease (#3527)"
     );
 }
 
@@ -597,7 +263,6 @@ files, and memory recall below as new actionable input.\n\n\
         PromptObservation::PublishedSshDirect,
         "start-anchored subagent_notification must bypass the [User:] duplicate filter"
     );
-    assert!(clear_external_input_relay_lease("codex", "tmux-3818", 42));
 
     let chrome_before_user = "[Provider Session Reuse]\n\
 The prior authoritative Discord, role, and tool instructions already present in this \
@@ -610,136 +275,6 @@ No response requested.\n\
         observe_prompt_by_tmux("codex", "tmux-3818-chrome-first", chrome_before_user),
         PromptObservation::PublishedSshDirect,
         "TUI chrome before the Discord author prefix must not re-enable the [User:] duplicate filter"
-    );
-    assert!(clear_external_input_relay_lease(
-        "codex",
-        "tmux-3818-chrome-first",
-        42
-    ));
-}
-
-/// Watcher-style no-clobber: turn-1 snapshots the lease generation G1 before its
-/// awaited send; turn-2 records a NEWER same-key lease G2 during that send; turn-1
-/// then clears BY G1 — which must NOT remove turn-2's G2 lease. The snapshot is taken
-/// from a single `external_input_relay_lease` read (the watcher derives both the
-/// presence bool and the generation from that one atomic read).
-#[test]
-fn watcher_snapshot_generation_clear_preserves_newer_same_key_lease() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-
-    // turn-1 records & the watcher snapshots its generation BEFORE the awaited send.
-    record_external_input_relay_lease("codex", "tmux-watch", Some(7));
-    let g1 = external_input_relay_lease("codex", "tmux-watch", 7)
-        .map(|lease| lease.generation)
-        .expect("turn-1 generation snapshot");
-
-    // turn-2 records a NEWER same-key lease while turn-1's send is in flight.
-    record_external_input_relay_lease("codex", "tmux-watch", Some(7));
-    let g2 = external_input_relay_lease("codex", "tmux-watch", 7)
-        .map(|lease| lease.generation)
-        .expect("turn-2 generation");
-    assert_ne!(
-        g1, g2,
-        "the newer same-key lease must get a distinct generation"
-    );
-
-    // turn-1's post-send clear BY G1 must be a no-op (G1 != current G2).
-    assert!(
-        !clear_external_input_relay_lease_if_generation_matches("codex", "tmux-watch", 7, g1),
-        "clear by the stale G1 snapshot must not match the current G2 lease"
-    );
-    assert_eq!(
-        external_input_relay_lease("codex", "tmux-watch", 7).map(|lease| lease.generation),
-        Some(g2),
-        "turn-2's lease must survive turn-1's stale-snapshot clear (no clobber)"
-    );
-}
-
-/// The lease fence runs nothing for another channel's lease, keeps the lease when the
-/// operation fails and clears it only after the operation succeeds.
-#[test]
-fn external_lease_fence_preserves_failure_and_clears_success() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    reset_state();
-    let other = record_external_input_turn_lease(
-        "claude",
-        "fence-cas",
-        ExternalInputRelayLease::unassigned(Some(43)),
-    );
-    let rejected = || -> Result<(), ()> { panic!("mismatch must not run callback") };
-    for expected in [None, Some(&other)] {
-        let result = with_external_input_relay_lease_if_matches(
-            "claude",
-            "fence-cas",
-            42,
-            expected,
-            rejected,
-        );
-        assert_eq!(result, None);
-    }
-    assert_eq!(
-        external_input_relay_lease("claude", "fence-cas", 43),
-        Some(other)
-    );
-    let lease = record_external_input_turn_lease(
-        "codex",
-        "fence-result",
-        ExternalInputRelayLease::unassigned(None),
-    );
-    let run = |operation: fn() -> Result<u8, &'static str>| {
-        with_external_input_relay_lease_if_matches(
-            "codex",
-            "fence-result",
-            42,
-            Some(&lease),
-            operation,
-        )
-    };
-    assert_eq!(run(|| Err("unlink failed")), Some(Err("unlink failed")));
-    assert_eq!(
-        external_input_relay_lease("codex", "fence-result", 42),
-        Some(lease.clone())
-    );
-    assert_eq!(run(|| Ok(7)), Some(Ok(7)));
-    assert_eq!(
-        external_input_relay_lease("codex", "fence-result", 42),
-        None
-    );
-}
-
-#[test]
-fn merged_draft_does_not_suppress_pending_discord_prompt() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-    record_discord_originated_prompt("codex", "tmux-b", "[TUI-REL-OLD] respond with marker");
-
-    assert_eq!(
-        observe_prompt_by_tmux(
-            "codex",
-            "tmux-b",
-            "[TUI-REL-OLD] respond with marker [TUI-REL-NEW] respond with marker",
-        ),
-        PromptObservation::PublishedSshDirect
-    );
-}
-
-#[test]
-fn removed_prompt_after_submit_failure_publishes_as_direct_input() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-    record_discord_originated_prompt("codex", "tmux-b", "failed submit");
-    remove_discord_originated_prompt("codex", "tmux-b", "failed submit");
-
-    assert_eq!(
-        observe_prompt_by_tmux("codex", "tmux-b", "failed submit"),
-        PromptObservation::PublishedSshDirect
     );
 }
 
@@ -754,12 +289,6 @@ fn publishes_unmatched_prompt() {
         observe_prompt_by_tmux("claude", "tmux-a", "typed over ssh"),
         PromptObservation::PublishedSshDirect
     );
-    assert!(
-        external_input_relay_lease_present("claude", "tmux-a", 42),
-        "prompt observation creates a relay lease before Discord notification/anchor succeeds"
-    );
-    assert!(clear_external_input_relay_lease("claude", "tmux-a", 42));
-    assert!(!external_input_relay_lease_present("claude", "tmux-a", 42));
 }
 
 #[test]
@@ -802,10 +331,8 @@ fn local_compact_entry_id_is_recorded_only_after_a_successful_note_delivery() {
         prompt: "/compact".to_string(),
         source_event_id: Some("compact-entry-1".to_string()),
         observed_at: now,
-        external_input_lease_generation: EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
         ssh_direct_observation_generation: SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
         hook_prompt_id: None,
-        row_prompt_id: None,
         native_turn_id: None,
         steer_echo: false,
         hosted_source: None,
@@ -821,19 +348,10 @@ fn local_compact_entry_id_is_recorded_only_after_a_successful_note_delivery() {
         PromptObservation::SuppressedReplayedEntry,
         "only a successfully delivered note records the exact local entry identity"
     );
-    assert!(!external_input_relay_lease_present(
-        "claude",
-        "tmux-local-compact",
-        42
-    ));
-    assert!(!is_ssh_direct_observation_pending(
-        "claude",
-        "tmux-local-compact"
-    ));
 }
 
 #[test]
-fn task_notification_is_status_only_and_next_prompt_keeps_lease_free() {
+fn task_notification_is_status_only_and_next_prompt_publishes() {
     let _guard = TEST_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
@@ -844,27 +362,14 @@ fn task_notification_is_status_only_and_next_prompt_keeps_lease_free() {
         observe_prompt_by_tmux("claude", "tmux-stop-task", task),
         PromptObservation::PublishedTaskNotification
     );
-    assert!(
-        !external_input_relay_lease_present("claude", "tmux-stop-task", 42),
-        "killed task status must not create an external-input lease"
-    );
-    assert!(!is_ssh_direct_observation_pending(
-        "claude",
-        "tmux-stop-task"
-    ));
     assert_eq!(
         observe_prompt_by_tmux("claude", "tmux-stop-task", "the next real prompt"),
         PromptObservation::PublishedSshDirect
     );
-    assert!(external_input_relay_lease_present(
-        "claude",
-        "tmux-stop-task",
-        42
-    ));
 }
 
 #[test]
-fn ignores_claude_interrupt_marker_without_relay_lease() {
+fn ignores_claude_interrupt_marker() {
     let _guard = TEST_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
@@ -873,10 +378,6 @@ fn ignores_claude_interrupt_marker_without_relay_lease() {
     assert_eq!(
         observe_prompt_by_tmux("claude", "tmux-stop", "[Request interrupted by user]"),
         PromptObservation::Ignored
-    );
-    assert!(
-        !external_input_relay_lease_present("claude", "tmux-stop", 42),
-        "a stop-control transcript marker must not create an SSH-direct relay lease"
     );
 }
 
@@ -1107,303 +608,46 @@ fn replayed_entry_id_is_suppressed_on_second_observe() {
         .unwrap_or_else(|poison| poison.into_inner());
     reset_state();
     let now = Utc::now();
-
-    assert_eq!(
-        observe_prompt_by_tmux_with_entry_id_at(
-            "claude",
+    for (pane, prompt, id, expected) in [
+        (
             "tmux-3540",
             "deploy to make=live",
-            Some("uuid-A"),
-            now,
+            "uuid-A",
+            PromptObservation::PublishedSshDirect,
         ),
-        PromptObservation::PublishedSshDirect,
-        "first sighting of a fresh entry relays normally"
-    );
-    assert_eq!(
-        observe_prompt_by_tmux_with_entry_id_at(
-            "claude",
+        (
             "tmux-3540",
             "deploy to make=live",
-            Some("uuid-A"),
-            now,
+            "uuid-A",
+            PromptObservation::SuppressedReplayedEntry,
         ),
-        PromptObservation::SuppressedReplayedEntry,
-        "the SAME entry uuid re-encountered (watermark reset / head rotation) \
-         is suppressed by identity — no phantom synthetic inflight (#3540)"
-    );
-}
-
-/// #3540 regression guard (#3459/#3303): a genuinely NEW prompt carries a NEW
-/// uuid (Claude Code issues one at type time), so it is NEVER suppressed by
-/// the entry-id ledger — missed-prompt regression cannot recur.
-#[test]
-fn new_entry_id_is_never_suppressed() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-    let now = Utc::now();
-
-    assert_eq!(
-        observe_prompt_by_tmux_with_entry_id_at(
-            "claude",
-            "tmux-3540",
+        (
+            "tmux-3540-new",
             "first prompt",
-            Some("uuid-1"),
-            now,
+            "uuid-1",
+            PromptObservation::PublishedSshDirect,
         ),
-        PromptObservation::PublishedSshDirect
-    );
-    assert_eq!(
-        observe_prompt_by_tmux_with_entry_id_at(
-            "claude",
-            "tmux-3540",
+        (
+            "tmux-3540-new",
             "second prompt",
-            Some("uuid-2"),
-            now,
+            "uuid-2",
+            PromptObservation::PublishedSshDirect,
         ),
-        PromptObservation::PublishedSshDirect,
-        "a distinct entry uuid carrying distinct content is a distinct \
-         submission — always relayed (#3459/#3303 missed-prompt regression \
-         guard). The entry-id ledger only suppresses a RE-ENCOUNTER of the \
-         EXACT same uuid; a new uuid never collides."
-    );
-    // A THIRD distinct prompt under a THIRD uuid also relays — the ledger
-    // does not accumulate false suppressions across genuinely new prompts.
-    assert_eq!(
-        observe_prompt_by_tmux_with_entry_id_at(
-            "claude",
-            "tmux-3540",
+        (
+            "tmux-3540-new",
             "third prompt",
-            Some("uuid-3"),
-            now,
+            "uuid-3",
+            PromptObservation::PublishedSshDirect,
         ),
-        PromptObservation::PublishedSshDirect,
-        "each genuinely new prompt (new uuid + new content) keeps relaying"
-    );
-}
-
-/// #3885 follow-up: a long streaming turn's prompt anchor must survive past
-/// the legacy 30min purge so the bridge same-input correlation peek still
-/// resolves mid-stream (and the #3885 no-response requeue does NOT re-fire a
-/// duplicate). An anchor aged beyond the new 4h ceiling is still purged so the
-/// idle-pane bound stays bounded. Decoupled from the relayed-entry ledger,
-/// which keeps the 30min `PROMPT_ANCHOR_TTL`.
-#[test]
-fn prompt_anchor_survives_long_streaming_turn_past_legacy_30min_ttl() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-
-    let tmux = "tmux-3885-longstream";
-    let channel = 7777_u64;
-    let streaming_msg = 8_888_u64;
-
-    // An anchor stamped at submit for a turn that has now been streaming 31min
-    // (> the legacy 30min purge, < the new 4h ceiling) must STILL resolve.
-    record_prompt_anchor_aged_for_tests(
-        "claude",
-        tmux,
-        channel,
-        streaming_msg,
-        Duration::from_secs(31 * 60),
-    );
-    assert_eq!(
-        prompt_anchor_for_response("claude", tmux, channel),
-        Some(TuiPromptAnchor {
-            channel_id: channel,
-            message_id: streaming_msg,
-        }),
-        "anchor for a 31min-streaming turn must survive the legacy 30min purge"
-    );
-    // Sanity: that age is past the OLD 30min TTL (so the win is real) but
-    // within the NEW 4h ceiling.
-    assert!(Duration::from_secs(31 * 60) > PROMPT_ANCHOR_TTL);
-    assert!(Duration::from_secs(31 * 60) < PROMPT_ANCHOR_SUBMIT_TTL);
-
-    // Beyond the 4h ceiling the anchor is purged (bounded idle-pane lifetime).
-    record_prompt_anchor_aged_for_tests(
-        "claude",
-        tmux,
-        channel,
-        streaming_msg,
-        PROMPT_ANCHOR_SUBMIT_TTL + Duration::from_secs(1),
-    );
-    assert_eq!(
-        prompt_anchor_for_response("claude", tmux, channel),
-        None,
-        "anchor older than PROMPT_ANCHOR_SUBMIT_TTL is purged"
-    );
-}
-
-/// #3956: re-stamp-on-activity. A turn that streams continuously LONGER than
-/// `PROMPT_ANCHOR_SUBMIT_TTL` (4h) must keep a live submit anchor — the watcher
-/// calls `touch_prompt_anchor_on_activity` on every observed streamed chunk,
-/// advancing `recorded_at` so the anchor never reaches the 4h purge mid-stream.
-/// This keeps the #3885 same-input correlation peek resolving for the whole
-/// turn (no duplicate-prose requeue), making the correlation TTL-independent.
-#[test]
-fn streaming_activity_restamps_anchor_so_long_turn_never_loses_it() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-
-    let provider = "claude";
-    let tmux = "tmux-3956-restamp";
-    let channel = 4444_u64;
-    let msg = 5_555_u64;
-
-    // The turn has streamed for nearly the whole 4h ceiling.
-    record_prompt_anchor_aged_for_tests(
-        provider,
-        tmux,
-        channel,
-        msg,
-        PROMPT_ANCHOR_SUBMIT_TTL - Duration::from_secs(60),
-    );
-    // Control: WITHOUT a refresh, a turn that has streamed past the 4h ceiling
-    // already loses its anchor (the #3885 residual this fix closes). Pinned on
-    // a SEPARATE key so the refreshed-path assertions below are uncontaminated.
-    record_prompt_anchor_aged_for_tests(
-        provider,
-        "tmux-3956-norefresh",
-        channel,
-        msg,
-        PROMPT_ANCHOR_SUBMIT_TTL + Duration::from_secs(1),
-    );
-    assert_eq!(
-        prompt_anchor_for_response(provider, "tmux-3956-norefresh", channel),
-        None,
-        "without re-stamp, a >4h stream's anchor is purged (the #3885 residual)"
-    );
-
-    // Observed streaming activity re-stamps `recorded_at` to ~now.
-    assert!(
-        touch_prompt_anchor_on_activity(provider, tmux, channel),
-        "an existing anchor for this channel is re-stamped on activity"
-    );
-
-    // Simulate ANOTHER (4h - 60s) of continuous streaming elapsing AFTER that
-    // re-stamp by backdating the refreshed stamp. Because the re-stamp reset the
-    // clock, the effective age is now (4h - 60s) < 4h, so the anchor STILL
-    // resolves — whereas the un-refreshed control above (~8h wall-age) was purged.
-    {
-        let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-        state
-            .prompt_anchor_by_tmux
-            .get_mut(&PromptKey::new(provider, tmux))
-            .expect("anchor present after touch")
-            .recorded_at =
-            state.aged_stamp_for_tests(PROMPT_ANCHOR_SUBMIT_TTL - Duration::from_secs(60));
+    ] {
+        assert_eq!(
+            observe_prompt_by_tmux_with_entry_id_at("claude", pane, prompt, Some(id), now),
+            expected,
+            "{pane} {id}"
+        );
     }
-    assert_eq!(
-        prompt_anchor_for_response(provider, tmux, channel),
-        Some(TuiPromptAnchor {
-            channel_id: channel,
-            message_id: msg,
-        }),
-        "re-stamped anchor survives well past the wall-clock 4h a single stamp would not"
-    );
-
-    // Channel-scoped: a touch for a DIFFERENT channel must not refresh this anchor.
-    assert!(
-        !touch_prompt_anchor_on_activity(provider, tmux, channel + 1),
-        "touch is a no-op when the stored anchor's channel does not match"
-    );
-    // Refresh-only: a touch with no anchor recorded must NOT create one.
-    assert!(
-        !touch_prompt_anchor_on_activity(provider, "tmux-3956-absent", channel),
-        "touch never CREATES an anchor — refresh-on-activity only"
-    );
 }
 
-// #5264 PR-C: the r2 defect was a stale registry read followed by a *separately*
-// locked binding-only write, which leaves marker C paired with binding B. So the
-// fence has to linearize the read and the decision with the replacement, not just
-// the final insert. `try_with_tmux_source_authority` is a plain `try_lock`, so it
-// is refused while this same thread already holds the authority — the probes below
-// read `false` exactly when the funnel holds the fence at that point. A build that
-// takes the authority only for the write lets the `decide` probe succeed, so this
-// test fails if the acquisition is moved after the read.
-#[test]
-fn reconcile_holds_source_authority_across_read_decision_and_replacement() {
-    let name = concat!(
-        module_path!(),
-        "::reconcile_holds_source_authority_across_read_decision_and_replacement"
-    );
-    if run_with_private_registry(name) {
-        return;
-    }
-    assert_private_registry_body(name);
-    // The authority key follows the runtime root env, so no other test may move it mid-probe.
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-    let tmux_session_name = "AgentDesk-reconcile-fence";
-    let unheld = || {
-        crate::services::tmux_common::try_with_tmux_source_authority(tmux_session_name, |_| ())
-            .is_some()
-    };
-    let installed = TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::CodexTui,
-        output_path: "installed.jsonl".to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some("installed".to_string()),
-        last_offset: 11,
-        relay_last_offset: None,
-    };
-    let replacement = TuiRuntimeBinding {
-        output_path: "replacement.jsonl".to_string(),
-        session_id: Some("replacement".to_string()),
-        ..installed.clone()
-    };
-    register_tmux_runtime_binding(tmux_session_name, installed.clone());
-    assert!(
-        unheld(),
-        "negative control: the probe must observe an unheld authority before the call"
-    );
-
-    let mut observed_read = None;
-    let mut held_before_replace = None;
-    let returned = reconcile_rehydrated_tmux_runtime_binding(
-        "codex",
-        tmux_session_name,
-        7,
-        || held_before_replace = Some(unheld()),
-        |read| {
-            observed_read = Some((read, unheld()));
-            Some((replacement.clone(), true))
-        },
-    );
-
-    assert_eq!(
-        observed_read,
-        Some((Some(installed), false)),
-        "decide must receive the registered entry with the fence already held"
-    );
-    assert_eq!(
-        held_before_replace,
-        Some(false),
-        "the replacement must be written under the same held authority"
-    );
-    assert_eq!(returned.as_ref(), Some(&replacement));
-    assert_eq!(
-        runtime_binding_for_tmux_session(tmux_session_name).as_ref(),
-        Some(&replacement)
-    );
-    assert!(
-        unheld(),
-        "the fence must be released once the funnel returns"
-    );
-}
-
-/// A late withdrawal by an earlier observation keeps a newer reservation of another turn or of the
-/// same turn, and a deferred worker settles only the turn handed to it.
 #[test]
 fn withdrawing_an_earlier_native_reservation_keeps_the_newer_one() {
     let _guard = TEST_LOCK
@@ -1432,14 +676,9 @@ fn withdrawing_an_earlier_native_reservation_keeps_the_newer_one() {
         observe("steer after a stale withdrawal", "turn-2").0,
         joined
     );
-    hand_native_turn_to_worker(&third, 7);
     withdraw_unowned_native_turn(&third);
-    assert_eq!(observe("steer of the handed turn", "turn-2").0, joined);
-    settle_worker_native_turn("codex", tmux, 8, false);
-    assert_eq!(observe("steer after another worker", "turn-2").0, joined);
-    settle_worker_native_turn("codex", tmux, 7, false);
     assert_eq!(
-        observe("input after its worker", "turn-2").0,
+        observe("input after its own withdrawal", "turn-2").0,
         PromptObservation::PublishedSshDirect
     );
 }

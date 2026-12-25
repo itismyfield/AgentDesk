@@ -25,6 +25,11 @@ def fake_time(monotonic, sleep):
     return SimpleNamespace(**{**vars(time), "monotonic": monotonic, "sleep": sleep})
 
 
+def legacy_sample(row):
+    return {key: value for key, value in row.items()
+            if key not in ("largest_rss_process", "largest_hwm_process")}
+
+
 class RunnerMemoryTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -129,6 +134,28 @@ class RunnerMemoryTests(unittest.TestCase):
         self.assertEqual(data["lifetime_cgroup_peak_bytes"], 20 * MIB)
         self.assertIn("not a per-step peak", (self.root / "job-summary.md").read_text())
 
+    def test_rust_build_budget_reaches_cargo_and_the_memory_report(self):
+        from tests.test_runner_memory_wiring import workflow_seed
+
+        self.write(self.proc / "meminfo", f"MemTotal: {220 * MIB} kB\nMemAvailable: {180 * MIB} kB\n")
+        for limit in ("memory.max", "build/memory.max"):
+            self.write(self.cgroup / limit, "max")
+        job = workflow_seed("ci-pr.yml")["jobs"]["rust_build"]
+        main_job = workflow_seed("ci-main.yml")["jobs"]["rust_build"]
+        self.assertEqual(main_job["env"]["CARGO_BUILD_JOBS"], job["env"]["CARGO_BUILD_JOBS"])
+        for runner in ("self-hosted", "github-hosted"):
+            with self.subTest(runner=runner), tempfile.TemporaryDirectory() as temp:
+                env_file = Path(temp) / "env"
+                env_file.touch()
+                self.env.update(RUNNER_TEMP=temp, GITHUB_ENV=str(env_file), RUNNER_ENVIRONMENT=runner,
+                                CARGO_BUILD_JOBS=job["env"]["CARGO_BUILD_JOBS"])
+                self.run_probe("start")
+                self.run_probe("finish")
+                effective = dict(line.split("=", 1) for line in env_file.read_text().splitlines())
+                self.assertEqual(effective.get("CARGO_BUILD_JOBS", self.env["CARGO_BUILD_JOBS"]), "2")
+                summary = json.loads((Path(temp) / "runner-memory/summary.json").read_text())
+                self.assertEqual(summary["cargo_build_jobs"], "2")
+
     def test_checkpoint_keeps_an_independent_copy_before_a_lost_build(self):
         self.env.update(CARGO_BUILD_JOBS="2", ImageOS="ubuntu26", ImageVersion="20261116.202.1", RUNNER_NAME="GitHub Actions 7")
         self.run_probe("start")
@@ -150,16 +177,19 @@ class RunnerMemoryTests(unittest.TestCase):
 
     def test_begin_uploads_a_copy_while_the_build_step_still_runs(self):
         requests, refusals, finalized = [], [500], threading.Semaphore(0)
+        request_lock = threading.Lock()
 
         class Artifacts(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["Content-Length"]))
-                status = refusals.pop() if refusals else 200
+                with request_lock:
+                    status = refusals.pop() if refusals else 200
+                    if status == 200:
+                        requests.append((self.command + " " + self.path, self.headers.get("Authorization"), body))
                 self.send_response(status)
                 self.end_headers()
                 if status != 200:
                     return
-                requests.append((self.command + " " + self.path, self.headers.get("Authorization"), body))
                 self.wfile.write(json.dumps({"ok": True, "signed_upload_url": origin + "/blob?sig=signed"}).encode())
                 if self.path.endswith("/FinalizeArtifact"):
                     finalized.release()
@@ -271,13 +301,55 @@ class RunnerMemoryTests(unittest.TestCase):
         # Old rows name no process, so their phases carry no per-phase process.
         for phase in expected["phases"].values():
             phase.pop("largest_hwm_process")
-        rows = self.samples()
-        for row in rows:
-            row.pop("largest_rss_process", None)
-            row.pop("largest_hwm_process", None)
+        rows = [legacy_sample(row) for row in self.samples()]
         self.write(self.root / "runner-memory/samples.jsonl", "".join(json.dumps(row) + "\n" for row in rows))
         self.run_probe("finish")
         self.assertEqual(self.summary(), expected)
+
+    def test_finish_summarizes_multiple_phases_from_line_reads(self):
+        self.run_probe("start")
+        self.finish_after_sampler_stops()
+        row = self.samples()[0]
+        old = legacy_sample(row)
+        process = {"comm": "ld.lld"}
+        rows = [
+            dict(row, phase="z build", cgroup_limit_bytes=None, cgroup_limit_state="unlimited"),
+            dict(old, phase="a lint", host_total_bytes=None, cgroup_limit_bytes=0,
+                 cgroup_peak_bytes=32 * MIB, swap_used_bytes=0, rustc_processes=0),
+            dict(row, phase="z build", host_used_bytes=32 * MIB, largest_hwm_process=process,
+                 errors=["swap_memory_unavailable", "cgroup_current_unavailable"]),
+            dict(old, phase="z build", errors=["swap_memory_unavailable"]),
+        ]
+        state = self.root / "runner-memory"
+        samples = state / "samples.jsonl"
+        self.write(samples, "\n".join(map(json.dumps, rows)))
+        open_path = Path.open
+
+        def open_lines(path, *args, **kwargs):
+            stream = open_path(path, *args, **kwargs)
+            if path == samples:
+                stream.read = stream.readlines = mock.Mock(side_effect=AssertionError("bulk sample read"))
+            return stream
+
+        with mock.patch.object(Path, "open", open_lines), contextlib.redirect_stdout(io.StringIO()):
+            self.run_inline("finish")
+
+        data = self.summary()
+        expected = {"status": "partial", "samples": 4, "host_total_bytes": 64 * MIB,
+                    "errors": ["cgroup_current_unavailable", "swap_memory_unavailable"],
+                    "cgroup_limit_bytes": 0, "cgroup_limit_state": "finite",
+                    "lifetime_cgroup_peak_bytes": 32 * MIB}
+        self.assertEqual({key: data[key] for key in expected}, expected)
+        build, lint = (data["phases"][phase] for phase in ("z build", "a lint"))
+        self.assertEqual((build["max"]["largest_hwm_bytes"], build["largest_hwm_process"]), (6 * MIB, process))
+        self.assertIsNone(lint["max"]["host_total_bytes"])
+        self.assertNotIn("largest_hwm_process", lint)
+        report = (state / "summary.md").read_text()
+        self.assertIn("cgroup limit: 0.0 MiB.", report)
+        self.assertEqual([line for line in report.splitlines() if line.startswith(("| z build", "| a lint"))], [
+            "| z build | 3 | 32.0 | 4.0 | 6.0 | 4.0 | 1 | 12.0 |",
+            "| a lint | 1 | 16.0 | 0.0 | 6.0 | 4.0 | 0 | 12.0 |",
+        ])
 
     def test_periodic_sampler_sees_peak_between_boundaries(self):
         state = self.root / "runner-memory"
@@ -302,6 +374,21 @@ class RunnerMemoryTests(unittest.TestCase):
         phase = self.summary()["phases"]["build"]
         self.assertEqual(phase["samples"], 4)
         self.assertEqual(phase["max"]["host_used_bytes"], 56 * MIB)
+
+    def test_unlimited_child_limit_is_read_once_and_finite_parent_is_recorded(self):
+        self.write(self.cgroup / "build/memory.max", "max\n")
+        reads, read_text = [], Path.read_text
+
+        def counted(path, *args, **kwargs):
+            if path.name == "memory.max":
+                reads.append(path.relative_to(self.cgroup).as_posix())
+            return read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", counted):
+            self.run_inline("begin", "build")
+        self.assertEqual(sorted(reads), ["build/memory.max", "memory.max"])
+        row = self.samples()[0]
+        self.assertEqual((row["cgroup_limit_bytes"], row["cgroup_limit_state"]), (64 * MIB, "finite"))
 
     def test_finish_without_start_still_reports_unavailable(self):
         self.run_probe("finish")

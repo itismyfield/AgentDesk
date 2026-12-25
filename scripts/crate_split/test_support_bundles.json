@@ -24,31 +24,17 @@
    {"file": "src/services/claude/herdr_turn.rs", "item": "fn observe_cold_prompt_for_tests", "cfg": "all(test, unix)"},
    {"file": "src/services/claude/herdr_turn/first_input.rs", "item": "fn observe_cold_for_tests", "cfg": "all(test, unix)"}
   ]},
-  {"name": "STATE_TEST_LOCK", "class": "A", "why": "step-e errors: src/services/claude_compact_trigger.rs:497 E0425; src/services/claude_compact_trigger.rs:500 E0425", "items": [
-   {"file": "src/services/claude_compact_trigger.rs", "item": "fn reset_for_test", "cfg": "test"},
-   {"file": "src/services/claude_compact_trigger.rs", "item": "fn state_test_guard", "cfg": "test"},
-   {"file": "src/services/claude_compact_trigger.rs", "item": "static STATE_TEST_LOCK", "cfg": "test"}
-  ]},
   {"name": "OBSERVED", "class": "A", "why": "step-e errors: src/services/claude_tui/host_input/busy.rs:279 E0425", "items": [
    {"file": "src/services/claude_tui/host_input/busy.rs", "item": "fn observed", "cfg": "test"},
    {"file": "src/services/claude_tui/host_input/busy.rs", "item": "static OBSERVED", "cfg": "test"}
   ]},
   {"name": "INJECTED", "class": "A", "why": "step-e errors: src/services/claude_tui/host_input.rs:1131 E0425; src/services/claude_tui/host_input.rs:1142 E0425", "items": [
-   {"file": "src/services/claude_tui/host_input.rs", "item": "fn with_transport > stmt if let Some(mut injected) = INJECTED.with(|slot| slot.borrow_mut().take()) {", "cfg": "test"},
    {"file": "src/services/claude_tui/host_input.rs", "item": "mod spy", "cfg": "test"},
    {"file": "src/services/claude_tui/host_input.rs", "item": "thread_local!{INJECTED}", "cfg": "test"}
   ]},
-  {"name": "NATIVE_READ_BYTES", "class": "A", "why": "step-e errors: src/services/claude_tui/input/user_receipt.rs:525 E0425", "items": [
-   {"file": "src/services/claude_tui/input/user_receipt.rs", "item": "fn native_read_byte_total", "cfg": "all(test, unix)"},
-   {"file": "src/services/claude_tui/input/user_receipt.rs", "item": "impl UserReceipt > fn native_pin_before_tail > stmt NATIVE_READ_BYTES.with(|total| total.set(total.get() + (cursor - next) as u64));", "cfg": "test"},
-   {"file": "src/services/claude_tui/input/user_receipt.rs", "item": "impl UserReceipt > fn try_pin_native_user > stmt { NATIVE_READ_BYTES.with(|total| total.set(total.get() + size as u64));", "cfg": "test"},
-   {"file": "src/services/claude_tui/input/user_receipt.rs", "item": "thread_local!{NATIVE_READ_BYTES}", "cfg": "all(test, unix)"}
-  ]},
   {"name": "Injected", "class": "A", "why": "step-e errors: src/services/codex_tui/host_input.rs:1033 E0425; src/services/codex_tui/host_input.rs:1037 E0425; src/services/codex_tui/host_input.rs:1048 E0425", "items": [
-   {"file": "src/services/codex_tui/host_input.rs", "item": "fn with_legacy_using > stmt if let Some((mut transport, gate)) = INJECTED.with(|slot| slot.borrow_mut().take()) {", "cfg": "test"},
    {"file": "src/services/codex_tui/host_input.rs", "item": "mod spy", "cfg": "test"},
-   {"file": "src/services/codex_tui/host_input.rs", "item": "thread_local!{INJECTED}", "cfg": "test"},
-   {"file": "src/services/codex_tui/host_input.rs", "item": "type Injected", "cfg": "test"}
+   {"file": "src/services/codex_tui/host_input.rs", "item": "thread_local!{INJECTED}", "cfg": "test"}
   ]},
   {"name": "FAILING_HEADER_READ", "class": "A", "why": "step-e errors: src/services/codex_tui/rollout_index.rs:629 E0425", "items": [
    {"file": "src/services/codex_tui/rollout_index.rs", "item": "fn fail_header_reads_for_tests", "cfg": "test"},
@@ -59,11 +45,6 @@
    {"file": "src/services/codex_tui/rollout_index.rs", "item": "fn reset_cache_for_tests", "cfg": "test"},
    {"file": "src/services/codex_tui/rollout_index.rs", "item": "static CACHE_TEST_LOCK", "cfg": "test"}
   ]},
-  {"name": "READS", "class": "A", "why": "step-e errors: src/services/discord/replay_policy/activation.rs:141 E0425; src/services/discord/replay_policy/activation.rs:145 E0425", "items": [
-   {"file": "src/services/discord/replay_policy/activation.rs", "item": "fn reads", "cfg": "test"},
-   {"file": "src/services/discord/replay_policy/activation.rs", "item": "fn record_read", "cfg": "test"},
-   {"file": "src/services/discord/replay_policy/activation.rs", "item": "static READS", "cfg": "test"}
-  ]},
   {"name": "TEST_LABEL", "class": "A", "why": "step-e errors: src/services/platform/session_host_label.rs:45 E0425; src/services/platform/session_host_label.rs:49 E0425", "items": [
    {"file": "src/services/platform/session_host_label.rs", "item": "fn with_session_host_label_path_for_test", "cfg": "test"},
    {"file": "src/services/platform/session_host_label.rs", "item": "thread_local!{TEST_LABEL}", "cfg": "test"}
@@ -72,11 +53,6 @@
    {"file": "src/services/platform/shell.rs", "item": "fn hostname_short > stmt if let Some(host) = TEST_HOSTNAME.with(|slot| slot.borrow().clone()) {", "cfg": "test"},
    {"file": "src/services/platform/shell.rs", "item": "fn with_hostname_for_test", "cfg": "test"},
    {"file": "src/services/platform/shell.rs", "item": "thread_local!{TEST_HOSTNAME}", "cfg": "test"}
-  ]},
-  {"name": "TEST_PROJECTION", "class": "A", "why": "step-e errors: src/services/legacy_body_census/mod.rs:279 E0425", "items": [
-   {"file": "src/services/legacy_body_census/mod.rs", "item": "fn detail_json > stmt if let Ok(value) = TEST_PROJECTION.try_with(|(cache, now)| cache.snapshot(*now)) {", "cfg": "test"},
-   {"file": "src/services/legacy_body_census/mod.rs", "item": "fn with_projection_for_test", "cfg": "test"},
-   {"file": "src/services/legacy_body_census/mod.rs", "item": "stmt tokio::task_local! { static TEST_PROJECTION: (Arc<ProjectionCache>, i64); }", "cfg": "test"}
   ]},
   {"name": "BOUNDARY_STOPS", "class": "A", "why": "step-e errors: src/services/provider/herdr_before_start.rs:308 E0425", "items": [
    {"file": "src/services/provider/herdr_before_start.rs", "item": "fn stop_at_input_boundary", "cfg": "test"},
@@ -130,19 +106,6 @@
    {"file": "src/services/tui_o/cutover/intake_route/input.rs", "item": "static PROBE", "cfg": "test"},
    {"file": "src/services/tui_o/cutover/intake_route/input.rs", "item": "struct ProbeGuard", "cfg": "test"}
   ]},
-  {"name": "Installed", "class": "A", "why": "step-e errors: src/services/tui_o/exact_submission.rs:29 E0425; src/services/tui_o/exact_submission.rs:30 E0425", "items": [
-   {"file": "src/services/tui_o/exact_submission.rs", "item": "fn install", "cfg": "test"},
-   {"file": "src/services/tui_o/exact_submission.rs", "item": "struct Installed", "cfg": "test"}
-  ]},
-  {"name": "CodexProvenance", "class": "A", "why": "step-e errors: src/services/tui_o/store/codex_provenance/mutation.rs:309 E0422; src/services/tui_o/store/codex_provenance/mutation.rs:310 E0425", "items": [
-   {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "impl ChannelStore > fn init_codex_provenance", "cfg": "test"},
-   {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "use super::{CodexProvenance, SCHEMA}", "cfg": "test"}
-  ]},
-  {"name": "FORCED_EXECUTION", "class": "A", "why": "step-e errors: src/services/tui_o/writer/actor/transition_snapshot.rs:358 E0425; src/services/tui_o/writer/actor/transition_snapshot.rs:361 E0425", "items": [
-   {"file": "src/services/tui_o/writer/actor/transition_snapshot.rs", "item": "fn execution_read > stmt if let Some(forced) = FORCED_EXECUTION.with(|forced| forced.borrow().clone()) {", "cfg": "test"},
-   {"file": "src/services/tui_o/writer/actor/transition_snapshot.rs", "item": "fn force_execution_for_tests", "cfg": "test"},
-   {"file": "src/services/tui_o/writer/actor/transition_snapshot.rs", "item": "thread_local!{FORCED_EXECUTION}", "cfg": "test"}
-  ]},
   {"name": "EVENTS", "class": "A", "why": "step-e errors: src/services/tui_o/writer/boot.rs:242 E0425; src/services/tui_o/writer/boot.rs:246 E0425; src/services/tui_o/writer/boot.rs:247 E0425", "items": [
    {"file": "src/services/tui_o/writer/boot.rs", "item": "fn capture", "cfg": "test"},
    {"file": "src/services/tui_o/writer/boot.rs", "item": "fn events", "cfg": "test"},
@@ -171,13 +134,6 @@
   {"name": "Snapshot", "class": "A", "why": "step-e errors: src/services/tui_o/writer/replay.rs:104 E0425", "items": [
    {"file": "src/services/tui_o/writer/replay.rs", "item": "fn snapshots", "cfg": "test"},
    {"file": "src/services/tui_o/writer/replay.rs", "item": "type Snapshot", "cfg": "test"}
-  ]},
-  {"name": "AFTER_APPEND", "class": "A", "why": "step-e errors: src/services/tui_prompt_dedupe/binding_events/codex/commit/resume_companions.rs:13 E0425; src/services/tui_prompt_dedupe/binding_events/codex/commit/resume_companions.rs:18 E0425", "items": [
-   {"file": "src/services/tui_prompt_dedupe/binding_events/codex/commit/resume_companions.rs", "item": "fn after_companion_for_tests", "cfg": "test"},
-   {"file": "src/services/tui_prompt_dedupe/binding_events/codex/commit/resume_companions.rs", "item": "fn corrupt_companion_candidate_for_tests", "cfg": "test"},
-   {"file": "src/services/tui_prompt_dedupe/binding_events/codex/commit/resume_companions.rs", "item": "fn plan_companion > stmt let ownership = {", "cfg": "test"},
-   {"file": "src/services/tui_prompt_dedupe/binding_events/codex/commit/resume_companions.rs", "item": "fn settle > stmt if let Some(action) = AFTER_APPEND.with(|slot| slot.borrow_mut().take()) {", "cfg": "test"},
-   {"file": "src/services/tui_prompt_dedupe/binding_events/codex/commit/resume_companions.rs", "item": "thread_local!{AFTER_APPEND}", "cfg": "test"}
   ]},
   {"name": "TEST_ROOT", "class": "A", "why": "step-e errors: src/services/tui_prompt_dedupe/binding_events.rs:1041 E0425; src/services/tui_prompt_dedupe/binding_events.rs:1046 E0425", "items": [
    {"file": "src/services/tui_prompt_dedupe/binding_events.rs", "item": "fn set_test_root", "cfg": "test"},
@@ -234,10 +190,6 @@
    {"file": "src/services/tui_o/repost/provenance.rs", "item": "struct ProvenanceLog > field fail_after", "cfg": "test"},
    {"file": "src/services/tui_o/repost/runner.rs", "item": "impl ChannelTurn", "cfg": "test"}
   ]},
-  {"name": "change_codex_provenance", "class": "A", "why": "step-e errors: src/services/tui_o/store/codex_provenance/mutation.rs:328 E0599", "items": [
-   {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "impl ChannelStore > fn change_codex_provenance", "cfg": "test"},
-   {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "impl ChannelStore > fn persist_codex_span", "cfg": "test"}
-  ]},
   {"name": "keep", "class": "A", "why": "step-e errors: src/services/tui_o/writer/host.rs:501 E0609", "items": [
    {"file": "src/services/tui_o/writer/host.rs", "item": "impl ManagedWriterHandle > fn keep_reservation", "cfg": "test"},
    {"file": "src/services/tui_o/writer/host.rs", "item": "struct ManagedWriterHandle > field keep", "cfg": "test"}
@@ -264,10 +216,6 @@
   {"name": "login_test_support", "class": "A", "why": "step-e errors: src/config/test_instance/environment.rs:920 E0433", "items": [
    {"file": "src/config/test_instance.rs", "item": "mod login_test_support", "cfg": "all(test, unix)"},
    {"file": "src/config/test_instance/environment.rs", "item": "fn login_fixture_for_tests", "cfg": "all(test, unix)"}
-  ]},
-  {"name": "valid", "class": "A", "why": "step-e errors: src/services/tui_o/store/codex_provenance/mutation.rs:363 E0425", "items": [
-   {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "impl ChannelStore > fn change_codex_provenance", "cfg": "test"},
-   {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "use super::valid", "cfg": "test"}
   ]},
   {"name": "stream_queue:test_delay instrumentation", "class": "A", "why": "step-e it2: test_delay.rs:56-109 E0609 Gate.changed, State.published/received; producers counted by channel/clone/send/Drop", "items": [
    {"file": "src/services/process/stream_child/stream_queue.rs", "item": "struct State > field published", "cfg": "all(test, unix)"},

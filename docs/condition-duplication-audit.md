@@ -1,4 +1,6 @@
 # 반복 조건식 검사 실측·운용
+<!-- doc-path-refs: removed src/services/discord/health/watcher_respawn.rs src/services/discord/recovery_engine/state_extractors.rs -->
+<!-- doc-path-refs: removed src/services/discord/relay_recovery/decision.rs -->
 
 조사 corpus는 main `33d1f4b5a9dce7023e2d0014e45a05ed6c530bba`의 운영 Rust 모듈 그래프다. 첫 구현은 `b64dcdd9bd3a4cfa33f66619fe56b09d3e919cef`이며 아래 수리 후 수치도 같은 Rust corpus에서 재측정했다. A lexer·literal·scope·alias·cfg/test 제외 계약을 재사용한다. Rust 변경·cargo·운영 관측은 없다.
 
@@ -25,7 +27,7 @@ TP는 같은 판정 복사 후보, FP는 의미가 다른 지역 값을 같은 �
 | 수리 후 | exact | 64 | 266 / 225 | 23 / 0 / 41 | 100.0% | 50.0% |
 | 수리 후 | normalized | 126 | 965 / 871 | 7 / 14 / 105 | 33.3% | 50.0% |
 
-기존 normalized FP 14군집은 서로 다른 정책의 로컬 bool/Option을 alpha 동치로 합친 사례다. 대표는 `9090fd016b10`(101곳, `src/cli/doctor/mailbox/observation.rs:45`), `406697d08cbe`(91곳, `src/cli/client.rs:646`), `c7e52521a68e`(80곳, `src/config/session_hosts/migration.rs:318`)다. exact의 let-chain 부분식 한 군집은 계속 불명이다.
+기존 normalized FP 14군집은 서로 다른 정책의 로컬 bool/Option을 alpha 동치로 합친 사례다. 대표는 `9090fd016b10`(101곳, `src/cli/doctor/mailbox/observation.rs:45`), `406697d08cbe`(91곳, `src/cli/client.rs`의 `cmd_status`), `c7e52521a68e`(80곳, `src/config/session_hosts/migration.rs:318`)다. exact의 let-chain 부분식 한 군집은 계속 불명이다.
 
 새로 추출된 군집:
 
@@ -33,11 +35,11 @@ TP는 같은 판정 복사 후보, FP는 의미가 다른 지역 값을 같은 �
 
 | 모드 / hash 앞12자 | 판정 | sites / functions | 전수 file:line |
 |---|---|---:|---|
-| exact / fae23cbcf7ab | TP | 6 / 4 | `src/services/discord/commands/config/provider_settings.rs:190`; `src/services/discord/commands/control/clear_teardown.rs:81`; `src/services/discord/commands/control/clear_teardown.rs:115`; `src/services/discord/queue_dispatch.rs:253`; `src/services/discord/router/message_handler/intake_turn.rs:1110`; `src/services/discord/router/message_handler/intake_turn.rs:1754` |
-| exact / fdb65fa0e88f | TP | 3 / 3 | `src/services/discord/health/turn_deliver/inject.rs:312`; `src/services/discord/health/turn_deliver/inject/herdr.rs:48`; `src/services/discord/turn_presence/activity/unbound.rs:525` |
-| normalized / ccaab0c23194 | 불명 | 11 / 9 | `src/services/discord/commands/config/provider_settings.rs:190`; `src/services/discord/commands/control/clear_teardown.rs:81`; `src/services/discord/commands/control/clear_teardown.rs:115`; `src/services/discord/commands/control/herdr_recovery.rs:28`; `src/services/discord/health/turn_deliver/inject.rs:312`; `src/services/discord/health/turn_deliver/inject/herdr.rs:48`; `src/services/discord/queue_dispatch.rs:253`; `src/services/discord/queue_io/input_owner/claude_handoff.rs:219`; `src/services/discord/router/message_handler/intake_turn.rs:1110`; `src/services/discord/router/message_handler/intake_turn.rs:1754`; `src/services/discord/turn_presence/activity/unbound.rs:525` |
+| exact / fae23cbcf7ab | TP | 6 / 4 | `src/services/discord/commands/config/provider_settings.rs:190`; `src/services/discord/commands/control/clear_teardown.rs:81`; `src/services/discord/commands/control/clear_teardown.rs:115`; `src/services/discord/queue_dispatch.rs:253`; `src/services/discord/router/message_handler/intake_turn.rs:1110`; `src/services/discord/router/message_handler/intake_turn.rs` |
+| exact / fdb65fa0e88f | TP | 3 / 3 | `src/services/discord/health/turn_deliver/inject.rs:312`; `src/services/discord/health/turn_deliver/inject/herdr.rs:48`; `src/services/discord/turn_presence/activity/unbound.rs` |
+| normalized / ccaab0c23194 | 불명 | 11 / 9 | `src/services/discord/commands/config/provider_settings.rs:190`; `src/services/discord/commands/control/clear_teardown.rs:81`; `src/services/discord/commands/control/clear_teardown.rs:115`; `src/services/discord/commands/control/herdr_recovery.rs:28`; `src/services/discord/health/turn_deliver/inject.rs:312`; `src/services/discord/health/turn_deliver/inject/herdr.rs:48`; `src/services/discord/queue_dispatch.rs:253`; `src/services/discord/queue_io/input_owner/claude_handoff.rs`; `src/services/discord/router/message_handler/intake_turn.rs:1110`; `src/services/discord/router/message_handler/intake_turn.rs`; `src/services/discord/turn_presence/activity/unbound.rs` |
 
-normalized 새 부정 predicate 군집은 unverified receiver 3지점을 포함하여 불명으로 남겼다. `src/services/discord/queue_io/input_owner/claude_handoff.rs:219`의 Channel alias, `src/services/discord/router/message_handler/intake_turn.rs:1110,1754`의 지역 binding은 scanner가 ChannelId로 입증하지 못하며 `normalization_notes`를 보존한다. 두 모드 전체 ambiguous 군집은 exact 0, normalized 1이다. recall은 고정 지점이 한 군집에 나타나는지 세는 검출 지표로, 의미 동치의 증명이 아니다.
+normalized 새 부정 predicate 군집은 unverified receiver 3지점을 포함하여 불명으로 남겼다. `src/services/discord/queue_io/input_owner/claude_handoff.rs`의 Channel alias, `src/services/discord/router/message_handler/intake_turn.rs:1110,1754`의 지역 binding은 scanner가 ChannelId로 입증하지 못하며 `normalization_notes`를 보존한다. 두 모드 전체 ambiguous 군집은 exact 0, normalized 1이다. recall은 고정 지점이 한 군집에 나타나는지 세는 검출 지표로, 의미 동치의 증명이 아니다.
 
 **채택: exact warning을 기본으로 사용하고 normalized는 조사 옵션으로 유지한다. hard gate는 채택하지 않는다.** exact는 검토 표본 FP 0이고 이번 predicate 추출로 고정 seed recall도 1/4→2/4다. `hard_gate=False`, severity warn과 실제 harness `--check` 반환 0을 시험한다. 분석 오류는 `condition scan failed` 경고로 남겨 결과 0건으로 숨기지 않는다.
 
@@ -47,10 +49,10 @@ coverage는 시점별 모든 검출 군집의 seed 지점 합집합이며, recal
 
 | positive seed | exact coverage 전→후 | normalized coverage 전→후 | 고정 지점 전수표 |
 |---|---:|---:|---|
-| H-presence | 7/9 → 7/9 | 9/9 → 9/9 | `src/config/session_hosts.rs:355`; `src/services/discord/commands/control.rs:466`; `src/services/discord/commands/control/clear_teardown/clear_end_record.rs:45`; `src/services/discord/commands/tui_passthrough.rs:145`; `src/services/discord/router/message_handler/tui_followup/nameless_gate.rs:79`; `src/services/discord/session_runtime.rs:433`; `src/services/discord/tui_prompt_relay.rs:757`; `src/services/herdr_launch.rs:65`; `src/services/tui_o/writer/actor.rs:461` |
-| H-negative | 0/4 → 4/4 (한 군집 최대 3) | 0/4 → 4/4 | `src/services/discord/router/message_handler/intake_turn.rs:1110`; `src/services/discord/router/message_handler/intake_turn.rs:1754`; `src/services/discord/queue_dispatch.rs:253`; `src/services/discord/health/turn_deliver/inject.rs:312` |
-| N-namespace | 0/7 → 0/7 | 0/7 → 0/7 | `src/services/discord/relay_recovery/decision.rs:252`; `src/services/discord/health/watcher_respawn.rs:167`; `src/services/discord/health/o_transition/codex_census.rs:47`; `src/services/discord/recovery_engine/state_extractors.rs:139`; `src/services/discord/tmux_reaper/host_guard.rs:155`; `src/services/discord/turn_presence/activity/unbound.rs:463`; `src/services/discord/turn_presence/activity/unbound/hold_leaf.rs:70` |
-| R-display | 0/4 → 0/4 | 0/4 → 0/4 | `src/services/discord/router/message_handler/pre_admission_control.rs:223`; `src/services/discord/router/message_handler/pre_admission_control.rs:235`; `src/services/discord/router/message_handler/intake_turn.rs:541`; `src/services/discord/router/message_handler/intake_turn/race_loss.rs:426` |
+| H-presence | 7/9 → 7/9 | 9/9 → 9/9 | `src/config/session_hosts.rs:355`; `src/services/discord/commands/control.rs:466`; `src/services/discord/commands/control/clear_teardown/clear_end_record.rs:45`; `src/services/discord/commands/tui_passthrough.rs:145`; `src/services/discord/router/message_handler/tui_followup/nameless_gate.rs`; `src/services/discord/session_runtime.rs:433`; [TUI prompt의 당시 Herdr 예외](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/tui_prompt_relay.rs#L757); `src/services/herdr_launch.rs:65`; `src/services/tui_o/writer/actor.rs:461` |
+| H-negative | 0/4 → 4/4 (한 군집 최대 3) | 0/4 → 4/4 | `src/services/discord/router/message_handler/intake_turn.rs:1110`; `src/services/discord/router/message_handler/intake_turn.rs`; `src/services/discord/queue_dispatch.rs:253`; `src/services/discord/health/turn_deliver/inject.rs:312` |
+| N-namespace | 0/7 → 0/7 | 0/7 → 0/7 | `src/services/discord/relay_recovery/decision.rs:252`; `src/services/discord/health/watcher_respawn.rs:167`; codex_census.rs(removed #10394); `src/services/discord/recovery_engine/state_extractors.rs:139`; `src/services/discord/tmux_reaper/host_guard.rs` (removed; former lines 155); `src/services/discord/turn_presence/activity/unbound.rs:463`; `src/services/discord/turn_presence/activity/unbound/hold_leaf.rs:70` |
+| R-display | 0/4 → 0/4 | 0/4 → 0/4 | [감사 당시 `GoalLifecycle` 가드 (223행)](https://github.com/itismyfield/AgentDesk/blob/ebc23367255eac35f89216e20a776f2012369a63/src/services/discord/router/message_handler/pre_admission_control.rs#L223); `src/services/discord/router/message_handler/pre_admission_control.rs`의 `resolve` 내 `should_add_turn_pending_reaction` 가드; `src/services/discord/router/message_handler/intake_turn.rs:541`; `src/services/discord/router/message_handler/intake_turn/race_loss.rs` |
 
 H-presence와 H-negative를 검출한다. N-namespace는 단일 문자열·format·macro 의미 해석이 등록 predicate가 아니어서 FN, R-display는 같은 정책 부분 앞뒤 guard가 달라 FN이다. 정책 호출 자체가 빠진 BusyActiveTurn 경로도 잡지 못하며 공통 정책과 E2E가 담당한다. 첫 묶음 추출 순서는 host → 이름 해석(#8119 뒤) → 반응 표시(#8113 뒤)다. 기존 직접 reaction owner는 재구현하지 않는다.
 
@@ -63,3 +65,5 @@ macro expansion, 복잡한 destructuring·let-chain, 임의의 공통 부분식,
 등록 절차 한 줄: 세 번째 복사를 보면 소유 공통 함수로 모으고 새 raw accessor는 A RULES(B 자동 재사용) 또는 B ACCESSORS에 등록한 뒤 2→3·음성 fixture와 census를 검토한다. B 승인 baseline은 없고 결과는 위 CLI로만 재생성한다. A baseline·allowlist·임계값은 변경하지 않는다.
 
 브리프·리뷰 한 줄: `같은 판정이 세 번째 복사되면 소유 공통 함수로 모은다. 새 저수준 접근자 확산은 rule·owner·generated baseline·전수표를 함께 검토하고 반복 조건식은 exact/정규화 precision과 고정 seed recall을 함께 낸다. 공통 함수 호출 반복은 복사가 아니다.`
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs src/services/discord/health/turn_deliver/inject/herdr.rs -->

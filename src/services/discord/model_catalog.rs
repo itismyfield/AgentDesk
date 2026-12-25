@@ -33,125 +33,18 @@ pub(in crate::services::discord) const SOURCE_PROVIDER_DEFAULT: &str = "provider
 pub(crate) struct ModelCatalogEntry {
     pub value: Cow<'static, str>,
     pub label: Cow<'static, str>,
-    pub primary_summary: Cow<'static, str>,
-    pub secondary_summary: Cow<'static, str>,
+    pub description: Cow<'static, str>,
 }
 
 impl ModelCatalogEntry {
-    const fn borrowed(
-        value: &'static str,
-        label: &'static str,
-        primary_summary: &'static str,
-        secondary_summary: &'static str,
-    ) -> Self {
-        Self {
-            value: Cow::Borrowed(value),
-            label: Cow::Borrowed(label),
-            primary_summary: Cow::Borrowed(primary_summary),
-            secondary_summary: Cow::Borrowed(secondary_summary),
-        }
-    }
-
-    pub(super) fn owned(
-        value: String,
-        label: String,
-        primary_summary: String,
-        secondary_summary: String,
-    ) -> Self {
+    pub(super) fn owned(value: String, label: String, description: String) -> Self {
         Self {
             value: Cow::Owned(value),
             label: Cow::Owned(label),
-            primary_summary: Cow::Owned(primary_summary),
-            secondary_summary: Cow::Owned(secondary_summary),
+            description: Cow::Owned(description),
         }
     }
-
-    pub(crate) fn picker_description(&self) -> String {
-        format!("{} | {}", self.primary_summary, self.secondary_summary)
-    }
 }
-
-#[derive(Clone, Copy)]
-struct CatalogSummary {
-    primary: &'static str,
-    secondary: &'static str,
-}
-
-#[derive(Clone, Copy)]
-struct StaticModelCatalogEntry {
-    value: &'static str,
-    label: &'static str,
-    primary_summary: &'static str,
-    secondary_summary: &'static str,
-}
-
-impl From<&StaticModelCatalogEntry> for ModelCatalogEntry {
-    fn from(entry: &StaticModelCatalogEntry) -> Self {
-        Self::borrowed(
-            entry.value,
-            entry.label,
-            entry.primary_summary,
-            entry.secondary_summary,
-        )
-    }
-}
-
-const CODEX_MODEL_CATALOG: &[StaticModelCatalogEntry] = &[
-    StaticModelCatalogEntry {
-        value: "gpt-5.5",
-        label: "GPT-5.5",
-        primary_summary: "Frontier complex work",
-        secondary_summary: "Local CLI catalog",
-    },
-    StaticModelCatalogEntry {
-        value: "gpt-5.4",
-        label: "gpt-5.4",
-        primary_summary: "Frontier coding baseline",
-        secondary_summary: "API $2.5/$15",
-    },
-    StaticModelCatalogEntry {
-        value: "gpt-5.4-mini",
-        label: "GPT-5.4-Mini",
-        primary_summary: "Fast strong mini",
-        secondary_summary: "API $0.75/$4.5",
-    },
-    StaticModelCatalogEntry {
-        value: "gpt-5.3-codex",
-        label: "gpt-5.3-codex",
-        primary_summary: "Fast Codex line",
-        secondary_summary: "API $1.75/$14",
-    },
-    StaticModelCatalogEntry {
-        value: "gpt-5.3-codex-spark",
-        label: "GPT-5.3-Codex-Spark",
-        primary_summary: "Text-only preview",
-        secondary_summary: "No API",
-    },
-    StaticModelCatalogEntry {
-        value: "gpt-5.2-codex",
-        label: "gpt-5.2-codex",
-        primary_summary: "Long-horizon coding",
-        secondary_summary: "API $1.75/$14",
-    },
-    StaticModelCatalogEntry {
-        value: "gpt-5.2",
-        label: "gpt-5.2",
-        primary_summary: "Long-running pro work",
-        secondary_summary: "Local CLI catalog",
-    },
-    StaticModelCatalogEntry {
-        value: "gpt-5.1-codex-max",
-        label: "gpt-5.1-codex-max",
-        primary_summary: "Legacy max agent model",
-        secondary_summary: "API $1.25/$10",
-    },
-    StaticModelCatalogEntry {
-        value: "gpt-5.1-codex-mini",
-        label: "gpt-5.1-codex-mini",
-        primary_summary: "Cheap fast codex mini",
-        secondary_summary: "Local CLI catalog",
-    },
-];
 
 static CODEX_MODEL_CATALOG_DYNAMIC: OnceLock<Mutex<FileBackedCatalogCache>> = OnceLock::new();
 
@@ -180,60 +73,13 @@ struct CodexModelsCacheEntry {
     #[serde(default)]
     display_name: String,
     #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
     visibility: Option<String>,
 }
 
 fn codex_model_cache_path() -> Option<PathBuf> {
     model_catalog_home_dir().map(|home| home.join(".codex").join("models_cache.json"))
-}
-
-fn codex_catalog_summary(model: &str) -> CatalogSummary {
-    match model {
-        "gpt-5.4" => CatalogSummary {
-            primary: "Frontier coding baseline",
-            secondary: "API $2.5/$15",
-        },
-        "gpt-5.5" => CatalogSummary {
-            primary: "Frontier complex work",
-            secondary: "Local CLI catalog",
-        },
-        "gpt-5.4-mini" => CatalogSummary {
-            primary: "Fast strong mini",
-            secondary: "API $0.75/$4.5",
-        },
-        "gpt-5.3-codex-spark" => CatalogSummary {
-            primary: "Text-only preview",
-            secondary: "No API",
-        },
-        "gpt-5" => CatalogSummary {
-            primary: "Prior frontier baseline",
-            secondary: "API $1.25/$10",
-        },
-        "gpt-5.3-codex" => CatalogSummary {
-            primary: "Fast Codex line",
-            secondary: "API $1.75/$14",
-        },
-        "gpt-5.2-codex" => CatalogSummary {
-            primary: "Long-horizon coding",
-            secondary: "API $1.75/$14",
-        },
-        "gpt-5.2" => CatalogSummary {
-            primary: "Long-running pro work",
-            secondary: "Local CLI catalog",
-        },
-        "gpt-5.1-codex-max" => CatalogSummary {
-            primary: "Legacy max agent model",
-            secondary: "API $1.25/$10",
-        },
-        "gpt-5.1-codex-mini" => CatalogSummary {
-            primary: "Cheap fast codex mini",
-            secondary: "Local CLI catalog",
-        },
-        _ => CatalogSummary {
-            primary: "Installed Codex model",
-            secondary: "Local CLI catalog",
-        },
-    }
 }
 
 fn codex_visibility_allows_picker(visibility: Option<&str>) -> bool {
@@ -258,20 +104,12 @@ fn file_backed_catalog_cache_key(path: PathBuf) -> Option<FileBackedCatalogCache
     })
 }
 
-fn build_file_backed_catalog(
-    cache: &'static OnceLock<Mutex<FileBackedCatalogCache>>,
-    path: Option<PathBuf>,
-    fallback: &[StaticModelCatalogEntry],
-    parse: fn(&str) -> Option<Vec<ModelCatalogEntry>>,
-) -> Vec<ModelCatalogEntry> {
-    let Some(path) = path else {
-        return fallback.iter().map(ModelCatalogEntry::from).collect();
-    };
-    let Some(cache_key) = file_backed_catalog_cache_key(path) else {
-        return fallback.iter().map(ModelCatalogEntry::from).collect();
+fn build_codex_model_catalog() -> Vec<ModelCatalogEntry> {
+    let Some(cache_key) = codex_model_cache_path().and_then(file_backed_catalog_cache_key) else {
+        return Vec::new();
     };
 
-    let cache_cell = cache.get_or_init(|| Mutex::new(FileBackedCatalogCache::default()));
+    let cache_cell = CODEX_MODEL_CATALOG_DYNAMIC.get_or_init(Mutex::default);
     if let Ok(cached) = cache_cell.lock() {
         if cached.key.as_ref() == Some(&cache_key) {
             return cached.entries.clone();
@@ -280,8 +118,8 @@ fn build_file_backed_catalog(
 
     let entries = fs::read_to_string(&cache_key.path)
         .ok()
-        .and_then(|raw| parse(&raw))
-        .unwrap_or_else(|| fallback.iter().map(ModelCatalogEntry::from).collect());
+        .and_then(|raw| build_codex_model_catalog_from_cache(&raw))
+        .unwrap_or_default();
 
     if let Ok(mut cached) = cache_cell.lock() {
         cached.key = Some(cache_key);
@@ -289,15 +127,6 @@ fn build_file_backed_catalog(
     }
 
     entries
-}
-
-fn build_codex_model_catalog() -> Vec<ModelCatalogEntry> {
-    build_file_backed_catalog(
-        &CODEX_MODEL_CATALOG_DYNAMIC,
-        codex_model_cache_path(),
-        CODEX_MODEL_CATALOG,
-        build_codex_model_catalog_from_cache,
-    )
 }
 
 fn build_codex_model_catalog_from_cache(raw: &str) -> Option<Vec<ModelCatalogEntry>> {
@@ -315,21 +144,19 @@ fn build_codex_model_catalog_from_cache(raw: &str) -> Option<Vec<ModelCatalogEnt
         if !seen.insert(model.slug.to_ascii_lowercase()) {
             continue;
         }
-        let summary = codex_catalog_summary(&model.slug);
         let label = if model.display_name.trim().is_empty() {
             model.slug.clone()
         } else {
             model.display_name
         };
-        entries.push(ModelCatalogEntry::owned(
-            model.slug,
-            label,
-            summary.primary.to_string(),
-            summary.secondary.to_string(),
-        ));
+        let description = model
+            .description
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| model.slug.clone());
+        entries.push(ModelCatalogEntry::owned(model.slug, label, description));
     }
 
-    (!entries.is_empty()).then_some(entries)
+    Some(entries)
 }
 
 const CODEX_MODEL_ALIASES: &[(&str, &str)] = &[
@@ -348,10 +175,7 @@ pub(in crate::services::discord) fn provider_supports_model_override(
     provider.is_supported()
 }
 
-pub(in crate::services::discord) fn model_hint(
-    provider: &ProviderKind,
-    _working_dir: Option<&str>,
-) -> String {
+pub(in crate::services::discord) fn model_hint(provider: &ProviderKind) -> String {
     match provider {
         ProviderKind::Claude => "default + curated Claude models + custom model id".to_string(),
         ProviderKind::Codex => {
@@ -371,7 +195,18 @@ pub(crate) fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
     }
 }
 
-pub(in crate::services::discord) use claude::record_claude_model_observation;
+pub(in crate::services::discord) fn record_current_claude_model_answer(
+    models: &dashmap::DashMap<poise::serenity_prelude::ChannelId, String>,
+    channel: poise::serenity_prelude::ChannelId,
+    selector: &str,
+    answer: &serde_json::Value,
+) {
+    if let Some(current) = models.get(&channel)
+        && current.as_str() == selector
+    {
+        claude::record_claude_model_observation(selector, answer);
+    }
+}
 #[cfg(test)]
 pub(in crate::services::discord) use claude::with_test_claude_catalog_sources;
 
@@ -414,7 +249,6 @@ pub(crate) fn is_valid_discord_select_option_value(raw: &str) -> bool {
 pub(in crate::services::discord) fn validate_model_input(
     provider: &ProviderKind,
     raw: &str,
-    working_dir: Option<&str>,
 ) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -438,7 +272,7 @@ pub(in crate::services::discord) fn validate_model_input(
         "Unrecognized model `{}` for {}.\n{}\nUse `/model` to open the interactive picker.",
         trimmed,
         provider.display_name(),
-        model_hint(provider, working_dir)
+        model_hint(provider)
     ))
 }
 
@@ -450,7 +284,7 @@ mod tests {
     fn invariant_claude_model_alias_validation_preserves_runtime_selector() {
         for selector in ["fable", "opus", "sonnet", "haiku"] {
             assert_eq!(
-                validate_model_input(&ProviderKind::Claude, selector, None).unwrap(),
+                validate_model_input(&ProviderKind::Claude, selector).unwrap(),
                 selector
             );
         }
@@ -458,10 +292,10 @@ mod tests {
 
     #[test]
     fn invariant_claude_model_selector_validation_is_ascii_and_bounded() {
-        assert!(validate_model_input(&ProviderKind::Claude, &"a".repeat(64), None).is_ok());
-        assert!(validate_model_input(&ProviderKind::Claude, &"a".repeat(65), None).is_err());
-        assert!(validate_model_input(&ProviderKind::Claude, "claude/unsafe", None).is_err());
-        assert!(validate_model_input(&ProviderKind::Claude, "클로드", None).is_err());
+        assert!(validate_model_input(&ProviderKind::Claude, &"a".repeat(64)).is_ok());
+        assert!(validate_model_input(&ProviderKind::Claude, &"a".repeat(65)).is_err());
+        assert!(validate_model_input(&ProviderKind::Claude, "claude/unsafe").is_err());
+        assert!(validate_model_input(&ProviderKind::Claude, "클로드").is_err());
     }
 
     #[test]
@@ -471,11 +305,9 @@ mod tests {
 
         assert_eq!(valid.chars().count(), DISCORD_SELECT_OPTION_VALUE_LIMIT);
         let limit = "cannot exceed";
-        let invalid_error =
-            validate_model_input(&ProviderKind::Antigravity, &invalid, None).unwrap_err();
+        let invalid_error = validate_model_input(&ProviderKind::Antigravity, &invalid).unwrap_err();
         assert!(invalid_error.contains(limit), "{invalid_error}");
-        let valid_error =
-            validate_model_input(&ProviderKind::Antigravity, &valid, None).unwrap_err();
+        let valid_error = validate_model_input(&ProviderKind::Antigravity, &valid).unwrap_err();
         assert!(!valid_error.contains(limit), "{valid_error}");
     }
 }

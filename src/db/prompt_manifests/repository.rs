@@ -1,9 +1,10 @@
 use anyhow::{Result, anyhow};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 
 use super::model::{PromptContentVisibility, PromptManifest, PromptManifestLayer};
-use super::redaction::{apply_byte_cap, normalized_opt, usize_to_i64};
+use super::redaction::{apply_byte_cap, usize_to_i64};
 use super::retention::current_retention_config;
+use crate::db::normalized_opt;
 
 pub async fn save_prompt_manifest(
     pg_pool: Option<&PgPool>,
@@ -59,16 +60,14 @@ async fn save_prompt_manifest_pg(pool: &PgPool, manifest: &PromptManifest) -> Re
         "INSERT INTO prompt_manifests (
             turn_id,
             channel_id,
-            dispatch_id,
             profile,
             total_input_bytes,
             total_input_tokens_est,
             layer_count
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ) VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (turn_id) DO UPDATE SET
             created_at = NOW(),
             channel_id = EXCLUDED.channel_id,
-            dispatch_id = EXCLUDED.dispatch_id,
             profile = EXCLUDED.profile,
             total_input_bytes = EXCLUDED.total_input_bytes,
             total_input_tokens_est = EXCLUDED.total_input_tokens_est,
@@ -77,7 +76,6 @@ async fn save_prompt_manifest_pg(pool: &PgPool, manifest: &PromptManifest) -> Re
     )
     .bind(turn_id)
     .bind(channel_id)
-    .bind(normalized_opt(manifest.dispatch_id.as_deref()))
     .bind(normalized_opt(manifest.profile.as_deref()))
     .bind(total_input_bytes)
     .bind(total_input_tokens_est)
@@ -108,15 +106,10 @@ async fn save_prompt_manifest_pg(pool: &PgPool, manifest: &PromptManifest) -> Re
         let mut full_content_for_write = layer.full_content.clone();
         let mut redacted_preview_for_write = layer.redacted_preview.clone();
         let mut is_truncated_for_write = layer.is_truncated;
-        let mut original_bytes_for_write = layer.original_bytes;
         if let Some(cap) = cap {
             match layer.content_visibility {
                 PromptContentVisibility::AdkProvided => {
                     if let Some(body) = full_content_for_write.take() {
-                        let original_len = body.len();
-                        if original_bytes_for_write.is_none() {
-                            original_bytes_for_write = Some(usize_to_i64(original_len));
-                        }
                         let (capped, truncated) = apply_byte_cap(body, Some(cap));
                         if truncated {
                             is_truncated_for_write = true;
@@ -126,9 +119,6 @@ async fn save_prompt_manifest_pg(pool: &PgPool, manifest: &PromptManifest) -> Re
                 }
                 PromptContentVisibility::UserDerived => {
                     if let Some(preview) = redacted_preview_for_write.take() {
-                        if original_bytes_for_write.is_none() {
-                            original_bytes_for_write = Some(usize_to_i64(preview.len()));
-                        }
                         let (capped, truncated) = apply_byte_cap(preview, Some(cap));
                         if truncated {
                             is_truncated_for_write = true;
@@ -168,7 +158,7 @@ async fn save_prompt_manifest_pg(pool: &PgPool, manifest: &PromptManifest) -> Re
         .bind(full_content_for_write.as_deref())
         .bind(redacted_preview_for_write.as_deref())
         .bind(is_truncated_for_write)
-        .bind(original_bytes_for_write)
+        .bind(layer.original_bytes)
         .execute(&mut *tx)
         .await?;
     }
@@ -183,13 +173,12 @@ async fn fetch_prompt_manifest_pg(pool: &PgPool, turn_id: &str) -> Result<Option
         return Ok(None);
     }
 
-    let manifest = sqlx::query(
+    let manifest = sqlx::query_as::<_, PromptManifest>(
         "SELECT
             id,
             created_at,
             turn_id,
             channel_id,
-            dispatch_id,
             profile,
             total_input_bytes,
             total_input_tokens_est,
@@ -203,31 +192,20 @@ async fn fetch_prompt_manifest_pg(pool: &PgPool, turn_id: &str) -> Result<Option
     .fetch_optional(pool)
     .await?;
 
-    let Some(row) = manifest else {
+    let Some(mut manifest) = manifest else {
         return Ok(None);
     };
-    let manifest_id: i64 = row.try_get("id")?;
-    let layers = fetch_prompt_manifest_layers_pg(pool, manifest_id).await?;
-
-    Ok(Some(PromptManifest {
-        id: Some(manifest_id),
-        created_at: row.try_get("created_at")?,
-        turn_id: row.try_get("turn_id")?,
-        channel_id: row.try_get("channel_id")?,
-        dispatch_id: row.try_get("dispatch_id")?,
-        profile: row.try_get("profile")?,
-        total_input_bytes: row.try_get("total_input_bytes")?,
-        total_input_tokens_est: row.try_get("total_input_tokens_est")?,
-        layer_count: row.try_get("layer_count")?,
-        layers,
-    }))
+    if let Some(manifest_id) = manifest.id {
+        manifest.layers = fetch_prompt_manifest_layers_pg(pool, manifest_id).await?;
+    }
+    Ok(Some(manifest))
 }
 
 async fn fetch_prompt_manifest_layers_pg(
     pool: &PgPool,
     manifest_id: i64,
 ) -> Result<Vec<PromptManifestLayer>> {
-    let rows = sqlx::query(
+    Ok(sqlx::query_as(
         "SELECT
             id,
             manifest_id,
@@ -249,27 +227,5 @@ async fn fetch_prompt_manifest_layers_pg(
     )
     .bind(manifest_id)
     .fetch_all(pool)
-    .await?;
-
-    rows.into_iter()
-        .map(|row| {
-            let visibility_raw: String = row.try_get("content_visibility")?;
-            Ok(PromptManifestLayer {
-                id: Some(row.try_get("id")?),
-                manifest_id: Some(row.try_get("manifest_id")?),
-                layer_name: row.try_get("layer_name")?,
-                enabled: row.try_get("enabled")?,
-                source: row.try_get("source")?,
-                reason: row.try_get("reason")?,
-                chars: row.try_get("chars")?,
-                tokens_est: row.try_get("tokens_est")?,
-                content_sha256: row.try_get("content_sha256")?,
-                content_visibility: PromptContentVisibility::try_from(visibility_raw.as_str())?,
-                full_content: row.try_get("full_content")?,
-                redacted_preview: row.try_get("redacted_preview")?,
-                is_truncated: row.try_get("is_truncated").unwrap_or(false),
-                original_bytes: row.try_get("original_bytes").ok().flatten(),
-            })
-        })
-        .collect()
+    .await?)
 }

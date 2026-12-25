@@ -1,5 +1,7 @@
 use sha2::{Digest, Sha256};
 
+use crate::db::normalized_opt;
+
 const USER_DERIVED_PREVIEW_CHARS: usize = 240;
 
 /// Marker appended to truncated `full_content` so transcript readers can detect
@@ -59,13 +61,6 @@ pub(super) fn truncate_chars(value: &str, max_chars: usize) -> String {
         output.push_str("...");
     }
     output
-}
-
-pub(super) fn normalized_opt(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
 }
 
 pub(super) fn normalized_opt_owned(value: Option<String>) -> Option<String> {

@@ -3,8 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Edge, Node, NodeChange, NodeProps } from "@xyflow/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { campaignNodeSchema, setCampaignAutoQueue, updateCampaignNode } from "../../api/campaigns";
-import { createServerCampaign, editServerCampaignDefinition, sendServerCampaignCommand } from "../../api/serverCampaigns";
+import { campaignNodeSchema, updateCampaignNode } from "../../api/campaigns";
 import { GRAPH_DIM_OPACITY, computeConnectedSubgraph, getGraphStatusTone } from "../common/graph/GraphChrome";
 import { campaignRawEdges, type RawEdgeKey } from "./campaignGraphRouting";
 import CampaignGroupOverview, { buildCampaignGroupOverview } from "./CampaignGroupOverview";
@@ -14,11 +13,7 @@ import type { LineData } from "./RelationsCanvasChrome";
 import { RelationsGroupNode, ViewTaskNode, type GroupNodeData, type ViewTaskData } from "./RelationsTaskNode";
 
 vi.mock("../../api/campaigns", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../api/campaigns")>()), updateCampaignNode: vi.fn(), setCampaignAutoQueue: vi.fn(),
-}));
-vi.mock("../../api/serverCampaigns", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../api/serverCampaigns")>()),
-  createServerCampaign: vi.fn(), editServerCampaignDefinition: vi.fn(), sendServerCampaignCommand: vi.fn(),
+  ...(await importOriginal<typeof import("../../api/campaigns")>()), updateCampaignNode: vi.fn(),
 }));
 
 const view = vi.hoisted(() => ({ zoom: 1 }));
@@ -96,7 +91,7 @@ it("draws counts on the lines between groups and chooses a group through its sel
   const { choose } = await render(nodes, null);
   expect([...container.querySelectorAll("output")].map((line) => [line.textContent, line.dataset.error])).toEqual([["2", "false"]]);
   expect(container.querySelector('button[aria-label^="Ungrouped,"]')?.getAttribute("aria-label")).toBe("Ungrouped, 1 tasks, 0% completed, 0 running, 1 blocked");
-  expect(container.querySelector('[aria-label="Campaign summary"]')?.textContent).toContain("2 groups · 3 tasks");
+  expect(container.querySelector('[aria-label="Project summary"]')?.textContent).toContain("2 groups · 3 tasks");
   await press("Ungrouped,");
   await press("A,");
   expect(choose.mock.calls).toEqual([[""], ["A"]]);
@@ -165,9 +160,7 @@ it("splits an aggregate line by its ties without touching the task graph, the ne
   expect(nodes).toEqual(snapshot);
   expect(campaignRawEdges(nodes)).toEqual([["a1", "b1"], ["a2", "b1"]]);
   expect(fetchSpy).not.toHaveBeenCalled();
-  for (const write of [updateCampaignNode, setCampaignAutoQueue, createServerCampaign, editServerCampaignDefinition, sendServerCampaignCommand]) {
-    expect(vi.mocked(write)).not.toHaveBeenCalled();
-  }
+  expect(vi.mocked(updateCampaignNode)).not.toHaveBeenCalled();
   vi.unstubAllGlobals();
 });
 
@@ -214,5 +207,5 @@ it("renders ViewTaskNode with the unified 3-row editor card and reflects live/ru
   const runningBlocked = { ...node("r1", "A", [], "pending"), blocker: "Waiting on CI" };
   const live = { r1: { card_id: "c1", card_status: "in_progress", dispatch_type: "implementation", dispatch_status: "dispatched", session_status: "turn_active", session_seen_at: null, running: true, queue_status: null } };
   await act(async () => root.render(<CampaignGroupOverview campaignId="c1" nodes={[runningBlocked]} live={live} chosen={null} onChoose={vi.fn()} onOpenGroup={vi.fn()} onOpenTask={vi.fn()} tr={en} />));
-  expect(container.querySelector('[aria-label="Campaign summary"]')?.textContent).toContain("A1 blocked");
+  expect(container.querySelector('[aria-label="Project summary"]')?.textContent).toContain("A1 blocked");
 });

@@ -9,7 +9,7 @@ use url::Url;
 
 use crate::config::{ClusterConfig, ClusterNodeConfig};
 
-const FORWARD_TIMEOUT_SECS: u64 = 10;
+pub(crate) const FORWARD_TIMEOUT_SECS: u64 = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrustedTargetError {
@@ -70,6 +70,7 @@ impl TrustedTargetError {
 pub struct TrustedForwardTarget {
     owner_instance_id: String,
     origin: Url,
+    pinned: Vec<SocketAddr>,
     client: reqwest::Client,
 }
 
@@ -95,6 +96,12 @@ impl Eq for TrustedForwardTarget {}
 impl TrustedForwardTarget {
     pub(crate) fn owner_instance_id(&self) -> &str {
         &self.owner_instance_id
+    }
+
+    pub(super) fn is_pinned_to(&self, peer: IpAddr) -> bool {
+        self.pinned
+            .iter()
+            .any(|address| address.ip().to_canonical() == peer.to_canonical())
     }
 
     pub(crate) fn request(
@@ -140,6 +147,7 @@ impl TrustedForwardTarget {
         Ok(Self {
             owner_instance_id: owner_instance_id.to_string(),
             origin,
+            pinned: Vec::new(),
             client,
         })
     }
@@ -235,6 +243,7 @@ async fn build_trusted_target_with_resolver(
     Ok(TrustedForwardTarget {
         owner_instance_id: owner_instance_id.to_string(),
         origin: configured,
+        pinned,
         client,
     })
 }
@@ -424,8 +433,6 @@ fn ipv6_is_allowed(address: Ipv6Addr, allow_private: bool) -> bool {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod loopback_seam {
-    //! One exact loopback socket the registering thread treats as an operator-allowed private
-    //! address, so a test can forward to an owner server on 127.0.0.1; consent checks still apply.
 
     use std::cell::Cell;
     use std::net::SocketAddr;
@@ -434,10 +441,8 @@ pub mod loopback_seam {
         static ADMITTED: Cell<Option<SocketAddr>> = const { Cell::new(None) };
     }
 
-    /// The registration; dropping it restores the address policy on its thread.
     pub struct LoopbackGuard(());
 
-    /// Admits loopback `address` on this thread only; registering a second one panics.
     pub fn allow_loopback_for_test(address: SocketAddr) -> LoopbackGuard {
         assert!(
             address.ip().is_loopback(),
@@ -462,12 +467,10 @@ pub mod loopback_seam {
         ADMITTED.with(Cell::get) == Some(address)
     }
 
-    /// The registered socket passes only where private addresses are allowed.
     pub(super) fn admits(address: SocketAddr, allow_private: bool) -> bool {
         allow_private && registered(address)
     }
 
-    /// `pinned` without the registered socket, which counts as a configured private address.
     pub(super) fn unregistered(pinned: &[SocketAddr]) -> Vec<SocketAddr> {
         let unregistered = |address: &&SocketAddr| !registered(**address);
         pinned.iter().filter(unregistered).copied().collect()
@@ -511,7 +514,6 @@ mod tests {
         nodes.insert(
             "worker-a".to_string(),
             ClusterNodeConfig {
-                max_concurrent_dispatches: None,
                 trusted_forward_origin: origin.map(str::to_string),
                 allow_private_forwarding: allow_private,
                 allow_insecure_http_forwarding: allow_insecure_http,
@@ -757,10 +759,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             target
-                .endpoint_for_test("/api/sessions/42/tmux-output")
+                .endpoint_for_test("/api/sessions/42/output")
                 .unwrap()
                 .as_str(),
-            "https://worker.example/api/sessions/42/tmux-output"
+            "https://worker.example/api/sessions/42/output"
         );
         assert_eq!(
             target
@@ -792,7 +794,7 @@ mod tests {
             &[("worker.example".to_string(), 8791)]
         );
         let request = target
-            .request(Method::GET, "/api/sessions/42/tmux-output")
+            .request(Method::GET, "/api/sessions/42/output")
             .unwrap()
             .build()
             .unwrap();

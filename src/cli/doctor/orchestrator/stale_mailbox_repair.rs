@@ -63,7 +63,7 @@ pub(super) fn apply_stale_mailbox_fixes_with_post(
 fn repair_decision(
     body: &Value,
     finding: &mailbox::MailboxFinding,
-) -> health::measurement::Measurement<Option<mailbox::RepairRequest>> {
+) -> health::Measurement<Option<mailbox::RepairRequest>> {
     health::degraded_reasons(body)?;
     if finding.live_work_present.clone()? {
         return Ok(None);
@@ -72,5 +72,5 @@ fn repair_decision(
         .request
         .clone()
         .map(Some)
-        .ok_or_else(|| health::measurement::FieldIssue::new("channel_id", None, "positive u64"))
+        .ok_or_else(|| health::FieldIssue::new("channel_id", None, "positive u64"))
 }

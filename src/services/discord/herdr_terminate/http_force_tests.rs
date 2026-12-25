@@ -23,11 +23,11 @@ use crate::services::discord::herdr_terminate::{
     probe_before_postlude, test_queue, test_turn,
 };
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
-use crate::services::discord::{ChannelId, SharedData, inflight, runtime_store};
+use crate::services::discord::{ChannelId, SharedData, runtime_store};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
-const CHANNEL: u64 = 6_772_101;
+const CHANNEL: u64 = 123_456_789_006_772_101;
 const OTHER: u64 = 6_772_109;
 const AUTH: &str = "e07-herdr-force";
 const DISPATCH: &str = "dispatch-e07";
@@ -53,10 +53,19 @@ fn rig_child_with(
     name: &str,
     provider_alive: bool,
 ) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
-    if !herdr::in_child(&format!("{}::{name}", module_path!()), CHANNEL) {
+    test_rig(module_path!(), CHANNEL, name, provider_alive)
+}
+
+pub(super) fn test_rig(
+    module: &str,
+    channel: u64,
+    name: &str,
+    provider_alive: bool,
+) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
+    if !herdr::in_child(&format!("{module}::{name}"), channel) {
         return None;
     }
-    let rig = herdr::P11TerminationRig::boot_with(CHANNEL, provider_alive);
+    let rig = herdr::P11TerminationRig::boot_with(channel, provider_alive);
     rig.thread_installer()();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -73,6 +82,20 @@ fn channel() -> ChannelId {
 /// A probe that records it ran; a test asserts the flag so a probe never passes unrun.
 fn ran() -> Arc<AtomicBool> {
     Arc::new(AtomicBool::new(false))
+}
+
+fn observe_restart_launch() -> (Arc<AtomicBool>, impl Drop) {
+    let launched = ran();
+    let reached = launched.clone();
+    let guard = crate::services::discord::router::message_handler::install_root_recovery_launch(
+        channel(),
+        Box::new(move |owner, _| {
+            reached.store(true, Ordering::SeqCst);
+            owner.defer_before_submit("fixture_stop");
+            Err("NotSent(\"fixture_stop\")".into())
+        }),
+    );
+    (launched, guard)
 }
 
 /// The bound execution's row on a throwaway PG, its runtime registered and the switch on.
@@ -92,8 +115,29 @@ impl Node {
         state: herdr::HostedState,
         dispatch: Option<&str>,
     ) -> Self {
+        Self::bind_execution(rig, Some(state), dispatch).await
+    }
+
+    async fn bind_execution(
+        rig: &herdr::P11TerminationRig,
+        state: Option<herdr::HostedState>,
+        dispatch: Option<&str>,
+    ) -> Self {
+        Self::bind_for(rig, state, dispatch, &ProviderKind::Claude).await
+    }
+
+    async fn bind_for(
+        rig: &herdr::P11TerminationRig,
+        state: Option<herdr::HostedState>,
+        dispatch: Option<&str>,
+        provider: &ProviderKind,
+    ) -> Self {
         let root = crate::config::runtime_root().unwrap();
-        let context = format!("runtime/binding_contexts/claude/{}.json", herdr::EXECUTION);
+        let context = format!(
+            "runtime/binding_contexts/{}/{}.json",
+            provider.as_str(),
+            herdr::EXECUTION
+        );
         let _ = std::fs::remove_file(root.join(context));
         let _ = std::fs::remove_dir_all(runtime_store::discord_pending_queue_root().unwrap());
         let db = TestPostgresDb::create().await;
@@ -102,13 +146,68 @@ impl Node {
             crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
         let registry = Arc::new(HealthRegistry::new());
         Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
-        registry.register("claude".into(), shared.clone()).await;
-        let key = format!(
-            "claude/{}/{}:AgentDesk-claude-e07",
-            shared.token_hash,
-            herdr::NODE
-        );
-        let _switches = rig.bind(&pool, &shared.token_hash, &key, state).await;
+        registry
+            .register(provider.as_str().into(), shared.clone())
+            .await;
+        let (key, _switches) = match state {
+            Some(state) => {
+                let logical = if *provider == ProviderKind::Claude {
+                    "AgentDesk-claude-e07".to_string()
+                } else {
+                    provider.build_tmux_session_name("e07")
+                };
+                let key = format!(
+                    "{}/{}/{}:{logical}",
+                    provider.as_str(),
+                    shared.token_hash,
+                    herdr::NODE
+                );
+                let switches = if *provider == ProviderKind::Claude {
+                    rig.bind(&pool, &shared.token_hash, &key, state).await
+                } else {
+                    use crate::services::tui_prompt_dedupe::binding_context::{
+                        BindingContext, PreparedIncarnation,
+                    };
+                    let prepared = PreparedIncarnation::create(BindingContext {
+                        schema: 1,
+                        provider: provider.as_str().into(),
+                        created_at: chrono::Utc::now(),
+                        execution_nonce: herdr::EXECUTION.into(),
+                        tmux_session: logical,
+                        channel_id: Some(CHANNEL),
+                        owner_runtime_root:
+                            crate::services::session_host::current_tmux_owner_marker(),
+                        host: None,
+                        expected_native_session_id: None,
+                        launch_mode: "fresh".into(),
+                        provider_root: None,
+                        first_prompt_digest: None,
+                        source_policy: None,
+                        resume_start: None,
+                    })
+                    .unwrap();
+                    rig.bind_as(
+                        &pool,
+                        (&shared.token_hash, &key),
+                        state,
+                        provider.as_str(),
+                        &prepared.path,
+                    )
+                    .await
+                };
+                (key, switches)
+            }
+            None => {
+                let name = "AgentDesk-claude-e08legacy";
+                let key = crate::services::discord::adk_session::build_namespaced_session_key(
+                    &shared.token_hash,
+                    &ProviderKind::Claude,
+                    name,
+                );
+                let switches = rig.bind_legacy(&pool, &shared.token_hash, &key).await;
+                (key, switches)
+            }
+        };
         let node = Self {
             db,
             pool,
@@ -172,13 +271,13 @@ impl Node {
         })
     }
 
-    /// The turn `nonce` runs on message `id` for `dispatch`, as a dispatched turn's inflight row
-    /// records it.
-    async fn start(&self, id: u64, nonce: &str, dispatch: Option<&str>) {
+    async fn start(&self, id: u64, nonce: &str) {
         test_turn::start(&self.shared, channel(), id, nonce).await;
-        let mut row = inflight::load_inflight_state(&ProviderKind::Claude, CHANNEL).unwrap();
-        row.dispatch_id = dispatch.map(str::to_string);
-        inflight::save_inflight_state(&row).unwrap();
+    }
+
+    async fn start_with_waiting_input(&self) {
+        self.start(51, "turn-a").await;
+        test_queue::queue_original(&self.shared, channel()).await;
     }
 
     /// Queues user message `id` behind whatever the channel holds.
@@ -335,16 +434,15 @@ fn e07_force_retires_then_applies_effects_once_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         // The turn start's origin marker, as the bridge posts it, is what marks the row active.
         node.sql("UPDATE sessions SET status = 'idle', last_heartbeat = NULL WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
         let marker = json!({"session_key": node.key, "status": "turn_active", "provider": "claude",
             "channel_id": CHANNEL.to_string(), "turn_start_nonce": "turn-a", "dispatched_origin": true});
         let (status, reply) = node.post("/dispatched-sessions/webhook", marker).await;
         assert!(status.is_success(), "{status}: {reply}");
-        assert_eq!(node.effects(&rig).await.session, active(Some(DISPATCH)));
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        assert_eq!(node.effects(&rig).await.session, active(None));
+        node.start_with_waiting_input().await;
         let before = cancelled_events();
 
         let (status, reply) = node.cancel().await;
@@ -357,7 +455,6 @@ fn e07_force_retires_then_applies_effects_once_pg() {
             "queue_purged",
             "queue_dead_lettered_message_ids",
             "queue_unpreserved_message_ids",
-            "dispatch_cancelled",
             "turn_status",
             "session_key",
             "termination",
@@ -367,14 +464,14 @@ fn e07_force_retires_then_applies_effects_once_pg() {
             claims,
             json!({"ok": true, "tmux_killed": false, "lifecycle_path": "herdr-terminate",
                 "queued_remaining": 0, "queue_purged": 1, "queue_dead_lettered_message_ids": [61],
-                "queue_unpreserved_message_ids": [], "dispatch_cancelled": DISPATCH,
+                "queue_unpreserved_message_ids": [],
                 "turn_status": "cancelled", "session_key": node.key,
                 "termination": result("retired", "retired")})
         );
         let after = node.effects(&rig).await;
         assert_eq!(after.closes(), 1);
         assert_eq!(after.session, disconnected());
-        assert_eq!(after.dispatches, dispatches("cancelled", "dispatched"));
+        assert_eq!(after.dispatches, dispatches("dispatched", "dispatched"));
         assert_eq!(after.dead_lettered, dead(&[61]));
         assert!(after.queued.is_empty());
         assert_eq!((after.row, after.held), (retired(), false));
@@ -388,7 +485,7 @@ impl Node {
     /// A fresh database and runtime for the next case, the previous one dropped.
     async fn bind_again(previous: Self, rig: &herdr::P11TerminationRig) -> Self {
         previous.finish().await;
-        Self::bind(rig, herdr::HostedState::Bound, Some(DISPATCH)).await
+        Self::bind(rig, herdr::HostedState::Bound, None).await
     }
 }
 
@@ -413,22 +510,24 @@ fn force_terminal_failure_matrix_pg() {
         let failed = |detail: &str| (StatusCode::INTERNAL_SERVER_ERROR, result("indeterminate", detail));
 
         // A stored Retired record is refused: no close and no replay of anything.
-        let node = Node::bind(&rig, herdr::HostedState::Retired, Some(DISPATCH)).await;
+        let node = Node::bind(&rig, herdr::HostedState::Retired, None).await;
         test_queue::queue_original(&node.shared, channel()).await;
         refused_case(&node, conflict("refused", "execution identity differs"), 0).await;
         node.finish().await;
 
-        // An execution another node owns is never closed from here.
         let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
+        node.start_with_waiting_input().await;
+        refused_case(&node, conflict("refused", "captured turn runs another dispatch"), 0).await;
+        node.finish().await;
+
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         node.sql("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,owner_node}', '\"other-node\"'), '{location,execution_node}', '\"other-node\"') WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        node.start_with_waiting_input().await;
         refused_case(&node, conflict("refused", "execution identity differs"), 0).await;
 
         // A transition held by someone else past the wait is a refusal.
         let node = Node::bind_again(node, &rig).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        node.start_with_waiting_input().await;
         let held = node.shared.session_transition_locks.lock(channel()).lock_owned().await;
         refused_case(&node, conflict("refused", "transition busy"), 0).await;
         drop(held);
@@ -456,8 +555,7 @@ fn force_terminal_failure_matrix_pg() {
         // A successor taking the row before the retire leaves it the successor's.
         let closed = node.effects(&rig).await.closes();
         let node = Node::bind_again(node, &rig).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        node.start_with_waiting_input().await;
         let (flag, pool, key) = (ran(), node.pool.clone(), node.key.clone());
         let probe_flag = flag.clone();
         probe_after_close(Box::new(move || {
@@ -471,14 +569,13 @@ fn force_terminal_failure_matrix_pg() {
         assert!(flag.load(Ordering::SeqCst));
         assert_eq!(termination(status, &reply), failed("retire CAS stale"));
         let after = node.effects(&rig).await;
-        assert_eq!((after.closes(), after.session.clone()), (closed, active(Some(DISPATCH))));
+        assert_eq!((after.closes(), after.session.clone()), (closed, active(None)));
         assert_eq!(after.dispatches, dispatches("dispatched", "dispatched"));
         assert_eq!((after.queued, after.held), (vec![test_queue::ORIGINAL.to_string()], true));
 
         // The retire landed but the turn's settlement failed: past the retire, still no postlude.
         let node = Node::bind_again(node, &rig).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        node.start_with_waiting_input().await;
         test_turn::arm_settlement_panic();
         let (status, reply) = node.cancel().await;
         let (status, termination) = termination(status, &reply);
@@ -488,7 +585,7 @@ fn force_terminal_failure_matrix_pg() {
         assert!(detail.starts_with("retired, hold released; "), "{detail}");
         let after = node.effects(&rig).await;
         assert_eq!((after.row.clone(), after.held), (retired(), false));
-        assert_eq!(after.session, active(Some(DISPATCH)));
+        assert_eq!(after.session, active(None));
         assert_eq!(after.dispatches, dispatches("dispatched", "dispatched"));
         assert_eq!(after.queued, [test_queue::ORIGINAL]);
         assert!(after.dead_lettered.is_empty());
@@ -500,7 +597,6 @@ fn force_terminal_failure_matrix_pg() {
         let (status, reply) = node.cancel().await;
         assert_eq!(status, StatusCode::OK, "{reply}");
         assert_eq!((reply["ok"].clone(), reply["queue_purged"].clone()), (json!(true), json!(1)));
-        assert_eq!(reply["dispatch_cancelled"], Value::Null);
         let after = node.effects(&rig).await;
         assert_eq!((after.closes(), after.session.clone()), (closed, disconnected()));
         assert_eq!(after.dead_lettered, dead(&[61]));
@@ -540,9 +636,8 @@ fn force_duplicate_abort_restart_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        node.start_with_waiting_input().await;
         let mut hold = rig.hold_next_write();
         let request = node.spawn_cancel();
         tokio::time::timeout(Duration::from_secs(10), &mut hold.reached)
@@ -557,7 +652,7 @@ fn force_duplicate_abort_restart_pg() {
         })
         .await;
         let after = node.effects(&rig).await;
-        assert_eq!(after.dispatches, dispatches("cancelled", "dispatched"));
+        assert_eq!(after.dispatches, dispatches("dispatched", "dispatched"));
         assert_eq!((after.dead_lettered.clone(), after.row.clone()), (dead(&[61]), retired()));
 
         // The row reads active again and new input waits: a repeat neither closes nor purges.
@@ -572,9 +667,8 @@ fn force_duplicate_abort_restart_pg() {
         node.finish().await;
 
         // Two requests at once on a live row whose pane already ended: one retire, one refusal.
-        let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        node.start_with_waiting_input().await;
         // Both requests must capture the live turn before either may retire it.
         let overlap = Arc::new(tokio::sync::Barrier::new(2));
         let first_overlap = overlap.clone();
@@ -598,7 +692,7 @@ fn force_duplicate_abort_restart_pg() {
         assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT], "{first:?} {second:?}");
         let after = node.effects(&rig).await;
         assert_eq!(after.dead_lettered, dead(&[61]), "recorded once");
-        assert_eq!(after.dispatches, dispatches("cancelled", "dispatched"));
+        assert_eq!(after.dispatches, dispatches("dispatched", "dispatched"));
         node.finish().await;
     });
 }
@@ -612,8 +706,8 @@ fn force_o_and_legacy_output_continuity_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        node.start(51, "turn-a").await;
         let other = ChannelId::new(OTHER);
         test_queue::queue_original(&node.shared, other).await;
         let mut pause = rig.pause_end_check();
@@ -629,7 +723,10 @@ fn force_o_and_legacy_output_continuity_pg() {
             .try_lock_owned();
         assert!(free.is_ok(), "another channel's transition is free");
         drop(free);
+        let hosted = [(OTHER, herdr::NODE)];
+        let hosts = crate::config::session_hosts::force_for_test(Some(herdr::NODE), &hosted);
         let taken = test_queue::take_queued(&node.shared, other).await;
+        drop(hosts);
         assert_eq!(taken.as_deref(), Some(test_queue::ORIGINAL));
         pause.release.send(()).unwrap();
         let (status, reply) = request.await.unwrap();

@@ -1,22 +1,14 @@
-use super::Check;
-#[cfg(target_os = "macos")]
 use super::{
-    CheckGroup,
+    Check, CheckGroup, CheckTemplate,
     fd_usage::{fd_usage_near_limit, fd_usage_percent},
 };
-#[cfg(target_os = "macos")]
 use crate::cli::dcserver;
-#[cfg(target_os = "macos")]
 use serde_json::{Value, json};
-#[cfg(target_os = "macos")]
 use std::path::PathBuf;
 
-#[cfg(target_os = "macos")]
 pub(super) const FD_HEADROOM_WARN_PERCENT: u64 = 80;
-#[cfg(target_os = "macos")]
 pub(super) const FD_HEADROOM_WARN_REMAINING: u64 = 64;
 
-#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FdLimitValue {
     Finite(u64),
@@ -24,14 +16,12 @@ enum FdLimitValue {
     Unknown,
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LaunchdMaxfilesLimit {
     soft: FdLimitValue,
     hard: FdLimitValue,
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FdUsageSample {
     process: &'static str,
@@ -41,7 +31,6 @@ struct FdUsageSample {
     limit_source: &'static str,
 }
 
-#[cfg(target_os = "macos")]
 fn parse_fd_limit_value(value: &str) -> Option<FdLimitValue> {
     if value.eq_ignore_ascii_case("unlimited") {
         return Some(FdLimitValue::Unlimited);
@@ -49,7 +38,6 @@ fn parse_fd_limit_value(value: &str) -> Option<FdLimitValue> {
     value.parse::<u64>().ok().map(FdLimitValue::Finite)
 }
 
-#[cfg(target_os = "macos")]
 fn parse_launchctl_maxfiles_limit(stdout: &str) -> Option<LaunchdMaxfilesLimit> {
     stdout.lines().find_map(|line| {
         let mut parts = line.split_whitespace();
@@ -62,7 +50,6 @@ fn parse_launchctl_maxfiles_limit(stdout: &str) -> Option<LaunchdMaxfilesLimit> 
     })
 }
 
-#[cfg(target_os = "macos")]
 fn read_launchctl_maxfiles_limit() -> Option<LaunchdMaxfilesLimit> {
     let output = std::process::Command::new("launchctl")
         .args(["limit", "maxfiles"])
@@ -74,7 +61,6 @@ fn read_launchctl_maxfiles_limit() -> Option<LaunchdMaxfilesLimit> {
     parse_launchctl_maxfiles_limit(&String::from_utf8_lossy(&output.stdout))
 }
 
-#[cfg(target_os = "macos")]
 fn launchagent_plist_path(label: &str) -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(
@@ -85,7 +71,6 @@ fn launchagent_plist_path(label: &str) -> Option<PathBuf> {
     )
 }
 
-#[cfg(target_os = "macos")]
 fn launchagent_plist_nofile_limit(label: &str) -> Option<u64> {
     let plist_path = launchagent_plist_path(label)?;
     let output = std::process::Command::new("/usr/libexec/PlistBuddy")
@@ -103,7 +88,6 @@ fn launchagent_plist_nofile_limit(label: &str) -> Option<u64> {
         .ok()
 }
 
-#[cfg(target_os = "macos")]
 fn lsof_fd_column_counts_against_rlimit(fd: &str) -> bool {
     fd.chars()
         .next()
@@ -111,7 +95,6 @@ fn lsof_fd_column_counts_against_rlimit(fd: &str) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(target_os = "macos")]
 fn open_file_count_for_pid(pid: u32) -> Option<u64> {
     let output = std::process::Command::new("lsof")
         .args(["-nP", "-p", &pid.to_string()])
@@ -133,7 +116,6 @@ fn open_file_count_for_pid(pid: u32) -> Option<u64> {
     )
 }
 
-#[cfg(target_os = "macos")]
 fn fd_limit_display(limit: FdLimitValue) -> String {
     match limit {
         FdLimitValue::Finite(value) => value.to_string(),
@@ -142,7 +124,6 @@ fn fd_limit_display(limit: FdLimitValue) -> String {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn fd_limit_evidence(limit: FdLimitValue) -> Value {
     match limit {
         FdLimitValue::Finite(value) => json!(value),
@@ -151,7 +132,6 @@ fn fd_limit_evidence(limit: FdLimitValue) -> Value {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn sample_usage_percent(sample: &FdUsageSample) -> Option<u64> {
     match sample.soft_limit {
         FdLimitValue::Finite(limit) => Some(fd_usage_percent(sample.open_files, limit)),
@@ -159,7 +139,6 @@ fn sample_usage_percent(sample: &FdUsageSample) -> Option<u64> {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn sample_is_near_limit(sample: &FdUsageSample) -> bool {
     match sample.soft_limit {
         FdLimitValue::Finite(limit) => fd_usage_near_limit(sample.open_files, limit),
@@ -167,7 +146,6 @@ fn sample_is_near_limit(sample: &FdUsageSample) -> bool {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn fd_sample_detail(sample: &FdUsageSample) -> String {
     let limit = fd_limit_display(sample.soft_limit);
     match sample_usage_percent(sample) {
@@ -182,7 +160,6 @@ fn fd_sample_detail(sample: &FdUsageSample) -> String {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn file_descriptor_evidence(
     launchd_limit: Option<LaunchdMaxfilesLimit>,
     launchd_job_loaded: bool,
@@ -218,13 +195,6 @@ fn file_descriptor_evidence(
     })
 }
 
-#[cfg(not(target_os = "macos"))]
-#[allow(dead_code, reason = "Retained for cross-platform lint path resolution")]
-pub(super) fn check_file_descriptor_headroom() -> Option<Check> {
-    None
-}
-
-#[cfg(target_os = "macos")]
 pub(super) fn check_file_descriptor_headroom() -> Check {
     let label = dcserver::current_dcserver_launchd_label();
     let launchd_limit = read_launchctl_maxfiles_limit();
@@ -266,17 +236,21 @@ pub(super) fn check_file_descriptor_headroom() -> Check {
         &samples,
     );
 
+    let tmpl = CheckTemplate::new(
+        "file_descriptor_headroom",
+        CheckGroup::Core,
+        "File Descriptor Headroom",
+    )
+    .with_evidence(evidence);
+
     if launchd_limit.is_none() {
-        return Check::warn(
-            "file_descriptor_headroom",
-            CheckGroup::Core,
-            "File Descriptor Headroom",
-            "launchctl maxfiles limit unavailable",
-            "macOS launchd 한도를 읽을 수 없어 dcserver FD 사용량을 한도와 비교하지 못했습니다.",
-        )
-        .with_expected_actual("launchctl limit maxfiles readable", "unavailable")
-        .with_evidence(evidence)
-        .with_next_steps(vec!["launchctl limit maxfiles".to_string()]);
+        return tmpl
+            .warn(
+                "launchctl maxfiles limit unavailable",
+                "macOS launchd 한도를 읽을 수 없어 dcserver FD 사용량을 한도와 비교하지 못했습니다.",
+            )
+            .with_expected_actual("launchctl limit maxfiles readable", "unavailable")
+            .with_next_steps(vec!["launchctl limit maxfiles".to_string()]);
     }
 
     let pressured: Vec<&FdUsageSample> = samples
@@ -289,31 +263,24 @@ pub(super) fn check_file_descriptor_headroom() -> Check {
             .map(|sample| fd_sample_detail(sample))
             .collect::<Vec<_>>()
             .join("; ");
-        return Check::warn(
-            "file_descriptor_headroom",
-            CheckGroup::Core,
-            "File Descriptor Headroom",
-            detail,
-            "If the file descriptor count is close to the soft limit, dcserver may fail to open files or spawn processes with EMFILE (os error 24). Increase SoftResourceLimits:NumberOfFiles in the launchd plist and restart dcserver.",
-        )
-        .with_expected_actual(
-            format!(
-                "all sampled processes below {FD_HEADROOM_WARN_PERCENT}% usage and more than {FD_HEADROOM_WARN_REMAINING} FDs remaining"
-            ),
-            pressured
-                .iter()
-                .map(|sample| fd_sample_detail(sample))
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
-        .with_evidence(evidence)
-        .with_next_steps(vec![
-            format!(
-                "/usr/libexec/PlistBuddy -c 'Print :SoftResourceLimits:NumberOfFiles' ~/Library/LaunchAgents/{label}.plist"
-            ),
-            "launchctl limit maxfiles".to_string(),
-            "reload the launchd service after raising the limit".to_string(),
-        ]);
+        return tmpl
+            .warn(
+                detail.clone(),
+                "If the file descriptor count is close to the soft limit, dcserver may fail to open files or spawn processes with EMFILE (os error 24). Increase SoftResourceLimits:NumberOfFiles in the launchd plist and restart dcserver.",
+            )
+            .with_expected_actual(
+                format!(
+                    "all sampled processes below {FD_HEADROOM_WARN_PERCENT}% usage and more than {FD_HEADROOM_WARN_REMAINING} FDs remaining"
+                ),
+                detail,
+            )
+            .with_next_steps(vec![
+                format!(
+                    "/usr/libexec/PlistBuddy -c 'Print :SoftResourceLimits:NumberOfFiles' ~/Library/LaunchAgents/{label}.plist"
+                ),
+                "launchctl limit maxfiles".to_string(),
+                "reload the launchd service after raising the limit".to_string(),
+            ]);
     }
 
     let detail = if samples.is_empty() {
@@ -329,12 +296,6 @@ pub(super) fn check_file_descriptor_headroom() -> Check {
         fd_sample_detail(max_sample)
     };
 
-    Check::ok(
-        "file_descriptor_headroom",
-        CheckGroup::Core,
-        "File Descriptor Headroom",
-        detail,
-    )
-    .with_expected_actual("fd usage below warning threshold", "ok")
-    .with_evidence(evidence)
+    tmpl.ok(detail)
+        .with_expected_actual("fd usage below warning threshold", "ok")
 }

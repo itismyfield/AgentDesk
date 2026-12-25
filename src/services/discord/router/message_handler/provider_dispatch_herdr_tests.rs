@@ -19,29 +19,28 @@ use crate::db::dispatched_sessions::hosted_execution::{
     SourceRef,
 };
 use crate::services::claude::herdr_turn::{self, AttachRequest, HerdrTurn, HerdrTurnPorts};
-use crate::services::claude::session_handoff::EarlierExecution;
 use crate::services::claude_tui::hook_server::HookEvent;
 use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingress, claude, uuid};
 use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_test};
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost,
 };
 use crate::services::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use crate::services::session_host::{
-    EvidenceGap, PaneProvider, PaneReading, RestoreResume, ServerWitness, herdr_endpoints,
+    self, EvidenceGap, PaneProvider, PaneReading, ServerWitness, herdr_endpoints,
 };
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use crate::services::turn_host::force_switch_for_test;
 
-const NONCE: &str = "0123456789abcdef0123456789abcdef";
-const CHANNEL: u64 = 1_479_671_301_387_059_301;
+const CHANNEL: u64 = 1_479_671_299_170_000_001;
 const TOKEN: &str = "discord_0123456789abcdef";
 const LIMIT: Duration = Duration::from_secs(30);
 
 /// The launch's Herdr side: E7 off, one created pane, its evidence; it reports each nonce.
 #[derive(Default)]
 struct Launcher {
+    fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
     creates: AtomicUsize,
     nonces: Mutex<Vec<String>>,
     /// The provider is not confirmed: the launch keeps its pane Pending without evidence.
@@ -56,14 +55,19 @@ struct Launcher {
 type PaneRead = (String, HostedLocation, std::sync::mpsc::Sender<PaneReading>);
 
 impl HerdrLaunchHost for Launcher {
-    fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        crate::config::session_hosts::EndpointMode::LegacyDedicated
+    fn create_permit<'a>(
+        &'a self,
+        endpoint: &'a HerdrLaunchEndpoint,
+    ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+        crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
     }
-
-    fn restore_resume(&self, _endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
-        RestoreResume::Off {
-            witness: ServerWitness::for_test(1),
-        }
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        Ok(crate::services::herdr_launch::policy::fixture::witness(
+            endpoint, 1,
+        ))
+    }
+    fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+        &self.fixture_grants
     }
 
     fn unplaced_witness(&self, _: &HerdrLaunchEndpoint, _: &str) -> Result<ServerWitness, String> {
@@ -79,7 +83,10 @@ impl HerdrLaunchHost for Launcher {
         Ok(Vec::new())
     }
 
-    fn create(&self, _request: &HerdrCreateRequest) -> HerdrCreateOutcome {
+    fn create_user_default(
+        &self,
+        _request: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
+    ) -> HerdrCreateOutcome {
         self.creates.fetch_add(1, Ordering::SeqCst);
         if let Some(failed) = self.create_fails.lock().unwrap().take() {
             return failed;
@@ -132,10 +139,6 @@ fn expected(nonce: &str) -> ExpectedExecution {
     }
 }
 
-#[path = "provider_dispatch_herdr_exact_close_tests.rs"]
-pub(crate) mod exact_close_tests;
-use exact_close_tests::OldTmux;
-
 /// The production attach and reconcile, with this test's launch host and hook receiver.
 struct Ports<'a> {
     boot: BootPorts<'a>,
@@ -148,18 +151,22 @@ struct Ports<'a> {
     /// The turn is cancelled once its attach returns, before its prompt.
     cancel_after_attach: bool,
     cancel: &'a Mutex<Arc<CancelToken>>,
-    old_tmux: Arc<OldTmux>,
     overlay: Option<ProviderAuthOverlay>,
     /// The bot whose channel lease an unplaced launch's resolution takes.
     lease: Option<&'a Arc<crate::services::discord::SharedData>>,
 }
 
 impl HerdrTurnPorts for Ports<'_> {
+    fn child(
+        &self,
+        turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<Option<Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>, String> {
+        crate::services::claude::herdr_turn::child::of(turn, nonce)
+    }
+
     fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
         crate::services::discord::HERDR_OWNER_PORT
-    }
-    fn earlier_tmux<'a>(&self, _logical: &'a str) -> Box<dyn EarlierExecution + 'a> {
-        self.old_tmux.view()
     }
 
     fn auth_overlay(&self, logical: &str) -> Result<ProviderAuthOverlay, String> {
@@ -195,7 +202,7 @@ impl HerdrTurnPorts for Ports<'_> {
         &self,
         owner: &HostedOwner,
         record: &HostedExecution,
-        target: &crate::services::session_host::HerdrTarget,
+        target: &session_host::HerdrTarget,
     ) -> Result<(), String> {
         self.boot.confirm_bound(owner, record, target)
     }
@@ -226,9 +233,6 @@ struct Fixture {
     started: AtomicBool,
     finished: AtomicBool,
     cancel: Mutex<Arc<CancelToken>>,
-    /// Installs C2a for the next turns whatever the tag says; each strict turn logs its attempts.
-    strict: AtomicBool,
-    attempts: Mutex<Vec<i64>>,
     /// Each turn runs under the provider context dispatch installs, naming the row's session key.
     dispatched: AtomicBool,
     /// The provider session the channel's turns carry, as dispatch passes it.
@@ -286,22 +290,6 @@ impl Fixture {
             (db, pool)
         });
         let rig = HerdrRig::start();
-        rig.answer(
-            "pane.read",
-            json!({
-                "type": "pane_read",
-                "read": {
-                    "pane_id": PANE,
-                    "source": "recent_unwrapped",
-                    "text": std::fs::read_to_string(
-                        std::path::Path::new(crate::runtime_layout::REPO_ROOT).join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
-                    )
-                    .expect("read claude-2.1.293-idle.txt fixture"),
-                    "revision": 1,
-                    "truncated": false,
-                },
-            }),
-        );
         Self {
             ingress,
             rt,
@@ -313,8 +301,6 @@ impl Fixture {
             started: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             cancel: Mutex::new(Arc::new(CancelToken::new())),
-            strict: AtomicBool::new(false),
-            attempts: Mutex::default(),
             dispatched: AtomicBool::new(false),
             session: Mutex::default(),
             overlay: Mutex::default(),
@@ -335,55 +321,6 @@ impl Fixture {
 
     fn logical(&self) -> &str {
         &self.owner.logical_key
-    }
-
-    /// A Bound execution of `NONCE` on the rig's pane, its `.host_kind` marker and attached source,
-    /// as a launched turn leaves them.
-    fn bound(&self) -> HostedExecution {
-        let marker = crate::services::tmux_common::session_temp_path(self.logical(), "host_kind");
-        std::fs::write(marker, "herdr").unwrap();
-        let session = uuid();
-        let transcript = self.ingress.transcript(&session);
-        append(
-            &transcript,
-            &[
-                json!({"type":"user","sessionId":session,"message":{"role":"user","content":"previous turn"}}),
-                json!({"type":"assistant","sessionId":session,"message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}),
-                json!({"type":"system","subtype":"turn_duration","sessionId":session}),
-            ],
-        );
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-            self.logical(),
-            claude(&transcript, &session),
-        );
-        crate::services::claude_tui::readiness::test_support::pre_source(
-            self.logical(),
-            &transcript,
-        );
-        HostedExecution {
-            schema: 1,
-            state: HostedState::Bound,
-            execution_nonce: NONCE.into(),
-            location: Some(HostedLocation {
-                host: "herdr".into(),
-                execution_node: NODE.into(),
-                endpoint_config_key: KEY.into(),
-                socket_addr: self.rig.socket().display().to_string(),
-                named_session: SESSION.into(),
-                pane_id: PANE.into(),
-            }),
-            expected: Some(expected(NONCE)),
-            source_ref: SourceRef {
-                runtime_root: self.owner.runtime_root.clone(),
-                channel: self.owner.channel_id.clone(),
-                provider: "claude".into(),
-                logical_key: self.owner.logical_key.clone(),
-                execution_nonce: NONCE.into(),
-                initial_source: None,
-                baseline_event_seq: None,
-            },
-            owner: self.owner.clone(),
-        }
     }
 
     fn row(&self) -> Option<HostedState> {
@@ -414,10 +351,6 @@ impl Fixture {
             attaches: Mutex::default(),
             cancel_after_attach: false,
             cancel: &self.cancel,
-            old_tmux: Arc::new(OldTmux::new(
-                self.logical(),
-                self.session.lock().unwrap().clone(),
-            )),
             overlay: self.overlay.lock().unwrap().clone(),
             lease: None,
         }
@@ -439,14 +372,6 @@ impl Fixture {
                 .unwrap()
         });
         HostedRecord::decode(raw.as_ref())
-    }
-
-    /// `bound()` written to the row, with the pane running its provider.
-    fn store_bound(&self) -> HostedRecord {
-        let record = self.bound();
-        self.store(&record);
-        self.rig.run_provider(&self.rig.context(NONCE), false);
-        HostedRecord::Known(record)
     }
 
     /// `record` written to the row.
@@ -528,10 +453,18 @@ impl Fixture {
             return;
         }
         let session = &started.session;
-        let user = json!({"type": "user", "sessionId": session, "timestamp": chrono::Utc::now().to_rfc3339(),
-            "message": {"role": "user", "content": "질문"}});
+        let pasted = self.rig.sends()[earlier]["text"]
+            .as_str()
+            .expect("the prompt is one paste before its Enter")
+            .to_owned();
+        let prompt = pasted
+            .strip_prefix("\u{1b}[200~")
+            .and_then(|text| text.strip_suffix("\u{1b}[201~"))
+            .unwrap_or(&pasted);
+        let user = json!({"type": "user", "uuid": uuid(), "sessionId": session, "timestamp": chrono::Utc::now().to_rfc3339(),
+            "message": {"role": "user", "content": prompt}});
         let payload =
-            json!({"session_id": session, "prompt": "질문", "transcript_path": started.path});
+            json!({"session_id": session, "prompt": prompt, "transcript_path": started.path});
         let submit = || assert_eq!(started.hook(self, "UserPromptSubmit", &payload), 202);
         if submit_first {
             submit();
@@ -540,7 +473,8 @@ impl Fixture {
         if !submit_first {
             submit();
         }
-        let answer = json!({"type": "assistant", "sessionId": session, "message": {
+        let answer = json!({"type": "assistant", "sessionId": session, "uuid": uuid(),
+            "apiBlockIndex": 0, "message": {"id": uuid(),
             "role": "assistant", "stop_reason": "end_turn",
             "content": [{"type": "text", "text": "답"}]}});
         let done = json!({"type": "system", "subtype": "turn_duration", "sessionId": session});
@@ -565,7 +499,6 @@ impl Fixture {
         cancel: Arc<CancelToken>,
         claude: impl FnOnce(),
     ) -> (Result<(), String>, Vec<StreamMessage>) {
-        crate::services::discord::health::test_support::install_runtime_ports_for_tests();
         // The receiver stays on this thread; the executor takes only what it shares.
         let (rt, rig, pool) = (&self.rt, &self.rig, &self.pool);
         let (owner, endpoint, cwd) = (self.owner.clone(), self.endpoint(), self.cwd.path());
@@ -574,7 +507,6 @@ impl Fixture {
         let log_root = crate::services::tui_prompt_dedupe::binding_events::test_root();
         *self.cancel.lock().unwrap() = cancel.clone();
         let token = cancel.clone();
-        let (strict, attempts) = (self.strict.load(Ordering::SeqCst), &self.attempts);
         let session = self.session.lock().unwrap().clone();
         let dispatched = self.dispatched.load(Ordering::SeqCst).then(|| {
             crate::services::provider_cli::ProviderExecutionContext {
@@ -595,9 +527,9 @@ impl Fixture {
                 );
                 let _registry = rig.registry_on_this_thread();
                 let _admission = open_admission();
-                crate::services::herdr_launch::unplaced::QUIET.with(|quiet| quiet.set(Some(Duration::ZERO)));
+                crate::services::herdr_launch::unplaced::QUIET
+                    .with(|quiet| quiet.set(Some(Duration::ZERO)));
                 let (sender, receiver) = std::sync::mpsc::channel();
-                let owner_for_strict = owner.logical_key.clone();
                 let turn = HerdrTurn {
                     pool,
                     owner,
@@ -611,37 +543,17 @@ impl Fixture {
                     system_prompt: None,
                     model: None,
                     effort: None,
+                    fast_mode: None,
                     hook_endpoint: Some("http://127.0.0.1:1".into()),
                     cancel: Some(token),
                 };
-                let strict_pin = if strict || owner_for_strict.contains("strict-") {
-                    use crate::services::tui_o::exact_episode::{EpisodeEvidence, EpisodeMetadata};
-                    let EpisodeEvidence::Pin(mut pin) = crate::services::tui_o::exact_episode::tests::fixture().remove(0).evidence else { panic!("pin fixture"); };
-                    pin.episode = uuid::Uuid::new_v4();
-                    pin.owner = owner_for_strict.clone();
-                    pin.source = None;
-                    rt.block_on(crate::services::tui_o::exact_pg::record_episode_evidence(true, pool, &EpisodeMetadata::new(pin.episode, uuid::Uuid::new_v4(), EpisodeEvidence::Pin(pin.clone())))).unwrap();
-                    Some(pin)
-                } else { None };
-                let _strict = strict_pin.clone().map(|pin| crate::services::tui_o::exact_submission::install(pool.clone(), pin));
-                let run = || crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::execute(turn, ports, sender));
+                let run = || herdr_turn::dispatch::execute(turn, ports, sender);
                 let result = match dispatched {
-                    Some(context) => crate::services::platform::with_provider_execution_context(context, run),
+                    Some(context) => {
+                        crate::services::platform::with_provider_execution_context(context, run)
+                    }
                     None => run(),
                 };
-                if let Some(pin) = strict_pin {
-                    rt.block_on(async {
-                        let mut connection = pool.acquire().await.unwrap();
-                        let resolution = crate::services::tui_o::exact_pg::resolve_in_tx(&mut connection, pin.episode).await.unwrap();
-                        let attempted: i64 = sqlx::query_scalar("SELECT count(*) FROM public.delivery_journal_events WHERE canonical_payload->>'episode'=$1 AND canonical_payload->'evidence'->>'type'='InputAttemptBegun'").bind(pin.episode.to_string()).fetch_one(&mut *connection).await.unwrap();
-                        attempts.lock().unwrap().push(attempted);
-                        if attempted == 0 {
-                            assert_eq!(resolution.authority(), crate::services::tui_o::exact_episode::Authority::Policy);
-                        } else {
-                            assert_eq!(resolution.authority(), crate::services::tui_o::exact_episode::Authority::Pending);
-                        }
-                    });
-                }
                 finished.store(true, Ordering::SeqCst);
                 (result, receiver.try_iter().collect())
             });
@@ -748,6 +660,7 @@ fn pending_on(
     expected: Option<ExpectedExecution>,
 ) -> HostedExecution {
     HostedExecution {
+        ownership: Default::default(),
         schema: 1,
         state: HostedState::Pending,
         execution_nonce: nonce.into(),
@@ -815,18 +728,51 @@ fn a_lost_create_reply_is_resolved_by_the_next_turn_which_launches_once_pg() {
     assert_ne!(fresh.execution_nonce, pending.execution_nonce);
 }
 
+#[test]
+fn a_fresh_start_redelivered_before_its_transcript_exists_is_acknowledged_pg() {
+    let fx = Fixture::new("start-redelivered", None);
+    let launcher = Arc::new(Launcher::default());
+    let (result, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
+        if let Some(started) = fx.start_provider(&launcher, true) {
+            assert!(!started.path.exists());
+            let payload = json!({"session_id": started.session, "source": "startup",
+                "transcript_path": started.path});
+            assert_eq!(started.hook(&fx, "SessionStart", &payload), 202);
+            fx.answer(&started);
+        }
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(fx.row(), Some(HostedState::Bound));
+    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+}
+
 #[path = "provider_dispatch_herdr_reconnect_tests.rs"]
 mod reconnect;
 
 #[path = "provider_dispatch_herdr_busy_entry_tests.rs"]
 mod busy_entry_tests;
-pub(in crate::services::discord::router::message_handler) use busy_entry_tests::run_persistent_thread_routine;
 #[path = "provider_dispatch_herdr_clear_fence_tests.rs"]
 mod clear_fence_tests;
 #[path = "provider_dispatch_herdr_tmux_launch_tests.rs"]
 mod tmux_launch_tests;
 
 impl Fixture {
+    fn codex_env(&self, home: &Path) -> [Guard; 3] {
+        let binary = self.cwd.path().join("codex");
+        std::fs::write(&binary, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'codex-cli 0.160.0'; else echo '--dangerously-bypass-hook-trust --no-daemon'; fi\n").unwrap();
+        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(&binary, executable).unwrap();
+        std::fs::create_dir_all(home.join("sessions")).unwrap();
+        [
+            Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &binary),
+            Guard::set_path_after_shared_test_env_lock("CODEX_HOME", home),
+            Guard::set_value_after_shared_test_env_lock(
+                "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
+                "1".as_ref(),
+            ),
+        ]
+    }
+
     /// A tmux-era session of this channel, as a channel moving to Herdr has it: its transcript in
     /// the project dir, its source logged for the pane and, with `cursor`, O reading that file.
     fn seed_resumable(&self, cursor: bool) -> (String, PathBuf) {
@@ -839,14 +785,14 @@ impl Fixture {
             self.home().as_deref(),
         )
         .unwrap();
-        let said = json!({"type": "user", "sessionId": session, "timestamp": "2026-10-01T00:00:00Z",
+        let said = json!({"type": "user", "uuid": uuid(), "sessionId": session, "timestamp": "2026-10-01T00:00:00Z",
             "message": {"role": "user", "content": "기억해: alpha"}});
-        let answered = json!({"type": "assistant", "sessionId": session,
-            "timestamp": "2026-10-01T00:00:01Z", "message": {"role": "assistant",
+        let answered = json!({"type": "assistant", "sessionId": session, "uuid": uuid(),
+            "timestamp": "2026-10-01T00:00:01Z", "apiBlockIndex": 0, "message": {"id": uuid(), "role": "assistant",
             "stop_reason": "end_turn", "content": [{"type": "text", "text": "alpha"}]}});
         let done = json!({"type":"system","subtype":"turn_duration","sessionId":session});
         append(&path, &[said, answered, done]);
-        let marker = crate::services::tmux_common::session_temp_path(self.logical(), "host_kind");
+        let marker = session_host::session_temp_path(self.logical(), "host_kind");
         std::fs::write(marker, "tmux").unwrap();
         crate::services::tui_prompt_dedupe::register_tmux_channel(self.logical(), CHANNEL);
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
@@ -883,7 +829,7 @@ impl Fixture {
 
     fn launch_script(&self) -> String {
         let ext = crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT;
-        let path = crate::services::tmux_common::session_temp_path(self.logical(), ext);
+        let path = session_host::session_temp_path(self.logical(), ext);
         std::fs::read_to_string(path).unwrap()
     }
 }
@@ -917,32 +863,15 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         runtime_root: "/fixture".into(),
     };
     let mut turn = StreamingTurn {
-        pool: Some(&pool),
-        registration_origin: None,
-        agy_foreground: None,
-        shared: None,
-        provider: &ProviderKind::Claude,
-        prompt: "question",
-        session_id: None,
         working_dir: "/fixture",
-        system_prompt: None,
-        allowed_tools: &[],
-        cancel: Arc::new(CancelToken::new()),
-        codex_observation: None,
-        tmux_session_name: None,
-        teardown: None,
-        host: &host,
-        channel_id: CHANNEL,
-        model: None,
-        native_fast_mode: None,
-        effort: None,
-        codex_goals: None,
-        compact_percent: None,
-        compact_lower_bound_tokens: 0,
-        compact_token_limit: None,
-        dispatch_type: None,
-        force_fresh: false,
-        submission: None,
+        ..StreamingTurn::test_fixture(
+            Some(&pool),
+            &ProviderKind::Claude,
+            &host,
+            CHANNEL,
+            None,
+            "question",
+        )
     };
     for effort in [
         None,
@@ -957,4 +886,88 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         let launch = herdr::claude_turn(&turn, plan, &pool, owner.clone());
         assert_eq!(launch.effort, effort);
     }
+    for fast_mode in [None, Some(true), Some(false)] {
+        turn.native_fast_mode = fast_mode;
+        let launch = herdr::claude_turn(&turn, plan, &pool, owner.clone());
+        assert_eq!(launch.fast_mode, fast_mode);
+    }
+}
+
+fn reboot_renumbers_the_volume() {
+    use crate::services::tui_prompt_dedupe::binding_events as events;
+    let shift = |source: Option<&mut Value>| {
+        if let Some(source) = source
+            && let Some(dev) = source.get("dev").and_then(Value::as_u64)
+        {
+            source["dev"] = (dev + 1).into();
+        }
+    };
+    let log = events::log_path(CHANNEL).unwrap().unwrap();
+    let mut rows = String::new();
+    for line in std::fs::read_to_string(&log).unwrap().lines() {
+        let mut row: Value = serde_json::from_str(line).unwrap();
+        shift(row.get_mut("old"));
+        shift(row.pointer_mut("/new/source"));
+        shift(row.pointer_mut("/new/resolved/source"));
+        row["committed_at"] = "2000-01-01T00:00:00Z".into();
+        rows.push_str(&format!("{row}\n"));
+    }
+    std::fs::write(&log, rows).unwrap();
+    events::forget_channel_for_tests(CHANNEL);
+}
+
+#[test]
+fn a_herdr_execution_retired_by_each_host_reboot_resumes_its_renumbered_transcript_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let fx = Fixture::with_root("herdr-reboots", None, root);
+    let (session, path) = fx.seed_resumable(true);
+    let mut sends = 0;
+    for turn in 0..3 {
+        let launcher = Arc::new(Launcher::default());
+        let ports = fx.ports(&launcher);
+        let (result, _) = fx.turn(&fx.record(), &ports, || {
+            if let Some(started) = fx.start_provider_as(&launcher, true, "resume") {
+                assert_eq!((&started.session, &started.path), (&session, &path));
+                fx.answer_after(&started, sends);
+            }
+        });
+        assert_eq!(result, Ok(()), "turn {turn}");
+        assert_eq!(launcher.creates.load(Ordering::SeqCst), 1, "turn {turn}");
+        assert_eq!(fx.row(), Some(HostedState::Bound), "turn {turn}");
+        sends += 2;
+        assert_eq!(fx.rig.sends().len(), sends, "turn {turn}");
+        let HostedRecord::Known(mut record) = fx.record() else {
+            panic!("turn {turn} left no hosted record");
+        };
+        record.state = HostedState::Retired;
+        fx.store(&record);
+        reboot_renumbers_the_volume();
+    }
+    let HostedRecord::Known(mut record) = fx.record() else {
+        panic!("no hosted record");
+    };
+    let other = "f".repeat(32);
+    record.execution_nonce = other.clone();
+    record.source_ref.execution_nonce = other.clone();
+    if let Some(expected) = record.expected.as_mut() {
+        expected.binding_nonce = other;
+    }
+    fx.store(&record);
+    let stored = fx.record();
+    assert!(matches!(stored, HostedRecord::Known(_)));
+    let log = crate::services::tui_prompt_dedupe::binding_events::log_path(CHANNEL);
+    let log = log.unwrap().unwrap();
+    let logged = std::fs::read_to_string(&log).unwrap();
+    let launcher = Arc::new(Launcher::default());
+    let ports = fx.ports(&launcher);
+    let (result, _) = fx.turn(&stored, &ports, || {});
+    assert_eq!(
+        result,
+        Err("herdr launch current_session: handoff transcript identity changed".into())
+    );
+    assert_eq!(launcher.creates.load(Ordering::SeqCst), 0);
+    assert!(launcher.nonces.lock().unwrap().is_empty());
+    assert_eq!(fx.rig.sends().len(), sends);
+    assert_eq!(fx.record(), stored);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), logged);
 }

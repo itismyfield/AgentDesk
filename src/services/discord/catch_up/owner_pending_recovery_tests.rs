@@ -3,7 +3,7 @@
 use super::*;
 use crate::services::cluster::intake_turn::IntakeRequest;
 use crate::services::discord::TurnKind;
-use crate::services::discord::queue_io::input_ingress::{self, Intake};
+use crate::services::discord::queue_io::input_owner::ingress::{self, Intake};
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 #[path = "queue_notice_reuse_tests.rs"]
 mod queue_notice_reuse_tests;
@@ -30,6 +30,7 @@ fn live_request(
         has_reply_boundary: reply.is_some(),
         dm_hint: None,
         turn_kind: TurnKind::Foreground,
+        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: true,
     }
 }
@@ -73,13 +74,12 @@ async fn recover(channel_seed: u64, reply: Option<&str>, uploads: Vec<&str>) {
             ..Default::default()
         },
     );
-    let intake = input_ingress::intake(
+    let intake = ingress::intake(
         &fx.shared,
         &fx.provider,
         &request,
         uploads,
-        input_ingress::IntakeSource::Live,
-        false,
+        ingress::IntakeSource::Live,
     );
     assert!(
         matches!(intake.await, Some(Intake::Pending(_))),
@@ -143,7 +143,6 @@ async fn boot_live_pending_auto_reset_catch_up_commits_once_and_preserves_metada
     let mut seed: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     seed["items"] = serde_json::json!([]);
-    seed["namespace"] = serde_json::json!(format!("claude/{}", fx.shared.token_hash));
     seed["terminal_identities"] = serde_json::json!([{
         "identity":{"primary":id(1, 700).get(),"queued_generation":7,
             "sources":[{"message_id":id(1, 700).get(),"queued_generation":7}]},
@@ -151,13 +150,12 @@ async fn boot_live_pending_auto_reset_catch_up_commits_once_and_preserves_metada
     std::fs::write(&path, seed.to_string()).unwrap();
     let seeded = std::fs::read(&path).unwrap();
     let http = Arc::new(serenity::Http::new("unit-test-token"));
-    let stale = crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
+    crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
         &http,
         &fx.shared,
         &fx.provider,
     )
     .await;
-    assert!(stale.is_empty());
     // A terminal identity is delivered history: boot leaves the file to the next input's owner.
     assert!(!adopted(&fx, channel).await, "boot adopted settled history");
     assert_eq!(std::fs::read(&path).unwrap(), seeded);
@@ -176,13 +174,12 @@ async fn boot_live_pending_auto_reset_catch_up_commits_once_and_preserves_metada
             ..Default::default()
         },
     );
-    let intake = input_ingress::intake(
+    let intake = ingress::intake(
         &fx.shared,
         &fx.provider,
         &request,
         vec!["original local upload".into()],
-        input_ingress::IntakeSource::Live,
-        false,
+        ingress::IntakeSource::Live,
     )
     .await;
     let Some(Intake::Pending(pending)) = intake else {
@@ -298,7 +295,7 @@ fn write_v2_file<const Q: usize, const R: usize, const S: usize>(
         .map(|held| json!({"identity":identity(held),"settled_at_ms":1}));
     let snapshot = json!({"version":2,"items":queued.iter().map(item).collect::<Vec<_>>(),
         "head_injection":null,"retained_inputs":retained.collect::<Vec<_>>(),
-        "terminal_identities":settled.collect::<Vec<_>>(),"namespace":fx.shared.token_hash});
+        "terminal_identities":settled.collect::<Vec<_>>(),"namespace":format!("claude/{}", fx.shared.token_hash)});
     std::fs::write(&path, snapshot.to_string()).unwrap();
     path
 }
@@ -517,10 +514,9 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
             "terminal fixture expired: {age} ms old at boot {boot}, past the 24 h retention"
         );
         runtime.block_on(async {
-        let stale = crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
+        crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
             &http, &fx.shared, &fx.provider,
         ).await;
-        assert!(stale.is_empty());
         for (index, case) in cases.iter().enumerate() {
             let channel = ChannelId::new(7_676_510 + index as u64);
             let handle = fx.shared.mailbox(channel);
@@ -599,7 +595,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
             };
             assert_restored(&before);
             let live = live_request(channel, id(boot * 10, 500), None);
-            assert_eq!(input_ingress::intake(&fx.shared, &fx.provider, &live, vec![], input_ingress::IntakeSource::Live, false).await,
+            assert_eq!(ingress::intake(&fx.shared, &fx.provider, &live, vec![], ingress::IntakeSource::Live,).await,
                 Some(Intake::Accepted));
             let q = id(boot * 10 + 1, 150);
             let checkpoint = id(boot * 10, 300);
@@ -693,11 +689,11 @@ async fn catch_up_frontier_keeps_owed_retained_input_open() {
         Origin::ObservedFrontier,
     );
     let versions = [
-        (("retained_retry_required", false), false),
-        (("cleared", true), false),
-        (("retained_retry_required", true), true),
+        (("retained_retry_required", false), false, before),
+        (("retained_retry_required", true), true, before),
+        (("cleared", true), false, reply),
     ];
-    for (notice, queued) in versions {
+    for (notice, queued, frontier) in versions {
         if queued {
             write_v2_retained_unsent(&fx, channel, held, [held], notice);
         } else {
@@ -710,7 +706,7 @@ async fn catch_up_frontier_keeps_owed_retained_input_open() {
         assert_phase1_read(&api, after(before), &[held, reply]);
         assert_eq!(
             scan_progress::read(&fx.provider, channel),
-            Some(before.get()),
+            Some(frontier.get()),
             "{notice:?}"
         );
         assert!(api.enqueue_log().is_empty(), "{notice:?}");
@@ -725,14 +721,13 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
     let generation = crate::services::discord::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "7").unwrap();
+    let namespace = format!("claude/{}", fx.shared.token_hash);
     for reset in [false, true] {
         let logs = LogWriter::capture();
         let channel = ChannelId::new(if reset { 7_676_521 } else { 7_676_520 });
         let path = write_v2_queue(&fx, channel, id(1, 700));
         let a = fx.shared.mailbox(channel);
-        a.v2_adopt(path.clone(), fx.shared.token_hash.clone())
-            .await
-            .unwrap();
+        a.v2_adopt(path.clone(), namespace.clone()).await.unwrap();
         let expected = std::fs::read(&path).unwrap();
         if reset {
             std::fs::write(&path, "[]").unwrap();
@@ -740,10 +735,8 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
             let b = ChannelMailboxRegistry::default();
             let b = b.handle(channel);
             assert!(!a.same_actor(&b));
-            b.v2_adopt(path.clone(), fx.shared.token_hash.clone())
-                .await
-                .unwrap();
-            let original = input_ingress::original(
+            b.v2_adopt(path.clone(), namespace.clone()).await.unwrap();
+            let original = ingress::original(
                 &fx.provider,
                 channel,
                 None,
@@ -764,13 +757,12 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
         let actual = std::fs::read(&path).unwrap();
         assert_ne!(actual, expected);
         let request = live_request(channel, id(3, 150), None);
-        let refused = input_ingress::intake(
+        let refused = ingress::intake(
             &fx.shared,
             &fx.provider,
             &request,
             vec![],
-            input_ingress::IntakeSource::Live,
-            false,
+            ingress::IntakeSource::Live,
         )
         .await;
         assert!(
@@ -826,7 +818,7 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
                 .collect();
             assert_eq!(
                 fields["namespace_sha256"],
-                hex::encode(Sha256::digest(fx.shared.token_hash.as_bytes()))
+                hex::encode(Sha256::digest(namespace.as_bytes()))
             );
             assert_eq!(
                 fields["path_sha256"],

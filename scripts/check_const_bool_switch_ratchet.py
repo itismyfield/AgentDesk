@@ -5,7 +5,7 @@ A literal bool constant is a switch that only a rebuild can flip. The baseline
 lists the declarations that already exist; a new one fails, and a listed one
 that disappeared fails until it is removed from the list, so the list only
 shrinks; with a base ref the list may not gain rows either. Test files (`tests.rs`, `*_tests.rs`) and `#[cfg(test)]` regions are
-skipped the same way as scripts/check_inflight_blind_save_ratchet.py.
+skipped.
 """
 
 from __future__ import annotations
@@ -46,9 +46,9 @@ def declarations(text: str) -> list[tuple[int, str]]:
         code = strip_line(raw, state)
         if mode == "normal" and CFG_TEST_RE.search(code):
             mode = "armed"
-        if mode == "normal":
-            if pending and VALUE_RE.match(code):
-                found.append(pending)
+        if mode == "normal" and pending and VALUE_RE.match(code):
+            found.append(pending)
+        if mode == "normal" and "const" in code and "bool" in code:
             found.extend((lineno, match.group(1)) for match in CONST_RE.finditer(code))
             opened = OPEN_RE.search(code)
             pending = (lineno, opened.group(1)) if opened else None

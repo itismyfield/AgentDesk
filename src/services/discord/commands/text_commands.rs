@@ -2,7 +2,6 @@ mod native_stop;
 use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 
-use super::super::turn_bridge::CommandStop;
 use super::super::*;
 use super::command_policy::{TextCommand, TextCommandMatch, match_text_command};
 
@@ -10,14 +9,25 @@ use super::command_policy::{TextCommand, TextCommandMatch, match_text_command};
 #[path = "text_commands/clear_refusal_reply_tests.rs"]
 mod clear_refusal_reply_tests;
 
-/// A text stop judges the turn, by its inflight row when the token has no name, before any write.
-async fn cancel_text_stop_token_mailbox(
-    shared: &Arc<SharedData>,
-    provider: &crate::services::provider::ProviderKind,
-    channel_id: serenity::ChannelId,
-    reason: &str,
-) -> CommandStop {
-    super::super::turn_bridge::begin_user_stop(shared, provider, channel_id, true, reason).await
+pub(in crate::services::discord) async fn clear_from_component(
+    ctx: &serenity::Context,
+    component: &serenity::ComponentInteraction,
+    data: &Data,
+) -> String {
+    match super::control::clear_audit::ClearCommand::Slash
+        .run(
+            &ctx.http,
+            &data.shared,
+            &data.provider,
+            component.channel_id,
+            component.user.id,
+        )
+        .await
+    {
+        Ok(report) if report.confirmed() => report.reply(),
+        Err(error) => super::control::clear_audit::failure_reply(&error),
+        _ => "세션 초기화를 확인하지 못했어요. 직접 `/clear`를 입력해 주세요.".to_owned(),
+    }
 }
 
 /// After `!stop`, kicks the deferred idle-queue drain so input preserved across the cancel
@@ -69,10 +79,6 @@ pub(in crate::services::discord) async fn handle_text_command(
     channel_id: serenity::ChannelId,
     text: &str,
 ) -> Result<bool, Error> {
-    #[cfg(unix)]
-    if super::super::router::herdr_consent::retry(ctx, msg, data, channel_id, text).await? {
-        return Ok(true);
-    }
     let command = match match_text_command(text) {
         Some(TextCommandMatch::Kept(command)) => command,
         Some(TextCommandMatch::Retired(name, replacement)) => {
@@ -89,10 +95,12 @@ pub(in crate::services::discord) async fn handle_text_command(
                 }
                 None => format!("`{name}` 텍스트 명령은 없어졌어요."),
             };
-            let _ = msg.reply(&ctx.http, reply).await;
+            let _ =
+                crate::services::discord::http::send_channel_message_reply(&ctx.http, msg, reply)
+                    .await;
             return Ok(true);
         }
-        Some(TextCommandMatch::HerdrConsent) | None => return Ok(false),
+        None => return Ok(false),
     };
 
     match command {
@@ -108,11 +116,14 @@ pub(in crate::services::discord) async fn handle_text_command(
                         msg.author.id,
                     )
                     .await?;
-                let _ = msg.reply(&ctx.http, report.excluding(msg.id).reply()).await;
+                let _ = crate::services::discord::http::send_channel_message_reply(
+                    &ctx.http,
+                    msg,
+                    report.excluding(msg.id).reply(),
+                )
+                .await;
                 anyhow::Ok(())
             };
-            // A failed clear answers with its reason, as `/clear` does: an error returned from
-            // this handler reaches only the event-handler log, never the channel.
             if let Err(error) = cleared.await {
                 tracing::warn!(
                     event = "discord_command_failed",
@@ -123,7 +134,12 @@ pub(in crate::services::discord) async fn handle_text_command(
                     reason = %error,
                     "discord_command_failed"
                 );
-                let _ = msg.reply(&ctx.http, error.to_string()).await;
+                let _ = crate::services::discord::http::send_channel_message_reply(
+                    &ctx.http,
+                    msg,
+                    super::control::clear_audit::failure_reply(&error),
+                )
+                .await;
             }
             Ok(true)
         }

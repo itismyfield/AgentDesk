@@ -13,15 +13,15 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingress, events, uuid};
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunch, HerdrLaunchCommand,
-    HerdrLaunchEndpoint, HerdrLaunchHost, HerdrLaunchOutcome, launch_herdr_session,
-    unset_herdr_env_before_exec,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint,
+    HerdrLaunchHost, HerdrLaunchOutcome, launch_herdr_session, unset_herdr_env_before_exec,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::HerdrMismatch;
 use crate::services::session_host::HerdrPaneEvidence;
-use crate::services::session_host::{EvidenceGap, RestoreResume, ServerWitness};
+use crate::services::session_host::{EvidenceGap, ServerWitness};
 use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::tui_o::writer::host::test_io::{BindingLogHost, Posts};
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use crate::services::tui_prompt_dedupe::binding_events::{APPEND_FAULT, BindingEvent};
 use crate::services::tui_prompt_dedupe::{
@@ -29,27 +29,36 @@ use crate::services::tui_prompt_dedupe::{
 };
 use HerdrExecutionMatch::{Match, Mismatch};
 
-const CHANNEL: &str = "1479671301387059300";
+const CHANNEL: &str = "900000000084795001";
 const PANE: &str = "pane-7";
 
 /// The launch's Herdr side: E7 off, one created pane, its root and provider processes.
 struct Launcher {
+    fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
     pane_id: &'static str,
     evidence: ExpectedExecution,
 }
 
 impl HerdrLaunchHost for Launcher {
-    fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        crate::config::session_hosts::EndpointMode::LegacyDedicated
+    fn create_permit<'a>(
+        &'a self,
+        endpoint: &'a HerdrLaunchEndpoint,
+    ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+        crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
+    }
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        Ok(crate::services::herdr_launch::policy::fixture::witness(
+            endpoint, 1,
+        ))
+    }
+    fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+        &self.fixture_grants
     }
 
-    fn restore_resume(&self, _endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
-        RestoreResume::Off {
-            witness: ServerWitness::for_test(1),
-        }
-    }
-
-    fn create(&self, _request: &HerdrCreateRequest) -> HerdrCreateOutcome {
+    fn create_user_default(
+        &self,
+        _request: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
+    ) -> HerdrCreateOutcome {
         HerdrCreateOutcome::Created {
             pane_id: self.pane_id.into(),
         }
@@ -79,6 +88,14 @@ impl HerdrExecutionReader for Pane {
         let ported = crate::services::session_host::recover_in_effect();
         assert!(ported, "the pane is read only through the recover port");
         self.reading.clone()
+    }
+
+    fn read_pane_with_peer(&self, pane: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
+        (self.read_pane(pane), Some(ServerWitness::for_test(1)))
+    }
+
+    fn reconnect_scope_is_current(&self) -> bool {
+        true
     }
 }
 
@@ -164,6 +181,7 @@ impl Herdr {
                 herdr_session: "agentdesk".into(),
             },
             Launcher {
+                fixture_grants: Default::default(),
                 pane_id: PANE,
                 evidence,
             },
@@ -191,7 +209,7 @@ impl Herdr {
             let config = crate::services::claude_tui::session::ClaudeTuiLaunchConfig {
                 tmux_session_name: prepared.context.tmux_session.clone(),
                 working_dir: dir.clone(),
-                claude_bin: crate::services::claude_command::ClaudeBinary::from_tmux_wrapper_argv(
+                claude_bin: crate::services::claude_command::ClaudeBinary::from_fixture_path(
                     "/usr/local/bin/claude",
                 ),
                 agentdesk_exe: PathBuf::from("/usr/local/bin/agentdesk"),
@@ -210,6 +228,7 @@ impl Herdr {
             })
         };
         let launch = HerdrLaunch {
+            child: None,
             endpoint: Some(endpoint),
             owner: self.owner.clone(),
             channel_id: Some(self.channel),
@@ -217,7 +236,6 @@ impl Herdr {
             resume: false,
             provider_root,
             resume_start: None,
-            takeover_ended: crate::services::discord::HERDR_OWNER_PORT.takeover_ended,
         };
         let host: Arc<dyn HerdrLaunchHost> = Arc::new(launcher);
         let outcome = self
@@ -330,6 +348,8 @@ fn herdr_launch_attach_logs_before_it_publishes_and_binds_only_on_its_own_source
     {
         // Fresh transcript: one Source of this execution with the file's own identity, then Bound.
         let herdr = &mut Herdr::new("fresh");
+        assert!(herdr.owner.channel_id.starts_with("900000000084"));
+        assert_eq!(herdr.owner.channel_id, herdr.channel.to_string());
         let a = uuid();
         let nonce = herdr.launch(&a);
         let transcript = herdr.ingress.transcript(&a);
@@ -470,67 +490,191 @@ fn herdr_launch_attach_logs_before_it_publishes_and_binds_only_on_its_own_source
     }
 }
 
-/// The gateway side of an O writer host reading the binding log the launch wrote; the posts
-/// survive a restart so each result's posts can be counted.
-struct LaunchedLog {
-    posts: Arc<crate::services::tui_o::writer::host::test_io::Posts>,
-    alarms: crate::services::tui_o::writer::host::test_io::Alarms,
-}
+#[test]
+fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-impl crate::services::tui_o::writer::host::HostIo for LaunchedLog {
-    type Port = crate::services::tui_o::writer::host::test_io::Posts;
-    type Lease = crate::services::tui_o::writer::host::test_io::AnyLease;
-    type Alarms = crate::services::tui_o::writer::host::test_io::Alarms;
-    type Bindings = crate::services::tui_o::writer::binding::ChannelBindingLog;
+    struct Reading<'a> {
+        pane: &'a Pane,
+        peer_swaps: bool,
+        refusal: Option<usize>,
+        current: bool,
+        restorable: bool,
+        scopes: AtomicUsize,
+        reads: AtomicUsize,
+        after_first: &'a (dyn Fn() + Sync),
+    }
+    impl HerdrExecutionReader for Reading<'_> {
+        fn endpoint(&self) -> Option<&HerdrEndpointId> {
+            self.pane.endpoint()
+        }
 
-    fn port(&self) -> impl Future<Output = Arc<Self::Port>> + Send {
-        std::future::ready(Arc::clone(&self.posts))
+        fn read_pane(&self, id: &str) -> HerdrPaneReading {
+            self.pane.read_pane(id)
+        }
+
+        fn read_pane_with_peer(&self, id: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
+            let count = self.reads.fetch_add(1, Ordering::SeqCst);
+            if self.refusal == Some(count) {
+                return (HerdrPaneReading::Missing, None);
+            }
+            if count == 1 {
+                (self.after_first)();
+            }
+            let witness = if self.peer_swaps && count != 0 { 2 } else { 1 };
+            (self.read_pane(id), Some(ServerWitness::for_test(witness)))
+        }
+
+        fn reconnect_scope_is_current(&self) -> bool {
+            let observed = self.scopes.fetch_add(1, Ordering::SeqCst);
+            self.current && (observed == 0 || self.restorable)
+        }
     }
 
-    fn lease(&self) -> Self::Lease {
-        crate::services::tui_o::writer::host::test_io::AnyLease
-    }
-
-    fn alarms(&self) -> Self::Alarms {
-        self.alarms.clone()
-    }
-
-    fn bindings(
-        &self,
-        channel: u64,
-        provider: crate::services::tui_o::shadow::ShadowProvider,
-    ) -> Arc<Self::Bindings> {
-        Arc::new(crate::services::tui_o::writer::binding::ChannelBindingLog::new(channel, provider))
-    }
-
-    fn activation_facts(
-        &self,
-        _: u64,
-        _: crate::services::tui_o::shadow::ShadowProvider,
-    ) -> impl Future<
-        Output = Result<crate::services::tui_o::writer::activation::ActivationFacts, String>,
-    > + Send {
-        std::future::ready(Ok(Default::default()))
-    }
-
-    fn local_custody(
-        &self,
-        _: u64,
-        _: crate::services::tui_o::shadow::ShadowProvider,
-    ) -> Result<crate::services::tui_o::writer::host::Custody, String> {
-        Ok(crate::services::tui_o::writer::host::Custody::Free)
-    }
-
-    fn legacy(&self) -> Arc<dyn crate::services::tui_o::writer::adoption::LegacyView> {
-        Arc::new(crate::services::tui_o::writer::adoption::NoLegacy)
-    }
-
-    fn legacy_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
-    }
-
-    fn relaying(&self, _: u64) -> bool {
-        false
+    for fault in [
+        "peer",
+        "refuse-first",
+        "refuse-second",
+        "generation",
+        "route",
+        "successor",
+        "source",
+        "closing",
+        "own-clear",
+        "clear-route",
+        "exact",
+    ] {
+        let herdr = &mut Herdr::new(fault);
+        let session = uuid();
+        let transcript = herdr.ingress.transcript(&session);
+        let nonce = herdr.launch(&session);
+        let pane = herdr.pane(&nonce, |_| {});
+        assert!(matches!(
+            herdr.launched(&nonce, &session, &pane),
+            HerdrSourceAttach::Published { bound: true, .. }
+        ));
+        if matches!(fault, "own-clear" | "clear-route") {
+            use binding_events::{BindingCause, CauseSource, HookSignal, Proposal};
+            let cleared = uuid();
+            let absent = transcript.with_file_name(format!("{cleared}.jsonl"));
+            let path = absent.to_str().unwrap();
+            let hook = HookSignal::from_payload_for_test(
+                "session_start",
+                &json!({
+                    "source": "clear", "session_id": cleared, "transcript_path": path,
+                }),
+            );
+            let proposal = Proposal {
+                channel_id: herdr.channel,
+                provider: "claude",
+                tmux_session: herdr.logical(),
+                session_id: Some(&cleared),
+                path,
+                replaced: None,
+                cause: CauseSource::Hook(BindingCause::Clear),
+                hook: Some(&hook),
+            };
+            with_tmux_source_authority(herdr.logical(), |_| {
+                binding_events::record_pending(&proposal).unwrap();
+            });
+            assert!(awaits_own_clear(herdr.channel, herdr.logical(), &nonce));
+        }
+        let previous = herdr.log();
+        let HostedLookup::Found(row) = herdr.rt.block_on(load(&herdr.pool, &herdr.owner)) else {
+            panic!("canonical Bound row");
+        };
+        dedupe::reset_state_for_tests();
+        dedupe::release_herdr_execution(herdr.logical(), &nonce);
+        let logical = herdr.logical().to_owned();
+        let after_first = || match fault {
+            "successor" => dedupe::admit_herdr_execution(&logical, "successor"),
+            "source" => {
+                std::fs::rename(&transcript, transcript.with_extension("original")).unwrap();
+                std::fs::write(&transcript, "{}\n").unwrap();
+            }
+            "closing" => session_host::shut_execution_for_test(&nonce),
+            _ => {}
+        };
+        let refusal = match fault {
+            "refuse-first" => Some(0),
+            "refuse-second" => Some(1),
+            _ => None,
+        };
+        if refusal.is_some() {
+            dedupe::admit_herdr_execution(&logical, &nonce);
+        }
+        let reader = Reading {
+            pane: &pane,
+            refusal,
+            peer_swaps: fault == "peer",
+            current: fault != "generation" && refusal.is_none(),
+            restorable: !matches!(fault, "route" | "clear-route"),
+            scopes: AtomicUsize::new(0),
+            reads: AtomicUsize::new(0),
+            after_first: &after_first,
+        };
+        let attached = herdr.rt.block_on(attach_restarted_herdr_source(
+            &herdr.pool,
+            &row,
+            herdr.channel,
+            &reader,
+        ));
+        assert_eq!(
+            reader.reads.load(Ordering::SeqCst),
+            if refusal == Some(0) { 1 } else { 2 }
+        );
+        assert_eq!(
+            herdr.log(),
+            previous,
+            "{fault} cannot append a different source"
+        );
+        if refusal.is_some() {
+            assert_eq!(attached, HerdrSourceAttach::Refused(HostReconcile::Missing));
+            assert_eq!(dedupe::herdr_listing(&logical), Some((nonce, false)));
+        } else if fault == "exact" {
+            assert!(matches!(
+                attached,
+                HerdrSourceAttach::Published { bound: true, .. }
+            ));
+            assert!(dedupe::admitted_herdr_source_at(
+                herdr.channel,
+                &logical,
+                &nonce
+            ));
+        } else if fault == "own-clear" {
+            assert_eq!(attached, HerdrSourceAttach::AwaitingClear);
+            assert!(
+                herdr.bound().is_none(),
+                "a clear can admit its own nonce without republishing the old source"
+            );
+            assert_eq!(dedupe::herdr_listing(&logical), Some((nonce, true)));
+        } else if matches!(fault, "route" | "clear-route") {
+            assert_eq!(attached, HerdrSourceAttach::NotPublished, "{fault}");
+            assert!(herdr.bound().is_none(), "{fault}");
+            assert!(
+                !dedupe::admitted_herdr_source_at(herdr.channel, &logical, &nonce),
+                "{fault}"
+            );
+            assert_eq!(
+                dedupe::herdr_listing(&logical),
+                Some((nonce, false)),
+                "{fault}"
+            );
+        } else {
+            let expected = if fault == "source" {
+                HerdrSourceAttach::SourceUnproven
+            } else {
+                HerdrSourceAttach::NotPublished
+            };
+            assert_eq!(attached, expected, "{fault}");
+            assert!(herdr.bound().is_none(), "{fault}");
+            let listing = match fault {
+                "successor" => Some(("successor".into(), true)),
+                "source" => Some((nonce, false)),
+                _ => None,
+            };
+            assert_eq!(dedupe::herdr_listing(&logical), listing);
+        }
     }
 }
 
@@ -544,19 +688,18 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
     use crate::services::tui_o::writer::host::{HostParts, Readiness, start};
     let herdr = &mut Herdr::new("o-resume");
     let (channel, logical) = (herdr.channel, herdr.logical().to_owned());
-    // Legacy's pane started an empty session before O took the channel.
-    let legacy = uuid();
-    let legacy_path = herdr.ingress.path(&legacy);
-    std::fs::write(&legacy_path, b"").unwrap();
+    let baseline = uuid();
+    let baseline_path = herdr.ingress.path(&baseline);
+    std::fs::write(&baseline_path, b"").unwrap();
     dedupe::register_tmux_channel(&logical, channel);
     dedupe::register_launched_tmux_runtime_binding(
         &logical,
         TuiRuntimeBinding {
             runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            output_path: legacy_path.display().to_string(),
+            output_path: baseline_path.display().to_string(),
             relay_output_path: None,
             input_fifo_path: None,
-            session_id: Some(legacy.clone()),
+            session_id: Some(baseline),
             last_offset: 0,
             relay_last_offset: None,
         },
@@ -567,7 +710,7 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
         crate::services::tui_o::cutover::test_override::force_candidates(&[(channel, ClaudeTui)]);
     let gate = Arc::new(crate::services::tui_o::ownership::OwnershipGate::default());
     gate.acquired();
-    let posts = Arc::new(crate::services::tui_o::writer::host::test_io::Posts::default());
+    let posts = Arc::new(Posts::default());
     let writer = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -577,7 +720,7 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
         writer.block_on(async { tokio::time::sleep(POLL_INTERVAL * count).await });
     };
     let host = || {
-        let io = Arc::new(LaunchedLog {
+        let io = Arc::new(BindingLogHost {
             posts: Arc::clone(&posts),
             alarms: Default::default(),
         });
@@ -590,7 +733,7 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
         let tasks = writer.block_on(async { start(ShadowProvider::Claude, true, parts) });
         (io, tasks)
     };
-    let halted = |io: &LaunchedLog| {
+    let halted = |io: &BindingLogHost| {
         let raised = io.alarms.0.lock().unwrap();
         let halted = raised.iter().filter(|(_, alarm)| {
             matches!(
@@ -669,96 +812,52 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
     polls(2);
 }
 
-/// Repeated idle polls of `herdr`'s pane through its provider's real source phase on its Herdr
-/// host: no drift warn or repair, no tmux watcher and no legacy body for that pane.
 fn idle_polls_leave_the_herdr_source(
     herdr: &Herdr,
     shared: &Arc<crate::services::discord::SharedData>,
 ) {
     use super::super::source_tick::{claude_source_phase, codex_source_phase};
-    use crate::services::discord::idle_relay_drift::{
-        DRIFT_TEST_LOCK, repair_attempt_recorded_for_tests, should_emit_drift_warn,
-    };
-    let logical = herdr.logical();
-    let _drift = DRIFT_TEST_LOCK.blocking_lock();
     let _hosts =
         crate::config::session_hosts::force_for_test(None, &[(herdr.channel, "test-node")]);
-    let probe = should_emit_drift_warn(logical);
-    let base = if probe.emit {
-        0
-    } else {
-        probe.suppressed_count
-    };
+    let bound = herdr.bound();
+    let provenance = herdr.log();
     for _ in 0..3 {
-        let polled = herdr.rt.block_on(async {
+        herdr.rt.block_on(async {
             if herdr.owner.provider == ProviderKind::Codex.as_str() {
                 let mut next = tokio::time::Instant::now() + std::time::Duration::from_secs(3600);
-                let found = codex_source_phase(shared, &mut next).await;
-                found
-                    .into_iter()
-                    .map(|found| found.tmux_session_name)
-                    .collect::<Vec<_>>()
+                codex_source_phase(shared, &mut next).await;
             } else {
-                let found = claude_source_phase(shared).await;
-                found
-                    .into_iter()
-                    .map(|found| found.tmux_session_name)
-                    .collect::<Vec<_>>()
+                claude_source_phase(shared).await;
             }
         });
-        assert!(!polled.iter().any(|name| name == logical), "{polled:?}");
+        assert_eq!(herdr.bound(), bound);
+        assert_eq!(herdr.log(), provenance);
     }
-    let warned = should_emit_drift_warn(logical).suppressed_count;
-    assert_eq!(warned, base + 1, "no idle poll counted as registry drift");
-    assert!(
-        !repair_attempt_recorded_for_tests(logical),
-        "no drift repair"
-    );
-    let watcher = shared.tmux_watchers.owner_channel_for_tmux_session(logical);
-    assert_eq!(watcher, None, "no tmux watcher is made for the Herdr pane");
 }
 
-// An idle poll of the admitted execution's own live source is not registry drift; a withheld,
-// re-listed or tmux-run pane keeps the drift drop.
 #[test]
-fn an_idle_poll_reads_only_the_admitted_herdr_source_as_no_drift_pg() {
-    use super::super::RelayEmissionKind::{ObservedPrompt, Poll};
-    use crate::services::discord::idle_relay_drift::{DRIFT_TEST_LOCK, should_emit_drift_warn};
+fn an_observed_prompt_names_its_channel_only_while_a_host_is_configured_pg() {
     use poise::serenity_prelude::ChannelId;
+
     let herdr = &mut Herdr::new("idle-poll");
-    let a = uuid();
-    herdr.ingress.transcript(&a);
-    let nonce = herdr.launch(&a);
-    let attached = herdr.launched(&nonce, &a, &herdr.pane(&nonce, |_| {}));
+    let session = uuid();
+    herdr.ingress.transcript(&session);
+    let nonce = herdr.launch(&session);
+    let attached = herdr.launched(&nonce, &session, &herdr.pane(&nonce, |_| {}));
     assert!(matches!(
         attached,
         HerdrSourceAttach::Published { bound: true, .. }
     ));
-    let shared = crate::services::discord::make_shared_data_for_tests();
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(herdr.pool.clone()));
     idle_polls_leave_the_herdr_source(herdr, &shared);
-    let _drift = DRIFT_TEST_LOCK.blocking_lock();
     let (channel, logical) = (herdr.channel, herdr.logical().to_owned());
     let hosts = crate::config::session_hosts::force_for_test(None, &[(channel, "test-node")]);
-    let owner = |kind| {
-        let claude = &ProviderKind::Claude;
-        super::super::owner_channel_for_tmux_session(&shared, claude, &logical, kind)
-    };
-    // Whether one poll counted as drift: the warn limiter suppressed one more than this probe.
-    let drifts = || {
-        let before = should_emit_drift_warn(&logical).suppressed_count;
-        assert_eq!(owner(Poll), None);
-        should_emit_drift_warn(&logical).suppressed_count > before + 1
-    };
-    assert_eq!(owner(ObservedPrompt), Some(ChannelId::new(channel)));
-    withhold_herdr_execution(&logical, Some(&nonce));
-    assert!(drifts(), "withheld");
-    dedupe::install_herdr_execution(&logical, "another-execution");
-    admit_herdr_execution(&logical, "another-execution");
-    assert!(drifts(), "another execution's listing");
-    dedupe::install_herdr_execution(&logical, &nonce);
-    admit_herdr_execution(&logical, &nonce);
+    let owner = || super::super::owner_channel_for_tmux_session(&ProviderKind::Claude, &logical);
+    assert_eq!(owner(), Some(ChannelId::new(channel)));
     drop(hosts);
-    assert!(drifts(), "a tmux pane's registry miss");
+    let _unconfigured = crate::config::session_hosts::force_for_test(None, &[]);
+    assert_eq!(owner(), None);
 }
 
 // A Codex pane whose launch published its source and the real attach admitted it is read the same
@@ -809,16 +908,45 @@ fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
         "{attached:?}"
     );
 
+    let expected = herdr
+        .bound()
+        .expect("the launch published its Codex source");
+    let HostedLookup::Found(row) = herdr.rt.block_on(load(&herdr.pool, &herdr.owner)) else {
+        panic!("canonical Codex row");
+    };
+    dedupe::release_herdr_execution(&logical, &nonce);
+    dedupe::reset_state_for_tests();
+    assert_eq!(herdr.bound(), None);
+    let restored = herdr.rt.block_on(attach_restarted_herdr_source(
+        &herdr.pool,
+        &row,
+        channel,
+        &reader,
+    ));
+    assert!(matches!(
+        restored,
+        HerdrSourceAttach::Published { bound: true, .. }
+    ));
+    let actual = herdr
+        .bound()
+        .expect("the restart restored the same Codex source");
+    assert_eq!(
+        (actual.session_id, actual.output_path, actual.last_offset),
+        (
+            expected.session_id,
+            expected.output_path,
+            expected.last_offset
+        )
+    );
+    assert_eq!(herdr.log().last(), Some(&latest));
+
     let _selected = crate::services::tui_o::cutover::test_override::force_candidates(&[(
         channel,
         RuntimeHandoffKind::CodexTui,
     )]);
     let gate = Arc::new(crate::services::tui_o::ownership::OwnershipGate::default());
     gate.acquired();
-    let io = Arc::new(LaunchedLog {
-        posts: Default::default(),
-        alarms: Default::default(),
-    });
+    let io = Arc::new(BindingLogHost::default());
     let writer = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)

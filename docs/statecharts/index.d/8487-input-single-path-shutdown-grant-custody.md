@@ -1,0 +1,2 @@
+key: 8487-input-single-path-shutdown-grant-custody
+| `input-single-path` shutdown grant and native custody (#8487) | `bd9e0be753` | BeforeGrant, BeforeRollback and BeforeSweep reproduce late admission, terminal reopening and silent Keyed retention. | Fixed: grant fence, acceptance marker kept until the conditional single explanation; [model and checks](input-single-path/shutdown-grant-custody.report.md). |

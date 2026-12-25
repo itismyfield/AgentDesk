@@ -3,22 +3,23 @@ use std::collections::BTreeMap;
 
 use crate::config::{Config, session_hosts::ChannelEndpoint};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedObservation, HostedOwner, HostedRecord, HostedState,
+    HostedExecution, HostedLookup, HostedObservation, HostedOwner, HostedRecord, HostedState,
 };
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::discord::adk_session;
-use crate::services::discord::inflight::{InflightTurnState, marker_witness, with_inflight_row};
-use crate::services::platform::tmux::session_inventory::Inventory;
 use crate::services::provider::ProviderKind;
 use crate::services::provider_hosting::channel_effective_tui_request;
 use crate::services::session_host::{
-    HostKind, HostWitness, SessionTargetEvidence, SessionTargetEvidenceSource, SessionTargetInput,
-    TargetHost, resolve_session_target, session_record_witness,
+    HostKind, HostWitness, SessionTargetEvidence, session_record_witness,
 };
-use crate::services::tmux_common::host_marker::HostKindMarker;
+use crate::services::session_host::{
+    HostKindMarker,
+    thread_host::{self, PolicyHost},
+};
 use crate::services::tui_o::{
     shadow::ShadowProvider,
-    writer::binding::{BindingEvent, BindingEvents, BindingRecord},
+    writer::binding::{BindingEvent, BindingRecord},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,7 +28,6 @@ pub enum Origin {
     Fallback,
     Binding(u64),
     Canonical,
-    Inflight,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
@@ -41,7 +41,6 @@ pub struct Candidates {
     pub current: Option<String>,
     pub names: Vec<Candidate>,
     pub conflict: bool,
-    pub inflight: bool,
     /// Every tmux name this channel's binding log ever named, earlier bindings included.
     pub bound_history: Vec<String>,
 }
@@ -51,32 +50,10 @@ pub fn observe_candidates(
     provider: &ProviderKind,
     core: Option<&str>,
     fallback: &[RegisteredChannelBinding],
-    log: &dyn BindingEvents,
-) -> Result<Candidates, String> {
-    let inflight =
-        crate::services::discord::inflight::load_inflight_state_read_only_result(provider, channel);
-    unbound_candidates(
-        channel,
-        provider,
-        core,
-        fallback,
-        log.binding_events_since(channel, 0),
-        &inflight,
-    )
-}
-
-fn unbound_candidates(
-    channel: u64,
-    provider: &ProviderKind,
-    core: Option<&str>,
-    fallback: &[RegisteredChannelBinding],
-    events: Result<Vec<BindingEvent>, String>,
-    inflight: &Result<Option<InflightTurnState>, String>,
+    events: &[BindingEvent],
 ) -> Result<Candidates, String> {
     #[cfg(any(test, feature = "test-support"))]
     dormancy_hook_test_support::reached(channel, dormancy_hook_test_support::Site::Collect);
-    let events = events?;
-    let row = inflight.as_ref().map_err(Clone::clone)?;
     let shadow = match provider {
         ProviderKind::Claude => ShadowProvider::Claude,
         ProviderKind::Codex => ShadowProvider::Codex,
@@ -109,7 +86,7 @@ fn unbound_candidates(
     let current = names.first().map(|c| c.name.clone());
     let conflict = names.iter().any(|c| Some(&c.name) != current.as_ref());
     let mut previous = 0;
-    for event in &events {
+    for event in events {
         if event.channel_id != channel || event.provider != shadow || event.seq <= previous {
             return Err("foreign or unordered binding".into());
         }
@@ -125,20 +102,6 @@ fn unbound_candidates(
             origin: Origin::Binding(event.seq),
         });
     }
-    if let Some(row) = row {
-        if row.channel_id != channel
-            || row.provider != provider.as_str()
-            || row.runtime_kind_unknown_on_disk
-        {
-            return Err("foreign or unreadable inflight".into());
-        }
-        if let Some(name) = &row.tmux_session_name {
-            names.push(Candidate {
-                name: name.clone(),
-                origin: Origin::Inflight,
-            });
-        }
-    }
     if names.iter().any(|c| c.name.trim().is_empty()) {
         return Err("blank candidate".into());
     }
@@ -148,17 +111,13 @@ fn unbound_candidates(
         current,
         names,
         conflict,
-        inflight: row.is_some(),
         bound_history: events.iter().map(|e| e.tmux_session.clone()).collect(),
     })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
-    LocalInventory,
-    LocalNameless,
     HistoricalInventory,
-    /// A Herdr channel's disconnected Legacy history: only its own candidates can be its tmux.
     HerdrHistorical,
     HerdrFirstCreate,
     HerdrRetired,
@@ -172,6 +131,8 @@ pub struct HostScope {
 }
 struct HostReads<'a> {
     channel: u64,
+    registration: u64,
+    policy_host: &'a PolicyHost,
     provider: &'a ProviderKind,
     token_hash: &'a str,
     name: &'a str,
@@ -181,15 +142,9 @@ struct HostReads<'a> {
     exact: &'a HostedLookup,
     canonical: &'a HostedLookup,
     legacy_absence: bool,
+    ended_legacy: bool,
     evidence: Result<SessionTargetEvidence, String>,
     marker: HostKindMarker,
-    inflight: &'a Result<Option<InflightTurnState>, String>,
-}
-struct Evidence(SessionTargetEvidence);
-impl SessionTargetEvidenceSource for Evidence {
-    fn read_evidence(&self, _: &SessionTargetInput) -> SessionTargetEvidence {
-        self.0.clone()
-    }
 }
 fn host_scope(reads: HostReads<'_>) -> HostScope {
     let (channel, provider, name) = (reads.channel, reads.provider.clone(), reads.name.to_owned());
@@ -200,18 +155,28 @@ fn host_scope(reads: HostReads<'_>) -> HostScope {
         result: host_scope_result(reads),
     }
 }
+fn registered_endpoint(
+    policy: &PolicyHost,
+    registration: u64,
+) -> Result<Option<&ChannelEndpoint>, &'static str> {
+    match policy {
+        PolicyHost::Herdr {
+            via_parent: Some(parent),
+            ..
+        } if *parent != registration => Err("herdr_owner_mismatch"),
+        PolicyHost::Herdr { endpoint, .. } => Ok(Some(endpoint)),
+        PolicyHost::Unknown(_) => Err("host_unresolved"),
+        PolicyHost::Unconfigured => Ok(None),
+    }
+}
 fn host_scope_result(reads: HostReads<'_>) -> Scope {
     #[cfg(any(test, feature = "test-support"))]
     dormancy_hook_test_support::reached(reads.channel, dormancy_hook_test_support::Site::Scope);
     let hold = Scope::Hold;
-    let (Ok(mut evidence), Ok(row)) = (reads.evidence, reads.inflight.as_ref()) else {
+    let Ok(mut evidence) = reads.evidence else {
         return hold("probe_failed");
     };
-    let witnesses = [
-        &evidence.session_record,
-        &evidence.inflight_locator,
-        &evidence.host_marker,
-    ];
+    let witnesses = [&evidence.session_record, &evidence.host_marker];
     if witnesses
         .iter()
         .any(|w| matches!(w, HostWitness::ReadFailed(_)))
@@ -246,18 +211,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     if evidence.session_record != observed_row(reads.exact) {
         return hold("record_witness_mismatch");
     }
-    if let Some(row) = row {
-        evidence = with_inflight_row(evidence, row);
-    }
-    if evidence.name_conflict.is_some() {
-        return hold("inflight_name_conflict");
-    }
-    if evidence.runtime_kind_unrecognized
-        || [
-            &evidence.session_record,
-            &evidence.inflight_locator,
-            &evidence.host_marker,
-        ]
+    if [&evidence.session_record, &evidence.host_marker]
         .iter()
         .any(|w| {
             matches!(
@@ -268,32 +222,10 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     {
         return hold("witness_unrecognized");
     }
-    let bindings: Vec<_> = reads
-        .config
-        .agents
-        .iter()
-        .flat_map(|a| a.channels.iter())
-        .filter(|(_, b)| {
-            b.channel_id().and_then(|id| id.parse::<u64>().ok()) == Some(reads.channel)
-        })
-        .collect();
-    if bindings.is_empty()
-        || bindings.iter().any(|(provider, binding)| {
-            let provider = binding
-                .provider()
-                .unwrap_or_else(|| (*provider).into())
-                .trim()
-                .to_ascii_lowercase();
-            provider != reads.provider.as_str()
-                || !channel_effective_tui_request(reads.config, binding, &provider)
-        })
-    {
+    if !registered_tui(reads.config, reads.registration, reads.provider) {
         return hold("host_unsupported");
     }
-    let quiet = row.is_none()
-        && evidence.inflight_locator == HostWitness::Absent
-        && evidence.durable_runtime_kind.is_none()
-        && evidence.inflight_runtime_kind.is_none()
+    let quiet = evidence.durable_runtime_kind.is_none()
         && evidence.runtime_kind_marker.is_none()
         && !evidence.process_registry_hit;
     let clean = quiet && evidence.host_marker == HostWitness::Absent;
@@ -305,8 +237,11 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
                 target: None
             }
     );
-    // Hosting is the boot section until restart, like every routing consumer.
-    if let Some(endpoint) = crate::config::session_hosts::herdr_endpoint(reads.channel) {
+    let endpoint = match registered_endpoint(reads.policy_host, reads.registration) {
+        Ok(endpoint) => endpoint,
+        Err(reason) => return hold(reason),
+    };
+    if let Some(endpoint) = endpoint {
         let owner = reads.expected_owner;
         let (provider, token_hash) = (reads.provider, reads.token_hash);
         let node = crate::config::session_hosts::local_node();
@@ -326,31 +261,26 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
             HostedLookup::Found(found) if clean && found.legacy_disconnected() => {
                 Scope::HerdrFirstCreate
             }
+            HostedLookup::Found(_)
+                if reads.ended_legacy
+                    && evidence.host_marker == HostWitness::Absent
+                    && !evidence.process_registry_hit
+                    && evidence.runtime_kind_marker != Some(RuntimeHandoffKind::ProcessBackend) =>
+            {
+                Scope::HerdrHistorical
+            }
             HostedLookup::Found(found)
                 if quiet
                     && retired_marker
-                    && herdr_record_at(found, HostedState::Retired, owner, &endpoint) =>
+                    && owner.owner_node == endpoint.execution_node
+                    && herdr_record_at(found, HostedState::Retired, owner, endpoint) =>
             {
                 Scope::HerdrRetired
             }
             _ => hold("hosted_active_or_unknown"),
         };
     }
-    if row.is_some() {
-        return hold("inflight_present");
-    }
-    if matches!(reads.exact, HostedLookup::Missing) && clean {
-        return Scope::LocalInventory;
-    }
-    let resolved = resolve_session_target(SessionTargetInput::SessionKey(key), &Evidence(evidence));
-    match resolved.host {
-        TargetHost::Known {
-            kind: HostKind::Tmux,
-            name,
-            ..
-        } if name == reads.name => Scope::LocalInventory,
-        _ => hold("host_unresolved"),
-    }
+    hold("host_unconfigured")
 }
 
 /// Whether `owner` names this channel's session `name` on this node, under a runtime root.
@@ -398,12 +328,36 @@ fn herdr_record_at(
         }
 }
 
+fn local_record_at<'a>(
+    found: &'a HostedObservation,
+    state: HostedState,
+    endpoint: &ChannelEndpoint,
+    provider: &ProviderKind,
+    channel: u64,
+    token_hash: &str,
+    runtime_root: Option<&std::path::Path>,
+) -> Option<&'a HostedExecution> {
+    let HostedRecord::Known(record) = &found.record else {
+        return None;
+    };
+    let owner = &record.owner;
+    (local_owner(
+        owner,
+        provider,
+        channel,
+        token_hash,
+        &owner.logical_key,
+        crate::config::session_hosts::local_node().as_deref(),
+    ) && owner.owner_node == endpoint.execution_node
+        && runtime_root.is_some_and(|root| root.to_string_lossy() == owner.runtime_root)
+        && herdr_record_at(found, state, owner, endpoint))
+    .then_some(record)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Absence {
-    LocalInventory,
     HerdrFirstCreate,
     HerdrRetired,
-    HerdrHistorical,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -413,7 +367,6 @@ pub enum Verdict {
 pub fn decide_unbound(
     candidates: Result<Candidates, String>,
     scope: HostScope,
-    inventory: &Inventory,
     owners: &BTreeMap<String, Option<u64>>,
 ) -> Verdict {
     let Ok(candidates) = candidates else {
@@ -426,9 +379,6 @@ pub fn decide_unbound(
     );
     if candidates.conflict {
         return Verdict::Hold("candidate_conflict");
-    }
-    if candidates.inflight {
-        return Verdict::Hold("candidate_inflight");
     }
     if scope.channel != candidates.channel
         || scope.provider != candidates.provider
@@ -449,79 +399,25 @@ pub fn decide_unbound(
     if candidates.current.is_none()
         && !matches!(
             scope.result,
-            Scope::LocalInventory
-                | Scope::LocalNameless
-                | Scope::HistoricalInventory
-                | Scope::Hold(_)
+            Scope::HistoricalInventory | Scope::HerdrFirstCreate | Scope::Hold(_)
         )
     {
         return Verdict::Hold("hosted_candidate_unresolved");
     }
-    if matches!(scope.result, Scope::LocalNameless) && candidates.current.is_some() {
-        return Verdict::Hold("nameless_with_current");
+    if candidates.names.iter().any(|candidate| {
+        owners
+            .get(&candidate.name)
+            .is_some_and(|owner| *owner == Some(candidates.channel))
+    }) {
+        return Verdict::Hold("owner_unresolved");
     }
-    let hosted = match scope.result {
-        Scope::Hold(reason) => return Verdict::Hold(reason),
-        Scope::HerdrFirstCreate => Some(Absence::HerdrFirstCreate),
-        Scope::HerdrRetired => Some(Absence::HerdrRetired),
-        Scope::HerdrHistorical => Some(Absence::HerdrHistorical),
-        Scope::LocalInventory | Scope::LocalNameless | Scope::HistoricalInventory => None,
-    };
-    let names = match inventory {
-        Inventory::Sessions(names) => names.as_slice(),
-        Inventory::Empty(_) => &[],
-        Inventory::ProbeFailed(_) => {
-            let trace = candidates.names.iter().any(|c| {
-                matches!(c.origin, Origin::Binding(_) | Origin::Inflight)
-                    || owners.get(&c.name).is_some_and(Option::is_some)
-            });
-            // A Legacy history may still run its own candidate in tmux; only a listing shows it gone.
-            return match (hosted, trace) {
-                (Some(absence), false) if absence != Absence::HerdrHistorical => {
-                    Verdict::Absent(absence)
-                }
-                _ => Verdict::Hold("probe_failed"),
-            };
+    match scope.result {
+        Scope::Hold(reason) => Verdict::Hold(reason),
+        Scope::HerdrFirstCreate | Scope::HerdrHistorical | Scope::HistoricalInventory => {
+            Verdict::Absent(Absence::HerdrFirstCreate)
         }
-    };
-    if names.iter().any(|name| {
-        candidates.names.iter().any(|c| c.name == *name)
-            || owners.get(name) == Some(&Some(candidates.channel))
-    }) {
-        return Verdict::Hold("watcher_unbound");
+        Scope::HerdrRetired => Verdict::Absent(Absence::HerdrRetired),
     }
-    // A Legacy history may still run the tmux an earlier binding of this channel named.
-    if hosted == Some(Absence::HerdrHistorical)
-        && names
-            .iter()
-            .any(|name| candidates.bound_history.contains(name))
-    {
-        return Verdict::Hold("owner_unresolved");
-    }
-    if let Some(absence) = hosted {
-        return Verdict::Absent(absence);
-    }
-    // Only a name in AgentDesk's tmux namespace can be this channel's session under a name its
-    // own evidence lacks; a session it names or owns already held above.
-    let namespace = format!(
-        "{}-",
-        crate::domain::provider::naming::tmux_session_prefix()
-    );
-    if names.iter().any(|name| {
-        name.starts_with(&namespace)
-            && !matches!(owners.get(name), Some(Some(owner)) if *owner != candidates.channel)
-    }) {
-        return Verdict::Hold("owner_unresolved");
-    }
-    if candidates.current.is_none()
-        && !matches!(scope.result, Scope::HistoricalInventory)
-        && !(matches!(scope.result, Scope::LocalNameless)
-            && candidates.names.is_empty()
-            && names.is_empty())
-    {
-        return Verdict::Hold("candidate_unresolved");
-    }
-    Verdict::Absent(Absence::LocalInventory)
 }
 
 // Keep the existing read-only resolver adapter and its witnesses in one module.
@@ -529,21 +425,25 @@ fn observed_row(lookup: &HostedLookup) -> HostWitness {
     session_record_witness(lookup)
 }
 fn observed_marker(marker: HostKindMarker) -> HostWitness {
-    marker_witness(marker)
+    match marker {
+        HostKindMarker::Absent => HostWitness::Absent,
+        HostKindMarker::Known(kind) => HostWitness::Known { kind, target: None },
+        HostKindMarker::Unrecognized(raw) => HostWitness::Unrecognized(raw),
+        HostKindMarker::ReadFailed(error) => HostWitness::ReadFailed(error),
+    }
 }
 fn raw_evidence(
     key: Option<String>,
     name: Option<String>,
     exact: &HostedLookup,
     marker: HostKindMarker,
-    runtime: Option<crate::services::agent_protocol::RuntimeHandoffKind>,
+    runtime: Option<RuntimeHandoffKind>,
     process: bool,
 ) -> SessionTargetEvidence {
     SessionTargetEvidence {
         session_key: key,
         session_name: name,
         session_record: observed_row(exact),
-        inflight_locator: HostWitness::Absent,
         host_marker: observed_marker(marker),
         runtime_kind_marker: runtime,
         process_registry_hit: process,
@@ -558,35 +458,26 @@ fn read_optional(path: Option<std::path::PathBuf>) -> Result<Option<Vec<u8>>, St
         Err(error) => Err(error.to_string()),
     }
 }
-fn bound_to(config: &Config, channel: u64) -> Vec<(&str, &crate::config::AgentChannel)> {
-    let id = |b: &crate::config::AgentChannel| b.channel_id().and_then(|id| id.parse().ok());
+fn bound_to(config: &Config, channel: u64) -> Vec<(&str, &crate::config::AgentChannelConfig)> {
+    let id = |b: &crate::config::AgentChannelConfig| b.channel_id().and_then(|id| id.parse().ok());
     let all = config.agents.iter().flat_map(|a| a.channels.iter());
     all.filter(|(_, b)| id(b) == Some(channel)).collect()
 }
-/// The channel whose registration speaks for `channel` without a Discord read: itself when
-/// registered, else a thread's parent this process already knows.
-fn known_registration(config: &Config, channel: poise::serenity_prelude::ChannelId) -> Option<u64> {
-    if !bound_to(config, channel.get()).is_empty() {
-        return Some(channel.get());
-    }
-    crate::services::discord::session_runtime::known_thread_parent(channel)
-}
-/// [`known_registration`], else a thread's parent read once; an unread parent leaves the thread,
-/// which registers nothing.
 async fn registration_channel(
     shared: &crate::services::discord::SharedData,
     config: &Config,
     channel: poise::serenity_prelude::ChannelId,
-) -> u64 {
-    if let Some(registration) = known_registration(config, channel) {
-        return registration;
+) -> Option<u64> {
+    use crate::services::discord::session_runtime::{checked_thread_parent, known_thread_parent};
+    if !bound_to(config, channel.get()).is_empty() {
+        return Some(channel.get());
     }
-    let Some(http) = shared.serenity_http_or_token_fallback() else {
-        return channel.get();
-    };
-    let checked = crate::services::discord::session_runtime::checked_thread_parent;
-    let parent = checked(&http, channel).await.ok().flatten();
-    parent.map_or(channel.get(), |parent| parent.get())
+    if let Some(parent) = known_thread_parent(channel) {
+        return Some(parent);
+    }
+    let http = shared.serenity_http_or_token_fallback()?;
+    let parent = checked_thread_parent(&http, channel).await.ok()?;
+    Some(parent.unwrap_or(channel).get())
 }
 fn registered_tui(config: &Config, channel: u64, provider: &ProviderKind) -> bool {
     let bindings = bound_to(config, channel);
@@ -621,8 +512,7 @@ mod tests;
 
 mod binding_metadata;
 pub mod cross_runtime_owners;
-pub mod exact_bound;
-pub(super) mod herdr_bound;
+pub mod herdr_bound;
 pub(super) mod hold_leaf;
 pub mod live;
 pub mod routine_owner;

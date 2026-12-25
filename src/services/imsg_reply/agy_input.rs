@@ -1,5 +1,3 @@
-//! The server's custody of an authenticated Antigravity iMessage original.
-
 use std::{future::Future, num::NonZeroU64, path::PathBuf};
 
 use sqlx::PgPool;
@@ -49,20 +47,42 @@ tokio::task_local! {
     pub static SELECTED_WRITER: WriterGate;
 }
 
-pub fn selected(provider: &ProviderKind, destination: u64) -> Option<WriterGate> {
+type WriterLookup = fn(&ProviderKind, u64, u64) -> Option<WriterGate>;
+
+static WRITER_LOOKUP: std::sync::OnceLock<WriterLookup> = std::sync::OnceLock::new();
+
+pub fn install_writer_lookup(lookup: WriterLookup) {
+    let _ = WRITER_LOOKUP.set(lookup);
+}
+
+impl WriterGate {
+    pub fn from_selection(destination: u64, ready: Option<WriterSelection>) -> Self {
+        Self { destination, ready }
+    }
+}
+
+pub fn selected(
+    provider: &ProviderKind,
+    destination: u64,
+    logical_channel: u64,
+) -> Option<WriterGate> {
     if *provider != ProviderKind::Antigravity || destination == 0 {
         return None;
     }
     #[cfg(any(test, feature = "test-support"))]
-    let writer = SELECTED_WRITER.try_with(Clone::clone).ok();
-    #[cfg(not(any(test, feature = "test-support")))]
-    // The cutover supplies a verified writer generation here.
-    let writer: Option<WriterGate> = None;
-    writer.filter(|gate| gate.destination == destination)
+    if let Ok(writer) = SELECTED_WRITER.try_with(Clone::clone) {
+        return (writer.destination == destination).then_some(writer);
+    }
+    (WRITER_LOOKUP.get()?)(provider, destination, logical_channel)
+        .filter(|writer| writer.destination == destination)
 }
 
-pub fn ready(provider: &ProviderKind, destination: u64) -> Option<WriterSelection> {
-    selected(provider, destination)?.ready
+pub fn ready(
+    provider: &ProviderKind,
+    destination: u64,
+    logical_channel: u64,
+) -> Option<WriterSelection> {
+    selected(provider, destination, logical_channel)?.ready
 }
 
 pub fn request_hash(input: &AdmissionInput<'_>, logical_channel: u64) -> String {
@@ -147,8 +167,6 @@ pub async fn with_claim<T>(input: Option<ClaimedInput>, future: impl Future<Outp
     CLAIMED_INPUT.scope(input, future).await
 }
 
-/// A worker payload may omit the provenance. The exact queue binding still
-/// identifies it, so it cannot enter the Discord worker as a legacy input.
 pub async fn bound_row(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
@@ -174,14 +192,19 @@ pub fn restore_queued(
     author: u64,
     text: &str,
 ) -> Option<ClaimedInput> {
-    let selection = ready(provider, channel)?;
+    let selection = ready(provider, channel, split_hash(&row.request_hash).0?)?;
+    let card = ImessageSource::from_card(&row.origin_id).filter(|_| row.source == "external");
     let input = AdmissionInput {
         origin_id: &row.origin_id,
         agent_id: &row.agent_id,
         provider: provider.as_str(),
         channel_id: channel,
         author_id: author,
-        source: "imessage",
+        source: if card.is_some() {
+            "a2ui_card"
+        } else {
+            "imessage"
+        },
         text,
     };
     if row.person_id != i64::try_from(author).ok()?
@@ -195,7 +218,7 @@ pub fn restore_queued(
     }
     Some(ClaimedInput {
         selection,
-        source: ImessageSource::from_guid(input.origin_id)?,
+        source: card.or_else(|| ImessageSource::from_guid(&row.origin_id))?,
         guid: row.origin_id.clone(),
         author,
         message,

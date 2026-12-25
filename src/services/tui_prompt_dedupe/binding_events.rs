@@ -20,18 +20,26 @@ use crate::services::claude_tui::source_verify::{
     Observation, PinJudgment, SourceHistory, judge_pin, observe_transcript,
 };
 pub use crate::services::tui_o::shadow::SourceId;
-use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
+pub(crate) use herdr_resume::herdr_launch;
 use herdr_resume::resumes_under_new_execution;
-pub(crate) use herdr_resume::{herdr_resume_launch, logged_by};
+pub use herdr_resume::{latest_logged_read, start_log_read};
 pub const BINDING_EVENTS_DIR: &str = "binding_events";
 pub mod claude_fold;
 use claude_fold::Waiting;
-pub(crate) use claude_fold::binding_events_judged_since;
+#[cfg(unix)]
+pub(crate) use claude_fold::project_binding_history;
 pub(crate) use claude_fold::published_claude_history;
 pub use claude_fold::unverified_current_source;
+pub(crate) use claude_fold::{binding_events_judged_since, binding_judgments};
 pub mod codex;
+mod environment;
 mod log_record;
 mod read_cache;
+pub use environment::log_path;
+#[cfg(any(test, feature = "test-support"))]
+pub use environment::{APPEND_FAULT, set_test_root, test_root};
+use environment::{events_dir, fault};
 use log_record::{Logged, LoggedRef};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -100,6 +108,9 @@ pub struct HookSignal {
     pub received_at: DateTime<Utc>,
     /// The relay's publish time; publish times of one host are what order a pane's transitions.
     pub published_at: Option<DateTime<Utc>>,
+}
+pub(crate) fn refreshes_source(event: &str) -> bool {
+    matches!(event, "user_prompt_submit" | "stop" | "stop_failure")
 }
 impl HookSignal {
     #[cfg(any(test, feature = "test-support"))]
@@ -250,22 +261,6 @@ fn lock_logs() -> MutexGuard<'static, HashMap<PathBuf, ChannelLog>> {
     LOGS.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-fn events_dir() -> io::Result<Option<PathBuf>> {
-    let root = crate::config::runtime_root()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "runtime root unavailable"))?;
-    Ok(Some(root.join(BINDING_EVENTS_DIR)))
-}
-
-#[cfg(not(any(test, feature = "test-support")))]
-fn fault(_step: &str) -> io::Result<()> {
-    Ok(())
-}
-
-pub fn log_path(channel_id: u64) -> io::Result<Option<PathBuf>> {
-    Ok(events_dir()?.map(|dir| dir.join(format!("{channel_id}.log"))))
-}
-
 fn channel_files(dir: &Path, extension: &str) -> io::Result<Vec<PathBuf>> {
     let files = match fs::read_dir(dir) {
         Ok(files) => files,
@@ -326,8 +321,10 @@ struct LogRead<T = BindingEvent> {
 }
 
 /// Complete lines only: a torn tail is left out, and a corrupt line is skipped with a warning.
-fn read_log<T: DeserializeOwned + Clone + Send + 'static>(path: &Path) -> io::Result<LogRead<T>> {
-    read_cache::read(path, || parse_log(path))
+fn read_log<T: DeserializeOwned + Send + Sync + 'static>(
+    path: &Path,
+) -> io::Result<std::sync::Arc<LogRead<T>>> {
+    read_cache::read(path, parse_log::<T>)
 }
 
 fn parse_log<T: DeserializeOwned>(path: &Path) -> io::Result<LogRead<T>> {
@@ -396,15 +393,14 @@ pub fn records_strict(channel_id: u64) -> io::Result<Result<Vec<BindingEvent>, C
     records_strict_at(&path)
 }
 
+pub(super) fn strict_reader(channel: u64) -> Option<impl FnOnce() -> Option<Vec<BindingEvent>>> {
+    let path = log_path(channel).ok()??;
+    Some(move || records_strict_at(&path).ok()?.ok())
+}
+
 pub(crate) fn records_strict_at(path: &Path) -> io::Result<Result<Vec<BindingEvent>, Corrupt>> {
     let _logs = lock_logs();
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(error),
-    };
-    let strict = crate::utils::parsed_bytes::reuse(path, bytes, |bytes| Ok(strict_records(bytes)));
-    Ok(strict.map_err(io::Error::other)?.as_ref().clone())
+    read_cache::read_by_content(path, strict_records)
 }
 
 fn strict_records(bytes: &[u8]) -> Result<Vec<BindingEvent>, Corrupt> {
@@ -491,7 +487,6 @@ pub enum Committed {
 /// publish time, or keep it.
 enum Planned {
     Append(BindingEvent, bool, Option<DateTime<Utc>>),
-    CodexAppend(BindingEvent, Box<codex::Ownership>),
     Keep(Committed),
 }
 
@@ -527,7 +522,7 @@ pub fn record_verified(proposal: &Proposal, source: &SourceId) -> io::Result<Com
 /// anomaly, or a recheck while unreadable; otherwise the check is stale and waits.
 pub(crate) fn judge_moved(proposal: &Proposal) -> io::Result<Committed> {
     let committed = commit_with(proposal.channel_id, |writer| {
-        let stat = fs::metadata(proposal.path).map(|meta| file_identity(&meta));
+        let stat = stat::path(proposal.path).map(|meta| file_identity(&meta));
         Planned::Keep(
             match writer.pin_judgment(proposal, Observation::Stat(stat)) {
                 PinJudgment::Anomaly => Committed::Anomaly,
@@ -647,14 +642,11 @@ fn commit_with(
         writer: None,
     });
     let writer = ensure_writer_loaded(log, &path)?;
-    let (record, verified, published_at, codex_ownership) = match plan(writer) {
-        Planned::Append(record, verified, published_at) => (record, verified, published_at, None),
-        Planned::CodexAppend(record, ownership) => (record, false, None, Some(ownership)),
+    let (record, verified, published_at) = match plan(writer) {
+        Planned::Append(record, verified, published_at) => (record, verified, published_at),
         Planned::Keep(committed) => return Ok(committed),
     };
-    let logged = published_at;
-    if let Err(error) = writer.append(&path, &record, verified, logged, codex_ownership.as_deref())
-    {
+    if let Err(error) = writer.append(&path, &record, verified, published_at) {
         // A line that could not be cut back off is re-read from disk before the next append.
         if writer.poisoned {
             log.writer = None;
@@ -791,10 +783,11 @@ impl Writer {
             BindingTarget::Source(source) => {
                 if verified
                     && record.cause == BindingCause::SameSessionVerified
-                    && matches!(
-                        record.evidence.hook_event.as_deref(),
-                        Some("user_prompt_submit" | "stop")
-                    )
+                    && record
+                        .evidence
+                        .hook_event
+                        .as_deref()
+                        .is_some_and(refreshes_source)
                 {
                     pane.refreshed = Some(source.clone());
                 } else if pane.current.as_ref() != Some(source) {
@@ -899,7 +892,7 @@ impl Writer {
             mode => mode,
         };
         let stat =
-            matches!(mode, Plan::Stat).then(|| fs::metadata(p.path).map(|m| file_identity(&m)));
+            matches!(mode, Plan::Stat).then(|| stat::path(p.path).map(|m| file_identity(&m)));
         // Only a stat reads the file; a Pending judgment has none and a verified one brings its own.
         let file = match mode {
             Plan::Stat => stat.as_ref().and_then(|stat| stat.as_ref().ok().copied()),
@@ -933,7 +926,7 @@ impl Writer {
             *path != p.path || id.zip(session).is_some_and(|(a, b)| a != b)
         });
         let replaced = replaced.and_then(|(path, id)| {
-            let meta = fs::metadata(path).ok()?;
+            let meta = stat::path(path).ok()?;
             Some(source_id(id, path, file_identity(&meta)))
         });
         let old = pane.current.clone().or(replaced);
@@ -991,7 +984,13 @@ impl Writer {
                     (new, None)
                 }
                 (Some(file), Some(pending)) => {
-                    let source = source_id(session, p.path, file);
+                    let waited = match &pending.new {
+                        BindingTarget::Pending {
+                            payload_session_id, ..
+                        } => Some(payload_session_id.as_str()),
+                        _ => None,
+                    };
+                    let source = source_id(session.or(waited), p.path, file);
                     let pending_seq = pending.seq;
                     let new = BindingTarget::Resolved {
                         pending_seq,
@@ -1075,14 +1074,12 @@ impl Writer {
         record: &BindingEvent,
         verified: bool,
         published_at: Option<DateTime<Utc>>,
-        codex_ownership: Option<&codex::Ownership>,
     ) -> io::Result<()> {
         read_cache::invalidate(path);
         let logged = LoggedRef {
             event: record,
             verified,
             published_at,
-            codex_ownership,
         };
         let mut line = serde_json::to_vec(&logged).map_err(io::Error::other)?;
         line.push(b'\n');
@@ -1112,37 +1109,6 @@ impl Writer {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static TEST_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
-    pub static APPEND_FAULT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
-}
-
-/// Test builds log only under a root the test sets, never under the real runtime root.
-#[cfg(any(test, feature = "test-support"))]
-fn events_dir() -> io::Result<Option<PathBuf>> {
-    let root = TEST_ROOT.with(|root| root.borrow().clone());
-    Ok(root.map(|root| root.join(BINDING_EVENTS_DIR)))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn fault(step: &str) -> io::Result<()> {
-    match APPEND_FAULT.with(|fault| fault.get()) {
-        Some(armed) if armed == step => Err(io::Error::other(format!("injected {step}"))),
-        _ => Ok(()),
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn test_root() -> Option<PathBuf> {
-    TEST_ROOT.with(|slot| slot.borrow().clone())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn set_test_root(root: Option<&Path>) {
-    TEST_ROOT.with(|slot| *slot.borrow_mut() = root.map(Path::to_path_buf));
-}
-
 /// Drops what this process remembers about `channel_id`, as a restart would.
 #[cfg(any(test, feature = "test-support"))]
 pub fn forget_channel_for_tests(channel_id: u64) {
@@ -1156,9 +1122,6 @@ pub fn forget_channel_for_tests(channel_id: u64) {
 
 #[cfg(test)]
 mod lane_tests;
-
-#[cfg(test)]
-mod codex_claim_tests;
 
 #[cfg(test)]
 mod cache_tests;

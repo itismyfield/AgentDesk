@@ -13,7 +13,7 @@ use poise::serenity_prelude::ChannelId;
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::Instant;
 
-use super::activity::{Activity, Reading, reading_now};
+use super::activity::{Activity, Reading, Supervised, reading_now_supervised};
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 
@@ -21,12 +21,7 @@ pub const TICK: Duration = Duration::from_secs(3);
 pub const TYPING_EVERY: Duration = Duration::from_secs(6);
 const TYPING_RETRY: Duration = Duration::from_secs(30);
 pub const NOTICE_EVERY: Duration = Duration::from_secs(30 * 60);
-const WAKE_EVERY: Duration = Duration::from_secs(30);
-// A remote database update may not raise a local watcher event.
-#[cfg(unix)]
-const UNBOUND_REFRESH: Duration = Duration::from_secs(15);
-/// Wakes on the same queue head before the supervisor asks why it does not move.
-const HELD_AFTER_WAKES: u32 = 2;
+const HELD_CHECK_AFTER: Duration = Duration::from_secs(30);
 const HELD_NOTICE_AFTER: Duration = Duration::from_secs(120);
 
 /// Channels each provider runtime confirmed into turn mode.
@@ -66,13 +61,6 @@ static PROCESS_STARTED: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
 pub(in crate::services::discord) mod notice_store;
 #[path = "unknown_notice.rs"]
 mod notices;
-#[cfg(unix)]
-pub use notices::operator::observe_boxed as observe_operator_notice;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use notices::operator::{
-    restart_for_test as restart_operator_notice_for_test,
-    send_on_this_thread as send_operator_notices_on_this_thread,
-};
 
 pub struct UnknownSnapshot {
     pub channel_id: u64,
@@ -131,8 +119,6 @@ pub fn spawn(shared: Arc<SharedData>, provider: ProviderKind) {
     LazyLock::force(&PROCESS_STARTED);
     let started = Started::new(&provider);
     let effects = Arc::new(LiveEffects { shared, provider });
-    #[cfg(unix)]
-    notices::operator::adopt(&effects);
     tokio::spawn(async move {
         let _started = started;
         Supervisor::new(effects).run().await;
@@ -193,12 +179,25 @@ pub async fn observe_source_busy(
     Some(busy)
 }
 
-/// The turn endpoint's `turn_presence` block, or `None` outside turn mode.
-pub fn status(channel: u64) -> Option<serde_json::Value> {
+pub fn turn_busy(channel: Option<&str>) -> Option<bool> {
+    let channel = channel?.trim().parse().ok()?;
+    let presence = supervised_presence(channel)?;
+    match lock(&presence).activity {
+        Activity::Busy => Some(true),
+        Activity::Idle => Some(false),
+        Activity::Unknown => None,
+    }
+}
+
+fn supervised_presence(channel: u64) -> Option<Arc<Mutex<Presence>>> {
     if !crate::services::tui_o::turn_mode::transcript_turns(channel) {
         return None;
     }
-    let presence = lock(&PRESENCE).get(&channel).cloned()?;
+    lock(&PRESENCE).get(&channel).cloned()
+}
+
+pub fn status(channel: u64) -> Option<serde_json::Value> {
+    let presence = supervised_presence(channel)?;
     Some(lock(&presence).json())
 }
 
@@ -221,9 +220,7 @@ pub struct Presence {
     pub last_notice_at: Option<Instant>,
     notice: Option<Arc<notices::Owner>>,
     kickoffs_total: u64,
-    last_kick_at: Option<Instant>,
-    /// The queue head the latest wakes were for and how many there were.
-    woken_head: Option<(u64, u32)>,
+    woken_head: Option<(u64, Instant)>,
     /// The owned front this busy spell already handed to its owner for a mid-turn inject.
     busy_woken: Option<u64>,
     queue_held: Option<(&'static str, DateTime<Utc>, Instant)>,
@@ -250,7 +247,6 @@ impl Presence {
             last_notice_at: None,
             notice: None,
             kickoffs_total: 0,
-            last_kick_at: None,
             woken_head: None,
             busy_woken: None,
             queue_held: None,
@@ -307,6 +303,13 @@ pub enum Action {
 #[async_trait]
 pub trait Effects: Send + Sync + 'static {
     fn channels(&self) -> Vec<u64>;
+    #[cfg(unix)]
+    fn presence_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
+    fn supervises(&self, channel: u64) -> bool {
+        self.channels().contains(&channel)
+    }
     /// Whether an effect point is reading the channel; a read now would supersede it.
     fn effect_read_pending(&self, _channel: u64) -> bool {
         false
@@ -315,7 +318,7 @@ pub trait Effects: Send + Sync + 'static {
     fn agent_id(&self, _channel: u64) -> Option<String> {
         None
     }
-    async fn read(&self, channel: u64) -> Reading;
+    async fn read(&self, channel: u64, quiet: Supervised<'_>) -> Reading;
     /// Whether a mailbox token holds the channel, its oldest waiting input, and whether an input
     /// owner holds that queue.
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool);
@@ -324,29 +327,24 @@ pub trait Effects: Send + Sync + 'static {
     fn kickoff(&self, channel: u64);
     fn wake_owner(&self, channel: u64);
     async fn legacy_gate_blocked(&self, channel: u64) -> bool;
-    /// The durable row's hold on the channel's queue, when a prior process's Herdr turn owns it.
-    async fn row_hold(&self, _channel: u64) -> Option<&'static str> {
-        None
-    }
     async fn notice(&self, channel: u64, text: String) -> Result<(), String>;
-    /// The tmux session and transcript a busy inject would pick, by the same candidate order.
-    async fn inject_target(&self, channel: u64) -> Option<(String, String)>;
+    async fn inject_target(&self, session: &str) -> Option<(String, String)>;
 }
 
 pub struct Supervisor<E: Effects> {
     effects: Arc<E>,
     channels: HashMap<u64, Arc<Mutex<Presence>>>,
     #[cfg(unix)]
-    quiet_unbound: Mutex<HashMap<u64, (Instant, Arc<super::activity::unbound::live::Stamp>)>>,
+    quiet_unbound: super::activity::unbound::live::Quiet,
 }
 
 impl<E: Effects> Supervisor<E> {
     pub fn new(effects: Arc<E>) -> Self {
         Self {
+            #[cfg(unix)]
+            quiet_unbound: super::activity::unbound::live::Quiet::new(effects.presence_pool()),
             effects,
             channels: HashMap::new(),
-            #[cfg(unix)]
-            quiet_unbound: Mutex::new(HashMap::new()),
         }
     }
 
@@ -359,12 +357,8 @@ impl<E: Effects> Supervisor<E> {
                     continue;
                 }
                 let presence = self.presence(channel);
-                let worker = Self {
-                    effects: self.effects.clone(),
-                    channels: HashMap::from([(channel, presence)]),
-                    #[cfg(unix)]
-                    quiet_unbound: Mutex::new(HashMap::new()),
-                };
+                let mut worker = Self::new(self.effects.clone());
+                worker.channels.insert(channel, presence);
                 // Preserve the channel key when the worker unwinds.
                 workers.spawn(async move {
                     (
@@ -404,10 +398,9 @@ impl<E: Effects> Supervisor<E> {
 
     /// A worker ends once its channel leaves the supervised set, taking typing and heartbeats along.
     fn still_supervised(&self) -> bool {
-        let supervised = self.effects.channels();
         self.channels
             .keys()
-            .all(|channel| supervised.contains(channel))
+            .all(|&channel| self.effects.supervises(channel))
     }
 
     async fn observe(&self) {
@@ -416,7 +409,12 @@ impl<E: Effects> Supervisor<E> {
                 return;
             }
             let now = Instant::now();
+            #[cfg(unix)]
+            let wake = self.quiet_unbound.begin_tick();
             self.tick(now).await;
+            #[cfg(unix)]
+            self.quiet_unbound.wait(now, now + TICK, wake).await;
+            #[cfg(not(unix))]
             tokio::time::sleep_until(now + TICK).await;
         }
     }
@@ -463,10 +461,10 @@ impl<E: Effects> Supervisor<E> {
     }
 
     pub(in crate::services::discord) async fn tick(&self, now: Instant) {
-        for channel in self.effects.channels() {
-            let Some(presence) = self.channels.get(&channel).cloned() else {
+        for (&channel, presence) in &self.channels {
+            if !self.effects.supervises(channel) {
                 continue;
-            };
+            }
             if self.effects.effect_read_pending(channel) {
                 tracing::debug!(
                     channel,
@@ -475,37 +473,25 @@ impl<E: Effects> Supervisor<E> {
                 continue;
             }
             #[cfg(unix)]
+            if self
+                .quiet_unbound
+                .unchanged(channel, now, self.effects.mailbox(channel))
+                .await
             {
-                let previous = lock(&self.quiet_unbound).get(&channel).cloned();
-                if let Some((read_at, stamp)) = previous
-                    && matches!(self.effects.mailbox(channel).await, (false, None, _))
-                {
-                    let local_stamp = stamp.clone();
-                    let local_same =
-                        tokio::task::spawn_blocking(move || local_stamp.local_poll_unchanged())
-                            .await
-                            .unwrap_or(false);
-                    if local_same {
-                        if now.saturating_duration_since(read_at) < UNBOUND_REFRESH {
-                            continue;
-                        }
-                        if let Some(checked_at) = stamp
-                            .remote_db_unchanged(now, read_at, UNBOUND_REFRESH)
-                            .await
-                        {
-                            lock(&self.quiet_unbound).insert(channel, (checked_at, stamp));
-                            continue;
-                        }
-                    }
-                }
-                lock(&self.quiet_unbound).remove(&channel);
+                continue;
             }
-            let reading = self.effects.read(channel).await;
+            #[cfg(unix)]
+            let wake_gen = self.quiet_unbound.generation();
+            #[cfg(unix)]
+            let quiet = Some((&self.quiet_unbound, now));
+            #[cfg(not(unix))]
+            let quiet = None;
+            let reading = self.effects.read(channel, quiet).await;
             let waiting = self.effects.mailbox(channel).await;
             // A judgment a later read or rebuild already moved past is never published.
             let published = reading
                 .publish_if_current(|| {
-                    let mut presence = lock(&presence);
+                    let mut presence = lock(presence);
                     let actions = apply(
                         &mut presence,
                         channel,
@@ -529,11 +515,10 @@ impl<E: Effects> Supervisor<E> {
                 tracing::debug!(channel, "[turn_presence] superseded reading not published");
                 continue;
             };
-            self.watch_target(channel, &presence, &reading).await;
+            self.watch_target(channel, presence, &reading).await;
             for action in actions {
-                self.act(channel, &presence, action).await;
+                self.act(channel, presence, action).await;
             }
-            // An unchanged Idle or unbound hold reads PG again only at the refresh.
             #[cfg(unix)]
             if matches!(waiting, (false, None, _))
                 && (reading.observed.activity == Activity::Idle
@@ -543,7 +528,7 @@ impl<E: Effects> Supervisor<E> {
                     ))
                 && let Some(stamp) = reading.unbound
             {
-                lock(&self.quiet_unbound).insert(channel, (now, Arc::new(stamp)));
+                self.quiet_unbound.record(channel, now, wake_gen, stamp);
             }
         }
     }
@@ -599,10 +584,10 @@ impl<E: Effects> Supervisor<E> {
             }
             Action::WakeOwner => self.effects.wake_owner(channel),
             Action::CheckHeld(head) => {
-                let reason = match self.effects.row_hold(channel).await {
-                    Some(reason) => reason,
-                    None if self.effects.legacy_gate_blocked(channel).await => "legacy_tui_gate",
-                    None => "unknown",
+                let reason = if self.effects.legacy_gate_blocked(channel).await {
+                    "legacy_tui_gate"
+                } else {
+                    "unknown"
                 };
                 let mut presence = lock(presence);
                 let still = presence.activity == Activity::Idle
@@ -649,7 +634,7 @@ impl<E: Effects> Supervisor<E> {
         let (Some(session), Some(source)) = (reading.session(), reading.source()) else {
             return;
         };
-        let Some(inject) = self.effects.inject_target(channel).await else {
+        let Some(inject) = self.effects.inject_target(session).await else {
             return;
         };
         let ours = (session.to_string(), source.to_string());
@@ -738,16 +723,13 @@ pub fn apply(
     actions
 }
 
-/// Level-triggered: an idle channel with a queue and no token is woken at once on the transition
-/// and every 30 seconds after; a head that two wakes did not move is looked into once. An owned
-/// queue is woken only on the transition: an unchanged Idle is no event.
 fn wake(
     presence: &mut Presence,
     (now, turned_idle): (Instant, bool),
     (token, head, owned): (bool, Option<u64>, bool),
     actions: &mut Vec<Action>,
 ) {
-    let Some(head) = head else {
+    let Some(head) = head.filter(|_| !token) else {
         (presence.woken_head, presence.queue_held) = (None, None);
         presence.held_noticed = false;
         return;
@@ -756,19 +738,16 @@ fn wake(
         (presence.woken_head, presence.queue_held) = (None, None);
         presence.held_noticed = false;
     }
-    // Counted before this tick's wake, so the check runs on a tick after the second wake.
-    let wakes = presence.woken_head.map_or(0, |(_, n)| n);
-    if wakes >= HELD_AFTER_WAKES && presence.queue_held.is_none() {
+    if let Some((_, at)) = presence.woken_head
+        && !owned
+        && now.duration_since(at) > HELD_CHECK_AFTER
+        && presence.queue_held.is_none()
+    {
         actions.push(Action::CheckHeld(head));
     }
-    let due = !owned
-        && presence
-            .last_kick_at
-            .is_none_or(|at| now.duration_since(at) >= WAKE_EVERY);
-    if !token && (turned_idle || due) {
-        presence.last_kick_at = Some(now);
+    if turned_idle || (!owned && presence.woken_head.is_none()) {
         presence.kickoffs_total += 1;
-        presence.woken_head = Some((head, wakes + 1));
+        presence.woken_head = Some((head, now));
         actions.push(match owned {
             true => Action::WakeOwner,
             false => Action::Kickoff,
@@ -838,10 +817,6 @@ fn held_notice(reason: &str) -> String {
             "{} 진행 표시는 끝났지만 대기열이 Legacy TUI 판정에 막혀 있습니다.",
             clock()
         ),
-        "restarted_herdr_row" | "restarted_herdr_row_unread" => format!(
-            "{} 진행 표시는 끝났지만 대기열이 재시작 전 턴의 정리를 기다리고 있습니다.",
-            clock()
-        ),
         _ => format!("{} 대기열이 진행되지 않아 확인이 필요합니다.", clock()),
     };
     crate::services::discord::session_notice::subtext("⚠️", &text)
@@ -909,16 +884,32 @@ impl Effects for LiveEffects {
         })
     }
 
+    #[cfg(unix)]
+    fn presence_pool(&self) -> Option<&sqlx::PgPool> {
+        self.shared.pg_pool.as_ref()
+    }
+
     fn channels(&self) -> Vec<u64> {
         registered(&self.provider)
+    }
+
+    fn supervises(&self, channel: u64) -> bool {
+        lock(&REGISTERED)
+            .get(self.provider.as_str())
+            .is_some_and(|set| set.contains(&channel))
+            && supervised(channel)
     }
 
     fn effect_read_pending(&self, channel: u64) -> bool {
         super::activity::effect_reads::pending(channel)
     }
 
-    async fn read(&self, channel: u64) -> Reading {
-        reading_now(&self.shared, &self.provider, ChannelId::new(channel)).await
+    async fn read(&self, channel: u64, quiet: Supervised<'_>) -> Reading {
+        let read =
+            reading_now_supervised(&self.shared, &self.provider, ChannelId::new(channel), quiet);
+        crate::logging::pg_census::PRESENCE_READER
+            .scope("turn_presence.supervisor", read)
+            .await
     }
 
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool) {
@@ -928,8 +919,10 @@ impl Effects for LiveEffects {
     async fn typing(&self, channel: u64) -> Result<(), String> {
         let http = self.shared.serenity_http_or_token_fallback();
         let http = http.ok_or_else(|| "no http".to_string())?;
-        let broadcast = ChannelId::new(channel).broadcast_typing(&http);
-        broadcast.await.map_err(|error| error.to_string())
+        let channel = ChannelId::new(channel);
+        adk_runtime::services::discord_http::admitted(channel.broadcast_typing(&http))
+            .await
+            .map_err(|error| error.to_string())
     }
 
     fn kickoff(&self, channel: u64) {
@@ -962,44 +955,24 @@ impl Effects for LiveEffects {
         blocked(&self.shared, &self.provider, ChannelId::new(channel)).await
     }
 
-    #[cfg(unix)]
-    async fn row_hold(&self, channel: u64) -> Option<&'static str> {
-        let hold =
-            crate::services::discord::recovery_engine::herdr_row_end::owner::restarted_herdr_hold;
-        let generation = self.shared.restart.current_generation;
-        hold(&self.provider, channel, generation).map(|hold| hold.reason())
-    }
-
     async fn notice(&self, channel: u64, text: String) -> Result<(), String> {
         let http = self.shared.serenity_http_or_token_fallback();
         let http = http.ok_or_else(|| "no http".to_string())?;
-        let said = ChannelId::new(channel).say(&*http, text).await;
+        let said = crate::services::discord::http::send_channel_message(
+            &http,
+            ChannelId::new(channel),
+            &text,
+        )
+        .await;
         said.map(|_| ()).map_err(|error| error.to_string())
     }
 
-    async fn inject_target(&self, channel: u64) -> Option<(String, String)> {
+    async fn inject_target(&self, session: &str) -> Option<(String, String)> {
         if self.provider != ProviderKind::Claude {
             return None;
         }
-        let channel_id = ChannelId::new(channel);
-        let watcher = self.shared.tmux_watchers.channel_binding(&channel_id);
-        let read = crate::services::discord::inflight::load_inflight_state_read_only;
-        let row = read(&self.provider, channel);
-        let named = {
-            let core = self.shared.core.lock().await;
-            let session = core.sessions.get(&channel_id);
-            session.and_then(|session| session.channel_name.clone())
-        };
-        let candidates = [
-            watcher.map(|binding| binding.tmux_session_name),
-            row.and_then(|row| row.tmux_session_name),
-            named.map(|name| self.provider.build_tmux_session_name(&name)),
-        ];
-        let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;
-        candidates.into_iter().flatten().find_map(|session| {
-            let found = binding(&session)?;
-            Some((session, found.relay_output_path().to_string()))
-        })
+        let found = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(session)?;
+        Some((session.to_string(), found.relay_output_path().to_string()))
     }
 }
 

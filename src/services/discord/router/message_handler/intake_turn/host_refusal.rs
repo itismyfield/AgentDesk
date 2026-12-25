@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 
 /// Refuses a turn on a Herdr-configured channel before it resets, reconciles or clears anything;
 /// `Err` when its input has no session to go back to, so the caller fails the request instead.
@@ -6,73 +7,100 @@ use super::*;
 pub(super) async fn admitted_owner_uploads(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
-    provider: &ProviderKind,
+    (provider, channel): (&ProviderKind, Option<&serenity::Channel>),
     (channel_id, original_channel_id, queued_drain): (ChannelId, ChannelId, bool),
     owner: Option<&super::super::OwnerTurn>,
-    (uploads, was_cleared): (
-        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-        Option<bool>,
-    ),
-) -> Result<Option<crate::services::cluster::attachment_transfer::uploads::PendingUploads>, Error> {
-    let session_key = || build_adk_session_key(shared, channel_id, provider, None);
-    let pool = shared.pg_pool.as_ref();
-    let judged = crate::services::turn_host::intake_refusal_before_turn(
-        pool,
-        provider,
-        channel_id.get(),
-        session_key,
-    );
-    let Some(refusal) = judged.await else {
+    (uploads, agy_ready): (PendingUploads, Option<bool>),
+) -> Result<Option<PendingUploads>, Error> {
+    use super::super::headless_turn::planned_session_key;
+    use crate::services::discord::session_runtime::is_actual_thread_kind;
+    use crate::services::turn_host::HerdrRefusal;
+    let agy_ready = agy_ready.filter(|_| owner.is_none());
+    let refusal = if agy_ready == Some(false) {
+        Some(HerdrRefusal::OWriterNotReady)
+    } else {
+        let channel_name = match channel {
+            Some(serenity::Channel::Guild(guild)) if !is_actual_thread_kind(guild.kind) => {
+                Some(guild.name.as_str())
+            }
+            _ => None,
+        };
+        let session_key =
+            || planned_session_key(shared, channel_id, provider, channel_name, None, None);
+        crate::services::turn_host::intake_refusal_before_turn(
+            shared.pg_pool.as_ref(),
+            provider,
+            channel_id.get(),
+            session_key,
+        )
+        .await
+        .filter(|refusal| {
+            agy_ready != Some(true) || !matches!(refusal, HerdrRefusal::ProviderUnsupported { .. })
+        })
+    };
+    let Some(refusal) = refusal else {
         return Ok(Some(uploads));
     };
     #[cfg(unix)]
     if let Some(owner) = owner {
         owner.refused(refusal.clone());
     }
-    #[cfg(not(unix))]
-    let _ = owner;
     tracing::warn!(channel_id = channel_id.get(), "{refusal}");
-    if queued_drain {
-        // Only the clear flag a redirect took goes back here; each retry stays silent.
-        let restore = super::super::super::super::admin_host_guard::return_intake_input;
-        if let Some(cleared) = was_cleared {
-            restore(shared, original_channel_id, (Vec::new(), Some(cleared))).await;
-        }
-        let handoff = super::super::super::intake_dispatch::QueuedTransitionBusyHandoff {
-            owned_uploads: uploads,
-        };
-        return Err(Box::new(handoff));
-    }
-    rate_limit_wait(shared, original_channel_id).await;
-    if let Err(error) = original_channel_id.say(http, refusal.to_string()).await {
-        tracing::warn!(channel_id = channel_id.get(), %error, "herdr refusal notice failed");
-    }
-    let input = match was_cleared {
-        Some(_) => (uploads, was_cleared),
-        // Nothing was taken from the session yet, so its own uploads keep leading.
-        None => {
-            let take = pre_admission_control::take_channel_input_state;
-            let (mut taken, cleared) = take(shared, original_channel_id).await;
-            taken.extend(uploads);
-            (taken, Some(cleared))
-        }
-    };
     let restore = super::super::super::super::admin_host_guard::return_intake_input;
+    if queued_drain {
+        use super::super::super::intake_dispatch::QueuedTransitionBusyHandoff;
+        return Err(Box::new(QueuedTransitionBusyHandoff {
+            held_channel: None,
+            owned_uploads: uploads,
+        }));
+    }
+    let notice = if *provider == ProviderKind::Antigravity
+        && matches!(refusal, HerdrRefusal::ProviderUnsupported { .. })
+    {
+        if cfg!(unix) {
+            "이 채널에서 agy를 사용하려면 관리자에게 ACP 채널 등록을 요청해 주세요."
+        } else {
+            "Windows에서는 아직 agy 채널 대화를 지원하지 않아요."
+        }
+    } else {
+        "세션을 준비할 수 없어 요청을 시작하지 못했어요. 잠시 후 다시 시도해 주세요. 문제가 계속되면 관리자에게 문의해 주세요."
+    };
+    let channels = (channel_id, original_channel_id);
+    notify(http, shared, channels, notice.into()).await;
+    let take = pre_admission_control::take_channel_input_state;
+    let (mut taken, cleared) = take(shared, original_channel_id).await;
+    taken.extend(uploads);
+    let input = (taken, Some(cleared));
     if !restore(shared, original_channel_id, input).await {
-        return Err(refusal.to_string().into());
+        return Err(notice.into());
     }
     Ok(None)
 }
 
-pub(super) async fn admitted_uploads(
+pub(super) async fn notify(
     http: &Arc<serenity::http::Http>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    target: (ChannelId, ChannelId, bool),
-    input: (
-        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-        Option<bool>,
-    ),
-) -> Result<Option<crate::services::cluster::attachment_transfer::uploads::PendingUploads>, Error> {
-    admitted_owner_uploads(http, shared, provider, target, None, input).await
+    shared: &SharedData,
+    (channel, original): (ChannelId, ChannelId),
+    refusal: String,
+) {
+    rate_limit_wait(shared, original).await;
+    if let Err(error) =
+        crate::services::discord::http::send_channel_message(http, original, &refusal).await
+    {
+        tracing::warn!(channel_id = channel.get(), %error, "intake refusal notice failed");
+    }
+}
+
+#[cfg(unix)]
+pub(super) async fn restore_expiry_uploads(
+    shared: &SharedData,
+    channel: ChannelId,
+    uploads: PendingUploads,
+) {
+    super::super::super::super::admin_host_guard::return_intake_input(
+        shared,
+        channel,
+        (uploads, None),
+    )
+    .await;
 }

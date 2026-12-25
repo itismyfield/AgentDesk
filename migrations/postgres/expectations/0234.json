@@ -1,0 +1,12 @@
+[
+  "table:agy_acp_steering",
+  "column:agy_acp_steering.channel_id",
+  "column:agy_acp_steering.message_id",
+  "column:agy_acp_steering.turn_id",
+  "column:agy_acp_steering.turn_nonce",
+  "column:agy_acp_steering.execution_nonce",
+  "column:agy_acp_steering.relay_log",
+  "column:agy_acp_steering.original",
+  "validated_constraint:public.agy_acp_steering:agy_acp_steering_pkey",
+  "index:agy_acp_steering_episode"
+]

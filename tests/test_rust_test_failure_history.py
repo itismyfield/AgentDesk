@@ -78,14 +78,37 @@ class RustTestFailureHistoryTest(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def test_history_uses_matching_attempt_and_explicit_pass(self):
-        tmp_path = self.tmp
-        rerun = tmp_path / "rerun.zip"
-        with zipfile.ZipFile(rerun, "w") as artifact:
+    def rerun_artifact(self, compression=zipfile.ZIP_STORED, padding=0):
+        rerun = self.tmp / "rerun.zip"
+        with zipfile.ZipFile(rerun, "w", compression=compression) as artifact:
             artifact.writestr("worker.json", json.dumps(dict(run_id="1", run_attempt="2", worker=1, sha=SHA)))
             artifact.writestr("junit.xml", '<testsuites><testsuite name="agentdesk">'
                               '<testcase name="m::recovers" time="2"/><testcase name="m::retried" time="3">'
-                              '<flakyFailure time="4"/></testcase></testsuite></testsuites>')
+                              '<flakyFailure time="4"/></testcase></testsuite></testsuites>' + " " * padding)
+        return rerun.read_bytes()
+
+    def test_junit_streams_xml_and_checks_crc(self):
+        job = {"run_id": 1, "attempt": 2}
+        raw = self.rerun_artifact(zipfile.ZIP_DEFLATED)
+        read = zipfile.ZipFile.read
+
+        def read_metadata(bundle, name, *args, **kwargs):
+            self.assertNotEqual(getattr(name, "filename", name), "junit.xml")
+            return read(bundle, name, *args, **kwargs)
+
+        with mock.patch.object(zipfile.ZipFile, "read", read_metadata):
+            cases, sha = history.read_junit(raw, job, 1)
+        self.assertEqual(sha, SHA)
+        self.assertEqual(cases, {
+            ("agentdesk", "m::recovers"): ("passed", 2.0),
+            ("agentdesk", "m::retried"): ("retry-pass", 7.0),
+        })
+        corrupt = self.rerun_artifact(padding=1 << 17).replace(b"<testsuites>", b"!testsuites>", 1)
+        with self.assertRaisesRegex(history.FetchError, "BadZipFile"):
+            history.read_junit(corrupt, job, 1)
+
+    def test_history_uses_matching_attempt_and_explicit_pass(self):
+        tmp_path = self.tmp
         checkout = f"{END} [command]/usr/bin/git log -1 --format=%H\n{END} {SHA}\n"
         terminal = "TRY 2 FAIL [ 1.25s] (2/2) agentdesk m::recovers\n"
         jobs = checkout + f"{END} TRY 1 FAIL [ 1.50s] (─────────) agentdesk m::recovers\n" + terminal * 2
@@ -103,7 +126,7 @@ class RustTestFailureHistoryTest(unittest.TestCase):
                 dict(worker(13, "success"), name="Rust tests evidence")),
             f"runs/2/attempts/1/jobs?{PAGE}": page("jobs", dict(worker(21, "failure"), name="Library test sweep (main shard 0)")),
             f"runs/1/artifacts?{PAGE}": page("artifacts", {"name": "nextest-worker-1-attempt-2", "expired": False, "id": 100}),
-            "artifacts/100/zip": rerun.read_bytes(), "jobs/11/logs": jobs.encode(), "jobs/21/logs": legacy.encode(),
+            "artifacts/100/zip": self.rerun_artifact(), "jobs/11/logs": jobs.encode(), "jobs/21/logs": legacy.encode(),
             "jobs/13/logs": audit.encode(),
         })
         proc, result = invoke(tmp_path)
@@ -123,6 +146,33 @@ class RustTestFailureHistoryTest(unittest.TestCase):
         assert proc.returncode == 0 and cached["tests"] == result["tests"]
         assert (tmp_path / "calls").read_text() == before
 
+    def test_large_response_replays_from_gzip_cache(self):
+        endpoint = "jobs/11/logs"
+        raw = (b"compile output " * 40 + b"\n") * 4_000
+        raw += b"FAIL [ 2.0s] agentdesk m::broken\nSummary [2s] 1 test run: 0 passed, 1 failed\n"
+        install(self.tmp, {endpoint: raw})
+        cache = self.tmp / "cache"
+        online = history.GitHub("itismyfield/AgentDesk", cache, 1)
+        offline = history.GitHub("itismyfield/AgentDesk", cache, 0)
+        with mock.patch.object(history.gzip, "compress", side_effect=AssertionError("full-response gzip compression")):
+            fetched = online.get(endpoint)
+
+        read_bytes = Path.read_bytes
+
+        def read_non_gzip(path):
+            self.assertNotEqual(path.suffix, ".gz", "full gzip cache read")
+            return read_bytes(path)
+
+        with (
+            mock.patch.object(Path, "read_bytes", read_non_gzip),
+            mock.patch.object(history.gzip, "decompress", side_effect=AssertionError("one-shot gzip decompression")),
+        ):
+            replayed = offline.get(endpoint)
+        self.assertEqual(fetched, raw)
+        self.assertEqual(replayed, raw)
+        self.assertEqual(history.rust_log(replayed), ({("agentdesk", "m::broken"): ("failed", 2.0)}, None, True))
+        self.assertEqual((online.calls, offline.calls, offline.hits), (1, 0, 1))
+        self.assertEqual((self.tmp / "calls").read_text().splitlines(), [REPO + endpoint])
 
     def test_missing_log_and_exhausted_budget_cannot_report_complete(self):
         tmp_path = self.tmp

@@ -1,0 +1,5 @@
+[
+  "not_null_column:kv_meta.key",
+  "column:kv_meta.value",
+  "column:kv_meta.expires_at"
+]

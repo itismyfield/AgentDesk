@@ -1,11 +1,9 @@
-//! Normal verified recovery keeps its approved and uncertain delivery paths at host boot.
-
 use super::*;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::CanaryFixture;
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::{LedgerEntry, LocalRetryMark, PieceOutcome};
 
-const PAYLOAD: &str = "ordinary verified canary saved piece";
+const PAYLOAD: &str = "ordinary canary saved piece";
 
 #[derive(Default)]
 struct RestartAlarms(std::sync::atomic::AtomicUsize);
@@ -21,9 +19,7 @@ impl crate::services::tui_o::alarm::AlarmNotifier for RestartAlarms {
     }
 }
 
-mod boot_gate_alarm_tests;
 mod fresh_process_tests;
-mod fresh_scope_restart_tests;
 
 #[derive(Clone, Copy)]
 enum Pending {
@@ -54,32 +50,11 @@ async fn ordinary_canary_restart_with_not_found_local_retry_registers_live_pg() 
 }
 
 async fn ordinary_restart(pending: Pending) {
-    restart_case(pending, false, None).await;
+    restart_with_binding(pending, fresh_process_tests::BindingBoot::Existing).await;
 }
 
-async fn restart_case(
-    pending: Pending,
-    fresh: bool,
-    fault: Option<fresh_scope_restart_tests::Fault>,
-) {
-    restart_with_binding(
-        pending,
-        fresh,
-        fault,
-        fresh_process_tests::BindingBoot::Existing,
-    )
-    .await;
-}
-
-async fn restart_with_binding(
-    pending: Pending,
-    fresh: bool,
-    fault: Option<fresh_scope_restart_tests::Fault>,
-    binding_boot: fresh_process_tests::BindingBoot,
-) {
-    let mut fixture =
-        CanaryFixture::build_with_host(0, CodexSourceMode::Verified, Some("b1-absent-test-host"))
-            .await;
+async fn restart_with_binding(pending: Pending, binding_boot: fresh_process_tests::BindingBoot) {
+    let fixture = CanaryFixture::build_with_host(Some("b1-absent-test-host")).await;
     let pool: &sqlx::PgPool = fixture.shared.pg_pool.as_ref().unwrap();
     let session_key = crate::services::discord::adk_session::build_namespaced_session_key(
         &fixture.shared.token_hash,
@@ -103,14 +78,6 @@ async fn restart_with_binding(
     let channels = serde_json::to_string(&[(CANARY_CHANNEL, CodexTui)]).unwrap();
     let _channels = fixture.scoped_test_env(test_override::CHANNELS_ENV, channels.as_ref());
     let _selected = test_override::force_channels(&[(CANARY_CHANNEL, CodexTui)]);
-    assert!(dedupe::codex_verified_channel_delivery_allowed(
-        CANARY_CHANNEL
-    ));
-    assert!(dedupe::codex_verified_o_source_allowed(
-        CANARY_CHANNEL,
-        &fixture.old_source,
-    ));
-    assert!(dedupe::clear_relaunch::fresh_scope_eligible(CANARY_CHANNEL));
     let bytes = fs::read(&fixture.old_source.path).unwrap();
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, fixture.root.path())
         .unwrap()
@@ -133,11 +100,15 @@ async fn restart_with_binding(
         })
         .unwrap();
     let mut channel = store.open_channel(&era, CANARY_CHANNEL).unwrap().unwrap();
-    let proof = dedupe::binding_events::codex::read_ownership(&fixture.context)
-        .unwrap()
-        .verified
+    channel
+        .set_binding_checkpoint(
+            dedupe::binding_events::binding_events_since(CANARY_CHANNEL, 0)
+                .unwrap()
+                .last()
+                .unwrap()
+                .seq,
+        )
         .unwrap();
-    channel.set_binding_checkpoint(proof.seq).unwrap();
     drop(channel);
     let output = Discord::start().await;
     assert!(output.http.get_gateway().await.is_err());
@@ -146,11 +117,6 @@ async fn restart_with_binding(
         0,
         "an unrelated GET is not a history read-back"
     );
-    let preserved = if fresh {
-        Some(fresh_scope_restart_tests::install(&mut fixture, &store, &era, &output).await)
-    } else {
-        None
-    };
     let key = UnitKey {
         channel_id: CANARY_CHANNEL,
         provider: ShadowProvider::Codex,
@@ -160,6 +126,7 @@ async fn restart_with_binding(
     let mut channel = store.open_channel(&era, CANARY_CHANNEL).unwrap().unwrap();
     let anchor_id = channel.ledger().anchor();
     let prepared = |serial, local_retry| LedgerEntry::Prepared {
+        tool_card_members: Vec::new(),
         reply_to: None,
         notice_origin: None,
         serial,
@@ -168,6 +135,7 @@ async fn restart_with_binding(
         payload: PAYLOAD.into(),
         anchor_id,
         epoch: 1,
+        nonce: None,
         local_retry,
     };
     let blocked_serial = channel.ledger().next_serial();
@@ -193,6 +161,9 @@ async fn restart_with_binding(
             .unwrap();
     }
     drop(channel);
+    if matches!(pending, Pending::LocalRetry) {
+        fresh_process_tests::age_saved_retry(fixture.root.path(), Duration::from_secs(18));
+    }
     if matches!(pending, Pending::Approval | Pending::Prepared) {
         store
             .record_operator_resume(
@@ -225,9 +196,6 @@ async fn restart_with_binding(
             "attachments":[],"embeds":[],"pinned":false,"type":0
         }));
     }
-    if let Some(fault) = fault {
-        fresh_scope_restart_tests::corrupt(&fixture, fault);
-    }
     let mut prepared = parts_with_rest(
         &fixture.shared,
         &ProviderKind::Codex,
@@ -252,61 +220,16 @@ async fn restart_with_binding(
     assert_eq!(hosts.len(), 1);
     let rehydration = fresh_process_tests::rehydrate(binding_boot, saved_binding);
     let result = std::panic::AssertUnwindSafe(async {
-        if fault.is_some() || matches!(binding_boot, fresh_process_tests::BindingBoot::Missing) {
-            let paused = matches!(binding_boot, fresh_process_tests::BindingBoot::Missing);
-            if paused {
-                tokio::time::pause();
-            }
-            for _ in 0..100 {
-                assert!(
-                    readiness.submission(CANARY_CHANNEL).is_none(),
-                    "invalid persisted scope must never publish a live actor"
-                );
-                if paused {
-                    tokio::time::advance(Duration::from_millis(200)).await;
-                    tokio::task::yield_now().await;
-                } else {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            }
-            if paused {
-                tokio::time::resume();
-            }
-            assert!(!readiness.accepts(CANARY_CHANNEL));
-            assert!(
-                matches!(
-                    cutover::intake_route::for_input_placement("codex", CANARY_CHANNEL).await,
-                    cutover::intake_route::IntakeRoute::Hold(_)
-                ),
-                "invalid persisted scope cannot admit fresh input"
-            );
-            assert_eq!(
-                output.texts(),
-                prior_posts,
-                "invalid persisted scope cannot POST saved delivery work"
-            );
-            let channel = store.open_channel(&era, CANARY_CHANNEL).unwrap().unwrap();
-            assert!(channel.ledger().piece(sent_serial).is_none());
-            assert_eq!(
-                restart_alarms.0.load(Ordering::SeqCst),
-                1,
-                "boot refusal must alarm exactly once"
-            );
-            return;
-        }
         for _ in 0..1000 {
-            if readiness.submission(CANARY_CHANNEL).is_some() {
+            if readiness.undelivered(CANARY_CHANNEL).is_some() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(
-            readiness.submission(CANARY_CHANNEL).is_some(),
-            "ordinary verified canary restart must install Live despite saved delivery work"
+            readiness.undelivered(CANARY_CHANNEL).is_some(),
+            "ordinary canary restart must install Live despite saved delivery work"
         );
-        if fresh {
-            fresh_scope_restart_tests::assert_selection(&fixture);
-        }
         for _ in 0..2000 {
             if readiness.accepts(CANARY_CHANNEL) {
                 break;
@@ -335,7 +258,7 @@ async fn restart_with_binding(
         assert_eq!(
             route,
             cutover::intake_route::IntakeRoute::Gateway,
-            "normal verified recovery must admit input through the existing writer gate"
+            "normal recovery must admit input through the existing writer gate"
         );
         if matches!(pending, Pending::Idle) {
             assert_eq!(
@@ -376,7 +299,6 @@ async fn restart_with_binding(
                     &output,
                     sent_serial,
                     &prior_posts,
-                    fresh && matches!(binding_boot, fresh_process_tests::BindingBoot::Rehydrate),
                 )
                 .await;
             }
@@ -419,17 +341,12 @@ async fn restart_with_binding(
         rehydration.await.unwrap();
     }
     hosts.pop().unwrap().stop_and_join().await.unwrap();
-    if let Some(preserved) = preserved {
-        preserved.assert_preserved(&store.open_channel(&era, CANARY_CHANNEL).unwrap().unwrap());
-    }
     if let Err(error) = result {
         std::panic::resume_unwind(error);
     }
-    if fault.is_none() && !matches!(binding_boot, fresh_process_tests::BindingBoot::Missing) {
-        assert_eq!(
-            restart_alarms.0.load(Ordering::SeqCst),
-            0,
-            "ordinary same-nonce restart must emit no operator alarm, including cross_nonce_boot_rescope"
-        );
-    }
+    assert_eq!(
+        restart_alarms.0.load(Ordering::SeqCst),
+        0,
+        "ordinary same-nonce restart must emit no operator alarm, including cross_nonce_boot_rescope"
+    );
 }

@@ -150,6 +150,11 @@ class SessionHost(unittest.TestCase):
         herdr_row = [{"channel": THREAD, "provider": "claude", "state": "bound", "pane": "provider_running",
                       "launch_evidence": "recorded"}]
         self.assertEqual(self.check(spec, detail(PARENT), host_run(False, herdr_row))["status"], "pass")
+        anonymous = {"record": "unreadable", "session_row": 1}
+        unreadable = {"record": "unreadable", "channel": PARENT}
+        self.assertEqual(self.check(spec, detail(PARENT), host_run(False, [anonymous, unreadable, *herdr_row]))["status"], "pass")
+        with self.assertRaises(driver.HarnessEvidenceError):
+            self.check(spec, detail(PARENT), host_run(False, [dict(unreadable, channel=THREAD), *herdr_row]))
         self.assertEqual(self.check(spec, detail(), host_run(True, None))["status"], "pass")
         with self.assertRaisesRegex(assertions.AssertionError, r"session on \['tmux'\], expected herdr"):
             self.check(spec, detail(PARENT), host_run(True, []))
@@ -250,9 +255,6 @@ class ReviewFindings(unittest.TestCase):
             with self.subTest(step=step, message_id=message_id), \
                     self.assertRaisesRegex(driver.HarnessEvidenceError, "Discord"):
                 judge({"thread_session_started": True}, record)
-        root = Path(__file__).resolve().parents[3] / "tests/e2e/tui_relay/scenarios"
-        e14 = next(s for s in driver.load_scenarios(root, cell="claude-tui") if s["id"] == "E-14")
-        self.assertIn("send_discord_prompt", e14["steps"][0])
 
 
 class Loader(unittest.TestCase):
@@ -264,10 +266,9 @@ class Loader(unittest.TestCase):
             with self.subTest(spec=spec), self.assertRaises(ValueError):
                 driver.validate_scenario_schema({"assertions": [spec]})
         root = Path(__file__).resolve().parents[3] / "tests/e2e/tui_relay/scenarios"
-        loaded = {s["id"]: s for s in driver.load_scenarios(root, cell="claude-tui")}
-        ops = {sid: {next(iter(spec)) for spec in loaded[sid]["assertions"]} for sid in ("E-63", "E-14")}
-        self.assertLessEqual({"reaction_history", "busy_injection_within"}, ops["E-63"])
-        self.assertLessEqual({"thread_session_started", "session_host"}, ops["E-14"])
+        loaded = {s["id"]: s for s in driver.load_scenarios(root, cell="claude-herdr")}
+        operations = {next(iter(spec)) for spec in loaded["E-63"]["assertions"]}
+        self.assertLessEqual({"reaction_history", "busy_injection_within"}, operations)
 
 
 ORIGIN = "[origin=operational_alert]"
@@ -378,7 +379,7 @@ class OperationalAlerts(unittest.TestCase):
 
     def test_both_clean_smoke_scenarios_require_operational_alert_assertion(self):
         root = Path(__file__).resolve().parents[3] / "tests/e2e/tui_relay/scenarios"
-        for cell, sid in (("claude-tui", "E-50"), ("codex-tui", "E-51")):
+        for cell, sid in (("claude-herdr", "E-50"), ("codex-herdr", "E-51")):
             loaded = {scenario["id"]: scenario for scenario in driver.load_scenarios(root, cell=cell)}
             with self.subTest(scenario=sid):
                 self.assertIn({OP: {"allow": []}}, loaded[sid]["assertions"])

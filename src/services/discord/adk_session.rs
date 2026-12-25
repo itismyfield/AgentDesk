@@ -1,59 +1,16 @@
-use crate::services::provider::ProviderRuntimeExt;
 use std::path::Path;
 use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
 
 use super::SharedData;
-use crate::services::observability::turn_lifecycle::{
-    ContextCompactionDetails, TurnEvent, TurnLifecycleEmit, emit_turn_lifecycle,
-    provider_session_fingerprint,
-};
-use crate::services::provider::ProviderKind;
+use crate::services::observability::turn_lifecycle::provider_session_fingerprint;
+use crate::services::provider::{ProviderKind, ProviderRuntimeExt};
 
 const SESSION_INFO_MAX_CHARS: usize = 60;
-pub(super) const CONTEXT_COMPACTION_PRESERVED_SECTIONS: [&str; 5] =
-    ["Goal", "Progress", "Decisions", "Files", "Next"];
-
-/// Parse `DISPATCH:<uuid> - <title>` format and return the dispatch_id (uuid part).
-pub fn parse_dispatch_id(text: &str) -> Option<String> {
-    // Search each line for "DISPATCH:" prefix (the message may have a
-    // decorative header line like "── implementation dispatch ──" before it).
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("DISPATCH:") {
-            let rest = rest.trim();
-            let id = rest.split_whitespace().next().unwrap_or(rest).trim();
-            if !id.is_empty() {
-                return Some(id.to_string());
-            }
-        }
-    }
-    None
-}
-
-/// #222: Look up a pending implementation/rework dispatch for a thread channel
-/// via the ADK API. Used as fallback when parse_dispatch_id fails (unified threads
-/// where user_text doesn't contain DISPATCH: prefix).
-pub async fn lookup_pending_dispatch_for_thread(
-    _api_port: u16,
-    thread_channel_id: u64,
-) -> Option<String> {
-    let body = super::internal_api::lookup_pending_dispatch_for_thread(thread_channel_id)
-        .await
-        .ok()?;
-    body.get("dispatch_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-}
 
 pub fn parse_thread_channel_id_from_name(channel_name: &str) -> Option<u64> {
-    let pos = channel_name.rfind("-t")?;
-    let suffix = &channel_name[pos + 2..];
-    if suffix.len() < 15 || !suffix.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    suffix.parse::<u64>().ok()
+    super::session_canonical_identity::thread_channel_id(channel_name)
 }
 
 pub async fn build_adk_session_key(
@@ -90,20 +47,12 @@ pub async fn build_adk_session_key(
     super::session_locator::channel_key(shared, provider, channel_id.get(), preferred).await
 }
 
-/// [`build_adk_session_key`] for a turn; a channel with no name takes the key of its row returning
-/// to tmux, so the queue gate and the turn judge the same row.
 pub async fn turn_session_key(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     provider: &ProviderKind,
 ) -> Option<String> {
-    match build_adk_session_key(shared, channel_id, provider, None).await {
-        Some(key) => Some(key),
-        None => {
-            let returning = super::host_defer_gate::returning_session_key;
-            returning(shared, provider, channel_id.get()).await
-        }
-    }
+    build_adk_session_key(shared, channel_id, provider, None).await
 }
 
 /// #4658 session-isolation guard: choose the session-key basis. When a
@@ -132,20 +81,7 @@ pub fn registered_channel_fallback_name(
         .and_then(|binding| binding.fallback_name)
 }
 
-pub fn build_namespaced_session_key(
-    token_hash: &str,
-    provider: &ProviderKind,
-    tmux_name: &str,
-) -> String {
-    let hostname = crate::services::platform::session_host_label();
-    format!(
-        "{}/{}/{}:{}",
-        provider.as_str(),
-        token_hash,
-        hostname,
-        tmux_name
-    )
-}
+pub use crate::db::dispatched_sessions::hosted_execution::derive::build_namespaced_session_key;
 
 pub fn build_legacy_session_key(tmux_name: &str) -> String {
     let hostname = crate::services::platform::session_host_label();
@@ -219,7 +155,6 @@ pub async fn record_turn_start_origin(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
     turn_nonce: Option<&str>,
-    dispatched_origin: bool,
 ) {
     let (Some(session_key), Some(turn_nonce)) =
         (session_key, turn_nonce.filter(|value| !value.is_empty()))
@@ -242,7 +177,6 @@ pub async fn record_turn_start_origin(
         model: None,
         tokens: None,
         cwd: None,
-        dispatch_id: None,
         thread_channel_id: None,
         claude_session_id: None,
         session_id: None,
@@ -252,112 +186,20 @@ pub async fn record_turn_start_origin(
             .map(|id| id.to_string()),
         discord_token_hash: None,
         turn_start_nonce: Some(turn_nonce.to_string()),
-        dispatched_origin: Some(dispatched_origin),
+        dispatched_origin: Some(false),
     };
     if let Err(err) = super::internal_api::hook_session(body).await {
         tracing::warn!(channel_id = channel_id.get(), error = %err, "failed to persist turn-start origin marker");
     }
 }
 
-pub use super::session_status_hook::post_legacy as post_adk_session_status;
 pub use super::session_status_hook::{
     TurnTerminalStatus, post_turn_terminal as post_adk_turn_terminal_status,
 };
 
-/// Delete a session row from the DB by session_key.
-/// Used to clean up thread sessions after dispatch completion.
-pub async fn delete_adk_session(session_key: &str, _api_port: u16) {
-    if let Err(err) = super::internal_api::delete_session(session_key).await {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::warn!("  [{ts}] ⚠ ADK session DELETE failed: {err}");
-    }
-
-    if let Some(legacy_key) = legacy_session_key_from_namespaced(session_key) {
-        let _ = super::internal_api::delete_session(&legacy_key).await;
-    }
-}
-
 #[path = "adk_session_selector.rs"]
 mod selector;
-pub use selector::{
-    clear_provider_session_id, clear_provider_session_id_pg, save_provider_session_id,
-};
-
-pub fn context_usage_percent(tokens: u64, context_window: u64) -> u64 {
-    if context_window == 0 {
-        return 0;
-    }
-    let percent = ((u128::from(tokens) * 100) / u128::from(context_window)) as u64;
-    percent.min(100)
-}
-
-pub(super) fn context_compaction_details(
-    before_pct: u64,
-    after_pct: Option<u64>,
-) -> ContextCompactionDetails {
-    ContextCompactionDetails {
-        before_pct,
-        after_pct,
-        preserved_sections: CONTEXT_COMPACTION_PRESERVED_SECTIONS
-            .iter()
-            .map(|section| (*section).to_string())
-            .collect(),
-    }
-}
-
-pub(super) async fn emit_context_compacted_lifecycle_for_inflight(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    provider: &ProviderKind,
-    before_pct: u64,
-    after_pct: Option<u64>,
-) -> bool {
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        return false;
-    };
-    let Some(inflight) = super::inflight::load_inflight_state(provider, channel_id.get()) else {
-        return false;
-    };
-    if inflight.rebind_origin || inflight.user_msg_id == 0 {
-        return false;
-    }
-
-    let turn_id = format!("discord:{}:{}", channel_id.get(), inflight.user_msg_id);
-    let mut emit = TurnLifecycleEmit::new(
-        turn_id.clone(),
-        channel_id.get().to_string(),
-        TurnEvent::ContextCompacted(context_compaction_details(before_pct, after_pct)),
-        "automatic context compaction completed",
-    );
-    if let Some(session_key) = inflight
-        .session_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        emit = emit.session_key(session_key.to_string());
-    }
-    if let Some(dispatch_id) = inflight
-        .dispatch_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        emit = emit.dispatch_id(dispatch_id.to_string());
-    }
-
-    match emit_turn_lifecycle(pool, emit).await {
-        Ok(Some(_)) => true,
-        Ok(None) => false,
-        Err(error) => {
-            tracing::warn!(
-                "failed to emit context compacted lifecycle event for turn {}: {error}",
-                turn_id
-            );
-            false
-        }
-    }
-}
+pub use selector::{clear_provider_session_id, finish_provider_reset, save_provider_session_id};
 
 /// Fetch the stored executable provider session selector from DB for a given session_key.
 /// Prefer the server-resolved `session_id` field: it may distrust a stale
@@ -372,23 +214,18 @@ pub async fn fetch_provider_session_id(
         return Some(found);
     }
 
-    let Some(legacy_key) = legacy_session_key_from_namespaced(session_key) else {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] [session-restore] no provider session selector for key={} provider={} legacy_key_present=false",
-            session_key,
-            provider.as_str()
-        );
-        return None;
+    let legacy_key = legacy_session_key_from_namespaced(session_key);
+    let restored = match legacy_key.as_deref() {
+        Some(key) => fetch_provider_session_id_once(key, provider, api_port).await,
+        None => None,
     };
-
-    let restored = fetch_provider_session_id_once(&legacy_key, provider, api_port).await;
     if restored.is_none() {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
-            "  [{ts}] [session-restore] no provider session selector for key={} provider={} legacy_key_present=true",
+            "  [{ts}] [session-restore] no provider session selector for key={} provider={} legacy_key_present={}",
             session_key,
-            provider.as_str()
+            provider.as_str(),
+            legacy_key.is_some()
         );
     }
     restored
@@ -424,13 +261,12 @@ async fn fetch_provider_session_id_once(
     // checking `claude_session_id` against `raw_provider_session_id`. Trust that
     // selected field first so a frozen transient Claude transcript cannot shadow
     // the still-growing raw provider session.
-    let selector = json
-        .get("session_id")
-        .and_then(|v| v.as_str())
-        .or_else(|| json.get("claude_session_id").and_then(|v| v.as_str()))
-        .or_else(|| json.get("raw_provider_session_id").and_then(|v| v.as_str()))
+    let field = |key: &str| json.get(key).and_then(serde_json::Value::as_str);
+    let selector = field("session_id")
+        .or_else(|| field("claude_session_id"))
+        .or_else(|| field("raw_provider_session_id"))
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
+        .map(str::to_owned);
     let ts = chrono::Local::now().format("%H:%M:%S");
     if let Some(ref selector) = selector {
         tracing::info!(
@@ -440,28 +276,14 @@ async fn fetch_provider_session_id_once(
             provider_session_fingerprint(selector)
         );
     } else {
-        let has_claude_selector = json
-            .get("claude_session_id")
-            .and_then(|v| v.as_str())
-            .map(|value| !value.is_empty())
-            .unwrap_or(false);
-        let has_raw_session_id = json
-            .get("session_id")
-            .and_then(|v| v.as_str())
-            .map(|value| !value.is_empty())
-            .unwrap_or(false);
-        let has_raw_provider_session_id = json
-            .get("raw_provider_session_id")
-            .and_then(|v| v.as_str())
-            .map(|value| !value.is_empty())
-            .unwrap_or(false);
+        let present = |key: &str| field(key).is_some_and(|value| !value.is_empty());
         tracing::info!(
             "  [{ts}] [session-restore] provider session lookup returned no usable selector: key={} provider={} has_claude_selector={} has_session_id={} has_raw_provider_session_id={}",
             session_key,
             provider.as_str(),
-            has_claude_selector,
-            has_raw_session_id,
-            has_raw_provider_session_id
+            present("claude_session_id"),
+            present("session_id"),
+            present("raw_provider_session_id")
         );
     }
     selector
@@ -743,63 +565,11 @@ mod session_key_basis_tests {
 }
 
 #[cfg(test)]
-mod parse_dispatch_id_tests {
-    use super::parse_dispatch_id;
-
-    #[test]
-    fn parse_dispatch_id_strips_profile_label() {
-        let result = parse_dispatch_id(
-            "DISPATCH:550e8400-e29b-41d4-a716-446655440000 [review] - #2762 Review",
-        );
-        assert_eq!(
-            result,
-            Some("550e8400-e29b-41d4-a716-446655440000".to_string())
-        );
-    }
-}
-
-#[cfg(test)]
-mod context_usage_tests {
-    use super::context_usage_percent;
-
-    #[test]
-    fn context_usage_percent_is_bounded_to_window() {
-        assert_eq!(context_usage_percent(850, 1_000), 85);
-        assert_eq!(context_usage_percent(1_780, 1_000), 100);
-        assert_eq!(context_usage_percent(1, 0), 0);
-    }
-}
-
-#[cfg(test)]
 mod compact_threshold_tests {
-    use super::ContextThresholds;
-    use crate::services::provider::ProviderKind;
-
-    /// A configured `context_compact_percent_claude` value must remain distinct
-    /// from the generic and Codex percentages.
-    #[test]
-    fn compact_pct_for_claude_uses_claude_specific_override() {
-        let thresholds = ContextThresholds {
-            compact_pct: 80,
-            compact_pct_codex: 100,
-            compact_pct_claude: 60,
-            compact_lower_bound_tokens: 300_000,
-            context_window: 1_000_000,
-        };
-        // Claude takes its own override, distinct from the generic value.
-        assert_eq!(thresholds.compact_pct_for(&ProviderKind::Claude), 60);
-        // Codex still uses its own override.
-        assert_eq!(thresholds.compact_pct_for(&ProviderKind::Codex), 100);
-        // Other providers fall back to the generic value.
-        assert_eq!(thresholds.compact_pct_for(&ProviderKind::Antigravity), 80);
-        // The launch path turns this percentage into an absolute safe window.
-        assert!(thresholds.compact_pct_for(&ProviderKind::Claude) > 0);
-    }
-
     /// Rows come straight from `kv_meta`; an unreadable kv layer still resolves from YAML
     /// and the defaults, and each outage is reported once rather than on every turn.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn context_thresholds_read_kv_rows_and_report_each_outage_once() {
+    async fn codex_compact_percent_reads_kv_rows_and_reports_each_outage_once() {
         use std::sync::atomic::AtomicBool;
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_context_thresholds",
@@ -807,100 +577,37 @@ mod compact_threshold_tests {
         )
         .await;
         let pool = db.connect_and_migrate().await;
-        for (key, value) in [
-            ("context_compact_percent", "70"),
-            ("context_compact_percent_claude", "bad"),
-            ("context_compact_lower_bound_tokens", "200000"),
-        ] {
-            sqlx::query("INSERT INTO kv_meta (key, value) VALUES ($1, $2)")
-                .bind(key)
-                .bind(value)
-                .execute(&pool)
-                .await
-                .expect("seed context threshold rows");
-        }
-        let values = |t: &ContextThresholds| {
-            let lower = t.compact_lower_bound_tokens;
-            (
-                t.compact_pct,
-                t.compact_pct_codex,
-                t.compact_pct_claude,
-                lower,
-            )
+        let failing = AtomicBool::new(false);
+        let resolve = |read: &_, yaml: Option<&crate::config::Config>| {
+            super::resolve_codex_compact_percent(read, yaml, &failing)
         };
-        let read = super::fetch_context_thresholds(Some(&pool)).await;
-        assert_eq!(values(&read), (70, 100, 70, 200_000));
-
-        pool.close().await;
-        let closed = super::load_context_threshold_rows(Some(&pool)).await;
-        assert!(closed.is_err());
+        let unset = super::load_codex_compact_rows(Some(&pool)).await;
+        assert_eq!(resolve(&unset, None), (100, None));
+        sqlx::query("INSERT INTO kv_meta (key, value) VALUES ($1, $2)")
+            .bind("context_compact_percent_codex")
+            .bind("70")
+            .execute(&pool)
+            .await
+            .expect("seed context threshold rows");
         let mut yaml = crate::config::Config::default();
         yaml.runtime.context_compact_percent_codex = Some(90);
-        let failing = AtomicBool::new(false);
-        let turns: Vec<_> = (0..3)
-            .map(|_| super::resolve_context_thresholds(&closed, Some(&yaml), &failing))
-            .collect();
-        assert_eq!(values(&turns[2].0), (60, 90, 60, 300_000));
-        let (failed, message) = turns[0]
-            .1
-            .clone()
-            .expect("the first failed read is reported");
+        let stored = super::load_codex_compact_rows(Some(&pool)).await;
+        assert_eq!(resolve(&stored, Some(&yaml)), (70, None));
+
+        pool.close().await;
+        let closed = super::load_codex_compact_rows(Some(&pool)).await;
+        assert!(closed.is_err());
+        let (percent, notice) = resolve(&closed, Some(&yaml));
+        assert_eq!(percent, 90);
+        let (failed, message) = notice.expect("the first failed read is reported");
         assert!(failed && message.contains("context_compact_percent_codex=90 (Yaml)"));
-        assert!(
-            message.contains("context_compact_percent=60 (Default)"),
-            "{message}"
-        );
-        assert!(turns[1].1.is_none() && turns[2].1.is_none());
-        let recovered = super::resolve_context_thresholds(&Ok(Default::default()), None, &failing);
-        assert_eq!(recovered.1.map(|(failed, _)| failed), Some(false));
-        assert!(super::load_context_threshold_rows(None).await.is_err());
+        assert_eq!(resolve(&closed, None), (100, None));
+        let (_, recovered) = resolve(&Ok(Default::default()), None);
+        assert_eq!(recovered.map(|(failed, _)| failed), Some(false));
+        assert!(super::load_codex_compact_rows(None).await.is_err());
         db.drop().await;
     }
-
-    /// When only the generic threshold is configured, Claude inherits it.
-    #[test]
-    fn compact_pct_for_claude_falls_back_to_generic() {
-        let thresholds = ContextThresholds {
-            compact_pct: 55,
-            compact_pct_codex: 100,
-            compact_pct_claude: 55,
-            compact_lower_bound_tokens: 300_000,
-            context_window: 1_000_000,
-        };
-        assert_eq!(thresholds.compact_pct_for(&ProviderKind::Claude), 55);
-    }
 }
-
-/// Context window management thresholds, resolved through the settings key table.
-/// Provider-specific overrides: `context_compact_percent_codex`, `context_compact_percent_claude`.
-pub struct ContextThresholds {
-    pub compact_pct: u64,
-    pub compact_pct_codex: u64,
-    /// Falls back to `compact_pct` when no Claude-specific value is set.
-    pub compact_pct_claude: u64,
-    /// Provider-neutral minimum occupancy before compacting. Claude applies it
-    /// to its model-aware context window.
-    pub compact_lower_bound_tokens: u64,
-    pub context_window: u64,
-}
-
-impl ContextThresholds {
-    /// Get compact percent for a specific provider.
-    pub fn compact_pct_for(&self, provider: &crate::services::provider::ProviderKind) -> u64 {
-        match provider {
-            crate::services::provider::ProviderKind::Codex => self.compact_pct_codex,
-            crate::services::provider::ProviderKind::Claude => self.compact_pct_claude,
-            _ => self.compact_pct,
-        }
-    }
-}
-
-const CONTEXT_THRESHOLD_KEYS: [&crate::services::settings::RowSetting; 4] = [
-    &crate::services::settings::CONTEXT_COMPACT_PERCENT,
-    &crate::services::settings::CONTEXT_COMPACT_PERCENT_CODEX,
-    &crate::services::settings::CONTEXT_COMPACT_PERCENT_CLAUDE,
-    &crate::services::settings::CONTEXT_COMPACT_LOWER_BOUND_TOKENS,
-];
 
 const CONTEXT_KV_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -908,81 +615,63 @@ const CONTEXT_KV_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 static CONTEXT_KV_READ_FAILING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Context thresholds from the `kv_meta` rows, else the live YAML snapshot, else the defaults.
-/// An unreadable kv layer never blocks the turn; it is logged with the fallback sources.
-pub async fn fetch_context_thresholds(pg_pool: Option<&sqlx::PgPool>) -> ContextThresholds {
-    let read = load_context_threshold_rows(pg_pool).await;
+type ContextRows = std::collections::HashMap<String, String>;
+
+pub async fn codex_compact_token_limit(
+    pg_pool: Option<&sqlx::PgPool>,
+    provider: &ProviderKind,
+    model: Option<&str>,
+) -> Option<u64> {
+    if *provider != ProviderKind::Codex {
+        return None;
+    }
+    let read = load_codex_compact_rows(pg_pool).await;
     let live = crate::config_live_reload::current();
-    let (thresholds, notice) =
-        resolve_context_thresholds(&read, live.as_deref(), &CONTEXT_KV_READ_FAILING);
+    let (percent, notice) =
+        resolve_codex_compact_percent(&read, live.as_deref(), &CONTEXT_KV_READ_FAILING);
     match notice {
         Some((true, message)) => tracing::warn!("{message}"),
         Some((false, message)) => tracing::info!("{message}"),
         None => {}
     }
-    thresholds
+    provider
+        .compact_cli_config(percent, provider.resolve_context_window(model))
+        .first()
+        .map(|(_, value)| value.parse::<u64>().unwrap_or(0))
 }
 
-type ContextRows = std::collections::HashMap<String, String>;
-
-/// The thresholds plus a `(failing, message)` notice when the kv read state just changed.
-fn resolve_context_thresholds(
+fn resolve_codex_compact_percent(
     read: &Result<ContextRows, String>,
     yaml: Option<&crate::config::Config>,
     failing: &std::sync::atomic::AtomicBool,
-) -> (ContextThresholds, Option<(bool, String)>) {
+) -> (u64, Option<(bool, String)>) {
+    let key = &crate::services::settings::CONTEXT_COMPACT_PERCENT_CODEX;
     let empty = ContextRows::new();
-    let rows = read.as_ref().unwrap_or(&empty);
-    let resolved =
-        CONTEXT_THRESHOLD_KEYS.map(|key| crate::services::settings::resolve_row(key, rows, yaml));
+    let setting =
+        crate::services::settings::resolve_row(key, read.as_ref().unwrap_or(&empty), yaml);
     let changed =
         failing.swap(read.is_err(), std::sync::atomic::Ordering::Relaxed) != read.is_err();
     let notice = changed.then(|| {
-        let sources = CONTEXT_THRESHOLD_KEYS
-            .iter()
-            .zip(&resolved)
-            .map(|(key, setting)| {
-                format!("{}={} ({:?})", key.kv_key(), setting.value, setting.source)
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+        let source = format!("{}={} ({:?})", key.kv_key(), setting.value, setting.source);
         match read {
             Err(error) => (
                 true,
                 format!(
-                    "context thresholds: kv_meta unreadable ({error}); falling back to {sources}"
+                    "context thresholds: kv_meta unreadable ({error}); falling back to {source}"
                 ),
             ),
             Ok(_) => (
                 false,
-                format!("context thresholds: kv_meta readable again: {sources}"),
+                format!("context thresholds: kv_meta readable again: {source}"),
             ),
         }
     });
-    let [
-        compact_pct,
-        compact_pct_codex,
-        compact_pct_claude,
-        compact_lower_bound_tokens,
-    ] = resolved.map(|setting| setting.value);
-    let thresholds = ContextThresholds {
-        compact_pct,
-        compact_pct_codex,
-        compact_pct_claude,
-        compact_lower_bound_tokens,
-        context_window: 1_000_000,
-    };
-    (thresholds, notice)
+    (setting.value, notice)
 }
 
-async fn load_context_threshold_rows(
-    pg_pool: Option<&sqlx::PgPool>,
-) -> Result<ContextRows, String> {
+async fn load_codex_compact_rows(pg_pool: Option<&sqlx::PgPool>) -> Result<ContextRows, String> {
     let pool = pg_pool.ok_or_else(|| "no postgres pool".to_string())?;
-    let keys: Vec<&str> = CONTEXT_THRESHOLD_KEYS
-        .iter()
-        .flat_map(|key| key.row_keys())
-        .collect();
+    let keys = vec![crate::services::settings::CONTEXT_COMPACT_PERCENT_CODEX.kv_key()];
     let query = sqlx::query_as::<_, (String, Option<String>)>(
         "SELECT key, value FROM kv_meta WHERE key = ANY($1)",
     )
@@ -996,98 +685,6 @@ async fn load_context_threshold_rows(
         .into_iter()
         .filter_map(|(key, value)| Some((key, value?)))
         .collect())
-}
-
-/// #2849 + #3262: at a watcher-completed turn boundary (pane idle), backfill the
-/// exact final context usage onto the status panel AND — for Claude only — inject
-/// `/compact` if live usage just crossed the configured
-/// `context_compact_percent_claude` threshold.
-///
-/// Extracted from the tmux_watcher completion path so the trigger rides the same
-/// turn-idle signal the panel backfill already uses (exact usage, resolvable
-/// window). Degrades safely: no exact usage, a `0` window, or a non-Claude
-/// provider simply skips. The compact injection itself is once-per-fill-cycle and
-/// pane-ready-gated inside `claude_compact_trigger` / `send_followup_prompt`.
-pub(super) async fn backfill_completed_panel_usage_and_maybe_inject_compact(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    state: &crate::services::session_backend::StreamLineState,
-    provider: &ProviderKind,
-    tmux_session_name: &str,
-) {
-    // One usage signal feeds both the panel Context line and the Claude `/compact`
-    // trigger, so it is computed once for every turn completion.
-    let usage = crate::db::turns::TurnTokenUsage {
-        input_tokens: state.accum_input_tokens,
-        cache_create_tokens: state.accum_cache_create_tokens,
-        cache_read_tokens: state.accum_cache_read_tokens,
-        output_tokens: state.accum_output_tokens,
-    };
-    let occupied = usage.context_occupancy_input_tokens();
-    // A Claude pane's real window belongs to its launch-time provenance, not
-    // today's live config. A mutable TUI can only ever prove the conservative
-    // launch-bound maximum, so the trigger uses that bound while panel display
-    // keeps the provider's model-derived window.
-    let claude_trigger_window = matches!(provider, ProviderKind::Claude)
-        .then(|| {
-            crate::services::claude_compact_context::context_window_for_turn(
-                tmux_session_name,
-                state.last_model.as_deref(),
-            )
-        })
-        .flatten();
-    let compact_window_source = claude_trigger_window
-        .map(|_| crate::services::claude_compact_trigger::CompactWindowSource::FallbackMax);
-    let context_window = provider.resolve_context_window(state.last_model.as_deref());
-    let ctx_cfg = fetch_context_thresholds(shared.pg_pool.as_ref()).await;
-    let compact_pct = ctx_cfg.compact_pct_for(provider);
-
-    // The panel Context line needs real usage; this guard must not gate the compact
-    // trigger below, whose re-arm signal is a post-compact drop to ~0 usage.
-    if occupied != 0 && context_window != 0 {
-        shared.ui.placeholder_live_events.set_context_panel_usage(
-            channel_id,
-            state.last_session_id.as_deref(),
-            usage.input_tokens,
-            usage.cache_create_tokens,
-            usage.cache_read_tokens,
-            context_window,
-            compact_pct,
-        );
-    }
-
-    // The token trigger runs even when `occupied == 0`: a post-compact usage
-    // reset is the observable re-arm signal handled inside the trigger.
-    // Launch-bound panes use the conservative maximum-window threshold; missing
-    // provenance/model remains a no-op. Idempotency is keyed on observable USAGE
-    // occupancy (`occupied`), never on a cosmetic `auto_compacted` string
-    // heuristic.
-    if matches!(provider, ProviderKind::Claude)
-        && let Some(turn_identity) =
-            super::ManagedCompactTurnIdentity::capture_live(channel_id.get(), tmux_session_name)
-    {
-        match compact_window_source {
-            Some(window_source) => {
-                crate::services::claude_compact_trigger::maybe_inject_compact_with_source(
-                    turn_identity,
-                    provider,
-                    occupied,
-                    claude_trigger_window,
-                    compact_pct,
-                    ctx_cfg.compact_lower_bound_tokens,
-                    window_source,
-                );
-            }
-            None => crate::services::claude_compact_trigger::maybe_inject_compact(
-                turn_identity,
-                provider,
-                occupied,
-                None,
-                compact_pct,
-                ctx_cfg.compact_lower_bound_tokens,
-            ),
-        }
-    }
 }
 
 #[cfg(test)]

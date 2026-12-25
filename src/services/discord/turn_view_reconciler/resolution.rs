@@ -1,6 +1,145 @@
+use super::apply::display_result;
 use super::*;
 
+pub(super) const CLASSIFIER_ABORT_SOURCE: &str = "native_classifier_abort";
+
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum ClassifierView {
+    Pending(TurnStartAttempt),
+    Queued,
+    QueuedMerged,
+    QueuedReconcile,
+}
+
 impl TurnViewReconciler {
+    #[cfg(unix)]
+    pub(in crate::services::discord) async fn capture_classifier_view(
+        &self,
+        shared: &SharedData,
+        target: TurnViewTarget,
+        (pending, queued): (u64, u64),
+    ) -> Result<Option<serde_json::Value>, String> {
+        let lock = self.target_lock(target);
+        let guard = lock.lock().await;
+        let result = self.read_classifier_view(shared, target, (pending, queued));
+        drop(guard);
+        drop(lock);
+        self.prune_target_lock_if_idle(target);
+        result?
+            .map(|(_, pin)| serde_json::to_value(pin).map_err(|error| error.to_string()))
+            .transpose()
+    }
+
+    #[cfg(unix)]
+    fn read_classifier_view(
+        &self,
+        shared: &SharedData,
+        target: TurnViewTarget,
+        (pending, queued): (u64, u64),
+    ) -> Result<Option<(AppliedTarget, ClassifierView)>, String> {
+        if target.kind != TurnViewTargetKind::IntakeUserMessage
+            || !reaction_lifecycle::is_real_discord_message_id(target.message_id)
+        {
+            return Ok(None);
+        }
+        let Some(current) = self.current_view(shared, target, CLASSIFIER_ABORT_SOURCE) else {
+            let path =
+                Self::persisted_target_path(target).ok_or("classifier view path unavailable")?;
+            return match std::fs::symlink_metadata(path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                _ => Err("classifier view unreadable".into()),
+            };
+        };
+        if current.identity.token_hash.as_deref() != Some(shared.token_hash.as_str()) {
+            return Ok(None);
+        }
+        let owns = |generation| {
+            current.owner
+                == TurnViewOwner::for_message(target.channel_id, target.message_id, generation)
+        };
+        let pin = if current.applied == TurnViewState::Pending && owns(pending) {
+            current.start_attempt.map(ClassifierView::Pending)
+        } else if owns(queued) {
+            match current.applied {
+                TurnViewState::Queued => Some(ClassifierView::Queued),
+                TurnViewState::QueuedMerged => Some(ClassifierView::QueuedMerged),
+                TurnViewState::QueuedReconcile => Some(ClassifierView::QueuedReconcile),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Ok(pin.map(|pin| (current, pin)))
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services::discord) async fn close_classifier_view(
+        &self,
+        shared: &SharedData,
+        target: TurnViewTarget,
+        generations: (u64, u64),
+        expected: serde_json::Value,
+    ) -> Result<(), String> {
+        let expected = serde_json::from_value::<ClassifierView>(expected)
+            .map_err(|error| error.to_string())?;
+        let lock = self.target_lock(target);
+        let guard = lock.lock().await;
+        let result = async {
+            let Some((view, pin)) = self.read_classifier_view(shared, target, generations)? else {
+                return Ok(());
+            };
+            if pin != expected {
+                return Ok(());
+            }
+            let delivery =
+                if view.applied.is_queue_marker() && !view.legacy_queue_reactions.is_empty() {
+                    self.remove_legacy_queue_reactions(
+                        shared,
+                        target,
+                        &view.legacy_queue_reactions,
+                        &view.identity,
+                        CLASSIFIER_ABORT_SOURCE,
+                    )
+                    .await
+                } else {
+                    self.apply_diff_or_cold_terminal(
+                        shared,
+                        target,
+                        view.applied,
+                        TurnViewState::None,
+                        false,
+                        &view.legacy_queue_reactions,
+                        &view.identity,
+                        CLASSIFIER_ABORT_SOURCE,
+                    )
+                    .await
+                };
+            if delivery == TurnViewDelivery::Failed {
+                return Err("native classifier waiting view not settled".into());
+            }
+            self.discard_target_locked(target, CLASSIFIER_ABORT_SOURCE, &lock);
+            Ok(())
+        }
+        .await;
+        drop(guard);
+        drop(lock);
+        self.prune_target_lock_if_idle(target);
+        result
+    }
+
+    pub(super) fn current_view(
+        &self,
+        shared: &SharedData,
+        target: TurnViewTarget,
+        source: &'static str,
+    ) -> Option<AppliedTarget> {
+        self.targets
+            .get(&target)
+            .map(|entry| entry.clone())
+            .or_else(|| self.load_persisted_target(target, shared, source))
+    }
+
     pub(super) async fn note_state(
         &self,
         shared: &SharedData,
@@ -24,9 +163,11 @@ impl TurnViewReconciler {
         desired: TurnViewState,
         source: &'static str,
     ) -> TurnViewDelivery {
-        let (delivery, _) = self
-            .note_state_delivery_with_attempt(shared, target, owner, identity, desired, source)
-            .await;
+        let effect =
+            self.note_state_delivery_with_attempt(shared, target, owner, identity, desired, source);
+        let observe = target.kind == TurnViewTargetKind::IntakeUserMessage
+            && (desired == TurnViewState::Pending || desired.is_queue_marker());
+        let (delivery, _) = crate::logging::intake_stage::after_if(observe, effect).await;
         delivery
     }
 
@@ -70,7 +211,19 @@ impl TurnViewReconciler {
         }
 
         let target_lock = self.target_lock(target);
-        let _target_guard = target_lock.lock().await;
+        let intake_message = if target.kind == TurnViewTargetKind::IntakeUserMessage
+            && (desired == TurnViewState::Pending || desired.is_queue_marker())
+        {
+            target.message_id.get()
+        } else {
+            0
+        };
+        let target_guard = crate::logging::intake_stage::lock_wait_for(
+            intake_message,
+            "reaction_target_lock",
+            target_lock.lock(),
+        )
+        .await;
 
         if desired.is_queue_marker()
             && target.kind == TurnViewTargetKind::IntakeUserMessage
@@ -80,6 +233,7 @@ impl TurnViewReconciler {
                 time::Instant::now(),
             ) == Some(super::super::inject_disposition::InjectionOutcome::Observed)
         {
+            display_result(target, desired, "already_injected");
             return (TurnViewDelivery::Delivered, None);
         }
 
@@ -96,28 +250,37 @@ impl TurnViewReconciler {
                 queued_generation = owner.generation,
                 "turn view queued notification ignored for recently finalized generation"
             );
+            display_result(target, desired, "already_finalized");
             return (TurnViewDelivery::Delivered, None);
         }
 
-        let current = self
-            .targets
-            .get(&target)
-            .map(|entry| entry.clone())
-            .or_else(|| self.load_persisted_target(target, shared, source));
+        let current = self.current_view(shared, target, source);
         // A successful human input has one final view. Completion reports and delayed
         // cleanup can arrive after the original live view was evicted.
         if target.kind == TurnViewTargetKind::IntakeUserMessage {
             if let Some(current) = current.as_ref()
-                && current.applied == TurnViewState::Completed
                 && owner.generation <= current.owner.generation
+                && (matches!(
+                    current.applied,
+                    TurnViewState::Completed | TurnViewState::Stopped
+                ) || current.applied == TurnViewState::Joined
+                    && desired == TurnViewState::Pending)
             {
                 self.finalize_target_locked(target, current, source, &target_lock);
+                display_result(target, desired, "already_finalized");
                 return (TurnViewDelivery::Delivered, None);
             }
-            if current.is_none() && finalized == Some(TurnViewState::Completed) {
-                drop(_target_guard);
+            if current.is_none()
+                && matches!(
+                    finalized,
+                    Some(TurnViewState::Completed | TurnViewState::Stopped)
+                )
+                || desired == TurnViewState::Pending && finalized == Some(TurnViewState::Joined)
+            {
+                drop(target_guard);
                 drop(target_lock);
                 self.prune_target_lock_if_idle(target);
+                display_result(target, desired, "already_finalized");
                 return (TurnViewDelivery::Delivered, None);
             }
         }
@@ -181,6 +344,7 @@ impl TurnViewReconciler {
                 } else {
                     self.targets.insert(target, current.clone());
                 }
+                display_result(target, desired, "already_started");
                 return (TurnViewDelivery::Delivered, None);
             }
             if current.owner != owner {
@@ -202,6 +366,7 @@ impl TurnViewReconciler {
                         );
                         self.targets.insert(target, transferred.clone());
                         self.persist_target(target, &transferred, shared, source);
+                        display_result(target, desired, "already_visible");
                         return (TurnViewDelivery::Delivered, transferred.start_attempt);
                     }
                 } else {
@@ -220,10 +385,12 @@ impl TurnViewReconciler {
                     if current.applied.terminal() {
                         self.finalize_target_locked(target, current, source, &target_lock);
                     }
+                    display_result(target, desired, "stale_owner");
                     return (TurnViewDelivery::Delivered, None);
                 }
             }
             if current.applied == desired {
+                display_result(target, desired, "already_visible");
                 if desired == TurnViewState::Pending {
                     let attempt = self.update_matching_pending_attempt(
                         shared,
@@ -247,7 +414,10 @@ impl TurnViewReconciler {
             Some(current) => current.identity.clone(),
             None => match self.resolve_identity(shared, target.kind, identity, source) {
                 Some(identity) => identity,
-                None => return (TurnViewDelivery::Failed, None),
+                None => {
+                    display_result(target, desired, "identity_unavailable");
+                    return (TurnViewDelivery::Failed, None);
+                }
             },
         };
 

@@ -1,21 +1,23 @@
 //! Busy input's host boundary; the owner keeps framing, notices and settlement.
-pub mod herdr;
-mod tmux;
+mod herdr;
 pub use herdr::observe as observe_herdr;
 #[cfg(any(test, feature = "test-support"))]
 pub use herdr::{Context, Source};
-pub use tmux::{cause, loads};
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(test, feature = "test-support"))]
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::{InputRefusal, InputTarget};
-use crate::services::claude_tui::busy_inject::{self, Request, Screen, Veto};
+#[cfg(any(test, feature = "test-support"))]
+use crate::services::claude_tui::busy_inject;
+use crate::services::claude_tui::busy_inject::{Request, Screen, Veto};
+#[cfg(any(test, feature = "test-support"))]
 use crate::services::provider::CancelToken;
 use crate::services::session_host::HerdrTarget;
 
 pub type BusyProbe = Box<dyn FnMut() -> Screen + Send>;
-const TARGET_CHANGED: &str = "busy_target_identity_changed";
 
 #[derive(Clone, Copy)]
 pub enum BusyWait {
@@ -26,34 +28,48 @@ pub enum BusyWait {
 
 pub enum BusyOutcome {
     NotSent {
-        reason: String,
+        refusal: BusyRefusal,
         wait: BusyWait,
         probe: Option<BusyProbe>,
     },
     Submitted,
-    Failed(&'static str),
     Uncertain(&'static str),
     Stopped,
 }
 
+pub enum BusyRefusal {
+    Veto(Veto),
+    Target(InputRefusal),
+    TargetChanged,
+    Owner,
+    Other(String),
+}
+
+impl BusyRefusal {
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Veto(veto) => format!("{veto:?}"),
+            Self::Target(refusal) => format!("input_target_refused: {refusal:?}"),
+            Self::TargetChanged => "busy_target_identity_changed".into(),
+            Self::Owner => "owner_refused".into(),
+            Self::Other(reason) => reason.clone(),
+        }
+    }
+}
+
 pub struct BusyReport {
     pub outcome: BusyOutcome,
-    pub draft_unproven: bool,
 }
 
 impl BusyReport {
     fn outcome(outcome: BusyOutcome) -> Self {
-        Self {
-            outcome,
-            draft_unproven: false,
-        }
+        Self { outcome }
     }
 
     fn not_sent(veto: Veto, probe: Option<BusyProbe>) -> Self {
         Self::outcome(BusyOutcome::NotSent {
-            reason: format!("{veto:?}"),
+            refusal: BusyRefusal::Veto(veto),
             wait: match veto {
-                Veto::Modal | Veto::CopyMode => BusyWait::Turn,
                 Veto::InvalidInput => BusyWait::Never,
                 Veto::LockContended
                 | Veto::PaneUnavailable
@@ -65,9 +81,9 @@ impl BusyReport {
         })
     }
 
-    fn refused(reason: String) -> Self {
+    fn refused(refusal: BusyRefusal) -> Self {
         Self::outcome(BusyOutcome::NotSent {
-            reason,
+            refusal,
             wait: BusyWait::Never,
             probe: None,
         })
@@ -83,21 +99,6 @@ pub struct BusyOperation {
 }
 
 impl BusyOperation {
-    pub fn for_session(
-        session: &str,
-        herdr: Option<(HerdrTarget, String)>,
-        program: PathBuf,
-        timing: &'static busy_inject::Timing,
-        declared: bool,
-        cancel: Arc<CancelToken>,
-    ) -> Result<Self, String> {
-        let (target, writer) = herdr.map_or_else(
-            || (InputTarget::Tmux(session.into()), None),
-            |(target, writer)| (InputTarget::Herdr(target), Some(writer)),
-        );
-        Self::new(target, program, timing, declared, cancel, writer)
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn new_for_test(
         target: InputTarget,
@@ -107,27 +108,12 @@ impl BusyOperation {
         cancel: Arc<CancelToken>,
         writer: Option<String>,
     ) -> Result<Self, String> {
-        Self::new(target, program, timing, declared, cancel, writer)
+        let _ = (program, timing, declared, cancel);
+        Ok(Self::new(target, writer))
     }
 
-    pub(crate) fn new(
-        target: InputTarget,
-        program: PathBuf,
-        timing: &'static busy_inject::Timing,
-        declared: bool,
-        cancel: Arc<CancelToken>,
-        writer: Option<String>,
-    ) -> Result<Self, String> {
+    pub(crate) fn new(target: InputTarget, writer: Option<String>) -> Self {
         let (submit, host_tag): (BusySubmit, Option<&'static str>) = match target {
-            InputTarget::Tmux(session) => {
-                let adapter = tmux::Adapter {
-                    pane: busy_inject::Pane::with_program(&session, program)?,
-                    timing,
-                    declared,
-                    cancel,
-                };
-                (Box::new(move |request| adapter.submit(request)), None)
-            }
             InputTarget::Herdr(target) => {
                 let adapter = herdr::Adapter {
                     target,
@@ -144,7 +130,7 @@ impl BusyOperation {
                 (Box::new(move |request| adapter.submit(request)), None)
             }
         };
-        Ok(Self { submit, host_tag })
+        Self { submit, host_tag }
     }
 
     pub fn submit(&self, request: &Request<'_>) -> BusyReport {
@@ -160,7 +146,6 @@ impl BusyOperation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BusyState {
-    Legacy,
     Idle,
     Held,
     Busy,
@@ -220,6 +205,14 @@ impl BusyObservation {
         self.held_reason.map(HeldReason::as_str)
     }
 
+    pub fn source_authority_busy(&self) -> bool {
+        self.held_reason == Some(HeldReason::SourceAuthorityBusy)
+    }
+
+    pub fn output_not_ready(&self) -> bool {
+        self.held_reason == Some(HeldReason::OutputNotReady)
+    }
+
     pub fn transcript(&self) -> Option<&Path> {
         self.source.as_ref().map(|source| source.id.path.as_path())
     }
@@ -266,23 +259,20 @@ impl BusyObservation {
         })
     }
 
-    pub fn prepare_busy(
-        &self,
-        program: PathBuf,
-        timing: &'static busy_inject::Timing,
-        declared: bool,
-        cancel: Arc<CancelToken>,
-    ) -> BusyOperation {
+    pub fn with_bound_source(mut self) -> Self {
+        if self.source.is_none()
+            && let Some(context) = &self.context
+            && context.accepts_output()
+            && !context.cleared()
+        {
+            self.source = context.bound_source();
+        }
+        self
+    }
+
+    pub fn prepare_busy(&self) -> BusyOperation {
         let Some(context) = self.context.as_ref() else {
-            return BusyOperation::new(
-                InputTarget::Refused(InputRefusal::Unknown),
-                program,
-                timing,
-                declared,
-                cancel,
-                None,
-            )
-            .expect("a refused operation performs no target lookup");
+            return BusyOperation::new(InputTarget::Refused(InputRefusal::Unknown), None);
         };
         let adapter = herdr::Adapter {
             target: context.target.clone(),
@@ -311,7 +301,7 @@ impl BusyObservation {
 
     fn target_changed(&self) -> BusyReport {
         BusyReport::outcome(BusyOutcome::NotSent {
-            reason: TARGET_CHANGED.into(),
+            refusal: BusyRefusal::TargetChanged,
             wait: BusyWait::Unproven,
             probe: Some(self.probe()),
         })
@@ -322,7 +312,7 @@ struct Refused(InputRefusal);
 
 impl Refused {
     fn submit(&self, _request: &Request<'_>) -> BusyReport {
-        BusyReport::refused(format!("input_target_refused: {:?}", self.0))
+        BusyReport::refused(BusyRefusal::Target(self.0))
     }
 }
 

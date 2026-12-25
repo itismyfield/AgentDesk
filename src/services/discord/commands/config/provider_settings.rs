@@ -2,6 +2,8 @@ use super::*;
 use std::future::Future;
 use std::io;
 
+use super::super::session_owner::{check_settings_row_owner, reject_foreign_owner};
+
 // Discord thread parents are immutable; retain only this lookup hint, never ownership.
 static FEATURE_PARENTS: std::sync::LazyLock<
     dashmap::DashMap<serenity::ChannelId, serenity::ChannelId>,
@@ -22,7 +24,6 @@ pub(in crate::services::discord) trait ProviderSettingsExt {
 
     fn feature_settings_channel_id(
         self: &Arc<Self>,
-        provider: &ProviderKind,
         channel_id: serenity::ChannelId,
         parent_id: Option<serenity::ChannelId>,
     ) -> impl Future<Output = serenity::ChannelId> + Send;
@@ -30,7 +31,6 @@ pub(in crate::services::discord) trait ProviderSettingsExt {
     fn feature_command_channel_id(
         self: &Arc<Self>,
         http: &Arc<serenity::Http>,
-        provider: &ProviderKind,
         channel_id: serenity::ChannelId,
     ) -> impl Future<Output = serenity::ChannelId> + Send;
 
@@ -52,21 +52,17 @@ impl ProviderSettingsExt for SharedData {
 
     async fn feature_settings_channel_id(
         self: &Arc<Self>,
-        provider: &ProviderKind,
         channel_id: serenity::ChannelId,
         parent_id: Option<serenity::ChannelId>,
     ) -> serenity::ChannelId {
         if let Some(parent) = parent_id {
             FEATURE_PARENTS.insert(channel_id, parent);
         }
-        let mut settings = self.settings.write().await;
-        let key = channel_id.get().to_string();
-        if settings.channel_fast_modes.contains_key(&key)
-            || settings.channel_codex_goals.contains_key(&key)
+        let settings = self.settings.read().await;
+        if settings
+            .channel_fast_modes
+            .contains_key(&channel_id.get().to_string())
         {
-            if let Some(parent) = parent_id.filter(|parent| *parent != channel_id) {
-                inherit_feature_reset(self, provider, channel_id, parent, &mut settings);
-            }
             channel_id
         } else {
             parent_id.unwrap_or(channel_id)
@@ -76,14 +72,12 @@ impl ProviderSettingsExt for SharedData {
     async fn feature_command_channel_id(
         self: &Arc<Self>,
         http: &Arc<serenity::Http>,
-        provider: &ProviderKind,
         channel_id: serenity::ChannelId,
     ) -> serenity::ChannelId {
         let parent = super::super::super::resolve_thread_parent(http, channel_id)
             .await
             .map(|(parent, _)| parent);
-        self.feature_settings_channel_id(provider, channel_id, parent)
-            .await
+        self.feature_settings_channel_id(channel_id, parent).await
     }
 
     async fn check_settings_owner(
@@ -99,161 +93,44 @@ impl ProviderSettingsExt for SharedData {
         let host = super::super::super::admin_host_guard::host_decision_of;
         match host(self, provider, channel_id.get()).await {
             HostDecision::Herdr { execution_node, .. } => {
-                reject_foreign_owner(&local, &[execution_node])?;
+                reject_foreign_owner(&local, &[execution_node], "설정을 변경하세요")?;
             }
-            HostDecision::Tmux | HostDecision::Hold(HoldReason::RelationUnresolved) => {}
+            HostDecision::Unconfigured | HostDecision::Hold(HoldReason::RelationUnresolved) => {}
             HostDecision::Hold(reason) => {
                 return Err(io::Error::other(format!(
                     "실행 호스트를 확인하지 못해 설정 변경을 거절합니다({reason})"
                 )));
             }
         }
-        if let Some(pool) = self.pg_pool.as_ref() {
-            use crate::services::cluster::intake_router_hook::{
-                SessionOwnerResolution, resolve_session_owner,
-            };
-            let owner = resolve_session_owner(
-                pool,
-                provider.as_str(),
-                &channel_id.get().to_string(),
-                &local,
-                crate::config::runtime_config()
-                    .cluster
-                    .lease_ttl_secs
-                    .max(1),
-                false,
-            )
-            .await
-            .map_err(io::Error::other)?;
-            match owner {
-                SessionOwnerResolution::NoOwner | SessionOwnerResolution::LiveLocal { .. } => {}
-                SessionOwnerResolution::LiveForeign { instance_id, .. }
-                | SessionOwnerResolution::LiveForeignIncompatible { instance_id, .. } => {
-                    reject_foreign_owner(&local, &[instance_id])?;
-                }
-                SessionOwnerResolution::ConflictingLiveOwners { instance_ids } => {
-                    return Err(io::Error::other(format!(
-                        "여러 노드(`{}`)의 활성 소유 기록이 충돌하여 설정 변경을 거절합니다.",
-                        instance_ids.join("`, `")
-                    )));
-                }
-                SessionOwnerResolution::StaleOwners { instance_ids } => {
-                    return Err(io::Error::other(format!(
-                        "정리되지 않은 소유 기록(노드 `{}`)이 남아 있어 설정 변경을 거절합니다.",
-                        instance_ids.join("`, `")
-                    )));
-                }
-            }
-            let owners: Vec<String> = sqlx::query_scalar(
-                "SELECT owner_instance_id FROM intake_session_owners
-                 WHERE raw_channel_id = $1 AND provider = $2 AND status = 'active'",
-            )
-            .bind(channel_id.get().to_string())
-            .bind(provider.as_str())
-            .fetch_all(pool)
-            .await
-            .map_err(io::Error::other)?;
-            reject_foreign_owner(&local, &owners)?;
-        }
-        Ok(())
+        check_settings_row_owner(self, provider, channel_id, &local).await
     }
 }
 
-fn inherit_feature_reset(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: serenity::ChannelId,
-    parent: serenity::ChannelId,
-    settings: &mut super::super::super::DiscordBotSettings,
-) {
-    let key = channel.get().to_string();
-    let parent_key = parent.get().to_string();
-    let mut moved = false;
-    // A legacy thread override can still inherit the other feature from its parent.
-    // Keep that feature's pending reset on the same key the turn will consume.
-    if native_fast_mode_supported(provider)
-        && !settings.channel_fast_modes.contains_key(&key)
-        && fast_mode_reset_pending_for_provider(shared, parent, provider)
-    {
-        clear_fast_mode_reset_pending_for_provider(shared, parent, provider);
-        let reset_key = fast_mode_reset_pending_key(channel, provider);
-        shared
-            .overrides
-            .fast_mode_session_reset_pending
-            .insert(reset_key.clone());
-        settings
-            .channel_fast_mode_reset_pending
-            .retain(|entry| !fast_mode_reset_entry_matches_provider(entry, parent, provider));
-        settings.channel_fast_mode_reset_pending.insert(reset_key);
-        moved = true;
-    }
-    if matches!(provider, ProviderKind::Codex)
-        && !settings.channel_codex_goals.contains_key(&key)
-        && shared
-            .overrides
-            .codex_goals_session_reset_pending
-            .remove(&parent)
-            .is_some()
-    {
-        settings
-            .channel_codex_goals_reset_pending
-            .remove(&parent_key);
-        settings.channel_codex_goals_reset_pending.insert(key);
-        shared
-            .overrides
-            .codex_goals_session_reset_pending
-            .insert(channel);
-        moved = true;
-    }
-    if moved {
-        sync_session_reset_pending(shared, parent);
-        sync_session_reset_pending(shared, channel);
-    }
-}
-
-fn reject_foreign_owner(local: &str, owners: &[String]) -> io::Result<()> {
-    if let Some(owner) = owners.iter().find(|owner| owner.trim() != local) {
-        return Err(io::Error::other(format!(
-            "노드 `{owner}` 소유 채널입니다. 소유 노드에서 설정을 변경하세요."
-        )));
-    }
-    Ok(())
-}
-
-/// Whether a Claude launch setting reaches this channel by restarting its local tmux TUI on the
-/// same session; a Herdr host, an undecided host and the non-TUI drivers keep their own paths.
-pub(in crate::services::discord) fn claude_local_tui_relaunch_applies(
-    provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-    host: &crate::services::session_host::host_decision::HostDecision,
-) -> bool {
+pub(super) fn tui_driver(provider: &ProviderKind, channel: serenity::ChannelId) -> bool {
     use crate::services::provider_hosting::{
         ProviderSessionDriver, resolve_provider_session_selection_with_channel,
     };
-    matches!(provider, ProviderKind::Claude)
-        && *host == crate::services::session_host::host_decision::HostDecision::Tmux
-        && resolve_provider_session_selection_with_channel(provider, true, Some(channel_id.get()))
-            .driver
-            == ProviderSessionDriver::TuiHosting
+    resolve_provider_session_selection_with_channel(provider, true, Some(channel.get())).driver
+        == ProviderSessionDriver::TuiHosting
 }
 
-/// Whether a pending launch change restarts this channel's local TUI, and whether its host is Herdr;
-/// the host is read only while a change is pending.
-pub(in crate::services::discord) async fn pending_relaunch(
-    shared: &SharedData,
+pub(in crate::services::discord) fn herdr_codex(
     provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-    pending: bool,
-) -> (bool, bool) {
-    if !pending {
-        return (false, false);
-    }
-    let host = super::super::super::admin_host_guard::host_decision_of;
-    let host = host(shared, provider, channel_id.get()).await;
-    (
-        claude_local_tui_relaunch_applies(provider, channel_id, &host),
-        host.is_herdr(),
-    )
+    channel: serenity::ChannelId,
+    herdr: bool,
+) -> bool {
+    matches!(provider, ProviderKind::Codex)
+        && herdr
+        && crate::services::turn_host::herdr_turn_switched_on_for(provider)
+        && tui_driver(provider, channel)
+}
+
+pub(in crate::services::discord::commands) fn herdr_claude_tui(
+    provider: &ProviderKind,
+    channel: serenity::ChannelId,
+    herdr: bool,
+) -> bool {
+    matches!(provider, ProviderKind::Claude) && herdr && tui_driver(provider, channel)
 }
 
 pub(in crate::services::discord) async fn update_channel_model_override(
@@ -277,23 +154,16 @@ pub(in crate::services::discord) async fn update_channel_model_override(
         return Ok(false);
     }
     let role = shared.dispatch.role_overrides.entry(channel_id);
-    let dispatch_role = match &role {
-        dashmap::mapref::entry::Entry::Occupied(entry) => Some(*entry.get()),
-        dashmap::mapref::entry::Entry::Vacant(_) => None,
-    };
     let model = super::effort::model_for_write(
         provider,
         channel_id,
         channel_name.as_deref(),
-        dispatch_role,
+        &role,
         next_override.as_deref(),
     );
     let next = (model.as_deref(), cwd.as_deref());
     super::effort::check_saved_model(&settings, channel_id, provider, next)?;
-    // A local Claude TUI takes the new model by restarting on its session, keeping its context.
-    let relaunch = claude_local_tui_relaunch_applies(provider, channel_id, &host);
     let reset = !host.is_herdr()
-        && !relaunch
         && session_reset_required_for_model_change(
             provider,
             current.as_deref(),
@@ -301,11 +171,7 @@ pub(in crate::services::discord) async fn update_channel_model_override(
         );
     let mut candidate = settings.clone();
     let key = channel_id.get().to_string();
-    if relaunch {
-        candidate.channel_relaunch_pending.insert(key.clone());
-    } else if host.is_herdr() {
-        candidate.channel_relaunch_pending.remove(&key);
-    }
+    candidate.channel_relaunch_pending.remove(&key);
     match &next_override {
         Some(model) => {
             candidate.channel_model_overrides.insert(key, model.clone());
@@ -315,8 +181,6 @@ pub(in crate::services::discord) async fn update_channel_model_override(
         }
     }
     candidate.try_save_bot_settings(token)?;
-    super::super::control::cancel_relaunch_confirmation(channel_id);
-    super::super::control::forget_relaunch_failures(channel_id);
     *settings = candidate;
     match next_override {
         Some(model) => {
@@ -344,7 +208,7 @@ pub(in crate::services::discord) async fn update_channel_model_override(
 pub(in crate::services::discord) async fn update_channel_fast_mode(
     shared: &Arc<SharedData>,
     token: &str,
-    channel_id: serenity::ChannelId,
+    mut channel_id: serenity::ChannelId,
     provider: &ProviderKind,
     enabled: bool,
     runtime_channel_id: serenity::ChannelId,
@@ -353,24 +217,27 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
         .check_settings_owner(provider, runtime_channel_id)
         .await?;
     let host = super::super::super::admin_host_guard::host_decision_of;
-    if matches!(provider, ProviderKind::Claude)
-        && host(shared, provider, runtime_channel_id.get())
-            .await
-            .is_herdr()
-    {
-        // A thread's pane takes the value its settings channel keeps.
-        let store =
-            super::super::fast_mode::herdr_store_channel(runtime_channel_id, async { channel_id });
-        let fast = super::super::tui_passthrough::herdr_settings::fast;
-        return fast(
-            shared,
-            token,
-            (runtime_channel_id, store.await),
-            Some(enabled),
-        )
+    let herdr = host(shared, provider, runtime_channel_id.get())
         .await
-        .map(|(_, changed)| changed)
-        .map_err(io::Error::other);
+        .is_herdr();
+    let transition;
+    let mut asleep = None;
+    if matches!(provider, ProviderKind::Claude) && herdr {
+        use super::super::tui_passthrough::herdr_settings;
+        channel_id =
+            super::super::fast_mode::herdr_store_channel(runtime_channel_id, async { channel_id })
+                .await;
+        transition = shared.session_transition_locks.lock(runtime_channel_id);
+        let held = transition.lock().await;
+        if !herdr_settings::dormant(shared, runtime_channel_id).await {
+            drop(held);
+            let channels = (runtime_channel_id, channel_id);
+            return herdr_settings::fast(shared, token, channels, Some(enabled))
+                .await
+                .map(|(_, changed)| changed)
+                .map_err(io::Error::other);
+        }
+        asleep = Some(held);
     }
     if runtime_channel_id != channel_id {
         shared.check_settings_owner(provider, channel_id).await?;
@@ -392,11 +259,13 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
     candidate
         .channel_fast_mode_reset_pending
         .retain(|entry| !fast_mode_reset_entry_matches_provider(entry, channel_id, provider));
-    candidate
-        .channel_fast_mode_reset_pending
-        .insert(fast_mode_reset_pending_key(channel_id, provider));
+    let reset = asleep.is_none() && !herdr_codex(provider, runtime_channel_id, herdr);
+    if reset {
+        candidate
+            .channel_fast_mode_reset_pending
+            .insert(fast_mode_reset_pending_key(channel_id, provider));
+    }
     candidate.try_save_bot_settings(token)?;
-    super::super::control::forget_relaunch_failures(channel_id);
     *settings = candidate;
     if enabled {
         shared.overrides.fast_mode_channels.insert(channel_id);
@@ -404,48 +273,12 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
         shared.overrides.fast_mode_channels.remove(&channel_id);
     }
     clear_fast_mode_reset_pending_for_provider(shared, channel_id, provider);
-    shared
-        .overrides
-        .fast_mode_session_reset_pending
-        .insert(fast_mode_reset_pending_key(channel_id, provider));
-    sync_session_reset_pending(shared, channel_id);
-    Ok(true)
-}
-
-pub(in crate::services::discord) async fn update_channel_codex_goals(
-    shared: &Arc<SharedData>,
-    token: &str,
-    channel_id: serenity::ChannelId,
-    enabled: bool,
-) -> io::Result<bool> {
-    shared
-        .check_settings_owner(&ProviderKind::Codex, channel_id)
-        .await?;
-    let mut settings = shared.settings.write().await;
-    if channel_codex_goals_enabled(shared, channel_id) == enabled
-        && settings
-            .channel_codex_goals
-            .get(&channel_id.get().to_string())
-            .copied()
-            == Some(enabled)
-    {
-        return Ok(false);
+    if reset {
+        shared
+            .overrides
+            .fast_mode_session_reset_pending
+            .insert(fast_mode_reset_pending_key(channel_id, provider));
     }
-    let mut candidate = settings.clone();
-    let key = channel_id.get().to_string();
-    candidate.channel_codex_goals.insert(key.clone(), enabled);
-    candidate.channel_codex_goals_reset_pending.insert(key);
-    candidate.try_save_bot_settings(token)?;
-    *settings = candidate;
-    if enabled {
-        shared.overrides.codex_goals_channels.insert(channel_id);
-    } else {
-        shared.overrides.codex_goals_channels.remove(&channel_id);
-    }
-    shared
-        .overrides
-        .codex_goals_session_reset_pending
-        .insert(channel_id);
     sync_session_reset_pending(shared, channel_id);
     Ok(true)
 }
@@ -459,7 +292,7 @@ mod truthful_tests {
     use crate::services::discord::make_shared_data_for_tests;
 
     #[test]
-    fn truthful_failed_fast_and_goals_save_never_publish_or_reset() {
+    fn truthful_failed_fast_save_never_publishes_or_resets() {
         let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
         let root = tempfile::tempdir().unwrap();
         let _env = isolate_persistence(root.path());
@@ -478,28 +311,13 @@ mod truthful_tests {
             ))
             .is_err()
         );
-        assert!(
-            rt.block_on(update_channel_codex_goals(
-                &shared,
-                "test-token",
-                channel,
-                true
-            ))
-            .is_err()
-        );
         assert!(!channel_fast_mode_enabled(&shared, channel));
-        assert!(!channel_codex_goals_enabled(&shared, channel));
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
         rt.block_on(async {
             let settings = shared.settings.read().await;
             assert!(
                 !settings
                     .channel_fast_modes
-                    .contains_key(&channel.get().to_string())
-            );
-            assert!(
-                !settings
-                    .channel_codex_goals
                     .contains_key(&channel.get().to_string())
             );
         });
@@ -551,63 +369,6 @@ mod truthful_tests {
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
         pool.close().await;
         db.drop().await;
-    }
-    #[test]
-    fn truthful_pending_reset_migration_preserves_feature_and_provider() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = make_shared_data_for_tests();
-        test_rt().block_on(async {
-            let parent = serenity::ChannelId::new(648660);
-            let thread = serenity::ChannelId::new(648661);
-            let provider = ProviderKind::Codex;
-            let parent_reset = fast_mode_reset_pending_key(parent, &provider);
-            shared
-                .overrides
-                .fast_mode_session_reset_pending
-                .insert(parent_reset.clone());
-            {
-                let mut settings = shared.settings.write().await;
-                settings
-                    .channel_codex_goals
-                    .insert(thread.get().to_string(), false);
-                settings
-                    .channel_fast_modes
-                    .insert(parent.get().to_string(), true);
-                settings
-                    .channel_fast_mode_reset_pending
-                    .insert(parent_reset.clone());
-                inherit_feature_reset(&shared, &provider, thread, parent, &mut settings);
-            }
-            assert!(fast_mode_reset_pending_for_provider(
-                &shared, thread, &provider
-            ));
-            assert!(!fast_mode_reset_pending_for_provider(
-                &shared, parent, &provider
-            ));
-            assert!(!fast_mode_reset_pending_for_provider(
-                &shared,
-                thread,
-                &ProviderKind::Claude
-            ));
-            assert!(shared.overrides.session_reset_pending.contains(&thread));
-            assert!(clear_fast_mode_reset_pending_for_provider(
-                &shared, thread, &provider
-            ));
-            sync_session_reset_pending(&shared, thread);
-            let mut settings = shared.settings.write().await;
-            settings
-                .channel_fast_mode_reset_pending
-                .remove(&fast_mode_reset_pending_key(thread, &provider));
-            inherit_feature_reset(&shared, &provider, thread, parent, &mut settings);
-            assert!(!fast_mode_reset_pending_for_provider(
-                &shared, thread, &provider
-            ));
-            assert!(
-                !settings
-                    .channel_fast_mode_reset_pending
-                    .contains(&parent_reset)
-            );
-        });
     }
 }
 

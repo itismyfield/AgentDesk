@@ -9,6 +9,7 @@ use crate::services::channel_roles::{
     channels_owned_by_other_providers, list_registered_channel_bindings,
 };
 
+mod channel_prefs;
 pub mod channel_store_path;
 pub mod checkpoint_lock;
 pub mod completed_turn_ledger_model;
@@ -106,10 +107,6 @@ pub fn discord_uploads_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_uploads"))
 }
 
-pub fn discord_inflight_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_inflight"))
-}
-
 pub fn discord_restart_reports_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_restart_reports"))
 }
@@ -121,92 +118,17 @@ pub fn discord_turn_view_reconciler_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_turn_view_reconciler"))
 }
 
-/// #3293 verify r1 (finding 3): durable preservation of the full assistant
-/// response + row metadata for every recovery force-clear. Kept OUT of
-/// `discord_restart_reports/` because that store is flushed-and-deleted on
-/// boot; these files are operator-recovery artifacts and are never GC'd.
-pub fn discord_recovery_force_clear_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_recovery_force_clear"))
-}
-
 pub fn discord_pending_queue_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_pending_queue"))
 }
 
-/// #3154: durable store for TUI-direct synthetic turn-starts that must be
-/// claimed only AFTER the prior turn on the same channel finalizes. A wakeup/
-/// loop turn writes one record here (before any wait); a detached per-channel
-/// worker claims it post-drain and deletes the record. Restored on startup so a
-/// dcserver restart mid-wait neither loses the turn nor resubmits the prompt.
-pub fn tui_direct_pending_start_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_tui_direct_pending_start"))
-}
-
-/// #3296: durable aborted-anchor markers for TUI-direct synthetic turn-starts
-/// that ABORTed after the input was already provider-submitted. The anchor
-/// keeps its `⏳`; the watcher terminal-commit drain flips it to `✅` when the
-/// prior owner covers it, and the placeholder sweeper flips it to `⚠` after
-/// the TTL when nothing did. See `tui_direct_abort_marker`.
-pub fn tui_direct_abort_marker_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_tui_direct_abort_marker"))
-}
-
-/// #3296 codex r2: durable terminal-commit tombstones for `(provider, tmux,
-/// channel)`. The tmux watcher's terminal-commit chokepoint records one BEFORE
-/// it clears the inflight row, so the aborted-anchor reconcilers can
-/// distinguish "the foreign row vanished because its owner committed" (`✅`)
-/// from a non-commit deletion (force-clear/stop/recovery → bounded `⚠`).
-/// Short-lived: the marker sweep GC's tombstones past the marker hard cap.
-pub fn tui_direct_commit_tombstone_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_tui_direct_commit_tombstone"))
-}
-
-/// #3003: durable retry store for orphaned status-panel-v2 message deletes that
-/// failed transiently when no per-turn inflight handle survived (e.g. a
-/// stopped/cancelled TUI-direct turn). Drained by the placeholder sweeper.
 pub fn discord_status_panel_orphans_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_status_panel_orphans"))
-}
-
-/// #4860: durable current-panel binding for the two-message singleton. Unlike
-/// the orphan store, this record intentionally survives normal turn completion.
-pub fn discord_status_panel_singletons_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_status_panel_singletons"))
 }
 
 /// #4888: durable per-input busy-notice binding and aggregate retry budget.
 pub fn discord_busy_followup_retries_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_busy_followup_retries"))
-}
-
-/// #3859: durable abandon-request store. A SYNC failure-path site (turn-task
-/// `InflightCleanupGuard` Drop, heartbeat-gap sweeper) that evicts an inflight
-/// row with a live "🔄 처리 중" placeholder cannot drive the async Discord edit
-/// itself, and deleting the row strands the placeholder forever. Instead it
-/// records `(channel_id, placeholder_msg_id, started_at, current_tool_line)`
-/// here — independent of the inflight lifecycle — and deletes the row
-/// immediately (freeing the channel, like the pre-#3859 path). The placeholder
-/// sweeper drains this store and finalizes each placeholder to its terminal
-/// "중단됨" card BY MESSAGE ID. Mirrors `discord_status_panel_orphans`.
-pub fn discord_abandon_requests_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_abandon_requests"))
-}
-
-/// #1332 round-3 codex review P2: per-channel sidecar root for the
-/// `queued_placeholders` mapping. Persisted next to `discord_pending_queue/`
-/// so a dcserver restart can re-attach restored mailbox queue entries to the
-/// existing `📬 메시지 대기 중` Discord card instead of leaking a stale card
-/// and posting a fresh placeholder.
-pub fn discord_queued_placeholders_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_queued_placeholders"))
-}
-
-/// #1362: sidecar for queued placeholder cards that exited the queue before
-/// the Serenity context was available. The regular queued-placeholder mapping
-/// is already drained at queue-exit time; this store preserves the visible card
-/// ids until the cached Discord HTTP client can delete them.
-pub fn discord_queue_exit_placeholder_clears_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_queue_exit_placeholder_clears"))
 }
 
 /// Retired durable handoff directory. Kept only so startup can remove
@@ -316,22 +238,6 @@ impl CounterRead {
     }
 }
 
-impl GenerationAllocationRoute {
-    fn advanced(self) -> bool {
-        matches!(self, Self::AdvancedWithSyncedRename)
-    }
-}
-
-impl ProcessGenerationAllocation {
-    pub fn epoch_advanced(self) -> bool {
-        self.route.advanced()
-    }
-
-    pub fn epoch_route(self) -> &'static str {
-        self.route.as_str()
-    }
-}
-
 #[cfg(any(test, feature = "test-support"))]
 mod test_generation_publication {
     use super::*;
@@ -362,21 +268,8 @@ mod test_generation_publication {
         GenerationAllocationRoute::AdvancedWithUnflushedRename
     };
 
-    pub fn allocation(
-        generation: u64,
-        route: GenerationAllocationRoute,
-    ) -> ProcessGenerationAllocation {
-        ProcessGenerationAllocation { generation, route }
-    }
-
     fn parent_sync_failure(_: &Path) -> std::io::Result<()> {
         Err(std::io::Error::other("injected parent sync failure"))
-    }
-
-    pub fn publish(allocated: ProcessGenerationAllocation) -> Publication {
-        Publication {
-            previous_binding: BINDING.replace(Some(allocated)),
-        }
     }
 
     pub fn allocate_and_publish(parent_sync_succeeds: bool) -> Publication {
@@ -402,8 +295,6 @@ mod test_generation_publication {
 pub use test_generation_publication::{
     ADVANCED as ADVANCED_ROUTE_FOR_TESTS,
     allocate_and_publish as allocate_and_publish_process_generation_for_tests,
-    allocation as process_generation_allocation_for_tests,
-    publish as publish_process_generation_allocation_for_tests,
 };
 
 // </epoch-provenance-surface>
@@ -876,66 +767,12 @@ fn classify_io_error(prefix: &str, error: std::io::Error) -> String {
     }
 }
 
-fn discord_inflight_atomic_replace_channel_id(path: &Path) -> u64 {
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .and_then(|stem| stem.parse::<u64>().ok())
-        .unwrap_or(0)
-}
-
-fn discord_inflight_atomic_replace_user_msg_id(path: &Path) -> u64 {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
-        .and_then(|value| value.get("user_msg_id").and_then(serde_json::Value::as_u64))
-        .unwrap_or(0)
-}
-
-fn log_discord_inflight_atomic_replace(path: &Path) {
-    if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-        return;
-    }
-    let Some(provider_dir) = path.parent() else {
-        return;
-    };
-    if provider_dir
-        .parent()
-        .and_then(|root| root.file_name())
-        .and_then(|name| name.to_str())
-        != Some("discord_inflight")
-    {
-        return;
-    }
-    if !path.exists() {
-        return;
-    }
-    let provider = provider_dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("unknown");
-    // NOT a removal: `atomic_write` only ever replaces the row's CONTENT (it
-    // takes a serialized body and renames a temp file over the path). Logging
-    // this under `agentdesk::inflight_remove` / "row removal" made routine
-    // per-tick saves read as row deletions and sent operators down a false
-    // trail, so the target and the message name the real operation.
-    tracing::info!(
-        target: "agentdesk::inflight_write",
-        provider = %provider,
-        channel_id = discord_inflight_atomic_replace_channel_id(path),
-        user_msg_id = discord_inflight_atomic_replace_user_msg_id(path),
-        reason = "runtime_store_atomic_write_replace",
-        path = %path.display(),
-        "discord inflight state row content replaced in place (not removed)"
-    );
-}
-
 pub fn atomic_write(path: &Path, data: &str) -> Result<(), String> {
     use crate::domain::atomic_write::{Published, prepare};
     let failed = |failure: crate::domain::atomic_write::NotPublished| {
         classify_io_error(failure.stage.prefix(), failure.error)
     };
     let prepared = prepare(path, data).map_err(failed)?;
-    log_discord_inflight_atomic_replace(path);
     prepared.publish().map(|Published| ()).map_err(failed)
 }
 
@@ -1056,11 +893,6 @@ mod generation_allocation_tests {
         route: GenerationAllocationRoute,
     ) {
         assert_eq!(binding, ProcessGenerationAllocation { generation, route });
-        assert_eq!(binding.epoch_route(), route.as_str());
-        assert_eq!(
-            binding.epoch_advanced(),
-            matches!(route, GenerationAllocationRoute::AdvancedWithSyncedRename)
-        );
     }
 
     fn fail_lock(_: &Path) -> Result<GenerationFileLock, String> {
@@ -1245,25 +1077,18 @@ mod generation_allocation_tests {
     fn production_shaped_once_cell_publishes_generation_and_route_together() {
         let cell = std::sync::OnceLock::new();
         let transaction = std::sync::Mutex::new(());
-        let calls = std::sync::atomic::AtomicUsize::new(0);
-        let allocate = || {
-            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            ProcessGenerationAllocation {
-                generation: 42,
-                route: GenerationAllocationRoute::ParentSyncFailed,
-            }
-        };
-        expect(
-            allocate_once_with(&cell, &transaction, allocate),
-            42,
-            GenerationAllocationRoute::ParentSyncFailed,
-        );
-        expect(
-            allocate_once_with(&cell, &transaction, allocate),
-            42,
-            GenerationAllocationRoute::ParentSyncFailed,
-        );
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let first = allocate_once_with(&cell, &transaction, || ProcessGenerationAllocation {
+            generation: 42,
+            route: GenerationAllocationRoute::ParentSyncFailed,
+        });
+        expect(first, 42, GenerationAllocationRoute::ParentSyncFailed);
+
+        let repeated = allocate_once_with(&cell, &transaction, || ProcessGenerationAllocation {
+            generation: 43,
+            route: GenerationAllocationRoute::AdvancedWithSyncedRename,
+        });
+        expect(repeated, 42, GenerationAllocationRoute::ParentSyncFailed);
+        assert_eq!(cell.get().copied(), Some(first));
     }
 
     #[test]

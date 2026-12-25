@@ -28,22 +28,33 @@ pub use retained::permanent_no_key;
 pub(crate) mod retry_wait;
 pub mod rotation;
 pub(crate) mod routine_settlement;
-mod scheduled_settlement;
 pub mod source_admission;
 pub mod sources;
 pub(crate) mod start_failure;
 pub(crate) use super::v2_types::AttemptRef;
+pub use attempt::{EffectPermit, WriterLease};
+#[cfg(any(test, feature = "test-support"))]
 pub use commit::Fault;
 #[cfg(any(test, feature = "test-support"))]
 use source_admission::AdmitError;
 pub(crate) use source_admission::Ticket;
 
+#[derive(PartialEq, Eq)]
+pub(crate) struct NativeReservation {
+    stamp: uuid::Uuid,
+    pub frame: String,
+    pub followers: Vec<QueueIdentity>,
+    pub episode: Option<crate::domain::human_input::native_source::Episode>,
+}
+
 pub struct Owner {
     pub snapshot: SnapshotV2,
     pub path: PathBuf,
     pub bytes: Option<String>,
-    pub pending: Option<(String, SnapshotV2)>,
+    pub(crate) pending: Option<(String, SnapshotV2)>,
+    #[cfg(any(test, feature = "test-support"))]
     pub fault: Fault,
+    native_reservation: Option<uuid::Uuid>,
     /// Ticket admissions committed while their caller saw Pending, with the outcome owed to it.
     unacknowledged: Vec<(String, source_admission::Admitted)>,
     /// The front the drive handed to a turn by exact ticket and original; one owner claim spends it.
@@ -70,7 +81,6 @@ pub struct Owner {
     /// Diagnostic identity and successful commit count for this adoption; neither authorizes writes.
     incarnation: uuid::Uuid,
     last_success_sequence: u64,
-    starts: start_failure::Starts,
     /// Warm for a first adoption, or once a restart's adoption settles a delivered input; until
     /// then its hold notice waits out the cold grace. Never persisted.
     warm: bool,
@@ -81,20 +91,9 @@ pub struct Owner {
     drive_changes: tokio::sync::watch::Sender<()>,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum DriveBlock {
-    HeadInjection,
-    StartClosing,
-    EffortRestart,
-    #[cfg(unix)]
-    OutstandingClaim,
-    #[cfg(unix)]
-    RetryWait,
-}
-
 #[cfg(unix)]
 pub struct DriveState {
-    pub source: (u64, u64),
+    pub source: Option<(u64, u64)>,
     pub blocked: Option<DriveBlock>,
     pub due: Option<u64>,
     pub changes: tokio::sync::watch::Receiver<()>,
@@ -116,8 +115,7 @@ impl ChannelMailboxHandle {
             context["origin"] == "imessage"
                 || (context["origin"] == "headless"
                     && (context["source"] == "imessage" || Self::decision_input(context))
-                    && context["metadata"].get("routine_id").is_none()
-                    && context["metadata"].get("scheduled_message_id").is_none())
+                    && context["metadata"].get("routine_id").is_none())
         })
     }
 
@@ -143,7 +141,7 @@ impl Owner {
         let ticket = Ticket::new(raw)?;
         let prefix = format!("tk:{raw}:");
         let snapshots = std::iter::once(&self.snapshot).chain(self.pending.iter().map(|(_, s)| s));
-        let saved = snapshots.flat_map(|s| &s.admission_binds).find_map(|b| {
+        let saved = snapshots.flat_map(SnapshotV2::binds).find_map(|b| {
             b.receipt
                 .starts_with(&prefix)
                 .then_some(b.context.as_ref()?.original.as_ref()?)
@@ -174,10 +172,9 @@ impl Owner {
         };
         let mut contexts = self
             .snapshot
-            .admission_binds
-            .iter()
+            .queued_binds(index)
             .filter_map(|bind| match &bind.at {
-                BindAt::Queued { index: at, item } if *at == index && *item == digest => {
+                BindAt::Queued { item } if *item == digest => {
                     Some(bind.context.as_ref().and_then(|c| c.execution.as_ref()))
                 }
                 _ => None,
@@ -200,15 +197,6 @@ impl Owner {
         };
         let mut next = self.snapshot.clone();
         next.items[..=index].rotate_right(1);
-        for bind in &mut next.admission_binds {
-            if let BindAt::Queued { index: at, .. } = &mut bind.at {
-                if *at == index {
-                    *at = 0;
-                } else if *at < index {
-                    *at += 1;
-                }
-            }
-        }
         self.commit(next)?;
         self.revoke_front();
         self.held = None;
@@ -216,6 +204,12 @@ impl Owner {
     }
 
     pub fn adopt(path: PathBuf, namespace: String) -> Result<Self, String> {
+        let owner = Self::restore(path, namespace)?;
+        owner.project_slots();
+        Ok(owner)
+    }
+
+    pub(crate) fn restore(path: PathBuf, namespace: String) -> Result<Self, String> {
         let bytes = match std::fs::read_to_string(&path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -227,27 +221,8 @@ impl Owner {
             Some(raw) => sources::restore(raw, &namespace)?,
             None => SnapshotV2 {
                 version: 2,
-                admission_receipts: vec![],
-                unbound_admission_members: Default::default(),
-                admission_sequence: 0,
-                admission_binds: Vec::new(),
-                routine_withdrawals: Default::default(),
-                items: vec![],
-                head_injection: None,
-                retained_inputs: vec![],
-                refused_inputs: vec![],
-                readiness_holds: vec![],
-                unkeyed_attempts: vec![],
-                hold_notices: vec![],
-                refused_fronts: vec![],
-                terminal_identities: vec![],
-                source_bindings: Vec::new(),
                 namespace: Some(namespace),
-                owed_drop_receipts: Vec::new(),
-                unfinished_handoff: None,
-                effort_restart: None,
-                retry: Default::default(),
-                rotation: None,
+                ..Default::default()
             },
         };
         let mut owner = Self {
@@ -255,7 +230,9 @@ impl Owner {
             path,
             bytes,
             pending: None,
+            #[cfg(any(test, feature = "test-support"))]
             fault: Fault::None,
+            native_reservation: None,
             unacknowledged: Vec::new(),
             front_grant: None,
             front_claim: None,
@@ -270,7 +247,6 @@ impl Owner {
             grant_number: 0,
             incarnation: uuid::Uuid::new_v4(),
             last_success_sequence: 0,
-            starts: start_failure::Starts::default(),
             warm,
             warming: false,
             #[cfg(unix)]
@@ -291,7 +267,6 @@ impl Owner {
             };
         }
         owner.commit(restored)?;
-        owner.project_slots();
         Ok(owner)
     }
 
@@ -307,8 +282,7 @@ impl Owner {
             return Err(AdmitError::Full);
         }
         let mut next = self.snapshot.clone();
-        next.prune_binds();
-        next.items.push(item.clone());
+        next.push_item(item.clone());
         self.admit_commit(next, None)?;
         Ok(true)
     }
@@ -318,16 +292,68 @@ impl Owner {
         self.enqueue(item)
     }
 
+    pub(crate) fn native_reservation(
+        &mut self,
+        key: &AttemptRef,
+        original: &PendingQueueItem,
+        namespace: &str,
+    ) -> Result<NativeReservation, String> {
+        let head = self
+            .snapshot
+            .head_injection
+            .as_ref()
+            .ok_or("missing reservation")?;
+        if self.pending.is_some()
+            || head.phase != HeadPhase::Reserved
+            || !key.matches(head)
+            || key.attempt.nonce.is_empty()
+            || key.identity != sources::identity(original)
+            || self.snapshot.namespace.as_deref() != Some(namespace)
+            || namespace.split('/').next() != Some(key.attempt.provider.as_str())
+            || !same(&head.original, original)
+            || head
+                .members()
+                .any(|member| member.channel_id != original.channel_id)
+            || !front_holds(&self.snapshot.items, head)
+        {
+            return Err("stale native reservation".into());
+        }
+        let payload = head.payload.as_ref().ok_or("unprepared reservation")?;
+        let episode = payload
+            .attribution
+            .get("native_intent")
+            .map(|_| self.native_intent())
+            .transpose()?
+            .flatten();
+        let stamp = self
+            .native_reservation
+            .get_or_insert_with(uuid::Uuid::new_v4);
+        Ok(NativeReservation {
+            stamp: *stamp,
+            frame: payload.frame.clone(),
+            followers: head.members().skip(1).map(sources::identity).collect(),
+            episode,
+        })
+    }
+
     pub fn reserve(
         &mut self,
         attempt: AttemptIdentity,
         payload: PreparedPayload,
     ) -> Result<AttemptRef, String> {
+        self.reserve_typed(attempt, payload).map_err(String::from)
+    }
+
+    pub fn reserve_typed(
+        &mut self,
+        attempt: AttemptIdentity,
+        payload: PreparedPayload,
+    ) -> Result<AttemptRef, BeforeEffect> {
         if self.snapshot.head_injection.is_some() {
             return Err("active head".into());
         }
         if self.effort_blocks(self.snapshot.items.first()) {
-            return Err("NotSent(\"effort_continuation_barrier\")".into());
+            return Err(BeforeEffect::EffortContinuationBarrier);
         }
         self.place(self.snapshot.clone(), attempt, payload)
     }
@@ -338,18 +364,22 @@ impl Owner {
         &mut self,
         mut next: SnapshotV2,
         attempt: AttemptIdentity,
-        payload: PreparedPayload,
-    ) -> Result<AttemptRef, String> {
+        mut payload: PreparedPayload,
+    ) -> Result<AttemptRef, BeforeEffect> {
         if let Some(journal) = &next.unfinished_handoff {
             if attempt.target.host != "herdr"
                 || attempt.target.owner != journal.logical
                 || !journal.ended
             {
-                return Err("NotSent(\"handoff_not_ready\")".into());
+                return Err(BeforeEffect::HandoffNotReady);
             }
             next.unfinished_handoff = None;
         }
-        let original = next.items.first().ok_or("empty queue")?.clone();
+        let mut original = next.items.first().ok_or("empty queue")?.clone();
+        original.entry = Default::default();
+        for follower in &mut payload.followers {
+            follower.entry = Default::default();
+        }
         if let Some(hold) = next.readiness_hold(&original) {
             if let Some(cold) = &hold.cold_pane
                 && (cold.attempt.provider != attempt.provider
@@ -363,7 +393,7 @@ impl Owner {
                 return Err("retry includes members outside its readiness hold".into());
             }
         }
-        self.time_first_attempt(&mut next, &original, &payload.followers);
+        self.time_first_attempt(&mut next, &original, &payload.followers)?;
         let identity = sources::identity(&original);
         let key = AttemptRef {
             identity: identity.clone(),
@@ -386,13 +416,15 @@ impl Owner {
         if !front_holds(&next.items, &head) {
             return Err("unit members differ from the queue front".into());
         }
-        let reset: Vec<_> = head.members().cloned().collect();
+        for item in next.items.iter_mut().take(head.members().count()) {
+            item.entry.start_failures = 0;
+        }
         next.head_injection = Some(head);
         next.bind_reserved();
         // A reserve that did not commit leaves the drive's right in place, so the drive stops.
         self.commit(next)?;
-        self.finish_boot_read(&reset[0]);
-        self.reset_start_failures(&reset);
+        self.native_reservation = None;
+        Self::finish_boot_read(&mut self.unread_boot_holds, &self.snapshot.items[0]);
         self.revoke_front();
         Ok(key)
     }
@@ -434,7 +466,7 @@ impl Owner {
         attempt.nonce = nonce;
         let mut next = self.snapshot.clone();
         next.head_injection = None;
-        self.place(next, attempt, payload)
+        self.place(next, attempt, payload).map_err(String::from)
     }
 
     /// The one ordered member list a unit is made of, and the frame and digest rendered from it.
@@ -483,8 +515,6 @@ impl Owner {
     fn front_block(&self, original: &PendingQueueItem) -> Option<DriveBlock> {
         if self.snapshot.head_injection.is_some() {
             Some(DriveBlock::HeadInjection)
-        } else if self.starts.closing.is_some() {
-            Some(DriveBlock::StartClosing)
         } else if self.effort_blocks(Some(original)) {
             Some(DriveBlock::EffortRestart)
         } else {
@@ -492,13 +522,9 @@ impl Owner {
         }
     }
 
-    /// Reads the exact source, due and change signal in one mailbox turn.
     #[cfg(unix)]
-    pub fn drive_state(&self, notices: bool) -> Option<DriveState> {
-        let original = self
-            .snapshot
-            .head_injection
-            .as_ref()
+    pub fn front_state(&self) -> Option<FrontState> {
+        let original = (self.snapshot.head_injection.as_ref())
             .map(|head| &head.original)
             .or_else(|| self.snapshot.items.first())?;
         let blocked = self.front_block(original).or_else(|| {
@@ -510,9 +536,22 @@ impl Owner {
                     .map(|_| DriveBlock::RetryWait)
             }
         });
-        Some(DriveState {
+        Some(FrontState {
             source: (original.message_id, original.queued_generation),
             blocked,
+        })
+    }
+
+    /// Reads the exact source, due and change signal in one mailbox turn.
+    #[cfg(unix)]
+    pub fn drive_state(&self, notices: bool) -> Option<DriveState> {
+        let front = self.front_state();
+        if front.is_none() && (!notices || self.snapshot.hold_notices.is_empty()) {
+            return None;
+        }
+        Some(DriveState {
+            source: front.map(|front| front.source),
+            blocked: front.and_then(|front| front.blocked),
             due: self.drive_due(notices),
             changes: self.drive_changes.subscribe(),
         })
@@ -622,6 +661,10 @@ impl Owner {
             && self.front().is_some_and(|now| is_front(&now, front))
     }
 
+    pub fn owns_claim(&self, front: &Front, number: u64) -> bool {
+        self.claim_number == number && self.claimed(front.1.message_id, front)
+    }
+
     /// Reserves the front a turn claimed, once, without spending a grant again; a front the queue
     /// moved since the claim reserves nothing.
     pub fn reserve_claimed(
@@ -629,10 +672,8 @@ impl Owner {
         (front, number): (&Front, u64),
         attempt: AttemptIdentity,
         payload: PreparedPayload,
-    ) -> Result<AttemptRef, String> {
-        let claimed = number == self.claim_number
-            && (self.front_claim.as_ref()).is_some_and(|c| is_front(c, front))
-            && self.front().is_some_and(|now| is_front(&now, front));
+    ) -> Result<AttemptRef, BeforeEffect> {
+        let claimed = self.owns_claim(front, number);
         let same_members = payload.followers.len() == self.claimed_followers.len()
             && payload
                 .followers
@@ -640,9 +681,9 @@ impl Owner {
                 .zip(&self.claimed_followers)
                 .all(|(a, b)| same(a, b));
         if !claimed || !same_members {
-            return Err("NotSent(\"front_not_granted\")".into());
+            return Err(BeforeEffect::FrontChanged);
         }
-        self.reserve(attempt, payload)
+        self.reserve_typed(attempt, payload)
     }
 
     /// Whether the drive's right on the front is still neither spent by a reserve nor revoked.
@@ -683,10 +724,15 @@ impl Owner {
 
     #[cfg(unix)]
     pub fn readiness_refused(&self, message: u64, generation: Option<u64>) -> bool {
-        self.snapshot.refused_fronts.iter().any(|refused| {
-            let id = &refused.input.identity;
-            id.primary == message && generation.is_none_or(|queued| queued == id.queued_generation)
-        })
+        self.snapshot
+            .closed
+            .refusals()
+            .filter(|r| r.input.attempt.is_none() && r.notice.kind == refused::READINESS_UNPROVEN)
+            .any(|refused| {
+                let id = &refused.input.identity;
+                id.primary == message
+                    && generation.is_none_or(|queued| queued == id.queued_generation)
+            })
     }
 
     /// Withdraws that right; only taking or replacing the queue front itself does.
@@ -710,12 +756,11 @@ impl Owner {
         let names = |item: &PendingQueueItem| {
             item.message_id == message || item.source_message_ids.contains(&message)
         };
-        let settled = (s.terminal_identities.iter()).any(|t| {
+        let settled = (s.closed.terminals()).any(|t| {
             t.identity.primary == message
                 || t.identity.sources.iter().any(|x| x.message_id == message)
         });
-        let refused = (s.refused_inputs.iter()).any(|r| r.names(message))
-            || (s.refused_fronts.iter()).any(|r| r.names(message));
+        let refused = (s.closed.refusals()).any(|r| r.names(message));
         held.any(names) || settled || refused
     }
 
@@ -764,7 +809,7 @@ fn render(views: &[MemberView]) -> String {
     let mut author = None;
     let bodies = views.iter().map(|view| {
         let item = &view.original;
-        let who = (item.author_id, item.author_is_bot);
+        let who = item.author_id;
         if author.replace(who).is_none_or(|before| before == who) {
             return view.body.clone();
         }
@@ -802,3 +847,38 @@ pub(crate) mod retry_wait_tests;
 #[cfg(all(test, unix))]
 #[path = "v2/unit_tests.rs"]
 mod unit_tests;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum BeforeEffect {
+    EffortContinuationBarrier,
+    HandoffNotReady,
+    FrontChanged,
+    WriterBusy,
+    Other(String),
+}
+
+impl From<String> for BeforeEffect {
+    fn from(detail: String) -> Self {
+        Self::Other(detail)
+    }
+}
+
+impl From<&str> for BeforeEffect {
+    fn from(detail: &str) -> Self {
+        Self::Other(detail.into())
+    }
+}
+
+impl From<BeforeEffect> for String {
+    fn from(refusal: BeforeEffect) -> Self {
+        match refusal {
+            BeforeEffect::EffortContinuationBarrier => {
+                "NotSent(\"effort_continuation_barrier\")".into()
+            }
+            BeforeEffect::HandoffNotReady => "NotSent(\"handoff_not_ready\")".into(),
+            BeforeEffect::FrontChanged => "NotSent(\"front_not_granted\")".into(),
+            BeforeEffect::WriterBusy => "physical writer busy".into(),
+            BeforeEffect::Other(detail) => detail,
+        }
+    }
+}

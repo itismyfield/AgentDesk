@@ -93,8 +93,10 @@ async fn h4_retained_prepared_payload_identity_and_posted_delivery_survive_resto
     writer
         .store()
         .append_ledger(LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
+            nonce: None,
             local_retry: None,
             serial,
             unit_key: open.unit_key.clone(),
@@ -551,7 +553,6 @@ fn tool_list() -> Vec<u8> {
 async fn a_codex_configuration_update_is_skipped_and_the_answer_posts() {
     let (harness, path, _) = switched_over(b"");
     harness.gate.acquired();
-    let (stop, task) = spawn_as(harness.writer(), ShadowProvider::Codex);
     let update = codex(json!({"type": "response_item", "payload": {
         "type": "configuration_update", "reasoning": {"effort": "<effort>"}}}));
     let turn = [
@@ -561,9 +562,16 @@ async fn a_codex_configuration_update_is_skipped_and_the_answer_posts() {
         turn_event("task_complete", "t1"),
     ];
     append(&path, &turn.concat());
+    let (stop, task) = spawn_as(harness.writer(), ShadowProvider::Codex);
     polls(3).await;
     assert!(!task.is_finished(), "the actor keeps running");
-    assert_eq!(harness.port.posts(), ["answer", "-# ✅ 완료"]);
+    assert_eq!(
+        harness.port.posts(),
+        [
+            "answer",
+            "응답 복구 중 이미 끝난 턴의 진행 표시 1건을 생략했습니다."
+        ]
+    );
     assert_eq!(harness.alarms.taken(), []);
     halt(stop, task).await;
 }

@@ -1,3 +1,4 @@
+use adk_runtime::services::discord_http::admitted;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration as StdDuration;
 
@@ -8,7 +9,7 @@ use tokio::sync::Mutex;
 
 use super::http::classify_discord_post_error;
 use super::outbound::delivery::{deliver_outbound, first_raw_message_id};
-use super::outbound::message::{OutboundOperation, OutboundTarget};
+use super::outbound::message::OutboundOperation;
 use super::outbound::{
     DeliveryResult, DiscordOutboundClient, DiscordOutboundMessage, DiscordOutboundPolicy,
     OutboundDeduper, shared_outbound_deduper,
@@ -66,15 +67,15 @@ impl DiscordOutboundClient for MonitoringOutboundClient {
                 )
             })?;
         wait_if_shared(self.shared.as_ref(), channel_id).await;
-        channel_id
-            .edit_message(
-                &self.http,
-                message_id,
-                serenity::EditMessage::new().content(content),
-            )
-            .await
-            .map(|message| message.id.get().to_string())
-            .map_err(classify_discord_post_error)
+        super::http::dispatch_channel_edit(
+            &self.http,
+            channel_id,
+            message_id,
+            serenity::EditMessage::new().content(content),
+        )
+        .await
+        .map(|message| message.id.get().to_string())
+        .map_err(classify_discord_post_error)
     }
 }
 
@@ -101,7 +102,7 @@ async fn deliver_monitoring_status<C: DiscordOutboundClient>(
             format!("monitoring:no-idempotency:{}", channel_id.get()),
             "monitoring:no-idempotency:edit",
             content,
-            OutboundTarget::Channel(channel_id),
+            channel_id,
             policy,
         )
         .with_operation(OutboundOperation::Edit {
@@ -116,12 +117,12 @@ async fn deliver_monitoring_status<C: DiscordOutboundClient>(
                 uuid::Uuid::new_v4()
             ),
             content,
-            OutboundTarget::Channel(channel_id),
+            channel_id,
             policy,
         )
     };
 
-    match deliver_outbound(client, dedup, message, None).await {
+    match deliver_outbound(client, dedup, message).await {
         DeliveryResult::Sent { messages, .. } | DeliveryResult::Fallback { messages, .. } => {
             first_raw_message_id(&messages)
                 .as_deref()
@@ -243,9 +244,7 @@ async fn render_channel_monitoring_from_store(
     let Some(content) = format_monitoring_message(&entries) else {
         if let Some(msg_id) = rendered_msg_id {
             wait_if_shared(shared, channel_id).await;
-            let result = channel_id
-                .delete_message(http, MessageId::new(msg_id))
-                .await;
+            let result = admitted(channel_id.delete_message(http, MessageId::new(msg_id))).await;
             if let Err(error) = &result {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::warn!(

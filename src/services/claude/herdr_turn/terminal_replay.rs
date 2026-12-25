@@ -3,7 +3,7 @@
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::mpsc;
 
-use super::{HerdrTurnLines, SourceFileIdentity, is_turn_output, is_turn_prompt, start_offset};
+use super::{HerdrTurnLines, SourceFileIdentity, start_offset};
 use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
 
 /// A turn's provider terminal as `HerdrTurnLines` accepts it, and the record range it read.
@@ -28,8 +28,6 @@ pub enum TurnOutput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unobserved;
 
-/// Admission's re-read of a Claude turn from its descriptor: from the first record stamped at or
-/// after the input, as the reader starts, to the first terminal `HerdrTurnLines` accepts.
 pub fn replay_herdr_turn(
     file: &mut std::fs::File,
     submitted_at: chrono::DateTime<chrono::Utc>,
@@ -56,73 +54,6 @@ pub enum TurnRead {
     },
 }
 
-/// The row end's I read: `None` unless the last turn closed, else the input's turn once its time
-/// is known.
-pub fn closed_turn_read(
-    file: &mut std::fs::File,
-    submitted_at: Option<chrono::DateTime<chrono::Utc>>,
-    len: u64,
-) -> Option<Option<TurnRead>> {
-    closed_read(file, submitted_at, len).map(|(turn, _)| turn)
-}
-
-/// The terminal at the saved input belongs to the last turn in this complete read.
-pub fn closed_own_turn(
-    file: &mut std::fs::File,
-    submitted_at: chrono::DateTime<chrono::Utc>,
-    offset: u64,
-    len: u64,
-) -> Option<(Terminal, u64)> {
-    let (Some(TurnRead::Terminal(terminal)), closing) = closed_read(file, Some(submitted_at), len)?
-    else {
-        return None;
-    };
-    (terminal.start >= offset && terminal.end == closing).then_some((terminal, closing))
-}
-
-fn closed_read(
-    file: &mut std::fs::File,
-    submitted_at: Option<chrono::DateTime<chrono::Utc>>,
-    len: u64,
-) -> Option<(Option<TurnRead>, u64)> {
-    let mut replay = submitted_at.map(Replay::new);
-    let (mut last, mut closed) = (None::<HerdrTurnLines>, None);
-    let (tx, rx) = mpsc::channel();
-    let clean_tail = read_records(file, len, false, |start, end, line| {
-        if let Some(replay) = &mut replay {
-            replay.observe(start, end, line, true);
-        }
-        if is_turn_prompt(line) {
-            last = Some(HerdrTurnLines::default());
-            closed = None;
-        }
-        if let Some(turn) = &mut last {
-            turn.process(line, &tx);
-            rx.try_iter().for_each(drop);
-            if turn.terminal().is_some() {
-                closed = Some(end);
-                last = None;
-            }
-        } else if closed.is_some() && is_turn_output(line) {
-            closed = None;
-        }
-    })
-    .ok()?;
-    clean_tail
-        .then_some(closed)
-        .flatten()
-        .map(|end| (replay.map(Replay::finish), end))
-}
-
-/// The row end's E read once the writer is gone, as `ended_turn` reads the transcript.
-pub fn ended_turn_read(
-    file: &mut std::fs::File,
-    submitted_at: chrono::DateTime<chrono::Utc>,
-    len: u64,
-) -> Result<TurnRead, Unobserved> {
-    read_ended(file, submitted_at, len, true)
-}
-
 /// What the row pass reads of a Herdr turn from its own start once its provider is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndedTurn {
@@ -146,7 +77,7 @@ pub fn ended_turn(
     })
 }
 
-fn read_ended(
+pub(super) fn read_ended(
     file: &mut std::fs::File,
     submitted_at: chrono::DateTime<chrono::Utc>,
     len: u64,
@@ -193,7 +124,8 @@ impl Replay {
             self.start = Some(offset);
         }
         let Some(start) = self.start else { return };
-        let (seen, mixed) = (self.lines.prompt_seen, self.lines.mixed);
+        let seen = self.lines.stream.submitted_prompt.is_some();
+        let mixed = self.lines.mixed;
         self.lines.process(line, &self.tx);
         self.after_prompt |= !mixed && self.lines.mixed && seen;
         for message in self.rx.try_iter() {

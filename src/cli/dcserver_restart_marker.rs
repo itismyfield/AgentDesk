@@ -97,14 +97,12 @@ fn create_quick_restart_marker_inner(
     if let Some(context) = report {
         use std::fmt::Write as _;
         let generation = crate::services::discord::runtime_store::process_generation();
-        let turn = crate::services::discord::restart_report::requesting_turn_nonce(context);
         let _ = write!(
             body,
-            "report_provider={}\nreport_channel={}\nreport_generation={generation}\nreport_message={}\nreport_turn={}\n",
+            "report_provider={}\nreport_channel={}\nreport_generation={generation}\nreport_message={}\n",
             context.provider.as_str(),
             context.channel_id,
             context.current_msg_id.unwrap_or_default(),
-            turn.as_deref().unwrap_or_default(),
         );
     }
 

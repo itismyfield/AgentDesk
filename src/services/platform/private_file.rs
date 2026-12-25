@@ -1,0 +1,138 @@
+use std::fs::File;
+use std::io;
+use std::path::Path;
+
+#[cfg(unix)]
+pub(crate) fn create_private(path: &Path, append: bool) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .mode(0o600)
+        .write(!append)
+        .append(append)
+        .create_new(true)
+        .open(path)
+}
+
+#[cfg(windows)]
+pub(crate) use windows::create_private;
+
+#[cfg(windows)]
+pub(crate) mod windows {
+    use super::*;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::path::{Component, Prefix};
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Security::*;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
+        FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub(crate) struct User {
+        token: TOKEN_USER,
+        sid: [u32; SECURITY_MAX_SID_SIZE as usize / 4],
+    }
+
+    pub(crate) fn current_user(user: &mut User) -> io::Result<PSID> {
+        let mut token = null_mut();
+        // SAFETY: the token is owned on success and the aligned output includes the maximum SID.
+        unsafe {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let token = OwnedHandle::from_raw_handle(token);
+            if GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                std::ptr::from_mut(user).cast(),
+                size_of::<User>() as u32,
+                &mut 0,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(user.token.User.Sid)
+    }
+
+    pub(crate) fn owner_only<T>(
+        operation: impl FnOnce(&mut SECURITY_ATTRIBUTES) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut user = User::default();
+        let sid = current_user(&mut user)?;
+        let mut storage = [0u32; 32];
+        let acl = storage.as_mut_ptr().cast();
+        let mut descriptor = SECURITY_DESCRIPTOR::default();
+        let sd = std::ptr::from_mut(&mut descriptor).cast();
+        // SAFETY: the SID, aligned single-ACE ACL and absolute descriptor live through creation.
+        unsafe {
+            if InitializeAcl(acl, std::mem::size_of_val(&storage) as u32, ACL_REVISION) == 0
+                || AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, sid) == 0
+                || InitializeSecurityDescriptor(sd, 1) == 0
+                || SetSecurityDescriptorOwner(sd, sid, 0) == 0
+                || SetSecurityDescriptorDacl(sd, 1, acl, 0) == 0
+                || SetSecurityDescriptorControl(sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        operation(&mut SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd,
+            bInheritHandle: 0,
+        })
+    }
+
+    fn wide(path: &Path) -> io::Result<Vec<u16>> {
+        let path = std::path::absolute(path)?;
+        let disk = matches!(path.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_)));
+        let verbatim = if disk { r"\\?\" } else { "" };
+        let mut wide: Vec<_> = verbatim.encode_utf16().collect();
+        wide.extend(path.as_os_str().encode_wide());
+        if wide.contains(&0) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        wide.push(0);
+        Ok(wide)
+    }
+
+    pub(crate) fn create_directory(path: &Path) -> io::Result<()> {
+        let path = wide(path)?;
+        owner_only(|attrs| {
+            // SAFETY: path is terminated and attrs borrows a live descriptor.
+            if unsafe { CreateDirectoryW(path.as_ptr(), attrs) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn create_private(path: &Path, append: bool) -> io::Result<File> {
+        let path = wide(path)?;
+        let denied = if append { FILE_WRITE_DATA } else { 0 };
+        owner_only(|attrs| {
+            // SAFETY: path is terminated, attrs borrows a live descriptor, and File solely owns the new handle.
+            unsafe {
+                let handle = CreateFileW(
+                    path.as_ptr(),
+                    FILE_GENERIC_WRITE & !denied,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    attrs,
+                    CREATE_NEW,
+                    FILE_ATTRIBUTE_NORMAL,
+                    null_mut(),
+                );
+                if handle == INVALID_HANDLE_VALUE {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(File::from_raw_handle(handle))
+            }
+        })
+    }
+}

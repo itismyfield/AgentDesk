@@ -2,17 +2,18 @@
 use super::super::{Activity, LivePorts, Observed, Watch, lock, observed};
 use super::hold_leaf::{self, HoldLeaf};
 use super::*;
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::{SharedData, inflight, org_schema, runtime_store};
-use crate::services::platform::tmux::session_inventory::{Observation, observe_inventory};
-use crate::services::tmux_common;
-use crate::services::tui_o::writer::binding::ChannelBindingLog;
+use crate::services::discord::pg_wakeup::{self, FALLBACK, Subscription, Topic};
+use crate::services::discord::{SharedData, runtime_store};
+use crate::services::{
+    session_host, tmux_common,
+    tui_o::writer::binding::{BindingEvents, ChannelBindingLog},
+};
 use poise::serenity_prelude::ChannelId;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
+use tokio::time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalTrace {
@@ -21,8 +22,8 @@ pub struct LocalTrace {
     pub process: Option<u32>,
 }
 pub fn marker_path(name: &str, extension: &str) -> std::path::PathBuf {
-    let legacy = std::path::PathBuf::from(tmux_common::legacy_tmp_session_path(name, extension));
-    match (tmux_common::persistent_sessions_dir(), legacy.file_name()) {
+    let legacy = std::path::PathBuf::from(session_host::legacy_tmp_session_path(name, extension));
+    match (session_host::persistent_sessions_dir(), legacy.file_name()) {
         (Some(dir), Some(filename)) => dir.join(filename),
         _ => legacy,
     }
@@ -32,7 +33,7 @@ pub fn local_trace(name: &str) -> LocalTrace {
         let extension = tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT;
         let canonical = marker_path(name, extension);
         let legacy =
-            std::path::PathBuf::from(tmux_common::legacy_tmp_session_path(name, extension));
+            std::path::PathBuf::from(session_host::legacy_tmp_session_path(name, extension));
         let read = std::fs::read_to_string(&canonical).or_else(|error| {
             if error.kind() == std::io::ErrorKind::NotFound && canonical != legacy {
                 std::fs::read_to_string(&legacy)
@@ -41,7 +42,7 @@ pub fn local_trace(name: &str) -> LocalTrace {
             }
         });
         match read {
-            Ok(raw) => RuntimeHandoffKind::from_str(&raw)
+            Ok(raw) => RuntimeHandoffKind::from_label(&raw)
                 .map(Some)
                 .ok_or_else(|| "unrecognized runtime marker".into()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -51,6 +52,7 @@ pub fn local_trace(name: &str) -> LocalTrace {
     let marker = match std::fs::read_to_string(marker_path(name, "host_kind")) {
         Ok(raw) => match HostKind::from_persisted(raw.trim()) {
             Some(kind) => HostKindMarker::Known(kind),
+            None if raw.trim() == "tmux" => HostKindMarker::Absent,
             None => HostKindMarker::Unrecognized(raw),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => HostKindMarker::Absent,
@@ -63,99 +65,43 @@ pub fn local_trace(name: &str) -> LocalTrace {
     }
 }
 // Preserve registration precedence without config hardening or recovery-catalog mutation.
-pub fn registrations() -> Result<Vec<RegisteredChannelBinding>, String> {
-    let mut bindings = BTreeMap::new();
-    if let Some(bytes) = read_optional(runtime_store::org_schema_path())? {
-        let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
-        let schema = org_schema::parse_org_schema(text)?;
-        if let Some(by_id) = schema
-            .channels
-            .as_ref()
-            .and_then(|channels| channels.by_id.as_ref())
-        {
-            for (id, binding) in by_id {
-                let Ok(channel_id) = id.parse::<u64>() else {
-                    continue;
-                };
-                if let Some(owner_provider) = binding
-                    .provider
-                    .as_deref()
-                    .or_else(|| {
-                        schema
-                            .agents
-                            .get(&binding.agent)
-                            .and_then(|agent| agent.provider.as_deref())
-                    })
-                    .and_then(ProviderKind::from_str)
-                    .filter(ProviderKind::is_supported)
-                {
-                    bindings.insert(
-                        channel_id,
-                        RegisteredChannelBinding {
-                            channel_id,
-                            owner_provider,
-                            fallback_name: None,
-                        },
-                    );
-                }
-            }
-        }
+pub fn registrations() -> Result<Arc<[RegisteredChannelBinding]>, String> {
+    let org_path = runtime_store::org_schema_path().ok_or("runtime path unavailable")?;
+    let bytes = read_optional(Some(org_path.clone()))?;
+    if let Some(config) = crate::config::snapshot() {
+        let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
+        return registration_cache::LIVE.collect(
+            &root,
+            &org_path,
+            bytes.as_deref(),
+            &config,
+            registration_cache::decode,
+        );
     }
+    let document = bytes
+        .as_deref()
+        .map(registration_cache::decode)
+        .transpose()?;
+    let bindings = registration_cache::org_bindings(document.as_ref())?;
     let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
-    let config = if let Some(config) = crate::config::snapshot() {
-        Some(config)
-    } else {
-        let path = crate::config::config_path::config_path_in(&root);
-        read_optional(Some(path.clone()))?
-            .map(|bytes| {
-                serde_yaml::from_slice::<Config>(&bytes)
-                    .map(Arc::new)
-                    .map_err(|error| {
-                        crate::config::config_path::warn_unloadable(&path, format_args!("{error}"));
-                        error.to_string()
-                    })
+    let path = crate::config::config_path::config_path_in(&root);
+    let config = read_optional(Some(path.clone()))?
+        .map(|bytes| {
+            serde_yaml::from_slice::<Config>(&bytes).map_err(|error| {
+                crate::config::config_path::warn_unloadable(&path, format_args!("{error}"));
+                error.to_string()
             })
-            .transpose()?
-    };
-    if let Some(config) = config {
-        for agent in &config.agents {
-            for (key, channel) in agent.channels.iter() {
-                if !crate::config::retired_providers::binding_runs(key, channel) {
-                    continue;
-                }
-                let Some(id) = channel.channel_id().and_then(|id| id.parse::<u64>().ok()) else {
-                    continue;
-                };
-                let provider = channel.provider().unwrap_or_else(|| agent.provider.clone());
-                let Some(owner_provider) =
-                    ProviderKind::from_str(&provider).filter(ProviderKind::is_supported)
-                else {
-                    continue;
-                };
-                let fallback_name = channel
-                    .channel_name()
-                    .or_else(|| channel.aliases().into_iter().next());
-                bindings.insert(
-                    id,
-                    RegisteredChannelBinding {
-                        channel_id: id,
-                        owner_provider,
-                        fallback_name,
-                    },
-                );
-            }
-        }
-    }
-    Ok(bindings.into_values().collect())
+        })
+        .transpose()?;
+    Ok(registration_cache::merge(bindings, config.as_ref()))
 }
 #[derive(Clone)]
 pub struct Files {
-    fallback: Vec<RegisteredChannelBinding>,
+    fallback: Arc<[RegisteredChannelBinding]>,
     bindings: Vec<BindingEvent>,
-    metadata: binding_metadata::Snapshot,
+    metadata: Vec<crate::services::tui_prompt_dedupe::binding_events::BindingEvent>,
     pub candidates: Result<Candidates, String>,
-    pub row: Result<Option<InflightTurnState>, String>,
-    pub row_identity: String,
+    pristine_child: Option<crate::services::tui_o::store::Initialized>,
     seq: u64,
     seq_watch: tokio::sync::watch::Receiver<u64>,
     pub traces: BTreeMap<String, LocalTrace>,
@@ -166,6 +112,7 @@ impl Files {
         provider: &ProviderKind,
         channel: u64,
         core: Option<&str>,
+        child_parent: Option<u64>,
         ports: &LivePorts,
     ) -> Result<Self, String> {
         ports.scoped(|| {
@@ -176,14 +123,8 @@ impl Files {
             };
             let log = ChannelBindingLog::new(channel, shadow);
             let bindings = log.binding_events_since(channel, 0)?;
-            let candidates = observe_candidates(channel, provider, core, &fallback, &log);
-            let metadata = binding_metadata::collect(channel, provider, &bindings, &candidates)?;
-            let candidates = candidates.and_then(|mut candidates| {
-                metadata.supplement(&mut candidates)?;
-                Ok(candidates)
-            });
-            let row = inflight::load_inflight_state_read_only_result(provider, channel);
-            let row_identity = serde_json::to_string(&row).map_err(|e| e.to_string())?;
+            let candidates = observe_candidates(channel, provider, core, &fallback, &bindings);
+            let metadata = binding_metadata::collect(channel, provider)?;
             let traces = candidates
                 .as_ref()
                 .map(|c| {
@@ -193,6 +134,14 @@ impl Files {
                         .collect()
                 })
                 .unwrap_or_default();
+            let pristine_child = child_parent
+                .filter(|_| {
+                    bindings.is_empty()
+                        && candidates.as_ref().is_ok_and(|candidate| {
+                            candidate.names.is_empty() && !candidate.conflict
+                        })
+                })
+                .and_then(|parent| scope::pristine_child_init(provider, channel, parent));
             let seq_watch =
                 crate::services::tui_prompt_dedupe::binding_events::subscribe_binding_events(
                     channel,
@@ -204,8 +153,7 @@ impl Files {
                 bindings,
                 metadata,
                 candidates,
-                row,
-                row_identity,
+                pristine_child,
                 seq,
                 seq_watch,
                 traces,
@@ -230,22 +178,22 @@ impl Files {
         Ok(())
     }
     pub fn same(&self, other: &Self) -> bool {
-        self.fallback == other.fallback
-            && self.bindings == other.bindings
-            && self.metadata == other.metadata
-            && self.candidates == other.candidates
-            && self.row_identity == other.row_identity
-            && self.seq == other.seq
-            && self.traces == other.traces
-            && self.recovered == other.recovered
+        self.context_changed(other).is_none()
     }
 
     fn context_changed(&self, other: &Self) -> Option<&'static str> {
         let checks = [
-            (self.fallback == other.fallback, "fallback"),
+            (
+                Arc::ptr_eq(&self.fallback, &other.fallback) || self.fallback == other.fallback,
+                "fallback",
+            ),
             (self.bindings == other.bindings, "binding.events"),
             (self.metadata == other.metadata, "binding.metadata"),
             (self.candidates == other.candidates, "candidates"),
+            (
+                self.pristine_child == other.pristine_child,
+                "child.prelaunch",
+            ),
             (self.seq == other.seq, "binding.seq"),
             (self.traces == other.traces, "local_trace"),
             (self.recovered == other.recovered, "recovered"),
@@ -256,21 +204,41 @@ impl Files {
     }
 
     fn binding_only(&self) -> bool {
-        matches!(self.row, Ok(None))
-            && self.candidates.as_ref().is_ok_and(|candidates| {
-                candidates.current.is_none()
-                    && !candidates.conflict
-                    && !candidates.inflight
-                    && !candidates.names.is_empty()
-                    && candidates
-                        .names
-                        .iter()
-                        .all(|c| matches!(c.origin, Origin::Binding(_)))
-            })
+        self.only_bindings(false)
     }
 
-    fn recover(&mut self, name: &str) -> Result<(), String> {
-        if !self.binding_only() {
+    fn only_bindings(&self, allow_empty: bool) -> bool {
+        self.candidates.as_ref().is_ok_and(|candidates| {
+            candidates.current.is_none()
+                && !candidates.conflict
+                && (allow_empty || !candidates.names.is_empty())
+                && candidates
+                    .names
+                    .iter()
+                    .all(|c| matches!(c.origin, Origin::Binding(_)))
+        })
+    }
+
+    fn nameless_canonical_recoverable(&self, config: &Config, registration: u64) -> bool {
+        use crate::services::session_host::surface_policy::{self, Relation};
+        let Ok(candidates) = &self.candidates else {
+            return false;
+        };
+        let channel = ChannelId::new(candidates.channel);
+        let registered_thread = registration != channel.get()
+            && crate::services::discord::session_runtime::known_thread_parent(channel)
+                .is_none_or(|parent| parent == registration)
+            && match surface_policy::relation(channel.get()) {
+                Relation::NotChild => true,
+                Relation::Child { parent } => parent == registration,
+                Relation::Unresolved => false,
+            };
+        self.only_bindings(registered_thread)
+            && registered_tui(config, registration, &candidates.provider)
+    }
+
+    fn recover(&mut self, name: &str, config: &Config, registration: u64) -> Result<(), String> {
+        if !self.nameless_canonical_recoverable(config, registration) {
             return Err("canonical recovery inputs changed".into());
         }
         let candidates = self.candidates.as_mut().map_err(|error| error.clone())?;
@@ -316,6 +284,13 @@ impl CoreExecutionBasis {
         }
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MemoryCheck {
+    Publication,
+    Collected,
+    IdlePoll,
+}
+
 #[derive(Clone)]
 pub struct Snapshot {
     shared: Weak<SharedData>,
@@ -325,7 +300,9 @@ pub struct Snapshot {
     core_basis: CoreExecutionBasis,
     runtime_root: Option<std::path::PathBuf>,
     config: Arc<Config>,
-    registration: u64,
+    registration: Option<u64>,
+    policy_host: PolicyHost,
+    child_session_free: bool,
     pub files: Files,
     pub exact: HostedLookup,
     pub canonical: HostedLookup,
@@ -345,6 +322,8 @@ impl Snapshot {
     ) -> Result<Self, String> {
         let config = crate::config_live_reload::current().ok_or("host config unavailable")?;
         let registration = super::registration_channel(shared, &config, channel).await;
+        let policy_host = thread_host::parent_policy(channel.get());
+        let child_parent = scope::checked_child_parent(provider, channel, registration);
         let runtime_root = crate::config::runtime_root();
         let core_basis = {
             let core = shared.core.lock().await;
@@ -358,6 +337,7 @@ impl Snapshot {
                 &worker_provider,
                 channel.get(),
                 worker_basis.as_deref(),
+                child_parent,
                 &worker_ports,
             )
         })
@@ -365,31 +345,47 @@ impl Snapshot {
         .map_err(|e| e.to_string())??;
         #[cfg(any(test, feature = "test-support"))]
         live_snapshot_hook_test_support::after_files(channel.get()).await;
+        let effective = files.effective_registration(channel, registration);
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
         let channel_text = channel.to_string();
-        let identity = CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &shared.token_hash,
-            channel_id: &channel_text,
-        };
-        let canonical = load_hosted_execution_pg(
-            pool,
-            HostedLookupKey::Canonical {
-                provider: provider.as_str(),
-                identity,
-            },
-        )
-        .await;
-        let mut canonical_target = if matches!(canonical, HostedLookup::Found(_))
-            && files.binding_only()
-            && local_registration(&config, channel.get(), registration, provider)
+        let key = herdr_bound::canonical_key(shared, provider, &channel_text);
+        let canonical = load_hosted_execution_pg(pool, key).await;
+        let child_session_free = files.pristine_child.is_some()
+            && matches!(canonical, HostedLookup::Missing)
+            && core_basis.session_id.is_none()
+            && crate::db::o_channel_activation::saved_provider_session(
+                pool,
+                provider.as_str(),
+                &channel_text,
+            )
+            .await
+            .is_ok_and(|saved| !saved);
+        let recoverable = files.nameless_canonical_recoverable(&config, effective);
+        let mut canonical_target = if recoverable
+            && !crate::config::session_hosts::has_herdr_endpoint(channel.get())
+            && matches!(&canonical, HostedLookup::Found(found) if found.record == HostedRecord::Legacy)
         {
             Some(canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await)
         } else {
             None
         };
         if let Some(Ok(target)) = &canonical_target {
-            files.recover(&target.name)?;
+            files.recover(&target.name, &config, effective)?;
+        } else if recoverable
+            && let HostedLookup::Found(found) = &canonical
+            && let Ok(Some(endpoint)) = registered_endpoint(&policy_host, effective)
+            && let Some(record) = local_record_at(
+                found,
+                HostedState::Retired,
+                endpoint,
+                provider,
+                channel.get(),
+                &shared.token_hash,
+                runtime_root.as_deref(),
+            )
+            && scope::logical_name(provider, &record.owner.logical_key)
+        {
+            files.recover(&record.owner.logical_key, &config, effective)?;
         }
         let name = files
             .candidates
@@ -406,8 +402,8 @@ impl Snapshot {
             None => HostedLookup::Missing,
         };
         if name.is_some()
-            && crate::config::session_hosts::has_herdr_endpoint(channel.get())
-            && matches!(files.row, Ok(None))
+            && canonical_target.is_none()
+            && matches!(registered_endpoint(&policy_host, effective), Ok(Some(_)))
             && exact == canonical
             && matches!(&exact, HostedLookup::Found(found) if found.record == HostedRecord::Legacy)
         {
@@ -418,7 +414,7 @@ impl Snapshot {
         let legacy_absence = match name {
             Some(name)
                 if exact != canonical
-                    && local_registration(&config, channel.get(), registration, provider) =>
+                    && local_registration(&config, channel.get(), effective, provider) =>
             {
                 Some(
                     Box::pin(legacy_divergence::collect(
@@ -448,6 +444,8 @@ impl Snapshot {
             runtime_root,
             config,
             registration,
+            policy_host,
+            child_session_free,
             files,
             exact,
             canonical,
@@ -464,13 +462,19 @@ impl Snapshot {
         provider: &ProviderKind,
         channel: ChannelId,
         ports: Arc<LivePorts>,
-    ) -> Result<(Self, Observation, Self), String> {
+    ) -> Result<(Box<Self>, Box<Self>), String> {
+        Self::pair(shared, provider, channel, ports, false).await
+    }
+    async fn pair(
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        ports: Arc<LivePorts>,
+        for_poll: bool,
+    ) -> Result<(Box<Self>, Box<Self>), String> {
         let membership = ownership::Membership::collect(shared).await?;
-        let epoch = ownership::epoch()?;
-        let mut before = Self::collect(shared, provider, channel, ports.clone()).await?;
-        let inventory = tokio::task::spawn_blocking(move || observe_inventory(channel.get()))
-            .await
-            .map_err(|e| e.to_string())?;
+        let mut before =
+            Box::new(Box::pin(Self::collect(shared, provider, channel, ports.clone())).await?);
         let mut names: Vec<_> = before
             .files
             .candidates
@@ -480,157 +484,54 @@ impl Snapshot {
             .iter()
             .map(|c| c.name.clone())
             .collect();
-        if let Inventory::Sessions(live) = &inventory.inventory {
-            names.extend(live.iter().cloned());
-        }
         names.sort();
         names.dedup();
-        let first = ownership::OwnerInputs::collect(
-            shared,
-            membership.clone(),
-            epoch,
-            &names,
-            before.ports.clone(),
-        )
-        .await?;
+        let first =
+            ownership::OwnerInputs::collect(shared, membership.clone(), &names, channel.get())
+                .await?;
         before.owners = first.effective_owners(channel.get());
         before.ownership = Some(first);
-        // Sandwiched between before and after snapshots so same_inputs rules out ABA races.
-        if !names.iter().any(|name| name.contains("-scheduled-smsg_"))
-            && let Some(pool) = shared.pg_pool.as_ref()
-        {
-            before.db_digest = publication::query_unbound_db_digest(pool).await.ok();
+        if for_poll {
+            before.db_digest = before.db_digest(shared).await;
         }
-        let mut after = Self::collect(shared, provider, channel, ports).await?;
+        let mut after = Box::new(Box::pin(Self::collect(shared, provider, channel, ports)).await?);
         let next =
-            ownership::OwnerInputs::collect(shared, membership, epoch, &names, after.ports.clone())
-                .await?;
+            ownership::OwnerInputs::collect(shared, membership, &names, channel.get()).await?;
         after.owners = next.effective_owners(channel.get());
         after.ownership = Some(next);
-        Ok((before, inventory, after))
+        Ok((before, after))
     }
     pub fn same_inputs(&self, other: &Self) -> bool {
         self.runtime_root == other.runtime_root
             && self.basis == other.basis
             && Arc::ptr_eq(&self.config, &other.config)
             && self.registration == other.registration
+            && self.policy_host == other.policy_host
+            && self.child_session_free == other.child_session_free
+            && (!self.child_session_free || self.core_basis == other.core_basis)
             && self.files.same(&other.files)
             && self.exact == other.exact
             && self.canonical == other.canonical
             && self.legacy_absence == other.legacy_absence
             && self.canonical_target == other.canonical_target
             && match (&self.ownership, &other.ownership) {
-                (Some(old), Some(new)) => old.same(new),
+                (Some(old), Some(new)) => old.changed_field(new).is_none(),
                 (None, None) => true,
                 _ => false,
             }
     }
-    pub fn same_inflight_inputs(
-        &self,
-        other: &Self,
-        phase: &'static str,
-    ) -> Result<inflight_identity::Kind, inflight_diagnostics::Rejection> {
-        use inflight_diagnostics::Rejection;
-        let changed = |field| Rejection::InputsChanged { phase, field };
-        let checks = [
-            (
-                self.provider == other.provider
-                    && self.channel == other.channel
-                    && Weak::ptr_eq(&self.shared, &other.shared),
-                "namespace",
-            ),
-            (self.runtime_root == other.runtime_root, "runtime_root"),
-            (Arc::ptr_eq(&self.config, &other.config), "config"),
-            (self.exact == other.exact, "db.exact"),
-            (self.canonical == other.canonical, "db.canonical"),
-            (
-                self.legacy_absence == other.legacy_absence,
-                "db.legacy_absence",
-            ),
-            (
-                self.canonical_target == other.canonical_target,
-                "db.canonical_target",
-            ),
-        ];
-        if let Some(field) = checks
-            .into_iter()
-            .find_map(|(same, field)| (!same).then_some(field))
-        {
-            return Err(changed(field));
-        }
-        if let Some(field) = self
-            .core_basis
-            .changed(&other.core_basis)
-            .or_else(|| self.files.context_changed(&other.files))
-        {
-            return Err(changed(field));
-        }
-        match (&self.ownership, &other.ownership) {
-            (Some(a), Some(b)) => {
-                if let Some(field) = a.changed_field(b) {
-                    return Err(changed(field));
-                }
-            }
-            _ => return Err(changed("owner.membership")),
-        }
-        inflight_identity::compare(&self.files, &other.files, phase)
-    }
-    pub fn verdict(&self, shared: &SharedData, inventory: &Inventory) -> Verdict {
-        let mut candidates = self.files.candidates.clone();
-        let mut inventory = inventory.clone();
-        if matches!(self.scope(shared).result, Scope::LocalInventory)
-            && let (Some(owners), Ok(candidates)) = (&self.ownership, &mut candidates)
-            && !candidates.inflight
-        {
-            let completed: Vec<_> = owners
-                .completed_scheduled_names(self.channel.get())
-                .into_iter()
-                .filter(|name| {
-                    !candidates.names.iter().any(|candidate| {
-                        candidate.name == *name && !matches!(candidate.origin, Origin::Binding(_))
-                    })
-                })
-                .collect();
-            candidates
-                .names
-                .retain(|candidate| !completed.contains(&candidate.name.as_str()));
-            if let Inventory::Sessions(names) = &mut inventory {
-                names.retain(|name| !completed.contains(&name.as_str()));
-            }
-        }
-        let inventory_names = match &inventory {
-            Inventory::Sessions(names) => names.as_slice(),
-            Inventory::Empty(_) | Inventory::ProbeFailed(_) => &[],
-        };
-        let conflict = self.ownership.as_ref().is_some_and(|owners| {
-            inventory_names
-                .iter()
-                .map(String::as_str)
-                .chain(
-                    candidates
-                        .iter()
-                        .flat_map(|c| c.names.iter().map(|c| c.name.as_str())),
-                )
-                .any(|name| owners.local_conflict(name))
-        });
-        let verdict = if conflict {
-            // Conflicting exact claims keep the existing watcher Hold for every consumer.
-            Verdict::Hold("watcher_unbound")
-        } else {
-            decide_unbound(
-                candidates,
-                self.scope(shared),
-                &inventory,
-                &self.effective_owners(),
-            )
-        };
+    pub fn verdict(&self, shared: &SharedData) -> Verdict {
+        let verdict = decide_unbound(
+            self.files.candidates.clone(),
+            self.scope(shared),
+            &self.owners,
+        );
         if matches!(verdict, Verdict::Absent(_))
             && (self.files.recovered.is_some() || matches!(self.legacy_absence, Some(Ok(_))))
             && !self.ownership.as_ref().is_some_and(|owners| {
-                self.files
-                    .candidates
-                    .as_ref()
-                    .is_ok_and(|c| owners.nonces_valid(c.names.iter().map(|c| c.name.as_str())))
+                self.files.candidates.as_ref().is_ok_and(|c| {
+                    owners.recovery_reads_valid(c.names.iter().map(|c| c.name.as_str()))
+                })
             })
         {
             Verdict::Hold("probe_failed")
@@ -638,175 +539,111 @@ impl Snapshot {
             verdict
         }
     }
-    pub fn effective_owners(&self) -> BTreeMap<String, Option<u64>> {
-        self.owners.clone()
+    pub fn effective_owners(&self) -> &BTreeMap<String, Option<u64>> {
+        &self.owners
     }
-    fn memory_current(&self) -> bool {
-        let Some(shared) = self.shared.upgrade() else {
-            return false;
-        };
-        if shared
-            .tmux_watchers
-            .channel_binding(&self.channel)
-            .is_some()
-            || crate::config::runtime_root() != self.runtime_root
-        {
-            return false;
-        }
-        let Ok(core) = shared.core.try_lock() else {
-            return false;
-        };
-        if core
-            .sessions
-            .get(&self.channel)
-            .and_then(|s| s.channel_name.as_ref())
-            != self.basis.as_ref()
-        {
-            return false;
-        }
-        drop(core);
-        if !crate::config_live_reload::current()
-            .is_some_and(|config| Arc::ptr_eq(&config, &self.config))
-        {
-            return false;
-        }
-        *self.files.seq_watch.borrow() == self.files.seq
-            && self
-                .ownership
-                .as_ref()
-                .is_none_or(ownership::OwnerInputs::current)
+    fn policy_current(&self) -> bool {
+        self.policy_host == thread_host::parent_policy(self.channel.get())
     }
-    fn inflight_memory_current(&self) -> Result<(), inflight_diagnostics::Rejection> {
-        use inflight_diagnostics::Rejection;
-        let reject = |field| Rejection::Superseded {
-            phase: "publication_fence",
-            field,
-        };
-        let shared = self.shared.upgrade().ok_or_else(|| reject("runtime"))?;
-        if shared
-            .tmux_watchers
-            .channel_binding(&self.channel)
-            .is_some()
+    fn memory_current(&self, check: MemoryCheck) -> Result<(), &'static str> {
+        let shared = self.shared.upgrade().ok_or("runtime")?;
+        if let HostedLookup::Found(row) = &self.canonical
+            && matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
+            && let Some(route) = session_host::thread_host::reattach_route(self.channel.get())
+            && herdr_bound::admitted_at(&shared, &self.provider, self.channel, row, &route.endpoint)
+                .is_some()
         {
-            return Err(reject("watcher_installed"));
+            return Err("herdr_admitted");
         }
         if crate::config::runtime_root() != self.runtime_root {
-            return Err(reject("runtime_root"));
+            return Err("runtime_root");
         }
-        let core = shared.core.try_lock().map_err(|_| reject("core_busy"))?;
-        if let Some(field) = self.core_basis.changed(&CoreExecutionBasis::from_session(
-            core.sessions.get(&self.channel),
-        )) {
-            return Err(reject(field));
+        let core = shared.core.try_lock().map_err(|_| "core_busy")?;
+        let session = core.sessions.get(&self.channel);
+        if check == MemoryCheck::Publication && !self.child_session_free {
+            if session.and_then(|s| s.channel_name.as_ref()) != self.basis.as_ref() {
+                return Err("core.channel_name");
+            }
+        } else if let Some(field) = self
+            .core_basis
+            .changed(&CoreExecutionBasis::from_session(session))
+        {
+            return Err(field);
         }
         drop(core);
         if !crate::config_live_reload::current()
             .is_some_and(|config| Arc::ptr_eq(&config, &self.config))
         {
-            return Err(reject("config"));
+            return Err("config");
         }
         if *self.files.seq_watch.borrow() != self.files.seq {
-            return Err(reject("binding.seq"));
+            return Err("binding.seq");
         }
-        let owners = self
-            .ownership
-            .as_ref()
-            .ok_or_else(|| reject("owner.membership"))?;
-        owners
-            .with_current(|| ())
-            .map_err(|field| Rejection::collected("publication_fence", field))?;
+        let owners = self.ownership.as_ref().ok_or("owner.membership")?;
+        match check {
+            MemoryCheck::IdlePoll => owners.poll_current(),
+            MemoryCheck::Collected => owners.with_current(|| ()),
+            MemoryCheck::Publication => {
+                return owners
+                    .with_current(|| ())
+                    .map_err(ownership::rejected)
+                    .map_err(|_| "memory");
+            }
+        }?;
         if let Some(field) = owners.files_changed_field() {
-            return Err(reject(field));
+            return Err(field);
         }
         Ok(())
     }
-    async fn revalidate(&self, namespace: &Observation) -> bool {
-        self.revalidate_with(namespace, inflight_identity::Comparison::Strict)
-            .await
-            .is_ok()
-    }
-    async fn revalidate_inflight(
-        &self,
-        namespace: &Observation,
-    ) -> Result<(inflight_identity::Kind, Vec<&'static str>), inflight_diagnostics::Rejection> {
-        let files = self
-            .revalidate_with(namespace, inflight_identity::Comparison::Inflight)
-            .await?;
-        let kind = inflight_identity::compare(&self.files, &files, "publication_files")?;
-        Ok((kind, inflight_identity::ignored(&self.files, &files)))
-    }
-    async fn revalidate_with(
-        &self,
-        namespace: &Observation,
-        comparison: inflight_identity::Comparison,
-    ) -> Result<Files, inflight_diagnostics::Rejection> {
-        use inflight_diagnostics::Rejection;
-        let fence = || Rejection::Superseded {
-            phase: "publication_fence",
-            field: "memory",
+    async fn revalidate(&self) -> bool {
+        use tracing::Instrument as _;
+        let Some(shared) = self.shared.upgrade() else {
+            return false;
         };
-        let shared = self.shared.upgrade().ok_or_else(fence)?;
-        comparison.memory(self)?;
-        let (before, fresh, next) =
+        if self.memory_current(MemoryCheck::Publication).is_err() {
+            return false;
+        }
+        let Ok((before, next)) =
             Self::collect_pair(&shared, &self.provider, self.channel, self.ports.clone())
+                .instrument(crate::logging::pg_census::path(
+                    "turn_presence.publish.revalidate",
+                ))
                 .await
-                .map_err(|error| Rejection::collected("publication_pair", &error))?;
-        comparison.snapshots(&before, &next, "publication_pair")?;
-        comparison.snapshots(self, &next, "publication_pinned")?;
-        if !namespace.same_namespace(&fresh)
-            || namespace.inventory != fresh.inventory
-            || !fresh.current()
-        {
-            return Err(Rejection::InputsChanged {
-                phase: "publication_pair",
-                field: "inventory.namespace",
-            });
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        if matches!(comparison, inflight_identity::Comparison::Inflight) {
-            live_snapshot_hook_test_support::after_files(self.channel.get()).await;
-        }
-        // Re-read files after the last DB/inventory await; final publication has no await.
-        let files = self.publication_files()?;
-        comparison.files(&self.files, &files, "publication_files")?;
-        comparison.memory(self)?;
-        Ok(files)
+        else {
+            return false;
+        };
+        before.same_inputs(&next)
+            && self.same_inputs(&next)
+            && self
+                .publication_files()
+                .is_some_and(|files| self.files.same(&files))
+            && self.memory_current(MemoryCheck::Publication).is_ok()
     }
 
-    fn publication_files(&self) -> Result<Files, inflight_diagnostics::Rejection> {
-        use inflight_diagnostics::Rejection;
+    fn publication_files(&self) -> Option<Files> {
         let mut files = Files::collect(
             &self.provider,
             self.channel.get(),
             self.basis.as_deref(),
+            scope::checked_child_parent(&self.provider, self.channel, self.registration),
             &self.ports,
         )
-        .map_err(|_| Rejection::ReadFailed {
-            phase: "publication_files",
-            field: "files",
-        })?;
+        .ok()?;
         if let Some(name) = &self.files.recovered {
-            files.recover(name).map_err(|_| Rejection::InputsChanged {
-                phase: "publication_files",
-                field: "recovered",
-            })?;
+            let effective = files.effective_registration(self.channel, self.registration);
+            files.recover(name, &self.config, effective).ok()?;
         }
         if let Some(Ok(proof)) = &self.legacy_absence {
-            files
-                .include_legacy(proof)
-                .map_err(|_| Rejection::InputsChanged {
-                    phase: "publication_files",
-                    field: "legacy",
-                })?;
+            files.include_legacy(proof).ok()?;
         }
-        Ok(files)
+        Some(files)
     }
 
-    fn local_inputs_current(&self) -> bool {
-        self.inflight_memory_current().is_ok()
+    fn local_inputs_current(&self, check: MemoryCheck) -> bool {
+        self.memory_current(check).is_ok()
             && self
                 .publication_files()
-                .is_ok_and(|files| self.files.same(&files))
+                .is_some_and(|files| self.files.same(&files))
     }
     fn notice(
         &self,
@@ -859,21 +696,170 @@ pub struct Stamp {
     runtime_root: Option<std::path::PathBuf>,
     pub generation: u64,
     pub revision: u64,
-    pub snapshot: Option<Snapshot>,
-    pub namespace: Option<Observation>,
+    pub snapshot: Option<Box<Snapshot>>,
     superseded: bool,
     pub(in crate::services::discord) notice: super::super::notice_identity::NoticeObservation,
 }
+
+pub struct Quiet {
+    wake: Option<Subscription>,
+    herdr: Mutex<HashMap<u64, HerdrStamp>>,
+    entries: Mutex<HashMap<u64, QuietStamp>>,
+}
+
+struct HerdrStamp {
+    at: Instant,
+    generation: u64,
+    found: HostedObservation,
+    route: session_host::thread_host::ReattachRoute,
+    digest: publication::UnboundDbDigest,
+}
+
+struct QuietStamp {
+    read_at: Instant,
+    wake_gen: u64,
+    stamp: Arc<Stamp>,
+}
+
+impl Quiet {
+    pub(in crate::services::discord::turn_presence) async fn admitted_herdr(
+        &self,
+        shared: &SharedData,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        now: Instant,
+    ) -> Option<String> {
+        let id = channel.get();
+        let pool = shared.pg_pool.as_ref()?;
+        let old = lock(&self.herdr).remove(&id);
+        if let Some(mut stamp) = old
+            && let Some(wake) = &self.wake
+        {
+            let (keys, expected) = &stamp.digest;
+            let sample = if wake.is_fresh(stamp.generation, stamp.at, now) {
+                Some((stamp.at, stamp.generation))
+            } else {
+                publication::channel_digest_unchanged(pool, wake, now, keys, expected).await
+            };
+            let endpoint = &stamp.route.endpoint;
+            if let Some((at, generation)) = sample
+                && session_host::thread_host::reattach_route_is_current(id, provider, &stamp.route)
+                && let Some(name) =
+                    herdr_bound::admitted_at(shared, provider, channel, &stamp.found, endpoint)
+            {
+                (stamp.at, stamp.generation) = (at, generation);
+                lock(&self.herdr).insert(id, stamp);
+                return Some(name);
+            }
+        }
+        let generation = self.generation();
+        let (name, found, route) = herdr_bound::read_admitted(shared, provider, channel).await?;
+        let keys = vec![channel.to_string()];
+        if let Ok(index) = publication::query_index(pool, Some(&keys)).await
+            && generation == self.generation()
+        {
+            let stamp = HerdrStamp {
+                at: now,
+                generation,
+                found,
+                route,
+                digest: (keys, index),
+            };
+            lock(&self.herdr).insert(id, stamp);
+        }
+        Some(name)
+    }
+
+    pub(in crate::services::discord::turn_presence) fn new(pool: Option<&sqlx::PgPool>) -> Self {
+        Self {
+            wake: pool.map(|pool| pg_wakeup::subscribe(pool, Topic::PresenceUnbound)),
+            herdr: Mutex::default(),
+            entries: Mutex::default(),
+        }
+    }
+
+    pub(in crate::services::discord::turn_presence) fn begin_tick(&self) -> Option<Subscription> {
+        let mut wake = self.wake.clone()?;
+        wake.begin_read();
+        Some(wake)
+    }
+
+    pub(in crate::services::discord::turn_presence) async fn wait(
+        &self,
+        now: Instant,
+        next: Instant,
+        mut wake: Option<Subscription>,
+    ) {
+        let due = lock(&self.entries)
+            .values()
+            .map(|entry| entry.read_at + FALLBACK)
+            .chain(lock(&self.herdr).values().map(|entry| entry.at + FALLBACK))
+            .min();
+        if let (Some(wake), Some(due)) = (&mut wake, due) {
+            let deadline = if due > now { due.min(next) } else { next };
+            tokio::select! {
+                () = wake.changed() => {},
+                () = tokio::time::sleep_until(deadline) => {},
+            }
+        } else {
+            tokio::time::sleep_until(next).await;
+        }
+    }
+
+    pub(in crate::services::discord::turn_presence) fn generation(&self) -> u64 {
+        self.wake.as_ref().map_or(0, Subscription::generation)
+    }
+
+    pub(in crate::services::discord::turn_presence) fn record(
+        &self,
+        channel: u64,
+        read_at: Instant,
+        wake_gen: u64,
+        stamp: Stamp,
+    ) {
+        lock(&self.entries).insert(
+            channel,
+            QuietStamp {
+                read_at,
+                wake_gen,
+                stamp: Arc::new(stamp),
+            },
+        );
+    }
+
+    pub(in crate::services::discord::turn_presence) async fn unchanged(
+        &self,
+        channel: u64,
+        now: Instant,
+        mailbox: impl Future<Output = (bool, Option<u64>, bool)>,
+    ) -> bool {
+        let Some(mut entry) = lock(&self.entries).remove(&channel) else {
+            return false;
+        };
+        if !matches!(mailbox.await, (false, None, _)) {
+            return false;
+        }
+        let stamp = entry.stamp.clone();
+        let local = tokio::task::spawn_blocking(move || stamp.local_poll_unchanged());
+        let snapshot = entry.stamp.snapshot.as_deref();
+        if !local.await.unwrap_or(false) || !snapshot.is_some_and(Snapshot::policy_current) {
+            return false;
+        }
+        let expired = now.saturating_duration_since(entry.read_at) >= FALLBACK;
+        if expired || entry.wake_gen != self.generation() {
+            let Some(wake) = &self.wake else { return false };
+            let Some(refresh) = entry.stamp.remote_db_unchanged(now, wake).await else {
+                return false;
+            };
+            (entry.read_at, entry.wake_gen) = refresh;
+        }
+        lock(&self.entries).insert(channel, entry);
+        true
+    }
+}
+
 #[path = "canonical_target.rs"]
 mod canonical_target;
-#[path = "completed_scheduled.rs"]
-mod completed_scheduled;
-#[path = "inflight_bound.rs"]
-pub(in crate::services::discord) mod inflight_bound;
-#[path = "inflight_diagnostics.rs"]
-pub mod inflight_diagnostics;
-#[path = "inflight_identity.rs"]
-pub mod inflight_identity;
 #[path = "legacy_divergence.rs"]
 mod legacy_divergence;
 #[path = "live_ownership.rs"]
@@ -883,6 +869,8 @@ mod publication;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "publication_hook_test_support.rs"]
 pub mod publication_hook_test_support;
+#[path = "registration_cache.rs"]
+mod registration_cache;
 #[path = "live_scope.rs"]
 mod scope;
 
@@ -901,26 +889,6 @@ pub mod live_snapshot_hook_test_support;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "live_fixture_test_support.rs"]
 pub mod fixture_tests;
-
-impl super::super::Reading {
-    /// Only a revalidated local Legacy absence releases queue admission, never teardown.
-    pub async fn local_legacy_absence_for_start(&self, name: Option<&str>) -> bool {
-        let proved = self
-            .unbound
-            .as_ref()
-            .and_then(|stamp| stamp.snapshot.as_ref())
-            .is_some_and(|snapshot| {
-                matches!(snapshot.legacy_absence, Some(Ok(_)))
-                    && snapshot.files.candidates.as_ref().is_ok_and(|c| {
-                        c.current.is_some()
-                            && name.is_none_or(|name| c.current.as_deref() == Some(name))
-                    })
-            });
-        self.observed == observed(Activity::Idle, "no_session")
-            && proved
-            && self.publish_if_current(|| ()).await.is_some()
-    }
-}
 
 #[cfg(test)]
 #[path = "live_snapshot_tests.rs"]

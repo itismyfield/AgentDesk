@@ -1,8 +1,7 @@
+pub use super::clamp_api_limit;
 use axum::{Json, http::StatusCode};
 use serde_json::{Value, json};
 use std::fmt::Display;
-
-pub use super::api_limits::clamp_api_limit;
 
 pub(crate) type ApiJsonResponse = (StatusCode, Json<Value>);
 
@@ -45,6 +44,7 @@ mod tests {
             ("400 Bad Request", StatusCode::BAD_REQUEST),
             ("403 Forbidden", StatusCode::FORBIDDEN),
             ("404 Not Found", StatusCode::NOT_FOUND),
+            ("409 Conflict", StatusCode::CONFLICT),
             ("422 Unprocessable Entity", StatusCode::UNPROCESSABLE_ENTITY),
             (
                 "500 Internal Server Error",

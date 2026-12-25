@@ -1,37 +1,33 @@
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, Query, State},
     http::StatusCode,
 };
 use chrono::Utc;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::AppState;
-use crate::error::{AppError, AppResult, ErrorCode};
-use crate::server::dto::agents::{
-    AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
-    AgentTranscriptsResponse,
-};
+use super::{AppState, agents_turn_target::start_metadata, respond::require_db_pool};
+use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
+use crate::domain::outbound::key::ManualOutboundDeliveryId;
+use crate::error::{AppError, AppResult};
 use crate::services::agents::query::{
-    AgentQueryLookupError, agent_exists_pg, block_active_card_for_agent_pg, find_diag_session_pg,
-    list_agent_skills_pg_json, load_agent_dispatched_sessions_pg_json, load_agent_timeline_pg_json,
-    mark_session_disconnected_pg,
+    AgentQueryLookupError, agent_exists_pg, find_diag_session_pg, list_agent_skills_pg,
+    load_agent_dispatched_sessions_pg, load_agent_timeline_pg,
 };
-use crate::services::agents::turn::{
-    AgentTurnLookupError, collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
-    inflight_recent_output, list_agent_turn_history_pg_json, load_agent_turn_status_pg,
-    load_inflight_snapshot, loop_suspicion, parse_local_timestamp_to_unix,
+use crate::services::agents::serialization::{
+    AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
 };
+use crate::services::agents::turn::{AgentTurnStatus, load_agent_turn_status_pg};
+use crate::services::automation::list::Automations;
+use crate::services::discord::agent_handoff::{AgentCommandRequest, send_agent_handoff};
+use crate::services::discord::command_audit::CommandActor;
+use crate::services::discord::health::turn_busy;
 use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::turn_lifecycle::{TurnLifecycleTarget, stop_turn_preserving_queue};
 use crate::utils::api::bad_request;
-
-mod message;
-pub use message::agent_message;
 
 // ── Query types ──────────────────────────────────────────────
 
@@ -41,31 +37,22 @@ pub struct TimelineQuery {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct TranscriptQuery {
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct StartAgentTurnBody {
     pub prompt: String,
+    #[serde(default)]
+    pub new_session: bool,
     #[serde(default)]
     pub metadata: Option<serde_json::Value>,
     #[serde(default)]
     pub source: Option<String>,
     /// Optional provider override: "claude" or "codex".
-    /// When set, the turn runs on that provider's channel binding instead
-    /// of the agent's primary channel — lets external babysitters drive
-    /// either side without going through the command bot.
     #[serde(default)]
     pub provider: Option<String>,
     /// Optional explicit channel override (Discord channel id or alias).
     /// Takes precedence over `provider` when both are set.
     #[serde(default)]
     pub channel_id: Option<String>,
-    /// Optional Discord user id. When set, the turn is bound to the
-    /// agent's primary bot DM with that user instead of a guild channel.
-    #[serde(default)]
-    pub dm_user_id: Option<String>,
+    pub dm_user_id: Option<Value>,
     /// Accepted-input id the execution's receipt names; any source may send one.
     #[serde(default)]
     pub origin_id: Option<String>,
@@ -96,21 +83,20 @@ pub struct AgentHandoffBody {
     /// A delegation reports back to the requester and mints an origin when none is supplied.
     #[serde(default)]
     pub delegation: Option<bool>,
-}
-
-fn pg_required_error() -> AppError {
-    AppError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::Database,
-        "postgres pool unavailable",
-    )
-}
-
-fn pg_required_response() -> (StatusCode, Json<serde_json::Value>) {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({"error": "postgres pool unavailable"})),
-    )
+    #[serde(default)]
+    pub parent_turn_id: Option<String>,
+    #[serde(default)]
+    pub report_by: Option<crate::services::agents::delegation::ReportBy>,
+    #[serde(default)]
+    pub message_kind: Option<crate::domain::agent_handoff::HandoffMessageKind>,
+    #[serde(default)]
+    pub interrupt_policy: Option<crate::domain::agent_handoff::InterruptPolicy>,
+    #[serde(default)]
+    pub requester_channel_id: Option<String>,
+    #[serde(default)]
+    pub next_check_at: Option<String>,
+    #[serde(default)]
+    pub supersedes_origin_id: Option<String>,
 }
 
 fn resolve_channel_identifier(value: &str) -> Option<u64> {
@@ -150,9 +136,7 @@ pub async fn agent_diag(
     State(state): State<AppState>,
     Path(identifier): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_required_error());
-    };
+    let pool = require_db_pool(state.pg_pool_ref())?;
 
     let session = match find_diag_session_pg(pool, &identifier).await {
         Ok(Some(session)) => session,
@@ -160,8 +144,7 @@ pub async fn agent_diag(
             return Err(AppError::not_found("agent/channel session not found"));
         }
         Err(error) => {
-            return Err(AppError::internal(format!("query diag session: {error}"))
-                .with_code(ErrorCode::Database));
+            return Err(AppError::database(format!("query diag session: {error}")));
         }
     };
 
@@ -170,24 +153,6 @@ pub async fn agent_diag(
         .last_tool_at
         .map(|last| now.signed_duration_since(last).num_seconds().max(0));
 
-    let tmux_name = extract_tmux_name(&session.session_key);
-    let (provider, channel) = (
-        session.provider.as_deref(),
-        session.thread_channel_id.as_deref(),
-    );
-    let diag = crate::services::discord::admin_host_guard::row_unsupported;
-    let unsupported = diag(
-        pool,
-        provider,
-        channel,
-        &session.session_key,
-        tmux_name.as_deref(),
-    )
-    .await;
-    let inflight = load_inflight_snapshot(session.provider.as_deref(), tmux_name.as_deref());
-    let recent_output = inflight.as_ref().and_then(inflight_recent_output);
-    let events = collect_turn_tool_events(recent_output.as_deref(), inflight.as_ref());
-    let last_tool = events.iter().rev().find(|event| event.kind == "tool");
     let child_inventory = load_child_inventory_by_parent_key_pg(pool, &session.session_key)
         .await
         .unwrap_or_default();
@@ -195,9 +160,8 @@ pub async fn agent_diag(
         child_inventory.effective_active_children(session.active_children);
     let visual = derive_visual_status(
         session.status.as_deref(),
-        session.last_tool_at,
+        turn_busy(session.runtime_channel_id.as_deref()),
         effective_active_children,
-        now,
     );
     let oldest_child_spawned_at = child_inventory
         .alive
@@ -206,12 +170,6 @@ pub async fn agent_diag(
         .min()
         .map(|value| value.to_rfc3339());
 
-    // #1671: surface `relay_stall_state`, `pending_queue_depth`,
-    // `inflight_age_secs`, and `task_notification_kind` directly on the diag
-    // payload. Operators previously had to call
-    // `/api/channels/{id}/watcher-state` to see these signals; folding them
-    // into `agentdesk diag` shortens the same-class incident playbook.
-    //
     // codex P2 — scope the watcher-state snapshot to *this* session's
     // provider. The unscoped helper returns the FIRST registered provider
     // that knows the channel, so when multiple providers share a Discord
@@ -248,15 +206,6 @@ pub async fn agent_diag(
         .and_then(|value| value.get("relay_health"))
         .and_then(|value| value.get("queue_depth"))
         .and_then(serde_json::Value::as_u64);
-    let inflight_age_secs = inflight
-        .as_ref()
-        .and_then(|state| state.updated_at.as_deref())
-        .and_then(parse_local_timestamp_to_unix)
-        .map(|unix| Utc::now().timestamp().saturating_sub(unix).max(0));
-    let task_notification_kind = inflight
-        .as_ref()
-        .and_then(|state| state.task_notification_kind.clone());
-
     Ok((
         StatusCode::OK,
         Json(json!({
@@ -277,14 +226,6 @@ pub async fn agent_diag(
             "recorded_active_children": session.active_children,
             "oldest_child_spawned_at": oldest_child_spawned_at,
             "children": child_inventory,
-            "tmux_relay_adoption": unsupported,
-            // #tui-hook-ttl-buffer (TSK-P1-003 surfaced early per the missing
-            // output-schema contract): additive, process-global snapshot of the
-            // in-memory hook registry. New top-level field — existing diag
-            // consumers are unaffected. Shape is `HookRegistrySnapshot`
-            // (keys_tracked, buffered_event_count, claimed_keys, *_total
-            // counters, keys_with_unclaimed_stop). `null` only if serialization
-            // fails (it cannot for this plain struct).
             "hook_registry": serde_json::to_value(
                 crate::services::claude_tui::hook_registry::global_snapshot()
             ).ok(),
@@ -294,100 +235,82 @@ pub async fn agent_diag(
             // disabled. Diagnostic only — nothing finalizes/syncs on it in P0.
             "hook_unclaimed_stop": hook_unclaimed_stop_json(
                 session.provider.as_deref(),
-                tmux_name.as_deref(),
                 session.provider_session_id.as_deref(),
             ),
-            "last_tool": last_tool.map(|event| json!({
-                "tool_name": event.tool_name,
-                "summary": event.summary,
-                "status": event.status,
-                "line": event.line,
-            })),
-            "recent_loop_suspicion": loop_suspicion(&events),
             // #1671 — observability fields lifted from the watcher-state
             // endpoint. `null` when the registry/channel is unavailable.
             "relay_stall_state": relay_stall_state,
-            "inflight_age_secs": inflight_age_secs,
             "pending_queue_depth": pending_queue_depth,
-            "task_notification_kind": task_notification_kind,
         })),
     ))
 }
 
-/// #tui-hook-ttl-buffer (REQ-004): per-session unclaimed-Stop diagnostic for the
-/// diag payload. The hook receiver keys the registry by the `session_id` it
-/// observed (the provider session id when the hook reported one, else the tmux
-/// session name passed via the query string), so we probe both candidate keys —
-/// provider session id first, then tmux name — and return the first retained
-/// unclaimed Stop. Platform-independent (no tmux capture). `None` when none is retained.
 fn hook_unclaimed_stop_json(
     provider: Option<&str>,
-    tmux_name: Option<&str>,
     provider_session_id: Option<&str>,
 ) -> Option<Value> {
     use crate::services::claude_tui::hook_registry;
-    let provider = provider.map(str::trim).filter(|value| !value.is_empty())?;
-    let registry = hook_registry::global();
-    // Probe provider session id first, then the tmux fallback — whichever key
-    // the hook actually used wins.
-    [provider_session_id, tmux_name]
-        .into_iter()
-        .flatten()
-        .filter_map(|candidate| hook_registry::RegistryKey::new(provider, Some(candidate), None))
-        .find_map(|key| registry.unclaimed_stop_diagnostic(&key))
-        .and_then(|diag| serde_json::to_value(diag).ok())
+    let key = hook_registry::RegistryKey::new(provider?, provider_session_id, None)?;
+    let diagnostic = hook_registry::global().unclaimed_stop_diagnostic(&key)?;
+    serde_json::to_value(diagnostic).ok()
 }
 
 /// GET /api/agents/:id/skills
 pub async fn agent_skills(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = state.pg_pool_ref().ok_or_else(pg_required_error)?;
+) -> AppResult<(StatusCode, Json<AgentSkillsResponse>)> {
+    let pool = require_db_pool(state.pg_pool_ref())?;
     match agent_exists_pg(pool, &id).await {
         Ok(true) => {}
         Ok(false) => return Err(AppError::not_found("agent not found")),
         Err(e) => {
-            return Err(AppError::internal(format!("query: {e}")).with_code(ErrorCode::Database));
+            return Err(AppError::database(format!("query: {e}")));
         }
     }
 
-    list_agent_skills_pg_json(pool, &id)
+    list_agent_skills_pg(pool, &id)
         .await
         .map(|skills| {
             let total_count = skills.len();
             (
                 StatusCode::OK,
-                Json(json!(AgentSkillsResponse {
+                Json(AgentSkillsResponse {
                     skills,
                     shared_skills: Vec::new(),
                     total_count,
-                })),
+                }),
             )
         })
-        .map_err(|e| AppError::internal(format!("query: {e}")).with_code(ErrorCode::Database))
+        .map_err(|e| AppError::database(format!("query: {e}")))
 }
 
 /// GET /api/agents/:id/dispatched-sessions
 pub async fn agent_dispatched_sessions(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = state.pg_pool_ref().ok_or_else(pg_required_error)?;
+) -> AppResult<(StatusCode, Json<AgentDispatchedSessionsResponse>)> {
+    let pool = require_db_pool(state.pg_pool_ref())?;
     let guild_id = state
         .config
         .onboarding
         .effective_guild_id(&state.config.discord);
-    match load_agent_dispatched_sessions_pg_json(pool, &id, guild_id).await {
+    match load_agent_dispatched_sessions_pg(pool, &id, guild_id).await {
         Ok(sessions) => Ok((
             StatusCode::OK,
-            Json(json!(AgentDispatchedSessionsResponse { sessions })),
+            Json(AgentDispatchedSessionsResponse { sessions }),
         )),
         Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
-        Err(AgentQueryLookupError::Query(e)) => {
-            Err(AppError::internal(format!("query: {e}")).with_code(ErrorCode::Database))
-        }
+        Err(AgentQueryLookupError::Query(e)) => Err(AppError::database(format!("query: {e}"))),
     }
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(crate) struct AgentTurnResponse {
+    #[serde(flatten)]
+    status: AgentTurnStatus,
+    turn_presence: Value,
 }
 
 /// GET /api/agents/:id/turn
@@ -395,16 +318,18 @@ pub async fn agent_turn(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = state.pg_pool_ref().ok_or_else(pg_required_error)?;
-    let refusal = crate::services::discord::admin_host_guard::row_snapshot_refusal;
-    match load_agent_turn_status_pg(pool, &id, refusal).await {
-        Ok((mut body, bindings)) => {
-            body["turn_presence"] = super::agents_turn_target::turn_presence(&bindings, &id);
-            Ok((StatusCode::OK, Json(body)))
-        }
-        Err(AgentTurnLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
-        Err(AgentTurnLookupError::Query(error)) => {
-            Err(AppError::internal(format!("query: {error}")).with_code(ErrorCode::Database))
+    let pool = require_db_pool(state.pg_pool_ref())?;
+    match load_agent_turn_status_pg(pool, &id, turn_busy).await {
+        Ok((status, bindings)) => Ok((
+            StatusCode::OK,
+            Json(json!(AgentTurnResponse {
+                status,
+                turn_presence: super::agents_turn_target::turn_presence(&bindings, &id),
+            })),
+        )),
+        Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
+        Err(AgentQueryLookupError::Query(error)) => {
+            Err(AppError::database(format!("query: {error}")))
         }
     }
 }
@@ -413,8 +338,13 @@ pub async fn agent_turn(
 pub async fn start_agent_turn(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(body): Json<StartAgentTurnBody>,
+    principal: Option<Extension<crate::api_caller_observability::RequestPrincipal>>,
+    body: Result<Json<StartAgentTurnBody>, axum::extract::rejection::JsonRejection>,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    let body = match body {
+        Ok(Json(body)) => body,
+        Err(error) => return super::respond::fail(StatusCode::BAD_REQUEST, error.body_text()),
+    };
     let notice = super::imessage_input_notice::notice_line(body.source.as_deref(), &body.prompt);
     let prompt = body.prompt.trim();
     if prompt.is_empty() {
@@ -424,7 +354,7 @@ pub async fn start_agent_turn(
             Json(json!({"ok": false, "error": "prompt is required"})),
         );
     }
-    let metadata = match super::agents_turn_target::start_metadata(body.metadata, body.origin_id) {
+    let metadata = match start_metadata(body.metadata, body.origin_id, body.dm_user_id) {
         Ok(metadata) => metadata,
         Err(response) => {
             super::imessage_input_notice::not_echoed(
@@ -444,61 +374,24 @@ pub async fn start_agent_turn(
         return refused;
     }
 
-    let provider_override = body
-        .provider
-        .as_deref()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
-    let channel_override = body
-        .channel_id
-        .as_deref()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
-    let dm_user_id = body
-        .dm_user_id
-        .as_deref()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
-    let dm_user_id_num = if let Some(dm_user_id) = dm_user_id.as_deref() {
-        if channel_override.is_some() || provider_override.is_some() {
-            super::imessage_input_notice::not_echoed(
-                notice.as_deref(),
-                0,
-                "start",
-                "invalid_dm_override",
-            );
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "ok": false,
-                    "error": "dm_user_id cannot be combined with provider or channel_id overrides",
-                })),
-            );
-        }
-        match dm_user_id.parse::<u64>().ok().filter(|id| *id > 0) {
-            Some(id) => Some(id),
-            None => {
-                super::imessage_input_notice::not_echoed(
-                    notice.as_deref(),
-                    0,
-                    "start",
-                    "invalid_dm_user",
-                );
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({
-                        "ok": false,
-                        "error": "dm_user_id must be a Discord snowflake string",
-                    })),
-                );
-            }
-        }
-    } else {
-        None
-    };
+    let provider_override = body.provider.as_deref().map(str::trim);
+    if let Some(raw) = provider_override
+        && crate::services::provider::ProviderKind::from_str(raw).is_none()
+    {
+        return super::respond::fail(
+            StatusCode::BAD_REQUEST,
+            format!("unsupported provider override: {raw}"),
+        );
+    }
+    let channel_override = body.channel_id.as_deref().map(str::trim);
+    if let Some(raw) = channel_override
+        && (!raw.bytes().all(|b| b.is_ascii_digit()) || raw.parse::<u64>().unwrap_or(0) == 0)
+    {
+        return super::respond::fail(
+            StatusCode::FORBIDDEN,
+            format!("channel override {raw} is not allowed for agent {id}"),
+        );
+    }
 
     // Security: this endpoint runs the turn as the path agent `:id`. Client
     // metadata must not be able to rebind the turn to another agent's identity
@@ -539,12 +432,12 @@ pub async fn start_agent_turn(
             Json(json!({"ok": false, "error": "postgres pool unavailable"})),
         );
     };
-    let target = match super::agents_turn_target::resolve_agent_turn_target(
+    let mut target = match super::agents_turn_target::resolve_agent_turn_target(
         pool,
         state.health_registry.as_deref(),
         &id,
-        provider_override.as_deref(),
-        channel_override.as_deref(),
+        provider_override,
+        channel_override,
     )
     .await
     {
@@ -561,17 +454,19 @@ pub async fn start_agent_turn(
     };
     let channel_id_num = target.channel_id;
     if let Some(response) = super::agents_turn_target::check_http_start(
-        state.health_registry.as_deref(),
-        &target,
-        (
-            body.source.as_deref(),
-            metadata.as_ref(),
-            dm_user_id_num.is_some(),
-        ),
-        notice.as_deref(),
+        &mut target,
+        (body.source.as_deref(), metadata.as_ref()),
+        &id,
+        channel_override,
     )
     .await
     {
+        super::imessage_input_notice::not_echoed(
+            notice.as_deref(),
+            channel_id_num,
+            "start",
+            "invalid_target_or_metadata",
+        );
         return response;
     }
 
@@ -588,63 +483,112 @@ pub async fn start_agent_turn(
         );
     };
 
-    let start_result = if let Some(dm_user_id_num) = dm_user_id_num {
-        let metadata = metadata_with_parent_channel_id(metadata, channel_id_num);
-        crate::services::discord::health::start_headless_agent_turn_in_dm(
-            registry,
-            poise::serenity_prelude::ChannelId::new(channel_id_num),
-            dm_user_id_num,
-            target.provider,
-            prompt.to_string(),
-            body.source,
-            metadata,
-        )
+    let origin = crate::services::agents::input_result::metadata_origin_id(metadata.as_ref());
+    let start = match target
+        .prepare_http_start(registry, body.source, metadata)
         .await
-        .map(|outcome| (outcome.turn_id, outcome.status.as_str()))
-    } else {
-        super::agents_turn_target::start_headless_turn_on_target(
-            registry,
-            target,
-            prompt.to_string(),
-            body.source,
-            metadata,
-        )
-        .await
-    };
-
-    if start_result.is_err() {
-        super::imessage_input_notice::not_echoed(
-            notice.as_deref(),
-            channel_id_num,
-            "start",
-            "backend_error",
-        );
-    }
-    match start_result {
-        Ok((turn_id, status)) => {
-            if dm_user_id_num.is_none() {
-                super::imessage_input_notice::echo(
-                    pool,
-                    channel_id_num,
-                    &format!("turn:{turn_id}"),
-                    notice.as_deref(),
-                )
-                .await;
-            }
-            (
-                StatusCode::OK,
-                Json(json!({"ok":true, "turn_id":turn_id, "status":status})),
-            )
+    {
+        Ok(start) => start,
+        Err(error) => {
+            super::imessage_input_notice::not_echoed(
+                notice.as_deref(),
+                channel_id_num,
+                "start",
+                "runtime_unavailable",
+            );
+            return start_error(error);
         }
-        Err(crate::services::discord::HeadlessTurnStartError::Conflict(error)) => (
+    };
+    let success = |turn_id: String, status: &str, cleared: bool| {
+        let mut response = json!({"ok":true, "turn_id":turn_id, "status":status, "channel_id":channel_id_num.to_string()});
+        if cleared {
+            response["session_cleared"] = json!(true);
+        }
+        (StatusCode::OK, Json(response))
+    };
+    let _origin_guard = if let Some(origin) = origin {
+        use crate::server::single_flight::KeyedLocks;
+        static STARTS: std::sync::LazyLock<KeyedLocks> =
+            std::sync::LazyLock::new(KeyedLocks::default);
+        let guard = STARTS
+            .lock_for(&format!("{channel_id_num}:{origin}"))
+            .lock_owned()
+            .await;
+        match start.previous(pool, &origin).await {
+            Ok(Some((turn_id, status))) => return success(turn_id, status, false),
+            Ok(None) => Some(guard),
+            Err(error) => {
+                super::imessage_input_notice::not_echoed(
+                    notice.as_deref(),
+                    channel_id_num,
+                    "start",
+                    "backend_error",
+                );
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"ok":false,"error":error,"retryable":true})),
+                );
+            }
+        }
+    } else {
+        None
+    };
+    if body.new_session {
+        let caller = principal
+            .and_then(|Extension(principal)| principal.claimed_agent_id)
+            .unwrap_or_else(|| "anonymous".into());
+        if let Err(error) = Box::pin(start.clear(&format!("api:{caller}"))).await {
+            super::imessage_input_notice::not_echoed(
+                notice.as_deref(),
+                channel_id_num,
+                "start",
+                "clear_unconfirmed",
+            );
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "ok":false, "status":"clear_unconfirmed", "session_cleared":false,
+                    "error":error, "retryable":true
+                })),
+            );
+        }
+    }
+    match Box::pin(start.start(prompt.to_string())).await {
+        Ok(outcome) => {
+            super::imessage_input_notice::echo(
+                pool,
+                channel_id_num,
+                &format!("turn:{}", outcome.turn_id),
+                notice.as_deref(),
+            )
+            .await;
+            success(outcome.turn_id, outcome.status.as_str(), body.new_session)
+        }
+        Err(error) => {
+            super::imessage_input_notice::not_echoed(
+                notice.as_deref(),
+                channel_id_num,
+                "start",
+                "backend_error",
+            );
+            start_error(error)
+        }
+    }
+}
+
+fn start_error(
+    error: crate::services::discord::HeadlessTurnStartError,
+) -> (StatusCode, Json<Value>) {
+    match error {
+        crate::services::discord::HeadlessTurnStartError::Conflict(error) => (
             StatusCode::CONFLICT,
             Json(json!({"ok": false, "error": error, "status": "conflict"})),
         ),
-        Err(crate::services::discord::HeadlessTurnStartError::InvalidTarget(error)) => (
+        crate::services::discord::HeadlessTurnStartError::InvalidTarget(error) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({"ok": false, "error": error, "status": "invalid_target"})),
         ),
-        Err(crate::services::discord::HeadlessTurnStartError::Internal(error)) => (
+        crate::services::discord::HeadlessTurnStartError::Internal(error) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
                 "ok": false,
@@ -654,30 +598,10 @@ pub async fn start_agent_turn(
     }
 }
 
-fn metadata_with_parent_channel_id(
-    metadata: Option<serde_json::Value>,
-    parent_channel_id: u64,
-) -> Option<serde_json::Value> {
-    let parent_channel_id = parent_channel_id.to_string();
-    match metadata {
-        Some(serde_json::Value::Object(mut object)) => {
-            object
-                .entry("parent_channel_id")
-                .or_insert_with(|| serde_json::Value::String(parent_channel_id));
-            Some(serde_json::Value::Object(object))
-        }
-        Some(value) => Some(json!({
-            "trigger_metadata": value,
-            "parent_channel_id": parent_channel_id,
-        })),
-        None => Some(json!({
-            "parent_channel_id": parent_channel_id,
-        })),
-    }
-}
-
 #[path = "agents_stop.rs"]
 mod stop;
+#[cfg(test)]
+pub(crate) use stop::AgentTurnStopResponse;
 pub use stop::stop_agent_turn;
 
 /// GET /api/agents/:id/timeline?limit=30
@@ -686,93 +610,89 @@ pub async fn agent_timeline(
     Path(id): Path<String>,
     Query(params): Query<TimelineQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_required_error());
-    };
+    let pool = require_db_pool(state.pg_pool_ref())?;
 
     let limit = params.limit.unwrap_or(30);
-    match load_agent_timeline_pg_json(pool, &id, limit).await {
+    match load_agent_timeline_pg(pool, &id, limit).await {
         Ok(events) => Ok((
             StatusCode::OK,
             Json(json!(AgentTimelineResponse { events })),
         )),
         Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
-        Err(AgentQueryLookupError::Query(e)) => {
-            Err(AppError::internal(format!("query: {e}")).with_code(ErrorCode::Database))
-        }
+        Err(AgentQueryLookupError::Query(e)) => Err(AppError::database(format!("query: {e}"))),
     }
 }
 
-/// GET /api/agents/:id/transcripts?limit=10
-pub async fn agent_transcripts(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<TranscriptQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_required_error());
-    };
-    match agent_exists_pg(pool, &id).await {
-        Ok(true) => {}
-        Ok(false) => return Err(AppError::not_found("agent not found")),
-        Err(e) => {
-            return Err(AppError::internal(format!("query: {e}")).with_code(ErrorCode::Database));
-        }
-    }
+#[cfg(all(test, unix))]
+mod live_transcript_tests;
+mod transcripts;
+pub use transcripts::{
+    LiveTurns, agent_live_transcripts, agent_transcript_detail, agent_transcripts,
+};
 
-    match list_agent_turn_history_pg_json(pool, &id, params.limit.unwrap_or(8)).await {
-        Ok(transcripts) => Ok((
-            StatusCode::OK,
-            Json(json!(AgentTranscriptsResponse {
-                agent_id: id,
-                transcripts,
-            })),
-        )),
-        Err(e) => {
-            Err(AppError::internal(format!("transcripts: {e}")).with_code(ErrorCode::Database))
-        }
-    }
+#[derive(Debug, Deserialize)]
+pub struct AgentMessageBody {
+    pub from_agent_id: String,
+    pub message: String,
+    #[serde(default)]
+    pub channel_kind: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<bool>,
+    #[serde(default)]
+    pub expect_reply: Option<bool>,
+    pub correlation_id: Option<String>,
+    pub semantic_event_id: Option<String>,
 }
 
-/// POST /api/agents/:id/signal
-/// Agent sends an operational signal (e.g., "blocked" with reason).
-pub async fn agent_signal(
+pub async fn agent_message(
     State(state): State<super::AppState>,
-    axum::extract::Path(agent_id): axum::extract::Path<String>,
-    axum::Json(body): axum::Json<serde_json::Value>,
+    axum::extract::Path(to_agent_id): axum::extract::Path<String>,
+    principal: Option<axum::Extension<RequestPrincipal>>,
+    axum::Json(body): axum::Json<AgentMessageBody>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let signal = body.get("signal").and_then(|v| v.as_str()).unwrap_or("");
-    let reason = body.get("reason").and_then(|v| v.as_str()).unwrap_or("");
-
-    if signal != "blocked" {
-        return bad_request(format!("unknown signal: {signal}. supported: blocked"));
-    }
-
+    let delivery_id = match ManualOutboundDeliveryId::parse_optional(
+        body.correlation_id.as_deref(),
+        body.semantic_event_id.as_deref(),
+    ) {
+        Ok(id) => id,
+        Err(error) => return bad_request(error),
+    };
     let Some(pool) = state.pg_pool_ref() else {
-        return pg_required_response();
+        return super::respond::pool_unavailable();
     };
-
-    let card_id = match block_active_card_for_agent_pg(pool, &agent_id, reason).await {
-        Ok(card_id) => card_id,
-        Err(error) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": format!("query: {error}")})),
-            );
-        }
-    };
-
-    let Some(card_id) = card_id else {
+    let Some(registry) = state.health_registry.as_ref() else {
         return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error": "no active card for agent"})),
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "Discord not available (standalone mode)"})),
         );
     };
 
-    (
-        StatusCode::OK,
-        Json(json!({"ok": true, "card_id": card_id, "signal": signal})),
+    let channel_kind = match crate::domain::agent_handoff::AgentHandoffChannelKind::parse(
+        body.channel_kind.as_deref(),
+    ) {
+        Ok(channel_kind) => channel_kind,
+        Err(error) => return bad_request(error),
+    };
+
+    match send_agent_handoff(
+        registry,
+        pool,
+        AgentCommandRequest {
+            from_agent_id: &body.from_agent_id,
+            to_agent_id: &to_agent_id,
+            message: &body.message,
+            channel_kind,
+            prefix: body.prefix.unwrap_or(true),
+            expect_reply: body.expect_reply,
+            delivery_id,
+        },
+        CommandActor::from(principal.map_or(AuthStrength::None, |p| p.0.auth_strength)),
     )
+    .await
+    {
+        Ok(response) => (StatusCode::OK, Json(response.to_value())),
+        Err(error) => (error.status(), Json(error.body())),
+    }
 }
 
 /// POST /api/agents/{id}/handoff
@@ -803,7 +723,7 @@ pub async fn agent_handoff(
             "handoff",
             "pool_unavailable",
         );
-        return pg_required_response();
+        return super::respond::pool_unavailable();
     };
     let Some(registry) = state.health_registry.as_ref() else {
         super::imessage_input_notice::not_echoed(
@@ -833,59 +753,184 @@ pub async fn agent_handoff(
         }
     };
 
-    use crate::services::agents::delegation::{HandoffOrigin, handoff_origin};
+    use crate::services::agents::delegation::{
+        DelegationTerms, HandoffOrigin, forget_refused, handoff_origin, require_superseded_stopped,
+        thread_worker::runs_in_own_thread,
+    };
+    use crate::services::discord::agent_handoff::{ThreadWorkerHandoff, start_agent_handoff_turn};
+    let delegates = body.delegation == Some(true);
+    let own_thread = runs_in_own_thread(delegates, &body.from_agent_id, &to_agent_id);
     let delegation_error =
         |status, error: &str| (status, Json(json!({"ok": false, "error": error})));
-    let HandoffOrigin {
-        metadata,
-        delegation,
-        mut route,
-    } = match handoff_origin(
+    let refuse = |(status, error): (u16, &str)| {
+        super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", error);
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+        delegation_error(status, error)
+    };
+    let supersedes = body.supersedes_origin_id.as_deref();
+    let terms = DelegationTerms::from_request(
+        delegates,
+        &body.from_agent_id,
+        body.report_by,
+        body.next_check_at.as_deref(),
+        supersedes,
+    )
+    .map_err(|error| (400, error));
+    let admitted = match terms {
+        Ok(terms) => require_superseded_stopped(pool, &body.from_agent_id, supersedes)
+            .await
+            .map(|()| terms),
+        Err(refusal) => Err(refusal),
+    };
+    let terms = match admitted {
+        Ok(terms) => terms,
+        Err(refusal) => return refuse(refusal),
+    };
+    use super::agents_turn_target::{delegation_requester, delegation_worker};
+    let requested = body.requester_channel_id.as_deref();
+    let requester =
+        match delegation_requester(pool, registry, &body.from_agent_id, delegates, requested).await
+        {
+            Ok(requester) => requester,
+            Err(refused) => return refused,
+        };
+    let metadata = match body.interrupt_policy {
+        Some(policy) => match policy.place(body.metadata) {
+            Ok(metadata) => Some(metadata),
+            Err(error) => return delegation_error(StatusCode::BAD_REQUEST, error),
+        },
+        None => body.metadata,
+    };
+    let mut admission = None;
+    let caller = body.origin_id.as_deref().map(str::trim);
+    if delegates && let Some(id) = caller.filter(|id| !id.is_empty() && !id.contains('\0')) {
+        use crate::db::postgres::PooledAdvisoryLock;
+        admission = match PooledAdvisoryLock::acquire(pool, "delegation_accept", id).await {
+            Ok(lock) => Some(lock),
+            Err(_) => return refuse((503, "delegation_state_unavailable")),
+        };
+    }
+    let mut prepared = match handoff_origin(
         pool,
         &body.from_agent_id,
         &to_agent_id,
-        body.delegation == Some(true),
+        delegates,
         body.origin_id.as_deref(),
-        body.metadata,
+        metadata,
+        requester
+            .as_ref()
+            .map(|target| (target.channel_id, target.provider.clone())),
     )
     .await
     {
         Ok(prepared) => prepared,
-        Err((status, error)) => {
-            super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", error);
-            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
-            return delegation_error(status, error);
-        }
+        Err(refusal) => return refuse(refusal),
     };
 
-    let started = crate::services::discord::agent_handoff::start_agent_handoff_turn(
-        registry,
-        pool,
-        &body.from_agent_id,
-        &to_agent_id,
-        &body.prompt,
-        channel_kind,
-        body.prefix.unwrap_or(true),
-        body.expect_reply,
-        body.source,
+    let reused = match delegation_worker(pool, &body.from_agent_id, &mut prepared, own_thread).await
+    {
+        Ok(worker) => worker,
+        Err(reason) => return refuse(reason),
+    };
+    let HandoffOrigin {
+        requester_bindings,
         metadata,
-        route.as_mut(),
-    )
-    .await;
+        delegation,
+        accept_card_message_id: card_id,
+        mut route,
+    } = prepared;
+    let requested_parent = body.parent_turn_id.as_deref();
+    let parent_turn_id = match &requester {
+        Some(target) => {
+            target
+                .handoff_parent_turn_id(pool, registry, &body.from_agent_id, requested_parent)
+                .await
+        }
+        None => {
+            super::agents_turn_target::handoff_parent_turn_id(
+                pool,
+                registry,
+                requester_bindings.as_ref(),
+                &body.from_agent_id,
+                requested_parent,
+            )
+            .await
+        }
+    };
+    let mut terms = terms.with_parent(parent_turn_id.as_deref());
+    if let Some(delegation) = &delegation
+        && let Ok(automations) = Automations::new(&state)
+    {
+        let asked_in = delegation.origin.requester_channel;
+        terms.requester_user = automations.channel_user(asked_in).await;
+    }
+    let header = body
+        .prefix
+        .unwrap_or(true)
+        .then_some(body.message_kind.unwrap_or_default());
+    let minted = route.is_none();
+    let started = match &delegation {
+        Some(delegation) if own_thread => {
+            let handoff = ThreadWorkerHandoff {
+                agent_id: &to_agent_id,
+                prompt: &body.prompt,
+                header,
+                expect_reply: body.expect_reply,
+                source: body.source,
+                metadata,
+                terms,
+                delegation,
+                parent: requester
+                    .as_ref()
+                    .map_or(delegation.origin.requester_channel, |target| {
+                        target.logical_channel()
+                    }),
+                private: requester.as_ref().is_some_and(|target| target.private()),
+                reused,
+            };
+            Box::pin(handoff.start(registry, pool, route.take())).await
+        }
+        _ => {
+            start_agent_handoff_turn(
+                registry,
+                pool,
+                &body.from_agent_id,
+                &to_agent_id,
+                &body.prompt,
+                channel_kind,
+                header,
+                body.expect_reply,
+                body.source,
+                metadata,
+                &terms,
+                route.as_mut(),
+            )
+            .await
+        }
+    };
+    let never_started = (started.as_ref().err())
+        .is_some_and(|error| error.status() != StatusCode::SERVICE_UNAVAILABLE);
+    if let (true, Some(delegation)) = (never_started && minted, &delegation)
+        && let Err(error) = forget_refused(pool, &delegation.origin).await
+    {
+        tracing::warn!(%error, "refused delegation keeps its record");
+    }
     if let Some(route) = route {
         // An unavailable start may have reached the owner before its response was lost.
-        let keep_route = started
-            .as_ref()
-            .err()
-            .is_none_or(|error| error.status() == StatusCode::SERVICE_UNAVAILABLE);
-        if settle_delegation_route(route, keep_route).await.is_err() {
+        let settled = if never_started {
+            route.rollback().await
+        } else {
+            route.commit().await
+        };
+        if let Err(error) = settled {
+            tracing::warn!(%error, "delegation route settlement failed");
             return delegation_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "delegation_route_unavailable",
             );
         }
     }
-    match started {
+    let reply = match started {
         Ok(response) => {
             super::imessage_input_notice::echo(
                 pool,
@@ -896,11 +941,12 @@ pub async fn agent_handoff(
             .await;
             let mut value = response.to_value();
             if let Some(delegation) = delegation {
-                use crate::services::discord::delegation_card::post_accept_card;
-                let card = post_accept_card(registry, &delegation, response.channel_id_num).await;
+                use crate::services::discord::delegation_card::accept_card;
+                let worker = response.channel_id_num;
+                let card = accept_card(pool, registry, &delegation, worker, card_id).await;
                 value["origin_id"] = json!(delegation.origin.id());
                 value["accept_card"] = match card {
-                    Ok(message_id) => json!({"message_id": message_id.to_string()}),
+                    Ok(message_id) => json!({"message_id": message_id}),
                     Err(error) => json!({"error": error}),
                 };
             }
@@ -915,20 +961,13 @@ pub async fn agent_handoff(
             );
             (error.status(), Json(error.body()))
         }
-    }
-}
-
-#[tracing::instrument(skip_all, level = "debug", err(Debug))]
-async fn settle_delegation_route(
-    route: sqlx::Transaction<'_, sqlx::Postgres>,
-    keep: bool,
-) -> Result<(), anyhow::Error> {
-    let result = if keep {
-        route.commit().await
-    } else {
-        route.rollback().await
     };
-    result.map_err(|error| anyhow::Error::new(error).context("delegation route settlement failed"))
+    if let Some(lock) = admission
+        && let Err(error) = lock.unlock().await
+    {
+        tracing::warn!(%error, "delegation admission unlock failed");
+    }
+    reply
 }
 
 #[cfg(all(test, unix))]

@@ -1,4 +1,5 @@
 # Codex TUI Cancel Boundary and Relay Suppression
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/mod.rs -->
 
 Issue: #2172
 Related: #2163 (generic tmux stop), #2173 (direct TUI launch parity),
@@ -13,59 +14,47 @@ It complements `docs/codex-exec-policy.md`: that ADR classifies which
 runtime paths may use `codex exec --json`. This one defines, for the
 Direct TUI path specifically, where cancel terminates.
 
+> **Status (#7651).** The pane launch, the provider PID resolver and the turn bridge
+> that this record names were removed. The rule that still holds is the producer-side
+> cut: `RelaySuppressionSender` in `src/services/codex_tui/rollout_tail.rs` drops every
+> frame once the cancel flag is set. A stop now starts in
+> `src/services/discord/turn_stop/judged_stop.rs`, and the settlement of the input ends
+> the turn once. The other sections are kept as the reason for that rule.
+
 ---
 
 ## What `/stop` actually means for Codex TUI
 
-A `/stop` reaction or `/stop` command for a Codex Direct TUI turn must:
-
-1. Interrupt the running Codex CLI (interactive C-c keystroke).
-2. Drop the cooperative cancel flag on the shared `CancelToken`.
-3. Stop relaying any further rollout output for that turn to Discord.
-4. Mark the inflight turn as cancelled exactly once.
-
-It must NOT, by default:
-
-- Kill the tmux pane (Codex TUI is the pane foreground; killing it tears
-  the session down and the next turn must respawn — see #2163).
-- Kill the Codex child PGID via SIGKILL (the C-c keystroke is the
-  interactive interrupt; SIGKILL is the hard-stop backstop only).
-
-The hard-stop backstop kicks in only when the cooperative interrupt fails
-to return the TUI to idle within `PROVIDER_HARD_STOP_GRACE` and the
-cleanup policy is `CleanupSession`. The
-`hard_stop_pid_for_unresponsive_provider` guard explicitly skips the kill
-when the candidate PID is the tmux pane foreground (i.e. the Codex CLI
-itself) so the pane is not collateral.
+For a named Herdr turn, the stop is judged against its channel, binding and
+turn identity. Only the host-owned interrupt path may send Escape. A refused
+target stays intact. For an unnamed turn, `PreserveSession` publishes the
+token cancellation; it neither signals the child nor starts a grace timer.
+An explicit destructive cleanup is separate: `kill_pid_tree_guarded` in
+`src/services/provider/cancel_token_cleanup/executor.rs` still handles the
+captured PID. The old process-table SIGINT fallback was removed, not
+replaced with a different signal.
 
 ## Cancel/completion priority
 
-A Codex TUI turn is "done" exactly when one of the following fires —
-whichever comes first wins:
+`tail_rollout_file_from_offset` reads one Herdr turn. It returns an error before it
+reads the file when the turn holds no stop state (no `CancelToken`, or a token that
+`prepare_herdr_interrupt` was not called on). Otherwise the read ends only on:
 
 1. **User cancel.** `cancel_requested(cancel_token)` returns `true`.
    - This is the relay boundary. See "Relay suppression" below.
-2. **Stop hook** (Codex hook relay, #2170/PR #2184, landed in #2585).
-   `hook_completion_seen && saw_assistant_text` fires in
-   `explicit_finalize_path`; the tailer emits `StreamMessage::Done`
-   with `RolloutFinalizePath::Hook`. This is the canonical completion
-   signal for Codex-driven turns; the rollout envelope (3) is the
-   backstop for older CLI versions that do not emit the hook.
-3. **Rollout terminal event.** The rollout JSONL emits an assistant
-   message and the explicit envelope (`composer_ready` / `task_complete`)
-   is received; the tailer emits `StreamMessage::Done` with
-   `RolloutFinalizePath::Envelope`.
-4. **Codex readiness / session death.** `tmux_session_has_live_pane`
-   returns `false` before the assistant text is observed. The tailer
-   returns `ReadOutputResult::SessionDied` and the streaming entrypoint
-   emits a "session ended before producing a response" `Done`.
-5. **Assistant-response deadline (#2182 follow-up).** The tailer waited
-   at EOF for `DEFAULT_ASSISTANT_RESPONSE_DEADLINE_SECS` (30 min) without
-   any assistant text. The tailer emits a "timed out" `Done`.
+2. **The turn's own terminal record.** `task_complete`, `turn_aborted` or a terminal
+   error that belongs to the turn the rollout opened. The tail emits
+   `StreamMessage::CodexTuiTerminalDone` and returns `ReadOutputResult::Completed`.
+3. **Provider death before the input was written.** The tail returns
+   `ReadOutputResult::SessionDied` with the end of the last complete record. After the
+   input went to an execution, the row pass settles a dead provider's turn instead.
+
+A Stop hook, a quiet period, a composer screen or a deadline does not end the read
+(#9307).
 
 ## Relay suppression — the cancel boundary
 
-`tail_rollout_file_until_assistant_response` is the single producer for
+`tail_rollout_file_from_offset` is the single producer for
 Codex TUI rollout-derived `StreamMessage`s. Its `Sender<StreamMessage>`
 feeds the turn bridge, which relays to Discord.
 
@@ -127,7 +116,7 @@ finalised exactly once.
 
 ### Relay suppression applies to ALL Direct TUI producers
 
-`tail_rollout_file_until_assistant_response` is the bulk producer, but it
+`tail_rollout_file_from_offset` is the bulk producer, but it
 is not the only one. The launch entrypoint
 `execute_streaming_local_tui_tmux` also emits two terminal frames
 directly:
@@ -186,45 +175,12 @@ producer-side stream goes silent, so the bridge's cancel-arm
 `break;` is reached at most once per turn — finalisation runs exactly
 once.
 
-## Foreground pane PID vs. wrapper child PID
+## Retired PID fallback
 
-The provider-CLI PID resolver in
-`turn_bridge::tmux_runtime::select_provider_pid_in_pane` has two stable
-contracts that interrupt routing depends on:
-
-- **Direct TUI:** the provider CLI runs as the tmux pane foreground. The
-  resolver returns `pane_pid` itself. SIGINT goes directly to the Codex
-  CLI. (Test: `select_provider_pid_returns_pane_pid_when_pane_is_claude_tui`.)
-- **Wrapper mode:** the pane foreground is the agentdesk wrapper; the
-  Codex CLI is a child. The resolver returns the child PID. (Test:
-  `select_provider_pid_still_finds_wrapped_provider_descendant`.)
-
-Both behaviours are pinned by unit tests in `tmux_runtime.rs` and MUST
-NOT regress. The TUI-mode regression guard in
-`hard_stop_pid_for_unresponsive_provider` (line 436) also relies on
-this: if the candidate kill PID is `pane_pid`, the hard-stop is skipped
-so SIGKILL never tears down the pane underneath a cooperatively
-stoppable Codex TUI.
-
-## Codex interactive interrupt sequence
-
-When `/stop` is received while Codex TUI is running:
-
-1. `interrupt_provider_cli_turn` sends `Escape` via `tmux send-keys`
-   (Codex TUI advertises `Esc to interrupt`, and this matches
-   `codex_tui::input::plan_cancel()`; unlike Claude, no wrapper is in
-   the way — `ProviderTurnInterruptPlan { keys: &["Escape"] }`).
-2. The SIGINT fallback also fires on the resolved provider PID as
-   defense-in-depth (`fallback_sigint_pid_for_provider` returns
-   `provider_pid` for `ProviderKind::Codex`).
-3. `cancel_active_token` flips the cancel flag after the interrupt
-   is delivered (ordering invariant, #1218).
-4. `RelaySuppressionSender` drops all subsequent rollout frames.
-5. If Codex does not return to the readiness prompt within
-   `PROVIDER_HARD_STOP_GRACE` (1.5s) and the cleanup policy is
-   `PreserveSession*`, `hard_stop_pid_for_unresponsive_provider`
-   skips the SIGKILL because the candidate PID equals `pane_pid`
-   (TUI-mode guard; killing it would tear down the session).
+The old `turn_stop/process_table.rs` (removed) tried to locate a CLI PID
+before escalating to a hard stop. Its registry lookup always returned
+no sessions; it could log an error but could never send SIGINT. The host
+interrupt and the guarded cleanup executor do not depend on that lookup.
 
 ## What this ADR explicitly does NOT do
 
@@ -236,23 +192,19 @@ When `/stop` is received while Codex TUI is running:
 
 ## Test coverage
 
-The contract above is pinned by:
+Regression tests for the surviving behavior:
 
 - `relay_suppression_drops_post_cancel_output` (rollout_tail.rs) —
   appends a post-cancel assistant text to a live rollout and asserts no
   `Text` or `Done` frame is delivered downstream.
-- `select_provider_pid_returns_pane_pid_when_pane_is_claude_tui`
-  (tmux_runtime.rs, #1260 / #2163) — direct-TUI pane PID resolution
-  (Claude).
-- `select_provider_pid_returns_pane_pid_when_pane_is_codex_tui`
-  (tmux_runtime.rs, #2172) — direct-TUI pane PID resolution (Codex).
-- `select_provider_pid_still_finds_wrapped_provider_descendant`
-  (tmux_runtime.rs) — wrapper child PID resolution.
-- `stop_active_turn_runs_interrupt_before_cancel`
-  (tmux_runtime.rs, #1218) — interrupt-before-cancel ordering invariant.
-- `codex_stop_hook_emits_done_before_drain`
-  (rollout_tail.rs, #2585) — stop hook fires as the primary completion
-  signal and triggers immediate Done without waiting for heuristic drain.
+- `a_recorded_agy_stop_reports_no_missing_process_target`
+  (turn_stop/stop_host_tests.rs) checks that unnamed stops cancel the token,
+  leave the child alive and do not log an error, with or without a bound PID.
+
+- `a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal` and
+  `a_tail_without_its_stop_state_is_refused_before_reading`
+  (rollout_tail/parser/herdr_terminal_tests.rs, #9307) — the ends of a read and the
+  refusal of a turn without its stop state.
 
 Any change to the cancel boundary must update this ADR and the
 corresponding tests in the same change.

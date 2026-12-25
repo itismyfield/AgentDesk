@@ -1,10 +1,15 @@
+use crate::services::discord::text_reply;
 mod autocomplete;
+mod resume_key;
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use autocomplete::session_choices;
 use autocomplete::{autocomplete_cwd, autocomplete_session};
+use resume_key::resume_key;
 #[cfg(all(test, unix))]
 mod resume_key_tests;
 
 use super::super::formatting::send_long_message_ctx;
-use super::super::{Context, Error, auto_restore_session, check_auth};
+use super::super::{Context, Error, check_auth};
 
 /// The key needs the channel's name: from its live session or its agentdesk.yaml binding.
 const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들 수 없어요. agentdesk.yaml 채널 바인딩에 이 채널의 이름이나 별칭이 있는지 확인하거나, 일반 메시지를 한 번 보내 세션을 연 뒤 다시 시도해 주세요.";
@@ -25,10 +30,6 @@ pub(in crate::services::discord) async fn cmd_resume(
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
         return Ok(());
     }
-    // Mutating tier like /clear and /stop: any authorized user passes this gate.
-    if !super::enforce_slash_command_policy(&ctx, "/resume").await? {
-        return Ok(());
-    }
 
     log_command_received!(
         ctx.channel_id().get(),
@@ -45,15 +46,14 @@ pub(in crate::services::discord) async fn cmd_resume(
     let provider = &ctx.data().provider;
     let channel_id = ctx.channel_id();
 
-    let Some(session_key) =
-        super::super::adk_session::build_adk_session_key(shared, channel_id, provider, None).await
-    else {
-        ctx.say(RESUME_SESSION_KEY_UNRESOLVED).await?;
+    let session_key = resume_key(shared, channel_id, provider).await;
+    let Some(session_key) = session_key else {
+        text_reply::say(ctx, RESUME_SESSION_KEY_UNRESOLVED).await?;
         return Ok(());
     };
 
     let Some(pool) = shared.pg_pool.clone() else {
-        ctx.say("Error: postgres pool unavailable.").await?;
+        text_reply::say(ctx, "Error: postgres pool unavailable.").await?;
         return Ok(());
     };
     let registry = crate::services::discord::health::registry_for(shared);
@@ -131,7 +131,7 @@ pub(in crate::services::discord) async fn cmd_resume(
             .and_then(|value| value.as_str())
             .unwrap_or("세션 재바인딩에 실패했어요.")
             .to_string();
-        ctx.say(format!("⚠ /resume 실패: {message}")).await?;
+        text_reply::say(ctx, format!("⚠ /resume 실패: {message}")).await?;
     }
 
     Ok(())
@@ -148,21 +148,5 @@ pub(in crate::services::discord) async fn cmd_pwd(ctx: Context<'_>) -> Result<()
 
     log_command_received!(ctx.channel_id().get(), user_name, "/pwd");
 
-    // Auto-restore session
-    auto_restore_session(&ctx.data().shared, ctx.channel_id(), ctx.serenity_context()).await;
-
-    let current_path = {
-        let data = ctx.data().shared.core.lock().await;
-        let session = data.sessions.get(&ctx.channel_id());
-        session.and_then(|s| s.current_path.clone())
-    };
-
-    match current_path {
-        Some(path) => ctx.say(format!("`{}`", path)).await?,
-        None => {
-            ctx.say("No active session. Set a workspace in agentdesk.yaml.")
-                .await?
-        }
-    };
-    Ok(())
+    super::pwd::run_pwd(ctx).await
 }

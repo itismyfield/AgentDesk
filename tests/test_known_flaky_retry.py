@@ -1,5 +1,6 @@
 """Exercise the workflow entry point with a local gh transport double."""
 
+import copy
 import importlib.util
 import json
 import os
@@ -8,8 +9,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from functools import cache
+from unittest.mock import patch
 
 import yaml
+
+from scripts.check_relay_authority_contract import JUDGE_NAME
+from scripts.ci.script_check_registry import registry_text
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,11 +31,20 @@ UNKNOWN = "suite::new_regression"
 HEAD_SHA = "a" * 40
 
 
+@cache
+def workflow_seed(name):
+    return yaml.safe_load((ROOT / ".github/workflows" / name).read_text())
+
+
+def workflow_copy(name):
+    return copy.deepcopy(workflow_seed(name))
+
+
 def judge_log(failed):
     """The `CI required` judge step's real log when the jobs in `failed` fail and every other judged job passes."""
     jobs = {job for groups in nextest_required.CONTEXTS.values() for group, _ in groups for job in group}
     outputs = {name: "true" for name in ("rust_build", "rust_tests", "rust_or_policy", "relay_contract", "high_risk_recovery",
-                                         "dashboard", "rust_tests_skip", "cross_os_rust")}
+                                         "dashboard", "rust_tests_skip", "cross_os_rust", "relay_authority_mutations")}
     outputs["rust_tests_skip"] = "false"
     needs = {"changes": {"result": "success", "outputs": outputs},
              **{job: {"result": "failure" if job in failed else "success"} for job in jobs}}
@@ -56,6 +71,7 @@ class Retry(unittest.TestCase):
         self.path = Path(self.tmp.name)
         self.script = self.path / SCRIPT.name
         self.script.write_bytes(SCRIPT.read_bytes())
+        (self.path / "checks.d").symlink_to(SCRIPT.parent / "checks.d", target_is_directory=True)
         for name in ("pr_head_current.py", "nextest_required.py"):
             (self.path / name).write_bytes((SCRIPT.parent / name).read_bytes())
         self.write("known-flaky-tests.json", [{
@@ -180,7 +196,7 @@ sys.stdout.write((p / file).read_text())
 
     def test_draft_judge_failure_is_retried_by_neither_classifier(self):
         command = self.infra_command()
-        jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
+        jobs = workflow_copy("ci-pr.yml")["jobs"]
         step = jobs["required_contexts"]["steps"][0]
         self.assertEqual(step["name"], "Reject draft PR")
         failed = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True)
@@ -201,7 +217,7 @@ sys.stdout.write((p / file).read_text())
         self.script.write_text("raise RuntimeError('classifier fixture failure')\n")
         flaky = subprocess.run([sys.executable, str(self.script)], capture_output=True)
         self.assertNotEqual(flaky.returncode, 0)
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci-pr-infra-retry.yml").read_text())
+        workflow = workflow_copy("ci-pr-infra-retry.yml")
         step = next(s for s in workflow["jobs"]["retry"]["steps"]
                     if s.get("run") == "./scripts/ci/infra-failure-rerun.sh")
         condition = step["if"].removeprefix("${{").removesuffix("}}").strip()
@@ -309,7 +325,7 @@ sys.stdout.write((p / file).read_text())
         for failed, source in (
             ({"lint"}, "Lint runner"),
             ({"relay_authority_mutations"}, "Relay authority mutations (2)"),
-            ({"scripts_contracts2"}, "Script checks runner (contracts2)"),
+            ({"scripts_contracts"}, "Script checks runner (contracts)"),
         ):
             with self.subTest(failed=failed):
                 self.mirrored_failure()
@@ -393,6 +409,16 @@ sys.stdout.write((p / file).read_text())
 
 
 class Parser(unittest.TestCase):
+    def test_both_workflow_consumers_parse_once_and_keep_conditions_independent(self):
+        workflow_seed.cache_clear()
+        for name, job in (("ci-pr.yml", "required_contexts"), ("ci-pr-infra-retry.yml", "retry")):
+            with self.subTest(workflow=name), patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
+                first = workflow_copy(name)["jobs"][job]
+                condition = first.pop("if")
+                second = workflow_copy(name)["jobs"][job]
+                self.assertEqual(second["if"], condition)
+                self.assertEqual(parse.call_count, 1)
+
     def test_independent_actions_error_beside_known_failure_blocks_retry(self):
         for error in ("##[error]independent audit failed", "::error::independent audit failed"):
             with self.subTest(error=error):
@@ -402,16 +428,21 @@ class Parser(unittest.TestCase):
                              f"\n##[error]Process completed with exit code {status}."), {KNOWN})
 
     def test_mirror_contracts_match_the_trusted_workflow(self):
-        jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
+        jobs = workflow_copy("ci-pr.yml")["jobs"]
         judge = jobs["required_contexts"]
-        self.assertEqual(judge["name"], nextest_required.GATE)
+        self.assertEqual(judge["name"], JUDGE_NAME)
         self.assertEqual([s["run"] for s in judge["steps"] if s.get("name") == retry.JUDGE_STEP],
                          ["python3 scripts/ci/nextest_ci.py required-gate"])
         judged = {job for groups in nextest_required.CONTEXTS.values() for group, _ in groups for job in group}
-        self.assertIn("scripts_census", judged)
-        self.assertIn("scripts_census", retry.JOB_NAMES)
-        self.assertEqual(judged, set(retry.JOB_NAMES))
-        for job_id in judged:
+        self.assertIn("scripts_guards", judged)
+        self.assertIn("scripts_guards", retry.JOB_NAMES)
+        self.assertEqual(judged, set(retry.JOB_NAMES) | {"fake_e2e"})
+        self.assertNotIn("fake_e2e", retry.JOB_NAMES)
+        self.assertFalse(retry.gate_failure([
+            "Fake Discord E2E: fake_e2e: 'failure' but expected to run: true",
+            "Process completed with exit code 1.",
+        ], [{"name": "fake_e2e / Fake Discord and Herdr"}]))
+        for job_id in retry.JOB_NAMES:
             rendered = jobs[job_id]["name"].replace("${{ matrix.worker }}", "1").replace(
                 "${{ matrix.shard }}", "1").replace("${{ matrix.os }}", "windows-latest")
             self.assertRegex(rendered, "^" + retry.JOB_NAMES[job_id] + "$")
@@ -482,12 +513,13 @@ class Parser(unittest.TestCase):
 
     def test_manifest_and_required_workflow_wiring(self):
         retry.load_known(retry.MANIFEST)
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci-pr-infra-retry.yml").read_text())
+        workflow = workflow_copy("ci-pr-infra-retry.yml")
         self.assertEqual(workflow["run-name"],
                          "CI PR retry ${{ github.event.workflow_run.id }} "
                          "${{ github.event.workflow_run.head_sha }} attempt ${{ github.event.workflow_run.run_attempt }}")
         job = workflow["jobs"]["retry"]
-        self.assertEqual(workflow["permissions"]["pull-requests"], "read")
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        self.assertEqual(job["permissions"], {"contents": "read", "actions": "write", "pull-requests": "read"})
         self.assertIn("run_attempt == 1", job["if"])
         steps = job["steps"]
         self.assertEqual(steps[0]["with"]["ref"], "${{ github.event.repository.default_branch }}")
@@ -495,7 +527,7 @@ class Parser(unittest.TestCase):
         self.assertEqual(flaky["run"], "python3 scripts/ci/known-flaky-rerun.py")
         infra = next(step for step in steps if step.get("run") == "./scripts/ci/infra-failure-rerun.sh")
         self.assertEqual(infra["if"], "${{ !cancelled() && steps.flaky.outputs.handled != 'true' }}")
-        self.assertIn("tests.test_known_flaky_retry", (ROOT / "scripts/ci-script-checks.sh").read_text())
+        self.assertIn("tests.test_known_flaky_retry", registry_text(ROOT))
 
 
 if __name__ == "__main__":

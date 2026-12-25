@@ -2,7 +2,7 @@
 mod background;
 pub mod events;
 pub mod processes;
-pub use background::{Background, Child, ChildCompletion};
+pub use background::{Background, Child, ChildCompletion, child_description};
 mod hooks;
 mod poll;
 mod source;
@@ -10,9 +10,16 @@ mod tools;
 mod transcript;
 
 use crate::services::cluster::stream_relay::SourceFileIdentity;
-use crate::services::tmux_common::TmuxSourceAuthority;
+use crate::services::session_host::{self, TmuxSourceAuthority};
 use chrono::{DateTime, Utc};
-pub use hooks::note_hook;
+pub(super) use hooks::observe_hook;
+#[cfg(any(test, feature = "test-support"))]
+pub use hooks::{
+    bind_source_for_tests, deliver_hook_for_tests, deliver_hook_payload_for_tests,
+    deliver_hook_with_context_for_tests,
+};
+#[cfg(unix)]
+pub use source::RecordedBinding;
 use source::{Source, Stamp};
 use std::{
     collections::HashMap,
@@ -32,91 +39,154 @@ pub enum Foreground {
 struct Entry {
     revision: u64,
     turn: Option<Turn>,
-    stamp: Option<Stamp>,
     tools: tools::Tools,
     continuation: u64,
+    prompted: Option<Turn>,
+    stopped_prompt: Option<(String, DateTime<Utc>)>,
     high_water: u64,
     tainted: bool,
     frame: Option<Frame>,
 }
+impl Entry {
+    fn stop_prompt(&mut self, id: Option<&str>, at: DateTime<Utc>) {
+        if let Some(id) = id
+            && self
+                .stopped_prompt
+                .as_ref()
+                .is_none_or(|(_, seen)| at >= *seen)
+        {
+            self.stopped_prompt = Some((id.to_owned(), at));
+        }
+    }
+}
 #[derive(Default)]
 struct Ledger {
     entries: HashMap<Source, Entry>,
+    pending_prompts: HashMap<String, hooks::Prompt>,
 }
 static LEDGER: LazyLock<Mutex<Ledger>> = LazyLock::new(Default::default);
 fn ledger() -> MutexGuard<'static, Ledger> {
     LEDGER.lock().unwrap_or_else(|e| e.into_inner())
 }
 const SOURCE_LIMIT: usize = 256;
-fn entry<'a>(state: &'a mut Ledger, source: &Source) -> Option<&'a mut Entry> {
-    state
-        .entries
-        .retain(|old, _| old.session != source.session || old == source);
-    if state.entries.len() >= SOURCE_LIMIT && !state.entries.contains_key(source) {
+fn entry<'a>(entries: &'a mut HashMap<Source, Entry>, source: &Source) -> Option<&'a mut Entry> {
+    entries.retain(|old, _| old.session != source.session || old == source);
+    if entries.len() >= SOURCE_LIMIT && !entries.contains_key(source) {
         // A fully replayed terminal can be rebuilt from the pinned file before accepting any Pre.
-        state.entries.retain(|key, entry| {
+        entries.retain(|key, entry| {
             entry.frame.as_ref().is_none_or(|frame| {
                 !frame.caught_up()
                     || frame.terminal == 0
                     || frame.children.state(key) != Background::Clear
             })
         });
-        if state.entries.len() >= SOURCE_LIMIT {
+        if entries.len() >= SOURCE_LIMIT {
             return None;
         }
     }
-    Some(state.entries.entry(source.clone()).or_default())
+    Some(entries.entry(source.clone()).or_default())
 }
-fn fold(entry: &mut Entry, frame: &Frame) {
+fn fold(
+    entry: &mut Entry,
+    pending: &mut HashMap<String, hooks::Prompt>,
+    source: &Source,
+    frame: &Frame,
+) {
     let mut frame = frame.clone();
     if let Some(previous) = &entry.frame {
         frame.children.merge(&previous.children);
     }
-    if frame.stamp.len < entry.high_water
-        || entry
-            .stamp
-            .as_ref()
-            .is_some_and(|old| old.len == frame.stamp.len && old.modified != frame.stamp.modified)
-    {
+    if frame.stamp.len < entry.high_water {
         entry.tainted = true;
     }
     entry.high_water = entry.high_water.max(frame.stamp.len);
     entry.turn = frame.turn.clone();
-    entry.stamp = Some(frame.stamp.clone());
     entry.tools.reconcile(&frame);
+    if frame.caught_up()
+        && let Some(turn) = &frame.turn
+        && pending
+            .get(&source.session)
+            .is_some_and(|hook| hook.matches(source, turn.at, turn.prompt.as_deref()))
+    {
+        if let Some(stop) = pending.remove(&source.session).filter(|hook| hook.stopped) {
+            entry.prompted = None;
+            entry.stop_prompt(turn.prompt.as_deref(), stop.at);
+        } else if !entry.tainted
+            && frame.terminal == 0
+            && !entry
+                .stopped_prompt
+                .as_ref()
+                .is_some_and(|(id, _)| turn.prompt.as_ref() == Some(id))
+        {
+            entry.prompted = Some(turn.clone());
+        }
+    }
     entry.frame = Some(frame);
 }
 fn read_source(source: &Source) -> Option<Frame> {
+    read_chunks(source, 1)
+}
+
+#[cfg(unix)]
+fn read_caught_up(source: &Source) -> Option<Frame> {
+    read_chunks(source, 64)
+}
+
+fn read_chunks(source: &Source, chunks: usize) -> Option<Frame> {
     let previous = ledger()
         .entries
         .get(source)
         .and_then(|entry| entry.frame.clone());
     let mut frame = transcript::read(source, previous)?;
+    let stamp = frame.stamp.clone();
+    for _ in 1..chunks {
+        if frame.through == stamp.len {
+            break;
+        }
+        let through = frame.through;
+        frame = transcript::read(source, Some(frame))?;
+        if frame.stamp != stamp || frame.through <= through {
+            return None;
+        }
+    }
     frame.children.refresh(source);
     Some(frame)
 }
+
 fn installable(entry: &Entry, source: &Source, frame: &Frame) -> bool {
     source.stamp().as_ref() == Some(&frame.stamp)
         && entry
             .frame
             .as_ref()
-            .is_none_or(|old| old.through <= frame.through)
+            .is_none_or(|old| old.through <= frame.through && old.continued <= frame.continued)
 }
-fn foreground(entry: &Entry, frame: &Frame, now: DateTime<Utc>) -> Foreground {
+fn foreground(
+    entry: &Entry,
+    frame: &Frame,
+    now: DateTime<Utc>,
+    tool_active: bool,
+    prompted: bool,
+) -> Foreground {
     if entry.tainted || !frame.caught_up() || entry.tools.uncertain() {
         return Foreground::Unknown;
+    }
+    if frame.stamp.len <= entry.continuation {
+        return Foreground::Unknown;
+    }
+    if frame.standalone_local {
+        return Foreground::Idle;
     }
     let Some(turn) = &frame.turn else {
         return Foreground::Unknown;
     };
-    if frame.stamp.len <= entry.continuation {
-        return Foreground::Unknown;
-    }
     if frame.terminal > turn.floor && frame.terminal > entry.continuation {
         return Foreground::Idle;
     }
-    if entry.tools.busy(frame, now) {
+    if tool_active {
         return Foreground::Tool;
+    }
+    if prompted {
+        return Foreground::Generating;
     }
     if let Some((offset, at)) = frame.progress
         && offset > entry.continuation
@@ -125,7 +195,7 @@ fn foreground(entry: &Entry, frame: &Frame, now: DateTime<Utc>) -> Foreground {
     {
         return Foreground::Generating;
     }
-    if frame.uses.is_empty()
+    if frame.uses.keys().all(|id| frame.results.contains(id))
         && frame.progress.is_none()
         && now >= turn.at
         && now - turn.at < tools::TOOL_LEASE
@@ -164,12 +234,15 @@ impl Snapshot {
     }
     /// Presence checks the same source and collector revision after the bounded read.
     pub fn current(&self) -> bool {
-        if self.expires.is_some_and(|until| Utc::now() >= until) {
-            return false;
-        }
         let Some(source) = &self.source else {
             return false;
         };
+        if self
+            .expires
+            .is_some_and(|until| clock(&source.session) >= until)
+        {
+            return false;
+        }
         if Source::current(&source.session).as_ref() != Some(source)
             || source.stamp() != self.stamp
             || !self.release_stop_current()
@@ -187,16 +260,29 @@ impl Snapshot {
         self.try_current_with(|_| true)
     }
 
-    /// Revalidate the watcher read and observation under the same source authority.
-    pub fn try_current_for_watcher(
+    pub fn foreground_matches(
         &self,
-        matches_read: impl FnOnce(&TmuxSourceAuthority<'_>) -> bool,
+        path: &std::path::Path,
+        nonce: Option<&str>,
+        file: Option<(u64, u64)>,
+        channel: Option<u64>,
     ) -> bool {
-        self.try_current_with(|authority| {
-            matches_read(authority)
-                && (self.foreground == Foreground::Idle
-                    || self.expires.is_some_and(|until| Utc::now() < until))
-        })
+        matches!(self.foreground, Foreground::Generating | Foreground::Tool)
+            && self
+                .source
+                .as_ref()
+                .zip(self.turn.as_ref())
+                .is_some_and(|(source, turn)| {
+                    source.path == path
+                        && turn.at >= source.visit
+                        && nonce.is_none_or(|nonce| nonce == source.nonce)
+                        && file.is_none_or(|file| file == source.file)
+                        && channel.is_none_or(|channel| channel == source.channel)
+                })
+    }
+
+    pub fn same_turn(&self, other: &Self) -> bool {
+        self.source == other.source && self.turn == other.turn
     }
 
     fn try_current_with(
@@ -206,8 +292,10 @@ impl Snapshot {
         let Some(source) = &self.source else {
             return false;
         };
-        crate::services::tmux_common::try_with_tmux_source_authority(&source.session, |authority| {
-            if self.expires.is_some_and(|until| Utc::now() >= until)
+        session_host::try_with_tmux_source_authority(&source.session, |authority| {
+            if self
+                .expires
+                .is_some_and(|until| clock(&source.session) >= until)
                 || Source::current_under(authority).as_ref() != Some(source)
                 || source.stamp() != self.stamp
                 || !self.release_stop_current()
@@ -226,20 +314,6 @@ impl Snapshot {
                 && matches_read(authority)
         })
         .unwrap_or(false)
-    }
-
-    /// The current active turn must intersect the bytes the watcher actually opened.
-    pub fn watcher_turn_floor(
-        &self,
-        channel: u64,
-        path: &std::path::Path,
-        file: SourceFileIdentity,
-        range: &std::ops::Range<u64>,
-    ) -> Option<u64> {
-        if !matches!(self.foreground, Foreground::Generating | Foreground::Tool) {
-            return None;
-        }
-        self.watcher_scoped_floor(channel, path, file, range)
     }
 
     pub fn watcher_turn_evidence(
@@ -330,31 +404,114 @@ impl Snapshot {
 }
 pub fn observe(session: &str) -> Snapshot {
     poll::start();
-    observe_at(session, Utc::now())
+    observe_at(session, clock(session), false)
 }
-fn observe_at(session: &str, now: DateTime<Utc>) -> Snapshot {
+
+#[cfg(unix)]
+pub fn recorded_idle(binding: RecordedBinding<'_>) -> bool {
+    recorded(&binding).is_some_and(|snapshot| {
+        snapshot.foreground == Foreground::Idle && snapshot.background == Background::Clear
+    })
+}
+
+#[cfg(unix)]
+fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
+    let source = Source::recorded(binding)?;
+    let frame = read_caught_up(&source)?;
+    let (mut entry, mut pending) = {
+        let state = ledger();
+        (
+            state.entries.get(&source).cloned().unwrap_or_default(),
+            state
+                .pending_prompts
+                .get_key_value(&source.session)
+                .map(|(session, prompt)| (session.clone(), prompt.clone()))
+                .into_iter()
+                .collect(),
+        )
+    };
+    if !installable(&entry, &source, &frame) {
+        return None;
+    }
+    fold(&mut entry, &mut pending, &source, &frame);
+    let snapshot = make_snapshot(source.clone(), &entry, clock(&source.session), false);
+    (Source::recorded(binding).as_ref() == Some(&source)
+        && source.stamp().as_ref() == Some(&frame.stamp))
+    .then_some(snapshot)
+}
+
+#[cfg(unix)]
+pub(crate) fn background_for_idle_cleanup(session: &str) -> Background {
+    poll::start();
+    observe_with(session, clock(session), false, read_caught_up).background
+}
+
+pub fn observe_for_stop(session: &str) -> Snapshot {
+    poll::start();
+    observe_at(session, clock(session), true)
+}
+
+fn clock(_session: &str) -> DateTime<Utc> {
+    let now = Utc::now();
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(skew) = CLOCK_SKEW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(_session)
+    {
+        return now + *skew;
+    }
+    now
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static CLOCK_SKEW: LazyLock<Mutex<HashMap<String, chrono::Duration>>> =
+    LazyLock::new(Default::default);
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn advance_clock_for_tests(session: &str, by: chrono::Duration) {
+    *CLOCK_SKEW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(session.to_owned())
+        .or_insert_with(chrono::Duration::zero) += by;
+}
+fn observe_at(session: &str, now: DateTime<Utc>, explicit_stop: bool) -> Snapshot {
+    observe_with(session, now, explicit_stop, read_source)
+}
+
+fn observe_with(
+    session: &str,
+    now: DateTime<Utc>,
+    explicit_stop: bool,
+    read: impl FnOnce(&Source) -> Option<Frame>,
+) -> Snapshot {
     let Some(source) = Source::current(session) else {
         return Snapshot::unknown();
     };
-    let Some(frame) = read_source(&source) else {
+    let Some(frame) = read(&source) else {
         return Snapshot::unknown();
     };
     let mut state = ledger();
     if Source::current(session).as_ref() != Some(&source) {
         return Snapshot::unknown();
     }
-    let Some(entry) = entry(&mut state, &source) else {
+    let Ledger {
+        entries,
+        pending_prompts,
+    } = &mut *state;
+    let Some(entry) = entry(entries, &source) else {
         return Snapshot::unknown();
     };
     if !installable(entry, &source, &frame) {
         return Snapshot::unknown();
     }
     let before = entry.clone();
-    fold(entry, &frame);
+    fold(entry, pending_prompts, &source, &frame);
     if *entry != before {
         entry.revision += 1;
     }
-    let snapshot = make_snapshot(source, entry, now);
+    let snapshot = make_snapshot(source, entry, now, explicit_stop);
     drop(state);
     if snapshot.current() {
         snapshot
@@ -363,14 +520,22 @@ fn observe_at(session: &str, now: DateTime<Utc>) -> Snapshot {
     }
 }
 
-fn make_snapshot(source: Source, entry: &Entry, now: DateTime<Utc>) -> Snapshot {
+fn make_snapshot(
+    source: Source,
+    entry: &Entry,
+    now: DateTime<Utc>,
+    explicit_stop: bool,
+) -> Snapshot {
     let Some(frame) = &entry.frame else {
         return Snapshot::unknown();
     };
-    let foreground = foreground(entry, frame, now);
+    let lease = entry.tools.lease_end(frame, now, entry.continuation);
+    let open = explicit_stop && entry.tools.open_for_stop(frame, now, entry.continuation);
+    let prompted = explicit_stop && entry.prompted.is_some() && entry.prompted == frame.turn;
+    let foreground = foreground(entry, frame, now, lease.is_some() || open, prompted);
     let expires = match foreground {
-        Foreground::Tool => entry.tools.lease_end(frame, now),
-        Foreground::Generating => frame
+        Foreground::Tool if !open => lease,
+        Foreground::Generating if !prompted => frame
             .progress
             .map(|(_, at)| at + chrono::Duration::seconds(2)),
         Foreground::Submitted => frame.turn.as_ref().map(|turn| turn.at + tools::TOOL_LEASE),
@@ -400,30 +565,17 @@ fn make_snapshot(source: Source, entry: &Entry, now: DateTime<Utc>) -> Snapshot 
         release_stop: None,
     }
 }
-/// Footer reads use the timer's cached observation and never replay a rollout on its hot path.
-pub fn cached_for_channel(channel: u64) -> Option<Snapshot> {
-    let candidates: Vec<_> = ledger()
-        .entries
-        .keys()
-        .filter(|source| source.channel == channel)
-        .cloned()
-        .collect();
-    let mut current = candidates.into_iter().filter(|source| {
-        source.stamp().is_some() && Source::current(&source.session).as_ref() == Some(source)
-    });
-    let source = current.next()?;
-    if current.next().is_some() {
-        return None;
-    }
-    let state = ledger();
-    let snapshot = make_snapshot(source.clone(), state.entries.get(&source)?, Utc::now());
-    drop(state);
-    snapshot.current().then_some(snapshot)
-}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn poll_for_tests() {
     poll::tick();
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn forget_for_tests(session: &str) {
+    let mut state = ledger();
+    state.entries.retain(|source, _| source.session != session);
+    state.pending_prompts.remove(session);
 }
 
 #[cfg(any(test, feature = "test-support"))]

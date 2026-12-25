@@ -13,13 +13,10 @@ use crate::services::discord::router::message_handler::{
 };
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
-    OwnerPort,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::{
-    EvidenceGap, HerdrTarget, RestoreResume, ServerWitness, execution_closing,
-};
+use crate::services::session_host::{EvidenceGap, HerdrTarget, ServerWitness, execution_closing};
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events as events};
 use crate::services::turn_orchestrator::{
     PendingQueueItem, RetryWaitCause, assert_original_and_ticket_kept, v2_queue,
@@ -45,16 +42,11 @@ fn with_waited(
     stored: Stored,
     body: impl AsyncFnOnce(&herdr::P11TerminationRig, &Node, &FrontClaim),
 ) {
-    let Some((rig, runtime)) = rig_child(&format!("never_started_tests::{name}")) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::store(&rig, None, stored).await;
-        waited(&node).await;
-        let claim = claim(&node).await;
-        body(&rig, &node, &claim).await;
-        node.finish().await;
+    let path = format!("never_started_tests::{name}");
+    with_node(&path, stored, async move |rig, node| {
+        waited(node).await;
+        let claim = claim(node).await;
+        body(rig, node, &claim).await;
     });
 }
 
@@ -138,20 +130,31 @@ async fn consume_claimed_wait(node: &Node, first: FrontClaim, cause: RetryWaitCa
 }
 
 #[derive(Default)]
-struct UnprovenLaunch(AtomicUsize);
+struct UnprovenLaunch(
+    AtomicUsize,
+    crate::services::herdr_launch::policy::fixture::Grants,
+);
 
 impl HerdrLaunchHost for UnprovenLaunch {
-    fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        crate::config::session_hosts::EndpointMode::LegacyDedicated
+    fn create_permit<'a>(
+        &'a self,
+        endpoint: &'a HerdrLaunchEndpoint,
+    ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+        crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
+    }
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        Ok(crate::services::herdr_launch::policy::fixture::witness(
+            endpoint, 1,
+        ))
+    }
+    fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+        &self.1
     }
 
-    fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
-        RestoreResume::Off {
-            witness: ServerWitness::for_test(1),
-        }
-    }
-
-    fn create(&self, _: &HerdrCreateRequest) -> HerdrCreateOutcome {
+    fn create_user_default(
+        &self,
+        _: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
+    ) -> HerdrCreateOutcome {
         self.0.fetch_add(1, Ordering::SeqCst);
         HerdrCreateOutcome::Created {
             pane_id: PANE.into(),
@@ -166,6 +169,17 @@ impl HerdrLaunchHost for UnprovenLaunch {
 struct LaunchPorts(Arc<UnprovenLaunch>);
 
 impl HerdrTurnPorts for LaunchPorts {
+    fn child(
+        &self,
+        turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<
+        Option<std::sync::Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>,
+        String,
+    > {
+        crate::services::claude::herdr_turn::child::of(turn, nonce)
+    }
+
     fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
         Some(self.0.clone())
     }
@@ -231,6 +245,7 @@ fn launch_unproven(
         system_prompt: None,
         model: None,
         effort: None,
+        fast_mode: None,
         hook_endpoint: Some("http://127.0.0.1:1".into()),
         cancel: None,
     };
@@ -244,7 +259,7 @@ fn launch_unproven(
 
 #[test]
 fn placed_unproven_pending_recovery_pg() {
-    use crate::services::discord::commands::control::clear_channel_session_state_with_session_key;
+    use crate::services::discord::commands::control::clear_channel_session_state;
     use std::os::unix::fs::PermissionsExt;
     let Some((rig, _)) = rig_child("never_started_tests::placed_unproven_pending_recovery_pg")
     else {
@@ -283,7 +298,7 @@ fn placed_unproven_pending_recovery_pg() {
         );
         runtime.block_on(async {
             let before = closes(&rig);
-            let node = Node::store(&rig, None, Stored::Legacy).await;
+            let node = Node::store(&rig, Stored::Legacy).await;
             let owner = rig.record(&node.shared.token_hash, &node.key).owner;
             let launcher = Arc::new(UnprovenLaunch::default());
             let refused = launch_unproven(&node.pool, &owner, launcher.clone(), "original input");
@@ -334,13 +349,18 @@ fn placed_unproven_pending_recovery_pg() {
                 let http = context.http.clone();
                 crate::services::discord::ready_gateway_for_test(&node.shared, context);
                 if clear {
-                    let report = clear_channel_session_state_with_session_key(
+                    crate::services::discord::host_defer_gate::tests::map_channel(
+                        &node.shared,
+                        channel(),
+                        "act",
+                    )
+                    .await;
+                    let report = clear_channel_session_state(
                         &http,
                         &node.shared,
                         &ProviderKind::Claude,
                         channel(),
                         "!clear",
-                        Some(&node.key),
                     )
                     .await
                     .unwrap();
@@ -379,7 +399,7 @@ fn placed_unproven_pending_recovery_pg() {
                     assert_eq!(state, Pending);
                     assert_ne!(successor, nonce);
                     assert_eq!(
-                        RetryWaitCause::from_refusal(&refused),
+                        RetryWaitCause::from_refusal(refused.as_str()),
                         Some(RetryWaitCause::PendingUnproven { nonce: successor })
                     );
                 }
@@ -413,7 +433,7 @@ async fn kept(node: &Node, claim: &FrontClaim) -> (bool, bool) {
         let owner = slot.as_ref().ok_or("no owner")?;
         assert_original_and_ticket_kept(owner, &front);
         let current = owner.claim_number() == number && owner.claimed(front.1.message_id, &front);
-        Ok((current, owner.snapshot.retry.wait.is_some()))
+        Ok((current, owner.snapshot.retry_wait().is_some()))
     });
     read.await.unwrap()
 }
@@ -508,13 +528,9 @@ fn auto_terminate_crash_between_close_and_retire_recovers_by_read_end_then_retir
 #[test]
 fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_original() {
     let name = "start_idle_closes_the_never_started_pending_before_the_launch_takes_the_original";
-    let Some((rig, runtime)) = rig_child(&format!("never_started_tests::{name}")) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::store(&rig, None, Stored::NeverAttached).await;
-        waited(&node).await;
+    let path = format!("never_started_tests::{name}");
+    with_node(&path, Stored::NeverAttached, async |rig, node| {
+        waited(node).await;
         let (proxy, gateway, _discord) =
             discord_mock::start(discord_mock::DiscordMockState::new()).await;
         let context = discord_mock::serenity_context(proxy, gateway).await;
@@ -531,10 +547,10 @@ fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_origi
             Err("NotSent(\"fixture_stop\")".to_string())
         });
         let _launch = install_root_recovery_launch(channel(), stop);
-        let front = grant(&node).await;
+        let front = grant(node).await;
         let started = start_idle_for_test(node.shared.clone(), channel(), front.clone()).await;
-        assert_eq!(started, Err("NotSent(\"fixture_stop\")".to_string()));
-        assert_eq!((closes(&rig), state(&node).await), (1, Some(Retired)));
+        assert_eq!(started.unwrap_err().as_str(), "NotSent(\"fixture_stop\")");
+        assert_eq!((closes(rig), state(node).await), (1, Some(Retired)));
         let original = (
             front.0.clone(),
             front.1.message_id,
@@ -545,9 +561,73 @@ fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_origi
         let read = mailbox.v2_request(move |slot| {
             let owner = slot.as_ref().ok_or("no owner")?;
             assert_original_and_ticket_kept(owner, &front);
-            Ok(owner.snapshot.retry.wait.is_none())
+            Ok(owner.snapshot.retry_wait().is_none())
         });
         assert!(read.await.unwrap(), "the wait ended with the close");
+    });
+}
+
+#[test]
+fn codex_placed_pending_clear_requires_the_original_pane_pg() {
+    use crate::services::discord::commands::control::clear_channel_session_state;
+    let Some((rig, runtime)) =
+        rig_child("never_started_tests::codex_placed_pending_clear_requires_the_original_pane_pg")
+    else {
+        return;
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    runtime.block_on(async {
+        let node = Node::store_for(&rig, Stored::WithoutEvidence, "codex").await;
+        let logical = node.key.rsplit_once(':').unwrap().1;
+        let nonce = herdr::EXECUTION;
+        let owner = rig.record(&node.shared.token_hash, &node.key).owner;
+        let prepared = binding_context::PreparedIncarnation::create(
+            serde_json::from_value(json!({
+                "schema":1,"provider":"codex","created_at":chrono::Utc::now(),
+                "execution_nonce":nonce,"tmux_session":logical,"channel_id":CHANNEL,
+                "owner_runtime_root":owner.runtime_root,"launch_mode":"fresh"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let stamped = crate::services::tmux_common::spawn_markers::stamp_spawn_markers(
+            logical,
+            Some(&prepared),
+        );
+        prepared.finish_spawn(stamped).unwrap();
+        let (proxy, gateway, _discord) =
+            discord_mock::start(discord_mock::DiscordMockState::new()).await;
+        let context = discord_mock::serenity_context(proxy, gateway).await;
+        let http = context.http.clone();
+        crate::services::discord::ready_gateway_for_test(&node.shared, context);
+        crate::services::discord::host_defer_gate::tests::map_channel(
+            &node.shared,
+            channel(),
+            "act",
+        )
+        .await;
+        for (token, state) in [
+            ("00000000000000000000000000000000", Pending),
+            (nonce, Retired),
+        ] {
+            rig.show_placed(logical, nonce, Some(token), false);
+            let report = clear_channel_session_state(
+                &http,
+                &node.shared,
+                &ProviderKind::Codex,
+                channel(),
+                "!clear",
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                node.row().await,
+                Some((state, nonce.into())),
+                "{:?}",
+                report.warning()
+            );
+            assert_eq!(rig.pane_gone(), state == Retired);
+        }
         node.finish().await;
     });
 }

@@ -1,6 +1,4 @@
-//! Authorization combines static source policy with the live agent registry.
-
-use crate::domain::outbound::outbox::source::{is_allowed_static_source, is_static_notice_kind};
+use crate::domain::outbound::outbox::source::{RETIRED_SEND_SOURCES, is_allowed_static_source};
 use crate::services::discord::org_schema;
 
 pub const IMESSAGE_INPUT_NOTICE_SOURCE: &str = "imessage_input_notice";
@@ -46,19 +44,11 @@ pub struct SendSourcePolicyError {
     pub caller: SendCallerClass,
 }
 
-/// Capture static notice identity at production time, before agent configuration changes.
-pub(crate) fn is_registered_nonbody_source(source: &str) -> bool {
-    crate::config::snapshot()
-        .is_some_and(|config| !config.agents.iter().any(|agent| agent.id == source))
-        && is_static_notice_kind(source)
-}
-
 fn config_knows_agent(role_id: &str) -> Option<bool> {
     let config = crate::config::runtime_config_optional()?;
     Some(config.agents.iter().any(|agent| agent.id == role_id))
 }
 
-/// The runtime config answers when it is loaded; the org schema answers only without one.
 pub fn is_known_agent(role_id: &str) -> bool {
     if let Some(known) = config_knows_agent(role_id) {
         return known;
@@ -71,12 +61,12 @@ pub fn is_known_agent(role_id: &str) -> bool {
     false
 }
 
-/// Exact, case-sensitive and fail-closed source authorization.
 pub fn validate_send_source_for(
     source: &str,
     caller: SendCallerClass,
 ) -> Result<(), SendSourcePolicyError> {
-    let exact = !source.is_empty() && source.trim() == source;
+    let exact =
+        !source.is_empty() && source.trim() == source && !RETIRED_SEND_SOURCES.contains(&source);
     let static_allowed = exact && is_allowed_static_source(source, caller.mask());
     let known_agent = exact && is_known_agent(source);
     if static_allowed || known_agent {
@@ -92,7 +82,7 @@ pub fn validate_send_source_for(
 #[cfg(test)]
 mod tests {
     use super::{SendCallerClass, validate_send_source_for};
-    use crate::domain::outbound::outbox::source::static_source_count;
+    use crate::domain::outbound::outbox::source::tests::static_source_count;
 
     const CURRENT_LOOPBACK_LABELS: &[&str] = &[
         "kanban-rules",
@@ -110,10 +100,8 @@ mod tests {
         "inventory",
     ];
     const NEW_LOOPBACK_LABELS: &[&str] = &[
-        "scheduled_message",
         "github_sync",
         "catch_up_too_old",
-        "boot_custody_notice",
         "queue_overflow_notice",
         "retained_input_notice",
         "imessage_input_notice",
@@ -121,17 +109,24 @@ mod tests {
         "long_turn_watchdog",
         "relay_signal_rollup",
         "dispatch_watchdog",
-        "stall_watchdog",
         "tui_o_alarm",
         "adopt_fence_forward_notice",
         "routing_transition",
+        "decision_followup",
     ];
 
     #[test]
-    fn imessage_input_notice_is_authorized_and_classified_as_nonbody() {
-        assert!(super::is_static_notice_kind(
-            super::IMESSAGE_INPUT_NOTICE_SOURCE
-        ));
+    fn imessage_input_notice_is_loopback_only() {
+        for caller in [
+            SendCallerClass::Cli,
+            SendCallerClass::Dashboard,
+            SendCallerClass::Unknown,
+        ] {
+            assert!(!super::is_allowed_static_source(
+                super::IMESSAGE_INPUT_NOTICE_SOURCE,
+                caller.mask()
+            ));
+        }
         assert!(
             validate_send_source_for(
                 super::IMESSAGE_INPUT_NOTICE_SOURCE,
@@ -143,10 +138,13 @@ mod tests {
 
     #[test]
     fn producer_contract_lists_every_loopback_source() {
-        assert!(
-            validate_send_source_for("merge-automation", SendCallerClass::LoopbackInternal)
-                .is_err()
-        );
+        for &source in super::RETIRED_SEND_SOURCES {
+            assert!(validate_send_source_for(source, SendCallerClass::LoopbackInternal).is_err());
+            assert!(!super::is_allowed_static_source(
+                source,
+                SendCallerClass::LoopbackInternal.mask()
+            ));
+        }
         let mut expected = CURRENT_LOOPBACK_LABELS.to_vec();
         expected.extend_from_slice(NEW_LOOPBACK_LABELS);
         for label in expected {

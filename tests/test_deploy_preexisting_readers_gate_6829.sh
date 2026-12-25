@@ -7,7 +7,6 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=/dev/null
 . "$REPO_ROOT/scripts/_defaults.sh"
 # shellcheck source=/dev/null
-. "$REPO_ROOT/scripts/_deploy_policy_generation.sh"
 # shellcheck source=/dev/null
 . "$REPO_ROOT/scripts/lib/deploy_preexisting_degraded.sh"
 # shellcheck source=/dev/null
@@ -44,7 +43,7 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$REPO_ROOT/scripts/deploy-release.sh"
+    ' "$REPO_ROOT/scripts/lib/deploy_rollback.sh"
 }
 for function_name in _capture_deploy_preexisting_reader_alarms _rollback_release_binary; do
     definition=$(extract_function "$function_name")
@@ -106,14 +105,14 @@ import sys
 
 lines = Path(sys.argv[1]).read_text().splitlines()
 capture = [i for i, line in enumerate(lines) if line == "_capture_deploy_preexisting_reader_alarms"]
-drain = next(i for i, line in enumerate(lines) if line.startswith("if ! request_restart_drain_mode_or_fail "))
+handoff = next(i for i, line in enumerate(lines) if line.startswith("if ! request_restart_handoff_or_fail "))
 stop = next(i for i, line in enumerate(lines) if line == 'echo "▸ Stopping release..."')
-raise SystemExit(0 if len(capture) == 1 and capture[0] < drain < stop else 1)
+raise SystemExit(0 if len(capture) == 1 and capture[0] < handoff < stop else 1)
 PY
 then
-    pass "the real deploy snapshots once before drain and release stop"
+    pass "the real deploy snapshots once before handoff and release stop"
 else
-    fail "the snapshot declaration has no single pre-drain, pre-stop call"
+    fail "the snapshot declaration has no single pre-handoff, pre-stop call"
 fi
 
 echo "§1 failed reads and malformed bodies retain blocking policy"
@@ -147,8 +146,6 @@ for reason in tui_o:too_many_readers:1110 tui_o:too_many_readers:11 \
 done
 expect_ready "provider reconciliation retains its nonblocking classification" \
     "$(body '["provider:claude:reconcile_in_progress"]')"
-expect_ready "provider queue depth retains its deploy classification" \
-    "$(body '["provider:claude:pending_queue_depth:111"]')"
 
 echo "§3 smoke and snapshot lists merge without empty or unsafe regex alternatives"
 DEPLOY_E2E_SMOKE_CHANNEL_IDS='222|444'
@@ -222,6 +219,7 @@ rollback_with_body() {
         _rollback_would_revert_o_writer() { return 1; }
         _rollback_would_revert_o_child_store() { return 1; }
         _rollback_would_revert_o_spool() { return 1; }
+        _rollback_would_revert_agy_acp() { return 1; }
         _rollback_would_revert_o_ledger() { return 1; }
         _launchd_domain() { printf 'fixture/domain'; }
         _wait_release_stopped() { return 0; }
@@ -293,33 +291,29 @@ else
 fi
 PEER_READERS=""
 
-echo "§7 a peer keeps the Herdr worker channel claude-tui moved off exempt"
-# 444 is the Herdr worker channel, 111 claude-tui's tmux channel, 222 Codex; exemptions come from the real resolver.
-printf 'agents:\n  - {id: adk-claude-tui-e2e, channels: {claude: {id: "444"}}}\n  - {id: adk-claude-tui-2-e2e, channels: {claude: {id: "111"}}}\n  - {id: adk-codex-tui-e2e, channels: {codex: {id: "222"}}}\n' > "$TMP_ROOT/both.yaml"
-printf 'agents:\n  - {id: adk-claude-tui-e2e, channels: {claude: {id: "444"}}}\n  - {id: adk-codex-tui-e2e, channels: {codex: {id: "222"}}}\n' > "$TMP_ROOT/old-only.yaml"
+echo "§7 a peer exempts only the reader alarms of the cells its smoke resolves"
+printf 'agents:\n  - {id: adk-claude-tui-e2e, channels: {claude: {id: "444"}}}\n  - {id: adk-codex-tui-e2e, channels: {codex: {id: "222"}}}\n' > "$TMP_ROOT/smoke.yaml"
 peer_verdict() {
-    PEER_SMOKE=$(_deploy_e2e_smoke_channel_ids "$REPO_ROOT" "$TMP_ROOT/$1" "$2" codex-tui)
-    PEER_HEALTH_BODY="$(body "[\"$3\"]")"
+    PEER_SMOKE=$(_deploy_e2e_smoke_channel_ids "$REPO_ROOT" "$TMP_ROOT/smoke.yaml" "$1" codex-herdr)
+    PEER_HEALTH_BODY="$(body "[\"$2\"]")"
     _wait_for_peer_deploy_verdict fixture-peer fixture-log fixture-manifest 1 target-head > "$TMP_ROOT/peer.log" 2>&1
 }
-for config in both.yaml old-only.yaml; do
-    if peer_verdict "$config" claude-tui tui_o:too_many_readers:444; then
-        pass "$config: the peer verdict accepts the Herdr worker channel's reader alarm"
-    else
-        fail "$config: the peer verdict refused 444: $(cat "$TMP_ROOT/peer.log")"
-    fi
-    for reason in tui_o:too_many_readers:333 tui_o:halted:444 tui_o:binding_pending:444; do
-        if peer_verdict "$config" claude-tui "$reason"; then
-            fail "$config: the peer verdict accepted $reason"
-        else
-            pass "$config: the peer verdict still refuses $reason"
-        fi
-    done
-done
-if peer_verdict both.yaml codex-tui tui_o:too_many_readers:444; then
-    fail "a Codex-only smoke exempted the Herdr worker channel on the peer"
+if peer_verdict claude-herdr tui_o:too_many_readers:444; then
+    pass "the peer verdict accepts the Claude smoke channel's reader alarm"
 else
-    pass "a Codex-only smoke leaves the Herdr worker channel blocking on the peer"
+    fail "the peer verdict refused 444: $(cat "$TMP_ROOT/peer.log")"
+fi
+for reason in tui_o:too_many_readers:333 tui_o:halted:444 tui_o:binding_pending:444; do
+    if peer_verdict claude-herdr "$reason"; then
+        fail "the peer verdict accepted $reason"
+    else
+        pass "the peer verdict still refuses $reason"
+    fi
+done
+if peer_verdict codex-herdr tui_o:too_many_readers:444; then
+    fail "a Codex-only smoke exempted the Claude smoke channel on the peer"
+else
+    pass "a Codex-only smoke leaves the Claude smoke channel blocking on the peer"
 fi
 
 if [ "$FAILURES" -gt 0 ]; then

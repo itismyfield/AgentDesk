@@ -1,5 +1,6 @@
 //! A durable Codex End plus its exact first fresh successor Seal proves only that applied hop.
 
+use crate::services::session_host;
 use std::time::{Duration, SystemTime};
 
 use super::*;
@@ -45,7 +46,7 @@ fn launched_with_policy(root: &Path, policy: Option<&str>) -> BindingContext {
         execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
         tmux_session: "tmux".into(),
         channel_id: Some(CHANNEL),
-        owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
         host: stable_host_identity(),
         expected_native_session_id: None,
         launch_mode: "fresh".into(),
@@ -174,6 +175,30 @@ impl Fixture {
     fn bind(&self) {
         self.bindings
             .commit(codex_hop(2, Some(&self.old), &self.new, &self.new_context));
+    }
+
+    fn restart_end(&self, open_after: u64) {
+        use crate::services::tui_o::store::restart_end as store_end;
+
+        let bytes = std::fs::read(&self.old_path).unwrap();
+        let end = store_end::RestartEnd {
+            end_id: uuid::Uuid::new_v4().simple().to_string(),
+            channel: CHANNEL,
+            provider: ShadowProvider::Codex,
+            tmux_session: "tmux".into(),
+            execution_nonce: self.old_context.execution_nonce.clone(),
+            binding_seq: 1,
+            source: self.old.clone(),
+            cutoff: bytes.len() as u64,
+            prefix_hash: hex::encode(Sha256::digest(&bytes)),
+            open_after,
+            native_turn_id: Some("t".into()),
+            failure: None,
+        };
+        assert_eq!(
+            store_end::append(self.harness._runtime.path(), &end),
+            Ok(store_end::Appended::Durable)
+        );
     }
 
     fn engine(&self, configured: bool, at: SystemTime) -> ReaderEngine {
@@ -311,8 +336,7 @@ async fn exercise_herdr_codex_clear(
     });
     let prepare_hook = |context: &BindingContext| {
         install_herdr_execution(&context.tmux_session, &context.execution_nonce);
-        let marker =
-            crate::services::tmux_common::session_temp_path(&context.tmux_session, "spawn_nonce");
+        let marker = session_host::session_temp_path(&context.tmux_session, "spawn_nonce");
         std::fs::write(marker, &context.execution_nonce).unwrap();
         register_codex_herdr_placeholder(&context.tmux_session, CHANNEL);
         HookBindingEnvelope {
@@ -438,7 +462,7 @@ async fn exercise_herdr_codex_clear(
         CHANNEL,
         &owner,
         &endpoint,
-        Some(&HostedRecord::Known(execution)),
+        Some(&HostedRecord::Known(Box::new(execution))),
         &fixture.new_context,
         &fixture.new,
     );
@@ -614,6 +638,305 @@ async fn codex_end_only_and_mismatched_identity_evidence_never_prove_a_hop() {
         );
         assert!(!retired(&fixture.harness, &fixture.old), "{case}");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn physical_end_seals_only_released_codex_body_once() {
+    use crate::services::tui_o::shadow::{CapturedRecord, IDENTITY_VERSION, UnitKind};
+    use crate::services::tui_o::store::spool::source_key;
+
+    let _contexts = contexts();
+    let started = |turn| {
+        codex_line(serde_json::json!({
+            "type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}
+        }))
+    };
+    let announced = |turn, id, text| {
+        codex_line(serde_json::json!({
+            "type": "event_msg", "payload": {"type": "item_completed", "turn_id": turn,
+                "item": {"type": "AgentMessage", "id": id,
+                    "content": [{"type": "Text", "text": text}]}}
+        }))
+    };
+    let question = codex_line(serde_json::json!({
+        "type": "event_msg", "payload": {"type": "item_completed", "turn_id": "t",
+            "item": {"type": "AgentMessage", "id": "async_question", "delivery": "async",
+                "questions": [{"title": "Which?", "options": ["First"]}],
+                "content": [{"type": "Text", "text": "Which?\n- First"}]}}
+    }));
+    let append = |path: &Path, bytes: &[u8]| {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    };
+    let text = "remaining body";
+    for normal_first in [false, true] {
+        let fixture = Fixture::new();
+        let now = SystemTime::now();
+        let (mut sources, mut writer, mut deriver, mut owed) = fixture.engine(false, now);
+        let opener = started("t");
+        let open_after = fixture.old_path.metadata().unwrap().len() + opener.len() as u64;
+        append(&fixture.old_path, &opener);
+        append(&fixture.old_path, &announced("t", "msg_k", text));
+        append(&fixture.old_path, &question);
+        if normal_first {
+            append(&fixture.old_path, &answer("msg_k", text));
+        }
+        sources
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        assert_eq!(owed.len(), usize::from(normal_first));
+        assert_eq!(deriver.sealed("msg_k", UnitKind::Body), normal_first);
+        assert!(!deriver.knows("async_question", UnitKind::Body));
+        deliver_all(&mut writer, &mut owed).await;
+
+        let key = source_key(&fixture.new);
+        let mut at = fixture.new_path.metadata().unwrap().len();
+        for line in [
+            started("other"),
+            announced("other", "other_body", "another window"),
+        ] {
+            append(&fixture.new_path, &line);
+            let record = CapturedRecord {
+                start: at,
+                end: at + line.len() as u64,
+                line: line[..line.len() - 1].to_vec(),
+            };
+            at = record.end;
+            assert!(
+                deriver
+                    .derive_owed((&fixture.new, &key), &record, IDENTITY_VERSION, || {
+                        Err("not an input notice".into())
+                    })
+                    .is_empty()
+            );
+        }
+
+        fixture.restart_end(open_after);
+        super::super::restart_end::refresh(
+            &mut writer,
+            &mut deriver,
+            fixture.bindings.as_ref(),
+            ShadowProvider::Codex,
+        )
+        .await
+        .unwrap();
+        sources
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        if normal_first {
+            assert!(owed.is_empty());
+        } else {
+            assert!(matches!(owed.front(), Some(Derived::Piece(piece))
+                if piece.unit_key.native_key == "msg_k" && piece.payload == text
+                    && piece.notice_origin.is_none()));
+            assert_eq!(owed.len(), 1);
+        }
+        assert!(deriver.sealed("msg_k", UnitKind::Body));
+        assert!(deriver.knows("other_body", UnitKind::Body));
+        assert!(!deriver.sealed("other_body", UnitKind::Body));
+        deliver_all(&mut writer, &mut owed).await;
+        sources
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        assert!(owed.is_empty());
+
+        drop((sources, writer, deriver));
+        let mut writer = fixture.harness.writer();
+        let mut sources = Sources::new(CHANNEL, ShadowProvider::Codex, fixture.bindings.clone());
+        let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+        super::super::restart_end::refresh(
+            &mut writer,
+            &mut deriver,
+            fixture.bindings.as_ref(),
+            ShadowProvider::Codex,
+        )
+        .await
+        .unwrap();
+        sources
+            .resume_at(&mut writer, &mut deriver, &mut owed, now)
+            .unwrap();
+        sources.follow(&mut writer).unwrap();
+        assert!(deriver.sealed("msg_k", UnitKind::Body));
+        assert!(owed.is_empty());
+        if !normal_first {
+            append(&fixture.old_path, &answer("msg_k", text));
+        }
+        sources
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        assert!(owed.is_empty());
+        assert_eq!(fixture.harness.port.posts(), [text]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_finishes_only_the_async_body_a_restart_end_started_posting() {
+    use super::super::recovery_tests::{header_version, payloads, segments};
+    use crate::services::tui_o::shadow::CODEX_ASYNC_MESSAGE_VERSION;
+    use crate::services::tui_o::writer::pieces::owed_coord_key;
+
+    let _contexts = contexts();
+    for (length, pieces) in [(2001, 2), (4001, 3)] {
+        let fixture = Fixture::new();
+        let now = SystemTime::now();
+        let (mut sources, mut writer, mut deriver, mut owed) = fixture.engine(false, now);
+        let opener = codex_line(serde_json::json!({
+            "type": "event_msg", "payload": {"type": "task_started", "turn_id": "t"}
+        }));
+        let open_after = fixture.old_path.metadata().unwrap().len() + opener.len() as u64;
+        append(&fixture.old_path, &opener);
+        for (id, text) in [
+            ("call_started", "a".repeat(length)),
+            ("call_waiting", "never sent".into()),
+        ] {
+            let message = codex_line(serde_json::json!({
+                "type": "event_msg", "payload": {"type": "item_completed", "turn_id": "t",
+                    "item": {"type": "AgentMessage", "id": id, "delivery": "async",
+                        "content": [{"type": "Text", "text": text}]}}
+            }));
+            append(&fixture.old_path, &message);
+        }
+        sources
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        let planned = payloads(&owed);
+        assert_eq!(planned.len(), pieces + 1);
+        assert_eq!(writer.deliver(&owed.pop_front().unwrap()).await, Step::Done);
+        drop((sources, writer, deriver));
+        for segment in segments(&fixture.harness) {
+            header_version(&segment, Some(CODEX_ASYNC_MESSAGE_VERSION - 1));
+        }
+        fixture.restart_end(open_after);
+
+        for settled in [false, true] {
+            let mut writer = fixture.harness.writer();
+            let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+            super::super::restart_end::refresh(
+                &mut writer,
+                &mut deriver,
+                fixture.bindings.as_ref(),
+                ShadowProvider::Codex,
+            )
+            .await
+            .unwrap();
+            let mut sources =
+                Sources::new(CHANNEL, ShadowProvider::Codex, fixture.bindings.clone());
+            let mut owed = VecDeque::new();
+            sources
+                .resume_at(&mut writer, &mut deriver, &mut owed, now)
+                .unwrap();
+            let mut left: Vec<_> = (1..pieces as u32)
+                .map(|index| ("call_started", Some(index)))
+                .chain([("call_waiting", None)])
+                .collect();
+            if settled {
+                left.clear();
+            }
+            let found: Vec<_> = owed
+                .iter()
+                .filter_map(owed_coord_key)
+                .map(|(key, index)| (key.native_key.as_str(), index))
+                .collect();
+            assert_eq!(found, left);
+            assert!(!deriver.has_unsealed());
+            deliver_all(&mut writer, &mut owed).await;
+        }
+        assert_eq!(fixture.harness.port.posts(), planned[..pieces]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn retired_restart_end_replays_across_a_positive_delivery_start() {
+    use crate::services::tui_o::shadow::{
+        CaptureOutcome, CaptureSource, UnitKind, capture::SourceCapture,
+    };
+    use crate::services::tui_o::store::restart_end as store_end;
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    let guards = contexts();
+    let fixture = Fixture::new();
+    let base = std::fs::read(&fixture.old_path).unwrap();
+    let mut capture = SourceCapture::reopen(
+        fixture.old.clone(),
+        base.len() as u64,
+        &hex::encode(Sha256::digest(&base)),
+    )
+    .unwrap();
+    let mut source = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.old_path)
+        .unwrap();
+    let opener = codex_line(serde_json::json!({
+        "type": "event_msg", "payload": {"type": "task_started", "turn_id": "t"}
+    }));
+    let body = codex_line(serde_json::json!({
+        "type": "event_msg", "payload": {"type": "item_completed", "turn_id": "t",
+            "item": {"type": "AgentMessage", "id": "end-body",
+                "content": [{"type": "Text", "text": "stored before cutoff"}]}}
+    }));
+    let open_after = base.len() + opener.len();
+    source.write_all(&opener).unwrap();
+    source.write_all(&body).unwrap();
+    let through = [base.as_slice(), opener.as_slice(), body.as_slice()].concat();
+    let end = store_end::RestartEnd {
+        end_id: uuid::Uuid::new_v4().simple().to_string(),
+        channel: CHANNEL,
+        provider: ShadowProvider::Codex,
+        tmux_session: "tmux".into(),
+        execution_nonce: fixture.old_context.execution_nonce.clone(),
+        binding_seq: 1,
+        source: fixture.old.clone(),
+        cutoff: through.len() as u64,
+        prefix_hash: hex::encode(Sha256::digest(&through)),
+        open_after: open_after as u64,
+        native_turn_id: Some("t".into()),
+        failure: None,
+    };
+    assert_eq!(
+        store_end::append(fixture.harness._runtime.path(), &end),
+        Ok(store_end::Appended::Durable)
+    );
+    source
+        .write_all(&answer("after-end", "stored after cutoff"))
+        .unwrap();
+    drop(source);
+    let CaptureOutcome::Batch(batch) = capture.poll(1 << 20) else {
+        panic!("restart spool was not captured");
+    };
+    assert!(batch.captured_through > end.cutoff);
+    let mut writer = fixture.harness.writer();
+    writer.store().attach_source(&fixture.old).unwrap();
+    writer
+        .store()
+        .append_spool(&batch, &capture.prefix_hash())
+        .unwrap();
+    writer.store().set_retired(&fixture.old, true).unwrap();
+    drop(writer);
+    fixture.bind();
+    let mut writer = fixture.harness.writer();
+    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+    super::super::restart_end::refresh(
+        &mut writer,
+        &mut deriver,
+        fixture.bindings.as_ref(),
+        ShadowProvider::Codex,
+    )
+    .await
+    .unwrap();
+    let mut sources = Sources::new(CHANNEL, ShadowProvider::Codex, fixture.bindings.clone());
+    let mut owed = VecDeque::new();
+    sources
+        .resume_at(&mut writer, &mut deriver, &mut owed, SystemTime::now())
+        .unwrap();
+    assert!(deriver.sealed("end-body", UnitKind::Body));
+    assert!(owed.iter().any(|item| matches!(item, Derived::Piece(piece)
+        if piece.payload == "stored before cutoff")));
+    drop(guards);
 }
 
 async fn deliver_all(writer: &mut Writer, owed: &mut VecDeque<Derived>) {

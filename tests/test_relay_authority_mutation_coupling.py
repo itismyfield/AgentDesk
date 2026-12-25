@@ -13,6 +13,11 @@ class RelayAuthorityMutationCouplingTests(unittest.TestCase):
 
     def renamed_fixture(self):
         root = self.fixture.copy_fixture()
+        script = root / fixtures.MUTATION_SCRIPT
+        text = script.read_text()
+        for package in sorted(set(fixtures.MUTATION_PACKAGES)):
+            text = text.replace(f"' \\\n  {package}\n", "'\n")
+        script.write_text(text)
         # A bin name precedes the package name so extraction must respect the table.
         (root / "Cargo.toml").write_text(
             '[[bin]]\nname = "agentdesk"\n[package]\nname = "relay-oracle-fixture"\n'
@@ -87,10 +92,10 @@ class RelayAuthorityMutationCouplingTests(unittest.TestCase):
                 self.assertFalse((root / "target/relay-authority-mutations.lock").exists())
                 self.fixture.assert_sources_restored(self, root)
 
-    def test_m8_anchor_matches_once_and_rejects_a_renamed_local(self) -> None:
+    def test_uncertain_post_anchor_matches_once_and_rejects_a_renamed_local(self) -> None:
         root = self.fixture.copy_fixture()
         script = (root / fixtures.MUTATION_SCRIPT).read_text()
-        registration = script.split('  M8 "$TERMINAL_HANDOFF" \\\n', 1)[1].split(
+        registration = script.split('  uncertain-post "$POST_OUTCOME" \\\n', 1)[1].split(
             "\nregister_mutation", 1
         )[0]
         expected = subprocess.run(
@@ -98,11 +103,11 @@ class RelayAuthorityMutationCouplingTests(unittest.TestCase):
              + "register_mutation " + registration],
             check=True, text=True, capture_output=True,
         ).stdout
-        source = root / fixtures.TERMINAL_HANDOFF
+        source = root / fixtures.POST_OUTCOME
         original = source.read_text()
         self.assertEqual(original.count(expected), 1)
-        self.assertIn("terminal_not_delivered", expected)
-        renamed = original.replace("terminal_not_delivered", "terminal_delivery_missing")
+        self.assertIn("settled_coord", expected)
+        renamed = original.replace("settled_coord", "stored_coord")
         self.assertEqual(renamed.count(expected), 0)
         source.write_text(renamed)
         runner = self.fixture.write_runner(root, 'echo UNEXPECTED_RUNNER >&2\n'
@@ -110,7 +115,7 @@ class RelayAuthorityMutationCouplingTests(unittest.TestCase):
 
         result = self.fixture.run_script(root, runner, {
             "RELAY_AUTHORITY_MUTATION_SHARD_INDEX": "2",
-            "RELAY_AUTHORITY_MUTATION_SHARD_TOTAL": "7",
+            "RELAY_AUTHORITY_MUTATION_SHARD_TOTAL": str(fixtures.MUTATION_COUNT),
         })
 
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)

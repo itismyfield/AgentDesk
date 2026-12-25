@@ -1,5 +1,3 @@
-type ProviderLevel = "normal" | "warning" | "danger";
-
 const PROVIDER_LABELS: Record<string, string> = {
   claude: "Claude",
   codex: "Codex",
@@ -72,33 +70,5 @@ export function getProviderMeta(provider: string | null | undefined): ProviderMe
     bg: getProviderSoft(provider),
     color: getProviderAccent(provider),
     border: getProviderBorder(provider),
-  };
-}
-
-export function getProviderSeries(provider: string | null | undefined): string[] {
-  const accent = getProviderAccent(provider);
-  return [
-    accent,
-    `color-mix(in oklch, ${accent} 82%, var(--fg) 18%)`,
-    `color-mix(in oklch, ${accent} 70%, var(--bg-3) 30%)`,
-    `color-mix(in oklch, ${accent} 58%, var(--accent) 42%)`,
-  ];
-}
-
-export function getProviderLevelColors(
-  provider: string | null | undefined,
-  level: ProviderLevel,
-): { bar: string; text: string; glow: string } {
-  const bar =
-    level === "danger"
-      ? "var(--err)"
-      : level === "warning"
-        ? "var(--warn)"
-        : getProviderAccent(provider);
-
-  return {
-    bar,
-    text: `color-mix(in oklch, ${bar} 78%, var(--fg) 22%)`,
-    glow: `color-mix(in oklch, ${bar} 36%, transparent)`,
   };
 }

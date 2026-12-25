@@ -16,19 +16,8 @@ impl ChannelMailboxHandle {
         expected_token: Arc<CancelToken>,
         reason: String,
     ) -> CancelActiveTurnResult {
-        self.request(
-            |reply| ChannelMailboxMsg::CancelActiveTurnIfCurrentWithReason {
-                expected_token,
-                reason,
-                herdr_user_stop: true,
-                reply,
-            },
-        )
-        .await
-        .unwrap_or(CancelActiveTurnResult {
-            token: None,
-            already_stopping: false,
-        })
+        self.cancel_turn(super::CancelTarget::HerdrStop(expected_token), reason)
+            .await
     }
 
     /// A user stop's guarded cancel, decided once under the token's Herdr slot and returned as

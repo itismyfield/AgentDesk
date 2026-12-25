@@ -59,16 +59,6 @@ pub async fn remove_monitoring(
     ok(json!({"status": "ok", "active_count": active_count}))
 }
 
-pub async fn list_monitoring(State(_state): State<AppState>, Path(channel_id): Path<u64>) -> Reply {
-    let entries = {
-        let monitoring = global_monitoring_store();
-        let store = monitoring.lock().await;
-        store.list(channel_id)
-    };
-
-    ok(json!({"status": "ok", "active_count": entries.len(), "entries": entries}))
-}
-
 fn schedule_render(state: &AppState, channel_id: u64) {
     crate::services::discord::monitoring_status::schedule_render_channel(
         global_monitoring_store(),

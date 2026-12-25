@@ -10,21 +10,20 @@ pub mod gateway_lease_diagnostics;
 pub mod health_ports;
 #[path = "router_ports.rs"]
 mod router_ports;
+pub mod selector_cwd;
 pub use router_ports::{PortFuture, PromoteBlockedFuture, QueuedAdmission, QueuedRun, RouterPorts};
 
-use std::sync::Arc;
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use poise::serenity_prelude as serenity;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 use crate::services::provider::ProviderKind;
 
-use super::outbound::restart_report_types::RestartCompletionReport;
-use super::{
-    ModelPickerPendingState, QueueExitVisibleCard, SharedData, placeholder_cleanup,
-    placeholder_controller, placeholder_live_events,
-};
+use super::grant_fence::{GrantFence, GrantGate, ShutdownChange};
+use super::{ModelPickerPendingState, SharedData};
 
 type CatchUpRetrySweep = for<'a> fn(
     &'a Arc<serenity::Http>,
@@ -33,36 +32,16 @@ type CatchUpRetrySweep = for<'a> fn(
     &'a std::collections::HashMap<ChannelId, catch_up_retry::CatchUpRetryState>,
 ) -> PortFuture<'a, ()>;
 
+#[cfg(unix)]
+pub type ChannelOwners = super::native_owners::ChannelOwners<SharedData>;
+#[cfg(unix)]
+pub type NativeClearPorts = super::native_owners::NativeClearPorts<SharedData>;
+
 /// Catch-up, restart and recovery operations installed by the runtime bootstrap.
 pub struct RuntimePorts {
     pub catch_up_retry_sweep: CatchUpRetrySweep,
-    pub clear_restart_report_for_orphan: fn(&ProviderKind, u64),
-    pub load_restart_report: fn(&ProviderKind, u64) -> Option<RestartCompletionReport>,
-    pub clear_loaded_restart_report: fn(Option<&RestartCompletionReport>),
-    pub idle_tmux_repair_ready_for_input: fn(&ProviderKind, u64, &str) -> bool,
     #[cfg(unix)]
     pub consent_endpoint: fn(u64) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint>,
-}
-
-/// #3038 cluster F — live-placeholder/status-panel state: cleanup
-/// tombstones, serialized placeholder edits, the recent live-event/
-/// status-panel feed, and the feature gates deciding whether those events
-/// render into placeholder cards or separate status panels.
-pub struct PlaceholderState {
-    /// Last known placeholder cleanup outcome keyed by provider/channel/message.
-    /// This local tombstone lets watcher finalization reason about cleanup
-    /// even after the inflight file has already been cleared.
-    pub placeholder_cleanup: Arc<placeholder_cleanup::PlaceholderCleanupRegistry>,
-    /// Lifecycle FSM + edit coalescer for live-turn placeholder cards (#1255).
-    /// Serializes concurrent edits to the same placeholder message_id across
-    /// both the async-dispatch and live-turn call paths.
-    pub placeholder_controller: Arc<placeholder_controller::PlaceholderController>,
-    /// Per-channel recent tool/system events rendered in Active placeholder cards.
-    pub placeholder_live_events: Arc<placeholder_live_events::PlaceholderLiveEvents>,
-    /// Two-message panel rollout gate (default OFF, #3805). When ON, the
-    /// status panel renders as a separate message below the answer instead
-    /// of the single-message layout.
-    pub two_message_panel_enabled: bool,
 }
 
 /// #3038 cluster G — runtime Discord HTTP cache: gateway serenity context and
@@ -73,8 +52,6 @@ pub struct RuntimeHttpCache {
     /// Cached bot token for deferred queue drain.
     pub cached_bot_token: tokio::sync::OnceCell<String>,
 }
-
-pub use crate::services::discord::health::state::PolicyRuntime;
 
 impl SharedData {
     /// Returns an `Arc<Http>` for posting to Discord outside the gateway
@@ -97,7 +74,9 @@ impl SharedData {
             return Some(ctx.http.clone());
         }
         if let Some(token) = self.http.cached_bot_token.get() {
-            return Some(Arc::new(serenity::http::Http::new(token)));
+            return Some(Arc::new(
+                adk_runtime::services::discord_http::build_serenity_http(token),
+            ));
         }
         None
     }
@@ -113,245 +92,6 @@ pub mod test_rest {
     pub use super::shared_state_rest_hook_tests::{Guard, install, recording_mock};
 }
 
-/// #3038 cluster C — queued-placeholder handoff state: the `📬 메시지 대기 중`
-/// card mapping, its queue-exit clear sidecar mirror, and the per-channel
-/// persistence mutexes serializing ownership-coupled mutations (see field
-/// docs for the lock-span invariant).
-pub struct QueuedPlaceholderState {
-    /// Per-channel mapping from a mailbox-queued user message id to the
-    /// Discord placeholder message id showing the `📬 메시지 대기 중` card.
-    /// Populated on start-turn race loss; consumed on dequeue so the card
-    /// transitions to `Active` instead of leaking a duplicate.
-    pub queued_placeholders: dashmap::DashMap<(ChannelId, MessageId), MessageId>,
-    /// Queue-exit placeholder cards removed from `queued_placeholders` while
-    /// `cached_serenity_ctx` was not ready. Mirrored to a sidecar so ready-time
-    /// drain can delete the stale `📬` cards once the HTTP client exists.
-    pub queue_exit_placeholder_clears: dashmap::DashMap<(ChannelId, MessageId), MessageId>,
-    /// Per-channel mutex guarding `queued_placeholders` snapshot writes and
-    /// any Discord PATCH asserting queued ownership, so a stale snapshot can
-    /// never overwrite a newer mapping and the same Discord message is never
-    /// written by both the queued-placeholder render and the
-    /// dispatch/queue-exit cleanup paths.
-    ///
-    /// Invariant: hold this lock across the ownership recheck, the PATCH,
-    /// and the persistence write that follows. Only ownership-coupled
-    /// mutations are serialized — the map fast-path stays lock-free. Async
-    /// so it can be held across `.await` points.
-    pub queued_placeholders_persist_locks: dashmap::DashMap<ChannelId, Arc<tokio::sync::Mutex<()>>>,
-}
-
-/// #3038 cluster C — inherent methods that exclusively own
-/// [`QueuedPlaceholderState`].
-impl SharedData {
-    /// Fetch (or create) the per-channel persistence mutex. Stored as
-    /// `Arc<tokio::sync::Mutex<()>>` so callers can clone it out of the
-    /// `DashMap` and release the shard lock before acquiring the channel
-    /// mutex, avoiding a deadlock between DashMap shard locks and the
-    /// persistence mutex. `tokio::sync::Mutex` so the lock can be held across
-    /// `.await` points (e.g. the `ensure_queued` Discord PATCH in the
-    /// race-loss render path).
-    pub fn queued_placeholders_persist_lock(
-        &self,
-        channel_id: ChannelId,
-    ) -> Arc<tokio::sync::Mutex<()>> {
-        self.queued
-            .queued_placeholders_persist_locks
-            .entry(channel_id)
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
-    }
-
-    /// Insert variant that assumes the caller already holds the per-channel
-    /// persistence mutex, so the race-loss render path can span the ownership
-    /// recheck, PATCH, and persistence write under one lock acquisition.
-    pub fn insert_queued_placeholder_locked(
-        &self,
-        channel_id: ChannelId,
-        user_msg_id: MessageId,
-        placeholder_msg_id: MessageId,
-    ) {
-        self.queued
-            .queued_placeholders
-            .insert((channel_id, user_msg_id), placeholder_msg_id);
-        super::queued_placeholders_store::persist_channel_from_map(
-            &self.queued.queued_placeholders,
-            &self.provider,
-            &self.token_hash,
-            channel_id,
-        );
-    }
-
-    pub async fn insert_queued_placeholder_on_worker_locked(
-        &self,
-        channel_id: ChannelId,
-        user_msg_id: MessageId,
-        placeholder_msg_id: MessageId,
-    ) {
-        self.insert_queued_placeholder_locked(channel_id, user_msg_id, placeholder_msg_id);
-    }
-
-    /// Write-through remove for the `queued_placeholders` mapping. Returns
-    /// the removed placeholder message id, if any, under the per-channel
-    /// persistence mutex.
-    pub async fn remove_queued_placeholder(
-        &self,
-        channel_id: ChannelId,
-        user_msg_id: MessageId,
-    ) -> Option<MessageId> {
-        let persist_lock = self.queued_placeholders_persist_lock(channel_id);
-        let _persist_guard = persist_lock.lock().await;
-        self.remove_queued_placeholder_on_worker_locked(channel_id, user_msg_id)
-            .await
-    }
-
-    pub async fn remove_queued_placeholder_on_worker_locked(
-        &self,
-        channel_id: ChannelId,
-        user_msg_id: MessageId,
-    ) -> Option<MessageId> {
-        self.remove_queued_placeholder_locked(channel_id, user_msg_id)
-    }
-
-    /// Remove variant that assumes the caller already holds the per-channel
-    /// persistence mutex, for the race-loss render path's rollback branch.
-    pub fn remove_queued_placeholder_locked(
-        &self,
-        channel_id: ChannelId,
-        user_msg_id: MessageId,
-    ) -> Option<MessageId> {
-        let removed = self
-            .queued
-            .queued_placeholders
-            .remove(&(channel_id, user_msg_id))
-            .map(|(_, msg_id)| msg_id);
-        super::queued_placeholders_store::persist_channel_from_map(
-            &self.queued.queued_placeholders,
-            &self.provider,
-            &self.token_hash,
-            channel_id,
-        );
-        removed
-    }
-
-    /// Atomic ownership recheck for the race-loss render path: the active
-    /// turn may finish concurrently and consume our mapping before we get
-    /// here, promoting our placeholder to the live response card. Returns
-    /// `true` only when the mapping still points at our exact
-    /// `placeholder_msg_id`; callers MUST exit without touching Discord
-    /// state if this returns `false`.
-    pub fn queued_placeholder_still_owned(
-        &self,
-        channel_id: ChannelId,
-        user_msg_id: MessageId,
-        placeholder_msg_id: MessageId,
-    ) -> bool {
-        self.queued
-            .queued_placeholders
-            .get(&(channel_id, user_msg_id))
-            .map(|entry| *entry == placeholder_msg_id)
-            .unwrap_or(false)
-    }
-
-    pub(in crate::services::discord) async fn add_pending_queue_exit_placeholder_clears(
-        &self,
-        channel_id: ChannelId,
-        cards: &[QueueExitVisibleCard],
-    ) {
-        if cards.is_empty() {
-            return;
-        }
-        let persist_lock = self.queued_placeholders_persist_lock(channel_id);
-        let _persist_guard = persist_lock.lock().await;
-        for card in cards {
-            self.queued
-                .queue_exit_placeholder_clears
-                .insert((channel_id, card.user_msg_id), card.placeholder_msg_id);
-        }
-        super::queued_placeholders_store::persist_map_on_worker(
-            &self.queued.queue_exit_placeholder_clears,
-            &self.provider,
-            &self.token_hash,
-            channel_id,
-            true,
-        )
-        .await;
-    }
-
-    /// Enqueues a single deferred placeholder-clear when an inline
-    /// `delete_message` from a non-queue-exit path (e.g.
-    /// `render_visible_queued_ack`) fails, so the retry survives a restart
-    /// and is drained by `drain_pending_queue_exit_placeholder_clears`.
-    pub async fn add_pending_queue_exit_placeholder_clear_one(
-        &self,
-        channel_id: ChannelId,
-        user_msg_id: MessageId,
-        placeholder_msg_id: MessageId,
-    ) {
-        let persist_lock = self.queued_placeholders_persist_lock(channel_id);
-        let _persist_guard = persist_lock.lock().await;
-        self.queued
-            .queue_exit_placeholder_clears
-            .insert((channel_id, user_msg_id), placeholder_msg_id);
-        super::queued_placeholders_store::persist_map_on_worker(
-            &self.queued.queue_exit_placeholder_clears,
-            &self.provider,
-            &self.token_hash,
-            channel_id,
-            true,
-        )
-        .await;
-    }
-
-    pub async fn remove_pending_queue_exit_placeholder_clears(
-        &self,
-        channel_id: ChannelId,
-        cards: &[(MessageId, MessageId)],
-    ) {
-        if cards.is_empty() {
-            return;
-        }
-        let persist_lock = self.queued_placeholders_persist_lock(channel_id);
-        let _persist_guard = persist_lock.lock().await;
-        for (user_msg_id, placeholder_msg_id) in cards {
-            let key = (channel_id, *user_msg_id);
-            if self
-                .queued
-                .queue_exit_placeholder_clears
-                .get(&key)
-                .map(|entry| *entry == *placeholder_msg_id)
-                .unwrap_or(false)
-            {
-                self.queued.queue_exit_placeholder_clears.remove(&key);
-            }
-        }
-        super::queued_placeholders_store::persist_map_on_worker(
-            &self.queued.queue_exit_placeholder_clears,
-            &self.provider,
-            &self.token_hash,
-            channel_id,
-            true,
-        )
-        .await;
-    }
-
-    pub fn pending_queue_exit_placeholder_clears(&self) -> Vec<(ChannelId, MessageId, MessageId)> {
-        self.queued
-            .queue_exit_placeholder_clears
-            .iter()
-            .map(|entry| {
-                let (channel_id, user_msg_id) = *entry.key();
-                (channel_id, user_msg_id, *entry.value())
-            })
-            .collect()
-    }
-}
-
-/// #3038 cluster D — session-scoped override / reset-pending state:
-/// per-channel model override, native fast mode, and Codex goals, plus the
-/// session-reset bookkeeping they drive (the per-cause
-/// `*_session_reset_pending` sets, the aggregated `session_reset_pending` set
-/// kept in sync by `commands::config::sync_session_reset_pending`, and the
-/// staged `/model` picker selections).
 pub struct SessionOverrideState {
     /// Per-channel model override, independent of session lifecycle.
     /// Takes priority over role-map model. Cleared via the `/model` picker default option.
@@ -361,12 +101,6 @@ pub struct SessionOverrideState {
     /// Provider-scoped pending native fast-mode resets, encoded as
     /// `provider:channel_id` strings for mixed-provider dispatch safety.
     pub fast_mode_session_reset_pending: dashmap::DashSet<String>,
-    /// Per-channel Codex goals feature enablement.
-    pub codex_goals_channels: dashmap::DashSet<ChannelId>,
-    /// Channels that must restart Codex before the next turn because goals changed.
-    pub codex_goals_session_reset_pending: dashmap::DashSet<ChannelId>,
-    /// Per-channel selected cluster node instance for Discord intake routing.
-    pub node_overrides: dashmap::DashMap<ChannelId, String>,
     /// Channels that must start a fresh provider session on the next turn
     /// because the effective model override changed.
     pub model_session_reset_pending: dashmap::DashSet<ChannelId>,
@@ -397,11 +131,6 @@ pub struct DispatchRoutingState {
     /// Cleared when the turn completes.
     pub role_overrides: dashmap::DashMap<ChannelId, ChannelId>,
 }
-
-// Free-function helpers over `SessionOverrideState`. The settings-coupled
-// writers (`update_channel_fast_mode` / `update_channel_codex_goals` /
-// `update_channel_model_override`) intentionally stay in config.rs since they
-// mix this cluster with `settings` persistence (`save_bot_settings`).
 
 pub fn fast_mode_reset_pending_key(
     channel_id: serenity::ChannelId,
@@ -513,10 +242,6 @@ pub fn sync_session_reset_pending(shared: &Arc<SharedData>, channel_id: serenity
     if any_fast_mode_reset_pending(shared, channel_id)
         || shared
             .overrides
-            .codex_goals_session_reset_pending
-            .contains(&channel_id)
-        || shared
-            .overrides
             .model_session_reset_pending
             .contains(&channel_id)
     {
@@ -533,24 +258,6 @@ pub fn channel_fast_mode_enabled(
     shared.overrides.fast_mode_channels.contains(&channel_id)
 }
 
-pub fn channel_codex_goals_enabled(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> bool {
-    shared.overrides.codex_goals_channels.contains(&channel_id)
-}
-
-pub fn clear_codex_goals_reset_pending_for_channel(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> bool {
-    shared
-        .overrides
-        .codex_goals_session_reset_pending
-        .remove(&channel_id)
-        .is_some()
-}
-
 /// #3038 cluster E — restart-lifecycle state: per-channel recovery/reconcile
 /// bookkeeping for the current boot, restart/shutdown drain flags, and the
 /// process-global active/finalizing/shutdown counters.
@@ -561,19 +268,23 @@ pub fn clear_codex_goals_reset_pending_for_channel(
 /// plain atomic would silently fork the process-global counter per provider
 /// and break the deferred-restart / shutdown barrier arithmetic.
 pub struct RestartLifecycle {
+    pub timer_woken: dashmap::DashMap<u64, bool>,
+    pub restoring_inputs: std::sync::atomic::AtomicBool,
+    pub boot_live_history: Mutex<VecDeque<ChannelId>>,
+    pub channel_recovery: std::sync::OnceLock<dashmap::DashMap<ChannelId, Vec<RestartWork>>>,
     pub replay_restart:
         std::sync::OnceLock<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,
+    #[cfg(unix)]
+    pub native_channel_owners: std::sync::OnceLock<ChannelOwners>,
     /// Per-channel restart-resume marker: Instant when recovery started, for
     /// stale-recovery timeout.
     pub recovering_channels: dashmap::DashMap<ChannelId, std::time::Instant>,
     /// Global shutdown flag — when set, watchers exit quietly via cancel path
     pub shutting_down: Arc<std::sync::atomic::AtomicBool>,
+    pub input_grants: Arc<GrantGate>,
     /// Provider-local intake tick activity; the deferred-restart poller uses
     /// it to fence admissions before consuming this provider's shutdown slot.
     pub intake_worker_lifecycle: crate::services::cluster::intake_worker::IntakeWorkerLifecycle,
-    /// Number of turns currently in finalization phase (response sending + cleanup).
-    /// Deferred restart must wait until this reaches 0 to avoid killing mid-send turns.
-    pub finalizing_turns: Arc<std::sync::atomic::AtomicUsize>,
     /// Immutable process epoch allocated once when this dcserver boots.
     /// Used to distinguish old (pre-restart) sessions from fresh ones.
     pub current_generation: u64,
@@ -581,12 +292,12 @@ pub struct RestartLifecycle {
     /// queues new messages instead of starting new turns (drain mode).
     pub restart_pending: Arc<std::sync::atomic::AtomicBool>,
     /// Set to true after startup reconciliation + recovery is complete (#122).
-    /// Until true, the router queues all incoming messages.
     pub reconcile_done: Arc<std::sync::atomic::AtomicBool>,
     /// Number of queued deferred idle-queue kickoffs waiting to run.
     pub deferred_hook_backlog: std::sync::atomic::AtomicUsize,
     /// One deferred drain task per channel, retained until pending arm requests are evaluated.
     pub deferred_hook_channels: dashmap::DashMap<ChannelId, Arc<super::queue_io::BackstopSlot>>,
+    pub queue_transition_waiters: dashmap::DashSet<(ChannelId, ChannelId)>,
     /// When this provider started reconcile/recovery for the current boot.
     pub recovery_started_at: std::time::Instant,
     /// Captured reconcile/recovery duration for the current boot in milliseconds.
@@ -613,6 +324,7 @@ pub struct RestartLifecycle {
     pub gateway_handback_health: GatewayHandbackHealth,
 }
 
+pub const GATEWAY_HANDBACK_REASON_FRESH: std::time::Duration = std::time::Duration::from_secs(120);
 pub type GatewayHandbackHealth = Arc<std::sync::RwLock<Option<(std::time::Instant, String)>>>;
 
 /// #5485 — read-only view of the process-global shutdown flag for workers
@@ -635,22 +347,121 @@ impl ShutdownReader {
     }
 }
 
-impl RestartLifecycle {
-    pub fn gateway_handback_reason(&self) -> Option<String> {
-        if !crate::config::snapshot()
-            .unwrap_or_default()
-            .cluster
-            .gateway_handback_breaker
-            .enabled
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RestartWork {
+    History,
+    Queue,
+    Dispatch,
+    Owner,
+}
+
+impl SharedData {
+    pub fn channel_restart_recovery_pending(&self, channel: ChannelId) -> bool {
+        self.restart.channel_recovery.get().map_or_else(
+            || !self.restart.reconcile_done.load(Ordering::Acquire),
+            |pending| pending.contains_key(&channel),
+        )
+    }
+
+    pub fn note_live_history(&self, channel: ChannelId) {
+        if let Some(pending) = self.restart.channel_recovery.get()
+            && let Some(parts) = pending.get(&channel)
+            && parts.contains(&RestartWork::History)
         {
-            return None;
+            let mut live = self.restart.live_history_waiters();
+            if !live.contains(&channel) {
+                live.push_back(channel);
+            }
         }
+    }
+
+    pub fn restart_work_in_scope(&self, channel: ChannelId, work: RestartWork) -> bool {
+        self.restart.channel_recovery.get().is_none_or(|pending| {
+            pending
+                .get(&channel)
+                .is_some_and(|parts| parts.contains(&work))
+        })
+    }
+
+    pub fn register_restart_recovery(
+        &self,
+        candidates: impl IntoIterator<Item = (ChannelId, RestartWork)>,
+    ) {
+        self.restart.channel_recovery.get_or_init(|| {
+            let pending = dashmap::DashMap::<ChannelId, Vec<RestartWork>>::new();
+            for (channel, work) in candidates {
+                pending.entry(channel).or_default().push(work);
+            }
+            pending
+        });
+    }
+
+    pub fn finish_restart_work(self: &Arc<Self>, channel: ChannelId, work: RestartWork) {
+        let Some(pending) = self.restart.channel_recovery.get() else {
+            return;
+        };
+        if pending
+            .remove_if_mut(&channel, |_, parts| {
+                if work == RestartWork::History {
+                    self.restart
+                        .live_history_waiters()
+                        .retain(|id| *id != channel);
+                }
+                parts.retain(|part| *part != work);
+                parts.is_empty()
+            })
+            .is_some()
+            && self.mailbox_peek(channel).is_some()
+        {
+            super::queue_io::backstop::schedule_recovered_queue_kick(
+                self.clone(),
+                self.provider.clone(),
+                channel,
+            );
+        }
+    }
+
+    pub fn finishing_restart(
+        self: &Arc<Self>,
+        channel: ChannelId,
+        work: RestartWork,
+    ) -> impl Drop + '_ {
+        FinishingRestart(self, channel, work)
+    }
+
+    pub fn remaining_restart_work(&self, work: RestartWork) -> Vec<ChannelId> {
+        self.restart
+            .channel_recovery
+            .get()
+            .into_iter()
+            .flat_map(|pending| pending.iter())
+            .filter_map(|entry| entry.contains(&work).then_some(*entry.key()))
+            .collect()
+    }
+}
+
+struct FinishingRestart<'a>(&'a Arc<SharedData>, ChannelId, RestartWork);
+
+impl Drop for FinishingRestart<'_> {
+    fn drop(&mut self) {
+        self.0.finish_restart_work(self.1, self.2);
+    }
+}
+
+impl RestartLifecycle {
+    pub fn live_history_waiters(&self) -> MutexGuard<'_, VecDeque<ChannelId>> {
+        self.boot_live_history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn gateway_handback_reason(&self) -> Option<String> {
         // Allow two maximum standby retry intervals before hiding an unrefreshed observation.
         self.gateway_handback_health
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(120))
+            .filter(|(hidden_at, _)| std::time::Instant::now() < *hidden_at)
             .map(|(_, reason)| reason.clone())
     }
 
@@ -662,9 +473,15 @@ impl RestartLifecycle {
         ShutdownReader(self.shutting_down.clone())
     }
 
+    pub fn grant_fence(&self) -> GrantFence {
+        GrantFence::new(self.shutting_down.clone(), self.input_grants.clone())
+    }
+
     /// Deferred-restart poller admission-fence publish (`begin_deferred_restart`).
     pub fn legacy_deferred_begin(&self) {
-        self.shutting_down.store(true, Ordering::SeqCst);
+        self.input_grants.publish(ShutdownChange::Begin, || {
+            self.shutting_down.store(true, Ordering::SeqCst);
+        });
     }
 
     /// Deferred-restart poller health-visible ack (`prepare_deferred_restart`).
@@ -683,8 +500,10 @@ impl RestartLifecycle {
         {
             waiter.withdraw();
         }
-        self.shutting_down.store(false, Ordering::SeqCst);
-        self.restart_pending.store(false, Ordering::SeqCst);
+        self.input_grants.publish(ShutdownChange::Rollback, || {
+            self.shutting_down.store(false, Ordering::SeqCst);
+            self.restart_pending.store(false, Ordering::SeqCst);
+        });
     }
 
     /// Standby promotion fence, applied to every provider runtime.
@@ -700,15 +519,18 @@ impl RestartLifecycle {
     /// Gateway lease loss self-fence: shuts down and leaves the restart
     /// request behind so launchd brings the process back.
     pub fn legacy_lease_lost(&self) {
-        self.shutting_down.store(true, Ordering::SeqCst);
-        self.restart_pending.store(true, Ordering::SeqCst);
+        self.input_grants.publish(ShutdownChange::Terminal, || {
+            self.shutting_down.store(true, Ordering::SeqCst);
+            self.restart_pending.store(true, Ordering::SeqCst);
+        });
     }
 
     /// SIGTERM handler.
     pub fn legacy_sigterm(&self) {
-        self.shutting_down.store(true, Ordering::SeqCst);
-        // Drain mode: no new queue/checkpoint mutations during shutdown.
-        self.restart_pending.store(true, Ordering::SeqCst);
+        self.input_grants.publish(ShutdownChange::Terminal, || {
+            self.shutting_down.store(true, Ordering::SeqCst);
+            self.restart_pending.store(true, Ordering::SeqCst);
+        });
     }
 }
 

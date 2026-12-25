@@ -1,4 +1,7 @@
+<!-- doc-path-refs: removed src/db/replay_disposition/write/settle.rs -->
+<!-- doc-path-refs: removed src/db/replay_disposition/write/hold_notice.rs src/domain/replay_evidence/live.rs src/services/discord/replay_policy/live/issuer_key.rs -->
 # Replay evidence authority
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/replay_decision.rs -->
 
 모델의 기준 코드는 `68cd533396df10378f8402320ed94eea6ddca7a2`다. S15a는 live proof를,
 S15b는 `0e0d2586b06f9548d79fe796a29236099e24aca7` 위에서 recovery/root 값을 이동한다.
@@ -96,7 +99,7 @@ RecoverHold의 withheld guard만 제거하면 root/proof/current-owner guard가 
 ```sh
 JAVA_TOOL_OPTIONS=-Xmx768m python3 scripts/ci/statecharts_tlc.py --jobs 2 \
   --java /opt/homebrew/opt/openjdk/bin/java \
-  --jar /Users/itismyfield/.local/share/tla2tools/tla2tools-1.7.4.jar
+  --jar /Users/example/.local/share/tla2tools/tla2tools-1.7.4.jar
 ```
 
 README와 expected.tsv가 13 cfg를 discovery한다. PR 모드는 checker에 `--base`/`--head`를 준다.

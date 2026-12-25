@@ -26,7 +26,7 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "${DEPLOY_SH%/*}/lib/deploy_source.sh" "${DEPLOY_SH%/*}/lib/deploy_peers.sh"
 }
 
 # The top-level validation block, from its assignment to the closing `fi`.
@@ -92,7 +92,7 @@ DEPLOY_SSH_CONNECT_TIMEOUT=1
 # shellcheck disable=SC2034  # Read by the production functions loaded through eval.
 DEPLOY_PEER_INVOCATION=0
 
-# gh stub: accepts only the exact CI Main success query for DEPLOY_TARGET_SHA and answers it
+# gh stub: accepts only the exact CI Main query for DEPLOY_TARGET_SHA and answers it
 # from GH_STUB_CONCLUSIONS (all runs of that commit); GH_STUB_FAIL=1 simulates a gh failure.
 GH_CALLS_FILE="$TMP_ROOT/gh-calls"
 GH_STUB_CONCLUSIONS="success"
@@ -101,13 +101,13 @@ GH_STUB_FAIL=0
 gh() {
     printf '%s\n' "$*" >>"$GH_CALLS_FILE"
     local expected=(run list --workflow ci-main.yml --commit "$DEPLOY_TARGET_SHA"
-        --status success --limit 1 --json conclusion --jq '.[].conclusion')
+        --limit 20 --json conclusion --jq '.[].conclusion')
     if [ "$*" != "${expected[*]}" ]; then
         echo "gh stub: unexpected argv: $*" >&2
         return 1
     fi
     [ "$GH_STUB_FAIL" != "1" ] || { echo "gh: not authenticated" >&2; return 1; }
-    ! grep -qx success <<<"$GH_STUB_CONCLUSIONS" || echo success
+    printf '%s\n' "$GH_STUB_CONCLUSIONS"
 }
 
 leader_at() {
@@ -266,7 +266,7 @@ DEPLOY_PEER_ENV_CHECK="$(_deploy_peer_env_prelude)"
 case "$DEPLOY_PEER_ENV_CHECK" in
     *AGENTDESK_DEPLOY_TARGET_SHA*) fail_test "an unset target must not appear in the peer prelude; got '$DEPLOY_PEER_ENV_CHECK'" ;;
 esac
-if ! grep -qF "export AGENTDESK_DEPLOY_TARGET_SHA=" "$DEPLOY_SH"; then
+if ! grep -qF "export AGENTDESK_DEPLOY_TARGET_SHA=" "${DEPLOY_SH%/*}/lib/deploy_lock.sh"; then
     fail_test "the detached helper must export AGENTDESK_DEPLOY_TARGET_SHA so the relaunched deploy keeps the pin"
 fi
 
@@ -357,6 +357,21 @@ git merge --quiet --ff-only origin/main"
 
 # --- 6. runtime guide deployment through the release CLI ---------------------
 check_runtime_guide_deploy() (
+    local template templates=(
+        prompts/proactive-memory-guidance.md
+        prompts/peer-agent-directory.md
+        prompts/base-discord.md
+        prompts/context-compression.md
+        prompts/shared-agent-rules-index.md
+        prompts/adk-api-usage.md
+        prompts/review-rules.md
+        prompts/lite-channel-rules.md
+        prompts/shared-agent-rules.md
+        prompts/channel-role-binding.md
+        prompts/longterm-memory.md
+        prompts/secretary-delegation.md
+    )
+    local tool=prompts/tool-output-efficiency.md tool_source
     local guide=prompts/agentdesk-runtime-guide.md leader_root="$TMP_ROOT/leader release"
     local peer_root="$TMP_ROOT/peer release" label target peer_source source root out rc expected_sha allow_dirty guide_only
     export GUIDE_PEER_ROOT="$peer_root" GUIDE_PEER_REPO="$PEER" GH_CALLS_FILE
@@ -366,7 +381,7 @@ check_runtime_guide_deploy() (
     export AGENTDESK_ROOT_DIR="$leader_root" AGENTDESK_REPO_DIR="$LEADER"
     unset TMUX AGENTDESK_PEER_REPO_DIR AGENTDESK_DEPLOY_LOCK_HELD AGENTDESK_DEPLOY_LOCK_FILE \
         AGENTDESK_DEPLOY_PEER_INVOCATION
-    mkdir -p "$LEADER/skills" "$LEADER/policies" "$SEED/prompts"
+    mkdir -p "$LEADER/skills" "$SEED/prompts"
     ln -s "$(dirname "$DEPLOY_SH")" "$PEER/scripts"
     printf 'old guide\n' >"$SEED/$guide"
     git -C "$SEED" add -- "$guide"
@@ -374,8 +389,15 @@ check_runtime_guide_deploy() (
     local source_sha guide_sha mixed_sha deleted_sha linked_sha guide_after_code_sha
     source_sha="$(git -C "$SEED" rev-parse HEAD)"
     printf 'guide from the commit\n\nKorean example: 예시' >"$SEED/$guide"
-    git -C "$SEED" add -- "$guide"
+    for template in "${templates[@]}"; do
+        printf 'committed %s\n' "$template" >"$SEED/$template"
+    done
+    git -C "$SEED" add -- "$guide" "${templates[@]}"
     git -C "$SEED" commit --quiet -m guide
+    tool_source="$(git -C "$SEED" rev-parse HEAD)"
+    printf 'new tool guidance\n' >"$SEED/$tool"
+    git -C "$SEED" add -- "$tool"
+    git -C "$SEED" commit --quiet -m 'tool guidance'
     guide_sha="$(git -C "$SEED" rev-parse HEAD)"
     expected_sha="$(git -C "$SEED" cat-file blob "$guide_sha:$guide" | shasum -a 256 | awk '{print $1}')"
     git -C "$SEED" rm --quiet "$guide"
@@ -389,11 +411,16 @@ check_runtime_guide_deploy() (
     rm "$SEED/$guide"
     printf 'intermediate guide\n' >"$SEED/$guide"
     printf 'code\n' >"$SEED/code"
-    git -C "$SEED" add -- code "$guide"
+    for template in "${templates[@]}"; do
+        printf 'pinned %s\n' "$template" >"$SEED/$template"
+    done
+    git -C "$SEED" add -- code "$guide" "${templates[@]}"
     git -C "$SEED" commit --quiet -m mixed
     mixed_sha="$(git -C "$SEED" rev-parse HEAD)"
     # The workflow sees a guide-only push, but a release at source_sha is still missing code.
-    git -C "$SEED" cat-file blob "$guide_sha:$guide" >"$SEED/$guide"
+    for template in "$guide" "${templates[@]}"; do
+        git -C "$SEED" cat-file blob "$guide_sha:$template" >"$SEED/$template"
+    done
     git -C "$SEED" commit --quiet -am 'guide only after undeployed code'
     guide_after_code_sha="$(git -C "$SEED" rev-parse HEAD)"
     git -C "$SEED" push --quiet "$ORIGIN" main
@@ -417,7 +444,23 @@ check_runtime_guide_deploy() (
     }
     export -f ssh gh cargo launchctl curl tmux
 
-    for label in guide-only mixed force-full peer-mixed unverified unknown-source deleted linked peer-failure same-sha-retry workflow-mixed; do
+    darwin_guide_cli() (
+        unset AGENTDESK_DEPLOY_DETACHED AGENTDESK_DEPLOY_NO_DETACH
+        uname() { echo Darwin; }
+        nohup() { return 97; }
+        export -f uname nohup
+        AGENTDESK_DEPLOY_LOG="$TMP_ROOT/darwin-detach.log" "$DEPLOY_SH" 2>&1
+    )
+
+    check_templates() {
+        local path
+        for path in "${templates[@]}"; do
+            git -C "$SEED" cat-file blob "$1:$path" | cmp -s - "$2/$path" \
+                || fail_test "$label: $path on $2 differs from $1"
+        done
+    }
+
+    for label in guide-only tool-only mixed force-full peer-mixed unverified unknown-source deleted linked peer-failure same-sha-retry workflow-mixed darwin-guide darwin-incompatible; do
         target="$guide_sha"
         peer_source="$source_sha"
         allow_dirty=0
@@ -425,8 +468,9 @@ check_runtime_guide_deploy() (
         export GUIDE_PEER_DROP_REPLY=0 AGENTDESK_DEPLOY_FORCE_FULL=0
         case "$label" in
             guide-only) guide_only=1; peer_source="$SHA_C" ;;
+            tool-only) guide_only=1; peer_source="$tool_source" ;;
             mixed) target="$mixed_sha" ;;
-            workflow-mixed) guide_only=1; target="$guide_after_code_sha" ;;
+            workflow-mixed|darwin-incompatible) guide_only=1; target="$guide_after_code_sha" ;;
             force-full) AGENTDESK_DEPLOY_FORCE_FULL=1 ;;
             peer-mixed) peer_source="$SHA_B" ;;
             unknown-source) peer_source=0000000000000000000000000000000000000000 ;;
@@ -446,9 +490,16 @@ check_runtime_guide_deploy() (
                 printf 'peer-stub\n' >"$root/config/deploy-peers.txt"
                 printf 'override\n' >"$root/config/${guide##*/}"
                 printf 'old guide\n' >"$root/$guide"
+                printf 'tool override\n' >"$root/config/${tool##*/}"
+                printf 'old tool guidance\n' >"$root/$tool"
+                for template in "${templates[@]}"; do
+                    printf 'override\n' >"$root/config/${template##*/}"
+                    printf 'old\n' >"$root/$template"
+                done
                 printf 'last binary deploy\n' >"$root/runtime/release-source.json"
                 printf 'binary\n' >"$root/bin/agentdesk"
                 source="$source_sha"
+                [ "$label" != tool-only ] || source="$tool_source"
                 [ "$root" != "$peer_root" ] || source="$peer_source"
                 python3 "$REPO_ROOT/scripts/release_source.py" seal "$root/bin/agentdesk" "$source" test-target
                 cp "$root/bin/agentdesk.source.json" "$root/source.before"
@@ -470,18 +521,23 @@ check_runtime_guide_deploy() (
             grep -qF 'DEPLOY FAILED' <<<"$out" \
                 || fail_test "$label: expected a failed detached child: $out"
             rc=1
+        elif [[ "$label" == darwin-* ]]; then
+            out="$(AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY=1 AGENTDESK_DEPLOY_TARGET_SHA="$target" darwin_guide_cli)" || rc=$?
+            [[ "$out" != *'[detach]'* ]] || fail_test "$label: guide CLI detached: $out"
         else
             out="$(AGENTDESK_DEPLOY_TARGET_SHA="$target" AGENTDESK_DEPLOY_ALLOW_DIRTY="$allow_dirty" \
                 AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY="$guide_only" "$DEPLOY_SH" 2>&1)" || rc=$?
         fi
         case "$label" in
-            guide-only|same-sha-retry)
+            guide-only|tool-only|same-sha-retry|darwin-guide)
                 [ "$rc" -eq 0 ] && grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
                     || fail_test "$label: expected release CLI success; rc=$rc: $out"
                 [ ! -s "$GH_CALLS_FILE" ] || fail_test "$label: queried CI Main"
                 for root in "$leader_root" "$peer_root"; do
                     [ "$(shasum -a 256 "$root/$guide" | awk '{print $1}')" = "$expected_sha" ] \
                         || fail_test "$label: $root guide does not match the commit hash"
+                    grep -qxF 'new tool guidance' "$root/$tool" || fail_test "$label: tool template missing on $root"
+                    check_templates "$target" "$root"
                 done ;;
             *)
                 [ "$rc" -ne 0 ] && ! grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
@@ -489,10 +545,19 @@ check_runtime_guide_deploy() (
                 if [ "$label" = peer-failure ]; then
                     [[ "$out" == *peer-stub*"$target"* ]] && [ ! -s "$GH_CALLS_FILE" ] \
                         || fail_test "$label: expected the failed peer and retry SHA without CI: $out"
+                    check_templates "$target" "$peer_root"
                     grep -qxF 'old guide' "$leader_root/$guide" \
                         || fail_test "$label: changed the local guide without a peer verdict"
                     [ "$(shasum -a 256 "$peer_root/$guide" | awk '{print $1}')" = "$expected_sha" ] \
                         || fail_test "$label: did not reproduce the lost reply after peer installation"
+                elif [ "$label" = darwin-incompatible ]; then
+                    [[ "$rc" = 1 && "$out" == *'Guide-only target is incompatible'* ]] && [ ! -s "$GH_CALLS_FILE" ] \
+                        || fail_test "$label: expected synchronous leader refusal; rc=$rc: $out"
+                    local peer_rc=0 peer_out
+                    peer_out="$(AGENTDESK_ROOT_DIR="$peer_root" AGENTDESK_REPO_DIR="$PEER" \
+                        AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY=0 AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET="$target" darwin_guide_cli)" || peer_rc=$?
+                    [[ "$peer_rc" = 3 && "$peer_out" == *'incompatible with the deployed peer binary'* ]] \
+                        || fail_test "$label: expected synchronous peer refusal; rc=$peer_rc: $peer_out"
                 elif [ "$label" = workflow-mixed ]; then
                     [ ! -s "$GH_CALLS_FILE" ] || fail_test "$label: entered the binary path"
                 else
@@ -508,7 +573,14 @@ check_runtime_guide_deploy() (
         [ ! -s "$GUIDE_BUILD_CALLS" ] && [ ! -s "$GUIDE_RESTART_CALLS" ] \
             || fail_test "$label: build or restart invoked"
         for root in "$leader_root" "$peer_root"; do
+            for template in "${templates[@]}"; do
+                grep -qxF override "$root/config/${template##*/}" || fail_test "$label: changed override for $template"
+                if [ "$rc" -ne 0 ] && { [ "$label" != peer-failure ] || [ "$root" = "$leader_root" ]; }; then
+                    grep -qxF old "$root/$template" || fail_test "$label: changed $template on $root"
+                fi
+            done
             grep -qxF override "$root/config/${guide##*/}" \
+                && grep -qxF 'tool override' "$root/config/${tool##*/}" \
                 && grep -qxF 'last binary deploy' "$root/runtime/release-source.json" \
                 && cmp -s "$root/source.before" "$root/bin/agentdesk.source.json" \
                 || fail_test "$label: changed the local override or release provenance on $root"
@@ -533,6 +605,7 @@ check_runtime_guide_deploy() (
     [ -n "$completion" ] || fail_test "regular deploy completion boundary missing"
     . "$SCRIPT_DIR/lib/deploy_runtime_guide.sh"
     . "$SCRIPT_DIR/lib/deploy_smoke_order.sh"
+    [ "${RUNTIME_GUIDE_PATHS[*]}" = "$guide $tool ${templates[*]}" ] || fail_test "unexpected runtime template paths"
 
     activate_release_fixture() (
         local ADK_REL="$1"
@@ -549,41 +622,41 @@ check_runtime_guide_deploy() (
     leader_at "$mixed_sha"
     export GH_STUB_CONCLUSIONS=success
     pinned_guide_sha="$(git -C "$SEED" cat-file blob "$mixed_sha:$guide" | shasum -a 256 | awk '{print $1}')"
-    for label in catch-up catch-up-fetch-failure mixed-successor; do
-        if [ "$label" = mixed-successor ]; then
-            printf 'newer code\n' >>"$SEED/code"
-            printf 'newer incompatible guide\n' >"$SEED/$guide"
-            git -C "$SEED" commit --quiet -am 'code and guide after the pinned release'
-            git -C "$SEED" push --quiet "$ORIGIN" main
-        fi
-        [ "$label" = catch-up ] || expected_sha="$pinned_guide_sha"
-        rm -f "$GH_CALLS_FILE" "$GUIDE_RESTART_CALLS"
-        rc=0
-        out="$(
-            _check_repo_remote_freshness
-            activate_release_fixture "$leader_root"
-            if [ "$label" = catch-up-fetch-failure ]; then
-                _refresh_runtime_guide_main() { echo "fixture: final fetch failed" >&2; return 1; }
-            fi
-            eval "$completion" 2>&1
-        )" || rc=$?
-        if [ "$label" = catch-up-fetch-failure ]; then
-            [ "$rc" -ne 0 ] && grep -qxF 'fixture: final fetch failed' <<<"$out" \
-                && ! grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
-                || fail_test "$label: expected final fetch failure with no success marker: $out"
-        else
-            [ "$rc" -eq 0 ] && grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
-                || fail_test "$label: regular deploy failed: $out"
-        fi
-        [[ "$(cat "$GH_CALLS_FILE")" == "run list --workflow ci-main.yml --commit $mixed_sha "* ]] \
-            && [ "$(wc -l <"$GH_CALLS_FILE")" -eq 1 ] \
-            || fail_test "$label: expected only the pinned binary's CI Main query"
-        [ "$(cat "$GUIDE_RESTART_CALLS")" = "$(printf 'regular %s\n' "$leader_root" "$peer_root")" ] \
-            && [ ! -s "$GUIDE_BUILD_CALLS" ] || fail_test "$label: extra restart or build"
-        for root in "$leader_root" "$peer_root"; do
-            [ "$(shasum -a 256 "$root/$guide" | awk '{print $1}')" = "$expected_sha" ] \
-                || fail_test "$label: $root guide has the wrong hash: $out"
-        done
+    label=pinned-release-with-unreachable-origin
+    rm -f "$GH_CALLS_FILE" "$GUIDE_RESTART_CALLS"
+    rc=0
+    out="$(
+        _check_repo_remote_freshness
+        activate_release_fixture "$leader_root"
+        _refresh_runtime_guide_main() { echo "fixture: final fetch failed" >&2; return 1; }
+        eval "$completion" 2>&1
+    )" || rc=$?
+    [ "$rc" -eq 0 ] && grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
+        || fail_test "$label: regular deploy failed: $out"
+    [[ "$(cat "$GH_CALLS_FILE")" == "run list --workflow ci-main.yml --commit $mixed_sha "* ]] \
+        && [ "$(wc -l <"$GH_CALLS_FILE")" -eq 1 ] \
+        || fail_test "$label: expected only the pinned binary's CI Main query"
+    [ "$(cat "$GUIDE_RESTART_CALLS")" = "$(printf 'regular %s\n' "$leader_root" "$peer_root")" ] \
+        && [ ! -s "$GUIDE_BUILD_CALLS" ] || fail_test "$label: extra restart or build"
+    for root in "$leader_root" "$peer_root"; do
+        [ "$(shasum -a 256 "$root/$guide" | awk '{print $1}')" = "$pinned_guide_sha" ] \
+            || fail_test "$label: $root guide has the wrong hash: $out"
+        check_templates "$mixed_sha" "$root"
+    done
+
+    label=next-deploy-syncs-guide
+    leader_at "$guide_after_code_sha"
+    rm -f "$GH_CALLS_FILE" "$GUIDE_RESTART_CALLS"
+    rc=0
+    out="$(AGENTDESK_DEPLOY_TARGET_SHA="$guide_after_code_sha" "$DEPLOY_SH" 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] && grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
+        || fail_test "$label: expected release CLI success; rc=$rc: $out"
+    [ ! -s "$GH_CALLS_FILE" ] && [ ! -s "$GUIDE_RESTART_CALLS" ] && [ ! -s "$GUIDE_BUILD_CALLS" ] \
+        || fail_test "$label: CI query, restart or build invoked"
+    for root in "$leader_root" "$peer_root"; do
+        [ "$(shasum -a 256 "$root/$guide" | awk '{print $1}')" = "$expected_sha" ] \
+            || fail_test "$label: $root guide does not match the commit hash"
+        check_templates "$guide_after_code_sha" "$root"
     done
     [ "$failures" -eq 0 ]
 )

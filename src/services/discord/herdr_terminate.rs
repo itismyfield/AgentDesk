@@ -1,18 +1,21 @@
 //! Explicit termination of one Herdr execution, by the operator route, a user clear or an HTTP
 //! force cancel, and the close of an execution no row records.
+mod authority;
+pub(super) use authority::guard_child_close;
 pub mod http_force;
+mod idle_cleanup;
 mod never_started;
 pub mod restart_recovery;
 mod retired_wake;
 pub mod root_replaced;
 
-use crate::services::session_host::operation_policy::terminate_enabled;
+use crate::config::session_hosts::local_node;
 pub use crate::services::turn_orchestrator::RetiredExclusion;
+use adk_runtime::services::session_host::operation_policy::terminate_enabled;
 pub use never_started::{NeverStartedTerminate, terminate_never_started};
 
 use super::shared_state::health_ports::ChannelRuntimeLookup;
-use super::turn_finalizer::cleanup::SyntheticClaimSnapshot;
-use super::turn_finalizer::{FinalizeContext, FinalizeOutcome, TerminalEvent, TurnKey};
+use super::turn_finalizer::{FinalizeOutcome, TurnKey};
 use super::{ChannelId, SharedData};
 use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
@@ -20,13 +23,20 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::session_host::TerminationFence;
-use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
-use crate::services::session_host::{HerdrTarget, herdr_endpoints};
+use crate::services::termination_audit::host_terminate::CloseAuthority;
 use crate::services::termination_audit::host_terminate::herdr_terminate::{
-    HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal, terminate_herdr_once,
+    HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal, terminate_fenced,
+    terminate_herdr_once,
 };
-use crate::services::turn_orchestrator::{ChannelMailboxHandle, MailboxUnreachable};
+use crate::services::turn_orchestrator::native_settlement::{AttemptId, OriginalGroup};
+use crate::services::turn_orchestrator::{
+    ChannelMailboxHandle, ChannelMailboxSnapshot, MailboxUnreachable,
+};
+use adk_runtime::services::session_host::EXTERNAL_OWNED;
+use adk_runtime::services::session_host::TerminationFence;
+use adk_runtime::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
+use adk_runtime::services::session_host::herdr_host::HostedIdleGuard;
+use adk_runtime::services::session_host::{HerdrTarget, herdr_endpoints};
 use futures::FutureExt;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -44,11 +54,12 @@ pub struct ExplicitTerminate {
     after: Option<Postlude>,
     proof: ExplicitProof,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum ExplicitProof {
     Recorded,
     ByPane,
     Clear,
+    Idle(HostedIdleGuard),
 }
 impl From<OperatorTerminate> for ExplicitTerminate {
     fn from(request: OperatorTerminate) -> Self {
@@ -60,6 +71,23 @@ impl From<OperatorTerminate> for ExplicitTerminate {
     }
 }
 impl OperatorTerminate {
+    pub fn for_idle_cleanup(self, guard: HostedIdleGuard, pool: PgPool) -> ExplicitTerminate {
+        let mut request = self.after_retire(move |held| async move {
+            let marked = super::session_idle_cleanup::mark_session_disconnected_for_idle_cleanup(
+                Some(&pool),
+                super::session_idle_cleanup::IdleCleanupRow::Retired(&held),
+            )
+            .await;
+            if marked {
+                TerminationResult::Retired
+            } else {
+                TerminationResult::Indeterminate("retired idle session changed".into())
+            }
+        });
+        request.proof = ExplicitProof::Idle(guard);
+        request
+    }
+
     /// An operator's terminate that, with the `.host_kind` marker absent, rests on the exact pane
     /// proof alone: the pane's root shell, provider and binding nonce must be the recorded ones.
     pub fn verified_by_pane(self) -> ExplicitTerminate {
@@ -151,15 +179,51 @@ pub struct CapturedTurn {
     pub(super) token: Arc<CancelToken>,
     /// The actor seen holding `token`; settlement is confirmed on it, never on a re-resolved one.
     mailbox: ChannelMailboxHandle,
-    snapshot: SyntheticClaimSnapshot,
-    dispatch_id: Option<String>,
 }
 impl CapturedTurn {
     /// The captured turn's nonce, which names its episode.
     pub fn nonce(&self) -> Option<&str> {
-        self.snapshot.turn_nonce.as_deref()
+        self.token.turn_nonce()
+    }
+
+    fn matches(&self, snapshot: &ChannelMailboxSnapshot) -> bool {
+        snapshot
+            .cancel_token
+            .as_ref()
+            .is_some_and(|token| Arc::ptr_eq(token, &self.token))
+            && snapshot.active_turn_nonce.as_deref() == self.nonce()
+            && snapshot.active_user_message_id.map(|id| id.get()) == Some(self.key.user_msg_id)
     }
 }
+
+async fn same_turn(turn: Option<&CapturedTurn>, actor: Option<&ChannelMailboxHandle>) -> bool {
+    match (turn, actor) {
+        (None, None) => true,
+        (None, Some(now)) => matches!(now.cancel_token().await, Ok(None)),
+        (Some(turn), Some(now)) => {
+            now.same_actor(&turn.mailbox)
+                && now
+                    .try_snapshot()
+                    .await
+                    .is_ok_and(|state| turn.matches(&state))
+        }
+        (Some(_), None) => false,
+    }
+}
+fn recorded_turn_open(channel: ChannelId, id: u64, nonce: &str) -> bool {
+    let (Some(root), Ok(nonce)) = (crate::config::runtime_root(), uuid::Uuid::parse_str(nonce))
+    else {
+        return false;
+    };
+    crate::services::tui_o::writer::agy_delivery::unfinished(&root, channel.get()).is_ok_and(
+        |turns| {
+            turns
+                .iter()
+                .any(|turn| turn.lease.key.id.get() == id && turn.lease.key.nonce == nonce)
+        },
+    )
+}
+
 pub async fn capture_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -183,24 +247,45 @@ pub async fn capture_turn(
         .active_turn_nonce
         .filter(|n| !n.is_empty())
         .ok_or("active turn has no nonce")?;
-    let row = super::inflight::load_inflight_state_read_only(provider, channel.get())
-        .filter(|row| {
-            row.effective_finalizer_turn_id() == id && row.turn_nonce.as_deref() == Some(&nonce)
-        })
-        .ok_or("active turn has no matching captured inflight evidence")?;
-    let mut snapshot = SyntheticClaimSnapshot::from_row(&row);
-    snapshot.recovery_actor = Some(Arc::downgrade(&token));
-    let dispatch_id = row.dispatch_id.clone();
+    if token.turn_nonce() != Some(nonce.as_str()) {
+        return Err("active turn token differs".into());
+    }
+    if state.active_turn_kind.is_background() || matches!(provider, ProviderKind::Unsupported(_)) {
+        return Err("unsupported active turn without a row".into());
+    }
+    if *provider == ProviderKind::Antigravity && !recorded_turn_open(channel, id, &nonce) {
+        return Err("active turn differs from delivery record".into());
+    }
     Ok(Some(CapturedTurn {
         key: TurnKey::new(channel, id, shared.restart.current_generation)
             .with_episode_nonce(Some(&nonce)),
         token,
         mailbox,
-        snapshot,
-        dispatch_id,
     }))
 }
-async fn read_end(target: HerdrTarget, record: HostedExecution) -> Result<(), TerminationResult> {
+const PROVIDER_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const PROVIDER_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+pub(super) async fn read_end(
+    target: HerdrTarget,
+    record: HostedExecution,
+) -> Result<&'static str, TerminationResult> {
+    read_end_within(target, record, std::time::Duration::ZERO).await
+}
+
+async fn read_end_after_close(
+    target: HerdrTarget,
+    record: HostedExecution,
+) -> Result<&'static str, TerminationResult> {
+    read_end_within(target, record, PROVIDER_EXIT_WAIT).await
+}
+
+async fn read_end_within(
+    target: HerdrTarget,
+    record: HostedExecution,
+    exit_wait: std::time::Duration,
+) -> Result<&'static str, TerminationResult> {
+    use crate::services::session_host::PaneReading;
     // The close may have been applied, so a lost endpoint leaves the outcome open.
     let view = herdr_endpoints().view(&record).ok_or_else(|| {
         TerminationResult::Indeterminate("no local endpoint after the close".into())
@@ -210,8 +295,28 @@ async fn read_end(target: HerdrTarget, record: HostedExecution) -> Result<(), Te
         if !target.ended_reading(&record, &pane) {
             return Err(TerminationResult::Indeterminate(format!("pane: {pane:?}")));
         }
-        match target.provider_absent() {
-            Ok(true) => Ok(()),
+        let waited = std::time::Instant::now();
+        let mut absent = target.provider_absent();
+        while matches!(absent, Ok(false)) && waited.elapsed() < exit_wait {
+            std::thread::sleep(PROVIDER_EXIT_POLL);
+            absent = target.provider_absent();
+        }
+        match absent {
+            Ok(true) => Ok(match &pane {
+                PaneReading::Missing => "pane_missing",
+                PaneReading::Present { root, .. }
+                    if record
+                        .expected
+                        .as_ref()
+                        .is_some_and(|expected| expected.root != *root) =>
+                {
+                    "root_replaced"
+                }
+                PaneReading::Present { .. } => "provider_exited",
+                PaneReading::Unreadable(_) => {
+                    return Err(TerminationResult::Indeterminate("unreadable pane".into()));
+                }
+            }),
             Ok(false) => Err(TerminationResult::ProviderSurvivedClose),
             Err(e) => Err(TerminationResult::Indeterminate(e)),
         }
@@ -233,17 +338,33 @@ pub enum ExecutionEnd {
 /// `read_end` for a caller that sent no close.
 pub async fn execution_end(target: HerdrTarget, record: HostedExecution) -> ExecutionEnd {
     match read_end(target, record).await {
-        Ok(()) => ExecutionEnd::Ended,
+        Ok(_) => ExecutionEnd::Ended,
         Err(TerminationResult::ProviderSurvivedClose) => ExecutionEnd::ProviderAlive,
         Err(_) => ExecutionEnd::Unconfirmed,
     }
 }
+
+const RETIRE_CAS_RETRIES: usize = 3;
+
 pub async fn retire_confirmed(
     pool: &PgPool,
     row: &HostedObservation,
     record: &HostedExecution,
 ) -> Result<(), TerminationResult> {
-    match hosted_execution::retire_pg(pool, row, &record.owner, &record.execution_nonce).await {
+    let (owner, nonce) = (&record.owner, &record.execution_nonce);
+    let mut seen = row.clone();
+    let mut retries = 0..RETIRE_CAS_RETRIES;
+    let outcome = loop {
+        let outcome = hosted_execution::retire_pg(pool, &seen, owner, nonce).await;
+        if outcome != Ok(HostedCasOutcome::Stale) || retries.next().is_none() {
+            break outcome;
+        }
+        let Some(fresh) = seen.reread_live_pg(pool, owner, nonce).await else {
+            break outcome;
+        };
+        seen = fresh;
+    };
+    match outcome {
         Ok(HostedCasOutcome::Written) => {
             // A retired execution stays listed but no longer admitted (Claude's move back to tmux
             // releases its listing); a newer listing is kept.
@@ -310,28 +431,29 @@ pub async fn settle_captured(
         key,
         token,
         mailbox,
-        snapshot,
-        ..
     }) = turn
     else {
         return TerminationResult::Retired;
     };
+    #[cfg(unix)]
+    if !matches!(shared.native_episode(key).await, Ok(None)) {
+        return TerminationResult::Indeterminate(
+            "retired native turn still owes owner settlement".into(),
+        );
+    }
     let outcome = shared
         .turn_finalizer
-        .submit_terminal_with_claim_snapshot(
+        .submit_host_terminated(
             key,
             provider.clone(),
-            TerminalEvent::HostTerminated,
-            FinalizeContext::host_terminated(),
-            Some(snapshot),
+            Arc::downgrade(&token),
             shared.clone(),
         )
         .await;
     let confirmed = match outcome {
-        FinalizeOutcome::Finalized {
-            removed_token: Some(removed),
-            ..
-        } if Arc::ptr_eq(&removed, &token) => Ok(()),
+        FinalizeOutcome::Finalized { removed_token } if Arc::ptr_eq(&removed_token, &token) => {
+            Ok(())
+        }
         FinalizeOutcome::AlreadyFinalized => {
             confirm_captured_released(shared, key.channel_id, &mailbox, &token).await
         }
@@ -375,7 +497,7 @@ pub async fn terminate_explicit_herdr(
         after,
         proof,
     } = request.into();
-    let resume_retired = after.is_some();
+    let resume_retired = after.is_some() && !matches!(&proof, ExplicitProof::Idle(_));
     match terminate_scoped(request, shared, pool, None, resume_retired, proof, None).await {
         Ok((exclusion, wake)) => {
             let result = match after {
@@ -414,7 +536,64 @@ async fn terminate_scoped(
     proof: ExplicitProof,
     never_started: Option<&NeverStartedTerminate>,
 ) -> Result<(RetiredExclusion, retired_wake::RetiredWake), TerminationResult> {
+    terminate_with_scope(
+        request,
+        shared,
+        pool,
+        TerminateScope {
+            expected,
+            resume_retired,
+            proof,
+            never_started,
+            transition: None,
+        },
+    )
+    .await
+}
+
+struct TerminateScope<'a> {
+    expected: Option<http_force::Expected>,
+    resume_retired: bool,
+    proof: ExplicitProof,
+    never_started: Option<&'a NeverStartedTerminate>,
+    transition: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+pub async fn require_resume_idle(
+    shared: &SharedData,
+    channel: ChannelId,
+    nonce: &str,
+) -> Result<(), TerminationResult> {
+    let refused = || TerminationResult::Refused("resume channel is busy or unverified".into());
+    if super::mailbox_probe::mailbox_has_active_turn_or_unreachable(shared, channel).await {
+        return Err(refused());
+    }
+    let nonce = nonce.to_owned();
+    match tokio::task::spawn_blocking(move || {
+        crate::services::claude::herdr_turn::not_held(&nonce).is_ok()
+    })
+    .await
+    {
+        Ok(true) => Ok(()),
+        _ => Err(refused()),
+    }
+}
+
+async fn terminate_with_scope(
+    request: OperatorTerminate,
+    shared: Arc<SharedData>,
+    pool: &PgPool,
+    scope: TerminateScope<'_>,
+) -> Result<(RetiredExclusion, retired_wake::RetiredWake), TerminationResult> {
     use TerminationResult::{Indeterminate, Refused};
+    let TerminateScope {
+        expected,
+        resume_retired,
+        proof,
+        never_started,
+        transition,
+    } = scope;
+    let idle_only = transition.is_some();
     if !terminate_enabled() {
         return Err(TerminationResult::Disabled);
     }
@@ -422,6 +601,9 @@ async fn terminate_scoped(
     let HostedRecord::Known(record) = &row.record else {
         return Err(Refused("unknown execution".into()));
     };
+    if record.external().is_some() {
+        return Err(Refused(EXTERNAL_OWNED.into()));
+    }
     if record.execution_nonce != request.execution_nonce
         || expected.as_ref().is_some_and(|e| e.owner != record.owner)
         || (record.state == HostedState::Retired && !resume_retired)
@@ -452,9 +634,13 @@ async fn terminate_scoped(
     let turn = capture_turn(&shared, &provider, channel)
         .await
         .map_err(Refused)?;
+    if matches!(&proof, ExplicitProof::Idle(_)) && record.state != HostedState::Bound {
+        return Err(Refused("idle cleanup requires a bound execution".into()));
+    }
     let placed_pending = record.state == HostedState::Pending
         && record.expected.is_none()
-        && provider == ProviderKind::Claude
+        && crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str())
+            .is_some()
         && (never_started.is_some() || proof == ExplicitProof::Clear);
     // A never-started proof is unavailable while any turn holds the channel.
     if (never_started.is_some() || placed_pending) && turn.is_some() {
@@ -462,142 +648,203 @@ async fn terminate_scoped(
     }
     #[cfg(any(test, feature = "test-support"))]
     run_probe(&AFTER_CAPTURE).await;
-    let Ok(transition) = shared.session_transition_locks.acquire(channel).await else {
-        return Err(Refused("transition busy".into()));
+    let transition = match transition {
+        Some(guard) => {
+            if turn.is_some() {
+                return Err(Refused("resume channel is busy or unverified".into()));
+            }
+            require_resume_idle(&shared, channel, &record.execution_nonce).await?;
+            guard
+        }
+        None => shared
+            .session_transition_locks
+            .acquire(channel)
+            .await
+            .map_err(|_| Refused("transition busy".into()))?,
     };
     // An unreadable or replaced actor is a changed turn, never an idle channel.
     let actor = shared.mailbox_peek(channel);
-    let same_turn = match (&turn, &actor) {
-        (None, None) => true,
-        (None, Some(now)) => matches!(now.cancel_token().await, Ok(None)),
-        (Some(turn), Some(now)) => {
-            now.same_actor(&turn.mailbox)
-                && matches!(now.cancel_token().await, Ok(Some(active)) if Arc::ptr_eq(&active, &turn.token))
-        }
-        (Some(_), None) => false,
-    };
-    if !same_turn {
+    if !same_turn(turn.as_ref(), actor.as_ref()).await {
         return Err(Refused("turn changed under transition".into()));
     }
-    let captured = turn.as_ref().and_then(|turn| turn.dispatch_id.as_ref());
+    let idle = match &proof {
+        ExplicitProof::Idle(guard) => Some((request.session_key.as_str(), guard)),
+        _ => None,
+    };
+    let idle_group = match (idle, &turn) {
+        (Some(_), Some(turn)) => idle_native_group(&shared, turn, record).await,
+        _ => None,
+    };
+    let expired = |authorized: bool| {
+        idle_channel_expired(
+            &shared,
+            actor.as_ref(),
+            channel,
+            turn.as_ref().zip(idle.map(|(_, guard)| guard.minutes())),
+            idle_group
+                .as_ref()
+                .filter(|_| authorized)
+                .map(|(_, group)| group),
+        )
+    };
+    if idle.is_some() && !expired(true).await {
+        return Err(Refused("idle channel is occupied or recent".into()));
+    }
     if expected
         .as_ref()
-        .is_some_and(|e| e.captured_dispatch && captured != e.dispatch.as_ref())
+        .is_some_and(|e| e.captured_dispatch && e.dispatch.is_some())
     {
         return Err(Refused("captured turn runs another dispatch".into()));
     }
-    let retired = record.state == HostedState::Retired;
-    enum CloseTarget {
-        Retired,
-        Recorded(HerdrTarget),
-        Placed(Box<PlacedPendingTarget>, std::time::SystemTime),
-    }
-    let (target, fence) = if placed_pending {
-        if let Some(asked) = never_started {
-            asked.qualify(&shared, channel, true).await?;
-        }
-        let target = herdr_endpoints()
-            .placed_pending_target(record)
-            .ok_or_else(|| Refused("missing placed Pending endpoint".into()))?;
-        let (fence, created) = never_started::placed_fence(channel, record, &target)?;
-        (
-            CloseTarget::Placed(Box::new(target), created),
-            Arc::new(fence),
+    let mut row = row;
+    let mut retry_clear = proof == ExplicitProof::Clear;
+    let (target, fence, unsent) = loop {
+        let fenced = CloseTarget::fenced(
+            pool,
+            &row,
+            (&shared, channel),
+            &proof,
+            never_started,
+            placed_pending,
         )
-    } else if retired {
-        let probe = herdr_endpoints()
-            .retired_probe(record)
-            .ok_or_else(|| Refused("missing retired endpoint".into()))?;
-        let (fence, proof) = tokio::task::spawn_blocking(move || probe.confirm())
-            .await
-            .map_err(|error| Indeterminate(error.to_string()))?
-            .map_err(|error| {
-                if error.retryable() {
-                    Indeterminate(format!("{error:?}"))
-                } else {
-                    Refused(format!("{error:?}"))
-                }
-            })?;
-        if !proof.matches(record) {
-            return Err(Refused("retired execution changed".into()));
+        .await?;
+        if proof != ExplicitProof::Clear {
+            break fenced;
         }
-        (CloseTarget::Retired, Arc::new(fence))
-    } else {
-        let target = herdr_endpoints()
-            .target(record)
-            .ok_or_else(|| Refused("missing launch evidence".into()))?;
-        let target = if proof == ExplicitProof::ByPane {
-            target.verified_by_pane()
-        } else {
-            target
-        };
-        let shut = match never_started {
-            Some(asked) => asked.fence(&shared, channel, record, &target).await,
-            None => target
-                .termination_fence()
-                .map_err(|error| Refused(format!("{error:?}"))),
-        };
-        (CloseTarget::Recorded(target), Arc::new(shut?))
+        let current = load(pool, &request.session_key).await?;
+        if current == row && current.session_key() == row.session_key() {
+            break fenced;
+        }
+        if !retry_clear || !same_clear_advance(&row, &current, resume_retired) {
+            return Err(Refused("row changed under fence".into()));
+        }
+        retry_clear = false;
+        row = current;
     };
-    let unsent = UnsentClose((!retired).then(|| fence.clone()));
-    #[cfg(any(test, feature = "test-support"))]
-    run_probe(&AFTER_FENCE).await;
-    if load(pool, &request.session_key).await.as_ref() != Ok(&row)
-        || !http_force::dispatch_holds(pool, &row, expected.as_ref()).await
-    {
-        if !retired {
-            fence.reopen();
-        }
-        return Err(Refused("row changed under fence".into()));
-    }
-    match target {
-        CloseTarget::Placed(target, created) => {
-            let current = async {
-                if load(pool, &request.session_key).await.as_ref() != Ok(&row) {
-                    return Err(Refused("placed Pending changed under fence".into()));
-                }
-                if let Some(asked) = never_started {
-                    asked.qualify(&shared, channel, true).await?;
-                }
-                Ok(())
-            };
-            never_started::end_placed(*target, created, &fence, unsent, current).await?;
-            retire_confirmed(pool, &row, record).await?;
-        }
-        CloseTarget::Retired => {}
-        CloseTarget::Recorded(target) => {
-            let read_target = target.clone();
-            match tokio::task::spawn_blocking(move || read_target.revalidate_termination_reads())
-                .await
+    let HostedRecord::Known(record) = &row.record else {
+        return Err(Refused("unknown execution".into()));
+    };
+    let retired = record.state == HostedState::Retired;
+    #[cfg(unix)]
+    let native_provider = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
+    #[cfg(unix)]
+    let clearing = native_provider
+        && pending_native_clear(&shared, channel, &row, record, turn.as_ref()).await?;
+    #[cfg(unix)]
+    let native_claim = if native_provider && proof != ExplicitProof::Clear && !clearing {
+        use super::native_owners::control::{self, Authority};
+        match turn.as_ref() {
+            Some(turn) => match control::begin_end(
+                shared.restart.native_channel_owners.get(),
+                channel.get(),
+                &turn.token,
+                || shared.mailbox_peek(channel),
+            )
+            .await
             {
-                Ok(Ok(_)) => {}
-                other => {
-                    return Err(Refused(format!("termination provenance: {other:?}")));
+                Ok(Authority::Claimed(claim)) => {
+                    if claim.fence().execution_nonce() != record.execution_nonce {
+                        claim
+                            .record_failed_end(false)
+                            .await
+                            .map_err(Indeterminate)?;
+                        return Err(Refused("native terminate authority differs".into()));
+                    }
+                    Some(claim)
                 }
-            }
-            let Some(view) = herdr_endpoints().view(record) else {
-                return Err(Refused("no local endpoint".into()));
-            };
-            let read = record.clone();
-            let ended =
-                tokio::task::spawn_blocking(move || view.ended(&read, &view.read_execution()))
-                    .await
-                    .map_err(|error| Indeterminate(error.to_string()))?;
-            unsent.disarm();
-            if !ended {
-                close_fenced(&target, &fence).await?;
-            }
-            #[cfg(any(test, feature = "test-support"))]
-            run_probe(&AFTER_CLOSE).await;
-            read_end(target, record.clone()).await?;
-            retire_confirmed(pool, &row, record).await?;
+                Ok(Authority::Ordinary) => None,
+                Ok(Authority::AlreadyRequested | Authority::Settled) => {
+                    return Err(Refused("native terminate already settled".into()));
+                }
+                Err(detail) => return Err(Refused(detail)),
+            },
+            None => None,
         }
+    } else {
+        None
+    };
+    let closed = async {
+        if (proof != ExplicitProof::Clear
+            && load(pool, &request.session_key).await.as_ref() != Ok(&row))
+            || !http_force::dispatch_holds(pool, &row, expected.as_ref()).await
+        {
+            if !retired {
+                fence.reopen();
+            }
+            return Err(Refused("row changed under fence".into()));
+        }
+        match target {
+            CloseTarget::Placed(target, created) => {
+                let current = async {
+                    if load(pool, &request.session_key).await.as_ref() != Ok(&row) {
+                        return Err(Refused("placed Pending changed under fence".into()));
+                    }
+                    if let Some(asked) = never_started {
+                        asked.qualify(&shared, channel, true).await?;
+                    }
+                    Ok(())
+                };
+                never_started::end_placed(*target, created, &fence, unsent, current).await?;
+                retire_confirmed(pool, &row, record).await?;
+            }
+            CloseTarget::Retired => {}
+            CloseTarget::Recorded(target) => {
+                end_recorded(
+                    target,
+                    (pool, &row, record),
+                    (&fence, unsent),
+                    idle,
+                    idle_only.then_some((shared.as_ref(), channel)),
+                    || {
+                        #[cfg(unix)]
+                        let authorized = idle_group.as_ref().is_some_and(|(id, _)| {
+                            native_claim
+                                .as_ref()
+                                .is_some_and(|claim| claim.attempt() == id)
+                        });
+                        #[cfg(not(unix))]
+                        let authorized = false;
+                        expired(authorized)
+                    },
+                )
+                .await?;
+            }
+        }
+        Ok::<(), TerminationResult>(())
     }
+    .await;
+    if let Err(error) = closed {
+        #[cfg(unix)]
+        if let Some(claim) = native_claim {
+            let alive = error == TerminationResult::ProviderSurvivedClose;
+            if let Err(detail) = claim.record_failed_end(alive).await {
+                tracing::warn!(channel_id = channel.get(), %detail, "native terminate result unconfirmed");
+            }
+        }
+        return Err(error);
+    }
+    #[cfg(unix)]
+    let native_result = if native_provider {
+        settle_owned_termination(&shared, channel, &row, record, turn.as_ref(), native_claim)
+            .await?
+    } else {
+        false
+    };
+    #[cfg(not(unix))]
+    let native_result = false;
     let token = turn.as_ref().map(|turn| turn.token.clone());
     let nonce = record.execution_nonce.clone();
     let exclusion = (transition, fence);
-    let (transition, fence) =
-        settle_and_release(&shared, &provider, &nonce, turn, exclusion).await?;
+    let (transition, fence) = if native_result {
+        if release_hold(&nonce) != HoldRelease::Released {
+            return Err(Indeterminate(
+                "retired but native hold release incomplete".into(),
+            ));
+        }
+        exclusion
+    } else {
+        settle_and_release(&shared, &provider, &nonce, turn, exclusion).await?
+    };
     let parts = (transition, fence, actor, token);
     let held = RetiredExclusion::new(
         parts,
@@ -609,20 +856,385 @@ async fn terminate_scoped(
         channel,
     );
     let wake = retired_wake::RetiredWake::clear_under(&shared, &held, !retired).await;
+    let wake = if native_result {
+        wake.without_wake()
+    } else {
+        wake
+    };
     Ok((held, wake))
 }
+#[cfg(unix)]
+enum CloseTarget {
+    Retired,
+    Recorded(HerdrTarget),
+    Placed(Box<PlacedPendingTarget>, std::time::SystemTime),
+}
+
+fn same_clear_advance(
+    before: &HostedObservation,
+    after: &HostedObservation,
+    resume_retired: bool,
+) -> bool {
+    let (HostedRecord::Known(previous), HostedRecord::Known(current)) =
+        (&before.record, &after.record)
+    else {
+        return false;
+    };
+    let allowed = match (previous.state, current.state) {
+        (HostedState::Pending, HostedState::Bound) => true,
+        (HostedState::Pending | HostedState::Bound, HostedState::Retired) => resume_retired,
+        _ => false,
+    };
+    let mut advanced = previous.clone();
+    advanced.state = current.state;
+    allowed
+        && before.session_id() == after.session_id()
+        && before.session_key() == after.session_key()
+        && advanced == *current
+}
+
+impl CloseTarget {
+    async fn fenced(
+        pool: &PgPool,
+        row: &HostedObservation,
+        (shared, channel): (&Arc<SharedData>, ChannelId),
+        proof: &ExplicitProof,
+        never_started: Option<&NeverStartedTerminate>,
+        placed_pending: bool,
+    ) -> Result<(Self, Arc<TerminationFence>, UnsentClose), TerminationResult> {
+        use TerminationResult::{Indeterminate, Refused};
+        guard_child_close(pool, row).await.map_err(Refused)?;
+        let HostedRecord::Known(record) = &row.record else {
+            return Err(Refused("unknown execution".into()));
+        };
+        let retired = record.state == HostedState::Retired;
+        let (target, fence) = if placed_pending && !retired {
+            if let Some(asked) = never_started {
+                asked.qualify(shared, channel, true).await?;
+            }
+            let target = herdr_endpoints()
+                .placed_pending_target(record)
+                .ok_or_else(|| Refused("missing placed Pending endpoint".into()))?;
+            let (fence, created) = never_started::placed_fence(channel, record, &target)?;
+            (
+                CloseTarget::Placed(Box::new(target), created),
+                Arc::new(fence),
+            )
+        } else if retired {
+            let probe = herdr_endpoints()
+                .retired_probe(record)
+                .ok_or_else(|| Refused("missing retired endpoint".into()))?;
+            let (fence, proof) = tokio::task::spawn_blocking(move || probe.confirm())
+                .await
+                .map_err(|error| Indeterminate(error.to_string()))?
+                .map_err(|error| {
+                    if error.retryable() {
+                        Indeterminate(format!("{error:?}"))
+                    } else {
+                        Refused(format!("{error:?}"))
+                    }
+                })?;
+            if !proof.matches(record) {
+                return Err(Refused("retired execution changed".into()));
+            }
+            (CloseTarget::Retired, Arc::new(fence))
+        } else {
+            let target = herdr_endpoints()
+                .target(record)
+                .ok_or_else(|| Refused("missing launch evidence".into()))?;
+            let target = if *proof == ExplicitProof::ByPane {
+                target.verified_by_pane()
+            } else {
+                target
+            };
+            let shut = match never_started {
+                Some(asked) => asked.fence(shared, channel, record, &target).await,
+                None => target
+                    .termination_fence()
+                    .map_err(|error| Refused(format!("{error:?}"))),
+            };
+            (CloseTarget::Recorded(target), Arc::new(shut?))
+        };
+        let unsent = UnsentClose((!retired).then(|| fence.clone()));
+        #[cfg(any(test, feature = "test-support"))]
+        run_probe(&AFTER_FENCE).await;
+        Ok((target, fence, unsent))
+    }
+}
+
+async fn pending_native_clear(
+    shared: &SharedData,
+    channel: ChannelId,
+    row: &HostedObservation,
+    execution: &HostedExecution,
+    turn: Option<&CapturedTurn>,
+) -> Result<bool, TerminationResult> {
+    use crate::services::turn_orchestrator::native_settlement::SelectorResult;
+    use TerminationResult::Refused;
+
+    let Some(owners) = shared.restart.native_channel_owners.get() else {
+        return Ok(false);
+    };
+    let Some(owner) = owners.existing(channel.get()).await.map_err(Refused)? else {
+        return Ok(false);
+    };
+    let state = owner.lock().await;
+    let Some(clear) = state.settlement().clear_fence().filter(|c| !c.confirmed()) else {
+        return Ok(false);
+    };
+    let fence = clear.fence();
+    if clear.selector_result() != Some(SelectorResult::Reset)
+        || clear.discarded().is_none()
+        || !fence.host.as_ref().is_some_and(|host| {
+            let mut expected = host.execution.clone();
+            expected.state = execution.state;
+            host.row == row.session_id()
+                && Some(host.locator.as_str()) == row.session_key()
+                && expected == *execution
+        })
+        || turn.is_some_and(|turn| {
+            !fence.episode.as_ref().is_some_and(|owner| {
+                owner.episode.user_message_id == turn.key.user_msg_id
+                    && Some(owner.episode.turn_nonce.as_str()) == turn.nonce()
+            })
+        })
+    {
+        return Err(Refused("native clear target changed or not ready".into()));
+    }
+    Ok(true)
+}
+
+async fn settle_owned_termination(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    persisted: &HostedObservation,
+    execution: &HostedExecution,
+    turn: Option<&CapturedTurn>,
+    claim: Option<Box<super::native_owners::control::Claim>>,
+) -> Result<bool, TerminationResult> {
+    let Some(owners) = shared.restart.native_channel_owners.get() else {
+        return Ok(false);
+    };
+    let failure = TerminationResult::Indeterminate;
+    let Some(owner) = owners.existing(channel.get()).await.map_err(failure)? else {
+        return Ok(false);
+    };
+    if let Err(error) = owners
+        .seal_execution(
+            channel.get(),
+            &execution.owner.logical_key,
+            &execution.execution_nonce,
+        )
+        .await
+    {
+        tracing::warn!(channel_id = channel.get(), %error, "native source closure remains unconfirmed");
+    }
+    let target = {
+        let state = owner.lock().await;
+        state
+            .settlement()
+            .clear_fence()
+            .filter(|clear| !clear.confirmed())
+            .and_then(|clear| {
+                let host = clear.fence().host.as_ref()?;
+                let mut expected = host.execution.clone();
+                expected.state = execution.state;
+                (host.row == persisted.session_id() && expected == *execution).then(|| {
+                    (
+                        clear.fence().request,
+                        host.clone(),
+                        clear
+                            .fence()
+                            .episode
+                            .as_ref()
+                            .map(|item| item.attempt.clone()),
+                    )
+                })
+            })
+    };
+    if let Some((request, host, id)) = target {
+        owners
+            .confirm_ended_host(shared, channel, &owner, request, host)
+            .await
+            .map_err(failure)?;
+        if let Some(id) = id {
+            (owners.effects().drive)(shared, &owner, &id)
+                .await
+                .map_err(failure)?;
+        }
+        return Ok(true);
+    }
+    if let Some(claim) = claim {
+        let id = claim.attempt().clone();
+        claim.record_ended().await.map_err(failure)?;
+        if turn.is_none() {
+            return Err(failure("native terminated turn is unconfirmed".into()));
+        }
+        (owners.effects().cancel)(&owner, &id)
+            .await
+            .map_err(failure)?;
+        (owners.effects().drive)(shared, &owner, &id)
+            .await
+            .map_err(failure)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+async fn end_recorded<C, F>(
+    target: HerdrTarget,
+    (pool, row, record): (&PgPool, &HostedObservation, &HostedExecution),
+    (fence, unsent): (&Arc<TerminationFence>, UnsentClose),
+    idle: Option<(&str, &HostedIdleGuard)>,
+    resume: Option<(&SharedData, ChannelId)>,
+    unoccupied: C,
+) -> Result<(), TerminationResult>
+where
+    C: Fn() -> F,
+    F: std::future::Future<Output = bool>,
+{
+    use TerminationResult::{Indeterminate, Refused};
+    let read_target = target.clone();
+    match tokio::task::spawn_blocking(move || read_target.revalidate_termination_reads()).await {
+        Ok(Ok(_)) => {}
+        other => return Err(Refused(format!("termination provenance: {other:?}"))),
+    }
+    let view = herdr_endpoints()
+        .view(record)
+        .ok_or_else(|| Refused("no local endpoint".into()))?;
+    let read = record.clone();
+    let ended = tokio::task::spawn_blocking(move || view.ended(&read, &view.read_execution()))
+        .await
+        .map_err(|error| Indeterminate(error.to_string()))?;
+    if let Some((shared, channel)) = resume {
+        require_resume_idle(shared, channel, &record.execution_nonce).await?;
+    }
+    if let Some(idle) = idle {
+        idle_cleanup::before_close(pool, record, idle, &target, ended, &unoccupied)
+            .await
+            .map_err(Refused)?;
+    }
+    let unsent = if !ended || idle.is_none() {
+        unsent.disarm();
+        None
+    } else {
+        Some(unsent)
+    };
+    if !ended {
+        close_fenced(&target, CloseAuthority::Operator, fence).await?;
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    run_probe(&AFTER_CLOSE).await;
+    if let Some(unsent) = unsent {
+        read_end(target, record.clone()).await?;
+        if let Some(idle) = idle {
+            idle_cleanup::current(pool, record, idle, "before_retirement", unoccupied)
+                .await
+                .map_err(Refused)?;
+        }
+        unsent.disarm();
+    } else {
+        read_end_after_close(target, record.clone()).await?;
+    }
+    retire_confirmed(pool, row, record).await
+}
+
+async fn idle_native_group(
+    shared: &SharedData,
+    turn: &CapturedTurn,
+    record: &HostedExecution,
+) -> Option<(AttemptId, OriginalGroup)> {
+    let owners = shared.restart.native_channel_owners.get()?;
+    let owner = owners.existing(turn.key.channel_id.get()).await.ok()??;
+    let state = owner.lock().await;
+    let settlement = state.settlement();
+    let mut matching = settlement.attempts().filter_map(|(id, attempt)| {
+        let fence = settlement.control_fence(id)?;
+        let episode = fence.episode();
+        if episode.user_message_id != turn.key.user_msg_id
+            || Some(episode.turn_nonce.as_str()) != turn.nonce()
+            || fence.execution_nonce() != record.execution_nonce
+        {
+            return None;
+        }
+        Some((id.clone(), attempt.attribution.as_ref()?.original_group()))
+    });
+    let group = matching.next()?;
+    matching.next().is_none().then_some(group)
+}
+
+async fn idle_channel_expired(
+    shared: &SharedData,
+    mailbox: Option<&ChannelMailboxHandle>,
+    channel: ChannelId,
+    expiring: Option<(&CapturedTurn, u64)>,
+    group: Option<&OriginalGroup>,
+) -> bool {
+    let current = shared.mailbox_peek(channel);
+    let same_actor = match (mailbox, &current) {
+        (Some(old), Some(current)) => old.same_actor(current),
+        (None, None) => expiring.is_none(),
+        _ => false,
+    };
+    if !same_actor {
+        return false;
+    }
+    if let Some(mailbox) = current {
+        let Ok(snapshot) = mailbox.try_snapshot().await else {
+            return false;
+        };
+        let expired = match expiring {
+            None => {
+                snapshot.cancel_token.is_none()
+                    && snapshot.active_turn_nonce.is_none()
+                    && snapshot.active_user_message_id.is_none()
+            }
+            Some((turn, minutes)) => {
+                turn.matches(&snapshot)
+                    && snapshot.turn_started_at.is_some_and(|start| {
+                        (chrono::Utc::now() - start).num_minutes()
+                            >= i64::try_from(minutes).unwrap_or(i64::MAX)
+                    })
+            }
+        };
+        if !expired
+            || snapshot.pending_user_dispatch.is_some()
+            || snapshot.v2_queue.is_some_and(|(depth, _)| depth != 0)
+            || !snapshot.intervention_queue.is_empty()
+            || snapshot.recovery_started_at.is_some()
+        {
+            return false;
+        }
+        if snapshot.v2_queue.is_some_and(|(_, held)| held) {
+            let Some(group) = group.cloned() else {
+                return false;
+            };
+            if !mailbox
+                .v2_request(move |slot| {
+                    Ok(slot
+                        .as_ref()
+                        .is_some_and(|owner| owner.holds_only_native_group(&group)))
+                })
+                .await
+                .unwrap_or(false)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// The service's one close. A close that cannot have reached Herdr reopens the fence; the socket
 /// work stays off the async executor.
 async fn close_fenced(
     target: &HerdrTarget,
+    authority: CloseAuthority,
     fence: &Arc<TerminationFence>,
 ) -> Result<(), TerminationResult> {
     let (close_target, close_fence) = (target.clone(), fence.clone());
     let result = tokio::task::spawn_blocking(move || {
-        terminate_herdr_once(OperatorTerminateWarrant::issue_fenced(
-            close_target,
-            &close_fence,
-        ))
+        terminate_fenced(close_target, &close_fence, authority)
     })
     .await
     .map_err(|e| TerminationResult::Indeterminate(e.to_string()))?;
@@ -643,19 +1255,32 @@ fn sent_close(
     Ok(())
 }
 
-/// Closes the pane of `orphan`, an execution no row records, if `holds` still reads true once its
-/// fence is shut; `Ok` only when its pane and provider are gone. Nothing is retired or settled.
-pub(crate) async fn close_unrecorded(
-    orphan: &HostedExecution,
+pub(crate) async fn close_execution(
+    record: &HostedExecution,
     holds: impl std::future::Future<Output = bool>,
-) -> Result<(), TerminationResult> {
+    authority: CloseAuthority,
+) -> Result<Arc<TerminationFence>, TerminationResult> {
     use TerminationResult::Refused;
-    if !terminate_enabled() {
+    if !authority.enabled() {
         return Err(TerminationResult::Disabled);
     }
-    let Some(target) = herdr_endpoints().target(orphan) else {
-        return Err(Refused("missing launch evidence".into()));
+    let target = match &authority {
+        CloseAuthority::Operator => herdr_endpoints()
+            .target(record)
+            .ok_or_else(|| Refused("missing launch evidence".into()))?,
+        CloseAuthority::Replacement(proof) => proof.target().clone(),
+        CloseAuthority::Expired(_) => return Err(Refused("missing expiry target".into())),
     };
+    close_target_execution(record, target, holds, authority).await
+}
+
+async fn close_target_execution(
+    record: &HostedExecution,
+    target: HerdrTarget,
+    holds: impl std::future::Future<Output = bool>,
+    authority: CloseAuthority,
+) -> Result<Arc<TerminationFence>, TerminationResult> {
+    use TerminationResult::Refused;
     let fence = match target.termination_fence() {
         Ok(fence) => Arc::new(fence),
         Err(e) => return Err(Refused(format!("{e:?}"))),
@@ -670,8 +1295,9 @@ pub(crate) async fn close_unrecorded(
         other => return Err(Refused(format!("termination provenance: {other:?}"))),
     }
     unsent.disarm();
-    close_fenced(&target, &fence).await?;
-    read_end(target, orphan.clone()).await
+    close_fenced(&target, authority, &fence).await?;
+    read_end_after_close(target, record.clone()).await?;
+    Ok(fence)
 }
 pub async fn load(pool: &PgPool, key: &str) -> Result<HostedObservation, TerminationResult> {
     match hosted_execution::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
@@ -698,6 +1324,7 @@ pub async fn terminate_registered_herdr(
         key: request.request.session_key.clone(),
         nonce: request.request.execution_nonce.clone(),
         reason,
+        idle: false,
         verify_by_pane: request.proof == ExplicitProof::ByPane,
         started: std::time::Instant::now(),
     };
@@ -708,18 +1335,163 @@ pub async fn terminate_registered_herdr(
             return result;
         }
     };
-    let run = tokio::spawn(async move {
-        let service = terminate_explicit_herdr(request, shared, &pool);
+    logged_run(logged, async move {
+        terminate_explicit_herdr(request, shared, &pool).await
+    })
+    .await
+}
+
+async fn logged_run(
+    logged: Logged,
+    service: impl std::future::Future<Output = TerminationResult> + Send + 'static,
+) -> TerminationResult {
+    tokio::spawn(async move {
         let result = std::panic::AssertUnwindSafe(service)
             .catch_unwind()
             .await
             .unwrap_or_else(|_| TerminationResult::Indeterminate("terminate task panicked".into()));
         logged.write(&result);
         result
-    });
-    // Only a shutting-down runtime cancels the task, which then leaves no result log.
-    run.await
-        .unwrap_or_else(|_| TerminationResult::Indeterminate("terminate task cancelled".into()))
+    })
+    .await
+    .unwrap_or_else(|_| TerminationResult::Indeterminate("terminate task cancelled".into()))
+}
+
+pub trait UnownedIdleRuntime: Send + Sync {
+    fn transitions(&self) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, &'static str>;
+    fn unoccupied(&self) -> impl std::future::Future<Output = bool> + Send;
+}
+
+pub enum IdleRuntime<U> {
+    Owned(Arc<SharedData>),
+    Unowned(U),
+}
+
+pub async fn terminate_idle_herdr<U, F>(
+    pool: PgPool,
+    key: String,
+    guard: HostedIdleGuard,
+    resolve: impl FnOnce(ProviderKind, ChannelId) -> F + Send,
+) -> TerminationResult
+where
+    U: UnownedIdleRuntime + 'static,
+    F: std::future::Future<Output = Result<IdleRuntime<U>, String>> + Send,
+{
+    if !terminate_enabled() {
+        return TerminationResult::Disabled;
+    }
+    let request = OperatorTerminate {
+        session_key: key,
+        execution_nonce: guard.execution_nonce().to_owned(),
+    };
+    let logged = Logged {
+        key: request.session_key.clone(),
+        nonce: request.execution_nonce.clone(),
+        reason: "idle session expiry".into(),
+        idle: true,
+        verify_by_pane: false,
+        started: std::time::Instant::now(),
+    };
+    let scope = async {
+        let row = load(&pool, &request.session_key).await?;
+        let (provider, channel) = row_runtime(&row)?;
+        let runtime = resolve(provider, channel)
+            .await
+            .map_err(TerminationResult::Refused)?;
+        Ok((row, runtime))
+    };
+    let (row, runtime) = match scope.await {
+        Ok(scoped) => scoped,
+        Err(result) => {
+            logged.write(&result);
+            return result;
+        }
+    };
+    logged_run(logged, async move {
+        match runtime {
+            IdleRuntime::Owned(shared) => {
+                let request = request.for_idle_cleanup(guard, pool.clone());
+                terminate_explicit_herdr(request, shared, &pool).await
+            }
+            IdleRuntime::Unowned(scope) => {
+                match terminate_unowned_idle(&pool, &request, row, &guard, &scope).await {
+                    Ok(()) => TerminationResult::Retired,
+                    Err(result) => result,
+                }
+            }
+        }
+    })
+    .await
+}
+
+async fn terminate_unowned_idle(
+    pool: &PgPool,
+    request: &OperatorTerminate,
+    row: HostedObservation,
+    guard: &HostedIdleGuard,
+    scope: &impl UnownedIdleRuntime,
+) -> Result<(), TerminationResult> {
+    use TerminationResult::{Indeterminate, Refused};
+    let HostedRecord::Known(record) = &row.record else {
+        return Err(Refused("unknown execution".into()));
+    };
+    if record.state != HostedState::Bound
+        || record.execution_nonce != request.execution_nonce
+        || local_node().as_deref() != Some(record.owner.owner_node.as_str())
+        || record
+            .location
+            .as_ref()
+            .is_none_or(|l| l.execution_node != record.owner.owner_node)
+    {
+        return Err(Refused("execution identity differs".into()));
+    }
+    let transitions = scope.transitions().map_err(|why| Refused(why.into()))?;
+    guard_child_close(pool, &row).await.map_err(Refused)?;
+    let target = herdr_endpoints()
+        .target(record)
+        .ok_or_else(|| Refused("missing launch evidence".into()))?;
+    let fence = Arc::new(
+        target
+            .termination_fence()
+            .map_err(|error| Refused(format!("{error:?}")))?,
+    );
+    let unsent = UnsentClose(Some(fence.clone()));
+    #[cfg(any(test, feature = "test-support"))]
+    run_probe(&AFTER_FENCE).await;
+    if load(pool, &request.session_key).await.as_ref() != Ok(&row) {
+        return Err(Refused("row changed under fence".into()));
+    }
+    end_recorded(
+        target,
+        (pool, &row, record),
+        (&fence, unsent),
+        Some((&request.session_key, guard)),
+        None,
+        || scope.unoccupied(),
+    )
+    .await?;
+    if release_hold(&record.execution_nonce) != HoldRelease::Released {
+        return Err(Indeterminate("retired but hold release incomplete".into()));
+    }
+    let marked = hosted_execution::http_force::disconnect_retired_pg(
+        pool,
+        row.session_id(),
+        record,
+        None,
+        true,
+    )
+    .await
+    .map_err(Indeterminate)?;
+    if !marked {
+        return Err(Indeterminate("retired idle session changed".into()));
+    }
+    let mut retired = record.clone();
+    retired.state = HostedState::Retired;
+    if let Err(why) = crate::services::herdr_launch::runtime_marker::clear_retired(&retired).await {
+        tracing::warn!(nonce = %retired.execution_nonce, %why, "herdr terminate: retired runtime hint kept");
+    }
+    drop(transitions);
+    Ok(())
 }
 
 /// The runtime owning the row's channel; a refusal here took and wrote nothing.
@@ -729,6 +1501,14 @@ async fn runtime_of(
     session_key: &str,
 ) -> Result<Arc<SharedData>, TerminationResult> {
     let row = load(pool, session_key).await?;
+    let (provider, channel) = row_runtime(&row)?;
+    registry
+        .shared_for_provider_on_channel(&provider, channel)
+        .await
+        .ok_or_else(|| TerminationResult::Refused("no runtime owns the channel".into()))
+}
+
+fn row_runtime(row: &HostedObservation) -> Result<(ProviderKind, ChannelId), TerminationResult> {
     let HostedRecord::Known(record) = &row.record else {
         return Err(TerminationResult::Refused("unknown execution".into()));
     };
@@ -739,12 +1519,10 @@ async fn runtime_of(
         .channel_id
         .parse::<u64>()
         .ok()
-        .filter(|c| *c != 0);
-    let channel = channel.ok_or_else(|| TerminationResult::Refused("unknown channel".into()))?;
-    registry
-        .shared_for_provider_on_channel(&provider, ChannelId::new(channel))
-        .await
-        .ok_or_else(|| TerminationResult::Refused("no runtime owns the channel".into()))
+        .filter(|c| *c != 0)
+        .map(ChannelId::new)
+        .ok_or_else(|| TerminationResult::Refused("unknown channel".into()))?;
+    Ok((provider, channel))
 }
 
 /// One result record per run, written where the run ends so a dropped request still leaves it.
@@ -752,6 +1530,7 @@ struct Logged {
     key: String,
     nonce: String,
     reason: String,
+    idle: bool,
     /// The operator asked for the pane proof to stand in for an absent marker.
     verify_by_pane: bool,
     started: std::time::Instant,
@@ -765,7 +1544,11 @@ impl Logged {
         let elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let (session_key, execution_nonce, reason) = (&self.key, &self.nonce, &self.reason);
         let verify_by_pane = self.verify_by_pane;
-        if *result == TerminationResult::Retired {
+        if self.idle && *result == TerminationResult::Retired {
+            tracing::info!(target: "agentdesk::herdr_terminate", %session_key, %execution_nonce,
+                %reason, verify_by_pane, result = %"terminated", %detail, elapsed_ms,
+                "herdr terminate finished");
+        } else if *result == TerminationResult::Retired {
             tracing::info!(target: "agentdesk::herdr_terminate", %session_key, %execution_nonce,
                 %reason, verify_by_pane, result = name, %detail, elapsed_ms,
                 "herdr terminate finished");
@@ -833,17 +1616,10 @@ pub mod test_queue {
 /// An active turn for settlement tests that live outside the discord module.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_turn {
-    use super::super::inflight::{InflightTurnState, RelayOwnerKind, save_inflight_state};
-    use super::super::turn_finalizer::CompletionAdmissionPlan;
-    use super::{
-        Arc, CancelToken, ChannelId, FinalizeContext, FinalizeOutcome, ProviderKind, SharedData,
-        TerminalEvent, TurnKey,
-    };
+    use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData};
     use serenity::model::id::{MessageId, UserId};
     use std::sync::atomic::Ordering;
 
-    /// Turn `nonce` holds `channel` on message `id`, with matching inflight evidence and a live
-    /// finalizer entry, as a running watcher-owned turn leaves them.
     pub async fn start(
         shared: &Arc<SharedData>,
         channel: ChannelId,
@@ -856,36 +1632,7 @@ pub mod test_turn {
             .restore_active_turn(token.clone(), UserId::new(7), MessageId::new(id))
             .await;
         shared.restart.global_active.fetch_add(1, Ordering::Relaxed);
-        shared
-            .turn_finalizer
-            .register_start_with_completion_admission(
-                key(shared, channel, id, nonce),
-                ProviderKind::Claude,
-                RelayOwnerKind::Watcher,
-                CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
-                shared,
-            );
-        let mut row = InflightTurnState::new(
-            ProviderKind::Claude,
-            channel.get(),
-            None,
-            7,
-            id,
-            id + 1,
-            "original prompt".into(),
-            None,
-            None,
-            None,
-            None,
-            0,
-        );
-        row.turn_nonce = Some(nonce.into());
-        save_inflight_state(&row).unwrap();
         token
-    }
-
-    fn key(shared: &SharedData, channel: ChannelId, id: u64, nonce: &str) -> TurnKey {
-        TurnKey::new(channel, id, shared.restart.current_generation).with_episode_nonce(Some(nonce))
     }
 
     /// A natural terminal settles turn `nonce`, releasing exactly `token`.
@@ -896,20 +1643,23 @@ pub mod test_turn {
         nonce: &str,
         token: &Arc<CancelToken>,
     ) {
-        let outcome = shared
-            .turn_finalizer
-            .submit_terminal(
-                key(shared, channel, id, nonce),
-                ProviderKind::Claude,
-                TerminalEvent::Complete,
-                FinalizeContext::watcher(),
-                shared.clone(),
-            )
-            .await;
+        let finish = super::super::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
+            shared,
+            &ProviderKind::Claude,
+            channel,
+            MessageId::new(id),
+            Some(nonce.into()),
+            std::time::Instant::now(),
+            Some(token.clone()),
+        )
+        .await;
         assert!(
-            matches!(&outcome, FinalizeOutcome::Finalized { removed_token: Some(t), .. } if Arc::ptr_eq(t, token)),
+            finish
+                .removed_token
+                .is_some_and(|removed| Arc::ptr_eq(&removed, token)),
             "the natural terminal releases exactly this turn"
         );
+        super::super::saturating_decrement_global_active(shared);
     }
 
     /// The channel's active token; a mailbox that does not answer fails the test.
@@ -924,12 +1674,6 @@ pub mod test_turn {
             return false;
         };
         mailbox.try_snapshot().await.is_ok()
-    }
-
-    /// The persisted inflight turn's message id and nonce.
-    pub fn inflight(channel: ChannelId) -> Option<(u64, Option<String>)> {
-        super::super::inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get())
-            .map(|row| (row.effective_finalizer_turn_id(), row.turn_nonce))
     }
 
     /// The next finalize on this thread fails before releasing its token.

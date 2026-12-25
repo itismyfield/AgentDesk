@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import time
 import uuid
 
-from . import identity
+from . import identity, keeper
 from .files import InstanceError, instance_root
 from .manifest import read_json, validate
 from .profile import profile_spec, snowflake
@@ -26,20 +26,32 @@ class Admission:
 
 def admit(base, instance_id, deadline, request=None):
     request = request or identity.request_json
+    stage = "runtime receipt"
     try:
         root = instance_root(base, instance_id)
-        owner = read_json(root / 'runtime/resources-owner.json')
+        run = read_json(root / 'runtime/instance-run.json')
+        nonce = run['nonce']
+        if str(uuid.UUID(nonce)) != nonce:
+            raise IdentityRefused('instance runtime receipt mismatch')
+        stage = "resource owner"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise IdentityRefused('resource witness deadline expired')
+        owner = keeper.request(root, nonce, 'witness', timeout=min(30, remaining))
+        if (owner.get('root') != str(root) or owner.get('nonce') != nonce
+                or owner.get('state') != 'RUNNING' or owner.get('purpose') != 'gateway'):
+            raise IdentityRefused('resource witness mismatch')
         sockets = {path: tuple(value) for path, value in owner['sockets'].items()}
+        stage = "manifest and author IDs"
         manifest = validate(base, instance_id, {}, check_ports=False, live_sockets=sockets)
         bots = manifest['profile']['bots']
         authors = [snowflake(bots[role]) for role in (*profile_spec(manifest['profile'])['providers'], 'driver')]
         if len(set(authors)) != len(authors) or OPERATING_BOT_IDS.intersection(authors):
             raise IdentityRefused('instance author IDs are invalid')
-        run = read_json(root / 'runtime/instance-run.json')
+        stage = "runtime receipt"
         if (run['instance_id'] != instance_id or run['head'] != manifest['head']
                 or run['port'] != manifest['api']['port'] or run['live_ready'] is not True
-                or run['verified'] is not True or type(run['pid']) is not int or run['pid'] <= 1
-                or str(uuid.UUID(run['nonce'])) != run['nonce']):
+                or run['verified'] is not True or type(run['pid']) is not int or run['pid'] <= 1):
             raise IdentityRefused('instance runtime receipt mismatch')
         expected = {item['name']: snowflake(item['application_id']) for item in run['identities']}
         frame = {'kind':'admission','schema':1,'identities':expected}
@@ -47,16 +59,20 @@ def admit(base, instance_id, deadline, request=None):
         if (OPERATING_BOT_IDS.intersection(expected.values())
                 or expected['notify_bot_token'] != bots['driver']):
             raise IdentityRefused('instance Driver role mismatch')
+        stage = "identity probe"
         observed = identity.probe(root, frame, deadline,
             request=lambda token,end: request('https://discord.com/api/v10/users/@me',end,token).get('id'),
             declared_roles=bots)
         if observed != run['identities']:
-            raise IdentityRefused('credential identity receipt mismatch')
+            raise IdentityRefused('identity probe receipt mismatch')
+        stage = "health"
         current = request(manifest['api']['self_url']+'/api/health', deadline)['test_instance']
         if (current.get('instance_id') != instance_id or current.get('nonce') != run['nonce']
                 or type(current.get('pid')) is not int or current['pid'] != run['pid']
                 or time.monotonic() >= deadline):
             raise IdentityRefused('current instance health mismatch')
         return Admission(manifest, run, observed)
-    except (InstanceError, OSError, ValueError, TypeError, KeyError, AttributeError, StopIteration):
-        raise IdentityRefused('instance identity admission refused') from None
+    except IdentityRefused:
+        raise
+    except (EOFError, OSError, ValueError, TypeError, KeyError, AttributeError, StopIteration) as error:
+        raise IdentityRefused(f'{stage}: {type(error).__name__}') from None

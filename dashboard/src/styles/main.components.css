@@ -51,6 +51,14 @@
   padding-left: 1.2rem;
 }
 
+.pcd-markdown ul {
+  list-style: disc;
+}
+
+.pcd-markdown ol {
+  list-style: decimal;
+}
+
 .pcd-markdown li + li {
   margin-top: 0.35rem;
 }
@@ -146,22 +154,4 @@
 .pcd-markdown th {
   background: var(--th-overlay-medium);
   color: var(--th-text-heading);
-}
-
-@media (max-width: 899px) {
-  /* FSM editor PC/mobile split — JS controls which surface renders, but the
-     spec class names provide a CSS-driven fallback for grid sizing. */
-  .fsm-actions {
-    display: grid !important;
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-    gap: 0.4rem !important;
-    width: 100% !important;
-  }
-  .fsm-actions > button,
-  .fsm-actions > .btn {
-    font-size: 11px !important;
-    padding: 7px 8px !important;
-    justify-content: center !important;
-    white-space: nowrap !important;
-  }
 }

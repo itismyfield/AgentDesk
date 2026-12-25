@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed phase_gates.rs src/db/auto_queue/phase_gates.rs src/dispatch/dispatch_context.rs -->
 # #8277 대형 파일 분할 계획
 
 <!-- doc-path-refs: removed scripts/audit_maintainability_giant_baseline.toml -->

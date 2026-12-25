@@ -1,18 +1,15 @@
 use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, HookSessionActorPin, SessionIdentityConflictKind,
-    SessionIdentityKind, capture_hook_session_actor_pin_pg, upsert_hook_session_with_actor_pin_pg,
+    CanonicalSessionIdentity, SessionIdentityConflictKind, SessionIdentityKind,
     upsert_hook_session_with_identity_pg,
 };
 use crate::db::dispatched_sessions::hosted_execution::test_support::{
     TOKEN, expected, future_schema, location, owner, pending, record, wire,
 };
 use crate::db::dispatched_sessions::hosted_execution::*;
-use crate::db::dispatched_sessions::{HookSessionUpsert, clear_session_id_by_key_pg};
+use crate::db::dispatched_sessions::{HookSessionUpsert, reset_provider_session_pg};
+use crate::services::dispatched_sessions::hosted_cleanup::delete_session_by_key_pg;
 use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_with_probe_pg;
-use crate::services::dispatched_sessions::hosted_cleanup::{
-    cleanup_disconnected_sessions_pg, delete_session_by_key_pg,
-};
-use crate::services::platform::tmux::SessionPresence;
+use crate::services::session_host::{self, SessionPresence};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
 
@@ -84,7 +81,6 @@ pub(crate) fn params<'a>(key: &'a str, channel_id: &'a str) -> HookSessionUpsert
         model: None,
         tokens: None,
         cwd: None,
-        active_dispatch_id: None,
         thread_channel_id: None,
         channel_id: Some(channel_id),
         claude_session_id: None,
@@ -108,222 +104,6 @@ async fn actor_pin_session_snapshot(pool: &sqlx::PgPool, key: &str) -> serde_jso
         .fetch_one(pool)
         .await
         .expect("snapshot every session column")
-}
-
-#[tokio::test]
-async fn canonical_identity_actor_pin_missing_insert_and_retry_pg() {
-    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
-        return;
-    };
-    let pool = test_db.migrate().await;
-    let key = "claude/actor-pin-missing";
-    let pin = capture_hook_session_actor_pin_pg(&pool, key).await.unwrap();
-    assert_eq!(pin, HookSessionActorPin::Missing);
-    assert!(!pin.active_for_other_actor(Some("actor-a")));
-    for nonce in [None, Some(" \t")] {
-        let mut invalid = params(key, "101");
-        invalid.turn_start_nonce = nonce;
-        assert_eq!(
-            upsert_hook_session_with_actor_pin_pg(&pool, invalid, &pin)
-                .await
-                .unwrap_err()
-                .conflict_kind(),
-            Some(SessionIdentityConflictKind::OwnershipMismatch),
-        );
-        assert_eq!(
-            capture_hook_session_actor_pin_pg(&pool, key).await.unwrap(),
-            pin
-        );
-    }
-    let mut actor = params(key, "101");
-    actor.status = "turn_active";
-    actor.turn_start_nonce = Some("actor-a");
-    let committed = upsert_hook_session_with_actor_pin_pg(&pool, actor, &pin)
-        .await
-        .unwrap();
-    assert!(!committed.active_for_other_actor(Some("actor-a")));
-    assert!(committed.active_for_other_actor(Some("actor-b")));
-    assert!(committed.active_for_other_actor(None));
-    assert_eq!(
-        committed,
-        capture_hook_session_actor_pin_pg(&pool, key).await.unwrap()
-    );
-    let row = actor_pin_session_snapshot(&pool, key).await;
-    assert_eq!(row["status"], "turn_active");
-    assert_eq!(row["active_turn_nonce"], "actor-a");
-    assert!(row["dispatched_origin_turn_nonce"].is_null());
-    let mut retry = params(key, "101");
-    retry.status = "turn_active";
-    retry.turn_start_nonce = Some("actor-a");
-    assert_eq!(
-        upsert_hook_session_with_actor_pin_pg(&pool, retry, &committed)
-            .await
-            .unwrap(),
-        committed,
-    );
-    test_db.drop().await;
-}
-
-#[tokio::test]
-async fn canonical_identity_actor_pin_nullable_and_prior_nonce_alias_update_pg() {
-    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
-        return;
-    };
-    let pool = test_db.migrate().await;
-    let key = "claude/actor-pin-primary";
-    let alias = "claude/actor-pin-alias";
-    for previous in [None, Some("finished-actor")] {
-        let mut seed = params(key, "102");
-        seed.turn_start_nonce = previous;
-        upsert_hook_session_with_identity_pg(&pool, seed, Some(identity("102")))
-            .await
-            .unwrap();
-        let mut alias_seed = params(alias, "102");
-        alias_seed.turn_start_nonce = previous;
-        upsert_hook_session_with_identity_pg(&pool, alias_seed, Some(identity("102")))
-            .await
-            .unwrap();
-        if previous.is_none() {
-            sqlx::query("UPDATE sessions SET status = NULL WHERE session_key = $1")
-                .bind(key)
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-        let before = actor_pin_session_snapshot(&pool, key).await;
-        let pin = capture_hook_session_actor_pin_pg(&pool, alias)
-            .await
-            .unwrap();
-        assert_eq!(
-            pin,
-            capture_hook_session_actor_pin_pg(&pool, key).await.unwrap()
-        );
-        assert!(
-            matches!(&pin, HookSessionActorPin::Existing { active_turn_nonce, .. }
-            if active_turn_nonce.as_deref() == previous)
-        );
-        assert_eq!(
-            actor_pin_session_snapshot(&pool, key).await,
-            before,
-            "capture is read-only"
-        );
-        let mut actor = params(alias, "102");
-        actor.status = "turn_active";
-        actor.turn_start_nonce = Some("actor-a");
-        let committed = upsert_hook_session_with_actor_pin_pg(&pool, actor, &pin)
-            .await
-            .unwrap();
-        assert_eq!(
-            committed,
-            capture_hook_session_actor_pin_pg(&pool, key).await.unwrap()
-        );
-        let after = actor_pin_session_snapshot(&pool, key).await;
-        assert_eq!(after["id"], before["id"]);
-        assert_eq!(after["session_key"], key);
-        assert_eq!(after["active_turn_nonce"], "actor-a");
-        assert_eq!(after["status"], "turn_active");
-    }
-    test_db.drop().await;
-}
-
-#[tokio::test]
-async fn canonical_identity_actor_pin_rejects_successor_nonce_and_row_pg() {
-    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
-        return;
-    };
-    let pool = test_db.migrate().await;
-    let key = "claude/actor-pin-successor";
-    let mut predecessor = params(key, "103");
-    predecessor.turn_start_nonce = Some("observed-actor");
-    upsert_hook_session_with_identity_pg(&pool, predecessor, None)
-        .await
-        .unwrap();
-    let pin = capture_hook_session_actor_pin_pg(&pool, key).await.unwrap();
-    // A status-only race also rejects; a successor's later idle state is no bypass.
-    for (status, nonce) in [
-        ("turn_active", "observed-actor"),
-        ("turn_active", "actor-b"),
-        ("idle", "actor-b"),
-    ] {
-        let mut successor = params(key, "103");
-        successor.status = status;
-        successor.turn_start_nonce = Some(nonce);
-        successor.dispatched_origin = true;
-        successor.model = Some("successor-model");
-        upsert_hook_session_with_identity_pg(&pool, successor, None)
-            .await
-            .unwrap();
-        let before = actor_pin_session_snapshot(&pool, key).await;
-        assert_eq!(before["active_turn_nonce"], nonce);
-        assert_eq!(before["dispatched_origin_turn_nonce"], nonce);
-        let mut stale_actor = params(key, "103");
-        stale_actor.status = "turn_active";
-        stale_actor.turn_start_nonce = Some("actor-a");
-        assert_eq!(
-            upsert_hook_session_with_actor_pin_pg(&pool, stale_actor, &pin)
-                .await
-                .unwrap_err()
-                .conflict_kind(),
-            Some(SessionIdentityConflictKind::OwnershipMismatch)
-        );
-        assert_eq!(actor_pin_session_snapshot(&pool, key).await, before);
-    }
-    sqlx::query("DELETE FROM sessions WHERE session_key = $1")
-        .bind(key)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let mut replacement = params(key, "103");
-    replacement.turn_start_nonce = Some("observed-actor");
-    upsert_hook_session_with_identity_pg(&pool, replacement, None)
-        .await
-        .unwrap();
-    let before = actor_pin_session_snapshot(&pool, key).await;
-    let mut stale_actor = params(key, "103");
-    stale_actor.turn_start_nonce = Some("actor-a");
-    assert_eq!(
-        upsert_hook_session_with_actor_pin_pg(&pool, stale_actor, &pin)
-            .await
-            .unwrap_err()
-            .conflict_kind(),
-        Some(SessionIdentityConflictKind::OwnershipMismatch)
-    );
-    assert_eq!(
-        actor_pin_session_snapshot(&pool, key).await,
-        before,
-        "same nonce on a replacement row is foreign"
-    );
-    test_db.drop().await;
-}
-
-#[tokio::test]
-async fn canonical_identity_actor_pin_missing_rejects_intervening_insert_pg() {
-    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
-        return;
-    };
-    let pool = test_db.migrate().await;
-    let key = "claude/actor-pin-insert-race";
-    let pin = capture_hook_session_actor_pin_pg(&pool, key).await.unwrap();
-    assert_eq!(pin, HookSessionActorPin::Missing);
-    let mut successor = params(key, "104");
-    successor.status = "turn_active";
-    successor.turn_start_nonce = Some("actor-b");
-    successor.dispatched_origin = true;
-    upsert_hook_session_with_identity_pg(&pool, successor, None)
-        .await
-        .unwrap();
-    let before = actor_pin_session_snapshot(&pool, key).await;
-    let mut stale_actor = params(key, "104");
-    stale_actor.turn_start_nonce = Some("actor-a");
-    assert_eq!(
-        upsert_hook_session_with_actor_pin_pg(&pool, stale_actor, &pin)
-            .await
-            .unwrap_err()
-            .conflict_kind(),
-        Some(SessionIdentityConflictKind::OwnershipMismatch)
-    );
-    assert_eq!(actor_pin_session_snapshot(&pool, key).await, before);
-    test_db.drop().await;
 }
 
 #[tokio::test]
@@ -397,7 +177,7 @@ async fn canonical_identity_promotes_unique_operational_legacy_row_among_stale_s
         return;
     };
     let pool = test_db.migrate().await;
-    let channel_id = "1480015244062490888";
+    let channel_id = "1480595161500000004";
     let live_key = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-live-survivor";
     let stale_key = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-live-survivor";
     sqlx::query(
@@ -454,8 +234,8 @@ async fn canonical_identity_locator_collision_never_reassigns_channel_pg() {
     let pool = test_db.migrate().await;
     let colliding_key =
         "claude/discord_0123456789abcdef/same-host:AgentDesk-claude-sanitized-or-truncated";
-    let first_channel_id = "1479671301387059210";
-    let second_channel_id = "1479671301387059211";
+    let first_channel_id = "1479671299100000009";
+    let second_channel_id = "1479671299100000010";
 
     upsert_hook_session_with_identity_pg(
         &pool,
@@ -499,7 +279,7 @@ async fn canonical_identity_resolver_requires_convergent_exact_alias_and_canonic
     let canonical_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-canonical-owner";
     let conflicting_key =
         "claude/discord_fedcba9876543210/host-b:AgentDesk-claude-conflicting-owner";
-    let channel_id = "1479671301387059201";
+    let channel_id = "1479671299100000000";
 
     upsert_hook_session_with_identity_pg(
         &pool,
@@ -554,7 +334,7 @@ async fn canonical_identity_alias_delete_targets_primary_pg() {
     let pool = test_db.migrate().await;
     let primary_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-delete-primary";
     let alias_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-delete-primary";
-    let channel_id = "1479671301387059216";
+    let channel_id = "1479671299100000015";
 
     upsert_hook_session_with_identity_pg(
         &pool,
@@ -570,6 +350,8 @@ async fn canonical_identity_alias_delete_targets_primary_pg() {
     )
     .await
     .expect("preserve delete alias");
+    let retired = wire(&record(&owner(channel_id), "n1", HostedState::Retired));
+    set_raw(&pool, primary_key, Some(retired)).await;
     let owner_id: i64 = sqlx::query_scalar("SELECT id FROM sessions WHERE session_key = $1")
         .bind(primary_key)
         .fetch_one(&pool)
@@ -607,7 +389,7 @@ async fn canonical_identity_ambiguous_mutations_fail_closed_without_row_change_p
     let pool = test_db.migrate().await;
     let locator = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-ambiguous-write";
     let alias_owner_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-ambiguous-owner";
-    let channel_id = "1479671301387059217";
+    let channel_id = "1479671299100000016";
 
     upsert_hook_session_with_identity_pg(
         &pool,
@@ -646,13 +428,12 @@ async fn canonical_identity_ambiguous_mutations_fail_closed_without_row_change_p
         .await
         .expect("seed conflicting alias evidence");
 
-    assert!(clear_session_id_by_key_pg(&pool, locator).await.is_err());
-    assert!(delete_session_by_key_pg(&pool, locator).await.is_err());
     assert!(
-        crate::db::kanban_cards::clear_session_for_turn_target_pg(&pool, locator)
+        reset_provider_session_pg(&pool, locator, false)
             .await
             .is_err()
     );
+    assert!(delete_session_by_key_pg(&pool, locator).await.is_err());
     let unchanged: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT session_key, claude_session_id, raw_provider_session_id
          FROM sessions
@@ -678,136 +459,6 @@ async fn canonical_identity_ambiguous_mutations_fail_closed_without_row_change_p
 }
 
 #[tokio::test]
-async fn canonical_identity_backlog_transition_rolls_back_on_session_clear_db_failure_pg() {
-    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
-        eprintln!("skipping canonical identity pg test: postgres unavailable");
-        return;
-    };
-    let pool = test_db.migrate().await;
-    let card_id = "card-canonical-clear-failure-backlog";
-    let dispatch_id = "dispatch-canonical-clear-failure-backlog";
-    let locator = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-clear-failure";
-    let channel_id = "1479671301387059219";
-
-    sqlx::query(
-        "INSERT INTO kanban_cards (id, title, status, latest_dispatch_id)
-         VALUES ($1, 'Clear failure backlog cleanup', 'in_progress', $2)",
-    )
-    .bind(card_id)
-    .bind(dispatch_id)
-    .execute(&pool)
-    .await
-    .expect("seed clear-failure backlog card");
-    sqlx::query(
-        "INSERT INTO task_dispatches (
-             id, kanban_card_id, dispatch_type, status, title, context
-         ) VALUES ($1, $2, 'implementation', 'dispatched', 'Clear failure backlog cleanup', '{}')",
-    )
-    .bind(dispatch_id)
-    .bind(card_id)
-    .execute(&pool)
-    .await
-    .expect("seed clear-failure backlog dispatch");
-    upsert_hook_session_with_identity_pg(
-        &pool,
-        HookSessionUpsert {
-            status: "turn_active",
-            active_dispatch_id: Some(dispatch_id),
-            claude_session_id: Some("clear-failure-selector"),
-            ..params(locator, channel_id)
-        },
-        Some(identity(channel_id)),
-    )
-    .await
-    .expect("seed clear-failure backlog session");
-    sqlx::query(
-        "CREATE OR REPLACE FUNCTION reject_backlog_session_clear()
-         RETURNS trigger
-         LANGUAGE plpgsql
-         AS $$
-         BEGIN
-             RAISE EXCEPTION 'injected session clear failure';
-         END;
-         $$;",
-    )
-    .execute(&pool)
-    .await
-    .expect("install deterministic session-clear failure function");
-    sqlx::query(
-        "CREATE TRIGGER trg_reject_backlog_session_clear
-         BEFORE UPDATE ON sessions
-         FOR EACH ROW
-         WHEN (NEW.status = 'disconnected')
-         EXECUTE FUNCTION reject_backlog_session_clear();",
-    )
-    .execute(&pool)
-    .await
-    .expect("install deterministic session-clear failure trigger");
-
-    let mut config = crate::config::Config::default();
-    config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
-    config.policies.hot_reload = false;
-    let engine = crate::engine::PolicyEngine::new_with_pg(
-        &config,
-        Some(pool.clone()),
-        crate::services::discord::health::slot_row_host_refusal,
-    )
-    .expect("create clear-failure transition policy engine");
-    let broadcast_tx = crate::eventbus::new_broadcast();
-    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-    let state = crate::app_state::AppState {
-        pg_pool: Some(pool.clone()),
-        engine,
-        config: std::sync::Arc::new(config),
-        broadcast_tx,
-        batch_buffer,
-        health_registry: None,
-        cluster_instance_id: None,
-    };
-    let error = crate::server::routes::kanban::transition_card_to_backlog_with_cleanup(
-        &state,
-        card_id,
-        "test:clear-failure-backlog",
-    )
-    .await
-    .expect_err("session-clear database failure must fail the backlog transition");
-    assert!(
-        format!("{error:#}").contains("injected session clear failure"),
-        "error must propagate the session-clear database failure: {error:#}"
-    );
-
-    let card_state: (String, Option<String>) =
-        sqlx::query_as("SELECT status, latest_dispatch_id FROM kanban_cards WHERE id = $1")
-            .bind(card_id)
-            .fetch_one(&pool)
-            .await
-            .expect("load clear-failure rolled-back card");
-    assert_eq!(card_state.0, "in_progress");
-    assert_eq!(card_state.1.as_deref(), Some(dispatch_id));
-    let dispatch_status: String =
-        sqlx::query_scalar("SELECT status FROM task_dispatches WHERE id = $1")
-            .bind(dispatch_id)
-            .fetch_one(&pool)
-            .await
-            .expect("load clear-failure rolled-back dispatch");
-    assert_eq!(dispatch_status, "dispatched");
-    let session_state: (String, Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT status, active_dispatch_id, claude_session_id
-         FROM sessions
-         WHERE session_key = $1",
-    )
-    .bind(locator)
-    .fetch_one(&pool)
-    .await
-    .expect("load unchanged clear-failure session");
-    assert_eq!(session_state.0, "turn_active");
-    assert_eq!(session_state.1.as_deref(), Some(dispatch_id));
-    assert_eq!(session_state.2.as_deref(), Some("clear-failure-selector"));
-
-    test_db.drop().await;
-}
-
-#[tokio::test]
 async fn canonical_identity_manual_rebind_provider_mismatch_fails_closed_pg() {
     let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
         eprintln!("skipping canonical identity pg test: postgres unavailable");
@@ -816,7 +467,7 @@ async fn canonical_identity_manual_rebind_provider_mismatch_fails_closed_pg() {
     let pool = test_db.migrate().await;
     let primary_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-rebind-owner";
     let alias_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-rebind-owner";
-    let channel_id = "1479671301387059213";
+    let channel_id = "1479671299100000012";
 
     upsert_hook_session_with_identity_pg(
         &pool,
@@ -833,15 +484,6 @@ async fn canonical_identity_manual_rebind_provider_mismatch_fails_closed_pg() {
     .await
     .expect("preserve manual rebind owner alias");
 
-    let error = crate::db::dispatched_session_rebind_override::upsert_rebind_session_override_pg(
-        &pool,
-        alias_key,
-        "codex",
-        "4c474e5d-37e7-4b6a-bcf7-d68854a31c49",
-    )
-    .await
-    .expect_err("manual rebind cannot cross provider ownership");
-    assert!(error.contains("provider ownership mismatch"));
     let primary_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE session_key IN ($1, $2)")
             .bind(primary_key)
@@ -863,7 +505,7 @@ async fn canonical_identity_namespace_trigger_blocks_old_primary_on_alias_pg() {
     let pool = test_db.migrate().await;
     let primary_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-trigger-primary";
     let alias_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-trigger-primary";
-    let channel_id = "1479671301387059209";
+    let channel_id = "1479671299100000008";
 
     upsert_hook_session_with_identity_pg(
         &pool,
@@ -974,7 +616,7 @@ async fn canonical_identity_namespace_primary_alias_race_has_one_owner_pg() {
     let pool = test_db.migrate().await;
     let owner_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-race-owner";
     let racing_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-race-key";
-    let channel_id = "1479671301387059212";
+    let channel_id = "1479671299100000011";
     let owner_id: i64 = sqlx::query_scalar(
         "INSERT INTO sessions (session_key, provider, status, channel_id)
          VALUES ($1, 'claude', 'idle', $2) RETURNING id",
@@ -1039,8 +681,8 @@ async fn canonical_identity_provider_token_thread_and_scheduled_dimensions_pg() 
         return;
     };
     let pool = test_db.migrate().await;
-    let parent_id = "1479671301387059203";
-    let thread_id = "1479671301387059204";
+    let parent_id = "1479671299100000002";
+    let thread_id = "1479671299100000003";
     let same_name = "AgentDesk-claude-name-collision";
     let first_key = format!("claude/discord_0123456789abcdef/host-a:{same_name}");
     let thread_key = format!("claude/discord_0123456789abcdef/host-b:{same_name}");
@@ -1278,7 +920,8 @@ async fn seed_retention(pool: &PgPool, prefix: &str, base: &str, status: &str, t
     }
 }
 
-const KEPT: [&str; 7] = [
+const KEPT: [&str; 8] = [
+    "a-legacy",
     "c-pending",
     "d-bound",
     "e-future",
@@ -1287,79 +930,6 @@ const KEPT: [&str; 7] = [
     "h-retired-other-owner",
     "i-retired-no-identity",
 ];
-
-#[tokio::test]
-async fn hosted_execution_bulk_cleanup_keeps_live_and_unknown_rows_pg() {
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    seed_retention(&pool, "disc-", "2000", "disconnected", false).await;
-    insert_session(&pool, "idle-legacy", "idle", None).await;
-
-    assert_eq!(cleanup_disconnected_sessions_pg(&pool).await.unwrap(), 2);
-    let mut expected: Vec<String> = KEPT.iter().map(|name| format!("disc-{name}")).collect();
-    expected.push("idle-legacy".into());
-    assert_eq!(remaining_keys(&pool).await, expected);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn hosted_execution_thread_gc_keeps_live_unknown_and_changed_rows_pg() {
-    // Keys name tmux sessions, so markers are read from an isolated runtime root.
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let prefix = "test-host:AgentDesk-claude-gc-";
-    seed_retention(&pool, prefix, "3000", "idle", true).await;
-    // During the external probe one row gets a new incarnation, another a new channel.
-    let (pending, rehomed) = (
-        format!("{prefix}z-then-pending"),
-        format!("{prefix}z-then-rehomed"),
-    );
-    for (index, key) in [&pending, &rehomed].into_iter().enumerate() {
-        let channel = format!("30009{index}");
-        insert_session(
-            &pool,
-            key,
-            "idle",
-            Some(&format!("150062837182942839{index}")),
-        )
-        .await;
-        set_identity(&pool, key, &channel).await;
-        set_raw(
-            &pool,
-            key,
-            Some(wire(&record(&owner(&channel), "n1", HostedState::Retired))),
-        )
-        .await;
-    }
-    let pending_again = wire(&record(&owner("300090"), "n2", HostedState::Pending));
-    let deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |key| {
-        let (pool, pending_again) = (pool.clone(), pending_again.clone());
-        let (pending, rehomed) = (pending.clone(), rehomed.clone());
-        async move {
-            if key == pending {
-                set_raw(&pool, &key, Some(pending_again)).await;
-            } else if key == rehomed {
-                set_identity(&pool, &key, "300092").await;
-            }
-            SessionPresence::Missing
-        }
-    })
-    .await;
-    let mut deleted = deleted;
-    deleted.sort();
-    assert_eq!(
-        deleted,
-        [format!("{prefix}a-legacy"), format!("{prefix}b-retired")]
-    );
-    let mut kept: Vec<String> = KEPT.iter().map(|name| format!("{prefix}{name}")).collect();
-    kept.extend([pending, rehomed]);
-    kept.sort();
-    assert_eq!(remaining_keys(&pool).await, kept);
-    pool.close().await;
-    db.drop().await;
-}
 
 #[tokio::test]
 async fn hosted_execution_explicit_delete_refuses_live_and_unknown_rows_pg() {
@@ -1376,19 +946,17 @@ async fn hosted_execution_explicit_delete_refuses_live_and_unknown_rows_pg() {
             "{key}: {error:?}"
         );
     }
-    for key in ["del-a-legacy", "del-b-retired"] {
-        let result = delete_session_by_key_pg(&pool, key).await.unwrap();
-        assert!(result.session_id.is_some(), "{key}");
-        assert_eq!(result.deleted, 1, "{key}");
-    }
+    let result = delete_session_by_key_pg(&pool, "del-b-retired")
+        .await
+        .unwrap();
+    assert!(result.session_id.is_some());
+    assert_eq!(result.deleted, 1);
     let kept: Vec<String> = KEPT.iter().map(|name| format!("del-{name}")).collect();
     assert_eq!(remaining_keys(&pool).await, kept);
     pool.close().await;
     db.drop().await;
 }
 
-/// A NULL record keeps its row at every cleanup site unless each locator's `.host_kind`
-/// marker is absent or tmux; the alias row has its Herdr marker only on the alias.
 #[tokio::test]
 async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -1401,20 +969,20 @@ async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg
         "process",
         "zellij",
         "unreadable",
+        "non-utf8",
         "alias",
     ];
-    for site in ["bulk", "gc", "explicit"] {
+    for site in ["gc", "explicit"] {
         let name_of = |name: &str| format!("AgentDesk-claude-{site}-{name}");
         let key = |name: &str| format!("test-host:{}", name_of(name));
         for (index, name) in names.into_iter().enumerate() {
             let thread = format!("15006283718294284{index:02}");
             let id = insert_session(&pool, &key(name), "disconnected", Some(&thread)).await;
-            let marker = |name: &str| {
-                crate::services::tmux_common::session_temp_path(&name_of(name), "host_kind")
-            };
+            let marker = |name: &str| session_host::session_temp_path(&name_of(name), "host_kind");
             match name {
                 "absent" => {}
                 "unreadable" => std::fs::create_dir(marker(name)).unwrap(),
+                "non-utf8" => std::fs::write(marker(name), [0xff, 0xfe]).unwrap(),
                 "alias" => {
                     sqlx::query(
                         "INSERT INTO session_key_aliases (session_key, session_id) VALUES ($1, $2)",
@@ -1429,30 +997,24 @@ async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg
                 _ => std::fs::write(marker(name), name).unwrap(),
             }
         }
-        let deletable = |name: &str| matches!(name, "absent" | "tmux");
         match site {
-            "bulk" => assert_eq!(cleanup_disconnected_sessions_pg(&pool).await.unwrap(), 2),
             "gc" => {
-                let mut deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |_| async {
-                    SessionPresence::Missing
+                let deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |_| async {
+                    panic!("unverified row reached the cleanup witness");
                 })
                 .await;
-                deleted.sort();
-                assert_eq!(deleted, [key("absent"), key("tmux")]);
+                assert!(deleted.is_empty());
             }
             _ => {
                 for name in names {
-                    let result = delete_session_by_key_pg(&pool, &key(name)).await;
-                    let deleted = result.as_ref().map(|result| result.deleted);
-                    assert_eq!(deleted.is_ok(), deletable(name), "{name}: {deleted:?}");
+                    assert!(
+                        delete_session_by_key_pg(&pool, &key(name)).await.is_err(),
+                        "{name}"
+                    );
                 }
             }
         }
-        let mut kept: Vec<String> = names
-            .into_iter()
-            .filter(|n| !deletable(n))
-            .map(key)
-            .collect();
+        let mut kept: Vec<String> = names.into_iter().map(key).collect();
         kept.sort();
         assert_eq!(remaining_keys(&pool).await, kept, "{site}");
         sqlx::query("DELETE FROM sessions")
@@ -1478,7 +1040,7 @@ async fn observe(pool: &PgPool, key: &str) -> HostedObservation {
 }
 
 fn owner_other() -> HostedOwner {
-    owner("1479671301387059999")
+    owner("1479671299752000000")
 }
 
 pub(crate) async fn raw_of(pool: &PgPool, key: &str) -> Option<Value> {
@@ -1495,7 +1057,7 @@ async fn hosted_execution_cas_writes_only_the_observed_value_and_nonce_pg() {
     use HostedTransitionError as E;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let channel = "1479671301387059400";
+    let channel = "1479671299260000000";
     let key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-cas";
     seed_canonical(&pool, key, channel).await;
     let owner = owner(channel);
@@ -1658,7 +1220,7 @@ async fn hosted_execution_explicit_delete_judges_markers_before_the_row_lock_pg(
     let name = |n: &str| format!("AgentDesk-claude-lock-{n}");
     let key = |n: &str| format!("test-host:{}", name(n));
     insert_session(&pool, &key("traced"), "idle", None).await;
-    let marker = crate::services::tmux_common::session_temp_path(&name("traced"), "host_kind");
+    let marker = session_host::session_temp_path(&name("traced"), "host_kind");
     std::fs::write(marker, "herdr").unwrap();
 
     // A traced row is refused while another session still holds its row lock.
@@ -1678,22 +1240,20 @@ async fn hosted_execution_explicit_delete_judges_markers_before_the_row_lock_pg(
     lock.rollback().await.unwrap();
 
     // A row judged deletable is deleted only if it still reads as judged under the lock.
-    for (index, n) in ["legacy", "other-owner", "respelled"]
+    for (index, n) in ["unchanged", "other-owner", "respelled"]
         .into_iter()
         .enumerate()
     {
         let channel = format!("410{index}");
         let retired = wire(&record(&owner(&channel), "n1", HostedState::Retired));
         insert_session(&pool, &key(n), "idle", None).await;
+        set_identity(&pool, &key(n), &channel).await;
+        set_raw(&pool, &key(n), Some(retired.clone())).await;
         let change = match n {
-            "legacy" => None,
+            "unchanged" => None,
             "other-owner" => Some(wire(&record(&owner_other(), "n1", HostedState::Retired))),
-            _ => Some(respelled(retired.clone())),
+            _ => Some(respelled(retired)),
         };
-        if change.is_some() {
-            set_identity(&pool, &key(n), &channel).await;
-            set_raw(&pool, &key(n), Some(retired)).await;
-        }
         let mut lock = pool.begin().await.unwrap();
         sqlx::query("SELECT id FROM sessions WHERE session_key = $1 FOR UPDATE")
             .bind(key(n))
@@ -1722,204 +1282,81 @@ async fn hosted_execution_explicit_delete_judges_markers_before_the_row_lock_pg(
 }
 
 #[tokio::test]
-async fn hosted_execution_explicit_delete_sees_a_marker_written_during_its_lock_wait_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let name = "AgentDesk-claude-lock-marker-only";
-    let key = format!("test-host:{name}");
-    insert_session(&pool, &key, "idle", None).await;
-    let mut lock = pool.begin().await.unwrap();
-    sqlx::query("SELECT id FROM sessions WHERE session_key = $1 FOR UPDATE")
-        .bind(&key)
-        .fetch_all(&mut *lock)
-        .await
-        .unwrap();
-    let (task_pool, task_key) = (pool.clone(), key.clone());
-    let delete = tokio::spawn(async move { delete_session_by_key_pg(&task_pool, &task_key).await });
-    await_lock_wait(&pool, "%FOR UPDATE%").await;
-    // Only the marker changes; the row and its aliases read exactly as first judged.
-    let marker = crate::services::tmux_common::session_temp_path(name, "host_kind");
-    std::fs::write(marker, "herdr").unwrap();
-    lock.commit().await.unwrap();
-
-    let result = delete.await.unwrap();
-    assert!(result.is_err_and(|error| error.contains("non-tmux host marker")));
-    assert_eq!(remaining_keys(&pool).await, [key]);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn hosted_execution_bulk_cleanup_rechecks_contended_rows_and_rolls_back_pg() {
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    for (index, n) in [
-        "a-legacy",
-        "b-other-owner",
-        "c-respelled",
-        "d-retired",
-        "e-legacy",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        insert_session(&pool, n, "disconnected", None).await;
-        if !n.ends_with("legacy") {
-            let channel = format!("420{index}");
-            set_identity(&pool, n, &channel).await;
-            let retired = record(&owner(&channel), "n1", HostedState::Retired);
-            set_raw(&pool, n, Some(wire(&retired))).await;
-        }
-    }
-    // Two judged rows change while the bulk DELETE waits on their row locks.
-    let mut lock = pool.begin().await.unwrap();
-    sqlx::query(
-        "SELECT id FROM sessions WHERE session_key IN ('b-other-owner', 'c-respelled') FOR UPDATE",
-    )
-    .fetch_all(&mut *lock)
-    .await
-    .unwrap();
-    let task_pool = pool.clone();
-    let bulk = tokio::spawn(async move { cleanup_disconnected_sessions_pg(&task_pool).await });
-    await_lock_wait(&pool, "DELETE FROM sessions%").await;
-    let other = wire(&record(&owner_other(), "n1", HostedState::Retired));
-    set_raw_in(&mut lock, "b-other-owner", other).await;
-    let spelled = respelled(wire(&record(&owner("4202"), "n1", HostedState::Retired)));
-    set_raw_in(&mut lock, "c-respelled", spelled).await;
-    lock.commit().await.unwrap();
-    assert_eq!(bulk.await.unwrap(), Ok(3));
-    assert_eq!(
-        remaining_keys(&pool).await,
-        ["b-other-owner", "c-respelled"]
-    );
-
-    // A DELETE that fails after an earlier one in the batch leaves every row in place.
-    insert_session(&pool, "f-legacy", "disconnected", None).await;
-    insert_session(&pool, "g-poison", "disconnected", None).await;
-    sqlx::query(
-        "CREATE FUNCTION test_poison_delete() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN
-             IF OLD.session_key = 'g-poison' THEN RAISE EXCEPTION 'poisoned delete'; END IF;
-             RETURN OLD;
-         END $$",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "CREATE TRIGGER test_poison_delete BEFORE DELETE ON sessions
-         FOR EACH ROW EXECUTE FUNCTION test_poison_delete()",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let failed = cleanup_disconnected_sessions_pg(&pool).await;
-    assert!(failed.is_err_and(|error| error.contains("poisoned delete")));
-    assert_eq!(
-        remaining_keys(&pool).await,
-        ["b-other-owner", "c-respelled", "f-legacy", "g-poison"]
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
 async fn hosted_execution_thread_gc_resolves_the_host_before_the_tmux_probe_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let name = |n: &str| format!("AgentDesk-claude-gch-{n}");
-    let key = |n: &str| format!("test-host:{}", name(n));
-    let names = [
-        "legacy",
-        "pending",
-        "bound",
-        "unknown",
-        "traced",
+    let prefix = "test-host:AgentDesk-claude-gch-";
+    let key = |name: &str| format!("{prefix}{name}");
+    seed_retention(&pool, prefix, "4300", "idle", true).await;
+    let changed = [
         "then-bound",
         "then-unknown",
         "then-respelled",
+        "then-rehomed",
+        "then-pending",
     ];
-    for (index, n) in names.into_iter().enumerate() {
-        let channel = format!("430{index}");
+    for (index, name) in ["traced"].into_iter().chain(changed).enumerate() {
+        let channel = format!("431{index}");
         let thread = format!("15006283718294285{index:02}");
-        insert_session(&pool, &key(n), "idle", Some(&thread)).await;
-        set_identity(&pool, &key(n), &channel).await;
-        let owner = owner(&channel);
-        let raw = match n {
-            "pending" => Some(wire(&record(&owner, "n1", HostedState::Pending))),
-            "bound" => Some(wire(&record(&owner, "n1", HostedState::Bound))),
-            "unknown" => Some(future_schema(&owner)),
-            "then-respelled" => Some(wire(&record(&owner, "n1", HostedState::Retired))),
-            _ => None,
-        };
-        set_raw(&pool, &key(n), raw).await;
+        insert_session(&pool, &key(name), "idle", Some(&thread)).await;
+        set_identity(&pool, &key(name), &channel).await;
+        if name != "traced" {
+            let record = record(&owner(&channel), "n1", HostedState::Retired);
+            set_raw(&pool, &key(name), Some(wire(&record))).await;
+        }
     }
-    let marker = crate::services::tmux_common::session_temp_path(&name("traced"), "host_kind");
+    let marker = session_host::session_temp_path("AgentDesk-claude-gch-traced", "host_kind");
     std::fs::write(marker, "herdr").unwrap();
 
-    // Rows that gain a record or a new spelling while their tmux is probed.
-    let owner_at = |n: &str| {
-        owner(&format!(
-            "430{}",
-            names.iter().position(|m| *m == n).unwrap()
-        ))
-    };
-    let changes: std::collections::HashMap<String, Value> = [
-        (
-            "then-bound",
-            wire(&record(&owner_at("then-bound"), "n2", HostedState::Bound)),
-        ),
-        ("then-unknown", future_schema(&owner_at("then-unknown"))),
-        (
-            "then-respelled",
-            respelled(wire(&record(
-                &owner_at("then-respelled"),
-                "n1",
-                HostedState::Retired,
-            ))),
-        ),
-    ]
-    .into_iter()
-    .map(|(n, raw)| (key(n), raw))
-    .collect();
     let probed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |probe_key| {
-        let (pool, probed, change) = (
-            pool.clone(),
-            probed.clone(),
-            changes.get(&probe_key).cloned(),
-        );
+    let mut deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |probe_key| {
+        let (pool, probed) = (pool.clone(), probed.clone());
         async move {
             probed.lock().unwrap().push(probe_key.clone());
-            if let Some(raw) = change {
+            let replacement = match probe_key.strip_prefix(prefix) {
+                Some("then-bound") => Some(wire(&record(&owner("4311"), "n2", HostedState::Bound))),
+                Some("then-unknown") => Some(future_schema(&owner("4312"))),
+                Some("then-respelled") => Some(respelled(wire(&record(
+                    &owner("4313"),
+                    "n1",
+                    HostedState::Retired,
+                )))),
+                Some("then-rehomed") => {
+                    set_identity(&pool, &probe_key, "4316").await;
+                    None
+                }
+                Some("then-pending") => Some(wire(&pending(&owner("4315"), "n2"))),
+                _ => None,
+            };
+            if let Some(raw) = replacement {
                 set_raw(&pool, &probe_key, Some(raw)).await;
             }
             SessionPresence::Missing
         }
     })
     .await;
-    assert_eq!(deleted, [key("legacy")]);
+    deleted.sort();
+    assert_eq!(deleted, [key("b-retired")]);
     let mut probed = probed.lock().unwrap().clone();
     probed.sort();
-    let mut expected: Vec<String> = ["legacy", "then-bound", "then-respelled", "then-unknown"]
-        .map(key)
-        .into();
+    let mut expected: Vec<_> = ["b-retired"].into_iter().chain(changed).map(key).collect();
     expected.sort();
     assert_eq!(
         probed, expected,
-        "only rows judged legacy or retired reach the tmux probe"
+        "only rows with an exact retired record reach the cleanup witness"
     );
-    let mut kept: Vec<String> = names
-        .iter()
-        .filter(|n| **n != "legacy")
-        .map(|n| key(n))
+    let mut kept: Vec<_> = KEPT
+        .into_iter()
+        .chain(["traced"])
+        .chain(changed)
+        .map(key)
         .collect();
     kept.sort();
     assert_eq!(remaining_keys(&pool).await, kept);
     pool.close().await;
     db.drop().await;
+    drop(runtime);
 }
 
 #[tokio::test]
@@ -2637,7 +2074,7 @@ async fn hosted_execution_cleanup_deletes_owned_retired_rows_with_non_tmux_marke
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    for (site_index, site) in ["bulk", "explicit", "gc"].into_iter().enumerate() {
+    for (site_index, site) in ["explicit", "gc"].into_iter().enumerate() {
         let mut keys = Vec::new();
         for (index, marker) in ["herdr", "process", "unknown", "unreadable"]
             .into_iter()
@@ -2658,7 +2095,7 @@ async fn hosted_execution_cleanup_deletes_owned_retired_rows_with_non_tmux_marke
                 ))),
             )
             .await;
-            let path = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+            let path = session_host::session_temp_path(&name, "host_kind");
             if marker == "unreadable" {
                 std::fs::create_dir(path).unwrap();
             } else {
@@ -2667,7 +2104,6 @@ async fn hosted_execution_cleanup_deletes_owned_retired_rows_with_non_tmux_marke
             keys.push(key);
         }
         match site {
-            "bulk" => assert_eq!(cleanup_disconnected_sessions_pg(&pool).await.unwrap(), 4),
             "explicit" => {
                 for key in &keys {
                     assert_eq!(
@@ -2692,87 +2128,10 @@ async fn hosted_execution_cleanup_deletes_owned_retired_rows_with_non_tmux_marke
 }
 
 #[tokio::test]
-async fn hosted_execution_cleanup_preserves_failed_and_unknown_marker_snapshots_pg() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    for (index, marker) in ["unknown", "read-failed"].into_iter().enumerate() {
-        let name = format!("AgentDesk-claude-snapshot-{marker}");
-        let key = format!("test-host:{name}");
-        insert_session(&pool, &key, "disconnected", Some(&format!("432{index}"))).await;
-        let path = crate::services::tmux_common::session_temp_path(&name, "host_kind");
-        if marker == "read-failed" {
-            std::fs::write(path, [0xff, 0xfe]).unwrap();
-        } else {
-            std::fs::write(path, "future-host").unwrap();
-        }
-        let candidate = load_session_delete_candidate_pg(&pool, &key)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(candidate.is_legacy());
-        assert!(candidate.record_deletable());
-        assert!(
-            !crate::services::tmux_turn_liveness::cleanup_host::cleanup_row_deletable(&candidate)
-        );
-        assert!(delete_session_by_key_pg(&pool, &key).await.is_err());
-    }
-    assert_eq!(cleanup_disconnected_sessions_pg(&pool).await.unwrap(), 0);
-    let deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |_| async {
-        panic!("preserved markers must not reach the probe")
-    })
-    .await;
-    assert!(deleted.is_empty());
-    assert_eq!(remaining_keys(&pool).await.len(), 2);
-    pool.close().await;
-    db.drop().await;
-    drop(runtime);
-}
-
-#[tokio::test]
 async fn hosted_execution_cleanup_rechecks_candidate_snapshots_before_apply_pg() {
     use crate::db::dispatched_sessions::apply_session_delete_pg;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    for (index, change) in ["raw", "status", "key"].into_iter().enumerate() {
-        let key = format!("snapshot-{change}");
-        let channel = format!("433{index}");
-        insert_session(&pool, &key, "disconnected", None).await;
-        set_identity(&pool, &key, &channel).await;
-        set_raw(
-            &pool,
-            &key,
-            Some(wire(&record(&owner(&channel), "old", HostedState::Retired))),
-        )
-        .await;
-        let candidate = load_session_delete_candidate_pg(&pool, &key)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(
-            crate::services::tmux_turn_liveness::cleanup_host::cleanup_row_deletable(&candidate)
-        );
-        match change {
-            "raw" => set_raw(&pool, &key, Some(wire(&pending(&owner(&channel), "new")))).await,
-            "status" => {
-                sqlx::query("UPDATE sessions SET status = 'idle' WHERE session_key = $1")
-                    .bind(&key)
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            _ => {
-                sqlx::query("UPDATE sessions SET session_key = session_key || '-new' WHERE session_key = $1").bind(&key).execute(&pool).await.unwrap();
-            }
-        }
-        assert_eq!(
-            delete_disconnected_sessions_pg(&pool, &[candidate])
-                .await
-                .unwrap(),
-            0,
-            "{change}"
-        );
-    }
     let key = "snapshot-explicit";
     insert_session(&pool, key, "idle", None).await;
     set_identity(&pool, key, "434").await;
@@ -2786,11 +2145,120 @@ async fn hosted_execution_cleanup_rechecks_candidate_snapshots_before_apply_pg()
         .await
         .unwrap()
         .unwrap();
-    assert!(crate::services::tmux_turn_liveness::cleanup_host::cleanup_row_deletable(&candidate));
+    assert!(candidate.record_deletable());
     set_raw(&pool, key, Some(wire(&pending(&owner("434"), "new")))).await;
     let result = apply_session_delete_pg(&pool, key, Some(&candidate)).await;
     assert!(result.is_err_and(|error| error.contains("changed after its hosted execution check")));
-    assert_eq!(remaining_keys(&pool).await.len(), 4);
+    assert_eq!(remaining_keys(&pool).await, [key]);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exact_host_end_ignores_stale_turn_metadata_but_keeps_another_dispatch_pg() {
+    let Some(db) = CanonicalIdentityPgDatabase::create().await else {
+        return;
+    };
+    let pool = db.migrate().await;
+    let (key, channel) = ("claude/k06-end-occupancy", "436");
+    let id = insert_session(&pool, key, "turn_active", None).await;
+    set_identity(&pool, key, channel).await;
+    let owner = owner(channel);
+    let bound = record(&owner, "ended-execution", HostedState::Bound);
+    let retired = record(&owner, "ended-execution", HostedState::Retired);
+    for (turn, dispatch, exact_end, closes) in [
+        (None, Some("ended-dispatch"), true, true),
+        (Some("ended-turn"), None, true, true),
+        (None, None, true, true),
+        (Some("prior-turn"), Some("ended-dispatch"), true, true),
+        (Some("prior-turn"), None, true, true),
+        (Some("ended-turn"), Some("other-dispatch"), true, false),
+        (None, None, false, false),
+    ] {
+        for already_retired in [false, true] {
+            set_raw(
+                &pool,
+                key,
+                Some(wire(if already_retired { &retired } else { &bound })),
+            )
+            .await;
+            sqlx::query("UPDATE sessions SET status = 'turn_active', active_turn_nonce = $2, active_dispatch_id = $3 WHERE id = $1")
+                .bind(id).bind(turn).bind(dispatch).execute(&pool).await.unwrap();
+            let dispatch_ended = dispatch.map(|_| "ended-dispatch");
+            if already_retired {
+                if !exact_end {
+                    continue;
+                }
+                assert_eq!(
+                    http_force::disconnect_retired_pg(&pool, id, &retired, dispatch_ended, true)
+                        .await,
+                    Ok(closes)
+                );
+            } else {
+                let observed = observe(&pool, key).await;
+                assert_eq!(
+                    retire_turn_pg(
+                        &pool,
+                        &observed,
+                        &owner,
+                        "ended-execution",
+                        exact_end.then_some(dispatch_ended)
+                    )
+                    .await,
+                    Ok(HostedCasOutcome::Written)
+                );
+            }
+            let stored: (String, Option<String>, Option<String>) = sqlx::query_as(
+                "SELECT status, active_dispatch_id, active_turn_nonce FROM sessions WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let expected = if closes {
+                ("disconnected", None)
+            } else {
+                ("turn_active", dispatch)
+            };
+            assert_eq!(
+                (stored.0.as_str(), stored.1.as_deref(), stored.2.as_deref()),
+                (expected.0, expected.1, turn),
+                "{already_retired} {turn:?} {dispatch:?} {exact_end}"
+            );
+        }
+    }
+    set_raw(&pool, key, Some(wire(&bound))).await;
+    let replay = crate::db::replay_disposition::tests::receipt_on(
+        &pool,
+        channel,
+        "claude",
+        &["9090"],
+        "withheld",
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE sessions SET current_replay_receipt_id = $2 WHERE id = $1")
+        .bind(id)
+        .bind(replay)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let observed = observe(&pool, key).await;
+    assert_eq!(
+        retire_turn_pg(&pool, &observed, &owner, "ended-execution", Some(None)).await,
+        Ok(HostedCasOutcome::Written)
+    );
+    assert_eq!(
+        http_force::disconnect_retired_pg(&pool, id, &retired, None, true).await,
+        Ok(false)
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM sessions WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "turn_active");
     pool.close().await;
     db.drop().await;
 }
@@ -2840,6 +2308,157 @@ async fn retired_row_refuses_late_active_hooks_until_a_new_turn_pg() {
             "{turn:?} {info}"
         );
     }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn hosted_execution_channel_batch_matches_every_single_lookup_pg() {
+    use crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg;
+    use SessionIdentityConflictKind::{EvidenceDivergence, OwnershipMismatch};
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = |n: u64| 1_111_111_111_111_117_000 + n;
+    let key = |host: &str, n: u64| format!("claude/{TOKEN}/{host}:AgentDesk-claude-batch-{n}");
+    let raw = |n: u64, state| wire(&record(&owner(&channel(n).to_string()), "n-batch", state));
+    let legacy = async |host: &str, n: u64, status: &'static str| {
+        let (key, id) = (key(host, n), channel(n).to_string());
+        let mut row = params(&key, &id);
+        row.status = status;
+        upsert_legacy_hook_session_pg(&pool, row).await.unwrap();
+    };
+    let canonical = async |n: u64, status: &'static str, raw: Option<Value>| {
+        let (key, id) = (key("mac-mini", n), channel(n).to_string());
+        let mut row = params(&key, &id);
+        row.status = status;
+        upsert_hook_session_with_identity_pg(&pool, row, Some(identity(&id)))
+            .await
+            .unwrap();
+        set_raw(&pool, &key, raw).await;
+    };
+    canonical(2, "idle", None).await;
+    canonical(3, "idle", Some(raw(3, HostedState::Bound))).await;
+    canonical(4, "disconnected", Some(raw(4, HostedState::Retired))).await;
+    canonical(
+        5,
+        "idle",
+        Some(wire(&record(&owner_other(), "n-batch", HostedState::Bound))),
+    )
+    .await;
+    canonical(
+        6,
+        "idle",
+        Some(future_schema(&owner(&channel(6).to_string()))),
+    )
+    .await;
+    legacy("mac-mini", 7, "idle").await;
+    legacy("mac-book", 7, "idle").await;
+    legacy("mac-book", 8, "idle").await;
+    canonical(9, "disconnected", None).await;
+    legacy("mac-book", 9, "idle").await;
+    canonical(10, "idle", None).await;
+    legacy("mac-book", 10, "idle").await;
+    canonical(11, "disconnected", Some(raw(11, HostedState::Retired))).await;
+    legacy("mac-book", 11, "idle").await;
+    legacy("mac-book", 12, "disconnected").await;
+    canonical(13, "disconnected", None).await;
+    legacy("mac-mini.local", 13, "idle").await;
+
+    let rows = async || -> Vec<Value> {
+        sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    let before = rows().await;
+    let channels: Vec<u64> = (1..=13).map(channel).collect();
+    let batch = load_channel_hosted_executions_pg(&pool, "claude", TOKEN, &channels).await;
+    assert_eq!(rows().await, before);
+    assert_eq!(batch.len(), channels.len());
+    for n in 1..=13 {
+        let id = channel(n).to_string();
+        let single = HostedLookupKey::Canonical {
+            provider: "claude",
+            identity: identity(&id),
+        };
+        let lookup = &batch[&channel(n)];
+        assert_eq!(
+            lookup,
+            &load_hosted_execution_pg(&pool, single).await,
+            "{n}"
+        );
+        let expected = match n {
+            1 | 12 => matches!(lookup, HostedLookup::Missing),
+            5 => *lookup == HostedLookup::Conflict(OwnershipMismatch),
+            7 | 10 | 11 | 13 => *lookup == HostedLookup::Conflict(EvidenceDivergence),
+            _ => matches!(lookup, HostedLookup::Found(_)),
+        };
+        assert!(expected, "{n}: {lookup:?}");
+    }
+    pool.close().await;
+    let failed = load_channel_hosted_executions_pg(&pool, "claude", TOKEN, &channels).await;
+    assert_eq!(failed.len(), channels.len());
+    assert!(
+        failed
+            .values()
+            .all(|lookup| matches!(lookup, HostedLookup::Unknown(_)))
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn i8468_canonical_tuple_without_key_does_not_scan_aliases_pg() {
+    use crate::db::test_postgres_db::relation_scans;
+    let db = CanonicalIdentityPgDatabase::create().await.unwrap();
+    let pool = crate::db::postgres::connect_test_pool_with_max_connections_and_migrate(
+        &db.database_url,
+        "canonical identity pg",
+        1,
+    )
+    .await
+    .unwrap();
+    let key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-canonical";
+    let channel = "1111111111111111411";
+    upsert_hook_session_with_identity_pg(&pool, params(key, channel), Some(identity(channel)))
+        .await
+        .unwrap();
+    sqlx::query("ANALYZE session_key_aliases")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("SET plan_cache_mode = force_generic_plan")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let before = relation_scans(&pool, ["session_key_aliases"]).await;
+    let canonical = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
+        &pool,
+        None,
+        Some("claude"),
+        Some(identity(channel)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(canonical.1, key);
+    assert_eq!(relation_scans(&pool, ["session_key_aliases"]).await, before);
+
+    let alias = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-canonical";
+    sqlx::query("INSERT INTO session_key_aliases (session_key,session_id) VALUES ($1,$2)")
+        .bind(alias)
+        .bind(canonical.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let via_alias = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
+        &pool,
+        Some(alias),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(via_alias, Some(canonical));
     pool.close().await;
     db.drop().await;
 }

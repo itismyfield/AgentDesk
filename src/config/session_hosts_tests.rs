@@ -6,7 +6,7 @@ const BINDINGS: &str = "claude: {id: '41', runtime: tui}\n      codex: {id: '42'
 /// An endpoint whose paths are written as YAML strings; a temp dir path is absolute everywhere.
 fn endpoint(node: &str, socket: &str, home: &str) -> String {
     format!(
-        "{{execution_node: {node}, socket_path: {socket}, herdr_home: {home}, herdr_session: agentdesk}}"
+        "{{mode: user_default, execution_node: {node}, socket_path: {socket}, herdr_home: {home}, herdr_session: agentdesk}}"
     )
 }
 
@@ -37,7 +37,8 @@ fn session_hosts_boot_loader_takes_tui_channels_on_complete_endpoints_and_refuse
     let socket_path = root.path().join("herdr").join("agentdesk.sock");
     let socket = serde_json::to_string(&socket_path).unwrap();
     let home = serde_json::to_string(&root.path().join("herdr")).unwrap();
-    let mini = format!("{{mini: {}}}", endpoint("mac-mini", &socket, &home));
+    let node = if cfg!(unix) { "mac-mini" } else { "mac-book" };
+    let mini = format!("{{mini: {}}}", endpoint(node, &socket, &home));
     let config = load(root.path(), &herdr(&mini, "{'41': mini, '42': mini}")).unwrap();
     let boot = BootSessionHosts::from_config(&config).unwrap();
     assert_eq!(boot.local_node(), Some("mac-mini"));
@@ -48,13 +49,12 @@ fn session_hosts_boot_loader_takes_tui_channels_on_complete_endpoints_and_refuse
     let bound = boot.herdr_endpoint(41).unwrap();
     assert_eq!(
         (bound.key.as_str(), bound.execution_node.as_str()),
-        ("mini", "mac-mini")
+        ("mini", node)
     );
     assert_eq!(bound.socket_path, socket_path);
     assert!(boot.herdr_endpoint(43).is_none());
 
     let relative = endpoint("mac-mini", "herdr.sock", &home);
-    let relative_home = endpoint("mac-mini", &socket, "herdr");
     let no_node = endpoint("' '", &socket, &home);
     let cases = [
         ("channel 0", herdr(&mini, "{'0': mini}")),
@@ -66,14 +66,18 @@ fn session_hosts_boot_loader_takes_tui_channels_on_complete_endpoints_and_refuse
             "relative socket",
             herdr(&format!("{{mini: {relative}}}"), "{}"),
         ),
-        (
-            "relative home",
-            herdr(&format!("{{mini: {relative_home}}}"), "{}"),
-        ),
         ("empty node", herdr(&format!("{{mini: {no_node}}}"), "{}")),
         (
             "unknown key",
             "session_hosts: {herdr: {endpoint: {}}}".into(),
+        ),
+        (
+            "retired submit guard setting",
+            "session_hosts: {claude_guard_channels: [41]}".into(),
+        ),
+        (
+            "misspelled submit guard setting",
+            "session_hosts: {claude_guard_channelz: [41]}".into(),
         ),
     ];
     for (case, section) in cases {
@@ -84,7 +88,7 @@ fn session_hosts_boot_loader_takes_tui_channels_on_complete_endpoints_and_refuse
     }
 
     let empty = load(root.path(), "").unwrap();
-    assert!(empty.session_hosts.is_empty());
+    assert!(crate::config::is_default(&empty.session_hosts));
     let serialized = serde_json::to_value(&empty).unwrap();
     assert!(
         serialized.get("session_hosts").is_none(),
@@ -115,7 +119,7 @@ fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
         std::fs::write(
             &path,
             format!(
-                "server: {{}}\ndata:\n  dir: {data_dir}\nproviders: {providers}\n\
+                "server: {{}}\ndata:\n  dir: {data_dir}\ncluster: {{instance_id: 'mac-book'}}\nproviders: {providers}\n\
                  agents:\n  - id: keys-fixture\n    name: Keys fixture\n    channels:\n      claude: {{id: '41'}}\n      codex: {{id: '42'}}\n"
             ),
         )
@@ -124,7 +128,7 @@ fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
         load_from_path(&path).unwrap()
     };
     let herdr_endpoint = EndpointConfig {
-        mode: EndpointMode::LegacyDedicated,
+        mode: EndpointMode::UserDefault,
         execution_node: "mac-mini".into(),
         socket_path: root.path().join("herdr.sock"),
         herdr_home: root.path().join("herdr"),
@@ -138,7 +142,12 @@ fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
             42,
             true,
         ),
-        ("{Claude: {runtime: pipe}}", ProviderKind::Claude, 41, false),
+        (
+            "{Claude: {tui_hosting: false}}",
+            ProviderKind::Claude,
+            41,
+            false,
+        ),
         (
             "{' CLAUDE ': {tui_hosting: false}}",
             ProviderKind::Claude,
@@ -152,7 +161,7 @@ fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
             true,
         ),
         (
-            "{Claude: {runtime: pipe}, claude: {runtime: tui}}",
+            "{Claude: {tui_hosting: false}, claude: {runtime: tui}}",
             ProviderKind::Claude,
             41,
             true,
@@ -193,77 +202,17 @@ fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
     assert!(mismatched.is_empty(), "{mismatched:#?}");
 }
 
-// Old Claude guard YAML and env still boot and warn once per process.
 #[test]
-fn retired_claude_guard_key_and_env_boot_with_one_warning() {
-    const CHILD: &str = "ADK_RETIRED_GUARD_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "config::session_hosts::tests::retired_claude_guard_key_and_env_boot_with_one_warning",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env(RETIRED_GUARD_ENV, "not,a,list")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
+fn tmux_session_assignments_reject_nonempty_legacy_config() {
+    for raw in ["{}", r#"{"tmux_channels":[]}"#] {
+        let hosts = serde_json::from_str::<SessionHostsConfig>(raw).unwrap();
+        assert!(configured_assignments(&hosts).is_ok());
     }
-    #[derive(Clone, Default)]
-    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for Sink {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let sink = Sink::default();
-    let writer = sink.clone();
-    crate::logging::test_capture::pin_callsite_interest();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    let root = tempfile::tempdir().unwrap();
-    let retired = "session_hosts: {claude_guard_channels: [99, 0]}";
-    let config = tracing::subscriber::with_default(subscriber, || {
-        let config = load(root.path(), retired).expect("the retired key still boots");
-        for _ in 0..4 {
-            BootSessionHosts::from_config(&config).expect("every boot read accepts it");
-        }
-        config
-    });
-    let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
-    let warnings: Vec<_> = log
-        .lines()
-        .filter(|line| line.contains("retired Claude submit guard setting ignored"))
-        .collect();
-    assert_eq!(warnings.len(), 1, "{log}");
-    assert!(warnings[0].contains("WARN") && warnings[0].contains("yaml=true env=true"));
-    assert!(config.session_hosts.is_empty());
-    let written = serde_yaml::to_string(&config).unwrap();
-    assert!(!written.contains("claude_guard_channels"), "{written}");
-    let empty = load(root.path(), "").unwrap();
+    let hosts = serde_json::from_str::<SessionHostsConfig>(r#"{"tmux_channels":["41"]}"#).unwrap();
+    let error = configured_assignments(&hosts).err().unwrap();
     assert!(
-        !crate::config_live_reload::restart_required_changes(&empty, &config)
-            .contains(&"session_hosts"),
-        "dropping the ignored key needs no restart"
+        error
+            .to_string()
+            .contains("tmux session hosting has been retired")
     );
-    for typo in [
-        "session_hosts: {claude_guard_channelz: [41]}",
-        "session_hosts: {claude_guard: [41]}",
-    ] {
-        assert!(load(root.path(), typo).is_err(), "{typo} must refuse boot");
-    }
 }

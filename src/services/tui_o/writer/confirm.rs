@@ -5,15 +5,12 @@ use std::future::Future;
 use std::time::Duration;
 
 use super::{DiscordPort, SeenMessage};
+pub use super::{FIRST_LOOK, LAST_LOOK};
+pub use crate::services::tui_o::payload::echo_text;
 use crate::services::tui_o::store::ledger::input_notices::{MigrationHistory, NoticeState};
 
-/// First look after the request ended or the process restarted.
-pub const FIRST_LOOK: Duration = Duration::from_secs(10);
-/// Second look; no candidate by then, with history proven readable, is `NotFound`.
-pub const LAST_LOOK: Duration = Duration::from_secs(30);
 pub const HISTORY_PAGE: usize = 100;
 pub const MAX_PAGES: usize = 10;
-/// Bounds each read, rate-limit wait and body decode included.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Bounds a whole settlement, so it ends inside the delivery lease held over the POST.
 pub const SETTLE_DEADLINE: Duration = Duration::from_secs(110);
@@ -40,10 +37,13 @@ pub fn judge(candidates: &[u64], earlier_same_payload: bool) -> Option<Verdict> 
 
 /// A read that fails or outlasts `READ_TIMEOUT` is an error, never an empty answer.
 pub async fn bounded<T>(read: impl Future<Output = Result<T, String>>) -> Result<T, String> {
-    let late = |_| Err(format!("read exceeded {READ_TIMEOUT:?}"));
-    tokio::time::timeout(READ_TIMEOUT, read)
+    crate::services::discord_http::within(READ_TIMEOUT, read)
         .await
-        .unwrap_or_else(late)
+        .unwrap_or_else(|| Err(format!("read exceeded {READ_TIMEOUT:?}")))
+}
+
+pub(super) async fn same_post<P: DiscordPort>(port: &P, channel: u64, id: u64, body: &str) -> bool {
+    matches!(bounded(port.message(channel,id)).await, Ok(Some(m)) if m.id == id && m.author_id == port.bot_id() && echo_text(&m.content) == echo_text(body))
 }
 
 /// Reads known messages by id in order until `proves` takes one: a 404 or a message that proves
@@ -93,7 +93,7 @@ async fn scan<P: DiscordPort>(
             .iter()
             .filter(|m| m.author_id == port.bot_id() && !m.content.is_empty() && !excluded(m))
         {
-            if message.content == payload {
+            if echo_text(&message.content) == echo_text(payload) {
                 seen.exact.push(message.id);
             } else {
                 seen.altered = true;
@@ -107,6 +107,19 @@ async fn scan<P: DiscordPort>(
     Err(format!(
         "more than {MAX_PAGES} history pages after the anchor"
     ))
+}
+
+pub(crate) async fn scan_once<P: DiscordPort>(
+    port: &P,
+    channel: u64,
+    anchor: u64,
+    payload: &str,
+    earlier: bool,
+) -> Option<Verdict> {
+    match bounded(scan(port, channel, anchor, payload, &|_| false)).await {
+        Ok(seen) => judge(&seen.exact, earlier),
+        Err(reason) => Some(Verdict::Unresolved(reason)),
+    }
 }
 
 /// The last look found no exact candidate. An empty listing is also what Discord returns without
@@ -159,9 +172,6 @@ pub(crate) async fn settle_filtered<P: DiscordPort>(
     proof_ids: &[u64],
     excluded: impl Fn(&SeenMessage) -> bool,
 ) -> Verdict {
-    #[cfg(not(any(test, feature = "test-support")))]
-    let (first_look, last_look) = (FIRST_LOOK, LAST_LOOK);
-    #[cfg(any(test, feature = "test-support"))]
     let (first_look, last_look) = port.settlement_look_delays();
     let looks = async {
         tokio::time::sleep(first_look).await;

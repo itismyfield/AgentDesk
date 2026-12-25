@@ -733,11 +733,11 @@ class Partition(unittest.TestCase):
 
     def test_group_keys(self):
         self.assertEqual(vistool.group_of(("services", "discord")), "discord::(mod.rs)")
-        self.assertEqual(vistool.group_of(("services", "discord", "inflight", "x")), "discord::inflight")
+        self.assertEqual(vistool.group_of(("services", "discord", "gateway", "x")), "discord::gateway")
         self.assertEqual(vistool.group_of(("services", "tui_o", "a")), "services::tui_o")
         self.assertEqual(vistool.group_of(("config", "x")), "config")
         self.assertEqual(vistool.group_of(()), "(root)")
-        for g in ("discord::(mod.rs)", "discord::inflight", "services::tui_o", "config", "services"):
+        for g in ("discord::(mod.rs)", "discord::gateway", "services::tui_o", "config", "services"):
             self.assertEqual(vistool.group_of(vistool.group_path(g)), g)
 
     def test_repo_partition(self):
@@ -745,7 +745,14 @@ class Partition(unittest.TestCase):
         self.assertRegex(p["base"], r"^[0-9a-f]{40}$")
         self.assertEqual(p["order"], ["KRX", "KE", "DL", "ROOT"])
         self.assertTrue(all(p["crates"].values()) and len(set().union(*p["crates"].values())) == sum(map(len, p["crates"].values())))
-        self.assertEqual([sorted(group for group in set().union(*p["crates"].values()) if group.startswith("services::automation_candidate_"))] + [vistool.re.findall(r"(?m)^\s*pub\s+(?:mod\s+|use\s+[^;]*?\b)(automation_candidate_\w+)\b", (vistool.TOOL_REPO / path).read_text("utf-8")) for path in ("src/adk_engine_lib.rs", "src/services/mod.rs")], [["services::automation_candidate_contract"], ["automation_candidate_contract"], []])
+        groups = set().union(*p["crates"].values())
+        self.assertFalse(any(group.startswith("services::automation_candidate_") for group in groups))
+        for path in ("src/adk_engine_lib.rs", "src/services/mod.rs"):
+            self.assertNotRegex(
+                (vistool.TOOL_REPO / path).read_text("utf-8"),
+                r"(?m)^\s*pub\s+(?:mod\s+|use\s+[^;]*?\b)automation_candidate_\w+\b",
+                path,
+            )
 
     def test_manifests(self):
         text = '[package]\nname = "agentdesk"\n\n[workspace]\nmembers = ["crates/x"]\n\n[lib]\npath = "src/lib.rs"\n\n' \

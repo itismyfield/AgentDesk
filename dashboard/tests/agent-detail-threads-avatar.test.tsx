@@ -19,7 +19,6 @@ import type { Agent, DispatchedSession } from "../src/types";
 
 vi.mock("../src/api", () => ({
   getSkillRanking: vi.fn(async () => ({ byAgent: [] })),
-  getAgentCron: vi.fn(async () => []),
   getAgentSkills: vi.fn(async () => ({ skills: [], sharedSkills: [] })),
   getAgentDispatchedSessions: vi.fn(async () => []),
   getDispatchedSessions: vi.fn(async () => []),
@@ -27,13 +26,9 @@ vi.mock("../src/api", () => ({
   getAgentTimeline: vi.fn(async () => []),
   getAuditLogs: vi.fn(async () => []),
   getDiscordChannelInfo: vi.fn(async () => null),
-  getTaskDispatches: vi.fn(async () => []),
   updateAgent: vi.fn(async () => ({})),
 }));
 
-vi.mock("../src/contexts/KanbanContext", () => ({
-  useKanban: () => ({ kanbanCards: [], kanbanCardsState: "ready" }),
-}));
 
 vi.mock("../src/components/home/useHomeData", () => ({
   useAgentTurns: () => new Map(),

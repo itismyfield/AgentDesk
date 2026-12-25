@@ -11,6 +11,12 @@ pub(super) struct Removal {
     hashes: Vec<String>,
 }
 
+impl Removal {
+    pub(super) fn matches_exact_frame(&self, frame: &str) -> bool {
+        self.hashes.iter().any(|hash| hash == frame)
+    }
+}
+
 pub(super) fn removal(value: &Value, line: &[u8]) -> Option<Box<Removal>> {
     if value["type"] != "queue-operation"
         || value["operation"] != "remove"
@@ -20,7 +26,7 @@ pub(super) fn removal(value: &Value, line: &[u8]) -> Option<Box<Removal>> {
     {
         return None;
     }
-    let body = receipt::exact_body(&value["content"])?;
+    let body = exact_body(&value["content"])?;
     Some(Box::new(Removal {
         digest: Sha256::digest(line).into(),
         hashes: receipt::exact_hashes(&body),
@@ -133,7 +139,7 @@ impl Projection {
             if evidence.membership_row.is_some()
                 || !matches!(
                     evidence.disposition,
-                    Disposition::Executed | Disposition::Cancelled
+                    Disposition::Executed | Disposition::Failed | Disposition::Cancelled
                 )
             {
                 continue;

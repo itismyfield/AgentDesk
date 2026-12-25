@@ -1,0 +1,4 @@
+[
+  "not_null_column:decision_requests.images",
+  "not_null_column:decision_requests.uploads"
+]

@@ -55,6 +55,32 @@ class PrNextestTest(Fixture):
         self.assertTrue(report.is_file(), err)
         return rc, json.loads(report.read_text())
 
+    def test_serial_time_is_balanced_before_long_parallel_tests_in_each_phase(self):
+        from test_nextest_ci import junit
+
+        def batch(tag):
+            times = {f"services::discord::router::{tag}{i}_pg": 20 for i in range(6)}
+            times.update({f"services::store::{tag}{i}_pg": 60 for i in range(2)})
+            return times
+
+        scope, rest = batch("changed"), batch("rest")
+        ids = frozenset((BIN, name) for name in scope)
+        self.core.return_value = ids
+        self.selector.return_value = ScopeSelection("scope", "fixture", ids)
+        for scoped, phases in ((False, [scope]), (True, [scope, rest])):
+            with self.subTest(scoped=scoped):
+                times = scope | rest if scoped else scope
+                report = junit([(name, "", seconds) for name, seconds in times.items()])
+                plan = self.plan_ok(list(times), workers=4, timings=[report], pr_scope=scoped)
+                workers = plan["workers"]
+                self.assertEqual(len(workers), 4 * len(phases))
+                for i, phase in enumerate(phases):
+                    wave = workers[4 * i:4 * i + 4]
+                    self.assertCountEqual([name for w in wave for _, name in w["tests"]], phase.keys())
+                    serial = [sum(phase[n] for _, n in w["tests"] if n.startswith("services::discord::router::"))
+                              for w in wave]
+                    self.assertLessEqual(max(serial) - min(serial), 20, serial)
+
     def test_scope_keeps_core_and_partition_covers_original_base_inventory(self):
         self.plan_ok(NAMES, out="base")
         plan = self.pr_plan()
@@ -153,6 +179,14 @@ class PrNextestTest(Fixture):
         self.assertEqual(record["full_failure_ids"], [])
         self.assertEqual(record["scope_miss_ids"], [])
 
+    def test_unsuccessful_planned_scope_cannot_pass_with_complete_artifacts(self):
+        self.worker_artifacts(self.pr_plan())
+        for outcome in ("failure", "cancelled", "skipped"):
+            with self.subTest(scope=outcome):
+                rc, record = self.observe(outcome, "success")
+                self.assertEqual((rc, record["scope_state"], record["full_state"]), (1, "incomplete", "incomplete"))
+                self.assertEqual(json.loads((self.dir / "verdict.json").read_text())["verdict"], "fail")
+
     def test_full_final_failure_is_a_scope_miss_and_keeps_audit_red(self):
         plan = self.pr_plan()
         failed = self.worker_tests(plan, 2)[0]
@@ -169,6 +203,30 @@ class PrNextestTest(Fixture):
             _, rerun = self.observe()
         self.assertIsNone(rerun["scope_seconds"])
         self.assertEqual(rerun["scope_miss_ids"], record["scope_miss_ids"])
+
+    def test_audit_scans_problems_once_across_both_phases(self):
+        plan = self.pr_plan()
+        failed = self.worker_tests(plan, 2)[0]
+        self.worker_artifacts(plan, overrides={2: [(failed, "<failure/>", 0.5)]})
+        self.write("results/worker-2/exit-code", "100\n")
+        audit_observation = nci.pr_nextest.audit_observation
+        scans = 0
+
+        class CountedProblems(list):
+            def __iter__(self):
+                nonlocal scans
+                scans += 1
+                return super().__iter__()
+
+        def counted(ci, args, plan, verdict, cases, run_attempts):
+            verdict = {**verdict, "problems": CountedProblems(verdict["problems"])}
+            return audit_observation(ci, args, plan, verdict, cases, run_attempts)
+
+        with mock.patch.object(nci.pr_nextest, "audit_observation", counted):
+            rc, record = self.observe()
+        self.assertEqual((rc, record["scope_state"], record["full_state"]), (1, "passed", "complete"))
+        self.assertEqual(record["scope_miss_ids"], [[BIN, failed]])
+        self.assertEqual(scans, 1)
 
     def test_audit_reads_each_worker_metadata_once_for_scope_seconds(self):
         plan = self.pr_plan()

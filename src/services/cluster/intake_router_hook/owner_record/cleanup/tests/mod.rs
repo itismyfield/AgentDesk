@@ -10,12 +10,8 @@ pub struct Fixture {
     pub pool: PgPool,
     id: OwnerIdentity,
     generation: i64,
-    pending: i64,
 }
 impl Fixture {
-    async fn new(channel: u64) -> Self {
-        Self::with_native(channel, None).await
-    }
     pub async fn with_native(channel: u64, native: Option<Value>) -> Self {
         Self::with_native_provider(channel, "claude", native).await
     }
@@ -34,7 +30,6 @@ impl Fixture {
         let old = execution::tests::admission(&pool, provider, channel, executor).await;
         if let Some(binding) = native {
             use crate::db::intake_outbox;
-            use crate::services::cluster::intake_router_hook::owner_record::input_start;
             let claimed = intake_outbox::claim_pending_for_target_except(
                 &pool,
                 executor,
@@ -56,23 +51,13 @@ impl Fixture {
                     .await
                     .unwrap()
             );
-            let permit = input_start::prepare(
+            output::tests::start_delivery(
                 &pool,
-                input_start::StartRequest {
-                    delivery_id: old,
-                    executor,
-                    claim_owner: "cleanup-fixture",
-                    incarnation: "cleanup-runtime",
-                    frame: "old frame",
-                    native_binding: &binding,
-                },
+                old,
+                (executor, "cleanup-fixture", "cleanup-runtime"),
+                &binding,
             )
-            .await
-            .unwrap();
-            permit
-                .submit("old frame", &binding, |_| async {})
-                .await
-                .unwrap();
+            .await;
         }
         sqlx::query("UPDATE intake_outbox SET status='done' WHERE id=$1")
             .bind(old)
@@ -107,7 +92,6 @@ impl Fixture {
             pool,
             id,
             generation: 0,
-            pending,
         }
     }
     pub async fn row(&self) -> Record {
@@ -128,9 +112,11 @@ async fn advance_pending_admits_first_held_after_empty_pass_pg() {
     const PROVIDER: &str = "claude";
     const TARGET: &str = "mac-b";
     let f = snapshot::tests::Fixture::new(CHANNEL).await;
-    let (result, statements) = count_statements(advance_pending(&f.pool, PROVIDER)).await;
-    result.unwrap();
-    assert_eq!(statements, 1, "the empty pass checks for held rows once");
+    for _ in 0..2 {
+        let (result, statements) = count_statements(advance_pending(&f.pool, PROVIDER)).await;
+        assert!(!result.unwrap());
+        assert_eq!(statements, 1, "the empty pass checks for held rows once");
+    }
 
     sqlx::query("UPDATE worker_nodes SET last_heartbeat_at=NOW()-INTERVAL '10 minutes' WHERE instance_id='mac-a'")
         .execute(&f.pool).await.unwrap();
@@ -170,7 +156,7 @@ async fn advance_pending_admits_first_held_after_empty_pass_pg() {
         .execute(&f.pool)
         .await
         .unwrap();
-    advance_pending(&f.pool, PROVIDER).await.unwrap();
+    assert!(advance_pending(&f.pool, PROVIDER).await.unwrap());
 
     let row: (String, String, String) = sqlx::query_as(
         "SELECT routing_state,status,target_instance_id FROM intake_outbox WHERE id=$1",
@@ -233,12 +219,11 @@ async fn held_replan_avoids_duplicate_custody_lock_pg() {
 #[tokio::test]
 async fn owner_cleanup_protected_pending_preserves_body_and_reuses_deadline_for_next_input_pg() {
     use crate::db::{intake_outbox, replay_disposition::write};
-    use crate::services::cluster::intake_router_hook::owner_record::input_start;
-    let fx = Fixture::new(73369207).await;
+    let fx = Fixture::with_native(73369207, None).await;
     let original = fx.row().await;
     let receipt: i64 =
         sqlx::query_scalar("SELECT routing_receipt_id FROM intake_outbox WHERE id=$1")
-            .bind(fx.pending)
+            .bind(original.routing_cleanup.pending)
             .fetch_one(&fx.pool)
             .await
             .unwrap();
@@ -271,7 +256,7 @@ async fn owner_cleanup_protected_pending_preserves_body_and_reuses_deadline_for_
     assert_eq!(restored.routing_cleanup_deadline, deadline);
     let old: (String, String) =
         sqlx::query_as("SELECT routing_state,user_text FROM intake_outbox WHERE id=$1")
-            .bind(fx.pending)
+            .bind(original.routing_cleanup.pending)
             .fetch_one(&fx.pool)
             .await
             .unwrap();
@@ -294,28 +279,12 @@ async fn owner_cleanup_protected_pending_preserves_body_and_reuses_deadline_for_
     intake_outbox::mark_spawned(&fx.pool, next, "next-input")
         .await
         .unwrap();
-    let binding = serde_json::json!({"native":"new-input"});
-    let frame = payload.user_text.clone();
-    let permit = input_start::prepare(
+    output::tests::start_delivery(
         &fx.pool,
-        input_start::StartRequest {
-            delivery_id: next,
-            executor: "mac-b",
-            claim_owner: "next-input",
-            incarnation: "next-runtime",
-            frame: &frame,
-            native_binding: &binding,
-        },
+        next,
+        ("mac-b", "next-input", "next-runtime"),
+        &serde_json::json!({"native":"new-input"}),
     )
-    .await
-    .unwrap();
-    let count = std::sync::atomic::AtomicUsize::new(0);
-    permit
-        .submit(&frame, &binding, |_| async {
-            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        })
-        .await
-        .unwrap();
-    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+    .await;
     fx.pool.close().await;
 }

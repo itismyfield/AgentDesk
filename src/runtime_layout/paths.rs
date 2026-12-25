@@ -23,10 +23,6 @@ pub fn config_file_path(root: &Path) -> PathBuf {
     crate::config::config_path::selection::config_file_path(root)
 }
 
-pub fn legacy_config_file_path(root: &Path) -> PathBuf {
-    crate::config::config_path::selection::legacy_config_file_path(root)
-}
-
 pub fn org_schema_path(root: &Path) -> PathBuf {
     config_dir(root).join("org.yaml")
 }
@@ -51,18 +47,6 @@ pub fn shared_agent_knowledge_dir(root: &Path) -> PathBuf {
     managed_memories_root(root).join("shared-agent-knowledge")
 }
 
-pub(super) fn default_shared_agent_knowledge_path(root: &Path) -> PathBuf {
-    shared_agent_knowledge_dir(root).join("shared_knowledge.md")
-}
-
-pub(super) fn default_shared_agent_memory_root(root: &Path) -> PathBuf {
-    managed_memories_root(root).join("shared-agent-memory")
-}
-
-pub(super) fn default_long_term_memory_root(root: &Path) -> PathBuf {
-    managed_memories_root(root).join("long-term")
-}
-
 pub fn memories_archive_root(root: &Path) -> PathBuf {
     managed_memories_root(root).join("archive")
 }
@@ -81,6 +65,33 @@ pub fn resolve_memory_path(root: &Path, raw: &str) -> PathBuf {
         raw_path
     } else {
         config_dir(root).join(raw_path)
+    }
+}
+
+pub mod boot_id {
+    use std::{fs, path::Path, time::UNIX_EPOCH};
+
+    pub fn current_boot_id_at(root: &Path) -> Result<String, String> {
+        let pid_file = root.join("runtime").join("dcserver.pid");
+        let pid = fs::read_to_string(&pid_file)
+            .map_err(|error| format!("read dcserver pid file {}: {error}", pid_file.display()))?
+            .trim()
+            .to_string();
+        if pid.is_empty() {
+            return Err(format!("dcserver pid file {} is empty", pid_file.display()));
+        }
+        let mtime = fs::metadata(&pid_file)
+            .and_then(|meta| meta.modified())
+            .map_err(|error| {
+                format!(
+                    "read dcserver pid file metadata {}: {error}",
+                    pid_file.display()
+                )
+            })?
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| format!("dcserver pid file mtime before epoch: {error}"))?
+            .as_secs();
+        Ok(format!("{pid}-{mtime}"))
     }
 }
 

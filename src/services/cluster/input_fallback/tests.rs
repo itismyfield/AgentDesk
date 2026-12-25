@@ -2,6 +2,7 @@ use super::*;
 
 fn snapshot(home: Home<'_>) -> Snapshot<'_> {
     Snapshot {
+        fixed: false,
         home,
         pair: ["A", "B"],
         availability: [Availability::Unavailable, Availability::Available],

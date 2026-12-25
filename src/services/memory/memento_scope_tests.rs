@@ -85,7 +85,6 @@ async fn scoped_calls_with_group_change(
     let path = runtime_layout::memory_backend_path(root.path());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, json!({"version":2,"backend":"memento","mcp":{"endpoint":endpoint,"access_key_env":"I7131_FIXTURE_KEY"}}).to_string()).unwrap();
-    // The HTTP adapter starts with global settings and resolves scope from the channel.
     let backend = MementoBackend::new(ResolvedMemorySettings {
         memory_group: None,
         ..binding.memory.clone()
@@ -141,37 +140,55 @@ async fn scoped_calls_with_group_change(
     captured
 }
 
+fn scopes(calls: &[Value]) -> Vec<(&str, &str, &str)> {
+    let mut effects = calls
+        .iter()
+        .map(|call| {
+            (
+                call["name"].as_str().unwrap(),
+                call["arguments"]["workspace"].as_str().unwrap(),
+                call["arguments"]["agentId"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    effects.sort_unstable();
+    effects
+}
+
 #[tokio::test]
 async fn memory_group_anchor_uses_shared_group_and_keeps_session_cache() {
     let calls = scoped_calls(Some("cookingheart"), true, None).await;
-    assert_eq!(calls.len(), 2, "one anchor fetch plus remember");
-    assert_eq!(calls[1]["arguments"]["workspace"], "cookingheart");
-    assert_eq!(calls[1]["arguments"]["agentId"], "default");
+    assert_eq!(
+        scopes(&calls),
+        [
+            ("context", "cookingheart", "default"),
+            ("remember", "cookingheart", "ch-td"),
+        ]
+    );
 }
 
 #[tokio::test]
 async fn memory_group_override_stays_first_for_automatic_and_anchor_paths() {
     let calls = scoped_calls(Some("cookingheart"), true, Some("explicit-scope")).await;
-    assert_eq!(calls.len(), 2);
-    for call in calls {
-        assert_eq!(call["arguments"]["workspace"], "explicit-scope");
-    }
+    assert_eq!(
+        scopes(&calls),
+        [
+            ("context", "explicit-scope", "default"),
+            ("remember", "explicit-scope", "ch-td"),
+        ]
+    );
 }
 
 #[tokio::test]
 async fn memory_group_api_shape_implicit_remember_defaults_to_private_role() {
     let calls = scoped_calls_with_agent(Some("cookingheart"), false, None, None).await;
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0]["arguments"]["workspace"], "cookingheart");
-    assert_eq!(calls[0]["arguments"]["agentId"], "ch-td");
+    assert_eq!(scopes(&calls), [("remember", "cookingheart", "ch-td")]);
 }
 
 #[tokio::test]
 async fn memory_group_api_shape_explicit_shared_agent_id_stays_default() {
     let calls = scoped_calls_with_agent(Some("cookingheart"), false, None, Some("default")).await;
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0]["arguments"]["workspace"], "cookingheart");
-    assert_eq!(calls[0]["arguments"]["agentId"], "default");
+    assert_eq!(scopes(&calls), [("remember", "cookingheart", "default")]);
 }
 
 #[tokio::test]
@@ -185,8 +202,12 @@ async fn memory_group_anchor_cache_tracks_group_changes() {
         Some("family-counsel"),
     )
     .await;
-    assert_eq!(calls.len(), 3, "a changed group must fetch its own anchors");
-    assert_eq!(calls[1]["arguments"]["workspace"], "cookingheart");
-    assert_eq!(calls[2]["arguments"]["workspace"], "family-counsel");
-    assert_eq!(calls[2]["arguments"]["agentId"], "default");
+    assert_eq!(
+        scopes(&calls),
+        [
+            ("context", "cookingheart", "default"),
+            ("context", "family-counsel", "default"),
+            ("remember", "cookingheart", "ch-td"),
+        ]
+    );
 }

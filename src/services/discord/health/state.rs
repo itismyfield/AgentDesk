@@ -4,24 +4,17 @@ pub mod session;
 use std::{ops::Deref, sync::Arc};
 
 use self::legacy_state::LegacyState;
-use super::relay_state;
 use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-
-pub struct PolicyRuntime {
-    pub engine: Option<crate::engine::PolicyEngine>,
-}
 
 pub struct EngineRuntime {
     legacy: LegacyState,
     pub mailboxes: ChannelMailboxRegistry,
-    pub watcher_registry: Arc<relay_state::RegistryState>,
     pub skills_cache: tokio::sync::RwLock<Vec<(String, String)>>,
     pub last_turn_at: std::sync::Mutex<Option<String>>,
     pub provider: ProviderKind,
     pub api_port: u16,
     pub pg_pool: Option<sqlx::PgPool>,
-    pub policy: PolicyRuntime,
 }
 
 impl EngineRuntime {
@@ -29,19 +22,17 @@ impl EngineRuntime {
         provider: ProviderKind,
         api_port: u16,
         pg_pool: Option<sqlx::PgPool>,
-        policy: PolicyRuntime,
         initial_skills: Vec<(String, String)>,
         session_storage: impl FnOnce() -> (
             tokio::sync::Mutex<session::CoreState>,
             ChannelMailboxRegistry,
-            Arc<relay_state::RegistryState>,
         ),
     ) -> Arc<Self> {
         let session_transition_locks = Default::default();
         let turn_start_times = Default::default();
         let skills_cache = tokio::sync::RwLock::new(initial_skills);
         let last_turn_at = std::sync::Mutex::new(None);
-        let (core, mailboxes, watcher_registry) = session_storage();
+        let (core, mailboxes) = session_storage();
         let runtime = Arc::new(Self {
             legacy: LegacyState {
                 session_transition_locks,
@@ -49,13 +40,11 @@ impl EngineRuntime {
                 core,
             },
             mailboxes,
-            watcher_registry,
             skills_cache,
             last_turn_at,
             provider,
             api_port,
             pg_pool,
-            policy,
         });
         #[cfg(any(test, feature = "test-support"))]
         ALLOCATIONS.with(|slot| {

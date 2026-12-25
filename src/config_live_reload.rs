@@ -83,6 +83,18 @@ pub fn current() -> Option<Arc<Config>> {
     })
 }
 
+pub(crate) fn thinking_translate_endpoint() -> Option<String> {
+    current()?.agy_acp.thinking_translate_endpoint.clone()
+}
+
+pub(crate) fn followup_prompt_ready_timeout(default: Duration) -> Duration {
+    current()
+        .and_then(|cfg| cfg.runtime.followup_prompt_ready_timeout_secs)
+        .filter(|secs| *secs > 0)
+        .map(|secs| Duration::from_secs(secs.min(86_400)))
+        .unwrap_or(default)
+}
+
 /// Safe fallback for transient invalid or missing on-disk configuration.
 pub(crate) fn graceful_fallback_config(path_display: &str, reason: String) -> Config {
     if let Some(live) = current() {
@@ -243,7 +255,7 @@ pub fn start(path: PathBuf, enabled: bool) -> Option<ConfigHotReloadGuard> {
     let join = std::thread::Builder::new()
         .name("config-hot-reload".into())
         .spawn(move || {
-            let mut last_reload = Instant::now() - DEBOUNCE;
+            let mut last_reload: Option<Instant> = None;
             loop {
                 if stop_worker.load(Ordering::Acquire) {
                     break;
@@ -263,13 +275,13 @@ pub fn start(path: PathBuf, enabled: bool) -> Option<ConfigHotReloadGuard> {
                         if !touches_target {
                             continue;
                         }
-                        if last_reload.elapsed() < DEBOUNCE {
+                        if last_reload.is_some_and(|at| at.elapsed() < DEBOUNCE) {
                             while rx.try_recv().is_ok() {}
                             continue;
                         }
                         // Drain the rest of the burst, then reload once.
                         while rx.try_recv().is_ok() {}
-                        last_reload = Instant::now();
+                        last_reload = Some(Instant::now());
                         match reload_from_path(&path) {
                             ReloadOutcome::Applied { restart_required } => {
                                 log_applied(&path, &restart_required);
@@ -457,7 +469,6 @@ mod tests {
     fn test_bot(token: &str) -> crate::config::BotConfig {
         crate::config::BotConfig {
             token: Some(token.to_string()),
-            description: Some("test bot".to_string()),
             provider: Some("claude".to_string()),
             agent: Some("dispatcher".to_string()),
             auth: crate::config::DiscordBotAuthConfig {
@@ -473,27 +484,26 @@ mod tests {
     ) -> crate::config::AgentDef {
         crate::config::AgentDef {
             id: "dispatcher".to_string(),
+            kind: None,
             name: "Dispatcher".to_string(),
             name_ko: None,
             provider: "codex".to_string(),
             channels: crate::config::AgentChannels::new().with(
                 "claude",
-                crate::config::AgentChannel::Detailed(Box::new(
-                    crate::config::AgentChannelConfig {
-                        id: Some(channel_id.to_string()),
-                        provider: Some("claude".to_string()),
-                        tui_hosting,
-                        runtime: runtime.map(str::to_string),
-                        ..crate::config::AgentChannelConfig::default()
-                    },
-                )),
+                crate::config::AgentChannelConfig {
+                    id: Some(channel_id.to_string()),
+                    provider: Some("claude".to_string()),
+                    tui_hosting,
+                    runtime: runtime.map(str::to_string),
+                    ..crate::config::AgentChannelConfig::default()
+                },
             ),
             peer_keywords: Vec::new(),
             peer_directory: true,
-            keywords: Vec::new(),
-            department: None,
+            link_previews: false,
             avatar_emoji: None,
             preferred_intake_node_labels: None,
+            o_home: None,
             memory_group: None,
             claude: Default::default(),
         }
@@ -503,11 +513,11 @@ mod tests {
         let mut agent = test_agent_with_claude_channel("123", None, None);
         agent.channels.insert(
             "claude",
-            crate::config::AgentChannel::Detailed(Box::new(crate::config::AgentChannelConfig {
+            crate::config::AgentChannelConfig {
                 name: Some(channel_name.to_string()),
                 provider: Some("claude".to_string()),
                 ..crate::config::AgentChannelConfig::default()
-            })),
+            },
         );
         agent
     }
@@ -527,29 +537,29 @@ mod tests {
         assert_eq!(current().unwrap().server.port, 8799);
     }
 
-    // Retired placeholder panel switches left in an edited file still reload, warn-free.
     #[test]
-    fn reload_ignores_retired_placeholder_panel_switches() {
+    fn reload_ignores_a_retired_placeholder_section_and_runtime_switches() {
         let _guard = global_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agentdesk.yaml");
         write(
             &path,
-            "server:\n  port: 8791\nplaceholder:\n  tool_activity_display: class\n",
+            "server:\n  port: 8791\nruntime:\n  rate_limit_stale_sec: 600\n",
         );
         install(crate::config::load_from_path(&path).unwrap());
 
         write(
             &path,
-            "server:\n  port: 8791\nplaceholder:\n  live_events_enabled: false\n  status_panel_v2_enabled: false\n  tool_activity_display: class\n",
+            "server:\n  port: 8791\nplaceholder:\n  two_message_panel_enabled: true\n  tool_activity_display: raw\nruntime:\n  rate_limit_stale_sec: 600\n  publication_permit_mode: observe\n  context_compact_percent: 60\n  context_compact_percent_claude: 70\n  context_compact_lower_bound_tokens: 300000\n",
         );
         let ReloadOutcome::Applied { restart_required } = reload_from_path(&path) else {
-            panic!("retired placeholder switches must not reject the reload");
+            panic!("retired switches must not reject the reload");
         };
         assert!(restart_required.is_empty(), "{restart_required:?}");
         let saved = serde_yaml::to_string(&*current().unwrap()).unwrap();
-        assert!(!saved.contains("live_events_enabled"), "{saved}");
-        assert!(!saved.contains("status_panel_v2_enabled"), "{saved}");
+        assert!(!saved.contains("placeholder"), "{saved}");
+        assert!(!saved.contains("publication_permit_mode"), "{saved}");
+        assert!(!saved.contains("context_compact"), "{saved}");
     }
 
     #[derive(Clone, Default)]
@@ -614,8 +624,7 @@ mod tests {
                 .any(|line| line.contains("config hot-reload applied"))
         );
 
-        let both =
-            "server:\n  port: 8799\nreview:\n  enabled: false\nroutines:\n  max_due_per_tick: 14\n";
+        let both = "server:\n  port: 8799\nkanban:\n  relay_alert_threshold: 9\nroutines:\n  max_due_per_tick: 14\n";
         write(&path, both);
         let warnings: Vec<_> = logged_lines(&path)
             .into_iter()
@@ -627,7 +636,7 @@ mod tests {
             "{warnings:#?}"
         );
         assert!(
-            warnings[0].contains("seeded_at_boot=\"review.enabled\""),
+            warnings[0].contains("seeded_at_boot=\"kanban.relay_alert_threshold\""),
             "{warnings:#?}"
         );
         assert!(!warnings[0].contains("max_due_per_tick"), "{warnings:#?}");
@@ -731,10 +740,6 @@ mod tests {
         new = old.clone();
         new.data.dir = old.data.dir.join("moved");
         assert_eq!(restart_required_changes(&old, &new), vec!["data.dir"]);
-
-        new = old.clone();
-        new.policies.hook_timeout_ms = old.policies.hook_timeout_ms.wrapping_add(1);
-        assert_eq!(restart_required_changes(&old, &new), vec!["policies"]);
     }
 
     #[test]
@@ -777,11 +782,6 @@ mod tests {
         let mut old = Config::default();
         old.routines.enabled = true;
         let mut new = old.clone();
-        new.routines.max_agent_polls_per_tick =
-            old.routines.max_agent_polls_per_tick.wrapping_add(1);
-        assert!(restart_required_changes(&old, &new).is_empty());
-
-        new = old.clone();
         new.routines.max_due_per_tick = old.routines.max_due_per_tick.wrapping_add(1);
         assert!(restart_required_changes(&old, &new).is_empty());
 
@@ -817,10 +817,6 @@ mod tests {
         );
     }
 
-    // Each boot-bound section is surfaced as restart-required, so editing e.g. a
-    // Discord binding, a provider runtime, an MCP server, the credential watcher,
-    // or the memory backend in `agentdesk.yaml` is reported rather than silently
-    // swapped into the snapshot with no running effect.
     #[test]
     fn restart_required_changes_flags_boot_bound_sections() {
         let base = Config::default();
@@ -852,10 +848,6 @@ mod tests {
             vec!["mcp_servers"]
         );
 
-        let mut mcp = base.clone();
-        mcp.mcp.watch_credentials = !base.mcp.watch_credentials;
-        assert_eq!(restart_required_changes(&base, &mcp), vec!["mcp"]);
-
         // Memory backend paths and endpoints are re-read from disk per call.
         let mut memory = base.clone();
         memory.memory = Some(crate::config::MemoryConfig::default());
@@ -868,33 +860,11 @@ mod tests {
             vec!["cluster.enabled"]
         );
 
-        let mut review_mcp_allowlist = base.clone();
-        review_mcp_allowlist
-            .review_mcp_allowlist
-            .push("memento".to_string());
-        // Read from disk on every Claude spawn.
-        assert!(restart_required_changes(&base, &review_mcp_allowlist).is_empty());
-
         let mut github = base.clone();
         github.github.sync_interval_minutes = base.github.sync_interval_minutes.wrapping_add(1);
         assert_eq!(
             restart_required_changes(&base, &github),
             vec!["github.sync_interval_minutes"]
-        );
-
-        let mut placeholder = base.clone();
-        placeholder.placeholder.tool_activity_display = match base.placeholder.tool_activity_display
-        {
-            crate::config::ToolActivityDisplay::Class => {
-                crate::config::ToolActivityDisplay::Summary
-            }
-            crate::config::ToolActivityDisplay::Summary => {
-                crate::config::ToolActivityDisplay::Class
-            }
-        };
-        assert_eq!(
-            restart_required_changes(&base, &placeholder),
-            vec!["placeholder"]
         );
 
         let mut prompt_retention = base.clone();
@@ -926,13 +896,6 @@ mod tests {
             vec!["routines.enabled"]
         );
 
-        let mut headless = base.clone();
-        headless.routines.headless_fresh_agents = true;
-        assert_eq!(
-            restart_required_changes(&base, &headless),
-            vec!["routines.headless_fresh_agents"]
-        );
-
         let mut dir = base.clone();
         dir.routines.dir = PathBuf::from("./alternate-routines");
         assert_eq!(restart_required_changes(&base, &dir), vec!["routines.dir"]);
@@ -960,14 +923,6 @@ mod tests {
         assert_eq!(
             restart_required_changes(&base, &timezone),
             vec!["routines.default_timezone"]
-        );
-
-        let mut agent_timeout = base.clone();
-        agent_timeout.routines.agent_timeout_secs =
-            base.routines.agent_timeout_secs.wrapping_add(1);
-        assert_eq!(
-            restart_required_changes(&base, &agent_timeout),
-            vec!["routines.agent_timeout_secs"]
         );
 
         let mut checkpoint_limit = base.clone();
@@ -1034,26 +989,45 @@ mod tests {
     }
 
     #[test]
+    fn reload_agent_link_previews_applies_without_restart() {
+        let _guard = global_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.yaml");
+        let base = "server: {port: 8791}\nagents:\n  - id: test\n    name: Test\n";
+        write(&path, base);
+        install(crate::config::load_from_path(&path).unwrap());
+        assert!(!current().unwrap().agents[0].link_previews);
+        assert_eq!(
+            crate::config::reload_classes::class_of("agents.*.link_previews"),
+            Some(ReloadClass::Live)
+        );
+        for enabled in [true, false] {
+            write(&path, &format!("{base}    link_previews: {enabled}\n"));
+            let ReloadOutcome::Applied { restart_required } = reload_from_path(&path) else {
+                panic!("link preview setting must reload");
+            };
+            assert!(restart_required.is_empty());
+            assert_eq!(current().unwrap().agents[0].link_previews, enabled);
+        }
+    }
+
+    #[test]
     fn restart_required_changes_flags_agent_channel_runtime_bindings() {
         let mut old = Config::default();
-        old.agents.push(test_agent_with_claude_channel(
-            "123",
-            Some(false),
-            Some("pipe"),
-        ));
+        old.agents
+            .push(test_agent_with_claude_channel("123", Some(false), None));
 
         let mut runtime_changed = old.clone();
         runtime_changed.agents[0] = test_agent_with_claude_channel("123", Some(false), Some("tui"));
-        // The channel becoming a TUI also joins the default writer selection.
         assert_eq!(
             restart_required_changes(&old, &runtime_changed),
             vec!["agents.*.channels.*.runtime", "tui_o.writer.channels"]
         );
 
         let mut tui_changed = old.clone();
-        tui_changed.agents[0] = test_agent_with_claude_channel("123", Some(true), Some("pipe"));
+        tui_changed.agents[0] = test_agent_with_claude_channel("123", Some(true), Some("tui"));
         assert_eq!(
-            restart_required_changes(&old, &tui_changed),
+            restart_required_changes(&runtime_changed, &tui_changed),
             vec!["agents.*.channels.*.tui_hosting"]
         );
     }
@@ -1089,7 +1063,7 @@ mod tests {
     fn restart_required_changes_preserves_split_duplicate_agent_channel_overrides() {
         let mut old = Config::default();
         old.agents
-            .push(test_agent_with_claude_channel("123", None, Some("pipe")));
+            .push(test_agent_with_claude_channel("123", None, None));
         old.agents
             .push(test_agent_with_claude_channel("123", Some(false), None));
 
@@ -1108,11 +1082,8 @@ mod tests {
     #[test]
     fn restart_required_changes_preserves_duplicate_agent_channel_last_wins() {
         let mut old = Config::default();
-        old.agents.push(test_agent_with_claude_channel(
-            "123",
-            Some(false),
-            Some("pipe"),
-        ));
+        old.agents
+            .push(test_agent_with_claude_channel("123", Some(false), None));
         old.agents.push(test_agent_with_claude_channel(
             "123",
             Some(false),
@@ -1125,11 +1096,8 @@ mod tests {
             Some(false),
             Some("tui"),
         ));
-        new.agents.push(test_agent_with_claude_channel(
-            "123",
-            Some(false),
-            Some("pipe"),
-        ));
+        new.agents
+            .push(test_agent_with_claude_channel("123", Some(false), None));
 
         assert_eq!(
             restart_required_changes(&old, &new),

@@ -15,7 +15,7 @@ use crate::services::provider::ProviderKind;
 
 /// Terminals the process keeps per provider, and for how long.
 pub(crate) const MEMORY_CAP: usize = 512;
-pub(crate) const MEMORY_TTL: Duration = Duration::from_secs(15 * 60);
+pub const MEMORY_TTL: Duration = Duration::from_secs(15 * 60);
 /// Terminals the provider file keeps, and for how long.
 pub(crate) const DISK_CAP: usize = 2048;
 pub const DISK_TTL_MS: i64 = 24 * 60 * 60 * 1000;
@@ -133,23 +133,16 @@ pub fn note_terminal(
     table.prune(now);
 }
 
-/// When each channel's latest unconfirmed injection may have reached its pane, whatever its message.
-type Deliveries = HashMap<(String, u64), Instant>;
-static DELIVERIES: OnceLock<Mutex<Deliveries>> = OnceLock::new();
-
-/// Records that an injection into `channel` may have reached its pane unrecorded, `now`.
-pub(crate) fn note_unconfirmed_delivery(provider: &ProviderKind, channel: ChannelId, now: Instant) {
-    let deliveries = DELIVERIES.get_or_init(Default::default);
-    let mut deliveries = deliveries.lock().unwrap_or_else(|e| e.into_inner());
-    deliveries.insert((provider.as_str().to_string(), channel.get()), now);
-}
-
-/// When `channel`'s latest unconfirmed injection settled in this process.
-pub fn last_unconfirmed_delivery(provider: &ProviderKind, channel: ChannelId) -> Option<Instant> {
-    let deliveries = DELIVERIES.get()?.lock().unwrap_or_else(|e| e.into_inner());
-    deliveries
-        .get(&(provider.as_str().to_string(), channel.get()))
-        .copied()
+pub async fn record_observed(provider: &ProviderKind, channel: ChannelId, message: MessageId) {
+    let outcome = InjectionOutcome::Observed;
+    note_terminal(provider, channel, Some(message), outcome, Instant::now());
+    let (provider, now_ms) = (provider.clone(), chrono::Utc::now().timestamp_millis());
+    let record = move || record_terminal(&provider, channel, message, outcome, now_ms);
+    match tokio::task::spawn_blocking(record).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "injected input not recorded"),
+        Err(error) => tracing::warn!(%error, "injected input record panicked"),
+    }
 }
 
 /// `message`'s live terminal. With no provider (an actor that has not seen its persistence yet)
@@ -442,8 +435,6 @@ impl InjectedView {
         if observed + unconfirmed == 0 {
             return;
         }
-        #[cfg(any(test, feature = "test-support"))]
-        test_support::note_hits(channel, observed, unconfirmed);
         tracing::info!(
             phase,
             channel_id = channel.get(),

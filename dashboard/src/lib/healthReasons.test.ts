@@ -6,14 +6,11 @@ describe("describeDegradedReason", () => {
     expect(describeDegradedReason("db_slow", true)).toBe("데이터베이스 응답 지연");
     expect(describeDegradedReason("db_slow", false)).toBe("Database response slow");
     expect(describeDegradedReason("provider:codex:pending_queue_depth:2", true)).toBe("codex 처리 대기 2건");
-    expect(describeDegradedReason("relay_verdict_unknown_antigravity_1490141479707086938", true)).toBe(
-      "antigravity 응답 전달 확인 안 됨",
-    );
-    expect(describeDegradedReason("tui_o:reader_retention_stalled:1479671298497183835", true)).toBe(
+    expect(describeDegradedReason("tui_o:reader_retention_stalled:1479344291910000000", true)).toBe(
       "TUI 리더 보존 지연",
     );
     expect(
-      describeDegradedReason("turn_presence_unknown:claude:1490141479707086938:binding_unreadable:none:1:61", true),
+      describeDegradedReason("turn_presence_unknown:claude:1491250000180000000:binding_unreadable:none:1:61", true),
     ).toBe("claude 턴 상태 미확인 세션");
     expect(
       describeDegradedReason(
@@ -24,7 +21,7 @@ describe("describeDegradedReason", () => {
   });
 
   it("humanizes o_stall and startup_doctor underscore, colon, and space variants", () => {
-    for (const raw of ["o_stall", "o stall", "o_stall:o_delivery_stalled:codex:1490141479707086938"]) {
+    for (const raw of ["o_stall", "o stall", "o_stall:o_delivery_stalled:codex:1491250000180000000"]) {
       expect(describeDegradedReason(raw, true)).toBe("TUI 출력 스토어 지연");
       expect(describeDegradedReason(raw, false)).toBe("TUI output store stalled");
     }
@@ -57,33 +54,33 @@ describe("aggregateDegradedReasons", () => {
     expect(aggregated.some((item) => /\d{15,}/.test(item.summary))).toBe(false);
   });
 
-  it("merges duplicate relay_verdict_unknown, o_stall, and startup_doctor entries", () => {
+  it("merges duplicate tui_o, o_stall, and startup_doctor entries", () => {
     const rows = aggregateDegradedReasons(
       [
-        "relay_verdict_unknown_antigravity_1490141479707086938",
-        "relay_verdict_unknown_antigravity_1490141479707086939",
+        "tui_o:unresolved:1491250000180000000",
+        "tui_o:unresolved:1491250000180000001",
       ],
       true,
     );
     expect(rows).toEqual([
       {
-        groupKey: "label:antigravity 응답 전달 확인 안 됨",
-        label: "antigravity 응답 전달 확인 안 됨",
-        summary: "antigravity 응답 전달 확인 안 됨 2건",
+        groupKey: "label:TUI 출력 확인 필요",
+        label: "TUI 출력 확인 필요",
+        summary: "TUI 출력 확인 필요 2건",
         count: 2,
         rawKeys: [
-          "relay_verdict_unknown_antigravity_1490141479707086938",
-          "relay_verdict_unknown_antigravity_1490141479707086939",
+          "tui_o:unresolved:1491250000180000000",
+          "tui_o:unresolved:1491250000180000001",
         ],
         rawKey:
-          "relay_verdict_unknown_antigravity_1490141479707086938, relay_verdict_unknown_antigravity_1490141479707086939",
+          "tui_o:unresolved:1491250000180000000, tui_o:unresolved:1491250000180000001",
       },
     ]);
 
     const grouped = aggregateDegradedReasons(
       [
-        "o_stall:o_delivery_stalled:codex:1490141479707086938",
-        "o_stall:o_delivery_stalled:claude:1490141479707086939",
+        "o_stall:o_delivery_stalled:codex:1491250000180000000",
+        "o_stall:o_delivery_stalled:claude:1491250000180000001",
         "startup_doctor:disk_check:warned",
         "startup_doctor_warned:1",
         "startup_doctor_failed:1",

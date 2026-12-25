@@ -1,0 +1,117 @@
+name: Fake E2E
+on: workflow_call
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTC_WRAPPER: sccache
+  SCCACHE_CACHE_SIZE: 10G
+  SCCACHE_IDLE_TIMEOUT: "0"
+  SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'READ_WRITE' || 'READ_ONLY' }}
+  POSTGRES_SERVICE_IMAGE: ${{ vars.AGENTDESK_POSTGRES_SERVICE_IMAGE }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Fake Discord and Herdr
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - name: Initialize fake E2E evidence
+        run: mkdir -m700 "$RUNNER_TEMP/fake-e2e-evidence" && date -u > "$RUNNER_TEMP/fake-e2e-evidence/start.txt"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: "1.94.1"
+      - name: Setup sccache
+        uses: ./.github/actions/sccache-or-nothing
+      - name: Cache Cargo dependencies
+        id: cargo_cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        with:
+          cmd-format: env -u RUSTC_WRAPPER {0}
+          cache-targets: true
+          cache-bin: false
+          shared-key: cargo-target-debug0-v1
+          save-if: false
+      - name: Enable remote sccache on exact archive hit
+        if: steps.cargo_cache.outputs.cache-hit == 'true' && env.RUSTC_WRAPPER == 'sccache'
+        run: echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/ensure-swap
+      - name: Prepare fake E2E binaries
+        run: bash scripts/ci/prepare-fake-e2e.sh
+      - name: Non-lib tests and doctests
+        shell: bash
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres
+          cargo test --doc ClaudeBinary
+      - name: Upload fake E2E agentdesk binary
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fake-e2e-agentdesk
+          path: ${{ runner.temp }}/fake-e2e-bin/agentdesk
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+      - name: Cache previous dcserver binary
+        id: prev_bin_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/fake-e2e-bin/previous/agentdesk
+          key: fake-e2e-prev-ubuntu-24.04-rust-1.94.1-9bbeae3e597b78b03e495d9a227dfdac708e8da8
+      - if: steps.prev_bin_cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 9bbeae3e597b78b03e495d9a227dfdac708e8da8
+          path: previous
+          persist-credentials: false
+      - name: Build previous dcserver for the mid-turn upgrade
+        if: steps.prev_bin_cache.outputs.cache-hit != 'true'
+        working-directory: previous
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          cargo build --locked -p agentdesk --bin agentdesk --target-dir "$GITHUB_WORKSPACE/target"
+          install -Dm700 "$GITHUB_WORKSPACE/target/debug/agentdesk" "$RUNNER_TEMP/fake-e2e-bin/previous/agentdesk"
+      - id: setup
+        uses: ./.github/actions/pr-nextest-setup
+      - name: Exercise dcserver in the PostgreSQL network namespace
+        timeout-minutes: 5
+        shell: bash
+        env:
+          ADK_TEST_HERDR_BIN: ${{ steps.setup.outputs.herdr-bin }}
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/fake-e2e-bin"
+          evidence="$RUNNER_TEMP/fake-e2e-evidence"
+          chmod 700 "$bin/agentdesk" "$bin/previous/agentdesk" "$bin/e2e"
+          pid=$(docker inspect -f '{{.State.Pid}}' agentdesk-postgres)
+          docker network disconnect bridge agentdesk-postgres
+          sudo nsenter --target "$pid" --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
+            env -i PATH=/usr/bin:/bin HOME="$HOME" FAKE_E2E_AGENTDESK="$bin/agentdesk" \
+            ADK_TEST_HERDR_BIN="$ADK_TEST_HERDR_BIN" FAKE_E2E_EVIDENCE="$evidence" \
+            POSTGRES_TEST_DATABASE_URL_BASE="$POSTGRES_TEST_DATABASE_URL_BASE" \
+            "$bin/e2e" smoke_test::fake_discord:: --test-threads=4 --nocapture 2>&1 | tee "$evidence/suite.log"
+          grep -Eq '^test result: ok\. [1-9]' "$evidence/suite.log"
+      - if: always()
+        run: ./scripts/ci/postgres-service.sh stop
+      - name: Upload fake E2E evidence
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fake-e2e-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fake-e2e-evidence
+          if-no-files-found: error
+          retention-days: 7

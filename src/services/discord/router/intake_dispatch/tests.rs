@@ -14,8 +14,6 @@ use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
 #[cfg(unix)]
 mod admission_policy_reentry_tests;
-mod final_guards;
-
 struct ScopedIntakeTestEnv {
     _lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
     _root: tempfile::TempDir,
@@ -126,6 +124,7 @@ fn request(channel_id: ChannelId, message_id: u64, text: &str) -> IntakeRequest 
         has_reply_boundary: false,
         dm_hint: Some(false),
         turn_kind: TurnKind::Foreground,
+        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: false,
     }
 }
@@ -169,12 +168,24 @@ fn submission_for_admission(channel_id: ChannelId, message_id: u64) -> IntakeSub
         provider: ProviderKind::Claude,
         request: request(channel_id, message_id, "admission policy"),
         origin: IntakeOrigin::LiveMessage,
-        preserve_on_cancel: false,
         has_nonportable_uploads: false,
         attachments: Vec::new(),
         preloaded_uploads: Vec::new(),
         owner: None,
     }
+}
+
+#[tokio::test]
+async fn mailbox_history_storage_failure_defers_instead_of_rejecting_local_input() {
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
+    pool.close().await;
+    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
+    let http = Arc::new(serenity::Http::new("test"));
+    let submission = submission_for_admission(ChannelId::new(4_350_961), 4_350_962);
+    assert!(
+        matches!(super::admit_text_intake(&deps(&http, &shared), &submission).await,
+        IntakeAdmission::Transient(super::TransientIntake::Postgres(_), uploads) if uploads.is_empty())
+    );
 }
 
 fn deps<'a>(
@@ -206,7 +217,6 @@ async fn raw_attachment_foreign_owner_blocks_before_outbox_or_local_state_pg() {
         provider: ProviderKind::Claude,
         request: request(channel_id, 4_350_161, "inspect the attachment"),
         origin: IntakeOrigin::LiveMessage,
-        preserve_on_cancel: false,
         has_nonportable_uploads: false,
         attachments: vec![super::super::message_handler::AttachmentDescriptor {
             filename: "report.txt".to_string(),

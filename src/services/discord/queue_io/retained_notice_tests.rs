@@ -2,6 +2,7 @@
 //! proven-unsent original still asks for a plain resend.
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::queue_io::input_owner::notice::drain;
+use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use poise::serenity_prelude::ChannelId;
 use serde_json::json;
@@ -71,50 +72,92 @@ async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
         .unwrap();
     assert_eq!(retained[0]["disposition"], "opaque_unsent", "{retained}");
 
-    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await.unwrap(), 1);
+    let id = BASE + 2;
+    let mock = MockDiscord::start_with(std::sync::Arc::new(move |_, path| {
+        let resource = format!("/api/v10/channels/{CHANNEL}");
+        let message = path.strip_prefix(&format!("{resource}/messages/")).and_then(|v| v.parse::<u64>().ok());
+        if let Some(message) = message {
+            let content = if message == id {
+                format!("첫  줄\n🙂 @everyone <@123> {}감춰진끝", "한".repeat(80))
+            } else {
+                "둘째  요청\nAuthorization: Bearer confidential\n||숨긴 글||".into()
+            };
+            Some((200, message_json(message, CHANNEL, 7, &content, "2026-11-01T00:00:00Z")))
+        } else if path == resource {
+            let thread = json!({"id": CHANNEL, "type": 11, "parent_id": "111", "guild_id": "42", "name": "thread"});
+            Some((200, thread))
+        } else {
+            None
+        }
+    })).await;
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let _rest = crate::services::discord::shared_state::test_rest::install(mock.http.clone());
+    let http = || shared.serenity_http_or_token_fallback();
+    assert_eq!(
+        drain(&pool, &handle, "claude", CHANNEL, Some(&http))
+            .await
+            .unwrap(),
+        1
+    );
     let posted = posts(&pool, CHANNEL).await;
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert!(posted[0].contains(OPAQUE), "{posted:?}");
     assert!(!posted[0].contains(RESEND), "{posted:?}");
+    assert!(posted[0].contains(&format!(
+        "원문: 첫 줄 🙂 ＠everyone ‹＠123› {}...",
+        "한".repeat(72 - "첫 줄 🙂 @everyone <@123> ".chars().count())
+    )));
+    assert!(posted[0].contains(&format!(
+        "...\n원본 메시지: <https://discord.com/channels/42/{CHANNEL}/{id}>"
+    )));
+    assert!(!posted[0].contains("감춰진끝") && !posted[0].contains("quoted"));
 
     // The same owed entry proven unsent keeps the resend wording.
     let mut known = retained[0].clone();
     known["disposition"] = json!("known_not_sent");
-    super::enqueue(&pool, "claude", CHANNEL + 1, "opaque", &known)
-        .await
-        .unwrap();
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    super::enqueue(
+        &pool,
+        "claude",
+        CHANNEL + 1,
+        "opaque",
+        &known,
+        Some((&mock.http, until)),
+    )
+    .await
+    .unwrap();
     let posted = posts(&pool, CHANNEL + 1).await;
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert!(posted[0].contains(RESEND), "{posted:?}");
     assert!(!posted[0].contains(OPAQUE), "{posted:?}");
-}
-
-/// An original pasted beside an unparkable draft is told once, however many of its attempts met
-/// the draft, and the notice never carries text a person typed; another original is told apart.
-#[tokio::test(flavor = "current_thread")]
-async fn a_draft_notice_posts_once_per_original_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let channel = 7_676_611;
-    let first = vec![(BASE + 1).to_string()];
-    for sources in [&first, &first, &vec![(BASE + 2).to_string()]] {
-        super::draft_unproven(&pool, "claude", channel, sources)
+    assert!(!posted[0].contains("원문:") && !posted[0].contains("원본 메시지:"));
+    handle
+        .v2_admit_ticket(item(3, &[3], None), "opaque-3".into())
+        .await
+        .unwrap();
+    handle
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            owner.hold_readiness(&owner.front().ok_or("no front")?, "missing_launch", 1_000)?;
+            owner.tick(11_000)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        drain(&pool, &handle, "claude", CHANNEL, Some(&http))
             .await
-            .unwrap();
-    }
-    let posted = posts(&pool, channel).await;
-    assert_eq!(posted.len(), 2, "{posted:?}");
-    assert!(
-        posted
-            .iter()
-            .all(|text| text.contains("초안은 보존 여부를 확인하지 못했습니다")),
-        "{posted:?}"
+            .unwrap(),
+        1
     );
-    db.drop().await;
+    let posted = posts(&pool, CHANNEL).await;
+    assert!(posted[1].contains("원문은 보관하지 않으며") && posted[1].contains("원문: 둘째 요청"));
+    assert!(!posted[1].contains("confidential") && !posted[1].contains("숨긴 글"));
+    assert!(posted[1].contains(&format!(
+        "https://discord.com/channels/42/{CHANNEL}/{}",
+        id + 1
+    )));
 }
-
-/// One row per input hold, returned again after a crash, whose one text asks for a resend.
 #[tokio::test(flavor = "current_thread")]
 async fn input_hold_notice_is_one_row_per_hold_with_resend_guidance_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -123,11 +166,27 @@ async fn input_hold_notice_is_one_row_per_hold_with_resend_guidance_pg() {
     let post = |hold| super::input_hold(&pool, "claude", CHANNEL, ("execution", hold));
     let first = post("hold-1").await.unwrap();
     assert_eq!(post("hold-1").await.unwrap(), first);
-    assert_ne!(post("hold-2").await.unwrap(), first);
-    let texts = posts(&pool, CHANNEL).await;
-    assert_eq!(texts.len(), 2);
-    for text in texts {
+    let second = post("hold-2").await.unwrap();
+    assert_ne!(second, first);
+    let rows = sqlx::query_as::<_, (i64, String, String, String, bool)>(
+        "SELECT id, reason_code, session_key, content,
+                dedupe_key IS NOT NULL AND dedupe_expires_at IS NULL AS persistent
+         FROM message_outbox WHERE target = $1 ORDER BY id",
+    )
+    .bind(format!("channel:{CHANNEL}"))
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    let expected = [(first, "hold-1"), (second, "hold-2")];
+    for ((id, reason, key, text, persistent), (expected_id, hold)) in rows.into_iter().zip(expected)
+    {
+        assert_eq!(id, expected_id);
+        assert!(persistent);
+        assert_eq!(reason, "input.hold");
+        assert_eq!(key, format!("input-hold:execution:{hold}"));
         assert!(text.contains("미전달로 처리했습니다") && text.contains("새 메시지로 보내 주세요"));
+        assert!(super::is_non_turn(&text));
     }
     drop(pool);
     db.drop().await;

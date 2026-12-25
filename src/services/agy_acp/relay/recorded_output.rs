@@ -1,0 +1,998 @@
+use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::num::NonZeroU64;
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{SessionOutput, StopReason, TurnOutput};
+pub(in crate::services::agy_acp::relay) type PermissionFrames =
+    BTreeMap<u64, (Value, String, Value)>;
+use crate::services::agy_acp::relay::{
+    Controller, Direction, Entry, Header, Prefix, Record, invalid,
+    steering::{Steered, steered},
+};
+use crate::services::agy_acp::{
+    rpc::{self, Inbound},
+    wire::{self, SessionUpdate},
+};
+use crate::services::tui_o::store::agy_delivery::{TurnKey, TurnLease, survey};
+
+impl Record {
+    pub(in crate::services::agy_acp::relay) fn cancels(&self, session: Option<&str>) -> bool {
+        matches!(self, Self::Accepted{action,..} if action.direction==Direction::Notification && session.is_some() && matches!(rpc::parse(&action.raw),Some(Inbound::Notification{method,params}) if method=="session/cancel" && params["sessionId"].as_str()==session))
+    }
+}
+
+pub fn prompt_intent(key: TurnKey) -> Value {
+    json!({"kind": "foreground_prompt", "destination": key.destination, "id": key.id, "nonce": key.nonce})
+}
+
+pub(in crate::services::agy_acp::relay) fn context_loss_intent(
+    key: TurnKey,
+    pairs: usize,
+) -> Value {
+    let mut body = json!({"kind": "resume_context_lost", "destination": key.destination, "id": key.id, "nonce": key.nonce});
+    if pairs > 0 {
+        body["recovery_pairs"] = json!(pairs);
+    }
+    body
+}
+
+pub(in crate::services::agy_acp::relay) fn system_intent(
+    body: &Value,
+) -> Option<(TurnKey, blake3::Hash)> {
+    let hash = blake3::Hash::from_hex(body.get("system_hash")?.as_str()?).ok()?;
+    let key = serde_json::from_value(body.clone()).ok()?;
+    let mut expected = prompt_intent(key);
+    expected["system_hash"] = hash.to_string().into();
+    (*body == expected).then_some((key, hash))
+}
+
+pub fn prompt_action(key: TurnKey) -> String {
+    format!("foreground-prompt:{}", key.nonce)
+}
+
+#[derive(Clone)]
+pub enum RecordedTerminal {
+    Stop(StopReason),
+    Refused,
+    Exited,
+}
+
+pub struct RecordedPrompt {
+    eligible: bool,
+    rpc_media: Option<String>,
+    pub(crate) followup: bool,
+    pub conversation: Uuid,
+    pub start: u64,
+    pub(in crate::services::agy_acp::relay) rpc_id: u64,
+    pub(in crate::services::agy_acp::relay) session: String,
+    pub terminal: Option<(u64, RecordedTerminal)>,
+    pub(crate) terminal_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub output: TurnOutput,
+    pub(crate) steered: BTreeSet<u64>,
+    pub(crate) context_lost: bool,
+    pub(crate) recovery_pairs: usize,
+    key: TurnKey,
+    execution_nonce: Uuid,
+}
+
+impl RecordedPrompt {
+    pub(super) fn begun(
+        (key, execution_nonce): (TurnKey, Uuid),
+        (conversation, session): (Uuid, String),
+        (start, rpc_id): (u64, u64),
+    ) -> Self {
+        Self {
+            eligible: false,
+            rpc_media: None,
+            followup: false,
+            conversation,
+            start,
+            rpc_id,
+            session,
+            terminal: None,
+            terminal_at: None,
+            output: TurnOutput::default(),
+            steered: BTreeSet::new(),
+            context_lost: false,
+            recovery_pairs: 0,
+            key,
+            execution_nonce,
+        }
+    }
+
+    fn media_intent(&self, trajectory: bool) -> Value {
+        let mut body = prompt_intent(self.key);
+        body["kind"] = json!("inline_media_recovery");
+        if trajectory {
+            body["trajectory"] = json!({"rpc_id":self.rpc_id,"conversation":self.conversation});
+        }
+        body
+    }
+
+    pub(in crate::services::agy_acp::relay) fn recovery_intent(
+        &self,
+        baseline: Option<&crate::services::agy_acp::turn_outcome::PromptBaseline>,
+    ) -> Option<Value> {
+        use crate::services::agy_acp::turn_outcome::{INLINE_MEDIA, prompt_failure};
+        if !self.eligible {
+            return None;
+        }
+        let result = match &self.terminal.as_ref()?.1 {
+            RecordedTerminal::Stop(stop) => Ok(stop),
+            RecordedTerminal::Refused => Err(self.rpc_media.as_deref()?),
+            RecordedTerminal::Exited => return None,
+        };
+        let failure = prompt_failure(baseline, result)?;
+        if failure.code.as_deref() != Some(INLINE_MEDIA) || !failure.retryable {
+            return None;
+        }
+        Some(self.media_intent(result.is_ok()))
+    }
+
+    pub(crate) fn ownership(&self) -> (TurnKey, Uuid) {
+        (self.key, self.execution_nonce)
+    }
+
+    pub(crate) fn read_for_recovery(
+        dir: &Path,
+        header: &Header,
+        key: TurnKey,
+        relay_ended: bool,
+    ) -> std::io::Result<(Option<Self>, bool)> {
+        Ok(PromptReader::read(None, dir, header, key, relay_ended)?.into_result())
+    }
+
+    pub(crate) async fn hold_if_unadmitted(
+        dir: &Path,
+        header: &Header,
+        key: TurnKey,
+    ) -> std::io::Result<Option<Controller>> {
+        if key.destination.get() != header.destination || key.nonce.is_nil() {
+            return Err(invalid("agy prompt belongs to another destination"));
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let Some(controller) = Controller::attach_for_recovery(dir, header).await? else {
+                return Ok(None);
+            };
+            let end = controller.barrier().end;
+            let (dir, header) = (dir.to_owned(), header.clone());
+            let present = tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
+                let mut prefix = Prefix::open(&dir, &header)?;
+                let accepted = prompt_action(key);
+                while let Some(entry) = prefix.next_until(end)? {
+                    if matches!(entry.record, Record::Accepted { action, .. } if action.key == accepted) { return Ok(true) }
+                }
+                Ok(false)
+            })
+            .await
+            .map_err(std::io::Error::other)??;
+            Ok((!present).then_some(controller))
+        })
+        .await?
+    }
+}
+
+pub fn recorded_prompt(
+    dir: &Path,
+    header: &Header,
+    key: TurnKey,
+) -> std::io::Result<Option<RecordedPrompt>> {
+    RecordedPrompt::read_for_recovery(dir, header, key, false).map(|(prompt, _)| prompt)
+}
+
+pub(in crate::services::agy_acp::relay) struct PromptReader {
+    prefix: Prefix,
+    key: TurnKey,
+    header: Header,
+    intent: Option<(u64, u64, TurnKey)>,
+    context_loss: Option<(u64, u64, usize)>,
+    media_intent: Option<(u64, u64)>,
+    recovered: bool,
+    active: Option<(RecordedPrompt, Fold)>,
+    exited: bool,
+    sealed: bool,
+    ready: bool,
+}
+
+impl PromptReader {
+    pub(in crate::services::agy_acp::relay) fn read(
+        previous: Option<Self>,
+        dir: &Path,
+        header: &Header,
+        key: TurnKey,
+        relay_ended: bool,
+    ) -> std::io::Result<Self> {
+        if key.destination.get() != header.destination || key.nonce.is_nil() {
+            return Err(invalid("agy prompt belongs to another destination"));
+        }
+        let mut reader = match previous {
+            Some(reader)
+                if reader.key == key
+                    && &reader.header == header
+                    && !reader.prefix.changed(dir)? =>
+            {
+                reader
+            }
+            _ => Self {
+                prefix: Prefix::open(dir, header)?,
+                key,
+                header: header.clone(),
+                intent: None,
+                context_loss: None,
+                media_intent: None,
+                recovered: false,
+                active: None,
+                exited: false,
+                sealed: false,
+                ready: false,
+            },
+        };
+        let end = reader.prefix.durable_end()?;
+        reader.swap_output();
+        let action_key = prompt_action(key);
+        let media_key = format!("{action_key}:media");
+        while let Some(entry) = reader.prefix.next_until(end)? {
+            match &entry.record {
+                Record::Intent { epoch, body }
+                    if reader.active.as_ref().is_some_and(|(p, _)| {
+                        body["kind"] == "inline_media_recovery"
+                            && *body == p.media_intent(body.get("trajectory").is_some())
+                    }) =>
+                {
+                    if body.get("trajectory").is_some()
+                        && let Some((_, fold)) = &mut reader.active
+                    {
+                        fold.media = matches!(
+                            fold.foreground,
+                            Some((_,RecordedTerminal::Stop(ref stop))) if stop.completed()
+                        );
+                    }
+                    if reader
+                        .media_intent
+                        .replace((entry.span.start, *epoch))
+                        .is_some()
+                    {
+                        return Err(invalid("invalid media recovery intent"));
+                    }
+                }
+                Record::Intent { epoch, body }
+                    if matches!(
+                        body["kind"].as_str(),
+                        Some("resume_context_lost" | "foreground_prompt")
+                    ) =>
+                {
+                    let Ok(owner) = serde_json::from_value::<TurnKey>(body.clone()) else {
+                        continue;
+                    };
+                    if (owner.destination, owner.nonce) != (key.destination, key.nonce) {
+                        continue;
+                    }
+                    let pairs = body["recovery_pairs"]
+                        .as_u64()
+                        .and_then(|value| usize::try_from(value).ok())
+                        .unwrap_or_default();
+                    if body["kind"] == "resume_context_lost"
+                        && *body == context_loss_intent(owner, pairs)
+                        && reader
+                            .context_loss
+                            .replace((entry.span.start, *epoch, pairs))
+                            .is_some()
+                    {
+                        return Err(invalid("duplicate agy resume context notice"));
+                    }
+                    if body["kind"] == "foreground_prompt"
+                        && (*body == prompt_intent(owner)
+                            || system_intent(body).is_some_and(|(k, _)| k == owner))
+                        && reader
+                            .intent
+                            .replace((entry.span.start, *epoch, owner))
+                            .is_some()
+                    {
+                        return Err(invalid("duplicate agy prompt intent"));
+                    }
+                }
+                Record::Accepted { epoch, action }
+                    if action.key == media_key
+                        || reader
+                            .intent
+                            .is_some_and(|(start, e, _)| (start, e) == (action.cause, *epoch)) =>
+                {
+                    let Some(Inbound::Request { id, method, params }) = rpc::parse(&action.raw)
+                    else {
+                        return Err(invalid("invalid admitted agy prompt request"));
+                    };
+                    let rpc_id = id
+                        .as_u64()
+                        .ok_or_else(|| invalid("invalid agy prompt id"))?;
+                    let session = wire::parse_session_id(&params)
+                        .map_err(|_| invalid("invalid agy conversation"))?;
+                    let conversation = Uuid::parse_str(&session)
+                        .ok()
+                        .filter(|v| !v.is_nil())
+                        .ok_or_else(|| invalid("invalid agy conversation id"))?;
+                    let media = action.key == media_key;
+                    let Some((start, owner, key)) = reader.intent else {
+                        return Err(invalid("agy prompt lacks admission intent"));
+                    };
+                    let recovery = reader
+                        .context_loss
+                        .filter(|(marker, written, _)| *marker < start && *written == owner);
+                    if action.direction != Direction::Request
+                        || action.rpc_id.as_ref() != Some(&id)
+                        || method != "session/prompt"
+                        || if media {
+                            Some((action.cause, *epoch)) != reader.media_intent
+                                || reader.recovered
+                                || reader.sealed
+                                || reader.exited
+                                || !reader.active.as_ref().is_some_and(|(p, f)| {
+                                    f.recoverable()
+                                        && f.written == Some(true)
+                                        && rpc_id > p.rpc_id
+                                        && conversation != p.conversation
+                                })
+                        } else {
+                            action.key != action_key || reader.active.is_some()
+                        }
+                    {
+                        return Err(invalid("invalid admitted agy prompt"));
+                    }
+                    let mut fold = Fold {
+                        session: SessionOutput::new(session.clone()),
+                        ..Fold::default()
+                    };
+                    let mut prompt = RecordedPrompt {
+                        context_lost: recovery.is_some(),
+                        recovery_pairs: recovery.map_or(0, |(_, _, pairs)| pairs),
+                        ..RecordedPrompt::begun(
+                            (key, header.execution_nonce),
+                            (conversation, session),
+                            (entry.span.start, rpc_id),
+                        )
+                    };
+                    reader.prefix.replay_before(entry.span.start, |earlier| {
+                        fold.observe(&mut prompt, &earlier)
+                    })?;
+                    prompt.output.dialect = fold.session.turn.dialect;
+                    reader.recovered |= media;
+                    reader.active = Some((prompt, fold));
+                }
+                Record::Accepted { action, .. } if action.key == action_key => {
+                    return Err(invalid("agy prompt lacks admission intent"));
+                }
+                Record::Exit { .. } => reader.exited = true,
+                Record::Seal => reader.sealed = true,
+                _ => {}
+            }
+            if let Some((prompt, fold)) = &mut reader.active {
+                if !fold.frozen {
+                    if let Some((parent, next)) = timer_key(&entry)
+                        && parent == prompt.key
+                        && fold.parkable(&fold.session.turn)
+                    {
+                        if parent == key {
+                            prompt.steered.extend(
+                                fold.members
+                                    .values()
+                                    .filter(|s| s.written == Some(true) && s.result != Some(false))
+                                    .map(|s| s.message),
+                            );
+                            fold.finish(entry.span.end);
+                        } else {
+                            prompt.key = next;
+                            prompt.followup = true;
+                            prompt.steered.clear();
+                            fold.session.turn.reset(fold.session.selected_model());
+                        }
+                    } else if prompt.followup
+                        && fold.listening()
+                        && matches!(&entry.record,Record::Accepted{action,..} if action.key.starts_with("foreground-prompt:") && action.key!=action_key)
+                    {
+                        fold.finish(entry.span.start);
+                    } else {
+                        fold.observe(prompt, &entry)?;
+                    }
+                }
+            }
+        }
+        if let Some((prompt, fold)) = &mut reader.active {
+            let ended = fold
+                .ended
+                .or_else(|| (fold.exited && relay_ended).then_some(end));
+            prompt.terminal = match (fold.foreground.clone(), ended) {
+                (Some((seq, stop)), Some(ended)) => Some((seq.max(ended), stop)),
+                (terminal, None) if !fold.members.values().any(Steering::open) => terminal,
+                (None, Some(ended)) => Some((ended, RecordedTerminal::Exited)),
+                _ => None,
+            };
+            reader.ready = prompt.key == key
+                && match (&prompt.terminal, fold.written) {
+                    (Some((_, RecordedTerminal::Exited)), _) | (_, Some(true)) => true,
+                    (_, Some(false)) => return Err(invalid("agy prompt write not confirmed")),
+                    (_, None) => false,
+                };
+            prompt.eligible = !prompt.followup
+                && !fold.effects
+                && fold.covered.is_empty()
+                && !reader.exited
+                && !reader.sealed
+                && reader.media_intent.is_none();
+        } else if relay_ended && reader.exited {
+            reader.sealed = true;
+        }
+        reader.swap_output();
+        Ok(reader)
+    }
+
+    fn swap_output(&mut self) {
+        if let Some((prompt, fold)) = &mut self.active
+            && fold.written == Some(true)
+        {
+            std::mem::swap(&mut prompt.output, &mut fold.session.turn);
+        }
+    }
+
+    pub(in crate::services::agy_acp::relay) fn commands(&self) -> (PermissionFrames, bool) {
+        self.active
+            .as_ref()
+            .map(|(_, f)| (f.pending.clone(), f.cancelling))
+            .unwrap_or_default()
+    }
+
+    pub(in crate::services::agy_acp::relay) fn caught_up(
+        &mut self,
+        dir: &Path,
+    ) -> std::io::Result<bool> {
+        Ok(!self.prefix.changed(dir)? && self.prefix.durable_end()? == self.end())
+    }
+
+    pub(in crate::services::agy_acp::relay) fn parkable(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|(p, f)| self.ready && p.terminal.is_none() && f.parkable(&p.output))
+    }
+
+    pub(in crate::services::agy_acp::relay) fn end(&self) -> u64 {
+        self.prefix.position()
+    }
+
+    pub(in crate::services::agy_acp::relay) fn admitted(&self) -> Option<&RecordedPrompt> {
+        self.active.as_ref().map(|(prompt, _)| prompt)
+    }
+
+    pub(in crate::services::agy_acp::relay) fn write_confirmed(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|(_, fold)| fold.written == Some(true))
+    }
+
+    pub(in crate::services::agy_acp::relay) fn prompt(&self) -> Option<&RecordedPrompt> {
+        self.admitted().filter(|_| self.ready)
+    }
+
+    pub(in crate::services::agy_acp::relay) fn into_result(self) -> (Option<RecordedPrompt>, bool) {
+        let empty = self.active.is_none() && self.sealed;
+        (
+            self.active.filter(|_| self.ready).map(|(prompt, _)| prompt),
+            empty,
+        )
+    }
+}
+
+#[derive(Default)]
+struct Fold {
+    session: SessionOutput<'static>,
+    written: Option<bool>,
+    foreground: Option<(u64, RecordedTerminal)>,
+    exited: bool,
+    ended: Option<u64>,
+    needs: BTreeMap<u64, (u64, u64)>,
+    members: BTreeMap<u64, Steering>,
+    covered: BTreeSet<u64>,
+    media: bool,
+    effects: bool,
+    frozen: bool,
+    cancelling: bool,
+    replies: BTreeSet<u64>,
+    pending: PermissionFrames,
+}
+
+impl Fold {
+    fn finish(&mut self, end: u64) {
+        self.foreground = Some((end, RecordedTerminal::Stop(super::StopReason::EndTurn)));
+        self.members.clear();
+        self.frozen = true;
+    }
+
+    fn listening(&self) -> bool {
+        self.foreground.is_none() || self.members.values().any(Steering::open)
+    }
+
+    fn parkable(&self, output: &TurnOutput) -> bool {
+        self.written == Some(true)
+            && !self.frozen
+            && !self.exited
+            && self.ended.is_none()
+            && !self.cancelling
+            && self.replies.is_empty()
+            && self.pending.is_empty()
+            && self.needs.is_empty()
+            && self.listening()
+            && self.members.values().all(|s| s.written.is_some())
+            && output.timer_ready()
+    }
+
+    fn recoverable(&self) -> bool {
+        self.media && !self.effects && self.covered.is_empty()
+    }
+
+    fn observe(&mut self, prompt: &mut RecordedPrompt, entry: &Entry) -> std::io::Result<()> {
+        let (start, id, key) = (prompt.start, prompt.rpc_id, prompt.key);
+        let active = entry.span.start >= start;
+        if active && entry.record.cancels(Some(&prompt.session)) {
+            self.effects = true;
+            self.cancelling = true;
+        }
+        let open = self.written.is_none() || self.listening();
+        if !active || !open {
+            if !active {
+                self.session.observe_entry(entry, true);
+            }
+            if let Record::Accepted { action, .. } = &entry.record
+                && action
+                    .key
+                    .starts_with(&format!("steering-prompt:{}:", key.nonce))
+            {
+                return Err(invalid("agy steering action passed a closed turn"));
+            }
+            return Ok(());
+        }
+        match &entry.record {
+            Record::Intent { epoch, body } if body["kind"] == "steering_prompt" => {
+                if let Some(message) = body["message"].as_u64()
+                    && *body == crate::services::agy_acp::relay::steering::intent(key, message)
+                {
+                    if message == 0 || message == key.id.get() || !self.covered.insert(message) {
+                        return Err(invalid("duplicate agy steering intent"));
+                    }
+                    self.needs.insert(entry.span.start, (*epoch, message));
+                }
+            }
+            Record::WriteResult {
+                accepted_start,
+                complete,
+            } if *accepted_start == start => {
+                if self.written.replace(*complete).is_some() {
+                    return Err(invalid("duplicate agy prompt write result"));
+                }
+            }
+            Record::WriteResult {
+                accepted_start,
+                complete,
+            } => {
+                if *complete {
+                    self.replies.remove(accepted_start);
+                }
+                if let Some(member) = self
+                    .members
+                    .values_mut()
+                    .find(|member| member.start == *accepted_start)
+                {
+                    if member.written.replace(*complete).is_some() {
+                        return Err(invalid("duplicate agy steering write result"));
+                    }
+                    member.confirm(&mut prompt.steered);
+                }
+            }
+            Record::Accepted { epoch, action } if entry.span.start != start => {
+                if action.direction == Direction::Response
+                    && let Some((id, _, _)) = self.pending.remove(&action.cause)
+                {
+                    if action.rpc_id.as_ref() != Some(&id)
+                        || action.key != format!("reply:{}", action.cause)
+                    {
+                        return Err(invalid("agy recovered reply changed its cause"));
+                    }
+                    self.replies.insert(entry.span.start);
+                }
+                if let Some(Inbound::Request {
+                    id: other_id,
+                    method,
+                    params,
+                }) = rpc::parse(&action.raw)
+                {
+                    if other_id.as_u64() == Some(id)
+                        || self.members.contains_key(&other_id.as_u64().unwrap_or(0))
+                    {
+                        return Err(invalid("duplicate agy prompt id"));
+                    }
+                    if matches!(method.as_str(), "session/prompt" | "_session/steering")
+                        && params["sessionId"] == prompt.session
+                    {
+                        let Some((expected_epoch, message)) = self.needs.remove(&action.cause)
+                        else {
+                            return Err(invalid("ambiguous agy prompt ownership"));
+                        };
+                        let member =
+                            crate::db::turns::discord_turn_id(key.destination.get(), message);
+                        if *epoch != expected_epoch
+                            || action.key
+                                != crate::services::agy_acp::relay::steering::action_key(
+                                    key, message,
+                                )
+                            || action.direction != Direction::Request
+                            || action.rpc_id.as_ref() != Some(&other_id)
+                            || action.members.as_slice() != std::slice::from_ref(&member)
+                        {
+                            return Err(invalid("invalid agy steering receipt"));
+                        }
+                        let rpc_id = other_id
+                            .as_u64()
+                            .filter(|id| *id > 0)
+                            .ok_or_else(|| invalid("invalid agy steering id"))?;
+                        self.members.insert(
+                            rpc_id,
+                            Steering {
+                                message,
+                                start: entry.span.start,
+                                written: None,
+                                result: None,
+                            },
+                        );
+                    }
+                }
+            }
+            Record::Inbound { raw, terminal_at } => {
+                let steered_by_reply = self.session.turn.dialect.streams();
+                let inbound = rpc::parse(raw);
+                self.effects |= match &inbound {
+                    Some(Inbound::Request { id, method, params }) => {
+                        self.pending.insert(
+                            entry.span.start,
+                            (id.clone(), method.clone(), params.clone()),
+                        );
+                        true
+                    }
+                    Some(Inbound::Notification { method, params }) => {
+                        method == "session/update"
+                            && wire::session_update(params, &prompt.session)
+                                .is_some_and(|update| update.is_progress())
+                    }
+                    _ => false,
+                };
+                if let Some(Inbound::Response {
+                    id: response_id,
+                    outcome,
+                }) = inbound
+                    && (response_id == id || self.members.contains_key(&response_id))
+                    && (steered_by_reply && response_id != id
+                        || serde_json::from_slice(raw)
+                            .is_ok_and(|frame| rpc::exact_prompt_terminal(&frame)))
+                {
+                    prompt.terminal_at = *terminal_at;
+                    if response_id == id {
+                        let stop = match outcome {
+                            Ok(result) => RecordedTerminal::Stop(wire::parse_stop_reason(&result)),
+                            Err(error) => {
+                                self.media = crate::services::agy_acp::turn_outcome::media_failure(
+                                    &error.message,
+                                    false,
+                                )
+                                .is_some();
+                                prompt.rpc_media = self.media.then_some(error.message);
+                                RecordedTerminal::Refused
+                            }
+                        };
+                        if self.foreground.replace((entry.span.end, stop)).is_some() {
+                            return Err(invalid("duplicate agy prompt response"));
+                        }
+                    } else if let Some(member) = self.members.get_mut(&response_id) {
+                        let ok = if steered_by_reply {
+                            steered(&outcome) == Steered::Joined
+                        } else {
+                            outcome.is_ok_and(|reply| wire::parse_stop_reason(&reply).completed())
+                        };
+                        if member.result.replace(ok).is_some() {
+                            return Err(invalid("duplicate agy steering response"));
+                        }
+                        member.confirm(&mut prompt.steered);
+                    }
+                }
+            }
+            Record::Exit { .. } => self.exited = true,
+            Record::Seal => self.ended = Some(entry.span.end),
+            _ => {}
+        }
+        self.session.observe(entry);
+        if !self.listening()
+            && let Some((seq, _)) = self.foreground.as_mut()
+        {
+            *seq = entry.span.end;
+        }
+        Ok(())
+    }
+}
+struct Steering {
+    message: u64,
+    start: u64,
+    written: Option<bool>,
+    result: Option<bool>,
+}
+
+impl Steering {
+    fn confirm(&self, steered: &mut BTreeSet<u64>) {
+        if self.written == Some(true) && self.result == Some(true) {
+            steered.insert(self.message);
+        }
+    }
+
+    fn open(&self) -> bool {
+        self.written.is_none() || (self.written == Some(true) && self.result.is_none())
+    }
+}
+
+pub(in crate::services::agy_acp::relay) const AUTONOMOUS_STOP: &str = "autonomous_stop";
+const OVER: RecordedTerminal = RecordedTerminal::Stop(StopReason::EndTurn);
+
+pub(crate) struct Segments {
+    prefix: Prefix,
+    destination: NonZeroU64,
+    execution: Uuid,
+    session: SessionOutput<'static>,
+    pub(crate) requests: BTreeSet<u64>,
+    turn_task: bool,
+    stopping: bool,
+    pub(crate) unanswered: PermissionFrames,
+    pub(crate) foreground: Option<(String, u64)>,
+    pub(crate) current: Option<RecordedPrompt>,
+    pub(crate) closed: VecDeque<RecordedPrompt>,
+    pub(crate) ended: bool,
+}
+
+impl Segments {
+    pub(crate) fn open(dir: &Path, header: &Header) -> std::io::Result<Self> {
+        Ok(Self {
+            prefix: Prefix::open(dir, header)?,
+            destination: NonZeroU64::new(header.destination)
+                .ok_or_else(|| invalid("agy relay names no destination"))?,
+            execution: header.execution_nonce,
+            session: SessionOutput::default(),
+            requests: BTreeSet::new(),
+            turn_task: false,
+            stopping: false,
+            unanswered: PermissionFrames::new(),
+            foreground: None,
+            current: None,
+            closed: VecDeque::new(),
+            ended: false,
+        })
+    }
+
+    pub(crate) fn session(&self) -> &str {
+        &self.session.session
+    }
+
+    pub(crate) fn position(&self) -> u64 {
+        self.prefix.position()
+    }
+
+    pub(crate) fn advance(&mut self, relay_gone: bool) -> std::io::Result<()> {
+        let end = self.prefix.durable_end()?;
+        self.swap_output();
+        while let Some(entry) = self.prefix.next_until(end)? {
+            self.fold(&entry)?;
+        }
+        if relay_gone && !self.ended {
+            self.finish(end);
+        }
+        self.swap_output();
+        Ok(())
+    }
+
+    fn swap_output(&mut self) {
+        if let Some(segment) = &mut self.current {
+            std::mem::swap(&mut segment.output, &mut self.session.turn);
+        }
+    }
+
+    fn close(&mut self, end: u64, terminal: RecordedTerminal) {
+        self.swap_output();
+        if let Some(mut segment) = self.current.take() {
+            segment.terminal = Some((end, terminal));
+            self.session.autonomous = false;
+            self.closed.push_back(segment);
+        }
+    }
+
+    fn finish(&mut self, end: u64) {
+        let terminal = if self.stopping {
+            RecordedTerminal::Stop(StopReason::Cancelled)
+        } else {
+            RecordedTerminal::Exited
+        };
+        self.close(end, terminal);
+        self.ended = true;
+    }
+
+    fn start(&mut self, at: u64) {
+        self.session.begin_autonomous();
+        let conversation = Uuid::parse_str(self.session()).unwrap_or_default();
+        let key = TurnKey::autonomous(self.destination, self.execution, at);
+        let mut segment = RecordedPrompt::begun(
+            (key, self.execution),
+            (conversation, self.session().to_owned()),
+            (at, 0),
+        );
+        segment.output.dialect = self.session.turn.dialect;
+        self.current = Some(segment);
+    }
+
+    fn opens(&self, params: &Value) -> bool {
+        if self.current.is_some() || self.foreground.is_none() || !self.requests.is_empty() {
+            return false;
+        }
+        let output = &self.session.turn;
+        !output.dialect.sent_by_subagent(&params["update"])
+            && match wire::session_update(params, self.session()) {
+                Some(SessionUpdate::Text(text, _) | SessionUpdate::Thought(text)) => {
+                    !text.is_empty()
+                }
+                Some(SessionUpdate::Tool(call)) if call["sessionUpdate"] == "tool_call" => {
+                    let id = call["toolCallId"].as_str().unwrap_or_default();
+                    !id.is_empty() && !output.open_tools.contains(id)
+                }
+                _ => false,
+            }
+    }
+
+    fn fold(&mut self, entry: &Entry) -> std::io::Result<()> {
+        let mut over = false;
+        match &entry.record {
+            Record::Intent { body, .. } if body["kind"] == AUTONOMOUS_STOP => self.stopping = true,
+            Record::Accepted { action, .. } if action.direction == Direction::Response => {
+                self.unanswered.remove(&action.cause);
+            }
+            Record::Accepted { action, .. }
+                if action.key.starts_with("foreground-prompt:")
+                    || action.key.starts_with("steering-prompt:") =>
+            {
+                let request = action.rpc_id.as_ref().and_then(Value::as_u64);
+                let request = request.ok_or_else(|| invalid("invalid agy prompt id"))?;
+                self.requests.insert(request);
+                if action.key.starts_with("foreground-prompt:") {
+                    self.close(entry.span.start, OVER);
+                    self.stopping = false;
+                    self.foreground = Some((action.key.clone(), request));
+                    self.adopt(&action.raw, entry.span.start)?;
+                }
+            }
+            Record::Inbound { raw, .. } => match rpc::parse(raw) {
+                Some(Inbound::Request { id, method, params }) => {
+                    self.unanswered
+                        .insert(entry.span.start, (id, method, params));
+                }
+                Some(Inbound::Response { id, .. }) => {
+                    self.requests.remove(&id);
+                }
+                Some(Inbound::Notification { method, params }) if method == "session/update" => {
+                    if self.opens(&params) {
+                        self.start(entry.span.start);
+                    }
+                    let (dialect, update) = (self.session.turn.dialect, &params["update"]);
+                    over = match dialect.turn_task(update) {
+                        Some(open) => {
+                            self.turn_task = open;
+                            !open
+                        }
+                        None => !self.turn_task && dialect.turn_over(update),
+                    };
+                }
+                _ => {}
+            },
+            Record::Seal => self.finish(entry.span.end),
+            _ => {}
+        }
+        self.session.observe_entry(entry, self.current.is_none());
+        if over {
+            self.close(entry.span.end, OVER);
+        }
+        Ok(())
+    }
+
+    fn adopt(&mut self, raw: &[u8], start: u64) -> std::io::Result<()> {
+        let frame: Value = serde_json::from_slice(raw)?;
+        let session = frame["params"]["sessionId"].as_str().unwrap_or_default();
+        if session == self.session() {
+            return Ok(());
+        }
+        let mut output = SessionOutput::new(session.to_owned());
+        self.prefix.replay_before(start, |earlier| {
+            output.observe_entry(&earlier, true);
+            Ok(())
+        })?;
+        self.session = output;
+        Ok(())
+    }
+}
+
+pub(in crate::services::agy_acp::relay) fn timer_key(entry: &Entry) -> Option<(TurnKey, TurnKey)> {
+    let Record::Intent { body, .. } = &entry.record else {
+        return None;
+    };
+    if body["kind"] != "timer_parked" || body["at"].as_u64() != Some(entry.span.start) {
+        return None;
+    }
+    let parent: TurnKey = serde_json::from_value(body.clone()).ok()?;
+    let id = NonZeroU64::new(body["next"].as_u64()?)
+        .filter(|v| v.get() >= SYNTHETIC_KEY_BASE && *v != parent.id)?;
+    Some((parent, TurnKey { id, ..parent }))
+}
+
+fn timer_segments(dir: &Path, header: &Header) -> std::io::Result<Vec<TurnKey>> {
+    let mut prefix = Prefix::open(dir, header)?;
+    let end = prefix.durable_end()?;
+    let mut result = Vec::new();
+    while let Some(entry) = prefix.next_until(end)? {
+        let Some((_, next)) = timer_key(&entry) else {
+            continue;
+        };
+        let reader = PromptReader::read(None, dir, header, next, false)?;
+        if reader.ready
+            && reader.active.is_some_and(|(p, f)| {
+                p.followup && (p.output.progress > 0 || !f.pending.is_empty())
+            })
+        {
+            result.push(next);
+        }
+    }
+    Ok(result)
+}
+
+type CachedTimers = (Uuid, u64, Vec<TurnKey>);
+
+pub(crate) fn pending_timer(
+    root: &Path,
+    dir: &Path,
+    header: &Header,
+) -> Result<Option<TurnLease>, String> {
+    static CACHE: Mutex<BTreeMap<u64, CachedTimers>> = Mutex::new(BTreeMap::new());
+    let end = Prefix::open(dir, header)
+        .and_then(|mut p| p.durable_end())
+        .map_err(|e| e.to_string())?;
+    let cache = || CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    let cached = cache()
+        .get(&header.destination)
+        .filter(|(log, size, _)| (*log, *size) == (header.log_id, end))
+        .cloned();
+    let keys = match cached {
+        Some((_, _, keys)) => keys,
+        None => {
+            let keys = timer_segments(dir, header).map_err(|e| e.to_string())?;
+            cache().insert(header.destination, (header.log_id, end, keys.clone()));
+            keys
+        }
+    };
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    let states = survey(root, header.destination).map_err(|e| format!("{e:?}"))?;
+    Ok(keys
+        .into_iter()
+        .find(|key| {
+            !states.iter().any(|state| {
+                state.is_terminal()
+                    && (state.lease().key == *key
+                        || state.cleared() && state.lease().key.nonce == key.nonce)
+            })
+        })
+        .map(|key| TurnLease {
+            key,
+            revision: NonZeroU64::MIN,
+        }))
+}

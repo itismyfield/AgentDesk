@@ -1,4 +1,9 @@
+<!-- doc-path-refs: removed src/db/dispatched_sessions/rebind_override.rs -->
+<!-- doc-path-refs: removed src/engine/ops/exec_ops.rs -->
+<!-- doc-path-refs: removed src/services/claude/tui_session_launch/prepared.rs src/services/claude_compact_trigger.rs -->
 # #8472 설계 4판 — Claude 전사 크기에 따른 협조적 세션 회전
+<!-- doc-path-refs: removed src/services/claude_tui/tui_relay.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs -->
 
 - 상태: 설계 4판 확정(독립 리뷰 rv-i8472-d4 P0 0·P1 0·P2 5). 구현 전. 제품 코드·상태 차트 모형은 이 문서로 바뀌지 않았다.
 - 관련 이슈: [#8472](https://github.com/itismyfield/AgentDesk/issues/8472). 코드 기준 `59a4a5d6576a8517e72f0fbd1bd96a1a42d719f2`.
@@ -139,7 +144,7 @@ PG 표식 설치에 실패하면 효과는 0이다. Owner 장벽만 남은 재�
 
 ### 3.1 자격
 
-`src/services/transcript_rotation/eligibility.rs:26`의 `eligible`은 다음 모두를 요구한다.
+`src/services/transcript_rotation/eligibility.rs:26` (removed)의 `eligible`은 다음 모두를 요구한다.
 
 - 설정된 소프트 상한 이상.
 - Claude native 세션과 소유 노드·실행 신원이 확인됨.
@@ -482,7 +487,6 @@ prepared == 0
 unsealed == 0
 uncaptured == 0
 binding_pending == 0
-verified_work == 0
 posting == 0
 
 exact Old source의 captured 항목 존재
@@ -738,8 +742,8 @@ PG CAS와 Owner 파일은 하나의 트랜잭션이 아니다. clear와 겹쳐 �
 
 | ID | 현행 file:line | 4판 연결 |
 |---|---|---|
-| R01 | `src/services/transcript_rotation/eligibility.rs:26–44` | fresh captured 범위·source 동일성 추가 |
-| R02 | `src/services/transcript_rotation/schedules.rs:6–8` | 미발화·불명 예약이면 부적격 |
+| R01 | `src/services/transcript_rotation/eligibility.rs:26–44` (removed) | fresh captured 범위·source 동일성 추가 |
+| R02 | `src/services/transcript_rotation/schedules.rs:6–8` (removed) | 미발화·불명 예약이면 부적격 |
 | R03 | `src/db/transcript_rotation_requests.rs:12–33` | AskConsume, 소진 유지 |
 | R04 | `src/services/turn_orchestrator/queued_head/v2/rotation.rs:176–217` | 시험용 reserve를 생산용 세 단계 요청으로 확장 |
 | R05 | `src/services/turn_orchestrator/queued_head/v2/rotation.rs:142–169,221–249` | 본문·receipt 저장과 replay 우선순위 유지 |
@@ -752,13 +756,13 @@ PG CAS와 Owner 파일은 하나의 트랜잭션이 아니다. clear와 겹쳐 �
 | R12 | `src/services/tui_o/writer/deliver.rs:565–611,753–844` | 기존 Prepared·POST·불명 정산 |
 | R13 | `src/services/tui_o/writer/local_retry.rs:22–49,83–120` | 같은 원문 piece의 제한된 재시도 |
 | R14 | `src/services/tui_o/writer/restart_end.rs:23–45,235–259,454–467` | exact Old 종료·최종 cutoff |
-| R15 | `src/services/claude/session_handoff.rs:53–107` | 기존 분리 exit 계획을 회전에 사용하지 않음 |
+| R15 | `src/services/claude/session_handoff.rs` (T3 이전 53–107행) | 기존 분리 exit 계획을 회전에 사용하지 않음 |
 | R16 | `src/services/session_host/herdr_gate.rs:630–643` | 단일 line 기반은 재사용 가능; 의미적 정산 능력은 별도 검증 |
 | R17 | `src/services/session_host/create.rs:30–76,173–195` | `FreshExact(initial_seed)`·효과 결과 연결 |
 | R18 | `src/services/session_host/recover.rs:249–286` | 읽기 recover와 mutable settlement 구분 |
 | R19 | `src/services/claude/herdr_turn/pending.rs:15–69,99–116` | unplaced·evidence·start·attach; 자동 재기동 금지 |
 | R20 | `src/services/claude_tui/session.rs:297–310,444–473` | 최초 user prompt launch 옵션 |
-| R21 | `src/services/claude/tui_session_launch/prepared.rs:59–88,119–151` | 사전 준비, FreshExact의 UUID 치환 금지 |
+| R21 | `src/services/claude/tui_session_launch/prepared.rs,119–151` | 사전 준비, FreshExact의 UUID 치환 금지 |
 | R22 | `src/services/claude/herdr_turn/hold_record.rs:93–98` 및 `hold_resolve.rs:154–227` | 기존 hold는 자격·정산에 사용; seed liveness 의존 제거 |
 | R23 | `src/services/discord/queue_io/input_owner/drive.rs:117–146,164–206` | 빈 큐 정산·due 재등록 |
 | R24 | `src/services/discord/queue_io/input_owner/recovery.rs:8–44,51–63` | 복구·settle_due에 회전 의무 포함 |
@@ -766,7 +770,7 @@ PG CAS와 Owner 파일은 하나의 트랜잭션이 아니다. clear와 겹쳐 �
 | R26 | `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:188–214` | 일반 wake 전 회전 복원 |
 | R27 | `src/services/discord/runtime_bootstrap/queued_recovery.rs:54–58,335–343` | Gateway·worker 복구와 intake 개방 |
 | R28 | `src/services/discord/queue_io/input_owner/notice.rs:8–35,90–112` 및 `retained_notice.rs:47` | 회전 NoticeIntent·persistent dedupe·receipt |
-| R29 | 회전 상태 기계 모듈(transcript_rotation 아래 machine, 예정), `recovery.rs`, `drain.rs` [신규] | host 종류를 모르는 공통 상태기계 |
+| R29 | 회전 상태 기계 모듈(transcript_rotation 아래 machine, 예정), `recovery.rs`, `drain.rs` (삭제됨) [신규] | host 종류를 모르는 공통 상태기계 |
 
 ### 9.2 직접 입력과 완료 경계
 
@@ -774,9 +778,9 @@ PG CAS와 Owner 파일은 하나의 트랜잭션이 아니다. clear와 겹쳐 �
 |---|---|---|
 | I01 | `src/services/discord/queue_io/input_owner/ingress.rs:398–417,536` | 사람·봇 live/worker 입력의 기존 custody |
 | I02 | `src/services/discord/queue_io/input_owner/origin.rs:5–17,156–160` | 출처·실행 분류, RotationRequest/Seed 추가 |
-| I03 | `src/services/discord/queue_io/input_owner/routine.rs:125–138,318,362–366` | TUI routine·synthetic ticket 유지 |
+| I03 | `src/services/discord/queue_io/input_owner/routine.rs,318,362–366` | TUI routine·synthetic ticket 유지 |
 | I04 | `src/services/claude_tui/tui_relay.rs:249,279` | `/tui/send` mutation lock 안 gate |
-| I05 | `src/services/claude_tui/input/submission.rs:142–152` | DirectOrigin gate |
+| I05 | [T3 이전 submission](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/input/submission.rs#L142-L152) | DirectOrigin gate |
 | I06 | `src/services/discord/commands/tui_passthrough.rs:274,308` | passthrough가 공통 gate를 통과 |
 | I07 | `src/services/discord/commands/tui_passthrough/herdr_settings.rs:186,205–216` | 설정 키 적용 직전 gate |
 | I08 | `src/services/discord/health/turn_deliver/inject.rs:475,603–645,810–839` | health 직접 주입 gate |
@@ -785,8 +789,8 @@ PG CAS와 Owner 파일은 하나의 트랜잭션이 아니다. clear와 겹쳐 �
 | I11 | `src/services/claude_compact_trigger.rs:237–279,382–434` | active rotation 동안 compact 억제 |
 | I12 | `src/services/turn_orchestrator.rs:1569–1623,2338–2393` | 공통 완료 evidence·후보 wake |
 | I13 | `src/services/turn_orchestrator/episode_identity.rs:249–322,410–444,664–693` | 정상·token·cancel 완료 구분 |
-| I14 | `src/services/turn_orchestrator/witnessed_release.rs:76–93` | 같은 완료 seam |
-| I15 | `src/services/turn_orchestrator/policy_close.rs:378–411` | detach 전 origin·identity 보존 |
+| I14 | `src/services/turn_orchestrator/episode_identity.rs` | 같은 완료 seam |
+| I15 | [policy_close (묶음 A 기록 L378–411)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/turn_orchestrator/policy_close.rs#L378-L411) | detach 전 origin·identity 보존 |
 | I16 | 사람 pane 직접 입력 — AgentDesk mutation 진입점 없음 | host capability와 native 사건으로 모형화 |
 
 ### 9.3 선택·제어
@@ -797,10 +801,10 @@ PG CAS와 Owner 파일은 하나의 트랜잭션이 아니다. clear와 겹쳐 �
 | C02 | `src/services/turn_orchestrator/queued_head/v2/clear.rs:20–88,171–255` | scratch 포함 durable 취소·입력 처분 |
 | C03 | `src/services/discord/commands/control/clear_teardown.rs:75–79,119` | host 공통이라고 가정하지 않고 exact cleanup 연결 |
 | C04 | `src/services/herdr_launch/clear_epoch.rs:46,57,152,204` | 현재 process 허가와 짧은 commit 경계 |
-| C05 | `src/services/discord/commands/control.rs:675–742` 및 `commands/stop.rs:87,101,119` | slash·HTTP·agent stop |
-| C06 | `src/services/discord/commands/control.rs:773–829` 및 `queued_head/v2/control.rs:387` | 대기 입력 취소 |
+| C05 | `src/services/discord/commands/control.rs`의 `cmd_stop` 및 `commands/stop.rs:87,101,119` | slash·HTTP·agent stop |
+| C06 | `src/services/discord/commands/control.rs`의 `cmd_cancel_queued` 및 `queued_head/v2/control.rs:387` | 대기 입력 취소 |
 | C07 | `src/server/routes/herdr_terminate.rs:39,92–94` 및 `discord/herdr_terminate.rs:354,394,447` | 명시적 exact 종료 |
-| C08 | `src/services/dispatched_sessions/force_kill.rs:51,191` | force-kill 결과 정산 |
+| C08 | 현재 `src/services/dispatched_sessions/termination.rs` | force-kill 결과 정산 |
 | C09 | `src/engine/ops/exec_ops.rs:530–550` | KE kill을 제어 사건으로 연결 |
 | C10 | `src/services/session_resume.rs:291–321,500–529` | 같은 UUID 포함 새 선택 event |
 | C11 | `src/services/discord/recovery_engine/manual_rebind/mod.rs:334` 및 `src/db/dispatched_sessions/rebind_override.rs:14–21,54–70` | live adoption·선택 event·짧은 transition 참여 |
@@ -810,7 +814,7 @@ PG CAS와 Owner 파일은 하나의 트랜잭션이 아니다. clear와 겹쳐 �
 | C15 | `src/services/discord/commands/restart.rs:214–264,302–334` | reset과 restart seed를 분리해 연결 |
 | C16 | `src/services/discord/commands/restart/herdr.rs:30,257,375,435` | 현재 Herdr restart 경로 포함 |
 | C17 | `src/services/discord/queue_io/input_owner/restart_seed.rs:42–76,79–138,159–165` | 기존 restart seed 신원·철회 유지 |
-| C18 | `src/services/discord/tmux_watcher/terminal_abort_exits.rs:117–153` | prompt-too-long의 실행 종료 관측 |
+| C18 | [T3 이전 terminal abort exits](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_abort_exits.rs#L117-L153) | prompt-too-long의 실행 종료 관측 |
 
 현재 main에는 Herdr `/restart` 경로가 있다. `/resume`의 host 제한과 `/restart` 지원을 하나로 취급하지 않는다.
 
@@ -1186,3 +1190,5 @@ rv-i8472-d4(Opus, 기준 `59a4a5d657`, 읽기 전용 적대 리뷰): **P0 0 · P
 - **P2-3** KE 게이트(`exec_ops.rs:494–513`)는 동기 rquickjs `Function` 안에 있어, §7.1의 "lock → 재확인 → permit → 송신" 임계 구간을 두려면 admission port가 동기·블로킹이어야 한다. async 락·Owner 조회의 블로킹 호출은 교착 위험. I10 수용 시험에 실행 문맥을 명시하도록 권고.
 - **P2-4** PG `active_rotation_op` 표식의 해제 행동이 §2.3·§12.4에 없다(`ClaimRotationRow`만 있음). Done·Release 뒤 해제 순서와 crash 처분이 §8.6에 없고, 소유 노드가 Owner 상태를 잃으면 다른 노드 입력이 계속 막힌다. 해제 행동을 넣고 `BarrierReleases`가 표식까지 포함하는지 확인하도록 권고.
 - **P2-5** §0의 "transcript_rotation 서비스 모듈은 cfg(test)" 서술이 부정확하다. `eligibility`·`schedules`는 운영 빌드에 컴파일되고 cfg(test)는 `rotation_tests`뿐이다(운영 호출처는 없음). 결론에는 영향 없음.
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs src/services/discord/health/turn_deliver/inject/herdr.rs -->

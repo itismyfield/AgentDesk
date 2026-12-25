@@ -1,4 +1,3 @@
-//! Allowlisted, fail-closed details for the existing tool activity surface.
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -7,7 +6,7 @@ mod code_mode;
 #[cfg(test)]
 mod redact_boundary_tests;
 
-fn tool_key(name: &str) -> String {
+pub(crate) fn tool_key(name: &str) -> String {
     name.trim()
         .strip_prefix("functions.")
         .unwrap_or(name.trim())
@@ -16,14 +15,16 @@ fn tool_key(name: &str) -> String {
 
 pub fn class(name: &str) -> String {
     let key = tool_key(name);
-    if key.starts_with("mcp__") {
+    if key.starts_with("mcp__") || key == "call_mcp_tool" {
         return "MCP".into();
     }
     match key.as_str() {
         "bash" | "shell" | "shell_command" | "command_execution" | "exec" | "exec_command"
-        | "run_cmd" => "Bash",
+        | "run_cmd" | "run_command" => "Bash",
         "read" | "read_file" | "read_text_file" => "Read",
-        "edit" | "multiedit" | "multi_edit" | "notebookedit" | "apply_patch" => "Edit",
+        "edit" | "multiedit" | "multi_edit" | "notebookedit" | "apply_patch" | "edit_file" => {
+            "Edit"
+        }
         "write" | "write_file" => "Write",
         "grep" | "rg" | "search_files" => "Grep",
         "glob" | "find_files" => "Glob",
@@ -60,8 +61,6 @@ fn field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
         .find_map(|key| value.get(*key).and_then(Value::as_str))
 }
 
-// A whole shell word includes adjacent quoted/unquoted fragments. Matching a
-// single quoted fragment would leave the tail of PASSWORD='head'"tail" visible.
 const WORD: &str = r#"(?:'[^']*'|"[^"]*"|[^\s'"\\;&|<>])+"#;
 
 fn credential_command(input: &str) -> bool {
@@ -187,7 +186,6 @@ fn credential_command_mode(input: &str, strict: bool) -> bool {
     false
 }
 
-/// One leading list or checklist marker (`-`, `[ ]`, `[x]`, `[-]`, `1.`, tool glyphs).
 const LIST_MARKER: &str = r"(?:[-*+•└▶✓✗?]|\[[ xX✓-]\]|\d+[.)])";
 
 fn credential_executable_line(line: &str) -> bool {
@@ -301,8 +299,6 @@ fn redact_credentials(input: &str) -> String {
         ))
         .expect("credential words")
     });
-    // Whole-word replacement also covers `echo "token=head tail"`, where the
-    // opening quote occurs before the key rather than before its value.
     let masked = WORDS.replace_all(input, |captures: &regex::Captures<'_>| {
         let word = captures.get(0).expect("whole word").as_str();
         if ASSIGNED
@@ -333,21 +329,50 @@ fn redact_urls(input: &str) -> String {
     QUERY.replace_all(&masked, "${1}***").into_owned()
 }
 
-fn redact_token_prefixes(input: &str) -> String {
+pub fn redact_token_prefixes(input: &str) -> String {
     static KNOWN: LazyLock<Regex> = LazyLock::new(|| {
-        // Only match at a token boundary (start, or after a char that is not
-        // alphanumeric/'-'/'_') so words like `task-notification` stay intact.
         Regex::new(r"(?i)(^|[^a-z0-9_-])(?:gh[pousr]_[a-z0-9_]+|github_pat_[a-z0-9_]+|sk-(?:ant-)?[a-z0-9_-]+|xox[bp]-[a-z0-9-]+|(?:AKIA|ASIA)[a-z0-9]+|AIza[a-z0-9_-]+|eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]+){0,2})").expect("known token prefixes")
     });
     let masked = redact_extra_tokens(input);
     KNOWN.replace_all(&masked, "${1}***").into_owned()
 }
 
+fn redact_path_segment(segment: &str, opaque: &Regex) -> String {
+    let embeds_known_prefix = segment
+        .match_indices(['_', '-'])
+        .any(|(at, _)| redact_token_prefixes(&segment[at + 1..]).starts_with("***"));
+    if embeds_known_prefix {
+        return "***".into();
+    }
+    opaque.replace_all(segment, "***").into_owned()
+}
+
 fn redact_tokens(input: &str) -> String {
     static OPAQUE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[a-zA-Z0-9+/_=-]{32,}").expect("opaque credential chunks"));
+    static PATH_OR_OPAQUE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"((?:^|\s)['"`(]*)((?:\\?~|…)?(?:/@?(?:[\w.+~=-]|\\[_~])*)+)|[a-zA-Z0-9+/_=-]{32,}"#,
+        )
+        .expect("prefixed paths or opaque credential chunks")
+    });
     let masked = redact_token_prefixes(input);
-    OPAQUE.replace_all(&masked, "***").into_owned()
+    PATH_OR_OPAQUE
+        .replace_all(&masked, |captures: &regex::Captures<'_>| {
+            let (Some(lead), Some(path)) = (captures.get(1), captures.get(2)) else {
+                return "***".to_string();
+            };
+            let (lead, path) = (lead.as_str(), path.as_str());
+            if path.contains('=') || !OPAQUE.is_match(path) {
+                return format!("{lead}{}", OPAQUE.replace_all(path, "***"));
+            }
+            let segments: Vec<_> = path
+                .split('/')
+                .map(|segment| redact_path_segment(segment, &OPAQUE))
+                .collect();
+            format!("{lead}{}", segments.join("/"))
+        })
+        .into_owned()
 }
 
 fn anonymize_home(input: &str) -> String {
@@ -362,26 +387,20 @@ fn anonymize_accounts(input: &str) -> String {
     static LABEL: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(&format!(r"(?i)((?:\b(?:username|user|login|owner)[ \t]*[:=][ \t]*|--(?:owner|username)(?:=|[ \t]+)))({WORD})")).ok()
     });
-    // Account operands of `sudo -u` and `ssh -l`/`-oUser=`, scanning only the options before them.
     static SWITCH_USER: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(&format!(r#"(?i)((?:^|[\s;&|('"])(?:\S*/)?(?:sudo(?:[ \t]+-\S+(?:[ \t]+[^\s-]\S*)?)*?[ \t]+(?:-[a-z]*u[ \t]*|--user(?:=|[ \t]+))|ssh(?:[ \t]+-\S+(?:[ \t]+[^\s-]\S*)?)*?[ \t]+(?:(?-i:-l)[ \t]*|-o[ \t]*user[ \t]*=[ \t]*)))({WORD})"#)).ok()
     });
-    // Account operands of `su` and `chown` at a line start (after list markers) or after a
-    // command separator, so prose mentions stay readable.
     static OWNER_ARG: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(&format!(r#"(?im)((?:^[ \t]*(?:{LIST_MARKER}[ \t]+)*|[;&|('"`]|\b(?:sudo|doas)\b[^\n;&|]*?[ \t])[ \t]*(?:\S*/)?(?:su(?:[ \t]+(?:-[cs]|--command|--shell)[ \t]+{WORD}|[ \t]+-\S*)*|chown(?:[ \t]+-\S+)*)[ \t]+)({WORD})"#)).ok()
     });
     static ADDRESS: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(r#"(?i)(?:^|[\s'"])([a-z0-9_.+-]+)@([a-z0-9][a-z0-9.-]*)"#).ok()
     });
-    // Numeric versions cannot be host names; tags and `v`-versions can, so they need a package command.
     static VERSION: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r"(?i)^\d+(?:\.(?:\d+|x)){0,2}(?:[-+][0-9a-z.-]*)?$").ok());
     static TAG: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(r"(?i)^(?:v\d+(?:\.(?:\d+|x)){0,2}(?:[-+][0-9a-z.-]*)?|latest|next|beta|alpha|canary|rc|stable|nightly|lts|main|master|experimental|insiders|edge|dev|preview)$").ok()
     });
-    // The nearest command word in the address's own command (after the last newline or `;&|`)
-    // decides whether it names a login or a package.
     static CONTEXT: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(r"(?i)(?:^|[\s;&|(])(?:\S*/)?(?:(ssh|scp|sftp|rsync|mosh|sshfs|ssh-copy-id)|(npm|npx|pnpm|pnpx|yarn|bun|bunx|uv|uvx|pip|pip3|pipx|cargo|go|deno|gem|brew|corepack|volta|nvm|fnm|asdf|mise))\b").ok()
     });
@@ -436,8 +455,6 @@ fn anonymize_accounts(input: &str) -> String {
 }
 
 fn sanitized(raw: &str) -> Option<String> {
-    // Existing sections have already escaped e.g. `ghp_` into `ghp\_`.
-    // Inspect an unescaped probe and drop ambiguous escaped sensitive material.
     let probe = raw.replace('\\', "");
     let lower = probe.to_ascii_lowercase();
     let env_key = credential_env_key(&probe);
@@ -454,7 +471,6 @@ fn sanitized(raw: &str) -> Option<String> {
     .iter()
     .any(|key| lower.contains(key))
         || env_key.is_some();
-    // Encoded or incomplete secret-bearing syntax cannot be safely summarized.
     if raw.as_bytes().windows(3).any(|bytes| {
         bytes[0] == b'%' && bytes[1].is_ascii_hexdigit() && bytes[2].is_ascii_hexdigit()
     }) || raw.contains('\0')
@@ -484,8 +500,6 @@ fn sanitized(raw: &str) -> Option<String> {
     let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(&masked);
     let masked = crate::utils::redact::redact_known_secrets(&masked);
     let masked = anonymize_accounts(&anonymize_home(&masked));
-    // Recheck without quotes: quoted key/prefix fragments can hide sensitive
-    // material. New matches after masking are ambiguous, so omit the detail.
     let dequoted = masked.replace(['\'', '"'], "");
     if dequoted != masked
         && (redact_credentials(&dequoted) != dequoted
@@ -503,8 +517,6 @@ fn sanitized(raw: &str) -> Option<String> {
     Some(suppress_links(&masked))
 }
 
-/// Existing generated sections already escape Markdown; retain that structure
-/// while applying the same credential and mention boundary to every line.
 pub fn safe_section(raw: &str) -> Option<String> {
     for line in raw.lines() {
         if credential_executable_line(line) {
@@ -536,7 +548,6 @@ fn text_masked(masked: &str, limit: usize) -> Option<String> {
         return None;
     }
     let mut output = String::new();
-    // Escape before truncating, keeping each escape pair and @-neutralizer whole.
     for ch in first.chars() {
         let unit = match ch {
             '@' => "@\u{200b}".to_string(),
@@ -555,8 +566,38 @@ fn text_masked(masked: &str, limit: usize) -> Option<String> {
     Some(output)
 }
 
-fn shell_text(raw: &str) -> Option<String> {
-    text_masked(&shell_masked(raw, 0)?, 80)
+fn shell_comment_split(raw: &str) -> Option<(&str, &str)> {
+    let (line, body) = raw.split_once('\n')?;
+    let comment = line.trim_start().strip_prefix('#')?;
+    let body = body.trim_start();
+    let has_command = body
+        .lines()
+        .map(str::trim)
+        .any(|l| !l.is_empty() && !l.starts_with('#'));
+    (!comment.starts_with('!') && !comment.trim().is_empty() && has_command)
+        .then_some((comment.trim(), body))
+}
+
+fn shell_text(raw: &str, cwd: Option<&str>) -> Option<String> {
+    let (comment, body) = shell_comment_split(raw).unzip();
+    if let Some(description) = comment.and_then(|c| description_text(c, true)) {
+        return Some(description);
+    }
+    let command = body.unwrap_or(raw);
+    let Some(masked) = shell_masked(command, 0) else {
+        return code_mode::first_executable(command);
+    };
+    compact_long_shell(masked.lines().next()?.trim(), cwd).or_else(|| text_masked(&masked, 80))
+}
+
+fn compact_long_shell(masked: &str, cwd: Option<&str>) -> Option<String> {
+    masked.chars().nth(80)?;
+    let (label, path) = code_mode::shell_target(masked, cwd)?;
+    let compact = match path.rsplit_once('/') {
+        Some((_, name)) if label.len() + path.chars().count() >= 80 => format!("{label} …/{name}"),
+        _ => format!("{label} {path}"),
+    };
+    Some(text_masked(&compact, 80)?.chars().take(80).collect())
 }
 
 fn shell_assignment_key(word: &str) -> Option<&str> {
@@ -599,6 +640,13 @@ fn credential_assignment(input: &str) -> bool {
             credential_env_key(&key).is_some() || KEY.is_match(&key)
         })
     })
+}
+
+fn sensitive_shell(input: &str) -> bool {
+    let probe = input.replace(['\'', '"'], "");
+    credential_command(input)
+        || credential_assignment(&probe)
+        || redact_token_prefixes(&probe) != probe
 }
 
 fn shell_masked(raw: &str, depth: usize) -> Option<String> {
@@ -672,11 +720,7 @@ fn shell_masked(raw: &str, depth: usize) -> Option<String> {
         masked.push(ch);
         cursor += ch.len_utf8();
     }
-    let probe = masked.replace(['\'', '"'], "");
-    if credential_command(&masked)
-        || credential_assignment(&probe)
-        || redact_token_prefixes(&probe) != probe
-    {
+    if sensitive_shell(&masked) {
         return None;
     }
     let masked = mask_shell_assignments(&masked)?;
@@ -746,12 +790,13 @@ fn private_path(path: &str) -> bool {
     })
 }
 
-fn path_summary(raw: &str, cwd: Option<&str>) -> Option<String> {
+fn path_text(raw: &str, cwd: Option<&str>) -> Option<String> {
+    path_summary(raw, cwd, |p| text(p, 120))
+}
+
+fn path_summary(raw: &str, cwd: Option<&str>, show: fn(&str) -> Option<String>) -> Option<String> {
     if raw.is_empty() || raw.contains(['\n', '\r', '\0', '%']) {
         return None;
-    }
-    if private_path(raw) {
-        return Some("[비공개 파일]".into());
     }
     let path = normalized(raw);
     let absolute = path.starts_with('/') || path.as_bytes().get(1) == Some(&b':');
@@ -763,7 +808,7 @@ fn path_summary(raw: &str, cwd: Option<&str>) -> Option<String> {
     } else {
         path.clone()
     };
-    if private_path(&resolved) {
+    if private_path(raw) || private_path(&resolved) {
         return Some("[비공개 파일]".into());
     }
     let relative = cwd.as_ref().and_then(|cwd| {
@@ -783,7 +828,7 @@ fn path_summary(raw: &str, cwd: Option<&str>) -> Option<String> {
             .collect();
         format!("…/{}", parts[parts.len().saturating_sub(2)..].join("/"))
     };
-    text(&visible, 120)
+    show(&visible)
 }
 
 fn edit_counts(value: &Value) -> Option<(usize, usize)> {
@@ -819,7 +864,7 @@ fn patch_summary(input: &str, cwd: Option<&str>) -> Option<String> {
         added += usize::from(line.starts_with('+'));
         removed += usize::from(line.starts_with('-'));
     }
-    let path = path_summary(target?, cwd)?;
+    let path = path_text(target?, cwd)?;
     Some(format!("{path} (+{added} −{removed})"))
 }
 
@@ -834,27 +879,27 @@ pub fn description_text(description: &str, reject_credentials: bool) -> Option<S
     text_masked(&masked, 60)
 }
 
+fn mcp_summary(server: &str, tool: &str) -> Option<String> {
+    let valid = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.');
+    if [server, tool]
+        .iter()
+        .any(|id| !(1..=80).contains(&id.len()) || !id.chars().all(valid))
+    {
+        return None;
+    }
+    text(&format!("{server} · {tool}"), 100)
+}
+
 pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<String> {
     if input.len() > 262_144 {
         return None;
     }
     let key = tool_key(name);
-    if class(name) == "MCP" {
-        let original = name
-            .trim()
-            .strip_prefix("functions.")
-            .unwrap_or(name.trim());
+    if key.starts_with("mcp__") {
+        let name = name.trim();
+        let original = name.strip_prefix("functions.").unwrap_or(name);
         let (server, tool) = original.get(5..)?.split_once("__")?;
-        if [server, tool].iter().any(|part| {
-            part.is_empty()
-                || part.len() > 80
-                || !part
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
-        }) {
-            return None;
-        }
-        return text(&format!("{server} · {tool}"), 100);
+        return mcp_summary(server, tool);
     }
     if key == "apply_patch" {
         return patch_summary(input, cwd);
@@ -867,12 +912,20 @@ pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<S
     }
     let cwd = field(&value, &["workdir", "cwd"]).or(cwd);
     match class(name).as_str() {
+        "MCP" if key == "call_mcp_tool" => {
+            mcp_summary(value["ServerName"].as_str()?, value["ToolName"].as_str()?)
+        }
+        _ if key == "manage_task" => match value["Action"].as_str()? {
+            action @ ("list" | "kill" | "status" | "send_input") => text(action, 60),
+            _ => None,
+        },
         "Bash" => match field(&value, &["description"]) {
             Some(description) => description_text(description, true),
-            None => shell_text(field(&value, &["command", "cmd"])?),
+            None => shell_text(field(&value, &["command", "cmd"])?, cwd),
         },
         "Read" | "Edit" | "Write" => {
-            let path = path_summary(field(&value, &["file_path", "path", "notebook_path"])?, cwd)?;
+            let paths = ["file_path", "path", "Path", "notebook_path"];
+            let path = path_text(field(&value, &paths)?, cwd)?;
             Some(match edit_counts(&value) {
                 Some((added, removed)) => format!("{path} (+{added} −{removed})"),
                 None => path,
@@ -881,7 +934,7 @@ pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<S
         "Grep" | "Glob" => {
             let pattern = text(field(&value, &["pattern", "query"])?, 50)?;
             match field(&value, &["path", "cwd"]) {
-                Some(path) => Some(format!("\"{pattern}\" · {}", path_summary(path, cwd)?)),
+                Some(path) => Some(format!("\"{pattern}\" · {}", path_text(path, cwd)?)),
                 None => Some(format!("\"{pattern}\"")),
             }
         }
@@ -898,13 +951,10 @@ pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<S
     }
 }
 
-/// Executables whose bare name may prefix a described Bash card row.
 const CARD_EXECUTABLES: &[&str] = &[
     "cargo", "curl", "gh", "git", "grep", "ls", "make", "npm", "python3", "rg", "sed", "wc",
 ];
 
-/// Card-only extras: a validated skill name and a richer row detail. They stay apart from
-/// `safe_tool_summary` because card boundaries and keys are measured on that summary.
 pub fn tool_card_extras(
     name: &str,
     input: &str,
@@ -925,7 +975,6 @@ pub fn tool_card_extras(
     };
     let key = tool_key(name);
     if key == "skill" {
-        // Only the skill name is displayed, so only it needs the secret-shaped checks.
         let skill = field(&value, &["skill"]).filter(|skill| {
             identifier(skill, &[])
                 && redact_tokens(skill) == *skill
@@ -941,7 +990,6 @@ pub fn tool_card_extras(
         return (None, count);
     }
     let detail = summary.and_then(|summary| match class(name).as_str() {
-        // Only a description-backed summary gets a prefix; a rejected one stays absent.
         "Bash" if field(&value, &["description"]).is_some() => {
             let command = field(&value, &["command", "cmd"])?;
             let first = command.split_whitespace().next()?;

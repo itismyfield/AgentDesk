@@ -5,7 +5,6 @@ Uses stdlib urllib so the driver runs on a vanilla Python 3 with no pip install.
 
 from __future__ import annotations
 
-import copy
 import dataclasses
 
 import json
@@ -136,6 +135,9 @@ def _gate(content: str) -> None:
         input_gate(content)
 
 
+E2E_SOURCE = "adk-claude-tui-e2e"
+
+
 @dataclasses.dataclass(frozen=True)
 class DiscordClient:
     base_url: str
@@ -145,8 +147,6 @@ class DiscordClient:
     # worker even when the provider bot is not currently watching the channel.
     handoff_to_agent: str | None = None
     handoff_from_agent: str | None = None
-    captures: list[dict[str, Any]] | None = None
-    capture_after_id: str | None = None
     body_observations: dict[str, float] | None = None
 
     def send(self, channel_id: int | str, content: str) -> dict[str, Any]:
@@ -181,7 +181,7 @@ class DiscordClient:
         """Send harness bookkeeping with notify-bot so workers do not wake.
 
         The E2E setup/teardown markers are for the operator-visible transcript
-        and for assertion window boundaries. Sending them through the announce
+        and for assertion window boundaries. Sending them through the command
         bot can wake the worker agent and recursively start another E2E run.
         """
 
@@ -189,7 +189,7 @@ class DiscordClient:
             {
                 "target": f"channel:{channel_id}",
                 "content": content,
-                "source": "adk-e2e-orchestrator",
+                "source": E2E_SOURCE,
                 "bot": "notify",
             }
         ).encode("utf-8")
@@ -367,9 +367,6 @@ class DiscordClient:
         limit: int = 50,
         after_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        requested_after = after_id
-        if self.captures is not None:
-            after_id = self.capture_after_id
         params: dict[str, Any] = {"limit": limit}
         if after_id:
             params["after"] = after_id
@@ -423,14 +420,6 @@ class DiscordClient:
                     for message in messages:
                         if (body := relay_body(message)) is not None:
                             self.body_observations.setdefault(body, time.monotonic())
-                if self.captures is not None:
-                    self.captures.append({"pages": [{"channel_id": str(channel_id),
-                        "after_id": after_id, "limit": limit, "observed_at": time.time(),
-                        "messages": copy.deepcopy(messages)}]})
-                    # Capture includes setup; normal assertion windows still start
-                    # at their original cursor. No extra request or wait is added.
-                    return [message for message in messages if requested_after is None
-                            or int(message["id"]) > int(requested_after)]
                 return messages
 
             reason = "rate limit inferred from wrapped retry_after" if wrapped_rate_limit else "rate limit"

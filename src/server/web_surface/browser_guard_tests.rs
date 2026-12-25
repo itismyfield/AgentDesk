@@ -20,12 +20,8 @@ fn guarded_app_with_config(root: &Path, mut config: crate::config::Config) -> Ro
     std::fs::create_dir_all(&dashboard).unwrap();
     std::fs::write(dashboard.join("index.html"), "<html>dashboard</html>").unwrap();
     config.cluster.runtime_profile = crate::config::RuntimeProfile::Full;
-    config.policies.dir = root.join("policies");
-    config.policies.hot_reload = false;
     config.data.dir = root.join("data");
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
     let state = crate::server::routes::AppState {
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: None,
         broadcast_tx: crate::eventbus::new_broadcast(),
@@ -60,6 +56,42 @@ async fn send(app: &Router, request: Request<Body>) -> (StatusCode, String) {
     (status, String::from_utf8_lossy(&body).into_owned())
 }
 
+#[tokio::test]
+async fn dashboard_writes_reject_foreign_origins_at_browser_guard() {
+    let root = tempfile::tempdir().unwrap();
+    let app = guarded_app(root.path(), None);
+    for path in [
+        "/api/user-session/pairings",
+        "/api/decision-inbox/123/selection",
+        "/api/decision-inbox/123/opinions",
+    ] {
+        for foreign in [
+            ("origin", "https://evil.example"),
+            ("sec-fetch-site", "cross-site"),
+        ] {
+            let headers = [
+                ("host", "127.0.0.1:8791"),
+                ("authorization", "Bearer web-entry-test-token"),
+                ("content-type", "application/json"),
+                foreign,
+            ];
+            let request = browser_request(Method::POST, path, &headers, "{}");
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let (parts, body) = response.into_parts();
+            let bytes = to_bytes(body, 65536).await.unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                value["context"]["reason"], "origin_mismatch",
+                "{path} {value}"
+            );
+            if path == "/api/user-session/pairings" {
+                assert_eq!(parts.headers["cache-control"], "no-store");
+            }
+        }
+    }
+}
+
 fn browser_guard_warnings(buffer: &LogBuffer) -> Vec<String> {
     String::from_utf8_lossy(&buffer.0.lock().unwrap())
         .lines()
@@ -75,10 +107,8 @@ const HOST_PROBES: &[(&str, &str)] = &[
     ("GET", "/missing"),
     ("GET", "/api/health/detail"),
     ("POST", "/api/sessions/example/force-kill"),
-    ("POST", "/tui/send"),
     ("POST", "/hooks/claude/Stop"),
-    ("POST", "/api/hook/reset-status"),
-    ("GET", "/api/internal/card-thread"),
+    ("DELETE", "/api/dispatched-sessions/webhook"),
     ("GET", "/api/internal/node-probe"),
 ];
 
@@ -198,7 +228,7 @@ async fn browser_guard_enforce_rejects_cross_site_state_changes() {
         ),
     ] {
         for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
-            for path in [PEER_PROBE_PATH, "/tui/send", "/hooks/claude/Stop"] {
+            for path in [PEER_PROBE_PATH, "/hooks/claude/Stop"] {
                 let (status, body) =
                     send(&app, browser_request(method.clone(), path, &headers, "{}")).await;
                 assert_eq!(
@@ -317,7 +347,7 @@ async fn browser_guard_passes_cli_and_same_origin_dashboard_requests() {
             // Native CLI/MCP JSON bodies reach the handler without browser headers.
             (
                 Method::POST,
-                "/api/queue/pause",
+                "/api/channels/1234567890/queued-inputs/cancel",
                 vec![host, ("content-type", "application/json")],
                 "{}",
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -342,14 +372,15 @@ async fn browser_guard_passes_cli_and_same_origin_dashboard_requests() {
     let (status, body) = send(
         &tokenless,
         browser_request(
-            Method::POST,
-            "/api/hook/reset-status",
+            Method::DELETE,
+            "/api/dispatched-sessions/webhook?session_key=missing",
             &[("host", "localhost:8791")],
             "",
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(body.contains("postgres pool unavailable"), "{body}");
 }
 
 fn concrete(template: &str) -> String {
@@ -358,18 +389,11 @@ fn concrete(template: &str) -> String {
 
 const EXPECTED_RAW_JSON_ROUTES: &[&str] = &[
     "/api/agents/{}/turn/deliver",
-    "/api/inflight/rebind",
     "/api/doctor/stale-mailbox/repair",
-    "/api/channels/{}/relay-recovery",
     "/api/channels/{}/queued-inputs/cancel",
     "/api/turns/{}/cancel",
     "/api/discord/send",
     "/api/discord/send-to-agent",
-    "/api/discord/send-dm",
-    "/api/queue/runs/{}/phase-gates/repair",
-    "/api/queue/reset",
-    "/api/queue/reset-global",
-    "/api/queue/pause",
 ];
 
 #[tokio::test]
@@ -403,7 +427,7 @@ async fn browser_guard_violation_mode_matrix_preserves_body_calls_and_warn_throt
         let calls = Arc::new(AtomicUsize::new(0));
         let received = Arc::new(Mutex::new(Vec::new()));
         let baseline = Router::new().route(
-            "/api/queue/pause",
+            "/api/doctor/stale-mailbox/repair",
             axum::routing::post({
                 let calls = Arc::clone(&calls);
                 let received = Arc::clone(&received);
@@ -417,7 +441,12 @@ async fn browser_guard_violation_mode_matrix_preserves_body_calls_and_warn_throt
         let payload = "{\"message\":\"preserve me 한글\"}";
         let expected = send(
             &baseline,
-            browser_request(Method::POST, "/api/queue/pause", &headers, payload),
+            browser_request(
+                Method::POST,
+                "/api/doctor/stale-mailbox/repair",
+                &headers,
+                payload,
+            ),
         )
         .await;
         assert_eq!(expected, (StatusCode::ACCEPTED, payload.to_string()));
@@ -429,7 +458,12 @@ async fn browser_guard_violation_mode_matrix_preserves_body_calls_and_warn_throt
             for attempt in 1..=2 {
                 let actual = send(
                     &app,
-                    browser_request(Method::POST, "/api/queue/pause", &headers, payload),
+                    browser_request(
+                        Method::POST,
+                        "/api/doctor/stale-mailbox/repair",
+                        &headers,
+                        payload,
+                    ),
                 )
                 .await;
                 if mode == BrowserGuardMode::Log {
@@ -534,6 +568,15 @@ fn collect_rs_files(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+fn raw_bytes_handlers(source: &str) -> usize {
+    source
+        .split("async fn ")
+        .skip(1)
+        .filter_map(|function| function.split('{').next())
+        .filter(|signature| signature.contains(": Bytes"))
+        .count()
+}
+
 #[test]
 fn raw_json_route_table_covers_every_bytes_body_handler() {
     let expected: std::collections::HashSet<_> = EXPECTED_RAW_JSON_ROUTES.iter().collect();
@@ -550,18 +593,12 @@ fn raw_json_route_table_covers_every_bytes_body_handler() {
     let handlers: usize = files
         .iter()
         .filter(|path| !path.to_string_lossy().contains("test"))
-        .map(|path| {
-            std::fs::read_to_string(path)
-                .unwrap()
-                .lines()
-                .filter(|line| line.trim() == "body: Bytes,")
-                .count()
-        })
+        .map(|path| raw_bytes_handlers(&std::fs::read_to_string(path).unwrap()))
         .sum();
     assert_eq!(handlers, RAW_JSON_ROUTES.len());
-    assert!(is_raw_json_route("/api/queue/runs/r-1/phase-gates/repair"));
-    assert!(!is_raw_json_route("/api/queue/runs//phase-gates/repair"));
-    assert!(!is_raw_json_route("/api/queue/reset/"));
+    assert!(is_raw_json_route("/api/channels/r-1/queued-inputs/cancel"));
+    assert!(!is_raw_json_route("/api/channels//queued-inputs/cancel"));
+    assert!(!is_raw_json_route("/api/discord/send/"));
 }
 
 fn fixed_hosts() -> std::sync::Arc<HostAllowlist> {

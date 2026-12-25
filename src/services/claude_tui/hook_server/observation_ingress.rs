@@ -1,11 +1,16 @@
 //! Binding observation of a hook, judged before the hook has any other effect. A hook whose
 //! binding evidence is not durable is refused with 425 so its sender retries it.
 
+use crate::services::session_host::current_tmux_owner_marker;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::services::tui_prompt_dedupe::binding_context::{BINDING_HEADER, decode_binding_header};
+use crate::services::tui_prompt_dedupe::binding_context::{
+    BINDING_HEADER, BindingContext, decode_binding_header, execution_context,
+};
+pub(super) use crate::services::tui_prompt_dedupe::pane_registration::claude_source_before_pin as before_pin;
+#[cfg(any(test, feature = "test-support"))]
 pub use crate::services::tui_prompt_dedupe::pane_registration::note_claude_pane_registration;
 use crate::services::tui_prompt_dedupe::pane_registration::pane_registration_failed;
 use axum::Json;
@@ -97,11 +102,6 @@ pub fn mark_boot_discovery_complete() {
     TEST_DISCOVERY_CLOCK.set((true, Duration::ZERO));
 }
 
-/// Whether a rehydrate pass has listed tmux in this process; the grace expiry does not count.
-pub fn boot_discovery_done() -> bool {
-    DISCOVERY_DONE.load(Ordering::Acquire)
-}
-
 /// `(a rehydrate pass listed tmux, time since the receiver started)`.
 fn discovery_clock() -> (bool, Duration) {
     let clock = (
@@ -156,16 +156,6 @@ pub fn observe_binding_hook(
         .get(BINDING_HEADER)
         .and_then(|h| h.to_str().ok())
         .and_then(|h| decode_binding_header(h).ok());
-    if provider == "codex"
-        && let Some(outcome) = crate::services::tui_prompt_dedupe::observe_verified_codex_hook(
-            payload_session_id,
-            payload,
-            &hook,
-            envelope.as_ref(),
-        )
-    {
-        return outcome;
-    }
     if provider == "codex"
         && crate::services::codex::codex_source_mode_snapshot()
             == crate::services::codex::CodexSourceMode::Shadow
@@ -241,16 +231,101 @@ pub fn observe_binding_hook(
     }
 }
 
+pub(super) fn current_context(provider: &str, context: &BindingContext) -> bool {
+    execution_context(provider, &context.execution_nonce)
+        .is_ok_and(|canonical| canonical == *context)
+}
+
 pub(super) fn wake_writer(accepted: bool, event: &super::HookEvent) {
-    use crate::services::tui_prompt_dedupe::binding_context::execution_context;
     if accepted
         && let Some(context) = &event.original_context
         && let Some(channel) = context.channel_id
-        && execution_context(&event.provider, &context.execution_nonce)
-            .is_ok_and(|canonical| canonical == *context)
+        && current_context(&event.provider, context)
     {
         crate::services::tui_o::store::wake::wake(channel);
     }
+}
+
+pub struct FailedStop {
+    pub channel: u64,
+    pub tmux_session: String,
+    pub execution_nonce: String,
+    pub session_id: String,
+    pub transcript: std::path::PathBuf,
+    pub error: Option<String>,
+    pub prompt_id: Option<String>,
+    pub published_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub type EndFailedTurn = Box<dyn FnOnce() -> Result<bool, String> + Send>;
+pub type PrepareFailedStop = fn(FailedStop) -> Result<Option<EndFailedTurn>, String>;
+
+const TRANSCRIPT_FLUSH_WINDOW: chrono::Duration = chrono::Duration::seconds(10);
+static PREPARE_FAILED_STOP: std::sync::OnceLock<PrepareFailedStop> = std::sync::OnceLock::new();
+
+pub fn install_failed_stop(prepare: PrepareFailedStop) {
+    let _ = PREPARE_FAILED_STOP.set(prepare);
+}
+
+pub(super) async fn record_failed_stop(
+    headers: &HeaderMap,
+    payload: &Value,
+    ingress: IngressOutcome,
+) -> IngressOutcome {
+    let Some((context, published_at)) = super::hook_event::original_context(headers)
+        .zip(super::activity_published_at(headers))
+        .filter(|(context, at)| {
+            *at <= chrono::Utc::now()
+                && *at >= context.created_at
+                && current_context("claude", context)
+        })
+    else {
+        return ingress;
+    };
+    let (Some(channel), Some(session_id), Some(transcript)) = (
+        context.channel_id,
+        payload["session_id"].as_str(),
+        payload["transcript_path"]
+            .as_str()
+            .map(std::path::PathBuf::from),
+    ) else {
+        return ingress;
+    };
+    if payload["agent_id"].is_string() || payload["agent_transcript_path"].is_string() {
+        return ingress;
+    }
+    let stop = FailedStop {
+        channel,
+        tmux_session: context.tmux_session,
+        execution_nonce: context.execution_nonce,
+        session_id: session_id.to_owned(),
+        transcript,
+        error: payload["error"].as_str().map(str::to_owned),
+        prompt_id: payload["prompt_id"].as_str().map(str::to_owned),
+        published_at,
+    };
+    let prepared = match PREPARE_FAILED_STOP.get() {
+        Some(prepare) => prepare(stop),
+        None => Err("failed stop recorder is not installed".into()),
+    };
+    let recorded = match prepared {
+        Ok(Some(end)) => tokio::task::spawn_blocking(end)
+            .await
+            .unwrap_or_else(|error| Err(error.to_string())),
+        Ok(None) => Ok(false),
+        Err(error) => Err(error),
+    };
+    match recorded {
+        Ok(closed) => tracing::info!(channel, session_id, closed, "Claude failed stop observed"),
+        Err(error) if chrono::Utc::now() - published_at < TRANSCRIPT_FLUSH_WINDOW => {
+            tracing::debug!(channel, session_id, %error, "Claude failed stop held");
+            return IngressOutcome::NotDurable(NotDurableReason::Append);
+        }
+        Err(error) => {
+            tracing::warn!(channel, session_id, %error, "Claude failed stop closed no turn");
+        }
+    }
+    ingress
 }
 
 fn classify_skip(
@@ -303,7 +378,7 @@ fn managed_here(
     matches!(envelope.map(|e| &e.context), Some(CapturedContext::Captured(ctx))
         if ctx.schema == 1
             && ctx.provider == "claude"
-            && ctx.owner_runtime_root == crate::services::tmux_common::current_tmux_owner_marker())
+            && ctx.owner_runtime_root == current_tmux_owner_marker())
 }
 
 /// 425 for a refused outcome; the in-flight receipt is dropped so the same request id retries.

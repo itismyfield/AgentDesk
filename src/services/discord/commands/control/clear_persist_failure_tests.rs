@@ -1,17 +1,16 @@
 //! A user clear commits in memory whatever its writes do, and reports what did not land.
+use crate::services::discord::health::test_support::queued_for_process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 
-use super::{
-    ClearReport, clear_channel_session_state, clear_channel_session_state_with_session_key,
-};
+use super::{ClearReport, clear_channel_session_state};
 use crate::services::discord::{DiscordSession, SharedData, make_shared_data_for_tests};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::test_support::{fail_queue_saves, queue_save_faults};
-use crate::services::turn_orchestrator::{Intervention, InterventionMode, QueuePersistenceContext};
+use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
 
 pub(super) const SESSION_ID: &str = "provider-session-6233";
 const CHANNEL_NAME: &str = "adk-6233-clear-persist";
@@ -19,19 +18,8 @@ const CHANNEL_NAME: &str = "adk-6233-clear-persist";
 fn queued(message_id: u64) -> Intervention {
     Intervention {
         author_id: UserId::new(1),
-        author_is_bot: false,
-        message_id: MessageId::new(message_id),
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![MessageId::new(message_id)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
         text: "restored backlog".to_string(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..queued_for_process(message_id)
     }
 }
 
@@ -41,6 +29,7 @@ pub(super) async fn seed_session(shared: &Arc<SharedData>, channel_id: ChannelId
         DiscordSession {
             session_id: Some(SESSION_ID.to_string()),
             memento_context_loaded: false,
+            selector_generation: 0,
             memento_reflected: false,
             current_path: None,
             history: Vec::new(),
@@ -84,10 +73,7 @@ async fn clear(
     channel_id: ChannelId,
 ) -> anyhow::Result<ClearReport> {
     let http = Arc::new(serenity::Http::new(""));
-    clear_channel_session_state_with_session_key(
-        &http, shared, provider, channel_id, "/clear", None,
-    )
-    .await
+    clear_channel_session_state(&http, shared, provider, channel_id, "/clear").await
 }
 
 pub(super) async fn session_state(
@@ -230,7 +216,7 @@ fn persisted_clear_still_resets_the_session_and_arms_no_kick() {
                 assert_eq!(report.failed, ["queue_publish", "pg_boundary"]);
                 assert_eq!(
                     report.reply(),
-                    format!("세션을 초기화했어요.\n대기 메시지 1건을 비웠어요.\n{RETRY_FAILED}")
+                    format!("대기 메시지 수를 확인하지 못했어요.\n세션 정리를 아직 확인하지 못했어요.\n{RETRY_FAILED}")
                 );
             }
             assert_eq!(
@@ -372,25 +358,12 @@ pub(super) async fn trap_boundary_writes(pool: &sqlx::PgPool, trap: Trap) {
 
 const RETRY_LANDED: &str = "⚠️ 일부 저장이 처음에 실패했지만 재시도로 완료했어요.";
 
-/// A boundary that fails twice still leaves the session reset and the process ended; one that
-/// lands on its retry says so; a pool that cannot even begin a transaction is one more failed write.
 #[test]
-fn a_clear_whose_boundary_write_fails_still_resets_the_session_and_process_pg() {
+fn a_clear_whose_boundary_write_fails_still_resets_the_session_pg() {
     let root = tempfile::tempdir().expect("scratch runtime root");
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    #[cfg(unix)]
-    let _tmux = crate::services::discord::relay_recovery::tests::orphan_token_finish::MissingSessionTmux::new_after_shared_test_env_lock();
-    let provider = ProviderKind::Claude;
+    let provider = ProviderKind::Antigravity;
     let channel_id = ChannelId::new(6_233_106);
-    let session_name = provider.build_tmux_session_name(CHANNEL_NAME);
-    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    crate::services::session_backend::insert_process_session(
-        session_name.clone(),
-        crate::services::session_backend::SessionHandle::TestProcess {
-            pid: 6_233_106,
-            alive: alive.clone(),
-        },
-    );
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -425,10 +398,6 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_and_process_pg() 
         );
         assert_eq!(queue_len(&shared, channel_id).await, 0);
         assert_eq!(session_state(&shared, channel_id).await, (None, true));
-        assert!(
-            !alive.load(Ordering::SeqCst),
-            "the managed process is reset"
-        );
         assert!(boundary_rows(&pool, channel_id).await.is_empty());
         assert_eq!(soft_clear_notifications(&pool, channel_id).await, 0);
 
@@ -437,7 +406,7 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_and_process_pg() 
         let report = clear(shared.clone()).await.expect("a clear always commits");
         assert_eq!(
             report.reply(),
-            format!("세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.\n{RETRY_LANDED}")
+            format!("세션을 초기화했어요.\n{RETRY_LANDED}")
         );
         assert_eq!(
             (report.retried, report.failed),
@@ -450,6 +419,18 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_and_process_pg() 
         let unreachable =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(closed));
         seed_session(&unreachable, channel_id).await;
+        #[cfg(unix)]
+        let _rest = {
+            use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+            let mock = discord_mock::DiscordMockState::new();
+            mock.allow_guild_channel(channel_id.get(), CHANNEL_NAME);
+            let (proxy, _, _) = discord_mock::start(mock).await;
+            let text_channel_read = serenity::HttpBuilder::new("test-token")
+                .proxy(proxy)
+                .ratelimiter_disabled(true)
+                .build();
+            crate::services::discord::rest_for_test(Arc::new(text_channel_read))
+        };
         let report = clear(unreachable.clone())
             .await
             .expect("a clear always commits");
@@ -459,5 +440,117 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_and_process_pg() 
         pool.close().await;
         db.drop().await;
     });
-    crate::services::session_backend::remove_process_session(&session_name);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn an_earlier_builds_unsent_row_becomes_its_removal_receipt_pg() {
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem, v2_queue};
+    use chrono::{DateTime, Utc};
+
+    type TurnRow = (
+        String,
+        Option<String>,
+        DateTime<Utc>,
+        DateTime<Utc>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+    );
+    async fn turn_rows(pool: &sqlx::PgPool, channel: ChannelId) -> Vec<TurnRow> {
+        let sql = "SELECT turn_id, session_id, started_at, finished_at, terminal_outcome,
+                       terminal_confirmed_at FROM turns WHERE channel_id = $1 ORDER BY turn_id";
+        let rows = sqlx::query_as(sql)
+            .bind(channel.to_string())
+            .fetch_all(pool);
+        rows.await.unwrap()
+    }
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = ChannelId::new(7_340_702);
+    let at = |minute: u32| format!("2026-01-01T01:{minute:02}:00Z");
+    let (unsent, ran_failed, receipted) = (7_340_712_u64, 7_340_713_u64, 7_340_714_u64);
+    let turn = |message: u64| format!("discord:{channel}:{message}");
+    let row = "INSERT INTO turns (turn_id, channel_id, provider, session_id, started_at,
+                   finished_at, terminal_outcome, terminal_confirmed_at)
+               VALUES ($1, $2, 'claude', $3, $4::TEXT::TIMESTAMPTZ, $5::TEXT::TIMESTAMPTZ, $6,
+                   CASE WHEN $6::TEXT IS NULL THEN NULL ELSE $5::TEXT::TIMESTAMPTZ END)";
+    for (id, session, (start, end), outcome) in [
+        ("ran".to_string(), Some("native"), (5, 6), Some("completed")),
+        (turn(ran_failed), Some("native"), (1, 2), Some("failed")),
+        (turn(receipted), None, (3, 3), Some("cancelled")),
+    ] {
+        let query = sqlx::query(row).bind(id).bind(channel.to_string());
+        let query = query
+            .bind(session)
+            .bind(at(start))
+            .bind(at(end))
+            .bind(outcome);
+        query.execute(&pool).await.unwrap();
+    }
+    let analytics = crate::db::turns::PersistTurnOwned {
+        turn_id: turn(unsent),
+        session_key: None,
+        thread_id: None,
+        thread_title: None,
+        channel_id: channel.to_string(),
+        agent_id: None,
+        provider: Some("claude".into()),
+        session_id: Some("native".into()),
+        started_at: Some(at(7)),
+        finished_at: Some(at(8)),
+        duration_ms: Some(60_000),
+        token_usage: Default::default(),
+    };
+    crate::db::turns::upsert_turn_owned_db(Some(&pool), &analytics)
+        .await
+        .unwrap();
+    let before = turn_rows(&pool, channel).await;
+
+    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "upgrade", None);
+    let (path, namespace) = v2_queue(&persistence, channel).unwrap();
+    let registry = ChannelMailboxRegistry::default();
+    let handle = registry.handle(channel);
+    handle.v2_adopt(path, namespace).await.unwrap();
+    for id in [unsent, ran_failed, receipted] {
+        let original: PendingQueueItem = serde_json::from_value(serde_json::json!({
+            "author_id": 1, "message_id": id, "source_message_ids": [id],
+            "channel_id": channel.get(), "queued_generation": 5, "text": "input"}))
+        .unwrap();
+        let context = serde_json::json!({"origin": "headless",
+            "metadata": {"human_input": {"origin_id": format!("G-{id}")}}});
+        let admitted = handle.v2_admit_ticket_with_context(original, format!("t-{id}"), context);
+        admitted.await.unwrap();
+    }
+    assert_eq!(
+        handle.clear(persistence).await.discarded_message_ids.len(),
+        3
+    );
+    let owed = handle.v2_request(|slot| Ok(slot.as_ref().ok_or("no owner")?.owed_drops()));
+    let owed = owed.await.unwrap();
+    crate::services::discord::settle_v2_drops(Some(&pool), &handle, "claude", channel).await;
+    let left = handle.v2_request(|slot| Ok(slot.as_ref().ok_or("no owner")?.owed_drops()));
+    assert!(left.await.unwrap().is_empty());
+
+    let removed = owed.iter().find(|o| o.message_id == unsent).unwrap();
+    let at_ms = DateTime::<Utc>::from_timestamp_millis(removed.at_ms as i64).unwrap();
+    let mut expected = before.clone();
+    for row in expected.iter_mut().filter(|row| row.0 == turn(unsent)) {
+        *row = (
+            row.0.clone(),
+            None,
+            at_ms,
+            at_ms,
+            Some("cancelled".into()),
+            Some(at_ms),
+        );
+    }
+    assert_eq!(
+        turn_rows(&pool, channel).await,
+        expected,
+        "before {before:?}"
+    );
+    pool.close().await;
+    db.drop().await;
 }

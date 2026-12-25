@@ -2,7 +2,6 @@ use super::ManualOutboundDeliveryId;
 use crate::services::discord::outbound::outbound_fingerprint;
 
 const HEADLESS_TURN_SOURCE: &str = "headless_turn";
-const BOOT_CUSTODY_SOURCE: &str = "boot_custody_notice";
 const MESSAGE_OUTBOX_SEMANTIC_PREFIX: &str = "message_outbox:";
 const MESSAGE_OUTBOX_SEMANTIC_SUFFIX: &str = ":deliver";
 const HEADLESS_DISCORD_NONCE_FLAG: &str = "AGENTDESK_HEADLESS_DISCORD_NONCE";
@@ -14,30 +13,6 @@ pub(super) fn headless_delivery_nonce(
 ) -> Option<String> {
     resolve_headless_delivery_nonce(enabled, source, delivery_id)
         .or_else(|| super::routine_incident_nonce::nonce(enabled, source, delivery_id))
-        .or_else(|| boot_custody_nonce(enabled, source, delivery_id))
-}
-
-pub(super) fn boot_custody_nonce_enabled(trusted_outbox: bool, source: &str) -> bool {
-    trusted_outbox && source == BOOT_CUSTODY_SOURCE
-}
-
-fn boot_custody_nonce(
-    enabled: bool,
-    source: &str,
-    delivery_id: ManualOutboundDeliveryId<'_>,
-) -> Option<String> {
-    if !boot_custody_nonce_enabled(enabled, source)
-        || !delivery_id
-            .correlation_id
-            .starts_with("message_outbox:boot_custody_notice:boot_custody.notice:boot_custody/")
-    {
-        return None;
-    }
-    let row_id = durable_outbox_row_id(source, delivery_id)?;
-    Some(outbound_fingerprint(&[
-        "boot-custody-message-outbox-delivery",
-        &row_id.to_string(),
-    ]))
 }
 
 pub(super) fn headless_discord_nonce_enabled(authorized_outbox_path: bool) -> bool {
@@ -51,9 +26,6 @@ fn resolve_rollout_enabled(authorized_outbox_path: bool, rollout_flag_enabled: b
     authorized_outbox_path && rollout_flag_enabled
 }
 
-/// Resolves the nonce for the <=2,000-character manual/v3 inline send path.
-/// Oversize attachment and chunk delivery return before this resolver and do
-/// not currently receive a Discord nonce.
 pub(super) fn resolve_headless_delivery_nonce(
     enabled: bool,
     source: &str,
@@ -71,12 +43,9 @@ pub(super) fn image_delivery_nonce(
     source: &str,
     delivery_id: ManualOutboundDeliveryId<'_>,
 ) -> Option<String> {
-    if source != "scheduled_message" {
-        return None;
-    }
-    let row_id = durable_outbox_row_id(source, delivery_id)?;
+    let row_id = durable_headless_outbox_row_id(source, delivery_id)?;
     Some(outbound_fingerprint(&[
-        "scheduled-image-message-outbox-delivery",
+        "image-message-outbox-delivery",
         &row_id.to_string(),
     ]))
 }
@@ -159,6 +128,9 @@ mod tests {
             "message_outbox:41:deliver",
         );
         assert!(resolve_headless_delivery_nonce(true, "headless_turn", complete).is_some());
+        let other = delivery_id("message_outbox:system:other", "message_outbox:41:deliver");
+        assert!(image_delivery_nonce("headless_turn", other).is_none());
+        assert!(image_delivery_nonce("system", other).is_none());
         assert_eq!(
             resolve_headless_delivery_nonce(false, "headless_turn", complete),
             None

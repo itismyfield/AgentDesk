@@ -20,7 +20,14 @@ evidence_enum!(Parse { Strict, Malformed });
 evidence_enum!(
     /// `Unrecognized`: a record outside the allowed non-output list; `Partial`: a cut line or a
     /// cursor off a record end.
-    Suffix { Quiet, Prompt, Output, Start, Partial, Unrecognized }
+    Suffix {
+        Quiet,
+        Prompt,
+        Output,
+        Start,
+        Partial,
+        Unrecognized
+    }
 );
 evidence_enum!(
     /// `Own`: the last turn ended by its own completion with nothing open after it.

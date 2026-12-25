@@ -11,17 +11,28 @@ pub(super) async fn deliver(
     input: &AdmissionInput<'_>,
     request: HumanInputRequest,
     line: Option<&str>,
-    reply: ReplyObligation,
+    reply: Option<ReplyObligation>,
 ) -> RouteResponse {
     let (pool, registry, thread) = (audit.pool, audit.registry, audit.target.thread.as_ref());
     let channel = request.channel_id;
-    if thread.is_none()
-        && (!crate::config::session_hosts::has_herdr_endpoint(channel.get())
-            || !crate::services::discord::owner_takes_start(&request.provider, channel.get()))
-    {
-        return existing_delivery(audit, input, request, line, reply).await;
-    }
-    let admission_source = "imessage";
+    let reply = match reply {
+        Some(reply)
+            if thread.is_none()
+                && (!crate::config::session_hosts::has_herdr_endpoint(channel.get())
+                    || !crate::services::discord::owner_takes_start(
+                        &request.provider,
+                        channel.get(),
+                    )) =>
+        {
+            return existing_delivery(audit, input, request, line, reply).await;
+        }
+        reply => reply,
+    };
+    let admission_source = if reply.is_some() {
+        "imessage"
+    } else {
+        "external"
+    };
     let identity = format!("guid:{}", input.origin_id);
     if let Err(error) = super::preflight_delivery(registry, thread, &request).await {
         super::super::imessage_input_notice::not_echoed(
@@ -36,8 +47,12 @@ pub(super) async fn deliver(
         super::super::imessage_input_notice::not_echoed(line, channel.get(), &identity, "replay");
         return response;
     }
+    #[cfg(all(test, unix))]
+    if reply.is_none() {
+        super::super::imessage_input_notice_tests::before_legacy_prepare().await;
+    }
     let prepared = match registry
-        .prepare_external_human_input_on(request, Some(reply), thread)
+        .prepare_external_human_input_on(request, reply, thread)
         .await
     {
         Ok(prepared) => prepared,
@@ -56,16 +71,20 @@ pub(super) async fn deliver(
     };
     let mut executed = false;
     let ran = &mut executed;
-    let deliver = || async {
-        *ran = true;
-        audit
-            .delivered(&identity, line, observed_execution(prepared).await)
-            .await
-    };
-    let authorize = || async { Ok(()) };
-    let serialize = |result| delivery_response(channel.get(), result);
-    let response =
-        crate::services::imsg_reply::deliver_once(pool, input, authorize, deliver, serialize).await;
+    let response = admission::deliver_once(
+        pool,
+        input,
+        admission_source,
+        || async { Ok(()) },
+        || async {
+            *ran = true;
+            audit
+                .delivered(&identity, line, observed_execution(prepared).await)
+                .await
+        },
+        |result| delivery_response(channel.get(), result),
+    )
+    .await;
     if !executed {
         super::super::imessage_input_notice::not_echoed(
             line,

@@ -103,8 +103,9 @@ fn intake_with(
         merge_consecutive,
         reply_context: None,
         has_reply_boundary: false,
-        dm_hint: Some(true),
+        dm_hint: Some(false),
         turn_kind: discord::TurnKind::Foreground,
+        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: false,
     };
     AbortOnDrop(Some(tokio::spawn(async move {
@@ -148,49 +149,49 @@ async fn pending_start(h: &RelayE2eHarness) -> view::TurnStartAttempt {
     .expect("admitted attempt")
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn accepted_claim_emits_one_pending_then_post_failure_releases() {
-    let h = RelayE2eHarness::start().await;
+#[tokio::test]
+async fn accepted_claim_emits_one_pending_then_a_refused_launch_releases_pg() {
+    let mut db = None;
+    let mut h = RelayE2eHarness::start_bound_on(async {
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        db = Some(fixture);
+        pool
+    })
+    .await;
+    let _herdr = h.host_ready().await;
     let probe = observe(&h, false);
-    let arrived = h.mock.first_placeholder_arrived.notified();
-    tokio::pin!(arrived);
-    arrived.as_mut().enable();
     let mut task = intake(&h);
-    tokio::time::timeout(DEADLINE, &mut arrived)
-        .await
-        .expect("placeholder reached");
+    finish(&mut task).await.unwrap();
+    let released = super::wait_until(DEADLINE, {
+        let shared = h.shared.clone();
+        let channel = h.channel_id;
+        move || {
+            let shared = shared.clone();
+            Box::pin(async move {
+                discord::mailbox_snapshot(&shared, channel)
+                    .await
+                    .cancel_token
+                    .is_none()
+            })
+        }
+    })
+    .await;
+    assert!(released, "post-admission unwind releases");
     let history = probe.effects();
     let pending: Vec<_> = history
         .iter()
-        .filter(|e| e.path.contains(PENDING))
+        .filter(|e| e.method == axum::http::Method::PUT && e.path.contains(PENDING))
         .collect();
     assert_eq!(
         pending.len(),
         1,
         "one Pending effect after admission: {history:?}"
     );
-    assert_eq!(pending[0].method, axum::http::Method::PUT);
     assert_eq!(
         pending[0].active,
         Some(MessageId::new(MESSAGE)),
         "Pending precedes the mailbox claim"
-    );
-    h.release_held_placeholder();
-    assert!(
-        finish(&mut task).await.is_err(),
-        "placeholder failure propagated"
-    );
-    assert!(
-        h.mailbox().await.cancel_token.is_none(),
-        "post-admission unwind releases"
-    );
-    assert_eq!(
-        probe
-            .effects()
-            .iter()
-            .filter(|e| e.method == axum::http::Method::PUT && e.path.contains(PENDING))
-            .count(),
-        1
     );
 }
 
@@ -208,13 +209,8 @@ async fn late_rollback_preserves_newly_admitted_successor_pending() {
             h.channel_id,
         ))
         .await;
-    let arrived = h.mock.first_placeholder_arrived.notified();
-    tokio::pin!(arrived);
-    arrived.as_mut().enable();
-    let mut task = intake(&h);
-    tokio::time::timeout(DEADLINE, &mut arrived)
-        .await
-        .expect("successor admitted");
+    claim(&h, MESSAGE).await;
+    pending_start(&h).await;
     let before = probe.effects().len();
     view::note_intake_start_rolled_back_to_queued_current(
         &h.shared,
@@ -234,6 +230,4 @@ async fn late_rollback_preserves_newly_admitted_successor_pending() {
         h.mailbox().await.active_user_message_id,
         Some(MessageId::new(MESSAGE))
     );
-    h.release_held_placeholder();
-    assert!(finish(&mut task).await.is_err());
 }

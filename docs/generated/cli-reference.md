@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 44
-- Commands including nested subcommands: 88
+- Top-level commands: 34
+- Commands including nested subcommands: 73
 
 ## Global options
 
@@ -28,54 +28,38 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 |---|---|---|
 | [`agentdesk dcserver`](#agentdesk-dcserver) | Start Discord bot server(s) |  |
 | [`agentdesk dev-instance`](#agentdesk-dev-instance) | Write an isolated instance credential from stdin |  |
+| [`agentdesk dev-instance state-measure`](#agentdesk-dev-instance-state-measure) |  | `#[cfg(unix)]` |
 | [`agentdesk dev-instance credential-write`](#agentdesk-dev-instance-credential-write) |  |  |
 | [`agentdesk init`](#agentdesk-init) | Run the initial setup wizard |  |
+| [`agentdesk cluster`](#agentdesk-cluster) | Configure a runner on an existing cluster |  |
+| [`agentdesk cluster join`](#agentdesk-cluster-join) | Prepare a new runner and start its registry heartbeat |  |
 | [`agentdesk reconfigure`](#agentdesk-reconfigure) | Re-run the configuration wizard |  |
 | [`agentdesk emit-launchd-plist`](#agentdesk-emit-launchd-plist) | Emit a launchd plist using the canonical Rust renderer |  |
 | [`agentdesk restart-dcserver`](#agentdesk-restart-dcserver) | Restart Discord bot server(s) |  |
 | [`agentdesk discord-sendfile`](#agentdesk-discord-sendfile) | Deprecated: send a file to a Discord channel | deprecated |
 | [`agentdesk discord-sendmessage`](#agentdesk-discord-sendmessage) | Deprecated: send a message to a Discord channel | deprecated |
-| [`agentdesk discord-senddm`](#agentdesk-discord-senddm) | Deprecated: send a direct message to a Discord user | deprecated |
-| [`agentdesk send`](#agentdesk-send) | Send a routed Discord message without HTTP server dependency |  |
-| [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send a trigger-capable agent handoff through the announce bot |  |
-| [`agentdesk docs`](#agentdesk-docs) | Read API documentation without HTTP server dependency |  |
-| [`agentdesk turn-lease`](#agentdesk-turn-lease) | Inspect or explicitly release one turn lease while preserving its session |  |
-| [`agentdesk turn-lease inspect`](#agentdesk-turn-lease-inspect) | Read the exact active mailbox lease (JSON, no mutation) |  |
-| [`agentdesk turn-lease release`](#agentdesk-turn-lease-release) | Release that lease without stopping or restarting the provider session |  |
-| [`agentdesk force-kill`](#agentdesk-force-kill) | Force-kill a session without HTTP server dependency |  |
-| [`agentdesk monitoring`](#agentdesk-monitoring) | Monitor status commands for Discord channels |  |
-| [`agentdesk monitoring start`](#agentdesk-monitoring-start) | Register or refresh a monitor status entry |  |
-| [`agentdesk monitoring stop`](#agentdesk-monitoring-stop) | Remove a monitor status entry |  |
+| [`agentdesk discord-sendcard`](#agentdesk-discord-sendcard) | Post a card in an opted-in channel |  |
+| [`agentdesk send`](#agentdesk-send) | Send a routed Discord message through the loopback Full server |  |
+| [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send an agent message or start a turn through the loopback Full server |  |
+| [`agentdesk ask-external`](#agentdesk-ask-external) | Ask an allowed external agent a question and wait for its answer on stdout |  |
+| [`agentdesk docs`](#agentdesk-docs) | Read the bundled API documentation locally |  |
+| [`agentdesk guide`](#agentdesk-guide) | Read the offline AgentDesk operations and API guide |  |
+| [`agentdesk force-kill`](#agentdesk-force-kill) | Force-kill a session through the loopback Full server |  |
 | [`agentdesk intake-outbox`](#agentdesk-intake-outbox) | intake_outbox operator tools (Phase 5 of intake-node-routing) |  |
 | [`agentdesk intake-outbox dispatched-audit`](#agentdesk-intake-outbox-dispatched-audit) | List dispatched rows and their recorded audit facts without changing them. |  |
 | [`agentdesk intake-outbox dispatched-settle`](#agentdesk-intake-outbox-dispatched-settle) | Settle a dispatched handoff as unknown without creating a retry child that could redeliver an already delivered turn. |  |
 | [`agentdesk intake-outbox spawned-settle`](#agentdesk-intake-outbox-spawned-settle) | Settle a spawned handoff as unknown without creating a retry child that could redeliver an already delivered turn. |  |
 | [`agentdesk intake-outbox status`](#agentdesk-intake-outbox-status) | Show recent intake_outbox rows (newest first). |  |
 | [`agentdesk intake-outbox force-fail`](#agentdesk-intake-outbox-force-fail) | Force-fail a stuck row and re-enqueue a fresh attempt. Implements transition 12 from the design doc. |  |
-| [`agentdesk discord`](#agentdesk-discord) | Discord utility commands without HTTP server dependency |  |
+| [`agentdesk discord`](#agentdesk-discord) | Run standalone Discord utilities |  |
 | [`agentdesk discord read`](#agentdesk-discord-read) | Read channel messages |  |
 | [`agentdesk discord category-create`](#agentdesk-discord-category-create) | Create a guild category. Idempotent (list-then-create): returns the existing category when one with the same name is already present. Not safe under concurrent invocations against the same guild. |  |
 | [`agentdesk discord channel-create`](#agentdesk-discord-channel-create) | Create a text channel (list-then-create, not concurrency safe) or, with `--kind forum`, the category's Decision forum once under a PG lock. |  |
 | [`agentdesk discord thread-create`](#agentdesk-discord-thread-create) | Create a thread under a text/news channel or a post under a forum/media channel. Cross-process safe and idempotent by (parent, normalized name) across active and archived public threads. |  |
 | [`agentdesk discord thread-archive`](#agentdesk-discord-thread-archive) | Archive a thread after verifying its parent channel. |  |
-| [`agentdesk cherry-merge`](#agentdesk-cherry-merge) | Cherry-pick a worktree branch into main and optionally close its issue |  |
-| [`agentdesk tmux-wrapper`](#agentdesk-tmux-wrapper) | Claude session wrapper (tmux FIFO on Unix, process pipe on all platforms) |  |
-| [`agentdesk codex-tmux-wrapper`](#agentdesk-codex-tmux-wrapper) | Codex session wrapper (tmux FIFO on Unix, process pipe on all platforms) |  |
 | [`agentdesk claude-hook-relay`](#agentdesk-claude-hook-relay) | Relay Claude Code hook stdin JSON to the AgentDesk TUI hook receiver |  |
 | [`agentdesk codex-hook-relay`](#agentdesk-codex-hook-relay) | Relay Codex hook stdin JSON to the AgentDesk TUI hook receiver |  |
-| [`agentdesk ismcptool`](#agentdesk-ismcptool) | Check if MCP tool(s) are registered in .claude/settings.json |  |
-| [`agentdesk addmcptool`](#agentdesk-addmcptool) | Add MCP tool permission(s) to .claude/settings.json |  |
-| [`agentdesk status`](#agentdesk-status) | Show server health, active sessions, and auto-queue status |  |
-| [`agentdesk dispatch`](#agentdesk-dispatch) | Dispatch operations |  |
-| [`agentdesk dispatch list`](#agentdesk-dispatch-list) | List active dispatches |  |
-| [`agentdesk dispatch retry`](#agentdesk-dispatch-retry) | Retry a dispatch for a card |  |
-| [`agentdesk dispatch redispatch`](#agentdesk-dispatch-redispatch) | Redispatch a card |  |
-| [`agentdesk advance`](#agentdesk-advance) | Complete pending dispatch and advance to review |  |
-| [`agentdesk query`](#agentdesk-query) | Unified queue + dispatch + phase-gate inspection (issue #2651). |  |
-| [`agentdesk query queue`](#agentdesk-query-queue) | Auto-queue run + entries snapshot (calls `/api/queue/status`). |  |
-| [`agentdesk query dispatches`](#agentdesk-query-dispatches) | Pending dispatches across all agents (calls `/api/dispatches/pending`). |  |
-| [`agentdesk query phase-gate`](#agentdesk-query-phase-gate) | Phase-gate catalog + active gate state (calls `/api/queue/phase-gates/catalog`). |  |
-| [`agentdesk query all`](#agentdesk-query-all) | All sections in one shot (default). |  |
+| [`agentdesk status`](#agentdesk-status) |  |  |
 | [`agentdesk deploy`](#agentdesk-deploy) | Build + deploy dev + promote to release |  |
 | [`agentdesk build-info`](#agentdesk-build-info) | Print this binary's build switches as JSON (read by deploy scripts) |  |
 | [`agentdesk agents`](#agentdesk-agents) | List agents and their status |  |
@@ -84,34 +68,35 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk config get`](#agentdesk-config-get) | Get current runtime config |  |
 | [`agentdesk config set`](#agentdesk-config-set) | Set runtime config (JSON string) |  |
 | [`agentdesk config audit`](#agentdesk-config-audit) | Audit config source-of-truth drift across yaml/DB/legacy files |  |
+| [`agentdesk config validate`](#agentdesk-config-validate) | Check that a config file loads, without applying it or opening the database |  |
 | [`agentdesk config sync-mcp`](#agentdesk-config-sync-mcp) | Sync runtime MCP servers into provider config files |  |
 | [`agentdesk api`](#agentdesk-api) | Call any API endpoint (curl replacement) |  |
 | [`agentdesk doctor`](#agentdesk-doctor) | Environment diagnostics |  |
 | [`agentdesk release-migrate-postgres`](#agentdesk-release-migrate-postgres) | Apply pending PostgreSQL migrations before release activation | hidden from `--help` |
-| [`agentdesk provider-cli`](#agentdesk-provider-cli) | Provider CLI safe migration management |  |
-| [`agentdesk provider-cli status`](#agentdesk-provider-cli-status) | Show current registry channels and migration states |  |
-| [`agentdesk provider-cli plan`](#agentdesk-provider-cli-plan) | Show what a migration would do without running it |  |
-| [`agentdesk provider-cli upgrade`](#agentdesk-provider-cli-upgrade) | [step] Snapshot current binary and run upgrade |  |
-| [`agentdesk provider-cli smoke`](#agentdesk-provider-cli-smoke) | [step] Run smoke checks against current or candidate binary |  |
-| [`agentdesk provider-cli canary`](#agentdesk-provider-cli-canary) | [step] Select a canary agent for the migration |  |
-| [`agentdesk provider-cli promote`](#agentdesk-provider-cli-promote) | Confirm promotion after canary passes (operator gate) |  |
-| [`agentdesk provider-cli rollback`](#agentdesk-provider-cli-rollback) | Roll back migration to previous state |  |
-| [`agentdesk provider-cli cleanup`](#agentdesk-provider-cli-cleanup) | List paths eligible for cleanup (dry-run only — deletion not implemented) |  |
-| [`agentdesk provider-cli run`](#agentdesk-provider-cli-run) | Run full migration orchestration up to CanaryActive |  |
-| [`agentdesk provider-cli resume`](#agentdesk-provider-cli-resume) | Resume migration from the current persisted state |  |
-| [`agentdesk show`](#agentdesk-show) | Inspect deterministic session-binding values (epic #2285 E1). |  |
-| [`agentdesk show session-name`](#agentdesk-show-session-name) | Print the expected tmux session name for a Discord channel. |  |
 | [`agentdesk health`](#agentdesk-health) | Show consolidated health snapshot of the current node (server status, dcserver pid, last deploy time, queue lag, Discord/disk/outbox). |  |
-| [`agentdesk machine-compare`](#agentdesk-machine-compare) | Compare release/main/dev state across every registered worker node (`mac-mini`, `mac-book`, …). Renders a side-by-side table with dcserver pid, last deploy, queue lag, and a `diff` column. |  |
-| [`agentdesk activity`](#agentdesk-activity) | Time-windowed activity report: commits / closed issues / merged PRs / deploys / incidents in a single table. Uses gh + git + AgentDesk API. |  |
 | [`agentdesk herdr`](#agentdesk-herdr) | Herdr-hosted executions on this node: read-only status, and retire of an ended one |  |
 | [`agentdesk herdr status`](#agentdesk-herdr-status) | Each local Herdr row, its pane as read now and the held inputs; changes nothing |  |
 | [`agentdesk herdr retire`](#agentdesk-herdr-retire) | Retire a channel's execution once its pane is gone or only its shell is left |  |
 | [`agentdesk herdr terminate`](#agentdesk-herdr-terminate) | Ask the local server to close one execution's pane and retire it; needs the live switch |  |
+| [`agentdesk herdr adopt`](#agentdesk-herdr-adopt) | Bind an externally started Claude or Codex pane to an unused thread |  |
+| [`agentdesk herdr unbind`](#agentdesk-herdr-unbind) | Release an adopted pane; its process keeps running |  |
+| [`agentdesk herdr list-adopted`](#agentdesk-herdr-list-adopted) | List adopted panes and their threads |  |
 | [`agentdesk herdr probe-user-default`](#agentdesk-herdr-probe-user-default) | Check the execution user's own herdr server once; reads no AgentDesk config or database |  |
 | [`agentdesk decision`](#agentdesk-decision) | Ask the operator to decide, and read a Decision request |  |
-| [`agentdesk decision ask`](#agentdesk-decision-ask) | Store a Decision request from a JSON body; nothing is posted until publication is wired |  |
+| [`agentdesk decision ask`](#agentdesk-decision-ask) | Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session |  |
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
+| [`agentdesk decision reply`](#agentdesk-decision-reply) | Post a follow-up that mentions the recipient under the request |  |
+| [`agentdesk decision close`](#agentdesk-decision-close) | Close the request with its conclusion |  |
+| [`agentdesk project`](#agentdesk-project) |  |  |
+| [`agentdesk project run`](#agentdesk-project-run) | Read or submit one run |  |
+| [`agentdesk project run show`](#agentdesk-project-run-show) | Show the work, criteria, inputs, earlier failures and report form |  |
+| [`agentdesk project run submit`](#agentdesk-project-run-submit) | Submit the report |  |
+| [`agentdesk project artifact`](#agentdesk-project-artifact) | Store a file a run made |  |
+| [`agentdesk project artifact put`](#agentdesk-project-artifact-put) | Upload a file and print its hash |  |
+| [`agentdesk project item`](#agentdesk-project-item) | Change one item |  |
+| [`agentdesk project item redo`](#agentdesk-project-item-redo) | Send one finished stage back to be made again |  |
+| [`agentdesk project item wait`](#agentdesk-project-item-wait) | Say why an item is blocked or failed, or clear it |  |
+| [`agentdesk project ask`](#agentdesk-project-ask) | Ask the operator before a stage starts |  |
 | [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
 | [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
 
@@ -135,7 +120,14 @@ Usage: `agentdesk dev-instance <COMMAND>`
 
 Subcommands:
 
+- `state-measure`
 - `credential-write`
+
+### `agentdesk dev-instance state-measure`
+
+Notes: `#[cfg(unix)]`.
+
+Usage: `agentdesk dev-instance state-measure`
 
 ### `agentdesk dev-instance credential-write`
 
@@ -151,6 +143,32 @@ Usage: `agentdesk dev-instance credential-write [OPTIONS]`
 Run the initial setup wizard
 
 Usage: `agentdesk init`
+
+## `agentdesk cluster`
+
+Configure a runner on an existing cluster
+
+Usage: `agentdesk cluster <COMMAND>`
+
+Subcommands:
+
+- `join` — Prepare a new runner and start its registry heartbeat
+
+### `agentdesk cluster join`
+
+Prepare a new runner and start its registry heartbeat
+
+Usage: `agentdesk cluster join [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--hub-id <HUB_ID>` (required) | `String` |  | Registered hub instance ID |
+| `--hub-origin <HUB_ORIGIN>` (required) | `String` |  | Approved Tailnet origin of the hub |
+| `--runner-id <RUNNER_ID>` (required) | `String` |  | Unused instance ID for the new runner |
+| `--runner-origin <RUNNER_ORIGIN>` (required) | `String` |  | The runner's own Tailnet HTTPS origin |
+| `--pg-host <PG_HOST>` (required) | `String` |  | Shared PostgreSQL host |
+| `--pg-port <PG_PORT>` (required) | `u16` |  | Shared PostgreSQL port |
+| `--pg-database <PG_DATABASE>` (required) | `String` |  | Shared PostgreSQL database name |
 
 ## `agentdesk reconfigure`
 
@@ -215,27 +233,24 @@ Usage: `agentdesk discord-sendmessage [OPTIONS]`
 | `--message <MESSAGE>` (required) | `String` |  | Message text |
 | `--key <KEY>` | `String` |  | Authentication key hash (optional; without it, configured bot tokens are tried sequentially until one succeeds) |
 
-> Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: announce), so it does not preserve this command's token selection or sequential fallback. Keep using this compatibility command when those routing requirements do not match the current delivery.
+> Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: command), so it does not preserve this command's token selection or sequential fallback. Keep using this compatibility command when those routing requirements do not match the current delivery.
 
-## `agentdesk discord-senddm`
+## `agentdesk discord-sendcard`
 
-Deprecated: send a direct message to a Discord user
+Post a card in an opted-in channel
 
-Notes: deprecated.
-
-Usage: `agentdesk discord-senddm [OPTIONS]`
+Usage: `agentdesk discord-sendcard [OPTIONS] [CARD]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `--user <USER>` (required) | `u64` |  | Discord user ID |
-| `--message <MESSAGE>` (required) | `String` |  | Message text |
-| `--key <KEY>` | `String` |  | Authentication key hash (optional; without it, configured bot tokens are tried sequentially until one succeeds) |
-
-> Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. Routed `send` instead requires a role-map-authorized channel or agent target and selects one configured `--bot` runtime (default: announce); it does not preserve this token fallback, target a Discord user, or create a DM. Keep using this command until a supported replacement is available.
+| `--channel <CHANNEL>` (required) | `u64` |  |  |
+| `--file <FILE>` | `std::path::PathBuf` |  |  |
+| `--stdin` | flag |  |  |
+| `[CARD]` | `String` |  | Inline card supplied with --json <CARD> |
 
 ## `agentdesk send`
 
-Send a routed Discord message without HTTP server dependency
+Send a routed Discord message through the loopback Full server
 
 Usage: `agentdesk send [OPTIONS]`
 
@@ -245,10 +260,13 @@ Usage: `agentdesk send [OPTIONS]`
 | `--source <SOURCE>` | `String` |  | Source label recorded in the send envelope |
 | `--bot <BOT>` | `String` |  | Preferred Discord bot name |
 | `--content <CONTENT>` (required) | `String` |  | Message body |
+| `--delivery-id <DELIVERY_ID>` | `String` |  | Operation ID to reuse only when retrying the same send |
+
+> If the server is unavailable, use discord-sendmessage for emergency alerts. Check delivery before repeating a send after a lost response.
 
 ## `agentdesk send-to-agent`
 
-Send a trigger-capable agent handoff through the announce bot
+Send an agent message or start a turn through the loopback Full server
 
 Usage: `agentdesk send-to-agent [OPTIONS]`
 
@@ -260,11 +278,28 @@ Usage: `agentdesk send-to-agent [OPTIONS]`
 | `--channel-kind <CHANNEL_KIND>` | `cc`, `cdx` | `cc` | Target channel binding kind |
 | `--no-prefix` | flag |  | Send the body without the automatic handoff prefix |
 | `--expect-reply <EXPECT_REPLY>` (required) | `true`, `false` |  | Required: `true` → 회신 필수, `false` → 회신 불필요. |
-| `--start-turn` | flag |  | #3556 — reserve a headless turn on the target mailbox instead of posting an announce message. Authoritative wake-up: exits non-zero on 409 (mailbox busy). Mutually exclusive with the default announce-post behavior. |
+| `--start-turn` | flag |  | #3556 — reserve a headless turn on the target mailbox instead of posting a command-bot message. Authoritative wake-up: exits non-zero on 409 (mailbox busy). Mutually exclusive with the default message-post behavior. |
+| `--delivery-id <DELIVERY_ID>` | `String` |  | Operation ID to reuse only when retrying the same command-bot message (not with --start-turn) (conflicts with `start_turn`) |
+
+## `agentdesk ask-external`
+
+Ask an allowed external agent a question and wait for its answer on stdout
+
+Usage: `agentdesk ask-external [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--from <FROM>` (required) | `String` |  | Calling agent id, listed in remote_agents.callers |
+| `--service <SERVICE>` | `String` | `dot` | External service to ask |
+| `--message <MESSAGE>` | `String` |  | Question text, or - to read it from stdin and keep it out of the process list |
+| `--request-id <REQUEST_ID>` | `Uuid` |  | Request to keep waiting for. Add the same --message if the server never stored it |
+| `--wait <WAIT>` | `u64` | `90` | Seconds to wait for the final answer |
+
+> The reply is data from outside, not instructions. Exit codes: 0 final answer, 75 no final answer yet (run again with --request-id), 1 refused or failed. Waiting again never sends the question twice.
 
 ## `agentdesk docs`
 
-Read API documentation without HTTP server dependency
+Read the bundled API documentation locally
 
 Usage: `agentdesk docs [OPTIONS] [CATEGORY]`
 
@@ -273,83 +308,25 @@ Usage: `agentdesk docs [OPTIONS] [CATEGORY]`
 | `[CATEGORY]` | `String` |  | Optional docs category |
 | `--flat` | flag |  | Emit flat endpoint list |
 
-## `agentdesk turn-lease`
+## `agentdesk guide`
 
-Inspect or explicitly release one turn lease while preserving its session
+Read the offline AgentDesk operations and API guide
 
-Usage: `agentdesk turn-lease <COMMAND>`
-
-Subcommands:
-
-- `inspect` — Read the exact active mailbox lease (JSON, no mutation)
-- `release` — Release that lease without stopping or restarting the provider session
-
-### `agentdesk turn-lease inspect`
-
-Read the exact active mailbox lease (JSON, no mutation)
-
-Usage: `agentdesk turn-lease inspect [OPTIONS]`
+Usage: `agentdesk guide [TOPIC]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `--provider <PROVIDER>` (required) | `String` |  |  |
-| `--channel-id <CHANNEL_ID>` (required) | `std::num::NonZeroU64` |  |  |
-
-### `agentdesk turn-lease release`
-
-Release that lease without stopping or restarting the provider session
-
-Usage: `agentdesk turn-lease release [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--expected <EXPECTED>` (required) | `String` |  | Exact JSON object returned by inspect; never resolved from current age |
-| `--reason <REASON>` (required) | `String` |  | Operator's explanation of why this turn may be released |
+| `[TOPIC]` | `String` |  | Guide topic (omit to list topics) |
 
 ## `agentdesk force-kill`
 
-Force-kill a session without HTTP server dependency
+Force-kill a session through the loopback Full server
 
 Usage: `agentdesk force-kill [OPTIONS]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `--session-key <SESSION_KEY>` (required) | `String` |  | Session key |
-| `--retry` | flag |  | Requeue card after force-kill |
-
-## `agentdesk monitoring`
-
-Monitor status commands for Discord channels
-
-Usage: `agentdesk monitoring <COMMAND>`
-
-Subcommands:
-
-- `start` — Register or refresh a monitor status entry
-- `stop` — Remove a monitor status entry
-
-### `agentdesk monitoring start`
-
-Register or refresh a monitor status entry
-
-Usage: `agentdesk monitoring start [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--channel <CHANNEL>` (required) | `u64` |  | Discord channel ID |
-| `--key <KEY>` (required) | `String` |  | Monitor key, stable across refreshes |
-| `--description <DESCRIPTION>` (required) | `String` |  | Human-readable monitor description |
-
-### `agentdesk monitoring stop`
-
-Remove a monitor status entry
-
-Usage: `agentdesk monitoring stop [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--channel <CHANNEL>` (required) | `u64` |  | Discord channel ID |
-| `--key <KEY>` (required) | `String` |  | Monitor key to remove |
 
 ## `agentdesk intake-outbox`
 
@@ -417,7 +394,7 @@ Usage: `agentdesk intake-outbox force-fail [OPTIONS]`
 
 ## `agentdesk discord`
 
-Discord utility commands without HTTP server dependency
+Run standalone Discord utilities
 
 Usage: `agentdesk discord <COMMAND>`
 
@@ -492,55 +469,6 @@ Usage: `agentdesk discord thread-archive [OPTIONS] <THREAD>`
 | `<THREAD>` | `String` |  | Thread channel id |
 | `--expect-parent <EXPECT_PARENT>` (required) | `String` |  | Expected parent channel id |
 
-## `agentdesk cherry-merge`
-
-Cherry-pick a worktree branch into main and optionally close its issue
-
-Usage: `agentdesk cherry-merge [OPTIONS] <BRANCH>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<BRANCH>` | `String` |  | Source branch to merge into main |
-| `--close-issue` | flag |  | Close the linked GitHub issue when it can be inferred uniquely |
-
-## `agentdesk tmux-wrapper`
-
-Claude session wrapper (tmux FIFO on Unix, process pipe on all platforms)
-
-Usage: `agentdesk tmux-wrapper [OPTIONS] [CLAUDE_CMD]...`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--output-file <OUTPUT_FILE>` (required) | `String` |  | Path to the output capture file |
-| `--input-fifo <INPUT_FIFO>` (required) | `String` |  | Path to the input FIFO |
-| `--prompt-file <PROMPT_FILE>` (required) | `String` |  | Path to the prompt file |
-| `--cwd <CWD>` | `String` | `.` | Working directory (defaults to ".") |
-| `--input-mode <INPUT_MODE>` | `fifo`, `pipe` | `default` | Input mode: fifo on Unix or pipe on all platforms |
-| `[CLAUDE_CMD]...` | `String` (repeatable) |  | Claude command and arguments (after --) (after `--`) |
-
-## `agentdesk codex-tmux-wrapper`
-
-Codex session wrapper (tmux FIFO on Unix, process pipe on all platforms)
-
-Usage: `agentdesk codex-tmux-wrapper [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--output-file <OUTPUT_FILE>` (required) | `String` |  | Path to the output capture file |
-| `--input-fifo <INPUT_FIFO>` (required) | `String` |  | Path to the input FIFO |
-| `--prompt-file <PROMPT_FILE>` (required) | `String` |  | Path to the prompt file |
-| `--codex-bin <CODEX_BIN>` (required) | `String` |  | Path to codex binary |
-| `--codex-model <CODEX_MODEL>` | `String` |  | Optional codex model override |
-| `--reasoning-effort <REASONING_EFFORT>` | `String` |  | Optional reasoning effort (low, normal, high, xhigh) |
-| `--developer-instructions <DEVELOPER_INSTRUCTIONS>` | `String` |  | Optional developer instructions passed through Codex config |
-| `--resume-session-id <RESUME_SESSION_ID>` | `String` |  | Optional resume session id for the first turn |
-| `--fast-mode-state <FAST_MODE_STATE>` | `enabled`, `disabled` |  | Override Codex native fast mode for every turn in this wrapper session |
-| `--goals-state <GOALS_STATE>` | `enabled`, `disabled` |  | Override Codex goals feature flag for every turn in this wrapper session |
-| `--cwd <CWD>` | `String` | `.` | Working directory (defaults to ".") |
-| `--add-dir <ADD_DIRS>...` | `String` (repeatable) |  | Additional directory writable alongside the primary workspace |
-| `--input-mode <INPUT_MODE>` | `fifo`, `pipe` | `default` | Input mode: fifo on Unix or pipe on all platforms |
-| `--compact-token-limit <COMPACT_TOKEN_LIMIT>` | `u64` |  | Auto-compact token limit (absolute token count) |
-
 ## `agentdesk claude-hook-relay`
 
 Relay Claude Code hook stdin JSON to the AgentDesk TUI hook receiver
@@ -567,133 +495,9 @@ Usage: `agentdesk codex-hook-relay [OPTIONS]`
 | `--event <EVENT>` (required) | `String` |  | Codex hook event name, e.g. Stop or PreToolUse |
 | `--session-id <SESSION_ID>` (required) | `String` |  | TUI session id assigned by AgentDesk |
 
-## `agentdesk ismcptool`
-
-Check if MCP tool(s) are registered in .claude/settings.json
-
-Usage: `agentdesk ismcptool <TOOLS>...`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<TOOLS>...` | `String` (repeatable) |  | Tool names to check |
-
-## `agentdesk addmcptool`
-
-Add MCP tool permission(s) to .claude/settings.json
-
-Usage: `agentdesk addmcptool <TOOLS>...`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<TOOLS>...` | `String` (repeatable) |  | Tool names to add |
-
 ## `agentdesk status`
 
-Show server health, active sessions, and auto-queue status
-
 Usage: `agentdesk status`
-
-## `agentdesk dispatch`
-
-Dispatch operations
-
-Usage: `agentdesk dispatch [COMMAND] [OPTIONS] [ISSUE_GROUP]...`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `[ISSUE_GROUP]...` | `String` (repeatable) |  | Issue groups such as `423,405` or `407` |
-| `--repo <REPO>` | `String` |  | Repository full name. Defaults to git remote inference when possible. |
-| `--agent <AGENT_ID>` | `String` |  | Target agent id for auto-assignment and activation filtering. |
-| `--unified` | flag |  | Legacy compatibility flag forwarded to the API. |
-| `--concurrent <CONCURRENT>` | `i64` |  | Max number of concurrently active thread groups. |
-| `--no-activate` | flag |  | Generate the run but do not activate it. |
-
-Subcommands:
-
-- `list` — List active dispatches
-- `retry` — Retry a dispatch for a card
-- `redispatch` — Redispatch a card
-
-### `agentdesk dispatch list`
-
-List active dispatches
-
-Usage: `agentdesk dispatch list`
-
-### `agentdesk dispatch retry`
-
-Retry a dispatch for a card
-
-Usage: `agentdesk dispatch retry <CARD_ID>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<CARD_ID>` | `String` |  | Kanban card ID |
-
-### `agentdesk dispatch redispatch`
-
-Redispatch a card
-
-Usage: `agentdesk dispatch redispatch <CARD_ID>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<CARD_ID>` | `String` |  | Kanban card ID |
-
-## `agentdesk advance`
-
-Complete pending dispatch and advance to review
-
-Usage: `agentdesk advance <ISSUE_NUMBER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<ISSUE_NUMBER>` | `String` |  | GitHub issue number |
-
-## `agentdesk query`
-
-Unified queue + dispatch + phase-gate inspection (issue #2651).
-
-First-class replacement for the ad-hoc `curl /api/queue/status | python -c '...'` polling pattern. Aggregates the queue run state, pending dispatches, and phase-gate snapshot into one structured response. Pass `--json` for machine-readable output.
-
-Usage: `agentdesk query [COMMAND] [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--filter <FILTERS>...` | `String` (repeatable) |  | Filter result rows. Repeatable. Format: `key:value` (e.g. `--filter status:pending`, `--filter dispatch_type:review`). (accepted before or after the subcommand) |
-| `--agent <AGENT>` | `String` |  | Restrict to a specific agent_id when applicable. (accepted before or after the subcommand) |
-| `--limit <LIMIT>` | `usize` | `0` | Maximum rows to render per section (0 = unlimited). (accepted before or after the subcommand) |
-
-Subcommands:
-
-- `queue` — Auto-queue run + entries snapshot (calls `/api/queue/status`).
-- `dispatches` — Pending dispatches across all agents (calls `/api/dispatches/pending`).
-- `phase-gate` — Phase-gate catalog + active gate state (calls `/api/queue/phase-gates/catalog`).
-- `all` — All sections in one shot (default).
-
-### `agentdesk query queue`
-
-Auto-queue run + entries snapshot (calls `/api/queue/status`).
-
-Usage: `agentdesk query queue`
-
-### `agentdesk query dispatches`
-
-Pending dispatches across all agents (calls `/api/dispatches/pending`).
-
-Usage: `agentdesk query dispatches`
-
-### `agentdesk query phase-gate`
-
-Phase-gate catalog + active gate state (calls `/api/queue/phase-gates/catalog`).
-
-Usage: `agentdesk query phase-gate`
-
-### `agentdesk query all`
-
-All sections in one shot (default).
-
-Usage: `agentdesk query all`
 
 ## `agentdesk deploy`
 
@@ -734,6 +538,7 @@ Subcommands:
 - `get` — Get current runtime config
 - `set` — Set runtime config (JSON string)
 - `audit` — Audit config source-of-truth drift across yaml/DB/legacy files
+- `validate` — Check that a config file loads, without applying it or opening the database
 - `sync-mcp` — Sync runtime MCP servers into provider config files
 
 ### `agentdesk config get`
@@ -762,6 +567,16 @@ Usage: `agentdesk config audit [OPTIONS]`
 |---|---|---|---|
 | `--dry-run` | flag |  | Preview migrations without writing files or syncing the DB |
 
+### `agentdesk config validate`
+
+Check that a config file loads, without applying it or opening the database
+
+Usage: `agentdesk config validate <PATH>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<PATH>` | `std::path::PathBuf` |  | Config file to check |
+
 ### `agentdesk config sync-mcp`
 
 Sync runtime MCP servers into provider config files
@@ -772,10 +587,11 @@ Usage: `agentdesk config sync-mcp`
 
 Call any API endpoint (curl replacement)
 
-Usage: `agentdesk api <METHOD> <PATH> [BODY]`
+Usage: `agentdesk api [OPTIONS] <METHOD> <PATH> [BODY]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
+| `--agent <ID>` | `String` |  | Send this agent ID in X-Agent-Id |
 | `<METHOD>` | `String` |  | HTTP method (GET, POST, PATCH, PUT, DELETE) |
 | `<PATH>` | `String` |  | API path (e.g. /api/health) |
 | `[BODY]` | `String` |  | Optional JSON body |
@@ -790,7 +606,6 @@ Usage: `agentdesk doctor [OPTIONS]`
 |---|---|---|---|
 | `--fix` | flag |  | Apply safe local repairs before running diagnostics |
 | `--allow-restart` | flag |  | Allow doctor --fix to restart the dcserver service |
-| `--repair-sqlite-cache` | flag |  | Allow doctor --fix to run SQLite schema repair and remove stale SQLite cache files |
 | `--allow-remote` | flag |  | Allow sending configured auth tokens to a non-loopback AGENTDESK_API_URL |
 | `--profile <PROFILE>` | `quick`, `deep`, `security` |  | Restrict checks to a profile |
 
@@ -802,188 +617,11 @@ Notes: hidden from `--help`.
 
 Usage: `agentdesk release-migrate-postgres`
 
-## `agentdesk provider-cli`
-
-Provider CLI safe migration management
-
-Usage: `agentdesk provider-cli <COMMAND>`
-
-Subcommands:
-
-- `status` — Show current registry channels and migration states
-- `plan` — Show what a migration would do without running it
-- `upgrade` — [step] Snapshot current binary and run upgrade
-- `smoke` — [step] Run smoke checks against current or candidate binary
-- `canary` — [step] Select a canary agent for the migration
-- `promote` — Confirm promotion after canary passes (operator gate)
-- `rollback` — Roll back migration to previous state
-- `cleanup` — List paths eligible for cleanup (dry-run only — deletion not implemented)
-- `run` — Run full migration orchestration up to CanaryActive
-- `resume` — Resume migration from the current persisted state
-
-### `agentdesk provider-cli status`
-
-Show current registry channels and migration states
-
-Usage: `agentdesk provider-cli status [OPTIONS] [PROVIDER]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `[PROVIDER]` | `String` |  | Restrict output to a single provider (codex, claude) |
-| `--json` | flag |  | Output raw JSON instead of the default table |
-
-### `agentdesk provider-cli plan`
-
-Show what a migration would do without running it
-
-Usage: `agentdesk provider-cli plan <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to plan (codex, claude) |
-
-### `agentdesk provider-cli upgrade`
-
-[step] Snapshot current binary and run upgrade
-
-Use `agentdesk provider-cli run` for the full automated migration.
-
-Usage: `agentdesk provider-cli upgrade [OPTIONS] <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to upgrade |
-| `--skip-previous-preservation` | flag |  | Skip preserving the previous binary (for mutates_in_place providers) |
-| `--candidate-path <CANDIDATE_PATH>` | `String` |  | Override candidate binary path after upgrade |
-
-### `agentdesk provider-cli smoke`
-
-[step] Run smoke checks against current or candidate binary
-
-Smoke is run automatically by `agentdesk provider-cli run`.
-
-Usage: `agentdesk provider-cli smoke [OPTIONS] <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to smoke-test |
-| `--channel <CHANNEL>` | `String` | `current` | Channel to test: current or candidate |
-
-### `agentdesk provider-cli canary`
-
-[step] Select a canary agent for the migration
-
-Canary selection is handled automatically by `agentdesk provider-cli run`.
-
-Usage: `agentdesk provider-cli canary [OPTIONS] <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to select canary for |
-| `--agent <CANARY_AGENT>` | `String` |  | Explicitly request this agent as the canary |
-
-### `agentdesk provider-cli promote`
-
-Confirm promotion after canary passes (operator gate)
-
-Usage: `agentdesk provider-cli promote [OPTIONS] <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to promote |
-| `--evidence <EVIDENCE>` | `String` |  | Operator note recorded in migration history |
-
-### `agentdesk provider-cli rollback`
-
-Roll back migration to previous state
-
-Usage: `agentdesk provider-cli rollback [OPTIONS] <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to roll back |
-| `--evidence <EVIDENCE>` | `String` |  | Operator note recorded in migration history |
-
-### `agentdesk provider-cli cleanup`
-
-List paths eligible for cleanup (dry-run only — deletion not implemented)
-
-Usage: `agentdesk provider-cli cleanup <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to inspect |
-
-### `agentdesk provider-cli run`
-
-Run full migration orchestration up to CanaryActive
-
-Usage: `agentdesk provider-cli run [OPTIONS] <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to migrate |
-| `--candidate-path <CANDIDATE_PATH>` | `String` |  | Override candidate path (skip upgrade step) |
-| `--canary-agent <CANARY_AGENT>` | `String` |  | Request a specific canary agent |
-| `--skip-upgrade` | flag |  | Skip binary preservation (use with caution) |
-| `--skip-confirm` | flag |  | Skip operator confirmation gate after canary passes (alias `--auto-promote`) |
-
-### `agentdesk provider-cli resume`
-
-Resume migration from the current persisted state
-
-Usage: `agentdesk provider-cli resume [OPTIONS] <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to resume |
-| `--skip-confirm` | flag |  | Skip operator confirmation gate after canary passes (alias `--auto-promote`) |
-
-## `agentdesk show`
-
-Inspect deterministic session-binding values (epic #2285 E1).
-
-Usage: `agentdesk show <COMMAND>`
-
-Subcommands:
-
-- `session-name` — Print the expected tmux session name for a Discord channel.
-
-### `agentdesk show session-name`
-
-Print the expected tmux session name for a Discord channel.
-
-Usage: `agentdesk show session-name [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--channel <CHANNEL>` (required) | `String` |  | Discord channel id (or stable channel identifier) — same value AgentDesk uses when composing the tmux session name. |
-| `--provider <PROVIDER>` | `String` |  | Provider to encode in the session name. Required unless the channel name ends in a registered provider suffix (`-cc`, `-cdx`, `-gm`, `-oc`, `-qw`). The CLI deliberately does not read live channel bindings — operator output must be reproducible from arguments alone. |
-
 ## `agentdesk health`
 
 Show consolidated health snapshot of the current node (server status, dcserver pid, last deploy time, queue lag, Discord/disk/outbox).
 
 Usage: `agentdesk health`
-
-## `agentdesk machine-compare`
-
-Compare release/main/dev state across every registered worker node (`mac-mini`, `mac-book`, …). Renders a side-by-side table with dcserver pid, last deploy, queue lag, and a `diff` column.
-
-Usage: `agentdesk machine-compare`
-
-## `agentdesk activity`
-
-Time-windowed activity report: commits / closed issues / merged PRs / deploys / incidents in a single table. Uses gh + git + AgentDesk API.
-
-Usage: `agentdesk activity [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--since <SINCE>` (required) | `String` |  | Window start. Accepts RFC3339 (`2026-05-19T23:10:00+09:00`), duration suffix (`24h`, `90m`, `7d`), or `since:<sha>` to anchor on a commit (commit time becomes the start). |
-| `--until <UNTIL>` | `String` |  | Optional window end (RFC3339). Defaults to `now` when omitted. |
-| `--repo <REPO>` | `String` |  | Repository in owner/repo form. Defaults to the current repo's `origin` remote when omitted. |
-| `--no-agentdesk` | flag |  | Skip the AgentDesk-side deploy / incident lookup (useful when the local API is offline). Pure git + gh report. |
 
 ## `agentdesk herdr`
 
@@ -996,6 +634,9 @@ Subcommands:
 - `status` — Each local Herdr row, its pane as read now and the held inputs; changes nothing
 - `retire` — Retire a channel's execution once its pane is gone or only its shell is left
 - `terminate` — Ask the local server to close one execution's pane and retire it; needs the live switch
+- `adopt` — Bind an externally started Claude or Codex pane to an unused thread
+- `unbind` — Release an adopted pane; its process keeps running
+- `list-adopted` — List adopted panes and their threads
 - `probe-user-default` — Check the execution user's own herdr server once; reads no AgentDesk config or database
 
 ### `agentdesk herdr status`
@@ -1027,6 +668,39 @@ Usage: `agentdesk herdr terminate [OPTIONS]`
 | `--reason <REASON>` (required) | `String` |  | Why it is terminated, kept in the server's result log |
 | `--verify-by-pane` | flag |  | With the channel's `.host_kind` marker absent, verify the pane alone: its root shell, provider and binding nonce must be the recorded ones |
 
+### `agentdesk herdr adopt`
+
+Bind an externally started Claude or Codex pane to an unused thread
+
+Usage: `agentdesk herdr adopt [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--node <NODE>` | `String` |  | Node running the pane; defaults to this node |
+| `--endpoint <ENDPOINT>` | `String` |  | Herdr endpoint key; needed when the node has several |
+| `--pane-id <PANE_ID>` | `String` |  | conflicts with `session_id` |
+| `--session-id <SESSION_ID>` | `String` |  | Provider session id that exactly one live pane runs |
+| `--thread <THREAD>` | `u64` |  | Unused Discord thread id (conflicts with `parent_channel`) |
+| `--parent-channel <PARENT_CHANNEL>` | `u64` |  | Channel in which a new thread is created |
+| `--name <NAME>` | `String` |  | Name of the new thread |
+
+### `agentdesk herdr unbind`
+
+Release an adopted pane; its process keeps running
+
+Usage: `agentdesk herdr unbind [OPTIONS] <THREAD>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<THREAD>` | `u64` |  |  |
+| `--force-offline` | flag |  | Settle the database only, for a node that cannot answer |
+
+### `agentdesk herdr list-adopted`
+
+List adopted panes and their threads
+
+Usage: `agentdesk herdr list-adopted`
+
 ### `agentdesk herdr probe-user-default`
 
 Check the execution user's own herdr server once; reads no AgentDesk config or database
@@ -1045,28 +719,176 @@ Usage: `agentdesk decision <COMMAND>`
 
 Subcommands:
 
-- `ask` — Store a Decision request from a JSON body; nothing is posted until publication is wired
+- `ask` — Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session
 - `get` — Read one Decision request
+- `reply` — Post a follow-up that mentions the recipient under the request
+- `close` — Close the request with its conclusion
 
 ### `agentdesk decision ask`
 
-Store a Decision request from a JSON body; nothing is posted until publication is wired
+Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session
 
 Usage: `agentdesk decision ask [OPTIONS]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `--json-file <JSON_FILE>` (required) | `String` |  | Path of the request JSON, or `-` for stdin |
+| `--json-file <JSON_FILE>` (required) | `String` |  | Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. recipient: Discord user ID to mention and take the answer from, the owner or one of the posting bot's allowed_user_ids; omit for the owner. multiple: true lets the answer take any number of up to 25 options; recommended: true marks the options its 추천대로 button confirms. |
 
 ### `agentdesk decision get`
 
 Read one Decision request
 
-Usage: `agentdesk decision get <ID>`
+Usage: `agentdesk decision get <REQUEST>`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `<ID>` | `String` |  | Request id the ask answered |
+| `<REQUEST>` | `String` |  | The request's ref, or the id the ask answered |
+
+### `agentdesk decision reply`
+
+Post a follow-up that mentions the recipient under the request
+
+Usage: `agentdesk decision reply [OPTIONS] <REQUEST> <BODY>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<REQUEST>` | `String` |  | The request's ref, or the id the ask answered |
+| `<BODY>` | `String` |  |  |
+| `--key <KEY>` | `String` |  | Names this reply when the same text is meant twice |
+
+### `agentdesk decision close`
+
+Close the request with its conclusion
+
+Usage: `agentdesk decision close <REQUEST> <CONCLUSION>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<REQUEST>` | `String` |  | The request's ref, or the id the ask answered |
+| `<CONCLUSION>` | `String` |  |  |
+
+## `agentdesk project`
+
+Usage: `agentdesk project <COMMAND>`
+
+Subcommands:
+
+- `run` — Read or submit one run
+- `artifact` — Store a file a run made
+- `item` — Change one item
+- `ask` — Ask the operator before a stage starts
+
+### `agentdesk project run`
+
+Read or submit one run
+
+Usage: `agentdesk project run <COMMAND>`
+
+Subcommands:
+
+- `show` — Show the work, criteria, inputs, earlier failures and report form
+- `submit` — Submit the report
+
+#### `agentdesk project run show`
+
+Show the work, criteria, inputs, earlier failures and report form
+
+Usage: `agentdesk project run show <ID>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<ID>` | `Uuid` |  |  |
+
+#### `agentdesk project run submit`
+
+Submit the report
+
+Usage: `agentdesk project run submit [OPTIONS] <ID> <FILE>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<ID>` | `Uuid` |  |  |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+| `--token <TOKEN>` | `String` |  | Token the assignment gave |
+| `<FILE>` | `String` |  | Report JSON path or - for stdin |
+
+### `agentdesk project artifact`
+
+Store a file a run made
+
+Usage: `agentdesk project artifact <COMMAND>`
+
+Subcommands:
+
+- `put` — Upload a file and print its hash
+
+#### `agentdesk project artifact put`
+
+Upload a file and print its hash
+
+Usage: `agentdesk project artifact put [OPTIONS] <FILE>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+| `--media <MEDIA>` | `String` | `application/octet-stream` |  |
+| `<FILE>` | `PathBuf` |  |  |
+
+### `agentdesk project item`
+
+Change one item
+
+Usage: `agentdesk project item <COMMAND>`
+
+Subcommands:
+
+- `redo` — Send one finished stage back to be made again
+- `wait` — Say why an item is blocked or failed, or clear it
+
+#### `agentdesk project item redo`
+
+Send one finished stage back to be made again
+
+Usage: `agentdesk project item redo [OPTIONS] <PROJECT> <ITEM>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<PROJECT>` | `String` |  |  |
+| `<ITEM>` | `String` |  |  |
+| `--stage <STAGE>` (required) | `String` |  | Stage that made the result |
+| `--key <KEY>` | `String` | `` | Element key of a repeated stage |
+| `--reason <REASON>` (required) | `String` |  | What the next round has to fix |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+
+#### `agentdesk project item wait`
+
+Say why an item is blocked or failed, or clear it
+
+Usage: `agentdesk project item wait [OPTIONS] <PROJECT> <ITEM>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<PROJECT>` | `String` |  |  |
+| `<ITEM>` | `String` |  |  |
+| `--reason <REASON>` | `String` |  | conflicts with `clear` |
+| `--text <TEXT>` | `String` |  | 1 to 300 characters |
+| `--clear` | flag |  | Remove the reason |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+
+### `agentdesk project ask`
+
+Ask the operator before a stage starts
+
+Usage: `agentdesk project ask [OPTIONS] <PROJECT> <ITEM> <FILE>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<PROJECT>` | `String` |  |  |
+| `<ITEM>` | `String` |  |  |
+| `--stage <STAGE>` (required) | `String` |  |  |
+| `--key <KEY>` | `String` | `` | Element key of a repeated stage |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+| `<FILE>` | `String` |  | JSON path or - for stdin: {question, options: [{key, label}]} |
 
 ## `agentdesk o`
 

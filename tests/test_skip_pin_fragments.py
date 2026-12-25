@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from scripts import check_legacy_supervision_census as census
+from scripts import generate_inventory_docs as inventory
 from scripts import prepare_gate_review as prepare
 from scripts import skip_pin_registry as registry
 
@@ -77,6 +78,18 @@ class TempRoot(unittest.TestCase):
 
 
 class LegacyCompatibilityTests(TempRoot):
+    def test_agy_queue_evidence_is_a_production_module_without_a_skip_pin(self) -> None:
+        parent = ROOT / "src/services/turn_orchestrator/queued_head.rs"
+        child = parent.with_suffix("") / "agy_queue.rs"
+        files = (parent, child)
+        self.assertTrue(child.is_file())
+        declarations = inventory._module_file_declarations(parent, parent.read_text("utf-8"))
+        self.assertTrue(any(child in decl.child_paths for decl in declarations))
+        with self.subTest("production"):
+            self.assertNotIn(child, inventory.test_only_module_files(files, all_files=files))
+        with self.subTest("registry"):
+            self.assertIsNone(registry.load(ROOT).rows.get(child.relative_to(ROOT).as_posix()))
+
     def test_split_legacy_reads_its_literal_and_the_module_uses_only_resolver_pins(self) -> None:
         text = (ROOT / SPLIT).read_text("utf-8")
         rows, problems = registry.legacy_rows(text, SPLIT)
@@ -234,10 +247,8 @@ class WriterGateVerdictTests(TempRoot):
             self.fragment(name.replace("_", "-") + ".txt", *rows)
         self.loads += 1
         pin = _load(f"skip_pin_layout_{self.loads}", self.root / LEGACY).PINNED_TEST_ONLY_MODULE_FILES
-        zero = {"EXPECTED_CALL_SITES": {s: {} for s in durable.EXPECTED_CALL_SITES},
-                "EXPECTED_RAW_ATOMIC_MUTATIONS": {}, "EXPECTED_BARE_REFERENCES": {},
-                "EXPECTED_PINNED_USE_ALIASES": {}, "EXPECTED_DEFINITION_FILE_COUNTS": {}}
-        with patch.multiple(durable, **zero):
+        zero = {s: {} for s in durable.EXPECTED_CALL_SITES}
+        with patch.object(durable, "EXPECTED_CALL_SITES", zero):
             return (durable.check(self.root, pinned_test_only_files=pin),
                     intake.check(self.root, {}, pinned_test_only_files=pin))
 

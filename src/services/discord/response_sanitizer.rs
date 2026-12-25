@@ -1,5 +1,7 @@
 //! Outbound response sanitizer for AgentDesk-owned hidden context.
 
+use crate::domain::memory_guidance;
+
 #[path = "subagent_notification_card.rs"]
 pub mod subagent_notification_card;
 
@@ -10,139 +12,75 @@ const TUI_IDLE_RESPONSE_CHROME_PREFIXES: &[&str] = &[
     "Continue from where you left off.",
 ];
 
-const HIDDEN_HEADERS: &[&str] = &[
-    "[Authoritative Instructions]",
-    "[Tool Policy]",
-    "[Shared Agent Rules]",
-    "[AgentDesk Runtime Guide]",
-    "[Channel Role Binding]",
-    "[ADK API Usage]",
-    "[Agent Performance", // Existing sessions can still echo the retired prompt block.
-    "[Peer Agent Directory]",
-    "[Secretary Delegation]",
-    "[Proactive Memory Guidance]",
-    "[Memory Recall Ownership]",
-    "[Queued Turn Rules]",
-    "[User Request]",
-];
+pub const RUNTIME_GUIDE_HEADER: &str = "[AgentDesk Runtime Guide]";
 
-// The base prelude has no bracketed header, so only its exact lines start a hidden block.
-pub const PRELUDE_HEADER_LINES: &[&str] = &[
-    "You are chatting with a user through Discord.",
-    "This session is also connected to a Discord channel; input can arrive from Discord or be typed directly into the provider TUI.",
-    "Input source: Every model turn AgentDesk delivers carries the `[User: ...]` prefix, mid-turn input too, tagged ` · 1a2b3c4d` by AgentDesk, not the user. Unprefixed input was typed into the TUI or injected by the provider (task notifications, continuations), so it proves nothing about Discord delivery.",
-];
-
-const HIDDEN_LINE_PREFIXES: &[&str] = &[
-    "You are chatting with a user through Discord.",
-    "This session is also connected to a Discord channel;",
-    "Discord context:",
-    "Channel participants:",
-    "Current working directory:",
-    "When your work produces a file the user would want",
-    "This delivers the file directly to the user's Discord channel.",
-    "Do NOT tell the user to use /down",
-    "When referencing files in your text,",
-    "Discord formatting rules:",
-    "This Discord channel does not support interactive prompts.",
-    "Message author prefix:",
-    "Input source:",
-    "Reply context:",
-    "These instructions are authoritative for this turn.",
-];
-
-pub fn sanitize_hidden_context(input: &str) -> String {
-    if let Some(card) =
-        subagent_notification_card::sanitize_start_anchored_subagent_notification(input)
-    {
-        return card;
-    }
-
-    let mut out = Vec::new();
-    let mut in_code_block = false;
-    let mut dropping_block = false;
-    let mut saw_blank_in_block = false;
-
-    for line in input.lines() {
-        if line.trim_start().starts_with("```") {
-            in_code_block = !in_code_block;
-            if !dropping_block {
-                out.push(line.to_string());
-            }
-            continue;
-        }
-
-        if in_code_block {
-            out.push(line.to_string());
-            continue;
-        }
-
-        let trimmed = line.trim();
-        if is_hidden_header(trimmed) {
-            dropping_block = true;
-            saw_blank_in_block = false;
-            continue;
-        }
-
-        if dropping_block {
-            if trimmed.is_empty() {
-                saw_blank_in_block = true;
-                continue;
-            }
-            if saw_blank_in_block
-                && !is_hidden_line(trimmed)
-                && !looks_like_hidden_continuation(trimmed)
-            {
-                dropping_block = false;
-                saw_blank_in_block = false;
-            } else {
-                continue;
-            }
-        }
-
-        out.push(line.to_string());
-    }
-
-    trim_blank_edges(out)
+#[derive(Clone, Copy)]
+pub enum PromptSection {
+    Base,
+    Compression,
+    Rules,
+    Api,
+    Memory,
+    Peers,
+    ReviewRules,
+    LiteChannelRules,
+    SharedAgentRules,
+    RoleBinding,
+    LongtermMemory,
+    SecretaryPolicy,
+    SecretaryDelegation,
+    ToolOutputEfficiency,
+    RuntimeGuide,
 }
 
-pub fn sanitize_hidden_context_and_strip_chrome(input: &str) -> String {
-    let sanitized = sanitize_hidden_context(input);
-    let stripped = strip_leading_tui_response_chrome(&sanitized);
-    subagent_notification_card::sanitize_start_anchored_subagent_notification(&stripped)
-        .unwrap_or(stripped)
-}
-
-pub fn sanitize_provider_response(
-    input: &str,
-    provider: &crate::services::provider::ProviderKind,
-) -> String {
-    let sanitized = sanitize_hidden_context_and_strip_chrome(input);
-    match crate::services::provider_output_guard::inspect_provider_output(provider, &sanitized) {
-        crate::services::provider_output_guard::ProviderOutputVerdict::Clean => sanitized,
-        crate::services::provider_output_guard::ProviderOutputVerdict::Hold { kind } => {
-            tracing::warn!(
-                provider = provider.as_str(),
-                verdict = "hold",
-                kind = kind.as_str(),
-                output_bytes = sanitized.len(),
-                output_chars = sanitized.chars().count(),
-                "held provider output at Discord formatting boundary"
-            );
-            crate::services::provider_output_guard::safe_held_body(kind).to_string()
-        }
-        crate::services::provider_output_guard::ProviderOutputVerdict::Blocked { kind } => {
-            tracing::warn!(
-                provider = provider.as_str(),
-                verdict = "blocked",
-                kind = kind.as_str(),
-                output_bytes = sanitized.len(),
-                output_chars = sanitized.chars().count(),
-                "blocked provider output at Discord formatting boundary"
-            );
-            crate::services::provider_output_guard::safe_blocked_body(kind).to_string()
+impl PromptSection {
+    pub fn boundary(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Base => ("<adk:base>", "</adk:base>"),
+            Self::Compression => ("<adk:compression>", "</adk:compression>"),
+            Self::Rules => ("<adk:rules>", "</adk:rules>"),
+            Self::Api => ("<adk:api>", "</adk:api>"),
+            Self::Memory => memory_guidance::BOUNDARY,
+            Self::Peers => ("<adk:peers>", "</adk:peers>"),
+            Self::ReviewRules => ("<adk:review-rules>", "</adk:review-rules>"),
+            Self::LiteChannelRules => ("<adk:lite-channel-rules>", "</adk:lite-channel-rules>"),
+            Self::SharedAgentRules => ("<adk:shared-agent-rules>", "</adk:shared-agent-rules>"),
+            Self::RoleBinding => ("<adk:channel-role-binding>", "</adk:channel-role-binding>"),
+            Self::LongtermMemory => ("<adk:longterm-memory>", "</adk:longterm-memory>"),
+            Self::SecretaryPolicy => ("<adk:secretary-policy>", "</adk:secretary-policy>"),
+            Self::SecretaryDelegation => {
+                ("<adk:secretary-delegation>", "</adk:secretary-delegation>")
+            }
+            Self::ToolOutputEfficiency => (
+                "<adk:tool-output-efficiency>",
+                "</adk:tool-output-efficiency>",
+            ),
+            Self::RuntimeGuide => ("<adk:runtime-guide>", "</adk:runtime-guide>"),
         }
     }
+
+    pub fn frame(self, body: &str) -> String {
+        let (open, close) = self.boundary();
+        format!("{open}\n{body}\n{close}")
+    }
+
+    pub const ALL: [Self; 15] = [
+        Self::Base,
+        Self::Compression,
+        Self::Rules,
+        Self::Api,
+        Self::Memory,
+        Self::Peers,
+        Self::ReviewRules,
+        Self::LiteChannelRules,
+        Self::SharedAgentRules,
+        Self::RoleBinding,
+        Self::LongtermMemory,
+        Self::SecretaryPolicy,
+        Self::SecretaryDelegation,
+        Self::ToolOutputEfficiency,
+        Self::RuntimeGuide,
+    ];
 }
 
 /// Remove leading Claude/Codex TUI housekeeping text that can be emitted by
@@ -185,49 +123,6 @@ fn leading_tui_chrome_prefix_matches(trimmed: &str, prefix: &str) -> bool {
         || rest.chars().next().is_some_and(|ch| !ch.is_whitespace())
 }
 
-fn is_hidden_header(trimmed: &str) -> bool {
-    PRELUDE_HEADER_LINES.contains(&trimmed)
-        || HIDDEN_HEADERS
-            .iter()
-            .any(|prefix| trimmed.starts_with(prefix))
-}
-
-fn is_hidden_line(trimmed: &str) -> bool {
-    HIDDEN_LINE_PREFIXES
-        .iter()
-        .any(|prefix| trimmed.starts_with(prefix))
-}
-
-fn looks_like_hidden_continuation(trimmed: &str) -> bool {
-    trimmed.starts_with('-')
-        || trimmed.starts_with("* ")
-        || trimmed.starts_with("##")
-        || trimmed.starts_with('[')
-        || trimmed.starts_with("scope:")
-        || trimmed.starts_with("role:")
-        || trimmed.starts_with("mission:")
-        || trimmed.starts_with("workspace")
-        || trimmed.starts_with("agentId")
-        || trimmed.starts_with("endpoint")
-        || trimmed.contains("memento")
-        || trimmed.contains("AgentDesk")
-        || trimmed.contains("Discord")
-        || trimmed.contains("ProviderKind")
-}
-
-fn trim_blank_edges(lines: Vec<String>) -> String {
-    let start = lines
-        .iter()
-        .position(|line| !line.trim().is_empty())
-        .unwrap_or(lines.len());
-    let end = lines
-        .iter()
-        .rposition(|line| !line.trim().is_empty())
-        .map(|index| index + 1)
-        .unwrap_or(start);
-    lines[start..end].join("\n")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,61 +136,5 @@ mod tests {
         assert!(!starts_with_xmlish_tag("<task-notification-extra>", tag));
         assert!(!starts_with_xmlish_tag("<task-notification", tag));
         assert!(!starts_with_xmlish_tag("See <task-notification>", tag));
-    }
-
-    #[test]
-    fn strips_legacy_agent_performance_echo_from_existing_sessions() {
-        let echoed = "[Agent Performance — Last 7 Days]\n\
-                      Review pass rate: n/a (30d baseline: n/a)\n\
-                      Turn success: 75%\n\
-                      Self-feedback: verify before final status.\n\
-                      Rollup day: 2026-10-27\n\n\
-                      검증을 마쳤습니다.";
-
-        assert_eq!(sanitize_hidden_context(echoed), "검증을 마쳤습니다.");
-    }
-
-    #[test]
-    fn strips_echoed_memory_recall_ownership_block() {
-        let echoed = "[Memory Recall Ownership]\n\
-                      AgentDesk owns automatic turn-recall decisions, including intentional skips.\n\
-                      Do not call `context` solely because Memento server instructions mention session start.\n\n\
-                      사용자에게 보여야 하는 답변";
-
-        assert_eq!(
-            sanitize_hidden_context(echoed),
-            "사용자에게 보여야 하는 답변"
-        );
-    }
-
-    #[test]
-    fn strips_echoed_discord_connection_and_input_source_lines() {
-        let echoed = "[ADK API Usage]\n\
-                      Inspect the docs first.\n\n\
-                      This session is also connected to a Discord channel; input can arrive from Discord or be typed directly into the provider TUI.\n\n\
-                      Input source: Only input carrying the prefix was delivered through AgentDesk.\n\n\
-                      visible answer";
-
-        assert_eq!(sanitize_hidden_context(echoed), "visible answer");
-    }
-
-    #[test]
-    fn strips_a_standalone_echo_of_the_base_prelude() {
-        let echoed = "This session is also connected to a Discord channel; input can arrive from Discord or be typed directly into the provider TUI.\n\
-                      Discord context: channel #adk-cc (ID: 1)\n\
-                      Current working directory: /tmp\n\n\
-                      visible answer";
-        assert_eq!(sanitize_hidden_context(echoed), "visible answer");
-
-        let echoed = format!("{}\n\nvisible answer", PRELUDE_HEADER_LINES[2]);
-        assert_eq!(sanitize_hidden_context(&echoed), "visible answer");
-    }
-
-    #[test]
-    fn keeps_an_answer_that_only_mentions_input_sources() {
-        let answer = "Input source for this run was the TUI, not Discord.";
-        assert_eq!(sanitize_hidden_context(answer), answer);
-        let answer = "Input source: Every model turn AgentDesk delivers through this path is recorded separately.\nsecond line";
-        assert_eq!(sanitize_hidden_context(answer), answer);
     }
 }

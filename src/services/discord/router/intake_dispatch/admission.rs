@@ -12,7 +12,7 @@ fn attachment_failure(error: store::ReadError) -> IntakeBlockedReason {
 
 fn dependency_refusal(reason: IntakeBlockedReason) -> IntakeAdmission {
     match reason {
-        IntakeBlockedReason::Transient(reason) => IntakeAdmission::Transient(reason),
+        IntakeBlockedReason::Transient(reason) => IntakeAdmission::Transient(reason, Vec::new()),
         reason => IntakeAdmission::Blocked { reason },
     }
 }
@@ -96,16 +96,6 @@ pub(super) async fn admit_after_remote_check(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
 ) -> IntakeAdmission {
-    #[cfg(unix)]
-    if let Some(hold) = super::super::herdr_consent::admission::check(
-        deps,
-        &submission.provider,
-        &submission.request,
-    )
-    .await
-    {
-        return IntakeAdmission::ConsentHeld(Box::new(hold));
-    }
     let channel_id = submission.request.channel_id.get().to_string();
     if let Some(pool) = deps.shared.pg_pool.as_ref() {
         let request = &submission.request;
@@ -116,7 +106,17 @@ pub(super) async fn admit_after_remote_check(
             request.source_message_ids.iter().map(|id| id.get()),
             &request.user_text,
         );
-        match routed::lookup_source(pool, &input).await {
+        let lookup = crate::logging::intake_stage::Span::start(
+            request.user_msg_id.get(),
+            "routed_source_pg",
+        );
+        let stored = routed::lookup_source(pool, &input).await;
+        lookup.finish(match &stored {
+            Ok(Some(_)) => "existing",
+            Ok(None) => "missing",
+            Err(_) => "unreadable",
+        });
+        match stored {
             Ok(Some(stored)) if stored.routing_state == "admitted" => {
                 return IntakeAdmission::Forwarded {
                     target_instance_id: stored.target_instance_id,
@@ -133,9 +133,10 @@ pub(super) async fn admit_after_remote_check(
             Err(error) => {
                 if crate::db::retryable_pg_read(&error) {
                     tracing::warn!(%error, "intake Postgres observation unavailable");
-                    return IntakeAdmission::Transient(TransientIntake::Postgres(
-                        "routed source lookup",
-                    ));
+                    return IntakeAdmission::Transient(
+                        TransientIntake::Postgres("routed source lookup"),
+                        Vec::new(),
+                    );
                 }
                 tracing::warn!(%error, "[intake_dispatch] routed source lookup failed; deferring for retry");
                 return IntakeAdmission::ReplayDeferred(
@@ -144,25 +145,26 @@ pub(super) async fn admit_after_remote_check(
             }
             Ok(None) => {}
         }
-        let instance =
-            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-        let ctx = replay_admission::ReplayAdmissionContext::production(
-            pool,
-            &instance,
-            crate::domain::process_incarnation::incarnation(),
-        )
-        .for_channel(&channel_id);
         // Consume every absorbed source before routing or attachment effects; mixed items stay intact.
-        match replay_admission::preflight_source(&ctx, &input).await {
-            replay_admission::ReplayPreflight::LegacyUnprotected
-            | replay_admission::ReplayPreflight::Admit(_) => {}
-            replay_admission::ReplayPreflight::ConsumeProtected(_) => {
+        let proof = crate::logging::intake_stage::Span::start(
+            request.user_msg_id.get(),
+            "source_preflight_pg",
+        );
+        let preflight = replay_admission::preflight_source(pool, &input).await;
+        proof.finish(match &preflight {
+            replay_admission::ReplayPreflight::LegacyUnprotected => "legacy",
+            replay_admission::ReplayPreflight::ConsumeProtected => "protected",
+            replay_admission::ReplayPreflight::Defer(_) => "deferred",
+        });
+        match preflight {
+            replay_admission::ReplayPreflight::LegacyUnprotected => {}
+            replay_admission::ReplayPreflight::ConsumeProtected => {
                 return IntakeAdmission::ConsumedToHold;
             }
             replay_admission::ReplayPreflight::Defer(replay_admission::ReplayDefer::Transient(
                 reason,
             )) => {
-                return IntakeAdmission::Transient(reason);
+                return IntakeAdmission::Transient(reason, Vec::new());
             }
             replay_admission::ReplayPreflight::Defer(defer) => {
                 return IntakeAdmission::ReplayDeferred(defer);
@@ -257,16 +259,6 @@ pub(super) async fn admit_after_remote_check(
         super::super::TurnKind::Foreground => "foreground",
         super::super::TurnKind::BackgroundTrigger => "background_trigger",
     };
-    let replay_sources = checkpoint_waits_for_admission(request.channel_id).then(|| {
-        replay_admission::discord_input(
-            submission.provider.as_str(),
-            request.channel_id.get(),
-            request.user_msg_id.get(),
-            request.source_message_ids.iter().map(|source| source.get()),
-            &request.user_text,
-        )
-        .sources
-    });
     let routed_reply_context = RetryPromptContext::for_routing(
         request.reply_context.clone(),
         matches!(submission.origin, IntakeOrigin::QueuedDrain(_)),
@@ -278,7 +270,7 @@ pub(super) async fn admit_after_remote_check(
         channel_id: &channel_id,
         policy_channel_id: &policy_channel_id,
         user_msg_id: &user_msg_id,
-        replay_source_message_ids: replay_sources.as_deref(),
+        replay_source_message_ids: None,
         request_owner_id: &request_owner_id,
         request_owner_name: Some(&request.request_owner_name),
         user_text: &request.user_text,
@@ -290,7 +282,7 @@ pub(super) async fn admit_after_remote_check(
         reply_to_user_message: request.reply_to_user_message,
         defer_watcher_resume: request.defer_watcher_resume,
         wait_for_completion: request.wait_for_completion,
-        preserve_on_cancel: submission.preserve_on_cancel,
+        preserve_on_cancel: request.preserve_on_cancel,
         node_override_instance_id: node_override.as_deref(),
         has_nonportable_uploads: submission.has_nonportable_uploads
             || submission
@@ -300,7 +292,22 @@ pub(super) async fn admit_after_remote_check(
         attachment_refs: &attachment_refs,
     };
 
+    let route_started = std::time::Instant::now();
+    let message = request.user_msg_id.get();
+    let placement =
+        crate::logging::intake_stage::Span::since(message, "route_placement_pg", route_started);
     let decision = try_route_intake(pool, &ctx).await;
+    if matches!(&decision, IntakeRouterDecision::Forwarded { .. }) {
+        crate::logging::intake_stage::Span::since(message, "forward_wait", route_started)
+            .finish("durable_outbox");
+    }
+    placement.finish(match &decision {
+        IntakeRouterDecision::RanLocal { .. } => "local",
+        IntakeRouterDecision::Forwarded { .. } => "forwarded",
+        IntakeRouterDecision::DeferredOpenRoute { .. } => "open_route",
+        IntakeRouterDecision::Blocked { .. } => "blocked",
+        _ => "not_forwarded",
+    });
     crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Route);
     crate::services::cluster::intake_routing_telemetry::record_decision(
         mode,
@@ -309,8 +316,9 @@ pub(super) async fn admit_after_remote_check(
         authority_channel_opt_in,
         &decision,
     );
-    let stale_recovery = match &decision {
+    let retained_fence = match &decision {
         IntakeRouterDecision::DeferredOpenRoute {
+            target_instance_id,
             open_route_id: Some(route_id),
             open_route_status,
             open_route_age_secs: Some(age_secs),
@@ -330,29 +338,20 @@ pub(super) async fn admit_after_remote_check(
                 )
                 .await
             {
-                Ok(retired) => retired,
+                Ok(true) => None,
+                Ok(false) => Some(target_instance_id.clone()),
                 Err(error) => {
                     tracing::warn!(%error, route_id, "[intake_dispatch] stale route retirement failed; retaining fence");
-                    false
+                    Some(target_instance_id.clone())
                 }
             }
         }
-        _ => true,
+        _ => None,
     };
-    let mut admission = if !stale_recovery {
-        match decision {
-            IntakeRouterDecision::DeferredOpenRoute {
-                target_instance_id, ..
-            } => IntakeAdmission::DeferredOpenRoute {
-                target_instance_id,
-                prepared_uploads: Vec::new(),
-            },
-            other => admission_for_decision(
-                authority_channel_opt_in,
-                effective_config.forward_pre_claim_timeout_secs,
-                other,
-                submission,
-            ),
+    let mut admission = if let Some(target_instance_id) = retained_fence {
+        IntakeAdmission::DeferredOpenRoute {
+            target_instance_id,
+            prepared_uploads: Vec::new(),
         }
     } else {
         admission_for_decision(
@@ -369,9 +368,9 @@ pub(super) async fn admit_after_remote_check(
             prepared_uploads: uploads,
             ..
         } => *uploads = prepared_uploads,
+        IntakeAdmission::Transient(_, uploads) => *uploads = prepared_uploads,
         _ => {}
     }
-    log_nonlocal_admission(&admission, &channel_id, &user_msg_id);
     admission
 }
 
@@ -390,7 +389,7 @@ pub(super) fn admission_for_decision(
                 crate::services::cluster::intake_router_hook::ObservedIntakeOutcome::WouldBlock {
                     reason: IntakeBlockedReason::Transient(reason),
                 },
-        } => IntakeAdmission::Transient(reason),
+        } => IntakeAdmission::Transient(reason, Vec::new()),
         IntakeRouterDecision::RanLocal { .. } | IntakeRouterDecision::Observed { .. } => {
             IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
         }

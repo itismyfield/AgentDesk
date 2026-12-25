@@ -1,15 +1,10 @@
-//! Claude Code background sessions (`claude agents --json`), which a resume must not take over.
-
 use std::process::Stdio;
 use std::time::Duration;
 
 use crate::services::claude_command::{ClaudeBinary, ClaudeCommandBuilder};
 
-/// A slow resolver or CLI must not hold up the resume, so the whole lookup gives up after this.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Whether `session_id` is a running Claude Code background session under the account home the
-/// channel's next launch reads; `None` when that could not be told, which the caller treats as not listed.
 pub(super) async fn listed(
     session_id: &str,
     channel_id: Option<u64>,
@@ -46,8 +41,6 @@ pub(super) async fn listed(
     None
 }
 
-/// `claude agents --json` under the home the read-only launch prediction settles on; an account
-/// the next launch could still pick among several is not guessed.
 fn agents_command(
     channel_id: Option<u64>,
     tmux_name: &str,
@@ -65,8 +58,6 @@ fn agents_command(
     Ok(tokio::process::Command::from(builder.into_command()?))
 }
 
-/// The list is an array of sessions whose `kind` tells background from foreground
-/// (`interactive`); only a background entry for the id counts, and any other shape is unreadable.
 fn lists_background(list: &serde_json::Value, session_id: &str) -> Result<bool, String> {
     let entries = list.as_array().ok_or("the list is not an array")?;
     let mut listed = false;
@@ -109,5 +100,26 @@ mod login_tests {
             .output()
             .unwrap();
         crate::config::test_instance::test_support::assert_single_test_passed(&output, selector);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lists_background;
+    use serde_json::json;
+
+    #[test]
+    fn only_the_matching_background_session_blocks_a_resume() {
+        let foreground = json!([
+            {"kind":"interactive","sessionId":"the-target"},
+            {"kind":"background","sessionId":"another-session"}
+        ]);
+        assert_eq!(lists_background(&foreground, "the-target"), Ok(false));
+        let background = json!([
+            {"kind":"interactive","sessionId":"the-target"},
+            {"kind":"background","sessionId":" THE-TARGET "}
+        ]);
+        assert_eq!(lists_background(&background, "the-target"), Ok(true));
+        assert!(lists_background(&json!([{"kind":"background"}]), "the-target").is_err());
     }
 }

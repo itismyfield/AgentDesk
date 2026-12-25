@@ -348,6 +348,47 @@ fn inspect_reverse(
     }
 }
 
+pub fn records_activity(record: &Value, turn: &str) -> bool {
+    let Some(payload) = record.get("payload") else {
+        return false;
+    };
+    if crate::services::agent_protocol::codex_payload_turn_id(payload)
+        .is_some_and(|named| named != turn)
+        || payload
+            .pointer("/internal_chat_message_metadata_passthrough/turn_id")
+            .and_then(Value::as_str)
+            .filter(|named| !named.is_empty())
+            .is_some_and(|named| named != turn)
+        || payload["synthetic"].as_bool() == Some(true)
+    {
+        return false;
+    }
+    matches!(
+        (text(record, "type"), text(payload, "type")),
+        (Some("response_item" | "turn_context" | "compacted"), _)
+            | (
+                Some("event_msg"),
+                Some(
+                    "agent_message"
+                        | "agent_reasoning"
+                        | "agent_reasoning_raw_content"
+                        | "user_message"
+                        | "item_started"
+                        | "item_completed"
+                        | "exec_command_begin"
+                        | "exec_command_end"
+                        | "exec_command_output_delta"
+                        | "mcp_tool_call_begin"
+                        | "mcp_tool_call_end"
+                        | "patch_apply_begin"
+                        | "patch_apply_end"
+                        | "web_search_begin"
+                        | "web_search_end",
+                ),
+            )
+    )
+}
+
 fn apply(record: &Value, open: &mut Option<Open>, review: &mut Review) {
     let Some(payload) = record.get("payload") else {
         return;
@@ -355,22 +396,16 @@ fn apply(record: &Value, open: &mut Option<Open>, review: &mut Review) {
     let turn_id = crate::services::agent_protocol::codex_payload_turn_id(payload);
     let at = text(record, "timestamp");
     if let Some(open) = open.as_mut()
-        && !matches!(
-            (text(record, "type"), text(payload, "type")),
-            (
-                Some("event_msg"),
-                Some(
-                    "task_started"
-                        | "task_complete"
-                        | "turn_aborted"
-                        | "token_count"
-                        | "thread_settings_applied"
-                )
-            )
-        )
-        && at.is_some()
+        && records_activity(record, &open.turn)
+        && let Some(at) = at
+        && let Ok(time) = at.parse::<chrono::DateTime<chrono::Utc>>()
+        && open
+            .activity_at
+            .as_deref()
+            .and_then(|previous| previous.parse::<chrono::DateTime<chrono::Utc>>().ok())
+            .is_none_or(|previous| time > previous)
     {
-        open.activity_at = at.map(str::to_string);
+        open.activity_at = Some(at.to_owned());
     }
     match (text(record, "type"), text(payload, "type")) {
         (Some("event_msg"), Some("task_started")) => {
@@ -539,7 +574,7 @@ pub fn submitted(path: &Path, offset: u64, nonce: &str) -> Option<Option<String>
 }
 
 /// The text and turn of a user message record; other records never count.
-fn user_input(record: &Value) -> Option<(String, Option<String>)> {
+pub(crate) fn user_input(record: &Value) -> Option<(String, Option<String>)> {
     let payload = record.get("payload")?;
     let joined = |content: &Value| -> String {
         let blocks = content.as_array().into_iter().flatten();
@@ -562,51 +597,6 @@ fn user_input(record: &Value) -> Option<(String, Option<String>)> {
         }
         _ => None,
     }
-}
-
-/// Collect receipts without holding the composer lock or deciding whether injection succeeded.
-pub(super) fn observe(
-    request: &super::Request<'_>,
-    offset: u64,
-    frame: &str,
-    timing: &super::Timing,
-) {
-    let path = request.rollout.to_path_buf();
-    let session = request.session.to_string();
-    let nonce = request.nonce.to_string();
-    let target_turn = request.target_turn.to_string();
-    let frame = frame.to_string();
-    let window = timing.confirm_window;
-    let poll = timing.confirm_poll;
-    let _ = std::thread::Builder::new()
-        .name("codex-receipt".into())
-        .spawn(move || {
-            let deadline = std::time::Instant::now() + window;
-            loop {
-                if std::time::Instant::now() >= deadline {
-                    tracing::debug!(%nonce, "Codex injection receipt not observed within diagnostic window");
-                    return;
-                }
-                if let Some(observed_turn) = submitted(&path, offset, &nonce) {
-                    if let Some(row) = crate::services::tui_input::human_frame::history::receipt_row(
-                        &nonce, &path,
-                    ) {
-                        crate::services::tui_prompt_dedupe::observe_codex_prompt_in_turn_at(
-                            &session,
-                            &frame,
-                            Some(&row),
-                            observed_turn.as_deref(),
-                            chrono::Utc::now(),
-                        );
-                    }
-                    let joined = observed_turn.as_deref() == Some(target_turn.as_str());
-                    tracing::debug!(%nonce, ?observed_turn, joined, "Codex injection receipt diagnostic");
-                    return;
-                }
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                std::thread::sleep(poll.min(left));
-            }
-        });
 }
 
 #[cfg(test)]

@@ -1,0 +1,9 @@
+[
+  "table:dashboard_users",
+  "table:user_session_pairings",
+  "table:user_sessions",
+  "not_null_column:decision_input_events.source",
+  "index:idx_decision_requests_newest",
+  "function:adk_notify_dashboard",
+  "function:adk_notify_decision"
+]

@@ -143,7 +143,7 @@ def scan(repo):
         ts, aliases, module = views[path]
         if not any(t.kind == "code" and t.value in names for t in ts):
             continue
-        rows.extend(_sites(path.relative_to(repo).as_posix(), path.read_text("utf-8"), production,
+        rows.extend(_sites(path.relative_to(repo).as_posix(), inventory.source_texts[path], production,
                            module=module, exports=exports))
     return sorted(rows, key=identity)
 

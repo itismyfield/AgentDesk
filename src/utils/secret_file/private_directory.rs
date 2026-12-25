@@ -1,4 +1,3 @@
-//! Descriptor-relative secret storage. Directory traversal and files use O_NOFOLLOW/openat.
 #![cfg(unix)]
 use std::ffi::CString;
 use std::fs::File;
@@ -55,6 +54,51 @@ fn private_file(file: &File) -> Result<(), StoreError> {
     }
     Ok(())
 }
+fn directory_handle(path: &Path) -> Result<File, StoreError> {
+    if !path.is_absolute() {
+        return Err(StoreError::Open);
+    }
+    let mut directory = File::open("/").map_err(|_| StoreError::Open)?;
+    for component in path.components() {
+        match component {
+            Component::RootDir => {}
+            Component::Normal(part) => {
+                let part = CString::new(part.as_bytes()).map_err(|_| StoreError::Open)?;
+                directory = open_at(
+                    directory.as_raw_fd(),
+                    &part,
+                    libc::O_RDONLY | libc::O_DIRECTORY,
+                )
+                .map_err(|_| StoreError::Open)?;
+            }
+            _ => return Err(StoreError::Open),
+        }
+    }
+    Ok(directory)
+}
+
+pub(crate) fn entry_metadata(path: &Path) -> Result<(std::fs::Metadata, libc::stat), StoreError> {
+    let directory = directory_handle(path.parent().ok_or(StoreError::Open)?)?;
+    let leaf = path.file_name().ok_or(StoreError::Open)?;
+    let leaf = CString::new(leaf.as_bytes()).map_err(|_| StoreError::Open)?;
+    let mut stat = std::mem::MaybeUninit::uninit();
+    let result = unsafe {
+        libc::fstatat(
+            directory.as_raw_fd(),
+            leaf.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if result != 0 {
+        return Err(StoreError::Read);
+    }
+    Ok((
+        directory.metadata().map_err(|_| StoreError::Read)?,
+        unsafe { stat.assume_init() },
+    ))
+}
+
 impl PrivateDirectory {
     pub(crate) fn create_new(&self, filename: &str) -> Result<File, StoreError> {
         open_at(
@@ -65,25 +109,7 @@ impl PrivateDirectory {
         .map_err(|_| StoreError::Open)
     }
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        if !path.is_absolute() {
-            return Err(StoreError::Open);
-        }
-        let mut directory = File::open("/").map_err(|_| StoreError::Open)?;
-        for component in path.components() {
-            match component {
-                Component::RootDir => {}
-                Component::Normal(part) => {
-                    let part = CString::new(part.as_bytes()).map_err(|_| StoreError::Open)?;
-                    directory = open_at(
-                        directory.as_raw_fd(),
-                        &part,
-                        libc::O_RDONLY | libc::O_DIRECTORY,
-                    )
-                    .map_err(|_| StoreError::Open)?;
-                }
-                _ => return Err(StoreError::Open),
-            }
-        }
+        let directory = directory_handle(path)?;
         let meta = directory.metadata().map_err(|_| StoreError::Read)?;
         // SAFETY: geteuid has no preconditions.
         if meta.mode() & 0o777 != 0o700 || meta.uid() != unsafe { libc::geteuid() } {
@@ -178,7 +204,6 @@ mod tests {
     fn directory() -> (tempfile::TempDir, PrivateDirectory) {
         let temp = tempfile::tempdir().unwrap();
         std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        // Resolve the OS temporary-directory root, not the symlinks exercised below.
         let dir = PrivateDirectory::open(&temp.path().canonicalize().unwrap()).unwrap();
         (temp, dir)
     }

@@ -1,0 +1,6 @@
+agy-acp/AgyThinkingTranslateBefore.cfg	AgyThinkingTranslate	NoEnglishRevert	-
+agy-acp/AgyThinkingTranslateBeforeTerminal.cfg	AgyThinkingTranslate	TerminalRequestsEligibleCard	-
+agy-acp/AgyThinkingTranslateFixed.cfg	AgyThinkingTranslate	-	-
+agy-acp/AgyThinkingTranslateMutantDrop.cfg	AgyThinkingTranslate	-	MatchedLateReceiptGetsKorean
+agy-acp/AgyThinkingTranslateMutantLate.cfg	AgyThinkingTranslate	NoDamageOnLateArrival	MatchedLateReceiptGetsKorean
+agy-acp/AgyThinkingTranslateMutantWait.cfg	AgyThinkingTranslate	-	TurnFinishesWithoutTranslation

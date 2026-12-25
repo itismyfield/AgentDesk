@@ -10,18 +10,17 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::busy_inject::{NativeEnd, read_latest_turn};
+use crate::domain::host_observation::HostLiveness;
 use crate::services::claude_tui::activity::processes::Descendants;
 use crate::services::claude_tui::hook_server::HookEventKind;
-use crate::services::platform::tmux::PaneLiveness;
-use crate::services::tui_prompt_dedupe::binding_context::{
-    self as context, BindingContext, SpawnNonceMarker,
-};
+use crate::services::tui_prompt_dedupe::binding_context::{self as context, BindingContext};
 
 /// UserPromptSubmit evidence with no readable turn start expires once the rollout has been this
 /// quiet and the provider process has no child.
 const QUIET: Duration =
     Duration::from_secs(crate::services::tui_turn_state::STALE_USER_SUBMITTED_RECLAIM_SECS as u64);
 const EVIDENCE_TTL: chrono::Duration = chrono::Duration::hours(24);
+const APPROVAL_TITLE_LAG: chrono::Duration = chrono::Duration::seconds(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -42,72 +41,21 @@ pub enum Busy {
     PromptSubmitted(String),
 }
 
-enum_labels!(
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Why {
-        ProbeError => "probe_error",
-        /// The source is being replaced under a verified hold.
-        SourceChanging => "source_changing",
-        NoSource => "no_source",
-        NoRollout => "no_rollout",
-        /// The rollout was archived to `.zst`.
-        SourceArchived => "source_archived",
-        /// A torn line, an unnamed end or an unidentified start.
-        Unreadable => "unreadable",
-        /// This execution has started no turn; its first input belongs to the launch path.
-        NoTurn => "no_turn",
-    }
-    pub(crate) fn as_str(self) -> &'static str
-);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tier {
-    /// The turn's own end record.
-    Record,
-    /// The Stop hook of the same turn, with no activity recorded after it.
-    StopHook,
+pub enum Why {
+    ProbeError,
+    NoRollout,
+    SourceArchived,
+    Unreadable,
+    NoTurn,
 }
 
 /// What an Idle judgment stood on: the execution, the rollout file and the turn.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proof {
     key: Key,
     file: (u64, u64),
     turn: Option<String>,
-    tier: Tier,
-}
-
-/// The same execution, file and turn; the end record replacing its Stop hook changes nothing.
-impl PartialEq for Proof {
-    fn eq(&self, other: &Self) -> bool {
-        (&self.key, self.file, &self.turn) == (&other.key, other.file, &other.turn)
-    }
-}
-impl Eq for Proof {}
-
-impl Verdict {
-    pub(crate) fn label(&self) -> &'static str {
-        match self {
-            Self::Idle(proof) => match proof.tier {
-                Tier::Record => "idle",
-                Tier::StopHook => "idle_stop_hook",
-            },
-            Self::Busy(Busy::OpenTurn(_)) => "busy_open_turn",
-            Self::Busy(Busy::PromptSubmitted(_)) => "busy_prompt_submitted",
-            Self::Unknown(why) => why.as_str(),
-            Self::Gone => "gone",
-        }
-    }
-
-    /// The turn the judgment stands on, when it names one.
-    pub(crate) fn turn(&self) -> Option<&str> {
-        match self {
-            Self::Idle(proof) => proof.turn.as_deref(),
-            Self::Busy(Busy::OpenTurn(turn)) => turn.as_deref(),
-            Self::Busy(Busy::PromptSubmitted(turn)) => Some(turn),
-            Self::Unknown(_) | Self::Gone => None,
-        }
-    }
 }
 
 /// One execution's rollout: evidence of another execution or another file never applies.
@@ -121,6 +69,7 @@ struct Key {
 struct Evidence {
     stop: Option<(String, DateTime<Utc>)>,
     prompt: Option<(String, DateTime<Utc>)>,
+    permission: Option<(String, DateTime<Utc>)>,
 }
 
 static EVIDENCE: LazyLock<Mutex<HashMap<Key, Evidence>>> = LazyLock::new(Default::default);
@@ -129,8 +78,6 @@ fn evidence() -> std::sync::MutexGuard<'static, HashMap<Key, Evidence>> {
     EVIDENCE.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-/// Keeps a Codex Stop or UserPromptSubmit hook as evidence of the turn it names: only one with an
-/// accepted binding, the execution's own stored context and a publish time inside that execution.
 pub(crate) fn note_hook(
     accepted: bool,
     provider: &str,
@@ -139,10 +86,11 @@ pub(crate) fn note_hook(
     context: Option<&BindingContext>,
     published: Option<DateTime<Utc>>,
 ) {
-    if !accepted
-        || provider != "codex"
-        || !matches!(kind, HookEventKind::Stop | HookEventKind::UserPromptSubmit)
-    {
+    let kept = matches!(
+        kind,
+        HookEventKind::Stop | HookEventKind::UserPromptSubmit | HookEventKind::PermissionRequest
+    );
+    if !accepted || provider != "codex" || !kept {
         return;
     }
     let (Some(ctx), Some(at)) = (context, published) else {
@@ -162,11 +110,55 @@ pub(crate) fn note_hook(
         return;
     };
     record(
-        Key {
-            nonce: Some(ctx.execution_nonce.clone()),
-            path,
-        },
+        Key::new(Some(ctx.execution_nonce.clone()), path),
         kind,
+        turn,
+        at,
+    );
+}
+
+impl Key {
+    fn new(nonce: Option<String>, path: PathBuf) -> Self {
+        Self {
+            nonce,
+            path: path.canonicalize().unwrap_or(path),
+        }
+    }
+}
+
+pub fn stop_hook_matches(
+    path: &Path,
+    nonce: &str,
+    turn: &str,
+    activity: Option<DateTime<Utc>>,
+) -> bool {
+    let key = Key::new(Some(nonce.to_owned()), path.to_path_buf());
+    let state = evidence();
+    state
+        .get(&key)
+        .is_some_and(|known| stop_matches(known, turn, activity))
+}
+
+pub fn permission_asked(path: &Path, nonce: &str) -> bool {
+    let key = Key::new(Some(nonce.to_owned()), path.to_path_buf());
+    let state = evidence();
+    state
+        .get(&key)
+        .and_then(|known| known.permission.as_ref())
+        .is_some_and(|(_, seen)| Utc::now().signed_duration_since(*seen) < APPROVAL_TITLE_LAG)
+}
+
+fn stop_matches(known: &Evidence, turn: &str, activity: Option<DateTime<Utc>>) -> bool {
+    known.stop.as_ref().is_some_and(|(stopped, seen)| {
+        stopped == turn && activity.is_none_or(|activity| activity <= *seen)
+    })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn stop_hook_for_tests(path: &Path, nonce: &str, turn: &str, at: DateTime<Utc>) {
+    record(
+        Key::new(Some(nonce.to_owned()), path.to_path_buf()),
+        &HookEventKind::Stop,
         turn,
         at,
     );
@@ -175,7 +167,7 @@ pub(crate) fn note_hook(
 fn record(key: Key, kind: &HookEventKind, turn: &str, at: DateTime<Utc>) {
     let mut state = evidence();
     state.retain(|_, entry| {
-        [&entry.stop, &entry.prompt]
+        [&entry.stop, &entry.prompt, &entry.permission]
             .into_iter()
             .flatten()
             .any(|(_, seen)| at.signed_duration_since(*seen) < EVIDENCE_TTL)
@@ -183,6 +175,7 @@ fn record(key: Key, kind: &HookEventKind, turn: &str, at: DateTime<Utc>) {
     let entry = state.entry(key).or_default();
     let slot = match kind {
         HookEventKind::Stop => &mut entry.stop,
+        HookEventKind::PermissionRequest => &mut entry.permission,
         _ => &mut entry.prompt,
     };
     // A late hook of an older turn never replaces a newer one.
@@ -193,75 +186,13 @@ fn record(key: Key, kind: &HookEventKind, turn: &str, at: DateTime<Utc>) {
 
 /// What one judgment reads of a pane besides its rollout.
 pub struct Pane<'a> {
-    pub liveness: PaneLiveness,
+    pub liveness: HostLiveness,
     /// The pane's execution nonce and the time its launch context was created.
     pub nonce: Option<String>,
     pub floor: Option<DateTime<Utc>>,
     /// The bound rollout.
     pub source: PathBuf,
     pub children: &'a dyn Fn() -> Descendants,
-}
-
-/// Judges the legacy tmux Codex pane `tmux`. A pane with no bound rollout proves nothing, not even
-/// through its process: its caller's own pane read stays the only answer.
-pub(crate) fn judge(tmux: &str) -> Verdict {
-    judge_in(tmux, None)
-}
-
-/// [`judge`] with the cwd the pane's rollout must belong to; `None` reads the pane's own. A bound
-/// rollout that another cwd owns is no source.
-pub fn judge_in(tmux: &str, cwd: Option<&str>) -> Verdict {
-    if crate::services::tui_prompt_dedupe::codex_verified_input_blocked(tmux) {
-        return Verdict::Unknown(Why::SourceChanging);
-    }
-    let bound = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux)
-        .filter(|binding| {
-            binding.runtime_kind == crate::services::agent_protocol::RuntimeHandoffKind::CodexTui
-        })
-        .map(|binding| PathBuf::from(binding.output_path));
-    let Some(path) = bound else {
-        return Verdict::Unknown(Why::NoSource);
-    };
-    if path.is_file() {
-        let pane = match cwd {
-            Some(_) => None,
-            None => crate::services::tmux_diagnostics::tmux_session_pane_cwd(tmux),
-        };
-        let owned = cwd
-            .or(pane.as_deref())
-            .is_none_or(|cwd| super::rollout_tail::rollout_file_matches_cwd(&path, Path::new(cwd)));
-        if !owned {
-            return Verdict::Unknown(Why::NoSource);
-        }
-    }
-    // The pane read the input path itself uses; only a clean negative from tmux is Gone.
-    let liveness = if super::host_input::legacy_pane_alive(tmux) {
-        PaneLiveness::Live
-    } else {
-        match crate::services::session_host::TmuxHost.pane_liveness(tmux) {
-            PaneLiveness::DeadOrAbsent => PaneLiveness::DeadOrAbsent,
-            _ => PaneLiveness::ProbeError,
-        }
-    };
-    // A pane that names an execution is read from that execution's floor or not at all.
-    let (nonce, floor) = match context::observe_spawn_nonce_marker(tmux) {
-        SpawnNonceMarker::Known(nonce) => match context::execution_context("codex", &nonce) {
-            Ok(ctx) => (Some(nonce), Some(ctx.created_at)),
-            Err(_) => return Verdict::Unknown(Why::ProbeError),
-        },
-        SpawnNonceMarker::Absent => (None, None),
-        SpawnNonceMarker::Unreadable => return Verdict::Unknown(Why::ProbeError),
-    };
-    decide(
-        Pane {
-            liveness,
-            nonce,
-            floor,
-            source: path,
-            children: &|| crate::services::claude_tui::activity::processes::observe(tmux),
-        },
-        Utc::now(),
-    )
 }
 
 fn parse(at: Option<&str>) -> Option<DateTime<Utc>> {
@@ -306,14 +237,11 @@ fn quiet(path: &Path, seen: DateTime<Utc>, now: DateTime<Utc>) -> bool {
 /// The judgment itself; every read of the world arrives through `pane`.
 pub fn decide(pane: Pane<'_>, now: DateTime<Utc>) -> Verdict {
     match pane.liveness {
-        PaneLiveness::Live => {}
-        PaneLiveness::DeadOrAbsent => return Verdict::Gone,
-        PaneLiveness::ProbeError => return Verdict::Unknown(Why::ProbeError),
+        HostLiveness::Live => {}
+        HostLiveness::DeadOrAbsent => return Verdict::Gone,
+        HostLiveness::ProbeError => return Verdict::Unknown(Why::ProbeError),
     }
-    let key = Key {
-        nonce: pane.nonce,
-        path: pane.source,
-    };
+    let key = Key::new(pane.nonce, pane.source);
     let file = identity(&key.path);
     let read = file.and_then(|_| read_latest_turn(&key.path));
     // A turn that started before this execution's launch context belongs to an earlier one.
@@ -360,22 +288,12 @@ pub fn decide(pane: Pane<'_>, now: DateTime<Utc>) -> Verdict {
         return Verdict::Unknown(Why::Unreadable);
     }
     // A Stop hook ends the turn it names unless the turn recorded activity after the hook.
-    let stopped = turn.as_ref().is_some_and(|turn| {
-        known.stop.as_ref().is_some_and(|(stopped, seen)| {
-            stopped == turn && activity.is_none_or(|activity| activity <= *seen)
-        })
-    });
-    let idle = |tier| {
-        Verdict::Idle(Proof {
-            key: key.clone(),
-            file,
-            turn: turn.clone(),
-            tier,
-        })
-    };
+    let stopped = turn
+        .as_ref()
+        .is_some_and(|turn| stop_matches(&known, turn, activity));
     match end {
-        NativeEnd::Ended => idle(Tier::Record),
-        NativeEnd::Open | NativeEnd::Unknown if stopped => idle(Tier::StopHook),
+        NativeEnd::Ended => Verdict::Idle(Proof { key, file, turn }),
+        NativeEnd::Open | NativeEnd::Unknown if stopped => Verdict::Idle(Proof { key, file, turn }),
         NativeEnd::Open => Verdict::Busy(Busy::OpenTurn(turn)),
         NativeEnd::NoStart => Verdict::Unknown(Why::NoTurn),
         NativeEnd::Unknown => Verdict::Unknown(Why::Unreadable),

@@ -13,24 +13,22 @@ use super::binding::BindingEvents;
 use super::deliver::{ChannelWriter, Step, StopCause};
 use super::pieces::{Derived, UnitDeriver};
 use super::rotation::{Owe, Sources};
-use super::transition_port;
 use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm, WriterConfig};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey};
-use crate::services::tui_o::store::rotation::Boundary;
+use crate::services::tui_o::store::rotation::{Boundary, UnsettledCache};
 use crate::services::tui_o::store::spool::source_key;
-use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const WAIT_LIMIT: Duration = Duration::from_secs(300);
 
-/// Runs the channel's actor only when the channel's boot ownership enabled `config`.
-pub fn spawn_if_enabled<P, L, A, B>(
+#[cfg(any(test, feature = "test-support"))]
+pub fn spawn_projecting<P, L, A, B>(
     config: &WriterConfig,
+    readers: Option<ReaderConfig>,
     writer: ChannelWriter<P, L, A>,
     provider: ShadowProvider,
     bindings: Arc<B>,
-    stop: watch::Receiver<bool>,
-    resumed: watch::Sender<bool>,
+    watches: (watch::Receiver<bool>, watch::Sender<bool>, Unsettled, Owing),
 ) -> Option<JoinHandle<Option<StopCause>>>
 where
     P: DiscordPort,
@@ -38,15 +36,7 @@ where
     A: AlarmSink + 'static,
     B: BindingEvents,
 {
-    let (unsettled, owing) = (watch::channel(None).0, Owing::default());
-    spawn_projecting(
-        config,
-        None,
-        writer,
-        provider,
-        bindings,
-        (stop, resumed, unsettled, owing),
-    )
+    native_input::spawn_native(config, readers, writer, provider, bindings, watches, None)
 }
 
 /// After each poll the actor of a Herdr-configured channel publishes how many rotated-away
@@ -67,16 +57,15 @@ pub struct Undelivered {
     pub unsealed: usize,
     /// Active sources whose spooled cursor is behind the file's length.
     pub uncaptured: usize,
+    pub torn_tails: Vec<crate::services::tui_o::shadow::SourceId>,
     /// Binds past the checkpoint not applied yet, and sources whose start waits on an operator.
     pub binding_pending: usize,
     /// The last read that had asked when this poll began; a read takes only a poll begun after it.
     pub asked: u64,
-    /// Verified work not delivered yet, counted apart from `owed` as the stall position counts it.
-    pub verified_work: usize,
     /// The channel's POSTs started and not ended.
     pub posting: usize,
     /// Each unretired, unparked source's path and how far its bytes are captured.
-    pub captured: Vec<(std::path::PathBuf, u64)>,
+    pub captured: Vec<(std::path::PathBuf, (u64, u64), u64)>,
 }
 
 #[derive(Debug, Default)]
@@ -139,7 +128,6 @@ impl Default for Owing {
     }
 }
 
-pub use native_input::spawn_projecting;
 pub mod native_input;
 
 // Fields stay private to this module; only test builds may name the type (see the `use` below).
@@ -151,17 +139,12 @@ mod state {
         pub(super) writer: ChannelWriter<P, L, A>,
         pub(super) deriver: UnitDeriver,
         pub(super) owed: VecDeque<Derived>,
-        /// Set only where verified owed delivery is ready; every piece then needs its exact permit.
-        pub(super) verified: Option<super::super::owed::OwedLog>,
         pub(super) sources: Sources<B>,
         pub(super) bindings: Arc<B>,
-        pub(super) transitions: transition::Transitions,
         /// The binding log's latest seq, watched once the channel first publishes what it owes.
         pub(super) notice: Option<watch::Receiver<u64>>,
         pub(super) waiting: Waiting,
         pub(super) clock: (tokio::time::Instant, chrono::DateTime<chrono::Utc>),
-        pub(super) scope_hold: Option<&'static str>,
-        pub(super) boot_previous_nonce: Option<String>,
     }
 }
 #[cfg(not(any(test, feature = "test-support")))]
@@ -216,11 +199,12 @@ where
         (stop, resumed),
         projections,
         (None, None, false, None),
-        (None, None),
     )
     .await
 }
 
+mod cards;
+mod expiry;
 mod publishing;
 use publishing::run_publishing;
 
@@ -245,7 +229,6 @@ where
         (stop, watch::channel(false).0),
         (watch::channel(None).0, Owing::default()),
         (Some(utc), None, false, None),
-        (None, None),
     )
     .await
 }
@@ -258,24 +241,18 @@ mod notice_settlement;
 mod notice_work;
 #[cfg(any(test, feature = "test-support"))]
 pub mod notice_work;
-#[cfg(any(test, feature = "test-support"))]
-pub use fresh_resume::{BEFORE_SCOPE_ATTEMPT, work_for_tests};
-mod automatic;
+
 pub(in crate::services::tui_o::writer) mod automatic_age;
-mod codex_age;
 pub mod codex_retention;
-mod transition;
-mod transition_snapshot;
 // Test seams for the actor tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_access::{WAIT_LIMIT_FOR_TEST, notice_boundary_for_test};
 
-pub mod codex_submission;
-
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
     fn project_operator_resumes(&mut self) {
+        self.deriver.retain_owed_coords(&self.owed);
         let pieces: Vec<_> = self
             .writer
             .resume_pieces()
@@ -284,6 +261,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 (
                     rejected,
                     super::pieces::PieceWork {
+                        tool_card_members: Vec::new(),
                         output_origin: self
                             .writer
                             .store()
@@ -338,8 +316,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     fn observe_waiting(&mut self, restored: bool) {
-        let scope_waiting = self.scope_hold == Some("new_root_waiting");
-        if self.writer.is_stopped() || scope_waiting {
+        if self.writer.is_stopped() {
             return;
         }
         let now = tokio::time::Instant::now();
@@ -427,44 +404,19 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         });
     }
 
-    fn delivery_allowed(&mut self) -> bool {
-        let owing = !self.owed.is_empty() || self.writer.has_local_retry();
-        self.writer.delivery_allowed(owing)
-    }
-
     fn refilter_after_open(&mut self) -> bool {
-        let summary = if let Some(log) = &mut self.verified {
-            log.refilter_after_open(self.writer.store().ledger())
-        } else if super::replay::after_open(&mut self.replay_deferred, self.writer.store().ledger())
-        {
-            Some(self.owed.finish_replay(self.writer.store().ledger()))
-        } else {
-            None
-        };
+        let summary =
+            if super::replay::after_open(&mut self.replay_deferred, self.writer.store().ledger()) {
+                Some(self.owed.finish_replay(self.writer.store().ledger()))
+            } else {
+                None
+            };
         if let Some(summary) = summary {
+            self.deriver.retain_owed_coords(&self.owed);
             self.writer.boot.replay("refilter", 0, summary, 0);
             return true;
         }
         false
-    }
-
-    /// Verified sources are restored apart from delivery permission, which each piece proves.
-    fn sources_allowed(&mut self) -> bool {
-        if self.verified.is_none() {
-            return self.delivery_allowed();
-        }
-        let channel = self.writer.channel();
-        let suspension = self.writer.suspension.clone();
-        self.writer
-            .store()
-            .cursors()
-            .filter(|cursor| !cursor.retired && !suspension.contains(&cursor.source))
-            .all(|cursor| {
-                crate::services::tui_prompt_dedupe::codex_verified_o_source_allowed(
-                    channel,
-                    &cursor.source,
-                )
-            })
     }
 
     /// Delivers in order and publishes the position after each piece, so a long drain shows its
@@ -472,35 +424,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     async fn deliver_owed(&mut self, progress: &super::progress::Publisher, first_drain: bool) {
         use super::diagnostics;
         use tracing::Instrument as _;
-        if let Some(log) = &mut self.verified {
-            if first_drain {
-                for piece in self.owed.iter().filter_map(diagnostics::piece) {
-                    diagnostics::drain_piece(piece, "verified_queue", None);
-                }
-            }
-            let (legacy, unsealed) = (self.owed.len(), self.deriver.has_unsealed());
-            let delivered = |writer: &mut ChannelWriter<P, L, A>, log: &super::owed::OwedLog| {
-                let (retry, owed) = (writer.has_local_retry(), legacy + log.work.len());
-                let notice_pending = writer.notice_pending_progress();
-                let ledger = writer.store().ledger();
-                progress.publish(super::progress::position(
-                    owed,
-                    retry,
-                    ledger,
-                    unsealed,
-                    notice_pending,
-                ));
-            };
-            // Legacy retries in `owed` have no provenance, so they stay Unknown here.
-            return super::owed::deliver_owed(&mut self.writer, log, delivered).await;
-        }
         let mut budget = super::replay::Budget::new();
-        let visits = self.owed.len();
+        let undecided = |item: &Derived| {
+            let piece = diagnostics::piece(item);
+            piece.is_some_and(|piece| self.writer.undecided.contains(&piece.unit_key))
+        };
+        self.owed.make_contiguous().sort_by_key(undecided);
+        let visits = self.owed.partition_point(|item| !undecided(item));
         for _ in 0..visits {
             let refusal = if self.writer.stopping() {
                 Some("writer_stopping")
-            } else if !self.delivery_allowed() {
-                Some("source_delivery_denied")
             } else {
                 None
             };
@@ -523,10 +456,55 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 continue;
             }
             let input = matches!(item, Derived::Piece(piece) if piece.unit_key.kind == crate::services::tui_o::shadow::UnitKind::InputNotice);
+            let mut settled = self.deriver.owed_coord(item);
+            if let Some(coord) = &mut settled
+                && self.owed.len()
+                    <= crate::services::tui_o::store::ledger::settlement::MAX_HOLES + 1
+                && self.deriver.ready_to_certify(&coord.source)
+                && let Some(scope) = self.sources.replay_scope(
+                    &coord.source,
+                    self.deriver.replay_projection(),
+                    Some(self.writer.store()),
+                )
+                && self
+                    .writer
+                    .store()
+                    .ledger()
+                    .input_notices()
+                    .unresolved
+                    .is_empty()
+            {
+                let holes: Option<Vec<_>> = self
+                    .owed
+                    .iter()
+                    .skip(1)
+                    .map(|pending| {
+                        let at = self.deriver.owed_coord(pending)?;
+                        (at.source != coord.source || super::replay::independent_hole(pending))
+                            .then_some(at)
+                    })
+                    .collect();
+                if let Some(holes) = holes {
+                    let ranges: Vec<_> = holes
+                        .into_iter()
+                        .filter_map(|hole| (hole.source == coord.source).then_some(hole.range))
+                        .collect();
+                    if let Err(error) = self
+                        .writer
+                        .store()
+                        .certify_settlement(coord, scope, &ranges)
+                    {
+                        self.writer.stop(WriterAlarm::Halted {
+                            detail: format!("settled replay: {error:?}"),
+                        });
+                        return;
+                    }
+                }
+            }
             let step = if first_drain {
                 let step = self
                     .writer
-                    .deliver(item)
+                    .deliver_at(item, settled)
                     .instrument(tracing::info_span!("tui_o_first_drain"))
                     .await;
                 if step != Step::Done {
@@ -534,12 +512,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 }
                 step
             } else {
-                self.writer.deliver(item).await
+                self.writer.deliver_at(item, settled).await
             };
             if step != Step::Done && !(input && step == Step::Withheld) {
                 return;
             }
-            let acked = !input || super::owed::acked(self.writer.store().ledger(), item);
+            let acked = if input {
+                super::owed::acked(self.writer.store().ledger(), item)
+            } else {
+                !self.writer.has_local_retry()
+            };
             if acked {
                 self.writer.boot.drained();
             }
@@ -547,8 +529,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 return;
             }
             if acked {
-                self.owed.pop_front();
-            } else {
+                if let Some(item) = self.owed.pop_front() {
+                    self.deriver.forget_owed_coord(&item);
+                }
+            } else if input {
                 self.owed.rotate_left(1);
             }
             progress.publish(self.progress());
@@ -559,38 +543,68 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         }
     }
 
-    /// With nothing owed, unsealed or open, every retained segment of a source with a decided start
-    /// is settled. The open segment stays unless the spool is full, so segment files do not churn.
-    fn collect_settled(&mut self) {
-        if !self.delivery_allowed() {
-            return;
-        }
+    fn collect_settled(&mut self, now: std::time::SystemTime, archive_ready: bool) {
         let open = self.writer.store().ledger().unresolved().is_some();
         if self.writer.is_stopped()
+            || self.replay_deferred
+            || self.writer.has_local_retry()
             || open
             || !self.owed.is_empty()
             || !self.notice_raw_independent()
-            || self.deriver.has_unsealed()
+            || self.deriver.tool_card_debt() > 0
         {
             return;
         }
-        let protected = self.verified.as_ref().map(super::owed::protected);
-        let upload_input = self.deriver.upload_input_source();
-        let collectable = self.sources.collectable().into_iter();
-        let mut collectable = collectable.filter(|(source, _)| {
-            upload_input != Some(source)
-                && !protected
-                    .as_ref()
-                    .is_some_and(|keys| keys.contains(&source_key(source)))
-        });
-        for (source, keep) in collectable.by_ref() {
-            if !crate::services::tui_prompt_dedupe::codex_verified_o_source_allowed(
-                self.writer.channel(),
-                &source,
-            ) {
+        let collectable =
+            self.sources
+                .collectable(&self.deriver, self.writer.store(), now, archive_ready);
+        let mut freed = false;
+        for (source, mut keep, scope) in collectable {
+            if self.deriver.upload_input_source() == Some(&source)
+                || self.writer.store().pending_spool_notice(&source)
+            {
                 continue;
             }
-            while self.writer.store().retained_segments(&source) > keep {
+            let _publication = match self.writer.store().spool_collection_guard(&source) {
+                Ok(Some(guard)) => guard,
+                Ok(None) => continue,
+                Err(error) if error.would_block() => {
+                    self.sources.retry_spool_retention(now + POLL_INTERVAL);
+                    continue;
+                }
+                Err(error) => {
+                    self.writer.stop(WriterAlarm::Halted {
+                        detail: format!("spool retention: {error:?}"),
+                    });
+                    return;
+                }
+            };
+            let mut archive = false;
+            if let Some(scope) = scope
+                && self.sources.retention_caught_up()
+            {
+                match self
+                    .writer
+                    .store()
+                    .certify_spool_collection(&source, scope, now)
+                {
+                    Ok(true) => {
+                        keep = 0;
+                        archive = true;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        self.writer.stop(WriterAlarm::Halted {
+                            detail: format!("spool retention: {error:?}"),
+                        });
+                        return;
+                    }
+                }
+            }
+            while self.writer.store().retained_segments(&source) > keep
+                && (!archive || self.sources.retention_caught_up())
+                && self.writer.store().settled_replay_allows_gc(&source)
+            {
                 if let Err(error) = self.writer.store().gc_oldest_segment(&source) {
                     let violation = self.writer.store().ledger().violation().map(str::to_string);
                     let alarm = match violation {
@@ -602,35 +616,32 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     self.writer.stop(alarm);
                     return;
                 }
+                freed = true;
             }
+        }
+        if !freed && let Some(source) = self.sources.stalled(&self.deriver) {
+            self.writer.stop(WriterAlarm::RotationStalled { source });
         }
     }
 
     /// Sources rotated away from whose cursor is not retired yet: O still reads each of them.
     fn unsettled(&mut self) -> Option<usize> {
-        if self.transitions.applying() {
-            return None;
-        }
-        let store = self.writer.store();
-        let rotation = store.rotation().ok()?;
-        let retired = store.cursors().filter(|cursor| cursor.retired);
-        let retired: HashSet<String> = retired.map(|cursor| source_key(&cursor.source)).collect();
-        let old = rotation.successors.keys();
-        Some(old.filter(|key| !retired.contains(*key)).count())
+        self.unsettled_with_cache(&mut UnsettledCache::default())
+    }
+
+    fn unsettled_with_cache(&mut self, cache: &mut UnsettledCache) -> Option<usize> {
+        self.writer.store().unsettled_rotation(cache).ok()
     }
 
     /// What this poll left owed, whether a unit waits on its seal, and the ledger position.
     fn progress(&mut self) -> super::progress::ChannelProgress {
-        let verified = self.verified.as_ref().map_or(0, |log| log.work.len());
         let (retry, unsealed) = (self.writer.has_local_retry(), self.deriver.has_unsealed());
-        let owed = self.owed.len() + verified + self.notice_debt_open();
+        let owed = self.owed.len() + self.notice_debt_open() + self.deriver.tool_card_debt();
         let notice_pending = self.writer.notice_pending_progress();
         let ledger = self.writer.store().ledger();
         super::progress::position(owed, retry, ledger, unsealed, notice_pending)
     }
 
-    /// Pieces, an open `Prepared`, unsealed units, sources read short of their end, binds not
-    /// applied, verified work, POSTs in flight and each source's capture, stamped `asked`; `None` when the store, checkpoint or a source length is unreadable.
     fn undelivered(&mut self, asked: u64) -> Option<Undelivered> {
         let channel = self.writer.channel();
         let notice = (self.notice).get_or_insert_with(|| self.bindings.subscribe(channel));
@@ -646,38 +657,58 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 })
                 .count();
         let (owed, unsealed) = (
-            self.owed.len() + usize::from(self.writer.has_local_retry()) + notice_extra,
+            self.owed.len()
+                + usize::from(self.writer.has_local_retry())
+                + notice_extra
+                + self.deriver.tool_card_debt(),
             usize::from(self.deriver.has_unsealed()),
         );
         let store = self.writer.store();
         let prepared = usize::from(store.ledger().unresolved().is_some());
-        let rotation = store.rotation().ok()?;
-        let checkpoint = store.binding_checkpoint().ok()?;
-        let mut uncaptured = 0;
+        let (rotation, checkpoint, _) = store.binding_snapshot().ok()?;
+        let mut uncaptured = self.sources.unattached_children(store)?;
+        let mut torn_tails = Vec::new();
         let mut captured = Vec::new();
         for cursor in store
             .cursors()
             .filter(|cursor| !cursor.retired && !self.sources.is_parked(&cursor.source))
         {
             let len = std::fs::metadata(&cursor.source.path).ok()?.len();
-            uncaptured += usize::from(cursor.captured_through < len);
-            captured.push((cursor.source.path.clone(), cursor.captured_through));
+            if cursor.captured_through < len {
+                uncaptured += 1;
+                if self
+                    .sources
+                    .torn_tail(&cursor.source, cursor.captured_through, len)
+                {
+                    torn_tails.push(cursor.source.clone());
+                }
+            }
+            captured.push((
+                cursor.source.path.clone(),
+                (cursor.source.dev, cursor.source.ino),
+                cursor.captured_through,
+            ));
         }
         let unapplied = latest.saturating_sub(checkpoint.unwrap_or(0));
         let unapplied = usize::try_from(unapplied).unwrap_or(usize::MAX);
         let links = rotation.links.values();
-        let waiting = links.filter(|link| matches!(link.boundary, Boundary::Pending { .. }));
+        let waiting = links.filter(|link| {
+            matches!(link.boundary, Boundary::Pending { .. })
+                || self
+                    .sources
+                    .retired_lineage_pending(store, &source_key(&link.source))
+        });
         Some(Undelivered {
             owed,
             notice_owed,
             prepared,
             unsealed,
             uncaptured,
+            torn_tails,
             binding_pending: unapplied.saturating_add(waiting.count()),
             asked,
-            verified_work: self.verified.as_ref().map_or(0, |log| log.work.len()),
             // A channel no writer counted yet has started no POST in this process.
-            posting: super::deliver::posts_in_flight(channel).unwrap_or(0),
+            posting: self.writer.posts_in_flight().unwrap_or(0),
             captured,
         })
     }
@@ -691,21 +722,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         ) {
             return Vec::new();
         }
-        if self.writer.is_stopped() || !self.sources_allowed() {
+        if self.writer.is_stopped() {
             return Vec::new();
         }
         let (writer, deriver) = (&mut self.writer, &mut self.deriver);
         let read = (self.sources.follow(writer))
-            .and_then(|()| match &mut self.verified {
-                Some(log) => self
-                    .sources
-                    .capture(writer, deriver, log)
-                    .map(|()| super::restart_end::finish(writer.store(), deriver, log)),
-                None => self
-                    .sources
-                    .capture(writer, deriver, &mut self.owed)
-                    .map(|()| super::restart_end::finish(writer.store(), deriver, &mut self.owed)),
-            })
+            .and_then(|()| self.sources.capture(writer, deriver, &mut self.owed))
             .and_then(|()| self.sources.tend(writer));
         if let Err(alarm) = read {
             self.writer.stop(alarm);
@@ -713,16 +735,3 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.persist_notice_evidence()
     }
 }
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use transition::scoped_support::{
-    exercise_local_retry_retention_for_tests, exercise_scope_waiting_job_for_tests,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use transition::test_hooks as transition_hooks;
-#[cfg(any(test, feature = "test-support"))]
-pub use transition_snapshot::{execution_read, execution_sources, force_execution_for_tests};
-
-#[cfg(all(test, unix))]
-#[path = "p5a2_actor_tests.rs"]
-pub(crate) mod p5a2_tests;

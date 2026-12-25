@@ -18,7 +18,6 @@
 #   scripts/recover-binary-from-peer.sh <peer-ssh-host>
 #
 # Example:
-#   scripts/recover-binary-from-peer.sh mac-book
 #
 # This script intentionally does NOT codesign — it assumes the peer's binary
 # was already signed by `deploy-release.sh sign_binary_with_fallback`. If the
@@ -32,7 +31,7 @@ if [ $# -lt 1 ]; then
 usage: $0 <peer-ssh-host>
 
 example:
-  $0 mac-book   # SSH into mac-book and copy its binary onto this host
+  $0 worker-a   # SSH into worker-a and copy its binary onto this host
 EOF
   exit 2
 fi

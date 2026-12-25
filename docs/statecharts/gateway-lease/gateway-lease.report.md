@@ -109,10 +109,10 @@ intake and posting boundary.
 | `PAcquire` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:281` checks and takes the lock while polling. |
 | `NTryLock`, `NStart` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:471` starts lease selection and uses the lock attempt at `src/services/discord/runtime_bootstrap/gateway_lease.rs:379`. |
 | `NYieldEnd`, `NAfterGrace` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:183` checks the holder and grace during the yield loop and `src/services/discord/runtime_bootstrap/gateway_lease.rs:522` attempts acquisition after that path. |
-| `NStandbyTake` | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:634` starts the standby acquisition loop. |
+| `NStandbyTake` | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs` `spawn_standby_gateway_retry` starts the standby acquisition loop. |
 | `NKeepaliveYield` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:804` decides to hand back and `src/services/discord/runtime_bootstrap/gateway_lease.rs:822` releases. |
 | `Arrive` | `src/services/discord/router/intake_gate.rs:585` checks for a remote writer before attachments and busy queue effects. `src/services/discord/router/intake_dispatch/writer_hold.rs:4` checks direct admission and its asynchronous placement recheck is at `src/services/discord/router/intake_dispatch/writer_hold.rs:18`. |
-| `Deliver` | `src/services/discord/catch_up.rs:552` runs both sweeps. `src/services/discord/catch_up/phase1_sweep.rs:703` and `src/services/discord/catch_up/phase2_sweep.rs:468` enqueue under the current owner observation and claim token. |
+| `Deliver` | `run_catch_up_sweep_after_registration` in `src/services/discord/catch_up.rs` runs both sweeps. Both call `recover_messages` in `src/services/discord/catch_up/recovery.rs`, which enqueues under the current owner observation and claim token. |
 
 ### Entry points that affect the modeled intake
 
@@ -123,12 +123,12 @@ paths below.
 |---|---|
 | Gateway boot, standby, handback and shutdown | `src/services/discord/runtime_bootstrap.rs:366` selects the boot lease path. `src/services/discord/runtime_bootstrap.rs:467` starts standby retry. `src/services/discord/runtime_bootstrap/gateway_lease.rs:730` requests release via the keepalive. `src/services/discord/runtime_bootstrap/gateway_lease.rs:752` owns the keepalive loop and `src/services/discord/runtime_bootstrap/shutdown.rs:5` owns signal shutdown. |
 | PG execution observation at boot and refresh | `src/services/discord/runtime_bootstrap.rs:274` prepares the observation. `src/services/discord/runtime_bootstrap/owner_cleanup.rs:98` refreshes it. `src/services/discord/runtime_bootstrap/owner_execution.rs:115` installs it at boot, `src/services/discord/runtime_bootstrap/owner_execution.rs:197` suspends on a remote observation and `src/services/discord/runtime_bootstrap/owner_execution.rs:202` and `src/services/discord/runtime_bootstrap/owner_execution.rs:238` resume or install the local view. |
-| Gateway live text and busy-inject | `src/services/discord/router/intake_gate/gate.rs:38` stops the remote input at the gateway. The early check also protects the busy branch at `src/services/discord/router/intake_gate.rs:993`. |
-| Gateway attachments and direct text dispatch | `src/services/discord/router/intake_gate.rs:639` handles attachment admission. `src/services/discord/router/intake_dispatch.rs:594` and `src/services/discord/router/intake_dispatch.rs:626` admit before moving the O checkpoint. `src/services/discord/router/intake_dispatch.rs:647` handles nonlocal attachments. `src/services/discord/router/intake_dispatch.rs:304` preserves the checkpoint on a writer block and `src/services/discord/router/intake_dispatch/notice.rs:33` returns silently for a remote O writer. |
-| Boot history catch-up | `src/services/discord/runtime_bootstrap/recovery_flush.rs:43` runs the boot sweep through `src/services/discord/catch_up/tenure_gate.rs:14`. Provisional tenure schedules a retry at `src/services/discord/catch_up/tenure_gate.rs:30`. |
-| Periodic catch-up | `src/services/discord/runtime_bootstrap/framework_setup.rs:117` starts the periodic job, which calls catch-up at `src/services/discord/runtime_bootstrap/spawns.rs:578`. |
+| Gateway live text and busy-inject | `src/services/discord/router/intake_gate/gate.rs:38` stops the remote input at the gateway. The early check also protects the busy branch (`busy_inject::offered`) in `src/services/discord/router/intake_gate.rs`. |
+| Gateway attachments and direct text dispatch | `src/services/discord/router/intake_gate.rs:499` handles attachment admission. `dispatch_live_text_intake` and `dispatch_o_hold_intake` in `src/services/discord/router/intake_dispatch.rs` admit before moving the O checkpoint. `finish_nonlocal_attachment_admission` handles nonlocal attachments. `finish_deferred` preserves the checkpoint on a writer block and `src/services/discord/router/intake_dispatch/notice.rs:33` returns silently for a remote O writer. |
+| Boot history catch-up | `src/services/discord/runtime_bootstrap/recovery_flush.rs:43` calls `boot_catch_up` in `src/services/discord/catch_up/tenure_gate.rs`. The implementation (`boot_catch_up` in `src/services/discord/catch_up.rs`) schedules the retry for provisional tenure. |
+| Periodic catch-up | `src/services/discord/runtime_bootstrap/framework_setup.rs:117` starts the periodic job, which calls catch-up at `src/services/discord/runtime_bootstrap/spawns.rs`. |
 | Queue-drain catch-up | `src/services/discord/runtime_bootstrap/shared_data.rs:5` wires the retry entry at `src/services/discord/catch_up.rs:416`. |
-| Both sweep phases | `src/services/discord/catch_up/o_threads.rs:20` discovers active O children. `src/services/discord/catch_up/o_threads.rs:70` skips remote candidates without moving their recovery cursor. `src/services/discord/catch_up/o_threads.rs:119` prepares any original attachments and rechecks the owner at enqueue. The phases advance the durable frontier at `src/services/discord/catch_up/phase1_sweep.rs:242` and `src/services/discord/catch_up/phase2_sweep.rs:213`. |
+| Both sweep phases | `collect` in `src/services/discord/catch_up/o_threads.rs` discovers active O children. `candidate_allowed` there skips remote candidates without moving their recovery cursor. `enqueue_recovered_message` there prepares any original attachments and rechecks the owner at enqueue. `recover_messages` in `src/services/discord/catch_up/recovery.rs` calls it for both phases. The `scan_channel` functions in `src/services/discord/catch_up/phase1_sweep.rs` and `src/services/discord/catch_up/phase2_sweep.rs` advance the durable frontier. |
 
 ### Rust contracts
 
@@ -146,7 +146,7 @@ The deadline reaction producer, its sweep and its completion callback are
 deleted. Single, merged and busy-injected completions no longer call into the
 hold table through `note_intake_turn_completed_via_shared`. Native completion
 retains its ordinary receipt path at
-`src/services/discord/turn_finalizer/terminal_handler.rs:565`. The warning
+[terminal_handler (묶음 A 기록 L565)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/terminal_handler.rs#L565). The warning
 tests and the superseded remote-refusal test have removal entries in
 `scripts/ci/test-removal-justifications.txt`.
 
@@ -160,14 +160,14 @@ unmarked groups.
 | Model action | Runtime path |
 | --- | --- |
 | `Boot`, `Accept`, `Hold` | `dcserver::startup::initialize_agy_ownership` runs after singleton acquisition and before intake. `child_ownership::unix::recover` holds agy print admission if it cannot confirm a selected group's exit. |
-| `Record`, `Spawn` | `Guardian::start` durably publishes the owner and FIFO identity before `child_ownership::unix::spawn` admits the provider to the group. The standard, routine and recorded agy dialects share the runner. |
+| `Record`, `Spawn` | `Guardian::start` durably publishes the owner and FIFO identity before `child_ownership::unix::spawn` admits the provider to the group. The standard and routine agy dialects share the runner. |
 | `Request`, `GroupExits` | `stop_group` verifies the FIFO identity and writes the run nonce. The guardian sends the signal to its own process group. |
 | `Confirm`, `Retire` | `group_is_live` checks for surviving members before `retire` removes the record. The ACP child path shares the bounded wait helper and retains its PID identity probe. |
 
 `agy_print_restart_reclaims_the_previous_group_before_running_a_turn`
 launches a real provider fixture and its tool, kills its runtime, and boots
 under the same root. It also keeps an unmarked orphan and a live second runtime
-as controls, then cancels a recorded turn and checks its terminal spool entry.
+as controls, then cancels the new turn and checks that its group is gone.
 
 Boot logs include PPID-1 agy print counts before and after recovery and counts
 for unmarked, retired and held cases. The PPID-1 count on deployed nodes remains
@@ -204,6 +204,12 @@ TLC 1.7.4 checked the 18 `GatewayTenureQueue` configurations on WSL (`java -work
 | Other expected violations | `DesignKnownGaps` `NoReverseDuplicate`; `DesignKnownGapsFrontGuard` `NoLiveLeftDuplicate`; `R1Refused` `NewInputServed`; `R3Handback`, `R3HandbackNoExec` `NoLeaselessRetryBlock` |
 
 After the reacquire attempt is refused, the holder lookup opens its own connection from the pool's options (`gateway_lease_diagnostics::read_holder`). Because of that, a saturated `PgPool` cannot hide a peer holder, and the keepalive still self-fences.
+
+### Heartbeat and grant-epoch fence
+
+`GatewayLease.tla` acquire/yield and `GatewayTenureQueue.tla` `NLose`, `NBackendEnd`, `NReacquire` and `NTaken` keep the same transitions. `AdvisoryLockLease::try_acquire_with_application_name` assigns the PostgreSQL grant epoch only when the advisory session wins. `AdvisoryLockLease::ping` renews that session's idle timeout; client-side EOF or projected expiry does not release another session's lock. `OwnershipGate::{begin_gateway,refresh_gateway,suspend_gateway,resume_gateway,close_gateway}` projects that authority for writer admission. A late heartbeat or old gateway task cannot reopen a newer or closed runtime.
+
+Gateway heartbeat remains 15 seconds with a default 300-second PostgreSQL idle expiry. The cluster leader uses the same session grant/heartbeat mechanism with idle expiry no shorter than three heartbeat intervals. The separate delivery cell uses a 15-second lease and 5-second heartbeat: a fresh claimant can replace an expired grant, but cannot displace a live grant or change its predecessor's settled delivery evidence. These correspondences were traced in code; TLC was not rerun for the grant-epoch fences.
 
 ### Post-deploy observation
 

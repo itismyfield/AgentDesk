@@ -1,33 +1,25 @@
-//! One anonymous `[intake-timing]` line per Discord message: stage offsets, SQLx statement and
-//! acquire counts under its trace (never SQL, binds or ids); an unseen stage prints `null`.
-
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tracing::field::{Field, Visit};
 use tracing::level_filters::LevelFilter;
 use tracing::subscriber::Interest;
-use tracing::{Event, Metadata, Span, Subscriber};
+use tracing::{Metadata, Span, Subscriber};
 use tracing_subscriber::Registry;
 use tracing_subscriber::filter::Filtered;
 use tracing_subscriber::layer::{Context, Filter, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
+use super::intake_stage::DISCORD_EPOCH_MS;
+
 pub(crate) const TARGET: &str = "agentdesk::intake_timing";
-/// Carries the sample number of the caller's trace over a loopback API request.
 pub(crate) const LOOPBACK_HEADER: &str = "x-agentdesk-intake-sample";
 const SPAN_NAME: &str = "intake_trace";
-const QUERY_TARGET: &str = "sqlx::query";
-const ACQUIRE_TARGET: &str = "sqlx::pool::acquire";
-/// Traces with no terminal by then are closed as `expired`; bounds memory for routed-away messages.
 const STALE_AFTER: Duration = Duration::from_secs(600);
 const MAX_OPEN: usize = 256;
-const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 
-/// Intake waypoints in path order; `Route` lands on the first free of `route1`/`route2`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Recv,
@@ -68,11 +60,8 @@ impl Stage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// The owner settled a write whose first input was applied.
     Applied,
-    /// The owner settled a paste into a busy session.
     BusyPaste,
-    /// The owner settled a submission without an applied first-input mark.
     Submitted,
     NotSent,
     Uncertain,
@@ -82,7 +71,6 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// Classifies a terminal error string; a pool timeout or closure also counts an acquire error.
     pub(crate) fn from_error(error: &str) -> (Self, bool) {
         let acquire = [sqlx::Error::PoolTimedOut, sqlx::Error::PoolClosed]
             .iter()
@@ -119,7 +107,6 @@ struct Trace {
     message: u64,
     started: Instant,
     gateway_ms: Option<u64>,
-    /// Offset in ms plus one; 0 means unobserved.
     marks: [AtomicU64; SLOTS.len()],
     db_ops: AtomicU64,
     tx_controls: AtomicU64,
@@ -191,7 +178,6 @@ impl Trace {
         line
     }
 
-    /// Emits the line once; later terminals for the same trace are ignored.
     fn finish(&self, outcome: Outcome) {
         if !self.done.swap(true, Ordering::AcqRel) {
             tracing::info!(target: TARGET, "{}", self.line(outcome));
@@ -219,16 +205,29 @@ impl Open {
     }
 }
 
-/// Collects the open traces; installed beside the fmt layer by `layer()`.
 #[derive(Clone, Default)]
 pub(crate) struct IntakeTimingLayer {
     open: Arc<Open>,
 }
 
 #[derive(Clone)]
-struct TraceRef(Arc<Trace>);
+pub(super) struct TraceRef(Arc<Trace>);
 
-/// Passes trace spans and only those SQLx events emitted under one.
+impl TraceRef {
+    pub(super) fn count_sqlx(&self, query: bool, tx_control: bool, acquire_wait_us: Option<u64>) {
+        let trace = &self.0;
+        if query {
+            trace.db_ops.fetch_add(1, Ordering::AcqRel);
+            if tx_control {
+                trace.tx_controls.fetch_add(1, Ordering::AcqRel);
+            }
+        } else if let Some(us) = acquire_wait_us {
+            trace.acquires.fetch_add(1, Ordering::AcqRel);
+            trace.acquire_us.fetch_add(us, Ordering::AcqRel);
+        }
+    }
+}
+
 pub(crate) struct InTrace;
 
 pub(crate) fn layer<S>() -> Filtered<IntakeTimingLayer, InTrace, S>
@@ -238,35 +237,23 @@ where
     IntakeTimingLayer::default().with_filter(InTrace)
 }
 
-fn is_sqlx(target: &str) -> bool {
-    target == QUERY_TARGET || target == ACQUIRE_TARGET
-}
-
-fn has_trace<'a, R: LookupSpan<'a>>(
-    span: Option<tracing_subscriber::registry::SpanRef<'a, R>>,
-) -> bool {
-    span.is_some_and(|span| {
-        span.scope()
-            .any(|s| s.extensions().get::<TraceRef>().is_some())
-    })
+pub(super) fn is_trace_span(meta: &Metadata<'_>) -> bool {
+    meta.is_span() && meta.target() == TARGET && meta.name() == SPAN_NAME
 }
 
 impl<S> Filter<S> for InTrace
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
-    fn enabled(&self, meta: &Metadata<'_>, cx: &Context<'_, S>) -> bool {
-        if meta.is_span() {
-            return meta.target() == TARGET && meta.name() == SPAN_NAME;
-        }
-        is_sqlx(meta.target()) && has_trace(cx.lookup_current())
+    fn enabled(&self, meta: &Metadata<'_>, _: &Context<'_, S>) -> bool {
+        is_trace_span(meta)
     }
 
     fn callsite_enabled(&self, meta: &'static Metadata<'static>) -> Interest {
-        match (meta.is_span(), meta.target()) {
-            (true, TARGET) if meta.name() == SPAN_NAME => Interest::always(),
-            (false, target) if is_sqlx(target) => Interest::sometimes(),
-            _ => Interest::never(),
+        if is_trace_span(meta) {
+            Interest::always()
+        } else {
+            Interest::never()
         }
     }
 
@@ -275,60 +262,7 @@ where
     }
 }
 
-/// SQLx sends `begin()`'s BEGIN without a query event, so `tx_controls` sees COMMIT, ROLLBACK and
-/// explicitly executed transaction statements.
-#[derive(Default)]
-struct SqlxFields {
-    transaction_keyword: bool,
-    acquired_after_secs: Option<f64>,
-}
-
-impl Visit for SqlxFields {
-    fn record_str(&mut self, field: &Field, value: &str) {
-        if field.name() == "summary" {
-            let head = value.split_whitespace().next().unwrap_or_default();
-            self.transaction_keyword = ["BEGIN", "COMMIT", "ROLLBACK", "START"]
-                .iter()
-                .any(|keyword| head.eq_ignore_ascii_case(keyword));
-        }
-    }
-
-    fn record_f64(&mut self, field: &Field, value: f64) {
-        if field.name() == "acquired_after_secs" {
-            self.acquired_after_secs = Some(value);
-        }
-    }
-
-    fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
-}
-
-impl<S> Layer<S> for IntakeTimingLayer
-where
-    S: Subscriber + for<'a> LookupSpan<'a>,
-{
-    fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
-        let Some(trace) = ctx.event_scope(event).and_then(|scope| {
-            scope
-                .into_iter()
-                .find_map(|span| span.extensions().get::<TraceRef>().map(|t| t.0.clone()))
-        }) else {
-            return;
-        };
-        let mut fields = SqlxFields::default();
-        event.record(&mut fields);
-        if event.metadata().target() == QUERY_TARGET {
-            trace.db_ops.fetch_add(1, Ordering::AcqRel);
-            if fields.transaction_keyword {
-                trace.tx_controls.fetch_add(1, Ordering::AcqRel);
-            }
-        } else if let Some(secs) = fields.acquired_after_secs {
-            trace.acquires.fetch_add(1, Ordering::AcqRel);
-            trace
-                .acquire_us
-                .fetch_add((secs * 1_000_000.0) as u64, Ordering::AcqRel);
-        }
-    }
-}
+impl<S: Subscriber> Layer<S> for IntakeTimingLayer {}
 
 fn installed() -> Option<Arc<Open>> {
     tracing::dispatcher::get_default(|dispatch| {
@@ -338,7 +272,6 @@ fn installed() -> Option<Arc<Open>> {
     })
 }
 
-/// A span carrying `trace`; `root` detaches it from the caller's spans for a thread hop.
 fn span_with(trace: Arc<Trace>, root: bool) -> Span {
     let span = if root {
         tracing::debug_span!(target: TARGET, parent: None, SPAN_NAME)
@@ -367,8 +300,6 @@ fn current() -> Option<Arc<Trace>> {
         .flatten()
 }
 
-/// Opens the trace of a message that passed the gateway guards, timed from `event_started`, and
-/// returns the span its intake runs under. A repeated message keeps its first trace.
 pub fn begin(message: u64, event_started: Instant) -> Span {
     let Some(open) = installed() else {
         return Span::none();
@@ -423,13 +354,11 @@ pub fn begin(message: u64, event_started: Instant) -> Span {
     span_with(trace, false)
 }
 
-/// The span of `message`'s open trace for work another task runs on its behalf.
 pub fn span_for(message: u64) -> Span {
     let trace = installed().and_then(|open| open.lock().get(&message).cloned());
     trace.map_or_else(Span::none, |trace| span_with(trace, false))
 }
 
-/// A root span on the current trace, to enter on the other side of a thread hop.
 pub fn carry() -> Span {
     current().map_or_else(Span::none, |trace| span_with(trace, true))
 }
@@ -446,7 +375,6 @@ pub fn mark_message(message: u64, stage: Stage) {
     }
 }
 
-/// Marks the current trace's input as a paste into a busy session.
 pub fn note_busy() {
     if let Some(trace) = current() {
         trace.busy.store(true, Ordering::Release);
@@ -469,8 +397,6 @@ fn close(trace: &Trace, open: Option<Arc<Open>>, outcome: Outcome, acquire_error
     trace.finish(outcome);
 }
 
-/// Ends the current trace once the owner settled its write; `refused` names a settled write that
-/// did not submit.
 pub fn settle(refused: Option<Outcome>) {
     if let Some(trace) = current() {
         trace.mark(Stage::Settled);
@@ -484,7 +410,6 @@ pub fn settle(refused: Option<Outcome>) {
     }
 }
 
-/// Ends the current trace when the owner kept the original unsent for `reason`.
 pub fn not_sent(reason: &str) {
     if let Some(trace) = current() {
         let outcome = match Outcome::from_error(reason).0 {
@@ -495,7 +420,6 @@ pub fn not_sent(reason: &str) {
     }
 }
 
-/// Ends `message`'s trace with the result its owner front handoff returned, unless a settle did.
 pub fn finish_message(message: u64, result: &Result<(), String>) {
     let Some(open) = installed() else { return };
     let Some(trace) = open.take(message) else {
@@ -510,12 +434,10 @@ pub fn finish_message(message: u64, result: &Result<(), String>) {
     }
 }
 
-/// The loopback header naming the current trace, when there is one.
 pub fn loopback_header() -> Option<(&'static str, String)> {
     current().map(|trace| (LOOPBACK_HEADER, trace.sample.to_string()))
 }
 
-/// Runs a loopback API request under the trace its header names, so the handler's DB work counts.
 pub async fn api_trace_middleware(
     request: axum::extract::Request,
     next: axum::middleware::Next,

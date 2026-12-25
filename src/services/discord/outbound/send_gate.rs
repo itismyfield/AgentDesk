@@ -3,6 +3,7 @@
 //! (content → target → source label → role-map binding → bot resolution;
 //! #2047 Findings 7/9/10) and the caller-class source-label gate.
 
+use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 use sqlx::PgPool;
@@ -16,118 +17,28 @@ use super::send_target::{
     SendTargetResolutionError, resolve_send_target_channel_id_with_backends,
     routine_thread_parent_hint,
 };
+use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::outbound::shared_outbound_deduper;
 use crate::services::discord::session_notice::ChannelRuntimeHttp;
+use crate::services::discord::session_runtime::timed_channel_read;
 use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 use crate::services::provider::ProviderKind;
 
 use crate::services::message_outbox::source_registry::{SendCallerClass, validate_send_source_for};
 
-/// Handle POST /api/discord/send — agent-to-agent native routing.
-/// Accepts JSON: {"target":"channel:<id>|channel:<name>|agent:<roleId>", "content":"...", "source":"role-id", "bot":"announce|notify", "summary":"..."}
-///
-/// `summary` is optional minimal fallback content if Discord rejects the
-/// length-truncated primary send.
-pub async fn send_message_with_backends(
-    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
-    pg_pool: Option<&PgPool>,
-    target: &str,
-    content: &str,
-    source: &str,
-    bot: &str,
-    summary: Option<&str>,
-) -> (&'static str, String) {
-    send_message_with_backends_and_delivery_id(
-        registry, pg_pool, target, content, source, bot, summary, None,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn send_message_with_backends_and_delivery_id(
-    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
-    pg_pool: Option<&PgPool>,
-    target: &str,
-    content: &str,
-    source: &str,
-    bot: &str,
-    summary: Option<&str>,
-    delivery_id: Option<ManualOutboundDeliveryId<'_>>,
-) -> (&'static str, String) {
-    send_message_with_backends_and_delivery_options_for_caller(
-        registry,
-        pg_pool,
-        target,
-        content,
-        source,
-        bot,
-        summary,
-        delivery_id,
-        ManualOutboundOptions::default(),
-        SendCallerClass::LoopbackInternal,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn send_message_with_backends_and_delivery_id_for_caller(
-    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
-    pg_pool: Option<&PgPool>,
-    target: &str,
-    content: &str,
-    source: &str,
-    bot: &str,
-    summary: Option<&str>,
-    delivery_id: Option<ManualOutboundDeliveryId<'_>>,
-    options: ManualOutboundOptions,
-    caller_class: SendCallerClass,
-) -> (&'static str, String) {
-    send_message_with_backends_and_delivery_options_for_caller(
-        registry,
-        pg_pool,
-        target,
-        content,
-        source,
-        bot,
-        summary,
-        delivery_id,
-        options,
-        caller_class,
-    )
-    .await
-}
-
-const HEADLESS_TURN_OUTBOX_SOURCE: &str = "headless_turn";
-
 pub(super) fn production_manual_outbound_client(
     http: std::sync::Arc<serenity::Http>,
 ) -> SerenityManualOutboundClient {
-    SerenityManualOutboundClient { http }
-}
-
-pub fn dm_default_agent_authorizes_unmapped_private_channel(
-    is_private_channel: bool,
-    source: &str,
-    provider: &ProviderKind,
-    session_bound_to_provider: bool,
-) -> bool {
-    if !is_private_channel {
-        return false;
+    SerenityManualOutboundClient {
+        http,
+        untrusted_text: false,
+        preview_parent: None,
     }
-
-    let source = source.trim();
-    crate::services::discord::agentdesk_config::dm_default_agent_allows_outbound_source(
-        provider, source,
-    ) || (source == HEADLESS_TURN_OUTBOX_SOURCE
-        && session_bound_to_provider
-        && crate::services::discord::agentdesk_config::resolve_dm_default_agent(provider).is_some())
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct ManualOutboundOptions {
-    /// Set by agent announce entry points after establishing caller identity.
-    pub announce_audit_actor: Option<crate::services::discord::announce_audit::AnnounceActor>,
-    pub body_census: Option<serde_json::Value>,
+    pub command_audit_actor: Option<crate::services::discord::command_audit::CommandActor>,
     pub output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     pub allow_unbound_internal_channel: bool,
@@ -172,14 +83,80 @@ pub async fn post_routing_notice(
 ) -> Result<String, (&'static str, String)> {
     let channel = ChannelId::new(channel_id);
     let http = resolve_manual_bot_http(registry, bot, channel, &Default::default()).await?;
+    post_stored_notice(http, channel_id, content, nonce, false).await
+}
+
+pub async fn post_stored_notice(
+    http: std::sync::Arc<serenity::Http>,
+    channel_id: u64,
+    content: &str,
+    nonce: &str,
+    untrusted_text: bool,
+) -> Result<String, (&'static str, String)> {
     super::manual_delivery::post_with_stored_nonce(
-        &production_manual_outbound_client(http),
-        channel,
+        &SerenityManualOutboundClient {
+            untrusted_text,
+            ..production_manual_outbound_client(http)
+        },
+        ChannelId::new(channel_id),
         content,
         nonce,
     )
     .await
     .map_err(|error| ("500 Internal Server Error", error))
+}
+
+pub async fn resolve_original_bot_http(
+    registry: &impl RuntimeHealth,
+    (channel, guild, bot): (u64, u64, u64),
+) -> Result<std::sync::Arc<serenity::Http>, &'static str> {
+    if channel == 0 || guild == 0 || bot == 0 {
+        return Err("422 Unprocessable Entity");
+    }
+    let channel = ChannelId::new(channel);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        use futures::{FutureExt, future::select_ok};
+
+        let provider = async {
+            for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
+                let Some(http) = shared.serenity_http_or_token_fallback() else {
+                    continue;
+                };
+                let cached = shared.http.cached_serenity_ctx.get();
+                let matches = if let Some(ctx) = cached {
+                    ctx.cache.current_user().id.get() == bot
+                } else {
+                    admitted(http.get_current_user())
+                        .await
+                        .is_ok_and(|user| user.id.get() == bot)
+                };
+                if matches {
+                    return Ok(http);
+                }
+            }
+            Err("503 Service Unavailable")
+        };
+        let named = async {
+            registry
+                .original_reply_http(bot)
+                .await
+                .ok_or("503 Service Unavailable")
+        };
+        let (http, _) = select_ok([named.boxed(), provider.boxed()]).await?;
+        match admitted(channel.to_channel(&http)).await {
+            Ok(serenity::Channel::Guild(verified))
+                if verified.id == channel
+                    && verified.guild_id.get() == guild
+                    && verified.kind == serenity::ChannelType::Text =>
+            {
+                Ok(http)
+            }
+            Ok(_) => Err("422 Unprocessable Entity"),
+            Err(_) => Err("503 Service Unavailable"),
+        }
+    })
+    .await
+    .map_err(|_| "503 Service Unavailable")?
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -194,6 +171,26 @@ pub async fn send_message_with_backends_and_delivery_options(
     delivery_id: Option<ManualOutboundDeliveryId<'_>>,
     options: ManualOutboundOptions,
 ) -> (&'static str, String) {
+    attempt_manual_delivery(
+        registry,
+        pg_pool,
+        (target, content, source, bot),
+        (summary, delivery_id),
+        options,
+    )
+    .await
+    .unwrap_or_else(std::convert::identity)
+}
+
+pub type ManualDeliveryAttempt = Result<(&'static str, String), (&'static str, String)>;
+
+pub async fn attempt_manual_delivery<'a>(
+    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
+    pg_pool: Option<&PgPool>,
+    (target, content, source, bot): (&'a str, &'a str, &'a str, &'a str),
+    (summary, delivery_id): (Option<&'a str>, Option<ManualOutboundDeliveryId<'a>>),
+    options: ManualOutboundOptions,
+) -> ManualDeliveryAttempt {
     send_message_with_backends_and_delivery_options_for_caller(
         registry,
         pg_pool,
@@ -223,7 +220,7 @@ fn rejects_untrusted_message_outbox_delivery_id(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send_message_with_backends_and_delivery_options_for_caller(
+pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     pg_pool: Option<&PgPool>,
     target: &str,
@@ -234,51 +231,45 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
     delivery_id: Option<ManualOutboundDeliveryId<'_>>,
     options: ManualOutboundOptions,
     caller_class: SendCallerClass,
-) -> (&'static str, String) {
+) -> ManualDeliveryAttempt {
+    let bot = UtilityBotRole::canonical_alias(bot);
     if rejects_untrusted_message_outbox_delivery_id(delivery_id, options.trusted_internal_outbox) {
-        return (
+        return Err((
             "400 Bad Request",
             serde_json::json!({
                 "ok": false,
                 "error": "delivery_id correlation namespace is reserved"
             })
             .to_string(),
-        );
+        ));
     }
     if options.image_attachment.is_some() && !options.trusted_internal_outbox {
-        return (
+        return Err((
             "400 Bad Request",
             r#"{"ok":false,"error":"binary attachment requires trusted outbox"}"#.to_string(),
-        );
+        ));
     }
     if content.is_empty() {
-        return (
+        return Err((
             "400 Bad Request",
             r#"{"ok":false,"error":"content is required"}"#.to_string(),
-        );
+        ));
     }
 
-    let channel_id_raw = match resolve_send_target_channel_id_with_backends(pg_pool, target).await {
-        Ok(id) => id,
-        Err(SendTargetResolutionError::BadRequest(message)) => {
-            return (
-                "400 Bad Request",
+    let channel_id_raw = resolve_send_target_channel_id_with_backends(pg_pool, target)
+        .await
+        .map_err(|error| {
+            use SendTargetResolutionError::{BadRequest, Internal, NotFound};
+            let (status, message) = match &error {
+                BadRequest(message) => ("400 Bad Request", *message),
+                NotFound(message) => ("404 Not Found", message.as_str()),
+                Internal(message) => ("500 Internal Server Error", message.as_str()),
+            };
+            (
+                status,
                 serde_json::json!({"ok": false, "error": message}).to_string(),
-            );
-        }
-        Err(SendTargetResolutionError::NotFound(message)) => {
-            return (
-                "404 Not Found",
-                serde_json::json!({"ok": false, "error": message}).to_string(),
-            );
-        }
-        Err(SendTargetResolutionError::Internal(message)) => {
-            return (
-                "500 Internal Server Error",
-                serde_json::json!({"ok": false, "error": message}).to_string(),
-            );
-        }
-    };
+            )
+        })?;
 
     let channel_id = ChannelId::new(channel_id_raw);
 
@@ -287,32 +278,35 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
     // response body. That made enumerating the whitelist trivial and gave a
     // log-injection assist. The full label is preserved in `tracing::warn!`
     // for operators.
-    let source_allowed = if caller_class == SendCallerClass::LoopbackInternal {
-        is_allowed_send_source(source)
-    } else {
-        is_allowed_send_source_for(source, caller_class)
-    };
-    if !source_allowed {
+    if !is_allowed_send_source_for(source, caller_class) {
         tracing::warn!(
             source,
             bot,
             caller_class = ?caller_class,
             "/api/discord/send rejected: source label not allowed for caller class"
         );
-        return (
+        return Err((
             "403 Forbidden",
             r#"{"ok":false,"error":"source not allowed for this caller"}"#.to_string(),
-        );
+        ));
     }
 
     // Verify target channel exists in role-map (authorization check).
     // If the target is a thread, resolve its parent channel and check that instead.
     // Pass channel name so byChannelName-style configs can match.
+    let mut preview_parent = None;
     if crate::services::discord::settings::resolve_role_binding(channel_id, None).is_none() {
         let routine_parent_hint = routine_thread_parent_hint(pg_pool, channel_id).await;
         let mut authorized = false;
         let mut target_channel_accessible = false;
         let mut discord_parent = None;
+        let retry_routine_preflight = options.trusted_internal_outbox
+            && source == "routine-runtime"
+            && delivery_id.is_some_and(|id| {
+                id.correlation_id
+                    .starts_with("message_outbox:routine-runtime:routine_input:")
+            });
+        let mut target_read_error = None;
         // Try resolving as a thread: fetch channel info and check parent_id.
         //
         // Issue #2047 Finding 10 — also use the fetched channel name to retry
@@ -320,87 +314,73 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
         // `resolve_role_binding(channel_id, None)` above can only match
         // `byChannelId` entries; a channel registered with `byChannelName`
         // only was previously blocked even though it is legitimately mapped.
-        let http = resolve_manual_bot_http(registry, bot, channel_id, &options)
-            .await
-            .ok();
-        if let Some(http) = http.as_deref() {
-            if let Ok(channel) = channel_id.to_channel(http).await {
+        let http = resolve_manual_bot_http(registry, bot, channel_id, &options).await;
+        if let Ok(http) = &http {
+            let channel_info = timed_channel_read(http, channel_id, "send_http_target").await;
+            if options.trusted_internal_outbox
+                && let Err(error) = &channel_info
+            {
+                target_read_error = Some(match error {
+                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(
+                        response,
+                    )) if response.status_code.as_u16() == 403 => "403 Forbidden",
+                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(
+                        response,
+                    )) if response.status_code.as_u16() == 404 => "404 Not Found",
+                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(
+                        response,
+                    )) if response.status_code.as_u16() == 422 => "422 Unprocessable Entity",
+                    _ => "503 Service Unavailable",
+                });
+            }
+            if let Ok(channel) = channel_info {
+                if matches!(&channel, serenity::Channel::Private(_)) {
+                    return Err((
+                        "403 Forbidden",
+                        r#"{"ok":false,"error":"channel not in role-map"}"#.to_string(),
+                    ));
+                }
                 target_channel_accessible = true;
-                let is_private_channel = matches!(&channel, serenity::Channel::Private(_));
-                if !authorized
-                    && registry
-                        .dm_default_agent_authorizes_private_channel(
-                            channel_id,
-                            is_private_channel,
-                            source,
-                        )
-                        .await
+                let guild = channel.guild();
+                authorized = crate::services::discord::settings::resolve_role_binding(
+                    channel_id,
+                    guild.as_ref().map(|target| target.name.as_str()),
+                )
+                .is_some();
+                discord_parent = guild.and_then(|target| target.parent_id);
+                if let (Some(actual), Some(expected)) = (discord_parent, routine_parent_hint)
+                    && actual != expected
                 {
-                    authorized = true;
-                    tracing::info!(
+                    tracing::warn!(
                         target_channel_id = channel_id.get(),
-                        source,
-                        bot,
-                        "allowing outbound delivery to dm_default_agent-bound private channel"
+                        actual_parent_id = actual.get(),
+                        expected_parent_id = expected.get(),
+                        "routine thread parent hint did not match Discord parent"
                     );
-                }
-                // `Channel::guild` consumes the value, so derive the target
-                // channel name first via `clone()`; the original `channel`
-                // is then consumed by the thread/parent walk below.
-                let target_name = channel.clone().guild().map(|gc| gc.name.clone());
-                // First: byChannelName retry on the *target* channel itself.
-                if !authorized
-                    && crate::services::discord::settings::resolve_role_binding(
-                        channel_id,
-                        target_name.as_deref(),
-                    )
-                    .is_some()
-                {
-                    authorized = true;
-                }
-                if let Some(guild_channel) = channel.guild() {
-                    if let Some(parent_id) = guild_channel.parent_id {
-                        discord_parent = Some(parent_id);
-                        if let Some(expected_parent) = routine_parent_hint {
-                            if expected_parent != parent_id {
-                                tracing::warn!(
-                                    target_channel_id = channel_id.get(),
-                                    actual_parent_id = parent_id.get(),
-                                    expected_parent_id = expected_parent.get(),
-                                    "routine thread parent hint did not match Discord parent"
-                                );
-                            }
-                        }
-                        // Resolve parent channel name for byChannelName configs
-                        let parent_name = if let Ok(parent_ch) = parent_id.to_channel(http).await {
-                            parent_ch.guild().map(|pg| pg.name.clone())
-                        } else {
-                            None
-                        };
-                        if crate::services::discord::settings::resolve_role_binding(
-                            parent_id,
-                            parent_name.as_deref(),
-                        )
-                        .is_some()
-                        {
-                            authorized = true;
-                        }
-                    }
                 }
             }
         }
-        let hint_name = match (discord_parent, routine_parent_hint, http.as_deref()) {
-            (None, Some(parent), Some(http)) if !authorized => parent
-                .to_channel(http)
+        let parent_name = match (
+            discord_parent.or(routine_parent_hint.filter(|_| !authorized)),
+            &http,
+        ) {
+            (Some(parent), Ok(http)) => timed_channel_read(http, parent, "send_http_parent")
                 .await
                 .ok()
-                .and_then(|parent| parent.guild())
-                .map(|parent| parent.name),
+                .and_then(|value| value.guild())
+                .map(|guild| guild.name),
             _ => None,
         };
-        if !authorized
-            && routine_hint_authorizes(discord_parent, routine_parent_hint, hint_name.as_deref())
+        if let Some(parent) = discord_parent {
+            authorized |= crate::services::discord::settings::resolve_role_binding(
+                parent,
+                parent_name.as_deref(),
+            )
+            .is_some();
+        } else if !authorized
+            && routine_hint_authorizes(discord_parent, routine_parent_hint, parent_name.as_deref())
         {
+            preview_parent = routine_parent_hint;
             authorized = true;
         }
         if !authorized
@@ -418,21 +398,27 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
             );
         }
         if !authorized {
-            return (
+            if retry_routine_preflight && let Err(unavailable) = http {
+                return Err(unavailable);
+            }
+            if let Some(status) = target_read_error
+                && (retry_routine_preflight || status == "503 Service Unavailable")
+            {
+                return Err((status, "target channel metadata could not be read".into()));
+            }
+            return Err((
                 "403 Forbidden",
                 r#"{"ok":false,"error":"channel not in role-map"}"#.to_string(),
-            );
+            ));
         }
     }
 
-    // Utility bot aliases resolve through UtilityBotRole before provider lookup.
-    let http = match resolve_manual_bot_http(registry, bot, channel_id, &options).await {
-        Ok(h) => h,
-        Err(resp) => return resp,
+    let http = resolve_manual_bot_http(registry, bot, channel_id, &options).await?;
+    let outbound_client = SerenityManualOutboundClient {
+        preview_parent,
+        ..production_manual_outbound_client(http)
     };
-
-    let outbound_client = production_manual_outbound_client(http);
-    send_authorized_manual_message(
+    Ok(send_authorized_manual_message(
         &outbound_client,
         shared_outbound_deduper(),
         ResolvedManualMessage {
@@ -454,16 +440,7 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
         },
         &options,
     )
-    .await
-}
-
-/// Backward-compatible label gate. New code paths should call
-/// [`is_allowed_send_source_for`] with an explicit caller-class. This wrapper
-/// behaves as if the call came from `LoopbackInternal` so existing in-process
-/// publishers (lifecycle notifier, headless turn, …) keep working without
-/// surface-level rewrites.
-fn is_allowed_send_source(source: &str) -> bool {
-    is_allowed_send_source_for(source, SendCallerClass::LoopbackInternal)
+    .await)
 }
 
 /// Issue #2047 Finding 7 — gate the `source` label by caller-class.
@@ -486,11 +463,10 @@ fn routine_hint_authorizes(
 #[cfg(test)]
 mod send_source_tests {
     use super::{
-        dm_default_agent_authorizes_unmapped_private_channel, is_allowed_send_source_for,
-        rejects_untrusted_message_outbox_delivery_id, routine_hint_authorizes,
+        is_allowed_send_source_for, rejects_untrusted_message_outbox_delivery_id,
+        routine_hint_authorizes,
     };
     use crate::services::message_outbox::source_registry::SendCallerClass;
-    use crate::services::provider::ProviderKind;
 
     #[test]
     fn reserved_gate_requires_explicit_outbox_authority_and_preserves_other_delivery() {
@@ -610,56 +586,6 @@ agents:
         ));
     }
 
-    #[test]
-    fn dm_default_agent_allows_headless_private_channel_when_provider_bound() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = tempfile::tempdir().unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
-        std::fs::create_dir_all(temp.path().join("config")).unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
-        std::fs::write(
-            temp.path().join("config/agentdesk.yaml"),
-            r#"
-server: {}
-discord:
-  dm_default_agent: family-counsel
-agents:
-  - id: family-counsel
-    name: Family Counsel
-    provider: claude
-    channels:
-      claude:
-        id: "123"
-        prompt_file: "/tmp/family-counsel.md"
-        workspace: "/tmp"
-        provider: claude
-"#,
-        )
-        .unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
-        let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            temp.path(),
-        );
-
-        assert!(dm_default_agent_authorizes_unmapped_private_channel(
-            true,
-            "headless_turn",
-            &ProviderKind::Claude,
-            true,
-        ));
-        assert!(!dm_default_agent_authorizes_unmapped_private_channel(
-            true,
-            "headless_turn",
-            &ProviderKind::Claude,
-            false,
-        ));
-        assert!(!dm_default_agent_authorizes_unmapped_private_channel(
-            false,
-            "headless_turn",
-            &ProviderKind::Claude,
-            true,
-        ));
-    }
     #[test]
     fn routine_thread_without_discord_parent_uses_mapped_routine_parent() {
         let _lock = crate::config::shared_test_env_lock()
@@ -859,8 +785,8 @@ pub(in crate::services::discord::outbound) mod wire_support {
             .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
             return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"code":50013,"message":"receipt lost after acceptance"})),
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({"code":0,"message":"receipt lost after acceptance"})),
             )
                 .into_response();
         }
@@ -883,7 +809,7 @@ pub(in crate::services::discord::outbound) mod wire_support {
                 .ratelimiter_disabled(true)
                 .build(),
         );
-        (state, SerenityManualOutboundClient { http }, task)
+        (state, super::production_manual_outbound_client(http), task)
     }
 
     pub async fn deliver_options_on_wire(
@@ -906,7 +832,7 @@ pub(in crate::services::discord::outbound) mod wire_support {
                     channel_id: "7001",
                     content,
                     bot: "notify",
-                    source: "scheduled_message",
+                    source: "headless_turn",
                     summary: None,
                     delivery_id: Some(ManualOutboundDeliveryId {
                         correlation_id: correlation,

@@ -1,19 +1,22 @@
 //! The domain half of a raw EOF proof: exact custody and lineage, one bounded tail read, and the
 //! execution's own end. It only reads; nothing here closes, retires or deletes.
-use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
+use crate::services::discord::SharedData;
 use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
 use crate::services::discord::recovery_engine::host_reconcile::claude_row;
 use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::{Fingerprint, MAX_PARTIAL_BYTES};
-use crate::services::tui_o::writer::input_facts::native::Registration;
+use crate::services::tui_o::writer::input_facts::native::Observation;
 use crate::services::tui_o::writer::input_facts::native::terminal::{RawWitness, Tail, raw_closer};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Take};
 
 /// The opened file's stamp, only while the source path still names that same file.
-pub(super) fn stamp(source: &Source, file: &std::fs::File) -> Result<Fingerprint, String> {
+pub(in crate::services::discord::turn_finalizer) fn stamp(
+    source: &Source,
+    file: &std::fs::File,
+) -> Result<Fingerprint, String> {
     let id = SourceId {
         session_id: source.session_id.clone(),
         path: source.transcript.clone(),
@@ -23,23 +26,30 @@ pub(super) fn stamp(source: &Source, file: &std::fs::File) -> Result<Fingerprint
     let path = Fingerprint::path(&id).map_err(|(_, detail)| detail)?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
     let open = Fingerprint::of(&meta).map_err(|e| e.to_string())?;
-    if path != open {
+    if (path.dev, path.ino) != (open.dev, open.ino) {
         return Err("native tail path names another file".into());
     }
     Ok(open)
 }
 
+pub(in crate::services::discord::turn_finalizer) fn still_holds(
+    source: &Source,
+    file: &File,
+    before: &Fingerprint,
+) -> Result<bool, String> {
+    #[cfg(any(test, feature = "test-support"))]
+    read_probe::after_read(&[]).map_err(|e| e.to_string())?;
+    let now = stamp(source, file)?;
+    Ok(now == *before || now.len > before.len)
+}
+
 /// Reads exactly `through..EOF` once; a stamp or byte that differs from the capture discards it.
 fn read_tail(source: &Source, tail: &Tail) -> Result<(Vec<u8>, std::fs::File), String> {
     read_tail_with(source, tail, |reader, bytes| {
+        let count = reader.read_to_end(bytes)?;
         #[cfg(any(test, feature = "test-support"))]
-        {
-            read_probe::read(reader, bytes)
-        }
-        #[cfg(not(any(test, feature = "test-support")))]
-        {
-            reader.read_to_end(bytes)
-        }
+        read_probe::after_read(bytes)?;
+        Ok(count)
     })
 }
 
@@ -71,93 +81,56 @@ pub(in crate::services::discord::turn_finalizer) fn read_tail_with(
     Ok((bytes, file))
 }
 
-impl Port {
-    /// The stored execution of this exact target reads as ended now; a retired flag is no proof.
-    async fn ended(&self, target: &serde_json::Value) -> Result<(), String> {
-        let unconfirmed = || "native execution end unconfirmed".to_string();
-        let pool = self.shared.pg_pool.as_ref().ok_or_else(unconfirmed)?;
-        let lookup = claude_row(pool, &self.shared.token_hash, self.channel).await;
-        let HostedLookup::Found(found) = lookup else {
-            return Err(unconfirmed());
-        };
-        let HostedRecord::Known(record) = found.record else {
-            return Err(unconfirmed());
-        };
-        let at = record.location.as_ref().ok_or_else(unconfirmed)?;
-        if target["execution_nonce"] != record.execution_nonce
-            || target["owner"] != record.owner.logical_key
-            || target["root"] != at.socket_addr
-            || at.host != "herdr"
-            || record.owner.provider != "claude"
-        {
-            return Err("native terminal execution superseded".into());
-        }
-        let host = crate::services::session_host::herdr_endpoints()
-            .target(&record)
-            .ok_or_else(unconfirmed)?;
-        match execution_end(host, record).await {
-            ExecutionEnd::Ended => Ok(()),
-            _ => Err(unconfirmed()),
-        }
+async fn ended(
+    shared: &SharedData,
+    channel: u64,
+    target: &serde_json::Value,
+) -> Result<(), String> {
+    let unconfirmed = || "native execution end unconfirmed".to_string();
+    let pool = shared.pg_pool.as_ref().ok_or_else(unconfirmed)?;
+    let lookup = claude_row(pool, &shared.token_hash, channel).await;
+    let HostedLookup::Found(found) = lookup else {
+        return Err(unconfirmed());
+    };
+    let HostedRecord::Known(record) = found.record else {
+        return Err(unconfirmed());
+    };
+    let at = record.location.as_ref().ok_or_else(unconfirmed)?;
+    if target["execution_nonce"] != record.execution_nonce
+        || target["owner"] != record.owner.logical_key
+        || target["root"] != at.socket_addr
+        || at.host != "herdr"
+        || record.owner.provider != "claude"
+    {
+        return Err("native terminal execution superseded".into());
     }
+    let host = crate::services::session_host::herdr_endpoints()
+        .target(&record)
+        .ok_or_else(unconfirmed)?;
+    match execution_end(host, *record).await {
+        ExecutionEnd::Ended => Ok(()),
+        _ => Err(unconfirmed()),
+    }
+}
 
-    pub(super) async fn terminal_proof(
-        &self,
-        observed: Observation,
-        ticket: Registration,
-        tail: Tail,
-        origin: NoticeOrigin,
-    ) -> Result<RawWitness, String> {
-        self.origin(&origin)?;
-        let source = ticket.ticket.source.as_ref();
-        let source = source.ok_or("native terminal source missing")?;
-        check_target(&source.target, &origin)?;
-        if observed.binding.channel_id != self.channel
-            || observed.binding.source != origin.record.source
-            || observed.binding_seq != origin.binding_seq
-            || observed.generation != self.shared.restart.current_generation
-            || observed.through != tail.through
-            || !ticket.matches(&observed.binding)
-        {
-            return Err("native terminal stamp superseded".into());
-        }
-        let (live, boot) = self.custody().await?;
-        let held = |namespace: &str, held: &Ticket| {
-            namespace == ticket.namespace && held.key == ticket.ticket.key
-        };
-        let (history, current) = match live.iter().find(|p| held(&p.namespace, &p.ticket)) {
-            Some(input) if input.key.generation != observed.generation => {
-                return Err("native terminal cannot adopt old-generation debt".into());
-            }
-            Some(input) => (input.history.clone(), input.bound_ticket(&input.history)?),
-            None => {
-                let input = boot.iter().find(|p| held(p.identity().0, p.identity().1));
-                let input = input.ok_or("native terminal has no prepared custody")?;
-                let history = Registry::runtime()?;
-                let current = input.refreshed(&history)?.identity().1.clone();
-                (history, current)
-            }
-        };
-        let saved = history.native_settlement(&ticket.namespace, &current)?;
-        if current != ticket.ticket
-            || saved.outcome.is_some()
-            || saved.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
-        {
-            return Err("native terminal ticket changed, settled or unkeyed".into());
-        }
-        let (bytes, file) = read_tail(source, &tail)?;
-        let aborted = raw_closer(&observed.binding, &bytes)?;
-        self.ended(&source.target).await?;
-        // The tail was whole before its execution read as ended, and is the same file after.
-        if stamp(source, &file)? != tail.fingerprint {
-            return Err("native tail changed after its execution ended".into());
-        }
-        Ok(RawWitness {
-            version: 1,
-            tail,
-            aborted,
-            execution_nonce: origin.execution_nonce,
-            registrations_fingerprint: observed.registrations_fingerprint,
-        })
+pub(in crate::services::discord::turn_finalizer) async fn exact_tail(
+    shared: &SharedData,
+    observed: &Observation,
+    source: &Source,
+    tail: Tail,
+    execution_nonce: String,
+) -> Result<RawWitness, String> {
+    let (bytes, file) = read_tail(source, &tail)?;
+    let aborted = raw_closer(&observed.binding, &bytes)?;
+    ended(shared, observed.binding.channel_id, &source.target).await?;
+    if stamp(source, &file)? != tail.fingerprint {
+        return Err("native tail changed after its execution ended".into());
     }
+    Ok(RawWitness {
+        version: 1,
+        tail,
+        aborted,
+        execution_nonce,
+        registrations_fingerprint: observed.registrations_fingerprint.clone(),
+    })
 }

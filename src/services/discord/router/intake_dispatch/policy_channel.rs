@@ -1,6 +1,6 @@
 //! Resolve policy inheritance without changing the channel used for ownership/delivery.
 use super::*;
-use crate::services::cluster::{agent_execution_node, execution_capacity};
+use crate::services::cluster::agent_execution_node;
 
 const POLICY_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -20,18 +20,20 @@ pub(super) async fn resolve(
         return Ok(id);
     }
     // Preserve legacy unbound-channel behavior when there is no placement policy to inherit.
-    if !execution_capacity::automatic_enabled()
-        && !agent_execution_node::has_channel_policy(pool)
-            .await
-            .map_err(|error| IntakeBlockedReason::postgres("channel policy lookup", error))?
+    if !agent_execution_node::has_channel_policy(pool)
+        .await
+        .map_err(|error| IntakeBlockedReason::postgres("channel policy lookup", error))?
     {
         return Ok(id);
     }
     let deadline = tokio::time::Instant::now() + POLICY_LOOKUP_TIMEOUT;
-    let metadata = tokio::time::timeout_at(deadline, channel.to_channel(deps.http))
-        .await
-        .map_err(|_| dependency("Discord channel policy lookup timed out".into()))?
-        .map_err(|e| dependency(format!("Discord channel policy lookup failed: {e}")))?;
+    let metadata = tokio::time::timeout_at(
+        deadline,
+        adk_runtime::services::discord_http::admitted(channel.to_channel(deps.http)),
+    )
+    .await
+    .map_err(|_| dependency("Discord channel policy lookup timed out".into()))?
+    .map_err(|e| dependency(format!("Discord channel policy lookup failed: {e}")))?;
     let serenity::Channel::Guild(guild) = metadata else {
         return Ok(id);
     };

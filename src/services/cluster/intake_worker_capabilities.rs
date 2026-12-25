@@ -8,13 +8,10 @@ static ACTIVE_INTAKE_WORKER_PROVIDERS: LazyLock<RwLock<BTreeSet<String>>> =
     LazyLock::new(|| RwLock::new(BTreeSet::new()));
 
 const PRESERVE_ON_CANCEL_V1: &str = "preserve_on_cancel_v1";
-const SCHEDULED_MESSAGE_DISCORD_MENTION_CONSUMER_V1: &str = "discord_mention_consumer_v1";
 
-/// Providers whose resident owner control loop runs here, and whose owner REST credentials are loaded.
 static ROUTING_OWNER: LazyLock<RwLock<[BTreeSet<String>; 2]>> =
     LazyLock::new(|| RwLock::new([BTreeSet::new(), BTreeSet::new()]));
 
-/// Only this runtime publishes its own capability; a gateway never fills it for another node.
 pub fn publish_routing_owner(provider: &str, rest_ready: bool) {
     let provider = provider.trim().to_ascii_lowercase();
     let mut owner = ROUTING_OWNER.write().unwrap_or_else(|e| e.into_inner());
@@ -26,7 +23,6 @@ pub fn publish_routing_owner(provider: &str, rest_ready: bool) {
     }
 }
 
-/// Verified source of the running executable, published once by the parent at server start.
 static RUNNING_BUILD: RwLock<Option<(String, String)>> = RwLock::new(None);
 const RUNNING_BUILD_KEY: &str = "running_build";
 
@@ -35,8 +31,6 @@ pub fn publish_running_build(source_sha: &str, target: &str) {
         Some((source_sha.to_owned(), target.to_owned()));
 }
 
-/// Capabilities for the registration upsert: the build and boot travel with that row's pid and
-/// start time, so a capability refresh never pairs a new build with the previous boot.
 pub fn registration_capabilities(capabilities: &Value) -> Value {
     let mut capabilities = capabilities.clone();
     let build = RUNNING_BUILD
@@ -58,14 +52,12 @@ pub fn registration_capabilities(capabilities: &Value) -> Value {
     capabilities
 }
 
-// Count live gateway owners so one bot stopping does not hide another bot's intent.
 static GATEWAY_WAITER_PROVIDERS: LazyLock<RwLock<BTreeMap<String, usize>>> =
     LazyLock::new(|| RwLock::new(BTreeMap::new()));
 
 static GATEWAY_CANDIDATES: RwLock<BTreeMap<String, BTreeMap<String, usize>>> =
     RwLock::new(BTreeMap::new());
 
-/// Advertise a gateway candidate while its startup, serving, or retry task lives.
 pub struct GatewayCandidate {
     provider: String,
     token_hash: String,
@@ -124,7 +116,6 @@ pub(super) fn active_intake_worker_providers() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Keeps gateway intent advertised until cancellation or backend ownership ends.
 pub struct GatewayWaiterGuard {
     state: std::sync::Arc<GatewayWaiterState>,
 }
@@ -177,7 +168,6 @@ impl GatewayWaiterState {
         let mut providers = GATEWAY_WAITER_PROVIDERS
             .write()
             .unwrap_or_else(|error| error.into_inner());
-        // Rollback and backend exit release this owner's reference exactly once.
         if !self
             .advertised
             .swap(false, std::sync::atomic::Ordering::AcqRel)
@@ -200,11 +190,6 @@ fn active_gateway_waiter_providers() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Is `node` currently waiting for (or holding) the gateway for `provider`?
-///
-/// A node that does not advertise this must never be yielded to: it is not
-/// contending for the lease, so handing the gateway over would leave Discord
-/// unserved.
 pub fn node_awaits_gateway(node: &Value, provider: &str) -> bool {
     let provider = provider.trim().to_ascii_lowercase();
     if provider.is_empty() {
@@ -225,7 +210,6 @@ pub fn node_awaits_gateway(node: &Value, provider: &str) -> bool {
 
 pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     let mut capabilities = base.as_object().cloned().unwrap_or_default();
-    // Only the registration upsert writes this key; a copied config value must not stand in for it.
     capabilities.remove(RUNNING_BUILD_KEY);
     super::readiness::publish(&mut capabilities);
     let candidates = GATEWAY_CANDIDATES.read().unwrap_or_else(|e| e.into_inner());
@@ -236,7 +220,6 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     capabilities.insert("discord_gateway_candidates".to_owned(), json!(token_hashes));
     drop(candidates);
     super::machine_resources::publish(&mut capabilities);
-    super::execution_capacity::publish(&mut capabilities);
     let providers = active_intake_worker_providers();
     capabilities.insert(
         "intake_worker".to_string(),
@@ -259,21 +242,6 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
         "discord_gateway".to_string(),
         json!({ "waiting_providers": gateway_waiters }),
     );
-    let scheduled_messages = capabilities
-        .entry("scheduled_messages".to_string())
-        .or_insert_with(|| json!({}));
-    if !scheduled_messages.is_object() {
-        *scheduled_messages = json!({});
-    }
-    if let Some(features) = scheduled_messages.as_object_mut() {
-        features.insert(
-            SCHEDULED_MESSAGE_DISCORD_MENTION_CONSUMER_V1.to_string(),
-            Value::Bool(true),
-        );
-    }
-    if let Some(features) = scheduled_messages.as_object_mut() {
-        features.insert("image_consumer_v1".to_string(), Value::Bool(true));
-    }
     let outbox = capabilities
         .entry("message_outbox".to_string())
         .or_insert_with(|| json!({}));
@@ -302,9 +270,6 @@ pub fn node_supports_intake_provider(node: &Value, provider: &str) -> bool {
     node_intake_worker(node, provider).is_some()
 }
 
-/// Returns whether a worker can safely consume this request's protocol shape.
-/// Legacy provider-capable workers remain eligible for non-preserving requests,
-/// while preserving requests require an explicit versioned feature advertisement.
 pub fn node_supports_intake_request(
     node: &Value,
     provider: &str,
@@ -385,32 +350,63 @@ pub async fn refresh_worker_node_runtime_capabilities(
         .unwrap_or_else(|| {
             super::session_routing::node_capabilities(&crate::config::Config::default())
         });
-    let capabilities = capabilities_with_runtime_state(&base);
-    // A refresh can race registration. Leave the previous boot's gateway evidence
-    // together until its replacement captures it in the registration upsert.
-    sqlx::query(
-        "UPDATE worker_nodes
-            SET capabilities = $2::jsonb
-                || CASE WHEN worker_nodes.capabilities ? 'running_build'
-                    THEN jsonb_build_object('running_build', worker_nodes.capabilities->'running_build')
-                    ELSE '{}'::jsonb END
-                || CASE WHEN worker_nodes.capabilities ? 'discord_gateway_restart'
-                    THEN jsonb_build_object('discord_gateway_restart', worker_nodes.capabilities->'discord_gateway_restart')
-                    ELSE '{}'::jsonb END
-                || CASE WHEN worker_nodes.capabilities #>> '{running_build,boot_id}' <> $3
-                    THEN jsonb_build_object(
-                        'execution_readiness', worker_nodes.capabilities->'execution_readiness',
-                        'discord_gateway_candidates', worker_nodes.capabilities->'discord_gateway_candidates'
-                    )
-                    ELSE '{}'::jsonb END,
-                updated_at = NOW()
-          WHERE instance_id = $1",
-    )
-    .bind(instance_id)
-    .bind(capabilities)
-    .bind(&crate::services::process_boot::initialize().id)
-    .execute(pool)
-    .await
-    .map(|_| ())
-    .map_err(|error| format!("refresh worker_node runtime capabilities: {error}"))
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    if let Some(previous) = locked_capabilities(&mut tx, instance_id).await? {
+        let mut state = NodeState::new(&base);
+        state.retain_restart(&previous, false);
+        if let Some(build) = previous.get(RUNNING_BUILD_KEY) {
+            state.0[RUNNING_BUILD_KEY] = build.clone();
+            if build["boot_id"]
+                .as_str()
+                .is_some_and(|id| id != crate::services::process_boot::initialize().id)
+            {
+                for key in [
+                    "execution_readiness",
+                    "intake_poller",
+                    "discord_gateway_candidates",
+                ] {
+                    state.0[key] = previous[key].clone();
+                }
+            }
+        }
+        sqlx::query(
+            "UPDATE worker_nodes SET capabilities=$2,updated_at=NOW() WHERE instance_id=$1",
+        )
+        .bind(instance_id)
+        .bind(state.0)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())
+}
+
+pub(super) async fn locked_capabilities(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    instance: &str,
+) -> Result<Option<Value>, String> {
+    sqlx::query_scalar("SELECT capabilities FROM worker_nodes WHERE instance_id=$1 FOR UPDATE")
+        .bind(instance)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub(super) struct NodeState(pub Value);
+impl NodeState {
+    pub(super) fn new(base: &Value) -> Self {
+        Self(capabilities_with_runtime_state(base))
+    }
+    pub(super) fn retain_restart(&mut self, previous: &Value, registering: bool) {
+        if registering
+            && !previous["execution_readiness"].is_null()
+            && previous
+                .get("discord_gateway_candidates")
+                .is_some_and(|v| v != &json!({}))
+        {
+            self.0["discord_gateway_restart"] = json!({"execution_readiness":previous["execution_readiness"],"discord_gateway_candidates":previous["discord_gateway_candidates"]});
+        } else if let Some(restart) = previous.get("discord_gateway_restart") {
+            self.0["discord_gateway_restart"] = restart.clone();
+        }
+    }
 }

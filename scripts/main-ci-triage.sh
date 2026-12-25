@@ -84,11 +84,13 @@ extract_identifier_from_title() {
 }
 
 ensure_label() {
-  local repo="$1"
-  local label="$2"
-  local color="$3"
-  local description="$4"
-  gh label create "$label" --repo "$repo" --color "$color" --description "$description" >/dev/null 2>&1 || true
+  local mode="$1" repo="$2" label="$3" color="$4" description="$5"
+  local -a cmd=(gh label create "$label" --repo "$repo" --color "$color" --description "$description")
+  if [[ "$mode" == nightly ]]; then
+    "${cmd[@]}" --force >/dev/null
+  else
+    "${cmd[@]}" >/dev/null 2>&1 || true
+  fi
 }
 
 file_has_exact_line() {
@@ -502,11 +504,20 @@ sync_issue_card_now() {
   fi
 }
 
+create_ci_issue() {
+  local mode="$1" repo="$2" agent="${AGENTDESK_CI_TRIAGE_AGENT_ID:-}"
+  local -a labels=(--label ci-red)
+  shift 2
+  ensure_label "$mode" "$repo" ci-red B60205 "Main branch CI red triage issue"
+  if [[ "$agent" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,43}$ ]]; then
+    ensure_label "$mode" "$repo" "agent:$agent" 1D76DB "Assigned to $agent"
+    labels+=(--label "agent:$agent")
+  fi
+  gh issue create --repo "$repo" "$@" "${labels[@]}" >/dev/null
+}
+
 create_or_comment_issue() {
-  local repo="$1"
-  local identifier="$2"
-  local run_url="$3"
-  local head_sha="$4"
+  local repo="$1" identifier="$2" run_url="$3" head_sha="$4"
   local title number job_url log_path body
 
   title="$(identifier_title "$identifier")"
@@ -517,19 +528,11 @@ create_or_comment_issue() {
     return 0
   fi
 
-  ensure_label "$repo" "ci-red" "B60205" "Main branch CI red triage issue"
-  ensure_label "$repo" "agent:project-agentdesk" "1D76DB" "Assigned to project-agentdesk"
-
   job_url="$(lookup_current_meta_field "$identifier" 4)"
   log_path="$(lookup_current_meta_field "$identifier" 5)"
   body="$(build_issue_body "$identifier" "$run_url" "$head_sha" "$job_url" "$log_path")"
 
-  gh issue create \
-    --repo "$repo" \
-    --title "$title" \
-    --body "$body" \
-    --label "ci-red" \
-    --label "agent:project-agentdesk" >/dev/null
+  create_ci_issue main "$repo" --title "$title" --body "$body"
   sync_issue_card_now "$repo"
 }
 
@@ -757,11 +760,7 @@ nightly_triage() {
     printf '\nGitHub records the failure; AgentDesk immediate sync is best-effort.\n'
   } >"$TMP_DIR/nightly-body.md"
   if (( count == 0 )); then
-    # --force updates or creates known labels; errors are mandatory, unlike main's legacy helper.
-    gh label create ci-red --repo "$repo" --color B60205 --description 'Main branch CI red triage issue' --force >/dev/null
-    gh label create agent:project-agentdesk --repo "$repo" --color 1D76DB --description 'Assigned to project-agentdesk' --force >/dev/null
-    gh issue create --repo "$repo" --title "$title" --body-file "$TMP_DIR/nightly-body.md" \
-      --label ci-red --label agent:project-agentdesk >/dev/null
+    create_ci_issue nightly "$repo" --title "$title" --body-file "$TMP_DIR/nightly-body.md"
   else
     if [[ "$state" == closed ]] && (( ! newer_green )); then
       gh issue reopen "$number" --repo "$repo" >/dev/null
@@ -1148,7 +1147,7 @@ EOF
 
   assert_contains "issue create --repo test/repo --title [ci-red] server::routes::routes_tests::postgres_force_transition_to_ready_cleans_up_live_state 실패 (main)" "$scenario_dir/issue-create.txt"
   assert_contains "--label ci-red" "$scenario_dir/issue-create.txt"
-  assert_contains "--label agent:project-agentdesk" "$scenario_dir/issue-create.txt"
+  assert_contains "--label agent:fixture-ci-agent" "$scenario_dir/issue-create.txt"
 }
 
 scenario_new_issue_triggers_immediate_sync() {
@@ -1615,11 +1614,10 @@ EOF
   assert_contains "cargo test -p agentdesk server::routes::routes_tests::postgres_force_transition_to_ready_cleans_up_live_state -- --exact --nocapture" "$scenario_dir/issue-create.log"
   assert_contains "cargo test -p agentdesk integration_tests::tests::high_risk_recovery::outbox_boundary::scenario_160_1_outbox_batch_delivers_exactly_once -- --exact --nocapture" "$scenario_dir/issue-create.log"
 
-  # Follow-up label (agent:project-agentdesk) applied to every gate failure.
   local followup_count
-  followup_count="$(grep -c -- "--label agent:project-agentdesk" "$scenario_dir/gh.log" || true)"
+  followup_count="$(grep -c -- "--label agent:fixture-ci-agent" "$scenario_dir/gh.log" || true)"
   if [[ "$followup_count" -lt "3" ]]; then
-    echo "assertion failed: expected at least 3 agent:project-agentdesk label applications, got $followup_count" >&2
+    echo "assertion failed: expected at least 3 agent:fixture-ci-agent label applications, got $followup_count" >&2
     exit 1
   fi
 }
@@ -1728,7 +1726,7 @@ EOF
 
   assert_contains "issue create --repo test/repo --title [ci-red] infra::job::Full tests (ubuntu-latest) 실패 (main)" "$scenario_dir/issue-create.txt"
   assert_contains "--label ci-red" "$scenario_dir/issue-create.txt"
-  assert_contains "--label agent:project-agentdesk" "$scenario_dir/issue-create.txt"
+  assert_contains "--label agent:fixture-ci-agent" "$scenario_dir/issue-create.txt"
 }
 
 scenario_sigterm_streak_broken_by_non_infra_run_stays_skipped() {
@@ -1982,6 +1980,7 @@ scenario_aggregate_failure() {
 }
 
 run_self_test() {
+  export AGENTDESK_CI_TRIAGE_AGENT_ID=fixture-ci-agent
   require_cmd jq
   scenario_two_run_failure_creates_issue
   scenario_new_issue_triggers_immediate_sync

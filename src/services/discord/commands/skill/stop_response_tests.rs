@@ -30,7 +30,7 @@ async fn stop_alias_matches_the_stop_owner_failure_reply() {
         if alias {
             command.slash_action = Some(|ctx| {
                 Box::pin(async move {
-                    run_skill_slash_command(ctx.into(), "/skill", "stop".into(), None)
+                    run_skill_slash_command(ctx.into(), "stop".into(), None)
                         .await
                         .expect("the alias action succeeds");
                     Ok(())
@@ -63,4 +63,69 @@ async fn stop_alias_matches_the_stop_owner_failure_reply() {
     assert_eq!(replies[0], replies[1]);
     assert!(replies[0][0].contains("owner"));
     gateway.abort();
+}
+
+#[test]
+fn discovered_agy_skill_remains_an_ordinary_slash_input() {
+    for (args, expected) in [("", "/demo"), ("user text", "/demo user text")] {
+        assert_eq!(
+            build_provider_skill_prompt(&ProviderKind::Antigravity, "demo", args).unwrap(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn unlisted_skill_reaches_claude_and_codex_as_the_provider_skill_prompt() {
+    use crate::services::cluster::intake_turn::IntakeExecution;
+    use crate::services::discord::commands::slash_skill_for_test;
+    use crate::services::discord::router::boot_probe::override_boot_effect_for_tests;
+    use std::sync::{Arc, Mutex};
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let submitted = Arc::new(Mutex::new(Vec::new()));
+    let seen = submitted.clone();
+    let _effect = override_boot_effect_for_tests(move |request| {
+        seen.lock().unwrap().push(request.user_text.clone());
+        Ok(IntakeExecution::Executed)
+    });
+    let mut expected = Vec::new();
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        shared.settings.write().await.owner_user_id = Some(1);
+        let channel = serenity::ChannelId::new(discord_mock::CHANNEL_ID);
+        shared.core.lock().await.sessions.insert(
+            channel,
+            crate::services::discord::DiscordSession {
+                session_id: None,
+                memento_context_loaded: false,
+                selector_generation: 0,
+                memento_reflected: false,
+                current_path: None,
+                history: Vec::new(),
+                pending_uploads: Vec::new(),
+                cleared: false,
+                channel_id: Some(channel.get()),
+                channel_name: None,
+                category_name: None,
+                last_active: tokio::time::Instant::now(),
+                worktree: None,
+                born_generation: 0,
+            },
+        );
+        let data = Data {
+            shared,
+            token: "unlisted-skill-test".into(),
+            provider: provider.clone(),
+        };
+        slash_skill_for_test(
+            &data,
+            channel,
+            serenity::UserId::new(1),
+            discord_mock::DiscordMockState::new(),
+            false,
+        )
+        .await;
+        expected.push(build_provider_skill_prompt(&provider, "custody-check", "").unwrap());
+    }
+    assert_eq!(*submitted.lock().unwrap(), expected);
 }

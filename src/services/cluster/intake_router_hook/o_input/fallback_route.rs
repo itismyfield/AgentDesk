@@ -1,22 +1,52 @@
-//! Enabled pilot/derived channels pick home or peer from shared PG; off never enters this path.
 use crate::db::channel_custody_lock;
+use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState, external};
 use crate::services::cluster::intake_router_hook::owner_record::{
     OwnerIdentity, adoption, cleanup, custody, fallback::Target, plan, snapshot,
 };
-use crate::services::cluster::intake_router_hook::*;
+use crate::services::{cluster::intake_router_hook::*, session_host};
 
-/// `None` keeps the existing placement path: fallback off, out of scope, or an unadopted session.
 pub(super) async fn route(
     pool: &PgPool,
     ctx: &IntakeRouterContext<'_>,
 ) -> Option<IntakeRouterDecision> {
-    let (fallback, _) = crate::services::cluster::input_fallback_config::current();
-    let pair = fallback
-        .pair_for(ctx.channel_id, ctx.policy_channel_id)
-        .cloned();
-    let pair = pair?;
-    let timeout = super::super::switch_timeout();
-    match switch(pool, ctx, pair, timeout).await {
+    let id = OwnerIdentity::new(ctx.provider, ctx.channel_id);
+    let external = match external_home(pool, &id).await {
+        Ok(Some(None)) => {
+            return Some(IntakeRouterDecision::Blocked {
+                reason: IntakeBlockedReason::ExternalSessionUnbound,
+            });
+        }
+        Ok(external) => external.flatten(),
+        Err(error) => {
+            let reason = match IntakeBlockedReason::postgres("external adoption", error) {
+                IntakeBlockedReason::RoutingDependencyFailed { detail } => {
+                    IntakeBlockedReason::OwnerLookupFailed { detail }
+                }
+                retried => retried,
+            };
+            return Some(IntakeRouterDecision::Blocked { reason });
+        }
+    };
+    let adopted = external.is_some();
+    let (policy, pair, fixed) = match placements(
+        pool,
+        &id,
+        ctx.provider,
+        ctx.channel_id,
+        ctx.policy_channel_id,
+        ctx.leader_instance_id,
+        external,
+    )
+    .await
+    {
+        Ok(value) => value?,
+        Err(error) => {
+            return Some(IntakeRouterDecision::Blocked {
+                reason: IntakeBlockedReason::postgres("O home history", error),
+            });
+        }
+    };
+    match switch(pool, ctx, &id, &policy, pair, (fixed, adopted)).await {
         Ok(decision) => decision,
         Err(error) => Some(IntakeRouterDecision::Blocked {
             reason: IntakeBlockedReason::postgres("input fallback", error),
@@ -24,12 +54,94 @@ pub(super) async fn route(
     }
 }
 
+async fn external_home(
+    pool: &PgPool,
+    id: &OwnerIdentity,
+) -> Result<Option<Option<(String, String)>>, sqlx::Error> {
+    let row = external::load_external_by_thread_pg(pool, id.raw_channel_id()).await?;
+    Ok(row.map(|row| match row.record {
+        HostedRecord::Known(record) if record.state == HostedState::Bound => {
+            let parent = record.external()?.parent_channel_id.clone();
+            (record.owner.provider == id.provider()).then_some((parent, record.owner.owner_node))
+        }
+        _ => None,
+    }))
+}
+
+async fn placements(
+    pool: &PgPool,
+    id: &OwnerIdentity,
+    provider: &str,
+    channel: &str,
+    policy: &str,
+    gateway: &str,
+    external: Option<(String, String)>,
+) -> Result<Option<(String, [String; 2], bool)>, sqlx::Error> {
+    if let Some((parent, node)) = external {
+        return Ok(Some((parent, [node.clone(), node], true)));
+    }
+    let fixed = match channel
+        .parse()
+        .ok()
+        .and_then(|channel| intake_route::configured_home(provider, channel))
+    {
+        Some((policy, home, true)) => Some((policy, home)),
+        Some((policy, home, false)) => match plan::channel_proof(pool, id).await? {
+            Some(proof) if proof["o_home"].is_string() => Some((policy, home)),
+            _ => None,
+        },
+        None => None,
+    };
+    let parent = fixed.as_ref().map(|(parent, _)| parent.to_string());
+    let policy = parent.as_deref().unwrap_or(policy);
+    let configured = crate::services::cluster::input_fallback_config::current().0;
+    Ok(fixed
+        .as_ref()
+        .map(|(_, home)| [home.clone(), gateway.into()])
+        .or_else(|| configured.pair_for(channel, policy).cloned())
+        .map(|pair| (policy.to_owned(), pair, fixed.is_some())))
+}
+
+pub(crate) async fn routine_target(
+    pool: &PgPool,
+    provider: &str,
+    channel: &str,
+    gateway: &str,
+    new_thread: bool,
+) -> Result<Option<Option<String>>, sqlx::Error> {
+    let id = OwnerIdentity::new(provider, channel);
+    let external = match external_home(pool, &id).await? {
+        Some(None) => return Ok(Some(None)),
+        external => external.flatten(),
+    };
+    let Some((policy, pair, fixed)) =
+        placements(pool, &id, provider, channel, channel, gateway, external).await?
+    else {
+        return Ok(None);
+    };
+    let (ctx, _) = policy_context(pool, provider, channel, &policy, gateway, pair, fixed).await?;
+    let mut tx = pool.begin().await?;
+    let shared = snapshot::read_without_custody(&mut tx, &id, &ctx).await?;
+    if fixed && shared.availability[0] != owner_record::fallback::Availability::Available {
+        return Ok(Some(None));
+    }
+    if !new_thread && shared.owner.is_none() && sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE LOWER(BTRIM(provider))=$1 AND channel_id=$2
+         AND COALESCE(LOWER(BTRIM(status)),'') NOT IN ('disconnected','aborted'))",
+    ).bind(provider).bind(channel).fetch_one(&mut *tx).await? {
+        return Ok(fixed.then_some(None));
+    }
+    Ok(Some(match shared.target() {
+        Target::Selected(node) => Some(node.to_owned()),
+        Target::Held(_) => None,
+    }))
+}
+
 enum Adoption {
     Settled,
     Unadopted,
 }
 
-/// A live session without owner history is adopted only by its own Mac, from its own binding.
 async fn adopt_local(
     pool: &PgPool,
     id: &OwnerIdentity,
@@ -68,8 +180,12 @@ async fn adopt_local(
     let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(owner) else {
         return Ok(Adoption::Unadopted);
     };
-    let binding = serde_json::json!({"host":"tmux","endpoint":local,"owner":owner,
-        "root":crate::services::tmux_common::current_tmux_owner_marker(),"execution_nonce":nonce});
+    let session_host::HostKindMarker::Known(host) = session_host::read_host_kind_marker(owner)
+    else {
+        return Ok(Adoption::Unadopted);
+    };
+    let binding = serde_json::json!({"host":host.as_str(),"endpoint":local,"owner":owner,
+        "root":session_host::current_tmux_owner_marker(),"execution_nonce":nonce});
     match adoption::adopt_on_tx(&mut tx, id, local, locator, &binding).await {
         Ok(true) => {
             tx.commit().await?;
@@ -80,33 +196,55 @@ async fn adopt_local(
     }
 }
 
-async fn switch(
+async fn policy_context(
     pool: &PgPool,
-    ctx: &IntakeRouterContext<'_>,
+    provider: &str,
+    channel: &str,
+    policy: &str,
+    gateway: &str,
     pair: [String; 2],
-    timeout: i32,
-) -> Result<Option<IntakeRouterDecision>, sqlx::Error> {
-    let id = OwnerIdentity::new(ctx.provider, ctx.channel_id);
-    if let Adoption::Unadopted = adopt_local(pool, &id, ctx.leader_instance_id).await? {
-        return Ok(None);
-    }
-    let (agent, labels) = agent_id_and_preferred_labels(pool, ctx.policy_channel_id)
+    fixed: bool,
+) -> Result<(snapshot::Context, (String, Vec<String>)), sqlx::Error> {
+    let (agent, labels) = agent_id_and_preferred_labels(pool, policy)
         .await?
         .map(|(agent, _, labels)| (agent, labels))
         .unwrap_or_default();
     let context = snapshot::Context {
-        policy_channel: ctx.policy_channel_id.into(),
+        policy_channel: policy.into(),
         pair,
-        gateway: Some(ctx.leader_instance_id.into()),
+        fixed,
+        gateway: Some(gateway.into()),
         auth_profile: crate::services::cluster::readiness::expected_auth_profile(
-            ctx.provider,
-            ctx.channel_id,
-            &agent,
+            provider, channel, &agent,
         ),
         lease_seconds: i64::try_from(worker_heartbeat_lease_secs()).unwrap_or(i64::MAX),
     };
+    Ok((context, (agent, labels)))
+}
+
+async fn switch(
+    pool: &PgPool,
+    ctx: &IntakeRouterContext<'_>,
+    id: &OwnerIdentity,
+    policy: &str,
+    pair: [String; 2],
+    (fixed, adopted): (bool, bool),
+) -> Result<Option<IntakeRouterDecision>, sqlx::Error> {
+    if let Adoption::Unadopted = adopt_local(pool, id, ctx.leader_instance_id).await? {
+        return Ok(fixed.then(|| required_block("O home session binding is unverified".into())));
+    }
+    let (context, (agent, labels)) = policy_context(
+        pool,
+        ctx.provider,
+        ctx.channel_id,
+        policy,
+        ctx.leader_instance_id,
+        pair,
+        fixed,
+    )
+    .await?;
     let mut tx = pool.begin().await?;
-    let shared = snapshot::read_on_tx(&mut tx, &id, &context).await?;
+    let shared = snapshot::read_on_tx(&mut tx, id, &context).await?;
     tx.commit().await?;
     let target = match shared.target() {
         Target::Selected(target) => target.to_owned(),
@@ -116,9 +254,7 @@ async fn switch(
             ))));
         }
     };
-    // A managed channel keeps its PG owner even for the same target; placement never re-picks it.
-    // A local file on its own owner (or unowned home) runs here as before, after earlier input.
-    if ctx.has_nonportable_uploads
+    if (adopted || ctx.has_nonportable_uploads)
         && target == ctx.leader_instance_id
         && shared
             .owner
@@ -127,11 +263,10 @@ async fn switch(
                 o.status == "active" && o.owner_instance_id == target
             })
     {
-        return local_after_earlier_input(pool, ctx, &id, target)
+        return local_after_earlier_input(pool, ctx, id, target)
             .await
             .map(Some);
     }
-    // A local path cannot cross Macs; the queue's explicit rejection notice applies instead.
     let local_upload = ctx.has_nonportable_uploads;
     if local_upload {
         return Ok(Some(IntakeRouterDecision::Blocked {
@@ -140,7 +275,20 @@ async fn switch(
             },
         }));
     }
-    let payload = build_payload_for_insert(ctx, &target, &labels, &agent);
+    let mut payload = build_payload_for_insert(ctx, &target, &labels, &agent);
+    if let Some(agent) = shared.proof["agents"]
+        .as_array()
+        .and_then(|agents| agents.iter().find(|a| a["id"] == payload.agent_id))
+    {
+        payload.execution_requirements = agent["requirements"].clone();
+    }
+    if adopted {
+        let Some(plan) = plan::build(&shared)? else {
+            return Ok(Some(required_block("adopted session has no route".into())));
+        };
+        let outcome = custody::forward_adopted(pool, &payload, &plan).await?;
+        return Ok(Some(adopted_decision(target, outcome)));
+    }
     let pending = custody::stage(
         pool,
         custody::StageRequest {
@@ -151,11 +299,10 @@ async fn switch(
         },
     )
     .await?;
-    // Every held row gets a plan; only the head may move, otherwise it waits for advance_pending.
-    let Some((head, planned)) = plan::replan_held(pool, &id, &context).await? else {
+    let Some((head, planned)) = plan::replan_held(pool, id, &context).await? else {
         return Ok(Some(forwarded(target, pending)));
     };
-    cleanup::resume_head(pool, &id, head, &planned, timeout).await?;
+    cleanup::resume_head(pool, id, head, &planned, super::super::switch_timeout()).await?;
     let target = if head == pending {
         planned.target
     } else {
@@ -164,27 +311,16 @@ async fn switch(
     Ok(Some(forwarded(target, pending)))
 }
 
-/// Earlier open or held input runs first; the queued item is restored, never consumed, meanwhile.
 async fn local_after_earlier_input(
     pool: &PgPool,
     ctx: &IntakeRouterContext<'_>,
     id: &OwnerIdentity,
     target: String,
 ) -> Result<IntakeRouterDecision, sqlx::Error> {
-    // NoOwner keeps the stale-pending local exception from running past the earlier input.
     let resolved_owner = ResolvedSessionOwner::NoOwner;
-    let open = existing_open_route(pool, ctx.channel_id).await?;
-    if let Some((route, open_target, message, status, age)) = open {
-        if message == ctx.user_msg_id {
-            return Ok(IntakeRouterDecision::SkippedDuplicate { resolved_owner });
-        }
-        return Ok(IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id: open_target,
-            open_route_status: Some(status),
-            open_route_id: Some(route),
-            open_route_age_secs: age.map(|age| age.max(0) as u64),
-            resolved_owner,
-        });
+    if let Some(route) = existing_open_route(pool, ctx.channel_id).await? {
+        let decision = model::open_route_decision(route, ctx.user_msg_id, resolved_owner);
+        return Ok(decision);
     }
     if held_any(pool, id).await? {
         return Ok(IntakeRouterDecision::DeferredOpenRoute {
@@ -210,5 +346,29 @@ fn forwarded(target: String, pending: i64) -> IntakeRouterDecision {
         target_instance_id: target,
         outbox_id: pending,
         basis: IntakeRoutingBasis::NodeOverride,
+    }
+}
+
+fn adopted_decision(
+    target: String,
+    outcome: owner_record::AdmissionOutcome,
+) -> IntakeRouterDecision {
+    use owner_record::AdmissionOutcome::*;
+    let resolved_owner = ResolvedSessionOwner::LiveForeign;
+    match outcome {
+        Inserted { outbox_id } => forwarded(target, outbox_id),
+        IdempotentHit { .. } | SkippedDuplicate { .. } => {
+            IntakeRouterDecision::SkippedDuplicate { resolved_owner }
+        }
+        DeferredOpenRoute {
+            existing_outbox_id,
+            existing_target_instance_id,
+        } => IntakeRouterDecision::DeferredOpenRoute {
+            target_instance_id: existing_target_instance_id,
+            open_route_status: None,
+            open_route_id: Some(existing_outbox_id),
+            open_route_age_secs: None,
+            resolved_owner,
+        },
     }
 }

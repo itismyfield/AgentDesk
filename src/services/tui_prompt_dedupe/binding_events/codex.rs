@@ -5,6 +5,7 @@ use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::codex_tui::session::codex_tui_rollout_paths_same;
 use crate::services::codex_tui::session::source_observation::VerifiedCodexHookSource;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
+use std::sync::Arc;
 
 // Provider workers inherit only a fixture's explicit test root, never the live runtime root.
 #[cfg(any(test, feature = "test-support"))]
@@ -20,18 +21,10 @@ fn log_path(channel: u64) -> io::Result<Option<PathBuf>> {
     Ok(events_dir()?.map(|root| root.join(format!("{channel}.log"))))
 }
 
-mod observation;
-pub use observation::observe_channel;
-mod commit;
 #[cfg(unix)]
 pub mod settled;
 mod terminal;
-#[cfg(any(test, feature = "test-support"))]
-pub use commit::commit_claim;
-#[cfg(any(test, feature = "test-support"))]
-pub use commit::{after_companion_for_tests, corrupt_companion_candidate_for_tests};
-pub use commit::{commit_claim_published, commit_executed_resume_published};
-pub(crate) use terminal::{SettledCompanions, terminal_pending_at_seq};
+pub(crate) use terminal::terminal_pending_at_seq;
 
 fn history(channel: u64, tmux: &str, nonce: &str) -> io::Result<Vec<BindingEvent>> {
     let mut events = binding_events_since(channel, 0)?;
@@ -117,7 +110,8 @@ pub fn source_ahead(
 
 /// Whether the recorded source's file is still the one the hook verified.
 pub fn source_file_matches(source: &SourceId) -> bool {
-    fs::metadata(&source.path).is_ok_and(|meta| file_identity(&meta) == (source.dev, source.ino))
+    crate::services::tui_o::shadow::capture::stat::path(&source.path)
+        .is_ok_and(|meta| file_identity(&meta) == (source.dev, source.ino))
 }
 
 pub(crate) fn record(
@@ -341,13 +335,6 @@ pub struct Fold {
     pub conflicted: bool,
 }
 
-#[derive(Clone, Debug)]
-pub enum Decision {
-    Pending,
-    Verified(SourceId),
-    Rejected(String),
-}
-
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -404,17 +391,38 @@ fn ownership_context(context: &BindingContext) -> io::Result<u64> {
         .ok_or_else(|| invalid("Codex ownership has no channel"))
 }
 
-/// Called with the log mutex held; validate every line before selecting an incarnation.
-fn ownership_records(channel: u64) -> io::Result<Vec<Logged>> {
+struct CheckedOwnership(Arc<LogRead<Logged>>);
+
+fn ownership_log(channel: u64) -> io::Result<Arc<CheckedOwnership>> {
     let path = log_path(channel)?.ok_or_else(|| invalid("Codex binding log unavailable"))?;
-    let read = read_log::<Logged>(&path)?;
-    if read.lines != read.records.len() as u64 {
-        return Err(invalid("unreadable Codex ownership history"));
-    }
-    checked_ownership_records(channel, read.records)
+    read_cache::read(&path, |path| {
+        let read = read_log::<Logged>(path)?;
+        if read.lines != read.records.len() as u64 {
+            return Err(invalid("unreadable Codex ownership history"));
+        }
+        validate_ownership_records(channel, &read.records)?;
+        Ok(CheckedOwnership(read))
+    })
 }
 
-fn checked_ownership_records(channel: u64, records: Vec<Logged>) -> io::Result<Vec<Logged>> {
+fn ownership_record<T>(
+    channel: u64,
+    seq: u64,
+    get: impl FnOnce(&Logged) -> Option<T>,
+) -> io::Result<Option<T>> {
+    let read = ownership_log(channel)?;
+    Ok(seq
+        .checked_sub(1)
+        .and_then(|index| usize::try_from(index).ok())
+        .and_then(|index| read.0.records.get(index))
+        .and_then(get))
+}
+
+fn ownership_records(channel: u64) -> io::Result<Vec<Logged>> {
+    Ok(ownership_log(channel)?.0.records.clone())
+}
+
+fn validate_ownership_records(channel: u64, records: &[Logged]) -> io::Result<()> {
     for (index, logged) in records.iter().enumerate() {
         let event = &logged.event;
         if event.seq != index as u64 + 1 || event.channel_id != channel {
@@ -480,8 +488,8 @@ fn checked_ownership_records(channel: u64, records: Vec<Logged>) -> io::Result<V
             {
                 return Err(invalid("Codex claim/source mismatch"));
             }
-            validate_reused_proof(proof, event, &records)?;
-            validate_witnesses(proof, event, &records)?;
+            validate_reused_proof(proof, event, records)?;
+            validate_witnesses(proof, event, records)?;
         }
     }
     let mut checked = std::collections::HashSet::new();
@@ -490,10 +498,10 @@ fn checked_ownership_records(channel: u64, records: Vec<Logged>) -> io::Result<V
         .filter_map(|record| record.codex_ownership.as_ref())
     {
         if checked.insert((&proof.context.tmux_session, &proof.context.execution_nonce)) {
-            fold_records(&proof.context, &records)?;
+            fold_records(&proof.context, records)?;
         }
     }
-    Ok(records)
+    Ok(())
 }
 
 /// The first proof of an executed resume may resolve the native resume Pending naming its
@@ -613,84 +621,8 @@ fn fold_records(context: &BindingContext, records: &[Logged]) -> io::Result<Fold
     Ok(fold)
 }
 
-pub fn read_ownership(context: &BindingContext) -> io::Result<Fold> {
-    let channel = ownership_context(context)?;
-    let _logs = lock_logs();
-    fold_records(context, &ownership_records(channel)?)
-}
-
-pub fn proof_at_seq(context: &BindingContext, seq: u64) -> io::Result<Option<VerifiedProof>> {
-    let channel = ownership_context(context)?;
-    let _logs = lock_logs();
-    Ok(ownership_records(channel)?.into_iter().find_map(|logged| {
-        let ownership = logged.codex_ownership?;
-        if logged.event.seq != seq || ownership.context != *context {
-            return None;
-        }
-        match logged.event.new {
-            BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => {
-                Some(VerifiedProof {
-                    seq,
-                    source,
-                    ownership,
-                })
-            }
-            _ => None,
-        }
-    }))
-}
-
-pub fn latest_ownership(
-    channel: u64,
-    tmux: &str,
-) -> io::Result<Option<(u64, String, DateTime<Utc>)>> {
-    let _logs = lock_logs();
-    if log_path(channel)?.is_none() {
-        return Ok(None);
-    }
-    Ok(ownership_records(channel)?
-        .into_iter()
-        .rev()
-        .find_map(|record| {
-            let ownership = record.codex_ownership?;
-            (ownership.context.tmux_session == tmux).then_some((
-                record.event.seq,
-                ownership.context.execution_nonce,
-                record.event.committed_at,
-            ))
-        }))
-}
-
-pub fn context_for_nonce(
-    channel: u64,
-    tmux: &str,
-    nonce: Option<&str>,
-) -> io::Result<Option<BindingContext>> {
-    let _logs = lock_logs();
-    if log_path(channel)?.is_none() {
-        return Ok(None);
-    }
-    Ok(ownership_records(channel)?
-        .into_iter()
-        .filter_map(|record| record.codex_ownership)
-        .rev()
-        .find(|record| {
-            record.context.tmux_session == tmux
-                && nonce.is_none_or(|nonce| record.context.execution_nonce == nonce)
-        })
-        .map(|record| record.context))
-}
-
 fn same_identity(left: &SourceId, right: &SourceId) -> bool {
     left.session_id == right.session_id && (left.dev, left.ino) == (right.dev, right.ino)
-}
-
-fn same_native(left: &SourceId, right: &SourceId) -> bool {
-    same_identity(left, right)
-        && fs::canonicalize(&left.path)
-            .ok()
-            .zip(fs::canonicalize(&right.path).ok())
-            .is_some_and(|(left, right)| left == right)
 }
 
 fn recorded_native(

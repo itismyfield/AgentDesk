@@ -33,7 +33,6 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RetiredWarnings {
     }
 }
 
-/// The boot gate installs process-wide snapshots, so each case runs in its own child process.
 #[tokio::test]
 async fn retired_provider_config_boots_with_one_warning_and_no_retired_bot() {
     let Ok(provider) = std::env::var(CASE) else {
@@ -48,6 +47,8 @@ async fn retired_provider_config_boots_with_one_warning_and_no_retired_bot() {
                 .args(["--exact", test, "--nocapture"])
                 .env(CASE, provider)
                 .env("AGENTDESK_ROOT_DIR", root.path())
+                .env("HOME", root.path())
+                .env("CODEX_HOME", root.path().join(".codex"))
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -88,8 +89,6 @@ async fn retired_provider_config_boots_with_one_warning_and_no_retired_bot() {
     );
 }
 
-/// A binding filed under a retired slot key still runs as the provider it names; only a retired
-/// provider stops it.
 #[test]
 fn retirement_follows_the_binding_provider_not_its_slot_key() {
     let config: crate::config::Config = serde_json::from_value(serde_json::json!({

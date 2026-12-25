@@ -12,21 +12,34 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, UNIX_EPOCH};
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use super::herdr::contract::{HerdrOutcome, HerdrTransport, ServerHello, ServerWitness, Witnessed};
 use super::herdr::model::HerdrEndpoint;
 pub use super::herdr::model::{HerdrCall, HerdrRequest};
-use super::herdr::observe::{RestoreResume, RestoreUnverified};
+use super::herdr::observe::RestoreUnverified;
 use super::herdr::pane_probe::ProcessOs;
 use super::herdr::pane_probe::test_support::{FakeOs, context, env_naming};
 use super::herdr::provenance::{ProcessStart, StartIdentity};
 use super::herdr::transport::{HerdrSocketConfig, HerdrSocketTransport};
 use super::herdr::wire::{LineJsonFraming, MAX_FRAME_BYTES};
 use super::herdr_registry::{self, ForcedRegistry, HerdrRegistry};
-use crate::db::dispatched_sessions::hosted_execution::{ExpectedExecution, ProcessStamp};
+use crate::config::TestRuntimeRootGuard;
+use crate::db::dispatched_sessions::hosted_execution::test_support::{location, owner, record};
+use crate::db::dispatched_sessions::hosted_execution::{
+    ExpectedExecution, HostedExecution, HostedState, ProcessStamp,
+};
+use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::tui_prompt_dedupe::{
+    TuiRuntimeBinding,
+    binding_context::{BindingContext, PreparedIncarnation},
+    register_tmux_runtime_binding,
+};
 
 pub const PANE: &str = "w1-1";
+pub const CANONICAL_CONFIG: &[u8] = b"[session]\nresume_agents_on_restore = false\n";
+
 pub const NODE: &str = "mac-mini";
 pub const KEY: &str = "mini";
 pub const SESSION: &str = "agentdesk";
@@ -64,6 +77,9 @@ impl ProcessOs for LateOs {
             None => self.now()?.exists(pid),
         }
     }
+    fn argv(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
+        self.now()?.argv(pid)
+    }
     fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {
         self.now()?.parent(pid)
     }
@@ -73,8 +89,8 @@ impl ProcessOs for LateOs {
     fn environ(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
         self.now()?.environ(pid)
     }
-    fn exec_path(&self, _pid: u32) -> Option<String> {
-        None
+    fn exec_path(&self, pid: u32) -> Option<String> {
+        self.now().ok()?.exec_path(pid)
     }
 }
 
@@ -91,8 +107,9 @@ const AFTER_KEY: &str = "after-key:";
 
 type ReplyHook = Arc<dyn Fn(&HerdrCall) + Send + Sync>;
 type OnReply = Arc<Mutex<Option<ReplyHook>>>;
+type OnWitness = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
 
-struct RecordingTransport(HerdrSocketTransport, OnReply);
+struct RecordingTransport(HerdrSocketTransport, OnReply, OnWitness);
 impl RecordingTransport {
     fn after_reply(&self, call: &HerdrCall) {
         let hook = self.1.lock().unwrap().clone();
@@ -113,7 +130,12 @@ impl HerdrTransport for RecordingTransport {
         reply
     }
     fn server_witness(&self) -> Witnessed {
-        self.0.server_witness()
+        let witness = self.0.server_witness();
+        let hook = self.2.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+        witness
     }
     fn hello(&self) -> Result<ServerHello, RestoreUnverified> {
         self.0.hello()
@@ -153,6 +175,7 @@ pub struct HerdrRig {
     answered_sends: Arc<AtomicUsize>,
     on_send: OnSend,
     on_reply: OnReply,
+    on_witness: OnWitness,
     os: Arc<LateOs>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -172,6 +195,12 @@ fn workspace_renamed(request: &Value) -> Value {
     }})
 }
 
+fn pane_titled(title: Option<&str>) -> Value {
+    json!({"type": "pane_info", "pane": {"pane_id": PANE, "terminal_id": "t1",
+        "workspace_id": "w1", "tab_id": "w1:1", "focused": false, "agent_status": "idle",
+        "revision": 7, "terminal_title": title}})
+}
+
 fn reply(request: &Value, answers: &Answers) -> Value {
     let method = request["method"].as_str().unwrap_or("");
     if let Some(results) = answers.lock().unwrap().get_mut(method) {
@@ -188,18 +217,13 @@ fn reply(request: &Value, answers: &Answers) -> Value {
             "pane_id": PANE, "shell_pid": SHELL, "foreground_process_group_id": PROVIDER,
             "foreground_processes": [{"pid": PROVIDER, "name": "claude"}]
         }}),
+        "pane.get" => pane_titled(Some("work")),
         _ => json!({"type": "ok"}),
     };
     json!({"id": request["id"], "result": result})
 }
 
 /// E7 reads `Off` for whatever server a fresh connection reaches.
-fn off_where_dialled(transport: &dyn HerdrTransport, _: &HerdrEndpoint) -> RestoreResume {
-    match transport.server_witness() {
-        Ok(witness) => RestoreResume::Off { witness },
-        Err(why) => RestoreResume::Unverified(why),
-    }
-}
 
 impl HerdrRig {
     pub fn start() -> Self {
@@ -280,6 +304,7 @@ impl HerdrRig {
             answered_sends,
             on_send,
             on_reply: OnReply::default(),
+            on_witness: OnWitness::default(),
             os: Arc::default(),
             stop,
             thread: Some(thread),
@@ -292,19 +317,16 @@ impl HerdrRig {
 
     /// This node's registry over the rig, installed on the calling thread until dropped.
     pub fn registry_on_this_thread(&self) -> ForcedRegistry {
-        self.registry_as_on_this_thread(NODE, KEY, &self.path, SESSION)
+        self.registry_as_on_this_thread(NODE, KEY, SESSION)
     }
 
-    /// The registry of `node`'s endpoint `key` at `at`, as a channel's config names it, with every
-    /// dial reaching the rig; installed on the calling thread until dropped.
     pub fn registry_as_on_this_thread(
         &self,
         node: &str,
         key: &str,
-        at: &Path,
         session: &str,
     ) -> ForcedRegistry {
-        herdr_registry::force_for_test(self.registry_builder(node, key, at, session)())
+        herdr_registry::force_for_test(self.registry_builder(node, key, session)())
     }
 
     /// Installs the same fake endpoint on each async worker and blocking executor thread.
@@ -312,10 +334,9 @@ impl HerdrRig {
         &self,
         node: &str,
         key: &str,
-        at: &Path,
         session: &str,
     ) -> impl Fn() + Send + Sync + 'static {
-        let build = self.registry_builder(node, key, at, session);
+        let build = self.registry_builder(node, key, session);
         move || std::mem::forget(herdr_registry::force_for_test(build()))
     }
 
@@ -323,31 +344,26 @@ impl HerdrRig {
         &self,
         node: &str,
         key: &str,
-        at: &Path,
         session: &str,
     ) -> impl Fn() -> HerdrRegistry + Send + Sync + 'static {
-        let (node, key, at, session) = (
-            node.to_owned(),
-            key.to_owned(),
-            at.to_owned(),
-            session.to_owned(),
-        );
+        let (node, key, session) = (node.to_owned(), key.to_owned(), session.to_owned());
         let (path, servers, os) = (self.path.clone(), self.servers.clone(), self.os.clone());
-        let on_reply = self.on_reply.clone();
+        let (on_reply, on_witness) = (self.on_reply.clone(), self.on_witness.clone());
         move || {
-            let endpoint = |socket: &Path| {
-                HerdrEndpoint::new(&node, &key, socket, &session)
-                    .and_then(|endpoint| endpoint.with_herdr_home(Path::new("/adk/herdr")))
-                    .unwrap()
-            };
+            let endpoint = HerdrEndpoint::new(&node, &key, &path, &session).unwrap();
             let config = HerdrSocketConfig {
                 io_timeout: Duration::from_millis(500),
                 read_deadline: Duration::from_millis(500),
                 retry_backoff: Duration::from_millis(50),
                 max_frame_bytes: MAX_FRAME_BYTES,
             };
+            let witness = ServerWitness {
+                socket: path.clone(),
+                pid: servers.lock().unwrap()[0],
+                start: start(1_000).identity,
+            };
             let servers = servers.clone();
-            let socket = HerdrSocketTransport::new(&endpoint(&path), config, LineJsonFraming)
+            let socket = HerdrSocketTransport::new(&endpoint, config, LineJsonFraming)
                 .with_peer_reader(Box::new(move |_| {
                     let mut servers = servers.lock().unwrap();
                     let pid = match servers.len() {
@@ -357,11 +373,15 @@ impl HerdrRig {
                     Ok((pid, start(1_000)))
                 }));
             let registry = HerdrRegistry::with_transport(
-                endpoint(&at),
-                Arc::new(RecordingTransport(socket, on_reply.clone())),
+                endpoint,
+                Arc::new(RecordingTransport(
+                    socket,
+                    on_reply.clone(),
+                    on_witness.clone(),
+                )),
             );
             let os: Arc<dyn ProcessOs> = os.clone();
-            registry.with_reads((off_where_dialled, os))
+            registry.with_reads((Ok(witness), os))
         }
     }
 
@@ -386,6 +406,18 @@ impl HerdrRig {
     pub fn provider_seen(&self, context: &Path, alive: bool) {
         let os = Seen(FakeOs::launched(env_naming(context)), alive);
         *self.os.os.lock().unwrap() = Some(Arc::new(os));
+    }
+
+    pub fn provider_seen_without_children(&self, context: &Path) {
+        let os = Seen(
+            FakeOs::launched(env_naming(context)).without_provider_child(),
+            true,
+        );
+        *self.os.os.lock().unwrap() = Some(Arc::new(os));
+    }
+
+    pub fn use_process_os_for_tests(&self, os: Arc<dyn ProcessOs>) {
+        *self.os.os.lock().unwrap() = Some(os);
     }
 
     /// The pane's root shell was restarted after the launch recorded it; the provider is the same.
@@ -421,7 +453,7 @@ impl HerdrRig {
     }
 
     /// Replies in order, then repeats the last response for every later request.
-    pub(crate) fn answer_sequence(&self, method: &str, results: impl IntoIterator<Item = Value>) {
+    pub fn answer_sequence(&self, method: &str, results: impl IntoIterator<Item = Value>) {
         let results: VecDeque<_> = results.into_iter().collect();
         assert!(!results.is_empty(), "a scripted response must not be empty");
         self.answers.lock().unwrap().insert(method.into(), results);
@@ -445,6 +477,23 @@ impl HerdrRig {
     /// Pauses a caller after a real socket reply, while the server can serve another writer.
     pub fn on_reply(&self, hook: impl Fn(&HerdrCall) + Send + Sync + 'static) {
         *self.on_reply.lock().unwrap() = Some(Arc::new(hook));
+    }
+
+    pub fn on_witness(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self.on_witness.lock().unwrap() = Some(Arc::new(hook));
+    }
+
+    pub fn show_text(&self, text: &str) {
+        self.answer(
+            "pane.read",
+            json!({"type":"pane_read","read":{
+                "pane_id":PANE,"source":"visible","text":text,"revision":7,"truncated":false
+            }}),
+        );
+    }
+
+    pub fn show_titles(&self, titles: &[Option<&str>]) {
+        self.answer_sequence("pane.get", titles.iter().copied().map(pane_titled));
     }
 
     /// Every later snapshot is complete and lists exactly `panes`.
@@ -558,7 +607,7 @@ impl NativeHerdrRig {
         let home = root.path().join("home");
         std::fs::create_dir_all(home.join("xdg")).unwrap();
         let config = home.join("config.toml");
-        std::fs::write(&config, super::herdr::observe::CANONICAL_CONFIG).unwrap();
+        std::fs::write(&config, CANONICAL_CONFIG).unwrap();
         std::fs::File::open(&config)
             .unwrap()
             .set_times(
@@ -602,19 +651,6 @@ impl NativeHerdrRig {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
-    }
-    pub fn prove_native_off(&self) {
-        let endpoint = HerdrEndpoint::new("test-node", "native", &self.socket(), SESSION)
-            .unwrap()
-            .with_herdr_home(&self.home())
-            .unwrap();
-        let transport =
-            HerdrSocketTransport::new(&endpoint, HerdrSocketConfig::default(), LineJsonFraming);
-        let reading = super::herdr::observe::read_restore_resume(&transport, &endpoint);
-        assert!(
-            matches!(&reading, RestoreResume::Off { witness } if witness.pid == self.child.id()),
-            "{reading:?}"
-        );
     }
 }
 
@@ -764,7 +800,7 @@ impl HerdrRig {
         herdr_registry::force_for_test(
             HerdrRegistry::with_transport(endpoint, transport)
                 .with_launch_host(host)
-                .with_reads((off_where_dialled, os)),
+                .with_reads((Err(super::herdr::policy::Unverified::Identity), os)),
         )
     }
 
@@ -775,7 +811,7 @@ impl HerdrRig {
         key: &str,
         session: &str,
     ) -> impl Fn() + Send + Sync + 'static {
-        let build = self.registry_builder(node, key, &self.path, session);
+        let build = self.registry_builder(node, key, session);
         let (node, key, session, socket, os) = (
             node.to_owned(),
             key.to_owned(),
@@ -784,10 +820,7 @@ impl HerdrRig {
             self.os.clone(),
         );
         move || {
-            let endpoint = HerdrEndpoint::new(&node, &key, &socket, &session)
-                .unwrap()
-                .with_herdr_home(Path::new("/adk/herdr"))
-                .unwrap();
+            let endpoint = HerdrEndpoint::new(&node, &key, &socket, &session).unwrap();
             let host = super::SocketHerdrLaunchHost::socket_rig_for_test(
                 endpoint,
                 Box::new(SharedRigOs(os.clone())),
@@ -795,6 +828,95 @@ impl HerdrRig {
             std::mem::forget(herdr_registry::force_for_test(
                 build().with_launch_host(host),
             ));
+        }
+    }
+}
+
+pub struct IdleCodex {
+    pub row: HostedExecution,
+    pub rollout: PathBuf,
+    pub ended: DateTime<Utc>,
+    pub context: PathBuf,
+    pub root: TestRuntimeRootGuard,
+}
+
+pub fn codex_turn_event(kind: &str, at: DateTime<Utc>) -> String {
+    let event = json!({"timestamp":at,"type":"event_msg",
+        "payload":{"type":kind,"turn_id":"t1","root_turn_id":"t1"}});
+    format!("{event}\n")
+}
+
+impl HerdrRig {
+    pub fn idle_codex(&self) -> IdleCodex {
+        const CHANNEL: u64 = 812807;
+        const LOGICAL: &str = "AgentDesk-codex-idle8128";
+        const EXECUTION: &str = "81280700000000000000000000000001";
+        const SID: &str = "81280700-0000-0000-0000-000000000001";
+        let root = TestRuntimeRootGuard::new();
+
+        let mut owner = owner(&CHANNEL.to_string());
+        owner.provider = "codex".into();
+        owner.logical_key = LOGICAL.into();
+        owner.owner_node = NODE.into();
+        owner.runtime_root = root.path().display().to_string();
+        let mut row = record(&owner, EXECUTION, HostedState::Bound);
+        let mut place = location(PANE);
+        place.execution_node = NODE.into();
+        place.endpoint_config_key = KEY.into();
+        place.socket_addr = self.socket().display().to_string();
+        place.named_session = SESSION.into();
+        row.location = Some(place);
+        let mut expected = self.expected(EXECUTION);
+        expected.binding_provider = owner.provider.clone();
+        row.expected = Some(expected);
+
+        let ended = Utc::now() - chrono::Duration::hours(7);
+        let sessions = root.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let prepared = PreparedIncarnation::create(BindingContext {
+            schema: 1,
+            provider: owner.provider.clone(),
+            created_at: ended - chrono::Duration::hours(1),
+            execution_nonce: EXECUTION.into(),
+            tmux_session: LOGICAL.into(),
+            channel_id: Some(CHANNEL),
+            owner_runtime_root: owner.runtime_root,
+            host: None,
+            expected_native_session_id: None,
+            launch_mode: "fresh".into(),
+            provider_root: Some(sessions.clone()),
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        })
+        .unwrap();
+        let rollout = sessions.join(format!("rollout-{SID}.jsonl"));
+        let started = codex_turn_event("task_started", ended - chrono::Duration::seconds(1));
+        let complete = codex_turn_event("task_complete", ended);
+        std::fs::write(&rollout, started + &complete).unwrap();
+        std::fs::write(super::session_temp_path(LOGICAL, "host_kind"), "herdr").unwrap();
+        std::fs::write(super::session_temp_path(LOGICAL, "spawn_nonce"), EXECUTION).unwrap();
+        register_tmux_runtime_binding(
+            LOGICAL,
+            TuiRuntimeBinding {
+                runtime_kind: RuntimeHandoffKind::CodexTui,
+                output_path: rollout.display().to_string(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some(SID.into()),
+                last_offset: 0,
+                relay_last_offset: None,
+            },
+        );
+        self.show_panes(&[PANE]);
+        self.provider_seen_without_children(&prepared.path);
+        self.foreground(&[PROVIDER]);
+        IdleCodex {
+            row,
+            rollout,
+            ended,
+            context: prepared.path,
+            root,
         }
     }
 }

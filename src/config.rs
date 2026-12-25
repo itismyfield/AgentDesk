@@ -8,28 +8,23 @@ pub mod decision_gate;
 pub mod decisions;
 mod runtime_settings;
 pub mod runtime_validation;
-pub use runtime_settings::{
-    ExecutionIdentityMode, ProviderConfig, PublicationPermitMode, RelayVerdictSource,
-    RuntimeSettingsConfig, default_provider_tui_hosting,
-};
+pub use runtime_settings::{ProviderConfig, RuntimeSettingsConfig, default_provider_tui_hosting};
 /// Runtime-validation fixtures for the tests mounted in the root test host.
 #[cfg(any(test, feature = "test-support"))]
 pub use runtime_validation::test_support as runtime_validation_fixtures;
 
 mod agent_memory;
 pub use agent_memory::{
-    AgentClaudeConfig, AgentDef, FileMemoryConfig, McpMemoryConfig, MemoryConfig,
-    SharedKnowledgeInjection,
+    AgentClaudeConfig, AgentDef, AgentKind, FileMemoryConfig, McpMemoryConfig, MemoryConfig,
+    SecretaryScope, SharedKnowledgeInjection,
 };
 mod agent_channels;
-use agent_channels::default_true;
-pub use agent_channels::{
-    AgentChannel, AgentChannelConfig, AgentChannels, normalize_dispatch_profile,
-};
+pub use agent_channels::{AgentChannelConfig, AgentChannels, normalize_dispatch_profile};
+use agent_channels::{default_true, is_default};
 mod discord;
 pub use discord::{BotConfig, DiscordBotAuthConfig, DiscordConfig};
 mod channel_alias;
-pub use channel_alias::resolve_channel_alias;
+pub use channel_alias::{channel_snowflake, resolve_channel_alias};
 pub mod runtime_profile;
 pub mod test_instance;
 pub use runtime_profile::{ClusterConfig, ClusterIntakeRoutingConfig, RuntimeProfile};
@@ -47,28 +42,29 @@ mod kanban_review;
 mod mcp_values;
 mod onboarding;
 mod peer_filter;
-mod policy_settings;
 mod prompt_manifest_retention;
 pub mod reload_classes;
+pub mod remote_agents;
 pub mod retired_providers;
 mod routines_config;
 mod server_surface;
-mod tool_activity_display;
 pub mod transcript_homes;
 pub use config_path::resolved_config_path;
 pub use database_values::DatabaseConfig;
 pub use disk_write::render_config_for_path;
 pub use disk_write::save_to_path;
+mod integrations;
 pub use github_settings::GitHubConfig;
-pub use kanban_review::{KanbanConfig, ReviewConfig};
-pub use mcp_values::{McpConfig, McpServerAuthConfig, McpServerAuthType, McpServerConfig};
+pub use integrations::{GoogleCalendarConfig, IntegrationsConfig, RemindersConfig};
+pub use kanban_review::KanbanConfig;
+pub use mcp_values::{McpServerAuthConfig, McpServerAuthType, McpServerConfig};
 pub use onboarding::OnboardingConfig;
 pub use peer_filter::PeerFilterMode;
-pub use policy_settings::PoliciesConfig;
 pub use prompt_manifest_retention::{PromptManifestRetentionConfig, PromptManifestVisibilityKind};
 pub use routines_config::RoutinesConfig;
 pub use server_surface::{BrowserGuardMode, ServerConfig};
-pub use tool_activity_display::{PlaceholderConfig, ToolActivityDisplay};
+pub mod workspaces;
+pub use workspaces::{JudgeEval, ProjectsConfig, WorkspaceConfig};
 
 /// The last validated daemon config; absent until boot installs it.
 /// This read never loads a file or installs fallback defaults.
@@ -81,12 +77,6 @@ pub fn runtime_config() -> Config {
     snapshot()
         .map(|config| (*config).clone())
         .unwrap_or_else(load_graceful)
-}
-
-pub fn runtime_config_strict() -> Result<Config> {
-    snapshot()
-        .map(|config| Ok((*config).clone()))
-        .unwrap_or_else(load)
 }
 
 pub fn runtime_config_optional() -> Option<Config> {
@@ -123,51 +113,49 @@ pub struct Config {
     pub shared_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub review_mcp_allowlist: Vec<String>,
     #[serde(default)]
     pub agents: Vec<AgentDef>,
     #[serde(default)]
     pub github: GitHubConfig,
-    #[serde(default)]
-    pub policies: PoliciesConfig,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub integrations: IntegrationsConfig,
     #[serde(default)]
     pub data: DataConfig,
     #[serde(default)]
     pub database: DatabaseConfig,
-    #[serde(default, skip_serializing_if = "ClusterConfig::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub cluster: ClusterConfig,
-    #[serde(default, skip_serializing_if = "KanbanConfig::is_empty")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub kanban: KanbanConfig,
-    #[serde(default, skip_serializing_if = "ReviewConfig::is_empty")]
-    pub review: ReviewConfig,
-    #[serde(default, skip_serializing_if = "PlaceholderConfig::is_default")]
-    pub placeholder: PlaceholderConfig,
-    #[serde(default, skip_serializing_if = "RuntimeSettingsConfig::is_empty")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub runtime: RuntimeSettingsConfig,
-    #[serde(default, skip_serializing_if = "RoutinesConfig::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub routines: RoutinesConfig,
     #[serde(default, skip_serializing_if = "OnboardingConfig::is_empty")]
     pub onboarding: OnboardingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<MemoryConfig>,
-    #[serde(default, skip_serializing_if = "McpConfig::is_default")]
-    pub mcp: McpConfig,
-    #[serde(
-        default,
-        skip_serializing_if = "PromptManifestRetentionConfig::is_default"
-    )]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub prompt_manifest_retention: PromptManifestRetentionConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tui_o: Option<crate::services::tui_o::shadow::tap::TuiOConfig>,
     /// Channels run on a Herdr endpoint; restart-required, empty by default.
-    #[serde(default, skip_serializing_if = "SessionHostsConfig::is_empty")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub session_hosts: SessionHostsConfig,
+    #[serde(
+        default,
+        skip_serializing_if = "remote_agents::RemoteAgentsConfig::is_empty"
+    )]
+    pub remote_agents: remote_agents::RemoteAgentsConfig,
     #[serde(
         default,
         skip_serializing_if = "crate::services::agy_acp::AgyAcpConfig::is_default"
     )]
     pub agy_acp: crate::services::agy_acp::AgyAcpConfig,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub projects: ProjectsConfig,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspaces: BTreeMap<String, WorkspaceConfig>,
     /// Validated file edits update the snapshot when true (default); false keeps the boot value.
     /// Failed edits/watchers retain the last value; `reload_classes::FIELDS` lists when fields act.
     #[serde(default = "default_true")]
@@ -178,14 +166,6 @@ pub struct Config {
 pub struct DataConfig {
     #[serde(default = "default_data_dir")]
     pub dir: PathBuf,
-    #[serde(default = "default_db_name")]
-    pub db_name: String,
-}
-
-impl ClusterIntakeRoutingConfig {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
 }
 
 enum_labels!(
@@ -199,12 +179,6 @@ enum_labels!(
     }
     pub fn as_str(self) -> &'static str
 );
-
-impl ClusterIntakeRoutingMode {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
 
 fn default_intake_forward_pre_claim_timeout_secs() -> u64 {
     12
@@ -221,139 +195,38 @@ fn default_intake_retry_authorization_secs() -> u64 {
     300
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct ClusterSemaphoreConfig {
-    #[serde(default = "default_cluster_semaphore_capacity")]
-    pub capacity: u32,
-    #[serde(default)]
-    pub scope: ClusterSemaphoreScope,
-}
-
-impl Default for ClusterSemaphoreConfig {
-    fn default() -> Self {
-        Self {
-            capacity: default_cluster_semaphore_capacity(),
-            scope: ClusterSemaphoreScope::default(),
-        }
-    }
-}
-
-impl ClusterSemaphoreConfig {
-    pub fn effective_capacity(&self) -> i32 {
-        self.capacity.clamp(1, 1024) as i32
-    }
-}
-
-fn default_cluster_semaphore_capacity() -> u32 {
-    1
-}
-
-enum_labels!(
-    #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-    #[serde(rename_all = "kebab-case")]
-    pub enum ClusterSemaphoreScope {
-        #[serde(alias = "per_node")]
-        PerNode => "per-node",
-        #[serde(alias = "per_cluster")]
-        PerCluster => "per-cluster",
-    }
-    pub fn as_str(self) -> &'static str
-);
-
-impl Default for ClusterSemaphoreScope {
-    fn default() -> Self {
-        Self::PerNode
-    }
-}
-
-impl ClusterSemaphoreScope {
-    pub fn scope_key(self, instance_id: &str) -> String {
-        match self {
-            Self::PerNode => instance_id.to_string(),
-            Self::PerCluster => "cluster".to_string(),
-        }
-    }
-}
-
 #[cfg(test)]
-mod cluster_semaphore_config_tests {
-    use super::{ClusterConfig, ClusterIntakeRoutingMode, ClusterSemaphoreScope};
+mod cluster_config_tests {
+    use super::{ClusterConfig, ClusterIntakeRoutingMode};
 
     #[test]
-    fn cluster_semaphores_parse_kebab_scope_and_default_capacity() {
-        let config: ClusterConfig = serde_yaml::from_str(
-            r#"
-enabled: true
-semaphores:
-  ue_editor:
-    capacity: 1
-    scope: per-node
-  gpu:
-    scope: per-cluster
-"#,
-        )
-        .expect("cluster semaphore config parses");
-
-        assert_eq!(
-            config.semaphores["ue_editor"].scope,
-            ClusterSemaphoreScope::PerNode
-        );
-        assert_eq!(config.semaphores["ue_editor"].effective_capacity(), 1);
-        assert_eq!(
-            config.semaphores["gpu"].scope,
-            ClusterSemaphoreScope::PerCluster
-        );
-        assert_eq!(config.semaphores["gpu"].effective_capacity(), 1);
-    }
-
-    #[test]
-    fn cluster_nodes_parse_max_concurrent_dispatches() {
+    fn cluster_nodes_parse_forwarding_consent() {
         let config: ClusterConfig = serde_yaml::from_str(
             r#"
 enabled: true
 nodes:
-  mac-mini-release:
-    max_concurrent_dispatches: 4
-    trusted_forward_origin: "http://mac-mini.tailnet.example:8791"
+  worker-a-release:
+    trusted_forward_origin: "http://worker-a.example:8791"
     allow_private_forwarding: true
     allow_insecure_http_forwarding: true
-blackout_windows:
-  mac-mini-release:
-    - start: "23:00"
-      end: "23:30"
-      reason: maintenance
-dispatch_routing:
-  wait_timeout_secs: 600
 "#,
         )
         .expect("cluster node config parses");
 
         assert_eq!(
-            config.nodes["mac-mini-release"].max_concurrent_dispatches,
-            Some(4)
-        );
-        assert_eq!(
-            config.nodes["mac-mini-release"]
+            config.nodes["worker-a-release"]
                 .trusted_forward_origin
                 .as_deref(),
-            Some("http://mac-mini.tailnet.example:8791")
+            Some("http://worker-a.example:8791")
         );
-        assert!(config.nodes["mac-mini-release"].allow_private_forwarding);
-        assert!(config.nodes["mac-mini-release"].allow_insecure_http_forwarding);
+        assert!(config.nodes["worker-a-release"].allow_private_forwarding);
+        assert!(config.nodes["worker-a-release"].allow_insecure_http_forwarding);
         let defaults: ClusterConfig = serde_yaml::from_str(
             "nodes:\n  worker-default:\n    trusted_forward_origin: https://worker.example:8791\n",
         )
         .expect("new forwarding flags preserve config compatibility");
         assert!(!defaults.nodes["worker-default"].allow_private_forwarding);
         assert!(!defaults.nodes["worker-default"].allow_insecure_http_forwarding);
-        assert_eq!(
-            config.blackout_windows["mac-mini-release"][0]
-                .reason
-                .as_deref(),
-            Some("maintenance")
-        );
-        assert_eq!(config.dispatch_routing.wait_timeout_secs, Some(600));
     }
 
     #[test]
@@ -485,141 +358,6 @@ mod runtime_hook_registry_config_tests {
         assert_eq!(empty.tui_unclaimed_stop_delay_ms, None);
     }
 
-    // #5071 T3-A0: an operator who never writes the key must land on `Legacy`,
-    // which consults no nonce for a deny and records no observation. The serde-deserialization
-    // path is asserted separately from the `Default` impl because the two are
-    // independent, and `is_empty` must account for the new field or a config
-    // that sets ONLY this key loses it on a round-trip.
-    #[test]
-    fn execution_identity_mode_defaults_legacy_and_round_trips() {
-        let default = RuntimeSettingsConfig::default();
-        assert_eq!(
-            default.execution_identity_mode,
-            ExecutionIdentityMode::Legacy
-        );
-        assert!(
-            !serde_yaml::to_string(&default)
-                .expect("serialize default runtime")
-                .contains("execution_identity_mode")
-        );
-
-        let absent: RuntimeSettingsConfig = serde_yaml::from_str("{}").unwrap();
-        assert_eq!(
-            absent.execution_identity_mode,
-            ExecutionIdentityMode::Legacy
-        );
-        assert!(
-            !absent
-                .execution_identity_mode
-                .records_identity_observations()
-        );
-        assert!(
-            !absent
-                .execution_identity_mode
-                .denies_on_incarnation_mismatch()
-        );
-        // #5399: the default consumes no comparison, so it reads no marker.
-        assert!(!absent.execution_identity_mode.consults_spawn_nonce());
-        assert!(
-            ExecutionIdentityMode::Observe.consults_spawn_nonce()
-                && ExecutionIdentityMode::Enforce.consults_spawn_nonce(),
-            "a mode that counts or refuses must keep its read"
-        );
-        assert!(absent.is_empty());
-
-        for mode in [
-            ExecutionIdentityMode::Legacy,
-            ExecutionIdentityMode::Observe,
-            ExecutionIdentityMode::Enforce,
-        ] {
-            let yaml = format!(
-                "execution_identity_mode: {}\n",
-                serde_yaml::to_value(mode)
-                    .expect("serialize mode")
-                    .as_str()
-                    .expect("mode serializes as a string")
-            );
-            let parsed: RuntimeSettingsConfig =
-                serde_yaml::from_str(&yaml).expect("parse execution identity mode");
-            assert_eq!(parsed.execution_identity_mode, mode);
-            assert_eq!(
-                parsed.is_empty(),
-                mode == ExecutionIdentityMode::Legacy,
-                "a non-Legacy mode must keep the runtime section serialized"
-            );
-            assert_eq!(
-                serde_yaml::from_str::<RuntimeSettingsConfig>(
-                    &serde_yaml::to_string(&parsed).expect("serialize runtime")
-                )
-                .expect("reparse runtime"),
-                parsed
-            );
-        }
-    }
-
-    #[test]
-    #[rustfmt::skip]
-    fn publication_permit_modes_are_additive_and_default_legacy() {
-        let default = RuntimeSettingsConfig::default();
-        assert_eq!(default.publication_permit_mode, PublicationPermitMode::Legacy);
-        assert!(!serde_yaml::to_string(&default).unwrap().contains("publication_permit_mode"));
-        for (name, mode) in [("legacy", PublicationPermitMode::Legacy), ("observe", PublicationPermitMode::Observe), ("enforce", PublicationPermitMode::Observe)] {
-            let parsed: RuntimeSettingsConfig = serde_yaml::from_str(&format!("publication_permit_mode: {name}")).unwrap();
-            assert_eq!(parsed.publication_permit_mode, mode);
-            assert_eq!(mode.records_publication_observations(), mode != PublicationPermitMode::Legacy);
-        }
-    }
-
-    // #5071 T4-B6: same shape as the T3-A0 switch test above. An operator who
-    // never writes the key lands on `Structural`, where the composed relay
-    // verdict is published but decides no polarity; and `is_empty` must account
-    // for the new field or a config that sets ONLY this key loses it on a
-    // round-trip.
-    #[test]
-    fn relay_verdict_source_defaults_structural_and_round_trips() {
-        let default = RuntimeSettingsConfig::default();
-        assert_eq!(default.relay_verdict_source, RelayVerdictSource::Structural);
-        assert!(
-            !serde_yaml::to_string(&default)
-                .expect("serialize default runtime")
-                .contains("relay_verdict_source")
-        );
-
-        let absent: RuntimeSettingsConfig = serde_yaml::from_str("{}").unwrap();
-        assert_eq!(absent.relay_verdict_source, RelayVerdictSource::Structural);
-        assert!(!absent.relay_verdict_source.governs_health_polarity());
-        assert!(RelayVerdictSource::Composite.governs_health_polarity());
-        assert!(absent.is_empty());
-
-        for source in [
-            RelayVerdictSource::Structural,
-            RelayVerdictSource::Composite,
-        ] {
-            let yaml = format!(
-                "relay_verdict_source: {}\n",
-                serde_yaml::to_value(source)
-                    .expect("serialize source")
-                    .as_str()
-                    .expect("source serializes as a string")
-            );
-            let parsed: RuntimeSettingsConfig =
-                serde_yaml::from_str(&yaml).expect("parse relay verdict source");
-            assert_eq!(parsed.relay_verdict_source, source);
-            assert_eq!(
-                parsed.is_empty(),
-                source == RelayVerdictSource::Structural,
-                "a non-Structural source must keep the runtime section serialized"
-            );
-            assert_eq!(
-                serde_yaml::from_str::<RuntimeSettingsConfig>(
-                    &serde_yaml::to_string(&parsed).expect("serialize runtime")
-                )
-                .expect("reparse runtime"),
-                parsed
-            );
-        }
-    }
-
     // Deployed YAML may still carry retired keys at several levels.
     #[test]
     fn retired_voice_keys_load_on_parse() {
@@ -634,8 +372,6 @@ mod runtime_hook_registry_config_tests {
                 "escalation: {mode: scheduled, schedule: {timezone: Mars/Olympus}}\n",
                 "providers:\n  codex: {remote_ssh_enabled: true, remoteSshEnabled: true}\n",
                 "runtime:\n  relay_authority_mode: enforce\n  relay_authority_cohort_percent: 100\n",
-                "  delivery_journal_mode: authority\n  delivery_journal_cohort_percent: 100\n",
-                "  delivery_journal_internal_channel_ids: ['123']\n",
                 "  intake_delivery_settlement: enforce\n  active_session_audit_enabled: true\n",
                 "  active_session_audit_stale_secs: invalid\n  active_session_audit_max_candidates: invalid\n",
                 "  native_clear_enabled: true\n  native_clear_channels: [42]\n",
@@ -649,7 +385,7 @@ mod runtime_hook_registry_config_tests {
         .unwrap();
         let loaded = load_from_path(&path).expect("retired voice keys must not fail config load");
         assert_eq!(loaded.agents.len(), 1);
-        assert!(loaded.runtime.is_empty());
+        assert!(is_default(&loaded.runtime));
         assert_eq!(loaded.providers["codex"], ProviderConfig::default());
         assert!(
             !render_config_for_path(&path, &loaded)
@@ -696,21 +432,10 @@ mod compiled_defaults {
 fn default_provider() -> String {
     "claude".into()
 }
-fn is_false(value: &bool) -> bool {
-    !*value
-}
 fn default_data_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("agentdesk")
-}
-fn default_db_name() -> String {
-    // Post-Postgres-cutover the canonical database name is used only by the
-    // doctor's legacy on-disk artifact checks (see
-    // `src/cli/doctor/orchestrator.rs::stale_zero_byte_db_candidates`). The
-    // `.db` extension matches the candidates the doctor already scans for
-    // and avoids legacy SQLite filename literals in production sources.
-    "agentdesk.db".into()
 }
 fn default_cluster_heartbeat_interval_secs() -> u64 {
     10
@@ -752,17 +477,10 @@ mod routine_config_unit_tests {
     use super::*;
 
     #[test]
-    fn headless_fresh_agents_deserializes_opt_in() {
-        let config: RoutinesConfig =
-            serde_json::from_str(r#"{"headless_fresh_agents":true}"#).expect("headless opt-in");
-        assert!(config.headless_fresh_agents);
-    }
-
-    #[test]
     fn routine_script_dirs_preserve_default_then_operator_order() {
         let config = RoutinesConfig {
             additional_dirs: vec![
-                PathBuf::from("/Users/kunkun/routines"),
+                PathBuf::from("/Users/user/routines"),
                 PathBuf::from("./routines"),
                 PathBuf::from("/Volumes/ops/agentdesk-routines"),
             ],
@@ -773,7 +491,7 @@ mod routine_config_unit_tests {
             config.script_dirs(),
             vec![
                 PathBuf::from("./routines"),
-                PathBuf::from("/Users/kunkun/routines"),
+                PathBuf::from("/Users/user/routines"),
                 PathBuf::from("/Volumes/ops/agentdesk-routines")
             ]
         );
@@ -815,7 +533,6 @@ impl Default for DataConfig {
     fn default() -> Self {
         Self {
             dir: default_data_dir(),
-            db_name: default_db_name(),
         }
     }
 }
@@ -824,25 +541,27 @@ const DEFAULT_MEMENTO_MCP_SERVER_NAME: &str = "memento";
 const DEFAULT_MEMENTO_MCP_URL: &str = "http://127.0.0.1:57332/mcp";
 const DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR: &str = "MEMENTO_ACCESS_KEY";
 
+pub(crate) fn allows_host_defaults() -> bool {
+    !test_instance::requested()
+}
+
 fn env_var_is_present(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
 fn default_memento_mcp_server() -> Option<(String, McpServerConfig)> {
-    (!test_instance::requested() && env_var_is_present(DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR)).then(
-        || {
-            (
-                DEFAULT_MEMENTO_MCP_SERVER_NAME.to_string(),
-                McpServerConfig {
-                    url: DEFAULT_MEMENTO_MCP_URL.to_string(),
-                    auth: Some(McpServerAuthConfig {
-                        auth_type: McpServerAuthType::Bearer,
-                        token_env_var: Some(DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR.to_string()),
-                    }),
-                },
-            )
-        },
-    )
+    (allows_host_defaults() && env_var_is_present(DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR)).then(|| {
+        (
+            DEFAULT_MEMENTO_MCP_SERVER_NAME.to_string(),
+            McpServerConfig {
+                url: DEFAULT_MEMENTO_MCP_URL.to_string(),
+                auth: Some(McpServerAuthConfig {
+                    auth_type: McpServerAuthType::Bearer,
+                    token_env_var: Some(DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR.to_string()),
+                }),
+            },
+        )
+    })
 }
 
 impl Config {
@@ -864,7 +583,6 @@ impl Config {
         let Some(root) = runtime_root else {
             return self;
         };
-        self.policies.dir = resolve_runtime_path(root, &self.policies.dir);
         self.data.dir = resolve_runtime_path(root, &self.data.dir);
         self.routines.dir = resolve_runtime_path(root, &self.routines.dir);
         self.routines.additional_dirs = self
@@ -915,25 +633,24 @@ impl Default for Config {
             providers: std::collections::BTreeMap::new(),
             shared_prompt: None,
             mcp_servers: std::collections::BTreeMap::new(),
-            review_mcp_allowlist: Vec::new(),
             agents: Vec::new(),
             github: GitHubConfig::default(),
-            policies: PoliciesConfig::default(),
+            integrations: IntegrationsConfig::default(),
             data: DataConfig::default(),
             database: DatabaseConfig::default(),
             cluster: ClusterConfig::default(),
             kanban: KanbanConfig::default(),
-            review: ReviewConfig::default(),
-            placeholder: PlaceholderConfig::default(),
             runtime: RuntimeSettingsConfig::default(),
             routines: RoutinesConfig::default(),
             onboarding: OnboardingConfig::default(),
             memory: None,
-            mcp: McpConfig::default(),
             prompt_manifest_retention: PromptManifestRetentionConfig::default(),
             tui_o: None,
             session_hosts: SessionHostsConfig::default(),
+            remote_agents: Default::default(),
             agy_acp: Default::default(),
+            projects: ProjectsConfig::default(),
+            workspaces: BTreeMap::new(),
             config_hot_reload: default_true(),
         }
         .apply_runtime_defaults()
@@ -941,27 +658,8 @@ impl Default for Config {
 }
 
 pub fn load() -> Result<Config> {
-    crate::utils::redact::register_common_env_secrets();
-    let path = resolved_config_path();
-    let path_display = path.display().to_string();
-
-    let contents = std::fs::read_to_string(&path)
-        .with_context(|| format!("Failed to read config: {path_display}"))?;
-
-    let config: Config = serde_yaml::from_str(&contents)
-        .with_context(|| format!("Failed to parse config: {path_display}"))?;
-    let runtime_root = runtime_root_for_config_path(&path);
-    let config = config
-        .with_runtime_source(&path)
-        .apply_runtime_defaults()
-        .resolve_runtime_relative_paths(runtime_root.as_deref());
-    register_config_secrets(&config);
-    audit_config_file_permissions_if_secret_bearing(&path, &config);
-    validate_config(&config).with_context(|| format!("Invalid config: {path_display}"))?;
-
-    // Ensure data dir exists
+    let config = load_from_path(&resolved_config_path())?;
     std::fs::create_dir_all(&config.data.dir)?;
-
     Ok(config)
 }
 
@@ -986,25 +684,14 @@ pub fn validate_config(config: &Config) -> Result<()> {
     test_instance::environment::validate_config(config).map_err(anyhow::Error::msg)?;
     runtime_validation::validate(config)?;
     config.decision_gate.validate()?;
-    crate::services::tui_o::channel_policy::BootChannels::validate(config)?;
+    let writer = crate::services::tui_o::channel_policy::BootChannels::validate(config)?;
+    writer.validate_remote_agents(config)?;
     config.cluster.runtime_profile.validate(&config.cluster)?;
     session_hosts::validate(config)?;
+    workspaces::validate(&config.projects, &config.workspaces)?;
     config.onboarding.warn_invalid_rules();
     transcript_homes::warn_unusable_transcript_homes(config);
-    validate_scheduled_message_required_mentions(
-        &config.discord.scheduled_message_required_mention_user_ids,
-    )
-}
-
-fn validate_scheduled_message_required_mentions(user_ids: &[String]) -> Result<()> {
-    crate::utils::discord::normalize_discord_recipient_ids(user_ids)
-        .map(|_| ())
-        .map_err(|error| {
-            anyhow::anyhow!(
-                "discord.scheduled_message_required_mention_user_ids must contain 0..={} unique positive Discord user IDs: {error:?}",
-                crate::utils::discord::MAX_DISCORD_RECIPIENT_IDS
-            )
-        })
+    Ok(())
 }
 
 fn register_config_secrets(config: &Config) {
@@ -1092,8 +779,11 @@ mod secret_bearing_config_file_tests {
         let path = dir.path().join("agentdesk.yaml");
         let mut config = Config::default();
         config.database.password = Some("database-secret".to_string());
-        config.discord.scheduled_message_required_mention_user_ids =
-            vec!["not-a-user-id".to_string()];
+        config
+            .providers
+            .entry("claude".to_string())
+            .or_default()
+            .runtime = Some("claude-e".to_string());
         save_to_path(&path, &config).unwrap();
 
         let mut loose_permissions = std::fs::metadata(&path).unwrap().permissions();
@@ -1102,7 +792,7 @@ mod secret_bearing_config_file_tests {
 
         let error = format!("{:#}", load_from_path(&path).unwrap_err());
 
-        assert!(error.contains("scheduled_message_required_mention_user_ids must contain"));
+        assert!(error.contains("runtime 'claude-e' was removed"));
         let hardened_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(hardened_mode, 0o600);
     }

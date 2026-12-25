@@ -44,12 +44,7 @@ pub(super) const fn row(
     class: ReloadClass,
     reader: &'static str,
 ) -> FieldReload {
-    FieldReload {
-        path,
-        class,
-        detect: Detect::Value,
-        reader,
-    }
+    custom(path, class, Detect::Value, reader)
 }
 
 pub(super) const fn custom(
@@ -68,7 +63,7 @@ pub(super) const fn custom(
 
 mod detect;
 mod table;
-pub use table::{FIELDS, FILES};
+pub use table::FIELDS;
 
 use ReloadClass::Live;
 
@@ -93,25 +88,9 @@ pub fn changed_non_live(old: &Config, new: &Config) -> Vec<&'static FieldReload>
         .collect()
 }
 
-/// Called by the policy watcher: a restart-class file edit is not applied by the reload.
-pub fn warn_restart_files(paths: &[std::path::PathBuf]) {
-    for file in FILES {
-        let name = std::path::Path::new(file.path).file_name();
-        if paths.iter().any(|path| path.file_name() == name) {
-            tracing::warn!(
-                file = file.path,
-                class = file.class.as_str(),
-                captured_by = file.reader,
-                "policy hot-reload saw an edit to a file read once at boot; restart to apply it"
-            );
-        }
-    }
-}
-
 pub fn class_of(path: &str) -> Option<ReloadClass> {
     FIELDS
         .iter()
-        .chain(FILES)
         .find(|field| field.path == path)
         .map(|field| field.class)
 }
@@ -131,15 +110,10 @@ fn snapshot(config: &Config) -> serde_json::Result<Value> {
     put(&["cluster"], serde_json::to_value(&config.cluster)?);
     let routing = &config.cluster;
     put(
-        &["cluster", "dispatch_routing"],
-        serde_json::to_value(&routing.dispatch_routing)?,
-    );
-    put(
         &["cluster", "intake_routing"],
         serde_json::to_value(&routing.intake_routing)?,
     );
     put(&["kanban"], serde_json::to_value(&config.kanban)?);
-    put(&["review"], serde_json::to_value(&config.review)?);
     put(&["runtime"], serde_json::to_value(&config.runtime)?);
     put(&["routines"], serde_json::to_value(&config.routines)?);
     put(&["onboarding"], serde_json::to_value(&config.onboarding)?);

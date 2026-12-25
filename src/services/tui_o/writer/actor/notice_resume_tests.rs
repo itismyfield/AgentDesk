@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
 
@@ -24,7 +25,7 @@ fn launch(c: &Case, resume: bool, native: &str) -> PreparedIncarnation {
             execution_nonce: OWNER_NONCE.into(),
             tmux_session: c.logical.clone(),
             channel_id: Some(CHANNEL),
-            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: Some(native.into()),
             launch_mode: "fresh".into(),
@@ -36,7 +37,7 @@ fn launch(c: &Case, resume: bool, native: &str) -> PreparedIncarnation {
         .unwrap()
     };
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&c.logical, "spawn_nonce"),
+        session_host::session_temp_path(&c.logical, "spawn_nonce"),
         &prepared.context.execution_nonce,
     )
     .unwrap();
@@ -60,12 +61,16 @@ fn launch(c: &Case, resume: bool, native: &str) -> PreparedIncarnation {
 }
 
 fn register_current(c: &Case, frame: &str) -> Value {
-    let target =
-        crate::services::claude_tui::owner_input::created_tmux_target("claude", &c.logical)
-            .unwrap();
-    let mut key = registration(&c.path, &c.logical, OWNER_NONCE, 8821, false);
+    use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
+    let SpawnNonceMarker::Known(nonce) = binding_context::observe_spawn_nonce_marker(&c.logical)
+    else {
+        panic!("missing launch nonce");
+    };
+    let context = binding_context::execution_context("claude", &nonce).unwrap();
+    assert_eq!(context.tmux_session, c.logical);
+    let mut key = registration(&c.path, &c.logical, &nonce, 8821, false);
     key["attempt"]["nonce"] = "notice-attempt".into();
-    key["attempt"]["target"] = target;
+    key["attempt"]["target"]["root"] = context.owner_runtime_root.into();
     key["attempt"]["source"]["offset"] = std::fs::metadata(&c.path).unwrap().len().into();
     history::v2::Registry::runtime()
         .unwrap()
@@ -83,13 +88,18 @@ fn enqueue_collector(c: &Case, key: &Value, frame: &str) {
     let (path, key, frame) = (c.path.clone(), key.clone(), frame.to_owned());
     let reader = std::thread::spawn(move || {
         let registry = history::v2::Registry::runtime().unwrap();
-        history::v2::with_attempt(&registry, NAMESPACE, &key, || {
-            crate::services::claude_tui::busy_inject::await_receipt(
-                (&path, 0, "notice-attempt", &frame),
-                std::time::Instant::now() + std::time::Duration::from_secs(2),
-                std::time::Duration::from_millis(2),
-            )
-        })
+        history::v2::with_channel_attempt(
+            NAMESPACE,
+            &registry.scope_ticket(NAMESPACE, &key),
+            &frame,
+            || {
+                crate::services::claude_tui::busy_inject::await_receipt(
+                    (&path, 0, "notice-attempt", &frame),
+                    std::time::Instant::now() + std::time::Duration::from_secs(2),
+                    std::time::Duration::from_millis(2),
+                )
+            },
+        )
         .unwrap()
     });
     assert!(

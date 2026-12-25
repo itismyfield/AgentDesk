@@ -4,21 +4,32 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::restart_end::VerifiedEnd;
+use crate::services::agent_protocol::claude_record::{ClaudeRecord, LocalCommand, OpenPrompts};
 use crate::services::codex_tui::rollout_index::strict_parent_session;
 use crate::services::tui_o::shadow::capture::{
     Fingerprint, SourceCapture, observation::ObservationCapture,
 };
-use crate::services::tui_o::shadow::identity::{RecordFact, classify, row_key};
+use crate::services::tui_o::shadow::identity::{self, RecordFact, classify, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
-    CaptureOutcome, CaptureSource, ShadowProvider, SourceBinding,
+    CaptureOutcome, CaptureSource, CapturedRecord, ShadowProvider, SourceBinding,
 };
-use crate::services::tui_turn_state::TuiTurnState;
+use crate::services::tui_o::store::restart_end::{self, Appended, RestartEnd};
 
 pub mod native;
 mod queued;
+
+fn dequeue_text(value: &Value) -> Option<String> {
+    if identity::record_is_compact_summary(value) || identity::claude_turn_end(value) {
+        return None;
+    }
+    native::receipt_body(value).map(|(_, _, body)| body)
+}
+
+fn new_queue_tracker() -> queued::QueuedInputs {
+    queued::QueuedInputs::default()
+}
 pub use native::{QueueRecord, classify as classify_queued_record};
-pub mod reactions;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TurnState {
@@ -65,11 +76,33 @@ pub struct Resume {
     pub open_after: Option<u64>,
 }
 
+pub struct PreparedPhysicalEnd {
+    end: RestartEnd,
+    snapshot: Fingerprint,
+    was_open: bool,
+}
+
+impl PreparedPhysicalEnd {
+    pub fn end(&self) -> &RestartEnd {
+        &self.end
+    }
+
+    pub fn verified(&self, previous: u64) -> Result<VerifiedEnd, String> {
+        super::restart_end::verified_observed(self.end.clone(), previous, &self.snapshot)
+    }
+
+    pub fn publish(self, root: &std::path::Path) -> Result<Appended, String> {
+        restart_end::append_observed(root, &self.end, Some(&self.snapshot))
+    }
+}
+
 pub struct InputFacts {
     binding: SourceBinding,
     capture: Capture,
     boundaries: Vec<Boundary>,
+    local_command: LocalCommand,
     tracker: TurnTracker,
+    prompts: OpenPrompts,
     state: TurnState,
     halted: Option<String>,
     events: Vec<Ordered>,
@@ -88,7 +121,10 @@ pub struct InputFacts {
     /// Queued inputs received and not yet run to a close.
     queued: queued::QueuedInputs,
     open_after: Option<u64>,
+    assistant_only_from: Option<u64>,
     restart_ends: Vec<VerifiedEnd>,
+    failed_openers: Vec<u64>,
+    failure: Option<(u64, u64)>,
     prefix: Option<Sha256>,
     prefix_through: u64,
     restart_stale: bool,
@@ -126,7 +162,6 @@ impl InputFacts {
                     .map_err(|e| e.to_string())?;
                 false
             }
-            ShadowProvider::Antigravity => return Err("agy spools have no pane input facts".into()),
         };
         if child {
             return Err("input facts require a parent transcript".into());
@@ -145,7 +180,9 @@ impl InputFacts {
             binding,
             capture,
             boundaries: Vec::new(),
+            local_command: LocalCommand::default(),
             tracker: TurnTracker::starting_at(offset),
+            prompts: OpenPrompts::default(),
             state: TurnState::Unknown,
             halted: None,
             events: Vec::new(),
@@ -158,9 +195,12 @@ impl InputFacts {
             open_range: None,
             opened: false,
             local: false,
-            queued: queued::QueuedInputs::default(),
+            queued: new_queue_tracker(),
             open_after: None,
+            assistant_only_from: None,
             restart_ends: Vec::new(),
+            failed_openers: Vec::new(),
+            failure: None,
             prefix: (offset == 0).then(Sha256::new),
             prefix_through: offset,
             restart_stale: false,
@@ -200,6 +240,7 @@ impl InputFacts {
         let resume = self.resume_point().ok_or("not a typed block")?;
         let mut next = Self::resume_observation(self.binding.clone(), resume)?;
         next.set_restart_ends(self.restart_ends.clone());
+        next.failed_openers.clone_from(&self.failed_openers);
         old.validate_handoff().map_err(|e| e.to_string())?;
         Ok(next)
     }
@@ -267,7 +308,10 @@ impl InputFacts {
     }
 
     /// Installs ends whose source, binding provenance and prefix a worker already checked.
-    pub fn set_restart_ends(&mut self, mut ends: Vec<VerifiedEnd>) {
+    pub fn set_restart_ends(&mut self, ends: Vec<VerifiedEnd>) {
+        let (failed, mut ends): (Vec<_>, Vec<_>) =
+            ends.into_iter().partition(|end| end.failure.is_some());
+        self.failed_openers = failed.iter().map(|end| end.open_after).collect();
         ends.sort_by(|a, b| {
             (a.cutoff, a.open_after, &a.end_id).cmp(&(b.cutoff, b.open_after, &b.end_id))
         });
@@ -353,6 +397,7 @@ impl InputFacts {
         }
         if prefix && snapshot.is_some() {
             self.tracker = TurnTracker::starting_at(0);
+            self.prompts = OpenPrompts::default();
             self.state = TurnState::Idle;
             self.carried = TurnState::Unknown;
             self.awaiting_boundary = false;
@@ -417,6 +462,105 @@ impl InputFacts {
         }
     }
 
+    pub fn record_physical_end(
+        self,
+        root: &std::path::Path,
+        end_id: String,
+        event: &super::binding::BindingEvent,
+    ) -> Result<bool, String> {
+        let snapshot = Fingerprint::path(&self.binding.source).map_err(|(_, e)| e)?;
+        let Some(prepared) = self.prepare_physical_end(end_id, event, &snapshot, None)? else {
+            return Ok(false);
+        };
+        let was_open = prepared.was_open;
+        prepared.publish(root).map(|_| was_open)
+    }
+
+    pub fn prepare_physical_end(
+        mut self,
+        end_id: String,
+        event: &super::binding::BindingEvent,
+        snapshot: &Fingerprint,
+        assistant_only_from: Option<u64>,
+    ) -> Result<Option<PreparedPhysicalEnd>, String> {
+        self.assistant_only_from = assistant_only_from;
+        self.read_through(snapshot.len)?;
+        let mut opener = self.open_window();
+        if self.capture.captured_through() != snapshot.len {
+            let record = self.capture.take_tail(snapshot)?;
+            self.fold(vec![record], Some(snapshot))?;
+            opener = self.open_window().or(opener);
+        }
+        if assistant_only_from.is_some() && self.assistant_only_from.is_none() {
+            return Ok(None);
+        }
+        let Capture::Full(capture) = &self.capture else {
+            return Err("physical end requires full capture".into());
+        };
+        let prefix_hash = hex::encode(self.prefix.ok_or("incomplete physical prefix")?.finalize());
+        if self.prefix_through != snapshot.len {
+            return Err("incomplete physical prefix".into());
+        }
+        let Some((open_after, native_turn_id)) = opener else {
+            return match capture
+                .verify_eof(snapshot.len, &prefix_hash)
+                .map_err(|e| e.to_string())?
+                == *snapshot
+            {
+                true => Ok(None),
+                false => Err("transcript changed during physical end".into()),
+            };
+        };
+        let end = super::restart_end::scoped_end(
+            &self.binding,
+            event,
+            end_id,
+            (snapshot.len, prefix_hash),
+            (open_after, native_turn_id),
+        )?;
+        Ok(Some(PreparedPhysicalEnd {
+            end,
+            snapshot: snapshot.clone(),
+            was_open: matches!(self.state, TurnState::Open { .. }),
+        }))
+    }
+
+    pub(super) fn read_through(&mut self, len: u64) -> Result<(), String> {
+        while self.observation_progress().0 < len {
+            let before = self.observation_progress().0;
+            self.poll((8 * 1024 * 1024).min(len - before))?;
+            if self.restart_stale || self.observation_progress().0 <= before {
+                return Err("physical end changed during capture".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn last_opener(&self) -> Option<(u64, u64)> {
+        self.open_range
+            .or(self.last_closed_range.map(|(open, _)| open))
+    }
+
+    pub(super) fn failure_recorded(&self, open_after: u64) -> bool {
+        self.failed_openers.contains(&open_after)
+    }
+
+    fn close_failed(&mut self, superseded: bool) {
+        let Some(range) = self.failure else {
+            return;
+        };
+        let Some((_, native_turn_id)) = self
+            .open_window()
+            .filter(|(open_after, _)| superseded || self.failure_recorded(*open_after))
+        else {
+            return;
+        };
+        self.mark(TurnState::Idle, range, native_turn_id, false);
+        self.tracker = TurnTracker::starting_at(0);
+        self.prompts = OpenPrompts::default();
+        self.local = false;
+    }
+
     fn poll_inner(
         &mut self,
         max_bytes: u64,
@@ -424,55 +568,130 @@ impl InputFacts {
     ) -> Result<ChannelFact, String> {
         self.events.clear();
         self.boundaries.clear();
+        self.close_failed(false);
         if self.binding.provider == ShadowProvider::Codex {
             strict_parent_session(&self.binding.source.path, &self.binding.source.session_id)
                 .map_err(|e| e.to_string())?;
         }
-        if self.restart_ends.iter().any(|end| {
-            end.channel == self.binding.channel_id
-                && end.provider == self.binding.provider
-                && end.source == self.binding.source
-                && Some(&end.end_id) != self.physical_end_id.as_ref()
-                && end.cutoff >= self.capture.captured_through()
-                && !end.native_current(&self.binding.source)
-        }) {
-            self.restart_stale = true;
-        }
+        let start = self.capture.captured_through();
+        let read = self.observation_progress().0;
         let snapshot = if self.restart_ends.is_empty() {
             None
         } else {
             Some(Fingerprint::path(&self.binding.source).map_err(|(_, error)| error)?)
         };
-        let batch = match self.capture.poll(max_bytes, end) {
+        let boundary = self
+            .restart_ends
+            .iter()
+            .filter(|e| {
+                e.source == self.binding.source
+                    && e.channel == self.binding.channel_id
+                    && e.provider == self.binding.provider
+            })
+            .find(|e| {
+                (e.cutoff > start
+                    || (e.cutoff == start && Some(&e.end_id) != self.physical_end_id.as_ref()))
+                    && (e.native_snapshot() != snapshot.as_ref()
+                        || (e.tail.is_some() && e.cutoff > start))
+            });
+        let limit = boundary.map_or(max_bytes, |e| max_bytes.min(e.cutoff.saturating_sub(read)));
+        let mut batch = match self.capture.poll(limit, end) {
             CaptureOutcome::Batch(batch) => batch,
             CaptureOutcome::Anomaly(anomaly) => return Err(anomaly.detail),
         };
-        for record in batch.records {
-            self.apply_restart_ends(record.start, snapshot.as_ref());
-            // Only contiguous raw records from byte zero authenticate a durable prefix.
-            if self.prefix_through != record.start
-                || record.end - record.start != record.line.len() as u64 + 1
+        if let Some(e) = boundary {
+            let through = self.observation_progress().0;
+            if e.native_snapshot() != snapshot.as_ref() || !e.native_current(&self.binding.source) {
+                self.restart_stale = true;
+            } else if let Some(tail) = &e.tail
+                && through == e.cutoff
+                && batch.captured_through == tail.start
             {
-                self.prefix = None;
+                let record = self
+                    .capture
+                    .take_tail(snapshot.as_ref().ok_or("missing physical snapshot")?)?;
+                if &record != tail.as_ref() {
+                    return Err("restart bytes differ from verified range".into());
+                }
+                batch.records.push(record);
             }
-            if let Some(hash) = &mut self.prefix {
-                hash.update(&record.line);
-                hash.update(b"\n");
+        }
+        self.fold(batch.records, snapshot.as_ref())?;
+        let through = self.capture.captured_through();
+        self.apply_restart_ends(through, snapshot.as_ref());
+        let complete = self.caught_up()?;
+        let state = if !complete && self.state == TurnState::Idle {
+            TurnState::Unknown
+        } else {
+            self.state.clone()
+        };
+        Ok(ChannelFact {
+            binding: self.binding.clone(),
+            through,
+            local: self.local && matches!(state, TurnState::Open { .. }),
+            state,
+        })
+    }
+
+    fn fold(
+        &mut self,
+        records: Vec<CapturedRecord>,
+        snapshot: Option<&Fingerprint>,
+    ) -> Result<(), String> {
+        for record in records {
+            self.apply_restart_ends(record.start, snapshot);
+            if self.assistant_only_from.is_some_and(|start| {
+                (record.start < start && start < record.end)
+                    || (record.start == start && self.state != TurnState::Idle)
+            }) {
+                self.assistant_only_from = None;
             }
-            self.prefix_through = record.end;
+            record.hash_into(&mut self.prefix, &mut self.prefix_through);
             if record.line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let value: Value = serde_json::from_slice(&record.line).map_err(|e| e.to_string())?;
+            let value: Value = match serde_json::from_slice(&record.line) {
+                Ok(value) => value,
+                Err(error) if record.physical() && error.is_eof() => continue,
+                Err(error) => return Err(error.to_string()),
+            };
             if value.get("isSidechain") == Some(&Value::Bool(true)) {
                 return Err("sidechain record in parent transcript".into());
+            }
+            if ClaudeRecord::new(&value).root_prompt() {
+                self.close_failed(true);
             }
             let row = row_key(&value);
             let was_open = matches!(self.state, TurnState::Open { .. });
             let range = (record.start, record.end);
             #[cfg(all(any(test, feature = "test-support"), unix))]
             let event_start = self.events.len();
-            for fact in scoped_facts(&self.binding, &self.state, &value) {
+            let facts = scoped_facts(
+                &self.binding,
+                &self.state,
+                &value,
+                &mut self.local_command,
+                &mut self.prompts,
+                record.start == 0,
+            )
+            .0;
+            if !facts.is_empty() {
+                let session = &self.binding.source.session_id;
+                self.failure = (ClaudeRecord::new(&value).failed_reply(session)).then_some(range);
+            }
+            for fact in facts {
+                if self
+                    .assistant_only_from
+                    .is_some_and(|start| start <= record.start)
+                    && matches!(
+                        fact,
+                        RecordFact::Prompt(true, _)
+                            | RecordFact::TurnStart(_)
+                            | RecordFact::Idle(_)
+                    )
+                {
+                    self.assistant_only_from = None;
+                }
                 self.saw_turn_evidence |= !matches!(fact, RecordFact::Prompt(false, _));
                 // A foreign closer cannot release this channel's running parent turn.
                 if let (RecordFact::Idle(Some(close)), Some(open)) =
@@ -541,17 +760,23 @@ impl InputFacts {
                 };
                 let opens = matches!(next, Some(TurnState::Open { .. }));
                 if let Some(next) = next {
-                    self.mark(next, range, closed, &value);
+                    let aborted = aborted(self.binding.provider, &value);
+                    self.mark(next, range, closed, aborted);
                 }
                 self.local = matches!(self.state, TurnState::Open { .. })
                     && local.is_some_and(|setting| if opens { setting } else { self.local });
             }
             let open = matches!(self.state, TurnState::Open { .. });
             let provider = self.binding.provider;
-            self.queued.read(provider, &value, open, open && !was_open);
+            if provider == ShadowProvider::Claude {
+                self.queued
+                    .read(&value, open, open && !was_open, range, dequeue_text);
+            }
             #[cfg(all(any(test, feature = "test-support"), unix))]
             if let Some(records) = &mut self.native_records
-                && (classify_queued_record(&value).is_some() || self.events.len() > event_start)
+                && (classify_queued_record(&value).is_some()
+                    || self.events.len() > event_start
+                    || ClaudeRecord::new(&value).assistant_reply())
             {
                 records.push(native::Record {
                     range,
@@ -559,6 +784,7 @@ impl InputFacts {
                     boundaries: self.events[event_start..].to_vec(),
                 });
             }
+            self.close_failed(false);
             if record.line.windows(9).any(|bytes| bytes == b"[adk:tok=") {
                 self.events.push(Ordered::Input {
                     range,
@@ -567,20 +793,7 @@ impl InputFacts {
                 });
             }
         }
-        let through = self.capture.captured_through();
-        self.apply_restart_ends(through, snapshot.as_ref());
-        let complete = self.capture.caught_up().map_err(|e| e.to_string())?;
-        let state = if !complete && self.state == TurnState::Idle {
-            TurnState::Unknown
-        } else {
-            self.state.clone()
-        };
-        Ok(ChannelFact {
-            binding: self.binding.clone(),
-            through,
-            local: self.local && matches!(state, TurnState::Open { .. }),
-            state,
-        })
+        Ok(())
     }
 
     #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -617,7 +830,7 @@ impl InputFacts {
         )
     }
 
-    fn mark(&mut self, next: TurnState, range: (u64, u64), closed: Option<String>, value: &Value) {
+    fn mark(&mut self, next: TurnState, range: (u64, u64), closed: Option<String>, aborted: bool) {
         self.physical_end_id = None;
         self.physical_snapshot = None;
         match &next {
@@ -632,7 +845,6 @@ impl InputFacts {
             }
             _ if self.state != TurnState::Idle => {
                 self.open_after = None;
-                let aborted = aborted(self.binding.provider, value);
                 let opened = self.opened;
                 self.last_close_aborted = opened.then_some(aborted);
                 self.last_closed_range = self.open_range.take().map(|open| (open, range.1));
@@ -666,28 +878,55 @@ fn local_row(provider: ShadowProvider, fact: &RecordFact) -> Option<bool> {
     }
 }
 
-fn scoped_facts(binding: &SourceBinding, state: &TurnState, value: &Value) -> Vec<RecordFact> {
-    if binding.provider == ShadowProvider::Claude
-        && let TurnState::Open {
-            native_turn_id: Some(open),
-        } = state
-        && TuiTurnState::claude_classifier_target(value, Some(&binding.source.session_id))
-            == Some(open.as_str())
-    {
-        return vec![RecordFact::Idle(Some(open.clone()))];
+fn scoped_facts(
+    binding: &SourceBinding,
+    state: &TurnState,
+    value: &Value,
+    command: &mut LocalCommand,
+    prompts: &mut OpenPrompts,
+    first: bool,
+) -> (Vec<RecordFact>, Option<String>) {
+    if binding.provider == ShadowProvider::Claude {
+        let row = ClaudeRecord::new(value);
+        let local = command.observe(value, first);
+        if row
+            .session_id()
+            .is_some_and(|id| id != binding.source.session_id)
+        {
+            return (classify(binding.provider, value), None);
+        }
+        if local {
+            if first {
+                return (vec![RecordFact::Idle(None)], None);
+            }
+            if let TurnState::Open {
+                native_turn_id: Some(open),
+            } = state
+                && value["parentUuid"] == open.as_str()
+            {
+                *prompts = OpenPrompts::default();
+                return (vec![RecordFact::Idle(Some(open.clone()))], None);
+            }
+        }
+        if let Some(target) = prompts.refused(row) {
+            return match prompts.first() {
+                Some(next) => (
+                    vec![RecordFact::TurnStart(Some(next.to_owned()))],
+                    Some(target),
+                ),
+                None => (vec![RecordFact::Idle(Some(target))], None),
+            };
+        }
     }
-    classify(binding.provider, value)
+    (classify(binding.provider, value), None)
 }
 
 fn aborted(provider: ShadowProvider, value: &Value) -> bool {
     match provider {
-        ShadowProvider::Claude => {
-            value["type"] == "user" || TuiTurnState::claude_classifier_target(value, None).is_some()
-        }
+        ShadowProvider::Claude => value["type"] == "user" || ClaudeRecord::new(value).refusal(),
         ShadowProvider::Codex => {
             value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted"
         }
-        ShadowProvider::Antigravity => false,
     }
 }
 
@@ -716,6 +955,13 @@ enum Capture {
     Observation(ObservationCapture),
 }
 impl Capture {
+    fn take_tail(&mut self, snapshot: &Fingerprint) -> Result<CapturedRecord, String> {
+        match self {
+            Self::Full(c) => c.take_tail(snapshot),
+            Self::Observation(c) => c.take_tail(snapshot),
+        }
+        .map_err(|e| e.to_string())
+    }
     fn captured_through(&self) -> u64 {
         match self {
             Self::Full(c) => c.captured_through(),

@@ -100,7 +100,7 @@ Rust Gate 대기는 처음 관측한 `Arc` 세대에 고정해 A 해제 직후 B
 | Discord 사람의 slash/text 명령 | `src/services/discord/commands/restart.rs:334`, `:337`, `:355`; `src/services/discord/router/intake_gate.rs:516` | 기존 인증/정책 뒤 공통 Herdr 종료 분기. interaction/message ID로 operation을 고정. 명령 본문을 인사말 seed로 접수하지 않음 |
 | Discord 사람의 일반 대기 입력 | `src/services/discord/router/intake_queue_transaction.rs:36`, `:43`, `:121`; `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:175` | durable owner original/receipt 범위. Gate 동안 hold하고 해제 wake; 명시 restart가 큐를 purge하지 않음. 진행 중 captured 턴은 경고 후 기존 종료 결산 |
 | Discord 허용 봇/announce·기타 봇 | `src/services/discord/router/intake_gate.rs:352`, `:355`, `:361`, `:491`, `:496`, `:514`; `src/services/discord/router/intake_queue_transaction.rs:38`, `:45`, `:47` | 허용 봇은 기존 필터·인증 예외/텍스트 명령 정책대로 처리하고, 기타 봇은 접수하지 않음. 봇의 기존 cancel-preservation 차이(`intake_gate.rs:526`)를 사람과 같다고 확대하지 않음. 이미 owner에 접수된 original의 custody만 모델 대상 |
-| TUI의 관측·claim된 실제 턴 | `src/services/discord/tui_prompt_relay/synthetic_start/claim.rs:54`; `src/services/discord/tui_prompt_relay/synthetic_start_wiring.rs:618`; `src/services/discord/herdr_terminate.rs:477` | captured actor/token/snapshot으로 종료 결산. TUI에서 입력한 문자 `/restart` 자체를 Discord control 명령으로 라우팅하는 새 경로0 |
+| TUI의 관측·claim된 실제 턴 | [T3 이전 claim](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tui_prompt_relay/synthetic_start/claim.rs#L54); `src/services/discord/tui_prompt_relay/synthetic_start_wiring.rs`의 `wire_tui_direct_synthetic_turn_start`; `src/services/discord/herdr_terminate.rs:477` | captured actor/token/snapshot으로 종료 결산. TUI에서 입력한 문자 `/restart` 자체를 Discord control 명령으로 라우팅하는 새 경로0 |
 | TUI 직접 키·미제출 draft | `src/services/claude/herdr_turn/composer.rs:59`; `src/services/session_host/herdr_gate.rs:549`; `src/services/discord/commands/restart.rs:291` | owner durable original 접수와 별개. pane 종료 때 중단될 수 있으며 무손실0 계수에 넣지 않음 |
 | API·HTTP·루틴·iMessage 일반 시작 | `src/services/discord/router/message_handler/headless_turn.rs:159`, `:165`; `src/services/turn_host.rs:191` | 기존 Herdr executor_not_wired 거절 유지. 명시 Terminate HTTP는 기존 별도 endpoint이며 restart/seed 시작 권한으로 승격하지 않음 |
 | restart 인사말·일반 boot 복구 | `src/services/discord/commands/restart.rs:298`, `:312`; `src/services/discord/commands/restart/herdr.rs:26`; `src/services/discord/runtime_bootstrap/queued_recovery.rs:50` | Herdr 분기는 tmux seed 호출 전 return하며 '인사말 turn은 시작하지 못했습니다'라고 응답. seed/일반 boot에서 restart debt 복구는 B2b 미완 |
@@ -109,7 +109,7 @@ B2a의 old pane 입력 차단 선형화는 기존 exact 서비스의 transition+
 
 ## 원시 결과·재현
 
-로그 root `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b2a/model/`:
+로그 root `/Users/example/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b2a/model/`:
 
 - checker-all63.log: 최종617 TLC/기대63/63/exit0. cfg별 실제 위반집합과 시간을 보존한다.
 - proof/controls.json 및 각 log, control-inputs/: 독립 원인별 source SHA·cfg·규칙·실제 command. 안전6개RED12, 진행성2개RED13, 정상1개GREEN0.
@@ -119,9 +119,9 @@ B2a의 old pane 입력 차단 선형화는 기존 exact 서비스의 transition+
 
 ```sh
 unset TMUX TMUX_PANE
-export TLA2TOOLS=/Users/itismyfield/.local/share/tla2tools/tla2tools-1.7.4.jar
+export TLA2TOOLS=/Users/example/.local/share/tla2tools/tla2tools-1.7.4.jar
 export JAVA=/opt/homebrew/opt/openjdk/bin/java
-python3 scripts/ci/statecharts_tlc.py --root /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b2a/model/inputs-final --jobs 3
+python3 scripts/ci/statecharts_tlc.py --root /Users/example/.adk/release/lane-runs/hl-20260925/i8128/logs/impl-b2a/model/inputs-final --jobs 3
 ```
 
 원인 재현은 control-inputs의 해당 디렉터리에서 controls.json의 cfg/rule command를 새 metadir로 실행한다. wrapper는 inputs-final의TLA/cfg/view에 새 --out 폴더를 사용한다. 새 cfg 등록/expected 수정/시험·감사 예외/임계값 인상0이며, 모델 담당은운영파일·프로세스·Herdr server를 조작하지 않았다. 이 문서 갱신 시점의 B2a Rust/PG PASS는0이고 후속 결과는 부모 lane 보고서를 따른다.

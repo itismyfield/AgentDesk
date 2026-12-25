@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::{
     BINDING_HEADER, CapturedContext, HookBindingEnvelope, PreparedIncarnation,
 };
@@ -8,7 +9,11 @@ use crate::services::tui_prompt_dedupe::{
 };
 
 #[cfg(test)]
-fn execution(ingress: &Ingress, channel: u64, session: &str) -> (String, HookBindingEnvelope) {
+pub(super) fn execution(
+    ingress: &Ingress,
+    channel: u64,
+    session: &str,
+) -> (String, HookBindingEnvelope) {
     let tmux = format!("source-{}", uuid());
     let prepared = PreparedIncarnation::prepare_at(
         "claude",
@@ -23,7 +28,7 @@ fn execution(ingress: &Ingress, channel: u64, session: &str) -> (String, HookBin
             .map(std::path::Path::to_path_buf),
     )
     .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
+    let marker = session_host::session_temp_path(&tmux, "spawn_nonce");
     fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     fs::write(marker, &prepared.context.execution_nonce).unwrap();
     (
@@ -36,7 +41,12 @@ fn execution(ingress: &Ingress, channel: u64, session: &str) -> (String, HookBin
 }
 
 #[cfg(test)]
-fn launch(ingress: &Ingress, tmux: &str, channel: u64, session: &str) -> TuiRuntimeBinding {
+pub(super) fn launch(
+    ingress: &Ingress,
+    tmux: &str,
+    channel: u64,
+    session: &str,
+) -> TuiRuntimeBinding {
     let path = ingress.transcript(session);
     let mut binding = claude(&path, session);
     binding.last_offset = 17;
@@ -48,7 +58,7 @@ fn launch(ingress: &Ingress, tmux: &str, channel: u64, session: &str) -> TuiRunt
 }
 
 #[cfg(test)]
-fn observe(session: &str, event: &str, payload: &Value, envelope: &HookBindingEnvelope) {
+pub(super) fn observe(session: &str, event: &str, payload: &Value, envelope: &HookBindingEnvelope) {
     let mut headers = HeaderMap::new();
     headers.insert(BINDING_HEADER, envelope.encode().unwrap().parse().unwrap());
     assert_eq!(
@@ -99,6 +109,52 @@ fn same_session_hook_pins_registered_source_once_without_moving_binding() {
         assert_eq!(runtime_binding_for_tmux_session(&tmux), Some(binding));
         assert!(claude_session_rotation_for_tmux(&tmux).is_none());
     }
+}
+
+#[test]
+fn same_session_refresh_observer_is_local_and_rechecks_file_identity() {
+    use crate::services::tui_prompt_dedupe::binding_events::{BindingCause, HookSignal};
+    use crate::services::tui_prompt_dedupe::refresh_observation::observe_current_claude_hook_with;
+
+    let (_root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
+    let ingress = Ingress::new();
+    let (channel, session) = (658_110, uuid());
+    let (tmux, envelope) = execution(&ingress, channel, &session);
+    let binding = launch(&ingress, &tmux, channel, &session);
+    let payload = ingress.payload(&session, None);
+    observe(&session, "SessionStart", &payload, &envelope);
+    assert_pin(channel, &tmux, &envelope);
+    let pin = pinned_source(channel, &tmux).unwrap().unwrap();
+    observe(&session, "UserPromptSubmit", &payload, &envelope);
+    let refreshed = events(channel);
+    let event = refreshed.last().unwrap();
+    assert_eq!(event.cause, BindingCause::SameSessionVerified);
+    assert_eq!(
+        event.evidence.hook_event.as_deref(),
+        Some("user_prompt_submit")
+    );
+    observe(&session, "UserPromptSubmit", &payload, &envelope);
+    assert_eq!(events(channel), refreshed);
+    assert_eq!(pinned_source(channel, &tmux).unwrap().as_ref(), Some(&pin));
+    assert_eq!(
+        runtime_binding_for_tmux_session(&tmux),
+        Some(binding.clone())
+    );
+
+    let hook = HookSignal::from_payload("user_prompt_submit", &payload);
+    let path = ingress.path(&session);
+    session_host::with_tmux_source_authority(&tmux, |authority| {
+        observe_current_claude_hook_with(authority, &session, &hook, true, &mut None, || {
+            fs::rename(&path, path.with_extension("old")).unwrap();
+            ingress.transcript(&session);
+        })
+    })
+    .unwrap_err();
+    assert!(path.with_extension("old").exists());
+    assert_eq!(events(channel), refreshed);
+    assert_eq!(pinned_source(channel, &tmux).unwrap(), Some(pin));
+    assert_eq!(runtime_binding_for_tmux_session(&tmux), Some(binding));
+    assert!(claude_session_rotation_for_tmux(&tmux).is_none());
 }
 
 #[test]

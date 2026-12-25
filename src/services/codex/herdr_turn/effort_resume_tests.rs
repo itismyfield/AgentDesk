@@ -2,8 +2,9 @@
 use super::greeting::{ended_source, launch_owing, retired};
 use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
 use crate::services::codex::herdr_turn::restart_intent::EffortResume;
+use crate::services::session_host;
 
-fn owed(native: &str, retired_nonce: &str, required: bool) -> Option<EffortResume> {
+pub(super) fn owed(native: &str, retired_nonce: &str, required: bool) -> Option<EffortResume> {
     Some(EffortResume {
         operation: "effort-operation".into(),
         native_session: native.into(),
@@ -83,6 +84,28 @@ async fn effort_resume_without_its_boundary_never_launches_fresh() {
     assert!(bare.is_err(), "no O cursor proves the ended thread");
 }
 
+#[tokio::test]
+async fn restart_greeting_can_start_fresh_when_idle_resume_has_no_boundary() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let source = ended_source(false, false);
+    let row = retired();
+    let launch = launch_owing(&row, true, owed(&source.session_id, &nonce(&row), false))
+        .expect("the greeting can recover without resuming an uncaptured tail");
+    assert!(!launch.resume);
+    assert!(launch.expected_native_session_id.is_none());
+}
+
+#[tokio::test]
+async fn restart_greeting_resumes_under_its_own_operation_despite_idle_resume() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let source = ended_source(true, false);
+    let row = retired();
+    let launch = launch_owing(&row, true, owed(&source.session_id, &nonce(&row), false)).unwrap();
+    assert!(launch.resume);
+    assert_eq!(launch.expected_native_session_id, Some(source.session_id));
+    assert_eq!(launch.resume_start.unwrap().operation, "restart-operation");
+}
+
 /// The pane command `fresh_launch` prepares for a resume incarnation: the rendered argv resumes
 /// the exact thread with the saved level, and the new execution's later prompts keep its options.
 #[tokio::test]
@@ -144,7 +167,6 @@ async fn an_effort_resume_launch_renders_the_exact_thread_with_the_saved_level()
         model: None,
         effort: Some("ultra"),
         fast_mode: None,
-        goals: None,
         compact_token_limit: None,
         cancel: None,
         bootstrap: false,
@@ -155,7 +177,7 @@ async fn an_effort_resume_launch_renders_the_exact_thread_with_the_saved_level()
         (&launchable, &overlay, root.path()),
     )
     .expect("an effort resume passes the exact resume validator");
-    let script = crate::services::tmux_common::session_temp_path(&logical, "sh");
+    let script = session_host::session_temp_path(&logical, "sh");
     let rendered = std::fs::read_to_string(script).unwrap();
     let exec = rendered.lines().find(|l| l.starts_with("exec ")).unwrap();
     let resume = exec.find("resume").expect("the pane resumes");

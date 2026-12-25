@@ -1,22 +1,30 @@
+import type * as Wire from "../api/generated/dashboardResponses";
+import type {
+  OnboardingChannel, OnboardingConnectionStatus, OnboardingGuild,
+  OnboardingProviderCheckResponse, OnboardingValidateTokenResponse,
+} from "../api/generated/dashboardResponses";
+export type { OnboardingResumeState, OnboardingSetupMode } from "../api/generated/dashboardResponses";
 import { STORAGE_KEYS } from "../lib/storageKeys";
+import { BOT_PROVIDERS, type BotProvider } from "./onboarding/providerConfig";
 import {
   readLocalStorageValue,
   removeLocalStorageValue,
   writeLocalStorageValue,
 } from "../lib/useLocalStorage";
 
-export interface BotInfo {
-  valid: boolean;
-  bot_id?: string;
-  bot_name?: string;
-  error?: string;
-}
+export type BotInfo = Pick<OnboardingValidateTokenResponse, "valid" | "bot_id" | "bot_name" | "error">;
 
-export interface CommandBotEntry {
-  provider: "claude" | "codex" | "gemini";
+export type SelectableOnboardingGuild = Omit<OnboardingGuild, "channels"> & {
+  channels: Array<OnboardingChannel & { id: string; name: string }>;
+};
+
+export interface ProviderBotEntry {
+  provider: BotProvider;
   token: string;
   botInfo: BotInfo | null;
 }
+
+export type AgentKind = Wire.OnboardingAgentKind;
 
 export interface AgentDef {
   id: string;
@@ -26,6 +34,7 @@ export interface AgentDef {
   descriptionEn?: string;
   prompt: string;
   custom?: boolean;
+  kind?: AgentKind;
 }
 
 export interface ChannelAssignment {
@@ -36,51 +45,19 @@ export interface ChannelAssignment {
   channelName: string;
 }
 
-export interface ProviderStatus {
-  installed: boolean;
-  logged_in: boolean;
-  version?: string;
-}
+type ProviderCheck = Extract<OnboardingProviderCheckResponse, { installed: boolean }>;
+export type ProviderStatus = Pick<ProviderCheck, "installed" | "logged_in"> & Partial<Pick<ProviderCheck, "version">>;
 
-export interface OnboardingCompletionState {
-  stage?: string;
-  partial_apply?: boolean;
-  retry_recommended?: boolean;
-  last_error?: string | null;
-}
-
-export type OnboardingSetupMode = "fresh" | "rerun";
-export type OnboardingResumeState = "none" | "draft_available" | "partial_apply";
-
-export interface OnboardingStatusResponse {
-  owner_id?: string;
-  guild_id?: string;
-  bot_tokens?: {
-    command?: string;
-    announce?: string;
-    notify?: string;
-    command2?: string;
-  };
-  bot_providers?: {
-    command?: CommandBotEntry["provider"];
-    command2?: CommandBotEntry["provider"];
-  };
-  completion_state?: OnboardingCompletionState;
-  partial_apply?: boolean;
-  retry_recommended?: boolean;
-  draft_available?: boolean;
-  setup_mode?: OnboardingSetupMode;
-  resume_state?: OnboardingResumeState;
-}
+type OnboardingDraftLocation = Pick<OnboardingConnectionStatus, "owner_id" | "guild_id">;
 
 export interface OnboardingDraft {
   version: 1;
   updatedAtMs: number;
   step: number;
-  commandBots: CommandBotEntry[];
-  announceToken: string;
+  providerBots: ProviderBotEntry[];
+  commandToken: string;
   notifyToken: string;
-  announceBotInfo: BotInfo | null;
+  commandBotInfo: BotInfo | null;
   notifyBotInfo: BotInfo | null;
   providerStatuses: Record<string, ProviderStatus>;
   selectedTemplate: string | null;
@@ -97,79 +74,15 @@ export interface OnboardingDraft {
   confirmRerunOverwrite: boolean;
 }
 
-interface ServerOnboardingDraftBotInfo {
-  valid?: boolean;
-  bot_id?: string;
-  bot_name?: string;
-  error?: string;
-}
-
-interface ServerOnboardingDraftCommandBot {
-  provider?: CommandBotEntry["provider"];
-  token?: string;
-  bot_info?: ServerOnboardingDraftBotInfo | null;
-}
-
-interface ServerOnboardingDraftAgent {
-  id?: string;
-  name?: string;
-  name_en?: string;
-  description?: string;
-  description_en?: string;
-  prompt?: string;
-  custom?: boolean;
-}
-
-interface ServerOnboardingDraftChannelAssignment {
-  agent_id?: string;
-  agent_name?: string;
-  recommended_name?: string;
-  channel_id?: string;
-  channel_name?: string;
-}
-
-interface ServerOnboardingDraft {
-  version?: number;
-  updated_at_ms?: number;
-  step?: number;
-  command_bots?: ServerOnboardingDraftCommandBot[];
-  announce_token?: string;
-  notify_token?: string;
-  announce_bot_info?: ServerOnboardingDraftBotInfo | null;
-  notify_bot_info?: ServerOnboardingDraftBotInfo | null;
-  provider_statuses?: Record<string, ProviderStatus>;
-  selected_template?: string | null;
-  agents?: ServerOnboardingDraftAgent[];
-  custom_name?: string;
-  custom_desc?: string;
-  custom_name_en?: string;
-  custom_desc_en?: string;
-  expanded_agent?: string | null;
-  selected_guild?: string;
-  channel_assignments?: ServerOnboardingDraftChannelAssignment[];
-  owner_id?: string;
-  has_existing_setup?: boolean;
-  confirm_rerun_overwrite?: boolean;
-}
-
-export interface ServerOnboardingDraftResponse {
-  available?: boolean;
-  draft?: ServerOnboardingDraft | null;
-  setup_mode?: OnboardingSetupMode;
-  resume_state?: OnboardingResumeState;
-  completion_state?: OnboardingCompletionState;
-  secret_policy?: {
-    stores_raw_tokens?: boolean;
-    returns_raw_tokens_in_draft?: boolean;
-    masked_in_status_after_completion?: boolean;
-    cleared_on_complete?: boolean;
-    cleared_on_delete?: boolean;
-  };
-}
+type ServerOnboardingDraft = Partial<Omit<Wire.OnboardingDraft, "provider_bots" | "agents" | "channel_assignments">> & {
+  provider_bots?: Partial<Wire.OnboardingDraftProviderBot>[];
+  agents?: Partial<Wire.OnboardingDraftAgent>[];
+  channel_assignments?: Partial<Wire.OnboardingDraftChannelAssignment>[];
+};
 
 export const ONBOARDING_DRAFT_STORAGE_KEY = STORAGE_KEYS.onboardingDraft;
 
-function normalizeBotInfo(parsed: ServerOnboardingDraftBotInfo | BotInfo | null | undefined): BotInfo | null {
+function normalizeBotInfo(parsed: Wire.OnboardingDraftBotInfo | BotInfo | null | undefined): BotInfo | null {
   if (!parsed) return null;
   return {
     valid: Boolean(parsed.valid),
@@ -179,11 +92,14 @@ function normalizeBotInfo(parsed: ServerOnboardingDraftBotInfo | BotInfo | null 
   };
 }
 
-function normalizeCommandBots(parsed: Partial<OnboardingDraft>["commandBots"]): CommandBotEntry[] {
-  const bots: CommandBotEntry[] = [];
+const isBotProvider = (provider: string): provider is BotProvider =>
+  BOT_PROVIDERS.some((supported) => supported === provider);
+
+function normalizeProviderBots(parsed: Partial<OnboardingDraft>["providerBots"]): ProviderBotEntry[] {
+  const bots: ProviderBotEntry[] = [];
   for (const entry of Array.isArray(parsed) ? parsed : []) {
     const provider = entry?.provider ?? "claude";
-    if (provider === "claude" || provider === "codex" || provider === "gemini") {
+    if (isBotProvider(provider)) {
       bots.push({
         provider,
         token: entry?.token ?? "",
@@ -194,16 +110,22 @@ function normalizeCommandBots(parsed: Partial<OnboardingDraft>["commandBots"]): 
   return bots.length > 0 ? bots : [{ provider: "claude", token: "", botInfo: null }];
 }
 
-export function normalizeOnboardingDraft(parsed: Partial<OnboardingDraft> | null | undefined): OnboardingDraft | null {
+type StoredOnboardingDraft = Partial<OnboardingDraft> & {
+  commandBots?: ProviderBotEntry[];
+  announceToken?: string;
+  announceBotInfo?: BotInfo | null;
+};
+
+export function normalizeOnboardingDraft(parsed: StoredOnboardingDraft | null | undefined): OnboardingDraft | null {
   if (!parsed || parsed.version !== 1) return null;
   return {
     version: 1,
     updatedAtMs: typeof parsed.updatedAtMs === "number" ? parsed.updatedAtMs : 0,
     step: typeof parsed.step === "number" ? parsed.step : 1,
-    commandBots: normalizeCommandBots(parsed.commandBots),
-    announceToken: parsed.announceToken ?? "",
+    providerBots: normalizeProviderBots(parsed.providerBots ?? parsed.commandBots),
+    commandToken: parsed.commandToken ?? parsed.announceToken ?? "",
     notifyToken: parsed.notifyToken ?? "",
-    announceBotInfo: normalizeBotInfo(parsed.announceBotInfo),
+    commandBotInfo: normalizeBotInfo(parsed.commandBotInfo ?? parsed.announceBotInfo),
     notifyBotInfo: normalizeBotInfo(parsed.notifyBotInfo),
     providerStatuses: parsed.providerStatuses ?? {},
     selectedTemplate: parsed.selectedTemplate ?? null,
@@ -225,8 +147,8 @@ export function isMeaningfulOnboardingDraft(draft: OnboardingDraft | null | unde
   if (!draft) return false;
   return (
     draft.step > 1 ||
-    draft.commandBots.some((bot) => Boolean(bot.token.trim())) ||
-    Boolean(draft.announceToken.trim()) ||
+    draft.providerBots.some((bot) => Boolean(bot.token.trim())) ||
+    Boolean(draft.commandToken.trim()) ||
     Boolean(draft.notifyToken.trim()) ||
     Object.keys(draft.providerStatuses).length > 0 ||
     Boolean(draft.selectedTemplate) ||
@@ -242,7 +164,7 @@ export function isMeaningfulOnboardingDraft(draft: OnboardingDraft | null | unde
 }
 
 export function readOnboardingDraft(): OnboardingDraft | null {
-  const parsed = readLocalStorageValue<Partial<OnboardingDraft> | null>(ONBOARDING_DRAFT_STORAGE_KEY, null);
+  const parsed = readLocalStorageValue<StoredOnboardingDraft | null>(ONBOARDING_DRAFT_STORAGE_KEY, null);
   const draft = normalizeOnboardingDraft(parsed ?? undefined);
   return isMeaningfulOnboardingDraft(draft) ? draft : null;
 }
@@ -255,23 +177,37 @@ export function clearOnboardingDraft(): void {
   removeLocalStorageValue(ONBOARDING_DRAFT_STORAGE_KEY);
 }
 
+export function agentToServerDraft(agent: AgentDef): Wire.OnboardingDraftAgent {
+  return {
+    id: agent.id,
+    name: agent.name,
+    name_en: agent.nameEn ?? null,
+    description: agent.description,
+    description_en: agent.descriptionEn ?? null,
+    prompt: agent.prompt,
+    custom: Boolean(agent.custom),
+    ...(agent.kind ? { kind: agent.kind } : {}),
+  };
+}
+
 export function serverDraftToLocalDraft(serverDraft: ServerOnboardingDraft | null | undefined): OnboardingDraft | null {
   if (!serverDraft || serverDraft.version !== 1) return null;
   return normalizeOnboardingDraft({
     version: 1,
     updatedAtMs: typeof serverDraft.updated_at_ms === "number" ? serverDraft.updated_at_ms : 0,
     step: typeof serverDraft.step === "number" ? serverDraft.step : 1,
-    commandBots:
-      Array.isArray(serverDraft.command_bots) && serverDraft.command_bots.length > 0
-        ? serverDraft.command_bots.map((entry) => ({
-            provider: entry.provider ?? "claude",
-            token: entry.token ?? "",
-            botInfo: normalizeBotInfo(entry.bot_info),
-          }))
+    providerBots:
+      Array.isArray(serverDraft.provider_bots) && serverDraft.provider_bots.length > 0
+        ? serverDraft.provider_bots.flatMap((entry) => {
+            const provider = entry.provider ?? "claude";
+            return isBotProvider(provider)
+              ? [{ provider, token: entry.token ?? "", botInfo: normalizeBotInfo(entry.bot_info) }]
+              : [];
+          })
         : undefined,
-    announceToken: serverDraft.announce_token ?? "",
+    commandToken: serverDraft.command_token ?? "",
     notifyToken: serverDraft.notify_token ?? "",
-    announceBotInfo: normalizeBotInfo(serverDraft.announce_bot_info),
+    commandBotInfo: normalizeBotInfo(serverDraft.command_bot_info),
     notifyBotInfo: normalizeBotInfo(serverDraft.notify_bot_info),
     providerStatuses: serverDraft.provider_statuses ?? {},
     selectedTemplate: serverDraft.selected_template ?? null,
@@ -284,6 +220,7 @@ export function serverDraftToLocalDraft(serverDraft: ServerOnboardingDraft | nul
         descriptionEn: agent.description_en ?? undefined,
         prompt: agent.prompt ?? "",
         custom: agent.custom ?? false,
+        ...(agent.kind ? { kind: agent.kind } : {}),
       })) ?? [],
     customName: serverDraft.custom_name ?? "",
     customDesc: serverDraft.custom_desc ?? "",
@@ -318,24 +255,14 @@ export function pickPreferredOnboardingDraft(
     : meaningfulLocal;
 }
 
-/**
- * Build the draft to apply when a (newer) SERVER draft was preferred over the
- * local one. Server drafts are always persisted with bot tokens CLEARED
- * (redacted) for safety, so applying one verbatim would overwrite the locally
- * held raw tokens with blanks on the suppressed first sync. Restore each missing
- * token from the existing local draft FIRST, then fall back to
- * `/api/onboarding/status` (which returns no per-slot token in production). The
- * returned draft is a fresh object; inputs are not mutated.
- */
 export function restoreServerDraftTokens(
   serverDraft: OnboardingDraft,
   localDraft: OnboardingDraft | null,
-  statusData: OnboardingStatusResponse,
-  serverHasExistingSetup: boolean,
+  statusData: OnboardingDraftLocation,
 ): OnboardingDraft {
   const restored: OnboardingDraft = {
     ...serverDraft,
-    commandBots: serverDraft.commandBots.map((bot) => ({ ...bot })),
+    providerBots: serverDraft.providerBots.map((bot) => ({ ...bot })),
   };
 
   if (statusData.owner_id && !restored.ownerId) {
@@ -347,60 +274,21 @@ export function restoreServerDraftTokens(
 
   // Local raw tokens are the authoritative source for a redacted server draft.
   if (localDraft) {
-    restored.commandBots = restored.commandBots.map((bot, idx) => {
-      const localBot = localDraft.commandBots[idx];
+    restored.providerBots = restored.providerBots.map((bot, idx) => {
+      const localBot = localDraft.providerBots[idx];
       return !bot.token && localBot?.token ? { ...bot, token: localBot.token } : bot;
     });
-    for (let idx = restored.commandBots.length; idx < localDraft.commandBots.length; idx += 1) {
-      const localBot = localDraft.commandBots[idx];
+    for (let idx = restored.providerBots.length; idx < localDraft.providerBots.length; idx += 1) {
+      const localBot = localDraft.providerBots[idx];
       if (localBot?.token) {
-        restored.commandBots = [...restored.commandBots, { ...localBot }];
+        restored.providerBots = [...restored.providerBots, { ...localBot }];
       }
     }
-    if (!restored.announceToken && localDraft.announceToken) {
-      restored.announceToken = localDraft.announceToken;
+    if (!restored.commandToken && localDraft.commandToken) {
+      restored.commandToken = localDraft.commandToken;
     }
     if (!restored.notifyToken && localDraft.notifyToken) {
       restored.notifyToken = localDraft.notifyToken;
-    }
-  }
-
-  // Secondary fallback: tokens surfaced by the status endpoint (fresh setups).
-  if (!serverHasExistingSetup) {
-    if (
-      statusData.bot_tokens?.command &&
-      restored.commandBots.length > 0 &&
-      !restored.commandBots[0].token
-    ) {
-      restored.commandBots[0] = {
-        ...restored.commandBots[0],
-        provider: statusData.bot_providers?.command ?? restored.commandBots[0].provider,
-        token: statusData.bot_tokens.command,
-      };
-    }
-    if (statusData.bot_tokens?.command2) {
-      if (restored.commandBots.length < 2) {
-        restored.commandBots = [
-          ...restored.commandBots,
-          {
-            provider: statusData.bot_providers?.command2 ?? "codex",
-            token: statusData.bot_tokens.command2,
-            botInfo: null,
-          },
-        ];
-      } else if (!restored.commandBots[1].token) {
-        restored.commandBots[1] = {
-          ...restored.commandBots[1],
-          provider: statusData.bot_providers?.command2 ?? restored.commandBots[1].provider,
-          token: statusData.bot_tokens.command2,
-        };
-      }
-    }
-    if (statusData.bot_tokens?.announce && !restored.announceToken) {
-      restored.announceToken = statusData.bot_tokens.announce;
-    }
-    if (statusData.bot_tokens?.notify && !restored.notifyToken) {
-      restored.notifyToken = statusData.bot_tokens.notify;
     }
   }
 

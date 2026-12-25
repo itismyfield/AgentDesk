@@ -18,10 +18,13 @@ async fn closed_pool() -> sqlx::PgPool {
 }
 
 #[cfg(unix)]
+const BOOT_GATEWAY: &str = "boot-gateway";
+
+#[cfg(unix)]
 async fn gateway_context(shared: &SharedData, channel: u64) -> tokio::task::JoinHandle<()> {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let state = discord_mock::DiscordMockState::new();
-    state.allow_channel(channel);
+    state.allow_guild_channel(channel, BOOT_GATEWAY);
     let (proxy, gateway, server) = discord_mock::start(state).await;
     let context = discord_mock::serenity_context(proxy, gateway).await;
     assert!(shared.http.cached_serenity_ctx.set(context).is_ok());
@@ -129,7 +132,7 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
     ));
     super::super::super::owner_execution::refresh(&ProviderKind::Claude, Some(&pool)).await;
     assert!(snapshot.execution(channel).is_none());
-    gate.uncertain();
+    gate.uncertain_for_test();
     super::super::super::owner_cleanup::refresh_writers(
         &shared,
         &ProviderKind::Claude,

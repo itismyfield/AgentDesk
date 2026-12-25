@@ -97,14 +97,14 @@ pub fn record(
                     "Use a stable herdr release of protocol 22, version 0.9.3 or newer, on the execution node, then retry; `server` shows what the socket reported."
                 }
                 Unverified::Identity if !super::peer::SUPPORTED => {
-                    "This platform has no loaded-image adapter, so a user-default server cannot be verified here; keep legacy_dedicated."
+                    "This platform has no loaded-image adapter, so a user-default server cannot be verified here; use a supported execution node."
                 }
                 Unverified::Identity => {
                     "Verify the execution node's loaded executable identity; this platform may remain Unverified. A pathname stat is insufficient."
                 }
                 #[cfg(target_os = "macos")]
                 Unverified::ImageChangedSinceStart => {
-                    "The herdr executable changed after this server process started (install, upgrade, permission or xattr change). Waiting, consent retry or an AgentDesk restart cannot clear this for the same server; the execution node needs a herdr server started after the executable's last change. AgentDesk never restarts it; held inputs stay preserved."
+                    "The herdr executable changed after this server process started (install, upgrade, permission or xattr change). Waiting or an AgentDesk restart cannot clear this for the same server; the execution node needs a herdr server started after the executable's last change. AgentDesk never restarts it; held inputs stay preserved."
                 }
                 #[cfg(target_os = "macos")]
                 Unverified::ImageTimeAmbiguous => {
@@ -112,17 +112,17 @@ pub fn record(
                 }
                 #[cfg(target_os = "macos")]
                 Unverified::ImageFilesystemUnsupported => {
-                    "The herdr executable is on a filesystem other than APFS, whose change times cannot prove it is unchanged since the server started. Install herdr on APFS or keep legacy_dedicated."
+                    "The herdr executable is on a filesystem other than APFS, whose change times cannot prove it is unchanged since the server started. Install herdr on APFS."
                 }
                 #[cfg(target_os = "macos")]
                 Unverified::ImageLayoutUnsupported => {
-                    "The herdr server is not a native arm64 single-architecture image (universal/fat or x86_64 are not supported yet). Use a native arm64 herdr build or keep legacy_dedicated."
+                    "The herdr server is not a native arm64 single-architecture image (universal/fat or x86_64 are not supported yet). Use a native arm64 herdr build."
                 }
                 Unverified::Ambiguous => {
                     "Normalize HOME/XDG/HERDR_CONFIG_PATH on the execution node so the actual default config and selected socket are unambiguous, then retry."
                 }
                 Unverified::ResumeEnabled => {
-                    "The execution user's herdr resumes agents on restore. Owner consent may offer a card if its preview succeeds, or explicitly set session.resume_agents_on_restore=false in that config, then retry."
+                    "The execution user's herdr resumes agents on restore. Explicitly set session.resume_agents_on_restore=false in that config, then retry."
                 }
                 _ => {
                     "Read the bounded checker diagnostics, repair the execution user's full config or permissions, then retry. No automatic restart or config fix is performed."
@@ -166,7 +166,7 @@ pub fn snapshot(socket: &Path) -> Value {
     };
     let mut value = observed.policy.get(socket).cloned().unwrap_or_else(|| json!({
         "next_restart_ready": false, "startup_proof": "unknown", "reason": "not_observed",
-        "action": "On the execution node, inspect the consent/launch refusal and retry; health performs no server or config IO."
+        "action": "On the execution node, inspect the launch refusal and retry; health performs no server or config IO."
     }));
     if let Some(checker) = observed.checker.get(socket) {
         value["checker"] = checker_excerpt(checker).into();
@@ -199,14 +199,8 @@ fn checker_excerpt(checker: &Value) -> String {
 }
 
 pub fn doctor_evidence(config: &crate::config::Config) -> Value {
-    use crate::config::session_hosts::{EndpointMode, with_boot};
-    if !config
-        .session_hosts
-        .herdr
-        .endpoints
-        .values()
-        .any(|endpoint| endpoint.mode == EndpointMode::UserDefault)
-    {
+    use crate::config::session_hosts::with_boot;
+    if config.session_hosts.herdr.endpoints.is_empty() {
         return json!({});
     }
     // Observations use the selected boot socket, including execution-user defaults.
@@ -214,13 +208,7 @@ pub fn doctor_evidence(config: &crate::config::Config) -> Value {
 }
 
 fn checker_evidence(hosts: &crate::config::session_hosts::SessionHostsConfig) -> Value {
-    use crate::config::session_hosts::EndpointMode;
-    let endpoints: Vec<_> = hosts
-        .herdr
-        .endpoints
-        .iter()
-        .filter(|(_, endpoint)| endpoint.mode == EndpointMode::UserDefault)
-        .collect();
+    let endpoints = &hosts.herdr.endpoints;
     if endpoints.is_empty() {
         return json!({});
     }
@@ -234,16 +222,6 @@ fn checker_evidence(hosts: &crate::config::session_hosts::SessionHostsConfig) ->
         }
     }
     Value::Object(evidence)
-}
-
-pub(crate) fn checker_detail(socket: &Path) -> String {
-    let value = snapshot(socket);
-    format!(
-        "{}; repair the full user config and retry",
-        value["checker"]
-            .as_str()
-            .unwrap_or("checker output unavailable")
-    )
 }
 
 #[cfg(test)]

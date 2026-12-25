@@ -15,7 +15,9 @@ store-failure-output = true
 flaky-fail-status = "failure"
 
 [test-groups]
-shared-fixture = { max-threads = 1 }
+serial-pg-a = { max-threads = 1 }
+serial-pg-b = { max-threads = 1 }
+serial-other = { max-threads = 1 }
 
 [profile.ci]
 default-filter = "all()"
@@ -25,28 +27,42 @@ flaky-result = "fail"
 fail-fast = false
 test-threads = 4
 # A test still running at 6 minutes is killed as TIMEOUT; with the all-once retry a stuck test
-# costs 12 minutes, not the worker's whole step limit. Tests that pass past 3 minutes get 12.
+# costs 12 minutes, not the worker's whole step limit.
 slow-timeout = { period = "180s", terminate-after = 2 }
 # A child that keeps the output handles open after the parent exits is a failure, not a pass.
 leak-timeout = { period = "2s", result = "fail" }
 
 [[profile.ci.overrides]]
+filter = '''
+binary_id(=agentdesk) & test(/_pg$/) &
+    test(/^services::discord::(router|commands|dl_turn_presence_test_host|dl_herdr_terminate_test_host|tui_prompt_relay)::/)
+| (binary_id(=adk-discord) & test(/_pg$/))
+'''
+test-group = "serial-pg-a"
+priority = 1
+
+[[profile.ci.overrides]]
 # Keep PG and unclassified tests serial. Exempt audited pure modules and read-only source checks.
-# PG tests (_pg) leave the group only in modules measured safe at --test-threads 4 (#8464: 3 GCP runs,
+# PG tests (_pg) leave the group only in modules measured safe at --test-threads 4 (#8464: 3 runs,
 # each test its own uuid-named database). Still serial: services::discord::router (fails only in
 # parallel), runtime_bootstrap + dl_turn_finalizer_unix_test_host, commands, tui_prompt_relay,
 # dl_turn_presence/dl_herdr_terminate/dl_recovery_engine_unix test hosts (not measured clean 3 times),
-# discord-named PG tests outside agentdesk (turn_bridge fails only in parallel), slot_reset_host_pg_tests
-# (real tmux, 20s deadline, failed in parallel) and campaign_execution::verification_driver (fails on GCP serially too).
+# discord-named PG tests outside agentdesk, slot_reset_host_pg_tests
 filter = '''
-(test(/_pg$/) & not (
+test(/_pg$/) & not (
     (binary_id(=agentdesk) &
         not test(/^services::discord::(router|runtime_bootstrap|dl_turn_finalizer_unix_test_host|commands|tui_prompt_relay|dl_turn_presence_test_host|dl_herdr_terminate_test_host|dl_recovery_engine_unix_test_host)::/) &
         not test(/^ke_assembly_test_host::slot_reset_host_pg_tests::/)) |
     ((binary_id(=adk-engine) | binary_id(=adk-runtime) | binary_id(=adk-store)) &
-        not test(/discord|tui_o|herdr|tmux/) &
-        not test(/^services::campaign_execution::verification_driver::/))
-)) | (not test(/_pg$/) & not (
+        not test(/discord|tui_o|herdr|tmux/))
+)
+'''
+test-group = "serial-pg-b"
+priority = 1
+
+[[profile.ci.overrides]]
+filter = '''
+not test(/_pg$/) & not (
     (binary_id(=adk-base) & (
         test(/^domain::(bot_role|conversation|dispatch_summary|fix_safety|intake_identity|lifecycle|memory|provider_auth_profile|session_identity|tool_text)::/) |
         test(/^utils::(dag|github_links)::/)
@@ -55,9 +71,10 @@ filter = '''
         test(/^services::task_completion_v1::/) |
         test(=config::config_path::tests::config_file_paths_are_built_only_by_the_resolver)
     ))
-))
+)
 '''
-test-group = "shared-fixture"
+test-group = "serial-other"
+priority = 1
 
 [[profile.ci.overrides]]
 filter = 'test(=cli::dcserver_pg_bootstrap::tests::startup_initialization_reports_a_database_ahead_of_the_binary_pg)'
@@ -67,8 +84,3 @@ slow-timeout = { period = "120s", terminate-after = 1, grace-period = "0s" }
 [[profile.ci.overrides]]
 filter = 'test(=services::discord::krx_tui_o_test_host::host_start::managed::restart_replay::restart_replay_host_settled_20000_posts_once_and_reports_first_post_ms)'
 success-output = "immediate"
-
-# The two tests that pass past 3 minutes (about 240s and 193s) keep a 12-minute limit.
-[[profile.ci.overrides]]
-filter = 'test(=services::discord::krx_claude_unix_tests::claude_fresh_hold::a2_fresh_readiness_hold_never_kills_the_session_or_owner_marker) | test(=services::discord::session_relay_sink::tests::dc1_actual_scanner_contract)'
-slow-timeout = { period = "180s", terminate-after = 4 }

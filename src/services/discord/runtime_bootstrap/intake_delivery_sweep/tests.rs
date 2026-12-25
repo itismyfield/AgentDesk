@@ -10,6 +10,29 @@ const D: IntakeOutboxStatus = IntakeOutboxStatus::Dispatched;
 const S: IntakeOutboxStatus = IntakeOutboxStatus::Spawned;
 const U: IntakeOutboxStatus = IntakeOutboxStatus::Unknown;
 
+#[tokio::test(start_paused = true)]
+async fn intake_delivery_sweep_observes_production_initial_delay() {
+    use tokio::time::{Instant, advance};
+
+    assert_eq!(
+        SWEEP_INITIAL_DELAY_SECS,
+        crate::config::INTAKE_DELIVERY_SWEEP_INITIAL_DELAY_SECS
+    );
+    let start = Instant::now();
+    let interval = sweep_interval();
+    tokio::pin!(interval);
+    assert!(futures::poll!(&mut interval).is_pending());
+    advance(TokioDuration::from_secs(119)).await;
+    assert!(futures::poll!(&mut interval).is_pending());
+    advance(TokioDuration::from_secs(1)).await;
+    let mut ticks = interval.await;
+    assert_eq!(ticks.tick().await - start, TokioDuration::from_secs(120));
+    assert_eq!(ticks.tick().await - start, TokioDuration::from_secs(180));
+    advance(TokioDuration::from_secs(125)).await;
+    assert_eq!(ticks.tick().await - start, TokioDuration::from_secs(240));
+    assert_eq!(ticks.tick().await - start, TokioDuration::from_secs(360));
+}
+
 async fn setup() -> (TestPostgresDb, PgPool) {
     let database = TestPostgresDb::create().await;
     let pool = database.connect_and_migrate().await;
@@ -69,19 +92,13 @@ async fn seed_clocked(
     seed(pool, key, status, Some(at)).await
 }
 
-async fn seed_inflight(
-    pool: &PgPool,
-    channel: &str,
-    heartbeat: Option<DateTime<Utc>>,
-    active_dispatch_id: Option<&str>,
-) {
+async fn seed_inflight(pool: &PgPool, channel: &str, heartbeat: Option<DateTime<Utc>>) {
     sqlx::query(
-        "INSERT INTO public.sessions(session_key,status,active_dispatch_id,last_heartbeat,channel_id)
-         VALUES($1,'turn_active',$3,$2,$1)",
+        "INSERT INTO public.sessions(session_key,status,last_heartbeat,channel_id)
+         VALUES($1,'turn_active',$2,$1)",
     )
     .bind(channel)
     .bind(heartbeat)
-    .bind(active_dispatch_id)
     .execute(pool)
     .await
     .expect("seed durable inflight signal");
@@ -123,9 +140,7 @@ async fn wait_for_spawned_settlement_waiters(pool: &PgPool, expected: i64) {
         loop {
             let blocked: i64 = sqlx::query_scalar(
                 "SELECT count(*)::bigint FROM pg_stat_activity
-                  WHERE wait_event_type = 'Lock'
-                    AND query LIKE 'SELECT id FROM public.intake_outbox%'
-                    AND query LIKE '%status = ''spawned'' FOR UPDATE%'",
+                  WHERE datname = current_database() AND wait_event_type = 'Lock'",
             )
             .fetch_one(pool)
             .await
@@ -169,6 +184,11 @@ async fn settlement_case(row_status: IntakeOutboxStatus, key: &str) {
 #[tokio::test]
 async fn sweep_settles_stale_spawned_as_unknown_pg() {
     settlement_case(S, "stale-spawned").await;
+}
+
+#[tokio::test]
+async fn sweep_settles_stale_dispatched_as_unknown_pg() {
+    settlement_case(D, "stale-dispatched").await;
 }
 
 #[tokio::test]
@@ -284,7 +304,7 @@ async fn sweep_skips_live_interactive_turn_without_dispatch_binding_pg() {
     let (db, pool) = setup().await;
     let now = Utc::now();
     let id = seed_clocked(&pool, "live", S, now - Duration::hours(1)).await;
-    seed_inflight(&pool, "live", Some(now), None).await;
+    seed_inflight(&pool, "live", Some(now)).await;
     let stats = sweep_once(&pool, cutoffs(now), 200).await.unwrap();
     assert_eq!((stats.settled, stats.skipped_live), (0, 1));
     assert_eq!(status(&pool, id).await, S);
@@ -297,7 +317,7 @@ async fn heartbeat_writer_serializes_before_unknown_settlement_pg() {
         let (db, pool) = setup().await;
         let now = Utc::now();
         let id = seed_clocked(&pool, key, row_status, now - Duration::hours(2)).await;
-        seed_inflight(&pool, key, Some(now - Duration::hours(2)), None).await;
+        seed_inflight(&pool, key, Some(now - Duration::hours(2))).await;
 
         let mut heartbeat = pool.begin().await.unwrap();
         let heartbeat_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -336,13 +356,7 @@ async fn heartbeat_writer_lock_timeout_skips_row_and_continues_tick_pg() {
         now - Duration::hours(1),
     )
     .await;
-    seed_inflight(
-        &pool,
-        "heartbeat-timeout",
-        Some(now - Duration::hours(2)),
-        None,
-    )
-    .await;
+    seed_inflight(&pool, "heartbeat-timeout", Some(now - Duration::hours(2))).await;
 
     let mut heartbeat = pool.begin().await.unwrap();
     sqlx::query("UPDATE public.sessions SET last_heartbeat=$2 WHERE channel_id=$1")
@@ -429,7 +443,7 @@ async fn sweep_liveness_scope_and_boundaries_match_cas_pg() {
         for (label, heartbeat, extra_active, expected) in cases {
             let key = format!("scope-{}-{label}", row_status.as_str());
             let id = seed_clocked(&pool, &key, row_status, now - Duration::hours(2)).await;
-            seed_inflight(&pool, &key, heartbeat, None).await;
+            seed_inflight(&pool, &key, heartbeat).await;
             if let Some(active) = extra_active {
                 sqlx::query(
                     "INSERT INTO public.sessions(session_key,channel_id,status,last_heartbeat)
@@ -451,11 +465,13 @@ async fn sweep_liveness_scope_and_boundaries_match_cas_pg() {
             );
             let mut tx = pool.begin().await.unwrap();
             let settled = if row_status == S {
-                settle_spawned_unknown(&mut tx, id, cutoff.spawned, cutoff.heartbeat_fresh)
+                SettlementPhase::Spawned
+                    .settle(&mut tx, id, cutoff.spawned, cutoff.heartbeat_fresh)
                     .await
                     .unwrap()
             } else {
-                settle_dispatched_unknown(&mut tx, id, cutoff.dispatched, cutoff.heartbeat_fresh)
+                SettlementPhase::Dispatched
+                    .settle(&mut tx, id, cutoff.dispatched, cutoff.heartbeat_fresh)
                     .await
                     .unwrap()
             };

@@ -1,23 +1,23 @@
 use super::*;
-pub mod backstop;
+pub(in crate::services::discord) mod backstop;
 pub mod held_sources;
 pub mod human_input;
 pub mod input_owner;
 #[cfg(any(test, feature = "test-support"))]
 pub use input_owner::admission as input_admission;
-pub use input_owner::ingress as input_ingress;
 pub mod retained_notice;
 pub(in crate::services) use backstop::BackstopSlot;
 pub use backstop::spawn_turn_completion_idle_queue_listener;
+#[cfg(any(test, feature = "test-support"))]
+pub use backstop::{
+    BackstopSlot as BackstopSlotForTests, DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY,
+    deferred_idle_queue_initial_presleep, emit_idle_queue_backstop_warn,
+    hook_tests as backstop_hooks_for_tests, idle_queue_backstop_backlog_units,
+};
 pub use backstop::{
     DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY, arm_event_backstop_after_no_start_if_queue_nonempty,
     arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
     schedule_deferred_idle_queue_kickoff_immediate,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use backstop::{
-    DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY, deferred_idle_queue_initial_presleep,
-    emit_idle_queue_backstop_warn, idle_queue_backstop_backlog_units,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use backstop::{idle_queue_backstop_delay_for_tests, idle_queue_backstop_fires_for_tests};
@@ -26,21 +26,24 @@ pub use backstop::{idle_queue_backstop_delay_for_tests, idle_queue_backstop_fire
 #[path = "queue_io/cancel_reclaim_support_test.rs"]
 pub mod cancel_backstop_test_support;
 
-pub mod auto_queue_eligibility;
 pub mod decision_drain;
-pub mod queued_head_inject;
 pub mod transport;
 mod turn_admission;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub mod v2_cold_fixture_test_support;
 pub mod waiting_inputs;
-use queue_dispatch::kickoff::{KickoffLane, kickoff_queue_channel};
 use transport::QueueTransport;
+#[cfg(any(test, feature = "test-support"))]
+pub use turn_admission::mailbox_recovery_kickoff;
 pub use turn_admission::{
-    input_persistence_refusal_notice, mailbox_enqueue_observed_intervention,
-    mailbox_recovery_kickoff, mailbox_try_start_turn_adopting, mailbox_try_start_turn_behind_queue,
-    mailbox_try_start_turn_kinded_with_feedback, mailbox_try_start_turn_unless_released,
+    input_persistence_refusal_notice, mailbox_enqueue_live_intervention,
+    mailbox_enqueue_observed_intervention, mailbox_try_start_turn_behind_queue,
+    mailbox_try_start_turn_kinded_with_feedback,
 };
+
+use crate::services::turn_orchestrator::QueuedCancelTarget;
+pub use input_owner::ingress::EnqueueCustody;
+use input_owner::ingress::commit_in_custody;
 
 tokio::task_local! {
     static SUPPRESS_POST_ENQUEUE_IDLE_QUEUE_KICK: bool;
@@ -54,22 +57,89 @@ pub use idle_queue_kick_hook_tests::{
     IdleQueueKickHookResetForTests, set_idle_queue_kick_hook_for_tests,
 };
 
+#[cfg(unix)]
+async fn waiting_native_owner(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Result<Option<std::sync::Arc<super::native_owners::ChannelOwner>>, String> {
+    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        return Ok(None);
+    }
+    let owners = shared.restart.native_channel_owners.get();
+    if !crate::services::tui_o::writer::host::channel_accepts(channel.get())
+        && !owners.is_some_and(|owners| owners.knows(channel.get()))
+    {
+        return Ok(None);
+    }
+    owners
+        .ok_or_else(|| "native channel owner not active".to_owned())?
+        .channel(channel.get())
+        .await
+        .map(Some)
+}
+
+#[cfg(unix)]
+async fn release_waiting_front(
+    mailbox: &ChannelMailboxHandle,
+    store: Option<&mut crate::services::turn_orchestrator::native_settlement::ChannelStore>,
+    selected: Option<u64>,
+) -> Result<(), String> {
+    let Some(store) = store else {
+        return mailbox
+            .v2_request(move |slot| match slot.as_mut() {
+                Some(owner) => owner.release_cancelled(selected),
+                None => Ok(()),
+            })
+            .await;
+    };
+    store
+        .revoke_waiting_reservation(mailbox, selected)
+        .await
+        .map_err(|error| format!("{error:?}"))
+}
+
+fn settle_cancelled(
+    provider: &ProviderKind,
+    channel: ChannelId,
+    events: &[QueueExitEvent],
+    error: &mut Option<String>,
+) {
+    if provider != &ProviderKind::Antigravity {
+        return;
+    }
+    let ids = events
+        .iter()
+        .filter(|event| event.kind == QueueExitKind::Cancelled)
+        .flat_map(|event| {
+            let item = &event.intervention;
+            std::iter::once(item.message_id).chain(item.source_message_ids.iter().copied())
+        })
+        .map(MessageId::get);
+    if let Err(reason) =
+        outbound::completed_turn_ledger::settle_agy_cancellations(channel.get(), ids)
+    {
+        error.get_or_insert(reason);
+    }
+}
+
 pub async fn mailbox_cancel_queued_primary_message(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
     message_id: MessageId,
 ) -> CancelQueuedMessageResult {
-    cancel_queued_primary_message_with_audit(shared, provider, channel_id, message_id)
+    let target = QueuedCancelTarget::SingleSelection(message_id);
+    cancel_queued_with_audit(shared, provider, channel_id, target)
         .await
         .0
 }
 
-pub async fn cancel_queued_primary_message_with_audit(
+pub async fn cancel_queued_with_audit(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    message_id: MessageId,
+    target: QueuedCancelTarget,
 ) -> (CancelQueuedMessageResult, Vec<u64>) {
     let mailbox = match waiting_inputs::load_waiting_queue(shared, provider, channel_id).await {
         Ok(mailbox) => mailbox,
@@ -84,12 +154,56 @@ pub async fn cancel_queued_primary_message_with_audit(
             );
         }
     };
-    let result: CancelQueuedMessageResult = mailbox
-        .cancel_queued_primary_message(
-            crate::services::turn_orchestrator::QueuedCancelTarget::SingleSelection(message_id),
-            queue_persistence_context(shared, provider, channel_id),
-        )
-        .await;
+    let cancel = mailbox.cancel_queued_primary_message(
+        target.clone(),
+        queue_persistence_context(shared, provider, channel_id),
+    );
+    #[cfg(unix)]
+    let result = match async {
+        let owner = waiting_native_owner(shared, provider, channel_id).await?;
+        let mut store = match &owner {
+            Some(owner) => Some(owner.lock().await),
+            None => None,
+        };
+        let selected = match target {
+            QueuedCancelTarget::FirstMatch(id) | QueuedCancelTarget::SingleSelection(id) => {
+                Some(id.get())
+            }
+            QueuedCancelTarget::Origin(origin) => {
+                let reserved = mailbox.v2_request(move |slot| {
+                    Ok(slot.as_ref().and_then(|owner| owner.message_of(&origin, 0)))
+                });
+                reserved.await?
+            }
+        };
+        if selected.is_some() {
+            release_waiting_front(&mailbox, store.as_deref_mut(), selected).await?;
+        }
+        Ok::<_, String>(cancel.await)
+    }
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            return (
+                CancelQueuedMessageResult {
+                    removed: None,
+                    queue_exit_events: Vec::new(),
+                    persistence_error: Some(error),
+                },
+                Vec::new(),
+            );
+        }
+    };
+    #[cfg(not(unix))]
+    let result = cancel.await;
+    let mut result = result;
+    settle_cancelled(
+        provider,
+        channel_id,
+        &result.queue_exit_events,
+        &mut result.persistence_error,
+    );
     super::receipt_settle::settle_v2_drops(
         shared.pg_pool.as_ref(),
         &mailbox,
@@ -125,6 +239,7 @@ pub async fn clear_discarded_early(shared: &SharedData, channel: ChannelId, ids:
         shared,
         channel,
         ids.iter().copied(),
+        false,
         "queue_exit_accept_pending",
     ))
     .await;
@@ -134,7 +249,6 @@ pub async fn clear_discarded_early(shared: &SharedData, channel: ChannelId, ids:
 
 pub struct CancelledInput {
     pub author: u64,
-    pub bot: bool,
     pub id: u64,
     pub text: String,
 }
@@ -170,9 +284,21 @@ pub async fn mailbox_cancel_all_waiting(
             };
         }
     };
-    let cleared = mailbox
-        .v2_request(|slot| slot.as_mut().map(|owner| owner.clear_waiting()).transpose())
-        .await;
+    let clear =
+        mailbox.v2_request(|slot| slot.as_mut().map(|owner| owner.clear_waiting()).transpose());
+    #[cfg(unix)]
+    let cleared = async {
+        let owner = waiting_native_owner(shared, provider, channel_id).await?;
+        let mut store = match &owner {
+            Some(owner) => Some(owner.lock().await),
+            None => None,
+        };
+        release_waiting_front(&mailbox, store.as_deref_mut(), None).await?;
+        clear.await
+    }
+    .await;
+    #[cfg(not(unix))]
+    let cleared = clear.await;
     let (mut report, events) = match cleared {
         Ok(Some(result)) => {
             let (now, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
@@ -192,7 +318,6 @@ pub async fn mailbox_cancel_all_waiting(
             let input =
                 |item: crate::services::turn_orchestrator::PendingQueueItem| CancelledInput {
                     author: item.author_id,
-                    bot: item.author_is_bot,
                     id: item.message_id,
                     text: item.text,
                 };
@@ -231,7 +356,6 @@ pub async fn mailbox_cancel_all_waiting(
             let queued = (originals.iter())
                 .map(|(id, original)| CancelledInput {
                     author: original.as_ref().map_or(0, |i| i.author_id.get()),
-                    bot: original.as_ref().is_some_and(|i| i.author_is_bot),
                     id: id.get(),
                     text: original
                         .as_ref()
@@ -278,6 +402,7 @@ pub async fn mailbox_cancel_all_waiting(
             };
         }
     };
+    settle_cancelled(provider, channel_id, &events, &mut report.error);
     super::receipt_settle::settle_v2_drops(
         shared.pg_pool.as_ref(),
         &mailbox,
@@ -327,40 +452,18 @@ pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
     channel_id: ChannelId,
 ) {
     super::task_supervisor::spawn_observed("race_loss_requeue_idle_recheck", async move {
-        // A race-loss recheck is an edge-trigger, not competing transition
-        // authority — so it must not park in the transition lock's waiter queue.
-        //
-        // #5170 B: `tokio::sync::Mutex` hands a released permit straight to the
-        // head of its waiter queue and only returns it to the free-permit
-        // counter once that queue is empty, while `try_lock_owned()` consults
-        // the free-permit counter alone. One blocking waiter parked here
-        // therefore makes every non-blocking acquirer fail for as long as this
-        // task waits — including intake
-        // (`turn_start::try_intake_runtime_transition_after_redirect`) and the
-        // kickoff dequeue gate (`idle_queue_take_next_soft_if_ready`). #4794's
-        // `lock_owned().await` was meant to coalesce this recheck behind the
-        // live transition; instead it starved the very kickoff it was about to
-        // perform, and each starved intake requeued and spawned another waiter
-        // here. Not owning the transition means not owning an edge: defer to
-        // the slow fail-open backstop, the same treatment the finalize epilogue
-        // transition fence already gives a transition-owned channel.
         let Ok(transition_guard) = shared
             .session_transition_locks
             .lock(channel_id)
             .try_lock_owned()
         else {
-            tracing::debug!(
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                "Deferred drain: session transition owns channel; race-loss requeue recheck defers to the slow backstop"
-            );
-            arm_slow_idle_queue_backstop_if_queue_nonempty(
+            kick_after_transition(
                 &shared,
                 &provider,
                 channel_id,
+                channel_id,
                 "race_loss_requeue_transition_busy",
-            )
-            .await;
+            );
             return;
         };
 
@@ -375,29 +478,14 @@ pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
                 queue_len = snapshot.intervention_queue.len(),
                 "Deferred drain: race-loss requeue post-enqueue recheck found no idle kickable backlog"
             );
-            // The paste takes the transition itself, so the one held here is released first.
-            drop(transition_guard);
-            let reason = "race_loss_requeue_queued_head";
-            auto_queue_eligibility::run_queued_lane(
-                &shared, &provider, channel_id, &snapshot, reason,
-            )
-            .await;
             return;
         }
 
         drop(transition_guard);
-        let outcome = kick_idle_queue_channel_if_context_available(
+        kick_idle_queue_channel_if_context_available(
             &shared,
             &provider,
             channel_id,
-            "race_loss_requeue_idle_recheck",
-        )
-        .await;
-        arm_event_backstop_after_no_start_if_queue_nonempty(
-            &shared,
-            &provider,
-            channel_id,
-            outcome,
             "race_loss_requeue_idle_recheck",
         )
         .await;
@@ -412,7 +500,7 @@ pub fn schedule_writer_ready_queue_kick(
 ) {
     super::task_supervisor::spawn_observed("writer_ready_queue_kick", async move {
         #[cfg(unix)]
-        match input_ingress::installed(&shared.mailbox(channel_id)).await {
+        match input_owner::ingress::installed(&shared.mailbox(channel_id)).await {
             Ok(true) => {
                 (shared.router_ports.owner_wake)(&shared, channel_id);
                 return;
@@ -454,26 +542,11 @@ pub fn schedule_post_enqueue_idle_queue_kick(
     super::task_supervisor::spawn_observed("post_enqueue_idle_queue_kick", async move {
         let snapshot = super::mailbox_snapshot(&shared, channel_id).await;
         if idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot) {
-            let outcome = kick_idle_queue_channel_if_context_available(
+            kick_idle_queue_channel_if_context_available(
                 &shared,
                 &provider,
                 channel_id,
                 "post_enqueue_idle_snapshot",
-            )
-            .await;
-            arm_event_backstop_after_no_start_if_queue_nonempty(
-                &shared,
-                &provider,
-                channel_id,
-                outcome,
-                "post_enqueue_idle_snapshot",
-            )
-            .await;
-        } else {
-            // A real turn holds the channel: only the busy-TUI paste may still run.
-            let reason = "post_enqueue_queued_head";
-            auto_queue_eligibility::run_queued_lane(
-                &shared, &provider, channel_id, &snapshot, reason,
             )
             .await;
         }
@@ -485,34 +558,54 @@ pub fn schedule_post_enqueue_idle_queue_kick(
     });
 }
 
+pub fn kick_after_transition(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    held: ChannelId,
+    reason: &'static str,
+) {
+    let key = (channel, held);
+    if !shared.restart.queue_transition_waiters.insert(key) {
+        return;
+    }
+    let shared = Arc::clone(shared);
+    let provider = provider.clone();
+    super::task_supervisor::spawn_observed("queue_transition_released", async move {
+        let Some(transport) = QueueTransport::from_runtime(&shared) else {
+            shared.restart.queue_transition_waiters.remove(&key);
+            return;
+        };
+        let transition = shared.session_transition_locks.lock(held);
+        let guard = transition.lock_owned().await;
+        shared.restart.queue_transition_waiters.remove(&key);
+        drop(guard);
+        kick_with_transport(Some(transport), &shared, &provider, channel, reason).await;
+    });
+}
+
 pub async fn kick_idle_queue_channel_if_context_available(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
     reason: &'static str,
 ) -> IdleQueueKickoffChannelOutcome {
-    kick_queue_channel_if_context_available(shared, provider, channel_id, reason, KickoffLane::Idle)
-        .await
+    kick_with_transport(
+        QueueTransport::from_runtime(shared),
+        shared,
+        provider,
+        channel_id,
+        reason,
+    )
+    .await
 }
 
-/// The queued-only lane's kick: it may paste the first ready input into a busy TUI and nothing
-/// else, so it never reports a started turn.
-pub async fn kick_queued_only_channel_if_context_available(
+async fn kick_with_transport(
+    transport: Option<QueueTransport<'_>>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
     reason: &'static str,
-) {
-    let lane = KickoffLane::QueuedOnly(reason);
-    kick_queue_channel_if_context_available(shared, provider, channel_id, reason, lane).await;
-}
-
-async fn kick_queue_channel_if_context_available(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    reason: &'static str,
-    lane: KickoffLane,
 ) -> IdleQueueKickoffChannelOutcome {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(outcome) = idle_queue_kick_hook_tests::idle_queue_kick_hook_outcome_for_tests(
@@ -526,7 +619,7 @@ async fn kick_queue_channel_if_context_available(
         return outcome;
     }
 
-    let Some(transport) = QueueTransport::from_runtime(shared) else {
+    let Some(transport) = transport else {
         tracing::debug!(
             provider = provider.as_str(),
             channel_id = channel_id.get(),
@@ -542,20 +635,7 @@ async fn kick_queue_channel_if_context_available(
         channel_id
     );
     let deps = transport.intake_deps(shared);
-    let kickoff = async {
-        match lane {
-            KickoffLane::Idle => {
-                super::kickoff_idle_queue_channel(&deps, provider, channel_id).await
-            }
-            lane => kickoff_queue_channel(&deps, provider, channel_id, lane).await,
-        }
-    };
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        queue_dispatch::kickoff::cancel_backstop_test_support::with_origin(reason, kickoff).await
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    kickoff.await
+    super::kickoff_idle_queue_channel(&deps, provider, channel_id).await
 }
 
 #[cfg(test)]

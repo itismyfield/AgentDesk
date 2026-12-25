@@ -5,11 +5,16 @@ use self::classify as classify_queued_record;
 use super::Ordered;
 #[cfg(unix)]
 use super::{ShadowProvider, SourceBinding};
+use crate::services::claude_tui::busy_inject::question_answer;
 #[cfg(unix)]
 use crate::services::tui_input::human_frame::history::v2::native::frame_hashes;
 #[cfg(unix)]
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Ticket};
 use serde_json::Value;
+#[cfg(unix)]
+mod codex;
+#[cfg(unix)]
+mod enqueued;
 #[cfg(unix)]
 mod receipt;
 #[cfg(unix)]
@@ -17,7 +22,7 @@ pub(crate) mod receipt_note;
 #[cfg(unix)]
 pub mod terminal;
 #[cfg(unix)]
-pub(crate) use receipt::MembershipReceipt;
+pub use receipt::MembershipReceipt;
 
 /// What one record says about the queue.
 pub enum QueueRecord {
@@ -65,7 +70,107 @@ pub fn classify(value: &Value) -> Option<QueueRecord> {
                 false => Some(QueueRecord::Command(prompt)),
             }
         }
-        "user" => body(&value["message"]["content"]).map(QueueRecord::Prompt),
+        "user" => match question_answer(value) {
+            Some(answer) => Some(QueueRecord::Human(answer.trim().to_string())),
+            None => body(&value["message"]["content"]).map(QueueRecord::Prompt),
+        },
+        _ => None,
+    }
+}
+
+pub fn typed<'a>(record: &'a QueueRecord, value: &Value) -> Option<&'a str> {
+    use crate::services::tui_prompt_control as control;
+    let text = match record {
+        QueueRecord::Human(text) => text,
+        QueueRecord::Prompt(text)
+            if value["promptSource"] != "system"
+                && value["turnOrigin"] != "task_notification"
+                && value["origin"]["kind"] != "task-notification" =>
+        {
+            text
+        }
+        _ => return None,
+    };
+    control::classify_local_only_slash_control(text)
+        .is_none()
+        .then_some(text)
+}
+
+pub(super) fn exact_body(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) if !blocks.is_empty() => blocks
+            .iter()
+            .map(|b| (b["type"] == "text").then(|| b["text"].as_str()).flatten())
+            .collect::<Option<Vec<_>>>()
+            .map(|texts| texts.join("\n")),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+pub fn receipt_input(value: &Value) -> Option<String> {
+    if value["type"] == "response_item" && value["payload"]["role"] == "user" {
+        codex::message_text(&value["payload"]["content"])
+    } else {
+        receipt_body(value).map(|(_, _, text)| dequeue_key(&text).to_owned())
+    }
+}
+
+pub(super) fn receipt_body(value: &Value) -> Option<(&'static str, &str, String)> {
+    let record = crate::services::agent_protocol::claude_record::ClaudeRecord::new(value);
+    if record.meta || record.sidechain || record.native_notification() {
+        return None;
+    }
+    let (kind, body) = match value["type"].as_str()? {
+        "user" => match question_answer(value) {
+            Some(answer) => ("command", answer.to_string()),
+            None => ("user", exact_body(&value["message"]["content"])?),
+        },
+        "queue-operation" if value["operation"] == "enqueue" => {
+            ("enqueue", exact_body(&value["content"])?)
+        }
+        "queue-operation" if value["operation"] == "remove" && value.get("reason").is_none() => {
+            ("remove", exact_body(&value["content"])?)
+        }
+        "attachment"
+            if value["attachment"]["type"] == "queued_command"
+                && value["attachment"]["commandMode"] == "prompt"
+                && (value["attachment"]["origin"]["kind"] == "human"
+                    || value["attachment"].get("origin").is_none()) =>
+        {
+            ("command", exact_body(&value["attachment"]["prompt"])?)
+        }
+        _ => return None,
+    };
+    let row = if matches!(kind, "enqueue" | "remove") {
+        ""
+    } else {
+        value["uuid"].as_str().filter(|r| !r.is_empty())?
+    };
+    Some((kind, row, body))
+}
+
+fn dequeue_key(body: &str) -> &str {
+    crate::services::claude_tui::busy_inject::pasted_inner(body).unwrap_or(body)
+}
+
+pub(super) fn dequeue_target<I>(
+    inputs: &[I],
+    body: &str,
+    queued: impl Fn(&I) -> bool,
+    exact: impl Fn(&I) -> Option<&str>,
+) -> Option<usize> {
+    let body = dequeue_key(body);
+    if dequeue_key(exact(inputs.first()?)?) == body {
+        return Some(0);
+    }
+    let mut possible = inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| queued(i) && exact(i).is_none_or(|key| dequeue_key(key) == body));
+    match (possible.next(), possible.next()) {
+        (Some((at, i)), None) if exact(i).is_some() => Some(at),
         _ => None,
     }
 }
@@ -88,7 +193,9 @@ fn body(value: &Value) -> Option<String> {
 
 #[cfg(unix)]
 pub use crate::services::tui_input::human_frame::history::v2::native::{
-    EvidenceRegistration, Shared as Registration, registrations_fingerprint,
+    EvidenceRegistration, Shared as Registration,
+    proof::{Evidence, Run},
+    registrations_fingerprint,
 };
 
 #[cfg(unix)]
@@ -114,10 +221,12 @@ impl EvidenceRegistration {
 #[cfg(unix)]
 impl Ticket {
     pub fn matches_binding(&self, binding: &SourceBinding, devices: &[u64]) -> bool {
-        binding.provider == super::ShadowProvider::Claude
-            && self.channel_id == binding.channel_id
+        self.channel_id == binding.channel_id
             && self.source.as_ref().is_some_and(|s| {
-                s.provider == "claude"
+                matches!(
+                    (binding.provider, s.provider.as_str()),
+                    (ShadowProvider::Claude, "claude") | (ShadowProvider::Codex, "codex")
+                ) && self.key.provider() == Some(s.provider.as_str())
                     && s.session_id == binding.source.session_id
                     && s.transcript == binding.source.path
                     && same_registered_file(
@@ -125,7 +234,7 @@ impl Ticket {
                         [binding.source.dev, binding.source.ino],
                         devices,
                     )
-                    && s.target == self.key["attempt"]["target"]
+                    && self.key.targets(&s.target)
                     && s.target["execution_nonce"]
                         .as_str()
                         .is_some_and(|n| !n.is_empty())
@@ -147,6 +256,7 @@ pub struct Observation {
     /// A verified raw EOF closer at `through`; it never moves `through` itself.
     pub terminal: Option<terminal::RawWitness>,
     pub evidence: Vec<Evidence>,
+    pub running: Vec<Running>,
     pub receipts: Vec<MembershipReceipt>,
 }
 
@@ -158,35 +268,21 @@ pub(super) struct Record {
 }
 
 #[cfg(unix)]
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Run {
-    pub start: u64,
-    pub(crate) native_id: Option<String>,
-}
-
+pub use crate::services::tui_input::human_frame::history::v2::native::barrier::Barrier;
 #[cfg(unix)]
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Evidence {
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Running {
     pub namespace: String,
     pub ticket: Ticket,
-    pub run: Option<Run>,
+    pub run: u64,
     pub range: (u64, u64),
-    pub membership_range: Option<(u64, u64)>,
-    pub membership_row: Option<String>,
-    pub closer_range: Option<(u64, u64)>,
-    pub disposition: Disposition,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) supersedes: Option<terminal::Supersession>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub raw: Option<terminal::RawWitness>,
 }
 
-#[cfg(unix)]
-pub use crate::services::tui_input::human_frame::history::v2::native::barrier::Barrier;
 #[cfg(unix)]
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Analysis {
     pub evidence: Vec<Evidence>,
+    pub running: Vec<Running>,
     pub barriers: Vec<Barrier>,
 }
 
@@ -201,6 +297,46 @@ mod test_support;
 pub(crate) mod tests;
 
 #[cfg(unix)]
+#[derive(Clone)]
+struct PendingMembership {
+    range: (u64, u64),
+    row: Option<String>,
+}
+
+#[cfg(unix)]
+#[derive(Clone)]
+struct Member {
+    absorbed_range: Option<(u64, u64)>,
+    run: Run,
+    range: (u64, u64),
+    row: Option<String>,
+}
+
+#[cfg(unix)]
+impl Member {
+    fn close(
+        &self,
+        registration: &Registration,
+        range: (u64, u64),
+        disposition: Disposition,
+    ) -> Evidence {
+        Evidence {
+            namespace: registration.namespace.clone(),
+            ticket: registration.ticket.clone(),
+            run: Some(self.run.clone()),
+            range: (self.range.1, range.1),
+            absorbed_range: self.absorbed_range,
+            membership_range: Some(self.range),
+            membership_row: self.row.clone(),
+            closer_range: Some(range),
+            disposition,
+            supersedes: None,
+            raw: None,
+        }
+    }
+}
+
+#[cfg(unix)]
 pub type Projection = projection::Projection;
 
 #[cfg(unix)]
@@ -208,8 +344,9 @@ mod projection {
     mod fold;
     mod membership;
     use super::*;
+    use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
     use crate::services::tui_o::shadow::capture::{
-        MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
+        MAX_CAPTURED_ROW_BYTES, PrefixConsumer, SourceCapture,
     };
     use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
     use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
@@ -228,7 +365,10 @@ mod projection {
         Absorbed(Vec<String>),
         Human(Vec<String>),
         Command(Vec<String>),
-        Prompt(Vec<String>),
+        Prompt {
+            hashes: Vec<String>,
+            followed_by_reply: bool,
+        },
     }
     enum Edge {
         Opened {
@@ -237,26 +377,57 @@ mod projection {
         },
         Closed {
             range: (u64, u64),
-            aborted: bool,
+            disposition: Disposition,
+            partial_refusal: Option<String>,
         },
     }
     struct Fact {
         range: (u64, u64),
         row: Option<String>,
         meta: bool,
+        typed: bool,
+        notification: bool,
         event: Option<Event>,
         boundaries: Vec<Edge>,
         receipt: Option<receipt::Fact>,
         notice_absorption: Option<Box<notice_absorption::Removal>>,
         interrupt: Option<Vec<String>>,
     }
+    impl Fact {
+        fn closing(range: (u64, u64), disposition: Disposition) -> Self {
+            Self {
+                range,
+                row: None,
+                meta: false,
+                typed: false,
+                notification: false,
+                event: None,
+                boundaries: vec![Edge::Closed {
+                    range,
+                    disposition,
+                    partial_refusal: None,
+                }],
+                receipt: None,
+                notice_absorption: None,
+                interrupt: None,
+            }
+        }
+    }
     /// Source-owned input hashes and native ranges, without output bodies or raw JSON records.
     pub struct Projection {
+        rollout: codex::Rollout,
         binding: SourceBinding,
         facts: Vec<Fact>,
+        local_command: super::super::LocalCommand,
         tracker: TurnTracker,
+        prompts: OpenPrompts,
+        awaiting_first_reply: Option<usize>,
         state: super::super::TurnState,
         through: u64,
+        closed_through: u64,
+        open_after: u64,
+        failure: Option<(u64, u64)>,
+        failed_openers: Vec<u64>,
     }
     struct Decoder {
         projection: Projection,
@@ -280,13 +451,29 @@ mod projection {
             through: u64,
             hash: &str,
         ) -> io::Result<(SourceCapture, Result<Self, String>)> {
+            Self::reopen_with_failures(binding, through, hash, Vec::new())
+        }
+        pub(crate) fn reopen_with_failures(
+            binding: SourceBinding,
+            through: u64,
+            hash: &str,
+            failed_openers: Vec<u64>,
+        ) -> io::Result<(SourceCapture, Result<Self, String>)> {
             let decoder = Decoder {
                 projection: Self {
                     binding: binding.clone(),
+                    rollout: Default::default(),
                     facts: Vec::new(),
+                    local_command: Default::default(),
                     tracker: TurnTracker::starting_at(0),
+                    prompts: OpenPrompts::default(),
+                    awaiting_first_reply: None,
                     state: super::super::TurnState::Unknown,
                     through: 0,
+                    closed_through: 0,
+                    open_after: 0,
+                    failure: None,
+                    failed_openers,
                 },
                 partial: Vec::new(),
                 error: None,
@@ -297,8 +484,6 @@ mod projection {
                 Err(error)
             } else if !decoder.partial.is_empty() || decoder.projection.through != through {
                 Err("native prefix ends inside a record or has incomplete coverage".into())
-            } else if decoder.projection.binding.provider != super::super::ShadowProvider::Claude {
-                Err("native prefix requires Claude".into())
             } else {
                 Ok(decoder.projection)
             };
@@ -320,6 +505,20 @@ mod projection {
             raw: Option<&terminal::RawWitness>,
         ) -> Result<Analysis, String> {
             let mut analysis = self.analyze_closed(registrations, raw)?;
+            let confirmed = |namespace: &str, ticket: &Ticket, row: &str| {
+                registrations.iter().any(|r| {
+                    r.namespace == namespace
+                        && r.ticket == *ticket
+                        && r.receipts.iter().any(|known| known == row)
+                })
+            };
+            analysis.evidence.retain(|e| match &e.membership_row {
+                Some(row) => confirmed(&e.namespace, &e.ticket, row),
+                None => !e.disposition.ran(),
+            });
+            analysis
+                .barriers
+                .retain(|b| confirmed(&b.namespace, &b.ticket, &b.membership_row));
             // A bare remove at the prefix edge can still acquire its command row.
             if self.raw_closer(raw).is_none()
                 && let Some(last) = self.facts.last()
@@ -345,20 +544,13 @@ mod projection {
             registrations: &[Registration],
             raw: Option<&terminal::RawWitness>,
         ) -> Result<Analysis, String> {
+            if self.binding.provider == ShadowProvider::Codex {
+                return Ok(self
+                    .rollout
+                    .analyze(&self.binding, registrations, self.through));
+            }
             let raw = self.raw_closer(raw);
-            let closer = raw.map(|raw| Fact {
-                range: raw.range(),
-                row: None,
-                meta: false,
-                event: None,
-                boundaries: vec![Edge::Closed {
-                    range: raw.range(),
-                    aborted: raw.aborted,
-                }],
-                receipt: None,
-                notice_absorption: None,
-                interrupt: None,
-            });
+            let closer = raw.map(|raw| Fact::closing(raw.range(), self.closed_as(raw.aborted)));
             let facts = (self.facts.as_slice(), closer.as_ref());
             let mut analysis = reduce(
                 &self.binding,
@@ -374,7 +566,10 @@ mod projection {
             Ok(analysis)
         }
         pub(crate) fn receipts(&self, registrations: &[Registration]) -> Vec<MembershipReceipt> {
-            receipt::candidates(
+            if self.binding.provider == ShadowProvider::Codex {
+                return self.rollout.receipts(&self.binding, registrations);
+            }
+            let mut receipts: Vec<_> = receipt::candidates(
                 &self.binding,
                 &self
                     .facts
@@ -420,7 +615,38 @@ mod projection {
                 }
                 confirmed
             })
-            .collect()
+            .collect();
+            if receipts.is_empty() {
+                return receipts;
+            }
+            let mut confirmed = registrations.to_vec();
+            for receipt in &receipts {
+                let (namespace, ticket) = receipt.identity();
+                if let Some(registration) = confirmed
+                    .iter_mut()
+                    .find(|r| r.namespace == namespace && r.ticket == *ticket)
+                {
+                    std::sync::Arc::make_mut(registration)
+                        .receipts
+                        .push(receipt.record().1.to_owned());
+                }
+            }
+            if let Ok(runs) = self.memberships(&confirmed) {
+                for receipt in &mut receipts {
+                    let id = receipt.identity().1.key.primary();
+                    let (start, end) = receipt.record().2;
+                    receipt.joined = runs.iter().any(|run| {
+                        !run.contested
+                            && run.start <= start
+                            && run.end.is_none_or(|limit| end <= limit)
+                            && run
+                                .joined
+                                .iter()
+                                .any(|(message, at)| Some(*message) == id && *at <= start)
+                    });
+                }
+            }
+            receipts
         }
         pub fn idle(&self) -> bool {
             self.state == super::super::TurnState::Idle
@@ -439,6 +665,39 @@ mod projection {
             }
             self.read(&record.line)
         }
+        fn closed_as(&self, aborted: bool) -> Disposition {
+            match (aborted, self.failure) {
+                (true, _) => Disposition::Cancelled,
+                (false, Some(_)) => Disposition::Failed,
+                (false, None) => Disposition::Executed,
+            }
+        }
+        pub(crate) fn install_failures(&mut self, openers: Vec<u64>) -> bool {
+            self.failed_openers = openers;
+            self.close_failed(false)
+        }
+        fn close_failed(&mut self, superseded: bool) -> bool {
+            let open = matches!(self.state, super::super::TurnState::Open { .. })
+                && (superseded || self.failed_openers.contains(&self.open_after));
+            let Some(range) = self.failure.filter(|_| open) else {
+                return false;
+            };
+            let at = self.facts.partition_point(|fact| fact.range.1 <= range.1);
+            self.facts
+                .insert(at, Fact::closing(range, Disposition::Failed));
+            self.state = super::super::TurnState::Idle;
+            self.tracker = TurnTracker::starting_at(0);
+            self.prompts = OpenPrompts::default();
+            self.awaiting_first_reply = None;
+            self.closed_through = range.1;
+            true
+        }
+        pub(crate) fn closed_through(&self) -> u64 {
+            self.closed_through.max(self.rollout.closed_through)
+        }
+        pub(crate) fn provider(&self) -> ShadowProvider {
+            self.binding.provider
+        }
         pub(crate) fn through(&self) -> u64 {
             self.through
         }
@@ -449,14 +708,44 @@ mod projection {
                 return Ok(());
             }
             let value: Value = serde_json::from_slice(line).map_err(|e| e.to_string())?;
+            if self.binding.provider == ShadowProvider::Codex {
+                return self.rollout.read(&self.binding, &value, line, range);
+            }
             // A child row advances the captured offset without opening or closing a root turn.
             if !terminal::parent_row(&self.binding, &value)? {
                 return Ok(());
             }
-            let row = row_key(&value);
+            if ClaudeRecord::new(&value).root_prompt() {
+                self.close_failed(true);
+            }
+            let (facts, partial) = super::super::scoped_facts(
+                &self.binding,
+                &self.state,
+                &value,
+                &mut self.local_command,
+                &mut self.prompts,
+                range.0 == 0,
+            );
+            self.read_value(range, &value, line, facts, partial)?;
+            self.close_failed(false);
+            Ok(())
+        }
+        fn read_value(
+            &mut self,
+            range: (u64, u64),
+            value: &Value,
+            line: &[u8],
+            facts: Vec<RecordFact>,
+            partial: Option<String>,
+        ) -> Result<(), String> {
+            let row = row_key(value);
             let mut boundaries = Vec::new();
-            let facts = super::super::scoped_facts(&self.binding, &self.state, &value);
             let strict = terminal::strict(&facts);
+            let closed_as = self.closed_as(super::super::aborted(self.binding.provider, value));
+            if !facts.is_empty() {
+                let session = &self.binding.source.session_id;
+                self.failure = (ClaudeRecord::new(value).failed_reply(session)).then_some(range);
+            }
             for fact in facts {
                 if let (
                     RecordFact::Idle(Some(close)),
@@ -495,16 +784,24 @@ mod projection {
                 };
                 if let Some(next) = next {
                     match &next {
+                        _ if partial.is_some() => boundaries.push(Edge::Closed {
+                            range,
+                            disposition: Disposition::Cancelled,
+                            partial_refusal: partial.clone(),
+                        }),
                         super::super::TurnState::Open { native_turn_id } => {
+                            self.open_after = range.1;
                             boundaries.push(Edge::Opened {
                                 range,
                                 native_turn_id: native_turn_id.clone(),
                             })
                         }
                         _ if self.state != super::super::TurnState::Idle => {
+                            self.closed_through = range.1;
                             boundaries.push(Edge::Closed {
                                 range,
-                                aborted: super::super::aborted(self.binding.provider, &value),
+                                disposition: closed_as.clone(),
+                                partial_refusal: None,
                             })
                         }
                         _ => {}
@@ -512,7 +809,15 @@ mod projection {
                     self.state = next;
                 }
             }
-            let queued = (!strict).then(|| super::classify(&value)).flatten();
+            let queued = (!strict).then(|| super::classify(value)).flatten();
+            let claude = ClaudeRecord::new(value);
+            let meta = claude.meta
+                || crate::services::tui_o::shadow::identity::record_is_compact_summary(value);
+            let typed = row.is_some()
+                && !meta
+                && queued
+                    .as_ref()
+                    .is_some_and(|queued| super::typed(queued, value).is_some());
             let event = queued.map(|event| match event {
                 QueueRecord::Enqueue(b) => {
                     Event::Enqueue(b.as_deref().map(frame_hashes).unwrap_or_default())
@@ -524,23 +829,51 @@ mod projection {
                 QueueRecord::Absorbed(b) => Event::Absorbed(frame_hashes(&b)),
                 QueueRecord::Human(b) => Event::Human(frame_hashes(&b)),
                 QueueRecord::Command(b) => Event::Command(frame_hashes(&b)),
-                QueueRecord::Prompt(b) => Event::Prompt(frame_hashes(&b)),
+                QueueRecord::Prompt(b) => Event::Prompt {
+                    hashes: frame_hashes(&b),
+                    followed_by_reply: false,
+                },
             });
+            if (claude.assistant_reply()
+                || (strict && value["type"] == "system" && value["subtype"] == "turn_duration"))
+                && let Some(start) = self.awaiting_first_reply.take()
+            {
+                for fact in &mut self.facts[start + 1..] {
+                    if !fact.meta
+                        && let Some(Event::Prompt {
+                            followed_by_reply, ..
+                        }) = &mut fact.event
+                    {
+                        *followed_by_reply = true;
+                    }
+                }
+            }
+            if !boundaries.is_empty()
+                || value["type"] == "Stop"
+                || value["data"]["hookEvent"] == "Stop"
+                || value["attachment"]["hookEvent"] == "Stop"
+            {
+                self.awaiting_first_reply = None;
+            }
+            if matches!(event, Some(Event::Prompt { .. }))
+                && matches!(boundaries.as_slice(), [Edge::Opened { .. }])
+            {
+                self.awaiting_first_reply = Some(self.facts.len());
+            }
             if event.is_some() || !boundaries.is_empty() {
                 self.facts.push(Fact {
                     range,
                     row: value["uuid"].as_str().map(str::to_string),
                     receipt: (!strict)
-                        .then(|| receipt::read(&value, line, range))
+                        .then(|| receipt::read(value, line, range))
                         .flatten(),
-                    notice_absorption: notice_absorption::removal(&value, line),
-                    interrupt: strict.then(|| terminal::interrupt_hashes(&value)).flatten(),
+                    notice_absorption: notice_absorption::removal(value, line),
+                    interrupt: strict.then(|| terminal::interrupt_hashes(value)).flatten(),
                     event,
                     boundaries,
-                    meta: value["isMeta"] == true
-                        || crate::services::tui_o::shadow::identity::record_is_compact_summary(
-                            &value,
-                        ),
+                    meta,
+                    typed,
+                    notification: claude.native_notification(),
                 });
             }
             Ok(())
@@ -552,8 +885,8 @@ mod projection {
                 return;
             }
             for part in bytes.split_inclusive(|b| *b == b'\n') {
-                if self.partial.len() + part.len() > MAX_PARTIAL_BYTES {
-                    self.error = Some("native prefix record exceeds the partial cap".into());
+                if self.partial.len() + part.len() > MAX_CAPTURED_ROW_BYTES {
+                    self.error = Some("native prefix record exceeds the captured row limit".into());
                     self.partial.clear();
                     break;
                 }

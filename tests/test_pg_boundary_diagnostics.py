@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import inspect
 import io
 import json
@@ -11,6 +12,7 @@ from pathlib import Path
 import select
 import selectors
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -50,6 +52,7 @@ def valid_records(status=0):
     return records
 
 
+@functools.cache
 def scalar():
     return step_of(yaml.safe_load(NIGHTLY.read_text())["jobs"], "postgres_full", PG_STEP)["run"]
 
@@ -218,6 +221,19 @@ class BoundaryRuntimeTests(unittest.TestCase):
             self.assertEqual(o.records[-1]["owner_status"], 0)
             self.assertEqual([r["sequence"] for r in o.records], [1, 2])
 
+    def test_default_fixture_reads_nightly_step_once_and_explicit_script_runs_as_given(self):
+        scalar.cache_clear()
+        with mock.patch(f"{__name__}.step_of", wraps=step_of) as lookup:
+            for _ in range(2):
+                with launch() as (p, d):
+                    o = outcome(p, d)
+                    self.assertEqual(runtime_problems(o, 0), [])
+                    self.assertEqual(o.records[-1]["owner_status"], 0)
+            with launch('printf "%s\\n" explicit > "$CASE/argv"\n') as (p, d):
+                o = outcome(p, d)
+                self.assertEqual((o.status, o.argv, o.records), (0, ["explicit"], []))
+        self.assertEqual(lookup.call_count, 1)
+
     def test_cargo_status_is_preserved(self):
         for mode, status in (("ok", 0), ("fail", 101), ("int", 130), ("term", 143)):
             with self.subTest(mode=mode), launch(mode=mode) as (p, d):
@@ -380,6 +396,20 @@ class BoundaryVerifierTests(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
             return p.returncode
 
+    def test_rejects_extra_rows_before_json_decoding(self):
+        raw = "".join(f"{json.dumps(record)}\n" for record in valid_records()) + "{not json}\n"
+        self.assertLessEqual(len(raw.encode("utf-8")), M.FILE_CAP)
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "samples.jsonl").write_text(raw, encoding="utf-8")
+            options = SimpleNamespace(
+                directory=directory, run_id=META["run_id"], run_attempt=META["run_attempt"], commit_sha=META["commit_sha"]
+            )
+            errors = io.StringIO()
+            with mock.patch.object(M.json, "loads", wraps=json.loads) as loads, contextlib.redirect_stderr(errors):
+                self.assertEqual(M.verify(options), 1)
+            self.assertEqual(loads.call_count, 0)
+            self.assertIn("exactly two boundary records are required", errors.getvalue())
+
     def test_valid_boundaries_and_failure_postmortem(self):
         for status in (0, 101, 130, 143):
             self.assertEqual(self.check(valid_records(status)), 0)
@@ -534,6 +564,27 @@ class BoundaryProbeTests(unittest.TestCase):
 
 
 class PostgresServiceIsolation(unittest.TestCase):
+    def start_with_available_image(self, available):
+        with tempfile.TemporaryDirectory() as raw:
+            docker = Path(raw, "docker")
+            docker.write_text('#!/bin/sh\ncase "$1" in\n'
+                              '  pull) [ "$2" = "$AVAILABLE" ];;\n'
+                              '  run) printf "%s\\n" "$@" > run.args;;\nesac\n')
+            docker.chmod(0o755)
+            env = {"PATH": raw, "AVAILABLE": available, "POSTGRES_SERVICE_IMAGE": "postgres:17", "POSTGRES_SERVICE_PULL_ATTEMPTS": "1"}
+            result = subprocess.run([shutil.which("bash"), ROOT / "scripts/ci/postgres-service.sh", "start"],
+                                    cwd=raw, env=env, capture_output=True, timeout=10)
+            return result.returncode, read_lines(Path(raw, "run.args"))
+
+    def test_service_runs_pulled_mirror_when_hub_fails(self):
+        mirror = "mirror.gcr.io/library/postgres:17"
+        status, args = self.start_with_available_image(mirror)
+        self.assertEqual(status, 0)
+        self.assertIn(mirror, args)
+
+    def test_all_image_pulls_failed_return_infrastructure_error(self):
+        self.assertEqual(self.start_with_available_image("")[0], 70)
+
     def test_self_hosted_start_and_stop_never_touch_docker_with_shared_defaults(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)

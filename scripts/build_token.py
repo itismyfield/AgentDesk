@@ -47,7 +47,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
 CANONICAL_TOKEN_PATH = "/tmp/adk-build-token.lock"
 WAIT_TIMEOUT_ENV = "ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS"
@@ -569,7 +569,7 @@ def delegated_spawn(fd: int | None, command: Sequence[str],
 
 
 def run_protected(command: Sequence[str], env: Mapping[str, str], supervisor: _Supervisor,
-                  delegate_fd: int | None = None) -> int:
+                  delegate_fd: int | None = None, observe: Callable[[bytes], None] | None = None) -> int:
     """Run one foreground child and reap it before the caller releases the token."""
     # Block the supervised signals across the spawn. Without this a signal
     # landing between Popen returning and the assignment below would find no
@@ -584,6 +584,7 @@ def run_protected(command: Sequence[str], env: Mapping[str, str], supervisor: _S
         with delegated_spawn(delegate_fd, command, env) as (child_env, inherited_fds):
             child = subprocess.Popen(
                 list(command), env=child_env, close_fds=True, pass_fds=inherited_fds,
+                stdout=subprocess.PIPE if observe else None,
                 preexec_fn=lambda: signal.pthread_sigmask(
                     signal.SIG_UNBLOCK, supervisor.installed),
             )
@@ -591,6 +592,11 @@ def run_protected(command: Sequence[str], env: Mapping[str, str], supervisor: _S
     finally:
         signal.pthread_sigmask(signal.SIG_UNBLOCK, supervisor.installed)
     try:
+        if observe is not None:
+            with child.stdout as events:
+                for line in events:
+                    observe(line)
+                    sys.stdout.buffer.write(line)
         return _exit_code(child.wait())
     finally:
         supervisor.child = None
@@ -635,11 +641,17 @@ def apply_sccache_env(env: dict[str, str]) -> None:
 
 def run(command: Sequence[str], env: Mapping[str, str] | None = None,
         path: str = CANONICAL_TOKEN_PATH, *, delegate_lease: bool = False,
-        release_source: tuple[str, str, str] | None = None) -> int:
+        release_source: tuple[str, str, str] | None = None, measurement: bool = False) -> int:
     """Run `command` while holding the build token at `path`."""
     child_env = dict(os.environ if env is None else env)
     witness = None
-    if release_source is not None:
+    if measurement:
+        if os.name != "posix" or command or release_source or delegate_lease:
+            return EXIT_USAGE
+        from release_source import BuildWitness
+        witness = BuildWitness.measurement()
+        command = ["cargo", "build", "--locked", "--bin", "agentdesk", "--message-format=json"]
+    elif release_source is not None:
         from release_source import BuildWitness
         witness = BuildWitness(*release_source)
     carrier = os.environ.get(LEASE_ENV)  # Caller env= is never incoming authority.
@@ -675,9 +687,14 @@ def run(command: Sequence[str], env: Mapping[str, str] | None = None,
                 child_env[HOLDER_ENV] = f"{held.st_dev}:{held.st_ino}:{os.getpid()}:{start}"
                 if witness is not None:
                     witness.begin(child_env)
-                rc = run_protected(command, child_env, supervisor, fd if delegate_lease else None)
+                rc = run_protected(command, child_env, supervisor, fd if delegate_lease else None,
+                                   witness.observe if measurement else None)
                 if witness is not None and rc == 0 and supervisor.pending is None:
-                    witness.finish()
+                    if measurement:
+                        assert_live_token(fd, path)
+                    if not witness.finish() and measurement:
+                        print("build token: measurement artifact unverified", file=sys.stderr)
+                        rc = 1
         except BuildTokenTimeout as exc:
             print(f"build token: {exc}", file=sys.stderr)
             rc = EXIT_TOKEN_TIMEOUT
@@ -705,6 +722,8 @@ def parse_command(argv: Sequence[str]) -> list[str]:
 
 def main(argv: Sequence[str]) -> int:
     args = list(argv)
+    if args[1:2] == ["--measure-source"]:
+        return run([], measurement=True) if len(args) == 2 else EXIT_USAGE
     if args[1:2] == ["--validate-deploy-lock-timeout"]:
         if len(args) != 3 or usable_wait_timeout_secs(args[2]) is None:
             print("AGENTDESK_DEPLOY_LOCK_TIMEOUT_SECS must be a finite number greater than 0",

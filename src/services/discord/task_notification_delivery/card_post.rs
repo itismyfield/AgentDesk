@@ -49,7 +49,7 @@ pub(super) async fn deliver_card_post_claim<T: TaskCardTransport>(
             CardPostReconcile::Ambiguous(reason)
             | CardPostReconcile::Transient(reason)
             | CardPostReconcile::Permanent(reason) => {
-                store::mark_card_post_ambiguous(pool, claimed, &reason)
+                store::mark_post_failure(pool, claimed, &reason)
                     .await
                     .map_err(CardEnsureError::Store)?;
                 crate::services::observability::record_invariant_check(
@@ -57,7 +57,6 @@ pub(super) async fn deliver_card_post_claim<T: TaskCardTransport>(
                     crate::services::observability::InvariantViolation {
                         provider: Some(claimed.scope.provider.as_str()),
                         channel_id: Some(claimed.scope.channel_id),
-                        dispatch_id: None,
                         session_key: Some(claimed.scope.session_key.as_str()),
                         turn_id: Some(claimed.scope.event_key.as_str()),
                         invariant: "task_card_post_delivery_ambiguous",

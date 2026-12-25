@@ -1,5 +1,9 @@
 use super::*;
 
+fn checkpoint(id: String, input: CampaignInput, previous: Option<&Campaign>) -> Campaign {
+    checkpoint_with_deploy_plan(id, input, previous, Default::default())
+}
+
 fn input() -> CampaignInput {
     serde_json::from_value(serde_json::json!({
         "title": "Session continuity", "status": "active", "round": 2,
@@ -17,40 +21,6 @@ fn input() -> CampaignInput {
         ]
     }))
     .expect("campaign fixture")
-}
-
-#[test]
-fn campaign_validation_rejects_missing_duplicate_and_cyclic_dependencies() {
-    let valid = input();
-    assert!(validate(&valid).is_ok());
-    let mut bad = valid.clone();
-    bad.nodes[0].dependencies = vec!["absent".into()];
-    assert!(
-        validate(&bad)
-            .unwrap_err()
-            .to_string()
-            .contains("missing dependency")
-    );
-    bad.nodes[0].dependencies = vec!["review".into()];
-    assert!(validate(&bad).unwrap_err().to_string().contains("cycle"));
-    bad.nodes[0].dependencies = vec!["implement".into()];
-    assert!(validate(&bad).unwrap_err().to_string().contains("cycle"));
-    bad = valid.clone();
-    bad.nodes[1].dependencies.push("implement".into());
-    assert!(
-        validate(&bad)
-            .unwrap_err()
-            .to_string()
-            .contains("repeats dependency")
-    );
-    bad = valid;
-    bad.nodes[1].id = "implement".into();
-    assert!(
-        validate(&bad)
-            .unwrap_err()
-            .to_string()
-            .contains("duplicate node id")
-    );
 }
 
 #[test]
@@ -89,6 +59,7 @@ fn campaign_validation_preserves_legacy_empty_acceptance_empty_dag_and_skipped_c
 #[test]
 fn campaign_validation_preserves_error_messages_and_node_validation_order() {
     let mut campaign = input();
+    assert!(validate(&campaign).is_ok());
     campaign.nodes[1].id = campaign.nodes[0].id.clone();
     campaign.nodes[0].title.clear();
     assert_eq!(
@@ -113,11 +84,13 @@ fn campaign_validation_preserves_error_messages_and_node_validation_order() {
         "node review repeats dependency implement"
     );
     campaign.nodes[1].dependencies.pop();
-    campaign.nodes[0].dependencies.push("review".into());
-    assert_eq!(
-        validate(&campaign).unwrap_err().to_string(),
-        "campaign dependencies contain a cycle"
-    );
+    for dependency in ["review", "implement"] {
+        campaign.nodes[0].dependencies = vec![dependency.into()];
+        assert_eq!(
+            validate(&campaign).unwrap_err().to_string(),
+            "campaign dependencies contain a cycle"
+        );
+    }
 }
 
 #[test]
@@ -243,6 +216,159 @@ async fn postgres_campaign_concurrent_cas_and_reconnect_preserve_canonical_histo
     assert_eq!(list(&restarted, 100, 0).await.expect("list").len(), 1);
     restarted.close().await;
     fixture.drop().await;
+}
+
+#[tokio::test]
+async fn postgres_campaign_decision_waits_replay_choices_and_expiry_after_reconnect_pg() {
+    use crate::db::decisions::{discussion, requests};
+    use crate::domain::decision_options::OptionRow;
+    use serde_json::json;
+    use stale::StaleReason::{WaitRejected, WaitSatisfied};
+
+    const CAMPAIGN: &str = "decision-replay";
+    const OWNER: u64 = 17;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let sha = "ab".repeat(20);
+    let now = Utc::now();
+    let options: Vec<OptionRow> = serde_json::from_value(json!([
+        {"label": "Hold", "key": "hold"}, {"label": "Proceed", "key": "go"}
+    ]))
+    .unwrap();
+    let mut ids = HashMap::new();
+    let mut nodes = Vec::new();
+    for node in ["approved", "rejected", "expired", "open"] {
+        let wait = requests::CampaignWait {
+            campaign_id: CAMPAIGN.into(),
+            node_id: node.into(),
+            phase: NodePhase::LandingPrep,
+            head_sha: sha.clone(),
+            attempt: 0,
+            approve: "go".into(),
+        };
+        let ask = requests::NewRequest {
+            agent_id: "asker",
+            logical_channel_id: 71,
+            target_channel_id: 71,
+            request_ref: node,
+            idempotency_key: node,
+            payload_sha256: "payload",
+            capability_sha256: "capability",
+            title: node,
+            context: "",
+            images: &[],
+            uploads: &[],
+            options: &options,
+            multiple: false,
+            record_only: true,
+            expires_at: (node == "expired").then_some(now - chrono::Duration::days(1)),
+            campaign_wait: Some(&wait),
+            recipient: None,
+            stage_run_id: None,
+        };
+        let requests::Stored::Created(id) = requests::create_once(&pool, &ask).await.unwrap()
+        else {
+            panic!("expected a new request for {node}");
+        };
+        ids.insert(node, id);
+        nodes.push(
+            json!({"id": node, "title": node, "status": "blocked", "stage": "gate",
+            "phase": "landing_prep", "round": 1, "head_sha": sha,
+            "due_at": now + chrono::Duration::days(1), "wait": {"kind": "decision", "ref": id}}),
+        );
+    }
+    let input = serde_json::from_value(json!({"title": "Decision replay", "status": "active",
+        "round": 1, "nodes": nodes}))
+    .unwrap();
+    let initial = create(&pool, CAMPAIGN.into(), input).await.unwrap();
+    let judged = stale::judged_waits(&pool, &[initial], Some(OWNER))
+        .await
+        .unwrap();
+    assert!(judged.is_empty());
+
+    for (node, ordinal, post) in [("approved", 2, 81), ("rejected", 1, 82)] {
+        let id = ids[node];
+        assert!(
+            requests::begin_publication(&pool, id, 31, 32, 33, &[])
+                .await
+                .unwrap()
+        );
+        let posted = requests::PublicationOutcome::Disabled {
+            thread_id: post,
+            message_id: post,
+        };
+        assert!(
+            requests::settle_publication(&pool, id, posted)
+                .await
+                .unwrap()
+        );
+        let request = requests::load(&pool, id).await.unwrap().unwrap();
+        let by = (
+            OWNER,
+            discussion::Source::Dashboard {
+                idempotency_key: None,
+            },
+        );
+        assert!(matches!(
+            discussion::admit(&pool, &request, by, Some(&[ordinal]), "choice")
+                .await
+                .unwrap(),
+            discussion::Admission::Recorded(_)
+        ));
+    }
+    pool.close().await;
+
+    let reopened = db.connect_and_migrate().await;
+    let restored = get(&reopened, CAMPAIGN).await.unwrap();
+    let campaigns = std::slice::from_ref(&restored);
+    let replayed = stale::judged_waits(&reopened, campaigns, Some(OWNER))
+        .await
+        .unwrap();
+    assert_eq!(
+        replayed[CAMPAIGN],
+        HashMap::from([
+            ("approved".into(), WaitSatisfied),
+            ("rejected".into(), WaitRejected),
+        ])
+    );
+    let expired_node = restored
+        .nodes
+        .iter()
+        .find(|node| node.input.id == "expired")
+        .unwrap();
+    let expired =
+        uuid::Uuid::parse_str(&expired_node.input.wait.as_ref().unwrap().reference).unwrap();
+    let mut tx = reopened.begin().await.unwrap();
+    assert!(matches!(
+        discussion::end_if_decided(&mut tx, expired).await.unwrap(),
+        Some(discussion::Ending::Expired)
+    ));
+    tx.commit().await.unwrap();
+    let judged = stale::judged_waits(&reopened, campaigns, Some(OWNER))
+        .await
+        .unwrap();
+    let stale = stale::stale_nodes(&restored, now, &judged);
+    let gates = serde_json::to_value(priority::gates(&restored, &stale)).unwrap();
+    assert_eq!(gates.as_array().unwrap().len(), 1);
+    assert_eq!(gates[0]["node_id"], "open");
+    assert_eq!(gates[0]["awaiting_human"], true);
+    let reasons: Vec<_> = stale
+        .iter()
+        .map(|n| (n.node_id.as_str(), n.reasons.clone()))
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            ("approved", vec![WaitSatisfied]),
+            ("rejected", vec![WaitRejected]),
+            ("expired", vec![WaitRejected]),
+        ]
+    );
+    let expiry = requests::load(&reopened, expired).await.unwrap().unwrap();
+    assert!(expiry.closed_at.is_some() && expiry.selected_options.is_none());
+    assert_eq!(expiry.conclusion.as_deref(), Some("기한 만료"));
+    reopened.close().await;
+    db.drop().await;
 }
 
 #[test]
@@ -419,203 +545,266 @@ fn legacy_node_documents_load_without_glance_fields_and_keep_their_time() {
 
 #[tokio::test]
 async fn postgres_live_status_reads_the_issue_card_without_touching_the_ledger_pg() {
+    use crate::db::{agent_read, test_postgres_db::relation_scans};
+    use sqlx::Row;
+
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
+    let pool = fixture.connect_and_migrate_with_max_connections(1).await;
     for statement in [
+        "INSERT INTO agents(id,name) VALUES ('agent-1','One')",
         "INSERT INTO kanban_cards (id, title, status, repo_id, github_issue_number)
          VALUES ('card-7', 'Seven', 'in_progress', 'Owner/Repo', 7)",
-        "INSERT INTO task_dispatches (id, kanban_card_id, dispatch_type, status, created_at)
-         VALUES ('d-old', 'card-7', 'implementation', 'completed', NOW() - INTERVAL '1 hour'),
-                ('d-new', 'card-7', 'review', 'dispatched', NOW())",
-        "INSERT INTO auto_queue_runs (id, repo, agent_id, status)
-         VALUES ('run-1', 'Owner/Repo', 'agent-1', 'active')",
-        "INSERT INTO auto_queue_entries (id, run_id, kanban_card_id, status)
-         VALUES ('entry-1', 'run-1', 'card-7', 'dispatched')",
-        "INSERT INTO sessions (session_key, status, active_dispatch_id, last_heartbeat)
-         VALUES ('session-7', 'turn_active', 'd-new', NOW())",
     ] {
-        sqlx::query(statement)
-            .execute(&pool)
-            .await
-            .expect("seed live status");
+        sqlx::query(statement).execute(&pool).await.unwrap();
     }
     let mut document = input();
     document.nodes[0].issue_url = Some("https://github.com/owner/repo/issues/7".into());
     document.nodes[1].issue_url = Some("https://github.com/owner/repo/issues/8".into());
-    let campaign = create(&pool, "live".into(), document)
-        .await
-        .expect("create");
-
-    let live = live_status(&pool, std::slice::from_ref(&campaign))
-        .await
-        .expect("live status");
-    let nodes = &live["live"];
-    assert_eq!(nodes.len(), 1, "issue 8 has no card");
-    let status = &nodes["implement"];
-    let session_id: String =
-        sqlx::query_scalar("SELECT id::TEXT FROM sessions WHERE session_key = 'session-7'")
-            .fetch_one(&pool)
-            .await
-            .expect("session id");
-    assert_eq!(
-        NodeLiveStatus {
-            session_seen_at: None,
-            working_session_seen_at: None,
-            ..status.clone()
-        },
-        NodeLiveStatus {
-            card_id: "card-7".into(),
-            card_status: "in_progress".into(),
-            dispatch_id: Some("d-new".into()),
-            dispatch_type: Some("review".into()),
-            dispatch_status: Some("dispatched".into()),
-            session_status: Some("turn_active".into()),
-            session_seen_at: None,
-            working_dispatch_id: Some("d-new".into()),
-            working_dispatch_type: Some("review".into()),
-            working_session_id: Some(session_id),
-            working_session_status: Some("turn_active".into()),
-            working_session_seen_at: None,
-            running: true,
-            queue_status: Some("dispatched".into()),
+    let campaign = create(&pool, "live".into(), document).await.unwrap();
+    let tables = ["task_dispatches", "auto_queue_entries"];
+    for populated in [false, true] {
+        if populated {
+            for statement in [
+                "INSERT INTO task_dispatches (id, kanban_card_id, to_agent_id, dispatch_type, status, created_at)
+                 VALUES ('d-new', 'card-7', 'agent-1', 'review', 'dispatched', NOW())",
+                "UPDATE kanban_cards SET latest_dispatch_id = 'd-new' WHERE id = 'card-7'",
+                "INSERT INTO auto_queue_runs (id, repo, agent_id, status)
+                 VALUES ('run-1', 'Owner/Repo', 'agent-1', 'active')",
+                "INSERT INTO auto_queue_entries (id, run_id, kanban_card_id, status)
+                 VALUES ('entry-1', 'run-1', 'card-7', 'dispatched')",
+                "INSERT INTO sessions (session_key, status, active_dispatch_id, last_heartbeat)
+                 VALUES ('session-7', 'turn_active', 'd-new', NOW())",
+            ] {
+                sqlx::query(statement).execute(&pool).await.unwrap();
+            }
         }
-    );
-    assert!(status.session_seen_at.is_some());
-    assert_eq!(status.working_session_seen_at, status.session_seen_at);
-
-    // A dispatched row whose session went quiet is not running work.
-    sqlx::query("UPDATE sessions SET last_heartbeat = NOW() - INTERVAL '1 hour'")
-        .execute(&pool)
-        .await
-        .expect("age heartbeat");
-    let live = live_status(&pool, std::slice::from_ref(&campaign))
-        .await
-        .expect("live status");
-    assert!(!live["live"]["implement"].running);
+        let before = relation_scans(&pool, tables).await;
+        let live = live_status(&pool, std::slice::from_ref(&campaign))
+            .await
+            .unwrap();
+        let rows = agent_read::list_agent_rows(&pool).await.unwrap();
+        let detail = agent_read::load_agent_row(&pool, "agent-1")
+            .await
+            .unwrap()
+            .unwrap();
+        let after = relation_scans(&pool, tables).await;
+        assert_eq!(
+            after, before,
+            "{tables:?} scanned with populated={populated}"
+        );
+        assert_eq!(rows.len(), 1);
+        for row in [&rows[0], &detail] {
+            assert_eq!(row.get::<Option<String>, _>("current_task"), None);
+        }
+        let nodes = &live["live"];
+        assert_eq!(nodes.len(), 1, "issue 8 has no card");
+        assert_eq!(
+            nodes["implement"],
+            NodeLiveStatus {
+                card_id: "card-7".into(),
+                card_status: "in_progress".into(),
+                dispatch_id: None,
+                dispatch_type: None,
+                dispatch_status: None,
+                session_status: None,
+                session_seen_at: None,
+                working_dispatch_id: None,
+                working_dispatch_type: None,
+                working_session_id: None,
+                working_session_status: None,
+                working_session_seen_at: None,
+                running: false,
+                queue_status: None,
+            }
+        );
+    }
     assert_eq!(
-        get(&pool, "live").await.expect("ledger").revision,
+        get(&pool, "live").await.unwrap().revision,
         campaign.revision
     );
     pool.close().await;
     fixture.drop().await;
 }
 
-async fn assert_live_status_keeps_older_worker(sidecar_status: &str, working_session_status: &str) {
+#[tokio::test]
+async fn ledger_crud_cas_and_issue_sync_create_no_queue_work_pg() {
+    use crate::db::campaigns::{self as legacy, issue_sync};
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    for statement in [
-        "INSERT INTO kanban_cards (id, title, status, repo_id, github_issue_number)
-         VALUES ('card-7', 'Seven', 'in_progress', 'Owner/Repo', 7)",
-        "INSERT INTO task_dispatches (id, kanban_card_id, dispatch_type, status, created_at)
-         VALUES ('d-working', 'card-7', 'implementation', 'dispatched', NOW() - INTERVAL '1 hour'),
-                ('d-stale', 'card-7', 'review', 'dispatched', NOW() - INTERVAL '30 minutes'),
-                ('d-unseen', 'card-7', 'review-decision', 'dispatched', NOW() - INTERVAL '20 minutes')",
-        "INSERT INTO sessions (session_key, status, active_dispatch_id, last_heartbeat)
-         VALUES ('session-stale', 'turn_active', 'd-stale', NOW() - INTERVAL '1 hour'),
-                ('session-unseen', 'turn_active', 'd-unseen', NULL)",
+    let mut input: legacy::CampaignInput = serde_json::from_value(serde_json::json!({
+        "title": "Legacy", "status": "active", "round": 1, "auto_queue": true,
+        "nodes": [{"id": "a", "title": "A", "status": "pending", "stage": "plan", "round": 1,
+        "issue_url": "https://github.com/itismyfield/AgentDesk/issues/7438"}]
+    }))
+    .unwrap();
+    let created = legacy::create(&pool, "campaign".into(), input.clone())
+        .await
+        .unwrap();
+    input.auto_queue = None;
+    let saved = legacy::replace(&pool, "campaign", created.revision, input.clone())
+        .await
+        .unwrap();
+    assert!(saved.auto_queue);
+    assert!(matches!(
+        legacy::replace(&pool, "campaign", created.revision, input).await,
+        Err(legacy::CampaignError::Conflict)
+    ));
+    let facts = [(
+        7438,
+        issue_sync::IssueFact {
+            open: false,
+            state_reason: Some("NOT_PLANNED".into()),
+            closed_at: Some(chrono::Utc::now()),
+            closing: Some(issue_sync::ClosingEvent {
+                at: chrono::Utc::now(),
+                closer: issue_sync::Closer::Nobody {
+                    actor: Some("fixture".into()),
+                },
+            }),
+            fetched_at: Some(chrono::Utc::now()),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let sync =
+        issue_sync::apply_issue_facts(&pool, "itismyfield/AgentDesk", &facts, &["campaign".into()])
+            .await;
+    assert_eq!(sync.errors, 0);
+    assert_eq!(sync.changed_nodes, 1);
+    let changed = legacy::get(&pool, "campaign").await.unwrap();
+    assert_eq!(changed.nodes[0].input.status, legacy::NodeStatus::Skipped);
+    assert_eq!(legacy::history(&pool, "campaign").await.unwrap().len(), 3);
+    for sql in [
+        "SELECT COUNT(*) FROM auto_queue_entries",
+        "SELECT COUNT(*) FROM task_dispatches",
+        "SELECT COUNT(*) FROM dispatch_outbox",
     ] {
-        sqlx::query(statement)
-            .execute(&pool)
-            .await
-            .expect("seed older worker");
+        let count: i64 = sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 0);
     }
-    sqlx::query(
-        "INSERT INTO task_dispatches (id, kanban_card_id, dispatch_type, status, created_at)
-         VALUES ('d-sidecar', 'card-7', 'consultation', $1, NOW())",
-    )
-    .bind(sidecar_status)
-    .execute(&pool)
-    .await
-    .expect("seed latest sidecar");
-    let working_session_id: String = sqlx::query_scalar(
-        "INSERT INTO sessions (session_key, status, active_dispatch_id, last_heartbeat)
-         VALUES ('session-working', $1, 'd-working', NOW() - INTERVAL '1 second')
-         RETURNING id::TEXT",
-    )
-    .bind(working_session_status)
-    .fetch_one(&pool)
-    .await
-    .expect("seed working session");
-    // A fresh session cannot make a pending or completed sidecar count as work.
-    sqlx::query(
-        "INSERT INTO sessions (session_key, status, active_dispatch_id, last_heartbeat)
-         VALUES ('session-sidecar', 'turn_active', 'd-sidecar', NOW()),
-                ('session-idle', 'idle', 'd-working', NOW())",
-    )
-    .execute(&pool)
-    .await
-    .expect("seed sidecar session");
-    let mut document = input();
-    document.nodes[0].status = NodeStatus::Pending;
-    document.nodes[0].issue_url = Some("https://github.com/owner/repo/issues/7".into());
-    let campaign = create(&pool, "live-sidecar".into(), document)
-        .await
-        .expect("create");
-    assert_eq!(campaign.nodes[0].input.status, NodeStatus::Pending);
-
-    let live = live_status(&pool, std::slice::from_ref(&campaign))
-        .await
-        .expect("live status with sidecar");
-    let status = &live["live-sidecar"]["implement"];
-    assert!(status.running);
-    assert_eq!(status.dispatch_id.as_deref(), Some("d-sidecar"));
-    assert_eq!(status.dispatch_type.as_deref(), Some("consultation"));
-    assert_eq!(status.dispatch_status.as_deref(), Some(sidecar_status));
-    assert_eq!(status.session_status.as_deref(), Some("turn_active"));
-    assert!(status.session_seen_at.is_some());
-    assert_eq!(status.working_dispatch_id.as_deref(), Some("d-working"));
-    assert_eq!(
-        status.working_dispatch_type.as_deref(),
-        Some("implementation")
-    );
-    assert_eq!(
-        status.working_session_id.as_deref(),
-        Some(working_session_id.as_str())
-    );
-    assert_eq!(
-        status.working_session_status.as_deref(),
-        Some(working_session_status)
-    );
-    assert!(status.working_session_seen_at.is_some());
-
-    // Once the only working session goes stale, the other rows must not keep it running.
-    sqlx::query(
-        "UPDATE sessions SET last_heartbeat = NOW() - INTERVAL '1 hour'
-         WHERE session_key = 'session-working'",
-    )
-    .execute(&pool)
-    .await
-    .expect("age working heartbeat");
-    let live = live_status(&pool, std::slice::from_ref(&campaign))
-        .await
-        .expect("live status without a worker");
-    let status = &live["live-sidecar"]["implement"];
-    assert!(!status.running);
-    assert_eq!(status.dispatch_id.as_deref(), Some("d-sidecar"));
-    assert_eq!(status.dispatch_status.as_deref(), Some(sidecar_status));
-    assert_eq!(status.working_dispatch_id, None);
-    assert_eq!(status.working_dispatch_type, None);
-    assert_eq!(status.working_session_id, None);
-    assert_eq!(status.working_session_status, None);
-    assert_eq!(status.working_session_seen_at, None);
-    assert_eq!(
-        serde_json::to_value(get(&pool, "live-sidecar").await.expect("ledger")).unwrap(),
-        serde_json::to_value(&campaign).unwrap()
-    );
-    assert_eq!(
-        history(&pool, "live-sidecar").await.expect("history").len(),
-        1
-    );
     pool.close().await;
     fixture.drop().await;
 }
 
-#[tokio::test]
-async fn postgres_live_status_keeps_older_worker_with_latest_pending_sidecar_pg() {
-    assert_live_status_keeps_older_worker("pending", "turn_active").await;
+#[test]
+fn land_prune_keeps_referenced_recent_unfinished_and_non_land_nodes() {
+    assert_prune_keeps_protected_nodes("land");
+}
+
+#[test]
+fn dc_prune_keeps_referenced_recent_unfinished_and_unverified_nodes() {
+    assert_prune_keeps_protected_nodes("dc");
+}
+
+fn assert_prune_keeps_protected_nodes(prefix: &str) {
+    use serde_json::json;
+    let now = Utc::now();
+    let cutoff = now - chrono::Duration::hours(24);
+    let mut ledger = checkpoint("prune".into(), input(), None);
+    let node = ledger.nodes[0].clone();
+    ledger.nodes = ["dep","wait","restore","deploy","boundary",
+        "recent","running","blocked","issue-done","gone","skipped","owner"]
+        .into_iter().map(|key| {
+            let mut n = node.clone();
+            n.input.id = match key {
+                "issue-done" | "owner" => key.into(),
+                _ => format!("{prefix}-{key}"),
+            };
+            n.updated_at = cutoff - chrono::Duration::seconds(1);
+            n.input.status = match key {
+                "running" => NodeStatus::Running,
+                "blocked" | "owner" => NodeStatus::Blocked,
+                "skipped" => NodeStatus::Skipped,
+                _ => NodeStatus::Completed,
+            };
+            match key {
+                "boundary" => n.updated_at = cutoff,
+                "recent" => n.updated_at = now,
+                "deploy" => n.deploy_verification = Some(serde_json::from_value(json!({
+                    "attempt_id": uuid::Uuid::new_v4(),"stage":"repair","merge_sha":"a".repeat(40),
+                    "deploy_target":"local","targets":["local"],"armed_at":cutoff,
+                    "deployment_deadline":now,"checks":[]
+                })).unwrap()),
+                "owner" => {
+                    n.input.dependencies = vec![format!("{prefix}-dep")];
+                    n.input.wait = Some(NodeWait{kind:WaitKind::Node,reference:format!("{prefix}-wait")});
+                    n.auto_closed_from = Some(serde_json::from_value(json!({
+                        "status":"blocked","stage":"hold","updated_at":cutoff,"to_status":"completed",
+                        "to_stage":"end","issue_url":"https://github.com/org/repo/issues/1","synced_at":cutoff,
+                        "wait":{"kind":"node","ref":format!("{prefix}-restore")}
+                    })).unwrap());
+                }
+                _ => {}
+            }
+            n
+        }).collect();
+    for status in [
+        CampaignStatus::Planned,
+        CampaignStatus::Paused,
+        CampaignStatus::Completed,
+        CampaignStatus::Cancelled,
+    ] {
+        ledger.status = status;
+        assert!(ledger.prune_land_nodes(now).is_empty());
+        assert_eq!(ledger.nodes.len(), 12);
+    }
+    ledger.status = CampaignStatus::Active;
+    let [gone, skipped] = ["gone", "skipped"].map(|key| format!("{prefix}-{key}"));
+    let summaries = ledger.prune_land_nodes(now);
+    assert_eq!(
+        summaries
+            .iter()
+            .map(|n| n["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [&gone, &skipped]
+    );
+    assert_eq!(ledger.nodes.len(), 10);
+    assert!(
+        ledger
+            .nodes
+            .iter()
+            .all(|n| n.input.id != gone && n.input.id != skipped)
+    );
 }
 
 #[tokio::test]
-async fn postgres_live_status_keeps_older_worker_with_latest_completed_sidecar_pg() {
-    assert_live_status_keeps_older_worker("completed", "awaiting_bg").await;
+async fn postgres_idle_campaign_land_prune_advances_history_only_once_pg() {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    for (id, node, status) in [
+        ("active", "land-old", CampaignStatus::Active),
+        ("active-dc", "dc-old", CampaignStatus::Active),
+        ("paused", "land-old", CampaignStatus::Paused),
+        ("completed", "dc-old", CampaignStatus::Completed),
+    ] {
+        let mut input = input();
+        input.status = status;
+        input.nodes.truncate(1);
+        input.nodes[0].id = node.into();
+        create(&pool, id.into(), input).await.unwrap();
+    }
+    sqlx::query("UPDATE campaigns SET document = jsonb_set(document, '{nodes,0,updated_at}', to_jsonb('2001-01-01T00:00:00Z'::text))")
+        .execute(&pool).await.unwrap();
+    for _ in 0..2 {
+        land_prune::sweep(&pool).await.unwrap();
+    }
+    for (id, revision, nodes) in [
+        ("active", 2, 0),
+        ("active-dc", 2, 0),
+        ("paused", 1, 1),
+        ("completed", 1, 1),
+    ] {
+        let c = get(&pool, id).await.unwrap();
+        assert_eq!((c.revision, c.nodes.len()), (revision, nodes));
+        assert_eq!(history(&pool, id).await.unwrap().len() as i64, revision);
+    }
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM observability_events WHERE event_type = 'campaign_land_nodes_pruned'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(events, 2);
+    pool.close().await;
+    db.drop().await;
 }

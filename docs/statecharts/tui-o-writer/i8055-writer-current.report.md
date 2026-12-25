@@ -37,7 +37,7 @@ BootExecuteOnce, BootPermanentNeverExecutes, NoDeadlock, BootHeldEventuallyExecu
 
 ## 재현 및 증거
 
-모델 재검증 원시 출력: /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8055/sc-land/boot-current-2. 기존 BootSpec 전이와 oracle는 바꾸지 않았고 RouteSpec용 추가 변수는 이 cfg에서 고정했다. 별도 Gateway/self-wake 보완은 [RouteSpec 보고서](i8055-route-design.report.md) 범위다.
+모델 재검증 원시 출력: /Users/example/.adk/release/lane-runs/hl-20260925/i8055/sc-land/boot-current-2. 기존 BootSpec 전이와 oracle는 바꾸지 않았고 RouteSpec용 추가 변수는 이 cfg에서 고정했다. 별도 Gateway/self-wake 보완은 [RouteSpec 보고서](i8055-route-design.report.md) 범위다.
 
     unset TMUX TMUX_PANE
-    TLA2TOOLS=/Users/itismyfield/.local/share/tla2tools/tla2tools-1.7.4.jar JAVA=/opt/homebrew/opt/openjdk/bin/java /Users/itismyfield/.codex/skills/statechart/scripts/statechart docs/statecharts/tui-o-writer/WriterWake.tla --config docs/statecharts/tui-o-writer/WriterWakeI8055Current.cfg --view docs/statecharts/tui-o-writer/i8055-writer.view.mjs --out <새-출력-디렉터리>
+    TLA2TOOLS=/Users/example/.local/share/tla2tools/tla2tools-1.7.4.jar JAVA=/opt/homebrew/opt/openjdk/bin/java /Users/example/.codex/skills/statechart/scripts/statechart docs/statecharts/tui-o-writer/WriterWake.tla --config docs/statecharts/tui-o-writer/WriterWakeI8055Current.cfg --view docs/statecharts/tui-o-writer/i8055-writer.view.mjs --out <새-출력-디렉터리>

@@ -1,6 +1,7 @@
 //! A `!` text command this bot already replied to is never replayed into the
 //! provider queue; unanswered commands and every other input recover as before.
 
+use super::super::handled_command::{TextCommandEvidence, text_command_evidence};
 use super::*;
 use crate::services::discord;
 
@@ -43,13 +44,15 @@ async fn sweep_skips_replied_commands_and_recovers_everything_else() {
     let (stop, stopped) = (id(3, 80), id(4, 79));
     let (status, other_bot_answer) = (id(5, 70), id(12, 69));
     let (plain, plain_answer) = (id(6, 60), id(7, 59));
+    let (question, question_answer) = (id(15, 55), id(16, 54));
+    let clear_question = "!clear 뒤 답 누락은 왜이렇게 자주 실패하는거같지?";
     let (mentioned, pwd_answer) = (id(8, 50), id(9, 49));
     let (bang_chat, bang_answer) = (id(13, 45), id(14, 44));
     let (slash, dispatch) = (id(10, 40), id(11, 30));
     write_checkpoint(root.path(), &provider, channel_id, clear.get() - 1);
 
     let history = vec![
-        discord_message(channel_id, clear, ANNOUNCE_BOT_ID, true, "!clear [E2E]"),
+        discord_message(channel_id, clear, ANNOUNCE_BOT_ID, true, "!clear"),
         reply_to(channel_id, cleared, clear, "세션을 초기화했어요."),
         discord_message(channel_id, stop, HUMAN_ID, false, "!stop"),
         reply_to(channel_id, stopped, stop, "중지할 진행 중인 작업이 없어요."),
@@ -63,6 +66,8 @@ async fn sweep_skips_replied_commands_and_recovers_everything_else() {
         ),
         discord_message(channel_id, plain, HUMAN_ID, false, "계속 진행해"),
         reply_to(channel_id, plain_answer, plain, "진행할게요."),
+        discord_message(channel_id, question, HUMAN_ID, false, clear_question),
+        reply_to(channel_id, question_answer, question, "원인을 확인할게요."),
         discord_message(channel_id, mentioned, HUMAN_ID, false, "<@9001> !pwd"),
         reply_to(channel_id, pwd_answer, mentioned, "`/tmp/ws`"),
         discord_message(channel_id, bang_chat, HUMAN_ID, false, "!clearall 해 줘"),
@@ -70,6 +75,14 @@ async fn sweep_skips_replied_commands_and_recovers_everything_else() {
         discord_message(channel_id, slash, HUMAN_ID, false, "/model gpt"),
         discord_message(channel_id, dispatch, INFO_BOT_ID, true, DISPATCH),
     ];
+    assert_eq!(
+        text_command_evidence(clear_question, question, &history, Some(CURRENT_BOT_ID)),
+        TextCommandEvidence::NotCommand
+    );
+    assert_eq!(
+        text_command_evidence("<@!9001>  !clear  ", clear, &history, Some(CURRENT_BOT_ID)),
+        TextCommandEvidence::Consumed
+    );
     let newest_first = history.iter().rev().cloned().collect();
     let api = TestCatchUpApi::new(history);
     let api = api
@@ -80,7 +93,15 @@ async fn sweep_skips_replied_commands_and_recovers_everything_else() {
 
     assert_eq!(
         queued_sources(&shared, channel_id).await,
-        vec![status, plain, bang_chat, slash, dispatch],
+        vec![
+            status,
+            other_bot_answer,
+            plain,
+            question,
+            bang_chat,
+            slash,
+            dispatch
+        ],
         "replied commands are consumed; unanswered commands and other input recover"
     );
     assert_eq!(

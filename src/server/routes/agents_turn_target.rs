@@ -3,13 +3,17 @@
 use axum::{Json, http::StatusCode};
 use serde_json::json;
 
+use crate::domain::agent_handoff::InterruptPolicy;
+use crate::services::agents::delegation::{
+    HandoffOrigin, RequesterWake, RequesterWaker, thread_worker::ThreadWorker,
+};
 use crate::services::provider::ProviderKind;
 
 mod thread;
 
 pub(super) use super::respond::fail as target_error;
 
-use crate::services::discord::health::{HealthRegistry, ThreadTurnRuntime};
+use crate::services::discord::health::{HealthRegistry, HttpStart, ThreadTurnRuntime};
 
 pub(super) struct AgentTurnTarget {
     pub(super) provider: ProviderKind,
@@ -18,11 +22,217 @@ pub(super) struct AgentTurnTarget {
     pub(super) thread: Option<ThreadTurnRuntime>,
 }
 
+pub(super) async fn delegation_requester(
+    pool: &sqlx::PgPool,
+    registry: &HealthRegistry,
+    requester: &str,
+    delegates: bool,
+    channel: Option<&str>,
+) -> Result<Option<AgentTurnTarget>, (StatusCode, Json<serde_json::Value>)> {
+    let Some(raw) = channel.map(str::trim) else {
+        return Ok(None);
+    };
+    if !delegates {
+        let refused = json!({"ok": false, "error": "delegation_required"});
+        return Err((StatusCode::BAD_REQUEST, Json(refused)));
+    }
+    let agent = requester.trim();
+    resolve_agent_turn_target(pool, Some(registry), agent, None, Some(raw))
+        .await
+        .map(Some)
+}
+
+async fn turn_running(channel: u64) -> Result<bool, (u16, &'static str)> {
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    let channel = poise::serenity_prelude::ChannelId::new(channel);
+    let Some(handle) = ChannelMailboxRegistry::global_handle(channel) else {
+        return Ok(false);
+    };
+    let state = handle
+        .try_snapshot()
+        .await
+        .map_err(|_| (503, "delegation_state_unavailable"))?;
+    Ok(state.active_user_message_id.is_some()
+        || state.cancel_token.is_some()
+        || state.pending_user_dispatch.is_some())
+}
+
+pub(super) async fn delegation_worker(
+    pool: &sqlx::PgPool,
+    agent: &str,
+    prepared: &mut HandoffOrigin,
+    own_thread: bool,
+) -> Result<Option<ThreadWorker>, (u16, &'static str)> {
+    use crate::services::agents::delegation::thread_worker::{
+        is_thread_worker, reuse_thread_worker, worker_channels,
+    };
+    let Some(request) = &prepared.delegation else {
+        return Ok(None);
+    };
+    if own_thread
+        && let Some(tx) = &mut prepared.route
+        && let Some(worker) = reuse_thread_worker(tx, prepared.metadata.as_ref()).await?
+    {
+        return Ok(Some(worker));
+    }
+    let denied = (403, "delegation_worker_cannot_delegate");
+    let requester = request.origin.requester_channel;
+    if is_thread_worker(pool, requester)
+        .await
+        .map_err(|_| (503, "delegation_state_unavailable"))?
+    {
+        return Err(denied);
+    }
+    if turn_running(requester).await? {
+        return Ok(None);
+    }
+    for channel in worker_channels(pool, agent).await? {
+        if turn_running(channel).await? {
+            return Err(denied);
+        }
+    }
+    Ok(None)
+}
+
+pub(super) async fn handoff_parent_turn_id(
+    pool: &sqlx::PgPool,
+    registry: &HealthRegistry,
+    bindings: Option<&crate::db::agents::AgentChannelBindings>,
+    requester: &str,
+    requested: Option<&str>,
+) -> Option<String> {
+    let bindings = bindings?;
+    let Some(id) = requested.map(str::trim).filter(|id| !id.is_empty()) else {
+        return registry.active_turn_id_for_agent_channels(bindings).await;
+    };
+    if id.starts_with("discord:") {
+        let channel = discord_parent_channel(id)?;
+        return super::agents::channel_override_is_allowed(&channel.to_string(), bindings)
+            .then(|| id.to_owned());
+    }
+    recorded_parent(pool, requester, id, None, false).await
+}
+
+fn discord_parent_channel(id: &str) -> Option<u64> {
+    let (channel, message) = id.strip_prefix("discord:")?.split_once(':')?;
+    let channel = channel.parse::<u64>().ok().filter(|n| *n != 0)?;
+    let message = message.parse::<u64>().ok().filter(|n| *n != 0)?;
+    (id == crate::db::turns::discord_turn_id(channel, message)).then_some(channel)
+}
+
+async fn recorded_parent(
+    pool: &sqlx::PgPool,
+    requester: &str,
+    id: &str,
+    channel: Option<u64>,
+    channel_proven: bool,
+) -> Option<String> {
+    if id.chars().any(char::is_control) {
+        return None;
+    }
+    let owned = sqlx::query_scalar::<_, bool>(
+        "WITH evidence AS (
+            SELECT agent_id, COALESCE(thread_id, channel_id) AS channel_id
+              FROM turns WHERE turn_id = $1
+            UNION ALL SELECT agent_id, channel_id FROM session_transcripts WHERE turn_id = $1
+         )
+         SELECT ($4 OR EXISTS (SELECT FROM evidence WHERE agent_id = $2
+                               AND ($3::text IS NULL OR channel_id = $3)))
+            AND ($3 IS NULL OR NOT EXISTS (SELECT FROM evidence WHERE agent_id <> $2))",
+    )
+    .bind(id)
+    .bind(requester.trim())
+    .bind(channel.map(|c| c.to_string()))
+    .bind(channel_proven)
+    .fetch_one(pool)
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not verify delegation parent");
+        false
+    });
+    owned.then(|| id.to_owned())
+}
+
 impl AgentTurnTarget {
+    pub(super) async fn handoff_parent_turn_id(
+        &self,
+        pool: &sqlx::PgPool,
+        registry: &HealthRegistry,
+        requester: &str,
+        requested: Option<&str>,
+    ) -> Option<String> {
+        let Some(id) = requested.map(str::trim).filter(|id| !id.is_empty()) else {
+            return match &self.thread {
+                Some(thread) => thread.active_turn_id().await,
+                None => {
+                    registry
+                        .active_turn_id_for_channel(self.channel_id, &self.provider)
+                        .await
+                }
+            };
+        };
+        let discord = id.starts_with("discord:");
+        if discord && discord_parent_channel(id)? != self.channel_id {
+            return None;
+        }
+        recorded_parent(pool, requester, id, Some(self.channel_id), discord).await
+    }
+
+    pub(super) fn private(&self) -> bool {
+        self.thread.as_ref().is_some_and(|thread| thread.private)
+    }
+
     pub(super) fn logical_channel(&self) -> u64 {
         self.thread
             .as_ref()
             .map_or(self.channel_id, ThreadTurnRuntime::parent_id)
+    }
+
+    pub(super) async fn prepare_http_start(
+        self,
+        registry: &HealthRegistry,
+        source: Option<String>,
+        metadata: Option<serde_json::Value>,
+    ) -> Result<HttpStart, crate::services::discord::HeadlessTurnStartError> {
+        let channel_name_hint = (self.thread.is_none()
+            && !self.primary_channel.chars().all(|ch| ch.is_ascii_digit()))
+        .then_some(self.primary_channel);
+        HttpStart::prepare(
+            registry,
+            poise::serenity_prelude::ChannelId::new(self.channel_id),
+            &self.provider,
+            self.thread,
+            channel_name_hint,
+            source,
+            metadata,
+        )
+        .await
+    }
+}
+
+#[async_trait::async_trait]
+impl RequesterWaker for HealthRegistry {
+    async fn wake(&self, pool: &sqlx::PgPool, wake: RequesterWake) -> Result<(), String> {
+        let refused =
+            |(status, body): (StatusCode, Json<serde_json::Value>)| format!("{status}: {}", body.0);
+        let source = "delegation-wake";
+        let metadata = start_metadata(None, Some(wake.origin_id), None).map_err(refused)?;
+        let metadata = Some(InterruptPolicy::NextTurn.place(metadata)?);
+        let (agent, channel) = (wake.requester_agent.as_str(), wake.channel.to_string());
+        let (registry, raw) = (Some(self), Some(channel.as_str()));
+        let mut target = resolve_agent_turn_target(pool, registry, agent, None, raw)
+            .await
+            .map_err(refused)?;
+        let input = (Some(source), metadata.as_ref());
+        if let Some(refusal) = check_http_start(&mut target, input, agent, raw).await {
+            return Err(refused(refusal));
+        }
+        let start = target
+            .prepare_http_start(self, Some(source.into()), metadata)
+            .await
+            .map_err(|error| error.to_string())?;
+        let started = start.start(wake.prompt).await;
+        started.map(|_| ()).map_err(|error| error.to_string())
     }
 }
 
@@ -135,6 +345,7 @@ fn resolve_direct_bound_target(
     }
     let channel_id = crate::config::resolve_channel_alias(&primary_channel)
         .or_else(|| primary_channel.parse::<u64>().ok())
+        .filter(|channel| *channel != 0)
         .ok_or_else(|| {
             target_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -153,72 +364,84 @@ fn resolve_direct_bound_target(
 pub(super) fn start_metadata(
     metadata: Option<serde_json::Value>,
     origin_id: Option<String>,
+    dm_user_id: Option<serde_json::Value>,
 ) -> Result<Option<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     use crate::services::agents::input_result::start_metadata_with_origin;
-    start_metadata_with_origin(metadata, origin_id.as_deref())
+    if dm_user_id.is_some() {
+        return Err(target_error(
+            StatusCode::BAD_REQUEST,
+            "unsupported dm_user_id",
+        ));
+    }
+    if metadata.as_ref().is_some_and(|value| {
+        !value.is_object()
+            || value.get("human_input").is_some_and(|human| {
+                !human.is_object() || human.get("origin_id").is_some_and(|id| !id.is_string())
+            })
+    }) {
+        return Err(target_error(StatusCode::BAD_REQUEST, "invalid metadata"));
+    }
+    let nested = metadata
+        .as_ref()
+        .and_then(|value| value.pointer("/human_input/origin_id"))
+        .and_then(serde_json::Value::as_str);
+    let origin = origin_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+        .or(nested)
+        .map(str::to_owned);
+    start_metadata_with_origin(metadata, origin.as_deref())
         .map_err(|error| target_error(StatusCode::BAD_REQUEST, error))
 }
 
-/// 409 when a turn that never claimed the mailbox (TUI-direct, adopted or monitor) still
-/// holds the channel, or a turn-mode transcript reads busy or unknown: a start there would
-/// report `started` and then lose the prompt.
-pub(super) async fn external_turn_conflict(
-    registry: Option<&crate::services::discord::health::HealthRegistry>,
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Option<(StatusCode, Json<serde_json::Value>)> {
-    use crate::domain::human_input::ExternalHold;
-    use crate::services::discord::health::external_turn_hold_for_start;
-    let hold = external_turn_hold_for_start(registry, provider, channel_id).await?;
-    let error = match hold {
-        ExternalHold::Unknown => format!("channel {channel_id}'s TUI turn state is unknown"),
-        _ => format!("an external TUI turn holds channel {channel_id}"),
-    };
-    let reason = hold.reason();
-    let body = json!({"ok": false, "status": "conflict", "reason": reason, "error": error});
-    Some((StatusCode::CONFLICT, Json(body)))
-}
-
 pub(super) async fn check_http_start(
-    registry: Option<&HealthRegistry>,
-    target: &AgentTurnTarget,
-    (source, metadata, dm_requested): (Option<&str>, Option<&serde_json::Value>, bool),
-    notice: Option<&str>,
+    target: &mut AgentTurnTarget,
+    (source, metadata): (Option<&str>, Option<&serde_json::Value>),
+    agent: &str,
+    raw: Option<&str>,
 ) -> Option<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(response) = super::agents_turn_deliver::agy_input::start_redirect(
-        target,
-        source,
-        metadata,
-        dm_requested,
-    ) {
+    if let Some(response) = super::agents_turn_deliver::agy_input::start_redirect(target, source) {
         return Some(response);
     }
-    if dm_requested {
-        return None;
+    let thread = target.thread.as_mut()?;
+    let raw = raw.unwrap_or_default();
+    if thread.archived_or_locked {
+        return Some(target_error(
+            StatusCode::FORBIDDEN,
+            format!("thread {raw} is archived or locked"),
+        ));
     }
-    let conflict = check_start_target(registry, target).await?;
-    super::imessage_input_notice::not_echoed(notice, target.channel_id, "start", "conflict");
-    Some(conflict)
-}
-
-/// Initial availability is checked before the normal start conflict test tries the channel.
-async fn check_start_target(
-    registry: Option<&HealthRegistry>,
-    target: &AgentTurnTarget,
-) -> Option<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(thread) = &target.thread
-        && let Err(error) = thread.check_live().await
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    match tokio::time::timeout_at(deadline, thread.start_allowed()).await {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => {
+            return Some(target_error(
+                StatusCode::FORBIDDEN,
+                format!("channel override {raw} is not allowed for agent {agent}"),
+            ));
+        }
+        _ => return Some(thread::parent_unverified()),
+    }
+    if ["routine_id", "routine_run_id", "routine_run_mode"]
+        .iter()
+        .any(|key| metadata.is_some_and(|value| value.get(*key).is_some()))
     {
+        return Some(target_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "thread input cannot select a separate execution",
+        ));
+    }
+    let ready = tokio::time::timeout_at(deadline, thread.wait_start_ready())
+        .await
+        .unwrap_or(Err("thread_output_unready"));
+    if let Err(error) = ready {
         return Some((
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"ok":false,"status":"thread_execution_unavailable",
                 "error":error,"retryable":true})),
         ));
     }
-    if crate::services::discord::owner_takes_start(&target.provider, target.channel_id) {
-        return None;
-    }
-    external_turn_conflict(registry, &target.provider, target.channel_id).await
+    None
 }
 
 /// The supervised presence of the agent's turn channel; null outside turn mode.
@@ -233,35 +456,6 @@ pub(super) fn turn_presence(
         .unwrap_or(serde_json::Value::Null)
 }
 
-/// Starts a headless turn on a resolved agent target; returns its turn id and start status.
-pub(super) async fn start_headless_turn_on_target(
-    registry: &crate::services::discord::health::HealthRegistry,
-    target: AgentTurnTarget,
-    prompt: String,
-    source: Option<String>,
-    metadata: Option<serde_json::Value>,
-) -> Result<(String, &'static str), crate::services::discord::HeadlessTurnStartError> {
-    if let Some(thread) = target.thread {
-        return thread
-            .start(prompt, source, metadata)
-            .await
-            .map(|outcome| (outcome.turn_id, outcome.status.as_str()));
-    }
-    let channel_name_hint = (!target.primary_channel.chars().all(|ch| ch.is_ascii_digit()))
-        .then_some(target.primary_channel);
-    crate::services::discord::health::start_headless_agent_turn(
-        registry,
-        poise::serenity_prelude::ChannelId::new(target.channel_id),
-        target.provider,
-        prompt,
-        source,
-        metadata,
-        channel_name_hint,
-    )
-    .await
-    .map(|outcome| (outcome.turn_id, outcome.status.as_str()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,6 +468,7 @@ mod tests {
             discord_channel_cc: Some("101".into()),
             discord_channel_cdx: Some("102".into()),
             discord_channel_alt: Some("103".into()),
+            ..Default::default()
         };
         for (channel, explicit, expected) in [
             (None, None, ProviderKind::Codex),
@@ -330,13 +525,4 @@ mod tests {
             assert_eq!(target.provider.as_str(), provider);
         }
     }
-}
-
-#[cfg(test)]
-pub(crate) async fn codex_replacement_start_conflict_for_test(
-    registry: Option<&crate::services::discord::health::HealthRegistry>,
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Option<(StatusCode, Json<serde_json::Value>)> {
-    external_turn_conflict(registry, provider, channel_id).await
 }

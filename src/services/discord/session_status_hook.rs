@@ -22,7 +22,6 @@ pub struct TurnTerminalStatus<'a> {
     pub session_info: Option<&'a str>,
     pub tokens: Option<u64>,
     pub cwd: Option<&'a str>,
-    pub dispatch_id: Option<&'a str>,
     pub thread_channel_id: Option<u64>,
     pub channel_id: Option<serenity::ChannelId>,
     pub agent_id: Option<&'a str>,
@@ -38,7 +37,6 @@ pub(super) async fn post_status(
     session_info: Option<&str>,
     tokens: Option<u64>,
     cwd: Option<&str>,
-    dispatch_id: Option<&str>,
     thread_channel_id: Option<u64>,
     channel_id: Option<serenity::ChannelId>,
     agent_id: Option<&str>,
@@ -63,7 +61,6 @@ pub(super) async fn post_status(
             .map(str::to_string),
         tokens,
         cwd: clean_nonempty(cwd).map(str::to_string),
-        dispatch_id: clean_nonempty(dispatch_id).map(str::to_string),
         thread_channel_id: thread_channel_id.map(|id| id.to_string()),
         claude_session_id: None,
         session_id: None,
@@ -81,7 +78,6 @@ pub(super) async fn post_status(
     // the request future, so the failure log also carries the span's fields.
     let span = crate::logging::session_span(
         "session_status_hook_post",
-        dispatch_id,
         agent_id,
         channel_id_string.map(std::borrow::Cow::Owned),
         Some(session_key),
@@ -113,7 +109,6 @@ pub async fn post_canonical(
     session_info: Option<&str>,
     tokens: Option<u64>,
     cwd: Option<&str>,
-    dispatch_id: Option<&str>,
     thread_channel_id: Option<u64>,
     channel_id: Option<serenity::ChannelId>,
     agent_id: Option<&str>,
@@ -139,7 +134,6 @@ pub async fn post_canonical(
         session_info,
         tokens,
         cwd,
-        dispatch_id,
         thread_channel_id,
         channel_id,
         agent_id,
@@ -160,7 +154,7 @@ pub async fn post_channel_turn(
     provider: &ProviderKind,
     session_info: &str,
     cwd: &str,
-    dispatch_id: Option<&str>,
+    status: &str,
     thread_channel_id: Option<u64>,
     role_binding: Option<&RoleBinding>,
 ) {
@@ -168,54 +162,17 @@ pub async fn post_channel_turn(
         session_key,
         name,
         model,
-        "working",
+        status,
         provider,
         Some(session_info),
         None,
         Some(cwd),
-        dispatch_id,
         thread_channel_id,
         Some(channel_id),
         role_binding.map(|binding| binding.role_id.as_str()),
         &shared.token_hash,
         false,
         shared.api_port,
-    )
-    .await;
-}
-
-pub async fn post_legacy(
-    session_key: Option<&str>,
-    name: Option<&str>,
-    model: Option<&str>,
-    status: &str,
-    provider: &ProviderKind,
-    session_info: Option<&str>,
-    tokens: Option<u64>,
-    cwd: Option<&str>,
-    dispatch_id: Option<&str>,
-    thread_channel_id: Option<u64>,
-    channel_id: Option<serenity::ChannelId>,
-    agent_id: Option<&str>,
-    _api_port: u16,
-) {
-    let Some(session_key) = session_key else {
-        return;
-    };
-    post_status(
-        session_key,
-        name,
-        model,
-        status,
-        provider,
-        session_info,
-        tokens,
-        cwd,
-        dispatch_id,
-        thread_channel_id,
-        channel_id,
-        agent_id,
-        StatusHookTarget::default(),
     )
     .await;
 }
@@ -233,7 +190,6 @@ pub async fn post_turn_terminal(request: TurnTerminalStatus<'_>) {
         request.session_info,
         request.tokens,
         request.cwd,
-        request.dispatch_id,
         request.thread_channel_id,
         request.channel_id,
         request.agent_id,
@@ -314,7 +270,6 @@ mod tests {
                 None,
                 None,
                 None,
-                Some("dispatch-boundary"),
                 None,
                 Some(serenity::ChannelId::new(4_221_000)),
                 Some("agent-boundary"),
@@ -332,10 +287,6 @@ mod tests {
         assert!(line.contains("channel_id=Some(\"4221000\")"), "logs={line}");
         assert!(
             line.contains("session_key=Some(\"session-boundary-4221\")"),
-            "logs={line}"
-        );
-        assert!(
-            line.contains("dispatch_id=Some(\"dispatch-boundary\")"),
             "logs={line}"
         );
         assert!(

@@ -6,65 +6,36 @@ pub(in crate::services::discord::task_notification_delivery) async fn claim_even
     pool: Option<&PgPool>,
     event: &TaskCardEvent,
     bot: &str,
-    intent: StoreIntent,
-    metadata: Option<
-        &crate::services::discord::completion_footer_metadata::CompletionFooterMetadata,
-    >,
 ) -> Result<CardClaim, String> {
-    if event.payload.is_monitor() && intent == StoreIntent::Observation {
-        return match pool {
-            Some(pool) => monitor::claim(pool, event, bot).await,
-            #[cfg(any(test, feature = "test-support"))]
-            None => monitor::claim_memory(event, bot),
-            #[cfg(not(any(test, feature = "test-support")))]
-            None => Err(memory_fallback_unavailable()),
-        };
+    let pool = required_store(pool)?;
+    if event.payload.is_monitor() {
+        return monitor::claim(pool, event, bot).await;
     }
-    let content = metadata.map_or_else(
-        || event.payload.render(1),
-        |metadata| event.payload.render_with_completion_metadata(1, metadata),
-    );
+    let content = event.payload.render(1);
     let hash = content_hash(&content);
-    if let Some(pool) = pool {
+    if let Some((message_id, bot_key)) =
+        find_terminal_delivery_pg(pool, &event.scope, &hash).await?
+    {
+        return Ok(CardClaim::Existing {
+            message_id,
+            bot_key,
+        });
+    }
+    if event.scope.terminal_delivery_fingerprint.is_some() {
+        let legacy_hash = content_hash(&event.payload.legacy_render(1));
         if let Some((message_id, bot_key)) =
-            find_terminal_delivery_pg(pool, &event.scope, &hash).await?
+            find_terminal_delivery_pg(pool, &event.scope, &legacy_hash).await?
         {
             return Ok(CardClaim::Existing {
                 message_id,
                 bot_key,
             });
         }
-        if event.scope.terminal_delivery_fingerprint.is_some() {
-            let legacy_hash = content_hash(&event.payload.legacy_render(1));
-            if let Some((message_id, bot_key)) =
-                find_terminal_delivery_pg(pool, &event.scope, &legacy_hash).await?
-            {
-                return Ok(CardClaim::Existing {
-                    message_id,
-                    bot_key,
-                });
-            }
-        }
-        if let Some(claim) = repin(pool, event, bot, &content, &hash, intent).await? {
-            return Ok(claim);
-        }
     }
-    #[cfg(any(test, feature = "test-support"))]
-    if pool.is_none() {
-        if event.scope.terminal_delivery_fingerprint.is_some() {
-            let legacy_hash = content_hash(&event.payload.legacy_render(1));
-            if let Some((message_id, bot_key)) =
-                find_terminal_delivery_memory(&event.scope, &legacy_hash)?
-            {
-                return Ok(CardClaim::Existing {
-                    message_id,
-                    bot_key,
-                });
-            }
-        }
-        repin_memory(event, bot, &content, &hash, intent);
+    if let Some(claim) = repin(pool, event, bot, &content, &hash).await? {
+        return Ok(claim);
     }
-    claim_card(pool, &event.scope, bot, &content, &hash, intent).await
+    claim_card(Some(pool), &event.scope, bot, &content, &hash).await
 }
 
 async fn repin(
@@ -73,7 +44,6 @@ async fn repin(
     bot: &str,
     content: &str,
     hash: &str,
-    intent: StoreIntent,
 ) -> Result<Option<CardClaim>, String> {
     let scope = &event.scope;
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
@@ -102,11 +72,7 @@ async fn repin(
     } else {
         &old_bot
     };
-    let next = state == "card_posted"
-        && old_bot != bot
-        && can_change_owner
-        && !same
-        && intent == StoreIntent::Observation;
+    let next = state == "card_posted" && old_bot != bot && can_change_owner && !same;
     let unused = state != "card_posted"
         && row
             .get::<Option<DateTime<Utc>>, _>("post_started_at")
@@ -138,109 +104,4 @@ async fn repin(
     claim.new_terminal_completion = next;
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(Some(CardClaim::Owned(Box::new(claim))))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn repin_memory(event: &TaskCardEvent, bot: &str, content: &str, hash: &str, intent: StoreIntent) {
-    let Ok(mut rows) = MEMORY_STORE.lock() else {
-        return;
-    };
-    let Some(row) = rows.get_mut(&event.scope) else {
-        return;
-    };
-    if row.lease_owner.is_some() && row.lease_expires_at.is_some_and(|t| t > Instant::now()) {
-        return;
-    }
-    let same = event.scope.terminal_delivery_fingerprint.is_some()
-        && event.scope.terminal_delivery_fingerprint == row.terminal_delivery_fingerprint;
-    let can_change_owner = !event.payload.is_completion_card()
-        || super::super::super::session_notice::is_inline(&row.rendered_content);
-    if row.state == MemoryState::CardPosted
-        && row.bot_key != bot
-        && can_change_owner
-        && !same
-        && intent == StoreIntent::Observation
-    {
-        row.revision = row.revision.saturating_add(1);
-        row.nonce = stable_nonce(&event.scope, row.revision);
-        row.state = MemoryState::Posting;
-        row.message_id = None;
-        row.post_started_at = None;
-        row.terminal_delivery_fingerprint = event.scope.terminal_delivery_fingerprint.clone();
-        row.update_count = 1;
-    }
-    if row.state != MemoryState::CardPosted && row.post_started_at.is_none() {
-        row.state = MemoryState::Posting;
-        if can_change_owner || row.bot_key.is_empty() {
-            row.bot_key = bot.to_string();
-        }
-        row.rendered_content = content.to_string();
-        row.content_hash = hash.to_string();
-    }
-}
-
-pub(in crate::services::discord::task_notification_delivery) async fn restore_completion_event(
-    pool: Option<&PgPool>,
-    event: &TaskCardEvent,
-) -> Result<TaskCardEvent, String> {
-    if event.payload.is_completion_card() || event.payload.is_monitor() {
-        return Ok(event.clone());
-    }
-    let content = if let Some(pool) = pool {
-        sqlx::query_scalar::<_,String>("SELECT rendered_content FROM task_notification_card_state WHERE channel_id=$1 AND provider=$2 AND session_key=$3 AND event_key=$4")
-            .bind(event.scope.channel_id as i64).bind(&event.scope.provider).bind(&event.scope.session_key)
-            .bind(&event.scope.event_key).fetch_optional(pool).await.map_err(|e|e.to_string())?
-    } else {
-        #[cfg(any(test, feature = "test-support"))]
-        let content = MEMORY_STORE
-            .lock()
-            .map_err(|e| e.to_string())?
-            .get(&event.scope)
-            .map(|row| row.rendered_content.clone());
-        #[cfg(not(any(test, feature = "test-support")))]
-        let content = None;
-        content
-    };
-    let mut event = event.clone();
-    if let Some(content) = content.filter(|content| {
-        !super::super::super::session_notice::is_inline(content)
-            && content.split_once("\n\n").is_some_and(|(_, body)| {
-                body.lines()
-                    .any(|line| !line.trim().is_empty() && !line.starts_with("-# "))
-            })
-    }) {
-        event.payload = super::super::TaskCardPayload::Subagent(normalize_completion(&content));
-    }
-    Ok(event)
-}
-
-pub(super) fn normalize_completion(content: &str) -> String {
-    let mut lines = content.lines();
-    let first = lines.next().unwrap_or("");
-    let legacy = first
-        .split_once(' ')
-        .is_some_and(|(_, title)| title.starts_with("Task "));
-    let mut result = if legacy {
-        let icon = first.split_whitespace().next().unwrap_or("📋");
-        format!("{icon} {}", lines.next().unwrap_or("Task notification"))
-    } else {
-        first.to_string()
-    };
-    for line in lines {
-        let line = if let Some(footer) = line.strip_prefix("-# ").filter(|_| legacy) {
-            let items = footer
-                .split(" · ")
-                .filter(|item| !item.trim_start().starts_with("task "))
-                .collect::<Vec<_>>();
-            if items.is_empty() {
-                continue;
-            }
-            format!("-# {}", items.join(" · "))
-        } else {
-            line.to_string()
-        };
-        result.push('\n');
-        result.push_str(&line);
-    }
-    result.trim_end().to_string()
 }

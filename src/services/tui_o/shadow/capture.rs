@@ -1,6 +1,8 @@
 //! Read-only transcript capture: complete lines only, identity and prefix checked each poll.
 
-use std::fs::{File, Metadata};
+pub mod stat;
+use stat::Metadata;
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +16,7 @@ use super::{SourceAnomalyKind as Kind, SourceId};
 const TAIL_GUARD_BYTES: u64 = 4096;
 /// A record still missing its newline past this size halts the source instead of growing memory.
 pub const MAX_PARTIAL_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_CAPTURED_ROW_BYTES: usize = MAX_PARTIAL_BYTES + super::MAX_READ_BYTES as usize;
 /// Capacity a capture may keep after consuming a completed row.
 const RETAINED_PARTIAL_BYTES: usize = 64 * 1024;
 
@@ -48,10 +51,9 @@ pub fn file_identity(meta: &Metadata) -> (u64, u64) {
     (dev, ino)
 }
 
-/// Without dev/ino the identity is zero, so replacement is not detectable there.
-#[cfg(not(unix))]
-pub fn file_identity(_meta: &Metadata) -> (u64, u64) {
-    (0, 0)
+#[cfg(windows)]
+pub fn file_identity(meta: &Metadata) -> (u64, u64) {
+    meta.identity
 }
 
 /// How a live file compares with a stored source: a reboot may renumber the volume's dev while
@@ -66,9 +68,9 @@ pub enum FileMatch {
 impl FileMatch {
     pub(crate) fn between(recorded: (u64, u64), live: (u64, u64)) -> Self {
         match (recorded.1 == live.1, recorded.0 == live.0) {
-            (true, true) => Self::Exact,
-            (true, false) => Self::Renumbered,
-            (false, _) => Self::Other,
+            (true, true) if cfg!(unix) || live != (0, 0) => Self::Exact,
+            (true, false) if cfg!(unix) => Self::Renumbered,
+            _ => Self::Other,
         }
     }
 }
@@ -107,7 +109,7 @@ impl Fingerprint {
 
     pub fn path(source: &SourceId) -> Result<Self, (Kind, String)> {
         let unreadable = |e: io::Error| (Kind::Unreadable, e.to_string());
-        let meta = match std::fs::metadata(&source.path) {
+        let meta = match stat::path(&source.path) {
             Ok(meta) => meta,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Err(match std::fs::symlink_metadata(&source.path) {
@@ -132,7 +134,9 @@ impl Fingerprint {
 
 /// Whether two sources name one file, the volume's dev aside.
 pub fn same_file(a: &SourceId, b: &SourceId) -> bool {
-    (&a.session_id, &a.path, a.ino) == (&b.session_id, &b.path, b.ino)
+    a.session_id == b.session_id
+        && a.path == b.path
+        && file_match(a, (b.dev, b.ino)) != FileMatch::Other
 }
 
 /// Renumbers chosen files' dev as a reboot would, keyed by their real (dev, ino).
@@ -177,6 +181,7 @@ pub struct SourceCapture {
     /// The open file's own identity; a renumbered source keeps its stored dev, this the live one.
     opened: (u64, u64),
     captured_through: u64,
+    verified_open: Option<Fingerprint>,
     prefix: Sha256,
     /// Bytes after `captured_through` still waiting for their newline.
     partial: Vec<u8>,
@@ -186,7 +191,7 @@ pub struct SourceCapture {
     halted: Option<SourceAnomaly>,
 }
 
-fn read_at(mut file: &File, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn read_at(mut file: &File, offset: u64, len: u64) -> io::Result<Vec<u8>> {
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::new();
     file.take(len).read_to_end(&mut bytes)?;
@@ -210,7 +215,7 @@ fn hash_prefix(file: &File, len: u64) -> io::Result<(Sha256, Vec<u8>)> {
     hash_prefix_into(file, len, &mut ())
 }
 
-fn hash_prefix_into(
+pub(crate) fn hash_prefix_into(
     mut file: &File,
     len: u64,
     consumer: &mut dyn PrefixConsumer,
@@ -246,10 +251,57 @@ fn hash_prefix_into(
     Ok((hasher, read_at(file, len - guard_len, guard_len)?))
 }
 
-fn update_guard(guard: &mut Vec<u8>, chunk: &[u8]) {
-    guard.extend_from_slice(chunk);
-    let excess = guard.len().saturating_sub(TAIL_GUARD_BYTES as usize);
-    guard.drain(..excess);
+pub(crate) fn update_guard(guard: &mut Vec<u8>, chunk: &[u8]) {
+    let limit = TAIL_GUARD_BYTES as usize;
+    let tail = &chunk[chunk.len().saturating_sub(limit)..];
+    guard.drain(..guard.len().saturating_sub(limit - tail.len()));
+    let needed = guard.len() + tail.len();
+    if needed > guard.capacity() {
+        guard.reserve_exact(needed.next_power_of_two().min(limit) - guard.len());
+    } else if guard.capacity() > limit {
+        guard.shrink_to(limit);
+    }
+    guard.extend_from_slice(tail);
+}
+
+impl CapturedRecord {
+    pub(crate) fn physical(&self) -> bool {
+        self.end.checked_sub(self.start) == Some(self.line.len() as u64)
+    }
+
+    pub(crate) fn hash_into(&self, prefix: &mut Option<Sha256>, through: &mut u64) {
+        if *through != self.start {
+            *prefix = None;
+        }
+        if let Some(hash) = prefix {
+            hash.update(&self.line);
+            if !self.physical() {
+                hash.update(b"\n");
+            }
+        }
+        *through = self.end;
+    }
+}
+
+pub(super) fn take_tail(
+    file: &File,
+    start: &mut u64,
+    partial: &mut Vec<u8>,
+    snapshot: &Fingerprint,
+) -> io::Result<CapturedRecord> {
+    let end = *start + partial.len() as u64;
+    if partial.is_empty()
+        || end > snapshot.len
+        || read_at(file, *start, partial.len() as u64)? != *partial
+        || Fingerprint::of(&stat::file(file)?)? != *snapshot
+    {
+        return Err(io::Error::other("physical transcript range changed"));
+    }
+    Ok(CapturedRecord {
+        start: std::mem::replace(start, end),
+        end,
+        line: std::mem::take(partial),
+    })
 }
 
 impl SourceCapture {
@@ -257,7 +309,7 @@ impl SourceCapture {
     /// dev passes, as in each poll's `Fingerprint::path`; the capture keeps the stored source.
     pub fn open(source: SourceId, start_offset: u64) -> io::Result<Self> {
         let file = File::open(&source.path)?;
-        let meta = file.metadata()?;
+        let meta = stat::file(&file)?;
         let replaced = file_match(&source, file_identity(&meta)) == FileMatch::Other;
         if replaced || start_offset > meta.len() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -267,7 +319,7 @@ impl SourceCapture {
 
     /// Starts at zero on an open file that still matches the selected snapshot.
     pub(crate) fn from_snapshot(source: SourceId, file: File, end: u64) -> io::Result<Self> {
-        let meta = file.metadata()?;
+        let meta = stat::file(&file)?;
         if !meta.is_file()
             || file_match(&source, file_identity(&meta)) != FileMatch::Exact
             || meta.len() < end
@@ -292,7 +344,7 @@ impl SourceCapture {
     ) -> io::Result<(Self, T)> {
         let invalid = |detail: String| io::Error::new(io::ErrorKind::InvalidInput, detail);
         let file = File::open(&source.path)?;
-        let meta = file.metadata()?;
+        let meta = stat::file(&file)?;
         let (dev, ino) = file_identity(&meta);
         if file_match(&source, (dev, ino)) == FileMatch::Other {
             let detail = format!("source replaced: inode {ino}, cursor names {}", source.ino);
@@ -303,13 +355,24 @@ impl SourceCapture {
             return Err(invalid(detail));
         }
         let renumbered = dev != source.dev;
-        let opened = Self::opened_with_prefix(source, file, &meta, through, &mut consumer)?;
+        let verified_open = Fingerprint::of(&meta)?;
+        let mut opened = Self::opened_with_prefix(source, file, &meta, through, &mut consumer)?;
         if opened.prefix_hash() != prefix_hash {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "source bytes before the cursor changed",
             ));
         }
+        let after = opened.fingerprint()?;
+        if (after.dev, after.ino) != opened.opened
+            || (after != verified_open && after.len <= verified_open.len)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "source metadata changed during prefix validation",
+            ));
+        }
+        opened.verified_open = (after == verified_open).then_some(verified_open);
         if renumbered {
             let (path, old_dev) = (opened.source.path.display(), opened.source.dev);
             tracing::info!(%path, old_dev, new_dev = dev, "[tui_o] source volume renumbered");
@@ -335,11 +398,24 @@ impl SourceCapture {
             file,
             opened: file_identity(meta),
             captured_through: start,
+            verified_open: None,
             prefix,
             partial: Vec::new(),
             guard,
             halted: None,
         })
+    }
+
+    pub(crate) fn take_tail(&mut self, snapshot: &Fingerprint) -> io::Result<CapturedRecord> {
+        let record = take_tail(
+            &self.file,
+            &mut self.captured_through,
+            &mut self.partial,
+            snapshot,
+        )?;
+        self.prefix.update(&record.line);
+        self.skip_torn_line = false;
+        Ok(record)
     }
 
     pub fn captured_through(&self) -> u64 {
@@ -373,7 +449,76 @@ impl SourceCapture {
     }
 
     pub fn fingerprint(&self) -> io::Result<Fingerprint> {
-        Fingerprint::of(&self.file.metadata()?)
+        Fingerprint::of(&stat::file(&self.file)?)
+    }
+
+    pub(crate) fn validate_retained_prefix(&self, through: u64, hash: &str) -> io::Result<u64> {
+        let before = self.fingerprint()?;
+        if before.len < through
+            || (before.dev, before.ino) != self.opened
+            || self.captured_through != through
+            || self.prefix_hash() != hash
+            || !self.verify_prefix()?
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "retained prefix changed",
+            ));
+        }
+        let after = self.fingerprint()?;
+        if (after.dev, after.ino) != self.opened || (after != before && after.len <= before.len) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "retained prefix changed",
+            ));
+        }
+        Ok(after.len)
+    }
+
+    fn reopened_stamp(&self, through: u64, eof_hash: Option<&str>) -> io::Result<Fingerprint> {
+        let invalid =
+            || io::Error::new(io::ErrorKind::InvalidData, "source changed during restore");
+        let fd = self.fingerprint()?;
+        if let Some(before) = &self.verified_open
+            && &fd != before
+            && fd.len <= before.len
+        {
+            let hash = eof_hash.ok_or_else(invalid)?;
+            if before.len != through || self.verify_eof(through, hash)? != fd {
+                return Err(invalid());
+            }
+        }
+        let path = Fingerprint::path(&self.source).map_err(|_| invalid())?;
+        if fd.len < through
+            || path.len < fd.len
+            || (path.len == fd.len && path != fd)
+            || self.captured_through != through
+            || (fd.dev, fd.ino) != self.opened
+            || (path.dev, path.ino) != self.opened
+        {
+            return Err(invalid());
+        }
+        Ok(path)
+    }
+
+    pub(crate) fn reopened_len(&self, through: u64) -> io::Result<u64> {
+        self.reopened_stamp(through, None).map(|path| path.len)
+    }
+
+    pub(crate) fn reopened_eof(&self, through: u64, hash: &str) -> io::Result<Option<Fingerprint>> {
+        let invalid =
+            || io::Error::new(io::ErrorKind::InvalidData, "source changed during restore");
+        if self.read_through() != through || self.prefix_hash() != hash {
+            return Err(invalid());
+        }
+        let path = self.reopened_stamp(through, Some(hash))?;
+        if path.len > through {
+            return Ok(None);
+        }
+        if self.verified_open.is_none() {
+            return Err(invalid());
+        }
+        Ok(Some(path))
     }
 
     /// Checks the retained FD even when its pathname has been unlinked.
@@ -398,18 +543,10 @@ impl SourceCapture {
         Ok(before)
     }
 
-    fn poll_inner(
-        &mut self,
-        max_bytes: u64,
-        retained: bool,
-    ) -> Result<CaptureBatch, (Kind, String)> {
+    fn poll_inner(&mut self, max_bytes: u64) -> Result<CaptureBatch, (Kind, String)> {
         let io_err = |error: io::Error| (Kind::Unreadable, error.to_string());
         let len = self.file.metadata().map_err(io_err)?.len();
-        let path = if retained {
-            Fingerprint::of(&self.file.metadata().map_err(io_err)?).map_err(io_err)?
-        } else {
-            Fingerprint::path(&self.source)?
-        };
+        let path = Fingerprint::path(&self.source)?;
         if (path.dev, path.ino) != self.opened {
             return Err((Kind::Replaced, "path no longer names the open file".into()));
         }
@@ -474,24 +611,16 @@ impl SourceCapture {
     }
 }
 
-impl SourceCapture {
-    /// Verified ownership retries path races; rotated sources still prove the retained FD and prefix.
-    pub(crate) fn poll_verified(&mut self, max_bytes: u64, retained: bool) -> CaptureOutcome {
-        if self
-            .halted
-            .as_ref()
-            .is_some_and(|anomaly| matches!(anomaly.kind, Kind::Missing | Kind::Replaced))
-        {
-            self.halted = None;
-        }
-        self.poll_checked(max_bytes, retained)
+impl CaptureSource for SourceCapture {
+    fn source(&self) -> &SourceId {
+        &self.source
     }
 
-    fn poll_checked(&mut self, max_bytes: u64, retained: bool) -> CaptureOutcome {
+    fn poll(&mut self, max_bytes: u64) -> CaptureOutcome {
         if let Some(anomaly) = &self.halted {
             return CaptureOutcome::Anomaly(anomaly.clone());
         }
-        let (kind, detail) = match self.poll_inner(max_bytes, retained) {
+        let (kind, detail) = match self.poll_inner(max_bytes) {
             Ok(batch) => return CaptureOutcome::Batch(batch),
             Err(failure) => failure,
         };
@@ -504,16 +633,6 @@ impl SourceCapture {
         };
         self.halted = Some(anomaly.clone());
         CaptureOutcome::Anomaly(anomaly)
-    }
-}
-
-impl CaptureSource for SourceCapture {
-    fn source(&self) -> &SourceId {
-        &self.source
-    }
-
-    fn poll(&mut self, max_bytes: u64) -> CaptureOutcome {
-        self.poll_checked(max_bytes, false)
     }
 }
 
@@ -535,6 +654,66 @@ mod tests {
         (dir, path, capture)
     }
 
+    #[test]
+    fn reopened_eof_reuses_the_verified_fd_and_rejects_changed_source() {
+        let (_dir, path, original) = open_fixture(0);
+        let end = FIXTURE.len() as u64;
+        let hash = hex::encode(Sha256::digest(FIXTURE));
+        let source = original.source.clone();
+        let reopened = SourceCapture::reopen(source, end, &hash).unwrap();
+        let verified = reopened.verified_open.as_ref().unwrap();
+        assert_eq!(
+            reopened.reopened_eof(end, &hash).unwrap().as_ref(),
+            Some(verified)
+        );
+        assert_eq!(
+            reopened.reopened_eof(end, &hash).unwrap().as_ref(),
+            Some(verified)
+        );
+
+        let mut changed = FIXTURE.to_vec();
+        changed[0] ^= 1;
+        std::fs::write(&path, changed).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(verified.modified - std::time::Duration::from_secs(1)),
+            )
+            .unwrap();
+        let same_len_changed = Fingerprint::path(&reopened.source).unwrap();
+        assert_eq!(same_len_changed.len, end);
+        assert_ne!(&same_len_changed, verified);
+        assert!(reopened.reopened_eof(end, &hash).is_err());
+    }
+
+    #[test]
+    fn appending_during_prefix_read_keeps_reopen_without_certifying_eof() {
+        use std::io::Write;
+
+        struct Append(Option<File>);
+        impl PrefixConsumer for Append {
+            fn prefix_bytes(&mut self, _: &[u8]) {
+                if let Some(mut file) = self.0.take() {
+                    file.write_all(b"tail\n").unwrap();
+                }
+            }
+        }
+        let (dir, path, original) = open_fixture(0);
+        let end = FIXTURE.len() as u64;
+        let hash = hex::encode(Sha256::digest(FIXTURE));
+        let file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let (mut capture, _) =
+            SourceCapture::reopen_with_prefix(original.source, end, &hash, Append(Some(file)))
+                .unwrap();
+        assert_eq!(capture.reopened_len(end).unwrap(), end + 5);
+        assert_eq!(capture.reopened_eof(end, &hash).unwrap(), None);
+        assert_eq!(poll(&mut capture, MAX).unwrap()[0].line, b"tail");
+        drop(dir);
+    }
+
     fn poll(capture: &mut SourceCapture, max: u64) -> Result<Vec<CapturedRecord>, Kind> {
         match capture.poll(max) {
             CaptureOutcome::Batch(batch) => Ok(batch.records),
@@ -545,6 +724,29 @@ mod tests {
     fn line_ends() -> Vec<u64> {
         let newlines = FIXTURE.iter().enumerate().filter(|(_, b)| **b == b'\n');
         newlines.map(|(i, _)| i as u64 + 1).collect()
+    }
+
+    #[test]
+    fn capture_guard_retains_only_the_exact_cursor_tail() {
+        let limit = TAIL_GUARD_BYTES as usize;
+        let sizes = [17, limit - 18, 2, limit, 64 * limit + 3, 19, 0];
+        let bytes: Vec<_> = (0..sizes.iter().sum::<usize>())
+            .map(|i| b'!' + (i % 89) as u8)
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guard.jsonl");
+        std::fs::write(&path, &bytes).unwrap();
+        let mut capture = SourceCapture::open(source_id_for("s", &path).unwrap(), 0).unwrap();
+        let mut cursor = 0;
+        for size in sizes {
+            if size == 0 {
+                capture.guard.reserve_exact(limit);
+            }
+            assert!(poll(&mut capture, size as u64).unwrap().is_empty());
+            cursor += size;
+            assert_eq!(capture.guard, bytes[cursor.saturating_sub(limit)..cursor]);
+            assert!(capture.guard.capacity() <= limit);
+        }
     }
 
     #[test]
@@ -559,7 +761,7 @@ mod tests {
         file.write_all(&completed).unwrap();
         file.write_all(b"tail").unwrap();
 
-        let take = |capture: &mut SourceCapture| match capture.poll_verified(MAX, false) {
+        let take = |capture: &mut SourceCapture| match capture.poll(MAX) {
             CaptureOutcome::Batch(batch) => batch,
             CaptureOutcome::Anomaly(anomaly) => panic!("unexpected anomaly: {anomaly:?}"),
         };
@@ -758,7 +960,7 @@ pub mod io_trace {
     use std::cell::RefCell;
     #[cfg(unix)]
     pub(crate) fn record_source(file: &std::fs::File, tag: &'static str, len: u64) {
-        crate::services::codex::actual_submit_tests::source_io::read(file, tag, len);
+        crate::services::codex::source_io::read(file, tag, len);
     }
     thread_local! {
         static READS: RefCell<Vec<(u64, u64, bool)>> = const { RefCell::new(Vec::new()) };

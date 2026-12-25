@@ -6,6 +6,23 @@
 
 실행: 2026-11-12 05:06 KST. `statechart`(TLC 1.7.4, JAVA=/opt/homebrew/opt/openjdk/bin/java), 단일 worker. Current와 Proposed는 전체 bounds에서 GREEN이며 두 결함 변형만 아래 규칙을 깨뜨렸다. 모델은 실제 SQL/Rust 시험이 아니며, PG 경계 시험·뮤턴트 실행 결과는 구현 레그 보고서가 맡는다.
 
+## #9879: writer 부팅 완료와 입력 접수 공개 사이
+
+같은 모델의 별도 `WriterSpec`은 DB 재시도 transaction과 독립이다. 첫 입력 하나와 writer 하나를 두고 actor 재개, 준비 게시, 입력 배치 관측, 분류, 보관 입력 전달을 따로 스케줄한다. 배치를 관측한 뒤 분류 전에 준비 게시가 끝나는 순서도 포함한다.
+
+| 전이 | 코드 진입점 | 결과 |
+|---|---|---|
+| Resume → Publish | `writer/actor/publishing.rs::run_publishing` → `writer/host.rs::publish` | actor의 재개 통지는 writer가 입력을 받겠다는 공개와 별개다. |
+| ObservePlacement → ClassifyInput | `cutover/intake_route/input.rs::transient_placement`, `cutover/intake_route.rs::Observed::judge`, `writer/host.rs::writer_state` | 유효한 로컬 writer의 준비 대기를 관측한 입력은 공개 시점 전후 모두 보류 가능하다. |
+| WakeInput | `writer/host.rs::publish`의 `input_ready`, `intake_dispatch/boot_custody.rs`의 보관·다시 보기 | 소유권을 유지한 경우 준비되면 하나만 전달한다. 영구 차단은 `Observed::judge`가 시작 실패·writer 정지(자동 복구 소진과 격리 포함)·소유 상실·신원 불일치로 판정한 관측에만 한다. |
+
+| cfg | TLC 결과 (1 worker) |
+|---|---|
+| IntakeReadinessWriterBootGap: 기존 분류 | 영구 차단 안전 반례: exit 12. 해당 규칙을 빼고 다시 실행하면 전달 liveness 반례: exit 13. |
+| IntakeReadinessWriterBoot: 수정 분류 | exit 0, 101개 상태 생성·61개 고유 상태. 정상 소유자 영구 차단 없음, 비소유자 보관/전달 없음, 최대 한 번 전달 및 최종 전달 통과. |
+
+모델의 lost/stopping/failed/foreign/mismatch는 이미 권한이 없는 입력을 나타낸다. 무기한 외부 장애 복구나 wall clock 만료를 증명하지 않는다. 실제 커밋 시점의 PG·게이트 재검문, 만료 및 알림의 기한은 변경하지 않는다. 독립 도식은 [writer-boot.chart.mmd](writer-boot.chart.mmd)다.
+
 ## 진입점 전수표와 모델 값 범위
 
 좌표는 위 고정 SHA의 소스다. 실제 유일 production sweep 호출을 `rg -n sweep_failed_pre_accept_once src -g '*.rs'`로 확인했다. 나머지는 cfg(test) 호출이며 기존 이름의 시험 전용 재수출로 보존한다.
@@ -77,4 +94,4 @@ export JAVA=/opt/homebrew/opt/openjdk/bin/java
   --out /tmp/intake-readiness-current-new
 ```
 
-Proposed/StaleSnapshot/EarlyTxEnd/Chart 각각도 새 output 폴더로 실행한다. StaleSnapshot/EarlyTxEnd만 exit1이 정상이다. 원시 로그는 `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i7353/sc-b7/{current-r2,proposed-r2,stale-snapshot-r2,early-tx-end-r2,chart-r2}/` 및 `logs/b7-1/statechart/{runs-r2.json,ci-selected.log}`다. r1 실행 후 label 개선용 재실행에서 기존 output 폴더 재사용이 거부되어 exit2였던 시도는 결과에 포함하지 않고 r2 새 폴더로 모두 다시 확인했다.
+Proposed/StaleSnapshot/EarlyTxEnd/Chart 각각도 새 output 폴더로 실행한다. StaleSnapshot/EarlyTxEnd만 exit1이 정상이다. 원시 로그는 `/Users/example/.adk/release/lane-runs/hl-20260925/i7353/sc-b7/{current-r2,proposed-r2,stale-snapshot-r2,early-tx-end-r2,chart-r2}/` 및 `logs/b7-1/statechart/{runs-r2.json,ci-selected.log}`다. r1 실행 후 label 개선용 재실행에서 기존 output 폴더 재사용이 거부되어 exit2였던 시도는 결과에 포함하지 않고 r2 새 폴더로 모두 다시 확인했다.

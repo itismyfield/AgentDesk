@@ -29,7 +29,7 @@ from tui_relay import assertions  # noqa: E402
 
 DEFAULT_CONFIG = Path.home() / ".adk" / "release" / "config" / "agentdesk.yaml"
 DEFAULT_SCENARIOS = Path("tests/e2e/tui_relay/scenarios")
-DEFAULT_CELLS = tuple(c for c in cell_driver.SUPPORTED_CELLS if not c.endswith("-herdr"))
+DEFAULT_CELLS = cell_driver.SUPPORTED_CELLS
 
 
 def parse_args() -> argparse.Namespace:
@@ -48,7 +48,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cells", default=",".join(DEFAULT_CELLS))
     parser.add_argument("--phase-deadline-s", type=int, default=None, help="Exclusive E-36 phase: 3540 seconds.")
     parser.add_argument("--herdr-isolated-server", action="store_true")
-    parser.add_argument("--herdr-endpoint", help="Endpoint key for selected Herdr cells; they reuse the TUI worker channels.")
+    parser.add_argument("--herdr-endpoint", help="Endpoint key for selected Herdr cells.")
     parser.add_argument("--herdr-status-bin", default="agentdesk")
     parser.add_argument("--filter", default=None)
     parser.add_argument("--output", default=None)
@@ -81,11 +81,6 @@ def parse_args() -> argparse.Namespace:
         "--queue-runtime-root",
         default=str(Path.home() / ".adk" / "release" / "runtime"),
         help="ADK runtime root used to truncate on-disk relay queues during reset.",
-    )
-    parser.add_argument(
-        "--hard-reset-session-each",
-        action="store_true",
-        help="Pass through to cell driver; only use for dedicated E2E cells.",
     )
     parser.add_argument(
         "--turn-start-timeout-s",
@@ -221,10 +216,8 @@ def evidence_status(totals):
 
 
 def validate_channel_bindings(channel_ids):
-    for cell, channel in channel_ids.items():
-        if cell.endswith("-herdr") and any(not other.endswith("-herdr") and str(value) == str(channel)
-                                         for other, value in channel_ids.items()):
-            raise ValueError("Herdr and non-Herdr cells resolve to the same actual channel ID")
+    if len(set(map(str, channel_ids.values()))) != len(channel_ids):
+        raise ValueError("Multiple cells resolve to the same actual channel ID")
 
 
 def run_cell(
@@ -280,8 +273,6 @@ def run_cell(
         cmd.append("--allow-destructive")
     if not args.reset_before_each:
         cmd.append("--no-reset-before-each")
-    if args.hard_reset_session_each:
-        cmd.append("--hard-reset-session-each")
 
     print(f"[matrix] pass={pass_index} cell={cell} channel={channel_id}")
     print("[matrix] command=" + " ".join(cmd))
@@ -833,7 +824,7 @@ def run_cross_channel_scenario(
             base_url=args.base_url,
             timeout_s=args.turn_start_timeout_s,
             handoff_to_agent=participant["handoff_to_agent"],
-            handoff_from_agent="adk-e2e-orchestrator",
+            handoff_from_agent=cell_driver.discord.E2E_SOURCE,
         )
         for participant in participants
     }
@@ -1155,13 +1146,6 @@ def _wait_for_foreign_mailbox_busy(
     timeout_s: float,
     poll_interval_s: float,
 ) -> dict[str, Any]:
-    """Poll /api/health/detail until the held foreign mailbox reports busy.
-
-    Bridges the durable provider-hold witness (an on-disk inflight row) to the
-    /api/health/detail mailbox evidence the restart guard actually inspects, so
-    the guard check that follows is deterministic rather than racing the snapshot.
-    """
-
     deadline = time.monotonic() + max(timeout_s, 0.0)
     last_error: str | None = None
     last_reasons: list[str] = []
@@ -1422,7 +1406,7 @@ def run_foreign_active_restart_guard_scenario(
         base_url=args.base_url,
         timeout_s=args.turn_start_timeout_s,
         handoff_to_agent=foreign["handoff_to_agent"],
-        handoff_from_agent="adk-e2e-orchestrator",
+        handoff_from_agent=cell_driver.discord.E2E_SOURCE,
     )
     hold_released = False
     hold_attempted = False
@@ -1450,6 +1434,7 @@ def run_foreign_active_restart_guard_scenario(
             },
             scenario_id=scenario_id,
         )
+        hold_prompt += f"\nRun ID {run_id}"
         hold_attempted = True
         send_response = foreign_client.send_prompt(
             foreign["channel_id"],
@@ -1471,7 +1456,8 @@ def run_foreign_active_restart_guard_scenario(
             runtime_root=runtime_root,
             provider=foreign["provider"],
             channel_id=foreign["channel_id"],
-            expected_identity=turn_identity,
+            expected_identity=turn_identity, input_marker=f"Run ID {run_id}",
+            source=lambda: cell_driver.hold_source(args.base_url, foreign["provider"], turn_identity),
             ok_marker=ok_marker,
             late_marker=late_marker,
             timeout_s=float(hold_cfg.get("witness_timeout_s", 180)),
@@ -1487,7 +1473,6 @@ def run_foreign_active_restart_guard_scenario(
             poll_interval_s=float(hold_cfg.get("busy_poll_interval_s", 2)),
         )
 
-        # Attempt the codex-tui destructive restart: drive ONLY the refusal guard.
         # restart_dcserver_for_e2e is intentionally NOT called — the guard is the
         # "refuses before restart" gate, and skipping the real kickstart is the
         # safety boundary that keeps this destructive scenario inert.
@@ -1646,8 +1631,6 @@ def main() -> int:
         print(f"[matrix] invalid --filter: {error}", file=sys.stderr)
         return 2
     cells = parse_cells(args.cells)
-    if any(c.endswith("-herdr") and c.replace("-herdr", "-tui") in cells for c in cells):
-        raise ValueError("Herdr and tmux cells must not share one channel in a matrix run")
     channel_ids = load_channel_ids(Path(args.config).expanduser(), cells)
     validate_channel_bindings(channel_ids)
     for selected_cell in cells:

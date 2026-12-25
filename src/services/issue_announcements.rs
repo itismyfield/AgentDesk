@@ -1,47 +1,12 @@
 use adk_runtime::services::discord_http::{HttpOutbound, discord_api_base_url};
 use chrono::{DateTime, Utc};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
+use std::collections::HashMap;
 
-use crate::domain::outbound::port::DispatchMessagePostError;
 use crate::domain::outbound::{
     DeliveryResult, DiscordOutboundPolicy, OutboundDelivery, OutboundIntent, OutboundTargetKey,
     first_raw_message_id,
 };
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IssueAnnouncementDeliveryError {
-    detail: String,
-    pub http_status: Option<reqwest::StatusCode>,
-    pub discord_error_code: Option<i64>,
-}
-
-impl IssueAnnouncementDeliveryError {
-    fn new(detail: impl Into<String>) -> Self {
-        Self {
-            detail: detail.into(),
-            http_status: None,
-            discord_error_code: None,
-        }
-    }
-}
-
-impl From<DispatchMessagePostError> for IssueAnnouncementDeliveryError {
-    fn from(error: DispatchMessagePostError) -> Self {
-        Self {
-            detail: error.to_string(),
-            http_status: error.http_status(),
-            discord_error_code: error.discord_error_code(),
-        }
-    }
-}
-
-impl std::fmt::Display for IssueAnnouncementDeliveryError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.detail)
-    }
-}
-
-impl std::error::Error for IssueAnnouncementDeliveryError {}
 
 #[derive(Clone, Debug)]
 pub struct IssueAnnouncementCreate {
@@ -78,12 +43,19 @@ pub struct IssueCompletionEvent {
     pub pr_url: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sqlx::FromRow)]
 pub struct IssueAnnouncementRow {
     pub title: String,
     pub channel_id: String,
     pub message_id: String,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(sqlx::FromRow)]
+struct OpenAnnouncementRow {
+    issue_number: i64,
+    #[sqlx(flatten)]
+    row: IssueAnnouncementRow,
 }
 
 pub async fn create_issue_announcement_pg(
@@ -118,8 +90,7 @@ pub async fn create_issue_announcement_pg(
         &format!("issue_announcement:{}:{}", input.repo, input.issue_number),
         "created",
     )
-    .await
-    .map_err(|error| error.to_string())?;
+    .await?;
 
     sqlx::query(
         "INSERT INTO issue_announcements (
@@ -168,22 +139,94 @@ pub async fn complete_issue_announcement_pg(
         return Ok(false);
     };
 
+    complete_loaded_issue_announcement_pg(pool, &row, &event).await?;
+    Ok(true)
+}
+
+pub(crate) async fn complete_open_issue_announcements_pg<C, F>(
+    pool: &PgPool,
+    repo: &str,
+    closed_events: C,
+    mainline_scanner: F,
+) where
+    C: FnOnce() -> Vec<IssueCompletionEvent>,
+    F: FnOnce(&str) -> Vec<i64>,
+{
+    let mut open_announcements = match load_open_announcements_for_repo_pg(pool, repo).await {
+        Ok(announcements) => announcements,
+        Err(error) => {
+            tracing::warn!(
+                "[github-sync] {repo}: failed to load open issue announcements: {error}"
+            );
+            return;
+        }
+    };
+
+    if open_announcements.is_empty() {
+        return;
+    }
+
+    for event in closed_events() {
+        let Some(row) = open_announcements.remove(&event.issue_number) else {
+            continue;
+        };
+        if let Err(error) = complete_loaded_issue_announcement_pg(pool, &row, &event).await {
+            tracing::warn!(
+                "[github-sync] {repo}#{}: issue announcement completion edit failed: {error}",
+                event.issue_number
+            );
+        }
+    }
+
+    if open_announcements.is_empty() {
+        return;
+    }
+
+    for issue_number in mainline_scanner(repo) {
+        let Some(row) = open_announcements.remove(&issue_number) else {
+            continue;
+        };
+        let event = IssueCompletionEvent {
+            repo: repo.to_string(),
+            issue_number,
+            title: None,
+            kind: IssueCompletionKind::Merged,
+            pr_number: None,
+            pr_url: None,
+        };
+        if let Err(error) = complete_loaded_issue_announcement_pg(pool, &row, &event).await {
+            tracing::warn!(
+                "[github-sync] {repo}#{issue_number}: mainline issue announcement completion edit failed: {error}"
+            );
+        }
+        if open_announcements.is_empty() {
+            break;
+        }
+    }
+}
+
+async fn complete_loaded_issue_announcement_pg(
+    pool: &PgPool,
+    row: &IssueAnnouncementRow,
+    event: &IssueCompletionEvent,
+) -> Result<(), String> {
     let title = event.title.as_deref().unwrap_or(&row.title);
-    let content = render_completed_card(title, &row, &event);
+    let content = render_completed_card(title, row, event);
     let log_key = format!("issue_announcement:{}:{}", event.repo, event.issue_number);
     let edit_result = match crate::credential::read_bot_token(
         crate::domain::bot_role::UtilityBotRole::Notify.alias(),
     ) {
-        Some(token) => send_issue_announcement_message(
-            &token,
-            &row.channel_id,
-            Some(&row.message_id),
-            &content,
-            &log_key,
-            "completed",
-        )
-        .await
-        .map_err(|error| error.to_string()),
+        Some(token) => {
+            send_issue_announcement_message(
+                &token,
+                &row.channel_id,
+                Some(&row.message_id),
+                &content,
+                &log_key,
+                "completed",
+            )
+            .await
+        }
         None => Err("no notify bot token configured".to_string()),
     };
 
@@ -212,7 +255,7 @@ pub async fn complete_issue_announcement_pg(
                     event.repo, event.issue_number
                 )
             })?;
-            Ok(true)
+            Ok(())
         }
         Err(error) => {
             sqlx::query(
@@ -239,6 +282,28 @@ pub async fn complete_issue_announcement_pg(
             Err(error)
         }
     }
+}
+
+async fn load_open_announcements_for_repo_pg(
+    pool: &PgPool,
+    repo: &str,
+) -> Result<HashMap<i64, IssueAnnouncementRow>, String> {
+    let rows: Vec<OpenAnnouncementRow> = sqlx::query_as(
+        "SELECT issue_number, title, channel_id, message_id, created_at
+         FROM issue_announcements
+         WHERE repo = $1
+           AND completed_at IS NULL
+           AND invalid_at IS NULL
+         ORDER BY issue_number ASC",
+    )
+    .bind(repo)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("load open issue announcements for {repo}: {error}"))?;
+    Ok(rows
+        .into_iter()
+        .map(|open| (open.issue_number, open.row))
+        .collect())
 }
 
 async fn resolve_announcement_channel_pg(
@@ -268,7 +333,7 @@ async fn load_open_announcement_pg(
     repo: &str,
     issue_number: i64,
 ) -> Result<Option<IssueAnnouncementRow>, String> {
-    let row = sqlx::query(
+    sqlx::query_as(
         "SELECT title, channel_id, message_id, created_at
          FROM issue_announcements
          WHERE repo = $1
@@ -282,25 +347,7 @@ async fn load_open_announcement_pg(
     .bind(issue_number)
     .fetch_optional(pool)
     .await
-    .map_err(|error| format!("load issue announcement {repo}#{issue_number}: {error}"))?;
-
-    row.map(|row| {
-        Ok(IssueAnnouncementRow {
-            title: row
-                .try_get("title")
-                .map_err(|error| format!("read issue announcement title: {error}"))?,
-            channel_id: row
-                .try_get("channel_id")
-                .map_err(|error| format!("read issue announcement channel_id: {error}"))?,
-            message_id: row
-                .try_get("message_id")
-                .map_err(|error| format!("read issue announcement message_id: {error}"))?,
-            created_at: row
-                .try_get("created_at")
-                .map_err(|error| format!("read issue announcement created_at: {error}"))?,
-        })
-    })
-    .transpose()
+    .map_err(|error| format!("load issue announcement {repo}#{issue_number}: {error}"))
 }
 
 pub fn render_active_card(
@@ -358,59 +405,46 @@ pub async fn send_issue_announcement_message(
     content: &str,
     correlation_id: &str,
     event_id: &str,
-) -> Result<String, IssueAnnouncementDeliveryError> {
+) -> Result<String, String> {
     let client = HttpOutbound::new(
-        reqwest::Client::new(),
+        adk_runtime::services::discord_http::build_discord_reqwest_client(),
         token.to_string(),
         discord_api_base_url(),
     );
     let channel_id = channel_id.trim();
-    let channel_id_num = channel_id.parse::<u64>().map_err(|error| {
-        IssueAnnouncementDeliveryError::new(format!(
-            "invalid issue announcement channel id {channel_id}: {error}"
-        ))
-    })?;
+    let channel_id_num = channel_id
+        .parse::<u64>()
+        .map_err(|error| format!("invalid issue announcement channel id {channel_id}: {error}"))?;
     if let Some(message_id) = edit_message_id {
         let message_id = message_id.trim();
         message_id.parse::<u64>().map_err(|error| {
-            IssueAnnouncementDeliveryError::new(format!(
-                "invalid issue announcement edit message id {message_id}: {error}"
-            ))
+            format!("invalid issue announcement edit message id {message_id}: {error}")
         })?;
         return client
             .edit_message(channel_id, message_id, content)
             .await
-            .map_err(IssueAnnouncementDeliveryError::from);
+            .map_err(|error| error.to_string());
     }
 
     let message = OutboundIntent::new(
-        correlation_id.to_string(),
-        event_id.to_string(),
-        content.to_string(),
+        correlation_id,
+        event_id,
+        content,
         OutboundTargetKey::channel(channel_id_num),
         DiscordOutboundPolicy::review_notification(),
     );
     match client.deliver(message).await {
-        DeliveryResult::Sent { messages, .. } | DeliveryResult::Fallback { messages, .. } => {
-            first_raw_message_id(&messages).ok_or_else(|| {
-                IssueAnnouncementDeliveryError::new(
-                    "issue announcement delivery returned no message id",
-                )
-            })
-        }
-        DeliveryResult::Duplicate {
-            existing_messages, ..
-        } => first_raw_message_id(&existing_messages).ok_or_else(|| {
-            IssueAnnouncementDeliveryError::new("duplicate issue announcement without message id")
-        }),
-        DeliveryResult::Skip { .. } => Err(IssueAnnouncementDeliveryError::new(
-            "issue announcement delivery skipped",
-        )),
-        DeliveryResult::TransientFailure { reason }
+        DeliveryResult::Sent { messages, .. }
+        | DeliveryResult::Fallback { messages, .. }
+        | DeliveryResult::Duplicate {
+            existing_messages: messages,
+            ..
+        } => first_raw_message_id(&messages)
+            .ok_or_else(|| "issue announcement delivery returned no message id".to_string()),
+        DeliveryResult::Skip { reason }
+        | DeliveryResult::TransientFailure { reason }
         | DeliveryResult::PermanentFailure { reason }
-        | DeliveryResult::ConfirmedMissing { reason } => {
-            Err(IssueAnnouncementDeliveryError::new(reason))
-        }
+        | DeliveryResult::ConfirmedMissing { reason } => Err(reason),
     }
 }
 

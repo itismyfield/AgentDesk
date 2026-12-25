@@ -14,35 +14,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import run_tui_relay as driver
-from tui_relay import herdr, herdr_restart, http_auth
+from scripts.e2e.tests.herdr_support import HerdrCase, arguments, driver, health, herdr, row, status
+from tui_relay import herdr_restart, http_auth
+from tui_relay.test_driver_health import _idle_mailbox
 
 real_run_scenario = driver.run_scenario
 real_boot_clock = herdr_restart.boot_clock
 CLOCK = "CLOCK_MONOTONIC"
-
-
-def health():
-    return {"status": "healthy", "fully_recovered": True, "degraded_reasons": [], "uptime_secs": 12,
-            "herdr": {"admission": "open", "restart_required": False, "configured_channels": ["41"],
-                      "endpoints": {"test": {"local": True}}, "input_holds": 0,
-                      "reconnect": dict(channels=0, published=0, withheld=0, unknown=0, pending=0)}}
-
-
-def row():
-    return dict(channel="41", provider="claude", state="bound", nonce="same", pane="provider_running",
-                launch_evidence="recorded", input_hold=None)
-
-
-def status(rows=None):
-    return {"executions": [row()] if rows is None else rows, "other_input_holds": []}
-
-
-def arguments(*extra):
-    with patch.object(sys, "argv", ["driver", "--cell", "claude-herdr", "--channel-id", "41",
-                                   "--base-url", "http://127.0.0.1:8797", "--herdr-endpoint", "test", *extra]):
-        return driver.parse_args()
 
 
 class Response:
@@ -60,15 +38,7 @@ class Response:
         pass
 
 
-class HerdrObserve(unittest.TestCase):
-    def setUp(self):
-        self.args = arguments()
-        self.http = self.enterContext(patch("urllib.request.urlopen", side_effect=AssertionError("offline only")))
-        self.cli = self.enterContext(patch.object(herdr.subprocess, "run", return_value=Namespace(stdout=json.dumps(status()))))
-        self.client = Mock()
-        self.client.send_control.return_value = {"id": "100"}
-        self.client.fetch_messages.return_value = []
-
+class HerdrObserve(HerdrCase):
     def run_scenario(self):
         scenario = dict(id="E-1", agent_mode="real_live", coverage_class="live",
                         steps=[{"send_prompt": "hello"}], assertions=[])
@@ -94,9 +64,8 @@ class HerdrObserve(unittest.TestCase):
         self.assertNotIn("Authorization", json.dumps(evidence))
 
     def test_readiness_failure_sends_nothing(self):
-        for changes, code in (({}, 503), ({"fully_recovered": False}, 200), ({"status": "degraded"}, 200),
-                              ({"ok": False}, 200), ({"degraded": True}, 200)):
-            with self.subTest(changes=changes, code=code), patch.object(driver, "_read_api_json", return_value=(code, {**health(), **changes})):
+        for code, detail in ((503, health()), (200, []), (200, {**health(), "herdr": None})):
+            with self.subTest(code=code), patch.object(driver, "_read_api_json", return_value=(code, detail)):
                 self.assert_no_send(self.run_scenario())
         self.cli.assert_not_called()
 
@@ -108,28 +77,26 @@ class HerdrObserve(unittest.TestCase):
                 result = self.run_scenario()
                 self.assert_no_send(result)
                 self.assertEqual(result["herdr_observations"][0]["surface"], "GET /api/health/detail")
-        for key in ("herdr", "status", "fully_recovered", "degraded_reasons"):
-            payload = health()
-            del payload[key]
-            self.http.return_value = Response(payload)
-            self.assert_no_send(self.run_scenario())
-        for key in health()["herdr"]:
+        for key in ("admission", "configured_channels", "channel_endpoints", "endpoints"):
             payload = health()
             del payload["herdr"][key]
             self.http.return_value = Response(payload)
             self.assert_no_send(self.run_scenario())
 
-    def test_cached_input_holds_types_and_current_holds(self):
-        for value in (1, True, False, "unreadable", "not_counted_yet", "0", None):
+    def test_cached_holds_are_not_required_but_cli_ownership_must_be_known(self):
+        self.http.side_effect = None
+        for value in ("missing", 1, False, "not_counted_yet", None):
             with self.subTest(value=value):
                 payload = health()
-                payload["herdr"]["input_holds"] = value
-                self.http.side_effect = None
+                if value == "missing":
+                    del payload["herdr"]["input_holds"]
+                else:
+                    payload["herdr"]["input_holds"] = value
                 self.http.return_value = Response(payload)
-                self.assert_no_send(self.run_scenario())
+                self.assertTrue(herdr.observe(driver, self.args)["validated"])
         self.http.return_value = Response(health())
         for current in (status([{**row(), "input_hold": {"recorded_at": "now"}}]),
-                        {**status(), "other_input_holds": [{"nonce": "orphan"}]}, {"executions": []}):
+                        status([{"record": "unreadable"}]), {}):
             self.cli.return_value.stdout = json.dumps(current)
             self.assert_no_send(self.run_scenario())
 
@@ -147,8 +114,6 @@ class HerdrObserve(unittest.TestCase):
                 self.assert_no_send(self.run_scenario())
         self.cli.return_value.stdout = json.dumps(status())
         self.assertTrue(herdr.observe(driver, self.args)["validated"])
-        with self.assertRaisesRegex(driver.assertions.AssertionError, "unpublished"):
-            herdr.observe(driver, self.args, reconnected=True)
 
     def test_cold_run_fails_if_row_is_still_absent_after_prompt(self):
         self.http.side_effect = None
@@ -203,253 +168,51 @@ class HerdrObserve(unittest.TestCase):
                 self.assertEqual([r.get_method() for r in requests], ["POST", "DELETE", "POST", "DELETE", "POST"])
                 self.assertEqual([r.get_header("Origin") for r in requests], [expected] * 5)
 
-    def test_other_channel_hold_or_unreadable_row_refuses_target_observation(self):
-        # Current policy: any hold or unreadable row on the node blocks the target, not only its own row.
+    def test_current_input_hold_is_scoped_to_the_target_channel(self):
         self.http.side_effect = None
-        self.http.return_value = Response(health())
-        for other in ({**row(), "channel": "99", "nonce": "other", "input_hold": {"recorded_at": "now"}},
-                      {"channel": "99", "record": "unreadable"}):
-            with self.subTest(other=other):
-                self.cli.return_value.stdout = json.dumps(status([row(), other]))
-                with self.assertRaisesRegex(driver.assertions.AssertionError, "input hold|unreadable"):
+        payload = health()
+        foreign = {**row(), "channel": 99, "nonce": "other", "input_hold": {"recorded_at": "now"}}
+        for cached in (0, 1):
+            with self.subTest(cached=cached):
+                payload["herdr"]["input_holds"] = cached
+                self.http.return_value = Response(payload)
+                self.cli.return_value.stdout = json.dumps(status([{"record": "unreadable"}, foreign, row()]))
+                evidence = herdr.observe(driver, self.args)
+                self.assertEqual((evidence["row"]["nonce"], evidence["current_input_holds"]), ("same", 0))
+
+    def test_foreign_queue_and_node_health_do_not_block_the_target(self):
+        detail = {**health(), "status": "degraded", "fully_recovered": False, "ok": False,
+                  "degraded": True, "degraded_reasons": ["provider:codex:pending_queue_depth:1"],
+                  "mailboxes": [{"channel_id": "99", "provider": "codex", "queue_depth": 1}]}
+        detail["herdr"]["restart_required"] = True
+        detail["herdr"]["reconnect"] = {"channels": 2, "published": 1, "withheld": 1, "unknown": 0, "pending": 0}
+        self.http.side_effect = None
+        self.http.return_value = Response(detail)
+        self.cli.return_value.stdout = json.dumps({**status(), "other_input_holds": [{"nonce": "foreign"}]})
+        self.assertEqual(herdr.observe(driver, self.args)["row"], row())
+
+    def test_target_proof_is_required_even_if_another_channel_is_ready(self):
+        for code, mapping, rows in ((503, {"41": "test"}, [row()]), (200, {"42": "test"}, [row()]),
+                                    (200, {"41": "test"}, [row(), {**row(), "state": "retired", "input_hold": {}}])):
+            with self.subTest(code=code, mapping=mapping, rows=rows):
+                detail = {**health(), "degraded_reasons": ["provider:codex:pending_queue_depth:1"]}
+                detail["herdr"]["channel_endpoints"] = mapping
+                self.http.side_effect = None
+                self.http.return_value = Response(detail, code=code)
+                self.cli.return_value.stdout = json.dumps(status(rows))
+                with self.assertRaises(driver.assertions.AssertionError):
                     herdr.observe(driver, self.args)
 
-
-# Shape of the shared release node's reasons; none names the target channel 41.
-NODE_REASONS = ["relay_verdict_unknown_codex_99", "provider:claude:pending_queue_depth:1",
-                "tui_o:content_transform", "tui_o:released:a", "tui_o:released:b"]
-WAIVE = [arg for pattern in ("relay_verdict_unknown_codex_*", "provider:claude:pending_queue_depth:1",
-                             "tui_o:content_transform", "tui_o:released*")
-         for arg in ("--herdr-allowed-degraded-reason", pattern)]
-
-
-def degraded(reasons=NODE_REASONS, **changes):
-    return {**health(), "status": "degraded", "degraded_reasons": list(reasons), **changes}
-
-
-class HerdrDegradedWaiver(unittest.TestCase):
-    def setUp(self):
-        self.args = arguments(*WAIVE)
-        self.enterContext(patch("urllib.request.urlopen", side_effect=AssertionError("offline only")))
-        self.http = self.enterContext(patch.object(driver, "_read_api_json", return_value=(200, degraded())))
-        self.cli = self.enterContext(patch.object(herdr.subprocess, "run", return_value=Namespace(stdout=json.dumps(status()))))
-
-    def refused(self, payload, reason="", code=200):
-        self.http.return_value = (code, payload)
-        with self.assertRaisesRegex(driver.assertions.AssertionError, reason) as caught:
-            herdr.observe(driver, self.args)
-        return caught.exception.herdr_observation
-
-    def test_without_flag_degraded_fails_and_evidence_says_no_waiver(self):
-        self.args = arguments()
-        readiness = self.refused(degraded(), "readiness failed")["readiness"]
-        self.assertEqual(readiness["degraded_reasons"], NODE_REASONS)
-        self.http.return_value = (200, health())
-        readiness = herdr.observe(driver, self.args)["readiness"]
-        self.assertEqual((readiness["degraded_reason_waiver"], readiness["allowed_degraded_reasons"],
-                          readiness["ignored_degraded_reasons"]), ("none", [], []))
-
-    def test_every_reason_waived_passes_and_is_recorded(self):
-        readiness = herdr.observe(driver, self.args)["readiness"]
-        self.assertEqual(readiness["status"], "degraded")
-        self.assertEqual(readiness["degraded_reason_waiver"], "applied")
-        self.assertEqual(readiness["allowed_degraded_reasons"], WAIVE[1::2])
-        self.assertEqual(readiness["ignored_degraded_reasons"], NODE_REASONS)
-        self.http.return_value = (200, degraded(ok=False, degraded=True))
-        self.assertTrue(herdr.observe(driver, self.args)["validated"])
-        self.http.return_value = (200, health())
-        self.assertEqual(herdr.observe(driver, self.args)["readiness"]["degraded_reason_waiver"], "unused")
-
-    def test_result_json_and_console_show_waiver(self):
-        client = Mock()
-        client.send_control.return_value = {"id": "100"}
-        client.fetch_messages.return_value = []
-        scenario = dict(id="E-1", agent_mode="real_live", coverage_class="live", steps=[], assertions=[])
-        with redirect_stdout(io.StringIO()) as out, patch.object(herdr.time, "sleep"):
-            result = driver.run_scenario(scenario, args=self.args, client=client, run_id="test")
-        self.assertEqual(result["status"], "pass", result)
-        self.assertEqual(result["herdr_readiness_waiver"],
-                         {"degraded_reason_waiver": "applied", "allowed_degraded_reasons": WAIVE[1::2],
-                          "ignored_degraded_reasons": sorted(NODE_REASONS),
-                          "ignored_degraded_reasons_unattributed": sorted(NODE_REASONS)})
-        self.assertIn("herdr readiness waiver", out.getvalue())
-
-    def test_unmatched_herdr_or_target_channel_reason_is_never_waived(self):
-        for reasons, blocked in (([*NODE_REASONS, "disk_low_free_bytes:1"], "disk_low_free_bytes:1"),
-                                 (["tui_o:released:herdr_reconnect"], "tui_o:released:herdr_reconnect"),
-                                 (["tui_o:released:HERDR"], "tui_o:released:HERDR"),
-                                 (["relay_verdict_unknown_codex_41"], "relay_verdict_unknown_codex_41")):
-            with self.subTest(reasons=reasons):
-                readiness = self.refused(degraded(reasons), "not waived.*" + blocked)["readiness"]
-                self.assertEqual(readiness["ignored_degraded_reasons"], [])
-
-    def test_waived_reasons_without_a_channel_id_are_marked_unattributed(self):
-        other = "relay_verdict_unknown_codex_1509350490565180999"
-        aggregate = ["provider:claude:pending_queue_depth:1", "tui_o:content_transform",
-                     "global_active_counter_out_of_bounds:raw=18446744073709551615:provider_active_turns=0:global_finalizing=0"]
-        self.args = arguments(*WAIVE, "--herdr-allowed-degraded-reason", "global_active_counter_out_of_bounds*")
-        self.http.return_value = (200, degraded([*aggregate, other]))
-        readiness = herdr.observe(driver, self.args)["readiness"]
-        self.assertEqual(readiness["ignored_degraded_reasons"], [*aggregate, other])
-        self.assertEqual(readiness["ignored_degraded_reasons_unattributed"], aggregate)
-        self.assertEqual(herdr.waiver_summary(self.args, [{"readiness": readiness}])["ignored_degraded_reasons_unattributed"],
-                         sorted(aggregate))
-        # An observation from an older mark carries ignored reasons but no marker field.
-        legacy = {"readiness": {"ignored_degraded_reasons": ["provider:claude:pending_queue_depth:1", other]}}
-        summary = herdr.waiver_summary(self.args, [legacy])
-        self.assertEqual((summary["ignored_degraded_reasons"], summary["ignored_degraded_reasons_unattributed"]),
-                         (sorted(["provider:claude:pending_queue_depth:1", other]), ["provider:claude:pending_queue_depth:1"]))
-        for reasons in (["relay_verdict_unknown_codex_41"], ["tui_o:released:herdr"]):
-            with self.subTest(reasons=reasons):
-                self.assertEqual(self.refused(degraded(reasons), "never_waived")["readiness"]
-                                 ["ignored_degraded_reasons_unattributed"], [])
-
-    def test_unready_or_malformed_detail_fails(self):
-        for payload, code in ((degraded(status="unhealthy"), 200), (degraded(status="starting"), 200),
-                              (degraded(fully_recovered=False), 200), (degraded(degraded_reasons="tui_o:released:a"), 200),
-                              (degraded([1]), 200), (degraded([]), 200), (health() | {"degraded_reasons": ["tui_o:released:a"]}, 200),
-                              (degraded(ok=True), 200), (degraded(degraded="yes"), 200), (health() | {"ok": False}, 200),
-                              (degraded(), 503)):
-            with self.subTest(payload=payload, code=code):
-                self.refused(payload, code=code)
-        self.cli.assert_not_called()
-
-    def test_waiver_keeps_herdr_block_and_target_row_checks(self):
-        for herdr_change in ({"admission": "closed"}, {"restart_required": True}, {"input_holds": 1},
-                             {"configured_channels": ["99"]}):
-            payload = degraded()
-            payload["herdr"].update(herdr_change)
-            with self.subTest(herdr_change=herdr_change):
-                self.refused(payload)
-        self.http.return_value = (200, degraded())
-        for rows in ([{**row(), "provider": "codex"}], [{**row(), "channel": "99"}]):
+    def test_target_input_hold_blocks_before_sending_even_when_cache_is_zero(self):
+        self.http.side_effect = None
+        self.http.return_value = Response(health())
+        held = {**row(), "input_hold": {"recorded_at": "now"}}
+        for rows in ([held], [row(), {**held, "state": "retired", "nonce": "old"}]):
             with self.subTest(rows=rows):
                 self.cli.return_value.stdout = json.dumps(status(rows))
-                self.refused(degraded(), "target row")
-
-    def test_waiver_keeps_each_guard_failing_on_its_own(self):
-        def changed(herdr_block=None, reconnect=None, **top):
-            payload = degraded(**top)
-            payload["herdr"]["reconnect"].update({"channels": 1, "published": 1, **(reconnect or {})})
-            payload["herdr"].update(herdr_block or {})
-            return payload
-        other_hold = {**row(), "channel": "99", "nonce": "other", "input_hold": {"recorded_at": "now"}}
-        # (label, argument change, detail, HTTP code, CLI status, reconnected, waiver at refusal, reason)
-        cases = (("endpoint not selected", {"herdr_endpoint": "other"}, changed(), 200, status(), True, "applied", "explicitly selected and local"),
-                 ("endpoint remote", {}, changed({"endpoints": {"test": {"local": False}}}), 200, status(), True, "applied", "explicitly selected and local"),
-                 ("mixed endpoints", {}, changed({"endpoints": {"test": {"local": True}, "far": {"local": False}}}), 200, status(), True, "applied", "mixed/remote"),
-                 ("reconnect missing", {}, changed({"reconnect": None}), 200, status(), False, "applied", "reconnect counts missing"),
-                 ("reconnect negative", {}, changed(reconnect={"pending": -1}), 200, status(), False, "applied", "reconnect counts missing"),
-                 ("reconnect not int", {}, changed(reconnect={"published": "1"}), 200, status(), False, "applied", "reconnect counts missing"),
-                 ("published zero", {}, changed(reconnect={"published": 0, "channels": 0}), 200, status(), True, "applied", "unpublished"),
-                 ("withheld", {}, changed(reconnect={"withheld": 1}), 200, status(), True, "applied", "unpublished"),
-                 ("unknown", {}, changed(reconnect={"unknown": 1}), 200, status(), True, "applied", "unpublished"),
-                 ("pending", {}, changed(reconnect={"pending": 1}), 200, status(), True, "applied", "unpublished"),
-                 ("unpublished channel", {}, changed(reconnect={"channels": 2}), 200, status(), True, "applied", "publish every row"),
-                 ("other row hold", {}, changed(), 200, status([row(), other_hold]), False, "applied", "input hold"),
-                 ("orphan hold", {}, changed(), 200, {**status(), "other_input_holds": [{"nonce": "x"}]}, False, "applied", "other input holds"),
-                 ("not fully recovered", {}, changed(fully_recovered=False), 200, status(), True, "unused", "readiness failed"),
-                 ("HTTP 503", {}, changed(), 503, status(), True, "unused", "readiness failed"),
-                 ("unknown status", {}, changed(status="starting"), 200, status(), True, "unused", "readiness failed"))
-        for label, arg_change, payload, code, current, reconnected, waiver, reason in cases:
-            with self.subTest(label=label):
-                self.args = arguments(*WAIVE)
-                self.http.return_value = (200, changed())
-                self.cli.return_value.stdout = json.dumps(status())
-                self.assertTrue(herdr.observe(driver, self.args, reconnected=reconnected)["validated"])
-                vars(self.args).update(arg_change)
-                self.http.return_value = (code, payload)
-                self.cli.return_value.stdout = json.dumps(current)
-                with self.assertRaisesRegex(driver.assertions.AssertionError, reason) as caught:
-                    herdr.observe(driver, self.args, reconnected=reconnected)
-                self.assertEqual(caught.exception.herdr_observation["readiness"]["degraded_reason_waiver"], waiver)
-
-    def test_flag_with_healthy_detail_still_fails_on_herdr_block(self):
-        for change, reason in (({"admission": "closed"}, "admission closed"), ({"restart_required": None}, "restart required"),
-                               ({"input_holds": 1}, "input_holds")):
-            payload = health()
-            payload["herdr"].update(change)
-            with self.subTest(change=change):
-                readiness = self.refused(payload, reason)["readiness"]
-                self.assertEqual((readiness["degraded_reason_waiver"], readiness["ignored_degraded_reasons"]), ("unused", []))
-
-    def test_scenario_health_steps_withhold_waiver(self):
-        client = Mock()
-        client.send_control.return_value = {"id": "100"}
-        client.fetch_messages.return_value = []
-        detail = {**degraded(), "boot_incarnation": "boot-1"}
-        detail["herdr"]["reconnect"].update(channels=1, published=1)
-        self.http.side_effect = lambda _base, path, **_: (200, detail if path.endswith("/detail") else {"status": "healthy"})
-        self.args.herdr_isolated_server = self.args.allow_destructive = True
-        clock = itertools.count(0, 100)
-        for step in ({"assert_health": {}}, {"restart_dcserver": {"target": "dev"}}):
-            scenario = dict(id="E-8", agent_mode="real_live", coverage_class="live", steps=[step], assertions=[])
-            with self.subTest(step=step), redirect_stdout(io.StringIO()), \
-                    patch.dict("os.environ", {"AGENTDESK_E2E_ALLOW_DESTRUCTIVE": "1"}), patch.object(herdr.time, "sleep"), \
-                    patch.object(herdr.time, "monotonic", side_effect=lambda: next(clock)):
-                result = driver.run_scenario(scenario, args=self.args, client=client, run_id="test")
-            self.assertEqual(result["status"], "fail", result)
-            self.assertIn("readiness failed", result["reason"])
-            self.assertEqual(result["herdr_observations"][-1]["readiness"]["degraded_reason_waiver"], "withheld")
-
-    def test_early_exits_and_text_stop_composite_record_waiver_summary(self):
-        plain = dict(id="E-1", agent_mode="real_live", coverage_class="live", steps=[], assertions=[])
-        cases = (("agent mode", dict(plain, agent_mode="controlled"), {"required_agent_mode": "real_live"}, "fail"),
-                 ("coverage", dict(plain, coverage_class="fixture"), {"required_coverage_class": "live"}, "fail"),
-                 ("restart binding", dict(plain, steps=[{"restart_dcserver": {"target": "release"}}]), {}, "fail"),
-                 ("hard reset", plain, {"hard_reset_session_each": True}, "fail"),
-                 ("destructive skip", dict(plain, destructive=True), {}, "skipped"),
-                 ("destructive skip under required live", dict(plain, destructive=True), {"required_coverage_class": "live"}, "fail"),
-                 ("destructive skip under required agent mode", dict(plain, destructive=True), {"required_agent_mode": "real_live"}, "fail"),
-                 ("feature skip", dict(plain, requires_features=["absent"]), {}, "skipped"),
-                 ("E36 arguments", dict(plain, e36_normal_intake=True), {"reset_before_each": True}, "fail"),
-                 ("E-18 composite refusal", dict(plain, id="E-18", herdr_text_stop=True, agent_mode="controlled"),
-                  {"required_agent_mode": "real_live"}, "fail"),
-                 ("E-18 composite dry-run", dict(plain, id="E-18", herdr_text_stop=True), {"dry_run": True}, "dry_run"))
-        for flagged in (True, False):
-            for label, scenario, changes, expected in cases:
-                with self.subTest(label=label, flagged=flagged), redirect_stdout(io.StringIO()) as out, \
-                        patch.dict("os.environ", {"AGENTDESK_E2E_ALLOW_DESTRUCTIVE": "", "AGENTDESK_E2E_FEATURES": ""}):
-                    self.args = arguments(*WAIVE) if flagged else arguments()
-                    vars(self.args).update(changes)
-                    client = Mock()
-                    result = driver.run_scenario(dict(scenario), args=self.args, client=client, run_id="test")
-                    self.assertEqual(result["status"], expected, result)
-                    client.send_control.assert_not_called()
-                    self.assertEqual(result["herdr_readiness_waiver"],
-                                     {"degraded_reason_waiver": "unused" if flagged else "none",
-                                      "allowed_degraded_reasons": WAIVE[1::2] if flagged else [],
-                                      "ignored_degraded_reasons": [], "ignored_degraded_reasons_unattributed": []})
-                    self.assertEqual("herdr readiness waiver" in out.getvalue(), flagged)
-        self.http.assert_not_called()
-
-    def test_refused_requests_record_waiver_metadata(self):
-        failures = (("loopback", "http://remote.invalid:8797", None, "loopback"),
-                    ("request", None, OSError("connection refused"), "connection refused"),
-                    ("non-object", None, (200, []), "must be an object"))
-        for flagged, waivable, expected in ((True, True, "unused"), (True, False, "withheld"), (False, True, "none")):
-            for label, base_url, response, reason in failures:
-                with self.subTest(label=label, flagged=flagged, waivable=waivable):
-                    self.args = arguments(*WAIVE) if flagged else arguments()
-                    self.args.base_url = base_url or self.args.base_url
-                    self.http.side_effect = response if isinstance(response, Exception) else None
-                    self.http.return_value = response if isinstance(response, tuple) else (200, degraded())
-                    with self.assertRaisesRegex(Exception, reason) as caught:
-                        herdr.observe(driver, self.args, waivable=waivable)
-                    readiness = caught.exception.herdr_observation["readiness"]
-                    self.assertEqual((readiness["degraded_reason_waiver"], readiness["allowed_degraded_reasons"],
-                                      readiness["ignored_degraded_reasons"]),
-                                     (expected, WAIVE[1::2] if flagged and waivable else [], []))
-        self.cli.assert_not_called()
-
-    def test_arguments_refuse_wildcard_and_non_herdr_cells(self):
-        for pattern in ("*", "", " * "):
-            with self.subTest(pattern=pattern), self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
-                arguments("--herdr-allowed-degraded-reason", pattern)
-        argv = ["driver", "--cell", "claude-tui", "--channel-id", "41", "--herdr-allowed-degraded-reason", "tui_o:released*"]
-        with patch.object(sys, "argv", argv), self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()) as err:
-            driver.parse_args()
-        self.assertIn("only to Herdr cells", err.getvalue())
+                result = self.run_scenario()
+                self.assert_no_send(result)
+                self.assertIn("input hold", result["reason"])
 
 
 CLEARED = "세션을 초기화했어요."
@@ -460,8 +223,65 @@ def bot(message_id, content, **extra):
     return {"id": str(message_id), "content": content, "author": {"id": "7", "bot": True}, **extra}
 
 
+class HerdrSharedSteps(HerdrCase):
+    def run_scenario(self, steps, assertions, detail):
+        scenario = dict(id="E-X", agent_mode="real_live", coverage_class="live", steps=steps, assertions=assertions)
+        with patch.object(driver, "_read_api_json", side_effect=itertools.chain([(200, health())], itertools.repeat((200, detail)))), \
+                patch.object(driver, "_read_health_detail", return_value=detail), \
+                patch.object(herdr.time, "sleep"), redirect_stdout(io.StringIO()):
+            return driver.run_scenario(scenario, args=self.args, client=self.client, run_id="test")
+
+    def test_a_restart_accepts_only_the_queue_its_scenario_declared(self):
+        own = _idle_mailbox("41", "claude")
+        own.update(queue_depth=2)
+        foreign = _idle_mailbox("42", "claude")
+        foreign.update(queue_depth=5)
+        detail = {**health(), "mailboxes": [foreign, own]}
+        with patch.object(driver, "_read_api_json", return_value=(200, detail)):
+            self.assertTrue(herdr.observe(driver, self.args, restart_queue_depth=2)["validated"])
+            with self.assertRaisesRegex(driver.assertions.AssertionError, "queue_depth"):
+                herdr.observe(driver, self.args, restart_queue_depth=1)
+
+    def test_declared_health_step_requires_the_targets_own_idle_mailbox(self):
+        own, other = _idle_mailbox("41", "claude"), _idle_mailbox("42", "claude")
+        other["queue_depth"] = 3
+        detail = {**health(), "degraded_reasons": ["provider:claude:pending_queue_depth:3"],
+                  "mailboxes": [other, own]}
+        steps = [{"assert_health": {}}]
+        self.assertEqual(self.run_scenario(steps, [], detail)["status"], "pass")
+        own["queue_holds_input"] = True
+        failed = self.run_scenario(steps, [], detail)
+        self.assertEqual(failed["status"], "fail")
+        self.assertIn("queue_holds_input", failed["reason"])
+
+    def test_a_held_turn_must_still_answer_this_runs_send(self):
+        self.client.send.return_value = {"id": "101"}
+        steps = [{"send_discord_prompt": "hold"},
+                 {"assert_turn_active": {"prompt_sends": [1], "marker_absent": "[DONE]"}}]
+        for active, status_, reason in ((101, "active", None), (999, "active", "is not one of"),
+                                        (None, "idle", "the held turn already ended")):
+            box = {"provider": "claude", "channel_id": "41", "agent_turn_status": status_,
+                   "has_cancel_token": status_ == "active", "active_user_message_id": active}
+            with self.subTest(active=active):
+                result = self.run_scenario(steps, [], {**health(), "mailboxes": [box]})
+                self.assertEqual(result["status"], "fail" if reason else "pass", result)
+                self.assertIn(reason or "", result["reason"] or "")
+
+    def test_autonomous_turn_evidence_reads_the_herdr_channel(self):
+        spec = {"autonomous_background_turn": {"armed_marker": "[ARMED]", "auto_marker": "[AUTO]"}}
+        for provider, passed in (("claude", True), ("codex", False)):
+            binding = {"provider": provider, "transcript_path": "/fixture.jsonl"}
+            with self.subTest(provider=provider), \
+                    patch.object(driver.source_compare, "resolve_binding", return_value=binding) as resolve, \
+                    patch.object(driver.source_compare, "autonomous_background_turn", return_value={"task_id": "task-1"}):
+                result = self.run_scenario([], [spec], health())
+                resolve.assert_called_once_with(self.args.base_url, channel_id="41", transcript_root=None)
+                self.assertEqual(result["status"], "pass" if passed else "fail", result)
+                self.assertEqual("autonomous_background_turn" in result, passed)
+
+
 class HerdrProviderHold(unittest.TestCase):
-    PROVIDERS = {"claude": "1474932782395293736", "codex": "1479425196824989758"}
+    PROVIDERS = {"claude": "1473005761602000000", "codex": "1479126287172000000"}
     OUR = "900000000000000018"
     OK, LATE = "[E2E:E18:OK]", "[E2E:E18:LATE]"
 
@@ -525,7 +345,7 @@ class HerdrProviderHold(unittest.TestCase):
         for provider in self.PROVIDERS:
             for author in ("notify", "announce", self.PROVIDERS["codex" if provider == "claude" else "claude"]):
                 with self.subTest(provider=provider, author=author):
-                    rows = self.capture(provider) + [bot(1562545294149943328, self.LATE,
+                    rows = self.capture(provider) + [bot(1609444000000000001, self.LATE,
                                                         author={"id": author, "bot": True})]
                     self.assert_reaches_cancel(self.run_hold(provider, rows))
 
@@ -535,7 +355,7 @@ class HerdrProviderHold(unittest.TestCase):
                 with self.subTest(provider=provider, separate=separate):
                     rows = self.capture(provider)
                     if separate:
-                        rows.append(bot(1562545294149943328, self.LATE,
+                        rows.append(bot(1609444000000000001, self.LATE,
                                         author={"id": self.PROVIDERS[provider], "bot": True}))
                     else:
                         rows[-1]["content"] += "\n" + self.LATE
@@ -557,7 +377,7 @@ class HerdrProviderHold(unittest.TestCase):
     def test_real_wait_observes_same_poll_late_before_cancel(self):
         for provider in self.PROVIDERS:
             with self.subTest(provider=provider):
-                rows = self.capture(provider) + [bot(1562545294149943328, self.LATE,
+                rows = self.capture(provider) + [bot(1609444000000000001, self.LATE,
                                                     author={"id": self.PROVIDERS[provider], "bot": True})]
                 result = self.run_hold(provider, rows, real_wait=True)
                 self.assertEqual(self.cancel.call_count, 0,
@@ -595,10 +415,10 @@ class HerdrTextClear(unittest.TestCase):
         # The send response shape of POST /api/discord/send; the !clear message id bounds its replies.
         self.client.send.return_value = sent if sent is not None else {"ok": True, "message_id": "160" if before else "101"}
         steps = [*({"wait_for_raw_discord_text": "READY", "timeout_s": 5} for _ in before),
-                 {"send_discord_prompt": "!clear [E2E:CLEAR]"}, {"wait_for_raw_discord_text": CLEARED, "timeout_s": 20},
+                 {"send_discord_prompt": "!clear"}, {"wait_for_raw_discord_text": CLEARED, "timeout_s": 20},
                  {"send_discord_prompt": "Reply with [E2E:AFTER]"}, {"wait_for_discord_text": "[E2E:AFTER]"}]
         self.client.fetch_messages.side_effect = [*before, *fetches] + [list(fetches[-1])] * 20 if fetches else [*before] + [[]] * 20
-        scenario = dict(id="E-50", agent_mode="real_live", coverage_class="live", steps=steps, assertions=[])
+        scenario = dict(id="clear-ack-fixture", agent_mode="real_live", coverage_class="live", steps=steps, assertions=[])
         with redirect_stdout(io.StringIO()):
             return driver.run_scenario(scenario, args=self.args, client=self.client, run_id="test")
 
@@ -608,7 +428,7 @@ class HerdrTextClear(unittest.TestCase):
                 self.client.reset_mock()
                 self.sleep.reset_mock()
                 self.client.send_control.return_value = {"id": "100"}
-                result = self.run_clear([bot(101, "!clear [E2E:CLEAR]"), bot(102, refusal)])
+                result = self.run_clear([bot(101, "!clear"), bot(102, refusal)])
                 self.assertEqual(result["status"], "fail", result)
                 self.assertIn(f"text !clear refused by the server: {refusal}", result["reason"])
                 self.assertEqual(self.client.send.call_count, 1)
@@ -616,7 +436,7 @@ class HerdrTextClear(unittest.TestCase):
                 self.sleep.assert_not_called()
 
     def test_completion_reply_continues_to_the_next_turn(self):
-        result = self.run_clear([bot(101, "!clear [E2E:CLEAR]"), bot(102, CLEARED)])
+        result = self.run_clear([bot(101, "!clear"), bot(102, CLEARED)])
         self.assertEqual(result["status"], "pass", result)
         self.assertEqual(self.client.send.call_args.args[1], "Reply with [E2E:AFTER]")
 
@@ -651,7 +471,7 @@ class HerdrTextClear(unittest.TestCase):
         self.assertEqual(self.client.send.call_args.args[1], "Reply with [E2E:AFTER]")
 
     def test_clear_with_successful_save_retry_sends_followup(self):
-        reply = (f"{CLEARED}\n대기 메시지 0건을 비웠어요.\n"
+        reply = (f"{CLEARED}\n"
                  "⚠️ 일부 저장이 처음에 실패했지만 재시도로 완료했어요.")
         result = self.run_clear([bot(102, reply, message_reference={"message_id": "101"})])
         self.assertEqual(result["status"], "pass", result)
@@ -741,65 +561,13 @@ class HerdrTextClear(unittest.TestCase):
                 self.assertNotIn(f'"{prefix}', source)
 
 
-def pane(pane_id, cwd, agent="claude"):
-    return {"pane_id": pane_id, "cwd": cwd, **({"agent": agent} if agent else {})}
-
-
-class HerdrLocalKeys(unittest.TestCase):
-    """Scenario keys typed into a Herdr-hosted cell reach exactly one agent pane, or none at all."""
-
-    WORKSPACE = "/Users/u/.adk/release/workspaces/adk-claude-tui-2-e2e"
-
-    def send(self, panes, keys):
-        calls = []
-
-        def run(argv, **_):
-            calls.append(argv)
-            return Namespace(stdout=json.dumps({"result": {"panes": panes}}) if argv[2] == "list" else "")
-        try:
-            return herdr.send_key_sequence(keys, agent_workspace="adk-claude-tui-2-e2e", agent="claude",
-                                           herdr_bin="herdr", run=run), calls
-        except driver.assertions.AssertionError as error:
-            return error, calls
-
-    def test_text_and_keys_go_to_the_agent_pane(self):
-        panes = [pane("w6:p1", self.WORKSPACE, agent=None), pane("w7:p1", self.WORKSPACE + "-other"),
-                 pane("w1A:p1", self.WORKSPACE + "/")]
-        result, calls = self.send(panes, ["/model default", "C-m"])
-        self.assertEqual(calls, [["herdr", "pane", "list"],
-                                 ["herdr", "pane", "send-text", "w1A:p1", "/model default"],
-                                 ["herdr", "pane", "send-keys", "w1A:p1", "enter"]])
-        self.assertEqual((result["pane"], result["count"]), ("w1A:p1", 2))
-
-    def test_missing_ambiguous_pane_or_unmapped_key_writes_nothing(self):
-        two = [pane("w1A:p1", self.WORKSPACE), pane("w1B:p1", self.WORKSPACE)]
-        for label, panes, keys, reason in (
-                ("no agent pane", [pane("w6:p1", self.WORKSPACE, agent=None)], ["x", "C-m"], "missing or ambiguous"),
-                ("codex pane only", [pane("w6:p1", self.WORKSPACE, agent="codex")], ["x", "C-m"], "missing or ambiguous"),
-                ("two agent panes", two, ["x", "C-m"], "missing or ambiguous"),
-                ("unmapped tmux key", two[:1], ["x", "C-z"], "has no Herdr mapping")):
-            with self.subTest(label=label):
-                error, calls = self.send(panes, keys)
-                self.assertIsInstance(error, driver.assertions.AssertionError)
-                self.assertIn(reason, str(error))
-                self.assertEqual(calls, [["herdr", "pane", "list"]])
-
-    def test_text_with_control_characters_writes_nothing(self):
-        for text in ("\x03", "x\r/model default", "\x1b", "\x00", "\x7f"):
-            with self.subTest(text=repr(text)):
-                error, calls = self.send([pane("w1A:p1", self.WORKSPACE)], ["ok", text, "C-m"])
-                self.assertIsInstance(error, driver.assertions.AssertionError)
-                self.assertIn("control character", str(error))
-                self.assertEqual(calls, [["herdr", "pane", "list"]])
-
-
 class RestartObserveOnly(unittest.TestCase):
     def setUp(self):
         self.temp = self.enterContext(tempfile.TemporaryDirectory())
         self.mark = Path(self.temp) / "mark.json"
         self.lease_dir = Path(self.temp) / "leases"
         self.lease_dir.mkdir()
-        self.lease_file = self.lease_dir / "agentdesk-e2e-relay.claude-tui.lease"
+        self.lease_file = self.lease_dir / "agentdesk-e2e-relay.claude-herdr.lease"
         self.enterContext(patch.object(driver.lease, "DEFAULT_LEASE_DIR", self.lease_dir))
         self.args = arguments("--herdr-restart-observe-only", "mark", "--herdr-restart-mark", str(self.mark), "--output", self.temp)
         self.enterContext(patch("urllib.request.urlopen", side_effect=AssertionError("offline only")))
@@ -1035,11 +803,11 @@ class RestartObserveOnly(unittest.TestCase):
     @patch.object(time, "time", return_value=1001)
     def test_held_cell_lease_refuses_before_observation_or_client(self, _clock):
         self.marked()
-        self.lease_file.write_text("claude-tui-other|1000\n")
+        self.lease_file.write_text("claude-herdr-other|1000\n")
         self.http.reset_mock()
         self.assert_refused("existing lease")
         self.http.assert_not_called()
-        self.assertTrue(self.lease_file.read_text().startswith("claude-tui-other|"))
+        self.assertTrue(self.lease_file.read_text().startswith("claude-herdr-other|"))
 
     def test_missing_broken_mark_and_discontinuity_block_followup(self):
         for content in (None, "{broken", "{}"):
@@ -1071,85 +839,17 @@ class RestartObserveOnly(unittest.TestCase):
         self.set_mark(validated=False)
         self.assert_refused("observation missing")
 
-    def test_mark_and_verify_apply_the_same_waiver(self):
-        self.http.return_value = (200, degraded())
-        self.assertEqual(self.run_mode("mark")[0], 1)
-        self.args.herdr_allowed_degraded_reason = WAIVE[1::2]
-        self.assertEqual(self.run_mode("mark")[0], 0)
-        mark = json.loads(self.mark.read_text())["observation"]["readiness"]
-        self.assertEqual(mark["degraded_reason_waiver"], "applied")
-        self.set_mark()
-        payload = degraded()
-        payload["herdr"]["reconnect"].update(channels=1, published=1)
-        payload["uptime_secs"] = 3
+    def test_target_restart_does_not_wait_for_foreign_reconnect(self):
+        self.marked()
+        payload = {**health(), "uptime_secs": 3, "status": "degraded", "fully_recovered": False}
+        payload["herdr"]["reconnect"].update(channels=2, published=1, pending=1)
         self.http.return_value = (200, payload)
         rc, report = self.run_mode("verify")
         self.assertEqual(rc, 0, report)
-        self.assertEqual(report["restart_observation"]["after"]["readiness"]["ignored_degraded_reasons"], NODE_REASONS)
-        self.assertEqual(report["herdr_readiness_waiver"]["degraded_reason_waiver"], "applied")
-        self.assertIn("herdr readiness waiver", self.stdout)
-        self.args.herdr_allowed_degraded_reason = None
-        self.client.reset_mock()
-        self.scenario.reset_mock()
-        self.assert_refused("readiness failed")
+        self.assertEqual(report["restart_observation"]["after"]["row"], row())
 
-    def test_restart_summary_is_union_of_mark_and_verify_reasons(self):
-        self.args.herdr_allowed_degraded_reason = WAIVE[1::2]
-        self.http.return_value = (200, degraded(["tui_o:released:a"]))
-        self.assertEqual(self.run_mode("mark")[0], 0)
-        self.set_mark()
-        for verify_reasons, expected_rc, after_key in ((["provider:claude:pending_queue_depth:1"], 0, "after"),
-                                                       (["disk_low_free_bytes:1"], 1, "failed_observation")):
-            with self.subTest(verify_reasons=verify_reasons):
-                payload = degraded(verify_reasons, uptime_secs=3)
-                payload["herdr"]["reconnect"].update(channels=1, published=1)
-                self.http.return_value = (200, payload)
-                rc, report = self.run_mode("verify")
-                self.assertEqual(rc, expected_rc, report)
-                restart = report["restart_observation"]
-                self.assertEqual(restart["before"]["readiness"]["ignored_degraded_reasons"], ["tui_o:released:a"])
-                after = verify_reasons if expected_rc == 0 else []
-                self.assertEqual(restart[after_key]["readiness"]["ignored_degraded_reasons"], after)
-                # The report summary is the union over mark and verify, not either moment alone.
-                self.assertEqual(report["herdr_readiness_waiver"]["ignored_degraded_reasons"], sorted(["tui_o:released:a", *after]))
-
-    def test_report_summary_includes_follow_up_turn_observations(self):
-        self.args.herdr_allowed_degraded_reason = WAIVE[1::2]
+    def test_restart_scenario_fails_before_input(self):
         self.marked()
-        client = self.client.return_value
-        client.send_control.return_value = {"id": "100"}
-        marker = f"[E2E:E19:{driver.wait_timeout.marker_identity(self.args.run_id)}:POST]"
-        message = {"id": "101", "content": marker, "author": {"id": "42", "bot": True}}
-        client.wait_for_message.return_value = (message, [message])
-        client.fetch_messages.return_value = [message]
-
-        def detail(reasons, **block):
-            payload = degraded(reasons, uptime_secs=3) if reasons else {**health(), "uptime_secs": 3}
-            payload["herdr"]["reconnect"].update(channels=1, published=1)
-            payload["herdr"].update(block)
-            return 200, payload
-        # mark and verify are healthy; only the follow-up turn's own observations waive reasons.
-        for later, expected_rc, ignored in (([detail(["tui_o:released:a"])] * 2, 0, ["tui_o:released:a"]),
-                                            ([detail(["tui_o:released:a"]), detail(["provider:claude:pending_queue_depth:1"], input_holds=1)],
-                                             1, ["provider:claude:pending_queue_depth:1", "tui_o:released:a"])):
-            with self.subTest(expected_rc=expected_rc):
-                self.http.side_effect = [detail(None), *later]
-                with patch.object(driver, "run_scenario", real_run_scenario), patch.object(herdr.time, "sleep"):
-                    rc, report = self.run_mode("verify")
-                self.assertEqual(rc, expected_rc, report)
-                self.assertEqual(report["restart_observation"]["after"]["readiness"]["degraded_reason_waiver"], "unused")
-                self.assertEqual(report["herdr_readiness_waiver"]["degraded_reason_waiver"], "applied")
-                self.assertEqual(report["herdr_readiness_waiver"]["ignored_degraded_reasons"], ignored)
-                self.assertIn("herdr readiness waiver", self.stdout)
-
-    def test_unpublished_counts_and_restart_scenario_fail_before_input(self):
-        self.marked()
-        for key in ("withheld", "unknown", "pending", "published"):
-            payload = health()
-            payload["herdr"]["reconnect"].update(channels=1, published=1)
-            payload["herdr"]["reconnect"][key] = 0 if key == "published" else 1
-            self.http.return_value = (200, payload)
-            self.assert_refused("unpublished")
         self.publishable(3)
         self.args.filter = "E-8"
         self.args.scenarios = str(Path(__file__).resolve().parents[3] / "tests/e2e/tui_relay/scenarios")

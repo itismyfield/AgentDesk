@@ -14,13 +14,8 @@ use poise::serenity_prelude as serenity;
 use serde::{Deserialize, Serialize};
 use serenity::{ChannelId, MessageId};
 
-#[cfg(not(any(test, feature = "test-support")))]
-use super::settings;
-use super::{SharedData, queue_reactions, reaction_lifecycle, runtime_store};
+use super::{SharedData, queue_reactions, reaction_lifecycle, runtime_store, settings};
 
-// #4278: descendant module owns orphan-`⏳` defense while retaining access to
-// the reconciler's private target store and persistence helpers.
-mod orphan_sweep;
 // #4554: mailbox-truth repair is isolated to keep this giant module net-zero.
 #[cfg(unix)]
 mod accept_pending;
@@ -28,17 +23,18 @@ mod api;
 mod apply;
 mod injected;
 pub use api::*;
+pub use recovered::recovered_reaction_cleanup;
 mod queue_repair;
 #[cfg(any(test, feature = "test-support"))]
 mod reaction_hook_test_support;
 mod reaction_set;
+mod recovered;
 mod resolution;
 mod store;
-// The TUI-direct prompt anchor `⏳ → ✅` completers the relay and the watcher call.
-pub mod anchor_completion;
-pub use orphan_sweep::sweep_orphan_tui_anchor_reactions;
 
+const CONSUMED: &str = "native_consumed";
 const TURN_VIEW_REACTIONS: [char; 7] = ['📬', '📥', '🔄', '⏳', '✅', '⚠', '🛑'];
+const FINAL_INTAKE_REACTIONS: [char; 2] = ['✅', '🛑'];
 const QUEUE_EXIT_FEEDBACK_REACTIONS: [char; 3] = ['🚫', '⌛', '⏏'];
 /// Marks on a message a busy turn's pane took or may have taken; never tracked as turn view state.
 const INJECTION_REACTIONS: [char; 3] = ['⏳', '➕', '❓'];
@@ -56,6 +52,7 @@ enum_labels!(
         QueuedMerged => "queued_merged",
         QueuedReconcile => "queued_reconcile",
         Pending => "pending",
+        Joined => "joined",
         Completed => "completed",
         Failed => "failed",
         Stopped => "stopped",
@@ -100,6 +97,7 @@ impl TurnViewState {
             "queued_merged" => Some(Self::QueuedMerged),
             "queued_reconcile" => Some(Self::QueuedReconcile),
             "pending" => Some(Self::Pending),
+            "joined" => Some(Self::Joined),
             "completed" => Some(Self::Completed),
             "failed" => Some(Self::Failed),
             "stopped" => Some(Self::Stopped),
@@ -176,17 +174,6 @@ impl TurnViewTarget {
             message_id,
         }
     }
-
-    pub(in crate::services::discord) fn tui_direct_bot_anchor(
-        channel_id: ChannelId,
-        message_id: MessageId,
-    ) -> Self {
-        Self {
-            kind: TurnViewTargetKind::TuiDirectBotAnchor,
-            channel_id,
-            message_id,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,7 +227,6 @@ impl TurnViewStartRecord {
 pub enum TurnViewIdentity {
     IntakeHttp(Arc<serenity::http::Http>),
     IntakeShared,
-    ProviderBot,
     #[cfg(any(test, feature = "test-support"))]
     Test(&'static str),
 }
@@ -249,7 +235,6 @@ pub enum TurnViewIdentity {
 struct ResolvedIdentity {
     label: String,
     token_hash: Option<String>,
-    #[cfg(not(any(test, feature = "test-support")))]
     http: Arc<serenity::http::Http>,
 }
 
@@ -260,6 +245,7 @@ struct AppliedTarget {
     identity: ResolvedIdentity,
     start_attempt: Option<TurnStartAttempt>,
     early_accept: bool,
+    classifier_abort_attempt: Option<TurnStartAttempt>,
     legacy_queue_reactions: Vec<char>,
 }
 
@@ -340,6 +326,8 @@ struct PersistedTargetState {
     start_attempt_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     accept_attempt_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    classifier_abort_attempt_id: Option<u64>,
 }
 
 #[derive(Default)]
@@ -347,13 +335,14 @@ pub struct TurnViewReconciler {
     injected: injected::Pending,
     targets: DashMap<TurnViewTarget, AppliedTarget>,
     target_locks: std::sync::Mutex<HashMap<TurnViewTarget, Arc<tokio::sync::Mutex<()>>>>,
-    intake_deferral_logs: std::sync::Mutex<HashMap<TurnViewTarget, (&'static str, time::Instant)>>,
     next_start_attempt: AtomicU64,
     // Bounded history for late notifications. Cold cleanup preserves successful
     // intake reactions when the original view can no longer be loaded.
     recently_finalized: std::sync::Mutex<RecentlyFinalizedTargets>,
     #[cfg(any(test, feature = "test-support"))]
     test_http_reactions: std::sync::atomic::AtomicBool,
+    #[cfg(any(test, feature = "test-support"))]
+    test_recording_http: std::sync::OnceLock<Arc<serenity::Http>>,
     #[cfg(any(test, feature = "test-support"))]
     test_reaction_route: std::sync::OnceLock<reaction_hook_test_support::Route>,
     #[cfg(any(test, feature = "test-support"))]
@@ -363,6 +352,7 @@ pub struct TurnViewReconciler {
 }
 
 impl TurnViewReconciler {
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn note_turn_started(
         &self,
         shared: &SharedData,
@@ -423,6 +413,7 @@ impl TurnViewReconciler {
                 .then_some(start_attempt)
                 .flatten(),
             early_accept: false,
+            classifier_abort_attempt: None,
             legacy_queue_reactions: Vec::new(),
         }
     }
@@ -443,6 +434,7 @@ impl TurnViewReconciler {
             identity: current.identity.clone(),
             start_attempt: Some(start_attempt),
             early_accept: false,
+            classifier_abort_attempt: None,
             legacy_queue_reactions: current.legacy_queue_reactions.clone(),
         };
         self.targets.insert(target, updated.clone());
@@ -482,9 +474,15 @@ impl TurnViewReconciler {
         start_attempt: TurnStartAttempt,
         source: &'static str,
     ) -> bool {
-        self.note_start_rolled_back_to_queued_delivery(shared, target, owner, start_attempt, source)
-            .await
-            .delivered()
+        crate::logging::intake_stage::after(self.note_start_rolled_back_to_queued_delivery(
+            shared,
+            target,
+            owner,
+            start_attempt,
+            source,
+        ))
+        .await
+        .delivered()
     }
 
     pub async fn note_queue_marker_removed(
@@ -536,25 +534,41 @@ impl TurnViewReconciler {
             return TurnViewDelivery::Delivered;
         }
 
-        let target_lock = self.target_lock(target);
-        {
-            let _target_guard = target_lock.lock().await;
-            let resolved_identity =
-                match self.resolve_identity(shared, target.kind, identity, source) {
-                    Some(identity) => identity,
-                    None => return TurnViewDelivery::Failed,
+        let effect = async {
+            let target_lock = self.target_lock(target);
+            {
+                let intake_message = if target.kind == TurnViewTargetKind::IntakeUserMessage && add
+                {
+                    target.message_id.get()
+                } else {
+                    0
                 };
-            let delivery = self
-                .apply_reaction(shared, target, emoji, add, &resolved_identity, source)
+                let target_guard = crate::logging::intake_stage::lock_wait_for(
+                    intake_message,
+                    "reaction_target_lock",
+                    target_lock.lock(),
+                )
                 .await;
-            if !delivery.delivered() {
-                return delivery;
+                let resolved_identity =
+                    match self.resolve_identity(shared, target.kind, identity, source) {
+                        Some(identity) => identity,
+                        None => return TurnViewDelivery::Failed,
+                    };
+                let delivery = self
+                    .apply_reaction(shared, target, emoji, add, &resolved_identity, source)
+                    .await;
+                if !delivery.delivered() {
+                    return delivery;
+                }
+                drop(target_guard);
             }
-        }
-        if !self.targets.contains_key(&target) {
-            self.prune_target_lock_if_idle(target);
-        }
-        TurnViewDelivery::Delivered
+            if !self.targets.contains_key(&target) {
+                self.prune_target_lock_if_idle(target);
+            }
+            TurnViewDelivery::Delivered
+        };
+        let observe = add && target.kind == TurnViewTargetKind::IntakeUserMessage;
+        crate::logging::intake_stage::after_if(observe, effect).await
     }
 
     async fn note_start_rolled_back_to_queued_delivery(
@@ -645,44 +659,6 @@ impl TurnViewReconciler {
         self.targets.insert(target, applied_target.clone());
         self.persist_target(target, &applied_target, shared, source);
         TurnViewDelivery::Delivered
-    }
-
-    pub(in crate::services::discord) async fn note_turn_completed(
-        &self,
-        shared: &SharedData,
-        target: TurnViewTarget,
-        owner: TurnViewOwner,
-        identity: TurnViewIdentity,
-        source: &'static str,
-    ) -> bool {
-        self.note_state(
-            shared,
-            target,
-            owner,
-            identity,
-            TurnViewState::Completed,
-            source,
-        )
-        .await
-    }
-
-    pub(in crate::services::discord) async fn note_turn_failed(
-        &self,
-        shared: &SharedData,
-        target: TurnViewTarget,
-        owner: TurnViewOwner,
-        identity: TurnViewIdentity,
-        source: &'static str,
-    ) -> bool {
-        self.note_state(
-            shared,
-            target,
-            owner,
-            identity,
-            TurnViewState::Failed,
-            source,
-        )
-        .await
     }
 
     pub(in crate::services::discord) async fn note_turn_cleared(
@@ -895,12 +871,15 @@ impl TurnViewReconciler {
 
     pub fn with_test_deliveries(deliveries: Vec<TurnViewDelivery>) -> Self {
         let reconciler = Self::default();
+        reconciler.queue_test_deliveries(deliveries);
         reconciler
-            .test_deliveries
+    }
+
+    pub fn queue_test_deliveries(&self, deliveries: Vec<TurnViewDelivery>) {
+        self.test_deliveries
             .lock()
             .expect("turn view test delivery lock")
             .extend(deliveries);
-        reconciler
     }
 
     pub fn target_lock_count(&self, target: TurnViewTarget) -> usize {
@@ -925,4 +904,57 @@ fn http_reaction_opt_in_is_instance_local_and_defaults_off() {
     enabled.enable_test_http_reactions();
     assert!(enabled.test_http_reactions.load(Ordering::Relaxed));
     assert!(!untouched.test_http_reactions.load(Ordering::Relaxed));
+}
+
+#[cfg(test)]
+mod intake_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn intake_completion_replaces_hourglass_once_for_started_generation() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let reconciler = &shared.turn_view_reconciler;
+        let channel_id = ChannelId::new(100_000_000_000_001);
+        let message_id = MessageId::new(100_000_000_008_705);
+        let generation = 7;
+        let target = TurnViewTarget::intake_user_message(channel_id, message_id);
+        let owner = TurnViewOwner::for_message(channel_id, message_id, generation);
+        let identity = TurnViewIdentity::Test("intake-a");
+        assert!(
+            reconciler
+                .note_turn_started(&shared, target, owner, identity.clone(), "test")
+                .await
+        );
+        assert!(
+            api::note_intake_turn_state(
+                &shared,
+                channel_id,
+                message_id,
+                generation,
+                identity,
+                TurnViewState::Completed,
+                "test",
+            )
+            .await
+        );
+
+        assert_eq!(
+            reconciler.ops(),
+            [('⏳', true), ('⏳', false), ('✅', true)].map(|(emoji, add)| TestReactionOp {
+                target,
+                emoji,
+                add,
+                identity: "intake-a".into(),
+            })
+        );
+        assert_eq!(
+            reconciler.recently_finalized_state(target, generation),
+            Some(TurnViewState::Completed)
+        );
+        assert_eq!(
+            reconciler.recently_finalized_state(target, generation + 1),
+            None
+        );
+    }
 }

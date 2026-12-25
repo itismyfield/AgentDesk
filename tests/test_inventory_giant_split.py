@@ -43,25 +43,28 @@ def _write(root: Path, rel: str, body: str) -> None:
     target.write_text(body, encoding="utf-8")
 
 
-class RoutineStoreSplitTest(unittest.TestCase):
-    def test_owned_session_recording_is_defined_once_in_agent_start(self) -> None:
-        parent = REPO_ROOT / "src/services/routines/store.rs"
-        children = parent.with_suffix("")
-        definition = re.compile(r"\bfn\s+set_run_owned_tmux_session\s*\(")
-        definitions = [
-            path.relative_to(REPO_ROOT)
-            for path in (parent, *sorted(children.rglob("*.rs")))
-            for _ in definition.finditer(path.read_text(encoding="utf-8"))
-        ]
-        self.assertEqual(definitions, [Path("src/services/routines/store/agent_start.rs")])
+class WorkerInventoryTest(unittest.TestCase):
+    def test_worker_inventory_reads_registered_macro_specs_and_overrides(self) -> None:
+        source = (REPO_ROOT / "src/server/worker_registry.rs").read_text()
+        expected = int(re.search(r"WORKER_SPECS: \[WorkerSpec; (\d+)\]", source).group(1))
+        workers = GEN.collect_workers()
+        self.assertEqual(len(workers), expected)
+        by_name = {entry.worker: entry for entry in workers}
+        self.assertEqual(len(by_name), expected)
+        self.assertIn("order=59", by_name["reminders-sync"].notes)
+        self.assertTrue(all("owner=server::worker_registry;" in entry.notes for entry in workers))
+        self.assertIn("restart=loop_owned; shutdown=runtime_shutdown", by_name["reminders-sync"].notes)
+        self.assertEqual(by_name["policy-tick"].kind, "std::thread::spawn")
+        self.assertIn("restart=manual_process_restart; shutdown=process_exit", by_name["policy-tick"].notes)
+        self.assertIn("stage=after_websocket_broadcast", by_name["spawn_batch_flusher"].notes)
 
+
+class RoutineStoreSplitTest(unittest.TestCase):
     def test_run_discord_log_sql_lives_in_store_submodule(self) -> None:
         store = REPO_ROOT / "src/services/routines/store.rs"
         methods = {
             "record_discord_log_result",
-            "get_run_discord_log_failure",
             "record_run_discord_log_section",
-            "record_run_discord_message_id",
         }
         definitions = re.compile(r"\bfn\s+(\w+)\s*\(")
         parent_code, _ = GEN.RustSource.read(store).active_views
@@ -242,47 +245,7 @@ class InventoryTrackingContractTest(unittest.TestCase):
             self.assertIn('println!("b")', (root / "src/beta.rs").read_text())
 
 
-class RuntimeSettingsContractTest(unittest.TestCase):
-    def test_runtime_modes_are_public_through_config(self) -> None:
-        config, _ = GEN._active_views((REPO_ROOT / "src/config.rs").read_text(encoding="utf-8"))
-        settings, _ = GEN._active_views(
-            (REPO_ROOT / "src/config/runtime_settings.rs").read_text(encoding="utf-8")
-        )
-        exports = {
-            name.strip()
-            for use_tree in re.findall(
-                r"(?m)^pub\s+use\s+(?:self\s*::\s*)?runtime_settings\s*::\s*([^;]+);", config
-            )
-            for name in use_tree.strip().removeprefix("{").removesuffix("}").split(",")
-        }
-        for mode in ("ExecutionIdentityMode", "PublicationPermitMode", "RelayVerdictSource"):
-            with self.subTest(mode=mode):
-                self.assertTrue(re.search(rf"(?m)^pub\s+enum\s+{mode}\b", settings), mode)
-                self.assertIn(mode, exports)
-
-
 class ProdTestSplitTest(unittest.TestCase):
-    def test_routine_runtime_leader_calls_dedicated_module(self) -> None:
-        server = REPO_ROOT / "src/server"
-        runtime = server / "routine_runtime.rs"
-        self.assertTrue(runtime.is_file(), "the routine loop needs a dedicated module")
-
-        parent, _ = GEN._active_views((server / "mod.rs").read_text(encoding="utf-8"))
-        self.assertRegex(parent, r"\bmod\s+routine_runtime\s*;")
-        self.assertNotRegex(parent, r"\bfn\s+routine_runtime_loop\s*\(")
-        child, _ = GEN._active_views(runtime.read_text(encoding="utf-8"))
-        self.assertRegex(child, r"\basync\s+fn\s+routine_runtime_loop\s*\(")
-
-        registry = server / "worker_registry/registry.rs"
-        code, _ = GEN._active_views(registry.read_text(encoding="utf-8"))
-        worker_arm = re.search(r"\bServerWorkerId\s*::\s*RoutineRuntime\s*=>\s*\{", code)
-        self.assertIsNotNone(worker_arm, "the routine worker must stay registered")
-        arm, _ = GEN.scan_balanced(code, worker_arm.end() - 1, "{", "}")
-        leader = re.search(r"\bself\s*\.\s*register_leader_tokio\s*\(", arm)
-        self.assertIsNotNone(leader, "the routine worker must still register as a leader")
-        registration, _ = GEN.scan_balanced(arm, leader.end() - 1)
-        self.assertRegex(registration, r"\broutine_runtime\s*::\s*routine_runtime_loop\s*\(")
-
     def test_cfg_test_mod_block_counts_as_test(self) -> None:
         text = _src(
             """
@@ -420,31 +383,17 @@ class ProdTestSplitTest(unittest.TestCase):
 
     def test_openai_and_anthropic_share_rate_limit_header_parsers(self) -> None:
         server = REPO_ROOT / "src" / "server"
-        parent = server / "mod.rs"
         sync = server / "rate_limit_sync.rs"
-        openai_usage = sync.with_suffix("") / "openai_usage.rs"
-        shared = server / "rate_limit_headers.rs"
-        _, definitions = GEN.build_function_index([parent, sync, openai_usage, shared])
+        _, definitions = GEN.build_function_index([server / "mod.rs", sync])
         header_readers = ("parse_header_i64", "parse_header_reset")
         for parser in (
             *header_readers, "parse_rate_limit_reset_value", "parse_rate_limit_duration_seconds"
         ):
-            self.assertEqual([path for path, _ in definitions.get(parser, [])], [shared], parser)
+            self.assertEqual([path for path, _ in definitions.get(parser, [])], [sync], parser)
 
-        self.assertRegex(GEN.read_text(parent), r"(?m)^mod\s+rate_limit_headers\s*;")
-        openai_source = GEN.read_text(openai_usage)
-        openai, _ = GEN.find_function_body(openai_source, "fetch_openai_rate_limits_from")
-        anthropic_source = GEN.read_text(sync)
-        anthropic, _ = GEN.find_function_body(anthropic_source, "anthropic_rate_limit_response")
-        for scope, qualifier, body in (
-            (openai_source, r"crate\s*::\s*server", openai),
-            (anthropic_source, "super", anthropic),
-        ):
-            self.assertRegex(
-                scope,
-                rf"\buse\s+{qualifier}\s*::\s*rate_limit_headers\s*::\s*\{{\s*"
-                r"parse_header_i64\s*,\s*parse_header_reset\s*,?\s*\}\s*;",
-            )
+        source = GEN.read_text(sync)
+        for fetcher in ("fetch_openai_rate_limits_from", "anthropic_rate_limit_response"):
+            body, _ = GEN.find_function_body(source, fetcher)
             for reader in header_readers:
                 self.assertRegex(body, rf"\b{reader}\s*\(")
 

@@ -62,6 +62,50 @@ if git merge-file -q -p "$CURRENT" "$ANCESTOR" "$OTHER" >"$CURRENT.regen-merged"
   echo "git-merge-regen-inventory: clean 3-way merge for $PATHNAME (no regeneration needed)"
   exit 0
 fi
+
+if [ "$PATHNAME" = "docs/data/api-endpoints.json" ]; then
+  if "$PYTHON" - "$ANCESTOR" "$CURRENT" "$OTHER" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+
+def load(name):
+    rows = json.loads(Path(name).read_bytes())
+    if not isinstance(rows, list):
+        sys.exit("expected a JSON array of endpoints")
+    indexed = {(row["method"], row["path"]): row for row in rows}
+    if len(indexed) != len(rows):
+        sys.exit("duplicate (method, path) in endpoint array")
+    return indexed
+
+
+base, ours, theirs = map(load, sys.argv[1:])
+merged = []
+for key in ours | theirs:
+    before, mine, other = (json.dumps(side.get(key)) for side in (base, ours, theirs))
+    if other in (mine, before):
+        row = ours.get(key)
+    elif mine == before:
+        row = theirs.get(key)
+    else:
+        sys.exit(f"both sides changed {key}")
+    if row is not None:
+        merged.append(row)
+Path(sys.argv[2]).write_bytes((json.dumps(merged, indent=2, ensure_ascii=False) + "\n").encode())
+PY
+  then
+    rm -f "$CURRENT.regen-merged"
+    echo "git-merge-regen-inventory: conflict in $PATHNAME auto-resolved by endpoint key"
+    exit 0
+  fi
+  if [ -s "$CURRENT.regen-merged" ]; then
+    mv "$CURRENT.regen-merged" "$CURRENT"
+  fi
+  rm -f "$CURRENT.regen-merged"
+  echo "git-merge-regen-inventory: endpoint merge failed; leaving conflict in $PATHNAME" >&2
+  exit 1
+fi
 rm -f "$CURRENT.regen-merged"
 
 # Step 2: real conflict → regenerate from the working tree (the colliding

@@ -113,6 +113,55 @@ async fn removed_origins_are_owed_by_the_removing_commit_until_acked() {
     assert!(on_disk(&path).get("owed_drop_receipts").is_none());
 }
 
+#[tokio::test]
+async fn an_origin_cancel_removes_and_owes_only_its_own_waiting_input() {
+    use crate::services::turn_orchestrator::QueuedCancelTarget;
+    let _root = TestRuntimeRootGuard::new();
+    let (registry, channel) = (ChannelMailboxRegistry::default(), 7_340_302);
+    let (handle, path) = owner(&registry, channel).await;
+    admit(&handle, channel, 21, Some("o-21")).await;
+    admit(&handle, channel, 22, Some("o-22")).await;
+    let cancel = |origin: &str| {
+        let target = QueuedCancelTarget::Origin(origin.to_string());
+        handle.cancel_queued_primary_message(target, ctx())
+    };
+    let missed = cancel("o-absent").await;
+    assert!(missed.removed.is_none() && missed.persistence_error.is_none());
+    let removed = cancel("o-22").await.removed.unwrap();
+    assert_eq!(removed.message_id, MessageId::new(22));
+    let owes = [(22, "\"o-22\"".into(), "\"cancelled\"".into())];
+    assert_eq!(owed(&on_disk(&path)), owes);
+    assert_eq!(waiting(channel, "o-21"), Some(Waiting::Accepted));
+    assert!(cancel("o-22").await.removed.is_none());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_origin_cancel_in_a_refused_unit_takes_only_the_member_it_names() {
+    use crate::services::turn_orchestrator::QueuedCancelTarget;
+    let _root = TestRuntimeRootGuard::new();
+    let (registry, channel) = (ChannelMailboxRegistry::default(), 7_340_303);
+    let (handle, path) = owner(&registry, channel).await;
+    admit(&handle, channel, 31, None).await;
+    admit(&handle, channel, 32, Some("o-32")).await;
+    let followers = vec![original(channel, 32)];
+    refuse_head(&handle, channel, "nonce-31", "pane_busy", followers).await;
+    let disk = on_disk(&path);
+    assert_eq!(disk["retained_inputs"].as_array().unwrap().len(), 1);
+
+    let target = QueuedCancelTarget::Origin("o-32".into());
+    let cancelled = handle.cancel_queued_primary_message(target, ctx()).await;
+    assert_eq!(cancelled.removed.unwrap().message_id, MessageId::new(32));
+    let disk = on_disk(&path);
+    assert_eq!(
+        owed(&disk),
+        [(32, "\"o-32\"".into(), "\"cancelled\"".into())]
+    );
+    let left: Vec<_> = (disk["items"].as_array().unwrap().iter())
+        .map(|item| item["message_id"].as_u64())
+        .collect();
+    assert_eq!(left, [Some(31)]);
+}
+
 fn attempt(nonce: &str) -> AttemptIdentity {
     AttemptIdentity {
         nonce: nonce.into(),
@@ -132,12 +181,59 @@ fn attempt(nonce: &str) -> AttemptIdentity {
     }
 }
 
+#[tokio::test]
+async fn a_sent_input_reads_running_until_its_attempt_settles() {
+    let _root = TestRuntimeRootGuard::new();
+    let (registry, channel) = (ChannelMailboxRegistry::default(), 7_340_341);
+    let (handle, _) = owner(&registry, channel).await;
+    admit(&handle, channel, 41, Some("o-41")).await;
+    admit(&handle, channel, 42, Some("o-42")).await;
+    let reserved = handle.v2_request(|slot| {
+        let payload = PreparedPayload {
+            frame: "frame".into(),
+            digest: "digest".into(),
+            attribution: json!({}),
+            followers: Vec::new(),
+        };
+        let owner = slot.as_mut().ok_or("no owner")?;
+        owner.reserve(attempt("nonce-41"), payload)
+    });
+    let key = reserved.await.unwrap();
+    assert_eq!(waiting(channel, "o-41"), Some(Waiting::Accepted));
+
+    let running = Some(Waiting::Running { message_id: 41 });
+    let sent = key.clone();
+    let armed = handle.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("no owner")?;
+        owner.arm(&sent, 0).map(drop)
+    });
+    armed.await.unwrap();
+    assert_eq!(waiting(channel, "o-41"), running);
+
+    let held = key.clone();
+    let retained = handle.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("no owner")?;
+        owner.retain_native_custody(&held, std::slice::from_ref(&held.identity))
+    });
+    retained.await.unwrap();
+    assert_eq!(waiting(channel, "o-41"), running);
+
+    let settled = handle.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("no owner")?;
+        owner.settle_native(&key, std::slice::from_ref(&key.identity), 0)
+    });
+    settled.await.unwrap();
+    assert_eq!(waiting(channel, "o-41"), None);
+    assert_eq!(waiting(channel, "o-42"), Some(Waiting::Accepted));
+}
+
 /// Reserves the head under `nonce` and returns the owner's refusal of it as proven unsent.
 async fn refuse_head(
     handle: &ChannelMailboxHandle,
     channel: u64,
     nonce: &str,
     veto: &str,
+    followers: Vec<crate::services::turn_orchestrator::PendingQueueItem>,
 ) -> Value {
     let attempt = attempt(nonce);
     let key = handle.v2_request(move |slot| {
@@ -146,7 +242,7 @@ async fn refuse_head(
             frame: "frame".into(),
             digest: "digest".into(),
             attribution: json!({}),
-            followers: Vec::new(),
+            followers,
         };
         let key = owner.reserve(attempt, payload)?;
         drop(owner.arm(&key, 0)?);
@@ -205,13 +301,27 @@ async fn a_repeated_notice_never_owes_a_settled_refusal_again_pg() {
     };
     for (message, veto) in [(71, "InvalidInput"), (72, "pane_busy")] {
         admit(&handle, channel, message, Some(&format!("o-{message}"))).await;
-        let key = refuse_head(&handle, channel, &format!("nonce-{message}"), veto).await;
+        let key = refuse_head(
+            &handle,
+            channel,
+            &format!("nonce-{message}"),
+            veto,
+            Vec::new(),
+        )
+        .await;
         if veto == "pane_busy" {
             tell(key.clone()).await.unwrap();
         }
         settle().await;
         assert!(owed(&on_disk(&path)).is_empty(), "{veto}");
         let first: chrono::DateTime<chrono::Utc> = confirmed(message).await;
+        let kept: Option<String> =
+            sqlx::query_scalar("SELECT retained_reason FROM turns WHERE turn_id = $1")
+                .bind(format!("discord:{channel}:{message}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, Some(format!("known_not_sent: vetoed: {veto}")));
         for _ in 0..2 {
             tell(key.clone()).await.unwrap();
             assert_eq!(owed(&on_disk(&path)), [], "{veto}");
@@ -221,4 +331,76 @@ async fn a_repeated_notice_never_owes_a_settled_refusal_again_pg() {
     }
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn an_original_answered_before_is_told_once_and_a_clear_ends_it_after_a_restart() {
+    let _root = TestRuntimeRootGuard::new();
+    for (channel, sources, uploads) in [
+        (7_340_331, json!([31]), json!([])),
+        (7_340_332, json!([31, 32]), json!(["upload"])),
+    ] {
+        let (handle, _) = owner(&ChannelMailboxRegistry::default(), channel).await;
+        let mut item = serde_json::to_value(original(channel, 31)).unwrap();
+        item["source_message_ids"] = sources;
+        item["pending_uploads"] = uploads;
+        let item = serde_json::from_value(item).unwrap();
+        let ticket = "ticket-31".to_owned();
+        let admitted = handle.v2_admit_ticket_with_context(item, ticket, provenance(Some("o-31")));
+        admitted.await.unwrap();
+        let told = handle.v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let attempt = AttemptIdentity {
+                nonce: "answered".into(),
+                provider: "claude".into(),
+                target: TargetIdentity {
+                    host: "herdr".into(),
+                    owner: "answered".into(),
+                    root: "/test".into(),
+                    execution_nonce: "run".into(),
+                },
+                source: AttemptSource::PreSource {
+                    expected_session_id: None,
+                    expected_transcript: None,
+                    binding_watermark: None,
+                },
+            };
+            let payload = PreparedPayload {
+                frame: "frame".into(),
+                digest: "digest".into(),
+                attribution: json!({}),
+                followers: Vec::new(),
+            };
+            let key = owner.reserve(attempt, payload)?;
+            let now = chrono::Utc::now().timestamp_millis() as u64;
+            owner.retain_settled(&key, &[(31, "BelowFloor".into())], now)?;
+            let kept = owner.json()?["retained_inputs"].clone();
+            assert_eq!(kept.as_array().map(Vec::len), Some(1), "{kept}");
+            assert_eq!(kept[0]["notice"]["enqueued"], false);
+            assert!(owner.front().is_none());
+            owner.attemptless_notice_enqueued(key.identity)
+        });
+        told.await.unwrap();
+        drop(handle);
+
+        let (handle, path) = owner(&ChannelMailboxRegistry::default(), channel).await;
+        assert_eq!(
+            on_disk(&path)["retained_inputs"][0]["notice"]["enqueued"],
+            true
+        );
+        assert!(!matches!(waiting(channel, "o-31"), Some(Waiting::Accepted)));
+        let cleared = handle.v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            assert!(owner.front().is_none());
+            let channel = ChannelId::new(channel);
+            let (fence, settled) = owner.capture_native_clear(&ctx(), channel, |_| false)?;
+            let request = uuid::Uuid::new_v4();
+            owner.remove_native_clear(&ctx(), channel, request, &fence, &settled)
+        });
+        cleared.await.unwrap();
+        let disk = on_disk(&path);
+        let kept = disk["retained_inputs"].as_array();
+        assert!(kept.is_none_or(Vec::is_empty), "{disk}");
+        assert!(!matches!(waiting(channel, "o-31"), Some(Waiting::Accepted)));
+    }
 }

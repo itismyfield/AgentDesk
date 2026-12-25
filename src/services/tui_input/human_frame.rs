@@ -6,8 +6,6 @@ use crate::utils::format::normalize_line_separators;
 pub mod history;
 
 const USER: &str = "[User: ";
-/// The schema marker with whitespace removed, as wrapped composer rows still show it.
-const SCHEMA_FOLDED: &str = "·📱v1mode=inject";
 
 /// The fields of one durable-owned user header, as written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,7 +18,7 @@ pub struct Header<'a> {
 
 /// The name the idle `[User: …]` header shows: whitespace collapsed, brackets and braces made
 /// parentheses, and `user <id>` when nothing is left.
-pub(crate) fn author_name(name: &str, id: impl std::fmt::Display) -> String {
+pub fn author_name(name: &str, id: impl std::fmt::Display) -> String {
     let collapsed = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let base = if collapsed.is_empty() {
         format!("user {id}")
@@ -69,22 +67,12 @@ fn framed(name: &str, author: &str, tag: &str, body: &str) -> String {
     }
 }
 
-/// A frame whose body is an approved Decision opinion, byte for byte. Only an event read from PG
-/// that approved exactly this text builds one; a source name or request metadata cannot.
-pub struct PreservedFrame(String);
-
-impl PreservedFrame {
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 /// The idle frame without the line-ending rewrite, or `None` when the event did not approve `body`.
 pub fn preserved_decision_body(
     event: &crate::db::decisions::DecisionProvenance,
     name: &str,
     body: &str,
-) -> Option<PreservedFrame> {
+) -> Option<String> {
     use crate::db::decisions::EventKind;
     if event.kind() != EventKind::Opinion || !event.approves(body) || body.is_empty() {
         return None;
@@ -96,7 +84,7 @@ pub fn preserved_decision_body(
     } else {
         ' '
     };
-    Some(PreservedFrame(format!("{prefix}{gap}{body}")))
+    Some(format!("{prefix}{gap}{body}"))
 }
 
 /// The idle frame tagged with the attempt's nonce, so two attempts of one text differ; a nonce
@@ -149,46 +137,6 @@ pub fn parse(text: &str) -> Option<(Header<'_>, &str)> {
 
 /// Whether `text` opens with a durable-owned plain frame.
 pub(crate) fn opens_inject(text: &str) -> bool {
-    text.starts_with(USER) && history::known(text)
-}
-
-/// Whether screen rows, however Claude wrapped them, open with an inject header; whitespace is
-/// ignored so a header split across rows still counts.
-pub(crate) fn shows_inject<S: AsRef<str>>(rows: &[S]) -> bool {
-    let Some(first) = rows.first().map(|row| row.as_ref().trim_start()) else {
-        return false;
-    };
-    if !first
-        .get(..6)
-        .is_some_and(|head| head.eq_ignore_ascii_case("[User:"))
-    {
-        return false;
-    }
-    let folded: String = rows
-        .iter()
-        .flat_map(|row| row.as_ref().chars())
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    folded
-        .split(']')
-        .next()
-        .is_some_and(|header| header.contains(SCHEMA_FOLDED))
-}
-
-/// Whether an inject header shows anywhere in the rows, as the older `[📱 ` check looked for
-/// it anywhere; a person's keys before it or a wrap inside it still count.
-pub(crate) fn holds_inject<S: AsRef<str>>(rows: &[S]) -> bool {
-    let folded: String = rows
-        .iter()
-        .flat_map(|row| row.as_ref().chars())
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    folded.contains(SCHEMA_FOLDED)
-}
-
-/// A row AgentDesk opened as a Discord prompt (`[User:` …), excluding a running turn's input.
-pub(crate) fn opens_discord_prompt(row: &str) -> bool {
-    row.get(..6)
-        .is_some_and(|head| head.eq_ignore_ascii_case("[User:"))
-        && !shows_inject(&[row])
+    let text = text.trim();
+    history::class_inner(text).unwrap_or(text).starts_with(USER) && history::known(text)
 }

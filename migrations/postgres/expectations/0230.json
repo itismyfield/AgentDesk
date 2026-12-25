@@ -1,0 +1,4 @@
+[
+  "function:agentdesk_require_outbox_image_consumer_v1",
+  "trigger:message_outbox:trg_outbox_image_consumer_v1"
+]

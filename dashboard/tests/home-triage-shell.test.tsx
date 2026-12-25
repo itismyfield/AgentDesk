@@ -1,3 +1,4 @@
+import { routineDefaults } from "./routineDefaults";
 // @vitest-environment happy-dom
 
 import { act } from "react";
@@ -29,9 +30,8 @@ import {
   monitorView,
   type HomeHealth,
 } from "../src/components/home/homeModel";
-import { CompactBreakdown } from "../src/kit/pro/compact-breakdown";
 import { UsageMeter } from "../src/kit/pro/usage-meter";
-import type { Agent, DispatchedSession, KanbanCard } from "../src/types";
+import type { Agent, DispatchedSession } from "../src/types";
 import { transformKitSource } from "../scripts/sync-ui-kit.mjs";
 
 vi.mock("../src/api/httpClient", () => ({
@@ -48,7 +48,6 @@ vi.mock("../src/api/httpClient", () => ({
         db: true,
         degraded_reasons: ["db_slow", "provider:claude:disconnected"],
         providers: [{ name: "claude", connected: false, active_turns: 0, queue_depth: 0, sessions: 0, restart_pending: false, last_turn_at: null }],
-        dispatch_outbox: { pending: 0, retrying: 2, permanent_failures: 1, oldest_pending_age: 30 },
       };
     }
     if (String(path).includes("/turn")) {
@@ -98,6 +97,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function renderWithProviders(ui: React.ReactNode) {
@@ -157,7 +157,7 @@ describe("Slice 1 — sync-ui-kit & CSS @layer kit", () => {
     expect(out).not.toContain(".aui-w-demo");
   });
 
-  it("prevents initial UsageMeter 0%->60%->100% interpolation illusion and preserves CompactBreakdown boundaries", async () => {
+  it("prevents initial UsageMeter 0%->60%->100% interpolation illusion", async () => {
     await renderWithProviders(
       <div>
         <UsageMeter
@@ -165,23 +165,9 @@ describe("Slice 1 — sync-ui-kit & CSS @layer kit", () => {
           title="공급자별 한도"
           limits={[{ group: "Codex", label: "7일", used: 100, total: 100, unit: "%" }]}
         />
-        <CompactBreakdown
-          items={[
-            { id: "d1", label: "매우긴부서이름말줄임검증용테스트부서명", value: 999 },
-            { id: "d2", label: "소규모팀", value: 1 },
-          ]}
-          format={(v) => v.toLocaleString()}
-          onSelect={() => {}}
-          selectedId="d1"
-        />
       </div>,
     );
     expect(container.querySelector(".aui-usage-meter-mini-value")?.textContent).toContain("100%");
-    const shares = Array.from(container.querySelectorAll(".aui-compact-breakdown-share")).map((el) => el.textContent);
-    expect(shares).toEqual([">99%", "<1%"]);
-    const readout = container.querySelector(".aui-compact-breakdown-full-readout");
-    expect(readout?.getAttribute("data-long")).toBe("true");
-    expect(readout?.textContent).toContain("매우긴부서이름말줄임검증용테스트부서명");
   });
 });
 
@@ -214,7 +200,6 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
     expect(entries.map((e) => [e.agent.name_ko, e.state, Boolean(e.stalled)])).toEqual([
       ["#adk-cc-t1", "working", false],
       ["마바 작업봇", "working", false],
-      ["#game-ag", "resting", true],
       ["하하 최근봇", "resting", false],
       ["가나다 셰프", "resting", false],
     ]);
@@ -226,9 +211,8 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
         items={[]}
         alerts={[]}
         agents={[]}
-        cards="ok"
+        decisions="ok"
         campaigns="ok"
-        isMobile={false}
         tr={tr}
       />,
     );
@@ -252,6 +236,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
 
     const staleSession = makeSession("camping-ag", {
       status: "idle",
+      status_raw: "turn_active",
       last_seen_at: now - 9 * 86_400_000,
     });
     const health: HomeHealth = {
@@ -262,7 +247,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
     const alerts = buildTriageAlerts({
       usageRows,
       rule: { enabled: true, pct: 95 },
-      sessions: [staleSession],
+      sessions: [staleSession, makeSession("resting-ag", { status: "idle", status_raw: "idle", last_seen_at: now - 9 * 86_400_000 })],
       health,
       tr,
       isKo: true,
@@ -283,14 +268,12 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
           items={[]}
           alerts={alerts}
           agents={[]}
-          cards="ok"
+          decisions="ok"
           campaigns="ok"
-          isMobile={false}
           tr={tr}
           onReconcileSession={onReconcile}
         />
         <HomeSystemCard
-          campaigns={{ data: { legacy: [], summaries: [], documents: [], detailFailed: 0, detailsCut: 0 }, failed: false, at: now }}
           healthState={{ data: health, failed: false, at: now }}
           tr={tr}
         />
@@ -303,11 +286,11 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
 
     const whyBtn = container.querySelector<HTMLButtonElement>('[data-testid="home-system-reasons-toggle"]')!;
     await act(async () => { whyBtn.click(); });
-    expect(request).toHaveBeenCalledWith("/api/health/detail", expect.anything());
+    expect(request).toHaveBeenCalledWith("/api/health/detail", { suppressErrorToast: true }, "DashboardHealthDetail");
     expect(container.querySelector('[data-testid="home-health-reasons"]')?.textContent).toContain("데이터베이스 응답 지연");
   });
 
-  it("populates AgentMonitor steps from tool_events, renders folded monitor on mobile, and triggers turn/stop", async () => {
+  it("reads steps from tool_events, shows a working agent as one row with what it is doing, and stops its turn", async () => {
     const now = Date.parse("2026-11-24T04:06:00Z");
     const ada = makeAgent("ada", { name_ko: "아다", status: "working" });
     const [entry] = buildHomeAgents([ada], [makeSession("s1", { linked_agent_id: "ada", status: "turn_active", last_seen_at: now })], false, now);
@@ -336,48 +319,43 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
       />,
     );
     expect(container.textContent).not.toContain("모두 쉬는 중이에요.");
-    const monitor = container.querySelector('[data-testid="home-agent-monitor-ada"] .aui-agent-monitor')!;
-    expect(monitor.hasAttribute("data-folded")).toBe(true);
-
-    const expandBtn = monitor.querySelector<HTMLButtonElement>(".aui-agent-monitor-expand")!;
-    await act(async () => { expandBtn.click(); });
-    const stopBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("중단"))!;
+    const row = container.querySelector('[data-testid="home-agent-monitor-ada"]')!;
+    expect(row.textContent).toContain("아다");
+    const stopBtn = row.querySelector<HTMLButtonElement>('button[aria-label="아다 중단"]')!;
     await act(async () => { stopBtn.click(); });
     expect(onStop).toHaveBeenCalledWith(ada);
   });
 });
 
 describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats tab, and CommandPalette", () => {
-  it("promotes stats to mobile primary tabs and defines the 900px-1120px tablet rail query (including 1032px)", () => {
-    expect(MOBILE_PRIMARY_ROUTE_IDS).toEqual(["home", "campaigns", "agents", "stats"]);
+  it("keeps home, decisions, projects and agents on the phone tab bar and defines the 900px-1120px tablet rail query (including 1032px)", () => {
+    expect(MOBILE_PRIMARY_ROUTE_IDS).toEqual(["home", "decisions", "projects", "agents"]);
     expect(TABLET_RAIL_MEDIA_QUERY).toBe("(min-width: 900px) and (max-width: 1279px)");
   });
 
-  it("renders AppSidebar as a 64px icon-only rail when collapsed and marks PageFrame header inert during full-window focus", async () => {
+  it("renders AppSidebar as a narrow icon-only rail when collapsed and marks PageFrame header inert during full-window focus", async () => {
     const onToggle = vi.fn();
     await renderWithProviders(
       <ShellWindowFocusContext.Provider value={true}>
         <AppSidebar
           collapsed={true}
           onToggleCollapsed={onToggle}
-          currentRouteId="campaigns"
+          currentRouteId="projects"
           iconForRoute={iconForRoute}
           isKo={true}
-          routeBadge={(id) => (id === "campaigns" ? 3 : undefined)}
           routes={PRIMARY_ROUTES}
           sections={SIDEBAR_SECTION_ORDER}
           setAgentsPageTab={() => {}}
           wsConnected={true}
-          wsLastEventTs={Date.now()}
         />
-        <PageFrame testId="test-frame" title="캠페인" actions={<button type="button">탭</button>}>
+        <PageFrame testId="test-frame" title="프로젝트" actions={<button type="button">탭</button>}>
           <div>본문</div>
         </PageFrame>
       </ShellWindowFocusContext.Provider>,
     );
     const nav = container.querySelector('[data-testid="app-sidebar-nav"]')!;
     expect(nav.getAttribute("data-collapsed")).toBe("true");
-    expect(nav.className).toContain("w-16");
+    expect(nav.className).toContain("w-[52px]");
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="app-sidebar-toggle"]')!.click();
     });
@@ -442,22 +420,12 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
     const onNavigate = vi.fn();
     const onNotify = vi.fn();
     const onClose = vi.fn();
-    const cards: KanbanCard[] = [{
-      id: "card-8369",
-      title: "대시보드 v3 후속 묶음",
-      status: "in_progress",
-      github_repo: "itismyfield/AgentDesk",
-      github_issue_number: 8369,
-    } as KanbanCard];
-
     await renderWithProviders(
       <CommandPalette
         agents={[makeAgent("ada", { name_ko: "아다" })]}
         sessions={[makeSession("adk-cc-main", { status: "turn_active", session_info: "스웜 조율" })]}
-        kanbanCards={cards}
-        campaigns={[{ id: "camp-1", title: "릴리스 1124 캠페인", status: "active", updated_at: "2026-11-24T00:00:00Z", nodes: [] } as never]}
-        serverCampaigns={[]}
-        routines={[{ id: "rt-1", name: "야간 헬스체크", status: "enabled", script_ref: "health.py", schedule: "0 3 * * *", execution_strategy: "fresh", agent_id: null, next_due_at: null, last_run_at: null, last_result: null, checkpoint: null, discord_thread_id: null, timeout_secs: null, in_flight_run_id: null, created_at: "", updated_at: "" }]}
+        campaigns={[{ id: "camp-1", title: "릴리스 1124 캠페인", status: "active", updated_at: "2026-11-24T00:00:00Z", nodes: [{ id: "node-1234", title: "대시보드 v3 후속 묶음", status: "running", github_issue_number: 1234 }] } as never]}
+        routines={[{ id: "rt-1", name: "야간 헬스체크", status: "enabled", ...routineDefaults, script_ref: "health.py", schedule: "0 3 * * *", agent_id: null, next_due_at: null, last_run_at: null, last_result: null, checkpoint: null, discord_thread_id: null, in_flight_run_id: null, created_at: "", updated_at: "" }]}
         configEntries={[]}
         isKo={true}
         onSelectAgent={() => {}}
@@ -471,17 +439,17 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
     const text = container.textContent ?? "";
     expect(text).toContain("#adk-cc-main");
     expect(text).toContain("릴리스 1124 캠페인");
-    expect(text).toContain("#8369 대시보드 v3 후속 묶음");
+    expect(text).toContain("#1234 대시보드 v3 후속 묶음");
     expect(text).toContain("지금 실행: 야간 헬스체크");
 
     const input = container.querySelector<HTMLInputElement>(".aui-command-menu-search input")!;
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      setter.call(input, "staleDispatchedTerminalStatuses");
+      setter.call(input, "rateLimitStaleSec");
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    expect(container.textContent).toContain("staleDispatchedTerminalStatuses");
+    expect(container.textContent).toContain("rateLimitStaleSec");
 
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
@@ -492,7 +460,12 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
     const runRow = Array.from(container.querySelectorAll<HTMLButtonElement>(".aui-command-menu-row")).find((r) =>
       r.textContent?.includes("지금 실행: 야간 헬스체크"),
     )!;
+    const client = await vi.importActual<typeof import("../src/api/httpClient")>("../src/api/httpClient");
+    vi.mocked(request).mockImplementationOnce(client.request);
+    const send = vi.fn(async () => Response.json({ outcome: { status: "running" } }));
+    vi.stubGlobal("fetch", send);
     await act(async () => { runRow.click(); });
-    expect(request).toHaveBeenCalledWith("/api/routines/rt-1/run-now", expect.objectContaining({ method: "POST" }));
+    expect(send).toHaveBeenCalledWith("/api/routines/rt-1/run-now", expect.objectContaining({ method: "POST" }));
+    expect(onNotify).toHaveBeenCalledWith("야간 헬스체크 루틴을 지금 실행했어요.", "success");
   });
 });

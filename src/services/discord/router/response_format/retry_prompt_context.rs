@@ -6,23 +6,10 @@ pub(in crate::services::discord) fn render(context: &RetryPromptContext) -> Opti
     if !context.may_select() {
         return context.raw.clone();
     }
-    let mut reply = context.raw.clone();
-    for block in [
-        context
-            .selected
-            .recovery
-            .as_deref()
-            .and_then(super::format_session_retry_context),
-        context
-            .selected
-            .wip
-            .as_deref()
-            .and_then(super::format_turn_end_wip_warning_injection),
-    ] {
-        reply = super::merge_reply_contexts(reply, block);
-    }
-    reply
+    let wip = context
+        .selected
+        .wip
+        .as_deref()
+        .and_then(super::format_turn_end_wip_warning_injection);
+    super::merge_reply_contexts(context.raw.clone(), wip)
 }
-
-#[cfg(test)]
-mod tests;

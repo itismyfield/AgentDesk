@@ -2,9 +2,6 @@ use super::*;
 
 #[test]
 fn identity_login_retry_replaces_only_a_marked_auth_session() {
-    let _lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
     let rig = crate::services::platform::tmux::session_identity_tests::Rig::new();
     let session = format!("adk-login-s1-{}", uuid::Uuid::new_v4());
     let script = rig.dir.path().join("login.sh");

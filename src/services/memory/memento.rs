@@ -1,7 +1,6 @@
 use std::{
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use poise::serenity_prelude::ChannelId;
@@ -9,37 +8,24 @@ use serde_json::{Map, Value, json};
 
 use super::memento_writer_guard::{WriterClaim, writer_fingerprint};
 use super::{
-    CaptureRequest, CaptureResult, MemoryBackend, MemoryFuture, ReflectRequest, TokenUsage,
-    UNBOUND_MEMORY_ROLE_ID, extract_token_usage,
-    memento_throttle::{
-        note_memento_dedup_hit, note_memento_remote_call, note_memento_tool_request,
-    },
+    MemoryBackend, TokenUsage, UNBOUND_MEMORY_ROLE_ID, extract_token_usage,
+    runtime_state::{MEMENTO_HTTP_CLIENT, MementoRuntimeConfig, mcp_url},
 };
 use crate::domain::memory::ResolvedMemorySettings;
-use crate::runtime_layout;
 use crate::utils::format::normalize_whitespace;
 
 const MEMENTO_PROTOCOL_VERSION: &str = "2025-11-25";
 const MEMENTO_CONTEXT_FULL_TOKEN_BUDGET: u64 = 1_000;
-
 #[path = "memento_anchor.rs"]
 mod anchor;
 #[cfg(any(test, feature = "test-support"))]
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use anchor::load_session_anchor_prompt;
-#[cfg(any(test, feature = "test-support"))]
 pub use anchor::load_session_anchor_prompt;
 pub use anchor::{SessionAnchorRequest, load_session_anchor_snapshot};
-#[path = "memento_endpoint.rs"]
-pub(super) mod endpoint;
 #[cfg(all(test, unix))]
 #[path = "memento_instance_tests.rs"]
-pub(super) mod instance_tests;
+mod instance_tests;
 #[path = "memento_scope.rs"]
 mod scope;
-#[path = "memento_transport.rs"]
-mod transport;
-use endpoint::{mcp_url, normalize_memento_endpoint};
 pub use scope::{
     resolve_memento_agent_id, resolve_memento_workspace, resolve_memento_workspace_for_channel,
     sanitize_memento_workspace_segment,
@@ -51,38 +37,23 @@ struct CachedMcpSession {
     session_id: String,
 }
 
-#[derive(Clone)]
-struct MementoRuntimeConfig {
-    endpoint: String,
-    access_key: String,
-    workspace_override: Option<String>,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-tokio::task_local! {
-    static TEST_MEMENTO_CONFIG: MementoRuntimeConfig;
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub async fn with_memento_test_endpoint<T>(
-    endpoint: String,
-    run: impl std::future::Future<Output = T>,
-) -> T {
-    TEST_MEMENTO_CONFIG
-        .scope(
-            MementoRuntimeConfig {
-                endpoint,
-                access_key: "fixture-only".into(),
-                workspace_override: None,
-            },
-            run,
-        )
-        .await
-}
-
-struct ToolCallResult {
-    payload: Value,
+pub struct ToolCallResult {
+    pub payload: Value,
     token_usage: TokenUsage,
+}
+
+struct ToolCallFailure {
+    message: String,
+    definitely_not_written: bool,
+}
+
+impl From<String> for ToolCallFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            definitely_not_written: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -109,7 +80,6 @@ pub struct MementoRememberRequest {
 
 #[derive(Clone)]
 pub struct MementoBackend {
-    client: reqwest::Client,
     settings: ResolvedMemorySettings,
     mcp_session: Arc<Mutex<Option<CachedMcpSession>>>,
 }
@@ -117,52 +87,14 @@ pub struct MementoBackend {
 impl MementoBackend {
     pub fn new(settings: ResolvedMemorySettings) -> Self {
         Self {
-            client: reqwest::Client::new(),
             settings,
             mcp_session: Arc::new(Mutex::new(None)),
         }
     }
 
-    fn runtime_config(&self) -> Result<MementoRuntimeConfig, String> {
-        if crate::config::test_instance::requested() {
-            return Err("Memento is unavailable in a test instance".to_string());
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        if let Ok(config) = TEST_MEMENTO_CONFIG.try_with(Clone::clone) {
-            return Ok(config);
-        }
-        let root = crate::config::runtime_root().ok_or_else(|| {
-            "AGENTDESK runtime root is unavailable; skipping memento backend".to_string()
-        })?;
-        let config = runtime_layout::load_memory_backend(&root);
-        let endpoint = normalize_memento_endpoint(&config.mcp.endpoint);
-        if endpoint.is_empty() {
-            return Err("memento endpoint is not configured; skipping memento backend".to_string());
-        }
-
-        let access_key_env = config.mcp.access_key_env.trim().to_string();
-        if access_key_env.is_empty() {
-            return Err(
-                "memento access key env is not configured; skipping memento backend".to_string(),
-            );
-        }
-
-        let access_key = std::env::var(&access_key_env)
-            .map_err(|_| format!("{access_key_env} is not set; skipping memento backend"))?;
-
-        Ok(MementoRuntimeConfig {
-            endpoint,
-            access_key,
-            workspace_override: env_var_value("MEMENTO_WORKSPACE"),
-        })
-    }
-
-    fn auth_request(
-        &self,
-        builder: reqwest::RequestBuilder,
-        config: &MementoRuntimeConfig,
-    ) -> reqwest::RequestBuilder {
-        builder
+    fn mcp_request(&self, config: &MementoRuntimeConfig) -> reqwest::RequestBuilder {
+        MEMENTO_HTTP_CLIENT
+            .post(mcp_url(&config.endpoint))
             .header("Authorization", format!("Bearer {}", config.access_key))
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
@@ -186,40 +118,22 @@ impl MementoBackend {
         )
     }
 
-    fn cached_session_id(&self, endpoint: &str) -> Option<String> {
-        let guard = self
-            .mcp_session
+    fn session_slot(&self) -> std::sync::MutexGuard<'_, Option<CachedMcpSession>> {
+        self.mcp_session
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn cached_session_id(&self, endpoint: &str) -> Option<String> {
+        self.session_slot()
             .as_ref()
             .filter(|session| session.endpoint == endpoint)
             .map(|session| session.session_id.clone())
     }
 
-    fn store_session_id(&self, endpoint: &str, session_id: String) {
-        let mut guard = self
-            .mcp_session
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = Some(CachedMcpSession {
-            endpoint: endpoint.to_string(),
-            session_id,
-        });
-    }
-
     fn clear_session_id(&self, endpoint: &str) {
-        let mut guard = self
-            .mcp_session
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard
-            .as_ref()
-            .map(|session| session.endpoint == endpoint)
-            .unwrap_or(false)
-        {
-            *guard = None;
-        }
+        self.session_slot()
+            .take_if(|session| session.endpoint == endpoint);
     }
 
     fn capture_session_id(
@@ -227,28 +141,23 @@ impl MementoBackend {
         config: &MementoRuntimeConfig,
         response: &reqwest::Response,
     ) -> Option<String> {
-        response
+        let session_id = response
             .headers()
             .get("MCP-Session-Id")
             .and_then(|value| value.to_str().ok())
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| {
-                let session_id = value.to_string();
-                self.store_session_id(&config.endpoint, session_id.clone());
-                session_id
-            })
+            .filter(|value| !value.is_empty())?
+            .to_string();
+        *self.session_slot() = Some(CachedMcpSession {
+            endpoint: config.endpoint.clone(),
+            session_id: session_id.clone(),
+        });
+        Some(session_id)
     }
 
     async fn initialize_session(&self, config: &MementoRuntimeConfig) -> Result<String, String> {
-        // #2049 Finding 12: do *not* include `accessKey` in the JSON-RPC body.
-        // Authentication is already carried by the `Authorization: Bearer`
-        // header in `auth_request`; duplicating the secret in the body means
-        // any reverse-proxy / access-log / error echo that captures the body
-        // leaks the credential into tracing logs and (via warnings) into
-        // user-facing turn results. Keep the body free of long-lived secrets.
         let response = self
-            .auth_request(self.client.post(mcp_url(&config.endpoint)), config)
+            .mcp_request(config)
             .json(&json!({
                 "jsonrpc": "2.0",
                 "id": 1,
@@ -273,15 +182,12 @@ impl MementoBackend {
             .await
             .map_err(|err| format!("memento initialize response read failed: {err}"))?;
 
+        let safe = redact_memento_secret(&text, &config.access_key);
         if !status.is_success() {
-            // #2049 Finding 12: redact any value resembling the configured
-            // access_key before bubbling the error text up the stack.
-            let safe = redact_memento_secret(&text, &config.access_key);
             return Err(format!("memento initialize failed with {status}: {safe}"));
         }
 
         let payload: Value = serde_json::from_str(&text).map_err(|err| {
-            let safe = redact_memento_secret(&text, &config.access_key);
             format!("memento initialize response decode failed: {err}; body={safe}")
         })?;
         if let Some(error) = payload.get("error") {
@@ -292,63 +198,193 @@ impl MementoBackend {
         }
 
         session_id.ok_or_else(|| {
-            let safe = redact_memento_secret(&text, &config.access_key);
             format!("memento initialize succeeded without MCP-Session-Id header; body={safe}")
         })
     }
 
-    async fn ensure_session(&self, config: &MementoRuntimeConfig) -> Result<String, String> {
+    pub async fn ensure_session(&self, config: &MementoRuntimeConfig) -> Result<String, String> {
         if let Some(session_id) = self.cached_session_id(&config.endpoint) {
             return Ok(session_id);
         }
         self.initialize_session(config).await
     }
 
-    pub async fn remember(&self, request: MementoRememberRequest) -> Result<TokenUsage, String> {
-        if request.content.trim().is_empty() {
-            return Err("memento remember requires non-empty content".to_string());
+    pub async fn call_tool(
+        &self,
+        config: &MementoRuntimeConfig,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Result<ToolCallResult, String> {
+        if tool_name == "remember" {
+            let root = crate::config::runtime_root()
+                .ok_or_else(|| "memento writer requires a runtime root".to_string())?;
+            return self
+                .remember_guarded(config, arguments, &root.join("state/memento-writer"))
+                .await;
         }
-        if request.topic.trim().is_empty() {
-            return Err("memento remember requires non-empty topic".to_string());
+        self.call_tool_transport(config, tool_name, arguments, tool_name == "context")
+            .await
+            .map_err(|error| error.message)
+    }
+
+    async fn remember_guarded(
+        &self,
+        config: &MementoRuntimeConfig,
+        arguments: Value,
+        receipt_dir: &Path,
+    ) -> Result<ToolCallResult, String> {
+        let key = writer_fingerprint(
+            receipt_dir,
+            &config.endpoint,
+            &config.access_key,
+            &arguments,
+        )?;
+        let Some(claim) = WriterClaim::acquire(receipt_dir, &key)? else {
+            return Ok(ToolCallResult {
+                payload: json!({"skipped": true, "reason": "already_stored"}),
+                token_usage: TokenUsage::default(),
+            });
+        };
+        if let Err(error) = self.ensure_session(config).await {
+            claim.release_before_send()?;
+            return Err(error);
         }
-        if request.kind.trim().is_empty() {
-            return Err("memento remember requires non-empty type".to_string());
+        match self
+            .call_tool_transport(config, "remember", arguments, false)
+            .await
+        {
+            Ok(result) => {
+                claim.complete()?;
+                Ok(result)
+            }
+            Err(error) => {
+                if error.definitely_not_written {
+                    claim.release_before_send()?;
+                }
+                Err(error.message)
+            }
+        }
+    }
+
+    async fn call_tool_transport(
+        &self,
+        config: &MementoRuntimeConfig,
+        tool_name: &str,
+        arguments: Value,
+        retry_session: bool,
+    ) -> Result<ToolCallResult, ToolCallFailure> {
+        let mut session_id =
+            self.ensure_session(config)
+                .await
+                .map_err(|message| ToolCallFailure {
+                    message,
+                    definitely_not_written: true,
+                })?;
+
+        for attempt in 0..2 {
+            let response = self
+                .mcp_request(config)
+                .header("MCP-Session-Id", session_id.as_str())
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": tool_name,
+                        "arguments": arguments.clone(),
+                    }
+                }))
+                .send()
+                .await
+                .map_err(|err| ToolCallFailure {
+                    message: format!("memento {tool_name} request failed: {err}"),
+                    definitely_not_written: err.is_connect() || err.is_builder(),
+                })?;
+
+            self.capture_session_id(config, &response);
+
+            let status = response.status();
+            let text = response
+                .text()
+                .await
+                .map_err(|err| format!("memento {tool_name} response read failed: {err}"))?;
+
+            if !status.is_success() {
+                let session_rejected =
+                    status == reqwest::StatusCode::UNAUTHORIZED || is_session_error(&text);
+                if retry_session && attempt == 0 && session_rejected {
+                    self.clear_session_id(&config.endpoint);
+                    session_id = self.initialize_session(config).await?;
+                    continue;
+                }
+                let safe = redact_memento_secret(&text, &config.access_key);
+                if session_rejected {
+                    self.clear_session_id(&config.endpoint);
+                }
+                return Err(ToolCallFailure {
+                    message: format!("memento {tool_name} failed with {status}: {safe}"),
+                    definitely_not_written: matches!(
+                        status,
+                        reqwest::StatusCode::UNAUTHORIZED
+                            | reqwest::StatusCode::FORBIDDEN
+                            | reqwest::StatusCode::TOO_MANY_REQUESTS
+                    ),
+                });
+            }
+
+            let payload: Value = serde_json::from_str(&text).map_err(|err| {
+                let safe = redact_memento_secret(&text, &config.access_key);
+                format!("memento {tool_name} response decode failed: {err}; body={safe}")
+            })?;
+
+            if let Some(error) = payload.get("error") {
+                let detail = render_rpc_error(error);
+                if is_session_error(&detail) {
+                    self.clear_session_id(&config.endpoint);
+                    if retry_session && attempt == 0 {
+                        session_id = self.initialize_session(config).await?;
+                        continue;
+                    }
+                }
+                return Err(ToolCallFailure {
+                    message: format!("memento {tool_name} rpc failed: {detail}"),
+                    definitely_not_written: matches!(
+                        error.get("code").and_then(Value::as_i64),
+                        Some(-32600 | -32601 | -32602 | -32003)
+                    ),
+                });
+            }
+
+            return extract_tool_result(&payload, tool_name).map_err(Into::into);
         }
 
-        let config = self.runtime_config()?;
-        let MementoRememberRequest {
-            content,
-            topic,
-            kind,
-            importance,
-            keywords,
-            source,
-            workspace,
-            global,
-            channel_id,
-            channel_name,
-            agent_id,
-            case_id,
-            goal,
-            outcome,
-            phase,
-            resolution_status,
-            assertion_status,
-            context_summary,
-        } = request;
-        let normalized_content = normalize_whitespace(&content);
-        let normalized_topic = normalize_whitespace(&topic);
-        let normalized_kind = normalize_whitespace(&kind);
-        if global && workspace.is_some() {
+        Err(format!("memento {tool_name} failed after retrying session initialization").into())
+    }
+
+    pub async fn remember(&self, request: MementoRememberRequest) -> Result<TokenUsage, String> {
+        for (value, field) in [
+            (&request.content, "content"),
+            (&request.topic, "topic"),
+            (&request.kind, "type"),
+        ] {
+            if value.trim().is_empty() {
+                return Err(format!("memento remember requires non-empty {field}"));
+            }
+        }
+
+        let config = MementoRuntimeConfig::load()?;
+        let channel_id = request.channel_id;
+        let channel_name = request.channel_name.as_deref();
+        if request.global && request.workspace.is_some() {
             return Err("memento remember cannot combine global=true with workspace".to_string());
         }
-        if matches!(channel_id, Some(0)) {
+        if channel_id == Some(0) {
             return Err(
                 "memento remember channel_id must be a non-zero Discord snowflake".to_string(),
             );
         }
-        if !global
-            && workspace.is_none()
+        if !request.global
+            && request.workspace.is_none()
             && channel_id.is_none()
             && config.workspace_override.is_none()
         {
@@ -358,42 +394,36 @@ impl MementoBackend {
             );
         }
         let agent_id = scope::resolve_remember_agent_id(
-            agent_id,
-            global,
-            workspace.as_deref(),
+            request.agent_id,
+            request.global,
+            request.workspace.as_deref(),
             channel_id,
-            channel_name.as_deref(),
+            channel_name,
         );
-        let resolved_workspace = if global {
+        let workspace = if request.global {
             None
         } else {
-            workspace.or_else(|| {
+            request.workspace.or_else(|| {
                 channel_id
                     .map(|channel_id| {
-                        resolve_memento_workspace_for_channel(
+                        self.resolve_workspace(
                             UNBOUND_MEMORY_ROLE_ID,
                             channel_id,
-                            channel_name.as_deref(),
-                            config
-                                .workspace_override
-                                .as_deref()
-                                .or(self.settings.memory_group.as_deref()),
+                            channel_name,
+                            &config,
                         )
                     })
                     .or_else(|| config.workspace_override.clone())
             })
         };
-        note_memento_tool_request("remember");
 
         let mut args = Map::new();
-        args.insert("content".to_string(), json!(normalized_content));
-        args.insert("topic".to_string(), json!(normalized_topic));
-        args.insert("type".to_string(), json!(normalized_kind));
-        if let Some(importance) = importance {
+        if let Some(importance) = request.importance {
             args.insert("importance".to_string(), json!(importance));
         }
 
-        let keywords = keywords
+        let keywords = request
+            .keywords
             .into_iter()
             .map(|value| normalize_whitespace(&value))
             .filter(|value| !value.is_empty())
@@ -402,16 +432,28 @@ impl MementoBackend {
             args.insert("keywords".to_string(), json!(keywords));
         }
 
-        insert_optional_arg(&mut args, "source", source);
-        insert_optional_arg(&mut args, "workspace", resolved_workspace);
-        insert_optional_arg(&mut args, "agentId", agent_id);
-        insert_optional_arg(&mut args, "caseId", case_id);
-        insert_optional_arg(&mut args, "goal", goal);
-        insert_optional_arg(&mut args, "outcome", outcome);
-        insert_optional_arg(&mut args, "phase", phase);
-        insert_optional_arg(&mut args, "resolutionStatus", resolution_status);
-        insert_optional_arg(&mut args, "assertionStatus", assertion_status);
-        insert_optional_arg(&mut args, "contextSummary", context_summary);
+        for (key, value) in [
+            ("content", Some(request.content)),
+            ("topic", Some(request.topic)),
+            ("type", Some(request.kind)),
+            ("source", request.source),
+            ("workspace", workspace),
+            ("agentId", agent_id),
+            ("caseId", request.case_id),
+            ("goal", request.goal),
+            ("outcome", request.outcome),
+            ("phase", request.phase),
+            ("resolutionStatus", request.resolution_status),
+            ("assertionStatus", request.assertion_status),
+            ("contextSummary", request.context_summary),
+        ] {
+            if let Some(value) = value
+                .map(|value| normalize_whitespace(&value))
+                .filter(|value| !value.is_empty())
+            {
+                args.insert(key.to_string(), json!(value));
+            }
+        }
 
         self.call_tool(&config, "remember", Value::Object(args))
             .await
@@ -419,12 +461,7 @@ impl MementoBackend {
     }
 }
 
-fn env_var_value(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
+impl MemoryBackend for MementoBackend {}
 
 fn render_rpc_error(error: &Value) -> String {
     let message = error
@@ -439,11 +476,6 @@ fn render_rpc_error(error: &Value) -> String {
     }
 }
 
-/// #2049 Finding 12: replace any occurrence of the live memento access key
-/// with a fixed placeholder before the value lands in error logs / user-facing
-/// warnings. We never want a bearer token to be inlined into tracing output or
-/// Discord messages. Short access keys (<12 chars, which would over-match) are
-/// passed through unchanged.
 fn redact_memento_secret(body: &str, access_key: &str) -> String {
     let key = access_key.trim();
     if key.len() < 12 {
@@ -462,18 +494,12 @@ fn is_session_error(message: &str) -> bool {
 }
 
 fn extract_tool_result(payload: &Value, tool_name: &str) -> Result<ToolCallResult, String> {
-    if payload
-        .get("result")
-        .and_then(|result| result.get("isError"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    if payload.pointer("/result/isError").and_then(Value::as_bool) == Some(true) {
         return Err(format!("memento {tool_name} returned isError=true"));
     }
 
     let text = payload
-        .get("result")
-        .and_then(|result| result.get("content"))
+        .pointer("/result/content")
         .and_then(Value::as_array)
         .and_then(|items| {
             items
@@ -486,12 +512,7 @@ fn extract_tool_result(payload: &Value, tool_name: &str) -> Result<ToolCallResul
     let parsed: Value = serde_json::from_str(text).map_err(|err| {
         format!("memento {tool_name} content decode failed: {err}; content={text}")
     })?;
-    if parsed
-        .get("success")
-        .and_then(Value::as_bool)
-        .map(|success| !success)
-        .unwrap_or(false)
-    {
+    if parsed.get("success").and_then(Value::as_bool) == Some(false) {
         let error = parsed
             .get("error")
             .and_then(Value::as_str)
@@ -506,94 +527,38 @@ fn extract_tool_result(payload: &Value, tool_name: &str) -> Result<ToolCallResul
     })
 }
 
-fn insert_optional_arg(args: &mut Map<String, Value>, key: &str, value: Option<String>) {
-    let Some(value) = value
-        .map(|value| normalize_whitespace(&value))
-        .filter(|value| !value.is_empty())
-    else {
-        return;
-    };
-    args.insert(key.to_string(), json!(value));
-}
-
-impl MemoryBackend for MementoBackend {
-    fn capture<'a>(&'a self, request: CaptureRequest) -> MemoryFuture<'a, CaptureResult> {
-        Box::pin(async move {
-            // Raw turns belong to AgentDesk's transcript store, not durable
-            // semantic memory. The previous writer exceeded Memento's 1,000
-            // character episode limit and produced hard-cut `...` fragments.
-            // Explicit model-owned `remember` calls remain available.
-            let _ = request;
-            CaptureResult {
-                skipped: true,
-                ..CaptureResult::default()
-            }
-        })
-    }
-
-    fn reflect<'a>(&'a self, request: ReflectRequest) -> MemoryFuture<'a, CaptureResult> {
-        Box::pin(async move {
-            // A transcript tail is not a self-contained fact. Passing the
-            // former 320-character mechanical summary to `reflect` created a
-            // 300+`...` fact and then a duplicate episode. Keep explicit MCP
-            // reflect calls model-owned; the automatic backend sink is inert.
-            let _ = request;
-            CaptureResult {
-                skipped: true,
-                ..CaptureResult::default()
-            }
-        })
-    }
-}
-
 #[cfg(test)]
 mod backend_tests {
     use super::*;
+    use crate::services::memory::CaptureRequest;
     use crate::services::provider::ProviderKind;
 
     #[tokio::test]
-    async fn automatic_turn_capture_and_transcript_reflect_never_reach_memento_writers() {
+    async fn automatic_turn_capture_never_reaches_memento_writers() {
         let backend = MementoBackend::new(ResolvedMemorySettings {
             backend: crate::domain::memory::MemoryBackendKind::Memento,
             ..ResolvedMemorySettings::default()
         });
 
-        // These payloads cross both truncation boundaries that previously
-        // yielded 1,003-character episodes and 303-character reflect rows.
         let capture = backend
             .capture(CaptureRequest {
                 provider: ProviderKind::Codex,
                 role_id: "project-agentdesk".to_string(),
                 channel_id: 42,
                 session_id: "provider-session".to_string(),
-                dispatch_id: None,
                 user_text: "u".repeat(2_500),
                 assistant_text: "a".repeat(2_500),
             })
             .await;
-        let reflect = backend
-            .reflect(ReflectRequest {
-                provider: ProviderKind::Codex,
-                role_id: "project-agentdesk".to_string(),
-                channel_id: 42,
-                channel_name: Some("agentdesk".to_string()),
-                session_id: "provider-session".to_string(),
-                reason: crate::services::memory::SessionEndReason::IdleExpiry,
-                transcript: "[Assistant]: progress update\n".repeat(40),
-            })
-            .await;
-
-        for result in [capture, reflect] {
-            assert!(result.skipped, "automatic persistence must stay disabled");
-            assert!(
-                result.warnings.is_empty(),
-                "policy skip is not a transport/runtime failure"
-            );
-            assert!(
-                result.token_usage.is_zero(),
-                "a skipped writer must not report an MCP call"
-            );
-        }
+        assert!(capture.skipped, "automatic persistence must stay disabled");
+        assert!(
+            capture.warnings.is_empty(),
+            "policy skip is not a transport/runtime failure"
+        );
+        assert!(
+            capture.token_usage.is_zero(),
+            "a skipped writer must not report an MCP call"
+        );
     }
 }
 

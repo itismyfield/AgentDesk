@@ -26,30 +26,42 @@ impl std::io::Write for TooOldLogWriter {
     }
 }
 
+struct DropClock(chrono::DateTime<chrono::Utc>, Instant);
+
+impl super::super::clock::CatchUpClock for DropClock {
+    fn sample(&self) -> (chrono::DateTime<chrono::Utc>, Instant) {
+        (self.0, self.1)
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
-async fn production_sweep_too_old_drops_leave_no_outbox_notice_pg() {
+async fn production_sweep_replies_only_to_unprocessed_expired_humans_pg() {
+    use crate::db::turns::{
+        TerminalOutcome, TurnReceipt, discord_delivery_origin, discord_turn_id, record_turn_receipt,
+    };
     let root = scoped_runtime_root();
     let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
-        "agentdesk_catch_up_no_too_old_notice",
-        "catch-up drops without resend notices",
+        "catch_up_expired_notice",
+        "catch-up replies to expired human inputs",
     )
     .await
     else {
         return;
     };
     let pool = pg_db.connect_and_migrate().await;
-    let shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_453_004);
-    let started = std::time::Instant::now();
-    let first_id = message_id_with_age(1, Duration::from_secs(410));
-    let second_id = message_id_with_age(2, Duration::from_secs(400));
-    write_checkpoint(root.path(), &provider, channel_id, first_id.get() - 1);
-    {
-        let mut settings = shared.settings.write().await;
-        settings.owner_user_id = Some(OWNER_ID);
-        settings.allowed_user_ids = vec![HUMAN_ID];
-    }
+    let now = message_id_with_age(0, Duration::ZERO);
+    let clock = DropClock(*now.created_at(), Instant::now());
+    let at = |secs: u64| MessageId::new(now.get() - ((secs * 1000) << 22));
+    let [
+        archived,
+        first,
+        recorded,
+        alias,
+        second,
+        boundary,
+        after_five,
+        five,
+    ] = [86_408, 86_405, 86_404, 86_403, 86_401, 86_400, 301, 300].map(at);
     let logs = Arc::new(Mutex::new(Vec::new()));
     let writer = TooOldLogWriter(Arc::clone(&logs));
     let subscriber = tracing_subscriber::fmt()
@@ -59,103 +71,107 @@ async fn production_sweep_too_old_drops_leave_no_outbox_notice_pg() {
         .finish();
     crate::logging::test_capture::pin_callsite_interest();
     let _guard = tracing::subscriber::set_default(subscriber);
-
-    for (index, (id, content)) in [
-        (first_id, "첫 사용자 요청"),
-        (first_id, "첫 사용자 요청"),
-        (second_id, "새 사용자 요청"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let api = TestCatchUpApi::new(vec![discord_message(
-            channel_id, id, HUMAN_ID, false, content,
-        )]);
-        run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-        assert!(
-            super::super::mailbox_snapshot(&shared, channel_id)
-                .await
-                .intervention_queue
-                .is_empty(),
-            "too-old input must be dropped without recovery"
-        );
-        assert_eq!(
-            shared.last_message_ids.get(&channel_id).map(|id| *id),
-            Some(id.get())
-        );
-        assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM relay_dead_letter")
-                    .fetch_one(&pool)
-                    .await
-                    .expect("count dead letters");
-                if count == if index < 2 { 1 } else { 2 } {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("durable DLQ producer must finish");
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox")
-            .fetch_one(&pool)
-            .await
-            .expect("count outbox rows");
-        assert_eq!(
-            count, 0,
-            "too-old drops must enqueue no notice, including repeat and new batches"
-        );
-    }
-    let mut records = stored_dead_letters(&pool).await;
-    // Ages grow with wall time spent in the sweep; bound them by measured elapsed time.
-    let slack = started.elapsed().as_secs() + 1;
-    for (row, expected) in records.iter_mut().zip([410_u64, 400]) {
-        let age: u64 = row
-            .5
-            .strip_prefix("age_secs=")
-            .and_then(|rest| rest.strip_suffix(" > max_age_secs=300"))
-            .and_then(|age| age.parse().ok())
-            .unwrap_or_else(|| panic!("unexpected too-old reason: {}", row.5));
-        assert!(
-            (expected..=expected + slack).contains(&age),
-            "age_secs={age} outside {expected}..={}",
-            expected + slack
-        );
-        row.5 = format!("age_secs={expected} > max_age_secs=300");
-    }
-    assert_eq!(
-        records,
-        [
-            (first_id, "첫 사용자 요청", 410),
-            (second_id, "새 사용자 요청", 400),
-        ]
+    for (index, provider) in [ProviderKind::Claude, ProviderKind::Codex]
         .into_iter()
-        .map(|(id, content, age)| (
-            crate::db::relay_dead_letter::KIND_CATCH_UP_TOO_OLD.to_string(),
-            channel_id.to_string(),
-            Some(HUMAN_ID.to_string()),
-            Some(id.get().to_string()),
-            content.to_string(),
-            format!("age_secs={age} > max_age_secs=300"),
-        ))
-        .collect::<Vec<_>>()
-    );
-    let logs =
-        String::from_utf8(logs.lock().expect("log capture lock").clone()).expect("utf8 logs");
-    let warning = logs
-        .lines()
-        .find(|line| line.contains("catch-up: dropped too-old message(s)"))
-        .expect("drop warning");
-    assert!(
-        warning.contains("WARN") && warning.contains("too_old=1"),
-        "{logs}"
-    );
-    assert!(
-        logs.contains("too_old=1") && logs.contains("recovered=0"),
-        "{logs}"
-    );
-    assert!(!logs.contains("aggregate resend notice enqueued"), "{logs}");
+        .enumerate()
+    {
+        let shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let channel = ChannelId::new(4_453_004 + index as u64);
+        {
+            let mut settings = shared.settings.write().await;
+            settings.owner_user_id = Some(OWNER_ID);
+            settings.allowed_user_ids = vec![HUMAN_ID];
+            settings.allowed_bot_ids = vec![INFO_BOT_ID];
+        }
+        record_turn_receipt(
+            &pool,
+            &TurnReceipt {
+                turn_id: &discord_turn_id(channel.get(), recorded.get()),
+                channel_id: &channel.to_string(),
+                provider: provider.as_str(),
+                agent_id: None,
+                session_key: None,
+                started_at: None,
+                confirmed_at: chrono::Utc::now(),
+                outcome: TerminalOutcome::Completed,
+                consumed_origin_ids: &[discord_delivery_origin(channel.get(), alias.get())],
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO turns_archive(turn_id, channel_id, started_at, finished_at) VALUES ($1, $2, now(), now())")
+            .bind(discord_turn_id(channel.get(), archived.get())).bind(channel.to_string()).execute(&pool).await.unwrap();
+        let mut messages = vec![
+            discord_message(
+                channel,
+                at(86_402),
+                INFO_BOT_ID,
+                false,
+                "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000 task",
+            ),
+            discord_message(
+                channel,
+                at(86_406),
+                UNAUTHORIZED_HUMAN_ID,
+                false,
+                "not authorized",
+            ),
+        ];
+        for id in [archived, first, recorded, alias, boundary, after_five, five] {
+            messages.push(discord_message(
+                channel,
+                id,
+                HUMAN_ID,
+                false,
+                &format!("request {id}"),
+            ));
+        }
+        for expected in [first, second] {
+            write_checkpoint(root.path(), &provider, channel, at(86_409).get());
+            let api = TestCatchUpApi::new(messages.clone()).with_phase2_messages(Vec::new());
+            run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&clock)).await;
+            assert_eq!(
+                *api.expired.lock().unwrap(),
+                [(channel, expected.get(), "⚠️ 24시간 안에 처리하지 못한 요청 1건을 실행하지 않았습니다. 필요하면 다시 보내주세요.".to_owned())]
+            );
+            assert_eq!(
+                queued_sources(&shared, channel).await,
+                [boundary, after_five, five]
+            );
+            assert!(!shared.catch_up_retry_pending.contains_key(&channel));
+            messages.retain(|msg| msg.id < boundary);
+            messages.push(discord_message(
+                channel,
+                second,
+                HUMAN_ID,
+                false,
+                "new expired request",
+            ));
+        }
+        let dlq = stored_dead_letters(&pool).await;
+        for (id, age) in [(first, 86_405), (second, 86_401)] {
+            assert!(dlq.iter().any(|row| row.0
+                == crate::db::relay_dead_letter::KIND_CATCH_UP_TOO_OLD
+                && row.1 == channel.to_string()
+                && row.2 == Some(HUMAN_ID.to_string())
+                && row.3 == Some(id.to_string())
+                && !row.4.is_empty()
+                && row.5 == format!("age_secs={age} > max_age_secs=86400")));
+        }
+        assert!(
+            !dlq.iter()
+                .any(|row| row.1 == channel.to_string() && row.3 == Some(alias.to_string()))
+        );
+    }
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "no unanchored aggregate outbox notice");
+    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    assert!(logs.lines().any(|line| line.contains("WARN")
+        && line.contains("catch-up: dropped too-old message(s)")
+        && line.contains("too_old=")));
     pool.close().await;
     pg_db.drop().await;
 }

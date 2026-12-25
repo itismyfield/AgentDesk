@@ -22,7 +22,6 @@ input-single-path/HerdrBusyReobserveRestartCancel.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartClear.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartCompact.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartContinuation.cfg	HerdrBusyReobserve	-	-
-input-single-path/HerdrBusyReobserveRestartDraft.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartDueRace.cfg	HerdrBusyReobserve	RHNoFrontDueRace,RHNoLeafDueRace,RHNoDeadlineWin,RHNoKeyAtDue	-
 input-single-path/HerdrBusyReobserveRestartEpochNoticeKey.cfg	HerdrBusyReobserve	RHOneNoticeRecord	-
 input-single-path/HerdrBusyReobserveRestartFallbackIdle.cfg	HerdrBusyReobserve	RHRunningContract	-
@@ -51,7 +50,6 @@ input-single-path/HerdrBusyReobserveRestartNonce.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartNoticeCrash.cfg	HerdrBusyReobserve	RHNoCrashReplay	-
 input-single-path/HerdrBusyReobserveRestartOldReply.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartOldSnapshot.cfg	HerdrBusyReobserve	-	-
-input-single-path/HerdrBusyReobserveRestartPaneUnreadable.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartPending.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartPrompt.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartRace.cfg	HerdrBusyReobserve	-	-
@@ -74,10 +72,6 @@ input-single-path/HerdrBusyReobserveRestartStaleGeneration.cfg	HerdrBusyReobserv
 input-single-path/HerdrBusyReobserveRestartStop.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartStopContext.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartTerminate.cfg	HerdrBusyReobserve	-	-
-input-single-path/HerdrBusyReobserveRestartTmuxMetadataAfter.cfg	HerdrBusyReobserve	-	-
-input-single-path/HerdrBusyReobserveRestartTmuxMetadataBefore.cfg	HerdrBusyReobserve	-	RHNoInfiniteKeep,RHEndExactlyOnce
-input-single-path/HerdrBusyReobserveRestartTmuxMetadataNoWiring.cfg	HerdrBusyReobserve	-	RHNoInfiniteKeep,RHEndExactlyOnce
-input-single-path/HerdrBusyReobserveRestartTmuxMetadataReboot.cfg	HerdrBusyReobserve	RHNoRebootMidHold	-
 input-single-path/HerdrBusyReobserveRestartTool.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartUnwired.cfg	HerdrBusyReobserve	-	RHNoInfiniteKeep,RHEndExactlyOnce
 input-single-path/HerdrBusyReobserveRestartValid.cfg	HerdrBusyReobserve	-	-
@@ -85,14 +79,6 @@ input-single-path/HerdrBusyReobserveRestartWiredMissing.cfg	HerdrBusyReobserve	-
 input-single-path/HerdrBusyReobserveSourceLateBefore.cfg	HerdrBusyReobserve	-	HealthyRecoveryDelivers
 input-single-path/HerdrBusyReobserveSourceLateFixed.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveSourceMismatchFixed.cfg	HerdrBusyReobserve	-	-
-input-single-path/HerdrBusyReobserveTmuxDraftHoldAfter.cfg	HerdrBusyReobserve	-	-
-input-single-path/HerdrBusyReobserveTmuxDraftHoldBefore.cfg	HerdrBusyReobserve	RHOtherHoldPreserved	RHHealthyDelivers
-input-single-path/HerdrBusyReobserveTmuxLateFollowerAfter.cfg	HerdrBusyReobserve	-	-
-input-single-path/HerdrBusyReobserveTmuxLateFollowerBefore.cfg	HerdrBusyReobserve	RHNoLateLoss	-
-input-single-path/HerdrBusyReobserveTmuxModalHoldAfter.cfg	HerdrBusyReobserve	-	-
-input-single-path/HerdrBusyReobserveTmuxModalHoldBefore.cfg	HerdrBusyReobserve	RHOtherHoldPreserved	RHHealthyDelivers
-input-single-path/HerdrBusyReobserveTmuxRetryDueAfter.cfg	HerdrBusyReobserve	-	-
-input-single-path/HerdrBusyReobserveTmuxRetryDueBefore.cfg	HerdrBusyReobserve	RHNoRetryPastDue	RHEndExactlyOnce
 input-single-path/HerdrBusyReobserveUnknownKeepResurrect.cfg	HerdrBusyReobserve	WakeNeedsSameOwner,NoResurrection,AtMostOnce,SettledExactlyOnce	-
 input-single-path/HerdrBusyReobserveUnknownkeepFixed.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveWriterLateBefore.cfg	HerdrBusyReobserve	-	HealthyRecoveryDelivers

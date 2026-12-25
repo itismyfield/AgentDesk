@@ -1,10 +1,7 @@
 use super::receipt::Disposition;
-use super::write::{self, BeginFrom, CanonicalInput, EffectProjection, ExactAttempt, WriteError};
+use super::write::{self, CanonicalInput, WriteError};
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::replay_policy::live::{Activity, RawObservation, Seen, TerminalKind};
 use sqlx::{AssertSqlSafe, PgPool};
-
-const TARGET: &str = r#"["provider_start","claude","chan"]"#;
 
 async fn setup() -> (TestPostgresDb, PgPool) {
     let fixture = TestPostgresDb::create().await;
@@ -32,45 +29,30 @@ fn input(key: &str, channel: &str, sources: &[&str]) -> CanonicalInput {
     }
 }
 
-fn effect(binding: &serde_json::Value) -> EffectProjection<'_> {
-    EffectProjection {
-        effect_target: TARGET,
-        input_hash: "prepared-input",
-        binding,
-    }
-}
-
-async fn register(pool: &PgPool, request: &CanonicalInput) -> (i64, String) {
+async fn register(pool: &PgPool, request: &CanonicalInput) -> i64 {
     let receipt = write::register_or_reuse(pool, request, "node-a")
         .await
         .expect("register receipt");
     assert_eq!(receipt.disposition, Disposition::RegisteredNotStarted);
-    (receipt.id, receipt.episode_nonce.expect("registered nonce"))
+    receipt.id
 }
 
-async fn start(pool: &PgPool, request: &CanonicalInput) -> ExactAttempt {
-    let (id, nonce) = register(pool, request).await;
-    let binding = serde_json::json!({ "owner": "owner-a" });
-    let from = BeginFrom::Registered { nonce: &nonce };
-    let ack = write::begin(pool, id, from, &effect(&binding), "incarnation-a")
-        .await
-        .expect("begin registered attempt");
-    ack.into_parts().0
+async fn start(pool: &PgPool, request: &CanonicalInput) -> i64 {
+    let id = register(pool, request).await;
+    sqlx::query(
+        "UPDATE intake_outbox
+            SET replay_disposition = 'started_unclassified',
+                replay_owner_incarnation = 'incarnation-a',
+                replay_preserved = replay_preserved || jsonb_build_object(
+                    'projection', jsonb_build_object('nonce', replay_episode_nonce))
+          WHERE id = $1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .expect("start registered attempt");
+    id
 }
-
-fn observed(attempt: &ExactAttempt, seen: &[Seen]) -> RawObservation {
-    let mut observation = RawObservation::for_attempt(attempt);
-    for item in seen {
-        observation.record(*item);
-    }
-    observation
-}
-
-const COMPLETE: [Seen; 3] = [
-    Seen::StdoutEof,
-    Seen::Exited { waited: true },
-    Seen::StderrDrained,
-];
 
 async fn receipt_row(
     pool: &PgPool,
@@ -189,87 +171,30 @@ async fn exact_attempt_migration_preserves_0136_rows_and_reapplies_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn begin_commits_one_start_per_registered_attempt_pg() {
+async fn a_source_of_a_started_request_is_not_registered_again_pg() {
     let (fixture, pool) = setup().await;
-    let request = input("request-once", "chan", &["m1", "m2"]);
-    let (id, nonce) = register(&pool, &request).await;
-    assert_eq!(
-        register(&pool, &request).await,
-        (id, nonce.clone()),
-        "same key reuses"
-    );
-    let mut changed = input("request-once", "chan", &["m1", "m2"]);
-    changed.original_text = "a different request".into();
-    assert!(matches!(
-        write::register_or_reuse(&pool, &changed, "node-a").await,
-        Err(WriteError::IdentityConflict(conflict)) if conflict == id
-    ));
-
-    let binding = serde_json::json!({ "owner": "owner-a" });
     start(&pool, &input("started-elsewhere", "chan", &["m9"])).await;
     let overlapping = input("overlapping", "chan", &["m3", "m9"]);
-    assert!(
-        matches!(
-            write::register_or_reuse(&pool, &overlapping, "node-a").await,
-            Err(WriteError::Fenced(message)) if message.contains("already started")
-        ),
-        "a source of a started request cannot be registered again"
-    );
-    let wrong = BeginFrom::Registered {
-        nonce: "not-the-nonce",
-    };
     assert!(matches!(
-        write::begin(&pool, id, wrong, &effect(&binding), "incarnation-a").await,
-        Err(WriteError::CasMiss)
+        write::register_or_reuse(&pool, &overlapping, "node-a").await,
+        Err(WriteError::Fenced(message)) if message.contains("already started")
     ));
-    let mut outcomes = Vec::new();
-    for incarnation in ["incarnation-a", "incarnation-b"] {
-        let from = BeginFrom::Registered { nonce: &nonce };
-        outcomes.push(write::begin(&pool, id, from, &effect(&binding), incarnation).await);
-    }
-    let first = outcomes.remove(0).expect("first begin commits");
-    assert!(
-        matches!(outcomes.remove(0), Err(WriteError::CasMiss)),
-        "second begin must miss"
-    );
-    let (attempt, target, input_hash) = first.into_parts();
-    assert_eq!(
-        (attempt.receipt_id(), attempt.nonce(), attempt.retry_of()),
-        (id, nonce.as_str(), None)
-    );
-    assert_eq!(
-        (target.as_str(), input_hash.as_str()),
-        (TARGET, "prepared-input")
-    );
-    let (disposition, _, _, preserved) = receipt_row(&pool, id).await;
-    assert_eq!(disposition, "started_unclassified");
-    assert_eq!(preserved["projection"]["nonce"], nonce.as_str());
-    assert_eq!(preserved["projection"]["binding"], binding);
-    assert_eq!(preserved["provenance"], "new_input");
-    let incarnation: String =
-        sqlx::query_scalar("SELECT replay_owner_incarnation FROM intake_outbox WHERE id = $1")
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(incarnation, "incarnation-a");
     finish(fixture, pool).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn database_refuses_inexact_attempt_transitions_pg() {
     let (fixture, pool) = setup().await;
-    let (registered, _) = register(&pool, &input("registered", "chan", &["r1"])).await;
-    let started = start(&pool, &input("started", "chan", &["s1"])).await;
-    let no_effect = start(&pool, &input("no-effect", "chan", &["n1"])).await;
-    let no_effect_id = no_effect.receipt_id();
-    let evidence = observed(&no_effect, &COMPLETE)
-        .no_effect_evidence()
-        .unwrap();
-    write::classify_no_effect(&pool, no_effect, &evidence)
-        .await
-        .unwrap();
-    let id = started.receipt_id();
+    let registered = register(&pool, &input("registered", "chan", &["r1"])).await;
+    let id = start(&pool, &input("started", "chan", &["s1"])).await;
+    let no_effect_id = start(&pool, &input("no-effect", "chan", &["n1"])).await;
+    sqlx::query(
+        "UPDATE intake_outbox SET replay_disposition = 'startup_failed_no_effect' WHERE id = $1",
+    )
+    .bind(no_effect_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     let refusals: [(&str, i64); 7] = [
         (
             "SET replay_disposition = 'started_unclassified', replay_owner_incarnation = 'i',
@@ -327,290 +252,5 @@ async fn database_refuses_inexact_attempt_transitions_pg() {
     .execute(&pool)
     .await
     .expect("an exact retry keeps passing");
-    finish(fixture, pool).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn exact_retry_moves_session_off_stale_resume_once_pg() {
-    let (fixture, pool) = setup().await;
-    let attempt = start(&pool, &input("retry", "chan", &["t1"])).await;
-    let (id, previous) = (attempt.receipt_id(), attempt.nonce().to_string());
-    sqlx::query(
-        "INSERT INTO sessions (session_key, channel_id, provider, status, current_replay_receipt_id,
-                               replay_episode_nonce, claude_session_id, raw_provider_session_id)
-         VALUES ('retry-session', 'chan', 'claude', 'turn_active', $1, $2, 'stale', 'stale')",
-    )
-    .bind(id)
-    .bind(&previous)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let clear = "UPDATE sessions SET claude_session_id = NULL WHERE session_key = 'retry-session'";
-    fenced(
-        sqlx::query(clear).execute(&pool).await,
-        "general clear of a started session",
-    );
-    let evidence = observed(&attempt, &COMPLETE).no_effect_evidence().unwrap();
-    let (acked_id, acked_previous, ..) = write::classify_no_effect(&pool, attempt, &evidence)
-        .await
-        .expect("commit no-effect")
-        .into_parts();
-    assert_eq!((acked_id, acked_previous.as_str()), (id, previous.as_str()));
-
-    let binding = serde_json::json!({ "owner": "owner-a" });
-    let retry = |session_key| BeginFrom::NoEffect {
-        previous: &previous,
-        next: "next-nonce",
-        session_key,
-    };
-    assert!(matches!(
-        write::begin(
-            &pool,
-            id,
-            retry("other-session"),
-            &effect(&binding),
-            "incarnation-a"
-        )
-        .await,
-        Err(WriteError::CasMiss)
-    ));
-    let (disposition, nonce, _, _) = receipt_row(&pool, id).await;
-    assert_eq!(
-        (disposition.as_str(), nonce.as_str()),
-        ("startup_failed_no_effect", previous.as_str())
-    );
-
-    let ack = write::begin(
-        &pool,
-        id,
-        retry("retry-session"),
-        &effect(&binding),
-        "incarnation-a",
-    )
-    .await
-    .expect("exact retry commits");
-    assert_eq!(ack.into_parts().0.retry_of(), Some(previous.as_str()));
-    let (disposition, nonce, retry_of, _) = receipt_row(&pool, id).await;
-    assert_eq!(
-        (disposition.as_str(), nonce.as_str(), retry_of.as_deref()),
-        (
-            "started_unclassified",
-            "next-nonce",
-            Some(previous.as_str())
-        )
-    );
-    let session: (Option<String>, Option<String>, String) = sqlx::query_as(
-        "SELECT claude_session_id, raw_provider_session_id, replay_episode_nonce
-           FROM sessions WHERE session_key = 'retry-session'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(session, (None, None, "next-nonce".to_string()));
-    for later in [
-        "UPDATE sessions SET claude_session_id = 'other' WHERE session_key = 'retry-session'",
-        "UPDATE sessions SET replay_episode_nonce = 'again' WHERE session_key = 'retry-session'",
-    ] {
-        fenced(sqlx::query(later).execute(&pool).await, later);
-    }
-    assert!(matches!(
-        write::begin(
-            &pool,
-            id,
-            retry("retry-session"),
-            &effect(&binding),
-            "incarnation-a"
-        )
-        .await,
-        Err(WriteError::CasMiss)
-    ));
-    finish(fixture, pool).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn live_evidence_requires_a_complete_observation_and_one_provider_terminal_pg() {
-    let (fixture, pool) = setup().await;
-    let attempt = start(&pool, &input("evidence", "chan", &["e1"])).await;
-    let done = Seen::Terminal(TerminalKind::Done);
-    let error = Seen::Terminal(TerminalKind::Error);
-    let incomplete: [&[Seen]; 4] = [
-        &[Seen::StdoutEof, Seen::Exited { waited: true }, done],
-        &[Seen::StdoutEof, Seen::StderrDrained, done],
-        &[Seen::Exited { waited: true }, Seen::StderrDrained, done],
-        &[
-            Seen::StdoutEof,
-            Seen::Exited { waited: false },
-            Seen::StderrDrained,
-            done,
-        ],
-    ];
-    for seen in incomplete {
-        let observation = observed(&attempt, seen);
-        assert!(observation.terminal_evidence().is_none(), "{seen:?}");
-        assert!(observation.no_effect_evidence().is_none(), "{seen:?}");
-    }
-    let broken = observed(&attempt, &[&COMPLETE[..], &[Seen::Broken, error]].concat());
-    assert!(broken.terminal_evidence().is_none() && broken.no_effect_evidence().is_none());
-    let done_then_error = observed(&attempt, &[&COMPLETE[..], &[done, error]].concat());
-    assert!(done_then_error.terminal_evidence().is_none());
-    let finished = observed(&attempt, &[&COMPLETE[..], &[done]].concat());
-    assert_eq!(
-        finished.terminal_evidence().map(|e| e.kind()),
-        Some(TerminalKind::Done)
-    );
-    assert!(
-        finished.no_effect_evidence().is_none(),
-        "a finished turn is an effect"
-    );
-    for activity in [Activity::Output, Activity::Tool, Activity::Unclassified] {
-        let active = observed(
-            &attempt,
-            &[&COMPLETE[..], &[Seen::Activity(activity)]].concat(),
-        );
-        assert!(active.no_effect_evidence().is_none(), "{activity:?}");
-        assert_eq!(active.hold_reason(), "activity after start");
-    }
-    let quiet = observed(&attempt, &[&COMPLETE[..], &[error]].concat());
-    assert!(quiet.no_effect_evidence().is_some());
-    assert_eq!(
-        quiet.terminal_evidence().map(|e| e.kind()),
-        Some(TerminalKind::Error)
-    );
-    finish(fixture, pool).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn classification_commits_only_for_its_exact_attempt_pg() {
-    let (fixture, pool) = setup().await;
-    let first = start(&pool, &input("first", "chan", &["c1"])).await;
-    let other = start(&pool, &input("other", "chan", &["c2"])).await;
-    let done = [&COMPLETE[..], &[Seen::Terminal(TerminalKind::Done)]].concat();
-    let other_terminal = observed(&other, &done).terminal_evidence().unwrap();
-    assert!(matches!(
-        write::classify_normal(&pool, &first, &other_terminal).await,
-        Err(WriteError::CasMiss)
-    ));
-    assert_eq!(
-        receipt_row(&pool, first.receipt_id()).await.0,
-        "started_unclassified"
-    );
-    let terminal = observed(&first, &done).terminal_evidence().unwrap();
-    write::classify_normal(&pool, &first, &terminal)
-        .await
-        .expect("exact classification");
-    assert_eq!(
-        receipt_row(&pool, first.receipt_id()).await.0,
-        "classified_normal"
-    );
-    assert!(matches!(
-        write::classify_normal(&pool, &first, &terminal).await,
-        Err(WriteError::CasMiss)
-    ));
-    let hold = serde_json::json!({ "partial_body": "kept" });
-    assert!(matches!(
-        write::withhold(&pool, &first, "late", &hold).await,
-        Err(WriteError::CasMiss)
-    ));
-    write::withhold(&pool, &other, "activity after start", &hold)
-        .await
-        .expect("hold the other attempt");
-    let (disposition, _, _, preserved) = receipt_row(&pool, other.receipt_id()).await;
-    assert_eq!(disposition, "withheld");
-    assert_eq!(preserved["partial_body"], "kept");
-    assert_eq!(preserved["projection"]["nonce"], other.nonce());
-    pool.close().await;
-    assert!(
-        matches!(
-            write::withhold(&pool, &other, "late", &hold).await,
-            Err(WriteError::Storage(sqlx::Error::PoolClosed))
-        ),
-        "a storage failure is never reported as a committed hold"
-    );
-    fixture.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn same_receipt_new_nonce_rejects_old_terminal_and_no_effect_evidence_pg() {
-    let (fixture, pool) = setup().await;
-    let first = start(&pool, &input("same-receipt", "chan", &["same-source"])).await;
-    let id = first.receipt_id();
-    let previous = first.nonce().to_string();
-    let observation = observed(
-        &first,
-        &[&COMPLETE[..], &[Seen::Terminal(TerminalKind::Error)]].concat(),
-    );
-    let terminal = observation.terminal_evidence().unwrap();
-    let no_effect = observation.no_effect_evidence().unwrap();
-    sqlx::query(
-        "INSERT INTO sessions (session_key, channel_id, provider, status, current_replay_receipt_id,
-                               replay_episode_nonce, claude_session_id, raw_provider_session_id)
-         VALUES ('same-receipt-session', 'chan', 'claude', 'turn_active', $1, $2, 'stale', 'stale')",
-    )
-    .bind(id)
-    .bind(&previous)
-    .execute(&pool)
-    .await
-    .unwrap();
-    write::classify_no_effect(&pool, first, &no_effect)
-        .await
-        .expect("commit the original no-effect attempt");
-    let binding = serde_json::json!({ "owner": "owner-a" });
-    let next = write::begin(
-        &pool,
-        id,
-        BeginFrom::NoEffect {
-            previous: &previous,
-            next: "same-receipt-next-nonce",
-            session_key: "same-receipt-session",
-        },
-        &effect(&binding),
-        "incarnation-a",
-    )
-    .await
-    .unwrap()
-    .into_parts()
-    .0;
-    assert_eq!(next.receipt_id(), id);
-    assert_ne!(next.nonce(), previous);
-    let before = receipt_row(&pool, id).await;
-    assert!(matches!(
-        write::classify_normal(&pool, &next, &terminal).await,
-        Err(WriteError::CasMiss)
-    ));
-    assert_eq!(receipt_row(&pool, id).await, before);
-    assert!(matches!(
-        write::classify_no_effect(&pool, next, &no_effect).await,
-        Err(WriteError::CasMiss)
-    ));
-    assert_eq!(receipt_row(&pool, id).await, before);
-    assert_eq!(before.0, "started_unclassified");
-    assert_eq!(before.1, "same-receipt-next-nonce");
-    assert_eq!(before.2.as_deref(), Some(previous.as_str()));
-    finish(fixture, pool).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn begin_commit_failure_reports_ack_unknown_not_a_start_pg() {
-    let (fixture, pool) = setup().await;
-    sqlx::raw_sql(
-        "CREATE FUNCTION lose_commit() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN RAISE EXCEPTION 'commit acknowledgement lost'; END $$;
-         CREATE CONSTRAINT TRIGGER lose_start_commit AFTER UPDATE ON intake_outbox
-             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
-             WHEN (NEW.replay_disposition = 'started_unclassified')
-             EXECUTE FUNCTION lose_commit();",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let (id, nonce) = register(&pool, &input("lost-ack", "chan", &["l1"])).await;
-    let binding = serde_json::json!({});
-    let from = BeginFrom::Registered { nonce: &nonce };
-    let outcome = write::begin(&pool, id, from, &effect(&binding), "incarnation-a").await;
-    assert!(
-        matches!(&outcome, Err(WriteError::AckUnknown(error))
-            if error.to_string().contains("commit acknowledgement lost")),
-        "a lost commit acknowledgement is unknown, never a start or a clean failure: {outcome:?}"
-    );
     finish(fixture, pool).await;
 }

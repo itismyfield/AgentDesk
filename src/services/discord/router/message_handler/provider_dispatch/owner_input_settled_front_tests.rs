@@ -3,7 +3,7 @@
 use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
-use crate::services::discord::queue_io::input_ingress;
+use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::shared_state::test_rest;
 use crate::services::discord::{Intervention, SharedData};
 use crate::services::provider::ProviderKind;
@@ -49,12 +49,29 @@ type Posts = Arc<Mutex<Vec<Value>>>;
 
 /// Discord REST on this thread; keeps every request body the code sends.
 async fn rest() -> (Posts, test_rest::Guard) {
+    rest_with_revocation(None).await
+}
+
+async fn rest_with_revocation(
+    revoke: Option<super::ChannelMailboxHandle>,
+) -> (Posts, test_rest::Guard) {
     use axum::{Json, Router, body::Bytes};
     let posts = Posts::default();
     let kept = posts.clone();
     let app = Router::new().fallback(move |body: Bytes| {
         let kept = kept.clone();
+        let revoke = revoke.clone();
         async move {
+            if let Some(mailbox) = revoke {
+                mailbox
+                    .v2_request(|slot| {
+                        let owner = slot.as_mut().ok_or("no owner")?;
+                        let front = owner.front().ok_or("no front")?;
+                        owner.hold_front(&front)
+                    })
+                    .await
+                    .unwrap();
+            }
             kept.lock()
                 .unwrap()
                 .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
@@ -130,11 +147,10 @@ fn arrival(message: u64, author: u64, bot: bool, merge: bool) -> Intervention {
     }
 }
 
-/// Catch-up's queue seam during a restart window, which owes the arrival its queue notice.
 async fn catch_up_enqueue(shared: &Arc<SharedData>, item: &Intervention) {
     shared.restart.reconcile_done.store(false, Relaxed);
     let queued =
-        input_ingress::enqueue(shared, &ProviderKind::Claude, ChannelId::new(CHANNEL), item).await;
+        ingress::enqueue(shared, &ProviderKind::Claude, ChannelId::new(CHANNEL), item).await;
     assert!(queued.is_some_and(|outcome| outcome.enqueued));
 }
 
@@ -179,6 +195,21 @@ impl std::io::Write for Sink {
     }
 }
 
+async fn grant_front(
+    shared: &Arc<SharedData>,
+) -> crate::services::discord::queue_io::input_owner::drive::Front {
+    shared
+        .mailbox(ChannelId::new(CHANNEL))
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            owner.grant_front(&front)?;
+            Ok(front)
+        })
+        .await
+        .unwrap()
+}
+
 async fn start_front(shared: &Arc<SharedData>) -> (Result<(), String>, Vec<String>) {
     start_front_logging(shared, RETIRED_LOG).await
 }
@@ -190,16 +221,7 @@ async fn start_front_logging(
 ) -> (Result<(), String>, Vec<String>) {
     shared.restart.reconcile_done.store(true, Relaxed);
     let channel = ChannelId::new(CHANNEL);
-    let front = shared
-        .mailbox(channel)
-        .v2_request(|slot| {
-            let owner = slot.as_mut().ok_or("no owner")?;
-            let front = owner.front().ok_or("no front")?;
-            owner.grant_front(&front)?;
-            Ok(front)
-        })
-        .await
-        .unwrap();
+    let front = grant_front(shared).await;
     let sink = Sink::default();
     let writer = sink.clone();
     crate::logging::test_capture::pin_callsite_interest();
@@ -219,7 +241,7 @@ async fn start_front_logging(
         .filter(|line| line.contains(kind))
         .map(str::to_string)
         .collect();
-    (result, retired)
+    (result.map_err(String::from), retired)
 }
 
 /// This node is not the channel's O home, as the standby was, so a start it may not run is held.
@@ -254,8 +276,8 @@ async fn a_kept_front_another_node_completed_leaves_without_a_turn_pg() {
     };
     assert_eq!(
         queue_notices(&posts),
-        1,
-        "the standby noticed its hold once"
+        0,
+        "admission during a restart window posts no queue notice"
     );
     let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let keys = |value: &Value| {
@@ -289,7 +311,6 @@ async fn a_kept_front_another_node_completed_leaves_without_a_turn_pg() {
             "merge_consecutive",
             "message_id",
             "override_channel_id",
-            "queue_notice_claimed",
             "queued_generation",
             "reply_context",
             "source_message_ids",
@@ -303,7 +324,7 @@ async fn a_kept_front_another_node_completed_leaves_without_a_turn_pg() {
         "the first retained queue item must persist channel 42_101"
     );
     assert_eq!(kept["items"][0]["message_id"], MESSAGE);
-    assert_eq!(kept["items"][0]["queue_notice_claimed"], true);
+    assert!(kept["items"][0].get("queue_notice_claimed").is_none());
     assert_eq!(kept["admission_binds"][0]["at"]["kind"], "queued");
     let receipt = kept["admission_receipts"][0].as_str().unwrap();
     assert!(receipt.starts_with(&format!("{KEPT_TICKET}:")), "{receipt}");
@@ -324,7 +345,7 @@ async fn a_kept_front_another_node_completed_leaves_without_a_turn_pg() {
         owed, 0,
         "a Discord input carries no origin to owe a receipt to"
     );
-    assert_eq!(queue_notices(&posts), 1, "retiring posts no second notice");
+    assert_eq!(queue_notices(&posts), 0, "retiring posts no notice");
     set_owner_wake_for_tests(channel, previous);
     pool.close().await;
     db.drop().await;
@@ -358,4 +379,180 @@ async fn a_front_with_merged_followers_starts_as_before_pg() {
     set_owner_wake_for_tests(channel, previous);
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_exhausted_forward_leaves_the_front_with_one_resend_reply_pg() {
+    use crate::db::intake_outbox::{
+        claim_pending_for_target, mark_failed_pre_accept, notify_exhausted_once,
+        owner_fence_pg_tests::seed,
+    };
+    let _env = env();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = ChannelId::new(CHANNEL);
+    let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+    let _site = standby_site();
+    let (posts, _rest) = rest().await;
+    let standby = node(&pool).await;
+    for message in [MESSAGE, MESSAGE + 1] {
+        catch_up_enqueue(&standby, &arrival(message, 343_742_347, false, false)).await;
+    }
+    let route = seed(&pool, &CHANNEL.to_string(), "pending", false).await;
+    sqlx::query("UPDATE intake_outbox SET user_msg_id = $2 WHERE id = $1")
+        .bind(route)
+        .bind(MESSAGE.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    claim_pending_for_target(&pool, "fence-worker", "claude", "refusing-worker")
+        .await
+        .unwrap()
+        .expect("claim");
+    assert!(
+        mark_failed_pre_accept(&pool, route, "refusing-worker", "runtime ownership")
+            .await
+            .unwrap()
+    );
+    let (result, retired) = start_front(&standby).await;
+    assert_started_and_held(&result, &retired);
+    assert_eq!(items(&standby).await, [MESSAGE, MESSAGE + 1]);
+
+    assert_eq!(
+        notify_exhausted_once(&pool, None).await.unwrap(),
+        Some(route)
+    );
+    let running = Arc::new(crate::services::provider::CancelToken::new());
+    let mailbox = standby.mailbox(channel);
+    assert!(
+        mailbox
+            .try_start_turn(
+                running,
+                UserId::new(343_742_347),
+                MessageId::new(MESSAGE + 9)
+            )
+            .await
+    );
+    let front = grant_front(&standby).await;
+    let handed = (super::super::drive(&standby, channel).handoff)(front).await;
+    assert_eq!(
+        (handed.map_err(String::from), items(&standby).await),
+        (Ok(()), vec![MESSAGE + 1]),
+        "the next input reaches the front"
+    );
+
+    let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+    standby.settings.write().await.allowed_channel_ids = vec![CHANNEL];
+    registry.register("claude".into(), standby.clone()).await;
+    let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(m) FROM message_outbox m")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let field = |name: &str| rows[0][name].as_str().unwrap();
+    let (status, body) = crate::services::discord::outbound::recovery_notice::deliver(
+        &*registry,
+        (field("source"), Some(field("reason_code"))),
+        (field("target"), field("bot")),
+        (field("content"), Some(field("session_key"))),
+    )
+    .await
+    .expect("the reply route takes this notice");
+    assert_eq!(status, "200 OK", "{body}");
+    let replies: Vec<Value> = posts
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|body| body["content"] == rows[0]["content"])
+        .cloned()
+        .collect();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        replies[0]["message_reference"]["message_id"],
+        MESSAGE.to_string()
+    );
+    set_owner_wake_for_tests(channel, previous);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn i9101_revoked_local_and_writer_claims_stay_unsent() {
+    use super::{Cause, Failure, InputOrigin, OwnerTurn, Refusal};
+    use crate::services::discord::router::intake_dispatch::fail_unstartable_front;
+    use crate::services::tui_o::{cutover::test_override, writer::host};
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::i9101_revoked_local_and_writer_claims_stay_unsent"
+    )) {
+        return;
+    }
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+    let mailbox = shared.mailbox(ChannelId::new(CHANNEL));
+    let path = crate::services::discord::input_queue_path_for_test(&shared, CHANNEL);
+    mailbox.v2_adopt(path, "input-owner".into()).await.unwrap();
+    let item = serde_json::from_value(json!({"author_id":7,"message_id":MESSAGE,
+        "channel_id":CHANNEL,"source_message_ids":[MESSAGE],"queued_generation":1,"text":"input"}))
+    .unwrap();
+    super::admit(&mailbox, &item, super::AdmissionTicket::new()).await;
+    let grant = || {
+        mailbox.v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            assert!(owner.grant_front(&front)?);
+            Ok(front)
+        })
+    };
+    let front = grant().await.unwrap();
+    let claim = super::claim_turn(&mailbox, MESSAGE, &front)
+        .await
+        .unwrap()
+        .unwrap();
+    let (settled, answer) = tokio::sync::oneshot::channel();
+    let local = OwnerTurn {
+        mailbox: mailbox.clone(),
+        runtime: None,
+        claim,
+        settled,
+        origin: InputOrigin::Discord,
+        late: Default::default(),
+        recovery: Default::default(),
+        refusal: Default::default(),
+    };
+    let _site = test_override::force_channels(&[(CHANNEL, RuntimeHandoffKind::ClaudeTui)]);
+    let (posts, _rest) = rest_with_revocation(Some(mailbox.clone())).await;
+    let writer = || async {
+        fail_unstartable_front(
+            Some(&shared),
+            &mailbox,
+            &ProviderKind::Claude,
+            CHANNEL,
+            &front,
+        )
+        .await
+        .unwrap()
+        .unwrap_err()
+    };
+    let (_, (spent, revoked)) = host::after_actor_abort_for_test(CHANNEL, async {}, async {
+        let spent = writer().await;
+        grant().await.unwrap();
+        let revoked = writer().await;
+        (spent, revoked)
+    })
+    .await;
+    assert_eq!(posts.lock().unwrap().len(), 1);
+    local.complete_locally().await;
+    let failures = [answer.await.unwrap().unwrap_err(), spent, revoked];
+    assert_eq!(
+        failures.each_ref().map(Failure::proof),
+        [Refusal::BeforeKey(Cause::FrontChanged); 3]
+    );
+    assert!(
+        failures
+            .iter()
+            .all(|failure| failure.proof().surely_unsent())
+    );
+    assert_eq!(items(&shared).await, [MESSAGE]);
 }

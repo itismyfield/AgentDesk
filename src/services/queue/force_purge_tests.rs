@@ -1,4 +1,3 @@
-//! A forced cancel purge drains the channel queue without a live session key.
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -82,9 +81,6 @@ fn force_purge_channel_mailbox_drains_queue_without_session_key() {
     });
 }
 
-/// #4535 mutation guard: a restart replay can hydrate durable work and then
-/// dedup without reporting a fresh enqueue. Handle creation must already
-/// have published the actor so force purge reaches the live hydrated queue.
 #[test]
 fn force_purge_reaches_queue_hydrated_by_dedup_replay() {
     let _lock = crate::config::shared_test_env_lock()
@@ -144,7 +140,6 @@ fn force_purge_reaches_queue_hydrated_by_dedup_replay() {
     });
 }
 
-/// Force purge without a live actor, asked with the Discord health registry as the cancel port.
 mod actorless_purge {
     use std::sync::{Arc, atomic::Ordering};
 
@@ -156,12 +151,12 @@ mod actorless_purge {
     use crate::services::turn_lifecycle::TurnLifecycleTarget;
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use crate::services::turn_orchestrator::queued_head::{
-        QueueIdentity,
-        root_test_support::{TOKEN, bytes, ctx, human, path, queue, reserve_unknown, root, run},
+        HeadPhase, QueueIdentity,
+        root_test_support::{
+            TOKEN, bytes, ctx, human, hydrate, path, plant_head, queue, root, run,
+        },
     };
 
-    /// Without a live actor, force purge removes only namespaces whose file holds no head or
-    /// submitted source and parses cleanly.
     #[test]
     fn an_actorless_force_purge_keeps_held_or_unreadable_snapshots() {
         let _root = root();
@@ -216,9 +211,9 @@ mod actorless_purge {
                 .restore_active_turn(token.clone(), UserId::new(9), MessageId::new(901))
                 .await;
             let head = human(281, 7, "H");
-            assert!(handle.enqueue(head.clone(), ctx()).await.enqueued);
-            reserve_unknown(&handle, &head).await;
-            assert!(handle.enqueue(human(282, 8, "B"), ctx()).await.enqueued);
+            let items = [head, human(282, 8, "B")];
+            plant_head(&ctx(), channel, &items, HeadPhase::Unknown, &[]);
+            hydrate(&handle, ctx()).await;
             token.cancelled.store(true, Ordering::Relaxed);
             let before = bytes(channel);
             let target = TurnLifecycleTarget {
@@ -249,8 +244,9 @@ mod actorless_purge {
             let registry = ChannelMailboxRegistry::default();
             let handle = registry.handle(channel);
             let head = human(291, 7, "H");
-            assert!(handle.enqueue(head.clone(), ctx()).await.enqueued);
-            reserve_unknown(&handle, &head).await;
+            let items = std::slice::from_ref(&head);
+            plant_head(&ctx(), channel, items, HeadPhase::Unknown, &[]);
+            hydrate(&handle, ctx()).await;
             let unknown = bytes(channel);
             let terminal = serde_json::to_vec(&serde_json::json!({
                 "version": 1, "items": [], "terminal_identities": [QueueIdentity::of(&head)],

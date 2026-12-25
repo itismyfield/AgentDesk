@@ -103,6 +103,7 @@ async fn system_prompt_saved_snapshot_and_pg_absence_choose_correct_source_pg() 
 
 #[tokio::test]
 async fn system_prompt_idle_channel_uses_latest_scoped_snapshot_read_only_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let saved = provider_session_prompts::SessionPrompt {
@@ -183,6 +184,44 @@ async fn system_prompt_idle_channel_uses_latest_scoped_snapshot_read_only_pg() {
         .unwrap(),
         Some((ProviderKind::Codex, "current-session".into(), false))
     );
+    #[cfg(unix)]
+    {
+        use crate::services::discord::commands::cancel_backstop_tests::{
+            ActionTransport, invoke_real_slash_action,
+        };
+        use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+        use poise::serenity_prelude::{ChannelId, UserId};
+        let agy = provider_session_prompts::SessionPrompt {
+            provider: "antigravity".into(),
+            system_prompt: "recorded ACP policy --key agy-private-value".into(),
+            ..saved
+        };
+        provider_session_prompts::save(&pool, &agy).await.unwrap();
+        let api = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
+        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
+            read_only.clone(),
+        ));
+        shared.settings.write().await.owner_user_id = Some(1);
+        let data = crate::services::discord::Data {
+            shared,
+            token: "audit-fixture".into(),
+            provider: ProviderKind::Antigravity,
+        };
+        assert!(
+            invoke_real_slash_action(
+                &api.ctx,
+                &data,
+                ChannelId::new(42),
+                UserId::new(1),
+                cmd_system_prompt(),
+                "system-prompt"
+            )
+            .await
+        );
+        let messages = api.followup_contents().join("\n");
+        assert!(messages.contains("recorded ACP policy --key ***"));
+        assert!(!messages.contains("agy-private-value"));
+    }
     read_only.close().await;
     pool.close().await;
     db.drop().await;

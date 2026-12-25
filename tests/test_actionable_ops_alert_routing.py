@@ -1,4 +1,5 @@
 import pathlib
+import subprocess
 import unittest
 
 
@@ -16,23 +17,20 @@ class ActionableOpsAlertRoutingContract(unittest.TestCase):
     def source(self, relative: str) -> str:
         return (ROOT / relative).read_text(encoding="utf-8")
 
-    def assert_producer(self, relative: str, source: str, reason: str) -> None:
-        text = self.source(relative)
-        self.assertIn(ANNOUNCE, text, relative)
-        self.assertIn(source, text, relative)
-        self.assertIn(reason, text, relative)
+    def test_restart_reports_have_no_dm_routing(self) -> None:
+        source = self.source("src/services/discord/restart_report.rs")
+        self.assertEqual(source.count("is_dm"), 0)
 
-    def test_all_rust_actionable_producers_use_announce_primary(self) -> None:
-        for relative, source, reason in [
-            ("src/services/slo/mod.rs", "slo_alerter", "slo_threshold_breach"),
-            (
-                "src/services/dispatch_watchdog.rs",
-                "dispatch_watchdog",
-                "dispatch_stuck",
-            ),
-        ]:
-            with self.subTest(relative=relative):
-                self.assert_producer(relative, source, reason)
+    def test_no_discord_dm_channel_resolution(self) -> None:
+        result = subprocess.run(
+            ["git", "grep", "-lwE", "(resolve|create)_dm_channel", "--", "*.rs"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        self.assertEqual(
+            result.stdout.splitlines(),
+            ["src/services/discord/user_pairing.rs"],
+            result.stderr,
+        )
 
     def test_retired_human_alert_producers_enqueue_nothing(self) -> None:
         # #5993: terminal outbox failures and relay signals are WARN lines plus
@@ -52,19 +50,15 @@ class ActionableOpsAlertRoutingContract(unittest.TestCase):
         # watchdog extensions. Keep the removal contract instead of requiring
         # the retired producer to participate in alert routing.
         self.assertFalse((ROOT / "src/services/long_turn_watchdog.rs").exists())
-        self.assertFalse((ROOT / "policies/timeouts/long-turn-monitor.js").exists())
         self.assertNotIn("long_turn_watchdog", self.source("src/services/mod.rs"))
         self.assertNotIn("long_turn_watchdog", self.source("src/server/mod.rs"))
-        policy = self.source("policies/timeouts.js")
-        self.assertNotIn("long-turn-monitor", policy)
-        self.assertNotIn("_section_L", policy)
 
     def test_routine_stale_alert_routes_thread_to_announce_or_logs(self) -> None:
         text = self.source("src/services/routines/discord_log.rs")
         start = text.index("pub async fn log_stale_paused")
         end = text.index("async fn log_to_routine_target(", start)
         stale_path = text[start:end]
-        self.assertIn("log_actionable_to_routine_target_with_ttl", stale_path)
+        self.assertIn("LogDedupe::AlertTtl(", stale_path)
         # #5993: no operator fallback target; a thread-less stall is a WARN.
         self.assertNotIn("health_target", text)
         self.assertNotIn("log_to_target_with_ttl(", stale_path)
@@ -72,7 +66,7 @@ class ActionableOpsAlertRoutingContract(unittest.TestCase):
         recovery = text[text.index("pub async fn log_recovery") : start]
         self.assertIn("tracing::info!", recovery)
 
-        helper_start = text.index("async fn log_actionable_to_routine_target_with_ttl")
+        helper_start = text.index("async fn log_to_routine_target(")
         helper_end = text.index("async fn resolve_routine_log_target(", helper_start)
         self.assertIn(ANNOUNCE, text[helper_start:helper_end])
 

@@ -2,6 +2,8 @@ use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
+pub(crate) use crate::services::agent_protocol::claude_record::claude_sidechain_record;
 use crate::services::agent_protocol::{RuntimeHandoffKind, codex_payload_turn_id};
 use crate::services::provider::ProviderKind;
 
@@ -9,30 +11,21 @@ const TURN_STATE_TAIL_BYTES: u64 = 64 * 1024;
 
 #[path = "tui_turn_state/claude_meta.rs"]
 mod claude_meta;
-pub use claude_meta::native_notification_turn_open;
-pub(crate) use claude_meta::recent_background_activity;
 pub(crate) use claude_meta::{
-    CompactionStep, IdleCompaction, closed_compactions as claude_closed_compactions,
-    completed_reply as claude_completed_reply, idle_metadata as claude_idle_metadata,
-    measured_turn_duration as claude_measured_turn_duration,
-    quiet_stop_summary as claude_quiet_stop_summary,
+    CompactionStep, IdleCompaction, claude_idle_without_marker, claude_interrupt_text,
+    closed_compactions as claude_closed_compactions,
 };
 #[path = "tui_turn_state/completion_scan.rs"]
 mod completion_scan;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "tui_turn_state/idle_compaction_tests.rs"]
 pub mod idle_compaction_tests;
-pub use self::completion_scan::{
-    envelope_is_turn_end_terminator, jsonl_completion_scan_idle, jsonl_strict_terminator_idle,
-    jsonl_turn_end_terminator_idle,
-};
+pub use self::completion_scan::{envelope_is_turn_end_terminator, jsonl_strict_terminator_idle};
 #[cfg(test)]
 use self::completion_scan::{is_interactive_mode_housekeeping_type, is_torn_trailing_fragment};
 #[path = "tui_turn_state/tool_open.rs"]
 mod tool_open;
-pub use self::tool_open::{
-    ToolCalls, latest_provider_record_unix_nanos_widening, provider_tool_calls,
-};
+pub use self::tool_open::latest_provider_record_unix_nanos;
 
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,80 +70,10 @@ impl TuiReadyState {
     }
 }
 
-/// #3981/#4024: a busy JSONL `UserSubmitted` turn-state is only reclaimed as a
-/// stale stranded turn once runtime activity has been frozen for this long and
-/// the live pane shows the at-rest prompt marker.
-///
-/// Aligned with the proven `DEAD_WATCHER_PROVEN_DEAD_SECS = 600` reclaim floor
-/// (`inflight::rebind_reap`, #3879): both classify "the pane may still be
-/// alive, but runtime activity has gone quiescent past a long inter-activity
-/// ceiling".
 // #4353: a plain `i64`. `destructive_cancel_gate`, `manual_rebind_output_path`
 // and `dispatched_sessions` all read it unguarded, so `cfg(unix)` broke non-unix
 // builds without gating anything platform-specific.
 pub const STALE_USER_SUBMITTED_RECLAIM_SECS: i64 = 600;
-
-/// #3981/#4024: decide whether a busy JSONL `UserSubmitted` turn-state is a
-/// stale stranded turn rather than a live submission still awaiting its first
-/// assistant flush.
-///
-/// Reclaim requires BOTH runtime-activity quiescence and the live pane at-rest
-/// prompt marker. `Streaming` is unconditionally live because an assistant
-/// envelope already exists.
-#[cfg(unix)]
-pub fn user_submitted_is_stale_stranded(
-    state: TuiTurnState,
-    activity_age_secs: i64,
-    prompt_marker_detected: bool,
-) -> bool {
-    matches!(state, TuiTurnState::UserSubmitted)
-        && activity_age_secs >= STALE_USER_SUBMITTED_RECLAIM_SECS
-        && prompt_marker_detected
-}
-
-/// #3981/#4024: age in seconds since the most recent runtime-activity mtime
-/// (relay jsonl / `.generation` / rollout) for this tmux session.
-///
-/// Returns `0` when no activity is observable, so the AND gate in
-/// [`user_submitted_is_stale_stranded`] never reclaims a turn without positive
-/// quiescence evidence.
-#[cfg(unix)]
-pub fn runtime_activity_age_secs(tmux_session_name: &str) -> i64 {
-    let activity_nanos =
-        crate::services::tmux_common::runtime_activity::latest_runtime_activity_unix_nanos(
-            tmux_session_name,
-        );
-    if activity_nanos <= 0 {
-        return 0;
-    }
-    let now_nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_nanos()).ok())
-        .unwrap_or(0);
-    now_nanos.saturating_sub(activity_nanos) / 1_000_000_000
-}
-
-pub trait TuiTurnStateProbe {
-    fn observe(&self) -> TuiTurnState;
-}
-
-pub struct JsonlTurnStateProbe<'a> {
-    provider: &'a ProviderKind,
-    path: &'a Path,
-}
-
-impl<'a> JsonlTurnStateProbe<'a> {
-    pub fn new(provider: &'a ProviderKind, path: &'a Path) -> Self {
-        Self { provider, path }
-    }
-}
-
-impl TuiTurnStateProbe for JsonlTurnStateProbe<'_> {
-    fn observe(&self) -> TuiTurnState {
-        observe_provider_jsonl_turn_state(self.provider, self.path)
-    }
-}
 
 pub fn observe_provider_jsonl_turn_state(provider: &ProviderKind, path: &Path) -> TuiTurnState {
     match provider {
@@ -158,13 +81,6 @@ pub fn observe_provider_jsonl_turn_state(provider: &ProviderKind, path: &Path) -
         ProviderKind::Codex => observe_codex_jsonl_turn_state(path),
         _ => TuiTurnState::Unknown,
     }
-}
-
-/// Unix nanos of the newest stamped provider conversation record in `path`'s tail window.
-/// `None` is "no measurable output": unstamped records and the file mtime never stand in.
-pub fn latest_provider_record_unix_nanos(provider: &ProviderKind, path: &Path) -> Option<i64> {
-    let window = read_recent_jsonl_window(path, TURN_STATE_TAIL_BYTES).ok()?;
-    latest_record_in(provider, &window.lines)
 }
 
 /// The newest stamped conversation record among `lines`.
@@ -188,7 +104,7 @@ fn latest_record_in(provider: &ProviderKind, lines: &[String]) -> Option<i64> {
 fn provider_record_is_conversation(provider: &ProviderKind, json: &Value) -> bool {
     match provider {
         ProviderKind::Claude => matches!(
-            claude_envelope_turn_state(json),
+            ClaudeRecord::new(json).turn_state(),
             Some(TuiTurnState::Idle | TuiTurnState::Streaming | TuiTurnState::UserSubmitted)
         ),
         ProviderKind::Codex => match json.get("type").and_then(Value::as_str) {
@@ -247,24 +163,6 @@ pub fn provider_runtime_has_structured_jsonl_turn_state(
     )
 }
 
-pub fn pane_ready_fallback_allowed(
-    provider: &ProviderKind,
-    runtime_kind: Option<RuntimeHandoffKind>,
-) -> bool {
-    !provider_runtime_has_structured_jsonl_turn_state(provider, runtime_kind)
-}
-
-pub fn claude_tui_output_path_missing(
-    runtime_kind: Option<RuntimeHandoffKind>,
-    output_path: Option<&str>,
-) -> bool {
-    runtime_kind == Some(RuntimeHandoffKind::ClaudeTui)
-        && output_path
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-            .is_none()
-}
-
 pub fn jsonl_ready_for_input(
     provider: &ProviderKind,
     runtime_kind: Option<RuntimeHandoffKind>,
@@ -313,42 +211,6 @@ pub fn jsonl_ready_for_input(
     Some(TuiReadyState::from_turn_state(
         observe_provider_jsonl_turn_state(provider, path),
     ))
-}
-
-pub fn runtime_binding_ready_for_input(
-    provider: &ProviderKind,
-    binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-    require_consumed: bool,
-) -> Option<TuiReadyState> {
-    if !provider_runtime_has_structured_jsonl_turn_state(provider, Some(binding.runtime_kind)) {
-        return None;
-    }
-    let path = match binding.runtime_kind {
-        RuntimeHandoffKind::ClaudeTui => Path::new(binding.relay_output_path()),
-        RuntimeHandoffKind::CodexTui => Path::new(&binding.output_path),
-        RuntimeHandoffKind::LegacyTmuxWrapper | RuntimeHandoffKind::ProcessBackend => return None,
-    };
-    jsonl_ready_for_input(
-        provider,
-        Some(binding.runtime_kind),
-        path,
-        require_consumed.then_some(binding.last_offset),
-    )
-}
-
-pub fn runtime_binding_turn_state(
-    provider: &ProviderKind,
-    binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-) -> Option<TuiTurnState> {
-    if !provider_runtime_has_structured_jsonl_turn_state(provider, Some(binding.runtime_kind)) {
-        return None;
-    }
-    let path = match binding.runtime_kind {
-        RuntimeHandoffKind::ClaudeTui => Path::new(binding.relay_output_path()),
-        RuntimeHandoffKind::CodexTui => Path::new(&binding.output_path),
-        RuntimeHandoffKind::LegacyTmuxWrapper | RuntimeHandoffKind::ProcessBackend => return None,
-    };
-    Some(observe_provider_jsonl_turn_state(provider, path))
 }
 
 pub fn observe_claude_jsonl_turn_state(path: &Path) -> TuiTurnState {
@@ -506,149 +368,6 @@ fn read_recent_jsonl_window(
     })
 }
 
-/// #3221: the exact set of trailing `[Request interrupted by user…]` markers
-/// claude writes when a turn is aborted by a session-preserving interrupt (ESC
-/// for the TUI / stream-json `control_request{interrupt}` for the wrapper,
-/// #3207). Verified from real transcripts — these are the only two variants.
-///
-/// Matching is by EXACT equality (not prefix), so a user-TYPED prompt like
-/// `[Request interrupted by user story…]` can never false-positive. A future
-/// unknown variant becoming a false-NEGATIVE is safe (the turn merely stays busy
-/// and self-heals on the next turn); a false-POSITIVE is not (it would drop a
-/// real in-flight user turn). Add new variants here as they are observed.
-const CLAUDE_INTERRUPT_MARKERS: [&str; 2] = [
-    "[Request interrupted by user]",
-    "[Request interrupted by user for tool use]",
-];
-
-/// #3221: detect the trailing `[Request interrupted by user]` envelope claude
-/// writes when a turn is aborted by a session-preserving interrupt (ESC for the
-/// TUI / stream-json `control_request{interrupt}` for the wrapper, #3207).
-///
-/// The marker is a `type=user` envelope whose `message.content` is effectively a
-/// SINGLE text block that IS exactly one of `CLAUDE_INTERRUPT_MARKERS` (the
-/// plain and the `… for tool use` variants). Matching is deliberately narrow on
-/// two axes:
-///   - single-block only: a multi-block user message that merely *includes* a
-///     marker-looking block alongside real content is rejected, so a genuine
-///     in-flight user turn is never dropped;
-///   - exact equality (not prefix): a user-typed prompt such as
-///     `[Request interrupted by user story…]` never trips it.
-/// `content` may also be a plain string (older shape); the same exact check
-/// applies. Coincidental conversation text or `tool_result` payloads that merely
-/// mention "interrupted" therefore never match.
-fn claude_user_envelope_is_interrupt_marker(json: &Value) -> bool {
-    let Some(content) = json
-        .get("message")
-        .and_then(|message| message.get("content"))
-    else {
-        return false;
-    };
-    let text = match content {
-        // Plain-string content: the whole string must be the marker.
-        Value::String(text) => text.as_str(),
-        // Array content: must be exactly one block, and that block must be a
-        // `text` block whose text is the marker. Rejecting >1 block prevents a
-        // multi-block message that merely embeds a marker-looking block from
-        // being misclassified as a turn terminator.
-        Value::Array(blocks) => {
-            let [block] = blocks.as_slice() else {
-                return false;
-            };
-            if block.get("type").and_then(Value::as_str) != Some("text") {
-                return false;
-            }
-            let Some(text) = block.get("text").and_then(Value::as_str) else {
-                return false;
-            };
-            text
-        }
-        _ => return false,
-    };
-    let text = text.trim();
-    CLAUDE_INTERRUPT_MARKERS
-        .iter()
-        .any(|marker| text == *marker)
-}
-
-fn claude_envelope_turn_state(json: &Value) -> Option<TuiTurnState> {
-    if claude_sidechain_record(json) {
-        return None;
-    }
-    match json.get("type").and_then(Value::as_str)? {
-        "result" => Some(TuiTurnState::Idle),
-        "assistant" => Some(TuiTurnState::Streaming),
-        // #3221: a turn aborted via a session-preserving interrupt leaves a
-        // trailing `[Request interrupted by user]` user envelope as the newest
-        // entry. It is `type=user` but marks the turn as ENDED, not a fresh
-        // submission. Classifying it `UserSubmitted` left the JSONL-authoritative
-        // busy gate (#3208) reporting the stopped turn as in-flight forever, so
-        // the next user message was wrongly queued as `*_tui_busy_pre_submit`
-        // after a ⏳-removal / `!stop` / `/stop` / watchdog stop. Treat the
-        // interrupt marker as Idle so the next input starts a fresh turn.
-        "user" if claude_user_envelope_is_interrupt_marker(json) => Some(TuiTurnState::Idle),
-        "user" => Some(TuiTurnState::UserSubmitted),
-        // `permission-mode` envelopes (e.g. `bypassPermissions` adoption after
-        // a fresh session start triggered by hard_reset or `/compact`) are not
-        // turn-state signals. If we returned `None` here, the tail walker
-        // would skip them and fall back to the previous turn's `result`
-        // envelope — declaring the new turn already idle and tearing the
-        // watcher down before the first assistant line gets written
-        // (#2712, #2716). Map them to `Unknown` so the gate keeps waiting
-        // for a real turn-state envelope.
-        //
-        // NOTE (#3030): we intentionally do NOT generalize this to the whole
-        // `is_interactive_mode_housekeeping_type` family here. In the *standard*
-        // observer (`observe_jsonl_window_turn_state`) `None` means "walk back to the
-        // prior envelope" while `Unknown` means "stop and report Unknown". A
-        // completed turn legitimately trails housekeeping like `{"type":"mode"}`
-        // (see `structured_jsonl_ready_terminator_with_trailing_housekeeping`),
-        // and the observer must walk back across it to the real terminator and
-        // report Idle. The `permission-mode` special case is the lone exception
-        // because it appears on a *fresh session restart* with only a stale
-        // previous `result` beneath it (the #2712 race). The structural
-        // mode-family hardening for #3030 lives in the strict offset-behind scan
-        // and the torn-write skip, where `None`/`Unknown` are treated
-        // identically (both skipped), so it cannot regress this walk-back.
-        "permission-mode" => Some(TuiTurnState::Unknown),
-        "system" => match json.get("subtype").and_then(Value::as_str) {
-            Some("turn_duration" | "stop_hook_summary" | "init") => Some(TuiTurnState::Idle),
-            // A scheduled task starts its turn before its first conversation record lands.
-            Some("scheduled_task_fire") => Some(TuiTurnState::UserSubmitted),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-pub(crate) fn claude_sidechain_record(record: &Value) -> bool {
-    record["isSidechain"] == true
-}
-
-fn claude_partial_turn_state(line: &str) -> Option<TuiTurnState> {
-    if !line.trim_start().starts_with('{') {
-        return None;
-    }
-    match top_level_string_field_fragment(line, "type")?.as_str() {
-        "assistant" => Some(TuiTurnState::Streaming),
-        "user" => Some(TuiTurnState::UserSubmitted),
-        "result" => Some(TuiTurnState::Idle),
-        // Mirror the full-envelope classifier: do not fall back through
-        // permission-mode lines (#2712, #2716).
-        "permission-mode" => Some(TuiTurnState::Unknown),
-        "system" => match top_level_string_field_fragment(line, "subtype")?.as_str() {
-            "turn_duration" | "stop_hook_summary" | "init" => Some(TuiTurnState::Idle),
-            "scheduled_task_fire" => Some(TuiTurnState::UserSubmitted),
-            _ => None,
-        },
-        // As with `claude_envelope_turn_state`, the broader mode-family
-        // hardening (#3030) is intentionally NOT applied here — the partial
-        // classifier feeds the same walk-back observer, which must reach the
-        // real terminator beneath a completed turn's trailing `mode` line.
-        _ => None,
-    }
-}
-
 fn top_level_string_field_fragment(line: &str, expected_key: &str) -> Option<String> {
     let bytes = line.as_bytes();
     let mut index = 0;
@@ -787,9 +506,7 @@ mod tests {
         file
     }
 
-    // Exercise the real file readers together: drain readiness is deliberately
-    // weaker than finalize authority (native task_complete is not turn.completed).
-    fn assert_codex_s1_tail(events: &[&str], observer: TuiTurnState, drain: bool, finalize: bool) {
+    fn assert_codex_s1_tail(events: &[&str], observer: TuiTurnState, drain: bool) {
         let lines: Vec<String> = events
             .iter()
             .map(|event| match *event {
@@ -802,15 +519,37 @@ mod tests {
             .collect();
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let file = write_jsonl(&refs);
-        // Collect every consumer before asserting, so a failed observer cannot
-        // mask the independent drain/finalize actual values in a regression.
         let actual = (
             observe_codex_jsonl_turn_state(file.path()),
             jsonl_strict_terminator_idle(&ProviderKind::Codex, file.path()),
-            jsonl_completion_scan_idle(&ProviderKind::Codex, file.path()),
-            jsonl_turn_end_terminator_idle(&ProviderKind::Codex, file.path()),
         );
-        assert_eq!(actual, (observer, drain, finalize, finalize), "{events:?}");
+        assert_eq!(actual, (observer, drain), "{events:?}");
+    }
+
+    #[test]
+    fn last_conversation_is_found_before_a_large_trailing_attachment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native.jsonl");
+        let at = "2026-12-21T18:00:00Z";
+        let reply =
+            serde_json::json!({"type":"assistant","timestamp":at,"message":{"content":"done"}});
+        let attachment = |bytes: usize| {
+            serde_json::json!({"type":"attachment","timestamp":"2026-12-21T18:00:05Z",
+                "attachment":{"type":"file","content":"x".repeat(bytes)}})
+        };
+        let (large, small) = (attachment(224 * 1024), attachment(11 * 1024));
+        std::fs::write(&path, format!("{reply}\n{large}\n{small}\n")).unwrap();
+        let expected = chrono::DateTime::parse_from_rfc3339(at)
+            .unwrap()
+            .timestamp_nanos_opt();
+        let latest = || latest_provider_record_unix_nanos(&ProviderKind::Claude, &path);
+        assert_eq!(latest(), expected);
+        std::fs::write(&path, format!("{large}\n{small}\n")).unwrap();
+        assert_eq!(
+            latest(),
+            None,
+            "an attachment never stands in for a conversation"
+        );
     }
 
     #[test]
@@ -840,10 +579,6 @@ mod tests {
                         "{kind}/{shift}"
                     );
                     assert!(!jsonl_strict_terminator_idle(
-                        &ProviderKind::Claude,
-                        file.path()
-                    ));
-                    assert!(!jsonl_completion_scan_idle(
                         &ProviderKind::Claude,
                         file.path()
                     ));
@@ -886,19 +621,11 @@ mod tests {
                     &ProviderKind::Codex,
                     complete.path()
                 ));
-                assert!(jsonl_completion_scan_idle(
-                    &ProviderKind::Codex,
-                    complete.path()
-                ));
                 let claude = write_jsonl(&[&huge, r#"{"type":"result"}"#, &" ".repeat(shift)]);
                 assert_eq!(
                     observe_claude_jsonl_turn_state(claude.path()),
                     TuiTurnState::Idle
                 );
-                assert!(jsonl_completion_scan_idle(
-                    &ProviderKind::Claude,
-                    claude.path()
-                ));
             }
         }
     }
@@ -917,10 +644,6 @@ mod tests {
                 TuiTurnState::Unknown
             );
             assert!(!jsonl_strict_terminator_idle(
-                &ProviderKind::Codex,
-                file.path()
-            ));
-            assert!(!jsonl_completion_scan_idle(
                 &ProviderKind::Codex,
                 file.path()
             ));
@@ -964,21 +687,19 @@ mod tests {
     }
 
     #[test]
-    fn codex_s1_task_complete_settings_preserves_drain_not_finalize() {
+    fn codex_s1_task_complete_settings_preserves_drain() {
         assert_codex_s1_tail(
             &["task_complete", "thread_settings_applied"],
             TuiTurnState::Idle,
             true,
-            false,
         );
     }
 
     #[test]
-    fn codex_s1_turn_completed_settings_preserves_finalize() {
+    fn codex_s1_turn_completed_settings_preserves_drain() {
         assert_codex_s1_tail(
             &["turn.completed", "thread_settings_applied"],
             TuiTurnState::Idle,
-            true,
             true,
         );
     }
@@ -990,25 +711,14 @@ mod tests {
                 &[complete, "thread_settings_applied", "task_started"],
                 TuiTurnState::Streaming,
                 false,
-                false,
             );
         }
     }
 
     #[test]
     fn codex_s1_complete_token_preserves_idle() {
-        assert_codex_s1_tail(
-            &["task_complete", "token_count"],
-            TuiTurnState::Idle,
-            true,
-            false,
-        );
-        assert_codex_s1_tail(
-            &["turn.completed", "token_count"],
-            TuiTurnState::Idle,
-            true,
-            true,
-        );
+        assert_codex_s1_tail(&["task_complete", "token_count"], TuiTurnState::Idle, true);
+        assert_codex_s1_tail(&["turn.completed", "token_count"], TuiTurnState::Idle, true);
     }
 
     #[test]
@@ -1016,7 +726,6 @@ mod tests {
         assert_codex_s1_tail(
             &["turn.completed", "item_completed", "token_count"],
             TuiTurnState::Streaming,
-            false,
             false,
         );
     }
@@ -1027,7 +736,6 @@ mod tests {
             &["turn.completed", "agent_reasoning"],
             TuiTurnState::Streaming,
             false,
-            false,
         );
     }
 
@@ -1037,86 +745,17 @@ mod tests {
             &["turn.completed", "future_event"],
             TuiTurnState::Streaming,
             false,
-            false,
         );
     }
 
     #[test]
     fn codex_s1_settings_only_is_unknown() {
-        assert_codex_s1_tail(
-            &["thread_settings_applied"],
-            TuiTurnState::Unknown,
-            false,
-            false,
-        );
+        assert_codex_s1_tail(&["thread_settings_applied"], TuiTurnState::Unknown, false);
     }
 
     #[test]
     fn codex_s1_torn_tail_is_unknown() {
-        assert_codex_s1_tail(
-            &["turn.completed", "torn"],
-            TuiTurnState::Unknown,
-            false,
-            false,
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn streaming_is_never_reclaimed_even_when_old_and_marker_present() {
-        assert!(!user_submitted_is_stale_stranded(
-            TuiTurnState::Streaming,
-            STALE_USER_SUBMITTED_RECLAIM_SECS + 1,
-            true,
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn user_submitted_old_with_marker_is_stale() {
-        assert!(user_submitted_is_stale_stranded(
-            TuiTurnState::UserSubmitted,
-            STALE_USER_SUBMITTED_RECLAIM_SECS,
-            true,
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn user_submitted_recent_with_marker_is_live() {
-        assert!(!user_submitted_is_stale_stranded(
-            TuiTurnState::UserSubmitted,
-            STALE_USER_SUBMITTED_RECLAIM_SECS - 1,
-            true,
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn user_submitted_old_without_marker_is_live() {
-        assert!(!user_submitted_is_stale_stranded(
-            TuiTurnState::UserSubmitted,
-            STALE_USER_SUBMITTED_RECLAIM_SECS + 10_000,
-            false,
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn idle_and_unknown_are_not_reclaimed() {
-        for state in [TuiTurnState::Idle, TuiTurnState::Unknown] {
-            assert!(!user_submitted_is_stale_stranded(
-                state,
-                STALE_USER_SUBMITTED_RECLAIM_SECS + 1,
-                true,
-            ));
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn reclaim_floor_aligns_with_dead_watcher_precedent() {
-        assert_eq!(STALE_USER_SUBMITTED_RECLAIM_SECS, 600);
+        assert_codex_s1_tail(&["turn.completed", "torn"], TuiTurnState::Unknown, false);
     }
 
     #[test]
@@ -1148,10 +787,6 @@ mod tests {
     // marker — leaves an `assistant` envelope followed by a trailing *bare*
     // `type=user` envelope. Structurally this is indistinguishable from a fresh
     // submission, so the PURE classifier MUST still report `UserSubmitted`.
-    // Distinguishing dead (stopped) from live (about to flush) needs runtime
-    // evidence (activity mtime + live pane marker) that this pure function does
-    // not have — that staleness decision is the busy gate's responsibility
-    // (`user_submitted_is_stale_stranded`), NOT the classifier's.
     // This test pins the separation of responsibilities: the #3981 fix must not
     // be pushed down into the classifier.
     #[test]
@@ -1260,7 +895,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            claude_envelope_turn_state(&prose),
+            ClaudeRecord::new(&prose).turn_state(),
             Some(TuiTurnState::UserSubmitted)
         );
         assert!(!envelope_is_turn_end_terminator(
@@ -1288,7 +923,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            claude_envelope_turn_state(&multi_block),
+            ClaudeRecord::new(&multi_block).turn_state(),
             Some(TuiTurnState::UserSubmitted)
         );
         assert!(!envelope_is_turn_end_terminator(
@@ -1314,7 +949,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            claude_envelope_turn_state(&marker),
+            ClaudeRecord::new(&marker).turn_state(),
             Some(TuiTurnState::Idle)
         );
         assert!(envelope_is_turn_end_terminator(
@@ -1784,27 +1419,6 @@ mod tests {
     }
 
     #[test]
-    fn pane_ready_fallback_is_disabled_for_structured_tui_jsonl() {
-        assert!(!pane_ready_fallback_allowed(
-            &ProviderKind::Claude,
-            Some(RuntimeHandoffKind::ClaudeTui)
-        ));
-        assert!(!pane_ready_fallback_allowed(
-            &ProviderKind::Codex,
-            Some(RuntimeHandoffKind::CodexTui)
-        ));
-        assert!(!pane_ready_fallback_allowed(&ProviderKind::Claude, None));
-        assert!(pane_ready_fallback_allowed(
-            &ProviderKind::Claude,
-            Some(RuntimeHandoffKind::LegacyTmuxWrapper)
-        ));
-        assert!(pane_ready_fallback_allowed(
-            &ProviderKind::Antigravity,
-            None
-        ));
-    }
-
-    #[test]
     fn codex_function_call_marks_streaming() {
         let file = write_jsonl(&[
             r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
@@ -2246,164 +1860,45 @@ mod tests {
         assert!(!is_torn_trailing_fragment("not-json-at-all"));
     }
 
-    // =======================================================================
-    // #3016 S3 (Concern 1): the STRICTER turn-END-only terminator probe
-    // (`jsonl_turn_end_terminator_idle`) vs. the lenient drain probe
-    // (`jsonl_strict_terminator_idle`). The finalize `Done` decision must read
-    // the turn-END probe so a non-terminator Idle-class envelope (a completed
-    // Codex `agent_message` mid-turn, a Claude `system{init}`) cannot
-    // over-finalize a LIVE turn.
-    // =======================================================================
-
-    // Codex: a completed `agent_message` written right before a tool call is
-    // MID-TURN. The lenient drain probe reports Idle (it is ready for input by
-    // its definition), but the turn-END probe must NOT — the turn has not ended.
     #[test]
-    fn codex_completed_agent_message_is_not_turn_end_but_is_lenient_idle() {
-        let file = write_jsonl(&[
-            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
-            r#"{"type":"item.completed","item":{"type":"agent_message","text":"on it"}}"#,
-        ]);
-        assert!(
-            jsonl_strict_terminator_idle(&ProviderKind::Codex, file.path()),
-            "lenient drain probe treats a completed agent_message as at-rest"
-        );
-        assert!(
-            !jsonl_turn_end_terminator_idle(&ProviderKind::Codex, file.path()),
-            "turn-END probe must NOT treat a completed agent_message as a turn boundary"
-        );
-    }
-
-    // Codex: the AUTHORITATIVE turn terminator `turn.completed` → BOTH probes
-    // Idle. This is the only Codex envelope the turn-END probe accepts.
-    #[test]
-    fn codex_turn_completed_is_turn_end() {
-        let file = write_jsonl(&[
-            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
-            r#"{"type":"item.completed","item":{"type":"agent_message","text":"done"}}"#,
-            r#"{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}"#,
-        ]);
-        assert!(jsonl_strict_terminator_idle(
-            &ProviderKind::Codex,
-            file.path()
-        ));
-        assert!(
-            jsonl_turn_end_terminator_idle(&ProviderKind::Codex, file.path()),
-            "turn.completed is the authoritative Codex turn-end terminator"
-        );
-    }
-
-    // Codex: `event_msg{task_complete}` and `session_meta`/`thread.started` are
-    // Idle-class to the lenient probe but are NOT turn-end terminators.
-    #[test]
-    fn codex_task_complete_and_session_markers_are_not_turn_end() {
-        let task_complete = write_jsonl(&[
-            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
-            r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#,
-        ]);
-        assert!(jsonl_strict_terminator_idle(
-            &ProviderKind::Codex,
-            task_complete.path()
-        ));
-        assert!(
-            !jsonl_turn_end_terminator_idle(&ProviderKind::Codex, task_complete.path()),
-            "event_msg{{task_complete}} is not the turn record terminator"
-        );
-
-        let session_only = write_jsonl(&[r#"{"type":"thread.started","thread_id":"t"}"#]);
-        assert!(jsonl_strict_terminator_idle(
-            &ProviderKind::Codex,
-            session_only.path()
-        ));
-        assert!(
-            !jsonl_turn_end_terminator_idle(&ProviderKind::Codex, session_only.path()),
-            "thread.started is session bring-up, not a turn end"
-        );
-    }
-
-    // Codex: the turn-END probe still walks BACK across trailing non-terminator
-    // Idle-class markers to a real `turn.completed` beneath them (housekeeping
-    // walk-back preserved). A completed agent_message AFTER the terminator that
-    // does NOT belong to a new turn boundary is skipped; the terminator wins.
-    #[test]
-    fn codex_turn_end_walks_back_across_trailing_session_meta() {
-        let file = write_jsonl(&[
-            r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}"#,
-            r#"{"type":"session_meta","payload":{"id":"s2","cwd":"/repo"}}"#,
-        ]);
-        assert!(
-            jsonl_turn_end_terminator_idle(&ProviderKind::Codex, file.path()),
-            "a trailing session_meta is walked past to the real turn.completed beneath"
-        );
-    }
-
-    // Claude: a mid-turn assistant message → neither probe Idle (streaming is
-    // Busy). And `system{init}` is a SESSION-start marker the lenient probe
-    // trusts as idle, but the turn-END probe must NOT.
-    #[test]
-    fn claude_mid_turn_assistant_is_not_turn_end() {
-        let streaming = write_jsonl(&[
-            r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
-        ]);
-        assert!(!jsonl_strict_terminator_idle(
-            &ProviderKind::Claude,
-            streaming.path()
-        ));
-        assert!(
-            !jsonl_turn_end_terminator_idle(&ProviderKind::Claude, streaming.path()),
-            "a mid-turn assistant message is not a turn end"
-        );
-
-        let init_only = write_jsonl(&[r#"{"type":"system","subtype":"init","session_id":"s"}"#]);
-        assert!(
-            jsonl_strict_terminator_idle(&ProviderKind::Claude, init_only.path()),
-            "lenient probe treats system{{init}} as at-rest (ready for input)"
-        );
-        assert!(
-            !jsonl_turn_end_terminator_idle(&ProviderKind::Claude, init_only.path()),
-            "system{{init}} is a session-start marker, NOT a turn-end terminator"
-        );
-    }
-
-    // Claude: `result` and `system{turn_duration|stop_hook_summary}` ARE the real
-    // turn terminators → turn-END probe Idle.
-    #[test]
-    fn claude_real_terminators_are_turn_end() {
-        for terminator in [
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-            r#"{"type":"system","subtype":"turn_duration","session_id":"s"}"#,
-            r#"{"type":"system","subtype":"stop_hook_summary","session_id":"s"}"#,
-        ] {
-            let file = write_jsonl(&[
-                r#"{"type":"user","message":{"content":"hi"}}"#,
-                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#,
-                terminator,
-            ]);
-            assert!(
-                jsonl_turn_end_terminator_idle(&ProviderKind::Claude, file.path()),
-                "{terminator} is a real Claude turn-end terminator"
+    fn drain_probe_accepts_at_rest_markers_and_refuses_streaming() {
+        use ProviderKind::{Claude, Codex};
+        const META: &str = r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#;
+        const REPLY: &str =
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"on it"}}"#;
+        const DONE: &str =
+            r#"{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}"#;
+        const TASK: &str = r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#;
+        const WORKING: &str =
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#;
+        let cases: [(ProviderKind, &[&str], bool); 6] = [
+            (Codex, &[META, REPLY], true),
+            (Codex, &[META, REPLY, DONE], true),
+            (Codex, &[META, TASK], true),
+            (
+                Codex,
+                &[r#"{"type":"thread.started","thread_id":"t"}"#],
+                true,
+            ),
+            (
+                Claude,
+                &[r#"{"type":"user","message":{"content":"hi"}}"#, WORKING],
+                false,
+            ),
+            (
+                Claude,
+                &[r#"{"type":"system","subtype":"init","session_id":"s"}"#],
+                true,
+            ),
+        ];
+        for (provider, lines, idle) in cases {
+            let file = write_jsonl(lines);
+            assert_eq!(
+                jsonl_strict_terminator_idle(&provider, file.path()),
+                idle,
+                "{lines:?}"
             );
         }
-    }
-
-    // Claude: the turn-END probe still walks BACK across trailing post-turn
-    // housekeeping (`mode`, `permission-mode`, `pr-link`) to the real terminator
-    // beneath (the #3030 walk-back is preserved under the stricter mode).
-    #[test]
-    fn claude_turn_end_walks_back_across_trailing_housekeeping() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#,
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-            r#"{"type":"mode","mode":"default"}"#,
-            r#"{"type":"permission-mode","mode":"default"}"#,
-            r#"{"type":"pr-link","url":"https://example.com/pr/1"}"#,
-        ]);
-        assert!(
-            jsonl_turn_end_terminator_idle(&ProviderKind::Claude, file.path()),
-            "trailing housekeeping is walked past to the real result terminator"
-        );
     }
 
     // The turn-END terminator classifier directly: only the narrow per-provider

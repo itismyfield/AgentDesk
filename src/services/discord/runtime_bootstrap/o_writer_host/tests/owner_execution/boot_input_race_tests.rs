@@ -58,7 +58,7 @@ async fn writer_boot_commit_after_ready_callback_rechecks_current_level_pg() {
             let entered = Arc::new(tokio::sync::Notify::new());
             let release = Arc::new(tokio::sync::Semaphore::new(0));
             let release_guard = ReleaseOnDrop(release.clone());
-            let preflight_guard = herdr_consent::pause_boot_preflight_for_tests(entered.clone(), release.clone());
+            let preflight_guard = boot_probe::pause_boot_preflight_for_tests(entered.clone(), release.clone());
             let live = f.live(ProviderKind::Claude);
             tokio::pin!(live);
             tokio::select! {
@@ -186,6 +186,8 @@ async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
                     &ProviderKind::Claude,
                 )
                 .await;
+                assert!(!restored.channel_restart_recovery_pending(channel(f)));
+                assert_eq!(done.started_requests(), 0);
                 let snapshot = mailbox_snapshot(&restored, channel(f)).await;
                 assert_eq!(snapshot.intervention_queue.len(), 1);
                 let actual = &snapshot.intervention_queue[0];
@@ -202,6 +204,60 @@ async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
                 one_effect(f, &done, 1).await;
                 assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
                 drop((release_guard, restored_registry));
+            })
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn writer_boot_ready_before_last_recovery_part_releases_original_pg() {
+    use crate::services::discord::shared_state::RestartWork;
+
+    scenario(
+        "race_tests::writer_boot_ready_before_last_recovery_part_releases_original_pg",
+        73_369_538,
+        "mac-a",
+        |f| {
+            Box::pin(async move {
+                let id = channel(f);
+                let done = KickoffCompletion::install(id);
+                f.live(ProviderKind::Claude).await.unwrap();
+                one_original(f);
+                f.shared.register_restart_recovery([
+                    (id, RestartWork::Queue),
+                    (id, RestartWork::History),
+                ]);
+                let http = f
+                    .shared
+                    .http
+                    .cached_serenity_ctx
+                    .get()
+                    .unwrap()
+                    .http
+                    .clone();
+                crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
+                    &http,
+                    &f.shared,
+                    &ProviderKind::Claude,
+                )
+                .await;
+                assert!(!f.shared.restart_work_in_scope(id, RestartWork::Queue));
+                assert!(f.shared.channel_restart_recovery_pending(id));
+
+                f.release.add_permits(1);
+                done.post_enqueue_snapshots(1, 1, CAP).await;
+                assert!(host::process_readiness().accepts(f.channel));
+                assert_eq!(f.effects.load(Ordering::SeqCst), 0);
+                one_original(f);
+
+                f.shared.finish_restart_work(id, RestartWork::History);
+                assert!(!f.shared.channel_restart_recovery_pending(id));
+                assert!(done.started_requests() >= 1);
+                done.processed(0, CAP).await;
+                assert_eq!(f.effects.load(Ordering::SeqCst), 1);
+                assert!(f.disk().is_empty());
+                assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
             })
         },
     )
@@ -228,18 +284,17 @@ async fn writer_boot_ready_normal_local_keeps_pre_effect_checkpoint_and_no_queue
                 assert!(!path.exists());
                 let (checkpoints, effects, message) =
                     (f.checkpoints.clone(), f.effects.clone(), f.message);
-                let effect_override =
-                    herdr_consent::override_boot_effect_for_tests(move |request| {
-                        assert_eq!(request.user_msg_id.get(), message);
-                        assert_eq!(
-                            checkpoints.load(Ordering::SeqCst),
-                            1,
-                            "normal Local keeps the gate's checkpoint before the provider boundary"
-                        );
-                        assert!(!path.exists(), "normal Local must not gain a new queue hop");
-                        effects.fetch_add(1, Ordering::SeqCst);
-                        Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
-                    });
+                let effect_override = boot_probe::override_boot_effect_for_tests(move |request| {
+                    assert_eq!(request.user_msg_id.get(), message);
+                    assert_eq!(
+                        checkpoints.load(Ordering::SeqCst),
+                        1,
+                        "normal Local keeps the gate's checkpoint before the provider boundary"
+                    );
+                    assert!(!path.exists(), "normal Local must not gain a new queue hop");
+                    effects.fetch_add(1, Ordering::SeqCst);
+                    Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
+                });
                 let checkpoint = f.checkpoints.clone();
                 let deps = crate::services::discord::router::IntakeDeps {
                     http: &f.discord.http,
@@ -248,16 +303,12 @@ async fn writer_boot_ready_normal_local_keeps_pre_effect_checkpoint_and_no_queue
                     shared: &f.shared,
                     token: "test-token",
                 };
-                queue_io::input_ingress::ADOPTS
+                queue_io::input_owner::ingress::ADOPTS
                     .scope(
                         false,
-                        herdr_consent::dispatch_boot_gate_for_tests(
-                            &deps,
-                            f.request(),
-                            move || {
-                                checkpoint.fetch_add(1, Ordering::SeqCst);
-                            },
-                        ),
+                        boot_probe::dispatch_boot_gate_for_tests(&deps, f.request(), move || {
+                            checkpoint.fetch_add(1, Ordering::SeqCst);
+                        }),
                     )
                     .await
                     .unwrap();
@@ -297,13 +348,16 @@ async fn writer_boot_v2_active_front_is_held_before_busy_branch_and_resumes_once
                         old_message,
                     )
                     .await;
-                queue_io::input_ingress::ADOPTS
+                queue_io::input_owner::ingress::ADOPTS
                     .scope(true, f.live(ProviderKind::Claude))
                     .await
                     .unwrap();
-                assert_eq!(queue_io::input_ingress::installed(&mailbox).await, Ok(true));
+                assert_eq!(
+                    queue_io::input_owner::ingress::installed(&mailbox).await,
+                    Ok(true)
+                );
                 done.owner_boot_holds(f.message, 1, CAP).await;
-                queue_io::input_ingress::ADOPTS
+                queue_io::input_owner::ingress::ADOPTS
                     .scope(true, f.live(ProviderKind::Claude))
                     .await
                     .unwrap();

@@ -1,21 +1,16 @@
 //! Pastes one external human input into a running Codex composer with one Enter.
 //! Native steer or queue admission succeeds locally; later receipts identify the receiving turn.
 
-#[cfg(all(test, unix))]
-mod inject_tests;
 mod rollout;
-pub mod screen;
 
-use std::io::Write;
 use std::path::Path;
-use std::time::{Duration, Instant};
 
-pub use crate::services::claude_tui::busy_inject::Pane;
-use crate::services::claude_tui::busy_inject::{MAX_INPUT_BYTES, at_offsets, frame};
+use crate::services::claude_tui::busy_inject::frame;
 use crate::services::claude_tui::owner_input;
+pub(crate) use rollout::user_input;
 pub use rollout::{
     NativeEnd, TurnVerdict, read_latest_turn, read_native_end, read_turn, read_turn_detail,
-    submitted,
+    records_activity, submitted,
 };
 
 /// Why nothing reached the pane; the caller may queue the input instead.
@@ -25,14 +20,6 @@ pub enum Veto {
     LockContended,
     PaneUnavailable,
     Modal,
-    ComposerUnread,
-    DraftNavigationUnproven,
-    DraftSelectionUnproven,
-    DraftCommandUnproven,
-    DraftPasteTransformUnproven,
-    DraftPlaceholderUnproven,
-    DraftNotFullyVisible,
-    DraftImagePositionUnproven,
     NotSteerable,
     NotBusy,
     TurnUnknown,
@@ -60,25 +47,7 @@ pub enum Outcome {
     Unconfirmed(Unconfirmed),
 }
 
-pub struct Timing {
-    pub lock_retries: &'static [Duration],
-    pub settle: Duration,
-    /// Receipt collection runs separately and never delays the next input.
-    pub confirm_window: Duration,
-    pub confirm_poll: Duration,
-}
-
-pub const TIMING: Timing = Timing {
-    lock_retries: &[
-        Duration::ZERO,
-        Duration::from_millis(80),
-        Duration::from_millis(160),
-    ],
-    settle: Duration::from_millis(200),
-    confirm_window: Duration::from_secs(3),
-    confirm_poll: Duration::from_millis(250),
-};
-
+pub use crate::services::tui_input::busy_inject::{TIMING, Timing};
 pub struct Request<'a> {
     pub session: &'a str,
     pub rollout: &'a Path,
@@ -102,11 +71,15 @@ pub trait Ledger {
         None
     }
     fn admitted(&self) {}
-    fn draft_delivered(&self) {}
 }
 
-/// Tries the composer lock a bounded number of times, then injects under it.
-pub fn inject(pane: &Pane, request: &Request<'_>, ledger: &dyn Ledger, timing: &Timing) -> Outcome {
+pub(crate) fn inject_with(
+    request: &Request<'_>,
+    timing: &Timing,
+    valid: bool,
+    body: impl Fn(&str) -> Outcome,
+) -> Outcome {
+    use crate::services::tui_input::busy_inject::validate_and_lock;
     let text = frame(
         request.source,
         request.author,
@@ -114,163 +87,16 @@ pub fn inject(pane: &Pane, request: &Request<'_>, ledger: &dyn Ledger, timing: &
         request.nonce,
         request.text,
     );
-    // Keep the session target and buffer name restricted to plain characters.
-    let plain = |value: &str, extra: &[char]| {
-        !value.is_empty()
-            && value
-                .chars()
-                .all(|c| c.is_alphanumeric() || extra.contains(&c))
-    };
-    if request.text.trim().is_empty()
-        || text.len() > MAX_INPUT_BYTES
-        || !plain(request.session, &['-', '_'])
-        || request.nonce.is_empty()
-        || !request.nonce.chars().all(|c| c.is_ascii_alphanumeric())
-        || (!owner_input::active() && request.target_turn.trim().is_empty())
-    {
-        return Outcome::NotSent(Veto::InvalidInput);
-    }
-    let started = Instant::now();
-    let locked = at_offsets(
-        timing.lock_retries,
-        || started.elapsed(),
-        std::thread::sleep,
-        || {
-            super::input::try_with_composer_mutation_lock(request.session, || {
-                let held = Instant::now();
-                let outcome = inject_locked(pane, request, &text, ledger, timing);
-                tracing::debug!(
-                    lock_held_micros = held.elapsed().as_micros() as u64,
-                    "Codex composer lock held"
-                );
-                outcome
-            })
-        },
-    );
-    tracing::debug!(
-        elapsed_micros = started.elapsed().as_micros() as u64,
-        "Codex composer mutation elapsed"
-    );
-    locked.unwrap_or(Outcome::NotSent(Veto::LockContended))
-}
-
-struct ComposerProof {
-    identity: (String, u32),
-    geometry: (usize, usize),
-    capture: String,
-}
-
-pub fn owned_composer_capture(pane: &Pane) -> Result<String, Veto> {
-    composer_proof(pane, true).map(|proof| proof.capture)
-}
-
-/// An owner pins identity and rejects copy mode atomically with each payload key.
-pub fn key(
-    pane: &Pane,
-    input: crate::services::session_host::PinnedInput<'_>,
-) -> crate::services::claude_tui::busy_inject::stash::Key {
-    pane.input(crate::services::session_host::SubmitPayload::Pinned { input, codex: true })
-        .into_key()
-}
-
-fn composer_proof(pane: &Pane, owned: bool) -> Result<ComposerProof, Veto> {
-    let query = [
-        "display-message",
-        "-p",
-        "-t",
-        pane.target(),
-        "#{pane_id}|#{pane_pid}|#{pane_width}|#{pane_height}|#{cursor_x}|#{cursor_y}|#{pane_in_mode}",
-    ];
-    let before = pane.ok(&query).ok_or(Veto::PaneUnavailable)?;
-    let capture = pane
-        .ok(&["capture-pane", "-p", "-e", "-t", pane.target()])
-        .ok_or(if owned {
-            Veto::PaneUnavailable
-        } else {
-            Veto::ComposerUnread
-        })?;
-    let after = pane.ok(&query).ok_or(Veto::PaneUnavailable)?;
-    let shown = screen::read(&capture);
-    if owned {
-        if capture.trim().is_empty() {
-            return Err(Veto::PaneUnavailable);
-        }
-        if let Some(veto) = screen::delivery_veto(&capture) {
-            return Err(veto);
-        }
-    } else {
-        if shown.modal {
-            return Err(Veto::Modal);
-        }
-        if let Some(veto) = screen::append_veto(&capture, &shown) {
-            return Err(veto);
-        }
-    }
-    tracing::debug!(native_queue = shown.queued, "Codex composer admission");
-    if !owned && before != after {
-        return Err(Veto::ComposerUnread);
-    }
-    let fields: Vec<_> = after.trim().split('|').collect();
-    if owned {
-        let [id, pid, width, height, _, _, mode] = fields.as_slice() else {
-            return Err(Veto::PaneUnavailable);
-        };
-        let previous: Vec<_> = before.trim().split('|').collect();
-        if previous.len() != 7 {
-            return Err(Veto::PaneUnavailable);
-        }
-        if *mode != "0" || previous[6] != "0" {
-            return Err(Veto::Modal);
-        }
-        if [0, 1, 2, 3].iter().any(|&at| previous[at] != fields[at]) {
-            return Err(Veto::PaneUnavailable);
-        }
-        let positive = |value: &str| value.parse::<u32>().ok().filter(|n| *n > 0);
-        let pid = positive(pid).ok_or(Veto::PaneUnavailable)?;
-        let width = positive(width).ok_or(Veto::PaneUnavailable)? as usize;
-        let height = positive(height).ok_or(Veto::PaneUnavailable)? as usize;
-        if id.is_empty() {
-            return Err(Veto::PaneUnavailable);
-        }
-        return Ok(ComposerProof {
-            identity: (id.to_string(), pid),
-            geometry: (width, height),
-            capture,
-        });
-    }
-    let [id, pid, width, height, "2", y, "0"] = fields.as_slice() else {
-        return Err(Veto::ComposerUnread);
-    };
-    let pid = pid
-        .parse::<u32>()
-        .ok()
-        .filter(|pid| *pid > 0)
-        .ok_or(Veto::ComposerUnread)?;
-    let width = width
-        .parse::<usize>()
-        .ok()
-        .filter(|width| *width > 0)
-        .ok_or(Veto::ComposerUnread)?;
-    let height = height
-        .parse::<usize>()
-        .ok()
-        .filter(|height| *height > 0)
-        .ok_or(Veto::ComposerUnread)?;
-    let y = y.parse::<usize>().ok().ok_or(Veto::ComposerUnread)?;
-    let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&capture);
-    let rows: Vec<_> = plain.lines().collect();
-    if id.is_empty()
-        || rows.len() != height
-        || y >= height
-        || rows.iter().rposition(|row| row.starts_with('›')) != Some(y)
-    {
-        return Err(Veto::ComposerUnread);
-    }
-    Ok(ComposerProof {
-        identity: (id.to_string(), pid),
-        geometry: (width, height),
-        capture,
-    })
+    let text = text.as_str();
+    validate_and_lock(
+        text,
+        (request.nonce, request.text),
+        timing,
+        valid && (owner_input::active() || !request.target_turn.trim().is_empty()),
+        Outcome::NotSent(Veto::InvalidInput),
+        Outcome::NotSent(Veto::LockContended),
+        || super::input::try_with_composer_mutation_lock(request.session, || body(text)),
+    )
 }
 
 pub(crate) fn turn(request: &Request<'_>) -> Result<(), Veto> {
@@ -281,59 +107,36 @@ pub(crate) fn turn(request: &Request<'_>) -> Result<(), Veto> {
         return Err(Veto::TranscriptUnavailable);
     }
     match read_turn(request.rollout) {
+        Some(TurnVerdict::NotBusy) => Err(Veto::NotBusy),
         Some(_) if owner_input::active() => Ok(()),
         Some(TurnVerdict::KnownModelTurn(turn)) if turn == request.target_turn => Ok(()),
         Some(TurnVerdict::KnownModelTurn(_)) => Err(Veto::TurnChanged),
         Some(TurnVerdict::NonSteerable(_)) => Err(Veto::NotSteerable),
-        Some(TurnVerdict::NotBusy) => Err(Veto::NotBusy),
         Some(TurnVerdict::Unknown) => Err(Veto::TurnUnknown),
         None => Err(Veto::TranscriptUnavailable),
     }
 }
 
-fn inject_locked(
-    pane: &Pane,
+pub(crate) fn inject_locked_with<P: PartialEq>(
     request: &Request<'_>,
     text: &str,
     ledger: &dyn Ledger,
-    timing: &Timing,
-) -> Outcome {
-    let not_sent = Outcome::NotSent;
-    let before = match composer_proof(pane, owner_input::active()) {
-        Ok(proof) => proof,
-        Err(veto) => return not_sent(veto),
-    };
-    // Register every subsequent native record for the diagnostic observer.
+    probe: impl Fn() -> Result<P, Veto>,
+    load: impl FnOnce() -> bool,
+    drop_buffer: impl Fn(),
+    send: impl FnOnce() -> Outcome,
+) -> Result<u64, Outcome> {
+    let not_sent = |veto| Err(Outcome::NotSent(veto));
+    let before = probe().map_err(Outcome::NotSent)?;
     let Ok(offset) = std::fs::metadata(request.rollout).map(|meta| meta.len()) else {
         return not_sent(Veto::TranscriptUnavailable);
     };
     if let Err(veto) = turn(request) {
         return not_sent(veto);
     }
-    let Ok(mut file) = tempfile::NamedTempFile::new() else {
-        return not_sent(Veto::LoadFailed);
-    };
-    if file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.flush())
-        .is_err()
-    {
+    if !load() {
         return not_sent(Veto::LoadFailed);
     }
-    let buffer = format!("agentdesk-busy-inject-{}", request.nonce);
-    let path = file.path().to_string_lossy().into_owned();
-    if pane
-        .input_ok(crate::services::session_host::SubmitPayload::LoadFile {
-            buffer: &buffer,
-            path: &path,
-        })
-        .is_none()
-    {
-        return not_sent(Veto::LoadFailed);
-    }
-    let drop_buffer = || {
-        let _ = pane.ok(&["delete-buffer", "-b", &buffer]);
-    };
     if !ledger.register() {
         drop_buffer();
         return not_sent(Veto::LedgerFull);
@@ -356,24 +159,14 @@ fn inject_locked(
             Veto::LedgerFull
         });
     }
-    let mut draft = screen::draft_may_be_present(&before.capture);
     let final_veto = turn(request)
         .err()
-        .or_else(|| match composer_proof(pane, owner_input::active()) {
-            Ok(current) if current.identity != before.identity => Some(Veto::PaneUnavailable),
-            Ok(current) if current.geometry != before.geometry => Some(if owner_input::active() {
-                Veto::PaneUnavailable
-            } else {
-                Veto::ComposerUnread
-            }),
-            Ok(current) => {
-                draft |= screen::draft_may_be_present(&current.capture);
-                None
-            }
+        .or_else(|| match probe() {
+            Ok(current) if current != before => Some(Veto::PaneUnavailable),
+            Ok(_) => None,
             Err(veto) => Some(veto),
         })
         .or_else(|| {
-            // An owner refusal before the paste is a not-sent veto like the reads above.
             use crate::services::claude_tui::owner_input::{ReadyRefusal, ready_payload};
             match ready_payload() {
                 Ok(()) => None,
@@ -396,11 +189,6 @@ fn inject_locked(
         drop_buffer();
         return not_sent(Veto::LedgerFull);
     }
-    let unconfirmed = |reason| {
-        let _ = append::mark(request.nonce, request.rollout, Admission::Uncertain);
-        Outcome::Unconfirmed(reason)
-    };
-    // The owner's payload start comes just before the paste, so its refusal leaves no key.
     if crate::services::claude_tui::owner_input::start_payload().is_err() {
         ledger.withdraw();
         crate::services::tui_input::human_frame::history::withdraw(request.nonce, request.rollout);
@@ -408,32 +196,21 @@ fn inject_locked(
         return not_sent(Veto::LockContended);
     }
     crate::services::claude_tui::owner_input::keyed();
-    // After a write is attempted, its failure cannot prove that the pane took no input.
-    use crate::services::claude_tui::busy_inject::stash::Key;
-    match key(
-        pane,
-        crate::services::session_host::PinnedInput::Paste { buffer: &buffer },
-    ) {
-        Key::Applied => {}
-        #[cfg(unix)]
-        Key::Held if owner_input::active() => {
-            owner_input::first_key_held("pane_moved");
+    match send() {
+        Outcome::NotSent(veto) => {
             ledger.withdraw();
             crate::services::tui_input::human_frame::history::withdraw(
                 request.nonce,
                 request.rollout,
             );
             drop_buffer();
-            return not_sent(Veto::PaneUnavailable);
+            return not_sent(veto);
         }
-        _ => return unconfirmed(Unconfirmed::PasteFailed),
-    }
-    std::thread::sleep(timing.settle);
-    if !matches!(
-        key(pane, crate::services::session_host::PinnedInput::Enter),
-        Key::Applied
-    ) {
-        return unconfirmed(Unconfirmed::EnterFailed);
+        Outcome::Unconfirmed(reason) => {
+            let _ = append::mark(request.nonce, request.rollout, Admission::Uncertain);
+            return Err(Outcome::Unconfirmed(reason));
+        }
+        Outcome::Injected => {}
     }
     if append::mark(request.nonce, request.rollout, Admission::Admitted).is_ok() {
         ledger.admitted();
@@ -443,11 +220,7 @@ fn inject_locked(
             "Codex admission retained without durable confirmation"
         );
     }
-    if owner_input::active() && draft {
-        ledger.draft_delivered();
-    }
-    rollout::observe(request, offset, text, timing);
-    Outcome::Injected
+    Ok(offset)
 }
 
 /// Native completion is receipt evidence; later response aliases cannot mint ownership.

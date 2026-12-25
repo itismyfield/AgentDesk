@@ -16,7 +16,6 @@ export type ActivitySource = "idle" | "agentdesk";
 export interface Agent {
   id: string;
   name: string;
-  alias?: string | null;
   name_ko: string;
   name_ja?: string | null;
   name_zh?: string | null;
@@ -129,24 +128,7 @@ export interface TaskLog {
   created_at: number;
 }
 
-export interface AuditLogEntry {
-  id: string;
-  actor: string;
-  action: string;
-  entity_type: string;
-  entity_id: string;
-  summary: string;
-  metadata?: Record<string, unknown> | null;
-  created_at: number;
-  /* Enrichment fields populated by the audit-logs LEFT JOIN with kanban_cards
-     when entity_type === "kanban_card". Used by the agent drawer's restored
-     "감사 / Audit" panel so rows can render the human-readable card title +
-     issue number instead of raw `kanban_card:UUID` strings (#1258 follow-up). */
-  card_title?: string | null;
-  card_issue_number?: number | null;
-  card_issue_url?: string | null;
-  card_assigned_agent_id?: string | null;
-}
+export type { AuditLogView as AuditLogEntry } from "../api/generated/dashboardResponses";
 
 // CLI Status
 export interface CliToolStatus {
@@ -175,16 +157,9 @@ export interface SubTask {
   completed_at: number | null;
 }
 
-export * from "./kanban";
 
 // Skill Catalog
-export interface SkillCatalogEntry {
-  name: string;
-  description: string;
-  description_ko: string;
-  total_calls: number;
-  last_used_at: number | null;
-}
+export type { SkillCatalogEntry } from "../api/generated/dashboardResponses";
 
 // WebSocket Events
 //
@@ -196,12 +171,26 @@ export type WSEventType =
   | "dispatched_session_new"
   | "dispatched_session_update"
   | "dispatched_session_disconnect"
-  | "kanban_card_created"
-  | "kanban_card_updated"
-  | "kanban_card_deleted"
-  | "task_dispatch_created"
-  | "task_dispatch_updated"
+  | "dashboard_changed"
+  | "dashboard_resync"
   | "connected";
+
+export interface DashboardChangedPayload {
+  topic: string;
+  id: string;
+  project_id: string | null;
+  op: "created" | "updated" | "deleted";
+  revision: number | null;
+  hint:
+    | { board_stage: string }
+    | { working: boolean }
+    | { agent_id: string | null; channel_id: string | null; running: boolean }
+    | null;
+}
+
+export interface DashboardResyncPayload {
+  reason: "client_lagged" | "history_gap" | "server_restarted" | "listener_reconnected";
+}
 
 export interface WSEvent {
   type: WSEventType;
@@ -298,10 +287,10 @@ export interface DispatchedSession {
   linked_agent_id: string | null;
   agent_id?: string | null;
   inferred_linked_agent?: boolean;
-  provider: CliProvider;
+  provider: string | null;
   model: string | null;
   status: DispatchedSessionStatus;
-  active_dispatch_id?: string | null;
+  status_raw?: string | null;
   session_info: string | null;
   avatar_emoji: string;
   tokens: number;
@@ -322,12 +311,6 @@ export interface DispatchedSession {
   thread_id?: string | null;
   deeplink_url?: string | null;
   thread_deeplink_url?: string | null;
-  /* The kanban card this session's active dispatch is bound to. Lets the
-     restored "감사 / Audit" panel on the agent drawer deeplink each audit
-     row to the most recent Discord turn for the same card without an extra
-     round-trip. Returned via LEFT JOIN with task_dispatches in
-     /api/agents/:id/dispatched-sessions. */
-  kanban_card_id?: string | null;
 }
 
 export * from "./analytics";

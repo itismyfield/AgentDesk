@@ -5,38 +5,97 @@ use crate::services::routines::{check_window, run_diagnostics, trigger};
 pub async fn execute_claimed_script_run(
     store: &RoutineStore,
     loader: &RoutineScriptLoader,
-    routine_dirs: &[PathBuf],
-    agent_executor: Option<&RoutineAgentExecutor>,
+    bot_http: Option<&dyn RoutineBotHttpPort>,
     claimed: ClaimedRoutineRun,
     pause_on_terminal_failure: bool,
     hook_trigger: Option<Value>,
 ) -> Result<Option<RoutineRunOutcome>> {
-    let script = loader.get_script(&claimed.script_ref).and_then(|script| {
-        script.ok_or_else(|| anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref))
-    });
-    if let Err(message) = validate_claimed_migrated_launchd_run(&script, &claimed, routine_dirs) {
-        let result_json = Some(json!({
-            "error": message, "script_ref": claimed.script_ref,
-            "blocked_by": "migrated_launchd_validation",
-        }));
-        let closed = store
-            .fail_run_and_pause_as_migration_invalid(&claimed.run_id, &message, result_json.clone())
-            .await?;
-        return Ok(closed.then_some(RoutineRunOutcome {
-            run_id: claimed.run_id,
-            routine_id: claimed.routine_id,
-            script_ref: claimed.script_ref,
-            action: "error".into(),
-            status: "failed".into(),
-            result_json,
-            error: Some(message),
-            fresh_context_guaranteed: false,
-        }));
+    let spec = store.run_spec(&claimed.run_id).await?;
+    let (has_runner, wake, has_deadline) = RoutineStore::run_script_flags(&spec, &claimed);
+    if spec["one_shot"] == true
+        && let Some(outcome) = store.recover_once(&claimed, bot_http).await?
+    {
+        return Ok(Some(outcome));
+    }
+    if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
+        return Ok(Some(expired_outcome(claimed)));
+    }
+    let state = store.check_state(&claimed.routine_id).await?;
+    if wake
+        && has_runner
+        && crate::services::routines::builtin_check::recognizes(&claimed.script_ref)
+    {
+        let action = crate::services::routines::builtin_check::evaluate(
+            &claimed.script_ref,
+            &claimed.name,
+            state,
+        )
+        .await;
+        return finish_tick(
+            store,
+            bot_http,
+            claimed,
+            pause_on_terminal_failure,
+            has_deadline,
+            action,
+            None,
+        )
+        .await;
+    }
+    let mut script = if has_runner {
+        loader.get_script(&claimed.script_ref).and_then(|script| {
+            script.ok_or_else(|| {
+                anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref)
+            })
+        })
+    } else {
+        Err(anyhow::anyhow!(
+            "unsupported routine runner or delivery target"
+        ))
+    };
+    if script.as_ref().is_ok_and(|script| {
+        crate::services::routines::loader::declares_wake(&script.metadata) != wake
+    }) {
+        script = Err(anyhow::anyhow!(
+            "wake check declaration and routine definition do not match"
+        ));
+    }
+    if wake {
+        if !store.heartbeat_run(&claimed.run_id).await? {
+            return Ok(None);
+        }
+        let action = match script {
+            Ok(loaded) => {
+                tokio::task::spawn_blocking(move || {
+                    trigger::wake_action(&loaded, state.get("check_input"))
+                })
+                .await?
+            }
+            Err(error) => Err(error),
+        };
+        return finish_tick(
+            store,
+            bot_http,
+            claimed,
+            pause_on_terminal_failure,
+            has_deadline,
+            action,
+            None,
+        )
+        .await;
     }
     let from_hook = hook_trigger.is_some();
-    let mut trigger = hook_trigger;
-    let mut quiet_until = None;
-    if !from_hook
+    let mut trigger = match (claimed.screen_generation, hook_trigger) {
+        (Some(generation), _) => Some(
+            json!({"source": "human_gate", "type": "screen", "outcome": "done", "generation": generation}),
+        ),
+        (_, Some(trigger)) => Some(trigger),
+        _ => store.decision_answer(&claimed.run_id).await?,
+    };
+    let mut quiet_until = claimed
+        .screen_generation
+        .and_then(|_| checkpoint::quiet_until(claimed.checkpoint.as_ref()));
+    if trigger.is_none()
         && let Ok(script) = &script
         && script.metadata.get("check").is_some()
     {
@@ -49,7 +108,10 @@ pub async fn execute_claimed_script_run(
                 clock_override.unwrap_or_else(chrono::Utc::now),
                 previous_quiet_until,
             )?;
-            Ok::<_, &'static str>((trigger::run_check(&script), window_end))
+            Ok::<_, &'static str>((
+                trigger::run_check(&script, state.get("check_input")),
+                window_end,
+            ))
         })
         .await?
         {
@@ -59,14 +121,8 @@ pub async fn execute_claimed_script_run(
             }
             Err(reason) => {
                 let action = RoutineAction::validate(json!({"action": "skip", "reason": reason}))?;
-                return close_action(
-                    store,
-                    agent_executor,
-                    claimed,
-                    action,
-                    pause_on_terminal_failure,
-                )
-                .await;
+                return close_action(store, bot_http, claimed, action, pause_on_terminal_failure)
+                    .await;
             }
         }
     }
@@ -74,76 +130,70 @@ pub async fn execute_claimed_script_run(
         .checkpoint
         .clone()
         .and_then(checkpoint::script_checkpoint);
-    let fresh_context_guaranteed = pre_provider_fresh_context_guaranteed();
     let agent = load_tick_agent_context(store, claimed.agent_id.as_deref()).await?;
-    let observations = match store
-        .fetch_recent_run_observations(
-            Some(&claimed.script_ref),
-            MAX_OBSERVATIONS_PER_TICK,
-            MAX_OBSERVATION_PAYLOAD_BYTES,
-        )
-        .await
-    {
-        Ok(observations) => observations,
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                routine_script = %claimed.script_ref,
-                "routine observation provider failed"
-            );
-            Vec::new()
+    let observations = if script.as_ref().is_ok_and(|s| s.needs_observations) {
+        match store
+            .fetch_recent_run_observations(
+                Some(&claimed.script_ref),
+                MAX_OBSERVATIONS_PER_TICK,
+                MAX_OBSERVATION_PAYLOAD_BYTES,
+            )
+            .await
+        {
+            Ok(observations) => observations,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    routine_script = %claimed.script_ref,
+                    "routine observation provider failed"
+                );
+                Vec::new()
+            }
         }
+    } else {
+        Vec::new()
     };
-    let observations =
-        if crate::services::routines::legacy_body_census::applies(&claimed.script_ref) {
-            vec![crate::services::routines::legacy_body_census::observation(store).await]
-        } else {
-            observations
-        };
     let observation_count = observations.len();
-    let observations = if observations.is_empty() {
-        None
+    let observations = (!observations.is_empty()).then_some(observations);
+    let automation_inventory = if script.as_ref().is_ok_and(|s| s.needs_inventory) {
+        let mut automation_inventory = match store
+            .fetch_active_routine_automation_inventory(
+                MAX_AUTOMATION_INVENTORY_ITEMS,
+                MAX_AUTOMATION_INVENTORY_PAYLOAD_BYTES,
+            )
+            .await
+        {
+            Ok(inventory) => inventory,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    routine_script = %claimed.script_ref,
+                    "routine automation inventory provider failed"
+                );
+                Vec::new()
+            }
+        };
+        match loader.inventory_refs(crate::services::routines::builtin_check::available()) {
+            Ok(script_refs) => merge_loaded_script_automation_inventory(
+                &mut automation_inventory,
+                script_refs,
+                MAX_AUTOMATION_INVENTORY_ITEMS,
+                MAX_AUTOMATION_INVENTORY_PAYLOAD_BYTES,
+            ),
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    routine_script = %claimed.script_ref,
+                    "loaded routine script inventory unavailable"
+                );
+            }
+        }
+        automation_inventory
     } else {
-        Some(observations)
+        Vec::new()
     };
-    let mut automation_inventory = match store
-        .fetch_active_routine_automation_inventory(
-            MAX_AUTOMATION_INVENTORY_ITEMS,
-            MAX_AUTOMATION_INVENTORY_PAYLOAD_BYTES,
-        )
-        .await
-    {
-        Ok(inventory) => inventory,
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                routine_script = %claimed.script_ref,
-                "routine automation inventory provider failed"
-            );
-            Vec::new()
-        }
-    };
-    match loader.script_refs() {
-        Ok(script_refs) => merge_loaded_script_automation_inventory(
-            &mut automation_inventory,
-            script_refs,
-            MAX_AUTOMATION_INVENTORY_ITEMS,
-            MAX_AUTOMATION_INVENTORY_PAYLOAD_BYTES,
-        ),
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                routine_script = %claimed.script_ref,
-                "loaded routine script inventory unavailable"
-            );
-        }
-    }
     let automation_inventory_count = automation_inventory.len();
-    let automation_inventory = if automation_inventory.is_empty() {
-        None
-    } else {
-        Some(automation_inventory)
-    };
+    let automation_inventory = (!automation_inventory.is_empty()).then_some(automation_inventory);
     run_diagnostics::inputs(
         store,
         &claimed,
@@ -159,8 +209,6 @@ pub async fn execute_claimed_script_run(
             agent_id: claimed.agent_id.clone(),
             script_ref: claimed.script_ref.clone(),
             name: claimed.name.clone(),
-            execution_strategy: claimed.execution_strategy.clone(),
-            fresh_context_guaranteed,
         },
         run: RoutineTickRun {
             id: claimed.run_id.clone(),
@@ -175,7 +223,9 @@ pub async fn execute_claimed_script_run(
         limits: ObservationLimits::default(),
     };
 
-    store.heartbeat_run(&claimed.run_id).await?;
+    if !store.heartbeat_run(&claimed.run_id).await? {
+        return Ok(None);
+    }
     let action = script.and_then(|script| {
         if from_hook && script.metadata["hook"].as_bool() != Some(true) {
             return RoutineAction::validate(
@@ -184,44 +234,33 @@ pub async fn execute_claimed_script_run(
         }
         loader.execute_loaded_tick(&script, context)
     });
+    finish_tick(
+        store,
+        bot_http,
+        claimed,
+        pause_on_terminal_failure,
+        has_deadline,
+        action,
+        quiet_until,
+    )
+    .await
+}
+async fn finish_tick(
+    store: &RoutineStore,
+    bot_http: Option<&dyn RoutineBotHttpPort>,
+    claimed: ClaimedRoutineRun,
+    pause_on_terminal_failure: bool,
+    has_deadline: bool,
+    action: Result<RoutineAction>,
+    quiet_until: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<Option<RoutineRunOutcome>> {
+    if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
+        return Ok(Some(expired_outcome(claimed)));
+    }
     let mut action = match action {
         Ok(action) => action,
         Err(error) => {
-            let diagnostic = error.to_string();
-            let (public_reason, result_json) =
-                public_tick_failure(&diagnostic, &claimed.script_ref);
-            tracing::error!(
-                routine_run_id = %claimed.run_id,
-                routine_script = %claimed.script_ref,
-                error = %diagnostic,
-                "routine tick evaluation failed"
-            );
-            let closed = if terminal_failure_should_pause(pause_on_terminal_failure) {
-                store
-                    .fail_run_and_pause_routine(
-                        &claimed.run_id,
-                        &public_reason,
-                        result_json.clone(),
-                    )
-                    .await?
-            } else {
-                store
-                    .fail_run(&claimed.run_id, &public_reason, result_json.clone(), None)
-                    .await?
-            };
-            if !closed {
-                return Ok(None);
-            }
-            return Ok(Some(RoutineRunOutcome {
-                run_id: claimed.run_id,
-                routine_id: claimed.routine_id,
-                script_ref: claimed.script_ref,
-                action: "error".to_string(),
-                status: "failed".to_string(),
-                result_json,
-                error: Some(public_reason),
-                fresh_context_guaranteed: pre_provider_fresh_context_guaranteed(),
-            }));
+            return fail_tick(store, claimed, error, pause_on_terminal_failure).await;
         }
     };
     run_diagnostics::action(
@@ -235,30 +274,176 @@ pub async fn execute_claimed_script_run(
     .await;
 
     check_window::stage_agent_checkpoint(&mut action, quiet_until);
-    close_action(
-        store,
-        agent_executor,
-        claimed,
-        action,
-        pause_on_terminal_failure,
-    )
-    .await
+    close_action(store, bot_http, claimed, action, pause_on_terminal_failure).await
 }
 
-pub(super) fn validate_claimed_migrated_launchd_run(
-    script: &Result<super::super::loader::LoadedRoutineScript>,
-    claimed: &ClaimedRoutineRun,
-    dirs: &[PathBuf],
-) -> Result<(), String> {
-    if !is_migrated_launchd_script_ref(&claimed.script_ref) {
-        return Ok(());
+pub(super) async fn fail_tick(
+    store: &RoutineStore,
+    claimed: ClaimedRoutineRun,
+    error: anyhow::Error,
+    pause_on_terminal_failure: bool,
+) -> Result<Option<RoutineRunOutcome>> {
+    let diagnostic = error.to_string();
+    let (public_reason, result_json) = public_tick_failure(&diagnostic, &claimed.script_ref);
+    tracing::error!(
+        routine_run_id = %claimed.run_id,
+        routine_script = %claimed.script_ref,
+        error = %diagnostic,
+        "routine tick evaluation failed"
+    );
+    let pause = terminal_failure_should_pause(pause_on_terminal_failure);
+    match store
+        .fail_claimed_run(
+            &claimed.run_id,
+            &public_reason,
+            result_json.clone(),
+            pause,
+            None,
+        )
+        .await?
+    {
+        CloseOutcome::Expired => return Ok(Some(expired_outcome(claimed))),
+        CloseOutcome::Unchanged => return Ok(None),
+        CloseOutcome::Closed => {}
     }
-    let script = script.as_ref().map_err(ToString::to_string)?;
-    validate_migrated_launchd_activation(
-        &claimed.script_ref,
-        claimed.checkpoint.as_ref(),
-        Some(&script.metadata),
-        dirs,
-    )
-    .map_err(|error| error.to_string())
+    Ok(Some(RoutineRunOutcome {
+        run_id: claimed.run_id,
+        routine_id: claimed.routine_id,
+        script_ref: claimed.script_ref,
+        action: "error".to_string(),
+        status: "failed".to_string(),
+        result_json,
+        error: Some(public_reason),
+    }))
+}
+
+use crate::services::platform::resolve_self_instance_id_without_config as node;
+use crate::services::routines::store::CloseOutcome;
+use crate::services::session_forwarding::{
+    ForwardCallerContext, ForwardResolution, resolve_forward_target, trusted_request,
+};
+use anyhow::anyhow;
+
+impl RoutineStore {
+    pub async fn local_watch_receipt(
+        &self,
+        run: &str,
+        bot: &dyn RoutineBotHttpPort,
+    ) -> Result<bool> {
+        let spec = self.run_spec(run).await?;
+        anyhow::ensure!(spec["node"] == node(), "wrong watch node");
+        let provider = spec["input_provider"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing provider"))?;
+        let channel = spec["input_thread_id"]
+            .as_u64()
+            .or_else(|| spec["input_channel_id"].as_u64())
+            .ok_or_else(|| anyhow!("missing channel"))?;
+        let origin = spec["input_origin"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing origin"))?;
+        bot.previous_input(self.pool(), provider, channel, origin)
+            .await
+    }
+
+    async fn previous_receipt(
+        &self,
+        run: &str,
+        owner: &str,
+        bot: Option<&dyn RoutineBotHttpPort>,
+    ) -> Result<bool> {
+        if owner == node() {
+            return self
+                .local_watch_receipt(run, bot.ok_or_else(|| anyhow!("input unavailable"))?)
+                .await;
+        }
+        let ctx = ForwardCallerContext::from_live_globals(Some(self.pool().clone()));
+        let ForwardResolution::Forward(target) =
+            resolve_forward_target(&ctx, Some(owner), self.pool()).await
+        else {
+            anyhow::bail!("previous node unavailable")
+        };
+        let path = format!("/api/routines/runs/{run}/receipt");
+        let response = trusted_request(&ctx, &target, reqwest::Method::GET, &path)
+            .map_err(|_| anyhow!("watch receipt request unavailable"))?
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(response.json::<bool>().await?)
+    }
+
+    pub(in crate::services::routines) async fn recover_once(
+        &self,
+        claimed: &ClaimedRoutineRun,
+        bot: Option<&dyn RoutineBotHttpPort>,
+    ) -> Result<Option<RoutineRunOutcome>> {
+        let prior = self.interrupted_input(claimed).await?;
+        let Some((run, owner)) = prior else {
+            return Ok(None);
+        };
+        let receipt = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            self.previous_receipt(&run, &owner, bot),
+        )
+        .await;
+        let (action, status, result) = match receipt {
+            Ok(Ok(false)) => return Ok(None),
+            Ok(Ok(true)) => {
+                let result = json!({"reason":"input_enqueued","recovered_run":run});
+                if !self.claim_agent_input(&claimed.run_id).await? {
+                    let rejected = self.reject_input(claimed, false).await?;
+                    anyhow::ensure!(rejected.is_some(), "lost recovery claim");
+                    return Ok(rejected);
+                }
+                let closed = self
+                    .complete_agent_input(&claimed.run_id, result.clone(), None, None)
+                    .await?;
+                anyhow::ensure!(closed == CloseOutcome::Closed, "lost recovery claim");
+                ("agent", "succeeded", result)
+            }
+            _ => {
+                let result = json!({"reason":"delivery_unconfirmed"});
+                let closed = self
+                    .skip_input(claimed, false, "delivery_unconfirmed", false)
+                    .await?;
+                match closed {
+                    CloseOutcome::Closed => ("skip", "skipped", result),
+                    CloseOutcome::Expired => ("skip", "skipped", json!({"reason":"expired"})),
+                    CloseOutcome::Unchanged => anyhow::bail!("lost recovery claim"),
+                }
+            }
+        };
+        Ok(Some(outcome(claimed, action, status, result)))
+    }
+
+    pub(in crate::services::routines) async fn reject_input(
+        &self,
+        claimed: &ClaimedRoutineRun,
+        reserved: bool,
+    ) -> Result<Option<RoutineRunOutcome>> {
+        let mut result = json!({"reason":"stopped"});
+        match self.skip_input(claimed, reserved, "stopped", true).await? {
+            CloseOutcome::Unchanged => return Ok(None),
+            CloseOutcome::Expired => result["reason"] = json!("expired"),
+            CloseOutcome::Closed => {}
+        }
+        Ok(Some(outcome(claimed, "skip", "skipped", result)))
+    }
+}
+
+fn outcome(
+    claimed: &ClaimedRoutineRun,
+    action: &str,
+    status: &str,
+    result: Value,
+) -> RoutineRunOutcome {
+    RoutineRunOutcome {
+        run_id: claimed.run_id.clone(),
+        routine_id: claimed.routine_id.clone(),
+        script_ref: claimed.script_ref.clone(),
+        action: action.into(),
+        status: status.into(),
+        result_json: Some(result),
+        error: None,
+    }
 }

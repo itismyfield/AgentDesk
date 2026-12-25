@@ -8,7 +8,7 @@ import json
 import sys
 import textwrap
 import unittest
-from contextlib import redirect_stderr
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,39 +29,34 @@ def pair(method: str, path: str) -> CHECKER.EndpointPair:
 
 
 class ApiDocsCoverageTest(unittest.TestCase):
-    def test_mounted_root_surfaces_pass_and_unmounted_docs_are_stale(self) -> None:
+    @contextmanager
+    def root_surface_fixture(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "src" / "server").mkdir(parents=True)
             (root / "src" / "services" / "claude_tui").mkdir(parents=True)
             web_surface_path = root / "src" / "server" / "web_surface.rs"
-            web_surface_without_hook_mount = textwrap.dedent(
+            web_surface = textwrap.dedent(
                 """
                 fn ws_handler() {}
                 fn router() {
                     Router::new()
-                        .route("/ws", get(ws_handler))
-                        .merge(crate::services::claude_tui::tui_relay::router());
+                        .route("/ws", get(ws_handler));
                     // hook_receiver_router() is mentioned here only as history.
                     let note = "hook_receiver_router()";
                 }
                 """
             )
-            web_surface_path.write_text(web_surface_without_hook_mount, encoding="utf-8")
-            (root / "src" / "services" / "claude_tui" / "tui_relay.rs").write_text(
-                textwrap.dedent(
-                    """
-                    fn handle_send() {}
-                    fn handle_wait() {}
-                    fn router() {
-                        Router::new()
-                            .route("/tui/send", post(handle_send))
-                            .route("/tui/wait", post(handle_wait));
-                    }
-                    """
-                ),
-                encoding="utf-8",
-            )
+            web_surface_path.write_text(web_surface, encoding="utf-8")
+
+            def mount_hook() -> None:
+                mounted = web_surface.replace(
+                    '.route("/ws", get(ws_handler));',
+                    '.route("/ws", get(ws_handler))\n'
+                    ".merge(crate::services::claude_tui::hook_server::hook_receiver_router());",
+                )
+                web_surface_path.write_text(mounted, encoding="utf-8")
+
             (root / "src" / "services" / "claude_tui" / "hook_server.rs").write_text(
                 textwrap.dedent(
                     """
@@ -76,42 +71,74 @@ class ApiDocsCoverageTest(unittest.TestCase):
 
             docs = [
                 pair("GET", "/ws"),
-                pair("POST", "/tui/send"),
-                pair("POST", "/tui/wait"),
                 pair("POST", "/hooks/{provider}/{event}"),
             ]
             with patch.object(CHECKER.inventory, "REPO_ROOT", root):
-                mounted_without_hook = CHECKER.collect_mounted_root_surface_endpoints()
+                yield root, docs, mount_hook
+
+    def test_mounted_root_surfaces_pass_and_unmounted_docs_are_stale(self) -> None:
+        with self.root_surface_fixture() as (_, docs, mount_hook):
+            mounted_without_hook = CHECKER.collect_mounted_root_surface_endpoints()
 
             report_without_hook = CHECKER.build_coverage_report(
                 mounted=mounted_without_hook,
-                docs=[entry for entry in docs if entry.path != "/tui/wait"],
+                docs=[entry for entry in docs if entry.path != "/ws"],
                 allowlist={},
             )
             self.assertEqual(
                 report_without_hook.missing,
-                (pair("POST", "/tui/wait"),),
+                (pair("GET", "/ws"),),
             )
             self.assertEqual(
                 report_without_hook.stale,
                 (pair("POST", "/hooks/{provider}/{event}"),),
             )
 
-            web_surface_path.write_text(
-                web_surface_without_hook_mount.replace(
-                    ".merge(crate::services::claude_tui::tui_relay::router());",
-                    ".merge(crate::services::claude_tui::tui_relay::router())\n"
-                    ".merge(crate::services::claude_tui::hook_server::hook_receiver_router());",
-                ),
-                encoding="utf-8",
-            )
-            with patch.object(CHECKER.inventory, "REPO_ROOT", root):
-                mounted_with_hook = CHECKER.collect_mounted_root_surface_endpoints()
+            mount_hook()
+            mounted_with_hook = CHECKER.collect_mounted_root_surface_endpoints()
 
         report_with_hook = CHECKER.build_coverage_report(
             mounted=mounted_with_hook, docs=docs, allowlist={}
         )
         self.assertTrue(report_with_hook.is_clean(), CHECKER.format_report(report_with_hook))
+
+    def test_mounted_api_and_root_routes_index_server_sources_once(self) -> None:
+        inventory = CHECKER.inventory
+        with self.root_surface_fixture() as (root, docs, mount_hook):
+            mount_hook()
+            server = root / "src" / "server"
+            routes = server / "routes"
+            routes.mkdir()
+            (routes / "mod.rs").write_text(
+                "fn compose_api_router(state: AppState) -> ApiRouter {\n"
+                "    Router::new().merge(items::router(state))\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (routes / "items.rs").write_text(
+                "fn router(state: AppState) -> ApiRouter {\n"
+                '    Router::new().route("/items", get(list_items))\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (server / "handlers.rs").write_text("fn list_items() {}\n", encoding="utf-8")
+            (root / "src" / "services" / "items.rs").write_text(
+                "fn list_items() {}\n", encoding="utf-8"
+            )
+
+            with patch.object(
+                inventory, "build_function_index", wraps=inventory.build_function_index
+            ) as build_index:
+                mounted = CHECKER.collect_mounted_api_endpoints()
+
+            self.assertCountEqual(mounted, [pair("GET", "/api/items"), *docs])
+            indexed = [
+                path
+                for call in build_index.call_args_list
+                for path in call.args[0]
+                if path.is_relative_to(server)
+            ]
+            self.assertCountEqual(indexed, server.rglob("*.rs"))
 
     def test_reports_missing_and_stale_pairs(self) -> None:
         report = CHECKER.build_coverage_report(
@@ -124,13 +151,20 @@ class ApiDocsCoverageTest(unittest.TestCase):
         self.assertEqual(report.stale, (pair("POST", "/api/stale"),))
 
     def test_path_parameter_names_compare_by_shape(self) -> None:
-        report = CHECKER.build_coverage_report(
-            mounted=[pair("GET", "/api/items/{id}")],
-            docs=[pair("GET", "/api/items/{segment}")],
-            allowlist={},
-        )
+        mounted = pair("GET", "/api/items/{id}")
+        documented = pair("GET", "/api/items/{segment}")
+        for _ in range(2):
+            with patch.object(CHECKER, "normalize_path", wraps=CHECKER.normalize_path) as normalize:
+                report = CHECKER.build_coverage_report(
+                    mounted=[mounted], docs=[documented], allowlist={}
+                )
 
-        self.assertTrue(report.is_clean(), CHECKER.format_report(report))
+            self.assertTrue(report.is_clean(), CHECKER.format_report(report))
+            self.assertEqual(normalize.call_count, 2)
+            self.assertCountEqual(
+                [call.args[0] for call in normalize.call_args_list],
+                [mounted.path, documented.path],
+            )
 
     def test_allowlist_requires_non_empty_reason(self) -> None:
         report = CHECKER.build_coverage_report(
@@ -341,9 +375,30 @@ class ApiDocsCoverageTest(unittest.TestCase):
             )
 
     def test_current_repo_api_docs_coverage_passes(self) -> None:
-        report = CHECKER.build_coverage_report()
+        build_report = CHECKER.build_coverage_report
+        reports = []
 
-        self.assertTrue(report.is_clean(), CHECKER.format_report(report))
+        def record_report() -> CHECKER.CoverageReport:
+            report = build_report()
+            reports.append(report)
+            return report
+
+        with (
+            patch.object(CHECKER, "build_coverage_report", record_report),
+            patch.object(CHECKER, "format_report", wraps=CHECKER.format_report) as formatter,
+            redirect_stdout(io.StringIO()) as stdout,
+        ):
+            status = CHECKER.main()
+
+        output = stdout.getvalue()
+        sys.stdout.write(output)
+        self.assertEqual(status, 0)
+        self.assertEqual(len(reports), 1)
+        report = reports[0]
+        formatter.assert_called_once()
+        self.assertIs(formatter.call_args.args[0], report)
+        self.assertEqual(output, CHECKER.format_report(report) + "\n")
+        self.assertTrue(report.is_clean(), output)
 
 
 class CliSeverityTest(unittest.TestCase):

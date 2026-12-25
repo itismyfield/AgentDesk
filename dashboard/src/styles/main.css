@@ -1,5 +1,6 @@
 @layer theme, base, kit, components, utilities;
 @import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 /* ── Tailwind v4 semantic color tokens ── */
 @theme {
@@ -36,19 +37,21 @@
 
 :root {
   --font-sans: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Segoe UI", system-ui, sans-serif;
-  --font-display: "Inter", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI", system-ui, sans-serif;
+  --font-display: var(--font-sans);
   --font-mono: "JetBrains Mono", "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
-  --r-sm: 0.625rem;
-  --r-md: 0.875rem;
-  --r-lg: 1rem;
-  --r-xl: 1.25rem;
+  --r-sm: 0.375rem;
+  --r-md: 0.5rem;
+  --r-lg: 0.625rem;
+  --r-xl: 0.625rem;
   /* Dark shadows; the light theme softens them below (v3 tokens). */
-  --shadow-sm: 0 10px 24px rgb(0 0 0 / 0.22);
-  --shadow-md: 0 18px 40px rgb(0 0 0 / 0.32);
-  --accent-indigo: oklch(0.63 0.19 274);
-  --accent-violet: oklch(0.67 0.21 307);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.3);
+  --shadow-md: 0 16px 40px -10px rgb(0 0 0 / 0.6), 0 0 0 1px var(--line);
+  --ease-move: cubic-bezier(0.65, 0, 0.35, 1);
+  /* Calibrated OKLCH accents: each passes >= 4.5:1 with its paired --accent-ink in dark and light themes. */
+  --accent-indigo: #4b5bd6;
+  --accent-violet: oklch(0.56 0.2 307);
   --accent-amber: oklch(0.8 0.16 83);
-  --accent-rose: oklch(0.67 0.22 18);
+  --accent-rose: oklch(0.56 0.2 18);
   --accent-cyan: oklch(0.77 0.13 220);
   --accent-lime: oklch(0.83 0.19 131);
   --accent: var(--accent-indigo);
@@ -60,22 +63,25 @@
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: oklch(0.16 0.006 250);
-  --bg-1: oklch(0.2 0.007 250);
-  --bg-2: oklch(0.24 0.008 250);
-  --bg-3: oklch(0.29 0.01 250);
-  --fg: oklch(0.96 0.004 250);
-  --fg-dim: oklch(0.82 0.01 250);
-  --fg-muted: oklch(0.68 0.009 250);
-  --fg-faint: oklch(0.55 0.008 250);
-  --line: oklch(0.37 0.01 250);
-  --line-soft: color-mix(in oklch, var(--line) 60%, transparent);
+  --bg-side: #151514;
+  --bg: #1d1d1c;
+  --bg-1: #181817;
+  --bg-2: #1d1d1c;
+  --bg-3: #2d2d2b;
+  --fg: #eceae5;
+  --fg-dim: #b5b2ab;
+  --fg-muted: #a09c95;
+  --fg-faint: #8f8b84;
+  --line: #3a3936;
+  --line-soft: #2c2b29;
   /* v3 accent-soft. oklab keeps the accent hue; the old oklch mix drifted toward the background hue 250. */
-  --accent-soft: color-mix(in oklab, var(--accent) 33%, var(--bg-1));
-  --ok: oklch(0.78 0.17 150);
-  --warn: oklch(0.81 0.16 85);
-  --err: oklch(0.67 0.22 22);
-  --info: oklch(0.76 0.12 230);
+  --accent-soft: color-mix(in oklab, var(--accent) 20%, var(--bg-1));
+  --ok: #5cba86;
+  --warn: #d8a443;
+  --err: #e57d70;
+  --info: #72a5ea;
+  --stage-review: #a98deb;
+  --stage-repair: #e3925f;
   --claude: oklch(0.77 0.16 71);
   --claude-soft: color-mix(in oklch, var(--claude) 22%, var(--bg-2) 78%);
   --codex: oklch(0.77 0.12 214);
@@ -112,6 +118,7 @@
   --th-overlay-strong: color-mix(in oklch, white 11%, transparent);
   --th-accent-primary: var(--accent);
   --th-accent-primary-soft: var(--accent-soft);
+  --th-focus-ring: oklch(0.72 0.14 274);
   --th-accent-info: var(--info);
   --th-accent-warn: var(--warn);
   --th-accent-danger: var(--err);
@@ -122,10 +129,10 @@
   --th-accent-success: var(--ok);
   /* Badge fills are the v3 *-soft colors. Text mixes in oklab so amber stays amber
      (an oklch mix with the bluish fg turned it olive). */
-  --ok-soft: oklch(0.3 0.06 150);
-  --warn-soft: oklch(0.32 0.06 85);
-  --err-soft: oklch(0.3 0.08 22);
-  --info-soft: oklch(0.3 0.05 230);
+  --ok-soft: #22301f;
+  --warn-soft: #34291a;
+  --err-soft: #38211e;
+  --info-soft: #202b38;
   --ok-fg: color-mix(in oklab, var(--ok) 74%, var(--fg));
   --warn-fg: color-mix(in oklab, var(--warn) 70%, var(--fg));
   --err-fg: color-mix(in oklab, var(--err) 74%, var(--fg));
@@ -143,32 +150,32 @@
 
 [data-theme="light"] {
   color-scheme: light;
-  --bg: oklch(0.98 0.003 250);
-  --bg-1: oklch(0.95 0.004 250);
-  --bg-2: oklch(1 0 0);
-  --bg-3: oklch(0.92 0.006 250);
-  --fg: oklch(0.21 0.01 250);
-  --fg-dim: oklch(0.36 0.01 250);
-  --fg-muted: oklch(0.49 0.012 250);
-  --fg-faint: oklch(0.62 0.01 250);
-  --line: oklch(0.83 0.008 250);
-  --line-soft: color-mix(in oklch, var(--line) 74%, transparent);
+  --bg-side: #f4f3f0;
+  --bg: #ffffff;
+  --bg-1: #f7f6f3;
+  --bg-2: #ffffff;
+  --bg-3: #eeede9;
+  --fg: #1d1c1a;
+  --fg-dim: #57544e;
+  --fg-muted: #6b6760;
+  --fg-faint: #726e67;
+  --line: #dad7d0;
+  --line-soft: #e9e7e2;
   /* oklab: an oklch mix with white swung the hue toward 0 and painted it pink. */
-  --accent-soft: color-mix(in oklab, var(--accent) 15%, var(--bg-2) 85%);
-  /* v3 light indigo: white text on it passes 4.5:1. */
-  --accent-indigo: oklch(0.55 0.2 274);
-  --shadow-sm: 0 10px 24px rgb(0 0 0 / 0.08);
-  --shadow-md: 0 18px 40px rgb(0 0 0 / 0.14);
-  --ok-soft: oklch(0.94 0.04 150);
-  --warn-soft: oklch(0.95 0.05 85);
-  --err-soft: oklch(0.94 0.04 22);
-  --info-soft: oklch(0.94 0.03 230);
+  --accent-soft: color-mix(in oklab, var(--accent) 10%, var(--bg-2) 90%);
+  --th-focus-ring: var(--accent-indigo);
+  --shadow-sm: 0 1px 2px rgb(28 25 20 / 0.05);
+  --shadow-md: 0 12px 32px -8px rgb(28 25 20 / 0.16), 0 2px 6px -2px rgb(28 25 20 / 0.06), 0 0 0 1px var(--line-soft);
+  --ok-soft: #e6f0ea;
+  --warn-soft: #f4ece0;
+  --err-soft: #f7e9e7;
+  --info-soft: #e8eff9;
   --ok-fg: color-mix(in oklab, var(--ok) 74%, var(--fg));
   --warn-fg: color-mix(in oklab, var(--warn) 70%, var(--fg));
   --err-fg: color-mix(in oklab, var(--err) 74%, var(--fg));
   --info-fg: color-mix(in oklab, var(--info) 74%, var(--fg));
-  /* 50% keeps every accent preset (amber, lime included) above 4.5:1 on light surfaces. */
-  --accent-fg: color-mix(in oklab, var(--accent) 50%, var(--fg));
+  /* 44% keeps every accent preset (amber, lime included) above 4.5:1 on light surfaces and status pills. */
+  --accent-fg: color-mix(in oklab, var(--accent) 44%, var(--fg));
   --th-badge-sky-bg: var(--info-soft);
   --th-badge-sky-text: var(--info-fg);
   --th-badge-blue-text: var(--accent-fg);
@@ -200,49 +207,87 @@
   --api: oklch(0.5 0.02 250);
   --api-soft: color-mix(in oklch, var(--api) 12%, var(--bg-2) 88%);
   /* Semantic accents also need a darker L on light bg so badge text passes AA. */
-  --ok: oklch(0.55 0.17 150);
+  --ok: #25754b;
   /* 0.55 L keeps warning text above 4.5:1 on white (0.62 was 3.7:1). */
-  --warn: oklch(0.55 0.14 70);
-  --err: oklch(0.55 0.22 22);
-  --info: oklch(0.55 0.13 230);
+  --warn: #8f5e0e;
+  --err: #b23c30;
+  --info: #3570c4;
+  --stage-review: #7652c2;
+  --stage-repair: #c0612b;
 }
 
 /* Accent swatch buttons (Tweaks panel). Keyboard focus must surface a clear
    ring so accessibility audits pass — the inactive swatch state otherwise
    has no focus indicator distinct from its hover state. */
 .dash-accent-swatch:focus-visible {
-  outline: 2px solid var(--th-accent-primary, var(--accent));
+  outline: 2px solid var(--th-focus-ring, var(--th-accent-primary, var(--accent)));
   outline-offset: 2px;
 }
 
 [data-accent="indigo"] {
   --accent: var(--accent-indigo);
   --accent-ink: #ffffff;
+  --th-focus-ring: oklch(0.72 0.14 274);
 }
 
 [data-accent="violet"] {
   --accent: var(--accent-violet);
   --accent-ink: #ffffff;
+  --th-focus-ring: oklch(0.74 0.17 307);
 }
 
 [data-accent="amber"] {
   --accent: var(--accent-amber);
   --accent-ink: #171717;
+  --th-focus-ring: var(--accent-amber);
 }
 
 [data-accent="rose"] {
   --accent: var(--accent-rose);
   --accent-ink: #ffffff;
+  --th-focus-ring: oklch(0.72 0.15 18);
 }
 
 [data-accent="cyan"] {
   --accent: var(--accent-cyan);
   --accent-ink: #171717;
+  --th-focus-ring: var(--accent-cyan);
 }
 
 [data-accent="lime"] {
   --accent: var(--accent-lime);
   --accent-ink: #171717;
+  --th-focus-ring: var(--accent-lime);
+}
+
+[data-theme="dark"][data-accent="indigo"] {
+  --accent: #8e9af3;
+  --accent-ink: #12131c;
+  --th-focus-ring: #8e9af3;
+}
+
+[data-theme="light"][data-accent="indigo"] {
+  --th-focus-ring: var(--accent-indigo);
+}
+
+[data-theme="light"][data-accent="violet"] {
+  --th-focus-ring: var(--accent-violet);
+}
+
+[data-theme="light"][data-accent="amber"] {
+  --th-focus-ring: oklch(0.55 0.11 83);
+}
+
+[data-theme="light"][data-accent="rose"] {
+  --th-focus-ring: var(--accent-rose);
+}
+
+[data-theme="light"][data-accent="cyan"] {
+  --th-focus-ring: oklch(0.54 0.09 220);
+}
+
+[data-theme="light"][data-accent="lime"] {
+  --th-focus-ring: oklch(0.54 0.12 131);
 }
 
 *,
@@ -279,6 +324,39 @@ body {
 .aui-command-menu-search input:focus,
 .aui-command-menu-search input:focus-visible {
   outline: none !important;
+}
+
+.skip-to-content {
+  position: fixed;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 60;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+  text-decoration: none;
+}
+
+.skip-to-content:focus,
+.skip-to-content:focus-visible {
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0.5rem 0.875rem;
+  overflow: visible;
+  clip-path: none;
+  border-radius: var(--r-sm);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.25;
+  box-shadow: var(--shadow-md);
 }
 
 @media (max-width: 899px) {
@@ -330,7 +408,7 @@ body {
 /* Scrollbar */
 ::-webkit-scrollbar { width: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--th-text-muted); border-radius: 3px; }
+::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
 
 @layer components {
   .aui-button-clean:not([data-loading]) :is(.aui-button-clean__label, .aui-button-clean__icon) {
@@ -350,9 +428,9 @@ body {
 }
 
 .agentdesk-toast-close {
-  border-color: color-mix(in srgb, var(--th-border) 64%, transparent) !important;
-  background: color-mix(in srgb, var(--th-card-bg) 92%, transparent) !important;
-  color: var(--th-text-muted) !important;
+  border-color: transparent !important;
+  background: transparent !important;
+  color: var(--fg-muted) !important;
 }
 
 /* ── Shared status/freshness animations ── */

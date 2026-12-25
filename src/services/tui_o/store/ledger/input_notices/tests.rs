@@ -1,6 +1,6 @@
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, SourceRange, UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::input_notices::*;
-use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState};
+use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState, LocalRetryMark};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
@@ -66,6 +66,13 @@ fn apply(state: &mut LedgerState, entry: NoticeEntry) {
             entry: Box::new(entry),
         },
     );
+}
+
+fn terminal(state: &LedgerState, input: &NoticeEvidence) -> bool {
+    let record = &input.record;
+    let id = (record.source.clone(), record.start, record.end);
+    let notices = state.input_notices();
+    notices.terminal_for_test(state, &id, &notices.evidence[&id])
 }
 
 fn only_materialized(state: &NoticeState) -> Option<NoticeEvidence> {
@@ -136,6 +143,20 @@ fn replay_materialized(inputs: &[NoticeEvidence]) -> LedgerState {
         .unwrap();
     }
     crate::services::tui_o::store::ledger::recover_for_test(&path, 10).unwrap()
+}
+
+#[test]
+fn stored_agent_message_memo_still_replays() {
+    let prompt = r#"<agent-message from="child">메모</agent-message>"#;
+    let mut memo = evidence("memo", prompt, 0);
+    memo.raw_record = serde_json::to_vec(&serde_json::json!({
+        "type": "queue-operation", "operation": "remove", "reason": "absorbed_mid_turn",
+        "commandUuid": "memo", "content": prompt
+    }))
+    .unwrap();
+    memo.record.end = memo.raw_record.len() as u64 + 1;
+    memo.origin = None;
+    assert_eq!(replay_materialized(&[memo]).violation(), None);
 }
 
 #[test]
@@ -257,6 +278,8 @@ fn legacy_import_is_one_atomic_receipt_without_moving_body_frontiers() {
     assert!(state.violation().is_none());
     assert_eq!(state.excluded(&key), Some("input_notice_legacy_imported"));
     assert_eq!(state.input_notices().imported.get(&key), Some(&40));
+    assert!(terminal(&state, &first));
+    assert!(!terminal(&state, &second));
     assert_eq!((state.anchor(), state.next_serial()), (100, 0));
     let imported = state.clone();
     apply(
@@ -490,6 +513,7 @@ fn settled_ownership_never_overrides_prepared_or_uncertain_send() {
         state.apply_for_test(
             Utc::now(),
             LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 reply_to: None,
                 serial: 0,
                 unit_key: input.unit_key.clone().unwrap(),
@@ -497,12 +521,28 @@ fn settled_ownership_never_overrides_prepared_or_uncertain_send() {
                 payload: input.payload.clone().unwrap(),
                 anchor_id: 0,
                 epoch: 1,
+                nonce: None,
                 local_retry: None,
                 notice_origin: input.origin.clone(),
             },
         );
+        assert!(!terminal(&state, &input));
         if not_found {
             state.apply_for_test(Utc::now(), LedgerEntry::NotFound { serial: 0 });
+        } else {
+            let mut posted = state.clone();
+            posted.apply_for_test(
+                Utc::now(),
+                LedgerEntry::Posted {
+                    serial: 0,
+                    msg_id: 1,
+                    tool_card_members: Vec::new(),
+                    confirmation: None,
+                    settled_coord: None,
+                },
+            );
+            assert_eq!(posted.violation(), None);
+            assert!(terminal(&posted, &input));
         }
         assert!(state.violation().is_none());
         apply(&mut state, owned_settlement(&input));
@@ -558,6 +598,14 @@ fn settled_policy_replays_without_origin_and_never_accepts_a_human_header() {
                     expired_after: None,
                 }),
             },
+        );
+        let notices = state.input_notices();
+        let probe = (input.record.source.clone(), 1_000, 1_001);
+        assert!(!notices.settled.contains_key(&probe));
+        let retained = notices.evidence.values().next().unwrap();
+        assert_eq!(
+            notices.terminal_for_test(&state, &probe, retained),
+            nonhuman
         );
         if !nonhuman {
             assert!(state.violation().is_some());
@@ -668,6 +716,83 @@ fn terminal_partial_evidence_stays_excluded_when_its_native_key_is_enriched() {
         Some("input_notice_source")
     );
     assert_eq!(state.input_notices().settled.len(), 1);
+}
+
+fn retention_settlement(input: &NoticeEvidence, expired_after: Option<u64>) -> NoticeEntry {
+    NoticeEntry::Settled {
+        record: input.record.clone(),
+        settlement: Box::new(Settlement {
+            proof: Settled::Retention,
+            expired_after,
+        }),
+    }
+}
+
+#[test]
+fn retention_closes_a_notice_by_record_whether_or_not_it_has_a_key_or_a_send() {
+    let full = evidence("typed", "typed by hand", 0);
+    let key = full.unit_key.clone().unwrap();
+    let materialized = |evidence: &NoticeEvidence| NoticeEntry::Materialized {
+        evidence: Box::new(evidence.clone()),
+    };
+    let notice = |entry: NoticeEntry| LedgerEntry::InputNotice {
+        entry: Box::new(entry),
+    };
+    for (keyed, answered) in [(false, false), (true, false), (true, true)] {
+        let case = format!("keyed={keyed} answered={answered}");
+        let mut first = full.clone();
+        let mut entries = Vec::new();
+        if keyed {
+            entries.push(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
+                reply_to: None,
+                serial: 0,
+                unit_key: key.clone(),
+                piece_index: 0,
+                payload: full.payload.clone().unwrap(),
+                anchor_id: 100,
+                epoch: 1,
+                nonce: None,
+                local_retry: Some(LocalRetryMark::Budget),
+                notice_origin: full.origin.clone(),
+            });
+            entries.extend(answered.then_some(LedgerEntry::NotFound { serial: 0 }));
+        } else {
+            (first.unit_key, first.payload, first.origin) = (None, None, None);
+        }
+        entries.insert(0, notice(materialized(&first)));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.jsonl");
+        std::fs::File::create(&path).unwrap();
+        let mut state = LedgerState::starting_at_for_test(100);
+        let record = |state: &mut LedgerState, entry: LedgerEntry| {
+            let at = Utc::now();
+            crate::services::tui_o::store::ledger::append_for_test(&path, at, &entry).unwrap();
+            state.apply_for_test(at, entry);
+            assert_eq!(state.violation(), None, "{case}");
+        };
+        for entry in entries {
+            record(&mut state, entry);
+        }
+        assert!(!terminal(&state, &full), "{case}");
+        let closed = keyed.then_some("output_expired");
+        for _ in 0..2 {
+            record(&mut state, notice(retention_settlement(&full, None)));
+            assert!(terminal(&state, &full), "{case}");
+            assert_eq!(state.excluded(&key), closed, "{case}");
+        }
+        if keyed && !answered {
+            record(&mut state, LedgerEntry::NotFound { serial: 0 });
+        }
+        record(&mut state, notice(materialized(&full)));
+        assert_eq!(state.excluded(&key), Some("output_expired"), "{case}");
+        let replayed = crate::services::tui_o::store::ledger::recover_for_test(&path, 100).unwrap();
+        assert_eq!(replayed, state, "{case}");
+    }
+    let mut state = LedgerState::starting_at_for_test(0);
+    apply(&mut state, materialized(&full));
+    apply(&mut state, retention_settlement(&full, Some(3)));
+    assert!(state.violation().is_some());
 }
 
 fn settled_state(input: &NoticeEvidence) -> (LedgerState, usize) {

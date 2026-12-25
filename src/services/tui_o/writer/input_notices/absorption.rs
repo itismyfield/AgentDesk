@@ -26,21 +26,24 @@ pub(in crate::services::tui_o::writer) fn authenticated_proofs<B: BindingEvents>
         source: source.clone(),
     };
     let registry = v2::Registry::runtime().ok()?;
-    let mut registrations: Vec<_> = registry
-        .native_classification_registrations()
+    let (mut registrations, settlements): (Vec<_>, Vec<_>) = registry
+        .native_notice_registrations(binding.channel_id, |ticket| {
+            ticket.source.is_none() || ticket.matches_binding(&binding, &[])
+        })
         .ok()?
         .into_iter()
-        .filter(|r| {
-            r.ticket.channel_id == binding.channel_id
-                && (r.matches(&binding) || r.ticket.source.is_none())
-        })
-        .collect();
-    let allowed = verified_attempts(&registry, &mut registrations);
+        .unzip();
+    let allowed = verified_attempts(&mut registrations, settlements);
     let mut proofs = if let Some(seed) = live.notice_projection(cursor, source_stamp) {
         seed.notice_absorptions(&registrations, consumed).ok()?
     } else {
-        let (capture, projection) =
-            Projection::reopen(binding, cursor.captured_through, &cursor.prefix_hash).ok()?;
+        let (capture, projection) = Projection::reopen_with_failures(
+            binding,
+            cursor.captured_through,
+            &cursor.prefix_hash,
+            live.native_failed_openers(source),
+        )
+        .ok()?;
         let proofs = projection
             .ok()?
             .notice_absorptions(&registrations, consumed)
@@ -61,21 +64,16 @@ pub(in crate::services::tui_o::writer) fn authenticated_proofs<B: BindingEvents>
 }
 
 fn verified_attempts(
-    registry: &v2::Registry,
     registrations: &mut [Registration],
+    settlements: Vec<v2::native::Settlement>,
 ) -> HashMap<String, Option<(u64, u64)>> {
     use v2::native::Disposition;
     let mut allowed = HashMap::new();
-    for reg in registrations {
+    for (reg, settlement) in registrations.iter_mut().zip(settlements) {
         if reg.ticket.source.is_none() || !reg.receipts.is_empty() {
             continue;
         }
-        let Ok(settlement) = registry.native_settlement(&reg.namespace, &reg.ticket) else {
-            continue;
-        };
-        if settlement.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
-            || settlement.extra.get("not_sent") == Some(&serde_json::Value::Bool(true))
-        {
+        if !settlement.extra.is_true("any_key") || settlement.not_sent() {
             continue;
         }
         let owner = serde_json::json!([reg.namespace, reg.ticket.key]).to_string();
@@ -86,7 +84,7 @@ fn verified_attempts(
             };
             if matches!(
                 outcome.disposition,
-                Disposition::Executed | Disposition::Cancelled
+                Disposition::Executed | Disposition::Failed | Disposition::Cancelled
             ) && proof.get("membership_row") == Some(&serde_json::Value::Null)
                 && let Ok(range) =
                     serde_json::from_value::<(u64, u64)>(proof["membership_range"].clone())

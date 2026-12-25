@@ -1,30 +1,22 @@
 #!/usr/bin/env python3
 """Plan, preflight and audit time-weighted cargo-nextest workers for CI.
 
-  archive         one archive per Cargo call (root, then each upper test package); see nextest_archives.py
-  plan            nextest list JSON + archives -> plan.json and one config per worker (LPT by duration)
-  verify-archive  worker preflight: archive digest, checkout SHA, run and config must match the plan
-  audit           per-worker artifacts -> verdict JSON and Markdown summary; any gap is red
-  base-diff       compare a plan with the plan of a fixed comparison base SHA (or, with --baseline-sha, of an
-                  ancestor, adding the base sources' Linux losses); every lost test needs a
-                  matching scripts/ci/test-removal-justifications.txt row; stale rows only warn
-  required-gate, comparison-base, classify-worker   see nextest_required.py
-
-A missing or unreadable artifact fails the audit.
+Plan assigns tests by duration. Verify-archive checks the digest, SHA, run and config.
+Audit fails on missing or unreadable worker artifacts. Base-diff requires a justification
+for each lost test, including Linux source losses when comparing against an ancestor.
+See nextest_archives.py for archive and nextest_required.py for worker and gate commands.
 """
 
 import argparse
+import contextlib
 import datetime
 import hashlib
-import heapq
 import json
 import math
 import os
 from pathlib import Path
 import re
 import sys
-import subprocess
-import tempfile
 import tomllib
 import xml.etree.ElementTree as ET
 
@@ -43,7 +35,6 @@ PLAN_VERSION = 2
 WORKER_VERSION = 1
 VERDICT_VERSION = 1
 POLICY_VERSION = 1
-# Every plan warns this many days before a policy entry expires and fails the plan.
 POLICY_EXPIRY_WARNING_DAYS = 7
 MAX_WORKERS = 32
 # nextest starts one process per test; this per-test cost keeps zero-duration tests spread out.
@@ -52,22 +43,17 @@ UNIFORM_WEIGHT = 1.0
 FALLBACK_PERCENTILE = 0.9
 ISSUE_RE = re.compile(r"^#\d+$")
 BUILD_OPTION_RE = re.compile(r"^[A-Z_][A-Z0-9_]*=[^\s]*$")
-DEFAULT_FILTER_LINE = 'default-filter = "all()"'
 POLICY_KEYS = {"scope", "binary-id", "test", "issue", "expires", "reason"}
 # CLI/env settings outrank the config file and would bypass the generated policy.
 FORBIDDEN_ENV = ("NEXTEST_RETRIES", "NEXTEST_TEST_THREADS", "NEXTEST_FLAKY_RESULT")
 RETRY_TAGS = ("flakyFailure", "flakyError", "rerunFailure", "rerunError")
-# policy: only the retry policy entries get one retry. all-once: every test gets one retry and a retry
-# pass is green but listed as FLAKY.
+CASE_CHILD_TAGS = ("skipped", "failure", "error", *RETRY_TAGS)
 RETRY_MODES = ("policy", "all-once")
 
 
 def _sha256_file(path):
-    digest = hashlib.sha256()
     with open(path, "rb") as fh:
-        for block in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
 def _canonical(value):
@@ -167,10 +153,14 @@ def _seconds(element):
     return value if math.isfinite(value) and value >= 0 else None
 
 
-def case_seconds(case):
+def _retry_children(case):
+    return [child for tag in RETRY_TAGS for child in case.findall(tag)]
+
+
+def case_seconds(case, retry_children=None):
     """(wall seconds of the reported attempt, seconds summed over every attempt); None when unreadable."""
     wall = _seconds(case)
-    retries = [_seconds(child) for tag in RETRY_TAGS for child in case.findall(tag)]
+    retries = [_seconds(child) for child in (_retry_children(case) if retry_children is None else retry_children)]
     if wall is None or None in retries:
         return None, None
     return wall, wall + sum(retries)
@@ -180,7 +170,7 @@ def load_timings(paths):
     """Per-ID seconds over all attempts from earlier nextest JUnit reports; the slowest observation wins."""
     timings, invalid = {}, 0
     for path in paths:
-        for binary_id, case in _cases(_junit_root(path)):
+        for binary_id, case in nextest_archives.iter_junit_cases(path, CASE_CHILD_TAGS, PlanError):
             _, total = case_seconds(case)
             if total is None:
                 invalid += 1
@@ -193,7 +183,6 @@ def load_timings(paths):
 def _keep_slowest(timings, more):
     for key, seconds in more.items():
         timings[key] = max(seconds, timings.get(key, 0.0))
-    return timings
 
 
 def validated_timings(paths):
@@ -235,21 +224,42 @@ def weights_for(universe, timings):
                      "fallback_seconds": fallback}
 
 
-def lpt(weights, workers):
-    """Longest-processing-time assignment; ties fall to sorted IDs and the lowest worker index."""
+def lpt(weights, workers, serial=(), test_threads=4):
+    """Longest-processing-time assignment; ties fall to sorted IDs and the lowest worker index.
+
+    `serial` holds one ID set per max-threads = 1 group. The groups run side by side on a worker, so each is
+    balanced on its own load, with the worker total as tie-break; the remaining tests then level the totals.
+    """
     if not 1 <= workers <= MAX_WORKERS:
         raise PlanError(f"workers must be between 1 and {MAX_WORKERS}, got {workers}")
     if workers > len(weights):
         raise PlanError(f"{workers} workers but only {len(weights)} tests; every worker needs a test")
-    heap = [(0.0, 0, i) for i in range(workers)]
+    if type(test_threads) is not int or test_threads < 1:
+        raise PlanError(f"test_threads must be a positive integer, got {test_threads!r}")
     buckets = [[] for _ in range(workers)]
-    loads = [0.0] * workers
-    for test_id in sorted(weights, key=lambda t: (-weights[t], t)):
-        load, count, index = heapq.heappop(heap)
-        buckets[index].append(test_id)
-        loads[index] = load + weights[test_id]
-        heapq.heappush(heap, (loads[index], count + 1, index))
-    return [sorted(b) for b in buckets], loads
+    totals = [0.0] * workers
+    longest = [0.0] * workers
+
+    def assign(ids, balance_total):
+        loads = [0.0] * workers
+        heaviest = [0.0] * workers
+        for test_id in sorted(ids, key=lambda t: (-weights[t], t)):
+            index = min(range(workers), key=lambda i: (0.0 if balance_total else loads[i], totals[i],
+                                                       len(buckets[i]), i))
+            weight = weights[test_id]
+            buckets[index].append(test_id)
+            loads[index] += weight
+            totals[index] += weight
+            heaviest[index] = max(heaviest[index], weight)
+        for i, seconds in enumerate(heaviest if balance_total else loads):
+            longest[i] = max(longest[i], seconds)
+
+    remaining = set(weights)
+    for group in serial:
+        assign(remaining & group, balance_total=False)
+        remaining -= group
+    assign(remaining, balance_total=True)
+    return [sorted(b) for b in buckets], [max(longest[i], totals[i] / test_threads) for i in range(workers)]
 
 
 def load_policy(path, scope, today, universe, ignored):
@@ -309,22 +319,6 @@ def default_filter(tests):
     return _balanced_or(f"({_exact(b, sorted(n))})" for b, n in sorted(by_binary.items()))
 
 
-def _check_base_config(cfg):
-    ci = cfg.get("profile", {}).get("ci", {})
-    expected = {"default-filter": "all()", "retries": 0, "flaky-result": "fail",
-                "fail-fast": False, "test-threads": 4}
-    for key, value in expected.items():
-        if type(ci.get(key)) is not type(value) or ci.get(key) != value:
-            raise PlanError(f"base config profile.ci.{key} must be {value!r}, got {ci.get(key)!r}")
-    if cfg.get("profile", {}).get("default", {}).get("retries", 0) != 0:
-        raise PlanError("base config profile.default.retries must be 0")
-    for name, profile in cfg.get("profile", {}).items():
-        for override in profile.get("overrides", []):
-            if "retries" in override or "flaky-result" in override:
-                raise PlanError(f"base config profile.{name} overrides may not set retries; "
-                                "use the retry policy file")
-
-
 def _replace_ci_line(lines, old, new):
     """Swap the one `old` line inside [profile.ci]; the same key also appears under other profiles."""
     starts = [i for i, line in enumerate(lines) if line.strip() == "[profile.ci]"]
@@ -338,17 +332,12 @@ def _replace_ci_line(lines, old, new):
     lines[hits[0]] = new
 
 
-def worker_config(base_text, tests, policy, mode="policy"):
-    """Base config with this worker's exact default-filter and its retries: the policy overrides, or
+def worker_config(base, tests, policy, mode="policy"):
+    """Checked base config with this worker's exact default-filter and its retries: the policy overrides, or
     one retry with a passing flaky result for every test under all-once."""
-    base = tomllib.loads(base_text)
-    _check_base_config(base)
-    lines = base_text.splitlines()
-    hits = [i for i, line in enumerate(lines) if line.strip() == DEFAULT_FILTER_LINE]
-    if len(hits) != 1:
-        raise PlanError(f"base config must contain exactly one `{DEFAULT_FILTER_LINE}` line")
+    lines, filter_line = list(base[0]), base[1]
     expr = default_filter(tests)
-    lines[hits[0]] = f'default-filter = "{expr}"'
+    lines[filter_line] = f'default-filter = "{expr}"'
     if mode == "all-once":
         _replace_ci_line(lines, "retries = 0", "retries = 1")
         _replace_ci_line(lines, 'flaky-result = "fail"', 'flaky-result = "pass"')
@@ -358,8 +347,7 @@ def worker_config(base_text, tests, policy, mode="policy"):
                       f'filter = "{_exact(entry["binary_id"], [entry["test"]])}"',
                       "retries = 1", 'flaky-result = "pass"']
     text = "\n".join(lines) + "\n"
-    parsed = tomllib.loads(text)
-    ci = parsed["profile"]["ci"]
+    ci = tomllib.loads(text)["profile"]["ci"]
     retry_filters = [o["filter"] for o in ci.get("overrides", []) if "retries" in o]
     wanted = [] if mode == "all-once" else [_exact(e["binary_id"], [e["test"]]) for e in policy]
     profile_retry = (1, "pass") if mode == "all-once" else (0, "fail")
@@ -395,15 +383,6 @@ def _plan_digest(plan):
     return _digest({k: v for k, v in plan.items() if k != "plan_digest"})
 
 
-def adopt_identity(args):
-    """Fill the scope and build flags from an existing plan, so a rebuilt base plan is comparable."""
-    ident = load_plan(args.identity_from)["identity"]
-    build = ident["build"]
-    args.scope, args.rust_version, args.nextest_version = ident["scope"], ident["rust"], ident["nextest"]
-    args.target, args.features, args.build_option = build["target"], ",".join(build["features"]), build["options"]
-    args.cargo_profile, args.nextest_profile = build["cargo_profile"], build["nextest_profile"]
-
-
 def only_listed(universe, ignored, path):
     """Keep the exact non-PG IDs from the source classifier."""
     listed = universe | ignored
@@ -421,65 +400,9 @@ def only_listed(universe, ignored, path):
     return keep, ignored & ids
 
 
-def census_source(root):
-    head = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
-    dirty = subprocess.check_output(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=normal"], text=True)
-    if dirty.strip():
-        raise ValueError("census source is dirty")
-    return {"build_sha":head, "dependency_hash":_sha256_file(root / "Cargo.lock"),
-            "census_hash":_sha256_file(root / "scripts/tui_o_body_probes.json")}
-
-
-def census_build(args, plan):
-    # Capture the real test binary in the build job, independently of worker reports.
-    try:
-        identity = census_source(Path.cwd())
-        suites = json.loads(Path(args.universe).read_text())["rust-suites"].values()
-        binaries = [s["binary-path"] for s in suites if s["binary-id"] == "agentdesk" and s["kind"] == "lib"]
-        if len(binaries) != 1 or identity["build_sha"] != plan["identity"]["sha"] or args.only:
-            raise ValueError("census build identity unavailable")
-        identity.update(binary_sha256=_sha256_file(binaries[0]),
-                        required_test_ids=sorted(t[1] for w in plan["workers"] for t in w["tests"] if t[0] == "agentdesk"),
-                        plan_digest=plan["plan_digest"], archive_sha256=plan["identity"]["archive_sha256"],
-                        ci_run_id=plan["identity"]["run_id"])
-        return identity
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
-        return {"available":False}
-
-
-def census_artifact(args, plan, verdict, cases):
-    # A fresh output directory prevents a failed re-run from publishing an older proof.
-    try:
-        directory = Path(tempfile.mkdtemp(prefix="legacy-body-census-", dir=Path(args.json_out).parent))
-        proof, identity = {"available":False}, {"available":False}
-        try:
-            identity = json.loads((Path(args.plan).parent / "census-build.json").read_text())
-            source = census_source(Path.cwd())
-            if (os.environ["GITHUB_RUN_ATTEMPT"] != "1" or verdict["verdict"] != "pass" or any(identity.get(k) != v for k, v in source.items())
-                or identity["plan_digest"] != plan["plan_digest"]
-                or identity["archive_sha256"] != plan["identity"]["archive_sha256"]
-                or identity["ci_run_id"] != os.environ["GITHUB_RUN_ID"]):
-                raise ValueError("census audit identity mismatch")
-            identity["ci_run_attempt"] = os.environ["GITHUB_RUN_ATTEMPT"]
-            proof = {"schema_version":1, "policy_version":1, **identity,
-                     "tests":[{"id":c["id"][1], "executed":c["attempts"],
-                               "failed":c["attempts"] - (c["outcome"] == "passed"), "skipped":0,
-                               "binary_sha256":identity["binary_sha256"]}
-                              for c in cases if c["id"][0] == "agentdesk"]}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
-            identity = {"available":False}
-        for name, value in (("evidence", proof), ("identity", identity)):
-            (directory / f"legacy_body_census-test-{name}.json").write_text(json.dumps(value, sort_keys=True) + "\n")
-        if os.environ.get("GITHUB_OUTPUT"):
-            with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-                output.write(f"census_evidence_dir={directory}\n")
-    except (OSError, ValueError, TypeError):
-        print("::warning::Census evidence unavailable; coverage remains false", file=sys.stderr)
-
-
 def cmd_plan(args):
-    if args.identity_from:
-        adopt_identity(args)
+    from nextest_base_config import base_config
+
     if not (args.scope or "").strip():
         raise PlanError("plan identity needs scope")
     build = build_identity(args)
@@ -491,14 +414,15 @@ def cmd_plan(args):
         _keep_slowest(timings, load_timing_table(args.timing_table))
     weights, timing = weights_for(universe, timings)
     timing["invalid_records"] = invalid
+    base, serial, test_threads = base_config(Path(args.base_config).read_text(), universe)
     phase = None
     if args.pr_scope:
-        if args.only or args.identity_from:
+        if args.only:
             raise PlanError("PR scope requires the unfiltered head universe")
         args.workers = pr_nextest.configured_count("ADK_CI_PR_WORKERS", args.workers, 1, 20)
-        buckets, loads, phase = pr_nextest.phase_layout(_SELF, args, weights)
+        buckets, loads, phase = pr_nextest.phase_layout(_SELF, args, weights, serial, test_threads)
     else:
-        buckets, loads = lpt(weights, args.workers)
+        buckets, loads = lpt(weights, args.workers, serial, test_threads)
     today = datetime.date.fromisoformat(args.today) if args.today else datetime.datetime.now(datetime.UTC).date()
     policy = load_policy(args.retry_policy, args.scope, today, universe, ignored)
     archives = [Path(path) for path in args.archive]
@@ -508,12 +432,11 @@ def cmd_plan(args):
     if len({archive.parent for archive in archives}) != 1:
         raise PlanError("archives must share one directory")
     digests = [{"file": archive.name, "sha256": _sha256_file(archive)} for archive in archives]
-    base_text = Path(args.base_config).read_text()
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     workers = []
     for index, tests in enumerate(buckets):
-        text = worker_config(base_text, tests, policy, args.retry_mode)
+        text = worker_config(base, tests, policy, args.retry_mode)
         (out / f"worker-{index}.toml").write_bytes(text.encode())
         workers.append({"index": index, "tests": [list(t) for t in tests],
                         "expected_seconds": round(loads[index], 3),
@@ -530,10 +453,6 @@ def cmd_plan(args):
         pr_nextest.write_matrix(plan, args.pr_scope)
     plan["plan_digest"] = _plan_digest(plan)
     (out / "plan.json").write_text(json.dumps(plan, indent=1, sort_keys=True) + "\n")
-    try:
-        (out / "census-build.json").write_text(json.dumps(census_build(args, plan), sort_keys=True) + "\n")
-    except OSError:
-        print("::warning::Census build identity unavailable", file=sys.stderr)
     print(f"planned {len(universe)} tests on {args.workers} workers "
           f"(timing {timing['mode']}, known {timing['known']}, fallback {timing['fallback']}, "
           f"retry mode {args.retry_mode}); "
@@ -605,16 +524,22 @@ def cmd_verify_archive(args):
     return 0
 
 
-def classify(case):
+def classify(case, retry_children=None):
     """(outcome, attempts) for one nextest JUnit testcase."""
     if case.find("skipped") is not None:
         return "skipped", 0
-    retries = sum(len(case.findall(tag)) for tag in RETRY_TAGS)
+    retries = len(_retry_children(case) if retry_children is None else retry_children)
     failed = case.find("failure") is not None or case.find("error") is not None
     return ("failed" if failed else "passed"), 1 + retries
 
 
-def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
+def _reported_cases(path):
+    for binary_id, case in nextest_archives.iter_junit_cases(path, CASE_CHILD_TAGS, PlanError):
+        retry_children = _retry_children(case)
+        yield (binary_id, case.get("name")), *classify(case, retry_children), *case_seconds(case, retry_children)
+
+
+def audit_worker(plan, index, wdir, policy_ids, run_attempts=None, base_sha=None):
     """Problems, executed-case details and summary row for one planned worker."""
     problems, planned = [], {tuple(t) for t in plan["workers"][index]["tests"]}
     row = {"index": index, "planned": len(planned), "executed": 0, "exit_code": None, "seconds": 0.0,
@@ -651,14 +576,12 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
     if row["exit_code"] not in (None, 0):
         bad("nonzero-exit", f"nextest exited {row['exit_code']}")
     try:
-        root = _junit_root(wdir / "junit.xml")
+        reported = list(_reported_cases(wdir / "junit.xml"))
     except PlanError as exc:
         bad("missing-junit", str(exc))
         return problems, [], row
     executed, cases, all_once = set(), [], retry_mode(plan) == "all-once"
-    for binary_id, case in _cases(root):
-        test_id = (binary_id, case.get("name"))
-        outcome, attempts = classify(case)
+    for test_id, outcome, attempts, seconds, total in reported:
         if outcome == "skipped":
             bad("unexpected-skip", "testcase reported as skipped", test_id)
             continue
@@ -666,7 +589,6 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
             bad("duplicate", "testcase reported twice", test_id)
             continue
         executed.add(test_id)
-        seconds, total = case_seconds(case)
         if total is None:
             bad("bad-time", "testcase or retry time is missing or invalid", test_id)
             seconds = total = 0.0
@@ -690,10 +612,13 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
         bad("extra", "executed but not planned for this worker", test_id)
     row["seconds"] = round(row["seconds"], 3)
     row["total_attempt_seconds"] = round(row["total_attempt_seconds"], 3)
+    if base_sha and "pr_scope" in plan:
+        import nextest_base_rerun
+        nextest_base_rerun.adjudicate(_SELF, plan["identity"], base_sha, wdir, meta, problems, cases, row)
     return problems, cases, row
 
 
-def audit(plan, results, census_cases=None, run_attempts=None):
+def audit(plan, results, all_cases=None, run_attempts=None, base_sha=None):
     policy = {(e["binary_id"], e["test"]): e for e in plan["retry_policy"]}
     mode = retry_mode(plan)
     problems, rows, retry_pass, totals = [], [], [], {"planned": plan["universe_count"], "executed": 0,
@@ -704,20 +629,18 @@ def audit(plan, results, census_cases=None, run_attempts=None):
         problems.append({"worker": None, "kind": "unplanned-artifact", "detail": f"{name} is not in the plan"})
     for worker in plan["workers"]:
         found, cases, row = audit_worker(plan, worker["index"], results / f"worker-{worker['index']}",
-                                         set(policy), run_attempts)
+                                         set(policy), run_attempts, base_sha)
         problems += found
-        if census_cases is not None:
-            census_cases.extend(cases)
+        if all_cases is not None:
+            all_cases.extend(cases)
         rows.append(row)
         totals["executed"] += row["executed"]
         for case in cases:
             totals[case["outcome"]] += 1
             if case["outcome"] == "passed" and case["attempts"] == 2 and (mode == "all-once" or case["id"] in policy):
                 entry = policy.get(case["id"], {"issue": None, "expires": None})
-                retry_pass.append({"id": _id_text(case["id"]), "worker": worker["index"],
-                                   "attempts": case["attempts"], "seconds": case["seconds"],
-                                   "total_attempt_seconds": case["total_attempt_seconds"],
-                                   "issue": entry["issue"], "expires": entry["expires"]})
+                retry_pass.append({**{k: case[k] for k in ("worker", "attempts", "seconds", "total_attempt_seconds")},
+                                   "id": _id_text(case["id"]), "issue": entry["issue"], "expires": entry["expires"]})
     totals["retry_pass"] = len(retry_pass)
     if totals["executed"] == 0 and not any(p["kind"] == "zero-tests" for p in problems):
         problems.append({"worker": None, "kind": "zero-tests", "detail": "no testcase executed"})
@@ -736,6 +659,9 @@ def render_summary(verdict, limit=50):
     lines += [f"| {r['index']} | {r['planned']} | {r['executed']} | {r['exit_code']} | {r['seconds']} "
               f"| {r['total_attempt_seconds']} |"
               for r in verdict["workers"]]
+    if any(r.get("base_rerun") for r in verdict["workers"]):
+        import nextest_base_rerun
+        lines += ["", *nextest_base_rerun.summary(verdict["workers"])]
     if verdict["retry_pass"]:
         lines += ["", "### FLAKY: passed only on retry", "", "| test | attempts | seconds | all attempts | issue | expires |",
                   "|---|---|---|---|---|---|"]
@@ -759,18 +685,21 @@ def cmd_audit(args):
         print(f"ERROR {exc}", file=sys.stderr)
         return 1
     cases, run_attempts = [], {}
-    verdict = audit(plan, Path(args.results), cases, run_attempts)
-    Path(args.json_out).write_text(json.dumps(verdict, indent=1, sort_keys=True) + "\n")
+    verdict = audit(plan, Path(args.results), cases, run_attempts, os.environ.get("BASE_SHA") if args.pr_scope_out else None)
     if args.pr_scope_out:
         if "pr_scope" not in plan:
             raise PlanError("PR audit requires a PR scope layout")
         pr_nextest.audit_observation(_SELF, args, plan, verdict, cases, run_attempts)
-    census_artifact(args, plan, verdict, cases)
+        expected = "success" if plan["pr_scope"]["scope_workers"] else "skipped"
+        if args.pr_scope_result != expected:
+            verdict["problems"].append({"worker": None, "kind": "scope-job-result",
+                                        "detail": f"expected {expected}, got {args.pr_scope_result}"})
+            verdict["verdict"] = "fail"
+    Path(args.json_out).write_text(json.dumps(verdict, indent=1, sort_keys=True) + "\n")
     summary = render_summary(verdict)
     Path(args.summary_out).write_text(summary)
     print(summary)
     if verdict["retry_pass"]:
-        # One workflow warning annotation naming every FLAKY test; %0A is an escaped newline.
         names = "%0A".join(r["id"] for r in verdict["retry_pass"])
         print(f"::warning title=FLAKY tests passed only on retry ({len(verdict['retry_pass'])})::{names}")
     return 0 if verdict["verdict"] == "pass" else 1
@@ -778,7 +707,6 @@ def cmd_audit(args):
 
 def source_losses(path, legacy_binary):
     """Read binary-qualified source losses, presence and verified relocations."""
-    platforms = PLATFORMS
     try:
         doc = json.loads(Path(path).read_text())
         if not isinstance(doc, dict):
@@ -787,28 +715,22 @@ def source_losses(path, legacy_binary):
         if not isinstance(source, dict):
             raise PlanError("binary-qualified source losses must be an object")
         legacy = legacy_binary if source is doc else None
-        removed = {p: _test_ids(source["removed"][p], legacy) for p in platforms}
-        new_ignored = {p: _test_ids(source["runnable_to_ignored"][p], legacy) for p in platforms}
+        removed = {p: _test_ids(source["removed"][p], legacy) for p in PLATFORMS}
+        new_ignored = {p: _test_ids(source["runnable_to_ignored"][p], legacy) for p in PLATFORMS}
         presence = source.get("present_tests")
         present = None
         if presence is not None:
             if source is doc:
                 # Old reports may lack native presence or separately lack Linux presence.
-                try:
-                    present = {p: _test_ids(presence[p], legacy) for p in platforms if p != "linux"}
-                except (KeyError, TypeError, PlanError):
-                    pass
-                if present is not None:
-                    try:
-                        present["linux"] = _test_ids(presence["linux"], legacy)
-                    except (KeyError, TypeError, PlanError):
-                        pass
+                with contextlib.suppress(KeyError, TypeError, PlanError):
+                    present = {p: _test_ids(presence[p], legacy) for p in PLATFORMS if p != "linux"}
+                    present["linux"] = _test_ids(presence["linux"], legacy)
             else:
-                present = {p: _test_ids(presence[p]) for p in platforms}
+                present = {p: _test_ids(presence[p]) for p in PLATFORMS}
         moves = doc.get("relocated", {})
-        if not isinstance(moves, dict) or set(moves) - set(platforms):
+        if not isinstance(moves, dict) or set(moves) - set(PLATFORMS):
             raise PlanError("invalid source relocation platforms")
-        relocated = {p: {} for p in platforms}
+        relocated = {p: {} for p in PLATFORMS}
         for platform, rows in moves.items():
             if not isinstance(rows, list):
                 raise PlanError("expected a list of source relocations")
@@ -824,7 +746,22 @@ def source_losses(path, legacy_binary):
                 destinations.add(new)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise PlanError(f"cannot read source losses {path}: {exc}") from exc
-    return removed, new_ignored, present, relocated
+    return removed, new_ignored, present, relocated, doc
+
+
+def project_ancestor(root, sources, run, ignored):
+    from rust_test_sources import platform_tests
+
+    if root is None:
+        raise PlanError("ancestor comparison requires the ancestor source tree")
+    try:
+        ancestor, _, _ = platform_tests(root.resolve())
+        base = _test_ids(sources["base_linux"])
+        base_ignored = _test_ids(sources["base_linux_ignored"])
+    except (OSError, ValueError, KeyError) as exc:
+        raise PlanError(f"cannot project ancestor tests onto the comparison base: {exc}") from exc
+    static_ids = ancestor["linux"][0] | base
+    return (run - static_ids) | (base - base_ignored), (ignored - static_ids) | base_ignored
 
 
 def cmd_base_diff(args):
@@ -855,14 +792,18 @@ def cmd_base_diff(args):
 
     run, ign = pr_nextest.base_diff_inventory(_SELF, args, plan, sets(plan))
     base_run, base_ign = sets(base)
-    head_ids, base_ids = run | ign, base_run | base_ign
-    removed, new_ignored, present_sources, relocated = source_losses(
-        args.source_removed, _single_binary(head_ids | base_ids))
+    head_ids = run | ign
+    removed, new_ignored, present_sources, relocated, sources = source_losses(
+        args.source_removed, _single_binary(head_ids | base_run | base_ign))
     ancestor = baseline_sha != args.comparison_base_sha
+    incomplete_base = ancestor and sources.get("base_missing_files")
+    if ancestor and not incomplete_base:
+        base_run, base_ign = project_ancestor(args.ancestor_root, sources, base_run, base_ign)
+    base_ids = base_run | base_ign
     linux_moves = relocated["linux"]
     for old, new in linux_moves.items():
         if (old in head_ids or new not in head_ids or new in base_ids
-                or (old not in base_ids and not ancestor)
+                or (old not in base_ids and not incomplete_base)
                 or (old in base_ids and (old in base_ign) != (new in ign))):
             raise PlanError(f"source relocation disagrees with compiled plans: {old!r} -> {new!r}")
     platform_lost = {}
@@ -906,8 +847,7 @@ def cmd_base_diff(args):
     return 1 if missing else 0
 
 
-# The plan and JUnit readers that nextest_required reuses.
-_SELF = argparse.Namespace(load_plan=load_plan, PlanError=PlanError, _junit_root=_junit_root, _cases=_cases,
+_SELF = argparse.Namespace(load_plan=load_plan, _reported_cases=_reported_cases, PlanError=PlanError, _junit_root=_junit_root, _cases=_cases,
                            classify=classify, lpt=lpt, audit_worker=audit_worker, load_universe=load_universe,
                            _sha256_file=_sha256_file)
 
@@ -936,7 +876,6 @@ def main(argv=None):
     p.add_argument("--retry-mode", choices=RETRY_MODES, default="policy",
                    help="policy: retry only the policy entries; all-once: retry every test once (FLAKY passes)")
     p.add_argument("--today", help="YYYY-MM-DD for policy expiry (default: UTC today)")
-    p.add_argument("--identity-from", help="plan.json whose scope and build flags this plan takes")
     p.add_argument("--only", help="pg_test_classifier.py JSON; plan only the tests it names under non_pg")
     p.add_argument("--pr-scope", metavar="GITHUB_OUTPUT", help="plan PR scope and write job matrices")
     p.add_argument("--output", required=True)
@@ -966,6 +905,7 @@ def main(argv=None):
     b.add_argument("--head-universe", help="unfiltered discovery JSON for the PR head")
     b.add_argument("--comparison-base-sha", required=True)
     b.add_argument("--baseline-sha", help="SHA the baseline plan must carry (default: the comparison base)")
+    b.add_argument("--ancestor-root", type=Path, help="checkout of the ancestor baseline")
     b.add_argument("--head-sha", required=True, help="SHA the head plan must have been planned for")
     b.add_argument("--head-run-id", required=True, help="run whose rust_build must have written the head plan")
     b.add_argument("--justifications", required=True, help="scripts/ci/test-removal-justifications.txt")

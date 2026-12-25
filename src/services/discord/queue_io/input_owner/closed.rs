@@ -5,7 +5,6 @@ use std::sync::Arc;
 use poise::serenity_prelude::ChannelId;
 
 use crate::services::discord::SharedData;
-use crate::services::discord::shared_state::health_ports::ChannelRuntimeLookup;
 use crate::services::provider::ProviderKind;
 
 /// Whether the channel's queue has an installed owner, which only this notice may resume.
@@ -51,22 +50,4 @@ pub fn closed(
         channel,
         reason,
     );
-}
-
-/// An operator repair removed the channel's row: its waiting input is resumed once.
-pub async fn repair_cleared_row(
-    registry: Option<&impl ChannelRuntimeLookup>,
-    provider: &ProviderKind,
-    channel_id: u64,
-) {
-    let channel = ChannelId::new(channel_id);
-    let Some(registry) = registry else {
-        return;
-    };
-    if let Some(shared) = registry
-        .shared_for_provider_on_channel(provider, channel)
-        .await
-    {
-        closed(&shared, provider, channel, "stale_mailbox_repair");
-    }
 }

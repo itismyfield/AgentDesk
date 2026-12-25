@@ -1,4 +1,6 @@
 # Claude Idle readiness refinement — implementation A
+<!-- doc-path-refs: removed src/services/claude_compact_trigger.rs src/services/claude_tui/readiness/compact.rs src/services/claude_tui/readiness/compact/completion.rs -->
+<!-- doc-path-refs: removed src/services/discord/compact_turn_authority.rs -->
 
 Implementation source SHA: 664d1589dd99c3d51d9082194e0c09189035b4b1.
 Implementation base: c3b660544bab3971630931b444c67a985f4c9169.
@@ -27,8 +29,8 @@ BusyEventuallyQueues makes zero busy injections a real progress failure, not a v
 BusyEmpty-composer key plans are modeled; existing stash/Cancel/receipt behavior still needs unchanged product tests.
 
 P2 distinguishes shared observer Idle from an approved readiness terminal:
-tui_turn_state.rs:612 includes stop_hook_summary, while discord/tmux_output_stream.rs:610-626 emits a soft candidate
-and :918-940 explicitly retains later assistant text. The design adds a local terminal whitelist and source/turn-scoped
+tui_turn_state.rs:612 includes stop_hook_summary, while discord/turn_finalizer/transcript_lines.rs:463-475 emits a soft candidate
+and `turn_finalizer/transcript_lines/tests.rs` `process_watcher_lines_treats_stop_hook_summary_as_soft_terminal_candidate` explicitly retains later assistant text. The design adds a local terminal whitelist and source/turn-scoped
 continuation disposition before hook_server.rs:465 notify/:531 registry. The shared observer/parser stay unchanged.
 
 The model forces suppressed Stop→summary→timer read→late assistant→actual hard Finish.
@@ -103,9 +105,9 @@ RED rows name expected violated rules; every expected set matched. d1 labels are
 ## Reproduction and evidence
 
 Command:
-python3 scripts/ci/statecharts_tlc.py --root /home/adk/adk/lane-runs/i8080/logs/r2/sc-final --jar /home/adk/.local/share/tla2tools/tla2tools-1.7.4.jar --jobs 2
+python3 scripts/ci/statecharts_tlc.py --root /home/example/adk/lane-runs/i8080/logs/r2/sc-final --jar /home/example/.local/share/tla2tools/tla2tools-1.7.4.jar --jobs 2
 
-Exact final model/cfg input: logs/r2/sc-final under /home/adk/adk/lane-runs/i8080.
+Exact final model/cfg input: logs/r2/sc-final under /home/example/adk/lane-runs/i8080.
 Final checker stdout: logs/r2/tlc-final.log. Freeze hashes: logs/r2/model-freeze-final.sha256.
 Final raw control/counterexamples: logs/r2/tlc-final-raw-*.log; exact commands/exits: raw-final-results.json.
 Focused NoLatchCompact raw run checks ReadyCompactAfterStopIdle alone, so prompt safety cannot mask the compact witness.
@@ -182,10 +184,10 @@ Implementation source SHA: 664d1589dd99c3d51d9082194e0c09189035b4b1. Direct TLC 
 |---|---|---|
 | InputPathReadyPermissionPoison.cfg | before | ReadyPendingEventuallyExecutes |
 | InputPathReadyPermissionLater.cfg | after | none |
-| InputPathReadyPreflightOnly.cfg | before | ReadyPendingEventuallyExecutes |
-| InputPathReadyLateDialog.cfg | after | none |
 
-Permission metadata clears the current terminal while later completion remains eligible. A late approved startup picker must be polled again before SessionStart; its dialog Enter is separate from original payload writes. The concrete workspace plan is tested by callers, not proved by these abstract paths. Existing compact GREEN remains a design-B claim only.
+The two startup-picker configs of this table (`PreflightOnly`, `LateDialog`) were removed with the picker code (#8081): AgentDesk no longer answers a folder trust window.
+
+Permission metadata clears the current terminal while later completion remains eligible. Existing compact GREEN remains a design-B claim only.
 
 
 ## Historical B1 implementation / direct TLC correspondence
@@ -200,7 +202,7 @@ Implementation source SHA `efe1ba3647bea52f0a6dc19b662eaf17219d3316`. B measure 
 | terminal-only / reserve-current / D / pre-Enter | src/services/claude_tui/readiness/compact.rs:40 |
 | event hint / 250ms timer | src/services/claude_tui/readiness/compact.rs:147 |
 | wake after hook ledger guard release | src/services/claude_tui/readiness/mod.rs:277 |
-| blocking composer witness | src/services/claude_tui/composer_lock.rs:80 |
+| blocking composer witness | src/services/claude_tui/composer_lock.rs |
 | completed absence vs error / successor | src/services/discord/compact_turn_authority.rs:88 |
 
 | Before / after cfg | Actual result | Broken rules |
@@ -228,7 +230,7 @@ Continuation latches and recovery floors remain intact. A recovery floor already
 
 | Model action / contract | Production coordinate |
 |---|---|
-| Submitted worker remains alive | src/services/claude_tui/readiness/compact.rs:202 |
+| Submitted worker remains alive | `src/services/claude_tui/readiness/compact.rs` `spawn` |
 | completion parse / source checks before publication | src/services/claude_tui/readiness/compact.rs:86 |
 | closed local-command output classifier | src/services/claude_tui/readiness/compact/completion.rs:13 |
 | exact reservation / Start / recovery publication | src/services/claude_tui/readiness/compact/completion.rs:121 |
@@ -265,7 +267,7 @@ Direct TLC:62 configs/226 calls, GREEN34, expected RED28, unexpected0. The requi
 
 Code base SHA: b63a97c5115bf469c85996242d61732557122427 (the before/None watcher).
 Candidate first_input.rs SHA256: b27be5fb6760f3875ff9703c8abe4b7ed7ee5be861d80086ba9e3b7b8137bbe3.
-Repository checker run: `TLA2TOOLS=/home/adk/.cache/tla2tools/tla2tools.jar python3 scripts/ci/statecharts_tlc.py --base 193a57168f --head HEAD --jobs 2`.
+Repository checker run: `TLA2TOOLS=/home/example/.cache/tla2tools/tla2tools.jar python3 scripts/ci/statecharts_tlc.py --base 193a57168f --head HEAD --jobs 2`.
 81 configs / 274 TLC invocations / 40 GREEN / 41 expected RED / unexpected0.
 The working model inputs were checked; committed-head selection is verified separately before reporting completion.
 

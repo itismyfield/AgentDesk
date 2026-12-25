@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use adk_runtime::credential::resolved_config_bot_name;
 use serenity::ChannelId;
 
 use poise::serenity_prelude as serenity;
@@ -21,28 +22,25 @@ use super::DiscordBotSettings;
 use super::agentdesk_config;
 use super::formatting::normalize_allowed_tools;
 use super::org_schema;
-use super::runtime_store;
 use super::runtime_store::{bot_settings_path, discord_uploads_root};
 
 use crate::domain::memory::ResolvedMemorySettings;
-pub use crate::services::channel_roles::{memory_settings_for_role, resolve_agent_memory_settings};
+pub use crate::services::channel_roles::resolve_agent_memory_settings;
 use crate::utils::discord::discord_token_hash;
 pub(super) use content::render_secretary_delegation;
 pub use content::{
-    channel_upload_dir, cleanup_channel_uploads, cleanup_old_uploads, load_review_tuning_guidance,
-    load_role_prompt, load_shared_prompt_for_profile, read_canon_prompt,
-    render_peer_agent_guidance,
+    channel_upload_dir, cleanup_channel_uploads, cleanup_old_uploads, load_role_prompt,
+    load_shared_prompt_for_profile, read_canon_prompt, render_peer_agent_guidance,
 };
 pub(in crate::services::discord) use content::{
-    load_review_tuning_guidance_with_status, load_role_prompt_with_status,
-    load_shared_prompt_with_bindings, read_profile_prompt,
+    load_role_prompt_with_status, load_shared_prompt_with_bindings, matching_profile_sections,
+    render_profile_prompt_text,
 };
 pub use memory::memory_settings_for_binding;
+pub use read::{load_bot_settings, load_last_session_path_async};
 pub use read::{
-    confirmed_restart_report_candidates, load_discord_bot_launch_configs,
-    resolve_discord_bot_provider, resolve_discord_token_by_hash,
+    load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
 };
-pub use read::{load_bot_settings, load_last_session_path};
 pub use validation::list_registered_channel_bindings;
 // #2047 Finding 5 — `resolve_role_binding` is exposed crate-wide so the HTTP
 // routes layer (`src/server/routes/discord.rs`) can deny `/api/discord/channels/*`
@@ -56,21 +54,6 @@ pub use validation::{
     validate_bot_channel_routing_with_provider_channel,
 };
 pub use write::save_bot_settings;
-
-pub fn install_dispatch_ports() {
-    crate::services::dispatches::command_bot_launch::install(|| {
-        load_discord_bot_launch_configs()
-            .into_iter()
-            .map(|launch| launch.token)
-            .collect()
-    });
-}
-
-fn json_u64(value: &serde_json::Value) -> Option<u64> {
-    value
-        .as_u64()
-        .or_else(|| value.as_str().and_then(|raw| raw.parse::<u64>().ok()))
-}
 
 fn find_bot_settings_entry<'a>(
     obj: &'a serde_json::Map<String, serde_json::Value>,
@@ -144,18 +127,4 @@ pub struct DiscordBotLaunchConfig {
 
 fn config_path_for_write() -> Option<PathBuf> {
     Some(crate::config::resolved_config_path())
-}
-
-fn resolved_config_bot_name(config: &crate::config::Config, token: &str) -> Option<String> {
-    let mut bot_names = config.discord.bots.keys().cloned().collect::<Vec<_>>();
-    bot_names.sort();
-    bot_names.into_iter().find(|name| {
-        config
-            .discord
-            .bots
-            .get(name)
-            .and_then(|bot| adk_runtime::credential::resolve_bot_token(name, bot.token.as_deref()))
-            .as_deref()
-            == Some(token)
-    })
 }

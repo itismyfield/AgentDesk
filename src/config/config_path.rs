@@ -9,9 +9,8 @@ use std::time::SystemTime;
 use anyhow::Result;
 
 use super::Config;
+use super::runtime_root_guard::HomePolicy;
 use crate::runtime_layout::config_file_path;
-#[cfg(test)]
-use crate::runtime_layout::legacy_config_file_path;
 
 pub(crate) mod selection;
 use selection::{explicit_env, resolve_with, search};
@@ -25,17 +24,25 @@ const EXPLICIT_ENV: &str = "AGENTDESK_CONFIG";
 /// The file `load`, `load_graceful` and the config watcher use: `$AGENTDESK_CONFIG`,
 /// the runtime root, the working directory, then `~/.adk/release`.
 pub fn resolved_config_path() -> PathBuf {
-    // Test builds skip `~/.adk/release` as their runtime root does, so they never read the live config.
-    let home = if cfg!(any(test, feature = "test-support")) {
-        None
-    } else {
-        dirs::home_dir()
-    };
-    resolve_with(
-        explicit_env(),
+    resolve_with_policy(
+        HomePolicy::current(),
+        dirs::home_dir,
         super::runtime_root(),
         std::env::current_dir().ok(),
-        home,
+    )
+}
+
+fn resolve_with_policy(
+    policy: HomePolicy,
+    home: impl FnOnce() -> Option<PathBuf>,
+    root: Option<PathBuf>,
+    cwd: Option<PathBuf>,
+) -> PathBuf {
+    resolve_with(
+        explicit_env(),
+        root,
+        cwd,
+        policy.allow_config_home.then(home).flatten(),
     )
 }
 

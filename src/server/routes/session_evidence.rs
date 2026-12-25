@@ -3,7 +3,7 @@
 use super::AppState;
 use crate::{
     db::session_evidence::SessionEvidence,
-    error::{AppError, AppResult, ErrorCode},
+    error::{AppError, AppResult},
 };
 use axum::{
     Json,
@@ -22,9 +22,7 @@ pub(crate) async fn get(
         &identifier,
     )
     .await
-    .map_err(|error| {
-        AppError::internal(format!("query: {error}")).with_code(ErrorCode::Database)
-    })?;
+    .map_err(|error| AppError::database(format!("query: {error}")))?;
     match evidence.len() {
         0 => Err(AppError::not_found("session evidence binding not found")),
         1 => Ok(Json(evidence.remove(0))),

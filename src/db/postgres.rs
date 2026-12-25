@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use sqlx::migrate::Migrator;
@@ -13,12 +13,13 @@ use crate::config::Config;
 
 mod advisory_lock;
 mod agent_sync;
-mod backpressure;
+pub(crate) mod backpressure;
 #[cfg(test)]
 use backpressure::should_yield_for_counters;
 pub use backpressure::{PressureSnapshot, pressure_snapshot};
 #[cfg(test)]
 mod intake_timing_pg_tests;
+mod migration_connection;
 mod pool_return;
 #[cfg(test)]
 mod pool_return_pg_tests;
@@ -37,14 +38,6 @@ const STARTUP_INITIALIZATION_ADVISORY_LOCK_ID: i64 = 3_722_000_001;
 const STARTUP_INITIALIZATION_LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
 const STARTUP_INITIALIZATION_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 const STARTUP_INITIALIZATION_LOCK_LOG_INTERVAL: Duration = Duration::from_secs(5);
-
-/// #3651: process-global count of runtime-pool connections reserved for
-/// foreground turn ingestion. Set once when the runtime pool is built
-/// (`connect`) from `config.database.foreground_reserve`. `0` (the initial
-/// value, and the value left in place for the boot-only startup warmup pool)
-/// disables background backpressure entirely — `background_should_yield` then
-/// always returns `false`, preserving pre-#3651 behaviour.
-static FOREGROUND_RESERVE: AtomicU32 = AtomicU32::new(0);
 
 /// #3651: minimum interval between "yielding under pool pressure" log lines in
 /// a single background loop. The predicate is stateless, so each loop holds its
@@ -67,17 +60,17 @@ pub const BACKPRESSURE_LOG_THROTTLE: Duration = Duration::from_secs(30);
 /// budget. Foreground-visible delivery paths (e.g. the message outbox drain)
 /// must NOT call this — they are never backpressured.
 ///
-/// Pure, stateless, O(1), no locks / awaits / allocation — throttled logging of
-/// the yield is the caller's responsibility. When the reserve is `0` the
-/// function short-circuits to `false`, so every background loop behaves exactly
-/// as it did before #3651.
-///
 /// `size()`/`num_idle()` are momentary sqlx counter snapshots and may be
 /// slightly inconsistent under churn; a one-connection error at the `>=`
 /// boundary is harmless because a false-positive yield self-heals on the next
 /// tick once `in_flight < budget` again.
-pub(crate) fn background_should_yield(pool: &PgPool) -> bool {
-    pressure_snapshot(pool).should_yield()
+pub fn background_should_yield(pool: &PgPool) -> bool {
+    let snapshot = pressure_snapshot(pool);
+    let yielding = snapshot.should_yield();
+    if yielding {
+        crate::logging::pg_census::record_yield(pool, snapshot);
+    }
+    yielding
 }
 
 /// #3651: clamp a configured `foreground_reserve` so the background budget
@@ -289,7 +282,7 @@ fn install_foreground_reserve(config: &Config) {
             "#3651: foreground_reserve >= pool_max; clamped to preserve a background budget"
         );
     }
-    FOREGROUND_RESERVE.store(effective, Ordering::Release);
+    backpressure::FOREGROUND_RESERVE.store(effective, Ordering::Release);
 }
 
 pub async fn connect(config: &Config) -> Result<Option<PgPool>, String> {
@@ -369,10 +362,7 @@ pub async fn connect_and_migrate(config: &Config) -> Result<Option<PgPool>, Stri
 
 pub async fn migrate(pool: &PgPool) -> Result<(), String> {
     async {
-        let mut connection = pool.acquire().await?;
-        // SQLx can exit before releasing its session advisory lock on error or cancellation.
-        connection.close_on_drop();
-        // A direct call avoids the generic Acquire lifetime in the spawned boot future.
+        let mut connection = migration_connection::acquire(pool).await?;
         POSTGRES_MIGRATOR
             .run_direct(None, &mut *connection, false)
             .await
@@ -477,7 +467,7 @@ pub async fn health_check(pool: &PgPool) -> Result<(), String> {
         .map_err(|error| format!("postgres health check failed: {error}"))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct AppliedMigrationInfo {
     pub version: i64,
     pub description: String,
@@ -500,22 +490,16 @@ pub struct MigrationChecksumMismatch {
 }
 
 pub async fn query_applied_migrations(pool: &PgPool) -> Result<Vec<AppliedMigrationInfo>, String> {
-    let rows = sqlx::query(
-        "SELECT version, description, success
-         FROM _sqlx_migrations
-         ORDER BY version",
-    )
-    .fetch_all(pool)
+    async {
+        let mut connection = migration_connection::acquire(pool).await?;
+        sqlx::query_as(
+            "SELECT version, description, success FROM _sqlx_migrations ORDER BY version",
+        )
+        .fetch_all(&mut *connection)
+        .await
+    }
     .await
-    .map_err(|error| format!("query _sqlx_migrations: {error}"))?;
-    Ok(rows
-        .into_iter()
-        .map(|row| AppliedMigrationInfo {
-            version: row.get::<i64, _>("version"),
-            description: row.get::<String, _>("description"),
-            success: row.get::<bool, _>("success"),
-        })
-        .collect())
+    .map_err(|error| format!("query _sqlx_migrations: {error}"))
 }
 
 pub async fn migration_status(pool: &PgPool) -> Result<MigrationStatus, String> {
@@ -595,13 +579,7 @@ pub async fn applied_migration_checksum_mismatch_details(
 }
 
 fn checksum_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        output.push(HEX[(byte >> 4) as usize] as char);
-        output.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    output
+    hex::encode(bytes)
 }
 
 pub async fn register_repo(pool: &PgPool, repo_id: &str) -> Result<(), String> {
@@ -1050,10 +1028,6 @@ async fn drop_owned_test_database_with_options(
         best_effort_drop_test_database_with_options(admin_options, &ownership.database_name, label)
             .await;
     if let Err(error) = result {
-        // Keep the token available for the caller's unwind/backstop retry only
-        // when DROP was not confirmed. Once DROP succeeds, a later admin-pool
-        // close timeout is still an error, but the already-deleted database's
-        // ownership token must remain consumed.
         if !error.drop_succeeded {
             restore_test_database_ownership(ownership);
         }
@@ -1238,17 +1212,24 @@ async fn drop_test_database_with_options(
     database_name: &str,
     label: &str,
 ) -> Result<(), TestDatabaseDropError> {
-    let admin_pool = match connect_test_pool_with_options(
-        admin_options,
+    use sqlx::Connection;
+
+    let options =
+        admin_options.options([("statement_timeout", TEST_POSTGRES_OP_TIMEOUT.as_millis())]);
+    let admin_pool = connect_test_pool_with_options(
+        options,
         &format!("{label} admin"),
         TEST_POSTGRES_ADMIN_POOL_MAX_CONNECTIONS,
     )
     .await
-    {
-        Ok(pool) => pool,
-        Err(error) => return Err(TestDatabaseDropError::before_drop(error)),
-    };
-    if let Err(error) = run_test_postgres_sqlx_op(
+    .map_err(TestDatabaseDropError::before_drop)?;
+    let mut admin =
+        run_test_postgres_sqlx_op(&format!("{label} acquire admin"), admin_pool.acquire())
+            .await
+            .map_err(TestDatabaseDropError::before_drop)?
+            .detach();
+    drop(admin_pool);
+    run_test_postgres_sqlx_op(
         &format!("{label} terminate postgres test db sessions {database_name}"),
         sqlx::query(
             "SELECT pg_terminate_backend(pid)
@@ -1257,54 +1238,44 @@ async fn drop_test_database_with_options(
                AND pid <> pg_backend_pid()",
         )
         .bind(database_name)
-        .execute(&admin_pool),
+        .execute(&mut admin),
+    )
+    .await
+    .map_err(TestDatabaseDropError::before_drop)?;
+    let drop_sql = format!("DROP DATABASE IF EXISTS \"{database_name}\" WITH (FORCE)");
+    let reason = match tokio::time::timeout(
+        TEST_POSTGRES_OP_TIMEOUT,
+        sqlx::query(sqlx::AssertSqlSafe(drop_sql.as_str())).execute(&mut admin),
     )
     .await
     {
-        let message = match close_test_pool(admin_pool, &format!("{label} admin")).await {
-            Ok(()) => error,
-            Err(close_error) => {
-                format!("{error}; failed to close postgres admin pool: {close_error}")
-            }
-        };
-        return Err(TestDatabaseDropError::before_drop(message));
-    }
-    let drop_sql = format!("DROP DATABASE IF EXISTS \"{database_name}\" WITH (FORCE)");
-    let mut last_error = None;
-    for attempt in 1..=3 {
-        match run_test_postgres_sqlx_op(
-            &format!("{label} drop postgres test db {database_name}"),
-            sqlx::query(sqlx::AssertSqlSafe(drop_sql.as_str())).execute(&admin_pool),
-        )
-        .await
-        {
-            Ok(_) => {
-                last_error = None;
-                break;
-            }
-            Err(error) => {
-                last_error = Some(error);
-                if attempt < 3 {
-                    tokio::time::sleep(Duration::from_millis(100 * attempt)).await;
-                }
-            }
+        Ok(Ok(_)) => {
+            return run_test_postgres_sqlx_op(
+                &format!("{label} close postgres admin"),
+                admin.close(),
+            )
+            .await
+            .map_err(TestDatabaseDropError::after_drop);
         }
-    }
-    if let Some(error) = last_error {
-        let message = match close_test_pool(admin_pool, &format!("{label} admin")).await {
-            Ok(()) => error,
-            Err(close_error) => {
-                format!("{error}; failed to close postgres admin pool: {close_error}")
+        Ok(Err(error)) => {
+            if !matches!(
+                error
+                    .as_database_error()
+                    .and_then(|error| error.code())
+                    .as_deref(),
+                Some("57014" | "55P03")
+            ) {
+                return Err(TestDatabaseDropError::before_drop(format!(
+                    "{label} drop postgres test db {database_name}: {error}"
+                )));
             }
-        };
-        return Err(TestDatabaseDropError::before_drop(message));
-    }
-    // The SQL DROP has succeeded at this point. A later pool-close failure is
-    // reported as an error, but must not make the caller restore the token for
-    // a database that is already gone.
-    if let Err(error) = close_test_pool(admin_pool, &format!("{label} admin")).await {
-        return Err(TestDatabaseDropError::after_drop(error));
-    }
+            error.to_string()
+        }
+        Err(_) => format!("timed out after {}s", TEST_POSTGRES_OP_TIMEOUT.as_secs()),
+    };
+    eprintln!(
+        "{label} DROP DATABASE {database_name}: {reason}; deferring to fixture reclamation without retry"
+    );
     Ok(())
 }
 

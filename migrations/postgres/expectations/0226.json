@@ -1,0 +1,7 @@
+[
+  "!table:kakao_calendar_operations",
+  "!table:kakao_calendar_targets",
+  "!table:kakao_calendar_requests",
+  "!table:kakao_calendar_events",
+  "!table:kakao_calendar_bindings"
+]

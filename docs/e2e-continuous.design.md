@@ -1,4 +1,7 @@
+<!-- doc-path-refs: removed src/services/discord/dispatch_policy.rs -->
 # Discord 테스트 채널 E2E 상시 실행 설계
+
+<!-- doc-path-refs: removed src/services/cluster/execution_capacity.rs -->
 
 기준 main: `79bebdd4eaa29b289bf88412825baa7d70a6ac77` (2026-11-13).
 정본 입력은 #8120 본문·댓글의 레인 사본 `issue-and-comments.md`, 11-13 13:5x 브리프와
@@ -24,7 +27,7 @@ S0는 두 맥의 보존 deploy 로그를 읽기 전용 복사본으로 집계하
 | --- | --- |
 | 테스트 앱 | `Test-ClaudeCode`, `Test-Codex`, `Test-Announce`, `Test-Notify` 네 개. 별도 다섯 번째 Driver 앱 없음 |
 | 용도 | 앞의 둘은 제품 수신/출력, Announce는 시험 입력 REST, Notify는 관측 Gateway·제어 표식·실패 알림. Announce/Notify 역할별 실제 앱 ID를 receipt로 검증 |
-| Discord 영역 | Test category `1570615295284879391`; cc parent `1570615300712566895`, cdx parent `1570615306382999763` |
+| Discord 영역 | Test category `1678870266667000000`; cc parent `1681888800000000000`, cdx parent `1684907333334000000` |
 | 경계 | 시험 인스턴스의 채널 allowlist와 생성한 thread의 parent 확인. 운영 봇 권한은 변경하지 않음. category 권한 변경을 자동 격리 수단으로 삼지 않음 |
 | provider | 일반 작업과 같은 Claude·Codex 계정. HOME/세션/출력 격리와 계정 사용량 격리는 별개이며, 사용량은 공유됨 |
 | 사전 실행 | 권고 증거 수집. 새 머지/배포 게이트 아님 |
@@ -44,13 +47,13 @@ Notify는 turn sender로 허용하지 않고, Announce의 일반 입력은 기�
 | --- | --- | --- |
 | inventory | `tests/e2e/tui_relay/scenarios/README.md:11`: **active 43 = live 38 + fixture 2 + unsupported 3**, retired 3 별도 | 브리프의 48은 과거 수치. live YAML은 CI 실행 증거가 아님(:3) |
 | E-50/E-51 | `E-50-claude-clear-and-turns.yaml:23`, `E-51-codex-clear-and-turns.yaml:24`: T1 응답 뒤 T2, clear ACK 뒤 AFTER_CLEAR; 각각 본문 존재·중복 금지(:39/:40) | 바쁜 턴 중 입력·반응 이력·새 thread·실제 host 검사 없음 |
-| deploy 호출 | `scripts/deploy-release.sh:4597`, :4633, :4680, :4707: 두 시나리오를 별도 driver 실행·judge. :3959의 120/150초는 **기존 제한**, 실측 시간이 아님 | 스모크 전체가 300초라는 뜻 아님. gateway 준비(:3952), E-35(:3958)는 별도 |
+| deploy 호출 | `scripts/e2e/post_deploy_smoke.sh`의 `_post_deploy_smoke_check_turn_scenarios`가 두 시나리오를 개별 실행·판정. 120/150초는 **기존 제한**, 실측 시간이 아님 | 스모크 전체가 300초라는 뜻 아님. gateway 준비와 E-35 제한은 별도 |
 | turn judge | `scripts/e2e/post_deploy_turn_smoke.py:135`: marker별 미실행/null·0·중복, :159 Herdr detail/CLI, :182 로그 누락, :196 scenario/rc/refusal; :218 run·cell·channel 및 잔여 상태 결합 | reaction·busy 주입 시각·fresh thread 검사는 없음. 기존 검사를 재구현하지 않음 |
 | host 판별의 한계 | 같은 파일 :240은 **config**로 host 이름을 결정; :159는 `*-herdr` cell일 때만 실제 Herdr 관측 경로. CLI :674/:680은 classify 뒤 config host를 출력 | `path=herdr` 문자열만으로 Herdr가 검증됐다고 하지 않음. `claude-tui`가 config상 Herdr면 여전히 tmux 로그 judge를 탈 수 있음 |
 | continuity 도구 | `scripts/e2e/post_deploy_relay_continuity.py:618`: tmux 전후 identity·watcher reattach·재시작 후 Discord 표식·mailbox; :683 실제 실행/필수 E-9·E-19/timeout/idle/session 보존 | 네 신규 단언 없음. 조건부 deploy E-50/51 호출과 별개 도구 |
 | E-63 | `E-63-input-order-across-restart.yaml:17`, :101: A/B의 최종 순서·각 1회·idle | 입력이 pane에 이미 들어갔는지 관측하지 않는다고 명시. 90초 hold(:39)·300초 wait는 주입 SLA가 아님 |
 | E-14 | `E-14-claude-tui-thread-stale-reattach.yaml:9`: 기존 thread ID 필요 | fresh 첫 메시지/기본 node의 cold start가 아님 |
-| driver | `scripts/e2e/run_tui_relay.py:1073`의 단언 registry에는 네 신규 operation 없음. :5486은 fail 0이면 exit 0 | empty/skip을 상시 PASS로 쓰지 않는 wrapper 필요. 기존 `feature_accounting.py:34` 재사용 |
+| driver | 조사 당시 단언 목록에 네 신규 operation이 없었다. 현재 목록은 `scripts/e2e/tui_relay/assertion_registry.py`의 `ASSERTION_OPTIONS`에 있다. `scripts/e2e/run_tui_relay.py`의 `main`은 요약의 실패 건수가 0이면 종료 코드 0을 반환한다 | empty/skip을 상시 PASS로 쓰지 않는 wrapper 필요. 기존 `feature_accounting.py:34` 재사용 |
 | host API | `src/db/session_evidence.rs:8`에는 host 없음; :64는 thread 제외. `herdr.py:187`은 channel/provider/bound/pane/nonce 확인 | thread host는 새 exact identity join 필요. 세션 이름/기존 session-evidence API만으로 해결 불가 |
 
 위 YAML들의 경로는 `tests/e2e/tui_relay/scenarios/`, Python child는 `scripts/e2e/tui_relay/`다.
@@ -92,26 +95,26 @@ YAML의 timeout 합이나 약 3.3시간이라는 과거 명세 합
 
 | 묶음 | 고정 목록·조합 | 입력/턴/시간 근거와 주기 |
 | --- | --- | --- |
-| P: 배포 SHA 핵심 | E-50(Claude/Herdr/channel), E-51(Codex/Herdr/channel), R-marker(Claude/tmux/channel/busy), R-inject(Claude/Herdr/channel/native-busy/no-managed-or-external-holder), R-fresh(Claude/tmux/thread/primary-no-slots), R-host(Claude/Herdr/thread/primary-no-slots, busy 후속·취소 포함) | 기존 둘은 작업 prompt 6개; 신규는 A+B, A+B, 첫 입력, A+B로 **계획상 7개**, 합 13개. busy 합류가 성공하면 계획상 native 턴 10개지만 **실제 턴 미실측**. 기존 둘의 시간 proxy만 있고 전체는 unknown. 배포 완료 이벤트당 중복 제거한 요청 1개, 자동 실행은 실측 활성화 뒤 |
-| R1: 기본 relay | E-1, E-2, E-3, E-5, E-15; 지원하는 두 TUI provider, host를 회차별 tmux/Herdr 교대 | n=0, 실제 턴/시간/token unknown |
-| R2: 입력·본문·로컬 제어 | E-16, E-20, E-22, E-23, E-52, E-64; YAML cells와 실제 capability의 교집합 | n=0. E-20은 같은 세션에 입력 동시 도착이며 provider 활성 턴 2개를 요구하는 E-11과 다름 |
-| R3: 직접 TUI·압축·모델 | E-4, E-6, E-7, E-10, E-21, E-37, E-68; tmux TUI 및 YAML의 provider만 | n=0; Herdr에 tmux-only 키 검사를 N/A로 바꿔 전체 PASS하지 않음 |
-| R4: 복원·중단 | E-8, E-9, E-12, E-14, E-17, E-18, E-19, E-30, E-31, E-54, E-63 | n=0; E-17은 matrix 전용으로 adapter가 필요. 재시작/취소는 #8124 소유 instance만, 기존 release restart 경로 사용 금지 |
+| P: 배포 SHA 핵심 | E-50(Claude/Herdr/channel), E-51(Codex/Herdr/channel), R-marker(Claude/Herdr/channel/busy), R-inject(Claude/Herdr/channel/native-busy/no-managed-or-external-holder), R-fresh(Claude/Herdr/thread/primary-no-slots), R-host(Claude/Herdr/thread/primary-no-slots, busy 후속·취소 포함) | 기존 둘은 작업 prompt 6개; 신규는 A+B, A+B, 첫 입력, A+B로 **계획상 7개**, 합 13개. busy 합류가 성공하면 계획상 native 턴 10개지만 **실제 턴 미실측**. 기존 둘의 시간 proxy만 있고 전체는 unknown. 배포 완료 이벤트당 중복 제거한 요청 1개, 자동 실행은 실측 활성화 뒤 |
+| R1: 기본 relay | E-1, E-2, E-3, E-5, E-15; Claude·Codex의 Herdr 셀 | n=0, 실제 턴/시간/token unknown |
+| R2: 입력·본문·로컬 제어 | E-20, E-22, E-23, E-52; YAML cells와 실제 capability의 교집합 | n=0. E-20은 같은 세션에 입력 동시 도착이며 provider 활성 턴 2개를 요구하는 E-11과 다름 |
+| R3: 직접 TUI·압축·모델 | E-6, E-7, E-37; YAML의 provider만 | n=0; Herdr 셀이 없는 시나리오는 평가 불가로 남기고 PASS로 세지 않음 |
+| R4: 복원·중단 | E-8, E-9, E-17, E-18, E-19, E-54, E-63 | n=0; E-17은 matrix 전용으로 adapter가 필요. 재시작/취소는 #8124 소유 instance만, 기존 release restart 경로 사용 금지 |
 | R5: 출력·장기 작업 | E-35, E-53, E-60, E-61, E-62; O/Legacy 프로필을 분리 | n=0; O인 E-60/61과 Legacy인 E-62를 한 boot의 결과로 합치지 않음 |
-| F: 전체 census | 위 R1–R5 + E-50/51 + 별도 E-11, E-13, E-36 = 기존 live 39개, 여기에 신규 네 시나리오 | n=0. 하루 1회 전체는 **비활성 후보**. full inventory와 full live를 구분. 매일 다 도는 시간/token 예산을 아직 제시할 수 없음 |
+| F: 전체 census | 위 R1–R5 + E-50/51 + 별도 E-11, E-13, E-36 = 기존 live 29개, 여기에 신규 네 시나리오 | n=0. 하루 1회 전체는 **비활성 후보**. full inventory와 full live를 구분. 매일 다 도는 시간/token 예산을 아직 제시할 수 없음 |
 
 순환은 **한 번에 R1–R5 중 한 조각·한 cell**, 다음 회차에 cursor를 전진한다. P는 고정 회귀 조합,
-순환은 그 대응 Codex/thread/tmux/Herdr 통제군을 점차 채운다. 조합별 최근성을 별도 표시한다.
+순환은 그 대응 Codex/thread/Herdr 통제군을 점차 채운다. 조합별 최근성을 별도 표시한다.
 F는 모든 YAML을 무필터 호출하는 방식이 아니다. 시작 때 manifest의 expected occurrence를 확정하고
 각 셀·프로필별로 순서대로 실행한다. E-36은 전용 호출/3540초 제한이 필요하다
 (`tests/e2e/tui_relay/scenarios/README.md:108`).
 E-11은 실제 두 provider 턴 동시성이라 #8124의 활성 턴 1 계약에서는 `BLOCKED_CAPABILITY`;
 E-13은 claude-pipe 전용이라 초기 TUI 프로필에서 gap이다. E-35/36의 Herdr N/A도 coverage 0이다
 (`scripts/e2e/tui_relay/herdr.py:286`). 이 칸들이 남으면 F는 `PARTIAL`, full-live PASS가 아니다.
-fixture E-24/25는 offline 별도 결과, unsupported E-26/27/28과 retired E-32/33/34는 live 성공 수에 넣지 않는다.
+fixture E-24는 offline 별도 결과, unsupported E-26/27/28과 tmux 은퇴분을 포함한 retired 시나리오는 live 성공 수에 넣지 않는다.
 
 기계 판독 정본은 [묶음 manifest](e2e-continuous/bundles.schema1.json)다. 이것은 `NOT_RUN` 계획이며
-YAML hash·39 live 목록·P의 실제 host·controlled ingress provenance·공백·off/null 비용을 함께 고정한다.
+YAML hash·29 live 목록·P의 실제 host·controlled ingress provenance·공백·off/null 비용을 함께 고정한다.
 `python3 -m unittest -v tests.test_e2e_continuous_manifest`는 누락/중복/fixture 혼입·거짓 PASS·
 미실측 비용 0·human 승격·배포 hold 뮤턴트를 거부한다. manifest 자체는 실행/coverage 증거가 아니다.
 
@@ -138,7 +141,7 @@ provider별 일일 turn/token/time 한도도 `null`이다. 미지정 한도는 �
 2. 입력 post·provider native turn start·busy input 합류·내부 API 요청 수를 별개 계수로 저장한다.
    tool/API 요청이 여러 번인 턴을 1 token 단위처럼 취급하지 않는다. session/source identity 및 offset으로
    Claude usage message ID 중복을 제거하고 Codex 누적 token count는 baseline delta로 계산한다.
-   참고 parser는 `src/services/codex_tui/rollout_tail/parser.rs:752`,
+   참고 parser는 `src/services/codex_tui/rollout_tail/parser.rs`의 `token_count_status`,
    `src/services/claude_tui/transcript_tail.rs`의 usage 형식이다. 일반 작업 계정 전체의 usage를 긁지 않는다.
 3. 각 묶음에 실제 elapsed·native turn count·input/output/cache usage의 n/min/median/max를 기록한다.
    적은 표본에 p95를 붙이지 않는다. 종료되지 않은 턴은 시간/usage의 하한과 incomplete를 보존한다.
@@ -169,19 +172,17 @@ runtime witness가 있어야 한다. witness가 없으면 `UNEVALUABLE(precondit
 
 | 시험 프로필 항목 | 생성/확인 계약 |
 | --- | --- |
-| routing | `cluster.enabled=true`, instance ID는 receipt node; `cluster.intake_routing.enabled=true`, mode=enforce. owner-authority scope를 쓰는 경로는 parent 두 ID만 명시(`src/config/runtime_profile.rs:274`) |
+| routing | `cluster.enabled=true`, instance ID는 receipt node; `cluster.intake_routing.enabled=true`, mode=enforce. owner-authority scope를 쓰는 경로는 parent 두 ID만 명시(`src/config/runtime_profile.rs`) |
 | agent/node | paired agent의 두 channel binding과 default_execution_node_id=receipt node. 독립 PG의 그 node만 online/ready로 광고; execution_slots unset으로 무슬롯 primary 조합 생성. runner의 활성 턴1 제한은 슬롯 광고와 별개 |
-| busy gates | `ADK_BUSY_INJECT_DISCORD_CHANNELS`는 parent 두 ID, `ADK_BUSY_INJECT=all`, queued-head 경로는 `ADK_QUEUED_HEAD_INJECT=1`. process OnceLock 값이므로 boot 때 적용·관측. 적용 근거는 `busy_inject.rs:21`, `health/turn_deliver/inject.rs:122`, `queue_io/queued_head_inject.rs:36` |
-| host/output | tmux 및 Herdr parent-only map을 별도 boot 프로필로 생성(§3.5). O/Legacy도 분리. fresh thread에는 host 예외·미리 만든 session을 넣지 않음 |
+| busy gates | `ADK_BUSY_INJECT_DISCORD_CHANNELS`는 parent 두 ID. process OnceLock 값이므로 boot 때 적용·관측. 적용 근거는 `intake_gate/busy_inject.rs` |
+| host/output | Herdr parent-only map을 boot 프로필로 생성(§3.5). O/Legacy도 분리. fresh thread에는 host 예외·미리 만든 session을 넣지 않음 |
 
-위 busy 양성 계약은 우선 Claude 대상이다. queued_head_ready의 Codex 확장은 현재 test cfg에만 있다
-(`src/services/discord/health/turn_deliver/inject.rs:123`). Codex 대조군에 Claude의 10초 합류/➕ 기대값을
+위 busy 양성 계약은 우선 Claude 대상이다. Codex 대조군에 Claude의 10초 합류/➕ 기대값을
 무조건 적용하지 않고, runtime capability가 없는 칸은 queue 동작 대조 또는 명시 gap으로 둔다.
 
 **무인 Driver의 bot 입력은 사람 입력 원증상을 그대로 재현하지 못한다.**
-`src/services/discord/router/intake_gate.rs:491`, :527은 Announce/allowed bot과 human을 구분하며,
-`src/services/turn_orchestrator/queued_head/prefix.rs:50`은 `!author_is_bot`와
-`preserve_on_cancel`을 요구한다. `DISPATCH:`로 바꿔도 같은 경로가 되지 않는다.
+`src/services/discord/router/intake_gate.rs:491`, :527은 Announce/allowed bot과 human을 구분한다.
+`DISPATCH:`로 바꿔도 같은 경로가 되지 않는다.
 봇을 사람으로 위장하거나 `/turn/deliver` 성공을 Discord reaction 검증으로 치환하지 않는다.
 
 확정한 수용 방식은 **원증상 human 입력 1회 RED/GREEN + 무인 controlled-ingress 회귀 + bot 대조군**이다.
@@ -234,7 +235,7 @@ reaction-user 조회로 대조한다. 시작 후 새 message라 초기 provider 
 
 정상 managed busy 주입 대상 B의 결과는 ➕ add 1, 📬 add/remove 0이다. handback은 📬 1,
 unconfirmed는 ❓ 1의 별도 기대값이며, 채널 전체 다른 actor/메시지 반응과 섞지 않는다.
-수정 전 `intake_gate.rs:1004`의 BusyActiveTurn default와
+수정 전 `intake_gate.rs`의 BusyActiveTurn default와
 `intake_queue_transaction.rs:99`, :375의 QueueState는 📬를 먼저 만들므로
 마지막 ➕만 보는 시험은 GREEN이어도 이력 단언은 RED가 된다. 원인 뮤턴트는 새 보류 조건 제거,
 반대 대조군은 gate off/Herdr/Codex/allowed bot의 기존 📬 기대값이다.
@@ -257,9 +258,9 @@ Discord 생성→수신 지연은 별도 수치이며 server/observer의 서로 
 동일 native session의 실제 busy source이며, foreground hold tool 진입과 A terminal record를 남긴다.
 B 수신 직전 managed active claim/inflight와 durable external holder가 모두 없음을 동일 session/nonce에
 연결해 확인해야 한다. `native` 라벨만 붙이거나 managed 턴 A를 시작한 것만으로 이 조건을 충족하지 않는다.
-`intake_gate.rs:989`–:1015·:1073의 managed active 큐잉/return과
+[기준 main intake gate L989–L1015](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/intake_gate.rs#L989-L1015)·[L1073](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/intake_gate.rs#L1073)의 managed active 큐잉/return과
 `router/message_handler/provider_dispatch/owner_input.rs:200`–:241의 external-holder/`hand_busy`는
-`router/message_handler/intake_turn.rs:1753`–:1768과 다른 경로다.
+[기준 main intake turn L1753–L1768](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/message_handler/intake_turn.rs#L1753-L1768)과 다른 경로다.
 따라서 B가 실제 pre-submit busy 분기에 도달한 witness를 필수로 저장한다. 선행 상태나 분기 witness가
 없으면 `UNEVALUABLE(precondition)`이며 원증상 RED/GREEN으로 세지 않는다.
 
@@ -280,8 +281,8 @@ B를 A 종료 후 보내는 순차 시험은 불가능하다. 구체적으로 �
 trace는 인스턴스의 bounded observation NDJSON에 metadata만 기록하고, body/token/운영 session은 싣지 않는다.
 receipt 없는 host나 provider format은 `BLOCKED_CAPABILITY`다. 10초 경계·같은 시각·A end 직전/직후·
 늦게 도착한 source record를 deterministic replay로 검증한다. native source 순서와 수집 도착 순서를 구분한다.
-수리 전 고정 SHA에서 **위와 같은 선행/분기 witness** 및 :1768의 `hosted_tui_busy_pre_submit`을 함께 관측한다.
-이 조건의 `intake_turn.rs:1753` Herdr 제외→:1768 `defer_before_submit`은 A 종료 뒤 B를 처리해
+수리 전 고정 SHA에서 **위와 같은 선행/분기 witness** 및 [L1768](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/message_handler/intake_turn.rs#L1768)의 `hosted_tui_busy_pre_submit`을 함께 관측한다.
+이 조건의 [L1753](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/message_handler/intake_turn.rs#L1753) Herdr 제외→[L1768](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/message_handler/intake_turn.rs#L1768) `defer_before_submit`은 A 종료 뒤 B를 처리해
 `submit < A_end` 또는 10초 단언에 RED여야 한다. 수리 후 GREEN과 Herdr 제외를 복구한 뮤턴트 RED도
 동일 witness 조건으로 제출한다. 이미 Herdr를 포함하는 `queued_head_covers`나 managed 대조군의 GREEN만으로
 원증상을 통과시키지 않는다. 결과 순서만 유지돼도 시간 단언이 RED여야 한다.
@@ -306,13 +307,12 @@ ready primary 무슬롯/ready primary 슬롯 있음/primary offline의 세 통�
 시험 프로필의 `session_hosts.herdr.channels`에는 **parent 두 개만** 넣고, 방금 만든 thread ID를
 수동으로 추가하지 않는다. 그 우회는 원증상을 숨긴다. endpoint는 receipt가 만든 local
 `legacy_dedicated` Herdr의 execution_node/socket/home/session이고 기본 endpoint fallback은 금지한다
-(`src/config/session_hosts.rs:75`, :91). tmux 통제 프로필은 같은 parent를 Herdr map에서 제외한다.
+(`src/config/session_hosts.rs:75`, :91).
 프로필 전환은 인스턴스 수명 계약을 거쳐 boot ID를 새로 받으며, 실행 중 config hot switch로 하지 않는다.
 
 | 기대 host | 실제 확인 |
 | --- | --- |
 | Herdr | health detail의 실제 admission + `agentdesk herdr status`의 channel/provider/nonce/bound/pane witness(`herdr.py:145`, :187) + receipt endpoint/workspace/pane의 provider child identity |
-| tmux | receipt의 전용 socket에서 exact session/pane ID·PID 시작 identity·native session/turn binding. `AgentDesk-*` 이름 패턴이나 host marker 파일 하나로 추정하지 않음 |
 | thread 출력 | actual thread→parent binding과 O source/output sink, 첫 응답·busy 후속·취소 결과가 그 thread에만 있음. parent 오송신·legacy fallback 0; `source not bound`는 FAIL |
 
 기존 health/status는 channel→endpoint join이 부족하다고 명시한다(`herdr.py:155`). 새 관측 adapter는
@@ -320,7 +320,7 @@ expected와 observed host를 별도 필드로 유지하고 exact nonce로 join�
 actual host로 복사하면 안 된다. binding DB만 있고 provider child가 없거나 모호하면 평가 불가다.
 수정 전 `herdr_launch.rs:59`→`session_hosts.rs:158`은 exact channel 조회, `tui_o/channel_policy.rs:74`도
 parent 상속이 없어 새 thread가 tmux/legacy로 가면 **응답 본문이 정상이어도 host/output 단언은 RED**다.
-뮤턴트는 thread의 parent 상속을 각각 host·output 쪽에서 제거한다. tmux 대조군은 계속 GREEN이어야 한다.
+뮤턴트는 thread의 parent 상속을 각각 host·output 쪽에서 제거한다.
 부모 필드의 정본/이름 변경은 #8119 소유다(`docs/session-naming.design.md:81`). 새 이름 문자열에 의존하지 않는다.
 
 ### 3.6 RED 증거의 등급
@@ -338,7 +338,7 @@ parent 상속이 없어 새 thread가 tmux/legacy로 가면 **응답 본문이 �
 
 | 기능 claim | scenario / 필수 operation | 원증상 qualifier | 현재 live 증거 |
 | --- | --- | --- | --- |
-| busy 입력 결과 표시 | R-marker / reaction_history, host_identity | #8113, human/managed/Claude/tmux/channel/busy | gap; 기존 fixture RED는 별도 |
+| busy 입력 결과 표시 | R-marker / reaction_history, host_identity | #8113, human/managed/Claude/Herdr/channel/busy | gap; 기존 fixture RED는 별도 |
 | busy 입력 즉시 합류 | R-inject / inject_before_turn_end, injection_latency, exactly_once, pre_submit_busy_witness | #8114, human 또는 controlled_ingress(별도)/native-busy/Claude/Herdr/channel; B 직전 managed claim/inflight·durable external holder 없음 | gap; witness 없으면 UNEVALUABLE |
 | managed busy 대조군 | R-inject-managed / inject_before_turn_end, injection_latency, exactly_once | managed active claim/inflight/Claude/Herdr/channel/busy; 원증상 분기와 별도 | gap; #8114 원증상 coverage에 합산 안 함 |
 | 새 대화 첫 입력 | R-fresh / fresh_session_started, execution_node | #8115, thread/primary-no-slots/idle-unowned | 제품 fix·PG 시험 존재, live gap |
@@ -375,9 +375,9 @@ summary와 별도로 단일 supervisor의 `status.json`에 heartbeat·enabled·r
   "lease": {"resource": "test-parent-pair", "owner_run_id": "uuid"},
   "started_at": "UTC",
   "completed_at": "UTC",
-  "expected": ["R-marker/claude/tmux/channel/busy/human"],
+  "expected": ["R-marker/claude/herdr/channel/busy/human"],
   "occurrences": [{
-    "key": "R-marker/claude/tmux/channel/busy/human",
+    "key": "R-marker/claude/herdr/channel/busy/human",
     "status": "UNEVALUABLE",
     "reason": "NOT_RUN_HUMAN",
     "assertions_expected": ["reaction_history", "host_identity"],
@@ -429,7 +429,7 @@ launchd unload나 test job pause가 운영 dcserver 중단·배포 중단을 뜻
 
 ### 5.1 처분·재시도
 
-기존 배포의 healthy 후 fail-open 불변식은 `scripts/deploy-release.sh:4696–4700`에 있다.
+기존 배포의 healthy 후 fail-open 불변식은 `scripts/e2e/post_deploy_smoke.sh`의 `_run_post_deploy_smoke_stage`에 있다.
 이번 작업으로 rollback/peer 전파 차단/다음 배포 차단을 붙이지 않는다. PASS→FAIL 비교는
 같은 assertion version·qualifier·provider model/profile의 마지막 complete PASS를 기준으로 한다.
 첫 실패는 NEW_FAIL, 비교 가능한 과거 PASS가 없는데 regression이라고 단정하지 않는다.
@@ -487,7 +487,7 @@ actual runtime host 증거는 아니므로 실제 host는 unknown으로 남긴�
 
 시각·호스트·head·결과·첫 실패 단계·분류·원문 파일/행/SHA·marker·report·duration·ACK post는
 [기계 판독 replay](e2e-continuous/s0-replay.json)와 [전체 표](e2e-continuous/s0-replay.md)에 있다.
-`python3 scripts/e2e/smoke_replay.py`는 보존 snapshot만 읽어 재생성하며 run/host/scenario 중복이나
+`python3 scripts/e2e/smoke_replay.py`는 명시한 snapshot과 manifest만 읽어 재생성한다. Manifest는 UTC cutoff, 호스트별 인벤토리, 선택적 보고서 인벤토리를 지정하며 모든 스냅샷 파일은 snapshot 루트 내부여야 한다. run/host/scenario 중복이나
 report identity 불일치는 오류로 중단한다. native turn·usage·scenario 중 host 부하와 actual runtime host는
 자료가 없어 null이다. 이번 역사적 운영 스모크 표본을 신규 P/R/F 시험 인스턴스 비용 n으로 합산하지 않는다.
 새 묶음 비용은 여전히 n=0이므로 주기·예산 활성화와 자동 차단율은 결정하지 않는다.
@@ -496,8 +496,8 @@ report identity 불일치는 오류로 중단한다. native turn·usage·scenari
 
 현재 `scripts/e2e/tui_relay/lease.py:15`는 실제 채널이 아닌 cell 문자열로 키를 만들고,
 :34의 read 후 :41의 O_TRUNC open 사이 경합이 있다. TTL 1시간 뒤 살아 있는 run을 탈취할 수 있고,
-:50의 unconditional unlink도 후계 소유자를 지울 수 있다. `run_tui_relay.py:5416`과
-`post_deploy_turn_smoke.py:428`이 이를 사용한다. **현재 파일을 안전한 channel lease로 재사용하지 않는다.**
+:50의 unconditional unlink도 후계 소유자를 지울 수 있다. `scripts/e2e/run_tui_relay.py`의 `main`과
+`scripts/e2e/post_deploy_turn_smoke.py`의 `cell_reset`이 모두 `lease.acquire`를 호출한다. **현재 파일을 안전한 channel lease로 재사용하지 않는다.**
 이 일반/운영 경로의 기존 결함은 main 좌표로 고정한 후속이다. #8120이 TTL 강제 회수·패턴 kill·
 운영 root 삭제를 추가하며 범위를 넓히지 않는다.
 
@@ -565,7 +565,7 @@ SDK vendoring이나 외부 소비자 코드를 숨기지 않는다. giant driver
 #7335는 하네스 전체 재설계의 선행으로 확대하지 않는다. 현재 범위는
 `docs/test-infra.design.md:482`의 Codex Herdr 생성·후속·회수·취소 실물 각1회다.
 같은 조건의 기존 증거를 검증해 재사용하거나 I3b 이후 시험 인스턴스에서 확보한 뒤 **그 Codex Herdr 칸만** 연다.
-없으면 BLOCKED_CAPABILITY이며 다른 Claude/tmux 조각까지 가짜 PASS 또는 전면 대기로 바꾸지 않는다.
+없으면 BLOCKED_CAPABILITY이며 다른 Claude 조각까지 가짜 PASS 또는 전면 대기로 바꾸지 않는다.
 #8123는 metadata key/기능 지도 join을 먼저 착지할 수 있으나 신규 operation을 실행 증거 없이 covered로 표시하지 않는다.
 
 각 구현 조각은 대상 시험·RED/GREEN·뮤턴트 복원·자기 파일 clippy 경고0·필수 CI 선택을 확인하고,

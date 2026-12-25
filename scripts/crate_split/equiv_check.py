@@ -10,8 +10,8 @@ The first output line is the verdict, `EQUIV_OK class=<move|vis|cfg|C>` or
 
   a cargo     `cargo check --workspace --all-targets` at head; when the diff touches a
               unix/windows cfg (on the line, or a changed line inside a multi-line platform
-              cfg, cfg_attr or an item one gates) also `cargo check --lib --tests --target x86_64-pc-windows-gnu`
-              in target-win (EQUIV_WIN_TARGET_DIR), with mingw headers for bindgen.
+              cfg, cfg_attr or an item one gates) also the shared Windows GNU check via
+              scripts/ci/windows_cross_check.py in target-win (EQUIV_WIN_TARGET_DIR).
   b class     move: every changed line is a whole item moved at item level
               (`git diff --color-moved=blocks`; statements reordered inside a body are not),
               a use/mod item that binds no existing name to another path, a path-only
@@ -44,10 +44,14 @@ import os
 import re
 import subprocess
 import sys
+from bisect import bisect_left
 from dataclasses import dataclass, field
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import equiv_class  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from ci import windows_cross_check
 
 try:
     import tomllib
@@ -57,11 +61,10 @@ except ModuleNotFoundError:  # Python < 3.11 falls back to a [features] key scan
 GENERATED = ("ARCHITECTURE.md", "docs/generated/*", "Cargo.lock", "*/Cargo.lock")
 # A manifest edit (default features, dependencies) changes what compiles: never move/vis (KR-C1 review P2-1).
 MANIFESTS = ("Cargo.toml", "*/Cargo.toml")
-WINDOWS_TARGET = "x86_64-pc-windows-gnu"
-MINGW_INCLUDE = "/opt/homebrew/opt/mingw-w64/toolchain-x86_64/x86_64-w64-mingw32/include"
 OLD_MOVED, NEW_MOVED = "\x1b[35m", "\x1b[36m"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+STRING_LITERAL = re.compile(r'b?r(#*)"[\s\S]*?"\1|b?"(?:\\.|[^"\\])*"')
 PLATFORM_WORD = re.compile(r"\b(?:unix|windows|target_os|target_family)\b")
 PLATFORM_CFG = re.compile(
     r"cfg!?\s*\(.*\b(?:unix|windows|target_os|target_family)\b|std::os::(?:unix|windows)"
@@ -383,9 +386,8 @@ def close_of(text: str, start: int):
     """Index of the bracket closing text[start] (one of `([{`); strings are skipped."""
     pairs, stack, i = {"(": ")", "[": "]", "{": "}"}, [], start
     while i < len(text):
-        lit = re.match(r'b?r(#*)"[\s\S]*?"\1|b?"(?:\\.|[^"\\])*"', text[i:]) if text[i] in 'br"' else None
-        if lit and lit.end():
-            i += lit.end()
+        if text[i] in 'br"' and (lit := STRING_LITERAL.match(text, i)):
+            i = lit.end()
             continue
         if text[i] in pairs:
             stack.append(pairs[text[i]])
@@ -400,7 +402,15 @@ def close_of(text: str, start: int):
 def platform_lines(text: str) -> set:
     """1-based lines inside a platform cfg (`#[cfg(..)]`, `#[cfg_attr(..)]`, `cfg!(..)` naming unix, windows,
     target_os or target_family), including the whole item an attribute gates (KR-C1 review P2-4)."""
-    out, line_at = set(), lambda pos: text.count("\n", 0, pos) + 1
+    out = set()
+    newlines = None
+
+    def line_at(pos: int) -> int:
+        nonlocal newlines
+        if newlines is None:
+            newlines = [match.start() for match in re.finditer("\n", text)]
+        return bisect_left(newlines, pos) + 1
+
     for m in re.finditer(r"#(!?)\[\s*cfg(?:_attr)?\s*\(|\bcfg!\s*\(", text):
         end = close_of(text, m.end() - 1)
         if end is None or not PLATFORM_WORD.search(text[m.end():end]):
@@ -453,11 +463,8 @@ def run_cargo(repo, head_sha, log_dir, targets):
     for target in targets:
         cmd, env, name = ["cargo", "check", "--workspace", "--all-targets"], dict(os.environ), "host"
         if target:
-            # Same command and cache as the prepush Windows cross check; bindgen needs the mingw headers.
-            cmd, name = ["cargo", "check", "--lib", "--tests", "--target", target], target
+            cmd, name = [sys.executable, windows_cross_check.__file__], target
             env.setdefault("CARGO_TARGET_DIR", env.get("EQUIV_WIN_TARGET_DIR", os.path.join(repo, "target-win")))
-            if os.path.isdir(MINGW_INCLUDE):
-                env.setdefault("BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu", f"-I{MINGW_INCLUDE}")
         log = os.path.join(log_dir, f"cargo-check-{name}.log")
         with open(log, "w") as handle:
             rc = subprocess.run(cmd, cwd=repo, env=env, stdout=handle, stderr=subprocess.STDOUT).returncode
@@ -509,7 +516,7 @@ def main(argv=None) -> int:
         failed.append("a")
     else:
         log_dir = args.log_dir or os.path.join(repo, "target", "equiv_check")
-        results = run_cargo(repo, head_sha, log_dir, [None] + ([WINDOWS_TARGET] if windows else []))
+        results = run_cargo(repo, head_sha, log_dir, [None] + ([windows_cross_check.TARGET] if windows else []))
         ok = all(rc == 0 for _, rc, _, _ in results)
         detail = "; ".join(
             f"{name} rc={rc} warning_lines={warn} log={log}" if rc is not None else log

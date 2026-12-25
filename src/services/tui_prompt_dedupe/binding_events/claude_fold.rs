@@ -2,30 +2,47 @@
 //! `Writer::apply` folds it, so a reloaded writer and the live one hold the same history.
 
 use crate::services::tui_o::shadow::{SourceId, capture::same_file};
-#[cfg(unix)]
-use crate::services::tui_o::shadow::{binding_reader::source_id_for, capture::SourceCapture};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
-use std::{
-    fs::File,
-    io::{Read, Seek, SeekFrom},
-};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 
 use super::super::binding_context::BindingContext;
-use super::{BindingEvent, BindingTarget, Logged, Writer, lock_logs, log_path, read_log};
+use super::{
+    BindingEvent, BindingTarget, LogRead, Logged, Writer, lock_logs, log_path, read_cache, read_log,
+};
 use crate::services::claude_tui::hook_server::HookEventKind;
 use crate::services::claude_tui::source_verify::{Left, SourceHistory, Visit};
 
 const THREAD_WRITER_POLICY: &str = "claude_thread_writer:";
 
 impl BindingContext {
-    #[cfg(unix)]
     pub(crate) fn claude_thread_writer_policy(parent: u64) -> String {
-        format!("{THREAD_WRITER_POLICY}{parent}")
+        Self::thread_parent_policy("claude", parent)
+    }
+    pub(crate) fn thread_parent_policy(provider: &str, parent: u64) -> String {
+        format!("{provider}_thread_writer:{parent}")
+    }
+    pub fn codex_herdr_source(&self) -> bool {
+        self.provider == "codex" && (self.source_policy.is_none() || self.thread_parent().is_some())
+    }
+
+    pub(crate) fn thread_parent(&self) -> Option<u64> {
+        if self.provider == "codex" && matches!(self.launch_mode.as_str(), "fresh" | "resume") {
+            return Self::codex_thread_parent(self.channel_id, self.source_policy.as_deref());
+        }
+        self.claude_thread_writer_parent()
+    }
+
+    pub(crate) fn codex_thread_parent(channel: Option<u64>, policy: Option<&str>) -> Option<u64> {
+        let channel = channel?;
+        policy?
+            .strip_prefix("codex_thread_writer:")?
+            .parse()
+            .ok()
+            .filter(|parent| *parent != 0 && channel != *parent)
     }
 
     pub(crate) fn claude_thread_writer_parent(&self) -> Option<u64> {
@@ -40,9 +57,6 @@ impl BindingContext {
     }
 
     pub(crate) fn retains_delivery_context(&self) -> bool {
-        if self.provider == "codex" {
-            return self.source_policy.as_deref() == Some("verified");
-        }
         let (Some(channel), Some(parent)) = (self.channel_id, self.claude_thread_writer_parent())
         else {
             return false;
@@ -174,32 +188,150 @@ pub(super) fn step(
     }
 }
 
-/// `binding_events_since` with whether each record superseded its pane's waiting Pending as a
-/// prompt reclaim, judged by replaying the log through the writer's own fold.
+pub(crate) struct JudgedHistory {
+    read: Arc<LogRead<Logged>>,
+    reclaimed: Vec<bool>,
+    ordered: bool,
+}
+
+impl JudgedHistory {
+    pub(crate) fn since(&self, after: u64) -> impl Iterator<Item = (&BindingEvent, bool)> {
+        let records = &self.read.records;
+        let start = if self.ordered {
+            records.partition_point(|line| line.event.seq <= after)
+        } else {
+            0
+        };
+        records[start..]
+            .iter()
+            .zip(self.reclaimed[start..].iter().copied())
+            .filter(move |(line, _)| line.event.seq > after)
+            .map(|(line, reclaimed)| (&line.event, reclaimed))
+    }
+}
+
+fn judged(path: &Path, mut on_apply: impl FnMut()) -> io::Result<Arc<JudgedHistory>> {
+    read_cache::read(path, |path| {
+        let read = read_log::<Logged>(path)?;
+        if read.lines != read.records.len() as u64 {
+            let unreadable = read.lines - read.records.len() as u64;
+            return Err(io::Error::other(format!(
+                "{unreadable} unreadable binding event line(s) in {}",
+                path.display()
+            )));
+        }
+        let mut replay = Writer::default();
+        let ordered = read.records.iter().is_sorted_by_key(|line| line.event.seq);
+        let reclaimed = read
+            .records
+            .iter()
+            .map(|line| {
+                on_apply();
+                replay.apply(&line.event, line.verified, line.published_at)
+            })
+            .collect();
+        Ok(JudgedHistory {
+            read,
+            reclaimed,
+            ordered,
+        })
+    })
+}
+
+pub(crate) fn binding_judgments(channel: u64) -> io::Result<Option<Arc<JudgedHistory>>> {
+    let Some(path) = log_path(channel)? else {
+        return Ok(None);
+    };
+    let _logs = lock_logs();
+    judged(&path, || {}).map(Some)
+}
+
+pub fn settled_pane_source(
+    channel: u64,
+    pane: &str,
+    nonce: Option<&str>,
+) -> Option<(SourceId, u64)> {
+    let history = binding_judgments(channel).ok()??;
+    let mut open = None;
+    let mut latest = None;
+    for (seq, (line, reclaimed)) in (1..).zip(history.read.records.iter().zip(&history.reclaimed)) {
+        let event = &line.event;
+        if event.seq != seq || event.channel_id != channel {
+            return None;
+        }
+        if event.tmux_session != pane {
+            continue;
+        }
+        if event.provider != "claude" {
+            return None;
+        }
+        let source = match &event.new {
+            BindingTarget::Pending {
+                payload_session_id, ..
+            } => {
+                open = Some((seq, event.execution_nonce.as_deref(), payload_session_id));
+                continue;
+            }
+            BindingTarget::Source(source) => {
+                if *reclaimed || step(event, None, None, false) == Step::Switch {
+                    open = None;
+                }
+                source
+            }
+            BindingTarget::Resolved {
+                pending_seq,
+                source,
+            } => {
+                let (started, owner, session) = open.take()?;
+                if started != *pending_seq
+                    || owner.is_none_or(str::is_empty)
+                    || owner != event.execution_nonce.as_deref()
+                    || session != &source.session_id
+                {
+                    return None;
+                }
+                source
+            }
+            BindingTarget::Rejected { .. } => continue,
+        };
+        latest = Some((event, source));
+    }
+    let (event, source) = latest?;
+    (open.is_none() && nonce.is_none_or(|n| event.execution_nonce.as_deref() == Some(n)))
+        .then(|| (source.clone(), event.seq))
+}
+
+#[cfg(unix)]
+pub(crate) fn project_binding_history<T: Send + Sync + 'static>(
+    channel: u64,
+    project: impl FnOnce(Option<Arc<JudgedHistory>>) -> io::Result<T>,
+) -> io::Result<Arc<T>> {
+    let Some(path) = log_path(channel)? else {
+        return project(None).map(Arc::new);
+    };
+    let _logs = lock_logs();
+    read_cache::read(&path, |path| project(Some(judged(path, || {})?)))
+}
+
 pub(crate) fn binding_events_judged_since(
-    channel_id: u64,
-    after_seq: u64,
+    channel: u64,
+    after: u64,
 ) -> io::Result<Vec<(BindingEvent, bool)>> {
-    let Some(path) = log_path(channel_id)? else {
+    let Some(path) = log_path(channel)? else {
         return Ok(Vec::new());
     };
-    // Holding the lock keeps a record that is being rolled back out of every read.
+    judged_since_at(&path, after, || {})
+}
+
+pub(super) fn judged_since_at(
+    path: &Path,
+    after: u64,
+    on_apply: impl FnMut(),
+) -> io::Result<Vec<(BindingEvent, bool)>> {
     let _logs = lock_logs();
-    let read = read_log::<Logged>(&path)?;
-    if read.lines != read.records.len() as u64 {
-        let unreadable = read.lines - read.records.len() as u64;
-        return Err(io::Error::other(format!(
-            "{unreadable} unreadable binding event line(s) in {}",
-            path.display()
-        )));
-    }
-    let mut replay = Writer::default();
-    let records = read.records.into_iter().map(|line| {
-        let reclaimed = replay.apply(&line.event, line.verified, line.published_at);
-        (line.event, reclaimed)
-    });
-    Ok(records
-        .filter(|(record, _)| record.seq > after_seq)
+    Ok(judged(path, on_apply)?
+        .since(after)
+        .map(|(event, reclaimed)| (event.clone(), reclaimed))
         .collect())
 }
 
@@ -215,12 +347,11 @@ pub(crate) fn verified_claude_sources(channel: u64) -> io::Result<Vec<BindingEve
     }
     Ok(read
         .records
-        .into_iter()
-        .filter_map(|record| {
-            let event = record.event;
-            (record.verified && event.channel_id == channel && event.provider == "claude")
-                .then_some(event)
-        })
+        .iter()
+        .filter(|record| record.verified)
+        .map(|record| &record.event)
+        .filter(|event| event.channel_id == channel && event.provider == "claude")
+        .cloned()
         .collect())
 }
 
@@ -524,173 +655,4 @@ pub(super) fn thread_resume_transcript_paths() -> io::Result<Vec<PathBuf>> {
         );
     }
     Ok(paths)
-}
-
-#[cfg(unix)]
-pub fn check_thread_resume(
-    channel: u64,
-    parent: u64,
-    tmux: &str,
-    native: &str,
-    expected: Option<&str>,
-    path: &Path,
-) -> io::Result<()> {
-    let expected = expected.unwrap_or(native);
-    let entries = read_thread_resumes(channel)?;
-    let mut relevant = entries
-        .iter()
-        .filter(|entry| {
-            entry.parent == parent && entry.tmux == tmux && entry.source.session_id == expected
-        })
-        .peekable();
-    if relevant.peek().is_none() {
-        return Ok(());
-    }
-    if expected != native {
-        return Err(io::Error::other(
-            "the Claude resume native session changed before its first key",
-        ));
-    }
-    let resume = relevant
-        .find(|entry| entry.source.path == path)
-        .ok_or_else(|| io::Error::other("the Claude resume source changed before its first key"))?;
-    SourceCapture::reopen(resume.source.clone(), resume.offset, &resume.sha256).map(|_| ())
-}
-
-#[cfg(unix)]
-fn effort_ended(channel: u64, tmux: &str, source: &SourceId, cutoff: u64, hash: &str) -> bool {
-    use super::super::binding_context::{SpawnNonceMarker, observe_spawn_nonce_marker};
-    use crate::services::tui_o::{shadow::ShadowProvider, store::restart_end};
-    let (Some(root), Ok(Ok(events))) = (
-        crate::config::runtime_root(),
-        super::records_strict(channel),
-    ) else {
-        return false;
-    };
-    let Some(bound) = events.iter().rev().find(|event| {
-        event.channel_id == channel
-            && event.provider == "claude"
-            && event.tmux_session == tmux
-            && !matches!(&event.new, BindingTarget::Rejected { .. })
-    }) else {
-        return false;
-    };
-    let (BindingTarget::Source(pinned) | BindingTarget::Resolved { source: pinned, .. }) =
-        &bound.new
-    else {
-        return false;
-    };
-    let Some(nonce) = bound
-        .execution_nonce
-        .as_deref()
-        .filter(|nonce| !nonce.is_empty())
-    else {
-        return false;
-    };
-    let same_launch = match observe_spawn_nonce_marker(tmux) {
-        SpawnNonceMarker::Absent => true,
-        SpawnNonceMarker::Known(current) => current == nonce,
-        SpawnNonceMarker::Unreadable => false,
-    };
-    if !same_launch || !same_file(pinned, source) {
-        return false;
-    }
-    restart_end::read_durable(&root, channel).is_ok_and(|ends| {
-        ends.iter().any(|end| {
-            end.end_id.starts_with("effort-")
-                && end.channel == channel
-                && end.provider == ShadowProvider::Claude
-                && end.tmux_session == tmux
-                && end.execution_nonce == nonce
-                && end.binding_seq == bound.seq
-                && end.source == *pinned
-                && end.cutoff == cutoff
-                && end.prefix_hash == hash
-        })
-    })
-}
-
-#[cfg(unix)]
-pub(crate) fn reserve_thread_resume(
-    channel: u64,
-    parent: u64,
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
-    session_id: &str,
-    (transcript, cold): (&Path, bool),
-    before_new_boundary: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
-    use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
-    let tmux = authority.session();
-    let source = source_id_for(session_id, transcript)?;
-    let mut existing = read_thread_resumes(channel)?;
-    if let Some(resume) = existing.iter().find(|entry| {
-        entry.parent == parent && entry.tmux == tmux && same_file(&entry.source, &source)
-    }) {
-        return SourceCapture::reopen(source, resume.offset, &resume.sha256).map(|_| ());
-    }
-    before_new_boundary()?;
-    if !verified_claude_sources(channel)?
-        .iter()
-        .any(|event| names_source(event, tmux, &source))
-    {
-        return Err(io::Error::other(
-            "Claude thread transcript has no verified binding",
-        ));
-    }
-    let mut file = File::open(transcript)?;
-    let offset = file.metadata()?.len();
-    if offset != 0 {
-        let mut last = [0];
-        file.seek(SeekFrom::Start(offset - 1))?;
-        file.read_exact(&mut last)?;
-        if last != [b'\n'] {
-            return Err(io::Error::other(
-                "Claude transcript is not at a closed turn boundary",
-            ));
-        }
-    }
-    let after = source_id_for(session_id, transcript)?;
-    if source != after
-        || crate::services::tui_o::shadow::capture::file_identity(&file.metadata()?)
-            != (source.dev, source.ino)
-    {
-        return Err(io::Error::other(
-            "Claude thread transcript changed during reservation",
-        ));
-    }
-    let capture = SourceCapture::open(source.clone(), offset)?;
-    let sha256 = capture.prefix_hash();
-    if offset != 0
-        && observe_claude_jsonl_turn_state(transcript) != TuiTurnState::Idle
-        && !(cold && effort_ended(channel, tmux, &source, offset, &sha256))
-    {
-        return Err(io::Error::other(
-            "Claude transcript is not at a closed turn boundary",
-        ));
-    }
-    capture.verify_eof(offset, &sha256)?;
-    existing.push(ThreadResume {
-        parent,
-        tmux: tmux.into(),
-        source,
-        offset,
-        sha256,
-    });
-    let target = thread_resume_path(channel)?;
-    let directory = target
-        .parent()
-        .ok_or_else(|| io::Error::other("thread resume directory unavailable"))?;
-    super::super::binding_context::durable_directory(directory)?;
-    let data = serde_json::to_string(&existing)?;
-    crate::domain::atomic_write::prepare(&target, &data)
-        .and_then(|write| write.publish())
-        .map_err(|failure| failure.error)?;
-    crate::domain::file_sync::fsync_parent_dir(&target)?;
-    let saved = read_thread_resumes(channel)?;
-    if saved != existing {
-        return Err(io::Error::other(
-            "Claude thread frontier changed after publication",
-        ));
-    }
-    Ok(())
 }

@@ -63,11 +63,11 @@ The shortest `NoHandledRequeue` counterexample starts with the preferred node's 
 | Step | Code |
 |---|---|
 | the main node restarts | deploy restart; the advisory lock ends with its session (`gateway_lease.rs:343-356`) |
-| the standby node takes the free gateway and restores its disk queue | `gateway_lease_recovery.rs:628` or `gateway_lease.rs:500-528` (P not waiting `:161-163`, `:206-212`); restore `recovery_flush.rs:48` -> `queued_recovery.rs:76`, `:57` |
-| the standby node queues an input from channel history | `recovery_flush.rs:43`, `spawns.rs:526`, `mailbox_ops.rs:286` -> `catch_up.rs:481`; only N's queue and ledger are read (`classification.rs:109-161`, `phase2_sweep.rs:128-149`) |
+| the standby node takes the free gateway and restores its disk queue | `gateway_lease_recovery.rs` `spawn_standby_gateway_retry` or `gateway_lease.rs:500-528` (P not waiting `:161-163`, `:206-212`); restore `recovery_flush.rs:48` -> `queued_recovery.rs:76`, `:57` |
+| the standby node queues an input from channel history | `recovery_flush.rs:43`, `spawns.rs`, `mailbox_ops.rs:286` -> `catch_up.rs:481`; only N's queue and ledger are read (`classification.rs:109-161`, `phase2_sweep.rs:128-149`) |
 | the standby node starts a queued input | `recovery_flush.rs:95` / owner drive -> `intake_dispatch/queued.rs:317`; the only cross-node guard is `:325-331` |
 | the standby node hands the gateway back and restarts | `gateway_lease.rs:787-818` -> `self_fence_gateway` `:627`, drain `:664`, log `:675` |
-| N settles while P restarts (R3Handback) | r3 rule `offline -> settled`; offline = heartbeat older than `lease_ttl_secs` 30 s (`node_registry.rs:739-742`); the deploy has no bound on that gap (`deploy-release.sh:3580-3586`, `:3676-3716`, `:3901-3916`) |
+| N settles while P restarts (R3Handback) | r3 rule `offline -> settled`; offline = heartbeat older than `lease_ttl_secs` 30 s (`node_registry.rs` `list_worker_nodes`); the deploy has no bound on that gap (`scripts/deploy-release.sh` 및 `scripts/e2e/post_deploy_smoke.sh`) |
 | a runtime without a lease takes its catch-up retry (R3) | gate starts Lost with no epoch (`tui_o/ownership.rs:8-30`) and only `gateway_lease.rs:752-753` arms it; r3 read None as lost |
 | the one-time cleanup archives a queue file (R3) | items alone make a V2 file an owed recovery (`queued_head/compat.rs:28-48`, `queued_recovery.rs:88-99`, `:123-155`) |
 | the main node's provider refuses to start (R1Refused) | `native_input.rs:120-124`: P stays online and never publishes the waiter |
@@ -77,7 +77,7 @@ Observed on 11-28 13:26Z (mac-mini log): acquire, `CATCH-UP phase2: recovered 1`
 ## Catch-up age window (GatewayTenureAge)
 
 A second small model, [GatewayTenureAge.tla](GatewayTenureAge.tla), counts time in 30 s units: the tenure first refuses history,
-settles T = 150 s later (`SETTLE_AFTER`, `catch_up/tenure_gate.rs`), and the first sweep runs within one 60 s poll (`spawns.rs:526`).
+settles T = 150 s later (`SETTLE_AFTER`, `catch_up/tenure_gate.rs`), and the first sweep runs within one 60 s poll (`spawns.rs`).
 Phase 1 drops a message older than 300 s (`catch_up.rs` `max_age`, `classification.rs` TooOld) and its frontier hides it from phase 2.
 
 | cfg | Credit | result |

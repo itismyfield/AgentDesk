@@ -1,20 +1,16 @@
 //! The existing bound Herdr transaction, with no fallback to another host.
 mod observation;
 
-use super::{BusyObservation, BusyOutcome, BusyReport, BusyState, HeldReason};
+use super::{BusyObservation, BusyOutcome, BusyRefusal, BusyReport, BusyState, HeldReason};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::claude_tui::busy_inject::{self, Request, Screen, Veto};
-use crate::services::claude_tui::composer_lock::DraftSighting;
+use crate::services::claude_tui::busy_inject::{self, Request, Veto};
 use crate::services::claude_tui::host_input::{InputRun, run_herdr};
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::owner_input;
 use crate::services::claude_tui::source_verify::{
     self, Observation as SourceObservation, PinJudgment,
 };
-use crate::services::session_host::{
-    AuthorizedHostTarget, HerdrMutation, HerdrTarget, HostKey, HostKind, HostMutation,
-    SubmitPayload, host_for,
-};
+use crate::services::session_host::{self, HerdrTarget};
 use crate::services::tui_input::human_frame::history;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 use crate::services::tui_prompt_dedupe::{self, binding_events};
@@ -29,12 +25,11 @@ pub(super) struct Adapter {
 struct Prepared {
     frame: String,
     offset: u64,
-    park: bool,
 }
 
 fn withdrawn(request: &Request<'_>) -> BusyReport {
     history::withdraw(request.nonce, request.transcript);
-    BusyReport::refused("owner_refused".into())
+    BusyReport::refused(BusyRefusal::Owner)
 }
 
 impl Adapter {
@@ -47,29 +42,18 @@ impl Adapter {
 
     fn prepare(&self, request: &Request<'_>) -> Result<Prepared, BusyReport> {
         let Some(writer) = self.writer.as_deref() else {
-            return Err(BusyReport::refused(
+            return Err(BusyReport::refused(BusyRefusal::Other(
                 "owner Herdr input without a writer".into(),
-            ));
+            )));
         };
         if let Err(reason) = owner_input::bind_writer(writer) {
-            return Err(BusyReport::refused(reason));
+            return Err(BusyReport::refused(BusyRefusal::Other(reason)));
         }
         if !self.target.present() || !self.target.execution_alive() {
             return Err(BusyReport::not_sent(
                 Veto::PaneUnavailable,
                 self.observation.as_ref().map(BusyObservation::probe),
             ));
-        }
-        let capture = self.target.capture_ansi(-80);
-        if capture.as_deref().is_some_and(busy_inject::modal) {
-            // The watch wakes only once the modal is gone, as the retry re-reads it.
-            let mut ready = self.observation.as_ref().map(BusyObservation::probe);
-            let target = self.target.clone();
-            let probe = move || match target.capture_ansi(-80) {
-                Some(capture) if busy_inject::modal(&capture) => Screen::Blocked,
-                _ => ready.as_mut().map_or(Screen::Ready, |ready| ready()),
-            };
-            return Err(BusyReport::not_sent(Veto::Modal, Some(Box::new(probe))));
         }
         let Ok(offset) = std::fs::metadata(request.transcript).map(|meta| meta.len()) else {
             return Err(BusyReport::not_sent(
@@ -91,57 +75,26 @@ impl Adapter {
         if owner_input::ready_payload().is_err() {
             return Err(withdrawn(request));
         }
-        let park =
-            capture.as_deref().map(busy_inject::draft_sighting) == Some(DraftSighting::PersonDraft);
         if let Some(observation) = self.observation.as_ref()
             && !observation.admits(request)
         {
             history::withdraw(request.nonce, request.transcript);
-            owner_input::first_key_held(super::TARGET_CHANGED);
+            owner_input::first_key_held(&BusyRefusal::TargetChanged.detail());
             return Err(observation.target_changed());
         }
-        Ok(Prepared {
-            frame,
-            offset,
-            park,
-        })
+        Ok(Prepared { frame, offset })
     }
 
     fn send(&self, request: &Request<'_>, prepared: Prepared) -> BusyReport {
-        let Prepared {
-            frame,
-            offset,
-            park,
-        } = prepared;
-        if park {
-            owner_input::keyed();
-            let parked = (self.target.pin(HerdrMutation::Input).ok()).and_then(|()| {
-                host_for(HostKind::Herdr)
-                    .submit(
-                        AuthorizedHostTarget::herdr(&self.target),
-                        SubmitPayload::Keys(&[HostKey::CtrlS]),
-                    )
-                    .into_herdr()
-                    .ok()
-            });
-            if parked != Some(HostMutation::Confirmed) {
-                return BusyReport::outcome(BusyOutcome::Failed("stash_failed"));
-            }
-        }
+        let Prepared { frame, offset } = prepared;
         if owner_input::start_payload().is_err() {
-            return match park {
-                true => BusyReport::outcome(BusyOutcome::Failed("stash_failed")),
-                false => withdrawn(request),
-            };
+            return withdrawn(request);
         }
         if let Some(observation) = self.observation.as_ref()
             && !observation.admits(request)
         {
-            if park {
-                return BusyReport::outcome(BusyOutcome::Uncertain("source_changed"));
-            }
             history::withdraw(request.nonce, request.transcript);
-            owner_input::first_key_held(super::TARGET_CHANGED);
+            owner_input::first_key_held(&BusyRefusal::TargetChanged.detail());
             return observation.target_changed();
         }
         owner_input::keyed();
@@ -151,10 +104,15 @@ impl Adapter {
         ];
         BusyReport::outcome(match run_herdr(&self.target, &plan, None) {
             InputRun::Applied => {
-                receipt(request, frame, offset, self.target.clone());
-                BusyOutcome::Submitted
+                let receipt =
+                    busy_inject::confirm_sent(request, offset, &frame, &busy_inject::TIMING);
+                resolve_prior_hold(request.session.to_owned(), self.target.clone());
+                match receipt {
+                    Ok(()) => BusyOutcome::Submitted,
+                    Err(error) => BusyOutcome::Uncertain(error.reason()),
+                }
             }
-            InputRun::Refused(_) if !park => {
+            InputRun::Refused(_) => {
                 history::withdraw(request.nonce, request.transcript);
                 owner_input::first_key_held("PaneUnavailable");
                 return BusyReport::not_sent(
@@ -162,7 +120,6 @@ impl Adapter {
                     self.observation.as_ref().map(BusyObservation::probe),
                 );
             }
-            InputRun::Refused(_) => BusyOutcome::Failed("stash_failed"),
             InputRun::Indeterminate { confirmed: 0, .. } | InputRun::Cancelled { confirmed: 0 } => {
                 BusyOutcome::Uncertain("paste_failed")
             }
@@ -171,27 +128,16 @@ impl Adapter {
     }
 }
 
-/// Waits for the frame's transcript record, then judges an earlier input hold of the session once.
-fn receipt(request: &Request<'_>, text: String, offset: u64, target: HerdrTarget) {
-    let (path, nonce) = (request.transcript.to_path_buf(), request.nonce.to_string());
-    let session = request.session.to_owned();
-    let scope = history::ReceiptScope::capture();
-    let timing = &busy_inject::TIMING;
+fn resolve_prior_hold(session: String, target: HerdrTarget) {
     let _ = std::thread::Builder::new()
-        .name("claude-receipt".into())
+        .name("claude-prior-hold".into())
         .spawn(move || {
-            let deadline = std::time::Instant::now() + timing.confirm_window;
-            let receipt = (path.as_path(), offset, nonce.as_str(), text.as_str());
-            let wait = || busy_inject::await_receipt(receipt, deadline, timing.confirm_poll);
-            let result = scope.enter(wait);
-            tracing::debug!(%nonce, ?result, "Claude Herdr injection receipt diagnostic");
             use crate::services::claude::herdr_turn::hold_resolve::{LivePorts, after_busy};
-            let target = &target;
             after_busy(
                 &session,
                 target.execution_nonce(),
                 &LivePorts {
-                    target,
+                    target: &target,
                     notice: None,
                 },
             );
@@ -292,7 +238,7 @@ impl Context {
 
     pub fn current_source_for_test(
         &self,
-        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+        authority: &session_host::TmuxSourceAuthority<'_>,
     ) -> Option<Source> {
         self.current_source(authority)
     }
@@ -340,19 +286,7 @@ pub fn observe(
         output_ready,
     ));
     let read = context.read();
-    let source = if !context.accepts_output() {
-        None
-    } else if read.state == BusyState::Idle {
-        read.source
-            .or_else(|| {
-                (!context.cleared())
-                    .then(|| context.bound_source())
-                    .flatten()
-            })
-            .filter(|source| context.background_parent_completed(&source.id))
-    } else {
-        read.source
-    };
+    let source = read.source.filter(|_| context.accepts_output());
     BusyObservation {
         context: Some(context),
         state: read.state,
@@ -366,21 +300,11 @@ impl Context {
         (self.output_ready)(self.channel)
     }
 
-    fn background_parent_completed(&self, source: &SourceId) -> bool {
-        crate::services::tui_turn_state::recent_background_activity(
-            &source.path,
-            &source.session_id,
-        ) && crate::services::claude_tui::readiness::observe_terminal_completion(
-            &self.logical,
-            &source.path,
-        )
-    }
-
     pub(super) fn bound_source(&self) -> Option<Source> {
         if !self.target.execution_alive() {
             return None;
         }
-        crate::services::tmux_common::try_with_tmux_source_authority(&self.logical, |authority| {
+        session_host::try_with_tmux_source_authority(&self.logical, |authority| {
             self.current_source(authority)
         })
         .flatten()
@@ -389,13 +313,10 @@ impl Context {
     pub(super) fn source_matches_before_key(&self, expected: &Source) -> bool {
         // A source refresh in progress is not evidence that the target changed.
         self.target.execution_alive()
-            && crate::services::tmux_common::with_tmux_source_authority(
-                &self.logical,
-                |authority| {
-                    self.current_source(authority)
-                        .is_some_and(|source| source.id == expected.id)
-                },
-            )
+            && session_host::with_tmux_source_authority(&self.logical, |authority| {
+                self.current_source(authority)
+                    .is_some_and(|source| source.id == expected.id)
+            })
             && self.accepts_output()
     }
 
@@ -415,10 +336,7 @@ impl Context {
         }
     }
 
-    fn current_source(
-        &self,
-        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
-    ) -> Option<Source> {
+    fn current_source(&self, authority: &session_host::TmuxSourceAuthority<'_>) -> Option<Source> {
         let (pin, history) =
             binding_events::claude_history_at(self.channel, &self.logical, Some(&self.nonce))
                 .ok()?;
@@ -427,7 +345,7 @@ impl Context {
 
     fn resolve_source(
         &self,
-        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+        authority: &session_host::TmuxSourceAuthority<'_>,
         pin: Option<binding_events::PinnedAt>,
         history: source_verify::SourceHistory,
     ) -> Option<Source> {

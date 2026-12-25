@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::{
     CapturedContext, ObservedHookProcess, PreparedIncarnation,
 };
@@ -46,7 +47,7 @@ impl Fixture {
             "schema":1,"provider":"codex","created_at":chrono::Utc::now(),
             "execution_nonce":uuid::Uuid::new_v4().simple().to_string(),
             "tmux_session":"herdr-resume-hook","channel_id":812812,
-            "owner_runtime_root":crate::services::tmux_common::current_tmux_owner_marker(),
+            "owner_runtime_root":session_host::current_tmux_owner_marker(),
             "host":null,"expected_native_session_id":resume.then_some(id),
             "launch_mode":if resume {"resume"} else {"fresh"},
             "provider_root":root.path().join("sessions"),
@@ -56,7 +57,7 @@ impl Fixture {
         .unwrap();
         PreparedIncarnation::create(context.clone()).unwrap();
         std::fs::write(
-            crate::services::tmux_common::session_temp_path(&context.tmux_session, "spawn_nonce"),
+            session_host::session_temp_path(&context.tmux_session, "spawn_nonce"),
             &context.execution_nonce,
         )
         .unwrap();

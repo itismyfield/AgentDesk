@@ -1,13 +1,21 @@
 //! One authenticated native prefix with the analysis of its last input. The memo lives and dies
 //! with the seed, so a reopened source never answers from an older file.
 use super::super::super::input_facts::native::{
-    Barrier, Evidence, MembershipReceipt, Projection, Registration, registrations_fingerprint,
-    terminal::RawWitness,
+    Barrier, Evidence, MembershipReceipt, Projection, Registration, Running,
+    registrations_fingerprint, terminal::RawWitness,
 };
 use crate::services::tui_o::shadow::CapturedRecord;
 use std::sync::{Arc, Mutex};
 
-pub(super) type Analyzed = Result<(Vec<Evidence>, Vec<Barrier>, Vec<MembershipReceipt>), String>;
+pub(super) type Analyzed = Result<
+    (
+        Vec<Evidence>,
+        Vec<Running>,
+        Vec<Barrier>,
+        Vec<MembershipReceipt>,
+    ),
+    String,
+>;
 
 #[derive(PartialEq)]
 struct Key {
@@ -38,6 +46,7 @@ struct Generation {
 pub(super) struct Stamp {
     pub(super) spelled: Option<Arc<[u8]>>,
     pub(super) fingerprint: String,
+    pub(super) registrations: Arc<[Registration]>,
 }
 
 #[derive(Default)]
@@ -52,7 +61,9 @@ struct Memo {
 pub(super) struct Seed {
     projection: Result<Projection, String>,
     memo: Mutex<Memo>,
+    pub(super) origins: Mutex<Option<super::OriginMemo>>,
     pub(super) quiet: Option<super::QuietOffer>,
+    pub(super) saved: Arc<tokio::sync::Mutex<u64>>,
 }
 
 impl Seed {
@@ -60,12 +71,23 @@ impl Seed {
         Self {
             projection,
             memo: Mutex::default(),
+            origins: Mutex::default(),
             quiet: None,
+            saved: Arc::default(),
         }
+    }
+
+    pub(super) fn invalidate_offer(&mut self) {
+        self.quiet = None;
+        self.origins = Mutex::default();
     }
 
     pub(super) fn projection(&self) -> Result<&Projection, String> {
         self.projection.as_ref().map_err(Clone::clone)
+    }
+
+    pub(super) fn closed_through(&self) -> u64 {
+        self.projection().map_or(0, Projection::closed_through)
     }
 
     /// A record the prefix cannot take ends the seed until its source is reopened.
@@ -73,47 +95,59 @@ impl Seed {
         if let Ok(projection) = &mut self.projection
             && let Err(error) = projection.append(record)
         {
+            self.invalidate_offer();
             self.projection = Err(error);
         }
     }
 
+    pub(super) fn install_failures(&mut self, openers: Vec<u64>) -> bool {
+        let closed = (self.projection.as_mut()).is_ok_and(|p| p.install_failures(openers));
+        if closed {
+            self.invalidate_offer();
+            self.memo = Mutex::default();
+        }
+        closed
+    }
+
     /// The stamp of `registrations`, computed once per registry generation of a channel's
     /// devices; a snapshot without revisions has no generation and is stamped every time.
-    pub(super) fn stamp<'a>(
+    pub(super) fn stamp_prepared(
         &self,
         used: Use,
         (revisions, channel, devices): (&[u64], u64, &[u64]),
-        registrations: impl FnOnce() -> &'a [Registration],
+        registrations: impl FnOnce() -> Vec<Registration>,
     ) -> Result<Stamp, String> {
-        let generation = (!revisions.is_empty()).then(|| Generation {
-            revisions: revisions.to_vec(),
-            channel,
-            devices: devices.to_vec(),
-        });
         let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
         let slot = &mut memo.stamped[used as usize];
-        if let Some(generation) = &generation
+        if !revisions.is_empty()
             && let Some((kept, stamp)) = slot
-            && kept == generation
+            && kept.revisions.as_slice() == revisions
+            && kept.channel == channel
+            && kept.devices.as_slice() == devices
         {
             return Ok(stamp.clone());
         }
         let registrations = registrations();
         let stamp = Stamp {
             spelled: (used == Use::Observed)
-                .then(|| spelled(registrations).map(Arc::from))
+                .then(|| spelled(&registrations).map(Arc::from))
                 .flatten(),
-            fingerprint: registrations_fingerprint(registrations)?,
+            fingerprint: registrations_fingerprint(&registrations)?,
+            registrations: registrations.into(),
         };
-        if let Some(generation) = generation {
-            *slot = Some((generation, stamp.clone()));
+        if !revisions.is_empty() {
+            *slot = Some((
+                Generation {
+                    revisions: revisions.to_vec(),
+                    channel,
+                    devices: devices.to_vec(),
+                },
+                stamp.clone(),
+            ));
         }
         Ok(stamp)
     }
 
-    /// The closed analysis and receipt candidates, reduced once per input: they are a function
-    /// of the prefix, every registration field in order (`spelled`, from [`Self::stamp`]) and the
-    /// whole raw witness.
     pub(super) fn analyzed<'a>(
         &self,
         registrations: impl FnOnce() -> &'a [Registration],
@@ -123,9 +157,18 @@ impl Seed {
         let projection = self.projection()?;
         let reduce = || -> Analyzed {
             let registrations = registrations();
-            let analysis = projection.analyze_for_settlement(registrations, raw)?;
+            let mut analysis = projection.analyze_for_settlement(registrations, raw)?;
             let receipts = projection.receipts(registrations);
-            Ok((analysis.evidence, analysis.barriers, receipts))
+            let ready =
+                |ns: &str, ticket: &_| receipts.iter().all(|r| r.identity() != (ns, ticket));
+            analysis.evidence.retain(|e| ready(&e.namespace, &e.ticket));
+            analysis.barriers.retain(|b| ready(&b.namespace, &b.ticket));
+            Ok((
+                analysis.evidence,
+                analysis.running,
+                analysis.barriers,
+                receipts,
+            ))
         };
         let Some(registrations) = spelled else {
             return reduce();
@@ -172,6 +215,7 @@ fn spelled(registrations: &[Registration]) -> Option<Vec<u8>> {
                 candidate,
                 not_sent,
                 barrier,
+                ..
             } = &**registration;
             (
                 namespace,

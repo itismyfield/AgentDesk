@@ -7,6 +7,7 @@ use crate::services::claude_tui::hook_server::observation_ingress::{
     observe_binding_hook, tests::backdate_fixture_pin,
 };
 use crate::services::claude_tui::hook_server::relay_receipts::RELAY_PUBLISHED_AT_HEADER;
+use crate::services::session_host;
 use crate::services::tui_o::store::rotation::Boundary;
 use crate::services::tui_o::writer::binding::BindingLog;
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -15,7 +16,7 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 
 impl ProducerPane {
     fn history(&self) -> crate::services::claude_tui::source_verify::SourceHistory {
-        let marker = crate::services::tmux_common::session_temp_path(self.tmux, "spawn_nonce");
+        let marker = session_host::session_temp_path(self.tmux, "spawn_nonce");
         let nonce = std::fs::read_to_string(marker).unwrap();
         p5::claude_history(CHANNEL, self.tmux, Some(nonce.trim()))
             .unwrap()
@@ -45,7 +46,7 @@ fn launched(a: &str) -> (Harness, PathBuf) {
 }
 
 fn execution_headers(pane: &ProducerPane, session: &str, path: &Path) -> axum::http::HeaderMap {
-    let marker = crate::services::tmux_common::session_temp_path(pane.tmux, "spawn_nonce");
+    let marker = session_host::session_temp_path(pane.tmux, "spawn_nonce");
     let execution_nonce = std::fs::read_to_string(marker).unwrap();
     let prepared = PreparedIncarnation::create(BindingContext {
         schema: 1,
@@ -54,7 +55,7 @@ fn execution_headers(pane: &ProducerPane, session: &str, path: &Path) -> axum::h
         execution_nonce,
         tmux_session: pane.tmux.into(),
         channel_id: Some(CHANNEL),
-        owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
         host: None,
         expected_native_session_id: Some(session.into()),
         launch_mode: "fresh".into(),
@@ -78,10 +79,12 @@ async fn hook_refresh_recovers_one_cursor_and_reposts_nothing_after_interrupt() 
     use crate::services::tui_o::shadow::capture::renumber;
     use crate::services::tui_o::store::{CURSOR_DIR, STORE_DIR_NAME, StoreError, fault};
 
-    for (step, committed) in [
-        (fault::Step::RefreshBeforeIntent, false),
-        (fault::Step::RefreshInstall, true),
+    for step in [
+        Some(fault::Step::RefreshBeforeIntent),
+        Some(fault::Step::RefreshInstall),
+        None,
     ] {
+        let committed = step != Some(fault::Step::RefreshBeforeIntent);
         let session = uuid::Uuid::new_v4().to_string();
         let (harness, path) = launched(&session);
         let pane = ProducerPane::launch(&session, &path);
@@ -104,7 +107,7 @@ async fn hook_refresh_recovers_one_cursor_and_reposts_nothing_after_interrupt() 
         assert_eq!(harness.port.posts(), ["already posted"]);
 
         backdate_fixture_pin(CHANNEL, &old);
-        let _device = renumber::shift(&path, 1 << 40);
+        let device = renumber::shift(&path, 1 << 40);
         let live = source_id_for(&session, &path).unwrap();
         let dir = harness
             ._runtime
@@ -113,8 +116,9 @@ async fn hook_refresh_recovers_one_cursor_and_reposts_nothing_after_interrupt() 
             .join(CHANNEL.to_string());
         let cursor_dir = dir.join(CURSOR_DIR);
         let fault_dir = if committed { &cursor_dir } else { &dir };
-        let failing = fault::plant(fault_dir, step, std::io::ErrorKind::StorageFull, Some(1));
-        let (_stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+        let failing = step
+            .map(|step| fault::plant(fault_dir, step, std::io::ErrorKind::StorageFull, Some(1)));
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
         let payload = serde_json::json!({"session_id": session, "transcript_path": path});
         assert!(
             !observe_binding_hook(
@@ -128,11 +132,16 @@ async fn hook_refresh_recovers_one_cursor_and_reposts_nothing_after_interrupt() 
             .refused_for_test()
         );
         polls(4).await;
-        assert!(task.is_finished(), "{step:?} must interrupt publication");
-        assert!(task.await.unwrap().is_some());
+        if let Some(step) = step {
+            assert!(task.is_finished(), "{step:?} must interrupt publication");
+            assert!(task.await.unwrap().is_some());
+            fault::strike(fault_dir, step).unwrap();
+        } else {
+            halt(stop, task).await;
+        }
         drop(failing);
 
-        if committed {
+        if step == Some(fault::Step::RefreshInstall) {
             assert_eq!(std::fs::read_dir(&cursor_dir).unwrap().count(), 2);
             assert!(
                 matches!(harness.store.peek_cursors(CHANNEL), Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock)
@@ -140,7 +149,7 @@ async fn hook_refresh_recovers_one_cursor_and_reposts_nothing_after_interrupt() 
             assert!(
                 matches!(harness.store.peek_rotation(CHANNEL), Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock)
             );
-        } else {
+        } else if !committed {
             assert_eq!(
                 harness.store.peek_cursors(CHANNEL).unwrap(),
                 [before.clone()]
@@ -152,11 +161,38 @@ async fn hook_refresh_recovers_one_cursor_and_reposts_nothing_after_interrupt() 
         assert_eq!(store.cursors().collect::<Vec<_>>(), [&cursor]);
         drop(store);
 
+        cursor.source = live.clone();
+        for _ in 0..2 {
+            let (stop, task) =
+                spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+            polls(4).await;
+            halt(stop, task).await;
+            assert_eq!(
+                harness.store.peek_cursors(CHANNEL).unwrap(),
+                [cursor.clone()]
+            );
+            assert!(!dir.join("source_refresh").try_exists().unwrap());
+            assert_eq!(harness.port.posts(), ["already posted"]);
+        }
+        backdate_fixture_pin(CHANNEL, &live);
+        drop(device);
+        let _next_device = renumber::shift(&path, 1 << 41);
+        let next = source_id_for(&session, &path).unwrap();
         let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+        assert!(
+            !observe_binding_hook(
+                "claude",
+                "Stop",
+                Some(&session),
+                Some(&session),
+                &payload,
+                &headers,
+            )
+            .refused_for_test()
+        );
         polls(4).await;
-        cursor.source = live;
-        assert_eq!(harness.channel().cursors().collect::<Vec<_>>(), [&cursor]);
-        assert_eq!(harness.port.posts(), ["already posted"]);
+        cursor.source = next;
+        assert_eq!(harness.store.peek_cursors(CHANNEL).unwrap(), [cursor]);
         append(&path, &row("new", "after recovery"));
         polls(4).await;
         assert_eq!(harness.port.posts(), ["already posted", "after recovery"]);

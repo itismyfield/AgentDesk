@@ -10,38 +10,23 @@ use poise::serenity_prelude::{Channel, ChannelType, GuildChannel};
 mod channel_gate;
 pub mod claude_thread;
 pub mod intake_route;
-#[cfg(unix)]
-pub use channel_gate::peek_o_owns_tui_output_for_channel_quiet;
-pub use channel_gate::{
-    BodyClaim, BodySend, BodySite, BodyTransport, IdentityError, claim_then_send,
-    claim_then_send_at, claim_then_send_held_at, legacy_sends_report, o_keeps_body,
-    o_owns_tui_output_for_channel_reserving, peek_o_owns_tui_output_for_channel,
-    peek_o_owns_tui_output_for_channel_tmux, resolve_process_thread, selects_process_parent,
-};
+pub use channel_gate::{BodyClaim, IdentityError, peek_o_owns_tui_output_for_channel};
 pub use channel_gate::{CleanupReach, cleanup_reach};
 #[cfg(all(test, unix))]
 mod channel_lookup_tests;
-#[cfg(any(test, feature = "test-support"))]
-pub use channel_gate::{
-    claims_judged, o_owns_tui_output_for_channel, o_owns_tui_output_for_channel_tmux,
-};
 
-pub fn boot_snapshot() -> Option<BootChannels> {
-    test_override::with_channels(|snapshot| snapshot.cloned())
+pub fn with_boot_channels<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) -> R {
+    test_override::with_channels(evaluate)
 }
 
-/// Let Claude preserve predecessor evidence for channels reserved for first adoption.
-#[cfg(unix)]
-pub(super) fn install_first_claude_writer_end_policy() {
-    use super::channel_policy::Adoption;
+pub fn requires_fresh_session(channel: Option<&str>, previous: Option<&str>) -> bool {
+    with_boot_channels(|boot| {
+        boot.is_some_and(|boot| boot.requires_fresh_session(channel, previous))
+    })
+}
 
-    crate::services::claude::tui_session_launch::first_writer_end::install_selection(|channel| {
-        boot_snapshot()
-            .and_then(|snapshot| snapshot.output_candidate(channel))
-            .is_some_and(|candidate| {
-                candidate.peek() == Adoption::Deferred && candidate.child_surface().is_none()
-            })
-    });
+pub fn boot_snapshot() -> Option<BootChannels> {
+    with_boot_channels(|snapshot| snapshot.cloned())
 }
 
 /// Each boot-snapshot channel with its boot kind and, where this node may host it, its adoption;
@@ -58,9 +43,9 @@ pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidat
                 .execution(channel)
                 .is_some_and(|view| view.permit.is_err());
             // A retired or mid-transition child keeps its adoption and gets no writer.
-            let candidate = snapshot.output_candidate(channel).filter(|candidate| {
-                hosted && !blocked && !snapshot.child_dormant(channel) && !candidate.child_parked()
-            });
+            let candidate = snapshot
+                .output_candidate(channel)
+                .filter(|_| hosted && !blocked && !snapshot.child_dormant(channel));
             (channel, kind, candidate)
         };
         snapshot.output_channels().into_iter().map(judged).collect()
@@ -80,6 +65,10 @@ fn owned_channels() -> Vec<(u64, RuntimeHandoffKind)> {
     })
 }
 
+pub fn owns_output(channel: u64) -> bool {
+    owned_kind(channel).is_some()
+}
+
 /// The boot kind of `channel` when O owns it; no other channel's adoption is read.
 fn owned_kind(channel: u64) -> Option<RuntimeHandoffKind> {
     test_override::with_channels(|snapshot| owned_in(snapshot?, channel))
@@ -88,19 +77,13 @@ fn owned_kind(channel: u64) -> Option<RuntimeHandoffKind> {
 fn owned_in(snapshot: &BootChannels, channel: u64) -> Option<RuntimeHandoffKind> {
     let kind = snapshot.kind(channel);
     let child = snapshot.child(channel);
-    let late_child = matches!(&child, Some(Ok(c)) if c.body_owner() == Some(false));
-    if let Some(view) = snapshot.execution(channel)
-        && (view.permit.is_err() || !late_child)
-    {
+    if snapshot.execution(channel).is_some() {
         return kind;
     }
-    // A child is O's unless its late reservation still waits for Legacy's open turn.
-    let kept = match child {
-        Some(Ok(child)) => child.body_owner() != Some(false),
-        _ => snapshot
+    let kept = matches!(&child, Some(Ok(_)))
+        || snapshot
             .output_candidate(channel)
-            .is_some_and(|c| c.peek().owned()),
-    };
+            .is_some_and(|candidate| candidate.peek().owned());
     kind.filter(|_| kept && snapshot.hosts_output(channel))
 }
 
@@ -141,7 +124,7 @@ pub fn install_channel_lookup(provider: &str, lookup: ChannelLookup) {
     });
 }
 
-fn channel_lookup(provider: &str) -> Option<ChannelLookup> {
+pub(super) fn channel_lookup(provider: &str) -> Option<ChannelLookup> {
     test_override::with_lookups(|lookups| lookups.get(provider).cloned())
 }
 
@@ -199,7 +182,10 @@ pub fn record_discord_channel_read(
 
 /// As `record_thread_child` for a channel known by id, read through the checked lookup; only
 /// when `hinted_parent`, which is no evidence, names a channel O selects.
-pub async fn record_thread_child_by_id(channel: u64, hinted_parent: u64) -> Result<bool, String> {
+pub(crate) async fn record_thread_child_by_id(
+    channel: u64,
+    hinted_parent: u64,
+) -> Result<bool, String> {
     let provider = test_override::with_channels(|snapshot| {
         let snapshot = snapshot?;
         if snapshot.agy_selected(hinted_parent) {
@@ -275,15 +261,7 @@ fn record_read(
     };
     let kind = snapshot.kind(parent);
     let surface = kind.and_then(|kind| VerifiedSurface::from_discord(read, kind));
-    let hosted = snapshot.resolve_child(channel, parent, surface, fresh);
-    #[cfg(unix)]
-    if hosted && kind == Some(RuntimeHandoffKind::ClaudeTui) {
-        crate::services::claude::tui_session_launch::install_thread_writer_policy(
-            claude_thread::launch_policy,
-            claude_thread::reserve_resume,
-        );
-    }
-    Ok(hosted)
+    Ok(snapshot.resolve_child(channel, parent, surface, fresh))
 }
 
 /// What thread_gc pins for `channel` before its row delete; none unless it is an active child.
@@ -292,7 +270,7 @@ pub(crate) fn child_retirement_ticket(channel: u64) -> Option<channel_policy::Re
 }
 
 /// A claimed input row reached its child again; see `BootChannels::child_input_arrived`.
-fn claimed_child_input(channel: u64) -> Result<(), String> {
+pub fn claimed_child_input(channel: u64) -> Result<(), String> {
     test_override::with_channels(|snapshot| {
         snapshot.map_or(Ok(()), |snapshot| snapshot.child_input_arrived(channel))
     })
@@ -313,18 +291,6 @@ fn held_children() -> Vec<u64> {
     })
 }
 
-/// The boot turn selection while a selected Codex channel O owns has not confirmed turn mode.
-pub fn codex_turn_awaited(channel: u64) -> Option<crate::services::tui_o::turn_mode::TurnConfig> {
-    if owned_kind(channel) != Some(RuntimeHandoffKind::CodexTui)
-        || super::turn_mode::transcript_turns(channel)
-    {
-        return None;
-    }
-    let turn = test_override::with_channels(|snapshot| snapshot.map(|s| s.turn().clone()));
-    turn.filter(|turn| turn.selects(writer_policy_channel(channel)))
-}
-
-/// Whether the boot turn selection names `channel`, so a Codex input there may wait for turn mode.
 pub fn turn_selected(channel: u64) -> bool {
     test_override::with_channels(|snapshot| {
         snapshot.is_some_and(|s| s.turn().selects(s.writer_policy_channel(channel)))
@@ -346,88 +312,11 @@ pub(crate) fn relation(channel: u64) -> crate::services::session_host::surface_p
     })
 }
 
-/// Installs the hold before spawning the provider, only for a fresh local Codex turn.
-pub fn admit_codex_first(
-    channel: u64,
-    provider: &crate::services::provider::ProviderKind,
-    session: Option<&str>,
-    prompt: &str,
-    token: &crate::services::provider::CancelToken,
-    tmux: Option<&str>,
-) -> Option<channel_policy::FirstAdmission> {
-    use super::writer::binding::{BindingEvents, ChannelBindingLog};
-    if *provider != crate::services::provider::ProviderKind::Codex || session.is_some() {
-        return None;
-    }
-    token
-        .with_live_admission(|| {
-            test_override::with_channels(|boot| {
-                let boot = boot.filter(|b| {
-                    b.late_adopt_capable()
-                        && b.site() == &Site::Home
-                        && b.kind(channel) == Some(RuntimeHandoffKind::CodexTui)
-                })?;
-                boot.output_candidate(channel)?.admit_first(
-                    channel,
-                    token.turn_nonce()?,
-                    prompt,
-                    tmux?,
-                    || {
-                        ChannelBindingLog::new(channel, super::shadow::ShadowProvider::Codex)
-                            .binding_events_since(channel, 0)
-                            .map(|events| events.last().map_or(0, |event| event.seq))
-                    },
-                )
-            })
-        })
-        .flatten()
-}
-
-pub(crate) fn attach_codex_first(
-    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
-    prompt: &str,
-    nonce: Option<&str>,
-) {
-    test_override::with_channels(|boot| {
-        if let Some(candidate) = context
-            .channel_id
-            .and_then(|channel| boot?.output_candidate(channel))
-        {
-            candidate.attach_first_execution(context, prompt, nonce);
-        }
-    });
-}
-
 pub fn pause_codex_first(channel: u64) -> Option<channel_policy::FirstPause> {
     test_override::with_channels(|boot| {
         let boot = boot.filter(|b| b.kind(channel) == Some(RuntimeHandoffKind::CodexTui))?;
         Some(boot.output_candidate(channel)?.pause_first())
     })
-}
-
-pub fn invalidate_codex_first(channel: Option<u64>, nonce: Option<&str>, tmux: Option<&str>) {
-    test_override::with_channels(|boot| {
-        if let Some(boot) = boot {
-            for id in boot.channels() {
-                if channel.is_none_or(|channel| channel == *id)
-                    && let Some(candidate) = boot.output_candidate(*id)
-                {
-                    candidate.invalidate_first(nonce, tmux);
-                }
-            }
-        }
-    });
-}
-
-pub async fn wait_codex_first(channel: u64, nonce: Option<&str>) {
-    wait_codex_first_id(channel, nonce.map(channel_policy::first_nonce_id)).await;
-}
-
-async fn wait_codex_first_id(channel: u64, nonce: Option<[u8; 32]>) {
-    let candidate = test_override::with_channels(|boot| boot?.output_candidate(channel));
-    if let Some(candidate) = candidate {
-        candidate.wait_first(nonce).await;
-    }
 }
 
 /// Before a new placement: a non-home node holds a selected channel, and the home releases a
@@ -463,11 +352,15 @@ fn claim_for_placement(
         {
             return view.permit.map(|_| ()).map_err(PlacementHold::Blocked);
         }
-        if let Site::Foreign { home } = snapshot.site() {
-            let channel = channel.map_or("an unknown channel".into(), |c| c.to_string());
-            return Err(PlacementHold::Blocked(format!(
-                "O channel {channel} is served only on O home {home}"
-            )));
+        match snapshot.site(channel.unwrap_or_default()) {
+            Site::Home => {}
+            Site::Unassigned => return Err(PlacementHold::Blocked("O home is unknown".into())),
+            Site::Foreign { home } => {
+                let channel = channel.map_or("an unknown channel".into(), |c| c.to_string());
+                return Err(PlacementHold::Blocked(format!(
+                    "O channel {channel} is served only on O home {home}"
+                )));
+            }
         }
         // A placement never releases a child's adoption to Legacy.
         if let Some(channel) = channel.filter(|_| child.is_none())
@@ -500,52 +393,6 @@ mod test_override {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_override {
     use crate::services::agent_protocol::RuntimeHandoffKind;
-    use std::path::Path;
-
-    pub fn assert_first_open_send(report: &str, expected_file: &Path, expected_stage: &str) {
-        let (_, open) = report
-            .split_once("oldest_open=seq=1,origin=")
-            .expect(report);
-        let (location, stage) = open.split_once(",stage=").expect(report);
-        let (stage, _) = stage.split_once(",open_secs=").expect(report);
-        let source = location.rsplitn(3, ':').nth(2).expect(report);
-        assert_eq!(Path::new(source), expected_file, "{report}");
-        assert_eq!(stage, expected_stage, "{report}");
-    }
-
-    /// Keeps a tmux runtime binding registered until dropped, so a panicking test cannot leave it behind.
-    pub struct TuiSessionGuard(String);
-
-    pub fn bind_claude_tui_session(tmux_session: &str, output_path: &str) -> TuiSessionGuard {
-        bind_tui_session(tmux_session, RuntimeHandoffKind::ClaudeTui, output_path)
-    }
-
-    /// Binds a tmux session as a Claude or Codex TUI until dropped.
-    pub fn bind_tui_session(
-        tmux_session: &str,
-        runtime_kind: RuntimeHandoffKind,
-        output_path: &str,
-    ) -> TuiSessionGuard {
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-            tmux_session,
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind,
-                output_path: output_path.to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: None,
-                last_offset: 0,
-                relay_last_offset: None,
-            },
-        );
-        TuiSessionGuard(tmux_session.to_string())
-    }
-
-    impl Drop for TuiSessionGuard {
-        fn drop(&mut self) {
-            crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&self.0);
-        }
-    }
     use crate::services::tui_o::channel_policy::{self, Adoption, BootChannels};
     use std::cell::RefCell;
 
@@ -589,70 +436,9 @@ pub mod test_override {
         static CHANNELS: RefCell<Option<BootChannels>> = const { RefCell::new(None) };
     }
 
-    /// Set to a file path, every forced channel is a recorded thread child of its own selected
-    /// parent instead, and each forced child is appended to that file.
-    pub const AS_CHILD_ENV: &str = "ADK_TEST_O_TUI_AS_CHILD";
-
     /// Selected channels read as committed, as if each already had its store.
     fn snapshot(channels: &[(u64, RuntimeHandoffKind)]) -> BootChannels {
-        match std::env::var_os(AS_CHILD_ENV) {
-            Some(marks) => as_children(channels, std::path::Path::new(&marks)),
-            None => unadopted(channels).adopted(Adoption::Committed),
-        }
-    }
-
-    fn as_children(
-        channels: &[(u64, RuntimeHandoffKind)],
-        marks: &std::path::Path,
-    ) -> BootChannels {
-        use std::io::Write;
-        let parent = |channel: u64| channel ^ (1 << 52);
-        let parents: Vec<_> = channels
-            .iter()
-            .map(|&(id, kind)| (parent(id), kind))
-            .collect();
-        let boot = unadopted(&parents).adopted(Adoption::Committed);
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(marks)
-            .unwrap();
-        for &(channel, _) in channels {
-            boot.record_child_fixture(&crate::services::tui_o::store::Initialized {
-                initial_binding_seq: None,
-                channel,
-                sources: Vec::new(),
-                initial_anchor: 0,
-                build_digest: "fixture".into(),
-                at: chrono::Utc::now(),
-                policy_parent: Some(parent(channel)),
-            });
-            writeln!(file, "{channel} {}", parent(channel)).unwrap();
-        }
-        boot
-    }
-
-    /// Re-runs the funnel test at crate path `name` with its O channels as thread children.
-    #[cfg(unix)]
-    pub fn funnel_as_child(name: &str) {
-        let marks = tempfile::NamedTempFile::new().unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
-            .env(AS_CHILD_ENV, marks.path())
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed; 0 failed; 0 ignored;"),
-            "{stdout}"
-        );
-        let forced = std::fs::read_to_string(marks.path()).unwrap();
-        assert!(
-            !forced.trim().is_empty(),
-            "{name} forced no O channel as a child"
-        );
+        unadopted(channels).adopted(Adoption::Committed)
     }
 
     fn unadopted(channels: &[(u64, RuntimeHandoffKind)]) -> BootChannels {
@@ -696,6 +482,19 @@ pub mod test_override {
         force_snapshot(unadopted(channels).foreign(home))
     }
 
+    pub fn bind_and_retire_child(
+        boot: &BootChannels,
+        mut store: crate::services::tui_o::store::ChannelStore,
+    ) {
+        let channel = store.init().channel;
+        let rotation = store.rotation().unwrap();
+        store.commit_binding(&rotation, 1, None, None).unwrap();
+        drop(store);
+        let ticket = boot.child_retirement_ticket(channel).unwrap();
+        assert!(boot.begin_child_retirement(&ticket));
+        assert!(boot.commit_child_retirement(&ticket).unwrap());
+    }
+
     /// Installs a booted snapshot, as `channel_policy::install` would leave it.
     pub fn force_boot(snapshot: BootChannels) -> ChannelsGuard {
         force_snapshot(snapshot)
@@ -710,8 +509,6 @@ pub mod test_override {
     fn force_snapshot(snapshot: BootChannels) -> ChannelsGuard {
         super::super::writer::host::install_fresh_start_checks();
         crate::services::session_host::surface_policy::install_relation(super::relation);
-        #[cfg(unix)]
-        super::install_first_claude_writer_end_policy();
         ChannelsGuard {
             previous: CHANNELS.with(|cell| cell.replace(Some(snapshot))),
         }
@@ -749,8 +546,7 @@ pub mod test_override {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", qualified, "--nocapture"])
             .env(CHANNELS_ENV, "[]")
-            // Debug-build intake futures can exceed libtest's 2 MiB thread stack under CI codegen.
-            .env("RUST_MIN_STACK", "8388608")
+            .env_remove("RUST_MIN_STACK")
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);

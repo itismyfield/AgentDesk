@@ -1,7 +1,8 @@
 //! A boot snapshot authorizes a local channel host; every raw effect still checks PG.
 use super::OwnershipGate;
-use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
+use crate::db::dispatched_sessions::hosted_execution::record::{HostedExecution, HostedRecord};
 use crate::services::tui_o::channel_policy::Candidate;
+use crate::services::{cluster::intake_router_hook::owner_record::OwnerIdentity, session_host};
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, PgPool};
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use std::sync::Arc;
 pub enum SessionRef {
     Fresh,
     Bound(Value),
+    ExternalAdopted(Box<HostedExecution>),
 }
 
 pub struct OwnerPermit {
@@ -62,6 +64,13 @@ impl OwnerPermit {
         self.same_execution(other)
     }
 
+    pub(crate) fn external(&self) -> Option<&HostedExecution> {
+        match &self.session_ref {
+            SessionRef::ExternalAdopted(record) => Some(record),
+            _ => None,
+        }
+    }
+
     pub(crate) fn same_execution(&self, other: &Self) -> bool {
         self.identity == other.identity
             && self.executor == other.executor
@@ -79,10 +88,28 @@ pub struct View {
     pub(crate) candidate: Candidate,
     pub(crate) retained: Option<Arc<OwnerPermit>>,
     pub(crate) temporary: bool,
-    pub(crate) remote_owner: Option<String>,
+    pub(crate) remote_owner: Option<(String, bool)>,
 }
 
 impl View {
+    #[cfg(unix)]
+    pub(crate) fn permits_fresh_writer(
+        &self,
+        provider: &str,
+        channel: u64,
+        executor: &str,
+    ) -> bool {
+        !self.temporary
+            && self.remote_owner.is_none()
+            && self.permit.as_ref().is_ok_and(|permit| {
+                matches!(permit.session_ref, SessionRef::Fresh)
+                    && permit.executor == executor
+                    && permit.identity.provider() == provider
+                    && permit.identity.raw_channel_id() == channel.to_string()
+                    && permit.gate().current().epoch().is_some()
+            })
+    }
+
     pub(crate) fn held(reason: String) -> Self {
         Self {
             permit: Err(reason),
@@ -92,6 +119,10 @@ impl View {
             remote_owner: None,
         }
     }
+    pub fn refuses_execution(&self) -> bool {
+        self.permit.is_err() && !self.temporary && self.remote_owner.is_none()
+    }
+
     pub fn verified(&self) -> Option<Arc<OwnerPermit>> {
         self.permit
             .as_ref()
@@ -104,7 +135,7 @@ impl View {
 pub struct ReadError {
     pub reason: String,
     pub temporary: bool,
-    pub(crate) remote_owner: Option<String>,
+    pub(crate) remote_owner: Option<(String, bool)>,
 }
 impl ReadError {
     pub fn temporary(reason: impl ToString) -> Self {
@@ -132,6 +163,7 @@ impl ReadError {
 }
 
 /// None denotes an unmanaged channel; errors must install a held view, never Legacy.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn read(
     pool: &PgPool,
     provider: &str,
@@ -174,21 +206,61 @@ pub async fn read_observation_on(
         .execute(&mut *tx)
         .await
         .map_err(ReadError::postgres)?;
-    let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)")
-        .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_one(&mut *tx).await.map_err(ReadError::postgres)?;
-    if !managed {
-        return Ok(None);
-    }
+    let adopted: Option<Value> = sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1 AND hosted_execution -> 'ownership' IS NOT NULL")
+        .bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
+    let managed: Option<bool> = sqlx::query_scalar("SELECT (routing_plan #>> '{home_proof,o_home}') IS NOT NULL FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL ORDER BY id DESC LIMIT 1")
+        .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
     let owner: Option<(String, i64)> = sqlx::query_as("SELECT owner_instance_id,generation FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND status='active'")
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
-    let (executor, generation) = owner
-        .ok_or_else(|| ReadError::identity("managed channel has no active execution owner"))?;
+    if adopted.is_none()
+        && managed.is_none()
+        && owner.as_ref().is_none_or(|(executor, _)| executor == local)
+    {
+        return Ok(None);
+    }
+    let (executor, generation) = owner.ok_or_else(|| {
+        ReadError::identity(if adopted.is_some() {
+            "external session is no longer bound"
+        } else {
+            "managed channel has no active execution owner"
+        })
+    })?;
     if executor != local {
         return Err(ReadError {
             reason: format!("channel execution owner is {executor}"),
             temporary: false,
-            remote_owner: (!executor.trim().is_empty()).then_some(executor),
+            remote_owner: (!executor.trim().is_empty())
+                .then_some((executor, managed.unwrap_or(true))),
         });
+    }
+    if let Some(adopted) = adopted {
+        let HostedRecord::Known(record) = HostedRecord::decode(Some(&adopted)) else {
+            return Err(ReadError::identity(
+                "external adoption record is unreadable",
+            ));
+        };
+        if !record.adopted_by(
+            identity.provider(),
+            identity.raw_channel_id(),
+            local,
+            generation,
+        ) {
+            return Err(ReadError::identity(
+                "external adoption does not match its owner",
+            ));
+        }
+        tx.rollback().await.map_err(ReadError::postgres)?;
+        session_host::adopted::standing(&record)
+            .await
+            .map_err(|why| ReadError::temporary(format!("adopted session is not proven: {why}")))?;
+        return Ok(Some(Arc::new(OwnerPermit {
+            pool: runtime_pool.clone(),
+            identity,
+            executor,
+            generation,
+            session_ref: SessionRef::ExternalAdopted(record),
+            gate: Arc::new(OwnershipGate::for_execution(generation)),
+        })));
     }
     let binding: Option<Value> = sqlx::query_scalar("SELECT r.replay_preserved #> '{projection,binding}' FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=$2 AND d.owner_instance_id=$3 AND d.owner_generation=$4 AND r.replay_preserved #> '{projection,binding}' IS NOT NULL ORDER BY d.id DESC LIMIT 1")
         .bind(identity.provider()).bind(identity.raw_channel_id()).bind(local).bind(generation).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
@@ -239,7 +311,11 @@ pub fn validate_local(
     let nonce = binding["execution_nonce"]
         .as_str()
         .ok_or(NativeRefFailure::Malformed)?;
-    if !matches!(binding["host"].as_str(), Some("tmux" | "process" | "herdr")) {
+    if binding["host"]
+        .as_str()
+        .and_then(crate::domain::host_observation::HostKind::from_persisted)
+        .is_none()
+    {
         return Err(NativeRefFailure::Malformed);
     }
     if binding_context::observe_spawn_nonce_marker(owner) != SpawnNonceMarker::Known(nonce.into()) {
@@ -257,7 +333,7 @@ pub fn validate_local(
         || context.channel_id != Some(channel)
         || context.host.as_deref() != Some(local)
         || binding["root"] != context.owner_runtime_root
-        || context.owner_runtime_root != crate::services::tmux_common::current_tmux_owner_marker()
+        || context.owner_runtime_root != session_host::current_tmux_owner_marker()
     {
         return Err(NativeRefFailure::Changed);
     }

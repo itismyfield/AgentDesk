@@ -45,7 +45,6 @@ async fn after_boot_a_turn_left_open_in_another_transcript_keeps_the_first_turns
         tui_o: Some(TuiOConfig::default()),
         ..crate::config::Config::default()
     });
-    admission::set_ready_for_tests(channel, false);
     let bindings = Arc::new(FakeBindings::new());
     let sources: Vec<_> = harness
         .channel()
@@ -82,7 +81,19 @@ async fn after_boot_a_turn_left_open_in_another_transcript_keeps_the_first_turns
     wait_posts(&harness, &task, 1).await;
     halt(stop, task).await;
     crate::services::tui_o::writer::boot::capture();
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    let (stop, stopped) = watch::channel(false);
+    let (resumed, mut ready) = watch::channel(false);
+    let task = tokio::spawn(crate::services::tui_o::writer::actor::run_channel(
+        harness.writer(),
+        ShadowProvider::Claude,
+        bindings,
+        stopped,
+        resumed,
+    ));
+    tokio::time::timeout(POLL_INTERVAL, ready.wait_for(|ready| *ready))
+        .await
+        .expect("writer must finish resuming before the live turn")
+        .unwrap();
     append(&paths[1], &prompt("2026-11-01T15:55:38Z"));
     append(
         &paths[1],
@@ -120,4 +131,475 @@ async fn after_boot_a_turn_left_open_in_another_transcript_keeps_the_first_turns
     let (_, piece) = ledger.latest_piece(&summary("live-body"), 0).unwrap();
     assert!(matches!(piece.outcome, Some(PieceOutcome::Posted(_))));
     assert!(ledger.latest_piece(&summary("stale-body"), 0).is_none());
+}
+
+enum BacklogCase {
+    FirstBoot,
+    SecondBoot,
+    OpenCard,
+    LateResult,
+    EmptyBindingSession,
+}
+
+const BACKLOG_SESSION: &str = "11111111-1111-4111-8111-111111111111";
+
+fn backlog_append(path: &Path, session: Option<&str>, line: Vec<u8>) {
+    let mut value: serde_json::Value = serde_json::from_slice(&line).unwrap();
+    if let Some(session) = session {
+        value["sessionId"] = session.into();
+    }
+    append(path, &native(value));
+}
+
+fn empty_session_fixture(channel: u64) -> (Harness, std::path::PathBuf, Arc<FakeBindings>) {
+    let mut bound_source = None;
+    let harness = Harness::build_channel(channel, |runtime| {
+        let path = runtime.join("t.jsonl");
+        std::fs::write(&path, b"").unwrap();
+        let source_id = source_id_for("", &path).unwrap();
+        bound_source = Some((path, source_id.clone()));
+        vec![InitSource {
+            source_id,
+            delivery_start: 0,
+            prefix_hash: hex::encode(Sha256::digest(b"")),
+        }]
+    });
+    let (path, source) = bound_source.unwrap();
+    let bindings = Arc::new(FakeBindings::new());
+    let mut binding = bound(
+        1,
+        None,
+        BindingTarget::Source(source),
+        BindingCause::Startup,
+        None,
+    );
+    binding.channel_id = channel;
+    bindings.commit(binding);
+    harness.gate.acquired();
+    (harness, path, bindings)
+}
+
+fn backlog_prompt(turn: u32) -> Vec<u8> {
+    native(serde_json::json!({
+        "type": "user", "uuid": format!("prompt-{turn}"),
+        "timestamp": format!("2026-11-01T15:55:{turn}1Z"),
+        "message": {"content": format!("question {turn}")}
+    }))
+}
+
+fn append_backlog_turn(path: &Path, turn: u32, answer: &str, session: Option<&str>) {
+    if session.is_some() {
+        backlog_append(
+            path,
+            session,
+            native(serde_json::json!({
+                "type": "assistant", "uuid": format!("resume-{turn}"), "isApiErrorMessage": false,
+                "message": {"id": format!("resume-{turn}"), "model": "<synthetic>",
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "No response requested."}]}
+            })),
+        );
+    }
+    backlog_append(path, session, backlog_prompt(turn));
+    backlog_append(path, session, bare_tool(&format!("tool-{turn}"), "Read"));
+    backlog_append(
+        path,
+        session,
+        native(serde_json::json!({
+            "type": "assistant", "uuid": format!("thought-{turn}"), "apiBlockIndex": 0,
+            "message": {"id": format!("thought-{turn}"), "content": [{
+                "type": "thinking", "thinking": format!("thinking about {turn}")
+            }]}
+        })),
+    );
+    backlog_append(path, session, row(&format!("answer-{turn}"), answer));
+}
+
+fn append_backlog_stop(path: &Path, turn: u32, session: Option<&str>) {
+    backlog_append(
+        path,
+        session,
+        native(serde_json::json!({
+            "type": "system", "subtype": "stop_hook_summary",
+            "timestamp": format!("2026-11-01T15:55:{turn}9Z")
+        })),
+    );
+}
+
+fn assert_stale_backlog_ledger(harness: &Harness) {
+    let store = harness.channel();
+    let ledger = store.ledger();
+    let key = |native_key: String, kind| UnitKey {
+        channel_id: harness.channel_id,
+        provider: ShadowProvider::Claude,
+        native_key,
+        kind,
+    };
+    for turn in 1..=2 {
+        for key in [
+            key(format!("tool-{turn}:0#card"), UnitKind::Tool),
+            key(format!("thought-{turn}:0"), UnitKind::Body),
+            key(format!("tool-{turn}:0#turn_end"), UnitKind::Tool),
+        ] {
+            assert_eq!(ledger.excluded(&key), Some("stale_backlog"), "{key:?}");
+        }
+        assert_ne!(
+            ledger.excluded(&key(format!("answer-{turn}:0"), UnitKind::Body)),
+            Some("stale_backlog")
+        );
+    }
+}
+
+fn spool_backlog(harness: &Harness) {
+    let mut store = harness.channel();
+    let source = store.cursors().next().unwrap().source.clone();
+    let mut capture = SourceCapture::open(source, 0).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("expected captured backlog")
+    };
+    store.append_spool(&batch, &capture.prefix_hash()).unwrap();
+}
+
+async fn drain_backlog_actor() {
+    for _ in 0..6 {
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(POLL_INTERVAL).await;
+    }
+}
+
+async fn stale_backlog_case(channel: u64, case: BacklogCase) {
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let session = matches!(case, BacklogCase::EmptyBindingSession).then_some(BACKLOG_SESSION);
+    let (harness, path, bindings) = match session {
+        Some(_) => empty_session_fixture(channel),
+        None => live_card_fixture(channel),
+    };
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(channel, "mac-mini")]);
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(TuiOConfig::default()),
+        ..crate::config::Config::default()
+    });
+    append_backlog_turn(&path, 1, "first final answer", session);
+    append_backlog_stop(&path, 1, session);
+    append_backlog_turn(&path, 2, "second final answer", session);
+    let stop_in_native_tail = matches!(case, BacklogCase::FirstBoot);
+    if !stop_in_native_tail {
+        append_backlog_stop(&path, 2, session);
+    }
+    let open = matches!(case, BacklogCase::OpenCard);
+    if open {
+        append(&path, &backlog_prompt(3));
+        append(&path, &bare_tool("tool-3", "Bash"));
+    }
+    spool_backlog(&harness);
+    if stop_in_native_tail {
+        append_backlog_stop(&path, 2, session);
+    }
+    let spawn = || spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    let (stop, task) = spawn();
+    drain_backlog_actor().await;
+    let posts = harness.port.posts();
+    assert_eq!(posts.len(), 3 + usize::from(open), "{posts:?}");
+    assert_eq!(
+        posts
+            .iter()
+            .filter(|post| post.ends_with("final answer"))
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["first final answer", "second final answer"]
+    );
+    assert!(
+        posts
+            .iter()
+            .any(|post| post.contains("진행 표시 6건을 생략")),
+        "one notice states the number omitted: {posts:?}"
+    );
+    assert_stale_backlog_ledger(&harness);
+
+    if matches!(case, BacklogCase::OpenCard | BacklogCase::LateResult) {
+        let id = if open { "tool-3" } else { "tool-2" };
+        append(
+            &path,
+            &native(serde_json::json!({
+                "type": "user", "uuid": format!("result-{id}"),
+                "message": {"content": [{
+                    "type": "tool_result", "tool_use_id": id,
+                    "is_error": false, "content": "result"
+                }]}
+            })),
+        );
+        append(&path, &row("after-result", "body after the tool result"));
+        if open {
+            append_backlog_stop(&path, 3, None);
+        }
+        crate::services::tui_o::store::wake::wake(channel);
+        drain_backlog_actor().await;
+        let mut expected = posts.clone();
+        expected.push("body after the tool result".to_owned());
+        let after = harness.port.posts();
+        if open {
+            let (footer, before_footer) = after.split_last().unwrap();
+            assert_eq!(before_footer, expected);
+            assert!(footer.starts_with("-# ⏱️ 8초 ("), "{footer}");
+        } else {
+            assert_eq!(after, expected);
+        }
+        let edits = harness.port.edits.lock().unwrap();
+        if open {
+            assert!(posts.iter().any(|post| post == "-# ▸ Bash  ?"));
+            let history = harness.port.history.lock().unwrap();
+            let card = history
+                .iter()
+                .find(|message| message.content == "-# ▸ Bash  ✓")
+                .expect("the posted Bash card was updated");
+            assert_eq!(*edits, [(card.id, "-# ▸ Bash  ✓".to_owned())]);
+        } else {
+            assert!(edits.is_empty());
+        }
+        assert_stale_backlog_ledger(&harness);
+    }
+    assert!(!task.is_finished());
+    assert!(harness.alarms.taken().is_empty());
+    halt(stop, task).await;
+
+    if matches!(case, BacklogCase::SecondBoot) {
+        let (stop, task) = spawn();
+        drain_backlog_actor().await;
+        assert!(!task.is_finished());
+        assert_eq!(harness.port.posts(), posts);
+        assert_stale_backlog_ledger(&harness);
+        assert!(harness.alarms.taken().is_empty());
+        halt(stop, task).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn boot_posts_two_ended_answers_and_excludes_six_stale_progress_units() {
+    stale_backlog_case(8_801_101, BacklogCase::FirstBoot).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn boot_excludes_the_stale_progress_of_a_failed_turn_and_posts_its_cause() {
+    use crate::services::tui_o::shadow::SourceBinding;
+    use crate::services::tui_o::store::restart_end::{self, RestartEnd, TurnFailure};
+    use crate::services::tui_o::writer::input_facts::InputFacts;
+
+    let channel = 8_801_106;
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (harness, path, source) = switched_over_on(channel, &[]);
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(channel, "mac-mini")]);
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(TuiOConfig::default()),
+        ..crate::config::Config::default()
+    });
+    harness.gate.acquired();
+    let target = BindingTarget::Source(source.clone());
+    let mut binding = bound(1, None, target, BindingCause::Startup, None);
+    binding.channel_id = channel;
+    binding.execution_nonce = "e".repeat(32);
+
+    append_backlog_turn(&path, 1, "first final answer", None);
+    append_backlog_stop(&path, 1, None);
+    append_backlog_turn(&path, 2, "second answer", None);
+    let bytes = std::fs::read(&path).unwrap();
+    let mut facts = InputFacts::open(SourceBinding {
+        channel_id: channel,
+        provider: ShadowProvider::Claude,
+        source: source.clone(),
+    })
+    .unwrap();
+    facts.read_through(bytes.len() as u64).unwrap();
+    let (open_after, native_turn_id) = facts.open_window().unwrap();
+    restart_end::append(
+        harness._runtime.path(),
+        &RestartEnd {
+            end_id: "failed-turn".into(),
+            channel,
+            provider: ShadowProvider::Claude,
+            source,
+            tmux_session: binding.tmux_session.clone(),
+            execution_nonce: binding.execution_nonce.clone(),
+            binding_seq: binding.seq,
+            cutoff: open_after,
+            prefix_hash: hex::encode(Sha256::digest(&bytes[..open_after as usize])),
+            open_after,
+            native_turn_id,
+            failure: Some(TurnFailure {
+                error: Some("rate_limit".into()),
+            }),
+        },
+    )
+    .unwrap();
+    let error = "API Error: limit reached";
+    append(
+        &path,
+        &native(serde_json::json!({
+            "type": "assistant", "uuid": "error-2", "isApiErrorMessage": true,
+            "error": "rate_limit", "timestamp": "2026-11-01T15:55:29Z",
+            "message": {"id": "error-2", "role": "assistant",
+                "content": [{"type": "text", "text": error}]}
+        })),
+    );
+    spool_backlog(&harness);
+    let bindings = Arc::new(FakeBindings::new());
+    bindings.commit(binding);
+
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    polls(6).await;
+    assert_eq!(harness.alarms.taken(), []);
+    let posts = harness.port.posts();
+    for text in [
+        "first final answer",
+        "second answer",
+        error,
+        "계정 사용량 한도에 도달했어요.",
+        "진행 표시 5건을 생략",
+    ] {
+        let shown = posts.iter().filter(|post| post.contains(text)).count();
+        assert_eq!(shown, 1, "{text}: {posts:?}");
+    }
+    assert_eq!(posts.len(), 5, "{posts:?}");
+    halt(stop, task).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn second_boot_reposts_neither_excluded_progress_nor_answers_or_notice() {
+    stale_backlog_case(8_801_102, BacklogCase::SecondBoot).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn boot_preserves_the_open_turns_card_and_applies_its_late_result() {
+    stale_backlog_case(8_801_103, BacklogCase::OpenCard).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_card_result_does_not_edit_or_post_excluded_progress() {
+    stale_backlog_case(8_801_104, BacklogCase::LateResult).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn boot_excludes_stale_progress_when_claude_binding_session_id_is_empty() {
+    stale_backlog_case(8_801_105, BacklogCase::EmptyBindingSession).await;
+    use crate::services::tui_o::writer::deliver::Step;
+    use crate::services::tui_o::writer::local_retry;
+    use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
+    use crate::services::tui_o::writer::test_support::{BOT, Reply, piece};
+    use chrono::Utc;
+
+    let harness = Harness::new();
+    harness.gate.acquired();
+    harness.port.say(BOT + 1, "readable");
+    let mut writer = harness.writer();
+    let answer = "answer while the restart witness stays unreadable";
+    let footer = Derived::Piece(PieceWork {
+        tool_card_members: Vec::new(),
+        output_origin: None,
+        unit_key: UnitKey {
+            channel_id: harness.channel_id,
+            provider: ShadowProvider::Claude,
+            native_key: "held-body:0#turn_end".into(),
+            kind: UnitKind::Tool,
+        },
+        index: 0,
+        payload: "-# ⏱️ 7초 (00:55)".into(),
+        notice_origin: None,
+        reply: None,
+    });
+    for (item, held) in [(piece("held-body", answer), false), (footer, true)] {
+        harness
+            .port
+            .replies
+            .lock()
+            .unwrap()
+            .push_back(Reply::Unsent);
+        let before = harness.port.posts().len();
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+        let due = local_retry::pending(writer.store().ledger()).unwrap().due;
+        assert_eq!(
+            writer
+                .retry_local_with_boot_hold(due - chrono::Duration::nanoseconds(1), true)
+                .await,
+            Step::LeaseBusy
+        );
+        let step = writer.retry_local_with_boot_hold(due, true).await;
+        assert_eq!(step, if held { Step::LeaseBusy } else { Step::Done });
+        assert_eq!(harness.port.posts().len(), before + 1 + usize::from(!held));
+    }
+    assert_eq!(
+        writer
+            .retry_local(Utc::now() + chrono::Duration::days(1))
+            .await,
+        Step::Done
+    );
+    assert_eq!(
+        harness.port.posts(),
+        [answer, answer, "-# ⏱️ 7초 (00:55)", "-# ⏱️ 7초 (00:55)"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn boot_hold_keeps_a_posted_thinking_blocks_retried_piece_after_restart() {
+    use crate::services::tui_o::shadow::THINKING_LABEL;
+    use crate::services::tui_o::writer::deliver::Step;
+    use crate::services::tui_o::writer::local_retry;
+    use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
+    use crate::services::tui_o::writer::test_support::{BOT, Reply, unit};
+
+    let harness = Harness::new();
+    harness.gate.acquired();
+    harness.port.say(BOT + 1, "readable");
+    let head = format!("{THINKING_LABEL}thinking head");
+    let thinking = |index: u32, payload: &str| {
+        Derived::Piece(PieceWork {
+            tool_card_members: Vec::new(),
+            output_origin: None,
+            unit_key: unit("thought-tail:0"),
+            index,
+            payload: payload.into(),
+            notice_origin: None,
+            reply: None,
+        })
+    };
+    let mut writer = harness.writer();
+    assert_eq!(writer.deliver(&thinking(0, &head)).await, Step::Done);
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Unsent);
+    assert_eq!(
+        writer.deliver(&thinking(1, "thinking tail")).await,
+        Step::Done
+    );
+    drop(writer);
+    let mut writer = harness.writer();
+    let (_, head_record) = writer
+        .store()
+        .ledger()
+        .latest_piece(&unit("thought-tail:0"), 0)
+        .unwrap();
+    assert_eq!(head_record.payload, "");
+    let due = local_retry::pending(writer.store().ledger()).unwrap().due;
+    assert_eq!(
+        writer.retry_local_with_boot_hold(due, true).await,
+        Step::LeaseBusy
+    );
+    assert_eq!(harness.port.posts(), [head.as_str(), "thinking tail"]);
 }

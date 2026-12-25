@@ -17,9 +17,10 @@ import unittest
 from unittest import mock
 
 from scripts.dev_instance import files, lifecycle
+from scripts.dev_instance.profile import TEST_ANTIGRAVITY_APP_ID
 from tests import test_dev_instance_lifecycle as fixtures
 
-NAMES = ('announce_bot_token', 'claude_bot_token', 'codex_bot_token', 'notify_bot_token')
+NAMES = ('command_bot_token', 'claude_bot_token', 'codex_bot_token', 'notify_bot_token')
 
 
 class IdentityAdmissionTests(unittest.TestCase):
@@ -65,13 +66,8 @@ class IdentityAdmissionTests(unittest.TestCase):
             self.fixture.supervise(digest, control_stream=self.pipe((json.dumps(bad)+'\n').encode()))
         self.assertFalse((self.root / 'child-capture.json').exists())
 
-    def test_live_four_private_names_validate_without_granting_legacy_three_mode(self):
-        try:
-            files.validate_tree(self.root)
-        except files.InstanceError as error:
-            self.fail('canonical live4 must be storable: ' + str(error))
-        with self.assertRaises(files.InstanceError):
-            files.validate_tree(self.root, require_credentials=True)
+    def test_live_four_private_names_satisfy_require_credentials(self):
+        files.require_profile_credentials(self.root, files.LIVE_CREDENTIAL_NAMES)
 
     def test_authentic_observed_ids_and_file_identity_are_required_for_all_four(self):
         observed = self.probe()
@@ -127,7 +123,7 @@ class IdentityAdmissionTests(unittest.TestCase):
         path.chmod(0o644)
         with self.assertRaises(files.InstanceError): self.probe()
         path.chmod(0o600)
-        extra = self.root/'credential/driver_bot_token'
+        extra = self.root/'credential/antigravity_bot_token'
         extra.write_bytes(b'SYNTHETIC_LEGACY'); extra.chmod(0o600)
         with self.assertRaises(files.InstanceError): self.probe()
         extra.unlink()
@@ -208,7 +204,7 @@ class IdentityAdmissionTests(unittest.TestCase):
 
     def test_late_extra_credential_invalidates_observed_inventory(self):
         identity = self.identity(); observed = self.probe()
-        extra = self.root/'credential/driver_bot_token'
+        extra = self.root/'credential/antigravity_bot_token'
         extra.write_bytes(b'SYNTHETIC_LEGACY'); extra.chmod(0o600)
         with self.assertRaises(files.InstanceError): identity.recheck_credentials(self.root, observed)
 
@@ -237,7 +233,7 @@ class SharedWriterTests(unittest.TestCase):
         from tests.test_dev_instance_credential import InstanceCredentialCliTests
         fixture = InstanceCredentialCliTests(methodName='runTest')
         fixture.setUp(); self.addCleanup(fixture.doCleanups)
-        for index, name in enumerate(('announce_bot_token', 'notify_bot_token', 'antigravity_bot_token', 'gemini_api_key')):
+        for index, name in enumerate(('command_bot_token', 'notify_bot_token', 'antigravity_bot_token', 'gemini_api_key')):
             token = ('SYNTHETIC_UTILITY_STDIN_ONLY_'+str(index)).encode()
             result = fixture.credential(name, token+b'\n')
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -245,7 +241,7 @@ class SharedWriterTests(unittest.TestCase):
             self.assertNotIn(token, result.stdout+result.stderr)
 
 
-AGY_IDS = {'antigravity_bot_token': '1573471163663785994', 'announce_bot_token': '900006',
+AGY_IDS = {'antigravity_bot_token': TEST_ANTIGRAVITY_APP_ID, 'command_bot_token': '900006',
            'notify_bot_token': '900003'}
 
 
@@ -626,6 +622,21 @@ class ControlProtocolTests(unittest.TestCase):
         self.assertEqual([item['action'] for item in self.requests], ['stop'])
         self.assertEqual(str(uuid.UUID(self.requests[0]['challenge'])), self.requests[0]['challenge'])
 
+    def test_only_an_authenticated_and_reaped_restart_consumes_the_stop_ack(self):
+        stop = self.api("cooperative_stop")
+        self.start()
+        wait = self.child.wait
+
+        def inspect_before_wait(*args, **kwargs):
+            self.assertTrue(self.ack.is_file())
+            return wait(*args, **kwargs)
+
+        with mock.patch.object(self.child, "wait", side_effect=inspect_before_wait):
+            stop(self.manifest, self.nonce, self.child, self.digest, self.observed, time.monotonic()+15,
+                 prepare_restart=True)
+        self.assertEqual(self.child.returncode, 0)
+        self.assertFalse(self.ack.exists())
+
     def test_public_nonce_does_not_authenticate_a_forged_control_reply(self):
         stop = self.api('cooperative_stop'); self.start(); self.mode = 'forged'
         with self.assertRaises(self.identity.ControlRefused):
@@ -727,17 +738,17 @@ class ControlProtocolTests(unittest.TestCase):
 
     def test_cross_rust_public_synthetic_key_and_request_vector(self):
         derive = self.api('_control_key'); mac = self.api('_control_mac')
-        for name, value in zip(sorted(NAMES), (b'fixture-announce', b'fixture-claude', b'fixture-codex', b'fixture-notify')):
+        for name, value in zip(sorted(NAMES), (b'fixture-claude', b'fixture-codex', b'fixture-command', b'fixture-notify')):
             (self.root/'credential'/name).write_bytes(value)
         observed = [{**item, **self.identity._credential(self.root, item['name'])[0]} for item in self.observed]
         key = derive(self.root, observed)
-        self.assertEqual(key.hex(), 'b5608c372adc5486f387dfa64c820fb55585348284b575a6d206e6de12293d8a')
+        self.assertEqual(key.hex(), 'e0bf0a1013ffd6679d34ba18dcce158cf31839136c6c05bfab6fe70dce35a684')
         request = {'schema':1, 'action':'stop', 'root':'/tmp/adk-control-vector',
                    'instance_id':'12345678-1234-4234-8234-123456789abc',
                    'nonce':'22345678-1234-4234-8234-123456789abc',
                    'challenge':'32345678-1234-4234-8234-123456789abc'}
         self.assertEqual(mac(key, b'request', request),
-                         'ab2729a91124a68241bd4ddd2ee230cc3c6291238b957c382512951fba238249')
+                         '9f91a55cdb20671dc4e64e1517a5f84e80555c37caa32743fedd2dfb5fc038df')
 
     def test_key_derivation_uses_exact_raw_file_bytes_including_final_newline(self):
         derive = self.api('_control_key')

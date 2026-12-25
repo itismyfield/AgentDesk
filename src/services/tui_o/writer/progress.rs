@@ -47,23 +47,12 @@ pub(super) fn position(
 
 type Board = Mutex<HashMap<u64, (u64, ChannelProgress)>>;
 
-#[cfg(not(any(test, feature = "test-support")))]
 static BOARD: std::sync::LazyLock<Board> = std::sync::LazyLock::new(Board::default);
-// Tests keep one board per thread so fixtures of parallel tests never meet.
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static BOARD: Board = Board::default();
-}
 
 static NEXT_ACTOR: AtomicU64 = AtomicU64::new(1);
 
 fn with_board<R>(use_board: impl FnOnce(&mut HashMap<u64, (u64, ChannelProgress)>) -> R) -> R {
-    let locked =
-        |board: &Board| use_board(&mut board.lock().unwrap_or_else(PoisonError::into_inner));
-    #[cfg(not(any(test, feature = "test-support")))]
-    return locked(&BOARD);
-    #[cfg(any(test, feature = "test-support"))]
-    BOARD.with(locked)
+    use_board(&mut BOARD.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 /// One actor's entry; dropping it removes the entry unless a later actor already replaced it.
@@ -114,6 +103,20 @@ mod tests {
             serial: 4,
             ..ChannelProgress::default()
         });
+        use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
+        let (query, requests) = std::sync::mpsc::channel();
+        let (results, answer) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for _ in 0..3 {
+                recv_within(&requests, WAIT_CAP);
+                results.send(read(7_333_001).map(|p| p.serial)).unwrap();
+            }
+        });
+        let observe = || {
+            query.send(()).unwrap();
+            recv_within(&answer, WAIT_CAP)
+        };
+        assert_eq!(observe(), Some(4));
         let second = Publisher::new(7_333_001);
         second.publish(ChannelProgress {
             debt: 0,
@@ -122,8 +125,9 @@ mod tests {
             ..ChannelProgress::default()
         });
         drop(first);
-        assert_eq!(read(7_333_001).map(|p| p.serial), Some(5));
+        assert_eq!(observe(), Some(5));
         drop(second);
-        assert_eq!(read(7_333_001), None);
+        assert_eq!(observe(), None);
+        join_within(reader, WAIT_CAP);
     }
 }

@@ -2,7 +2,7 @@ use std::{path::Path, process::Command, sync::Arc};
 
 use serde_json::{Value, json};
 
-use super::{public_health_json, tests::EnvVarGuard, tests::health_body};
+use super::tests::{EnvVarGuard, health_body, public_health_json};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::health::{
     HealthRegistry, seed_long_unknown_for_tests, seed_presence_for_tests,
@@ -141,10 +141,7 @@ fn deploy_unknown_group_is_nonblocking_without_waiving_other_causes() {
     };
     for jq in [true, false] {
         assert!(deploy_ready(&body(vec![valid]), jq));
-        assert!(deploy_ready(
-            &body(vec![valid, "relay_verdict_unknown_codex_88"]),
-            jq
-        ));
+        assert!(deploy_ready(&body(vec![valid, "tui_o:released:88"]), jq));
         for blocker in [
             "disk_low_free_bytes:1",
             "db_unavailable",

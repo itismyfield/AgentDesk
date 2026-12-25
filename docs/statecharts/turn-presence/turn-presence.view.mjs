@@ -6,7 +6,7 @@ const phases = {
   admit: "Compare identity and owner evidence",
   "unbound-before": "Collect ordinary Unbound inputs",
   "unbound-after": "Recheck ordinary Unbound inputs",
-  unbound: "Present inflight keeps the channel held",
+  unbound: "Recheck binding and ownership",
   "read-open": "Read the native open turn",
   "publication-before": "Collect fresh publication inputs",
   "publication-after": "Collect publication inputs again",
@@ -29,6 +29,6 @@ const steps = {
   ReadOpen: "native reader reports an open turn",
   FinalCheckAndPublish: "compare the final files and publish this Reading",
   Crash: "discard process-local proof and reader",
-  Boot: "collect the surviving row under a new process identity",
+  Boot: "collect the surviving binding under a new process identity",
 };
 export const step = (action) => steps[action] ?? action;

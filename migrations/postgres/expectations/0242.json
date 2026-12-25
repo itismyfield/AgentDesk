@@ -1,0 +1,6 @@
+[
+  "function:adk_notify_presence_unbound",
+  "trigger:sessions:adk_presence_sessions_wakeup",
+  "trigger:session_key_aliases:adk_presence_aliases_wakeup",
+  "trigger:routine_runs:adk_presence_runs_wakeup"
+]

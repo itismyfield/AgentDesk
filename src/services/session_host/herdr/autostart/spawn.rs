@@ -36,6 +36,8 @@ pub struct Context {
     pub supported: bool,
 }
 
+const PLATFORM_SUPPORTED: bool = cfg!(target_os = "macos");
+
 impl Context {
     fn for_process() -> Self {
         Self {
@@ -45,7 +47,7 @@ impl Context {
             grace_rounds: presence::GRACE_ROUNDS,
             lock_wait: Duration::from_secs(15),
             ready_wait: Duration::from_secs(10),
-            supported: cfg!(target_os = "macos"),
+            supported: PLATFORM_SUPPORTED,
         }
     }
 }
@@ -94,7 +96,21 @@ pub(crate) async fn ensure_at(socket: &Path, context: &Context) -> Ensured {
         Err(reason) => return finish(socket, Ensured::Refused(reason), value),
     };
     let gate = socket_gate(socket);
-    let _in_process = gate.lock().await;
+    let Ok(_in_process) = tokio::time::timeout(context.lock_wait, gate.lock()).await else {
+        use adk_failure_policy::{Failure, RetryBudget, resolve};
+        resolve(
+            Failure::Transient(RetryBudget::Time {
+                elapsed: context.lock_wait,
+                cap: context.lock_wait,
+            }),
+            |alarm| {
+                tracing::warn!(
+                    socket = %socket.display(), ?alarm, "Herdr start could not acquire its in-process socket gate"
+                )
+            },
+        );
+        return finish(socket, Ensured::Refused("lock_timeout"), value);
+    };
     let rounds = context.grace_rounds;
     let (seen, excused) = judge(socket, move |socket| {
         presence::settle(socket, &HostOs, rounds)
@@ -204,7 +220,7 @@ fn finish(socket: &Path, outcome: Ensured, mut value: Value) -> Ensured {
 type Gate = Arc<tokio::sync::Mutex<()>>;
 static GATES: Mutex<BTreeMap<PathBuf, Gate>> = Mutex::new(BTreeMap::new());
 
-fn socket_gate(socket: &Path) -> Gate {
+pub(super) fn socket_gate(socket: &Path) -> Gate {
     let mut gates = GATES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -379,40 +395,64 @@ pub fn ensured_on_this_thread() -> usize {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-static TEST_CONTEXTS: Mutex<BTreeMap<PathBuf, Context>> = Mutex::new(BTreeMap::new());
+type SocketContexts = BTreeMap<PathBuf, Vec<Arc<Context>>>;
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_contexts() -> std::sync::MutexGuard<'static, SocketContexts> {
+    static TEST_CONTEXTS: Mutex<SocketContexts> = Mutex::new(BTreeMap::new());
+    TEST_CONTEXTS.lock().unwrap_or_else(|err| err.into_inner())
+}
 
 /// Whether this host may start `socket`'s server, as `ensure` would judge it.
 pub fn supported(socket: &Path) -> bool {
-    scoped(socket).map_or(cfg!(target_os = "macos"), |context| context.supported)
+    select_context(socket, || PLATFORM_SUPPORTED, |context| context.supported)
 }
 
 fn context_for(socket: &Path) -> Context {
-    scoped(socket).unwrap_or_else(Context::for_process)
+    select_context(socket, Context::for_process, Context::clone)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-fn scoped(socket: &Path) -> Option<Context> {
-    TEST_CONTEXTS.lock().ok()?.get(socket).cloned()
+fn select_context<T>(
+    socket: &Path,
+    fallback: impl FnOnce() -> T,
+    project: impl FnOnce(&Context) -> T,
+) -> T {
+    scoped(socket).as_deref().map_or_else(fallback, project)
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-fn scoped(_: &Path) -> Option<Context> {
+fn scoped(_socket: &Path) -> Option<Arc<Context>> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(stack) = test_contexts().get(_socket) {
+        return stack.last().cloned();
+    }
     None
 }
 
 /// Makes `ensure` use `context` for `socket` until the guard drops; sockets keep tests apart.
 #[cfg(any(test, feature = "test-support"))]
 pub fn scoped_context(socket: &Path, context: Context) -> impl Drop + use<> {
-    struct Scoped(PathBuf);
+    struct Scoped {
+        socket: PathBuf,
+        context: Arc<Context>,
+    }
     impl Drop for Scoped {
         fn drop(&mut self) {
-            if let Ok(mut contexts) = TEST_CONTEXTS.lock() {
-                contexts.remove(&self.0);
+            let mut contexts = test_contexts();
+            if let Some(stack) = contexts.get_mut(&self.socket) {
+                stack.retain(|entry| !Arc::ptr_eq(entry, &self.context));
+                if stack.is_empty() {
+                    contexts.remove(&self.socket);
+                }
             }
         }
     }
-    if let Ok(mut contexts) = TEST_CONTEXTS.lock() {
-        contexts.insert(socket.into(), context);
-    }
-    Scoped(socket.into())
+    let guard = Scoped {
+        socket: socket.into(),
+        context: Arc::new(context),
+    };
+    test_contexts()
+        .entry(guard.socket.clone())
+        .or_default()
+        .push(guard.context.clone());
+    guard
 }

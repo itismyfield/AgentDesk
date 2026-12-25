@@ -9,8 +9,6 @@ use crate::services::discord::response_sanitizer::is_standalone_tui_response_chr
 use crate::services::provider::ProviderKind::{Claude as ClaudeKind, Codex as CodexKind};
 use crate::services::tui_turn_state::envelope_is_turn_end_terminator;
 
-pub const THINKING_LABEL: &str = "-# 💭 생각\n";
-
 /// Visible assistant prose, preserving the block's text and excluding signatures and blank thinking.
 pub fn visible_assistant_block_text(block: &serde_json::Value) -> Option<&str> {
     match block.get("type").and_then(serde_json::Value::as_str) {
@@ -30,6 +28,7 @@ pub enum UnitContent {
     /// Text before a tool call, with the same split and seal as Payload.
     Progress(String),
     Thinking(String),
+    PayloadIfStarted(String),
     Excluded(&'static str),
 }
 
@@ -40,6 +39,7 @@ pub enum RecordFact {
     Unit(String, UnitKind, UnitContent),
     /// Output-shaped record without a supported identity; it is never sealed.
     Blocked(String),
+    UnplacedResumeChrome,
     /// A unit whose sealing record has not been captured yet.
     Announced(String, UnitKind),
     /// Native user input; `true` when the row itself may open a turn.
@@ -63,9 +63,7 @@ pub fn classify_with_version(
 ) -> Vec<RecordFact> {
     match provider {
         ShadowProvider::Claude => claude(record, identity_version),
-        ShadowProvider::Codex => codex(record),
-        // The agy format yields a body only after the committed prefix is verified.
-        ShadowProvider::Antigravity => Vec::new(),
+        ShadowProvider::Codex => codex(record, identity_version),
     }
 }
 
@@ -74,12 +72,31 @@ pub fn row_key(record: &Value) -> Option<String> {
     str_at(record, "uuid").map(str::to_owned)
 }
 
+pub(crate) fn claude_turn_end(record: &Value) -> bool {
+    envelope_is_turn_end_terminator(&ClaudeKind, record)
+}
+
+pub(crate) mod claude_response {
+    pub(crate) fn api_refusal(record: &serde_json::Value) -> bool {
+        record["type"] == "assistant"
+            && record["isSidechain"] != true
+            && record["isApiErrorMessage"] == true
+            && record["message"]["stop_reason"] == "refusal"
+    }
+}
+
 fn claude(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     // Strict E wins over any other reading of the row, e.g. an interrupt marker user row.
-    if envelope_is_turn_end_terminator(&ClaudeKind, record) {
+    if claude_turn_end(record) {
         return vec![RecordFact::Idle(None)];
     }
     match str_at(record, "type") {
+        Some("assistant")
+            if identity_version >= super::SAFETY_REFUSAL_VERSION
+                && claude_response::api_refusal(record) =>
+        {
+            Vec::new()
+        }
         Some("assistant") => std::iter::once(RecordFact::Assistant)
             .chain(claude_blocks(record, identity_version))
             .collect(),
@@ -93,8 +110,6 @@ fn claude(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     }
 }
 
-/// Each block is keyed `(message.id, apiBlockIndex + position)`, so a one-block row keeps its key;
-/// any unplaceable block blocks the whole row.
 fn claude_blocks(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     let message = record.get("message").unwrap_or(&Value::Null);
     let content = message.get("content").and_then(Value::as_array);
@@ -148,6 +163,17 @@ fn claude_blocks(record: &Value, identity_version: u32) -> Vec<RecordFact> {
             (Some(id), Some(Some(at)), _) => format!("{id}:{at}"),
             // A uuid keys only one unit, so a synthetic row with several blocks stays unplaced.
             (_, None, Some(uuid)) if synthetic && blocks.len() == 1 => uuid,
+            (_, None, Some(uuid))
+                if !uuid.trim().is_empty()
+                    && record.get("apiBlockIndex").is_none_or(Value::is_null)
+                    && str_at(message, "role") == Some("assistant")
+                    && content == UnitContent::Excluded("claude_synthetic_resume_chrome") =>
+            {
+                if !facts.contains(&RecordFact::UnplacedResumeChrome) {
+                    facts.push(RecordFact::UnplacedResumeChrome);
+                }
+                continue;
+            }
             _ => return vec![blocked("assistant row without a supported identity")],
         };
         facts.push(RecordFact::Unit(native_key, kind, content));
@@ -267,13 +293,17 @@ fn claude_tool_result(item: &Value) -> RecordFact {
     RecordFact::Unit(id.to_owned(), UnitKind::ToolResult, content)
 }
 
-fn codex(record: &Value) -> Vec<RecordFact> {
+fn codex(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     if envelope_is_turn_end_terminator(&CodexKind, record) {
         return vec![RecordFact::Idle(None)];
     }
     let payload = record.get("payload").unwrap_or(&Value::Null);
     let turn_id = str_at(payload, "turn_id").map(str::to_owned);
     let fact = match (str_at(record, "type"), str_at(payload, "type")) {
+        (Some("response_item"), Some("reasoning")) => (identity_version
+            >= super::CODEX_REASONING_SUMMARY_VERSION)
+            .then(|| codex_thought(payload))
+            .flatten(),
         (Some("response_item"), Some(item_type)) => codex_item(payload, item_type),
         (Some("event_msg"), Some("task_started")) => Some(RecordFact::TurnStart(turn_id)),
         (Some("event_msg"), Some("task_complete")) => Some(RecordFact::Idle(turn_id)),
@@ -284,7 +314,17 @@ fn codex(record: &Value) -> Vec<RecordFact> {
             .get("item")
             .filter(|item| str_at(item, "type") == Some("AgentMessage"))
             .and_then(|item| str_at(item, "id"))
-            .map(|id| RecordFact::Announced(id.to_owned(), UnitKind::Body)),
+            .map(|id| match codex_async_body(record) {
+                Some(text) => {
+                    let content = if identity_version < super::CODEX_ASYNC_MESSAGE_VERSION {
+                        UnitContent::PayloadIfStarted(text)
+                    } else {
+                        UnitContent::Payload(text)
+                    };
+                    RecordFact::Unit(id.to_owned(), UnitKind::Body, content)
+                }
+                None => RecordFact::Announced(id.to_owned(), UnitKind::Body),
+            }),
         _ => None,
     };
     fact.into_iter().collect()
@@ -306,12 +346,9 @@ fn codex_item(item: &Value, item_type: &str) -> Option<RecordFact> {
             let texts: Vec<&str> = parts.filter_map(|part| str_at(part, "text")).collect();
             return Some(RecordFact::Prompt(false, texts.join("\n")));
         }
-        // Reasoning, other roles, inter-agent traffic, the session's tool list and harness
-        // configuration changes such as reasoning effort are not output.
-        (
-            "message" | "reasoning" | "agent_message" | "additional_tools" | "configuration_update",
-            _,
-        ) => return None,
+        ("message" | "agent_message" | "additional_tools" | "configuration_update", _) => {
+            return None;
+        }
         ("function_call" | "custom_tool_call" | "tool_search_call", _) => (
             UnitKind::Tool,
             tool_call(item, &["arguments", "input", "action"]),
@@ -331,10 +368,87 @@ fn codex_item(item: &Value, item_type: &str) -> Option<RecordFact> {
     })
 }
 
+fn codex_thought(item: &Value) -> Option<RecordFact> {
+    let id = str_at(item, "id").filter(|id| !id.is_empty())?;
+    let summary = item.get("summary")?.as_array()?;
+    let texts: Vec<&str> = summary
+        .iter()
+        .filter_map(|part| str_at(part, "text").map(str::trim))
+        .filter(|text| !text.is_empty())
+        .collect();
+    (!texts.is_empty()).then(|| {
+        let content = UnitContent::Thinking(texts.join("\n\n"));
+        RecordFact::Unit(id.to_owned(), UnitKind::Body, content)
+    })
+}
+
+pub(crate) fn codex_async_key(native_key: &str) -> bool {
+    native_key.starts_with("call_")
+}
+
+fn codex_async_body(record: &Value) -> Option<String> {
+    let item = record.pointer("/payload/item")?;
+    (str_at(item, "delivery") == Some("async")
+        && item.get("questions").is_none()
+        && str_at(item, "id").is_some_and(codex_async_key))
+    .then(|| codex_announced_body(record))
+    .flatten()
+}
+
+pub(crate) fn codex_announced_body(record: &Value) -> Option<String> {
+    let item = record.pointer("/payload/item")?;
+    codex_text(item).filter(|text| !text.trim().is_empty())
+}
+
+pub(crate) fn codex_async_question(value: &Value) -> bool {
+    let item = &value["payload"]["item"];
+    value["type"] == "event_msg"
+        && value["payload"]["type"] == "item_completed"
+        && item["type"] == "AgentMessage"
+        && item["delivery"] == "async"
+        && item["id"].as_str().is_some_and(|id| !id.is_empty())
+        && item.get("text").is_none()
+        && item["questions"].as_array().is_some_and(|questions| {
+            !questions.is_empty()
+                && questions
+                    .iter()
+                    .all(|question| question["title"].is_string())
+                && item
+                    .get("content")
+                    .is_none_or(|content| codex_rendered_question(questions, content))
+        })
+}
+
+fn codex_rendered_question(questions: &[Value], content: &Value) -> bool {
+    let ([question], Some([part])) = (questions, content.as_array().map(Vec::as_slice)) else {
+        return false;
+    };
+    let (Some(title), Some(options), Some(text)) = (
+        question["title"].as_str(),
+        question["options"].as_array(),
+        part["text"].as_str(),
+    ) else {
+        return false;
+    };
+    if part["type"] != "Text" || options.is_empty() {
+        return false;
+    }
+    let mut rendered = title.to_owned();
+    for option in options {
+        let Some(option) = option.as_str() else {
+            return false;
+        };
+        rendered.push_str("\n- ");
+        rendered.push_str(option);
+    }
+    text == rendered
+}
+
 fn codex_text(item: &Value) -> Option<String> {
     let parts = item.get("content")?.as_array()?;
     let texts = parts.iter().map(|part| match str_at(part, "type") {
         Some("output_text" | "input_text" | "text") => str_at(part, "text"),
+        Some("Text") if str_at(item, "type") == Some("AgentMessage") => str_at(part, "text"),
         _ => None,
     });
     texts
@@ -498,7 +612,8 @@ mod tests {
         let path = root.path().join("parent.jsonl");
         let header = json!({"type":"session_meta","payload":{"id":"parent","cwd":root.path()}});
         std::fs::write(&path, format!("{header}\n")).unwrap();
-        let (dev, ino) = file_identity(&std::fs::metadata(&path).unwrap());
+        let (dev, ino) =
+            file_identity(&crate::services::tui_o::shadow::capture::stat::path(&path).unwrap());
         let session_id = "parent".to_string();
         let source = SourceId {
             session_id,

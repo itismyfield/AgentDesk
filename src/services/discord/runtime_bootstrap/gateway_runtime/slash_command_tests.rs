@@ -18,7 +18,6 @@ struct Rig {
     replies: Arc<std::sync::Mutex<Vec<Value>>>,
     writes: Arc<std::sync::Mutex<Vec<String>>>,
     messages: Arc<std::sync::Mutex<Vec<Value>>>,
-    edits: Arc<std::sync::Mutex<Vec<(String, Value)>>>,
     mock: discord_mock::DiscordMockState,
     payload: Value,
     age_ms: u64,
@@ -58,8 +57,6 @@ impl Rig {
         let extra_writes = writes.clone();
         let messages = Arc::new(std::sync::Mutex::new(Vec::new()));
         let extra_messages = messages.clone();
-        let edits = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let extra_edits = edits.clone();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let app = axum::Router::new()
             .route(
@@ -77,7 +74,6 @@ impl Rig {
                 let backend = backend.clone();
                 let extra_writes = extra_writes.clone();
                 let extra_messages = extra_messages.clone();
-                let extra_edits = extra_edits.clone();
                 async move {
                     let method = request.method().clone();
                     let uri = request.uri().to_string();
@@ -96,6 +92,17 @@ impl Rig {
                             );
                         }
                     }
+                    if method == axum::http::Method::GET
+                        && request_uri_is_webhook(&uri)
+                        && uri.ends_with("/messages/@original")
+                    {
+                        return (
+                            axum::http::StatusCode::OK,
+                            axum::body::Bytes::from(
+                                discord_mock::history_message_json(7678003, "", true).to_string(),
+                            ),
+                        );
+                    }
                     let url = format!("{backend}{}", request.uri());
                     let headers = request.headers().clone();
                     let body = axum::body::to_bytes(request.into_body(), 1024 * 1024)
@@ -105,9 +112,6 @@ impl Rig {
                         && let Ok(message) = serde_json::from_slice::<Value>(&body)
                     {
                         extra_messages.lock().unwrap().push(message.clone());
-                        if method == axum::http::Method::PATCH {
-                            extra_edits.lock().unwrap().push((uri, message.clone()));
-                        }
                         if request_uri_is_webhook(&url) {
                             return (
                                 axum::http::StatusCode::OK,
@@ -151,7 +155,6 @@ impl Rig {
             replies,
             writes,
             messages,
-            edits,
             mock,
             payload,
             age_ms: network.age_ms,
@@ -184,24 +187,8 @@ impl Rig {
         autocomplete: bool,
     ) -> Value {
         let options = run_bot_framework_options(run_bot_build_slash_commands());
-        let (root_name, child_name) = name
-            .split_once(' ')
-            .map_or((name, None), |(root, child)| (root, Some(child)));
-        let root_command = options
-            .commands
-            .iter()
-            .find(|c| c.name == root_name)
-            .unwrap();
-        let mut command_tree = vec![root_command];
-        if let Some(child) = child_name {
-            command_tree.push(
-                root_command
-                    .subcommands
-                    .iter()
-                    .find(|command| command.name == child)
-                    .unwrap(),
-            );
-        }
+        let registered = options.commands.iter().find(|c| c.name == name).unwrap();
+        let command_tree = [registered];
         let (manager, _) =
             serenity::gateway::ShardManager::new(serenity::gateway::ShardManagerOptions {
                 data: self.ctx.data.clone(),
@@ -217,10 +204,8 @@ impl Rig {
                 intents: serenity::GatewayIntents::empty(),
                 presence: None,
             });
-        let mut raw_options = focused.map_or(json!([]), |(parameter, value)| {
-            let choice = command_tree
-                .last()
-                .unwrap()
+        let raw_options = focused.map_or(json!([]), |(parameter, value)| {
+            let choice = registered
                 .parameters
                 .iter()
                 .find(|arg| arg.name == parameter)
@@ -232,9 +217,6 @@ impl Rig {
                 }
             }
         });
-        if let Some(child) = child_name {
-            raw_options = json!([{"type": 1, "name": child, "options": raw_options}]);
-        }
         let mut user = serenity::User::default();
         user.id = serenity::UserId::new(42);
         user.name = "slash-fixture".into();
@@ -242,8 +224,8 @@ impl Rig {
         let interaction_id = (millis - 1_420_070_400_000) << 22;
         let interaction: serenity::CommandInteraction = serde_json::from_value(json!({
             "id": interaction_id.to_string(), "application_id": discord_mock::BOT_ID.to_string(),
-            "data": {"id": "7678002", "name": root_name, "type": 1, "resolved": {}, "options": raw_options},
-            "guild_id": null, "channel": self.payload, "channel_id": discord_mock::CHANNEL_ID.to_string(),
+            "data": {"id": "7678002", "name": name, "type": 1, "resolved": {}, "options": raw_options},
+            "guild_id": "96326000999", "channel": self.payload, "channel_id": discord_mock::CHANNEL_ID.to_string(),
             "member": null, "user": user, "token": "fixture-token", "version": 1,
             "app_permissions": null, "locale": "en-US", "guild_locale": null,
             "entitlements": [], "context": null, "attachment_size_limit": 8388608
@@ -372,25 +354,32 @@ fn wrong_provider_command_explains_which_bot_to_choose_once_ephemerally() {
             "a rejected command must explain how to retry"
         );
         assert_eq!(replies[0]["type"], 4);
-        assert_eq!(replies[0]["data"]["flags"], 64);
+        assert_eq!(replies[0]["data"]["flags"], 68);
         let content = replies[0]["data"]["content"].as_str().unwrap();
         assert!(content.contains("claude"), "{content}");
         assert!(content.contains("/cancel-queued"), "{content}");
         rig.replies.lock().unwrap().clear();
-        let nested = rig
-            .invoke(&data(ProviderKind::Codex), "adk inspect", None)
-            .await;
-        assert_eq!(nested["replies"].as_array().unwrap().len(), 1);
-        assert!(
-            nested["replies"][0]["data"]["content"]
-                .as_str()
-                .unwrap()
-                .contains("/adk inspect")
-        );
-        rig.replies.lock().unwrap().clear();
         let allowed = rig.invoke(&data(ProviderKind::Claude), "pwd", None).await;
         assert_eq!(allowed["allowed"], true);
         assert_eq!(allowed["replies"], json!([]));
+    });
+}
+
+#[test]
+fn model_slash_preserves_the_configuration_embed_and_controls() {
+    isolated(async {
+        let rig = Rig::new().await;
+        let data = data(ProviderKind::Claude);
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        let result = rig.invoke(&data, "model", None).await;
+        assert_eq!(result["allowed"], true);
+        let replies = result["replies"].as_array().unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["type"], 4);
+        let card = &replies[0]["data"];
+        assert_eq!(card["flags"].as_u64().unwrap_or(0) & 4, 0);
+        assert_eq!(card["embeds"][0]["title"], "Model Picker");
+        assert!(!card["components"].as_array().unwrap().is_empty());
     });
 }
 
@@ -424,6 +413,34 @@ fn registered_skill_autocomplete_filters_caps_and_hides_unauthorized_results() {
             .invoke(&data, "skill", Some(("skill", "build-00")))
             .await;
         assert_eq!(allowed_user["choices"].as_array().unwrap().len(), 1);
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        let mut skills: Vec<_> = (0..30)
+            .map(|n| (format!("a-{n:02}"), "read this".into()))
+            .collect();
+        skills.extend([
+            ("x-relay".into(), "value contains".into()),
+            ("relay-scan".into(), "prefix".into()),
+            ("restart-scan".into(), "prefix".into()),
+        ]);
+        *data.shared.skills_cache.write().await = skills;
+        let result = rig.invoke(&data, "skill", Some(("skill", "re"))).await;
+        let choices = result["choices"].as_array().unwrap();
+        assert_eq!(choices.len(), 25);
+        let values: Vec<_> = choices
+            .iter()
+            .map(|c| c["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            &values[..6],
+            &[
+                "relay-scan",
+                "restart-scan",
+                "x-relay",
+                "pwd",
+                "stop",
+                "a-00"
+            ]
+        );
         assert!(
             rig.replies.lock().unwrap().is_empty(),
             "autocomplete must not send messages"
@@ -437,6 +454,7 @@ async fn session(data: &Data, channel: u64, path: &str) {
         DiscordSession {
             session_id: None,
             memento_context_loaded: false,
+            selector_generation: 0,
             memento_reflected: false,
             current_path: Some(path.into()),
             history: Vec::new(),
@@ -518,7 +536,7 @@ fn registered_cwd_autocomplete_only_shows_the_authorized_current_channel() {
 
 #[test]
 fn registered_session_autocomplete_reads_scoped_transcripts_and_caps_results_pg() {
-    isolated(session_catalog_fixture(Network::default(), false));
+    isolated(session_catalog_fixture(Network::default(), false, false));
 }
 
 #[test]
@@ -529,10 +547,17 @@ fn slow_session_discovery_returns_partial_results_before_the_shared_deadline_pg(
             ..Default::default()
         },
         true,
+        false,
     ));
 }
 
-async fn session_catalog_fixture(network: Network, slow: bool) {
+#[cfg(unix)]
+#[test]
+fn registered_resume_autocomplete_finds_nameless_herdr_channel_by_row_identity_pg() {
+    isolated(session_catalog_fixture(Network::default(), false, true));
+}
+
+async fn session_catalog_fixture(network: Network, slow: bool, hosted: bool) {
     let database = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = database.connect_and_migrate().await;
     let root = tempfile::tempdir().unwrap();
@@ -580,9 +605,57 @@ async fn session_catalog_fixture(network: Network, slow: bool) {
     )
     .await
     .unwrap();
-    sqlx::query("INSERT INTO sessions (session_key, provider, status, channel_id, cwd) VALUES ($1, 'claude', 'disconnected', $2, $3)")
-            .bind(key).bind(discord_mock::CHANNEL_ID.to_string()).bind(cwd.to_str().unwrap())
-            .execute(&pool).await.unwrap();
+    let _hosts = hosted.then(|| {
+        crate::config::session_hosts::force_for_test(
+            Some("resume-autocomplete-node"),
+            &[(discord_mock::CHANNEL_ID, "resume-autocomplete-node")],
+        )
+    });
+    if hosted {
+        crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
+            &pool,
+            &key,
+            discord_mock::CHANNEL_ID,
+            &data.shared.token_hash,
+            None,
+        )
+        .await;
+        sqlx::query("UPDATE sessions SET cwd = $2, status = 'disconnected' WHERE session_key = $1")
+            .bind(&key)
+            .bind(cwd.to_str().unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        data.shared.core.lock().await.sessions.clear();
+        let channel = ChannelId::new(discord_mock::CHANNEL_ID);
+        assert!(
+            crate::services::discord::adk_session::build_adk_session_key(
+                &data.shared,
+                channel,
+                &data.provider,
+                None
+            )
+            .await
+            .is_none()
+        );
+        assert_eq!(
+            crate::services::discord::session_locator::current_row(
+                &pool,
+                &data.shared.token_hash,
+                &data.provider,
+                channel.get()
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .1,
+            key
+        );
+    } else {
+        sqlx::query("INSERT INTO sessions (session_key, provider, status, channel_id, cwd) VALUES ($1, 'claude', 'disconnected', $2, $3)")
+                .bind(key).bind(discord_mock::CHANNEL_ID.to_string()).bind(cwd.to_str().unwrap())
+                .execute(&pool).await.unwrap();
+    }
     let rig = Rig::network("example-cc", network).await;
     let _delay = slow.then(|| {
         crate::services::session_resume::catalog::delay_previews_for_tests(
@@ -636,7 +709,13 @@ async fn session_catalog_fixture(network: Network, slow: bool) {
             "{\"type\":\"ai-title\",\"aiTitle\":\"older target\"}\n",
         )
         .unwrap();
-        filetime::set_file_mtime(&transcript, filetime::FileTime::from_unix_time(1, 0)).unwrap();
+        filetime::set_file_mtime(
+            &transcript,
+            filetime::FileTime::from_system_time(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(86_400),
+            ),
+        )
+        .unwrap();
         let preferred = rig
             .invoke(&data, "resume", Some(("session_id", "fed")))
             .await;
@@ -645,6 +724,23 @@ async fn session_catalog_fixture(network: Network, slow: bool) {
             "an older matching ID must outrank 30 matching titles before truncation"
         );
         assert_eq!(preferred["choices"].as_array().unwrap().len(), 25);
+        filetime::set_file_mtime(
+            &transcript,
+            filetime::FileTime::from_system_time(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86_400),
+            ),
+        )
+        .unwrap();
+        let expired = rig
+            .invoke(&data, "resume", Some(("session_id", "fed")))
+            .await;
+        assert!(
+            expired["choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|choice| choice["value"] != target)
+        );
     })
     .await;
     drop(data);
@@ -666,24 +762,14 @@ fn wrong_provider_autocomplete_answers_empty_without_running_the_handler() {
 #[test]
 fn registered_choices_cover_every_fixed_slash_parameter() {
     let commands = run_bot_build_slash_commands();
-    assert_eq!(commands.len(), 25);
-    let inspect = commands.iter().find(|c| c.name == "adk").unwrap();
-    assert_eq!(inspect.subcommands.len(), 1);
+    assert_eq!(commands.len(), 23);
     for (command, parameter, expected) in [
         ("tool-call", "action", vec!["on", "off", "status"]),
+        ("thinking", "action", vec!["on", "off", "status"]),
         ("allowall", "action", vec!["on", "off", "status"]),
         ("usage", "period", vec!["ratelimit", "month"]),
-        (
-            "inspect",
-            "view",
-            vec!["last", "session", "prompt", "context", "recovery"],
-        ),
     ] {
-        let registered = commands
-            .iter()
-            .chain(&inspect.subcommands)
-            .find(|c| c.name == command)
-            .unwrap();
+        let registered = commands.iter().find(|c| c.name == command).unwrap();
         let parameter = registered
             .parameters
             .iter()
@@ -697,12 +783,8 @@ fn registered_choices_cover_every_fixed_slash_parameter() {
         assert_eq!(names, expected, "{command}");
         assert!(names.len() <= 25 && names.iter().all(|name| name.chars().count() <= 100));
     }
-}
-
-#[test]
-fn usage_footer_registers_optional_on_off_choices() {
-    let command = run_bot_build_slash_commands()
-        .into_iter()
+    let command = commands
+        .iter()
         .find(|command| command.name == "usage-footer")
         .expect("usage-footer slash command must be registered");
     let registered = serde_json::to_value(command.create_as_slash_command().unwrap()).unwrap();
@@ -724,7 +806,6 @@ mod usage_footer_tests;
 
 const EFFORT_LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 
-/// Local TUI hosting for both providers and a Codex home whose metadata lists three models.
 fn effort_fixture(work: impl std::future::Future<Output = ()>) {
     let _hosting = crate::services::provider_hosting::TEST_CONFIG_LOCK
         .lock()
@@ -743,7 +824,13 @@ fn effort_fixture(work: impl std::future::Future<Output = ()>) {
         let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
         let _home = set("CODEX_HOME", home.path());
         let _config = set("AGENTDESK_CONFIG", &home.path().join("missing.yaml"));
-        let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
+        let local =
+            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some(&local),
+            &[(discord_mock::CHANNEL_ID, &local)],
+        );
+        let _codex = crate::services::turn_host::force_codex_switch_for_test(Some(true));
         let levels = |count: usize| -> Vec<Value> {
             let listed = EFFORT_LEVELS[..count].iter();
             listed.map(|effort| json!({"effort": effort})).collect()
@@ -802,14 +889,12 @@ impl Rig {
     }
 }
 
-/// The saved level, its pending relaunch, and the level on disk.
-async fn effort_state(data: &Data) -> (Option<String>, bool, Option<String>) {
+async fn effort_state(data: &Data) -> (Option<String>, Option<String>) {
     let key = discord_mock::CHANNEL_ID.to_string();
     let settings = data.shared.settings.read().await;
     let stored = crate::services::discord::settings::load_bot_settings(&data.token);
     (
         settings.channel_effort_levels.get(&key).cloned(),
-        settings.channel_relaunch_pending.contains(&key),
         stored.channel_effort_levels.get(&key).cloned(),
     )
 }
@@ -823,11 +908,52 @@ fn effort_model(data: &Data, model: &str) {
 // The suggestions are the channel model's levels, and the command accepts a level exactly when
 // it is suggested; a refused level changes nothing, in memory or on disk.
 #[test]
-fn effort_suggestions_and_command_agree_on_each_codex_model() {
+fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
     effort_fixture(async {
+        let database = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = database.connect_and_migrate().await;
         let rig = Rig::new_for_channel("example-cdx").await;
-        let data = data(ProviderKind::Codex);
+        let data = Data {
+            shared: crate::services::discord::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            )),
+            ..data(ProviderKind::Codex)
+        };
         data.shared.settings.write().await.owner_user_id = Some(42);
+        effort_model(&data, "gpt-6-luna");
+        let said = rig.effort(&data, "ultra").await;
+        assert_eq!(
+            said,
+            "effort를 바꾸지 않았습니다: 현재 채널 모델은 effort `ultra`를 지원하지 않습니다. 모델은 그대로 유지됩니다."
+        );
+        assert_eq!(effort_state(&data).await, (None, None));
+        let model = data
+            .shared
+            .overrides
+            .model_overrides
+            .get(&ChannelId::new(discord_mock::CHANNEL_ID));
+        assert_eq!(
+            model.map(|model| model.clone()).as_deref(),
+            Some("gpt-6-luna")
+        );
+
+        effort_model(&data, "gpt-6-astra");
+        let said = rig.effort(&data, "ultra").await;
+        assert!(said.contains("effort를 `ultra`로 저장했습니다"), "{said}");
+        assert!(said.contains("다음 기동부터 적용"), "{said}");
+        let ultra = Some("ultra".to_string());
+        assert_eq!(effort_state(&data).await, (ultra.clone(), ultra));
+        let read = crate::services::discord::commands::channel_model_and_effort;
+        let channel = ChannelId::new(discord_mock::CHANNEL_ID);
+        let (_, launched) = read(&data.shared, &ProviderKind::Codex, channel).await;
+        assert_eq!(
+            launched.as_deref(),
+            Some("ultra"),
+            "the level a launch reads"
+        );
+        let said = rig.effort(&data, "ultra").await;
+        assert!(said.contains("이미 `ultra`"), "{said}");
+
         for (model, count) in [
             ("gpt-6-astra", 6),
             ("gpt-6-luna", 5),
@@ -846,7 +972,7 @@ fn effort_suggestions_and_command_agree_on_each_codex_model() {
                         "{model}/{level}: {said}"
                     );
                     let saved = Some(level.to_string());
-                    assert_eq!(effort_state(&data).await, (saved.clone(), true, saved));
+                    assert_eq!(effort_state(&data).await, (saved.clone(), saved));
                 } else {
                     assert!(
                         said.starts_with("effort를 바꾸지 않았습니다"),
@@ -858,7 +984,7 @@ fn effort_suggestions_and_command_agree_on_each_codex_model() {
         }
         // The channel still holds the last level its listed models took.
         let held = Some("xhigh".to_string());
-        assert_eq!(effort_state(&data).await, (held.clone(), true, held));
+        assert_eq!(effort_state(&data).await, (held.clone(), held));
         effort_model(&data, "gpt-6-luna");
         assert_eq!(rig.effort_choices(&data, "M").await, ["medium", "max"]);
         assert_eq!(rig.effort_choices(&data, "x").await, ["xhigh"]);
@@ -875,50 +1001,8 @@ fn effort_suggestions_and_command_agree_on_each_codex_model() {
         }
         data.shared.settings.write().await.owner_user_id = Some(7);
         assert!(rig.effort_choices(&data, "").await.is_empty());
-    });
-}
-
-// A Codex channel's `/effort` reaches the channel's saved setting: ultra where the model has it,
-// and a refusal that names the level and keeps the setting where it does not.
-#[test]
-fn codex_effort_command_saves_supported_ultra_and_refuses_it_on_luna() {
-    effort_fixture(async {
-        let rig = Rig::new_for_channel("example-cdx").await;
-        let data = data(ProviderKind::Codex);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        effort_model(&data, "gpt-6-luna");
-        let said = rig.effort(&data, "ultra").await;
-        assert_eq!(
-            said,
-            "effort를 바꾸지 않았습니다: 현재 채널 모델은 effort `ultra`를 지원하지 않습니다. 모델은 그대로 유지됩니다."
-        );
-        assert_eq!(effort_state(&data).await, (None, false, None));
-        let model = data
-            .shared
-            .overrides
-            .model_overrides
-            .get(&ChannelId::new(discord_mock::CHANNEL_ID));
-        assert_eq!(
-            model.map(|model| model.clone()).as_deref(),
-            Some("gpt-6-luna")
-        );
-
-        effort_model(&data, "gpt-6-astra");
-        let said = rig.effort(&data, "ultra").await;
-        assert!(said.contains("effort를 `ultra`로 저장했습니다"), "{said}");
-        assert!(said.contains("다음 기동부터 적용"), "{said}");
-        let ultra = Some("ultra".to_string());
-        assert_eq!(effort_state(&data).await, (ultra.clone(), true, ultra));
-        let read = crate::services::discord::commands::channel_effort_level;
-        let channel = ChannelId::new(discord_mock::CHANNEL_ID);
-        let launched = read(&data.shared, &ProviderKind::Codex, channel).await;
-        assert_eq!(
-            launched.as_deref(),
-            Some("ultra"),
-            "the level a launch reads"
-        );
-        let said = rig.effort(&data, "ultra").await;
-        assert!(said.contains("이미 `ultra`"), "{said}");
+        pool.close().await;
+        database.drop().await;
     });
 }
 
@@ -943,7 +1027,7 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
         assert_eq!(rig.effort_choices(&data, "").await, five);
         let said = rig.effort(&data, "ultra").await;
         assert!(said.contains("확인하지 못했습니다"), "{said}");
-        assert_eq!(effort_state(&data).await, (None, false, None));
+        assert_eq!(effort_state(&data).await, (None, None));
         assert!(!dir.path().join("runs").exists(), "nothing was run");
 
         session(
@@ -959,10 +1043,7 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
         let said = rig.effort(&data, "ultra").await;
         assert!(said.contains("effort를 `ultra`로 저장했습니다"), "{said}");
         let ultra = Some("ultra".to_string());
-        assert_eq!(
-            effort_state(&data).await,
-            (ultra.clone(), true, ultra.clone())
-        );
+        assert_eq!(effort_state(&data).await, (ultra.clone(), ultra.clone()));
         let runs = std::fs::read_to_string(dir.path().join("runs")).unwrap();
         assert!(runs.contains("--model\nclaude-opus-4-8\n"), "{runs}");
 
@@ -973,9 +1054,7 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
         assert_eq!(rig.effort_choices(&data, "u").await, Vec::<String>::new());
         let said = rig.effort(&data, "ultra").await;
         assert!(said.contains("ultra를 지원하지 않아"), "{said}");
-        assert_eq!(effort_state(&data).await, (ultra.clone(), true, ultra));
-        let said = rig.effort(&data, "high").await;
-        assert!(said.contains("effort를 `high`로 저장했습니다"), "{said}");
+        assert_eq!(effort_state(&data).await, (ultra.clone(), ultra));
     });
 }
 
@@ -1029,42 +1108,6 @@ fn slow_thread_autocomplete_uses_remaining_time_instead_of_a_fixed_guard_cutoff(
 }
 
 #[test]
-fn registered_autocomplete_prioritizes_value_prefix_then_value_contains_then_label() {
-    isolated(async {
-        let rig = Rig::new().await;
-        let data = data(ProviderKind::Claude);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        let mut skills: Vec<_> = (0..30)
-            .map(|n| (format!("a-{n:02}"), "read this".into()))
-            .collect();
-        skills.extend([
-            ("x-relay".into(), "value contains".into()),
-            ("relay-scan".into(), "prefix".into()),
-            ("restart-scan".into(), "prefix".into()),
-        ]);
-        *data.shared.skills_cache.write().await = skills;
-        let result = rig.invoke(&data, "skill", Some(("skill", "re"))).await;
-        let choices = result["choices"].as_array().unwrap();
-        assert_eq!(choices.len(), 25);
-        let values: Vec<_> = choices
-            .iter()
-            .map(|c| c["value"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            &values[..6],
-            &[
-                "relay-scan",
-                "restart-scan",
-                "x-relay",
-                "pwd",
-                "stop",
-                "a-00"
-            ]
-        );
-    });
-}
-
-#[test]
 fn transient_channel_lookup_failure_asks_to_retry_instead_of_switching_bots() {
     isolated(async {
         let rig = Rig::network(
@@ -1082,7 +1125,7 @@ fn transient_channel_lookup_failure_asks_to_retry_instead_of_switching_bots() {
         let content = replies[0]["data"]["content"].as_str().unwrap();
         assert!(content.contains("확인하지 못했어요"), "{content}");
         assert!(!content.contains("선택해"), "{content}");
-        assert_eq!(replies[0]["data"]["flags"], 64);
+        assert_eq!(replies[0]["data"]["flags"], 68);
     });
 }
 

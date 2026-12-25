@@ -1,7 +1,7 @@
 use super::{
-    LegacyDispatchKind, ProviderCapabilities, ProviderCompactionAdapter, ProviderDefaultBehavior,
-    ProviderDescriptor, ProviderExecutionAdapter, ProviderKind, ProviderReadinessAdapter,
-    StreamJsonDialectId, derived_counterpart_ids, provider_catalog,
+    ProviderCapabilities, ProviderCompactionAdapter, ProviderDefaultBehavior, ProviderDescriptor,
+    ProviderExecutionAdapter, ProviderKind, ProviderReadinessAdapter, derived_counterpart_ids,
+    provider_catalog,
 };
 
 impl ProviderKind {
@@ -41,16 +41,12 @@ impl ProviderKind {
         self.catalog_entry().map(|entry| entry.capabilities)
     }
 
-    pub fn execution_adapter(&self) -> Option<ProviderExecutionAdapter> {
-        self.catalog_entry().map(|entry| entry.execution_adapter)
+    pub fn supports_resume(&self) -> bool {
+        self.capabilities().is_some_and(|caps| caps.supports_resume)
     }
 
-    #[cfg(test)]
-    pub fn stream_json_dialect(&self) -> Option<StreamJsonDialectId> {
-        match self.execution_adapter()? {
-            ProviderExecutionAdapter::StreamJsonCli(dialect) => Some(dialect),
-            _ => None,
-        }
+    pub fn execution_adapter(&self) -> Option<ProviderExecutionAdapter> {
+        self.catalog_entry().map(|entry| entry.execution_adapter)
     }
 
     pub fn compaction_adapter(&self) -> Option<ProviderCompactionAdapter> {
@@ -61,8 +57,6 @@ impl ProviderKind {
         self.catalog_entry().map(|entry| entry.readiness_adapter)
     }
 
-    /// Provider-specific behavior when AgentDesk clears its explicit model
-    /// override and falls through to the provider-managed default path.
     pub fn default_model_behavior(&self) -> ProviderDefaultBehavior {
         self.catalog_entry()
             .map(|entry| entry.default_behavior)
@@ -73,7 +67,6 @@ impl ProviderKind {
             })
     }
 
-    /// Parse a known provider string. Returns None for unknown providers.
     pub fn from_str(raw: &str) -> Option<Self> {
         let normalized = raw.trim().to_ascii_lowercase();
         provider_catalog()
@@ -89,69 +82,27 @@ impl ProviderKind {
             .collect()
     }
 
-    #[cfg(test)]
-    pub fn cli_init_label(&self) -> &'static str {
-        self.catalog_entry()
-            .map(|entry| entry.cli_init_label)
-            .unwrap_or("claude")
-    }
-
-    pub fn legacy_streaming_dispatch_kind(&self) -> LegacyDispatchKind {
-        match self {
-            Self::Claude => LegacyDispatchKind::Claude,
-            Self::Codex => LegacyDispatchKind::Codex,
-            Self::Antigravity => LegacyDispatchKind::StreamJsonCli(StreamJsonDialectId::Agy),
-            Self::Unsupported(name) => LegacyDispatchKind::Unsupported(name.clone()),
-        }
-    }
-
     pub fn provider_for_cli_init_index(index: usize) -> Option<Self> {
         provider_catalog()
             .get(index)
             .and_then(|entry| Self::from_str(entry.id))
     }
 
-    /// A known provider, or `Unsupported` keeping a removed provider's id so a stored value
-    /// never reads as another provider; `None` for any other value.
     pub fn from_str_or_retired(raw: &str) -> Option<Self> {
         Self::from_str(raw)
             .or_else(|| super::retired_provider_id(raw).map(|id| Self::Unsupported(id.to_string())))
     }
 
-    /// Parse a provider string, returning Unsupported for unknown providers.
     pub fn from_str_or_unsupported(raw: &str) -> Self {
         Self::from_str(raw).unwrap_or_else(|| Self::Unsupported(raw.trim().to_string()))
     }
 
-    /// Returns generic provider environment variables for auto-compact.
-    ///
-    /// Claude intentionally has no generic percent environment variable: its
-    /// launch path resolves a model-aware absolute
-    /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` from launch provenance instead.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn compact_env_vars(&self, percent: u64) -> Vec<(String, String)> {
-        let Some(adapter) = self.compaction_adapter() else {
-            return Vec::new();
-        };
-        match adapter {
-            ProviderCompactionAdapter::ClaudeEnvironment => {
-                let _ = percent;
-                Vec::new()
-            }
-            ProviderCompactionAdapter::CodexCli
-            | ProviderCompactionAdapter::StreamJsonDisabled(_) => Vec::new(),
-        }
-    }
-
-    /// Default context window size in tokens for this provider.
     pub fn default_context_window(&self) -> u64 {
         self.catalog_entry()
             .map(|entry| entry.default_context_window)
             .unwrap_or(200_000)
     }
 
-    /// Returns Codex-specific CLI config overrides for auto-compact.
-    /// Codex uses model_auto_compact_token_limit (absolute token count).
     pub fn compact_cli_config(&self, percent: u64, context_window: u64) -> Vec<(String, String)> {
         let Some(adapter) = self.compaction_adapter() else {
             return Vec::new();
@@ -169,17 +120,8 @@ impl ProviderKind {
         }
     }
 
-    /// Returns true when this provider can own a reusable local tmux/process
-    /// session that AgentDesk may need to clear or pre-seed in inflight state.
-    pub fn uses_managed_tmux_backend(&self) -> bool {
+    pub fn supports_tui_hosting(&self) -> bool {
         self.catalog_entry()
-            .map(|entry| entry.managed_tmux_backend)
-            .unwrap_or(false)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn managed_tmux_wrapper_subcommand(&self) -> Option<&'static str> {
-        self.catalog_entry()
-            .and_then(|entry| entry.managed_tmux_wrapper_subcommand)
+            .is_some_and(|entry| entry.supports_tui_hosting)
     }
 }

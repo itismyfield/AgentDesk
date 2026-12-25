@@ -16,18 +16,9 @@ pub(in crate::services::discord) async fn note_intake_turn_started(
     generation: u64,
     source: &'static str,
 ) -> bool {
-    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
-    let owner = turn_view_owner_for_message(channel_id, message_id, generation);
-    shared
-        .turn_view_reconciler
-        .note_turn_started(
-            shared,
-            target,
-            owner,
-            TurnViewIdentity::IntakeHttp(http.clone()),
-            source,
-        )
+    note_intake_turn_started_with_attempt(shared, http, channel_id, message_id, generation, source)
         .await
+        .delivered()
 }
 
 pub(in crate::services::discord) async fn note_intake_turn_started_with_attempt(
@@ -100,40 +91,16 @@ pub async fn note_intake_turn_completed(
     generation: u64,
     source: &'static str,
 ) -> bool {
-    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
-    let owner = turn_view_owner_for_message(channel_id, message_id, generation);
-    shared
-        .turn_view_reconciler
-        .note_turn_completed(
-            shared,
-            target,
-            owner,
-            TurnViewIdentity::IntakeHttp(http.clone()),
-            source,
-        )
-        .await
-}
-
-pub(in crate::services::discord) async fn note_intake_turn_failed(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> bool {
-    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
-    let owner = turn_view_owner_for_message(channel_id, message_id, generation);
-    shared
-        .turn_view_reconciler
-        .note_turn_failed(
-            shared,
-            target,
-            owner,
-            TurnViewIdentity::IntakeHttp(http.clone()),
-            source,
-        )
-        .await
+    note_intake_turn_state(
+        shared,
+        channel_id,
+        message_id,
+        generation,
+        TurnViewIdentity::IntakeHttp(http.clone()),
+        TurnViewState::Completed,
+        source,
+    )
+    .await
 }
 
 pub async fn note_intake_turn_cleared(
@@ -341,11 +308,12 @@ pub(in crate::services::discord) async fn note_intake_queue_marker_removed_curre
     .await
 }
 
-async fn note_intake_turn_via_shared(
+pub(super) async fn note_intake_turn_state(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     message_id: MessageId,
     generation: u64,
+    identity: TurnViewIdentity,
     state: TurnViewState,
     source: &'static str,
 ) -> bool {
@@ -353,69 +321,8 @@ async fn note_intake_turn_via_shared(
     let owner = turn_view_owner_for_message(channel_id, message_id, generation);
     shared
         .turn_view_reconciler
-        .note_state(
-            shared,
-            target,
-            owner,
-            TurnViewIdentity::IntakeShared,
-            state,
-            source,
-        )
+        .note_state(shared, target, owner, identity, state, source)
         .await
-}
-
-pub(in crate::services::discord) async fn note_intake_turn_completed_via_shared(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> bool {
-    note_intake_turn_via_shared(
-        shared,
-        channel_id,
-        message_id,
-        generation,
-        TurnViewState::Completed,
-        source,
-    )
-    .await
-}
-
-pub(in crate::services::discord) async fn note_intake_turn_failed_via_shared(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> bool {
-    note_intake_turn_via_shared(
-        shared,
-        channel_id,
-        message_id,
-        generation,
-        TurnViewState::Failed,
-        source,
-    )
-    .await
-}
-
-pub(in crate::services::discord) async fn note_intake_turn_stopped_via_shared(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> bool {
-    note_intake_turn_via_shared(
-        shared,
-        channel_id,
-        message_id,
-        generation,
-        TurnViewState::Stopped,
-        source,
-    )
-    .await
 }
 
 pub async fn note_intake_turn_cleared_via_shared(
@@ -425,102 +332,14 @@ pub async fn note_intake_turn_cleared_via_shared(
     generation: u64,
     source: &'static str,
 ) -> bool {
-    note_intake_turn_via_shared(
+    note_intake_turn_state(
         shared,
         channel_id,
         message_id,
         generation,
+        TurnViewIdentity::IntakeShared,
         TurnViewState::None,
         source,
     )
     .await
-}
-
-pub async fn note_tui_anchor_started(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> bool {
-    let target = TurnViewTarget::tui_direct_bot_anchor(channel_id, message_id);
-    let owner = turn_view_owner_for_message(channel_id, message_id, generation);
-    shared
-        .turn_view_reconciler
-        .note_turn_started(shared, target, owner, TurnViewIdentity::ProviderBot, source)
-        .await
-}
-
-pub(in crate::services::discord) async fn note_tui_anchor_completed(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> bool {
-    let target = TurnViewTarget::tui_direct_bot_anchor(channel_id, message_id);
-    let owner = turn_view_owner_for_message(channel_id, message_id, generation);
-    shared
-        .turn_view_reconciler
-        .note_turn_completed(shared, target, owner, TurnViewIdentity::ProviderBot, source)
-        .await
-}
-
-pub(in crate::services::discord) async fn note_tui_anchor_completed_delivery(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> TurnViewDelivery {
-    note_tui_anchor_delivery(
-        shared,
-        channel_id,
-        message_id,
-        generation,
-        TurnViewState::Completed,
-        source,
-    )
-    .await
-}
-
-pub(in crate::services::discord) async fn note_tui_anchor_failed_delivery(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> TurnViewDelivery {
-    note_tui_anchor_delivery(
-        shared,
-        channel_id,
-        message_id,
-        generation,
-        TurnViewState::Failed,
-        source,
-    )
-    .await
-}
-
-async fn note_tui_anchor_delivery(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    state: TurnViewState,
-    source: &'static str,
-) -> TurnViewDelivery {
-    let target = TurnViewTarget::tui_direct_bot_anchor(channel_id, message_id);
-    let owner = turn_view_owner_for_message(channel_id, message_id, generation);
-    shared
-        .turn_view_reconciler
-        .note_state_delivery(
-            shared,
-            target,
-            owner,
-            TurnViewIdentity::ProviderBot,
-            state,
-            source,
-        )
-        .await
 }

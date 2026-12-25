@@ -134,14 +134,17 @@ fn verified(record: &Path, image_digest: impl FnOnce() -> Option<String>) -> Opt
 
 pub fn attach(health: &mut Value, detailed: bool) {
     if detailed && let Some(record) = RUNNING_BINARY.get().and_then(Option::as_ref) {
-        health["running_binary"] =
-            witness(record, process_boot::initialize().started_at_ms, Utc::now());
+        let mut evidence = witness(record, process_boot::initialize().started_at_ms, Utc::now());
+        evidence["instance_id"] =
+            json!(crate::services::platform::resolve_self_instance_id_without_config());
+        health["running_binary"] = evidence;
     }
 }
 
 fn witness(record: &SourceRecord, boot_started_at_ms: i64, observed_at: DateTime<Utc>) -> Value {
     json!({
         "source_sha": record.source_sha,
+        "binary_digest": record.sha256,
         "target": record.target,
         "boot_started_at_ms": boot_started_at_ms,
         "observed_at": observed_at,

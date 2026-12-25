@@ -4,9 +4,7 @@ use std::sync::mpsc;
 use std::time::UNIX_EPOCH;
 
 use super::*;
-use crate::services::herdr_launch::{
-    HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchCommand, RestoreResume, prepared,
-};
+use crate::services::herdr_launch::{HerdrCreateOutcome, HerdrLaunchCommand, prepared};
 use crate::services::session_host::EvidenceGap;
 
 const N: &str = "0123456789abcdef0123456789abcdef";
@@ -43,6 +41,7 @@ fn stamp(pid: u32) -> ProcessStamp {
 
 fn pane(id: &str, label: &str, occupant: PaneOccupant) -> ChannelPane {
     ChannelPane {
+        workspace_id: "workspace".into(),
         pane_id: id.into(),
         label: label.into(),
         token: None,
@@ -213,22 +212,32 @@ fn unrecorded_executions_come_before_adoption_and_foreign_panes_are_ignored() {
     assert_eq!(judged(&panes[2..]), Plan::Retire);
 }
 
-/// Answers E7 `Off`, and blocks its create until the test lets it go.
 struct BlockedCreate {
+    fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
     entered: Mutex<mpsc::Sender<()>>,
     release: Mutex<mpsc::Receiver<()>>,
 }
 
 impl HerdrLaunchHost for BlockedCreate {
-    fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        crate::config::session_hosts::EndpointMode::LegacyDedicated
+    fn create_permit<'a>(
+        &'a self,
+        endpoint: &'a HerdrLaunchEndpoint,
+    ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+        crate::services::herdr_launch::policy::fixture::permit(endpoint, 7)
     }
-    fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
-        RestoreResume::Off {
-            witness: ServerWitness::for_test(7),
-        }
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        Ok(crate::services::herdr_launch::policy::fixture::witness(
+            endpoint, 7,
+        ))
     }
-    fn create(&self, _: &HerdrCreateRequest) -> HerdrCreateOutcome {
+    fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+        &self.fixture_grants
+    }
+
+    fn create_user_default(
+        &self,
+        _: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
+    ) -> HerdrCreateOutcome {
         self.entered.lock().unwrap().send(()).unwrap();
         let _ = self.release.lock().unwrap().recv();
         HerdrCreateOutcome::Indeterminate("reply lost".into())
@@ -247,6 +256,7 @@ async fn a_launch_stays_in_flight_until_its_create_worker_returns_even_when_its_
     let (entered_tx, entered) = mpsc::channel();
     let (release, release_rx) = mpsc::channel();
     let host: Arc<dyn HerdrLaunchHost> = Arc::new(BlockedCreate {
+        fixture_grants: Default::default(),
         entered: Mutex::new(entered_tx),
         release: Mutex::new(release_rx),
     });
@@ -274,9 +284,9 @@ async fn a_launch_stays_in_flight_until_its_create_worker_returns_even_when_its_
                 &pool,
                 (&owner, super::super::CHANNEL_OWNER),
                 &endpoint,
-                (command, None),
+                (command, None, super::super::HerdrPlacement::Workspace),
                 &host,
-                None,
+                host.create_permit(&endpoint).await.unwrap(),
                 (&in_flight, checked),
             );
             let _ = created.await;

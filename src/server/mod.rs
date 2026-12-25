@@ -1,37 +1,27 @@
 mod bind_security_diagnostics;
-pub(crate) mod cron_catalog;
+mod campaign_deploy_checks;
 mod dashboard_auth;
+mod dashboard_events;
 mod dashboard_provision;
+mod dashboard_reads;
 #[cfg(test)]
 mod database_fixture_invariant_tests;
-pub mod dto;
 mod github_sync;
-pub(crate) mod issue_specs;
 pub(crate) mod maintenance;
-pub(crate) mod multinode_regression;
+mod maintenance_tick;
 mod outbox_actionable_delivery;
 mod outbox_delivery_alert;
-mod outbox_retry_policy;
-mod outbox_terminal_release;
 pub(crate) mod outbox_worker;
-mod policy_tick;
-mod policy_tick_logging;
-use outbox_retry_policy::{MessageOutboxFailureAction, message_outbox_failure_action};
 use outbox_worker::message_outbox_loop;
-mod rate_limit_fetch;
-mod rate_limit_headers;
+use outbox_worker::settle::{
+    self, MessageOutboxFailureAction, PendingMessageOutboxRow, message_outbox_failure_action,
+};
 mod rate_limit_profiles;
 mod rate_limit_sync;
 use rate_limit_profiles::{sync_named_profile_rate_limits, upsert_rate_limit_cache_entry};
-pub(crate) mod resource_locks;
 pub mod routes;
 mod routine_runtime;
-mod routine_script_audit;
-pub(crate) mod routine_services;
-mod startup_preflight;
-pub(crate) mod task_dispatch_claims;
-pub(crate) mod test_phase_runs;
-mod validation;
+mod single_flight;
 mod web_surface;
 mod worker_recovery;
 mod worker_registry;
@@ -48,69 +38,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::config::Config;
-use crate::engine::PolicyEngine;
 use crate::services::cluster::node_registry;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::health::health_port::stale_sweep_port;
 
 const MEMORY_HEALTH_STARTUP_REASON: &str = "startup";
-const MEMORY_HEALTH_FIVE_MIN_REASON: &str = "OnTick5min";
-const FIVE_MIN_POLICY_TICK_INTERVAL: u64 = 10;
 const MESSAGE_OUTBOX_CLAIM_STALE_SECS: i64 = 300;
-const POLICY_TICK_ADVISORY_LOCK_ID: i64 = 7_801_001;
-const POLICY_TICK_HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 const CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT: Duration = Duration::from_secs(8);
 
 fn claude_rate_limit_refresh_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-}
-
-struct PolicyTickHookGuard {
-    in_flight: Arc<AtomicBool>,
-}
-
-impl PolicyTickHookGuard {
-    fn acquire(engine: &PolicyEngine) -> Option<Self> {
-        let in_flight = engine.tick_hook_in_flight();
-        in_flight
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| Self { in_flight })
-    }
-}
-
-impl Drop for PolicyTickHookGuard {
-    fn drop(&mut self) {
-        self.in_flight.store(false, Ordering::Release);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PolicyTickHookOutcome {
-    Ok,
-    Error,
-    Timeout,
-    SkippedInFlight,
-    JoinError,
-}
-
-impl PolicyTickHookOutcome {
-    fn status(self) -> &'static str {
-        match self {
-            Self::Ok => "ok",
-            Self::Error => "error",
-            Self::Timeout => "timeout",
-            Self::SkippedInFlight => "skipped_inflight",
-            Self::JoinError => "join_error",
-        }
-    }
-}
-
-struct PolicyTickHookExecution {
-    outcome: PolicyTickHookOutcome,
-    elapsed: Duration,
-    error: Option<String>,
 }
 
 async fn try_acquire_pg_singleton_lock(
@@ -131,139 +68,14 @@ async fn refresh_memory_health_for_startup() {
     crate::services::memory::refresh_backend_health(MEMORY_HEALTH_STARTUP_REASON).await;
 }
 
-async fn refresh_memory_health_for_five_min_tick() {
-    crate::services::memory::refresh_backend_health(MEMORY_HEALTH_FIVE_MIN_REASON).await;
-}
-
-async fn cleanup_stale_pending_queue_tmp_files_for_five_min_tick() {
-    let result = tokio::task::spawn_blocking(
-        crate::services::turn_orchestrator::cleanup_stale_pending_queue_tmp_files_all_tokens,
-    )
-    .await;
-    match result {
-        Ok(audits) => {
-            let removed_stale = audits
-                .iter()
-                .filter(|audit| audit.action == "removed_stale")
-                .count();
-            let remove_failed = audits
-                .iter()
-                .filter(|audit| audit.action == "remove_failed")
-                .count();
-            let preserved_active = audits
-                .iter()
-                .filter(|audit| audit.action == "preserved_active")
-                .count();
-            if removed_stale > 0 || remove_failed > 0 {
-                tracing::warn!(
-                    scanned_tmp = audits.len(),
-                    removed_stale,
-                    remove_failed,
-                    preserved_active,
-                    "[policy-tick] pending_queue tmp cleanup completed"
-                );
-            } else if preserved_active > 0 {
-                tracing::debug!(
-                    scanned_tmp = audits.len(),
-                    preserved_active,
-                    "[policy-tick] pending_queue tmp cleanup found only active tmp writes"
-                );
-            }
-        }
-        Err(error) => {
-            tracing::warn!("[policy-tick] pending_queue tmp cleanup task failed: {error}");
-        }
-    }
-}
-
-fn is_five_min_policy_tick(count: u64) -> bool {
-    count != 0 && count % FIVE_MIN_POLICY_TICK_INTERVAL == 0
-}
-
-fn should_run_slo_api_friction_aggregation(count: u64, leader_epoch_pending: bool) -> bool {
-    leader_epoch_pending || is_five_min_policy_tick(count)
-}
-
-async fn run_slo_api_friction_aggregation_tick(
-    engine: &PolicyEngine,
-    pg_pool: Option<&PgPool>,
-    reason: &str,
-) {
-    let pool = pg_pool.or_else(|| engine.pg_pool());
-    tracing::debug!(reason, "[policy-tick] running SLO/api-friction aggregation");
-
-    if let Err(error) =
-        crate::services::api_friction::process_api_friction_patterns(pool, None, None).await
-    {
-        tracing::warn!(
-            reason,
-            "[policy-tick] api-friction aggregation failed: {error}"
-        );
-    }
-
-    // Turn-lifecycle SLO aggregation: compute, persist, and alert on threshold breach.
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let aggregates = crate::services::slo::run_aggregation_tick(pool, now_ms).await;
-    tracing::debug!(
-        reason,
-        aggregate_count = aggregates.len(),
-        "[policy-tick] SLO aggregation completed"
-    );
-}
-
-async fn run_leader_epoch_slo_api_friction_kickstart(
-    engine: &PolicyEngine,
-    pg_pool: Option<&PgPool>,
-) -> bool {
-    let pool = pg_pool.or_else(|| engine.pg_pool());
-    let advisory_lock = if let Some(pool) = pool {
-        match try_acquire_pg_singleton_lock(
-            pool,
-            POLICY_TICK_ADVISORY_LOCK_ID,
-            "policy-tick-leader-epoch",
-        )
-        .await
-        {
-            Ok(Some(conn)) => Some(conn),
-            Ok(None) => {
-                tracing::debug!(
-                    "[policy-tick] leader-epoch SLO/API-friction kickstart skipped: advisory lock held elsewhere"
-                );
-                return false;
-            }
-            Err(error) => {
-                tracing::warn!("[policy-tick] leader-epoch advisory lock failed: {error}");
-                return false;
-            }
-        }
-    } else {
-        None
-    };
-
-    run_slo_api_friction_aggregation_tick(engine, pool, "leader_epoch").await;
-
-    if let Some(conn) = advisory_lock {
-        release_pg_singleton_lock(
-            conn,
-            POLICY_TICK_ADVISORY_LOCK_ID,
-            "policy-tick-leader-epoch",
-        )
-        .await;
-    }
-
-    true
-}
-
 pub(crate) async fn run(
     config: Config,
-    engine: PolicyEngine,
     health_registry: Option<Arc<HealthRegistry>>,
     pg_pool: Option<PgPool>,
 ) -> Result<()> {
     crate::config::validate_config(&config)?;
     crate::services::running_binary::initialize();
     let modules = config.cluster.runtime_profile.modules();
-    crate::services::dispatches::wait_queue::set_runtime_cluster_config(config.cluster.clone());
     let pg_pool = match pg_pool {
         // Callers that provide a runtime pool have already completed the
         // startup migrate/config-audit/reseed sequence under the startup lock.
@@ -286,9 +98,10 @@ pub(crate) async fn run(
             pool
         }
     };
-    if pg_pool.is_none() {
+    let Some(runtime_pool) = pg_pool.as_ref() else {
         anyhow::bail!("PostgreSQL is required for AgentDesk server runtime");
-    }
+    };
+    crate::logging::pg_census::register_runtime_pool(runtime_pool);
     let startup_pg_pool = if pg_pool.is_some() {
         match crate::db::postgres::connect_for_startup(&config).await {
             Ok(pool) => pool,
@@ -302,10 +115,6 @@ pub(crate) async fn run(
     } else {
         None
     };
-    if let Some(pool) = pg_pool.as_ref() {
-        // Persist cancel tombstones across restarts even for callers without a pool.
-        crate::db::cancel_tombstones::set_global_pool(pool.clone());
-    }
     crate::services::observability::init_observability(pg_pool.clone());
     let _claude_tui_hook_endpoint =
         if crate::services::provider_hosting::any_requested_tui_hosting_driver_available(&config) {
@@ -319,48 +128,30 @@ pub(crate) async fn run(
             None
         };
 
-    startup_preflight::run();
-    let cluster_runtime = node_registry::bootstrap(
-        &config,
-        pg_pool.clone(),
-        crate::services::dispatches::cluster_hooks::HOOKS,
-    )
-    .await;
+    let cluster_runtime = node_registry::bootstrap(&config, pg_pool.clone()).await;
     let cluster_instance_id = cluster_runtime.instance_id().to_string();
-    if modules.hub_services
-        && let Some(pool) = pg_pool.clone()
-    {
-        crate::services::dispatch_watchdog::spawn(pool);
-    }
-    crate::pipeline::refresh_override_health_report(pg_pool.as_ref()).await;
-    let boot_reconcile_engine = match startup_pg_pool.as_ref() {
-        Some(pool) => Some(crate::engine::PolicyEngine::new_with_pg(
-            &config,
-            Some(pool.clone()),
-            crate::services::discord::health::slot_row_host_refusal,
-        )?),
-        None => None,
-    };
-    let startup_pool = startup_pg_pool.as_ref().or(pg_pool.as_ref());
-    crate::reconcile::reconcile_boot_runtime(
-        boot_reconcile_engine.as_ref().unwrap_or(&engine),
-        startup_pool,
-        &cluster_instance_id,
-        stale_sweep_port(health_registry.as_deref()),
-        crate::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name,
-    )
-    .await?;
-    drop(boot_reconcile_engine);
     drop(startup_pg_pool);
 
     let mut worker_registry = worker_registry::SupervisedWorkerRegistry::new(
         config.clone(),
-        engine.clone(),
         health_registry.clone(),
         pg_pool.clone().map(Arc::new),
         cluster_runtime,
     );
-    worker_registry.run_boot_only_steps().await?;
+    #[cfg(unix)]
+    {
+        worker_registry.transcript_context = || {
+            if crate::config::test_instance::requested() {
+                return None;
+            }
+            Some((
+                dirs::home_dir()?,
+                crate::config::runtime_root()?,
+                crate::config::session_hosts::local_node(),
+            ))
+        };
+    }
+    refresh_memory_health_for_startup().await;
     worker_registry.start_after_boot_reconcile()?;
     #[cfg(unix)]
     if let Some(pool) = pg_pool.clone() {
@@ -377,10 +168,12 @@ pub(crate) async fn run(
     let dashboard_dir = dashboard_provision::prepare_dashboard(modules.dashboard).await;
 
     let broadcast_tx = crate::eventbus::new_broadcast();
+    let dashboard_reads = modules
+        .dashboard
+        .then(|| dashboard_events::spawn(runtime_pool, broadcast_tx.clone()));
     let batch_buffer = worker_registry.start_after_websocket_broadcast(broadcast_tx.clone())?;
     let control_plane_auth_state = routes::AppState {
         pg_pool: pg_pool.clone(),
-        engine: engine.clone(),
         config: Arc::new(config.clone()),
         broadcast_tx: broadcast_tx.clone(),
         batch_buffer: batch_buffer.clone(),
@@ -393,6 +186,10 @@ pub(crate) async fn run(
         &dashboard_dir,
         _claude_tui_hook_endpoint.is_some(),
     );
+    let app = match dashboard_reads {
+        Some(reads) => app.layer(axum::Extension(reads)),
+        None => app,
+    };
 
     // Auth is fail-open without `server.auth_token`, so a non-loopback bind would hand the
     // mutating control plane to any LAN peer. Force loopback rather than refuse to boot.
@@ -405,129 +202,13 @@ pub(crate) async fn run(
     let app = crate::config::test_instance::lifecycle::with_control_routes(app)
         .map_err(anyhow::Error::msg)?;
     tracing::info!("HTTP server listening on {addr}");
-    routes::audit_explicit_auth_routes_on_boot(&config);
-    axum::serve(
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .await?;
+    .into_future();
+    crate::logging::pg_census::sampling_pool_while(runtime_pool, server).await?;
     Ok(())
-}
-
-#[cfg(test)]
-pub(crate) async fn run_five_min_policy_tiers_for_test(
-    pool: &PgPool,
-    engine: &PolicyEngine,
-) -> Result<()> {
-    let mut logging = policy_tick_logging::TickLogging::default();
-    for (hook, label) in [("OnTick1min", "1min"), ("OnTick5min", "5min")] {
-        fire_tick_hook_by_name_with_pg(engine, Some(pool), &mut logging, hook, label).await;
-    }
-    crate::reconcile::reconcile_completed_queue_review_drift_pg(pool, engine).await?;
-    Ok(())
-}
-
-async fn fire_tick_hook_by_name_with_pg(
-    engine: &PolicyEngine,
-    pg_pool: Option<&PgPool>,
-    tick_logging: &mut policy_tick_logging::TickLogging,
-    hook_name: &str,
-    label: &str,
-) {
-    // The orphan review timeout runs on the one-minute tier, including five-minute cycles.
-    if hook_name == "OnTick1min"
-        && let Some(pool) = pg_pool.or_else(|| engine.pg_pool())
-        && let Err(error) =
-            crate::reconcile::reconcile_missing_queue_review_dispatches_pg(pool, engine).await
-    {
-        tracing::warn!("[policy-tick] missing queue review dispatch reconcile failed: {error}");
-    }
-    let execution =
-        fire_tick_hook_by_name_with_timeout(engine, hook_name, label, POLICY_TICK_HOOK_TIMEOUT)
-            .await;
-    if let Some(pool) = pg_pool.or_else(|| engine.pg_pool()) {
-        policy_tick_logging::record_tick_hook_execution_pg(pool, tick_logging, label, &execution)
-            .await;
-    }
-    policy_tick_logging::observe_outer_drain(engine, hook_name, label, execution.outcome);
-}
-
-async fn fire_tick_hook_by_name_with_timeout(
-    engine: &PolicyEngine,
-    hook_name: &str,
-    label: &str,
-    hook_timeout: Duration,
-) -> PolicyTickHookExecution {
-    let Some(in_flight_guard) = PolicyTickHookGuard::acquire(engine) else {
-        tracing::warn!(
-            "[policy-tick] {} skipped: previous tick hook is still running",
-            label
-        );
-        return PolicyTickHookExecution {
-            outcome: PolicyTickHookOutcome::SkippedInFlight,
-            elapsed: Duration::ZERO,
-            error: None,
-        };
-    };
-
-    let start = std::time::Instant::now();
-    let engine_for_task = engine.clone();
-    let hook_name_owned = hook_name.to_string();
-    let label_owned = label.to_string();
-    let timed_out = std::sync::Arc::new(AtomicBool::new(false));
-    let timed_out_for_task = timed_out.clone();
-    let mut handle = tokio::task::spawn_blocking(move || {
-        let _guard = in_flight_guard;
-        let result = engine_for_task.try_fire_hook_by_name(&hook_name_owned, serde_json::json!({}));
-        let elapsed = start.elapsed();
-        if timed_out_for_task.load(Ordering::Acquire) {
-            tracing::warn!(
-                engine_label = engine_for_task.actor_label(),
-                queue_depth = engine_for_task.actor_queue_depth(),
-                "[policy-tick] {} finished after timeout in {}ms (post-timeout completion)",
-                label_owned,
-                elapsed.as_millis()
-            );
-        }
-        match result {
-            Ok(()) => PolicyTickHookExecution {
-                outcome: PolicyTickHookOutcome::Ok,
-                elapsed,
-                error: None,
-            },
-            Err(error) => PolicyTickHookExecution {
-                outcome: PolicyTickHookOutcome::Error,
-                elapsed,
-                error: Some(error.to_string()),
-            },
-        }
-    });
-
-    tokio::select! {
-        joined = &mut handle => match joined {
-            Ok(execution) => execution,
-            Err(error) => PolicyTickHookExecution {
-                outcome: PolicyTickHookOutcome::JoinError,
-                elapsed: start.elapsed(),
-                error: Some(error.to_string()),
-            },
-        },
-        _ = tokio::time::sleep(hook_timeout) => {
-            timed_out.store(true, Ordering::Release);
-            tracing::warn!(
-                engine_label = engine.actor_label(),
-                queue_depth = engine.actor_queue_depth(),
-                timeout_ms = hook_timeout.as_millis() as u64,
-                "[policy-tick] {} hook timed out; tick actor continues running in background",
-                label
-            );
-            PolicyTickHookExecution {
-                outcome: PolicyTickHookOutcome::Timeout,
-                elapsed: start.elapsed(),
-                error: None,
-            }
-        }
-    }
 }
 
 async fn upsert_kv_meta_pg_ignore(pg_pool: &PgPool, key: &str, value: &str) {
@@ -668,191 +349,21 @@ pub(crate) async fn trigger_claude_rate_limit_refresh_if_leader(
 }
 
 /// Rebuild the `dispatch_gate` snapshots off the hot dispatch path, once per rate-limit tick.
-/// This only warms the leader; followers refresh lazily via `refresh_snapshots_if_stale`.
 async fn refresh_dispatch_gate_snapshots(pg_pool: &PgPool) {
-    let now = chrono::Utc::now().timestamp();
-    crate::services::dispatch_gate::refresh_snapshots_from_db(pg_pool, now).await;
-    // Keeps the activation-path throttle from redundantly re-reading the cache.
-    crate::services::dispatch_gate::mark_snapshots_refreshed(now);
-}
-
-#[cfg(test)]
-mod policy_tick_schedule_tests {
-    use super::{is_five_min_policy_tick, should_run_slo_api_friction_aggregation};
-
-    #[test]
-    fn slo_api_friction_aggregation_runs_while_leader_epoch_is_pending() {
-        assert!(should_run_slo_api_friction_aggregation(0, true));
-        assert!(should_run_slo_api_friction_aggregation(1, true));
-        assert!(should_run_slo_api_friction_aggregation(9, true));
-        assert!(should_run_slo_api_friction_aggregation(10, true));
-    }
-
-    #[test]
-    fn slo_api_friction_aggregation_falls_back_to_five_min_after_kickstart() {
-        assert!(!should_run_slo_api_friction_aggregation(0, false));
-        assert!(!should_run_slo_api_friction_aggregation(1, false));
-        assert!(!should_run_slo_api_friction_aggregation(9, false));
-        assert!(should_run_slo_api_friction_aggregation(10, false));
-        assert!(should_run_slo_api_friction_aggregation(20, false));
-    }
-
-    #[test]
-    fn five_min_policy_tick_runs_on_every_tenth_nonzero_iteration() {
-        assert!(!is_five_min_policy_tick(0));
-        assert!(!is_five_min_policy_tick(1));
-        assert!(!is_five_min_policy_tick(9));
-        assert!(is_five_min_policy_tick(10));
-        assert!(is_five_min_policy_tick(20));
-    }
-}
-
-#[cfg(test)]
-mod rate_limit_header_tests {
-    use super::rate_limit_headers::{
-        parse_rate_limit_duration_seconds, parse_rate_limit_reset_value,
-    };
-
-    #[test]
-    fn parses_openai_relative_reset_duration() {
-        assert_eq!(parse_rate_limit_duration_seconds("6m0s"), Some(360));
-        assert_eq!(parse_rate_limit_duration_seconds("1s"), Some(1));
-        assert_eq!(parse_rate_limit_reset_value("500ms", 1_000), Some(1_001));
-    }
-
-    #[test]
-    fn parses_rfc3339_reset_timestamp() {
-        assert_eq!(
-            parse_rate_limit_reset_value("2026-06-17T00:00:00Z", 1_000),
-            Some(1_781_654_400)
-        );
-    }
-}
-
-#[cfg(test)]
-mod claude_oauth_usage_tests {
-    use super::rate_limit_fetch::parse_claude_oauth_usage_buckets;
-
-    #[test]
-    fn maps_fable_weekly_scoped_limit_without_synthesizing_missing_sonnet() {
-        let data = serde_json::json!({
-            "five_hour": {"utilization": 5.0, "resets_at": "2026-07-24T00:00:00Z"},
-            "seven_day": {"utilization": 58.0, "resets_at": "2026-07-28T00:00:00Z"},
-            "seven_day_sonnet": null,
-            "limits": [{
-                "kind": "weekly_scoped",
-                "percent": 55.0,
-                "resets_at": "2026-07-28T00:00:00Z",
-                "scope": {"model": {"display_name": "Fable"}}
-            }]
-        });
-
-        let buckets = parse_claude_oauth_usage_buckets(&data);
-        assert_eq!(buckets.len(), 3);
-        assert_eq!(buckets[2]["name"], "7d Fable");
-        assert_eq!(buckets[2]["used"], 55);
-        assert_eq!(buckets[2]["limit"], 100);
-        assert_eq!(buckets[2]["remaining"], 45);
-        assert_eq!(buckets[2]["reset"], 1_785_196_800);
-    }
-
-    #[test]
-    fn omits_fable_bucket_when_percent_is_missing_null_or_non_numeric() {
-        for invalid_percent in [
-            serde_json::Value::Null,
-            serde_json::json!("55"),
-            serde_json::json!({"renamed": 55.0}),
-        ] {
-            let mut fable = serde_json::json!({
-                "kind": "weekly_scoped",
-                "resets_at": "2026-07-28T00:00:00Z",
-                "scope": {"model": {"display_name": "Fable"}}
-            });
-            if !invalid_percent.is_object() {
-                fable["percent"] = invalid_percent;
-            }
-            let data = serde_json::json!({"limits": [fable]});
-
-            assert!(
-                parse_claude_oauth_usage_buckets(&data).is_empty(),
-                "invalid Fable usage must not synthesize 0%: {data}"
-            );
-        }
-    }
-
-    #[test]
-    fn selects_numeric_fable_from_multiple_scoped_limits() {
-        let data = serde_json::json!({
-            "limits": [
-                {
-                    "kind": "weekly_scoped",
-                    "percent": 73.0,
-                    "scope": {"model": {"display_name": "Sonnet"}}
-                },
-                {
-                    "kind": "weekly_scoped",
-                    "percent": null,
-                    "scope": {"model": {"display_name": "Fable"}}
-                },
-                {
-                    "kind": "weekly_scoped",
-                    "percent": 41.5,
-                    "scope": {"model": {"display_name": "Fable"}}
-                }
-            ]
-        });
-
-        let buckets = parse_claude_oauth_usage_buckets(&data);
-        assert_eq!(buckets.len(), 1);
-        assert_eq!(buckets[0]["name"], "7d Fable");
-        assert_eq!(buckets[0]["utilization"], 41.5);
-        assert_eq!(buckets[0]["used"], 41);
-    }
+    crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db(pg_pool).await;
 }
 
 fn measured_quota_percent(value: Option<f64>) -> Option<f64> {
     value.filter(|value| value.is_finite() && *value >= 0.0)
 }
 
-/// A `message_outbox` row claimed (up to 10 per batch) for in-process Discord delivery.
-#[derive(Clone, Debug)]
-struct PendingMessageOutboxRow {
-    id: i64,
-    target: String,
-    content: String,
-    bot: String,
-    source: String,
-    reason_code: Option<String>,
-    session_key: Option<String>,
-    retry_count: i64,
-    attachment:
-        Result<Option<Arc<crate::services::message_outbox::StoredOutboxAttachment>>, &'static str>,
-    claim_owner: String,
-    claimed_at: chrono::DateTime<chrono::Utc>,
-}
-
-// reason: callers branch on the variant only; the fields are kept for `Debug` diagnostics.
-#[allow(dead_code)]
-#[derive(Debug)]
-enum MessageOutboxLeaseUpdateError {
-    Db(sqlx::Error),
-    StaleLeaseLost {
-        outbox_id: i64,
-        claim_owner: String,
-        claimed_at: chrono::DateTime<chrono::Utc>,
-    },
-}
-
 #[cfg(test)]
 mod message_outbox_retry_tests {
+    use super::drain_message_outbox_batch_once;
     use super::outbox_delivery_alert::outbox_alert_snippet;
-    use super::outbox_retry_policy::{MessageOutboxFailureAction, message_outbox_failure_action};
-    use super::outbox_terminal_release::{
-        is_terminal_turn_delivery_outbox_source,
-        session_can_be_released_for_terminal_outbox_failure,
-    };
-    use super::{
-        MessageOutboxLeaseUpdateError, drain_message_outbox_batch_once, mark_message_outbox_sent_pg,
+    use super::outbox_worker::settle::{
+        MessageOutboxFailureAction, is_terminal_turn_delivery_outbox_source,
+        message_outbox_failure_action, settle_outbox_lease_pg,
     };
     use sqlx::Row as _;
 
@@ -882,10 +393,9 @@ mod message_outbox_retry_tests {
             return;
         };
         let pool = pg_db.connect_and_migrate().await;
-        // `relay_uncommitted_inflight_cleared` trips at a single occurrence.
         sqlx::query(
             "INSERT INTO observability_events (event_type, status)
-             VALUES ('relay_root_cause_counter', 'relay_uncommitted_inflight_cleared')",
+             VALUES ('invariant_violation', 'task_card_post_delivery_ambiguous')",
         )
         .execute(&pool)
         .await
@@ -946,50 +456,6 @@ mod message_outbox_retry_tests {
         assert!(!is_terminal_turn_delivery_outbox_source("system"));
     }
 
-    #[test]
-    fn session_release_requires_same_failed_outbox_session_when_present() {
-        assert!(session_can_be_released_for_terminal_outbox_failure(
-            Some("session-current"),
-            Some("session-current"),
-            Some(42),
-            42,
-        ));
-        assert!(!session_can_be_released_for_terminal_outbox_failure(
-            Some("session-current"),
-            Some("session-old"),
-            Some(42),
-            42,
-        ));
-        assert!(session_can_be_released_for_terminal_outbox_failure(
-            Some("session-current"),
-            Some("  "),
-            Some(42),
-            42,
-        ));
-    }
-
-    #[test]
-    fn session_release_requires_matching_terminal_delivery_outbox_marker() {
-        assert!(!session_can_be_released_for_terminal_outbox_failure(
-            Some("session-current"),
-            Some("session-current"),
-            None,
-            42,
-        ));
-        assert!(!session_can_be_released_for_terminal_outbox_failure(
-            Some("session-current"),
-            Some("session-current"),
-            Some(41),
-            42,
-        ));
-        assert!(session_can_be_released_for_terminal_outbox_failure(
-            Some("session-current"),
-            Some("session-current"),
-            Some(42),
-            42,
-        ));
-    }
-
     #[tokio::test]
     async fn old_owner_completion_after_stale_reclaim_is_noop_pg() {
         let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
@@ -1002,20 +468,23 @@ mod message_outbox_retry_tests {
         };
         let pool = pg_db.connect_and_migrate().await;
 
-        let row = sqlx::query(
-            "INSERT INTO message_outbox (
-                target, content, bot, source, status, retry_count, claimed_at, claim_owner
-             ) VALUES (
-                'channel:123', 'hello', 'notify', 'system', 'processing', 0,
-                NOW() - INTERVAL '10 minutes', 'old-owner'
-             )
-             RETURNING id, claimed_at",
+        let outbox_id = crate::services::message_outbox::enqueue_outbox_pg_returning_id(
+            &pool,
+            crate::services::message_outbox::OutboxMessage {
+                target: "channel:123",
+                content: "hello",
+                bot: "announce",
+                source: "system",
+                reason_code: None,
+                session_key: None,
+            },
         )
-        .fetch_one(&pool)
         .await
-        .expect("seed claimed message outbox row");
-        let outbox_id: i64 = row.try_get("id").unwrap();
-        let old_claimed_at: chrono::DateTime<chrono::Utc> = row.try_get("claimed_at").unwrap();
+        .expect("enqueue message outbox row")
+        .expect("new message outbox row");
+        let claimed = super::claim_pending_message_outbox_batch_pg(&pool, "old-owner").await;
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].bot, "command");
 
         sqlx::query(
             "UPDATE message_outbox
@@ -1028,12 +497,7 @@ mod message_outbox_retry_tests {
         .await
         .expect("reclaim message outbox row");
 
-        let result =
-            mark_message_outbox_sent_pg(&pool, outbox_id, "old-owner", old_claimed_at).await;
-        assert!(matches!(
-            result,
-            Err(MessageOutboxLeaseUpdateError::StaleLeaseLost { .. })
-        ));
+        assert!(!settle_outbox_lease_pg(&pool, &claimed[0], None).await);
 
         let state = sqlx::query(
             "SELECT status, claim_owner, sent_at
@@ -1060,81 +524,9 @@ mod message_outbox_retry_tests {
         pg_db.drop().await;
     }
 
-    /// The real claim/drain path keeps the stall alert's provider-owned DM identity.
-    #[tokio::test]
-    async fn stall_alert_dm_row_drains_with_provider_bot_pg() {
-        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
-            "agentdesk_stall_alert_outbox_drain",
-            "stall alert message-outbox drain routing tests",
-        )
-        .await
-        else {
-            return;
-        };
-        let pool = pg_db.connect_and_migrate().await;
-        let target = "channel:1479662682909966499";
-        let session_key = "codex/test/host:AgentDesk-codex-dm-900000000004865101";
-        let inserted = crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
-            &pool,
-            crate::services::message_outbox::OutboxMessage {
-                target,
-                content: "stall alert drain fixture",
-                bot: "notify",
-                source: "stall_watchdog",
-                reason_code: Some("stall_watchdog_suspected_stall"),
-                session_key: Some(session_key),
-            },
-            1800,
-        )
-        .await
-        .expect("enqueue stall alert row");
-        assert!(inserted);
-
-        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let observed_delivery = observed.clone();
-        let drained = drain_message_outbox_batch_once(&pool, Some("stall-alert-drain-test"), {
-            move |row| {
-                let observed_delivery = observed_delivery.clone();
-                async move {
-                    let bot = crate::services::message_outbox::delivery_bot_for_target_session(
-                        &row.target,
-                        &row.bot,
-                        row.session_key.as_deref(),
-                    )
-                    .into_owned();
-                    observed_delivery
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .push((row.target.clone(), row.source.clone(), bot));
-                    ("200 OK".to_string(), String::new())
-                }
-            }
-        })
-        .await;
-
-        assert_eq!(drained, 1);
-        assert_eq!(
-            *observed.lock().unwrap_or_else(|poison| poison.into_inner()),
-            vec![(
-                target.to_string(),
-                "stall_watchdog".to_string(),
-                "codex".to_string(),
-            )]
-        );
-        let status: String =
-            sqlx::query_scalar("SELECT status FROM message_outbox WHERE source='stall_watchdog'")
-                .fetch_one(&pool)
-                .await
-                .expect("load drained stall alert status");
-        assert_eq!(status, "sent");
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
     /// Mutation sentinel: removing the drain loop's fence call turns this into a delivery.
     #[tokio::test]
-    async fn drain_fences_superseded_circuit_row_before_delivery_pg() {
+    async fn drain_skips_a_row_reclaimed_before_delivery_pg() {
         let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_drain_delivery_fence",
             "worker delivery fence drain integration",
@@ -1144,102 +536,65 @@ mod message_outbox_retry_tests {
             return;
         };
         let pool = pg_db.connect_and_migrate().await;
-        // Stage a genuine circuit-stamped row through the validated producers.
-        use crate::services::message_outbox_circuit_authority as circuit;
-        sqlx::query(
-            "INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation,status)
-             VALUES('discord','777','node-a',7,'active')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed active intake owner");
-        let coord = match circuit::reserve_next_authority(
-            &pool, "discord", "777", "node-a", 7, "e1", 10, 1, None,
-        )
-        .await
-        .expect("reserve authority")
-        {
-            circuit::AuthorityReservation::Reserved(coordinate) => coordinate,
-            other => panic!("unexpected reservation: {other:?}"),
-        };
-        let id = match circuit::stage_held(
-            &pool,
-            crate::services::message_outbox::OutboxMessage {
-                target: "channel:777",
-                content: "fenced body",
-                bot: "notify",
-                source: "system",
-                reason_code: Some("fence"),
-                session_key: Some("channel:777"),
-            },
-            &coord,
-            300,
-        )
-        .await
-        .expect("stage held circuit row")
-        {
-            circuit::StageHeldOutcome::Staged { id } => id,
-            other => panic!("unexpected stage outcome: {other:?}"),
-        };
-        assert_eq!(
-            circuit::activate_fenced(&pool, id, &coord)
-                .await
-                .expect("activate"),
-            circuit::CircuitActivation::Activated
-        );
-        // A newer episode reserves epoch 2, superseding the row's stamped epoch 1.
-        assert!(matches!(
-            circuit::reserve_next_authority(
+        for target in ["channel:777", "channel:778"] {
+            let inserted = crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
                 &pool,
-                "discord",
-                "777",
-                "node-a",
-                7,
-                "e2",
-                10,
-                1,
-                Some(1)
+                crate::services::message_outbox::OutboxMessage {
+                    target,
+                    content: "fenced body",
+                    bot: "notify",
+                    source: "system",
+                    reason_code: Some("fence"),
+                    session_key: Some(target),
+                },
+                300,
             )
             .await
-            .expect("supersede authority"),
-            circuit::AuthorityReservation::Reserved(_)
-        ));
+            .expect("enqueue outbox row");
+            assert!(inserted);
+        }
 
         let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<i64>::new()));
-        let observed_delivery = observed.clone();
-        let drained = drain_message_outbox_batch_once(&pool, Some("fence-drain-test"), {
-            move |row| {
-                let observed_delivery = observed_delivery.clone();
-                async move {
-                    observed_delivery
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .push(row.id);
-                    ("200 OK".to_string(), String::new())
-                }
+        let drained = drain_message_outbox_batch_once(&pool, Some("fence-drain-test"), |row| {
+            let (observed, pool) = (observed.clone(), pool.clone());
+            async move {
+                observed
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(row.id);
+                sqlx::query("UPDATE message_outbox SET claim_owner = 'new-owner' WHERE id <> $1")
+                    .bind(row.id)
+                    .execute(&pool)
+                    .await
+                    .expect("reclaim the other row");
+                ("200 OK".to_string(), String::new())
             }
         })
         .await;
 
-        assert_eq!(drained, 1, "the row is claimed and accounted for");
-        assert!(
-            observed
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .is_empty(),
-            "a superseded circuit row must never reach deliver()"
+        assert_eq!(drained, 2, "both rows are claimed and accounted for");
+        let delivered = observed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert_eq!(
+            delivered.len(),
+            1,
+            "a reclaimed row must never reach deliver()"
         );
-        let row =
-            sqlx::query("SELECT status,delivery_fence_checked_at FROM message_outbox WHERE id=$1")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .expect("load fenced row");
-        assert_eq!(row.get::<String, _>("status"), "cancelled");
+        let row = sqlx::query(
+            "SELECT status, claim_owner, delivery_fence_checked_at
+               FROM message_outbox WHERE id <> $1",
+        )
+        .bind(delivered[0])
+        .fetch_one(&pool)
+        .await
+        .expect("load reclaimed row");
+        assert_eq!(row.get::<String, _>("status"), "processing");
+        assert_eq!(row.get::<String, _>("claim_owner"), "new-owner");
         assert!(
             row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("delivery_fence_checked_at")
-                .is_some(),
-            "the fenced row must stamp delivery_fence_checked_at"
+                .is_none()
         );
 
         pool.close().await;
@@ -1247,174 +602,17 @@ mod message_outbox_retry_tests {
     }
 }
 
-async fn mark_message_outbox_sent_pg(
-    pool: &PgPool,
-    outbox_id: i64,
-    claim_owner: &str,
-    claimed_at: chrono::DateTime<chrono::Utc>,
-) -> std::result::Result<(), MessageOutboxLeaseUpdateError> {
-    let result = sqlx::query(
-        "UPDATE message_outbox
-            SET status = 'sent',
-                sent_at = NOW(),
-                error = NULL, attachment_filename = NULL, attachment_content_type = NULL, attachment_data = NULL,
-                retry_count = 0,
-                next_attempt_at = NULL,
-                claimed_at = NULL,
-                claim_owner = NULL
-          WHERE id = $1
-            AND claim_owner = $2
-            AND claimed_at = $3",
-    )
-    .bind(outbox_id)
-    .bind(claim_owner)
-    .bind(claimed_at)
-    .execute(pool)
-    .await
-    .map_err(|error| {
-        tracing::warn!(
-            outbox_id,
-            claim_owner,
-            %claimed_at,
-            %error,
-            "[outbox] db failure while marking message_outbox row sent"
-        );
-        MessageOutboxLeaseUpdateError::Db(error)
-    })?;
-    if result.rows_affected() == 0 {
-        tracing::warn!(
-            outbox_id,
-            claim_owner,
-            %claimed_at,
-            "[outbox] stale lease no-op while marking message_outbox row sent"
-        );
-        return Err(MessageOutboxLeaseUpdateError::StaleLeaseLost {
-            outbox_id,
-            claim_owner: claim_owner.to_string(),
-            claimed_at,
-        });
-    }
-    Ok(())
-}
+use outbox_worker::claim::{claim_pending_message_outbox_batch_pg, holds_claim_lease_pg};
 
-async fn mark_message_outbox_failed_pg(
-    pool: &PgPool,
-    outbox_id: i64,
-    error_text: &str,
-    retry_count: i64,
-    claim_owner: &str,
-    claimed_at: chrono::DateTime<chrono::Utc>,
-) -> std::result::Result<(), MessageOutboxLeaseUpdateError> {
-    let result = sqlx::query(
-        "UPDATE message_outbox
-            SET status = 'failed',
-                error = $1,
-                retry_count = $2,
-                next_attempt_at = NULL,
-                claimed_at = NULL,
-                claim_owner = NULL
-          WHERE id = $3
-            AND claim_owner = $4
-            AND claimed_at = $5",
-    )
-    .bind(error_text)
-    .bind(retry_count)
-    .bind(outbox_id)
-    .bind(claim_owner)
-    .bind(claimed_at)
-    .execute(pool)
-    .await
-    .map_err(|error| {
-        tracing::warn!(
-            outbox_id,
-            claim_owner,
-            %claimed_at,
-            %error,
-            "[outbox] db failure while marking message_outbox row failed"
-        );
-        MessageOutboxLeaseUpdateError::Db(error)
-    })?;
-    if result.rows_affected() == 0 {
-        tracing::warn!(
-            outbox_id,
-            claim_owner,
-            %claimed_at,
-            "[outbox] stale lease no-op while marking message_outbox row failed"
-        );
-        return Err(MessageOutboxLeaseUpdateError::StaleLeaseLost {
-            outbox_id,
-            claim_owner: claim_owner.to_string(),
-            claimed_at,
-        });
-    }
-    Ok(())
-}
-
-async fn schedule_message_outbox_retry_pg(
-    pool: &PgPool,
-    outbox_id: i64,
-    error_text: &str,
-    retry_count: i64,
-    backoff_secs: i64,
-    claim_owner: &str,
-    claimed_at: chrono::DateTime<chrono::Utc>,
-) -> std::result::Result<(), MessageOutboxLeaseUpdateError> {
-    let result = sqlx::query(
-        "UPDATE message_outbox
-            SET status = 'pending',
-                error = $1,
-                retry_count = $2,
-                next_attempt_at = NOW() + ($3::bigint * INTERVAL '1 second'),
-                claimed_at = NULL,
-                claim_owner = NULL
-          WHERE id = $4
-            AND claim_owner = $5
-            AND claimed_at = $6",
-    )
-    .bind(error_text)
-    .bind(retry_count)
-    .bind(backoff_secs)
-    .bind(outbox_id)
-    .bind(claim_owner)
-    .bind(claimed_at)
-    .execute(pool)
-    .await
-    .map_err(|error| {
-        tracing::warn!(
-            outbox_id,
-            claim_owner,
-            %claimed_at,
-            %error,
-            "[outbox] db failure while scheduling message_outbox row retry"
-        );
-        MessageOutboxLeaseUpdateError::Db(error)
-    })?;
-    if result.rows_affected() == 0 {
-        tracing::warn!(
-            outbox_id,
-            claim_owner,
-            %claimed_at,
-            "[outbox] stale lease no-op while scheduling message_outbox row retry"
-        );
-        return Err(MessageOutboxLeaseUpdateError::StaleLeaseLost {
-            outbox_id,
-            claim_owner: claim_owner.to_string(),
-            claimed_at,
-        });
-    }
-    Ok(())
-}
-
-use outbox_worker::claim::claim_pending_message_outbox_batch_pg;
-
-async fn drain_message_outbox_batch_once<F, Fut>(
+async fn drain_message_outbox_batch_once<F, Fut, Attempt>(
     pg_pool: &PgPool,
     claim_owner: Option<&str>,
     mut deliver: F,
 ) -> usize
 where
     F: FnMut(PendingMessageOutboxRow) -> Fut,
-    Fut: std::future::Future<Output = (String, String)>,
+    Fut: std::future::Future<Output = Attempt>,
+    Attempt: Into<outbox_actionable_delivery::DeliveryAttempt>,
 {
     let pending =
         claim_pending_message_outbox_batch_pg(pg_pool, claim_owner.unwrap_or("message-outbox"))
@@ -1424,54 +622,48 @@ where
     }
 
     for row in &pending {
-        // Re-check delivery authority under the claim lease. A fence error defers the send.
-        use crate::services::message_outbox_circuit_authority::DeliveryFenceOutcome;
-        match outbox_worker::fence_delivery(pg_pool, row).await {
-            Ok(DeliveryFenceOutcome::Cleared) => {}
-            Ok(DeliveryFenceOutcome::Fenced) => {
-                tracing::info!(
-                    outbox_id = row.id,
-                    target = %row.target,
-                    "[outbox] delivery fenced before send"
-                );
-                continue;
-            }
-            Ok(DeliveryFenceOutcome::LeaseLost) => {
-                tracing::warn!(
-                    outbox_id = row.id,
-                    claim_owner = %row.claim_owner,
-                    "[outbox] delivery fence: stale lease, skipping send"
-                );
-                continue;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    outbox_id = row.id,
-                    %error,
-                    "[outbox] delivery fence db error, deferring send this cycle"
-                );
-                continue;
-            }
-        }
-        if crate::services::message_outbox::routine_incident::is_incident(
+        if crate::services::message_outbox::routine_incident::is_fenced(
             &row.source,
             row.reason_code.as_deref(),
         ) {
             outbox_actionable_delivery::routine_incident::deliver(pg_pool, row, || {
-                deliver(row.clone())
+                use futures::future::{Either, ready};
+                match &row.attachment {
+                    Err(error) => Either::Left(ready(
+                        outbox_actionable_delivery::DeliveryAttempt::BeforePost(
+                            "invalid_attachment".into(),
+                            error.to_string(),
+                        ),
+                    )),
+                    Ok(_) => {
+                        let pending = deliver(row.clone());
+                        Either::Right(async move { pending.await.into() })
+                    }
+                }
             })
             .await;
             continue;
         }
+        let lease = holds_claim_lease_pg(pg_pool, row).await;
+        if !matches!(lease, Ok(true)) {
+            tracing::warn!(
+                outbox_id = row.id,
+                claim_owner = %row.claim_owner,
+                error = ?lease.err(),
+                "[outbox] claim lease not confirmed, skipping send"
+            );
+            continue;
+        }
         let (status, err_text) = match &row.attachment {
             Err(error) => ("invalid_attachment".to_string(), error.to_string()),
-            Ok(_) => deliver(row.clone()).await,
+            Ok(_) => {
+                let attempt: outbox_actionable_delivery::DeliveryAttempt =
+                    deliver(row.clone()).await.into();
+                attempt.into_response()
+            }
         };
         if status == "200 OK" {
-            if mark_message_outbox_sent_pg(pg_pool, row.id, &row.claim_owner, row.claimed_at)
-                .await
-                .is_ok()
-            {
+            if settle::settle_outbox_lease_pg(pg_pool, row, None).await {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::debug!(
                     "[{ts}] [outbox] ✅ delivered msg {} → {}",
@@ -1482,42 +674,13 @@ where
         } else {
             let error_text = format!("{status}: {err_text}");
             let action = outbox_actionable_delivery::failure_action(row, &status);
-            match action {
-                MessageOutboxFailureAction::Fail { retry_count } => {
-                    let failed_update = mark_message_outbox_failed_pg(
-                        pg_pool,
-                        row.id,
-                        &error_text,
-                        retry_count,
-                        &row.claim_owner,
-                        row.claimed_at,
-                    )
-                    .await;
-                    if failed_update.is_ok() {
-                        outbox_terminal_release::release_session(pg_pool, row, &error_text).await;
-                        // After the release, so reporting never delays freeing the channel. The
-                        // destination is never notified: it may be the failing target itself.
-                        outbox_delivery_alert::note_terminal_outbox_delivery_failure(
-                            row,
-                            &error_text,
-                        );
-                    }
-                }
-                MessageOutboxFailureAction::Retry {
-                    retry_count,
-                    backoff_secs,
-                } => {
-                    let _ = schedule_message_outbox_retry_pg(
-                        pg_pool,
-                        row.id,
-                        &error_text,
-                        retry_count,
-                        backoff_secs,
-                        &row.claim_owner,
-                        row.claimed_at,
-                    )
-                    .await;
-                }
+            let settled =
+                settle::settle_outbox_lease_pg(pg_pool, row, Some((&error_text, action))).await;
+            if settled && matches!(action, MessageOutboxFailureAction::Fail { .. }) {
+                settle::release_session(pg_pool, row, &error_text).await;
+                // After the release, so reporting never delays freeing the channel. The
+                // destination is never notified: it may be the failing target itself.
+                outbox_delivery_alert::note_terminal_outbox_delivery_failure(row, &error_text);
             }
             tracing::warn!(
                 "[outbox] ❌ msg {} → {} failed: {status} ({action:?})",
@@ -1530,27 +693,15 @@ where
     pending.len()
 }
 
-async fn dm_reply_retry_loop(pg_pool: Arc<PgPool>) {
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
-    interval.tick().await; // skip immediate first tick
-    loop {
-        interval.tick().await;
-        crate::services::discord::retry_failed_dm_notifications(Some(pg_pool.as_ref())).await;
-    }
-}
-
-/// Auth-boundary tests for the root-mounted control-plane routers (`/tui/*`, `/hooks/*`).
-/// They live here because composing a router with `auth_middleware` is a server-layer job.
 #[cfg(test)]
 mod control_plane_auth_tests {
     use std::net::SocketAddr;
     use std::sync::Arc;
 
     use axum::Router;
-    use axum::body::{Body, to_bytes};
+    use axum::body::Body;
     use axum::extract::ConnectInfo;
     use axum::http::{Method, Request, StatusCode, header::AUTHORIZATION};
-    use serde_json::{Value, json};
     use tower::ServiceExt;
 
     use crate::server::routes::AppState;
@@ -1558,7 +709,6 @@ mod control_plane_auth_tests {
     use crate::services::claude_tui::hook_server::{
         HookServerState, hook_receiver_router_with_state,
     };
-    use crate::services::claude_tui::tui_relay::{FakeSendBackend, router_with_send_backend};
 
     fn test_app_state(auth_token: Option<&str>) -> AppState {
         let mut config = crate::config::Config::default();
@@ -1570,7 +720,6 @@ mod control_plane_auth_tests {
         let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         AppState {
             pg_pool: None,
-            engine: crate::ke_engine_test_host::policy_engine(&config).expect("test policy engine"),
             config: Arc::new(config),
             broadcast_tx: tx,
             batch_buffer: buf,
@@ -1579,40 +728,10 @@ mod control_plane_auth_tests {
         }
     }
 
-    fn protected_tui_router(auth_token: Option<&str>) -> Router {
-        router_with_send_backend(Arc::new(FakeSendBackend)).layer(
-            axum::middleware::from_fn_with_state(test_app_state(auth_token), auth_middleware),
-        )
-    }
-
     fn protected_hook_router(auth_token: Option<&str>) -> Router {
         hook_receiver_router_with_state(HookServerState::new()).layer(
             axum::middleware::from_fn_with_state(test_app_state(auth_token), auth_middleware),
         )
-    }
-
-    fn tui_send_request(peer: &str, token: Option<&str>, text: &str) -> Request<Body> {
-        let body = json!({
-            "session_name": "test-session",
-            "text": text,
-            "submit": true,
-        });
-        let mut request = Request::builder()
-            .method(Method::POST)
-            .uri("/tui/send")
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
-            .expect("build request");
-        request.extensions_mut().insert(ConnectInfo(
-            peer.parse::<SocketAddr>().expect("valid socket addr"),
-        ));
-        if let Some(token) = token {
-            request.headers_mut().insert(
-                AUTHORIZATION,
-                format!("Bearer {token}").parse().expect("valid bearer"),
-            );
-        }
-        request
     }
 
     fn hook_request(peer: &str, token: Option<&str>) -> Request<Body> {
@@ -1632,73 +751,6 @@ mod control_plane_auth_tests {
             );
         }
         request
-    }
-
-    async fn response_json(response: axum::response::Response) -> Value {
-        let bytes = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("read response body");
-        serde_json::from_slice(&bytes).expect("json response")
-    }
-
-    #[tokio::test]
-    async fn tui_send_rejects_unauthenticated_non_loopback_when_protected() {
-        let app = protected_tui_router(Some("secret"));
-
-        let response = app
-            .oneshot(tui_send_request("10.0.0.5:8791", None, "hello"))
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn tui_send_rejects_unauthenticated_non_loopback_when_unconfigured() {
-        // Defense in depth: even with no auth_token configured ("local-only
-        // mode"), a non-loopback caller must NOT reach the control plane.
-        let app = protected_tui_router(None);
-
-        let response = app
-            .oneshot(tui_send_request("10.0.0.5:8791", None, "hello"))
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn tui_send_valid_input_with_valid_auth_returns_success() {
-        let app = protected_tui_router(Some("secret"));
-
-        let response = app
-            .oneshot(tui_send_request(
-                "10.0.0.5:8791",
-                Some("secret"),
-                "hello\nworld",
-            ))
-            .await
-            .expect("response");
-        let status = response.status();
-        let body = response_json(response).await;
-
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["ok"], true);
-        assert_eq!(body["session_name"], "test-session");
-        assert_eq!(body["bytes"].as_u64(), Some("hello\nworld".len() as u64));
-        assert_eq!(body["submitted"], true);
-    }
-
-    #[tokio::test]
-    async fn tui_send_allows_loopback_without_bearer_when_protected() {
-        let app = protected_tui_router(Some("secret"));
-
-        let response = app
-            .oneshot(tui_send_request("127.0.0.1:8791", None, "hello"))
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]

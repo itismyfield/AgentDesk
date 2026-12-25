@@ -1,0 +1,68 @@
+use super::claude_stop_delivery::ClaudeTuiInterruptPhase;
+use crate::services::claude_tui::activity::{self, Foreground, Snapshot};
+use crate::services::session_host::{
+    HostError, HostMutation, HostSessionRef, InteractiveSessionHost,
+};
+use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
+use std::path::Path;
+
+pub(super) fn spawn_blocking<R: Send + 'static>(
+    task: impl FnOnce() -> R + Send + 'static,
+) -> tokio::task::JoinHandle<R> {
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    let root = crate::services::tui_prompt_dedupe::binding_events::test_root();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        let _root =
+            super::codex_stop_delivery_hook_test_support::TestBindingRoot::enter(root.as_deref());
+        task()
+    })
+}
+
+pub(super) struct ForegroundEvidence {
+    snapshot: Snapshot,
+    matches_source: bool,
+}
+
+impl ForegroundEvidence {
+    pub(super) fn observe(
+        session: &str,
+        path: &str,
+        nonce: Option<&str>,
+        owned: Option<&SourceBinding>,
+    ) -> Self {
+        let path = Path::new(path);
+        let snapshot = activity::observe_for_stop(session);
+        let file = owned.map(|owned| (owned.source.dev, owned.source.ino));
+        let channel = owned.map(|owned| owned.channel_id);
+        let matches_source = owned.is_none_or(|owned| {
+            owned.provider == ShadowProvider::Claude && owned.source.path == path
+        }) && snapshot.foreground_matches(path, nonce, file, channel);
+        Self {
+            snapshot,
+            matches_source,
+        }
+    }
+
+    pub(super) fn phase(&self) -> ClaudeTuiInterruptPhase {
+        use ClaudeTuiInterruptPhase::*;
+        match self.snapshot.foreground {
+            Foreground::Generating | Foreground::Tool if self.matches_source => ActiveGeneration,
+            Foreground::Submitted => UserSubmitted,
+            Foreground::Idle => PromptReady,
+            _ => Ambiguous,
+        }
+    }
+
+    pub(super) fn still_active(&self, session: &str, path: &str, nonce: Option<&str>) -> bool {
+        let now = Self::observe(session, path, nonce, None);
+        self.matches_source && now.matches_source && self.snapshot.same_turn(&now.snapshot)
+    }
+}
+
+pub(super) fn send_escape(
+    host: &dyn InteractiveSessionHost,
+    session: HostSessionRef<'_>,
+) -> Result<HostMutation, HostError> {
+    host.send_keys(session, &["Escape"])
+}

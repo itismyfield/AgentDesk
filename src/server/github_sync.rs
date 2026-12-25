@@ -85,17 +85,6 @@ pub(super) async fn github_sync_loop(pg_pool: Arc<PgPool>, interval_minutes: u64
                 }
             };
 
-            match crate::github::triage::triage_new_issues_pg(&pg_pool, &repo.id, &issues).await {
-                Ok(count) if count > 0 => {
-                    tracing::info!(target: TRACING_TARGET, "[github-sync] Triaged {count} new issues for {}", repo.id);
-                }
-                Err(error) => {
-                    tracing::warn!(target: TRACING_TARGET, "[github-sync] Triage failed for {}: {error}", repo.id);
-                    had_errors = true;
-                }
-                _ => {}
-            }
-
             match crate::github::sync::sync_github_issues_for_repo_pg(&pg_pool, &repo.id, &issues)
                 .await
             {
@@ -116,6 +105,7 @@ pub(super) async fn github_sync_loop(pg_pool: Arc<PgPool>, interval_minutes: u64
                 }
             }
         }
+        crate::github::sync::sync_projects(&pg_pool, None).await;
 
         record_periodic_job_execution_pg(
             &pg_pool,

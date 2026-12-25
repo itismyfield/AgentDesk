@@ -1,4 +1,6 @@
 # Claude Idle 입력 준비 확정 — #8080 설계 d2
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs -->
+<!-- doc-path-refs: removed src/services/claude/tui_session_launch/prepared.rs src/services/claude_compact_trigger.rs src/services/claude_tui/readiness/compact.rs -->
 
 구현 A+B 및 compact 완료 수리 source SHA: e46154b856cdc6ce4f00b3a628c045e26e16fd0e. 최신 compact 완료 계약과 검증은 [보고서](transcript-readiness.report.md)의 B 완료 수리 절을 따른다.
 
@@ -8,6 +10,8 @@ main: 4f30c67d9a48eacad96a99faff9fd442d0d4dd3c.
 r2 문서 기준: 0b0f39c582a9073fdb20b62512bc7794a18d1281. 리뷰 P1/P2와 코디네이터의 busy 불변 결정을 반영했다.
 설계 d2 레그는 문서·모델만 변경했다. 구현 A 보완은 문서 끝 절을 따른다. [이슈와 DoD](https://github.com/itismyfield/AgentDesk/issues/8080)를 gh issue view로 읽었다.
 아래 코드 표에서 src/services/ 접두어는 생략한다.
+
+초안 보호와 복구는 d2 설계 당시의 전제다. #9791에서 입력창 본문에 따른 보류·보관·재생성을 제거했다. 현행 제출 조건은 [#9791 적용 기준](../../design/8328-owner-input-busy-inject.md#9791-적용-기준)을 따른다.
 
 ## 0. 운영 전제와 상태 차트
 
@@ -76,40 +80,40 @@ R=준비 증거, D=draft/사용자 입력 focus veto, W=관측/wake, K=first-key
 
 | file:line | 현재 판정·46열/resize 실패 | 제안 모델/행동 |
 |---|---|---|
-| claude_tui/input.rs:315 | snapshot이 marker/draft/alive/capture/tail을 합침 | R을 별도 evidence로 분리; snapshot은 D/진단 |
-| input.rs:613, :621, :643 | fresh/followup 공통 wait | 공통 current R resolver/wait |
-| input.rs:660 | cold MCP 배너를 재캡처해 영구형 오류 | 배너를 R/재생성 근거에서 제거. 실제 input focus 안전 veto 유지 |
-| input.rs:685 | buffered Stop 뒤 marker가 있어야 ready | W 뒤 현재 R 재관측 |
-| input.rs:709 | Idle도 pane busy/draft/auth가 거절 | transcript R과 D 분리; screen busy/auth는 Idle을 뒤집지 못함 |
-| input.rs:744, :863 | global Notify 전후 snapshot, 5/10초 예산 | scoped subscribe-before-observe; global Notify는 힌트 |
-| input.rs:772, :790 | event 뒤 marker 또는 Idle+screen | 현재 source R만 준비 확정 |
-| input.rs:990, :1006, :1028, :1073 | polling도 marker/MCP/busy를 요구 | bounded transcript read. 좁은 pane를 준비 timeout 이유로 만들지 않음 |
-| input.rs:1034 | startup dialog 자동 응답 | 기존 trust/focus 보호만; 새 auto-trust/ready 근거 아님 |
-| input.rs:1086, :1149 | timeout과 stranded draft 정리 | pre-key 대기는 Held/wake. 정리는 기존 AgentDesk 귀속 proof만 |
-| input.rs:1232, :1238, :1248, :1266 | marker/final_prompt_ready/foreground busy/MCP | 일반 입력 R 호출 제거. 남는 reverse/control/presence는 아래 예외표 |
-| input.rs:1414, :1456, :1499 | recorded-turn이 없으면 marker 대기 | empty/init-only는 current Start, 완료 턴은 strict current Idle |
+| [당시 Claude 준비 상태 판독](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/claude_tui/input.rs#L312-L340) | snapshot이 marker/draft/alive/capture/tail을 합침 | R을 별도 evidence로 분리; snapshot은 D/진단 |
+| input.rs, :621, :643 | fresh/followup 공통 wait | 공통 current R resolver/wait |
+| input.rs | cold MCP 배너를 재캡처해 영구형 오류 | 배너를 R/재생성 근거에서 제거. 실제 input focus 안전 veto 유지 |
+| input.rs | buffered Stop 뒤 marker가 있어야 ready | W 뒤 현재 R 재관측 |
+| input.rs | Idle도 pane busy/draft/auth가 거절 | transcript R과 D 분리; screen busy/auth는 Idle을 뒤집지 못함 |
+| input.rs, :863 | global Notify 전후 snapshot, 5/10초 예산 | scoped subscribe-before-observe; global Notify는 힌트 |
+| input.rs, :790 | event 뒤 marker 또는 Idle+screen | 현재 source R만 준비 확정 |
+| input.rs, :1006, :1028, :1073 | polling도 marker/MCP/busy를 요구 | bounded transcript read. 좁은 pane를 준비 timeout 이유로 만들지 않음 |
+| input.rs | startup dialog 자동 응답 | 기존 trust/focus 보호만; 새 auto-trust/ready 근거 아님 |
+| input.rs, :1149 | timeout과 stranded draft 정리 | pre-key 대기는 Held/wake. 정리는 기존 AgentDesk 귀속 proof만 |
+| input.rs, :1238, :1248, :1266 | marker/final_prompt_ready/foreground busy/MCP | 일반 입력 R 호출 제거. 남는 reverse/control/presence는 아래 예외표 |
+| input.rs, :1456, :1499 | recorded-turn이 없으면 marker 대기 | empty/init-only는 current Start, 완료 턴은 strict current Idle |
 | input/submission.rs:17, :27, :137, :153 | proven-warm은 wait 생략, composer/fence | Idle 전용 submission kind만 최종 R 재검증. Busy leaf에 R을 끼우지 않음; 기존 composer/fence/one Enter |
-| hosting/warm_followup.rs:238, :248, :303 | reuse recheck/wait/post-wait screen | Idle 재사용 확인만 R 공유. 기존 Busy selection/leaf를 readiness wait로 치환하지 않음 |
-| hosting/followup_support.rs:152, :164 | Idle 통과 뒤 draft snapshot veto | 공통 R + 기존 D |
-| followup_support.rs:228 | stranded draft를 transcript+screen으로 판정 | D/귀속 정리 정책이며 ready로 승격하지 않음 |
-| followup_support.rs:263 | zero-advance 뒤 input buffer에 prompt가 남았는지 화면 진단 | D/own-draft 진단. 성공 proof/자동 replay 권한 아님 |
-| `followup_support.rs`의 `claude_tui_unknown_transcript_draft_recreate_allowed`; hosting/host_draft.rs:209 | Unknown에서 Baked/Tools 문구로 draft recreate 후보 | 보류 정책5의 실제 caller. 삭제/권한 확대하지 않음 |
-| claude_tui/host_input.rs:704, :737 | recovery classify가 marker+busy/auth | Claude consumer에 R+D 전달. liveness/identity refusal 유지 |
+| [T3 이전 warm followup](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/warm_followup.rs#L238), :248, :303 | reuse recheck/wait/post-wait screen | Idle 재사용 확인만 R 공유. 기존 Busy selection/leaf를 readiness wait로 치환하지 않음 |
+| [T3 이전 followup support](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/followup_support.rs)의 `claude_tui_followup_busy_before_submit_from_snapshot` | pane 생존과 transcript busy를 확인 | #9791 이후 초안은 거절 사유에서 제외 |
+| [d2의 `claude_tui_followup_stranded_prompt_draft_state`](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/claude_tui/hosting/followup_support.rs#L228-L247) | transcript와 화면으로 남은 초안 판정 | #9791에서 제거 |
+| [T3 이전 followup support](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/followup_support.rs)의 `claude_tui_prompt_remained_in_input_buffer` | transcript가 진행하지 않았을 때 입력창에 전송한 prompt가 남았는지 진단 | 진단 결과로 성공을 확정하거나 자동 재전송하지 않음 |
+| [d2의 `draft_outcome`](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/claude_tui/hosting/host_draft.rs#L209-L226)과 [`claude_tui_unknown_transcript_draft_recreate_allowed`](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/claude_tui/hosting/followup_support.rs#L352-L370) | Unknown에서 Baked/Tools 문구로 재생성 후보 판정 | #9791에서 제거 |
+| claude_tui/host_input.rs, :737 | recovery classify가 marker+busy/auth | Claude consumer에 R+D 전달. liveness/identity refusal 유지 |
 | claude/herdr_turn/composer.rs:50, :73, :125 | first input도 final_prompt_ready | #8077 D 재사용, first variant만 R 교체. exit variant 별도 유지 |
 | herdr_turn/first_input.rs:97, :117, :122 | run과 Held probe 둘 다 화면 wait | K/custody 동일, run/probe가 같은 R+D를 관측 |
 | discord/recovery_engine/herdr_row_end.rs:450, :557, :576, :582, :608 | exact exec→screen classify→closed_turn_read. marker 실패면 닫힌 턴도 보류 | current source R+own closed_turn_read, D 별도. Codex 불변 |
-| discord/router/message_handler/intake_turn.rs:1618, :1625, :1637, :1676 | Idle 준비 wait 성공 뒤 diagnostic이 다시 busy 거절 가능 | 이 Idle 쪽 post-wait만 동일 source generation R로 교체 |
-| router/message_handler/tui_followup.rs:384, :433, :442, :447 | 파일/경로 생성 전 ClaudePromptMarkerOnly | PendingSource/Start 상태로 교체, screen fallback 제거 |
-| tui_followup.rs:534, :558, :585 | Idle 우선, UserSubmitted+mtime+marker stop 예외, Unknown 화면 | 기존 Busy selection/stop 예외는 #8081로 유지. Idle 준비 증명만 R로 교체하며 mtime+marker는 IdleReadyProof가 아님 |
+| discord/router/message_handler/intake_turn.rs, :1625, :1637, :1676 | Idle 준비 wait 성공 뒤 diagnostic이 다시 busy 거절 가능 | 이 Idle 쪽 post-wait만 동일 source generation R로 교체 |
+| router/message_handler/tui_followup.rs (T3 이전 384행), :433, :442, :447 | 파일/경로 생성 전 ClaudePromptMarkerOnly | PendingSource/Start 상태로 교체, screen fallback 제거 |
+| tui_followup.rs, :558, :585 | Idle 우선, UserSubmitted+mtime+marker stop 예외, Unknown 화면 | 기존 Busy selection/stop 예외는 #8081로 유지. Idle 준비 증명만 R로 교체하며 mtime+marker는 IdleReadyProof가 아님 |
 | provider_dispatch/owner_input.rs:193, :211, :232, :309 | active person은 hand_busy 주입, synthetic은 기존 큐 대기 | **불변(busy 주입 유지)**. #8077 forward preflight 순서 및 busy/idle 소유권 분기를 바꾸지 않음 |
-| discord/router/message_handler/intake_turn.rs:1558 → :1763 into_busy_pane | native Running이면 readiness wait를 건너뛰고 busy queue | **불변(busy 주입 유지)**. 새 Idle R wait나 hold_front를 이 분기 앞에 넣지 않음 |
-| provider_dispatch/owner_input.rs:1065 → :1076 Registration::observed → input_owner/effect.rs:212 | native Running 발견 뒤 Busy leaf → busy_inject::inject_owned | **불변(busy 주입 유지)**. stash.rs:62/:97/:103의 gate/paste/Enter, existing receipt/observer 불변 |
+| discord/router/message_handler/intake_turn.rs → :1763 into_busy_pane | native Running이면 readiness wait를 건너뛰고 busy queue | **불변(busy 주입 유지)**. 새 Idle R wait나 hold_front를 이 분기 앞에 넣지 않음 |
+| provider_dispatch/owner_input.rs:1065 → :1076 Registration::observed → input_owner/effect.rs:212 | native Running 발견 뒤 Busy leaf → busy_inject::inject_owned | **불변(busy 주입 유지)**. [T3 이전 stash](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/busy_inject/stash.rs#L62)/:97/:103의 gate/paste/Enter, existing receipt/observer 불변 |
 | `provider_dispatch/owner_input_busy_gate_tests.rs` (removed) | Running 입력의 native root와 paste,Enter를 기대 | 기존 기대 유지. 이 설계에서 제품 시험을 실행했다고 주장하지 않음 |
-| tui_input/actor/gate.rs:31, :38, :61, :74; actor/pane.rs:216 | generic gate도 marker/busy/MCP | Claude **Idle prompt branch만** R proof; Busy context/명시 UI control/Codex 분기는 기존 동작 |
-| tui_input/submission.rs:59, :77, :80 | capture+submission_admits가 독립 ready 권한 | Idle caller의 proof 없는 PASS만 제거. SubmitContext::Busy/Busy leaf는 R 요구 없이 기존 판정·키열 유지 |
-| input.rs:352, :372, :382, :410, :452 | busy compact literal/Enter 및 화면 확인 | pending compact를 terminal 이후 Idle에만 한 번. D 유지 |
+| [당시 공통 게이트](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/[당시 공통 게이트](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/tui_input/actor/gate.rs)#L31-L74) | generic gate도 marker/busy/MCP | Claude **Idle prompt branch만** R proof; Busy context/명시 UI control/Codex 분기는 기존 동작 |
+| [당시 제출 검사](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/[제출 검사](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/tui_input/submission.rs)#L59-L80) | capture+submission_admits가 독립 ready 권한 | Idle caller의 proof 없는 PASS만 제거. SubmitContext::Busy/Busy leaf는 R 요구 없이 기존 판정·키열 유지 |
+| input.rs (T3 이전 352행), :372, :382, :410, :452 | busy compact literal/Enter 및 화면 확인 | pending compact를 terminal 이후 Idle에만 한 번. D 유지 |
 | claude_compact_trigger.rs:278, :430, :440, :447 | usage crossing 직후 busy worker | crossing은 pending만, 이후 source/latch/turn 재검증 |
-| tmux_common.rs:323, :434 | marker와 그 함수를 쓰는 actively_streaming; wrapped chrome false busy | 일반 input R 용도 제거. 남는 production caller 때문에 전역 삭제 금지 |
+| 당시 `tmux_common.rs` 323·434행 | marker와 그 함수를 쓰는 actively_streaming; wrapped chrome false busy | 일반 input R 용도 제거. 남는 production caller 때문에 전역 삭제 금지(#8081에서 화면 판독기와 함께 삭제) |
 
 input.rs 및 input/hosting 경로의 생략된 부모는 claude_tui/다.
 ready_for_input, final_prompt_ready, wait_for_prompt_ready, prompt_marker_confirms_prompt_ready, idle_read, /compact를
@@ -130,7 +134,7 @@ embedded cfg(test)와 타입/주석만 있는 행은 새 production 진입점으
 | input.rs:144, :685, :777 | Stop 소비 | W: 소비는 ready 권한 소비가 아님. 다른 waiter가 먼저 가져가도 timer read |
 | tui_prompt_dedupe/runtime_binding/binding_access.rs:97, :150; runtime_binding.rs:162 | UUID mapping/current binding | X: logical 이름만 같은 proof 재사용 금지 |
 | runtime_binding/pane_registration.rs:52, :88, :340 | launch/restore/incarnation 교체 | X: 새 key면 ready/compact 폐기 |
-| tui_prompt_dedupe/runtime_binding.rs:927, :946 | clear/evict | X: 해당 key readiness invalidate. 옛 watch가 새 generation을 지우지 못함 |
+| tui_prompt_dedupe/runtime_binding.rs (T3 이전 927행), :946 | clear/evict | X: 해당 key readiness invalidate. 옛 watch가 새 generation을 지우지 못함 |
 | claude_tui/session.rs:77, :203 | continuation UUID/launch/settings 수리 | X: 새 native source를 다시 선택, 옛 Start/Stop 재사용 금지 |
 | submission_fence.rs:20, :79; owner_input.rs:88, :100, :114 | writer/payload 경계 | K: R 재검증 뒤 기존 first-key 순서; Stop winner 키0 |
 | discord/queue_io/input_owner/effect.rs:122; held_watch.rs:62, :82, :145 | 무전송 proof 정산/same-front watch | W: proof 안에 공통 R+D probe; 읽기 실패 Keep, 동일 원본 wake |
@@ -143,15 +147,14 @@ binding_events는 tui_prompt_dedupe/다. 같은 이름의 Discord owner와 구�
 
 | 좌표 | 경계 |
 |---|---|
-| provider.rs:628, :784, :804; pane_readiness.rs | 일반/legacy wrapper fallback. ClaudeTui scrape 금지 계약은 이미 있음 |
-| claude/host_gate.rs:151; discord/tmux_watcher/terminal_readiness.rs:586; turn_stream_collector/idle_read.rs:39 | watcher/completion/idle cleanup는 #8081. 새 input proof가 cleanup 권한이 되지 않음 |
+| provider.rs:628, :784, :804; pane_readiness.rs (삭제됨) | 일반/legacy wrapper fallback. ClaudeTui scrape 금지 계약은 이미 있음 |
+| [T3 이전 host gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/host_gate.rs#L151); [T3 이전 terminal readiness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_readiness.rs#L586); [T3 이전 idle read](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_stream_collector/idle_read.rs#L39) | watcher/completion/idle cleanup는 #8081. 새 input proof가 cleanup 권한이 되지 않음 |
 | discord/turn_presence/activity.rs:1039 | presence final_prompt_ready는 #8081 |
-| discord/turn_bridge/tmux_runtime/claude_stop_pane.rs:58, claude_stop_delivery.rs:712 | /stop 판정은 #8081 |
-| claude/herdr_turn/composer.rs:95, :111; claude/herdr_return.rs:178; claude/session_handoff.rs:122 | reverse /exit의 기존 composer/stash 보호 유지. forward exact close를 되돌리지 않음 |
+| discord/turn_stop/claude_stop_foreground.rs, codex_stop_delivery.rs | #8081 조각 1 이후 명시적 Claude /stop은 화면을 읽어 판정하지 않는다. 같은 소유 전경·턴·실행 재검증은 일반 Idle 입력 준비와 독립이다. |
+| claude/herdr_turn/composer.rs:95, :111; [T3 이전 herdr return](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/herdr_return.rs#L178); claude/session_handoff.rs | reverse /exit의 기존 composer/stash 보호 유지. forward exact close를 되돌리지 않음 |
 | discord/commands/tui_passthrough/herdr_settings.rs:103, :110 | 사용자가 요청한 model/fast/effort UI. 선택/focus 확인은 필요하지만 일반 prompt readiness fallback으로 사용하지 않음 |
-| claude_tui/hosting/host_draft.rs:209; `followup_support.rs`의 `claude_tui_unknown_transcript_draft_recreate_allowed` | 보류 정책5의 기존 own-draft 복구 후보 판정 |
 
-“화면은 draft veto만”은 일반 Claude prompt 준비 확정에 적용한다. 제품 전체 screen reader 0을 주장하지 않는다.
+d2에서 “화면은 draft veto만”은 일반 Claude prompt 준비 확정에 한정한 설명이었다. #9791 이후에도 모달 등 위 경계에서는 화면을 읽는다.
 
 ## 2. 신호 설계
 
@@ -197,8 +200,8 @@ daemon만 재시작하고 provider는 살아 있으면 새 Start를 기다리지
 ### Terminal whitelist와 continuation/suppression 최소 계약 (P2)
 
 공유 tui_turn_state.rs:612는 system/stop_hook_summary·turn_duration·init를 모두 Idle로 분류한다.
-반면 discord/tmux_output_stream.rs:610-626은 stop_hook_summary를 SoftStopHookSummary candidate로만 내고
-:918-940 시험은 그 뒤 late assistant text를 같은 응답에 합친다. 이 두 계약은 다르다.
+반면 discord/turn_finalizer/transcript_lines.rs:463-475은 stop_hook_summary를 SoftStopHookSummary candidate로만 내고
+`turn_finalizer/transcript_lines/tests.rs`의 `process_watcher_lines_treats_stop_hook_summary_as_soft_terminal_candidate` 시험은 그 뒤 late assistant text를 같은 응답에 합친다. 이 두 계약은 다르다.
 readiness 전용 wrapper는 공유 observer/stream parser를 바꾸지 않고 아래 추가 조건을 적용한다.
 
 구현 A 추가 진입점: hook_server.rs의 output guard Hold/Blocked 조기 응답도 root Stop이면 공통 continuation 기록 함수를 호출한다. SubagentStop은 parent latch를 변경하지 않는다.
@@ -280,7 +283,7 @@ Herdr 새 첫 입력의 Person/AgentDesk draft 거절, managed idle의 이미 �
 MCP 배너/스피너/marker는 R의 true/false 근거가 아니며, 안전 focus veto를 지워 dialog에 Enter를 보내지도 않는다.
 
 좁은 footer/줄바꿈을 draft present로 영구 기억하지 않는다. D는 composer box/ANSI만 읽고 준비용 busy/auth 판독과 분리한다.
-busy_inject/screen.rs:100, :134의 10자 이상 같은 box border는 46열 자체를 금지하지 않는다.
+당시 `busy_inject/screen.rs`(삭제됨) 100·134행의 10자 이상 같은 box border는 46열 자체를 금지하지 않는다.
 footer가 잘려도 R이 성립하는 fixture와 actual box가 일시 안 읽히는 fixture를 따로 둔다.
 후자는 키0 typed Held → 같은 원본 자동 watch → 다음 성공 관측의 wake이며 오류 횟수로 permanent reject/수동 재전송을 요구하지 않는다.
 
@@ -296,10 +299,10 @@ PermanentUnread의 진행성은 RED다. DoD4의 GREEN은 transient failure→자
 | bot Discord | 기존 intake filter와 admission context | body/이름으로 사람 추정 금지, 기존 admission/ignore 보존 |
 | HTTP/routine/scheduled | origin.rs:38; input_owner/start.rs:56; owner_input.rs:213 | 지금처럼 자기 turn까지 큐 대기 |
 | AgentDesk compact | claude_compact_trigger.rs:430 | user 원본으로 위장하지 않는 generation-bound control |
-| terminal 직접 입력/초안 | composer_lock.rs:144; UserPromptSubmit/current transcript | 초안 보존, 관측된 native start는 proof 무효화 |
+| terminal 직접 입력 | UserPromptSubmit/current transcript, [d2의 `composer_admission`](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/claude_tui/composer_lock.rs#L144-L156) | 관측된 native start는 proof를 무효화한다. #9791에서 초안에 따른 쓰기 제한을 제거했다. |
 | Process/remote/Codex | origin.rs:81 | placement/소유권 그대로, 이 ledger 대상 아님 |
 
-현재 main person 입력은 active hand_busy(:232), intake_turn.rs:1558→:1763 into_busy_pane,
+현재 main person 입력은 active hand_busy(:232), intake_turn.rs→:1763 into_busy_pane,
 owner_input.rs:1065→effect.rs:212의 native Running 경로로도 주입된다.
 세 경로는 **불변**이다. r1의 active branch→hold_front+watch 제안은 코디네이터 결정에 따라 철회했다.
 #8077 forward preflight(:195), busy first-key/receipt/observer/기존 draft 처리, synthetic의 자기 turn 대기도 바꾸지 않는다.
@@ -311,22 +314,22 @@ Idle proof와 Busy context를 타입/행동으로 구별한다. readiness waiter
 |---|---|
 | fresh/resume: session.rs:326; tui_session_launch/prepared.rs:18 | 실행 전 key, 옛 ready/compact 폐기. 같은 UUID resume도 이전 Start 재사용 금지 |
 | daemon boot: runtime_bootstrap/recovery_flush.rs:48; queued_recovery.rs:88; input_owner/recovery.rs:8 | durable census/wake 유지, memory ready 재구성. Unknown 자동 replay 금지 |
-| incarnation: pane_registration.rs:340; tui_input/target_epoch.rs:19 | old proof/watch가 새 target에 권한을 주지 못함 |
+| incarnation: pane_registration.rs; tui_input/target_epoch.rs | old proof/watch가 새 target에 권한을 주지 못함 |
 | native clear: hook_server.rs:426; source_verify.rs:376; session_rotation.rs:233 | old Stop/Idle 폐기, 새 source의 clear Start |
 | 앱 clear: commands/control.rs:490; control/clear_teardown.rs:26, :61; v2/control.rs:284 | 기존 durable boundary/큐 취소/teardown 순서 유지, 해당 key invalidate |
 | Cancel: v2/control.rs:97, :210; commands/control/cancel_queued.rs:6 | 원본 취소 후 same-front watch 종료. proof가 취소를 이기지 못함 |
-| Terminate/host end: control/clear_teardown.rs:146; host_input.rs:712 | 기존 소유자만 end/정리. readiness는 관측만 |
+| Terminate/host end: control/clear_teardown.rs:146; host_input.rs | 기존 소유자만 end/정리. readiness는 관측만 |
 | stop: commands/stop.rs:84, :98; claude_stop_delivery.rs:99; claude_tui/owner_input.rs:121 | 기존 NoKeyYet/취소 유지, 새로운 screenshot stop 판정 없음(#8081) |
 | compact: claude_compact_trigger.rs:447; session.rs:337 | pending/ambiguous latch는 source와 초기화, compact Start로 user ready 금지 |
 | 두 원본: input_owner/effect.rs:122; provider_dispatch/owner_input.rs:356 | owner/FIFO/single-flight/receipt 유지. Idle proof floor는 갱신하되 Busy 큐 입력을 막지 않음 |
 
-main tui_followup.rs:558의 stop 후 bare UserSubmitted 예외는 mtime+marker를 사용한다.
+main tui_followup.rs의 stop 후 bare UserSubmitted 예외는 mtime+marker를 사용한다.
 이 stop/Busy 선택 보정 자체는 #8081 범위로 유지하며 이번 변경으로 Busy 분기를 새로 차단/우회하지 않는다.
 다만 그 결과만으로 IdleReadyProof를 발급하지 않는다. Idle 경로로 선택되어도 terminal/Stop 근거가 끝내 없으면
 새 R이 그것을 증명하지 못하는 관측 공백은 남는다. 새 stop/cleanup 권한으로 넓혀 해결하지 않는다.
 
 외부 사람이 최종 재검증 뒤 첫 키 사이에 직접 시작하고 훅도 아직 전달되지 않은 창은 local composer lock으로 원자화하지 못한다
-(input/submission.rs:137은 native 키를 잠그지 못함).
+(input/submission.rs은 native 키를 잠그지 못함).
 모델은 Idle 준비의 관측된 native start 경합과 별도 BusyInject→native-queued→BusyAbsorb(현재 턴) 또는 BusyConsume(다음 턴) 행동을 검사한다.
 unreported native-start 창까지 막았다는 GREEN은 주장하지 않고 기존 한계로 남긴다.
 
@@ -340,10 +343,10 @@ production caller 0이 된 것만 같은 구현 조각에서 삭제하며 테스
 | transcript_has_recorded_turn/transcript_idle_* 및 screen-confirm 전용 timeout/auth logger | strict R wrapper로 대체된 중복 삭제 |
 | send_compact_while_busy, compact_steering_decision, compact_pre_enter_modal_guard, compact_queued_message_hint, 전용 settle | idle-only compact 뒤 삭제; 기존 D/focus는 재사용 |
 | ClaudePromptMarkerOnly/ClaudePromptMarkerOrIdleTranscript Claude 분기 | PendingSource/current R로 대체 후 삭제 |
-| final_prompt_ready/prompt_marker_confirms_prompt_ready/tmux_capture_indicates_claude_tui_ready_for_input 전체 | 삭제 불가: reverse/settings/presence/stop/legacy production caller가 남음. 일반 input 호출만 제거 |
+| final_prompt_ready/prompt_marker_confirms_prompt_ready/tmux_capture_indicates_claude_tui_ready_for_input 전체 | d2 기준 삭제 불가: reverse/settings/presence/stop/legacy production caller가 남음. 일반 input 호출만 제거. #8081 조각 1에서 /stop 화면 호출은 제거됐다. |
 | snapshot/composer_owner/draft_sighting/startup/modal/stranded own-draft·정리 | 기존 D/정책5 caller가 있어 유지. R용 busy/auth 사용만 제거 |
-| is_mcp_auth_required_error 및 claude.rs:1941 분기 | 마지막 screen 오류 생산자를 없앤 뒤 함께 삭제할 후보. 다른 producer가 있으면 남는 사유 기록 |
-| `followup_support.rs`의 `claude_tui_unknown_transcript_draft_recreate_allowed`의 Unknown draft recreate | 정책5 실제 caller이므로 유지 |
+| is_mcp_auth_required_error 및 claude.rs 분기 | 마지막 screen 오류 생산자를 없앤 뒤 함께 삭제할 후보. 다른 producer가 있으면 남는 사유 기록 |
+| [T3 이전 followup support](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/followup_support.rs)의 `claude_tui_unknown_transcript_draft_recreate_allowed`의 Unknown draft recreate | 정책5 실제 caller이므로 유지 |
 
 ## 6. 크기 추정·분할
 
@@ -354,14 +357,14 @@ provider_dispatch/owner_input.rs 1583줄이다. 새 ledger/wait/scheduler를 여
 
 | prod 파일 그룹 | 역할/추가 코드 상한 |
 |---|---|
-| claude_tui/readiness/mod.rs, readiness/evidence.rs, readiness/wait.rs 및 src/services/claude_tui/readiness/compact.rs (4) | 값/strict terminal+latch/read/wait/pending compact ≤850. r1의 보수 예산 안에 latch 포함 |
+| claude_tui/readiness/mod.rs, readiness/evidence.rs, [T3 이전 wait](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/readiness/wait.rs) 및 src/services/claude_tui/readiness/compact.rs (4) | 값/strict terminal+latch/read/wait/pending compact ≤850. r1의 보수 예산 안에 latch 포함 |
 | claude_tui/mod.rs, hook_server.rs, session.rs, tui_prompt_dedupe/runtime_binding.rs (4) | ingress/launch/clear 연결 ≤45 |
 | input.rs, input/submission.rs, input/preparation_hold.rs (3) | screen wait 삭제/최종 proof ≤55 추가 |
-| hosting/followup_support.rs, hosting/warm_followup.rs, host_input.rs (3) | R/D 분리 ≤40 |
+| [T3 이전 followup support](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/followup_support.rs), [T3 이전 warm followup](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/warm_followup.rs), host_input.rs (3) | R/D 분리 ≤40 |
 | claude/herdr_turn/composer.rs, first_input.rs, discord/recovery_engine/herdr_row_end.rs (3) | first/recovery R, custody 동일 ≤40 |
 | claude_compact_trigger.rs (1) | busy worker→pending ≤25 추가 및 삭제 |
 | discord/router/message_handler/intake_turn.rs, tui_followup.rs (2) | Idle 재거절/marker-only 제거만 ≤20. provider_dispatch/owner_input.rs는 prod 수정 목록에서 제외 |
-| tui_input/actor/gate.rs, actor/pane.rs, tui_input/submission.rs (3) | proof 전달/기존 D·late uncertainty ≤25 |
+| [당시 공통 게이트](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/tui_input/actor/gate.rs), [화면 판독](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/tui_input/actor/pane.rs), [제출 검사](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/tui_input/submission.rs) (3) | proof 전달/기존 D·late uncertainty ≤25 |
 | discord/commands/tui_passthrough/herdr_settings.rs, claude.rs, claude_tui/hook_registry.rs (3) | UI helper 경계/죽은 auth caller/필요시 scoped buffer 접근 ≤5 추가 및 삭제 |
 
 r1에서 active hold 제거로 prod 1파일과 약40줄 순증을 줄여 26/+1080이다.
@@ -424,7 +427,7 @@ hook fallback ≤1초 관측 지연과 실제 Person draft 대기는 screen-mark
 | 잘못된0/PASS | cfg/시험 선택 수·skip·버전·합성 fixture 명시. statechart wrapper 부재와 직접 TLC 실행 구별 |
 | 권한 확대 | 기존 D/NotSentProof만, 새 Escape/Ctrl-U/resize/recreate/kill/다른 pane 정리 권한 없음 |
 | 영구 capture 실패 | PermanentUnread 진행성 RED 공개; readiness 제거를 draft 보호 제거로 포장하지 않음 |
-| main stop 관측 공백 | main tui_followup.rs:558의 기존 stop/Busy 선택은 유지. Idle R proof에 terminal/Stop이 없는 공백은 #8081 후속이며 새 stop 권한 없음 |
+| main stop 관측 공백 | main tui_followup.rs의 기존 stop/Busy 선택은 유지. Idle R proof에 terminal/Stop이 없는 공백은 #8081 후속이며 새 stop 권한 없음 |
 
 설계 리뷰는 Idle 준비와 불변 Busy 경로의 분리, suppression latch와 soft terminal의 결합, transient/영구 blind 경계를 확인한다.
 busy 동작 변경이나 “정책 변화 없이 영구 blind까지 GREEN”을 제안하지 않는다.
@@ -434,7 +437,7 @@ busy 동작 변경이나 “정책 변화 없이 영구 blind까지 GREEN”을 
 
 ### 구현 A 재개: Idle focus와 continuation 증거
 
-Idle 일반 입력의 최종 focus/stash 검사는 `readiness/idle.rs`로 분리한다. MCP auth 배너는
+Idle 일반 입력의 최종 focus/stash 검사는 `readiness/idle.rs`(삭제됨)로 분리한다. MCP auth 배너는
 준비 신호가 아니므로 여기서는 modal로 취급하지 않는다. 실제 startup/interactive dialog와
 사람 composer 검사는 남기며, Busy의 `before_paste_by`·`inject_owned`·`screen::modal`은 변경하지 않는다.
 호출자가 없어진 기존 Idle `before_paste` wrapper만 제거한다. `/compact`는 분할 B 전까지 기존 경로다.
@@ -496,4 +499,4 @@ native writer ownership remain independent existing guards.
 
 ### Idle capture admission
 
-Current Idle source evidence admits a submission without stashing when capture is unavailable or the composer cannot be read. The final draft veto applies only to observed Composer::Text in the existing stash-enabled route; unlisted channels keep their canonical plain-send behavior; a recognized modal still vetoes. Initial composer preparation follows the landing readiness/wait.rs contract, including the existing managed-stash admission. ClearRetire restores the authenticated Pending certificate while retaining the old runtime binding and cursor until native source publication. Observer restoration reads only the published fold and strict journal; it never loads or repairs the writer journal.
+Current Idle source evidence admits a submission without stashing when capture is unavailable or the composer cannot be read. The final draft veto applies only to observed Composer::Text in the existing stash-enabled route; unlisted channels keep their canonical plain-send behavior; a recognized modal still vetoes. Initial composer preparation follows the landing [T3 이전 wait](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/readiness/wait.rs) contract, including the existing managed-stash admission. ClearRetire restores the authenticated Pending certificate while retaining the old runtime binding and cursor until native source publication. Observer restoration reads only the published fold and strict journal; it never loads or repairs the writer journal.

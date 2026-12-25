@@ -36,7 +36,7 @@ repository `scripts/ci/statecharts_tlc.py`로 같은 바이트의 24cfg를 전�
 ## 실제 진입점 시험
 
 - `native_8148_b1_*`: O poll의 FIFO/strict closer, command/absorption 순서·생략, 철회/transfer/popAll/late dequeue, source/twins/receipt 충돌, wrapper/meta 구분, 분할 poll/replay/파일 교체를 검사한다.
-- `native_8148_b1_prekey_*`, `native_8148_b1_invalid_primary_*`: 실제 mailbox reserve→pump leaf와 RuntimeReady·unknown/unarmed restore를 통과한다. None follower를 현재 mailbox의 primary로 바꾸지 않는다.
+- `native_8148_b1_invalid_primary_*`: 실제 mailbox reserve→pump leaf에서 다른 primary를 첫 키 전에 거절하고 재시작 뒤 원문을 보존한다.
 - A·P2 107개 회귀와 기존 InputFacts/pump 회귀를 다시 선택한다. lib 전체 실행으로 분모를 흐리지 않는다.
 
 compiler/fixture 준비 실패는 기능 RED로 세지 않는다. 원인 RED는 정상 fixture에서 해당 규칙만 제거한 실행 단언 실패로 남기며 mutation hook은 커밋하지 않는다. PG 시험은 실제 throwaway PG, `--test-threads=1`, 선택=실행=통과·ignored0을 확인한다.

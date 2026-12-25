@@ -2,14 +2,17 @@
 //! Both files are replaced atomically; only resolution or explicit provisional refinement changes a decided boundary.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
+use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::ledger::{self, LedgerEntry};
-use super::spool::source_key;
+use super::spool::{Cursor, source_key, write_binding_cursor};
 use super::{ChannelStore, LEDGER_FILE, OStore, StoreError, damage, durable};
+use crate::services::tui_o::shadow::capture::{Fingerprint, stat};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingRecord, BindingTarget,
@@ -18,16 +21,6 @@ use crate::services::tui_o::writer::binding::{
 pub const CHECKPOINT_FILE: &str = "binding_checkpoint";
 pub const BOUNDARY_FILE: &str = "boundary";
 pub(crate) const FRESH_SELECTION_FILE: &str = "fresh_selection";
-pub(crate) const TAKEOVER_END_FILE: &str = "takeover_end";
-
-/// The end of the execution a late takeover took; its source and nonce tie it to that init.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TakeoverEnd {
-    pub source: SourceId,
-    pub nonce: String,
-    pub basis: String,
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,13 +72,7 @@ impl ChannelStore {
             nonce,
             keys,
         };
-        let bytes = serde_json::to_vec(&record)?;
-        self.mutate(|store| {
-            Ok(durable::replace(
-                &store.dir.join(FRESH_SELECTION_FILE),
-                &bytes,
-            )?)
-        })
+        self.mutate(|store| durable::replace_json(&store.dir.join(FRESH_SELECTION_FILE), &record))
     }
 }
 
@@ -98,6 +85,12 @@ pub enum Boundary {
     Owed { from: u64 },
     /// The source spools but posts nothing until its delivery start is known.
     Pending { candidates: Vec<u64> },
+}
+
+impl Boundary {
+    pub(in crate::services::tui_o) fn owes(&self, start: u64) -> bool {
+        matches!(self, Self::Owed { from } if start >= *from)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +143,8 @@ pub struct Successor {
     /// bind when a confirmed clear end shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<u64>,
 }
 
 impl From<SourceId> for Successor {
@@ -161,6 +156,7 @@ impl From<SourceId> for Successor {
             tmux_session: None,
             drain_to: None,
             proof: None,
+            replaced_by: None,
         }
     }
 }
@@ -189,6 +185,21 @@ pub(crate) struct SettledParkedPrefix {
 }
 
 impl Rotation {
+    pub(super) fn delivery_scope(
+        &self,
+        key: &str,
+        source: &SourceId,
+        ledger: &ledger::LedgerState,
+    ) -> Option<(u64, u64)> {
+        let scope = match self.links.get(key) {
+            Some(link) if &link.source == source => link.spool_gc_start()?,
+            Some(_) => return None,
+            None => (0, 0),
+        };
+        let resolved = ledger.boundary_resolved(source);
+        resolved.is_none_or(|from| from == scope.1).then_some(scope)
+    }
+
     pub(crate) fn devices(&self, source: &SourceId) -> &[u64] {
         self.devices
             .get(&source_key(source))
@@ -200,68 +211,248 @@ impl Rotation {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 struct Checkpoint {
     channel: u64,
     seq: u64,
+    #[serde(default)]
+    atomic: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BindingPublication {
+    checkpoint: Checkpoint,
+    rotation: Rotation,
+    cursor: Option<Cursor>,
+}
+
+impl BindingPublication {
+    pub(super) fn install(self, dir: &Path) -> Result<(), StoreError> {
+        if !dir.ends_with(self.checkpoint.channel.to_string()) || !self.checkpoint.atomic {
+            return Err(damage("binding publication names another channel"));
+        }
+        replace_rotation(dir, &self.rotation)?;
+        if let Some(cursor) = self.cursor {
+            write_binding_cursor(dir, &source_key(&cursor.source), &cursor)?;
+        }
+        self.checkpoint.write(dir)
+    }
+}
+
+impl Checkpoint {
+    fn read(dir: &Path, channel: u64) -> Result<Option<Self>, StoreError> {
+        let read: Option<Self> = durable::read_json(&dir.join(CHECKPOINT_FILE))?;
+        if read.is_some_and(|checkpoint| checkpoint.channel != channel) {
+            return Err(damage("binding checkpoint names another channel"));
+        }
+        Ok(read)
+    }
+
+    fn write(self, dir: &Path) -> Result<(), StoreError> {
+        durable::replace_json(&dir.join(CHECKPOINT_FILE), &self)
+    }
+}
+
+pub(crate) struct RefinedLink {
+    before: SourceLink,
+    pub(crate) after: SourceLink,
+    _ledger: durable::LockedFile,
+}
+
+fn replace_rotation(dir: &Path, next: &Rotation) -> Result<(), StoreError> {
+    durable::replace_json(&dir.join(BOUNDARY_FILE), next)
+}
+
+fn immutable_boundaries(
+    current: &Rotation,
+    next: &Rotation,
+    refined: Option<&RefinedLink>,
+) -> Result<(), StoreError> {
+    for (key, link) in &current.links {
+        let kept = next.links.get(key).is_some_and(|next| {
+            (next.source == link.source
+                && (link.boundary == Boundary::Undecided || next.boundary == link.boundary))
+                || refined.is_some_and(|edit| &edit.before == link && &edit.after == next)
+        });
+        if !kept {
+            return Err(StoreError::Rejected(format!(
+                "boundary of {key} is decided"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(crate) struct UnsettledCache {
+    ready: Option<(Fingerprint, u64, usize)>,
 }
 
 impl ChannelStore {
-    pub fn binding_checkpoint(&self) -> Result<Option<u64>, StoreError> {
-        let read: Option<Checkpoint> = durable::read_json(&self.dir.join(CHECKPOINT_FILE))?;
-        match read {
-            Some(checkpoint) if checkpoint.channel != self.init.channel => {
-                Err(damage("binding checkpoint names another channel"))
-            }
-            read => Ok(read.map(|checkpoint| checkpoint.seq)),
+    pub(crate) fn unsettled_rotation(
+        &self,
+        cache: &mut UnsettledCache,
+    ) -> Result<usize, StoreError> {
+        let previous = cache.ready.take();
+        let _publication = super::source_refresh::snapshot(&self.dir)?;
+        let path = self.dir.join(BOUNDARY_FILE);
+        let mut file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error.into()),
+        };
+        let metadata = stat::file(&file)?;
+        if !metadata.is_file() {
+            return Err(damage("rotation is not a regular file"));
         }
+        let fingerprint = cfg!(unix)
+            .then(|| Fingerprint::of(&metadata).ok())
+            .flatten();
+        let generation = self.spool_generation();
+        let stable = |file: &File| -> Result<(), StoreError> {
+            if let Some(before) = &fingerprint
+                && Fingerprint::of(&stat::file(&file)?)?.ne(before)
+            {
+                return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
+            }
+            Ok(())
+        };
+        if let (Some(stamp), Some((before, epoch, count))) = (&fingerprint, previous)
+            && before == *stamp
+            && epoch == generation
+        {
+            let mut probe = [0];
+            if file.read(&mut probe)? != usize::from(stamp.len != 0) {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+            }
+            stable(&file)?;
+            cache.ready = Some((before, generation, count));
+            return Ok(count);
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        stable(&file)?;
+        let rotation: Rotation = serde_json::from_slice(&bytes)
+            .map_err(|error| damage(format!("{}: {error}", path.display())))?;
+        let count = rotation
+            .successors
+            .keys()
+            .filter(|key| !self.is_retired_key(key))
+            .count();
+        cache.ready = fingerprint.map(|stamp| (stamp, generation, count));
+        Ok(count)
     }
 
-    /// Callers move it only after the cursor and boundary of that bind are durable.
-    pub fn set_binding_checkpoint(&mut self, seq: u64) -> Result<(), StoreError> {
-        let channel = self.init.channel;
-        let bytes = serde_json::to_vec(&Checkpoint { channel, seq })?;
-        self.mutate(|store| Ok(durable::replace(&store.dir.join(CHECKPOINT_FILE), &bytes)?))
+    pub fn binding_checkpoint(&self) -> Result<Option<u64>, StoreError> {
+        let _publication = super::source_refresh::snapshot(&self.dir)?;
+        Checkpoint::read(&self.dir, self.init.channel)
+            .map(|read| read.map(|checkpoint| checkpoint.seq))
+    }
+
+    pub(crate) fn binding_snapshot(&self) -> Result<(Rotation, Option<u64>, bool), StoreError> {
+        let _publication = super::source_refresh::snapshot(&self.dir)?;
+        let checkpoint = Checkpoint::read(&self.dir, self.init.channel)?;
+        Ok((
+            self.rotation_unlocked()?,
+            checkpoint.map(|p| p.seq),
+            checkpoint.is_some_and(|p| p.atomic),
+        ))
+    }
+
+    pub(super) fn rotation_unlocked(&self) -> Result<Rotation, StoreError> {
+        Ok(durable::read_json(&self.dir.join(BOUNDARY_FILE))?.unwrap_or_default())
     }
 
     pub fn rotation(&self) -> Result<Rotation, StoreError> {
-        let read = durable::read_json(&self.dir.join(BOUNDARY_FILE))?;
-        Ok(read.unwrap_or_default())
+        let _publication = super::source_refresh::snapshot(&self.dir)?;
+        self.rotation_unlocked()
     }
 
-    /// Refuses to drop a link or change a boundary that is no longer `Undecided`.
     pub fn write_rotation(&mut self, next: &Rotation) -> Result<(), StoreError> {
-        let current = self.rotation()?;
-        for (key, link) in &current.links {
-            let kept = next.links.get(key).is_some_and(|next| {
-                let decided = link.boundary != Boundary::Undecided;
-                next.source == link.source && !(decided && next.boundary != link.boundary)
-            });
-            if !kept {
-                return Err(StoreError::Rejected(format!(
-                    "boundary of {key} is decided"
-                )));
+        self.mutate(|store| {
+            let _publication = super::source_refresh::lock_for_publish(&store.dir)?;
+            immutable_boundaries(&store.rotation_unlocked()?, next, None)?;
+            replace_rotation(&store.dir, next)
+        })
+    }
+
+    pub(crate) fn commit_binding(
+        &mut self,
+        next: &Rotation,
+        seq: u64,
+        cursor: Option<Cursor>,
+        refined: Option<RefinedLink>,
+    ) -> Result<(), StoreError> {
+        self.mutate(|store| {
+            let _publication = super::source_refresh::lock_for_publish(&store.dir)?;
+            let current = store.rotation_unlocked()?;
+            let previous = Checkpoint::read(&store.dir, store.init.channel)?;
+            if let Some(previous) = previous {
+                if seq < previous.seq
+                    || !previous.atomic && seq > previous.seq
+                    || seq == previous.seq
+                        && (cursor.is_some()
+                            || refined.is_some()
+                            || previous.atomic && current != *next)
+                {
+                    return Err(StoreError::Rejected(
+                        "binding checkpoint is no longer current".into(),
+                    ));
+                }
+                if previous.atomic && seq == previous.seq {
+                    return Ok(());
+                }
             }
+            if refined.as_ref().is_some_and(|edit| {
+                current.link(&edit.before.source) != Some(&edit.before)
+                    || next.link(&edit.after.source) != Some(&edit.after)
+            }) {
+                return Err(StoreError::Rejected("boundary refinement changed".into()));
+            }
+            immutable_boundaries(&current, next, refined.as_ref())?;
+            let checkpoint = Checkpoint {
+                channel: store.init.channel,
+                seq,
+                atomic: true,
+            };
+            if current == *next && cursor.is_none() {
+                return checkpoint.write(&store.dir);
+            }
+            super::source_refresh::publish_binding(
+                &store.dir,
+                BindingPublication {
+                    checkpoint,
+                    rotation: next.clone(),
+                    cursor: cursor.clone(),
+                },
+            )?;
+            if let Some(cursor) = cursor {
+                store.install_binding_cursor(cursor);
+            }
+            Ok(())
+        })
+    }
+
+    fn lock_unresolved_ledger(&self, source: &SourceId) -> Result<durable::LockedFile, StoreError> {
+        let file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(self.dir.join(LEDGER_FILE))?;
+        let mut file = durable::LockedFile::try_lock(file)?;
+        if ledger::resolution(&mut file, source)?.is_some() {
+            return Err(StoreError::Rejected(
+                "boundary already resolved; reopen the writer".into(),
+            ));
         }
-        let bytes = serde_json::to_vec(next)?;
-        self.mutate(|store| Ok(durable::replace(&store.dir.join(BOUNDARY_FILE), &bytes)?))
+        Ok(file)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn refine_provisional_hot_link_for_test(
-        &mut self,
+    pub(crate) fn plan_provisional_hot_link(
+        &self,
         expected: &SourceLink,
         event: &BindingEvent,
-    ) -> Result<Option<Rotation>, StoreError> {
-        self.refine_provisional_hot_link(expected, event)
-    }
-
-    /// Refines only a later explicit re-pin of this exact provisional Unknown attachment.
-    pub(crate) fn refine_provisional_hot_link(
-        &mut self,
-        expected: &SourceLink,
-        event: &BindingEvent,
-    ) -> Result<Option<Rotation>, StoreError> {
+    ) -> Result<Option<RefinedLink>, StoreError> {
         let BindingRecord::Bound {
             new: BindingTarget::Source(source),
             cause,
@@ -307,31 +498,22 @@ impl ChannelStore {
             BindingCause::Clear | BindingCause::Startup => (None, Boundary::Owed { from: 0 }),
             _ => return Ok(None),
         };
-        let file = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .open(self.dir.join(LEDGER_FILE))?;
-        let mut file = durable::LockedFile::try_lock(file)?;
-        if ledger::resolution(&mut file, source)?.is_some() {
-            return Err(StoreError::Rejected(
-                "boundary already resolved; reopen the writer".into(),
-            ));
-        }
-        let mut rotation = self.rotation()?;
-        let Some(link) = rotation.links.get_mut(&source_key(source)) else {
-            return Ok(None);
-        };
-        if link != expected {
+        let ledger = self.lock_unresolved_ledger(source)?;
+        if self.rotation()?.link(source) != Some(expected) {
             return Ok(None);
         }
-        link.boundary = boundary;
-        link.parent = parent;
-        link.hot_candidate = None;
-        link.seq = event.seq;
-        link.committed_at = event.committed_at;
-        let bytes = serde_json::to_vec(&rotation)?;
-        self.mutate(|store| Ok(durable::replace(&store.dir.join(BOUNDARY_FILE), &bytes)?))?;
-        Ok(Some(rotation))
+        Ok(Some(RefinedLink {
+            before: expected.clone(),
+            after: SourceLink {
+                boundary,
+                parent,
+                hot_candidate: None,
+                seq: event.seq,
+                committed_at: event.committed_at,
+                ..expected.clone()
+            },
+            _ledger: ledger,
+        }))
     }
 
     /// Only a source whose owed start is known may lose spool segments.
@@ -350,39 +532,43 @@ impl ChannelStore {
         &mut self,
         mut selected: impl FnMut(&SourceId) -> bool,
     ) -> Result<Vec<SourceId>, StoreError> {
-        let mut rotation = self.rotation()?;
-        let mut applied = Vec::new();
-        for link in rotation.links.values_mut() {
-            if !selected(&link.source) {
-                continue;
-            }
-            let from = self.ledger.boundary_resolved(&link.source);
-            if let (Boundary::Pending { .. }, Some(from)) = (&link.boundary, from) {
-                if let Some(evidence) = self.ledger.boundary_evidence(&link.source) {
-                    if link.hot_candidate.as_ref() != Some(&evidence.candidate)
-                        || link.seq != evidence.seq
-                        || evidence.candidate.channel != self.init.channel
-                        || evidence.candidate.parent == link.source
-                        || from >= evidence.through
-                    {
-                        return Err(damage("automatic boundary evidence does not match link"));
-                    }
-                    if !selected(&evidence.candidate.parent) {
-                        return Err(StoreError::Rejected("boundary parent is suspended".into()));
-                    }
-                    link.parent = Some(evidence.candidate.parent.clone());
-                } else {
-                    link.hot_candidate = None;
+        self.mutate(|store| {
+            let _publication = super::source_refresh::lock_for_publish(&store.dir)?;
+            let mut rotation = store.rotation_unlocked()?;
+            let mut applied = Vec::new();
+            for link in rotation.links.values_mut() {
+                if !selected(&link.source) {
+                    continue;
                 }
-                link.boundary = Boundary::Owed { from };
-                applied.push(link.source.clone());
+                let from = store.ledger.boundary_resolved(&link.source);
+                if let (Boundary::Pending { .. }, Some(from)) = (&link.boundary, from) {
+                    if let Some(evidence) = store.ledger.boundary_evidence(&link.source) {
+                        if link.hot_candidate.as_ref() != Some(&evidence.candidate)
+                            || link.seq != evidence.seq
+                            || evidence.candidate.channel != store.init.channel
+                            || evidence.candidate.parent == link.source
+                            || from >= evidence.through
+                        {
+                            return Err(damage("automatic boundary evidence does not match link"));
+                        }
+                        if !selected(&evidence.candidate.parent) {
+                            return Err(StoreError::Rejected(
+                                "boundary parent is suspended".into(),
+                            ));
+                        }
+                        link.parent = Some(evidence.candidate.parent.clone());
+                    } else {
+                        link.hot_candidate = None;
+                    }
+                    link.boundary = Boundary::Owed { from };
+                    applied.push(link.source.clone());
+                }
             }
-        }
-        if !applied.is_empty() {
-            let bytes = serde_json::to_vec(&rotation)?;
-            self.mutate(|store| Ok(durable::replace(&store.dir.join(BOUNDARY_FILE), &bytes)?))?;
-        }
-        Ok(applied)
+            if !applied.is_empty() {
+                replace_rotation(&store.dir, &rotation)?;
+            }
+            Ok(applied)
+        })
     }
 
     /// Appends/fsyncs proof before applying parent and start together through the resolution path.
@@ -391,17 +577,9 @@ impl ChannelStore {
         source: &SourceId,
         from: u64,
         evidence: BoundaryEvidence,
-    ) -> Result<(), StoreError> {
-        let file = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .open(self.dir.join(LEDGER_FILE))?;
-        let mut file = durable::LockedFile::try_lock(file)?;
-        if ledger::resolution(&mut file, source)?.is_some() {
-            return Err(StoreError::Rejected(
-                "boundary already resolved; reopen the writer".into(),
-            ));
-        }
+        parent_prefix: impl FnOnce(&super::spool::Cursor) -> Option<(u64, String)>,
+    ) -> Result<bool, StoreError> {
+        let _ledger = self.lock_unresolved_ledger(source)?;
         let rotation = self.rotation()?;
         let link = rotation
             .link(source)
@@ -417,14 +595,18 @@ impl ChannelStore {
             || evidence.candidate.parent == *source
             || from >= evidence.through
             || !snapshot(source, evidence.through, &evidence.prefix_hash)
-            || !snapshot(
-                &evidence.candidate.parent,
-                evidence.parent_through,
-                &evidence.parent_hash,
-            )
             || self.ledger.boundary_resolved(source).is_some()
         {
             return Err(damage("stale automatic boundary proof"));
+        }
+        if !self
+            .cursor(&evidence.candidate.parent)
+            .and_then(parent_prefix)
+            .is_some_and(|(through, hash)| {
+                through == evidence.parent_through && hash == evidence.parent_hash
+            })
+        {
+            return Ok(false);
         }
         self.append_ledger(LedgerEntry::BoundaryResolved {
             source: source.clone(),
@@ -435,7 +617,7 @@ impl ChannelStore {
             evidence: Some(Box::new(evidence)),
         })?;
         self.apply_resolved_boundaries()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Appends/fsyncs a start of 0 for a fresh Codex source's `Pending{[0]}` link bound at `seq`,
@@ -445,16 +627,7 @@ impl ChannelStore {
         source: &SourceId,
         seq: u64,
     ) -> Result<(), StoreError> {
-        let file = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .open(self.dir.join(LEDGER_FILE))?;
-        let mut file = durable::LockedFile::try_lock(file)?;
-        if ledger::resolution(&mut file, source)?.is_some() {
-            return Err(StoreError::Rejected(
-                "boundary already resolved; reopen the writer".into(),
-            ));
-        }
+        let _ledger = self.lock_unresolved_ledger(source)?;
         let rotation = self.rotation()?;
         let link = rotation
             .link(source)
@@ -487,13 +660,11 @@ impl OStore {
     /// The channel's binding checkpoint read without opening the channel: nothing is swept or
     /// recovered, and a checkpoint naming another channel is damage.
     pub fn peek_binding_checkpoint(&self, channel: u64) -> Result<Option<u64>, StoreError> {
-        let path = self.channel_dir(channel).join(CHECKPOINT_FILE);
-        match durable::read_json::<Checkpoint>(&path)? {
-            Some(checkpoint) if checkpoint.channel != channel => {
-                Err(damage("binding checkpoint names another channel"))
-            }
-            read => Ok(read.map(|checkpoint| checkpoint.seq)),
-        }
+        let dir = self.channel_dir(channel);
+        let Some(_publication) = super::source_refresh::snapshot(&dir)? else {
+            return Ok(None);
+        };
+        Checkpoint::read(&dir, channel).map(|read| read.map(|checkpoint| checkpoint.seq))
     }
 
     /// The channel's rotation record read without opening the channel.
@@ -504,17 +675,6 @@ impl OStore {
         };
         let read = durable::read_json(&dir.join(BOUNDARY_FILE))?;
         Ok(read.unwrap_or_default())
-    }
-
-    pub fn takeover_end(&self, channel: u64) -> Result<Option<TakeoverEnd>, StoreError> {
-        durable::read_json(&self.channel_dir(channel).join(TAKEOVER_END_FILE))
-    }
-
-    /// Kept beside the init, so neither a later execution nor a restart loses it.
-    pub fn keep_takeover_end(&self, channel: u64, end: &TakeoverEnd) -> Result<(), StoreError> {
-        let bytes = serde_json::to_vec(end)?;
-        let path = self.channel_dir(channel).join(TAKEOVER_END_FILE);
-        Ok(durable::replace(&path, &bytes)?)
     }
 
     /// The channel's cursors read without opening it, an init source without a file at its delivery

@@ -1,8 +1,7 @@
 //! Periodic recovery of stale open intake-delivery debt.
 
 use crate::db::intake_outbox_delivery_proof::{
-    DurableInflightLiveness, durable_inflight_liveness_sql, list_stale_dispatched,
-    list_stale_spawned, open_stamp_debt_exists, settle_dispatched_unknown, settle_spawned_unknown,
+    DurableInflightLiveness, SettlementPhase, durable_inflight_liveness_sql, open_stamp_debt_exists,
 };
 use crate::services::discord::SharedData;
 use chrono::{DateTime, Duration, Utc};
@@ -15,10 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const HEARTBEAT_FRESH_SECS: i64 = 30;
 const SWEEP_INTERVAL_SECS: u64 = 60;
-#[cfg(not(test))]
 const SWEEP_INITIAL_DELAY_SECS: u64 = crate::config::INTAKE_DELIVERY_SWEEP_INITIAL_DELAY_SECS;
-#[cfg(test)]
-const SWEEP_INITIAL_DELAY_SECS: u64 = 0;
 static SWEEP_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub(super) async fn begin_settlement_transaction(
@@ -110,42 +106,17 @@ async fn stale_counts(pool: &PgPool, cutoffs: SweepCutoffs) -> Result<(i64, i64)
     .await
 }
 
-async fn settle_dispatched(
+async fn settle(
     pool: &PgPool,
-    id: i64,
-    cutoff: DateTime<Utc>,
-    heartbeat_fresh: DateTime<Utc>,
-) -> Result<bool, sqlx::Error> {
-    #[cfg(unix)]
-    {
-        match super::intake_delivery_reconciler::reconcile_row(pool, id, cutoff, heartbeat_fresh)
-            .await
-        {
-            Ok(
-                super::intake_delivery_reconciler::ReconcileOutcome::Done
-                | super::intake_delivery_reconciler::ReconcileOutcome::Unknown,
-            ) => return Ok(true),
-            Ok(super::intake_delivery_reconciler::ReconcileOutcome::Unchanged) => return Ok(false),
-            Err(error) if is_lock_timeout(&error) => return Err(error),
-            Err(error) => {
-                tracing::warn!(outbox_id = id, %error, "journal judgment failed; falling back to unknown settlement")
-            }
-        }
-    }
-    let mut transaction = begin_settlement_transaction(pool).await?;
-    let won = settle_dispatched_unknown(&mut transaction, id, cutoff, heartbeat_fresh).await?;
-    transaction.commit().await?;
-    Ok(won)
-}
-
-async fn settle_spawned(
-    pool: &PgPool,
+    phase: SettlementPhase,
     id: i64,
     cutoff: DateTime<Utc>,
     heartbeat_fresh: DateTime<Utc>,
 ) -> Result<bool, sqlx::Error> {
     let mut transaction = begin_settlement_transaction(pool).await?;
-    let won = settle_spawned_unknown(&mut transaction, id, cutoff, heartbeat_fresh).await?;
+    let won = phase
+        .settle(&mut transaction, id, cutoff, heartbeat_fresh)
+        .await?;
     transaction.commit().await?;
     Ok(won)
 }
@@ -183,56 +154,43 @@ pub(super) async fn sweep_once(
     }
     let limit = limit.clamp(1, 500);
     let totals = stale_counts(pool, cutoffs).await?;
-    let dispatched = list_stale_dispatched(pool, cutoffs.dispatched, limit).await?;
-    let spawned = list_stale_spawned(pool, cutoffs.spawned, limit).await?;
+    let dispatched = SettlementPhase::Dispatched
+        .stale(pool, cutoffs.dispatched, limit)
+        .await?;
+    let spawned = SettlementPhase::Spawned
+        .stale(pool, cutoffs.spawned, limit)
+        .await?;
     let mut stats = SweepStats {
         truncated_dispatched: (totals.0 - dispatched.len() as i64).max(0),
         truncated_spawned: (totals.1 - spawned.len() as i64).max(0),
         ..SweepStats::default()
     };
-    for row in dispatched {
-        let signal = live_signal(pool, row.id, cutoffs.heartbeat_fresh, cutoffs.dispatched).await;
-        match signal {
-            Ok(signal) if note_skip(&mut stats, signal, row.id) => continue,
-            Err(error) => {
-                stats.skipped_ambiguous += 1;
-                tracing::warn!(outbox_id = row.id, %error, "intake delivery live signal was unreadable; deferring settlement");
-                continue;
+    for (phase, cutoff, rows) in [
+        (SettlementPhase::Dispatched, cutoffs.dispatched, dispatched),
+        (SettlementPhase::Spawned, cutoffs.spawned, spawned),
+    ] {
+        let label = phase.status().as_str();
+        for id in rows {
+            let signal = live_signal(pool, id, cutoffs.heartbeat_fresh, cutoff).await;
+            match signal {
+                Ok(signal) if note_skip(&mut stats, signal, id) => continue,
+                Err(error) => {
+                    stats.skipped_ambiguous += 1;
+                    tracing::warn!(outbox_id = id, %error, "intake delivery live signal was unreadable; deferring settlement");
+                    continue;
+                }
+                _ => {}
             }
-            _ => {}
-        }
-        match settle_dispatched(pool, row.id, cutoffs.dispatched, cutoffs.heartbeat_fresh).await {
-            Ok(true) => stats.settled += 1,
-            Ok(false) => {}
-            Err(error) if is_lock_timeout(&error) => {
-                stats.skipped_ambiguous += 1;
-                tracing::warn!(outbox_id = row.id, %error, "stale dispatched settlement lock timed out; deferring ambiguous row");
-            }
-            Err(error) => {
-                tracing::error!(outbox_id = row.id, %error, "stale dispatched settlement failed")
-            }
-        }
-    }
-    for row in spawned {
-        let signal = live_signal(pool, row.id, cutoffs.heartbeat_fresh, cutoffs.spawned).await;
-        match signal {
-            Ok(signal) if note_skip(&mut stats, signal, row.id) => continue,
-            Err(error) => {
-                stats.skipped_ambiguous += 1;
-                tracing::warn!(outbox_id = row.id, %error, "intake delivery live signal was unreadable; deferring settlement");
-                continue;
-            }
-            _ => {}
-        }
-        match settle_spawned(pool, row.id, cutoffs.spawned, cutoffs.heartbeat_fresh).await {
-            Ok(true) => stats.settled += 1,
-            Ok(false) => {}
-            Err(error) if is_lock_timeout(&error) => {
-                stats.skipped_ambiguous += 1;
-                tracing::warn!(outbox_id = row.id, %error, "stale spawned settlement lock timed out; deferring ambiguous row");
-            }
-            Err(error) => {
-                tracing::error!(outbox_id = row.id, %error, "stale spawned settlement failed")
+            match settle(pool, phase, id, cutoff, cutoffs.heartbeat_fresh).await {
+                Ok(true) => stats.settled += 1,
+                Ok(false) => {}
+                Err(error) if is_lock_timeout(&error) => {
+                    stats.skipped_ambiguous += 1;
+                    tracing::warn!(outbox_id = id, %error, "stale {label} settlement lock timed out; deferring ambiguous row");
+                }
+                Err(error) => {
+                    tracing::error!(outbox_id = id, %error, "stale {label} settlement failed")
+                }
             }
         }
     }
@@ -265,6 +223,13 @@ async fn contain_tick<F: Future>(future: F) -> Result<F::Output, Box<dyn std::an
     AssertUnwindSafe(future).catch_unwind().await
 }
 
+async fn sweep_interval() -> tokio::time::Interval {
+    tokio::time::sleep(std::time::Duration::from_secs(SWEEP_INITIAL_DELAY_SECS)).await;
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(SWEEP_INTERVAL_SECS));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval
+}
+
 pub(super) fn spawn_intake_delivery_sweep(shared: Arc<SharedData>) {
     let Some(pool) = shared.pg_pool.clone() else {
         return;
@@ -276,10 +241,7 @@ pub(super) fn spawn_intake_delivery_sweep(shared: Arc<SharedData>) {
         "intake_delivery_sweep",
         async move {
             let _active = active;
-            tokio::time::sleep(std::time::Duration::from_secs(SWEEP_INITIAL_DELAY_SECS)).await;
-            let mut interval =
-                tokio::time::interval(std::time::Duration::from_secs(SWEEP_INTERVAL_SECS));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut interval = sweep_interval().await;
             loop {
                 interval.tick().await;
                 let tick = contain_tick(async {

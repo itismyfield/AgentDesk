@@ -33,7 +33,7 @@ RootInit(markerPolicy) ==
                     completionPending |-> FALSE, notified |-> FALSE,
                     proof |-> NoWitness, reason |-> "none"]
     /\ q = [state |-> "absent", custody |-> FALSE, inflight |-> FALSE,
-             inflightGeneration |-> 0, effects |-> 0, execution |-> 0, heldOnce |-> FALSE]
+             effects |-> 0, execution |-> 0, heldOnce |-> FALSE]
     /\ creates = 0 /\ trustedWitness = NoWitness /\ trustedEvidence = NoWitness
     /\ retiredUnsafe = FALSE /\ preclaimReads = 0 /\ wakes = 0
 
@@ -182,21 +182,13 @@ ClaimOldBinding ==
 \* The subsequent old-binding start, rather than the claim right, persists current inflight.
 BeginOldBindingStart ==
     /\ q.state = "claimed" /\ row.state = "bound" /\ paneRoot # row.root
-    /\ q' = [q EXCEPT !.state = "inflight", !.inflight = TRUE,
-                         !.inflightGeneration = generation]
+    /\ q' = [q EXCEPT !.state = "inflight", !.inflight = TRUE]
     /\ UNCHANGED <<phase, generation, witness, paneRoot, oldLive, replacementLive, row,
                     startupWitness, nextRestartReady, target, recovery, creates,
                     trustedWitness, trustedEvidence, retiredUnsafe, preclaimReads, wakes>>
 RejectOldBinding ==
     /\ q.state = "inflight" /\ row.state = "bound" /\ paneRoot # row.root
     /\ q' = [q EXCEPT !.state = "held"]
-    /\ UNCHANGED <<phase, generation, witness, paneRoot, oldLive, replacementLive, row,
-                    startupWitness, nextRestartReady, target, recovery, creates,
-                    trustedWitness, trustedEvidence, retiredUnsafe, preclaimReads, wakes>>
-\* Restart settlement cannot erase inflight made by this generation's failed old-binding start.
-SettleRestartedInflight ==
-    /\ q.inflight /\ q.inflightGeneration < generation
-    /\ q' = [q EXCEPT !.inflight = FALSE, !.state = "queued"]
     /\ UNCHANGED <<phase, generation, witness, paneRoot, oldLive, replacementLive, row,
                     startupWitness, nextRestartReady, target, recovery, creates,
                     trustedWitness, trustedEvidence, retiredUnsafe, preclaimReads, wakes>>
@@ -301,7 +293,7 @@ Next == DcRestart \/ HerdrReplaces \/ PaneRootReplaces \/ HerdrSurvives \/ Recon
         \/ UseExactGrant \/ PreparePolicy \/ LegacyPreparePolicy \/ SkipPreparation
         \/ CaptureTarget \/ StrictEndProof \/ RetireReplacedBound \/ QuietHeld
         \/ ReleaseOldHold \/ RetryReader \/ AcceptInput \/ ClaimOldBinding \/ BeginOldBindingStart \/ RejectOldBinding
-        \/ SettleRestartedInflight \/ SendSameRoot \/ StartLaunch \/ CreateOk
+        \/ SendSameRoot \/ StartLaunch \/ CreateOk
         \/ RecordEvidenceAndBind \/ SendFresh \/ PreclaimRecover \/ HoldBeforeClaim
         \/ WakeOriginalInput \/ PrepareFresh \/ RetiredRuntimeMarkerCleanup
         \/ OtherOwner \/ AwaitWake \/ AwaitRetiredPresence \/ Done
@@ -314,7 +306,7 @@ Fairness == WF_vars(DcRestart) /\ WF_vars(HerdrReplaces) /\ WF_vars(PaneRootRepl
         /\ WF_vars(StrictEndProof) /\ WF_vars(RetireReplacedBound) /\ WF_vars(QuietHeld)
         /\ WF_vars(ReleaseOldHold) /\ WF_vars(RetryReader) /\ WF_vars(AcceptInput)
         /\ WF_vars(ClaimOldBinding) /\ WF_vars(BeginOldBindingStart) /\ WF_vars(RejectOldBinding)
-        /\ WF_vars(SettleRestartedInflight) /\ WF_vars(SendSameRoot)
+        /\ WF_vars(SendSameRoot)
         /\ WF_vars(StartLaunch) /\ WF_vars(CreateOk) /\ WF_vars(RecordEvidenceAndBind)
         /\ WF_vars(SendFresh) /\ WF_vars(PrepareFresh)
         /\ WF_vars(RetiredRuntimeMarkerCleanup)

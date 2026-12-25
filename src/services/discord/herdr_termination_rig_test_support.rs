@@ -1,5 +1,6 @@
 //! Herdr termination fixture with a scripted OS and a fake socket server.
 
+use crate::services::session_host;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -18,9 +19,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::session_host::herdr_for_test::contract::HerdrTransport;
 use crate::services::session_host::herdr_for_test::model::HerdrEndpoint;
-use crate::services::session_host::herdr_for_test::observe::{
-    CANONICAL_CONFIG, RestoreResume, RestoreUnverified,
-};
+use crate::services::session_host::herdr_for_test::observe::RestoreUnverified;
 use crate::services::session_host::herdr_for_test::pane_probe::{
     ProcessOs,
     test_support::{FakeOs, NONCE, context, env_naming},
@@ -30,6 +29,7 @@ use crate::services::session_host::herdr_gate_for_test::{HerdrGateRefusal, Mutat
 use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
 };
+use crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG;
 
 pub use super::herdr_termination_rig_socket::{LAUNCHED_PANE, SINGLE_PANE_TERMINATION};
 use super::herdr_termination_rig_socket::{
@@ -51,17 +51,6 @@ pub(super) fn start(seconds: u64) -> ProcessStart {
     }
 }
 
-/// E7 that reads `Off` for whatever server a fresh connection reaches.
-pub(super) fn off_where_dialled(
-    transport: &dyn HerdrTransport,
-    _: &HerdrEndpoint,
-) -> RestoreResume {
-    match transport.server_witness() {
-        Ok(witness) => RestoreResume::Off { witness },
-        Err(why) => RestoreResume::Unverified(why),
-    }
-}
-
 fn stamp(pid: u32, seconds: u64) -> ProcessStamp {
     ProcessStamp {
         pid,
@@ -79,6 +68,7 @@ pub(super) fn stored(server: &Server, state: HostedState) -> HostedExecution {
         runtime_root: "test".into(),
     };
     HostedExecution {
+        ownership: Default::default(),
         schema: 1,
         state,
         execution_nonce: NONCE.into(),
@@ -259,6 +249,7 @@ impl P11TerminationRig {
             }}],
             "session_hosts": {"herdr": {
                 "endpoints": {"mini": {
+                    "mode": "user_default",
                     "execution_node": NODE,
                     "socket_path": server.path,
                     "herdr_home": home.parent().unwrap(),
@@ -283,9 +274,20 @@ impl P11TerminationRig {
     /// rest of its life; a runtime runs it on every thread it starts.
     pub fn thread_installer(&self) -> impl Fn() + Send + Sync + 'static {
         let (boot, os) = (self.boot.clone(), self.os.clone());
+        let mut witness =
+            crate::services::session_host::ServerWitness::for_test(std::process::id());
+        witness.socket = self.server.path.clone();
+        witness.start =
+            crate::services::session_host::herdr_for_test::provenance::process_start_for_test(
+                std::process::id(),
+            )
+            .unwrap()
+            .identity;
         move || {
             let os: Arc<dyn ProcessOs> = os.clone();
-            let registry = HerdrRegistry::build(&boot).with_reads((off_where_dialled, os));
+            let registry = HerdrRegistry::build(&boot)
+                .with_own_process_policy_for_test()
+                .with_reads((Ok(witness.clone()), os));
             std::mem::forget(herdr_registry::force_for_test(registry));
             std::mem::forget(crate::services::herdr_launch::force_writer_accepts(Some(
                 true,
@@ -372,22 +374,18 @@ impl P11TerminationRig {
         evidence: bool,
     ) -> LiveSwitches {
         let logical = session_key.rsplit_once(':').unwrap().1;
-        let marker = crate::services::tmux_common::session_temp_path(logical, "host_kind");
+        let marker = session_host::session_temp_path(logical, "host_kind");
         std::fs::write(marker, "herdr").unwrap();
         self.os
             .swap(Arc::new(FakeOs::launched(env_naming(&context(NONCE)))));
-        let mut record = self.record_at_runtime_root(state);
+        let provider = session_key.split_once('/').unwrap().0;
+        let mut record = self.record_as((token_hash, session_key), state, provider);
         if !evidence {
             record.expected = None;
         }
-        record.owner.discord_token_hash = token_hash.into();
-        record.owner.channel_id = self.channel.to_string();
-        record.owner.logical_key = logical.into();
-        record.source_ref.channel = self.channel.to_string();
-        record.source_ref.logical_key = logical.into();
-        sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4)")
+        sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, $5, 'idle', 'discord_channel', $2, $3, $4)")
             .bind(session_key).bind(token_hash).bind(self.channel.to_string())
-            .bind(serde_json::to_value(&record).unwrap())
+            .bind(serde_json::to_value(&record).unwrap()).bind(provider)
             .execute(pool).await.unwrap();
         if held {
             crate::services::claude::herdr_turn::hold(NONCE).unwrap();
@@ -417,7 +415,7 @@ impl P11TerminationRig {
         context: &std::path::Path,
     ) -> LiveSwitches {
         let logical = session_key.rsplit_once(':').unwrap().1;
-        let marker = crate::services::tmux_common::session_temp_path(logical, "host_kind");
+        let marker = session_host::session_temp_path(logical, "host_kind");
         std::fs::write(marker, "herdr").unwrap();
         self.os
             .swap(Arc::new(FakeOs::launched(env_naming(context))));
@@ -496,6 +494,18 @@ impl P11TerminationRig {
         *self.server.process_info.lock().unwrap() = Some(reply);
     }
 
+    pub fn show_child_tab(&self, logical: &str, nonce: &str, with_parent: bool) {
+        *self.server.placed_workspace.lock().unwrap() = Some(PlacedWorkspace {
+            label: crate::services::herdr_launch::workspace_marker(logical, nonce),
+            token: None,
+            child_with_parent: Some(with_parent),
+        });
+    }
+
+    pub fn pane_gone(&self) -> bool {
+        self.server.gone.load(Ordering::SeqCst)
+    }
+
     pub fn show_placed(&self, logical: &str, nonce: &str, token: Option<&str>, live: bool) {
         let label = match token {
             Some(_) => logical.to_owned(),
@@ -504,6 +514,7 @@ impl P11TerminationRig {
         *self.server.placed_workspace.lock().unwrap() = Some(PlacedWorkspace {
             label,
             token: token.map(str::to_owned),
+            child_with_parent: None,
         });
         self.server.gone.store(false, Ordering::SeqCst);
         let env = if live {

@@ -7,27 +7,8 @@ import {
 
 // ── Skill Ranking ──
 
-export interface SkillRankingOverallRow {
-  skill_name: string;
-  skill_desc_ko: string;
-  calls: number;
-  last_used_at: number;
-}
-
-export interface SkillRankingByAgentRow {
-  agent_role_id: string;
-  agent_name: string;
-  skill_name: string;
-  skill_desc_ko: string;
-  calls: number;
-  last_used_at: number;
-}
-
-export interface SkillRankingResponse {
-  window: string;
-  overall: SkillRankingOverallRow[];
-  byAgent: SkillRankingByAgentRow[];
-}
+import type { SkillRankingResponse } from "./generated/dashboardResponses";
+export type { SkillRankingOverallRow, SkillRankingByAgentRow, SkillRankingResponse } from "./generated/dashboardResponses";
 
 const SKILL_ANALYTICS_TIMEOUT_MS = 60_000;
 
@@ -40,7 +21,7 @@ export async function getSkillRanking(
     timeoutMs: SKILL_ANALYTICS_TIMEOUT_MS,
     suppressErrorToast: true,
     ...opts,
-  });
+  }, "SkillRankingResponse");
 }
 
 export function getCachedSkillRanking(
@@ -52,22 +33,3 @@ export function getCachedSkillRanking(
   );
 }
 
-// ── GitHub Issues ──
-
-export interface GitHubIssue {
-  number: number;
-  title: string;
-  body: string;
-  state: string;
-  url: string;
-  labels: Array<{ name: string; color: string }>;
-  assignees: Array<{ login: string }>;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface GitHubIssuesResponse {
-  issues: GitHubIssue[];
-  repo: string;
-  error?: string;
-}

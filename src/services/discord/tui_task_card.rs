@@ -121,17 +121,6 @@ pub fn parse_task_notification(raw: &str) -> TaskNotification {
 }
 
 impl TaskNotification {
-    /// #3393: classify a parsed notification into the `task_notification_kind`
-    /// vocabulary the live-panel status bridge consumes
-    /// (`status_events_from_task_notification_with_tool_use_id`). Live payloads
-    /// carry NO `kind=` attribute, so the kind is read from the `<summary>`
-    /// prefix Claude Code emits:
-    ///   - `Background command "…"`  → `background` (a background Bash → its
-    ///     terminal status flips a `BackgroundTaskEnd` slot, keyed by tool-use-id).
-    ///   - `Dynamic workflow "…"`    → `workflow`.
-    ///   - `Agent "…"` / `Background agent "…"` / anything else → `subagent`
-    ///     (a `SubagentEnd`; the default is the safe one — it only finalizes a
-    ///     slot whose tool-use-id matches, so an unknown prefix never mis-fires).
     pub fn kind(&self) -> &'static str {
         let summary = self.summary.as_deref().unwrap_or("").trim_start();
         if summary.starts_with("Background command") {
@@ -141,6 +130,14 @@ impl TaskNotification {
         } else {
             "subagent"
         }
+    }
+
+    pub fn is_background_status(&self) -> bool {
+        self.kind() == "background"
+            && self
+                .status
+                .as_deref()
+                .is_some_and(|status| !status.trim().is_empty())
     }
 }
 
@@ -207,7 +204,7 @@ fn extract_one_tag(haystack: &str, name: &str) -> Option<String> {
 }
 
 mod completion_card;
-pub use completion_card::{format_legacy, format_task_notification_card};
+pub use completion_card::{format_legacy, format_task_notification_card, notice_title};
 
 /// Quoted reports retain a completion card; Monitor events keep their legacy card bytes.
 pub(super) fn has_completion_body(note: &TaskNotification) -> bool {
@@ -235,8 +232,7 @@ pub fn status_icon(status: &str) -> &'static str {
 
 /// Render the `result` body: a JSON aggregate is summarized by shape; otherwise
 /// a free-form Markdown body is reduced to a short preview.
-fn render_result_preview(result: &str, latest: bool) -> String {
-    let prefix = if latest { "Latest: " } else { "" };
+fn render_result_preview(result: &str, prefix: &str) -> String {
     if let Some(summary) = summarize_json_result(result) {
         return format!("{prefix}{summary}");
     }
@@ -763,6 +759,39 @@ mod tests {
         let parsed = parse_task_notification(&bg_agent);
         assert_eq!(parsed.tool_use_id, None);
         assert_eq!(parsed.kind(), "subagent");
+    }
+
+    #[test]
+    fn only_a_background_command_with_a_status_is_a_background_status() {
+        for (fields, expected) in [
+            (
+                &[
+                    ("status", "completed"),
+                    (
+                        "summary",
+                        "Background command \"wait\" completed (exit code 0)",
+                    ),
+                ][..],
+                true,
+            ),
+            (
+                &[("summary", "Background command \"wait\" is running")],
+                false,
+            ),
+            (
+                &[
+                    ("status", "completed"),
+                    ("summary", "Agent \"Scout\" completed"),
+                ],
+                false,
+            ),
+        ] {
+            assert_eq!(
+                parse_task_notification(&payload(fields)).is_background_status(),
+                expected,
+                "{fields:?}"
+            );
+        }
     }
 
     #[test]
@@ -1293,10 +1322,13 @@ fn main() {}
         );
         assert_eq!(note.subagent_tokens.as_deref(), Some("66013"));
         let card = format_task_notification_card(&note, 0);
-        assert!(card.contains("5 tools"), "{card}");
-        assert!(card.ends_with("5 tools · ⏱ 8m 24s · 🪙 66k tok"), "{card}");
+        assert!(card.contains("도구 5회"), "{card}");
         assert!(
-            !card.contains("999 tools") && !card.contains("889K"),
+            card.ends_with("도구 5회 · ⏱ 8m 24s · 🪙 66k 토큰"),
+            "{card}"
+        );
+        assert!(
+            !card.contains("도구 999회") && !card.contains("889K"),
             "footer not poisoned: {card}"
         );
     }
@@ -1317,10 +1349,10 @@ fn main() {}
         assert_eq!(note.duration_ms.as_deref(), Some("504983"));
         let card = format_task_notification_card(&note, 0);
         assert!(
-            card.ends_with("5 tools · ⏱ 8m 24s · 🪙 66k tok"),
+            card.ends_with("도구 5회 · ⏱ 8m 24s · 🪙 66k 토큰"),
             "only structured usage supplies the token total: {card}"
         );
-        assert!(card.contains("5 tools"), "{card}");
+        assert!(card.contains("도구 5회"), "{card}");
         assert!(card.contains("⏱ 8m 24s"), "{card}");
     }
 

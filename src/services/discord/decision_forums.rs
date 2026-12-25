@@ -1,6 +1,7 @@
 //! Resolves a category's Decision forum under one PG lock per (guild, category); a create
 //! whose result is unknown is never re-sent, and the forum is adopted once it is visible.
 
+use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use sqlx::PgPool;
 
@@ -21,12 +22,10 @@ pub(crate) struct ResolvedForum {
 pub(crate) enum ForumError {
     #[error("forum_override_invalid: configured forum {0} is not a forum in this category")]
     OverrideInvalid(String),
-    #[error("forum_name_mismatch: this category's Decision forum is named {0:?}")]
-    NameMismatch(String),
     #[error("forum_ambiguous: {0} forums named {1:?} in this category")]
     Ambiguous(usize, String),
     #[error(
-        "forum_inventory_unavailable: the announce bot lacks Administrator, so an empty channel list does not prove the forum is absent"
+        "forum_inventory_unavailable: the command bot lacks Administrator, so an empty channel list does not prove the forum is absent"
     )]
     InventoryUnavailable,
     #[error("forum_create_rejected: {0}")]
@@ -76,9 +75,8 @@ async fn resolve_locked(
     topic: Option<&str>,
 ) -> Result<ResolvedForum, ForumError> {
     let row = store::load(pool, guild.get(), category.get()).await?;
-    let mut unknown = false;
+    let mut pending_name = None;
     if let Some(row) = row {
-        let same_name = row.forum_name == name;
         match row.state {
             ForumState::Ready(id) => {
                 // A cache hit is re-checked: a deleted, moved or unreadable forum is not reused.
@@ -86,22 +84,17 @@ async fn resolve_locked(
                     Ok(id) => forum_in(http, guild, category, id).await?,
                     Err(_) => None,
                 };
-                match cached {
-                    Some(forum) if same_name => return Ok(resolved(&forum, false)),
-                    Some(_) => return Err(ForumError::NameMismatch(row.forum_name)),
-                    None => {}
+                if let Some(forum) = cached {
+                    return Ok(resolved(&forum, false));
                 }
             }
-            ForumState::CreateMayHaveSent if !same_name => {
-                return Err(ForumError::NameMismatch(row.forum_name));
-            }
-            ForumState::CreateMayHaveSent => unknown = true,
+            ForumState::CreateMayHaveSent => pending_name = Some(row.forum_name),
             ForumState::Failed(_) => {}
         }
     }
 
-    let found: Vec<_> = http
-        .get_channels(guild)
+    let name = pending_name.as_deref().unwrap_or(name);
+    let found: Vec<_> = admitted(http.get_channels(guild))
         .await?
         .into_iter()
         .filter(|channel| {
@@ -119,7 +112,7 @@ async fn resolve_locked(
         [] => {}
         many => return Err(ForumError::Ambiguous(many.len(), name.to_string())),
     }
-    if unknown {
+    if pending_name.is_some() {
         return Err(ForumError::CreateUnknown);
     }
     if !sees_every_channel(http, guild).await? {
@@ -134,7 +127,7 @@ async fn resolve_locked(
     if let Some(topic) = topic {
         builder = builder.topic(topic);
     }
-    match guild.create_channel(http, builder).await {
+    match admitted(guild.create_channel(http, builder)).await {
         Ok(forum) => {
             let state = ForumState::Ready(forum.id.to_string());
             store::store(pool, guild.get(), category.get(), name, &state).await?;
@@ -160,7 +153,7 @@ async fn forum_in(
     category: serenity::ChannelId,
     id: serenity::ChannelId,
 ) -> Result<Option<serenity::GuildChannel>, ForumError> {
-    match http.get_channel(id).await {
+    match admitted(http.get_channel(id)).await {
         Ok(serenity::Channel::Guild(channel))
             if channel.guild_id == guild
                 && channel.parent_id == Some(category)
@@ -179,15 +172,19 @@ async fn sees_every_channel(
     http: &serenity::Http,
     guild: serenity::GuildId,
 ) -> Result<bool, serenity::Error> {
-    let me = http.get_current_user().await?.id;
-    let member = http.get_member(guild, me).await?;
+    let me = admitted(http.get_current_user()).await?.id;
+    let member = admitted(http.get_member(guild, me)).await?;
     let everyone = serenity::RoleId::new(guild.get());
-    Ok(http.get_guild_roles(guild).await?.iter().any(|role| {
-        (role.id == everyone || member.roles.contains(&role.id)) && role.permissions.administrator()
-    }))
+    Ok(admitted(http.get_guild_roles(guild))
+        .await?
+        .iter()
+        .any(|role| {
+            (role.id == everyone || member.roles.contains(&role.id))
+                && role.permissions.administrator()
+        }))
 }
 
-fn status(error: &serenity::Error) -> Option<u16> {
+pub(super) fn status(error: &serenity::Error) -> Option<u16> {
     match error {
         serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => {
             Some(response.status_code.as_u16())

@@ -13,8 +13,6 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 struct IntakeGate {
     _live: crate::config_live_reload::TestLiveGuard,
-    trace: crate::services::platform::tmux::session_inventory::test_support::ChannelProbeTrace,
-    _namespace: crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace,
     _confirmed: crate::services::tui_o::turn_mode::TestConfirmation,
 }
 
@@ -24,15 +22,6 @@ impl IntakeGate {
         let root = crate::config::runtime_root().unwrap();
         let gate = Self {
             _live: crate::config_live_reload::test_live_guard_after_shared_test_env_lock(),
-            trace:
-                crate::services::platform::tmux::session_inventory::test_support::ChannelProbeTrace::new(
-                    CHANNEL,
-                ),
-            _namespace:
-                crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace::new(
-                    CHANNEL,
-                    root.join("rr-private-tmux.sock"),
-                ),
             _confirmed: crate::services::tui_o::turn_mode::TestConfirmation::new(CHANNEL),
         };
         let name = case.fx.logical().strip_prefix("AgentDesk-claude-").unwrap();
@@ -122,6 +111,7 @@ fn queued_input() -> Intervention {
 struct Case {
     fx: Fixture,
     nonce: String,
+    original: Started,
     shared: Arc<SharedData>,
     _hosts: crate::config::session_hosts::ForcedSessionHosts,
 }
@@ -145,25 +135,15 @@ impl Case {
             2,
             "the real initial attach admitted one prompt"
         );
-        let hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
-        let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-        let HostedRecord::Known(mut record) = fx.record() else {
-            panic!("launched N1")
-        };
-        // The fixture's initial launch uses its own rig address; recovery uses the forced boot alias.
-        let location = record.location.as_mut().unwrap();
-        location.endpoint_config_key = endpoint.key;
-        location.socket_addr = endpoint.socket_path.display().to_string();
-        location.named_session = endpoint.herdr_session;
-        fx.store(&record);
+        let hosts =
+            crate::config::session_hosts::force_config_for_test(&restart_hosts(&fx, CHANNEL));
         let mut shared = {
             let _runtime = fx.rt.enter();
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()))
         };
         Arc::get_mut(&mut shared).unwrap().token_hash = TOKEN.into();
         shared.restart.reconcile_done.store(true, Ordering::Release);
-        crate::services::tui_prompt_dedupe::reset_state_for_tests();
-        crate::services::tui_prompt_dedupe::binding_events::forget_channel_for_tests(CHANNEL);
+        forget_launched_process(&fx, &nonce);
         fx.rig.restore_as_new_shell(&context_of(&nonce));
         fx.rig.exists(SHELL, false);
         fx.rig.exists(PROVIDER, false);
@@ -179,6 +159,7 @@ impl Case {
         Self {
             fx,
             nonce,
+            original: started,
             shared,
             _hosts: hosts,
         }
@@ -186,13 +167,7 @@ impl Case {
 
     fn pass(&self) {
         let _runtime = self.fx.rt.enter();
-        let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-        let _registry = self.fx.rig.registry_as_on_this_thread(
-            &endpoint.execution_node,
-            &endpoint.key,
-            &endpoint.socket_path,
-            &endpoint.herdr_session,
-        );
+        let _registry = self.fx.rig.registry_on_this_thread();
         reconnect_restarted_herdr_with_shared(&self.shared, &ProviderKind::Claude);
     }
 
@@ -201,13 +176,7 @@ impl Case {
     }
 
     fn target(&self) -> crate::services::session_host::HerdrTarget {
-        let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-        let _registry = self.fx.rig.registry_as_on_this_thread(
-            &endpoint.execution_node,
-            &endpoint.key,
-            &endpoint.socket_path,
-            &endpoint.herdr_session,
-        );
+        let _registry = self.fx.rig.registry_on_this_thread();
         let HostedRecord::Known(record) = self.fx.record() else {
             panic!("captured N1")
         };
@@ -243,8 +212,6 @@ impl Drop for Case {
     }
 }
 
-// Same production executor and hook receiver as the shared turn fixture, using the boot endpoint
-// alias for N2 as well as N1 recovery. The first launch's two sends remain in the rig's history.
 fn fresh_turn(case: &Case, prompt: &str) -> (Arc<Launcher>, Started) {
     fresh_turn_first_read(case, prompt, &[PROVIDER])
 }
@@ -280,36 +247,30 @@ fn fresh_turn_first_read(case: &Case, prompt: &str, first: &[u32]) -> (Arc<Launc
         scope.spawn(move || {
             let _runtime = runtime.enter();
             crate::services::tui_prompt_dedupe::binding_events::set_test_root(log_root.as_deref());
-            let _registry = rig.registry_as_on_this_thread(
-                &endpoint.execution_node,
-                &endpoint.config_key,
-                Path::new(&endpoint.socket_addr),
-                &endpoint.herdr_session,
-            );
+            let _registry = rig.registry_on_this_thread();
             let _admission = open_admission();
             let (sender, receiver) = std::sync::mpsc::channel();
-            let result = crate::services::tui_o::exact_submission::dispatch(|| {
-                herdr_turn::execute(
-                    HerdrTurn {
-                        pool,
-                        owner: owner.clone(),
-                        channel_id: CHANNEL,
-                        endpoint: endpoint.clone(),
-                        row: Some(&row),
-                        prompt,
-                        working_dir: working_dir.to_str().unwrap(),
-                        session_id: None,
-                        force_fresh: false,
-                        system_prompt: None,
-                        model: None,
-                        effort: None,
-                        hook_endpoint: Some("http://127.0.0.1:1".into()),
-                        cancel: Some(running_cancel),
-                    },
-                    ports,
-                    sender,
-                )
-            });
+            let result = herdr_turn::dispatch::execute(
+                HerdrTurn {
+                    pool,
+                    owner: owner.clone(),
+                    channel_id: CHANNEL,
+                    endpoint: endpoint.clone(),
+                    row: Some(&row),
+                    prompt,
+                    working_dir: working_dir.to_str().unwrap(),
+                    session_id: None,
+                    force_fresh: false,
+                    system_prompt: None,
+                    model: None,
+                    effort: None,
+                    fast_mode: None,
+                    hook_endpoint: Some("http://127.0.0.1:1".into()),
+                    cancel: Some(running_cancel),
+                },
+                ports,
+                sender,
+            );
             let _: Vec<_> = receiver.try_iter().collect();
             finished.store(true, Ordering::SeqCst);
             let _ = completed.send(result);
@@ -351,7 +312,7 @@ fn fresh_turn_first_read(case: &Case, prompt: &str, first: &[u32]) -> (Arc<Launc
 #[test]
 fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_pg() {
     let case = Case::launched("rr01");
-    let intake = IntakeGate::configure(&case);
+    let intake_guard = IntakeGate::configure(&case);
     let queued = queued_input();
     let channel = ChannelId::new(CHANNEL);
     let provider = ProviderKind::Claude;
@@ -370,11 +331,11 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
     });
     let before = case.effects();
     let old = case.fx.record();
-    let after_cas = Arc::new(AtomicBool::new(false));
     let shared = case.shared.clone();
     let pool = case.fx.pool.clone();
     let key = super::super::session_key(&case.fx.owner);
     let target = case.target();
+    let (held_input, mut observed_input) = tokio::sync::oneshot::channel();
     recovery::BEFORE_CAS.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move || {
             Box::pin(async move {
@@ -392,10 +353,6 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
                     ),
                     "recovery holds the captured N1 mutation fence"
                 );
-                assert!(
-                    ATTACHES.with(|count| count.get() > 0),
-                    "the real restart attach refused RootReplaced before the fenced stage"
-                );
                 let raw = canonical_fixture::raw_of(&pool, &key).await;
                 assert!(matches!(HostedRecord::decode(raw.as_ref()), HostedRecord::Known(record) if record.state == HostedState::Bound));
                 use crate::services::discord::turn_presence::activity::{Activity, activity_now};
@@ -410,21 +367,16 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
                 let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel).await;
                 assert!(snapshot.pending_user_dispatch.is_none());
                 assert_eq!(snapshot.intervention_queue.len(), 1);
-            })
-        }))
-    });
-    let reached = after_cas.clone();
-    recovery::AFTER_CAS.with(|slot| {
-        *slot.borrow_mut() = Some(Box::new(move || {
-            Box::pin(async move {
-                reached.store(true, Ordering::SeqCst);
+                held_input.send(snapshot.intervention_queue[0].message_id).unwrap();
             })
         }))
     });
     case.pass();
-    assert!(
-        ATTACHES.with(|count| count.get() > 0),
-        "actual restart source attach attempted"
+    assert_eq!(
+        observed_input
+            .try_recv()
+            .expect("input held before N1 retirement"),
+        queued.message_id
     );
     let HostedRecord::Known(retired) = case.fx.record() else {
         panic!("retired N1")
@@ -433,16 +385,11 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
         unreachable!()
     };
     assert_eq!(retired.state, HostedState::Retired);
-    assert!(
-        after_cas.load(Ordering::SeqCst),
-        "the production recovery CAS completed"
-    );
     assert_eq!(retired.execution_nonce, case.nonce);
     assert_eq!(
         retired.expected, original.expected,
         "RootReplaced never restamps expected"
     );
-    assert_eq!(case.cleanups(), 1);
     assert!(!case.hold_path().exists());
     assert_eq!(case.effects(), before, "recovery has no pane effects");
     let taken = case.fx.rt.block_on(async {
@@ -490,10 +437,6 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
         assert!(snapshot.intervention_queue.is_empty());
         taken
     });
-    assert!(
-        intake.trace.calls() > 0,
-        "the real absence inventory gate ran"
-    );
     let (on_disk, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
         &provider,
         &case.shared.token_hash,
@@ -545,7 +488,154 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
         format!("\u{1b}[200~{}\u{1b}[201~", dequeued.text)
     );
     assert_eq!(case.fx.rig.sends()[3]["keys"], json!(["enter"]));
+    drop(intake_guard);
 }
 
-#[path = "root_replaced_recovery_tests/policy_tests.rs"]
-mod policy_tests;
+#[path = "root_replaced_recovery_tests"]
+mod policy_tests {
+    use super::*;
+    use crate::services::herdr_launch::policy::LaunchGrantStore;
+    use crate::services::session_host::HerdrEndpoint;
+    use crate::services::session_host::policy::{
+        ConfigChecker, PeerSource, Unverified, file,
+        grant_store::FileGrantStore,
+        peer::PeerSnapshot,
+        permit::{ExistingMutationEvidence, grant_for_test},
+    };
+    use std::time::SystemTime;
+
+    struct Source {
+        peer: PeerSnapshot,
+        _config: tempfile::NamedTempFile,
+    }
+
+    impl PeerSource for Source {
+        fn snapshot(&self) -> Result<PeerSnapshot, Unverified> {
+            Ok(self.peer.clone())
+        }
+    }
+
+    struct CountChecker {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl ConfigChecker for CountChecker {
+        async fn check(&self, _: &PeerSnapshot) -> Result<(), Unverified> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    struct PolicyCase {
+        _registry: Box<dyn std::any::Any>,
+        _intake: IntakeGate,
+        case: Case,
+        endpoint: HerdrEndpoint,
+        source: Arc<Source>,
+        original_grant: Option<Vec<u8>>,
+        _grants: tempfile::TempDir,
+    }
+
+    impl PolicyCase {
+        fn new(tag: &str) -> Self {
+            let case = Case::launched(tag);
+            let intake = IntakeGate::configure(&case);
+            let configured = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
+            let endpoint = HerdrEndpoint::new_for_test(
+                &configured.execution_node,
+                &configured.key,
+                &configured.socket_path,
+                &configured.herdr_session,
+            )
+            .unwrap();
+            let launch = HerdrLaunchEndpoint {
+                execution_node: configured.execution_node,
+                config_key: configured.key,
+                socket_addr: configured.socket_path.display().to_string(),
+                herdr_session: configured.herdr_session,
+            };
+            let witness = |pid| ServerWitness {
+                socket: endpoint.socket_path_for_test().into(),
+                pid,
+                start: crate::services::session_host::StartIdentity::Darwin {
+                    seconds: 1_000,
+                    micros: 0,
+                },
+            };
+            let policy =
+                tempfile::NamedTempFile::new_in(endpoint.socket_path_for_test().parent().unwrap())
+                    .unwrap();
+            std::fs::write(policy.path(), "[session]\nresume_agents_on_restore=false\n").unwrap();
+            let source = Arc::new(Source {
+                peer: PeerSnapshot {
+                    witness: witness(7),
+                    started: SystemTime::now() + Duration::from_secs(60),
+                    home: policy.path().parent().unwrap().into(),
+                    config: policy.path().into(),
+                    checker: policy.path().into(),
+                    image: file::image(policy.path()).unwrap(),
+                    socket_dir: file::directory_identity(policy.path().parent().unwrap()).unwrap(),
+                },
+                _config: policy,
+            });
+            let checker = Arc::new(CountChecker {
+                calls: AtomicUsize::new(0),
+            });
+            let grants = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(
+                grants.path(),
+                std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            )
+            .unwrap();
+            let store = FileGrantStore::new_for_test(Some(grants.path().into()));
+            let grant = grant_for_test(&launch, &case.nonce, witness(8));
+            case.fx.rt.block_on(store.save(grant.clone())).unwrap();
+            let original_grant = Some(grant.encode_for_test().unwrap());
+            let restored = case
+                .fx
+                .rt
+                .block_on(store.load_all_for_test(&[launch]))
+                .unwrap();
+            let registry = case
+                .fx
+                .rig
+                .policy_registry_on_this_thread(endpoint.clone(), |host| {
+                    host.with_restored_for_test(restored)
+                        .with_policy_source_for_test(source.clone())
+                        .with_policy_checker_for_test(checker.clone())
+                });
+            let this = Self {
+                _registry: Box::new(registry),
+                _intake: intake,
+                case,
+                endpoint,
+                source,
+                original_grant,
+                _grants: grants,
+            };
+            let evidence = this.evidence();
+            assert!(
+                evidence.startup.is_none(),
+                "a new dcserver starts with no startup proof"
+            );
+            assert_eq!(
+                evidence.grant.map(|g| g.encode_for_test().unwrap()),
+                this.original_grant
+            );
+            assert_eq!(checker.calls.load(Ordering::SeqCst), 0);
+            this
+        }
+
+        fn evidence(&self) -> ExistingMutationEvidence {
+            herdr_endpoints()
+                .launch_host()
+                .unwrap()
+                .mutation_evidence_for_test(&self.endpoint, &self.case.nonce)
+                .unwrap()
+        }
+    }
+
+    #[path = "preclaim_tests.rs"]
+    mod preclaim;
+}

@@ -53,7 +53,7 @@ configuration. It now permits confirmed new personal/family facts and preference
 requires zero writes without new knowledge, and directs corrections to amend.
 The file backend text is unchanged. This delta received independent review PASS.
 
-The changed transport was extracted to `memento_transport.rs`, shrinking the
+The changed transport was extracted to `memento_transport.rs` (removed), shrinking the
 existing giant file. New tests were added to the source-derived library test
 inventory; no ratchet baseline or mandatory check was relaxed.
 
@@ -167,3 +167,5 @@ python3 scripts/build_token.py -- cargo test --lib \
 python3 scripts/verify_memento_writer_consumption.py \
   --binary "$PWD/target/debug/agentdesk" --output-json /tmp/memento-consumption.json
 ```
+
+<!-- doc-path-refs: removed scripts/verify_memento_writer_consumption.py -->

@@ -8,16 +8,12 @@ pub mod cleanup_witness;
 pub mod clear_end;
 #[cfg(unix)]
 pub mod codex_end;
-pub mod codex_provenance;
-#[cfg(unix)]
-pub mod delivery_evidence;
 mod durable;
-#[cfg(unix)]
+pub(crate) use durable::unlink_synced;
 pub(crate) use durable::{append_file_synced, replace_private};
 pub(crate) mod input_notice_floor;
 pub mod ledger;
 pub mod restart_end;
-pub mod restart_notice;
 pub mod rotation;
 mod source_refresh;
 pub mod spool;
@@ -100,6 +96,7 @@ pub enum InitOrigin {
     /// A Claude takeover of a transcript bound before its first output; turn mode waits for that
     /// execution to end.
     LateClaudeTakeover,
+    ExternalAdopted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +145,10 @@ impl StoreError {
             detail,
             io: None,
         })
+    }
+
+    pub(in crate::services::tui_o) fn would_block(&self) -> bool {
+        matches!(self, Self::Io(error) if error.kind() == io::ErrorKind::WouldBlock)
     }
 }
 
@@ -261,7 +262,11 @@ impl OStore {
         let empty = init.sources.iter().all(|source| source.delivery_start == 0);
         let prelaunch = init.initial_binding_seq.is_some() && empty;
         match origin {
-            Ok(InitOrigin::LateCodexTakeover | InitOrigin::LateClaudeTakeover) => {}
+            Ok(
+                InitOrigin::LateCodexTakeover
+                | InitOrigin::LateClaudeTakeover
+                | InitOrigin::ExternalAdopted,
+            ) => {}
             Ok(InitOrigin::Fresh) if prelaunch => {}
             _ => return,
         }
@@ -303,11 +308,6 @@ impl OStore {
         !not_found(&self.channel_dir(channel))
     }
 
-    /// Any channel state outside a readable, standalone AGY spool holds pane initialization.
-    pub(crate) fn has_pane_artifacts(&self, channel: u64) -> bool {
-        self.has_channel_dir(channel) && !agy_spool::is_spool_only(&self.channel_dir(channel))
-    }
-
     /// Channels whose directory holds an `init` entry, readable or not. Only canonical ids count,
     /// so `042` never stands for channel 42.
     pub fn channels_with_init(&self) -> io::Result<std::collections::BTreeSet<u64>> {
@@ -329,6 +329,24 @@ impl OStore {
 
     pub fn read_era(&self) -> Result<Option<OEra>, StoreError> {
         durable::read_json(&self.root.join(ERA_FILE))
+    }
+
+    pub(super) fn init_fingerprint(
+        &self,
+        channel: u64,
+    ) -> Option<super::shadow::capture::Fingerprint> {
+        if !cfg!(unix) {
+            return None;
+        }
+        let meta = crate::services::tui_o::shadow::capture::stat::path(
+            self.channel_dir(channel).join(INIT_FILE),
+        )
+        .ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let fingerprint = super::shadow::capture::Fingerprint::of(&meta).ok()?;
+        (fingerprint.ino != 0 && fingerprint.change != (0, 0)).then_some(fingerprint)
     }
 
     pub fn read_init(&self, channel: u64) -> Result<Option<Initialized>, StoreError> {
@@ -485,8 +503,10 @@ impl OStore {
         for swept in [dir.clone(), dir.join(SPOOL_DIR), dir.join(CURSOR_DIR)] {
             durable::sweep_tmp(&swept).map_err(StoreError::from)?;
         }
+        let started = std::time::Instant::now();
         let (ledger, withdrew) =
             ledger::recover_withdrawing(&dir.join(LEDGER_FILE), init.initial_anchor, unsent)?;
+        let ledger_elapsed = started.elapsed();
         if withdrew {
             let serial = unsent.map(Unsent::serial);
             tracing::warn!(
@@ -498,7 +518,13 @@ impl OStore {
         #[cfg(any(test, feature = "test-support"))]
         durable::fault::strike(&dir, durable::fault::Step::SpoolRecovery)
             .map_err(StoreError::from)?;
-        let sources = spool::recover_sources(&dir, &init, &ledger)?;
+        let started = std::time::Instant::now();
+        let (sources, spool_records) = spool::recover_sources(&dir, &init, &ledger)?;
+        let recovery = RecoveryCosts {
+            ledger: ledger_elapsed,
+            spool: started.elapsed(),
+            spool_records,
+        };
         let (segment_max, spool_cap) = (spool::SEGMENT_MAX_BYTES, spool::SPOOL_CAP_BYTES);
         Ok(Some(ChannelStore {
             dir,
@@ -510,8 +536,16 @@ impl OStore {
             segment_max,
             spool_cap,
             failed: None,
+            recovery,
         }))
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RecoveryCosts {
+    pub ledger: std::time::Duration,
+    pub spool: std::time::Duration,
+    pub spool_records: u64,
 }
 
 /// One recovered channel. After an I/O error it refuses writes until reopened through recovery.
@@ -526,9 +560,14 @@ pub struct ChannelStore {
     spool_cap: u64,
     /// The kind of the first I/O error, which leaves the store refusing writes.
     failed: Option<io::ErrorKind>,
+    recovery: RecoveryCosts,
 }
 
 impl ChannelStore {
+    pub(super) fn recovery_costs(&self) -> RecoveryCosts {
+        self.recovery
+    }
+
     pub fn init(&self) -> &Initialized {
         &self.init
     }
@@ -543,7 +582,7 @@ impl ChannelStore {
     }
 
     /// The runtime root of `<root>/o_store/<channel>`, beside which End records live.
-    fn runtime_root(&self) -> Result<&Path, String> {
+    pub(super) fn runtime_root(&self) -> Result<&Path, String> {
         (self.dir.parent())
             .filter(|parent| {
                 parent
@@ -645,7 +684,7 @@ mod windows_tests {
     }
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(any(test, feature = "test-support"))]
 mod test_support;
 
 #[cfg(test)]
@@ -693,8 +732,10 @@ mod tests {
     fn prepared(serial: u64, anchor_id: u64) -> LedgerEntry {
         let (unit_key, payload) = (unit(&format!("m{serial}")), format!("piece {serial}"));
         LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
+            nonce: None,
             local_retry: None,
             serial,
             unit_key,
@@ -919,7 +960,9 @@ mod tests {
             .append_ledger(LedgerEntry::Posted {
                 serial: 0,
                 msg_id: 300,
+                tool_card_members: Vec::new(),
                 confirmation: None,
+                settled_coord: None,
             })
             .unwrap();
         let last = store.open_channel(&era, 7).unwrap().unwrap();

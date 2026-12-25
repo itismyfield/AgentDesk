@@ -13,11 +13,17 @@ use crate::config::decisions::DecisionsConfig;
 /// How long one read of the forum set is reused; a forum recorded since shows up within it.
 const REFRESH: Duration = Duration::from_secs(30);
 
-/// The forum set this process last read, and when.
 #[derive(Default)]
 pub(crate) struct Forums(Mutex<Option<(Instant, HashSet<u64>)>>);
 
 static FORUMS: Forums = Forums(Mutex::new(None));
+
+pub(super) fn remember(parent: u64) {
+    let mut known = FORUMS.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, forums)) = known.as_mut() {
+        forums.insert(parent);
+    }
+}
 
 /// Every Decision forum a guard may know: the ready rows and the configured overrides. A forum
 /// whose create is still unknown has no id yet, so nothing is matched for it.
@@ -56,7 +62,7 @@ impl Forums {
         let known = |fresh_only: bool| {
             let read = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             (read.as_ref())
-                .filter(|(at, _)| !fresh_only || at.elapsed() < REFRESH)
+                .filter(|(stale_at, _)| !fresh_only || Instant::now() < *stale_at)
                 .map(|(_, forums)| forums.contains(&parent))
         };
         if let Some(answer) = known(true) {
@@ -66,7 +72,7 @@ impl Forums {
             Ok(forums) => {
                 let answer = forums.contains(&parent);
                 *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some((Instant::now(), forums));
+                    Some((Instant::now() + REFRESH, forums));
                 answer
             }
             Err(error) => {
@@ -87,8 +93,6 @@ fn cached_parent(
     thread.parent_id
 }
 
-/// Whether the message sits under a Decision forum, so agent intake must not take it. `parent`
-/// is the thread parent the caller already resolved. Nothing answers such a message yet.
 pub(in crate::services::discord) async fn consumes(
     ctx: &serenity::Context,
     pool: Option<&PgPool>,

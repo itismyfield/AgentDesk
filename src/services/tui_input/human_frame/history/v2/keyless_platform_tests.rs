@@ -20,5 +20,5 @@ fn keyless_first_register_succeeds_unless_a_directory_fsync_fails() {
     }
     register("k1").unwrap();
     let bytes = std::fs::read(&ledger).unwrap();
-    assert!(bytes.starts_with(b"{\"version\":2,"));
+    assert!(bytes.starts_with(super::super::journal::PREFIX.as_bytes()));
 }

@@ -8,7 +8,6 @@ pub mod agy_delivery;
 pub mod binding;
 pub mod boot;
 pub mod codex_adoption;
-pub mod codex_snapshot;
 pub mod confirm;
 mod deferred;
 pub mod deliver;
@@ -20,6 +19,7 @@ pub mod late_adopt;
 pub mod local_retry;
 pub mod nightly_replay;
 pub mod owed;
+pub mod physical_end;
 pub mod pieces;
 pub mod progress;
 pub mod reply_anchor;
@@ -29,16 +29,19 @@ mod replay;
 #[cfg(any(test, feature = "test-support"))]
 pub mod replay;
 pub mod restart_end;
-pub(crate) mod restart_notice;
+mod stale_backlog;
+mod stale_notice;
 pub use replay::ReplaySummary;
 pub mod resume;
 pub mod rotation;
-pub mod round_trip;
 pub(crate) mod suspension;
-pub mod switch;
 mod tool_cards;
+pub use tool_cards::ReplCalls;
+pub(crate) use tool_cards::render_activity_thought;
+pub use tool_cards::render_activity_tool;
 pub(crate) mod tool_images;
 mod tool_results;
+mod translate;
 pub(crate) mod turn_summary;
 #[cfg(test)]
 mod turn_summary_tests;
@@ -96,20 +99,52 @@ pub enum PostOutcome {
     Refused(u16),
     /// The original execution cannot authorize a request; no request left.
     Withheld(String),
+    NotSent(String, Option<chrono::DateTime<chrono::Utc>>),
     /// 5xx, timeout or a transport failure: the message may exist.
     Uncertain(String),
 }
 
+pub const FIRST_LOOK: std::time::Duration = std::time::Duration::from_secs(10);
+pub const LAST_LOOK: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Discord operations used for guarded sends and bounded history confirmation.
 pub trait DiscordPort: Send + Sync + 'static {
     fn bot_id(&self) -> u64;
-    #[cfg(any(test, feature = "test-support"))]
+
+    fn claude_turn_posted(&self, _channel: u64, _refusal: Option<&str>) {}
+
+    fn edit_tool_card(
+        &self,
+        channel: u64,
+        message: u64,
+        content: String,
+        original: String,
+        origin: Option<
+            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
+        >,
+    ) -> impl Future<Output = PostOutcome> + Send + 'static {
+        let _ = (channel, message, content, original, origin);
+        std::future::ready(PostOutcome::Withheld(
+            "writer port has no card editing".into(),
+        ))
+    }
+    fn enforces_nonce(&self) -> bool {
+        false
+    }
+
     fn settlement_look_delays(&self) -> (std::time::Duration, std::time::Duration) {
-        (confirm::FIRST_LOOK, confirm::LAST_LOOK)
+        (FIRST_LOOK, LAST_LOOK)
     }
 
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
         None
+    }
+    fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {
+        |_| None
+    }
+
+    fn codex_subscription_check(&self) -> fn(&str) -> bool {
+        |_| false
     }
     /// The first poll runs under the ownership gate and starts the request; the future owns
     /// everything it needs.
@@ -144,6 +179,8 @@ pub trait DiscordPort: Send + Sync + 'static {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         reply_to: Option<u64>,
+        _nonce: Option<String>,
+        _: bool,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let _ = reply_to;
         self.post_origin(channel, content, origin)
@@ -193,7 +230,6 @@ pub trait DeliveryLease: Send + Sync {
     type Held: Send + 'static;
     /// `None` when another holder has it; the piece waits and is never posted without it.
     fn try_acquire(&self, channel: u64, serial: u64) -> Option<Self::Held>;
-    /// The channel's writer stopped for good; its verified episodes become Unknown, not settled.
     fn writer_unavailable(&self, _channel: u64) {}
 }
 
@@ -217,6 +253,9 @@ pub enum WriterAlarm {
     PausedNoGateway,
     SchemaBlocked {
         reason: String,
+    },
+    ResumeChromeSkipped {
+        at: u64,
     },
     LedgerViolation {
         detail: String,
@@ -283,6 +322,8 @@ pub enum WriterAlarm {
     },
     TooManyReaders {
         count: usize,
+        open: usize,
+        uncertain: usize,
     },
     /// Replaced, fully read sources still hold enough readers to require retention attention.
     ReaderRetentionStalled {
@@ -332,6 +373,7 @@ pub trait AlarmSink: Send + Sync {
     fn resume_pending(&self, _channel: u64, _pending: bool) {}
     /// The halt ended: a recovered writer is about to start in its place.
     fn halt_cleared(&self, _channel: u64) {}
+    fn unresolved_cleared(&self, _channel: u64) {}
 }
 
 mod historical_hops;
@@ -339,19 +381,9 @@ mod past_bind;
 mod renumbered;
 #[cfg(unix)]
 pub(crate) use renumbered::claude_resume_offset;
-// Test builds open it to the transition tests mounted in the upper test hosts.
-#[cfg(not(any(test, feature = "test-support")))]
-mod transition_cleanup;
-#[cfg(any(test, feature = "test-support"))]
-pub mod transition_cleanup;
-/// Only the periodic retention sweep sends production cleanup requests.
-pub mod transition_port;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 #[cfg(test)]
 #[path = "writer_tests.rs"]
 pub(crate) mod tests;
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod source_read_support;

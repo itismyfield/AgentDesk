@@ -1,46 +1,54 @@
-//! Provider runtimes held at boot, before they have a health registry entry to probe.
-//! The snapshot reports their reasons like other process-level boot reasons.
 use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard};
 
-#[cfg(not(test))]
-static HOLDS: std::sync::LazyLock<std::sync::Mutex<BTreeMap<String, String>>> =
-    std::sync::LazyLock::new(Default::default);
+#[derive(Default)]
+pub(in crate::services::discord) struct BootHolds(Mutex<BTreeMap<String, String>>);
 
-// Each tokio test owns its thread, so a test's holds never reach another test's snapshot.
-#[cfg(test)]
-thread_local! {
-    static HOLDS: std::cell::RefCell<BTreeMap<String, String>> = Default::default();
+impl BootHolds {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, String>> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services::discord) fn hold(&self, provider: &str, kind: &str, reason: &str) {
+        let reason = format!("provider:{provider}:{kind}:{}", reason.replace(' ', "_"));
+        let provider = provider.to_owned();
+        self.lock().insert(provider, reason);
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services::discord) fn release(&self, provider: &str) {
+        self.lock().remove(provider);
+    }
+
+    pub(in crate::services::discord) fn health_reasons(&self) -> Vec<String> {
+        self.lock().values().cloned().collect()
+    }
 }
 
-#[cfg(not(test))]
-fn with_holds<T>(f: impl FnOnce(&mut BTreeMap<String, String>) -> T) -> T {
-    f(&mut HOLDS.lock().unwrap_or_else(|e| e.into_inner()))
+fn with_holds<T>(f: impl FnOnce(&BootHolds) -> T) -> T {
+    #[cfg(not(test))]
+    {
+        static HOLDS: std::sync::LazyLock<BootHolds> = std::sync::LazyLock::new(Default::default);
+        f(&HOLDS)
+    }
+    #[cfg(test)]
+    {
+        thread_local! { static HOLDS: BootHolds = Default::default(); }
+        HOLDS.with(f)
+    }
 }
 
-#[cfg(test)]
-fn with_holds<T>(f: impl FnOnce(&mut BTreeMap<String, String>) -> T) -> T {
-    HOLDS.with(|holds| f(&mut holds.borrow_mut()))
-}
-
-/// Records why `provider`'s runtime is not running yet; the latest reason wins.
 #[cfg(unix)]
 pub(in crate::services::discord) fn hold(provider: &str, kind: &str, reason: &str) {
-    let reason = format!("{kind}:{}", reason.replace(' ', "_"));
-    with_holds(|holds| holds.insert(provider.to_owned(), reason));
+    with_holds(|holds| holds.hold(provider, kind, reason));
 }
 
-/// The runtime got past its boot gate.
 #[cfg(unix)]
 pub(in crate::services::discord) fn release(provider: &str) {
-    with_holds(|holds| holds.remove(provider));
+    with_holds(|holds| holds.release(provider));
 }
 
-/// `provider:<name>:<kind>:<reason>` for every held runtime.
 pub(in crate::services::discord) fn health_reasons() -> Vec<String> {
-    with_holds(|holds| {
-        holds
-            .iter()
-            .map(|(provider, reason)| format!("provider:{provider}:{reason}"))
-            .collect()
-    })
+    with_holds(BootHolds::health_reasons)
 }

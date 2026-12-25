@@ -8,6 +8,12 @@ use serde_json::json;
 
 const BASE: u64 = 1_490_000_000_000_000_000;
 
+impl super::super::HeadLedger {
+    pub(in crate::services::turn_orchestrator) fn set_v2_for_test(&mut self, owner: Option<Owner>) {
+        self.v2 = owner;
+    }
+}
+
 fn item(n: u64, text: &str) -> PendingQueueItem {
     by(n, 70 + n, text)
 }
@@ -199,10 +205,14 @@ fn unkeyed_evidence_leaves_in_the_commit_that_takes_its_original_out() {
     let file = path(channel);
     let mut stored: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    evidence["key"]["identity"]["primary"] = json!(1_580_561_472_742_760_553u64);
+    evidence["key"]["identity"]["primary"] = json!(BASE + 10_000_u64);
     evidence["key"]["identity"]["queued_generation"] = json!(791);
     evidence["at_ms"] = json!(super::origin::now_ms());
     stored["unkeyed_attempts"] = json!([evidence]);
+    assert_eq!(
+        stored["unkeyed_attempts"][0]["key"]["identity"]["primary"].as_u64(),
+        Some(BASE + 10_000)
+    );
     std::fs::write(&file, serde_json::to_string_pretty(&stored).unwrap()).unwrap();
     let mut live = owner(channel);
     admit(&mut live, 2, "next turn");

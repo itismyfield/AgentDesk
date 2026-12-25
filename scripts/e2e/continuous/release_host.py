@@ -21,6 +21,8 @@ from .store import read_json
 
 def detail(base_url):
     with urllib.request.urlopen(base_url.rstrip("/") + "/api/health/detail", timeout=5) as response:
+        if response.status != 200:
+            raise ValueError(f"health detail HTTP {response.status}")
         value = json.load(response)
     if not isinstance(value, dict):
         raise ValueError("health detail is not an object")
@@ -43,7 +45,7 @@ def session_host(observed, channel_id):
     channels = herdr.get("configured_channels") if isinstance(herdr, dict) else None
     if not isinstance(channels, list):
         return "unknown"
-    return "herdr" if str(channel_id) in {str(item) for item in channels} else "tmux"
+    return "herdr" if str(channel_id) in {str(item) for item in channels} else "unconfigured"
 
 
 def deploying(lock_file):

@@ -260,6 +260,53 @@ def parse_cfg_condition(expression: str) -> _CfgNode | None:
     return _parse_cfg_expression(_strip_comments(expression))
 
 
+@dataclasses.dataclass(frozen=True)
+class CfgTestEvidence:
+    production_reachable: bool
+    production_loss: bool
+    test_gain: bool
+    pair_key: str | None
+
+
+def cfg_test_evidence(expression: str) -> CfgTestEvidence | None:
+    node = parse_cfg_condition(expression.strip().removesuffix(","))
+    if node is None:
+        return None
+    atoms = tuple(_cfg_atoms(node))
+    if not any(atom.name == "test" or _is_test_support_feature(atom) for atom in atoms):
+        return None
+    keys = tuple(dict.fromkeys(
+        (atom.name, atom.value) for atom in atoms
+        if atom.name not in {"test", "true", "false"} and not _is_test_support_feature(atom)
+    ))
+    if len(keys) > 12:
+        return CfgTestEvidence(True, True, True, None)
+    reachable, loss, gain, pair_key = False, False, False, None
+    for bits in product((False, True), repeat=len(keys)):
+        values = dict(zip(keys, bits))
+
+        def atom_value(atom: _CfgNode) -> bool:
+            if atom.name in {"true", "false"}:
+                return atom.name == "true"
+            return values[atom.name, atom.value]
+
+        production = _cfg_eval(node, atom_value, False, False)
+        tests = tuple(_cfg_eval(node, atom_value, test, support)
+                      for test, support in ((True, False), (False, True), (True, True)))
+        reachable |= production
+        loss |= production and not all(tests)
+        gain |= not production and any(tests)
+        if not keys:
+            pair_key = {
+                (True, False, True): "test",
+                (False, True, True): "test-support",
+                (True, True, True): "test|test-support",
+            }.get(tuple(test != production for test in tests))
+        if reachable and loss and gain:
+            break
+    return CfgTestEvidence(reachable, loss, gain, pair_key)
+
+
 def cfg_requires_test(expression: str, *, strict: bool = False, dependency_test: bool = False) -> bool:
     """Return whether a raw cfg predicate cannot hold with ``test`` disabled.
 
@@ -352,20 +399,27 @@ def _mount_chain_conditions(declarations_by_parent: dict) -> dict[Path, set[str]
     return chains
 
 
-def _module_subtree(roots: Iterable[Path], declarations_by_parent: dict) -> set[Path]:
+def _files_under(declarations_by_parent: dict) -> dict[Path, list[Path]]:
+    index: dict[Path, list[Path]] = {}
+    for path in declarations_by_parent:
+        for directory in path.parents:
+            index.setdefault(directory, []).append(path)
+    return index
+
+
+def _module_subtree(roots: Iterable[Path], declarations_by_parent: dict, files_under: dict[Path, list[Path]]) -> set[Path]:
     """Source files a mount reaches: declared children and everything under their module dirs."""
-    files = set(declarations_by_parent)
     seen: set[Path] = set()
-    pending = [root for root in roots if root in files]
+    pending = [root for root in roots if root in declarations_by_parent]
     while pending:
         path = pending.pop()
         if path in seen:
             continue
         seen.add(path)
         module_dir = path.parent if path.name == "mod.rs" else path.parent / path.stem
-        pending.extend(f for f in files if f not in seen and module_dir in f.parents)
+        pending.extend(f for f in files_under.get(module_dir, ()) if f not in seen)
         for declaration in declarations_by_parent[path]:
-            pending.extend(child for child in declaration.child_paths if child in files)
+            pending.extend(child for child in declaration.child_paths if child in declarations_by_parent)
     return seen
 
 
@@ -377,6 +431,7 @@ def demote_uncomposed_feature_mounts(
     if not any(d.feature_dependent for ds in declarations_by_parent.values() for d in ds):
         return declarations_by_parent
     chains = _mount_chain_conditions(declarations_by_parent)
+    files_under = _files_under(declarations_by_parent)
     file_gates: dict[Path, list[_CfgNode | None]] = {}
 
     def gates_in(path: Path) -> list[_CfgNode | None]:
@@ -400,7 +455,7 @@ def demote_uncomposed_feature_mounts(
             if declaration.feature_dependent:
                 gate = _CfgNode("all", children=tuple(parse_cfg_condition(c) for c in declaration.conditions))
                 around = [parse_cfg_condition(c) for c in chains.get(parent, ())]
-                around += [g for f in _module_subtree(declaration.child_paths, declarations_by_parent) for g in gates_in(f)]
+                around += [g for f in _module_subtree(declaration.child_paths, declarations_by_parent, files_under) for g in gates_in(f)]
                 if not _joins_stay_test_only(gate, around):
                     declaration = dataclasses.replace(declaration, requires_test=False, feature_dependent=False)
             kept.append(declaration)

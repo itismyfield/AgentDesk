@@ -1,308 +1,204 @@
-import type { DispatchedSession, DispatchDeliveryEvent, TaskDispatch } from "../types";
-import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
+import { z } from "zod";
+import type * as Wire from "./generated/dashboardResponses";
+import type { AgentTimelineEvent, AgentTurnResponse, AgentTurnStopResponse } from "./generated/dashboardResponses";
+import type { DispatchedSession, DispatchedSessionStatus } from "../types";
+import { parsePgTimestamp } from "../lib/pgTimestamp";
+import { request, type RequestOptions, type WireInput } from "./httpClient";
 
-export async function getCardTranscripts(
-  cardId: string,
-  limit = 10,
-): Promise<SessionTranscript[]> {
-  const data = await request<{ transcripts: SessionTranscript[] }>(
-    `/api/pipeline/cards/${cardId}/transcripts?limit=${limit}`,
+export type { AgentTurnStopResponse as StopAgentTurnResponse };
+
+export function stopAgentTurn(agentId: string): Promise<AgentTurnStopResponse> {
+  return request(
+    `/api/agents/${encodeURIComponent(agentId)}/turn/stop`,
+    { method: "POST", maxRetries: 0, suppressErrorToast: true }, "AgentTurnStopResponse",
   );
-  return data.transcripts;
 }
 
-export async function getTaskDispatches(filters?: {
-  status?: string;
-  from_agent_id?: string;
-  to_agent_id?: string;
-  limit?: number;
-}, opts?: RequestOptions): Promise<TaskDispatch[]> {
-  const params = new URLSearchParams();
-  if (filters?.status) params.set("status", filters.status);
-  if (filters?.from_agent_id)
-    params.set("from_agent_id", filters.from_agent_id);
-  if (filters?.to_agent_id) params.set("to_agent_id", filters.to_agent_id);
-  if (filters?.limit) params.set("limit", String(filters.limit));
-  const q = params.toString();
-  const data = await request<{ dispatches: TaskDispatch[] }>(
-    `/api/dispatches${q ? `?${q}` : ""}`,
-    opts,
-  );
-  return data.dispatches;
+function displaySessionStatus(status: string): DispatchedSessionStatus {
+  switch (status) {
+    case "turn_active":
+    case "awaiting_bg":
+    case "awaiting_user":
+    case "idle":
+    case "disconnected":
+    case "aborted":
+    case "working":
+      return status;
+    default:
+      return "disconnected";
+  }
 }
-
-export interface DispatchDeliveryEventsResponse {
-  dispatch_id: string;
-  events: DispatchDeliveryEvent[];
-}
-
-export async function getDispatchDeliveryEvents(
-  dispatchId: string,
-): Promise<DispatchDeliveryEventsResponse> {
-  return request(`/api/dispatches/${encodeURIComponent(dispatchId)}/events`);
-}
-
-// ── Dispatched Sessions ──
 
 export async function getDispatchedSessions(
   view: boolean | "live" = false,
   opts?: Pick<RequestOptions, "suppressErrorToast" | "maxRetries" | "signal" | "shareInflight">,
 ): Promise<DispatchedSession[]> {
   const q = view === "live" ? "?view=live" : view ? "?includeMerged=1" : "";
-  const data = await request<{ sessions: DispatchedSession[] }>(
+  const data = await request(
     `/api/dispatched-sessions${q}`,
     opts,
+    "DispatchedSessionListResponse",
   );
-  return data.sessions;
+  return data.sessions.map((session) => ({
+    ...session,
+    session_key: session.session_key ?? "",
+    status: displaySessionStatus(session.status),
+    connected_at: session.connected_at ?? 0,
+    last_seen_at: parsePgTimestamp(session.last_seen_at),
+  }));
 }
 
-export async function assignDispatchedSession(
-  id: string,
-  patch: Partial<DispatchedSession>,
-): Promise<DispatchedSession> {
-  return request(`/api/dispatched-sessions/${id}`, {
-    method: "PATCH",
-    body: JSON.stringify(patch),
-  });
-}
-
-// ── Agent Cron Jobs ──
-
-export interface CronSchedule {
-  kind: "every" | "cron" | "at";
-  everyMs?: number;
-  cron?: string;
-  atMs?: number;
-}
-
-export interface CronJobState {
-  lastStatus?: string;
-  lastRunAtMs?: number;
-  lastDurationMs?: number;
-  nextRunAtMs?: number;
-}
-
-export interface CronJob {
-  id: string;
-  name: string;
-  description_ko?: string;
-  enabled: boolean;
-  schedule: CronSchedule;
-  state?: CronJobState;
-}
-
-export async function getAgentCron(agentId: string): Promise<CronJob[]> {
-  const data = await request<{ jobs: CronJob[] }>(
-    `/api/agents/${agentId}/cron`,
-  );
-  return data.jobs;
-}
+export type AgentDispatchedSession = Omit<DispatchedSession, "connected_at" | "name" | "session_info" | "linked_agent_id" | "avatar_emoji">;
 
 export async function getAgentDispatchedSessions(
   agentId: string,
   opts?: Pick<RequestOptions, "suppressErrorToast" | "maxRetries" | "signal" | "shareInflight">,
-): Promise<DispatchedSession[]> {
-  const data = await request<{ sessions: DispatchedSession[] }>(
+): Promise<AgentDispatchedSession[]> {
+  const data = await request(
     `/api/agents/${agentId}/dispatched-sessions`,
     opts,
+    "AgentDispatchedSessionsResponse",
   );
-  return data.sessions;
+  return data.sessions.map((session) => ({
+    ...session,
+    id: String(session.id),
+    session_key: session.session_key ?? "",
+    status: displaySessionStatus(session.status),
+    last_seen_at: parsePgTimestamp(session.last_heartbeat),
+  }));
 }
 
-export type SessionTranscriptEventKind =
-  | "user"
-  | "assistant"
-  | "thinking"
-  | "tool_use"
-  | "tool_result"
-  | "result"
-  | "error"
-  | "task"
-  | "system";
+const measurement = z.int().nonnegative().nullish().catch(undefined);
+const eventSchema = z.preprocess((value) => value, z.object({
+  kind: z.enum(["user", "assistant", "thinking", "tool_use", "tool_result", "result", "error", "task", "system"]).catch("system"),
+  tool_name: z.string().nullish(),
+  summary: z.string().nullish(),
+  content: z.string().nullish().transform((value) => value ?? ""),
+  status: z.string().nullish(),
+  is_error: z.boolean().nullish().transform((value) => value ?? false),
+  span_id: z.string().nullish(),
+  parent_span_id: z.string().nullish(),
+  offset_ms: measurement,
+  exec_ms: measurement,
+  tokens: measurement,
+  queued_ms: measurement,
+  waiting_ms: measurement,
+}));
+const utcTimestamp = z.string().transform((value) =>
+  /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(value) ? value : `${value.replace(" ", "T")}Z`);
+const transcriptSchema = z.object({
+  id: z.number(),
+  turn_id: z.string(),
+  session_key: z.string().nullable(),
+  channel_id: z.string().nullable(),
+  agent_id: z.string().nullable(),
+  provider: z.string().nullable(),
+  dispatch_id: z.string().nullable(),
+  user_message: z.string(),
+  assistant_message: z.string(),
+  model: z.string().nullish(),
+  cost_usd: z.number().nonnegative().nullish(),
+  parent_turn_id: z.string().nullish(),
+  child_turn_ids: z.array(z.string()).nullish(),
+  input_tokens: measurement,
+  output_tokens: measurement,
+  cache_create_tokens: measurement,
+  cache_read_tokens: measurement,
+  events: z.array(eventSchema),
+  duration_ms: z.number().nullable(),
+  created_at: utcTimestamp,
+});
+const transcriptsResponse = z.object({ transcripts: z.array(transcriptSchema) });
+export type AgentTranscriptsInput = WireInput<typeof transcriptsResponse, Wire.AgentTranscriptsResponse>;
+export type SessionTranscriptEvent = z.infer<typeof eventSchema>;
+export type SessionTranscriptEventKind = SessionTranscriptEvent["kind"];
+export type SessionTranscript = z.infer<typeof transcriptSchema>;
 
-export interface SessionTranscriptEvent {
-  kind: SessionTranscriptEventKind;
-  tool_name?: string | null;
-  summary?: string | null;
-  content: string;
-  status?: string | null;
-  is_error: boolean;
-}
-
-export interface SessionTranscript {
-  id: number;
-  turn_id: string;
-  session_key: string | null;
-  channel_id: string | null;
-  agent_id: string | null;
-  provider: string | null;
-  dispatch_id: string | null;
-  kanban_card_id: string | null;
-  dispatch_title: string | null;
-  card_title: string | null;
-  github_issue_number: number | null;
-  user_message: string;
-  assistant_message: string;
-  input_tokens?: number;
-  output_tokens?: number;
-  events: SessionTranscriptEvent[];
-  duration_ms: number | null;
-  created_at: string;
-}
-
-export async function getAgentTranscripts(
-  agentId: string,
-  limit = 8,
-): Promise<SessionTranscript[]> {
-  const data = await request<{ transcripts: SessionTranscript[] }>(
-    `/api/agents/${agentId}/transcripts?limit=${limit}`,
+export async function getAgentTranscripts(agentId: string, limit = 8): Promise<SessionTranscript[]> {
+  const data = await request(
+    `/api/agents/${encodeURIComponent(agentId)}/transcripts?limit=${limit}`, undefined, transcriptsResponse,
   );
   return data.transcripts;
 }
 
-export interface AgentTurnToolEvent {
-  kind: "thinking" | "tool";
-  status: "info" | "running" | "success" | "error";
-  tool_name?: string | null;
-  summary: string;
-  line: string;
-}
+const conversationTurnSchema = transcriptSchema.extend({
+  event_summary: z.object({ tools: z.number(), errors: z.number(), thinking: z.number() }).optional(),
+});
+const conversationResponse = z.object({
+  transcripts: z.array(conversationTurnSchema),
+  next_before: z.string().nullable(),
+  channels: z.array(z.object({ channel_id: z.string(), name: z.string().nullable(), last_at: z.string() })).optional(),
+});
+export type AgentConversationInput = WireInput<typeof conversationResponse, Wire.AgentTranscriptsResponse>;
+export type AgentTurnRecordInput = WireInput<typeof transcriptSchema, Wire.TranscriptView>;
+export type ConversationTurn = z.infer<typeof conversationTurnSchema>;
+export type ConversationPage = z.infer<typeof conversationResponse>;
+export type ConversationChannel = NonNullable<ConversationPage["channels"]>[number];
 
-export interface AgentTurnState {
-  agent_id: string;
-  status: string;
-  started_at: string | null;
-  updated_at: string | null;
-  recent_output: string | null;
-  recent_output_source: string;
-  session_key: string | null;
-  tmux_session: string | null;
-  provider: string | null;
-  thread_channel_id: string | null;
-  active_dispatch_id: string | null;
-  last_heartbeat: string | null;
-  current_tool_line: string | null;
-  prev_tool_status: string | null;
-  tool_events: AgentTurnToolEvent[];
-  tool_count: number;
-}
-
-export async function getAgentTurn(
+export function getAgentConversation(
   agentId: string,
-): Promise<AgentTurnState> {
-  return request(`/api/agents/${agentId}/turn`);
+  page: { limit: number; channelId: string | null; before: string | null },
+  signal?: AbortSignal,
+): Promise<ConversationPage> {
+  const query = new URLSearchParams({ limit: String(page.limit), events: "summary" });
+  if (page.channelId) query.set("channel_id", page.channelId);
+  if (page.before) query.set("before", page.before);
+  return request(
+    `/api/agents/${encodeURIComponent(agentId)}/transcripts?${query}`, { signal, suppressErrorToast: true, maxRetries: 0 }, conversationResponse,
+  );
+}
+
+export function getAgentTurnRecord(agentId: string, turnId: string, signal?: AbortSignal): Promise<SessionTranscript> {
+  return request(
+    `/api/agents/${encodeURIComponent(agentId)}/transcripts/${encodeURIComponent(turnId)}`,
+    { signal, suppressErrorToast: true, maxRetries: 0 },
+    transcriptSchema,
+  );
+}
+
+export type { AgentTurnResponse as AgentTurnState, TurnToolEvent as AgentTurnToolEvent } from "./generated/dashboardResponses";
+
+export function getAgentTurn(agentId: string, options?: RequestOptions): Promise<AgentTurnResponse> {
+  return request(`/api/agents/${encodeURIComponent(agentId)}/turn`, options, "AgentTurnResponse");
 }
 
 // ── Agent Skills ──
 
-export interface AgentSkill {
-  name: string;
-  description: string;
-  shared: boolean;
-}
+export type { AgentSkillView as AgentSkill, AgentSkillsResponse } from "./generated/dashboardResponses";
 
-export interface AgentSkillsResponse {
-  skills: AgentSkill[];
-  sharedSkills: AgentSkill[];
-  totalCount: number;
-}
-
-export async function getAgentSkills(
-  agentId: string,
-): Promise<AgentSkillsResponse> {
-  return request(`/api/agents/${agentId}/skills`);
+export function getAgentSkills(agentId: string) {
+  return request(`/api/agents/${agentId}/skills`, undefined, "AgentSkillsResponse");
 }
 
 // ── Agent Timeline ──
 
-export interface TimelineEvent {
-  id: string;
-  source: "dispatch" | "session" | "kanban";
-  type: string;
-  title: string;
-  status: string;
-  timestamp: number;
-  duration_ms: number | null;
-  detail?: Record<string, unknown>;
-}
+export type { AgentTimelineEvent as TimelineEvent };
 
-export async function getAgentTimeline(
-  agentId: string,
-  limit = 30,
-): Promise<TimelineEvent[]> {
-  const data = await request<{ events: TimelineEvent[] }>(
-    `/api/agents/${agentId}/timeline?limit=${limit}`,
+export async function getAgentTimeline(agentId: string, limit = 30): Promise<AgentTimelineEvent[]> {
+  const data = await request(
+    `/api/agents/${encodeURIComponent(agentId)}/timeline?limit=${limit}`, undefined, "AgentTimelineResponse",
   );
   return data.events;
 }
 
 // ── Discord Bindings ──
 
-export interface DiscordBinding {
-  agentId: string;
-  channelId: string;
-  counterModelChannelId?: string;
-  provider?: string;
-  source?: string;
-}
+import type { DiscordBinding, DiscordChannelInfo } from "./generated/dashboardResponses";
+export type { DiscordBinding, DiscordChannelInfo };
 
 export async function getDiscordBindings(opts?: RequestOptions): Promise<DiscordBinding[]> {
-  const data = await request<{ bindings: DiscordBinding[] }>(
+  const data = await request(
     "/api/discord/bindings",
     opts,
+    "DiscordBindingsResponse",
   );
   return data.bindings;
-}
-
-export interface DiscordChannelInfo {
-  id: string;
-  guild_id?: string | null;
-  name?: string | null;
-  parent_id?: string | null;
-  type?: number | null;
 }
 
 /** Channels outside the role map answer 403; every caller falls back to the raw id, so no toast. */
 export async function getDiscordChannelInfo(
   channelId: string,
 ): Promise<DiscordChannelInfo> {
-  return request(`/api/discord/channels/${channelId}`, { suppressErrorToast: true });
+  return request(`/api/discord/channels/${channelId}`, { suppressErrorToast: true }, "DiscordChannelInfo");
 }
 
-export interface GitHubRepoOption {
-  nameWithOwner: string;
-  updatedAt: string;
-  isPrivate: boolean;
-  viewerPermission?: string;
-}
-
-export interface GitHubReposResponse {
-  viewer_login: string;
-  repos: GitHubRepoOption[];
-}
-
-export function getCachedGitHubRepos(): CachedApiSnapshot<GitHubReposResponse> | null {
-  return readCachedSnapshot<GitHubReposResponse>("/api/github-repos");
-}
-
-export async function getGitHubRepos(opts?: RequestOptions): Promise<GitHubReposResponse> {
-  return request("/api/github-repos", opts);
-}
-
-// ── Cron Jobs (global) ──
-
-export interface CronJobGlobal {
-  id: string;
-  name: string;
-  agentId?: string;
-  enabled: boolean;
-  schedule: CronSchedule;
-  state?: CronJobState;
-  discordChannelId?: string;
-  description_ko?: string;
-}
-
-export async function getCronJobs(): Promise<CronJobGlobal[]> {
-  const data = await request<{ jobs: CronJobGlobal[] }>("/api/cron-jobs");
-  return data.jobs;
-}

@@ -29,18 +29,18 @@ mod tests {
     #[test]
     fn api_get_payload_preserves_explicit_keys_for_cli_set() {
         let normalized = payload(json!({
-            "current": {"maxEntryRetries": 7, "maxRetries": 3},
-            "defaults": {"maxEntryRetries": 3, "maxRetries": 3},
-            "explicit_keys": ["maxEntryRetries"]
+            "current": {"rateLimitDangerPct": 97, "rateLimitWarningPct": 80},
+            "defaults": {"rateLimitDangerPct": 95, "rateLimitWarningPct": 80},
+            "explicit_keys": ["rateLimitDangerPct"]
         }))
         .expect("normalize runtime-config GET response");
 
         assert_eq!(
             normalized,
             json!({
-                "maxEntryRetries": 7,
-                "maxRetries": 3,
-                "__runtimeConfigExplicitKeys": ["maxEntryRetries"]
+                "rateLimitDangerPct": 97,
+                "rateLimitWarningPct": 80,
+                "__runtimeConfigExplicitKeys": ["rateLimitDangerPct"]
             })
         );
     }
@@ -48,8 +48,8 @@ mod tests {
     #[test]
     fn plain_cli_set_stays_metadata_less_for_server_authority() {
         let normalized =
-            payload(json!({"maxEntryRetries": 7})).expect("normalize plain CLI config set");
+            payload(json!({"rateLimitDangerPct": 97})).expect("normalize plain CLI config set");
 
-        assert_eq!(normalized, json!({"maxEntryRetries": 7}));
+        assert_eq!(normalized, json!({"rateLimitDangerPct": 97}));
     }
 }

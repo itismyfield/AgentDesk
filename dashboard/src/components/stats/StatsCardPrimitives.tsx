@@ -10,7 +10,6 @@ export function StatsSwatch({ color, className }: { color: string; className?: s
   return <span aria-hidden="true" className={cx("inline-block size-2 shrink-0 rounded-[2px]", className)} style={{ background: color }} />;
 }
 
-/** Empty, zero or loading note inside a card (kit EmptyState without its frame). */
 export function StatsEmpty({
   icon,
   title,

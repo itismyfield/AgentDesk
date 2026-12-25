@@ -44,12 +44,9 @@ impl Fire {
             prompt: extract_prompt_from_hook_payload(&payload).expect("hook prompt"),
             source_event_id: None,
             observed_at: chrono::Utc::now(),
-            external_input_lease_generation:
-                crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
             ssh_direct_observation_generation:
                 crate::services::tui_prompt_dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
             hook_prompt_id,
-            row_prompt_id: None,
             native_turn_id: None,
             steer_echo: false,
         };

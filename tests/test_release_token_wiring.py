@@ -1,5 +1,6 @@
 """Exercise Cargo observation at the release-script process boundary."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from scripts.check_release_token_wiring import HELPERS, REPO, observe, prepare
+from scripts.check_release_token_wiring import (
+    DEPLOY_MODULES, NATIVE_MATRIX, REPO, copy_helpers, native_reports, observe, prepare,
+)
 from scripts import build_token as bt
 
 VARIANTS = {
@@ -25,60 +28,170 @@ VARIANTS = {
 
 
 class ReleaseTokenWiringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.native_reports = {}
+
+    def native_report(self, script, profile):
+        key = (script, profile)
+        if key not in self.native_reports:
+            self.native_reports.update(native_reports(REPO, observe))
+        return self.native_reports[key]
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="release-wiring-input-")
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name)
-        (self.repo / "scripts/lib").mkdir(parents=True)
-        for name in ("build-release.sh", "deploy-release.sh", "build_token.py", "release_source.py", *HELPERS):
-            shutil.copy2(REPO / "scripts" / name, self.repo / "scripts" / name)
+        scripts = self.repo / "scripts"
+        scripts.mkdir()
+        copy_helpers(REPO, scripts)
+        for name in ("build-release.sh", "deploy-release.sh", "build_token.py", "release_source.py"):
+            shutil.copy2(REPO / "scripts" / name, scripts / name)
 
-    def inject(self, script, command):
+    def inject(self, script, command, *, repo=None):
         source = (REPO / "scripts" / script).read_text()
         source = source.replace('. "$SCRIPT_DIR/_defaults.sh"',
                                 '. "$SCRIPT_DIR/_defaults.sh"\n' + command, 1)
-        (self.repo / "scripts" / script).write_text(source)
+        ((repo or self.repo) / "scripts" / script).write_text(source)
         return source
 
+    def test_deploy_modules_load_without_starting_deployment(self):
+        probe = """set -euo pipefail
+set -o functrace
+trap 'if [[ ${BASH_SOURCE[0]-} = "$1" ]]; then exit 72; fi' DEBUG
+. "$1"
+printf loaded
+"""
+        for name in DEPLOY_MODULES:
+            with self.subTest(module=name):
+                path = self.repo / "scripts" / name
+                result = subprocess.run(["/bin/bash", "-c", probe, "probe", str(path)],
+                                        cwd=self.repo, env={"PATH": ""}, text=True,
+                                        capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "loaded", ""))
+
+    def test_missing_or_broken_deploy_module_stops_before_lock_and_build(self):
+        for name, missing in (("lib/deploy_pg_tunnel.sh", True), ("lib/deploy_assets.sh", False)):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                env = prepare(root, self.repo, "deploy-release.sh")
+                module = root / "repo/scripts" / name
+                if missing:
+                    module.unlink()
+                else:
+                    module.write_text('broken() {\n')
+                result = subprocess.run(["/bin/bash", "scripts/deploy-release.sh"], cwd=root / "repo",
+                                        env=env, text=True, capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(name, result.stderr)
+                self.assertNotIn("Release deploy lock acquired", result.stdout)
+                self.assertFalse((root / "blocked").exists())
+                commands = {json.loads(line)["command"] for line in (root / "events.jsonl").read_text().splitlines()}
+                self.assertTrue(commands.isdisjoint({"launchctl", "cargo", "lockf", "flock", "ssh"}))
+
+    def test_deploy_lock_reexec_preserves_cli_arguments(self):
+        for backend, options in (("lockf", ["-k", "-t"]), ("flock", ["-w"])):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                env = prepare(root, self.repo, "deploy-release.sh")
+                env.pop("AGENTDESK_DEPLOY_LOCK_HELD")
+                if backend == "flock":
+                    (root / "bin/lockf").unlink()
+                capture = root / "bin/env"
+                capture.unlink()
+                capture.write_text('#!/bin/bash\nprintf "%s\\0" "${AGENTDESK_DEPLOY_PEERS:-}" '
+                                   '"${AGENTDESK_DEPLOY_FAST:-0}" "${AGENTDESK_DEPLOY_ALL_NODES:-0}" '
+                                   '"$@" > "$DRY_ROOT/lock-argv"\n')
+                capture.chmod(0o700)
+                script = str(root / "repo/scripts/deploy-release.sh")
+                lock = str(root / "deploy lock")
+                forward = ["--strict-prompts", "", "space 'quote'", "*"]
+                for args, flags, rest in (
+                    ([], ["", "0", "0"], []),
+                    (["--fast", "--cluster", "--peer", "a", "--peer", "b", *forward], ["a,b", "1", "1"], forward),
+                ):
+                    result = subprocess.run(["/bin/bash", script, *args], cwd=root / "repo",
+                                            env=dict(env, AGENTDESK_DEPLOY_LOCK_FILE=lock),
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    actual = (root / "lock-argv").read_bytes().decode().split("\0")
+                    self.assertEqual(actual, [*flags, "AGENTDESK_DEPLOY_LOCK_HELD=1", backend,
+                                              *options, "1800", lock, script, *rest, ""])
+
+    def test_failed_dashboard_build_still_aborts_the_release_stage(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            env = prepare(root, self.repo, "deploy-release.sh")
+            npm = root / "bin/npm"
+            npm.unlink()
+            npm.write_text('#!/bin/bash\nexit 39\n')
+            npm.chmod(0o700)
+            result = subprocess.run(["/bin/bash", "scripts/deploy-release.sh"], cwd=root / "repo",
+                                    env=env, text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 39, result.stdout + result.stderr)
+            self.assertIn("Building dashboard...", result.stdout)
+            self.assertEqual(result.stdout.count("═══ DEPLOY FAILED (exit=39) ═══"), 1)
+            self.assertNotIn("Staging managed skills", result.stdout)
+            self.assertFalse((root / "completed").exists())
+
     def test_current_scripts_complete_all_cargo_phases_under_the_token(self):
-        for script in ("build-release.sh", "deploy-release.sh"):
-            for profile in ("release", "release-fast"):
-                with self.subTest(script=script, profile=profile):
-                    report = observe(REPO, script, profile)
-                    self.assertEqual(report["errors"], [], report)
-                    self.assertNotIn("command not found", report["stderr"], report)
-                    calls = report["cargo"]
-                    self.assertTrue(all(c["held"] for c in calls if c["release"]), calls)
-                    phases = {c["argv"][0] for c in calls}
-                    self.assertIn("build", phases)
-                    if script == "deploy-release.sh":
-                        self.assertIn("clean", phases)
-                        metadata = next(c for c in calls if c["argv"][0] == "metadata")
-                        self.assertFalse(metadata["held"])
+        for script, profile in NATIVE_MATRIX:
+            with self.subTest(script=script, profile=profile):
+                report = self.native_report(script, profile)
+                self.assertEqual(report["errors"], [], report)
+                self.assertNotIn("command not found", report["stderr"], report)
+                calls = report["cargo"]
+                self.assertTrue(all(c["held"] for c in calls if c["release"]), calls)
+                self.assertEqual(report["builds"], 1, calls)
+                phases = [c["argv"][0] for c in calls]
+                self.assertEqual(phases.count("build"), 1, calls)
+                if script == "deploy-release.sh":
+                    self.assertIn("clean", phases)
+                    metadata = next(c for c in calls if c["argv"][0] == "metadata")
+                    self.assertFalse(metadata["held"])
+                    events = report["events"]
+                    verify = next(i for i, event in enumerate(events)
+                                  if event["command"] == "codesign"
+                                  and event["argv"][:2] == ["-v", "--strict"])
+                    clean = next(i for i, event in enumerate(events)
+                                 if event["command"] == "cargo" and event["argv"][:1] == ["clean"])
+                    self.assertLess(verify, clean, report)
         for target in ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"):
             with self.subTest(target=target):
                 self.assertEqual(observe(REPO, "build-release.sh", "release", target=target)["errors"], [])
 
     def test_release_source_is_checked_around_cargo_under_the_token(self):
-        for script in ("build-release.sh", "deploy-release.sh"):
-            for profile in ("release", "release-fast"):
-                with self.subTest(script=script, profile=profile):
-                    report = observe(REPO, script, profile)
-                    self.assertEqual(report["errors"], [], report)
-                    events = report["events"]
-                    build = next(i for i, event in enumerate(events)
-                                 if event["command"] == "cargo" and event["argv"][0] == "build")
-                    probes = [(i, event) for i, event in enumerate(events) if event.get("source_probe")]
-                    self.assertTrue(probes)
-                    self.assertLess(probes[0][0], build)
-                    self.assertGreater(probes[-1][0], build)
-                    self.assertTrue(all(event["held"] for _, event in probes), probes)
-                    self.assertFalse(events[build]["checkout_sha_in_cargo"])
-                    records = ([e["record"] for e in events if e["command"] == "package_witness"]
-                               if script == "build-release.sh" else report["staged_records"])
-                    witness, = records
-                    self.assertEqual(witness["source_sha"], "a" * 40)
-                    self.assertEqual(witness["target"], "aarch64-apple-darwin")
+        for script, profile in NATIVE_MATRIX:
+            with self.subTest(script=script, profile=profile):
+                report = self.native_report(script, profile)
+                self.assertEqual(report["errors"], [], report)
+                events = report["events"]
+                build = next(i for i, event in enumerate(events)
+                             if event["command"] == "cargo" and event["argv"][0] == "build")
+                probes = [(i, event) for i, event in enumerate(events) if event.get("source_probe")]
+                self.assertTrue(probes)
+                self.assertLess(probes[0][0], build)
+                self.assertGreater(probes[-1][0], build)
+                self.assertTrue(all(event["held"] for _, event in probes), probes)
+                self.assertFalse(events[build]["checkout_sha_in_cargo"])
+                records = ([e["record"] for e in events if e["command"] == "package_witness"]
+                           if script == "build-release.sh" else report["staged_records"])
+                witness, = records
+                self.assertEqual(witness["source_sha"], "a" * 40)
+                self.assertEqual(witness["target"], "aarch64-apple-darwin")
+
+    def test_native_matrix_consumers_share_one_dry_run_per_combination(self):
+        reports = {key: self.native_report(*key) for key in NATIVE_MATRIX}
+
+        def fake_observe(repo, script, profile, **options):
+            return {"errors": []} if options else reports[(script, profile)]
+
+        with mock.patch(f"{__name__}.observe", side_effect=fake_observe) as fake, \
+                mock.patch.object(type(self), "native_reports", {}):
+            self.test_current_scripts_complete_all_cargo_phases_under_the_token()
+            self.test_release_source_is_checked_around_cargo_under_the_token()
+        matrix_calls = [c.args[1:] for c in fake.call_args_list if not c.kwargs]
+        self.assertEqual(sorted(matrix_calls), sorted(NATIVE_MATRIX))
 
     def test_current_deploy_tools_build_an_older_checkout(self):
         for profile in ("release", "release-fast"):
@@ -89,9 +202,25 @@ class ReleaseTokenWiringTests(unittest.TestCase):
                 self.assertTrue(build["held"] and build["in_target_checkout"], build)
                 witness, = report["staged_records"]
                 self.assertEqual(witness["source_sha"], "a" * 40)
-                self.assertEqual("--release" in build["argv"], profile == "release")
-                if profile == "release-fast":
-                    self.assertEqual(build["argv"][1:3], ["--profile", profile])
+                argv = build["argv"]
+                built = "release" if "--release" in argv else argv[argv.index("--profile") + 1]
+                self.assertEqual(built, profile)
+
+    def test_linked_stubs_dispatch_by_invoked_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            env = prepare(root, REPO, "build-release.sh")
+            bin_dir = root / "bin"
+            for name, status, output in (("uname", 0, "Darwin\n"),
+                                         ("rustc", 0, "host: aarch64-apple-darwin\n"),
+                                         ("curl", 7, "")):
+                with self.subTest(name=name):
+                    stub = bin_dir / name
+                    self.assertEqual(stub.lstat().st_ino, (bin_dir / "cargo").lstat().st_ino)
+                    result = subprocess.run([str(stub)], env=env, capture_output=True,
+                                            text=True, timeout=5)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(result.stdout, output)
 
     def test_config_resolver_stub_accepts_only_its_fixture_path_and_root(self):
         with tempfile.TemporaryDirectory(prefix="release-resolver-stub-") as temp:
@@ -115,21 +244,43 @@ class ReleaseTokenWiringTests(unittest.TestCase):
                     self.assertIn("unexpected Bash call", (root / "blocked").read_text())
 
     def test_indirect_release_calls_fail_where_the_old_scanner_passed(self):
-        for script in ("build-release.sh", "deploy-release.sh"):
-            for name, command in VARIANTS.items():
+        def run(script, command):
+            with tempfile.TemporaryDirectory() as temp:
+                repo = Path(temp)
+                shutil.copytree(self.repo / "scripts", repo / "scripts")
+                self.inject(script, command, repo=repo)
+                return observe(repo, script, "release")
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            pending = {(script, name): pool.submit(run, script, command)
+                       for script in ("build-release.sh", "deploy-release.sh") for name, command in VARIANTS.items()}
+            for (script, name), future in pending.items():
                 with self.subTest(script=script, variant=name):
-                    self.inject(script, command)
-                    report = observe(self.repo, script, "release")
+                    report = future.result()
                     self.assertTrue(report["errors"], report)
                     self.assertTrue(all(e.startswith("release cargo outside build token:")
                                         for e in report["errors"]), report)
                     print(json.dumps({"script": script, "variant": name,
                                       "runtime": "FAIL", "reason": report["errors"]}))
 
+    def test_extra_release_build_is_refused_even_when_serialized(self):
+        for profile in ("release", "release-fast"):
+            with self.subTest(profile=profile):
+                self.inject(
+                    "deploy-release.sh",
+                    f'python3 "$SCRIPT_DIR/build_token.py" -- cargo build --profile {profile}',
+                )
+                report = observe(self.repo, "deploy-release.sh", profile)
+                self.assertEqual(report["builds"], 2, report)
+                self.assertEqual(
+                    report["errors"], ["dry coverage: expected one Cargo build, observed 2"], report
+                )
+
     def test_cleanup_soft_failure_and_forged_markers_cannot_hide_unheld_calls(self):
         path = self.repo / "scripts/deploy-release.sh"
-        source = path.read_text().replace(
-            'ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS=60 python3 scripts/build_token.py -- "${clean_cmd[@]}"',
+        clean_call = 'ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS=60 python3 scripts/build_token.py -- "${clean_cmd[@]}"'
+        self.assertEqual(path.read_text().count(clean_call), 1)
+        source = path.read_text().replace(clean_call,
             'ADK_BUILD_TOKEN_HOLDER=forged "${clean_cmd[@]}"; false')
         path.write_text(source)
         report = observe(self.repo, "deploy-release.sh", "release-fast")
@@ -236,7 +387,7 @@ raise SystemExit(bt.run(sys.argv[7:], path={str(self.root / 'token')!r}, release
             if script == "deploy-release.sh":
                 start = 'if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "$PEER_BINARY_ACCEPTED" != 1 ]; then'
             end = ('echo "[2/3] Dashboard' if script == "build-release.sh" else
-                   '# Rebuild dashboard unless a newer deployed build is known.')
+                   '# The binary itself reports its O ledger reader;')
             self.assertEqual(source.count(start), 1)
             self.assertEqual(source.count(end), 1)
             fragment = source.split(start)[1].split(end)[0]

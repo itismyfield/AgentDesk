@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::tmux_common as tc;
+use crate::services::session_host;
 use crate::services::tui_o::store::rotation::Boundary;
 use crate::services::tui_o::writer::binding::BindingLog;
 use crate::services::tui_o::writer::rotation::Sources;
@@ -39,30 +39,14 @@ fn context(pane: &ProducerPane, session: &str, mode: &str) -> BindingContext {
 fn publish(context: BindingContext) {
     let prepared = PreparedIncarnation::create(context).unwrap();
     std::fs::write(
-        tc::session_temp_path(&prepared.context.tmux_session, "spawn_nonce"),
+        session_host::session_temp_path(&prepared.context.tmux_session, "spawn_nonce"),
         &prepared.context.execution_nonce,
     )
     .unwrap();
 }
 
-fn observed_context_path(tmux: &str) -> Option<PathBuf> {
-    let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(tmux) else {
-        return None;
-    };
-    let path = crate::config::runtime_root()?
-        .join("runtime/binding_contexts/claude")
-        .join(format!("{nonce}.json"));
-    path.exists().then_some(path)
-}
-
 fn register(tmux: &str, channel: u64, binding: dedupe::TuiRuntimeBinding) -> bool {
-    let path = observed_context_path(tmux);
-    dedupe::pane_registration::register_launched_claude_pane(
-        tmux,
-        channel,
-        binding,
-        path.as_deref(),
-    )
+    dedupe::pane_registration::register_launched_claude_pane(tmux, channel, binding)
 }
 
 fn launched(a: &str) -> (Harness, PathBuf) {
@@ -171,15 +155,7 @@ async fn fresh_launch_after_clear_posts_once_across_old_tail_and_restart() {
 
 #[tokio::test]
 async fn unseen_resume_and_unproven_launches_keep_their_bodies_pending() {
-    for scenario in [
-        "resume",
-        "expected",
-        "channel",
-        "pane",
-        "owner",
-        "missing",
-        "same_nonce",
-    ] {
+    for scenario in ["resume", "missing", "same_nonce"] {
         let [a, b, c] = [(); 3].map(|_| uuid::Uuid::new_v4().to_string());
         let (harness, a_path) = launched(&a);
         let pane = ProducerPane::launch(&a, &a_path);
@@ -187,19 +163,10 @@ async fn unseen_resume_and_unproven_launches_keep_their_bodies_pending() {
         drive.capture();
         let b_path = a_path.with_file_name(format!("{b}.jsonl"));
         std::fs::write(&b_path, session_row(&b)).unwrap();
-        let mut ctx = context(&pane, &b, "fresh");
         match scenario {
-            "resume" => ctx.launch_mode = "resume".into(),
-            "expected" => ctx.expected_native_session_id = Some(c.clone()),
-            "channel" => ctx.channel_id = Some(OTHER),
-            "pane" => ctx.tmux_session = "other-pane".into(),
-            "owner" => ctx.owner_runtime_root = "foreign-root".into(),
+            "resume" => publish(context(&pane, &b, "resume")),
+            "same_nonce" => publish(context(&pane, &b, "fresh")),
             _ => {}
-        }
-        if scenario != "missing" {
-            let nonce = ctx.execution_nonce.clone();
-            publish(ctx);
-            std::fs::write(tc::session_temp_path(pane.tmux, "spawn_nonce"), nonce).unwrap();
         }
         register(pane.tmux, CHANNEL, binding(&b_path, &b));
         let (pending, path) = if scenario == "same_nonce" {
@@ -217,23 +184,6 @@ async fn unseen_resume_and_unproven_launches_keep_their_bodies_pending() {
         assert_eq!(harness.port.posts(), Vec::<String>::new(), "{scenario}");
         let source = source_id_for(&pending, &path).unwrap();
         let rotation = harness.channel().rotation().unwrap();
-        if matches!(scenario, "channel" | "pane" | "owner") {
-            assert!(
-                rotation.link(&source).is_none(),
-                "{scenario}: no stale source attached"
-            );
-            assert_eq!(
-                pane.bound().as_deref(),
-                Some(a.as_str()),
-                "{scenario}: old binding kept"
-            );
-            assert_eq!(
-                p5::binding_events_since(CHANNEL, 0).unwrap().len(),
-                1,
-                "{scenario}: no nonce consumed"
-            );
-            continue;
-        }
         assert_eq!(
             harness.channel().cursor(&source).unwrap().captured_through,
             std::fs::metadata(&path).unwrap().len(),

@@ -7,28 +7,24 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::respond::{Reply, error, ok};
+use super::respond::{Reply, error, ok, trimmed_nonempty};
 
 mod group_response;
 mod guides;
 mod inventory;
 mod taxonomy;
 
-use guides::{api_friction_markers_body, card_lifecycle_ops_body, guide_index};
-use inventory::{EndpointDoc, all_endpoints};
-use taxonomy::{
-    GROUP_NAMES, canonical_category, categories_for_group, category_description,
-    category_summaries, category_to_group, effective_category, group_description,
-    is_canonical_category, subcategory_summaries,
+pub(crate) use guides::api_friction_markers_body;
+use guides::guide_index;
+pub(crate) use inventory::{EndpointDoc, all_endpoints};
+pub(crate) use taxonomy::{
+    GROUP_NAMES, categories_for_group, category_description, category_to_group, effective_category,
+    endpoints_for_category, group_description,
 };
+use taxonomy::{canonical_category, is_canonical_category, subcategory_summaries};
 
 const OK: StatusCode = StatusCode::OK;
 const NOT_FOUND: StatusCode = StatusCode::NOT_FOUND;
-
-// Keep coverage constants visible at `crate::server::routes::docs::*` while
-// their bodies live in focused child modules.
-#[allow(unused_imports)]
-pub(crate) use guides::{API_FRICTION_MARKERS_LAST_REFRESHED, CARD_LIFECYCLE_OPS_LAST_REFRESHED};
 
 // Category: ops
 
@@ -36,12 +32,6 @@ pub(crate) use guides::{API_FRICTION_MARKERS_LAST_REFRESHED, CARD_LIFECYCLE_OPS_
 pub struct ApiDocsQuery {
     pub format: Option<String>,
     pub category: Option<String>,
-}
-
-/// GET /api/help — combined category summary plus detailed endpoint inventory.
-pub async fn api_help() -> Reply {
-    let endpoints = all_endpoints();
-    ok(json!({"categories": category_summaries(endpoints), "endpoints": endpoints}))
 }
 
 /// GET /api/docs — the group hierarchy with its `guides` index, `?format=flat` for every
@@ -56,12 +46,7 @@ pub async fn api_docs(Query(query): Query<ApiDocsQuery>) -> Reply {
         return ok(json!({ "endpoints": endpoints }));
     }
 
-    if let Some(category) = query
-        .category
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+    if let Some(category) = trimmed_nonempty(query.category.as_deref()) {
         let category = canonical_category(category);
         let matching: Vec<&EndpointDoc> = endpoints
             .iter()
@@ -100,11 +85,8 @@ pub async fn api_docs(Query(query): Query<ApiDocsQuery>) -> Reply {
 /// Core logic for the single-segment docs route, shared between the HTTP
 /// handler and the in-process CLI helper. Returns `(status, headers, body)`.
 fn resolve_docs_segment(segment: &str, flat: bool) -> (StatusCode, HeaderMap, Value) {
-    // Guide pages win over group/category names and ignore `?format=flat`.
-    match segment {
-        "card-lifecycle-ops" => return (OK, HeaderMap::new(), card_lifecycle_ops_body()),
-        "api-friction-markers" => return (OK, HeaderMap::new(), api_friction_markers_body()),
-        _ => {}
+    if segment == "api-friction-markers" {
+        return (OK, HeaderMap::new(), api_friction_markers_body());
     }
 
     let endpoints = all_endpoints();
@@ -231,21 +213,7 @@ pub async fn api_docs_group_category(Path((group, category)): Path<(String, Stri
         );
     }
 
-    let endpoints = all_endpoints();
-    let mut matching: Vec<&EndpointDoc> = endpoints
-        .iter()
-        .filter(|endpoint| effective_category(endpoint) == category.as_str())
-        .collect();
-
-    // A canonical legacy category can be an aggregate whose endpoints all use
-    // finer effective categories (for example `admin`). Preserve the normal
-    // child-category result whenever it exists, and only then use the aggregate.
-    if matching.is_empty() && is_canonical_category(&category) {
-        matching = endpoints
-            .iter()
-            .filter(|endpoint| endpoint.category == category.as_str())
-            .collect();
-    }
+    let matching = endpoints_for_category(all_endpoints(), &category);
 
     if matching.is_empty() {
         return error(
@@ -277,13 +245,35 @@ mod tests {
     use super::taxonomy::CANONICAL_CATEGORIES;
     use super::*;
 
-    pub(super) fn docs_router() -> Router {
+    #[tokio::test]
+    async fn offline_guide_and_api_publish_the_same_category_endpoint_contract() {
+        let router = docs_router();
+        for topic in [
+            "agents/agents",
+            "automation/queue",
+            "internal/ops",
+            "internal/admin",
+        ] {
+            let (status, api) = request_docs_json(&router, &format!("/api/docs/{topic}")).await;
+            assert_eq!(status, StatusCode::OK);
+            let guide = crate::cli::guide::render(Some(&format!("api/{topic}")), true).unwrap();
+            let offline: Value = serde_json::from_str(&guide).unwrap();
+            assert_eq!(offline["endpoints"], api["endpoints"]);
+        }
+    }
+
+    fn docs_router() -> Router {
         Router::new()
             .route("/api/docs/{segment}", get(api_docs_group_or_category))
             .route("/api/docs/{group}/{category}", get(api_docs_group_category))
     }
 
-    pub(super) async fn request_docs_json(router: &Router, uri: &str) -> (StatusCode, Value) {
+    async fn request_docs_json(router: &Router, uri: &str) -> (StatusCode, Value) {
+        let (status, _, body) = request_docs_response(router, uri).await;
+        (status, body)
+    }
+
+    async fn request_docs_response(router: &Router, uri: &str) -> (StatusCode, HeaderMap, Value) {
         let response = router
             .clone()
             .oneshot(
@@ -295,192 +285,17 @@ mod tests {
             )
             .await
             .expect("route docs request");
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), usize::MAX)
+        let (parts, body) = response.into_parts();
+        let bytes = to_bytes(body, usize::MAX)
             .await
             .expect("read docs response");
         let body = serde_json::from_slice(&bytes).expect("decode docs response");
-        (status, body)
+        (parts.status, parts.headers, body)
     }
 
-    #[test]
-    fn kanban_assign_docs_expose_assignment_and_partial_transition_results() {
-        let endpoints = all_endpoints();
-
-        for (method, path) in [
-            ("POST", "/api/kanban-cards/assign-issue"),
-            ("POST", "/api/kanban-cards/{id}/assign"),
-        ] {
-            let endpoint = endpoints
-                .iter()
-                .find(|endpoint| endpoint.method == method && endpoint.path == path)
-                .unwrap_or_else(|| panic!("{method} {path} must be documented"));
-
-            assert!(
-                endpoint.description.contains("Assignment is guaranteed")
-                    && endpoint.description.contains("response.transition"),
-                "{method} {path} must describe assignment/transition partial-success semantics: {}",
-                endpoint.description
-            );
-
-            let happy = endpoint
-                .example
-                .as_ref()
-                .unwrap_or_else(|| panic!("{method} {path} must include a happy example"));
-            assert_eq!(happy.response["assignment"]["ok"], true);
-            assert_eq!(happy.response["transition"]["ok"], true);
-            assert!(
-                happy.response["transition"]["error"].is_null(),
-                "{method} {path} success example must keep transition.error null"
-            );
-
-            let partial = endpoint
-                .partial_success_example
-                .as_ref()
-                .unwrap_or_else(|| {
-                    panic!("{method} {path} must include a partial-success example")
-                });
-            assert_eq!(partial.status, Some(200));
-            assert_eq!(partial.scenario.as_deref(), Some("partial_success"));
-            assert_eq!(partial.response["assignment"]["ok"], true);
-            assert_eq!(partial.response["transition"]["ok"], false);
-            assert_eq!(
-                partial.response["transition"]["next_action"],
-                "inspect_transition_error"
-            );
-            assert!(
-                partial.response["transition"]["failed_step"].is_string(),
-                "{method} {path} partial-success example must identify failed_step"
-            );
-            assert!(
-                partial.response["transition"]["error"]
-                    .as_str()
-                    .is_some_and(|message| !message.is_empty()),
-                "{method} {path} partial-success example must include transition.error"
-            );
-        }
-    }
-
-    #[test]
-    fn dispatch_docs_include_patch_lifecycle_and_cancel_contract() {
-        let endpoints = all_endpoints();
-
-        let patch = endpoints
-            .iter()
-            .find(|endpoint| endpoint.method == "PATCH" && endpoint.path == "/api/dispatches/{id}")
-            .expect("PATCH /api/dispatches/{id} must be documented");
-        assert!(
-            patch.description.contains("Allowed status values")
-                && patch
-                    .description
-                    .contains("already-terminal dispatches return 409")
-                && patch
-                    .description
-                    .contains("allowed_from is a status precondition")
-                && patch.description.contains("result_summary")
-                && patch.description.contains("completed_at"),
-            "PATCH dispatch docs must describe lifecycle response semantics: {}",
-            patch.description
-        );
-        let status = patch
-            .params
-            .get("status")
-            .expect("PATCH dispatch docs must include status body param");
-        assert_eq!(status.location, "body");
-        assert_eq!(
-            status.enum_values.as_deref().expect("status enum values"),
-            ["pending", "dispatched", "completed", "cancelled", "failed"]
-        );
-        let response = &patch
-            .example
-            .as_ref()
-            .expect("PATCH dispatch docs must include a response example")
-            .response;
-        assert_eq!(response["dispatch"]["result_summary"], "done");
-        assert!(response["dispatch"]["updated_at"].is_string());
-        assert!(response["dispatch"]["completed_at"].is_string());
-        assert_eq!(
-            patch
-                .error_example
-                .as_ref()
-                .and_then(|example| example.status),
-            Some(409)
-        );
-        let error_response = &patch
-            .error_example
-            .as_ref()
-            .expect("PATCH dispatch docs must include an error response example")
-            .response;
-        assert_eq!(error_response["dispatch_id"], "dispatch-1");
-        assert!(
-            error_response["error"]
-                .as_str()
-                .is_some_and(|message| message.contains("cannot be completed")),
-            "PATCH dispatch docs must show terminal completion conflict: {error_response}"
-        );
-
-        let cancel = endpoints
-            .iter()
-            .find(|endpoint| {
-                endpoint.method == "POST" && endpoint.path == "/api/dispatches/{id}/cancel"
-            })
-            .expect("POST /api/dispatches/{id}/cancel must be documented");
-        assert_eq!(effective_category(cancel), "dispatches");
-        assert!(
-            cancel.description.contains("pending or dispatched")
-                && cancel.description.contains("active turn")
-                && cancel
-                    .description
-                    .contains("Terminal dispatches return 409"),
-            "cancel dispatch docs must describe active/terminal lifecycle semantics: {}",
-            cancel.description
-        );
-        assert_eq!(
-            cancel
-                .example
-                .as_ref()
-                .expect("cancel dispatch docs must include example")
-                .response["ok"],
-            true
-        );
-        assert_eq!(
-            cancel
-                .error_example
-                .as_ref()
-                .and_then(|example| example.status),
-            Some(409)
-        );
-
-        let delivery_events = endpoints
-            .iter()
-            .find(|endpoint| {
-                endpoint.method == "GET" && endpoint.path == "/api/dispatches/{id}/events"
-            })
-            .expect("GET /api/dispatches/{id}/events must be documented");
-        assert_eq!(effective_category(delivery_events), "dispatches");
-        assert!(
-            delivery_events.description.contains("newest-first")
-                && delivery_events.description.contains("typed delivery table")
-                && delivery_events.description.contains("never reads kv_meta"),
-            "delivery event docs must describe typed read-only semantics: {}",
-            delivery_events.description
-        );
-        assert_eq!(
-            delivery_events
-                .example
-                .as_ref()
-                .expect("delivery event docs must include example")
-                .response["events"][0]["status"],
-            "sent"
-        );
-    }
-
-    // Root docs routes keep their top-level JSON contract.
     #[tokio::test]
-    async fn root_docs_and_help_routes_keep_top_level_contract() {
-        let router = Router::new()
-            .route("/api/docs", get(api_docs))
-            .route("/api/help", get(api_help));
+    async fn root_docs_route_keeps_top_level_contract() {
+        let router = Router::new().route("/api/docs", get(api_docs));
 
         let (status, body) = request_docs_json(&router, "/api/docs").await;
         assert_eq!(status, StatusCode::OK, "/api/docs: {body}");
@@ -503,20 +318,14 @@ mod tests {
         }
         assert!(body["guides"].is_array(), "guides: {}", body["guides"]);
 
-        let (status, body) = request_docs_json(&router, "/api/help").await;
-        assert_eq!(status, StatusCode::OK, "/api/help");
-        let keys: BTreeSet<&str> = body
-            .as_object()
-            .expect("/api/help body must be an object")
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(keys, BTreeSet::from(["categories", "endpoints"]));
-        assert!(body["categories"].is_array());
-        assert_eq!(
-            body["endpoints"].as_array().map(Vec::len),
-            Some(all_endpoints().len())
-        );
+        let (status, flat) = request_docs_json(&router, "/api/docs?format=flat").await;
+        assert_eq!(status, StatusCode::OK, "{flat}");
+        let endpoints = flat["endpoints"].as_array().unwrap();
+        assert_eq!(endpoints.len(), all_endpoints().len());
+        assert!(endpoints.iter().any(|endpoint| {
+            endpoint["method"] == "PATCH"
+                && endpoint["path"] == "/api/campaigns/{id}/nodes/{node_id}"
+        }));
     }
 
     #[tokio::test]
@@ -547,11 +356,38 @@ mod tests {
         }
 
         for group in GROUP_NAMES {
-            let (status, headers, body) = resolve_docs_segment(group, false);
+            let group_path = format!("/api/docs/{group}");
+            let (status, headers, body) = request_docs_response(&docs_router, &group_path).await;
             assert_eq!(status, StatusCode::OK, "group {group}");
-            assert!(headers.is_empty(), "group {group}");
+            assert!(!headers.contains_key("X-Deprecated"), "group {group}");
             assert_eq!(body["group"], group, "group {group}");
             assert!(body["description"].is_string(), "group {group}");
+            let collision_path = match group {
+                "agents" => Some("/api/docs/agents/agents"),
+                "integrations" => Some("/api/docs/internal/integrations"),
+                "internal" => Some("/api/docs/internal/internal"),
+                _ => None,
+            };
+            if let Some(path) = collision_path {
+                assert_eq!(body["name_collision"]["resolved_as"], "group");
+                assert_eq!(body["name_collision"]["category"], group);
+                assert_eq!(body["name_collision"]["canonical_path"], path);
+                assert_eq!(
+                    body["name_collision"]["next_request"],
+                    format!("GET {path}")
+                );
+                let (status, child) = request_docs_json(&docs_router, path).await;
+                assert_eq!(status, StatusCode::OK, "collision {group}");
+                assert_eq!(child["category"], group);
+                assert!(
+                    child["endpoints"]
+                        .as_array()
+                        .is_some_and(|items| !items.is_empty())
+                );
+            } else {
+                assert_eq!(body.as_object().expect("group body").len(), 3);
+                assert!(body.get("name_collision").is_none(), "group {group}");
+            }
 
             let categories = body["categories"]
                 .as_array()
@@ -608,25 +444,16 @@ mod tests {
                 );
             }
 
-            let (flat_status, flat_headers, flat_body) = resolve_docs_segment(group, true);
-            assert_eq!(flat_status, StatusCode::OK, "flat group {group}");
-            assert!(flat_headers.is_empty(), "flat group {group}");
-            let flat = flat_body
-                .as_object()
-                .unwrap_or_else(|| panic!("flat group {group} body"));
-            assert_eq!(flat.len(), 1, "flat group {group}");
-            assert!(
-                flat.get("endpoints")
-                    .and_then(Value::as_array)
-                    .is_some_and(|endpoints| !endpoints.is_empty()),
-                "flat group {group}"
-            );
-
-            let flat_path = format!("/api/docs/{group}?format=flat");
-            let (routed_flat_status, routed_flat_body) =
-                request_docs_json(&docs_router, &flat_path).await;
-            assert_eq!(routed_flat_status, flat_status, "routed flat group {group}");
-            assert_eq!(routed_flat_body, flat_body, "routed flat group {group}");
+            let flat_path = format!("{group_path}?format=flat");
+            let (status, headers, flat) = request_docs_response(&docs_router, &flat_path).await;
+            assert_eq!(status, StatusCode::OK, "flat group {group}");
+            assert!(!headers.contains_key("X-Deprecated"), "flat group {group}");
+            let expected: Vec<&EndpointDoc> = endpoints
+                .iter()
+                .filter(|item| category_to_group(effective_category(item)) == group)
+                .collect();
+            assert!(!expected.is_empty(), "flat group {group}");
+            assert_eq!(flat, json!({"endpoints": expected}), "flat group {group}");
         }
 
         assert_eq!(
@@ -737,133 +564,6 @@ mod tests {
     }
 
     #[test]
-    fn auto_queue_docs_surface_slot_recovery_identifiers() {
-        let endpoints = all_endpoints();
-        let find = |method: &str, path: &str| {
-            endpoints
-                .iter()
-                .find(|endpoint| endpoint.method == method && endpoint.path == path)
-                .unwrap_or_else(|| panic!("{method} {path} must be documented"))
-        };
-
-        let status = find("GET", "/api/queue/status");
-        assert!(
-            status
-                .description
-                .contains("diagnostics.slot_invariant_violations"),
-            "status docs must describe slot invariant recovery diagnostics"
-        );
-        assert!(
-            status
-                .description
-                .contains("diagnostics.entry_dispatch_delivery_mismatches")
-                && status
-                    .description
-                    .contains("diagnostics.run_timeout_overruns"),
-            "status docs must describe delivery split-brain and timeout diagnostics"
-        );
-        assert!(
-            status.description.contains("entry_ids")
-                && status.description.contains("dispatch_ids")
-                && status
-                    .description
-                    .contains("/api/queue/slots/{agent_id}/{slot_index}/rebind"),
-            "status docs must expose actionable identifiers and repair endpoints"
-        );
-
-        let rebind = find("POST", "/api/queue/slots/{agent_id}/{slot_index}/rebind");
-        assert_eq!(
-            rebind
-                .params
-                .get("run_id")
-                .expect("rebind docs must include run_id")
-                .required,
-            true
-        );
-        assert_eq!(
-            rebind
-                .params
-                .get("thread_group")
-                .expect("rebind docs must include thread_group")
-                .required,
-            true
-        );
-        assert_eq!(
-            rebind
-                .example
-                .as_ref()
-                .expect("rebind docs must include an example")
-                .response["rebound"],
-            true
-        );
-
-        let sessions = find("GET", "/api/dispatched-sessions");
-        let session = &sessions
-            .example
-            .as_ref()
-            .expect("dispatched-sessions docs must include an example")
-            .response["sessions"][0];
-        assert_eq!(session["auto_queue_entry_id"], "entry-1");
-        assert_eq!(session["auto_queue_run_id"], "run-1");
-        assert_eq!(session["auto_queue_slot_index"], 0);
-        assert_eq!(
-            session["recovery_identifiers"]["auto_queue_thread_group"],
-            0
-        );
-    }
-
-    #[test]
-    fn kanban_response_contracts_document_stable_fields() {
-        let endpoints = all_endpoints();
-        let find = |method: &str, path: &str| {
-            endpoints
-                .iter()
-                .find(|endpoint| endpoint.method == method && endpoint.path == path)
-                .unwrap_or_else(|| panic!("{method} {path} must be documented"))
-        };
-
-        let assign = find("POST", "/api/kanban-cards/{id}/assign");
-        let assign_response = &assign
-            .example
-            .as_ref()
-            .expect("assign docs must include a response example")
-            .response;
-        assert_eq!(assign_response["assignment"]["ok"], true);
-        assert_eq!(assign_response["assignment"]["agent_id"], "ch-td");
-        assert_eq!(assign_response["transition"]["target_status"], "requested");
-        assert_eq!(
-            assign_response["transition"]["next_action"],
-            "none_required"
-        );
-        assert!(assign_response["transition"]["error"].is_null());
-
-        for path in [
-            "/api/kanban-cards/{id}/retry",
-            "/api/kanban-cards/{id}/redispatch",
-        ] {
-            let endpoint = find("POST", path);
-            let response = &endpoint
-                .example
-                .as_ref()
-                .unwrap_or_else(|| panic!("{path} docs must include a response example"))
-                .response;
-            assert!(response.get("card").is_some(), "{path} must document card");
-            assert!(
-                response.get("new_dispatch_id").is_some(),
-                "{path} must document new_dispatch_id"
-            );
-            assert!(
-                response.get("cancelled_dispatch_id").is_some(),
-                "{path} must document cancelled_dispatch_id"
-            );
-            assert_eq!(
-                response["next_action"], "none_required",
-                "{path} must document next_action"
-            );
-        }
-    }
-
-    #[test]
     fn discord_send_docs_include_canonical_fields_and_legacy_aliases() {
         let endpoints = all_endpoints();
         let send = endpoints
@@ -913,44 +613,5 @@ mod tests {
                 .expect("send docs must include a curl example")
                 .contains("X-AgentDesk-Source: cli")
         );
-    }
-
-    #[test]
-    fn session_termination_events_docs_include_filters_and_response_shape() {
-        let endpoints = all_endpoints();
-        let endpoint = endpoints
-            .iter()
-            .find(|endpoint| {
-                endpoint.method == "GET" && endpoint.path == "/api/session-termination-events"
-            })
-            .expect("GET /api/session-termination-events must be documented");
-
-        for param in ["dispatch_id", "card_id", "session_key", "limit"] {
-            assert!(
-                endpoint.params.contains_key(param),
-                "termination event docs must include {param}"
-            );
-        }
-        assert_eq!(
-            endpoint
-                .params
-                .get("limit")
-                .expect("limit should be documented")
-                .default,
-            Some(json!(50))
-        );
-        assert!(
-            !endpoint.description.contains("TODO"),
-            "termination event docs should not be a placeholder"
-        );
-
-        let event = &endpoint
-            .example
-            .as_ref()
-            .expect("termination event docs must include an example")
-            .response["events"][0];
-        assert_eq!(event["tmux_alive"], false);
-        assert_eq!(event["last_offset"], Value::Null);
-        assert_eq!(event["created_at"], "2026-05-16T04:15:48.151Z");
     }
 }

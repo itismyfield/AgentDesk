@@ -92,7 +92,7 @@ impl Seed {
                 "request_owner":1,"request_owner_name":requester,"source":RESTART_SEED_SOURCE,
                 "metadata":{"command":command,"human_input":{"origin_id":self.ticket.as_str()},"restart_seed":{"operation":self.ticket.as_str(),
                     "target_nonce":target.nonce,"dispatch":target.dispatch}},
-                "channel_name_hint":null,"synthetic_label":null,"is_dm":null});
+                "channel_name_hint":null,"is_dm":null});
         }
         let before = self.status(mailbox).await;
         let admitted = admit_reserved(

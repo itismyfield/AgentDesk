@@ -26,9 +26,9 @@ pub struct ObservationCapture {
 impl ObservationCapture {
     pub fn open(source: SourceId, offset: u64) -> io::Result<Self> {
         let file = File::open(&source.path)?;
-        let meta = file.metadata()?;
+        let meta = super::stat::file(&file)?;
         let opened = file_identity(&meta);
-        let path = std::fs::metadata(&source.path)?;
+        let path = super::stat::path(&source.path)?;
         if opened != (source.dev, source.ino)
             || file_identity(&path) != opened
             || offset > meta.len()
@@ -50,6 +50,15 @@ impl ObservationCapture {
             forward_bytes: 0,
             halted: None,
         })
+    }
+    pub(crate) fn take_tail(&mut self, snapshot: &Fingerprint) -> io::Result<CapturedRecord> {
+        self.forward_bytes += self.partial.len() as u64;
+        super::take_tail(
+            &self.file,
+            &mut self.captured_through,
+            &mut self.partial,
+            snapshot,
+        )
     }
     pub fn captured_through(&self) -> u64 {
         self.captured_through

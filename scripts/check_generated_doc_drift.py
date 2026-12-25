@@ -15,13 +15,13 @@ GENERATED_DOCS = (
 
 
 def check(root: Path) -> int:
-    head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
-                          check=True, capture_output=True, text=True).stdout.strip()
     result = subprocess.run(["git", "-C", str(root), "diff", "--exit-code", "HEAD", "--",
                              *GENERATED_DOCS], capture_output=True, text=True)
     if result.returncode not in (0, 1):
         raise RuntimeError(result.stderr.strip() or "git diff failed")
     if result.returncode == 1:
+        head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
+                              check=True, capture_output=True, text=True).stdout.strip()
         print(f"::warning title=Generated documentation drift::candidate {head}; "
               "run python3 scripts/prepare_gate_review.py and commit corrections before review")
         print(result.stdout, end="")

@@ -1,4 +1,18 @@
 # Writer adoption and the TUI Legacy body (#7651 stage 1)
+<!-- doc-path-refs: removed src/services/discord/health/recovery/leak_recovery_ledger.rs src/services/discord/health/recovery/stall_watchdog_task.rs -->
+<!-- doc-path-refs: removed src/services/discord/health/recovery/watchdog_pass.rs src/services/discord/recovery_engine/completion_delivery.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/outcome.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restart_notice.rs src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/kickoff_identity.rs src/services/discord/recovery_engine/routing_orphan.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_paths/restart.rs src/services/discord/recovery_paths/shared.rs -->
+<!-- doc-path-refs: removed src/services/discord/footer_view_reconciler/mod.rs src/services/discord/footer_view_reconciler/registry.rs src/services/discord/inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/host_locator.rs src/services/discord/router/message_handler/foreign_row.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/completion_postlude.rs src/services/discord/turn_bridge/current_message_anchor.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/headless_delivery.rs src/services/discord/turn_bridge/mod.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/single_message_footer.rs src/services/discord/turn_bridge/stream_loop/provider_recovery.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop/tool_arms/task_notification.rs src/services/discord/turn_bridge/stream_tick.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/o_panel.rs src/services/discord/turn_bridge/stream_tick/output.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/rollover_guard.rs src/services/discord/turn_bridge/terminal_outcome_delivery.rs -->
 
 Code baseline: `13f9acdd9a0f5e3aa500d20cd1b9a31a91e7ced4`; line numbers below are at this change's head, which moves `channel_policy.rs`, `channel_policy/adoption.rs` and `cutover/channel_gate.rs`. The stage-1 behavior is plan r2 with its r2.1 corrections (lane `report-p1-2.md`); `Fix = "gateOnly"` is that plan without the warm takeover from the Legacy delivery frontier.
 
@@ -9,18 +23,18 @@ One TUI-bound channel carries one turn; one non-TUI channel in the same config c
 | Variable | Values | Code |
 |---|---|---|
 | `sel` | default, explicitOff, listExcl, lateOff, defaultOff | `shadow/tap.rs:61-67`, `channel_policy.rs:73-134` (implicit default off when no cluster ids or a binding is rejected) |
-| `site` | home, foreign | `channel_policy/adoption.rs:384-390`; off the home `seeded` makes no candidate (`channel_policy.rs:316-324`) |
-| `root` | runtime root present or not | `channel_policy/adoption.rs:419-421` reads every channel as `Held` without a root |
-| `exec` | none, permit, unverifiedHeld | `channel_policy.rs:446-513`, `ownership/execution.rs:72-78`, gate `cutover/channel_gate.rs:461-471` |
+| `site` | home, foreign | `Site` in `channel_policy/adoption.rs`; off the home `seeded` makes no candidate (`channel_policy.rs:316-324`) |
+| `root` | runtime root present or not | `stored` in `channel_policy/adoption.rs` reads every channel as `Held` without a root |
+| `exec` | none, permit, unverifiedHeld | `channel_policy.rs:446-513`, `ownership/execution.rs:72-78`, gate `cutover/channel_gate.rs` |
 | `bound` | none, fresh, withOutput | `writer/late_adopt/codex.rs:205-207` (no new bind, Retry), `late_adopt/codex/prefix.rs:205-213` with `codex.rs:229-230` (bound rollout already has output, Skip) |
-| `store` | none, init, damaged | `channel_policy/adoption.rs:414-439` |
+| `store` | none, init, damaged | `stored` in `channel_policy/adoption.rs` |
 | `adopt` | None, Pending, Deferred, Committed, Held, Released, Refused | `channel_policy/adoption.rs:16-28`; `Refused` is the stage-1 refusal (plan r2 G5) |
 | custody | another turn's row, pending start or open intake; the held turn's own row | `runtime_bootstrap/o_writer_host.rs:306-339`, `writer/deferred.rs:89-92`; the kinds block alike, so the model keeps whose custody it is |
 | `attempts` | 0..3, tmux absent | `discord/inflight.rs:349-352`, `recovery_paths/shared.rs:156-171` |
 
-Terminal actions map to `terminal_outcome_delivery.rs:452-474`. The live bridge tick has its own D07 model below. Other actions map to restart recovery (`recovery_engine/completion_delivery.rs:117-151`), the watcher dispatch finalizer (`tmux_watcher.rs:2351-2392`), the takeovers (`late_adopt.rs:182-186`, `late_adopt/codex.rs:203-310`), the stale end-of-file handoff (`writer/deferred.rs:26-29`), refusal (`writer/host.rs:659-678`, `host/first_init.rs:79-80`, `writer/activation.rs:223-225`) and headless delivery (`turn_bridge/headless_delivery.rs:588-608`).
+Terminal actions map to `terminal_outcome_delivery.rs:452-474`. The live bridge tick has its own D07 model below. Other actions map to restart recovery (`recovery_engine/completion_delivery.rs:117-151`), the watcher dispatch finalizer (`run_terminal_commit_epilogue` in [T3 이전 terminal commit epilogue](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_commit_epilogue.rs)), the takeovers (`late_adopt.rs:182-186`, `late_adopt/codex.rs:203-310`), the stale end-of-file handoff (`writer/deferred.rs:26-29`), refusal (`writer/host.rs:659-678`, `host/first_init.rs:79-80`, `writer/activation.rs:223-225`) and headless delivery (`turn_bridge/headless_delivery.rs:588-608`).
 
-A restart keeps the turn: a running turn's bridge is restored and judges again (`restore_inflight.rs:2378`); a held row waits for the once-per-boot recovery.
+After a restart, `restore_inflight_states` in `recovery_engine/restore_inflight.rs` calls `spawn_turn_bridge` so the bridge can reassess a running turn. A held row waits for recovery once per boot.
 
 ## Rules
 
@@ -51,7 +65,7 @@ A restart keeps the turn: a running turn's bridge is restored and judges again (
 | BudgetMut | stage1, waiting and refusal counted in the recovery budget | `RowClearedHasEvidence` |
 | HeadlessMut | stage1, the non-TUI turn held too | `HeadlessKept` |
 
-Main's violations are code paths on the baseline. Legacy posts the Deferred turn (the 11-08 trace: Deferred seed, a bound rollout with output skipped, warm input, Legacy W14/W10). Without a runtime root, or with an execution view and no store, the gate answers owned (`adoption.rs:419-421`, `channel_gate.rs:461-471`), so the bridge commits and the watcher settles with nothing posted. GateOnly holds the body but the warm channel never commits, or commits at end of file and skips the held turn.
+Main's violations are code paths on the baseline. Legacy posts the Deferred turn (the 11-08 trace: Deferred seed, a bound rollout with output skipped, warm input, Legacy W14/W10). Without a runtime root, or with an execution view and no store, the gate answers owned (`adoption.rs:419-421`, `channel_gate.rs`), so the bridge commits and the watcher settles with nothing posted. GateOnly holds the body but the warm channel never commits, or commits at end of file and skips the held turn.
 
 ## W33 stale-leak watchdog without a Legacy body (#7651 D20)
 
@@ -59,30 +73,32 @@ Main's violations are code paths on the baseline. Legacy posts the Deferred turn
 
 | Transition or entry | Code |
 |---|---|
-| `RecoveryBody` owned / typed TUI / settle | `health/recovery.rs:452` peek and `:613` claim; `:460` → `recovery/leak_recovery_ledger.rs` `leak_recovery_tui_resend_cut` returns before any Discord call; a fully confirmed ledger settles at `health/recovery.rs:836` |
+| `RecoveryBody` owned / typed TUI / settle | [recovery (W33 L453)](https://github.com/itismyfield/AgentDesk/blob/6a0231e6a88c9a526a5ff2a37e8bd87271bb1f23/src/services/discord/health/recovery.rs#L453) peek and [recovery (W33 L601)](https://github.com/itismyfield/AgentDesk/blob/6a0231e6a88c9a526a5ff2a37e8bd87271bb1f23/src/services/discord/health/recovery.rs#L601) claim; [recovery (W33 L460)](https://github.com/itismyfield/AgentDesk/blob/6a0231e6a88c9a526a5ff2a37e8bd87271bb1f23/src/services/discord/health/recovery.rs#L460) → `recovery/leak_recovery_ledger.rs` `leak_recovery_tui_resend_cut` returns before any Discord call; a fully confirmed ledger settles at [recovery (W33 L836)](https://github.com/itismyfield/AgentDesk/blob/6a0231e6a88c9a526a5ff2a37e8bd87271bb1f23/src/services/discord/health/recovery.rs#L836) |
 | `HeadlessTerminal` | non-TUI or untyped rows keep the W33 EDIT `:634` and POST `:666` |
-| Watchdog, wake | `runtime_bootstrap/framework_setup.rs:166` → `recovery/stall_watchdog_task.rs:12` → `recovery/watchdog_pass.rs:674`; woken by `stream_loop/provider_recovery.rs:85`, `message_handler/foreign_row.rs:93` |
+| Watchdog, wake | `runtime_bootstrap/framework_setup.rs:166` → `recovery/stall_watchdog_task.rs:12` → `recovery/watchdog_pass.rs` (`run_stall_watchdog_pass`); woken by `stream_loop/provider_recovery.rs:85`, `message_handler/foreign_row.rs:93` |
 | Boot, manual | restart-mode and rebind-origin rows return at `health/recovery.rs:396`; W33 has no manual caller |
 
 ## D02 ordinary Codex idle scan
 
 `WriterAdoptionD02Before.cfg` reaches Legacy publication and two publishers for the same input, breaking `NoLegacyBodyOnTui` and `AnswerAtMostOnce`. `WriterAdoptionD02After.cfg` disables that one action and passes both invariants. In both configurations TLC checks `D02OBodyOnce` and `D02FollowupProgress` with two successive prompts and an independently available O writer.
 
-Paths below are relative to `src/services/` unless prefixed with `scripts/`. The periodic loop still recovers ownerless external input when an inflight row qualifies. Main removed the pinned terminal recovery call from this loop in `028fac78af`.
+Paths below are relative to `src/services/`. TPR① removes the last ownerless and
+unpublished idle readers. The loop still observes prompts and hands retained
+terminal rows to their existing recovery path.
 
 | Transition / entry | Code and authority |
 |---|---|
-| `D02Init`, idle loop entry | `discord/tui_prompt_relay.rs:253` starts the Codex loop. `discord/tui_prompt_relay/codex_idle_rollout.rs:76` resolves sources, `:110` takes the recovery registration, and `:115` checks inflight. The recovery registration is distinct from the I9 delivery lease and the I21 mailbox active-turn lease. |
-| `D02Observe` | `discord/tui_prompt_relay/codex_idle_rollout.rs:321` captures source authority and `:441` rechecks it before `:466` observes the native prompt. `tui_prompt_dedupe/hosted_source/observation.rs:63` applies record admission and publishes the existing observation. |
-| `D02LegacyBody`, baseline only | At `68695a5794`, `discord/tui_prompt_relay/codex_idle_rollout.rs:500` selected a tail owner, `:584` started the ordinary tail, and `:763` entered the shared bridge. |
-| `D02Followup` | `discord/tui_prompt_relay/codex_idle_rollout.rs:482` advances past the prompt. `:363` and `:405` advance the read checkpoint over intervening records. `discord/tui_prompt_relay/rehydration/codex_marker.rs:347` labels an exact already-confirmed span from receipt evidence. Read checkpoints and unknown spans do not move the committed delivery frontier (I12). |
-| `D02OPost` | `tui_o/writer/actor.rs:459` drives owed work. `tui_o/writer/deliver.rs:523` acquires a lease before posting through `discord/outbound/o_writer_io.rs:158`. The production lease adapter uses the shared cell at `discord/outbound/o_writer_io.rs:393`. |
-| Ownerless inflight recovery | `discord/tui_prompt_relay/codex_idle_rollout.rs:119` identifies the row, `:211` saves its restamp under the identity guard, and `:261` starts the shared reader. Its bridge at `:644` adopts mailbox custody through `discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs:196`. Terminal delivery uses `discord/turn_bridge/terminal_outcome_delivery.rs:774` and `:848` for the lease and commit. The reader advances its final offset at `:663` after the commit check in `discord/tui_prompt_relay/claude_idle_bridge.rs:462`. |
-| Source and watcher discovery, handoff | `discord/tui_prompt_relay/source_tick.rs:149` runs row-end and `:165` / `:170` rediscover bindings and retry watcher reattachment. `discord/tui_prompt_relay/codex_idle_rollout.rs:308` replays restored handoff inputs. The observer has its own entry at `discord/tui_prompt_relay.rs:278`. |
+| `D02Init`, idle loop entry | `codex_idle_rollout.rs` starts the source loop. Its recovery registration is distinct from the I9 delivery lease and the I21 mailbox active-turn lease. |
+| `D02Observe`, `D02Followup` | `replay_and_recover_codex_sources` rechecks source authority, publishes the native prompt, and advances only the read checkpoint. Read checkpoints and unknown spans do not move the committed delivery frontier (I12). |
+| `D02LegacyBody`, baseline only | At `68695a5794` the scan could select an owner and start an idle tail. That transition and the separate ownerless reader have no production producer now. |
+| `D02OPost` | `tui_o/writer/deliver.rs` acquires a lease before posting through `discord/outbound/o_writer_io.rs`. |
+| Retained terminal | Both idle loops call `recover_idle_partial_response`. There is no fallback to build a new streaming tail or restamp an earlier prompt. |
+| Source discovery and handoff | `discord/tui_prompt_relay/source_tick.rs` rediscovers bindings and observes row-end. The Codex loop still replays restored handoff inputs. |
 
-The census and probe inventory list the ownerless inflight tail as the loop's sole body producer. The census also checks for a reintroduced pinned terminal recovery call. The shared W23/W10 bridge and W30/W31 recovery transport counts stay the same. `scripts/crate_split/partition.json` and `scripts/crate_split/tests/test_vistool.py` agree on KRX 85, KE 82, DL 108 and ROOT 59. No module group moved.
-
-The rollout-first subcase of `codex_direct_answer_reaches_discord_once_beside_a_relay_jsonl_watcher` expected the retired scan to select an owner and wait for a claim. `codex_idle_scan_does_not_start_a_legacy_body_tail` now covers the ordinary scan with no inflight row, records the HTTP boundary and drives the O writer separately on the same capture. The original test still exercises the existing ownerless recovery orders, mailbox release and watcher rebind.
+The writer census and probe inventory retain the terminal recovery contract,
+not the W23 idle bridge transport. The no-row scan test still observes two
+inputs and one O-only answer. The ownerless/rebinding regression now checks
+that the scan leaves the exact claimed input, lease, and durable row untouched.
 
 ## Left out, and how it relates
 
@@ -126,40 +142,40 @@ The three shared recovery transport calls in `completion_delivery.rs` still cove
 
 `SwitchSpec` explores boots starting with AGY or Claude, up to three provider changes across restarts, and a peer channel that keeps its pane writer. A pane `init` and an AGY spool each carry an immutable byte token once written. An AGY selection with preserved pane state keeps its configured membership and has neither an effective pane writer nor a shadow target for that boot. A Claude boot can readopt its existing `init` or publish a first `init` alongside an AGY-only spool. The Rust adoption path holds unreadable, orphaned or era-only pane state.
 
+The Rust AGY spool store was deleted in #8339. `SwitchRecordSpool` and `SwitchAgySpoolAllowsClaude` remain in the model without a Rust counterpart, and Rust now holds every channel that has a store directory but no `init`.
+
 | Model transition | Rust entry points |
 |---|---|
 | `SwitchInit` | `BootChannels::validate` splits configured memberships in `src/services/tui_o/channel_policy.rs`. |
 | `SwitchBoot` | `seeded_from_store` in `src/services/tui_o/channel_policy/children.rs` reads adoption and restores persisted children. `AgySelection::isolate_pane_stores` removes conflicts from both effective selections. `AlarmRouter::provider_conflict` adds the health reason and logs the store path. |
-| `SwitchRecordSpool` | `AgySpool::reserve` and `AgySpool::commit` in `src/services/tui_o/store/agy_spool.rs` publish the AGY prefix and checkpoint. |
-| `SwitchCommit(ch)` | `activation::activate_with` uses the same `OStore::has_pane_artifacts` check as boot. `OStore::begin_era_as` publishes the first `init` and seals the era. |
+| `SwitchRecordSpool` | None since #8339. Nothing writes an AGY spool. |
+| `SwitchCommit(ch)` | `activation::activate_with` uses the same `OStore::has_channel_dir` check as boot. `OStore::begin_era_as` publishes the first `init` and seals the era. |
 | `SwitchReboot` | `src/bootstrap.rs` installs a fresh boot projection. `BootChannels::eq` compares configured membership during live reload. |
 
-Herdr readiness reads the shared output gate in `src/services/herdr_launch.rs`. tmux reads the gate through `peek_o_owns_tui_output_for_channel_tmux`. Writer recovery in `src/services/tui_o/writer/host/recover.rs` excludes isolated channels from interrupted era repair. A persisted pane thread inherits the kind of its verified parent and stays held when that parent is isolated. AGY recovery in `src/services/discord/runtime_bootstrap/queued_recovery/agy_shadow.rs` skips isolated destinations during discovery, and `BootChannels::agy_target` requires an eligible direct channel or verified parent before replay.
+Herdr readiness reads the shared output gate in `src/services/herdr_launch.rs`. tmux reads the gate through `peek_o_owns_tui_output_for_channel_tmux`. Writer recovery in `src/services/tui_o/writer/host/recover.rs` excludes isolated channels from interrupted era repair. A persisted pane thread inherits the kind of its verified parent and stays held when that parent is isolated. AGY delivery recovery in `src/services/tui_o/writer/agy_delivery/boot_recovery.rs` selects a destination through `BootChannels::agy_target`, which refuses isolated destinations and requires an eligible direct channel or verified parent.
 
 `WriterAdoptionProviderSwitch.cfg` checks boot progress, peer independence, pane readoption and first activation, shadow isolation, and preservation of the two stores.
 
-## 상태 차트
+## L1①c: 늦은 채택의 전사 경계
 
-지연 채택 대기 상태에서 바인딩과 transcript EOF가 안정됐고 활성 응답의 소유권이 없다고 가정한다. 모델은 Discord에 실제 게시된 턴과 Legacy가 기억하는 frontier를 독립적으로 기록한다. frontier가 EOF와 같으면 기존 경로로 채택한다. 불일치하면 현재 EOF를 시작점으로 채택한다. 이전 미전달분은 건너뛸 수 있다.
+`LateFrontierSpec`은 정산된 EOF, 현재 바인딩 판, 게시 fence를 독립적으로 모델링한다.
+전사가 닫히고 동일 바인딩을 pin하며 현재 전송 fence가 비면 채택한다.
+채택은 pin한 EOF에서 시작하고 그 앞의 옛 본문을 게시하지 않는다. 새 바인딩이 pin과 commit 사이에 오면 다시 pin한다.
+기존 Codex 보호된 새 prefix와 child delivery의 정확한 소스·fence 모델은 별도 계약으로 유지한다.
 
-| TLC 1.7.4 설정 | `LateFrontierAdopts` | `LateFrontierNoRepost` |
-|---|---|---|
-| `WriterAdoptionLateFrontierBefore.cfg` | RED. frontier 0, EOF 2에서 대기 상태가 지속된다. | 통과 |
-| `WriterAdoptionLateFrontierAfter.cfg` | GREEN. frontier 0과 EOF 모두에서 결국 채택한다. | 통과 |
-
-두 cfg만 선택한 `scripts/ci/statecharts_tlc.py` 결과는 `STEP_RC=0`이다.
-
-`src/services/discord/outbound/o_writer_legacy.rs:71`은 메모리 오프셋과 영속 전달 기록을 합친 값을 `Some`으로 반환한다. `delivery_record/frontier.rs:50–84,210–225`에서 기록이 없거나 세대·EOF 검증을 통과하지 못하면 메모리 값만 남는다. 재시작 뒤 확인된 새 전달이 없으면 이 값은 0이다.
-
-| 규칙 또는 진입점 | 코드 확인 |
+| TLC 설정 | 판정 |
 |---|---|
-| 지연 채택의 EOF 초기화 | `writer/deferred.rs:340–366`에서 안정된 소스를 대상으로 pin한다. `writer/adoption.rs:622–635`에서 frontier를 한 번 읽어 불일치를 판정하고, `At::Cleared`와 같은 분기로 EOF까지의 prefix를 고정한다. |
-| 게시 직전 재검사 | `writer/adoption.rs:795–824`에서 바인딩, 파일 버전, 커서, Legacy tail을 다시 검사한다. EOF 초기화에서는 frontier를 다시 읽지 않는다. EOF가 일치한 pin은 기존 frontier 재검사를 거친다. |
-| 채택 후 게시 및 로그 | `writer/adoption.rs:336–343`에서 고정한 EOF가 O의 전달 시작점이 된다. 일반 지연 채택과 Herdr prelaunch는 커밋 뒤 `Snapshot::log_skipped`로 건너뛴 범위를 한 번 기록한다. 이후 턴은 같은 provider 세션의 EOF 뒤에서 읽으므로 provider 종료가 필요 없다. |
-| Herdr prelaunch | `writer/host/first_init.rs:369–431`은 같은 EOF 초기화 pin을 사용한다. 기존 intake fence와 로컬 custody 검사, 바인딩 재검사를 통과한 뒤 init을 커밋한다. |
-| 스레드 실행 경계 | `writer/late_adopt/child_run.rs:193–202`는 실제 전달 완료가 확인된 settled pin을 사용한다. `writer/deferred.rs:711–729`는 초기화 pin을 전달 완료의 증거로 샘플링하지 않는다. |
+| `WriterAdoptionLateFrontierBefore.cfg` | RED: `LateFrontierAdopts`. 폐기한 대기를 적용하면 세 현재 증거를 갖추어도 멈춘다. |
+| `WriterAdoptionLateFrontierAfter.cfg` | GREEN: 현재 pin·fence, EOF 전 재게시 없음, 채택과 이후 게시 진행. |
+| `WriterAdoptionLateFrontierStalePinMut.cfg` | RED: `LateFrontierExactPin`. 바인딩 교체 전 pin을 사용하면 실패한다. |
 
-수정 전 `late_adopt_zero_frontier_starts_at_eof_without_reposting`은 `Deferred`에 머물러 실패했다. 1건 실행, 0건 통과, 종료 101.
+기존 Legacy cursor, frontier, tail, stall 및 옛 child 턴 전달 증명은 채택의 입력이 아니다.
+
+| 전이 | 코드 입구와 증거 |
+|---|---|
+| 현재 전사 pin | `src/services/tui_o/writer/adoption.rs`의 `pin` (Claude), `codex_end` (Codex). 현재 닫힌 EOF와 파일 신원·길이·해시를 고정한다. |
+| 같은 바인딩 및 fence 확인 | `src/services/tui_o/writer/deferred.rs`의 `attempt`, `src/services/tui_o/writer/host/first_init.rs`의 `prelaunch_once`, `src/services/tui_o/writer/late_adopt/codex/eof.rs`의 `take`. PG intake, 현역 custody, 전송 내역과 바인딩 재검사를 거쳐 init을 쓴다. |
+| 현역 자식 PendingStart, Codex 첫 입장 | `src/services/discord/runtime_bootstrap/o_writer_host.rs`의 `local_custody`가 제공한 row의 경로·시작 위치를 `src/services/tui_o/writer/host/activation_io.rs`의 `owns_pending`으로 보호 전사와 대조한다. `src/services/tui_o/cutover/channel_gate.rs`의 동일 nonce 첫 입장 대기는 보존한다. |
 
 ## W04 완료 푸터 (#7651 D06)
 
@@ -179,9 +195,9 @@ stateDiagram-v2
 
 | 전이 | Watcher 진입점 | Bridge 진입점 | 공유 계획과 효과 |
 |---|---|---|---|
-| `FooterRegister` | `tmux_watcher/completion_producer.rs:100` → `tmux_watcher/single_message_footer.rs:329,211` | `turn_bridge/completion_postlude.rs:145` → `turn_bridge/single_message_footer.rs:473,275` | `footer_view_reconciler/mod.rs:326,275`에서 출처를 전달하고 `footer_view_reconciler/registry.rs:156,211`에서 등록 |
-| `FooterRequest` 갱신 | `tmux_watcher/loop_poll_prologue.rs:295` → `tmux_watcher/single_message_footer.rs:163,248` | `turn_bridge/stream_tick.rs:385`, `turn_bridge/stream_loop/tool_arms/task_notification.rs:56` → `turn_bridge/single_message_footer.rs:310` | `footer_view_reconciler/mod.rs:459` → `footer_view_reconciler/registry.rs:322` |
-| `FooterRequest` 명시적 supersede | `tmux_watcher/turn_stream_collector.rs:242` → `tmux_watcher/single_message_footer.rs:233` | `turn_bridge/mod.rs:509` → `turn_bridge/single_message_footer.rs:295` | `footer_view_reconciler/mod.rs:425` → `footer_view_reconciler/registry.rs:249,289` |
+| `FooterRegister` | [T3 이전 completion producer](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/completion_producer.rs#L100) → `single_message_footer (T3 이전),211` | `turn_bridge/completion_postlude.rs:145` → `turn_bridge/single_message_footer.rs:473,275` | `footer_view_reconciler/mod.rs:326,275`에서 출처를 전달하고 `footer_view_reconciler/registry.rs:156,211`에서 등록 |
+| `FooterRequest` 갱신 | [T3 이전 loop poll prologue](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/loop_poll_prologue.rs#L295) → `single_message_footer (T3 이전),248` | `turn_bridge/stream_tick.rs:385`, `turn_bridge/stream_loop/tool_arms/task_notification.rs:56` → `turn_bridge/single_message_footer.rs:310` | `footer_view_reconciler/mod.rs:459` → `footer_view_reconciler/registry.rs:322` |
+| `FooterRequest` 명시적 supersede | [T3 이전 turn stream collector](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_stream_collector.rs#L242) → [T3 이전 single message footer](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/single_message_footer.rs#L233) | `turn_bridge/mod.rs:509` → `turn_bridge/single_message_footer.rs:295` | `footer_view_reconciler/mod.rs:425` → `footer_view_reconciler/registry.rs:249,289` |
 | `FooterRequest` 등록 교체 | 위 완료 등록 진입점 | 위 완료 등록 진입점 | `footer_view_reconciler/registry.rs:244`에서 이전 대상을 supersede 계획에 전달 |
 | `FooterEdit` | `footer_view_reconciler/mod.rs:153` | `footer_view_reconciler/mod.rs:146` | `footer_view_reconciler/mod.rs:357,434,478`에서 PATCH, 갱신 결과는 같은 파일 `494`에서 기록 |
 | `FooterSkip` | 위 세 요청에 공통 | 위 세 요청에 공통 | `footer_view_reconciler/registry.rs:28,352,598`에서 편집 계획 생략. `footer_view_reconciler/mod.rs:351,424,466`은 계획이 있을 때만 전송 |
@@ -209,7 +225,7 @@ TLC 1.7.4에서 `WriterAdoptionFooterBefore.cfg`는 등록 → 요청 → 본문
 | 첫 응답 앵커 POST | `turn_bridge/stream_tick.rs:451` → `turn_bridge/current_message_anchor.rs:128` | 0 | 0 | 앵커가 없고 본문이 있을 때 |
 | 미리보기 edit | `turn_bridge/stream_tick.rs:501` → `turn_bridge/stream_tick/output.rs:411` | 0 | 0 | 기존 권한·간격·claim |
 | rollover freeze edit | `turn_bridge/stream_tick.rs:491` → `turn_bridge/stream_tick/output.rs:159` → `turn_bridge/stream_tick/rollover_guard.rs:33` | 0 | 0 | 기존 분할·출력 가드·claim |
-| rollover 대체 edit | 같은 rollover 호출 → `turn_bridge/stream_tick/rollover_guard.rs:76` | 0 | 0 | 출력 가드가 원문을 차단했을 때 |
+| rollover 대체 edit | 같은 rollover 호출 → `turn_bridge/stream_tick/rollover_guard.rs`의 `guarded_bridge_rollover_edit` 차단 분기 | 0 | 0 | 출력 가드가 원문을 차단했을 때 |
 | rollover 후속 앵커 POST | `turn_bridge/stream_tick/output.rs:191` | 0 | 0 | freeze 성공 및 권한 일치 |
 | rollover 실패 복원 edit | `turn_bridge/stream_tick/output.rs:302` | 0 | 0 | 후속 POST 실패 및 권한·메시지 세대 일치 |
 | 기존 앵커 상태 edit | `turn_bridge/stream_tick.rs:428` → `turn_bridge/stream_tick/o_panel.rs:64` | 앵커가 있고 기존 권한과 간격을 만족할 때 | 기존 footer 모드 | 해당 없음 |
@@ -253,3 +269,20 @@ stateDiagram-v2
     [*] --> Other
     Other --> Preview: 브리지 미리보기
 ```
+
+## 모든 TUI 채널의 O 소유 (#8705 o-all)
+
+`AllOSpec`은 Claude·Codex의 빈 바인딩과 소스가 있는 바인딩을 각각 검사한다.
+빈 바인딩은 첫 init 경계, 소스가 있으면 닫힌 전사의 정확한 EOF pin 경계로 진행한다.
+지워진 Legacy 대기, 별도 새 세션 도착, 옛 턴 전달에는 공정성 가정이 없다.
+
+| TLC 설정 | 판정 |
+|---|---|
+| `WriterAdoptionAllOBefore.cfg` | RED: 제거된 대기를 적용하면 `EventuallyOwned` 위반. |
+| `WriterAdoptionAllOAfter.cfg` | GREEN: `AllOExactStart`, `EventuallyOwned`. |
+
+L1①c 확인: TLC 1.7.4의 WriterAdoption, WriterThreadChildHeld, WriterThreadActive
+관련 설정 61개에서 기대 일치 61개, 실행 오류 0개였다. 기준 코드의 대표 Before
+설정 7개도 기대 위반과 일치했다. Rust 빌드·시험과 운영 실행 결과는 아니다.
+
+<!-- doc-path-refs: removed src/services/tui_o/store/restart_notice.rs -->

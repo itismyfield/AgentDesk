@@ -1,13 +1,17 @@
 //! A foreground turn's final launch instructions, joined with its observed native identity.
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::Utc;
 use sqlx::{PgPool, types::Json};
 
 use super::{CancelToken, ProviderKind};
 use crate::db::provider_session_prompts::{self, SessionPrompt};
+use crate::db::session_transcripts::PreviousProviderSession;
 use crate::domain::memory::AnchorRecord;
+
+type Fallback = Box<dyn Fn(Option<PreviousProviderSession>) -> (String, usize) + Send + Sync>;
+type OnFresh = Box<dyn FnOnce(&str, Option<usize>) + Send>;
 
 #[derive(Default)]
 struct State {
@@ -15,6 +19,8 @@ struct State {
     session: Option<String>,
     success: bool,
     saved: bool,
+    on_fresh: Vec<OnFresh>,
+    fallback_pairs: Option<usize>,
 }
 
 pub(crate) struct Capture {
@@ -24,6 +30,7 @@ pub(crate) struct Capture {
     turn: String,
     anchors: Vec<AnchorRecord>,
     state: Mutex<State>,
+    fallback: OnceLock<Fallback>,
 }
 
 thread_local! {
@@ -38,7 +45,7 @@ pub fn arm(
     turn: &str,
     anchors: Vec<AnchorRecord>,
 ) {
-    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+    if provider.is_supported() {
         let _ = token.prompt_capture.set(Arc::new(Capture {
             pool,
             provider: provider.as_str().into(),
@@ -46,7 +53,116 @@ pub fn arm(
             turn: turn.into(),
             anchors,
             state: Mutex::new(State::default()),
+            fallback: OnceLock::new(),
         }));
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn arm_fallback(
+    token: &CancelToken,
+    render: impl Fn(Option<PreviousProviderSession>) -> String + Send + Sync + 'static,
+) {
+    arm_fallback_with_pairs(token, move |previous| (render(previous), 0));
+}
+
+pub fn arm_fallback_with_pairs(
+    token: &CancelToken,
+    render: impl Fn(Option<PreviousProviderSession>) -> (String, usize) + Send + Sync + 'static,
+) {
+    if let Some(capture) = token.prompt_capture.get() {
+        let _ = capture.fallback.set(Box::new(render));
+    }
+}
+
+impl CancelToken {
+    pub(crate) fn record_admitted_prompt(
+        &self,
+        session: &str,
+        prompt: Option<&str>,
+        fresh: bool,
+        recovery_pairs: Option<usize>,
+    ) {
+        let scope = Scope::enter(self);
+        record(prompt, !fresh);
+        observe_launch(self, session, recovery_pairs);
+        scope.success();
+    }
+
+    pub(crate) fn observe_native_session(&self, session: &str) {
+        observe(self, session);
+    }
+
+    pub(crate) fn claude_fallback_instructions(
+        &self,
+        system: Option<&str>,
+        channel: u64,
+        previous: (&str, Option<&std::path::Path>),
+    ) -> Option<String> {
+        self.fallback_instructions(ProviderKind::Claude, system, channel, Some(previous))
+    }
+
+    pub(crate) fn fallback_instructions(
+        &self,
+        provider: ProviderKind,
+        system: Option<&str>,
+        channel: u64,
+        previous: Option<(&str, Option<&std::path::Path>)>,
+    ) -> Option<String> {
+        self.fallback_instructions_with_pairs(provider, system, channel, previous)
+            .map(|(instructions, _)| instructions)
+    }
+
+    pub(crate) fn fallback_instructions_with_pairs(
+        &self,
+        provider: ProviderKind,
+        system: Option<&str>,
+        channel: u64,
+        previous: Option<(&str, Option<&std::path::Path>)>,
+    ) -> Option<(String, usize)> {
+        let capture = self.prompt_capture.get()?;
+        if capture.provider != provider.as_str() || capture.channel != channel.to_string() {
+            return None;
+        }
+        let render = capture.fallback.get()?;
+        let (reference, pairs) = render(previous.map(|(id, path)| PreviousProviderSession {
+            provider: capture.provider.clone(),
+            session_id: id.to_owned(),
+            path: path.map(std::path::Path::to_owned),
+        }));
+        if reference.is_empty() {
+            return None;
+        }
+        let mut prompt = system.unwrap_or_default().to_owned();
+        if !prompt.is_empty() {
+            prompt.push_str("\n\n");
+        }
+        prompt.push_str(&reference);
+        capture
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .fallback_pairs = Some(pairs);
+        crate::services::turn_summary_line::recovery::publish(&capture.provider, channel, pairs);
+        Some((prompt, pairs))
+    }
+}
+
+pub fn on_fresh_launch(token: &CancelToken, confirmed: impl FnOnce(&str) + Send + 'static) {
+    on_fresh_launch_with_recovery(token, move |prompt, _| confirmed(prompt));
+}
+
+pub fn on_fresh_launch_with_recovery(
+    token: &CancelToken,
+    confirmed: impl FnOnce(&str, Option<usize>) + Send + 'static,
+) {
+    if let Some(capture) = token.prompt_capture.get() {
+        capture
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .on_fresh
+            .push(Box::new(confirmed));
     }
 }
 
@@ -92,15 +208,6 @@ pub(crate) fn record(prompt: Option<&str>, resume: bool) {
     });
 }
 
-pub fn claude_args(args: &[String]) {
-    record(
-        args.windows(2)
-            .find(|p| p[0] == "--append-system-prompt")
-            .map(|p| p[1].as_str()),
-        args.iter().any(|arg| arg == "--resume"),
-    );
-}
-
 pub(crate) fn codex_options(options: &crate::services::codex::CodexLaunchOptions) {
     record(
         options.developer_instructions.as_deref(),
@@ -109,12 +216,27 @@ pub(crate) fn codex_options(options: &crate::services::codex::CodexLaunchOptions
 }
 
 pub fn observe(token: &CancelToken, session: &str) {
+    observe_launch(token, session, None);
+}
+
+fn observe_launch(token: &CancelToken, session: &str, recovery_pairs: Option<usize>) {
     if let Some(capture) = token.prompt_capture.get() {
-        capture
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .session = Some(session.into());
+        let confirmed = {
+            let mut state = capture.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.session = Some(session.into());
+            let observers = std::mem::take(&mut state.on_fresh);
+            let recovery_pairs = recovery_pairs.or(state.fallback_pairs);
+            state
+                .launch
+                .as_ref()
+                .filter(|_| !observers.is_empty())
+                .map(|(text, _)| (text.clone(), observers, recovery_pairs))
+        };
+        if let Some((prompt, observers, recovery_pairs)) = confirmed {
+            for observer in observers {
+                observer(&prompt, recovery_pairs);
+            }
+        }
         capture.flush();
     }
 }

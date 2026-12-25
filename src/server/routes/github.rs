@@ -5,7 +5,6 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{Row, postgres::PgRow};
 use std::collections::BTreeSet;
 
 use super::AppState;
@@ -14,14 +13,8 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::github;
 use crate::services::github_issue_creation::{
     GitHubIssueCreateRequest, IssueAnnouncementSync, IssueAnnouncementSyncOptions,
-    IssueCreationError, KanbanCardSync, KanbanCardSyncOptions,
-    create_github_issue_with_side_effects, resolve_known_agent_id_pg,
+    IssueCreationError, create_github_issue_with_side_effects, resolve_known_agent_id_pg,
 };
-
-#[derive(Debug, Deserialize)]
-pub struct RegisterRepoBody {
-    pub id: String,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
@@ -67,50 +60,14 @@ fn normalize_string_list(values: &[String]) -> Vec<String> {
 }
 
 fn normalize_block_on_issue_numbers(body: &CreateIssueBody) -> Result<Vec<i64>, String> {
-    let Some(items) = body.block_on.as_ref() else {
-        return Ok(Vec::new());
-    };
-
     let mut numbers = BTreeSet::new();
-    for issue_number in items {
+    for issue_number in body.block_on.iter().flatten() {
         if *issue_number <= 0 {
             return Err("block_on issue numbers must be positive".to_string());
         }
         numbers.insert(*issue_number);
     }
     Ok(numbers.into_iter().collect())
-}
-
-fn issue_metadata_json(block_on_issue_numbers: &[i64]) -> Option<String> {
-    (!block_on_issue_numbers.is_empty())
-        .then(|| json!({ "depends_on": block_on_issue_numbers }).to_string())
-}
-
-fn issue_kanban_sync_options(
-    agent_id: Option<String>,
-    applied_labels: &[String],
-    block_on_issue_numbers: &[i64],
-) -> KanbanCardSyncOptions {
-    KanbanCardSyncOptions {
-        agent_id,
-        labels: Some(applied_labels.to_vec()),
-        metadata_json: issue_metadata_json(block_on_issue_numbers),
-        status_on_create: Some("backlog".to_string()),
-    }
-}
-
-fn resolve_issue_repo(input: &str) -> Result<String, String> {
-    let repo = input.trim();
-    if repo.is_empty() {
-        return Err("repo is required".to_string());
-    }
-
-    match repo.to_ascii_uppercase().as_str() {
-        "ADK" => Ok("itismyfield/AgentDesk".to_string()),
-        "CH" => Ok("itismyfield/CookingHeart".to_string()),
-        _ if repo.contains('/') => Ok(repo.to_string()),
-        _ => Err("repo must be ADK, CH, or owner/repo".to_string()),
-    }
 }
 
 fn render_dependency_line(value: &IssueDependencyInput) -> Option<String> {
@@ -138,92 +95,21 @@ fn render_dependency_line(value: &IssueDependencyInput) -> Option<String> {
     }
 }
 
-fn build_pmd_issue_body(body: &CreateIssueBody) -> Result<String, String> {
-    let background =
-        trim_non_empty(&body.background).ok_or_else(|| "background is required".to_string())?;
-    let content = normalize_string_list(&body.content);
-    if content.is_empty() {
-        return Err("content must contain at least one item".to_string());
-    }
-    let dod = normalize_string_list(&body.dod);
-    if dod.is_empty() {
-        return Err("dod must contain at least one item".to_string());
-    }
-    if dod.len() > 10 {
-        return Err("dod items must be 10 or fewer".to_string());
-    }
-
-    let mut dependencies = body
-        .dependencies
-        .as_deref()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(render_dependency_line)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let block_on_issue_numbers = normalize_block_on_issue_numbers(body)?;
-    dependencies.extend(
-        block_on_issue_numbers
-            .into_iter()
-            .map(|issue_number| format!("- #{issue_number}")),
-    );
-    let risks = body
-        .risks
-        .as_deref()
-        .map(normalize_string_list)
-        .unwrap_or_default();
-    let hints = body
-        .hints
-        .as_deref()
-        .map(normalize_string_list)
-        .unwrap_or_default();
-
-    let mut lines = vec![
-        "## 배경".to_string(),
-        background,
-        String::new(),
-        "## 내용".to_string(),
-    ];
-    lines.extend(content.into_iter().map(|item| format!("- {item}")));
-
-    if !dependencies.is_empty() {
-        lines.push(String::new());
-        lines.push("## 의존성".to_string());
-        lines.extend(dependencies);
-    }
-
-    if !risks.is_empty() {
-        lines.push(String::new());
-        lines.push("## 리스크".to_string());
-        lines.extend(risks.into_iter().map(|risk| format!("- {risk}")));
-    }
-
-    if !hints.is_empty() {
-        lines.push(String::new());
-        lines.push("## 착수 힌트".to_string());
-        lines.push(
-            "> ⚠️ 이 힌트는 참고용이며 전적으로 의존하지 마세요. 반드시 직접 코드를 확인한 후 작업하세요."
-                .to_string(),
-        );
-        lines.push(String::new());
-        lines.extend(hints.into_iter().map(|hint| format!("- {hint}")));
-    }
-
-    lines.push(String::new());
-    lines.push("## DoD".to_string());
-    lines.extend(dod.into_iter().map(|item| format!("- [ ] {item}")));
-
-    Ok(lines.join("\n"))
+struct IssueBodyParts {
+    background: String,
+    content: Vec<String>,
+    dod: Vec<String>,
+    block_on: Vec<i64>,
 }
 
-fn collect_issue_body_validation_errors(body: &CreateIssueBody) -> Vec<String> {
+fn validate_issue_body(body: &CreateIssueBody) -> Result<IssueBodyParts, Vec<String>> {
     let mut errors = Vec::new();
-    if trim_non_empty(&body.background).is_none() {
+    let background = trim_non_empty(&body.background);
+    if background.is_none() {
         errors.push("background is required".to_string());
     }
-    if normalize_string_list(&body.content).is_empty() {
+    let content = normalize_string_list(&body.content);
+    if content.is_empty() {
         errors.push("content must contain at least one item".to_string());
     }
     let dod = normalize_string_list(&body.dod);
@@ -232,10 +118,61 @@ fn collect_issue_body_validation_errors(body: &CreateIssueBody) -> Vec<String> {
     } else if dod.len() > 10 {
         errors.push("dod items must be 10 or fewer".to_string());
     }
-    if let Err(error) = normalize_block_on_issue_numbers(body) {
-        errors.push(error);
+    let block_on = normalize_block_on_issue_numbers(body)
+        .map_err(|error| errors.push(error))
+        .ok();
+    match (background, block_on) {
+        (Some(background), Some(block_on)) if errors.is_empty() => Ok(IssueBodyParts {
+            background,
+            content,
+            dod,
+            block_on,
+        }),
+        _ => Err(errors),
     }
-    errors
+}
+
+fn render_issue_body(body: &CreateIssueBody, parts: &IssueBodyParts) -> String {
+    let mut dependencies: Vec<String> = body
+        .dependencies
+        .iter()
+        .flatten()
+        .filter_map(render_dependency_line)
+        .collect();
+    dependencies.extend(parts.block_on.iter().map(|issue| format!("- #{issue}")));
+    let bullets = |items: Option<&[String]>| {
+        normalize_string_list(items.unwrap_or_default())
+            .into_iter()
+            .map(|item| format!("- {item}"))
+            .collect::<Vec<_>>()
+    };
+    let mut lines = vec![
+        "## 배경".to_string(),
+        parts.background.clone(),
+        String::new(),
+        "## 내용".to_string(),
+    ];
+    lines.extend(parts.content.iter().map(|item| format!("- {item}")));
+
+    for (heading, items) in [
+        ("## 의존성", dependencies),
+        ("## 리스크", bullets(body.risks.as_deref())),
+        (
+            "## 착수 힌트\n> ⚠️ 이 힌트는 참고용이며 전적으로 의존하지 마세요. 반드시 직접 코드를 확인한 후 작업하세요.\n",
+            bullets(body.hints.as_deref()),
+        ),
+    ] {
+        if !items.is_empty() {
+            lines.extend([String::new(), heading.to_owned()]);
+            lines.extend(items);
+        }
+    }
+
+    lines.push(String::new());
+    lines.push("## DoD".to_string());
+    lines.extend(parts.dod.iter().map(|item| format!("- [ ] {item}")));
+
+    lines.join("\n")
 }
 
 fn issue_create_capabilities() -> Value {
@@ -290,13 +227,18 @@ pub async fn create_issue(
 
     if dry_run {
         let mut validation_warnings = Vec::new();
-        let repo = resolve_issue_repo(&body.repo)
+        let repo = state
+            .config
+            .github
+            .issue_repo(&body.repo)
             .map_err(|error| validation_warnings.push(error))
             .ok();
         if trim_non_empty(&body.title).is_none() {
             validation_warnings.push("title is required".to_string());
         }
-        validation_warnings.extend(collect_issue_body_validation_errors(&body));
+        let parts = validate_issue_body(&body)
+            .map_err(|errors| validation_warnings.extend(errors))
+            .ok();
         let block_on_issue_numbers = normalize_block_on_issue_numbers(&body).unwrap_or_default();
         let mut reply = json!({
             "dry_run": true,
@@ -304,14 +246,14 @@ pub async fn create_issue(
             "unsupported_features": unsupported_features,
             "block_on": block_on_issue_numbers,
         });
-        if let Some(error) = validation_warnings.first().cloned() {
+        let (None, Some(parts)) = (validation_warnings.first().cloned(), parts) else {
             validation_warnings.extend(unsupported_issue_create_warnings(&unsupported_features));
-            reply["error"] = json!(error);
+            reply["error"] = json!(validation_warnings.first());
             reply["validation_warnings"] = json!(validation_warnings);
             return Ok(unprocessable(reply));
-        }
+        };
 
-        let issue_body = build_pmd_issue_body(&body).expect("validated issue body must render");
+        let issue_body = render_issue_body(&body, &parts);
         if let (Some(pool), Some(agent_id)) = (state.pg_pool_ref(), agent_id.as_deref()) {
             match resolve_known_agent_id_pg(pool, Some(agent_id)).await {
                 Ok(Some(_)) => {}
@@ -324,8 +266,6 @@ pub async fn create_issue(
         validation_warnings.extend(unsupported_issue_create_warnings(&unsupported_features));
         let extra = json!({
             "issue": {"number": null, "url": null, "repo": repo},
-            "kanban_card_id": null,
-            "kanban_card_sync_error": null,
             "announcement_channel_id": announcement_channel_id,
             "announcement_message_id": null,
             "announcement_sync_error": null,
@@ -344,25 +284,21 @@ pub async fn create_issue(
 
     let validated = (|| {
         Ok::<_, String>((
-            resolve_issue_repo(&body.repo)?,
+            state.config.github.issue_repo(&body.repo)?,
             trim_non_empty(&body.title).ok_or_else(|| "title is required".to_string())?,
-            build_pmd_issue_body(&body)?,
-            normalize_block_on_issue_numbers(&body)?,
+            validate_issue_body(&body).map_err(|mut errors| errors.swap_remove(0))?,
         ))
     })();
-    let (repo, title, issue_body, block_on_issue_numbers) = match validated {
+    let (repo, title, parts) = match validated {
         Ok(validated) => validated,
         Err(error) => return Ok(respond::error(StatusCode::UNPROCESSABLE_ENTITY, error)),
     };
+    let issue_body = render_issue_body(&body, &parts);
+    let block_on_issue_numbers = parts.block_on;
 
     let issue_create_request =
         GitHubIssueCreateRequest::new("api_github_issues_create", repo.clone(), title, issue_body)
-            .with_labels(applied_labels.clone())
-            .with_kanban(KanbanCardSync::enabled(issue_kanban_sync_options(
-                agent_id.clone(),
-                &applied_labels,
-                &block_on_issue_numbers,
-            )))
+            .with_labels(applied_labels)
             .with_announcement(IssueAnnouncementSync::enabled(
                 IssueAnnouncementSyncOptions {
                     agent_id,
@@ -380,8 +316,6 @@ pub async fn create_issue(
                     "url": result.issue.url,
                     "repo": repo,
                 },
-                "kanban_card_id": result.kanban.card_id,
-                "kanban_card_sync_error": result.kanban.error,
                 "announcement_channel_id": result.announcement.channel_id,
                 "announcement_message_id": result.announcement.message_id,
                 "announcement_sync_error": result.announcement.error,
@@ -389,7 +323,6 @@ pub async fn create_issue(
                 "block_on": block_on_issue_numbers,
                 "issue_creation_origin": result.origin,
                 "issue_creation_mode": result.mode,
-                "kanban_card_sync": result.kanban,
                 "announcement_sync": result.announcement,
                 "issue_format_version": ISSUE_FORMAT_VERSION,
                 // deprecated alias kept for transition; remove after clients migrate
@@ -451,7 +384,6 @@ mod tests {
         let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         AppState {
             pg_pool: None,
-            engine: crate::ke_engine_test_host::policy_engine(&config).expect("test policy engine"),
             config: Arc::new(config),
             broadcast_tx: tx,
             batch_buffer: buf,
@@ -526,6 +458,30 @@ Write-Error "unexpected gh args: $Rest"; exit 2
         path
     }
 
+    #[test]
+    fn only_configured_issue_aliases_resolve_to_a_repository() {
+        let settings = crate::config::GitHubConfig::default();
+        assert!(settings.issue_repo("reports").is_err());
+        assert_eq!(settings.issue_repo("ADK").unwrap(), "itismyfield/AgentDesk");
+        assert_eq!(
+            settings.issue_repo("sample/.github").unwrap(),
+            "sample/.github"
+        );
+        let mut settings = serde_json::from_value::<crate::config::GitHubConfig>(json!({
+            "repo_aliases": {"Reports": "example/reports"}
+        }))
+        .unwrap();
+        assert!(settings.issue_repo("reports").is_err());
+        settings.repos.push("example/reports".into());
+        assert_eq!(settings.issue_repo("reports").unwrap(), "example/reports");
+        let ambiguous = serde_json::from_value::<crate::config::GitHubConfig>(json!({
+            "repos": settings.repos,
+            "repo_aliases": {"Reports": "example/reports", "REPORTS": "example/other"}
+        }))
+        .unwrap();
+        assert!(ambiguous.issue_repo("reports").is_err());
+    }
+
     #[tokio::test]
     async fn create_issue_dry_run_reports_reserved_feature_capabilities_without_failing() {
         let mut body = base_issue_body();
@@ -585,7 +541,7 @@ Write-Error "unexpected gh args: $Rest"; exit 2
         let cases: [(fn(&mut CreateIssueBody), &str); 5] = [
             (
                 |b| b.repo = "nope".into(),
-                "repo must be ADK, CH, or owner/repo",
+                "repo must be ADK, a configured alias, or owner/repo",
             ),
             (|b| b.title = " ".into(), "title is required"),
             (|b| b.background = String::new(), "background is required"),
@@ -656,11 +612,6 @@ Write-Error "unexpected gh args: $Rest"; exit 2
             json!("api_github_issues_create")
         );
         assert_eq!(response["issue_creation_mode"], json!("standard"));
-        assert_eq!(
-            response["kanban_card_sync_error"],
-            json!("postgres pool unavailable")
-        );
-        assert_eq!(response["kanban_card_sync"]["enabled"], json!(true));
         assert_eq!(response["announcement_sync"]["enabled"], json!(true));
         assert_eq!(
             response["announcement_sync"]["error"],
@@ -701,59 +652,7 @@ Write-Error "unexpected gh args: $Rest"; exit 2
 }
 
 fn database_error(error: impl std::fmt::Display) -> AppError {
-    AppError::internal(error.to_string()).with_code(ErrorCode::Database)
-}
-
-fn repo_json(row: &PgRow) -> Value {
-    json!({
-        "id": row.try_get::<String, _>("id").unwrap_or_default(),
-        "display_name": row.try_get::<Option<String>, _>("display_name").ok().flatten(),
-        "sync_enabled": row.try_get::<Option<bool>, _>("sync_enabled").ok().flatten().unwrap_or(true),
-        "last_synced_at": row.try_get::<Option<String>, _>("last_synced_at").ok().flatten(),
-    })
-}
-
-/// GET /api/github/repos
-pub async fn list_repos(State(state): State<AppState>) -> AppResult<Reply> {
-    let pool = state
-        .pg_pool_ref()
-        .ok_or_else(respond::pool_unavailable_error)?;
-    let rows = sqlx::query(
-        "SELECT id, display_name, sync_enabled, last_synced_at::text AS last_synced_at
-         FROM github_repos
-         ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(database_error)?;
-    let items: Vec<Value> = rows.iter().map(repo_json).collect();
-    Ok(respond::ok(json!({"repos": items})))
-}
-
-/// POST /api/github/repos
-pub async fn register_repo(
-    State(state): State<AppState>,
-    Json(body): Json<RegisterRepoBody>,
-) -> AppResult<Reply> {
-    if body.id.is_empty() || !body.id.contains('/') {
-        return Err(AppError::bad_request("id must be in 'owner/repo' format"));
-    }
-    let pool = state
-        .pg_pool_ref()
-        .ok_or_else(respond::pool_unavailable_error)?;
-    crate::db::postgres::register_repo(pool, &body.id)
-        .await
-        .map_err(database_error)?;
-    let row = sqlx::query(
-        "SELECT id, display_name, sync_enabled, last_synced_at::text AS last_synced_at
-         FROM github_repos
-         WHERE id = $1",
-    )
-    .bind(&body.id)
-    .fetch_one(pool)
-    .await
-    .map_err(database_error)?;
-    Ok((StatusCode::CREATED, Json(json!({"repo": repo_json(&row)}))))
+    AppError::database(error.to_string())
 }
 
 /// POST /api/github/repos/:owner/:repo/sync
@@ -762,9 +661,7 @@ pub async fn sync_repo(
     Path((owner, repo)): Path<(String, String)>,
 ) -> AppResult<Reply> {
     let repo_id = format!("{owner}/{repo}");
-    let pool = state
-        .pg_pool_ref()
-        .ok_or_else(respond::pool_unavailable_error)?;
+    let pool = respond::require_config_pool(state.pg_pool_ref())?;
     let count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM github_repos WHERE id = $1")
         .bind(&repo_id)
         .fetch_one(pool)
@@ -785,18 +682,15 @@ pub async fn sync_repo(
             format!("gh fetch failed: {e}"),
         )
     })?;
-    let triaged = github::triage::triage_new_issues_pg(pool, &repo_id, &issues)
-        .await
-        .map_err(|error| database_error(format!("triage failed: {error}")))?;
     let sync_result = github::sync::sync_github_issues_for_repo_pg(pool, &repo_id, &issues)
         .await
         .map_err(|error| database_error(format!("sync failed: {error}")))?;
+    github::sync::sync_projects(pool, Some(&repo_id)).await;
 
     Ok(respond::ok(json!({
         "synced": true,
         "repo": repo_id,
         "issues_fetched": issues.len(),
-        "cards_created": triaged,
         "campaign_nodes": sync_result,
         "campaign_nodes_failed": sync_result.failed(),
     })))

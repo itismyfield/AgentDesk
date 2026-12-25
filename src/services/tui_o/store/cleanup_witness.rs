@@ -75,15 +75,9 @@ impl ChannelStore {
     }
 
     pub fn cleanup_witness(&self, source: &SourceId) -> Result<Option<CleanupWitness>, StoreError> {
-        let path = self
-            .dir
-            .join(CLEANUP_DIR)
-            .join(format!("{}.json", source_key(source)));
-        let witness: Option<CleanupWitness> = durable::read_json(&path)?;
-        let Some(witness) = witness else {
+        let Some(witness) = self.recorded_witness(&source_key(source), source)? else {
             return Ok(None);
         };
-        witness.validate(source)?;
         let cursor = self
             .cursor(source)
             .ok_or_else(|| damage("witness source not attached"))?;
@@ -92,11 +86,12 @@ impl ChannelStore {
 
     /// The stored witness once it validates, whether or not the cursor is retired. A read of the
     /// record only: unlike `cleanup_witness` it grants no missing-source cleanup.
-    pub(crate) fn recorded_witness(
+    pub(super) fn recorded_witness(
         &self,
+        key: &str,
         source: &SourceId,
     ) -> Result<Option<CleanupWitness>, StoreError> {
-        let name = format!("{}.json", source_key(source));
+        let name = format!("{key}.json");
         let witness: Option<CleanupWitness> =
             durable::read_json(&self.dir.join(CLEANUP_DIR).join(name))?;
         witness.map(|w| w.validate(source).map(|()| w)).transpose()

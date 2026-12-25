@@ -24,21 +24,6 @@ impl TakeNextSoftResult {
     }
 }
 
-pub fn has_soft_intervention_at(
-    queue: &mut Vec<Intervention>,
-    now: Instant,
-) -> SoftInterventionProbe {
-    // #3177: no age-based eviction — only the overflow cap bounds the queue.
-    let _ = now;
-    // #4260 defensive refactor: surface overflow events instead of a bare
-    // drain; the only live caller is on a queue CLONE (see overflow.rs docs).
-    let queue_exit_events = super::drain_head_overflow(queue);
-    SoftInterventionProbe {
-        has_pending: queue.iter().any(|item| item.mode == InterventionMode::Soft),
-        queue_exit_events,
-    }
-}
-
 pub(crate) fn has_soft_intervention(queue: &mut Vec<Intervention>) -> HasPendingSoftQueueResult {
     let queue_exit_events = super::prune_interventions(queue);
     HasPendingSoftQueueResult {
@@ -70,15 +55,6 @@ pub(crate) fn dequeue_next_soft_intervention(
         queue_exit_events,
         persistence_error: None,
     }
-}
-
-pub(crate) fn cancel_soft_intervention_by_message_id(
-    queue: &mut Vec<Intervention>,
-    message_id: MessageId,
-) -> CancelQueuedMessageResult {
-    cancel_soft_intervention_matching(queue, |item| {
-        item.message_id == message_id || item.source_message_ids.contains(&message_id)
-    })
 }
 
 /// Remove only a queued intervention whose primary message id exactly matches.

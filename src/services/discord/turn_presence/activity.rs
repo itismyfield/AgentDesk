@@ -1,11 +1,13 @@
 //! Fresh read of a confirmed turn-mode channel's own transcript: idle, busy or unknown.
 //! Effect points only poll within a chunk budget; binding folds and prefix hashes run on a worker.
 
+use crate::services::session_host::with_tmux_source_authority;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use poise::serenity_prelude::ChannelId;
+use tracing::Instrument as _;
 
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
@@ -148,7 +150,7 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-// An unstamped fresh result still supersedes earlier Busy effect approvals.
+#[cfg(any(test, feature = "test-support"))]
 fn supersede_unstamped(watch: &Mutex<Watch>) {
     lock(watch).revision += 1;
 }
@@ -176,9 +178,6 @@ pub struct Stamp {
     closed: Result<ClosedBoundary, NoBoundary>,
 }
 
-#[cfg(unix)]
-use unbound::exact_bound::LocalCodexSource;
-
 mod closed_boundary;
 pub use closed_boundary::{ClosedBoundary, NoBoundary};
 
@@ -190,10 +189,6 @@ pub struct Reading {
     pub watch: Option<Arc<Mutex<Watch>>>,
     #[cfg(unix)]
     pub unbound: Option<unbound::live::Stamp>,
-    #[cfg(unix)]
-    pub admission: Option<unbound::live::inflight_bound::Admission>,
-    #[cfg(unix)]
-    local_codex: Option<LocalCodexSource>,
 }
 
 impl Reading {
@@ -218,10 +213,6 @@ impl Reading {
             watch,
             #[cfg(unix)]
             unbound: None,
-            #[cfg(unix)]
-            admission: None,
-            #[cfg(unix)]
-            local_codex: None,
         }
     }
 
@@ -252,34 +243,10 @@ impl Reading {
         if let (Some(stamp), Some(watch)) = (&self.unbound, &self.watch) {
             return stamp.publish(watch, publish).await;
         }
-        #[cfg(unix)]
-        let approval = if let Some(admission) = &self.admission {
-            match admission.current().await {
-                Ok(proof) => Some(proof),
-                Err(error) => {
-                    admission.report(Err(error));
-                    return None;
-                }
-            }
-        } else {
-            None
-        };
-        #[cfg(unix)]
-        if self
-            .local_codex
-            .as_ref()
-            .is_some_and(|source| !source.current())
-        {
-            return None;
-        }
         let (Some(stamp), Some(watch)) = (&self.stamp, &self.watch) else {
             return Some(publish());
         };
         if !stamp.notice.current() {
-            #[cfg(unix)]
-            if let Some(admission) = &self.admission {
-                admission.superseded("notice_changed");
-            }
             return None;
         }
         let guard = lock(watch);
@@ -291,22 +258,7 @@ impl Reading {
                 .as_ref()
                 .is_none_or(operator_boundary::Boundary::current);
         if !current {
-            #[cfg(unix)]
-            if let Some(admission) = &self.admission {
-                let field = if guard.key.as_ref() != Some(&stamp.key) {
-                    "watch_key"
-                } else if guard.generation != stamp.generation {
-                    "watch_generation"
-                } else {
-                    "watch_revision"
-                };
-                admission.superseded(field);
-            }
             return None;
-        }
-        #[cfg(unix)]
-        if let (Some(admission), Some(proof)) = (&self.admission, approval) {
-            admission.report(Ok(proof));
         }
         Some(publish())
     }
@@ -415,7 +367,7 @@ pub(super) fn with_busy_source(
         ProviderKind::Codex => ShadowProvider::Codex,
         _ => return None,
     };
-    crate::services::tmux_common::with_tmux_source_authority(tmux, |authority| {
+    with_tmux_source_authority(tmux, |authority| {
         let current = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)?;
         if (
             current.runtime_kind,
@@ -487,57 +439,46 @@ pub async fn reading_now(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Reading {
-    // Bound callers' future sizes as the observation's database paths grow.
-    Box::pin(read_now(shared, provider, channel, false)).await
+    reading_now_supervised(shared, provider, channel, None).await
 }
-
+#[cfg(unix)]
+pub type Supervised<'a> = Option<(&'a unbound::live::Quiet, tokio::time::Instant)>;
+#[cfg(not(unix))]
+pub type Supervised<'a> = Option<&'a ()>;
+pub(super) async fn reading_now_supervised(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    quiet: Supervised<'_>,
+) -> Reading {
+    let label = crate::logging::pg_census::PRESENCE_READER
+        .try_with(|&name| name)
+        .unwrap_or("turn_presence.read");
+    // Bound callers' future sizes as the observation's database paths grow.
+    Box::pin(read_now(shared, provider, channel, quiet))
+        .instrument(crate::logging::pg_census::path(label))
+        .await
+}
 async fn read_now(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    host_checked: bool,
+    _quiet: Supervised<'_>,
 ) -> Reading {
     initialize_tail();
-    let unstamped = |observed| {
-        if host_checked {
-            let watch = lock(&WATCHES).get(&channel.get()).cloned();
-            if let Some(watch) = watch {
-                supersede_unstamped(&watch);
-            }
-        }
-        Reading::bound(observed, None, None, None)
-    };
+    let unstamped = |observed| Reading::bound(observed, None, None, None);
     let shadow = match provider {
         ProviderKind::Claude => ShadowProvider::Claude,
         ProviderKind::Codex => ShadowProvider::Codex,
         _ => return unstamped(observed(Activity::Unknown, "provider_unsupported")),
     };
-    let bound = (shared.tmux_watchers.channel_binding(&channel))
-        .filter(|watcher| watcher.owner_channel_id == channel)
-        .map(|watcher| watcher.tmux_session_name);
-    // Decided before the Unbound read, which resets the watch a Bound judgment builds on.
     #[cfg(unix)]
-    let mut admission = None;
-    #[cfg(unix)]
-    let bound = match bound {
-        None => match unbound::herdr_bound::admitted(shared, provider, channel).await {
-            None => {
-                admission =
-                    unbound::live::inflight_bound::admitted(shared, provider, channel).await;
-                admission.as_ref().map(|admitted| admitted.name.clone())
-            }
-            herdr => herdr,
-        },
-        bound => bound,
+    let bound = match _quiet {
+        Some((quiet, now)) => quiet.admitted_herdr(shared, provider, channel, now).await,
+        None => admitted_session(shared, provider, channel).await,
     };
-    #[cfg(unix)]
-    let local_codex = if bound.is_none() && *provider == ProviderKind::Codex {
-        LocalCodexSource::admitted(shared, channel).await
-    } else {
-        None
-    };
-    #[cfg(unix)]
-    let bound = bound.or_else(|| local_codex.as_ref().map(|source| source.session.clone()));
+    #[cfg(not(unix))]
+    let bound = admitted_session(shared, provider, channel).await;
     #[cfg(unix)]
     if bound.is_some() {
         unbound::hold_leaf::rearm(channel.get());
@@ -548,16 +489,14 @@ async fn read_now(
             let watch = lock(&WATCHES).entry(channel.get()).or_default().clone();
             #[cfg(unix)]
             {
-                let (observed, stamp) =
-                    unbound::live::read(shared, provider, channel, watch.clone()).await;
+                let read = unbound::live::read(shared, provider, channel, watch.clone());
+                let (observed, stamp) = Box::pin(read).await;
                 return Reading {
                     observed,
                     notice: stamp.notice.clone(),
                     stamp: None,
                     watch: Some(watch),
                     unbound: Some(stamp),
-                    admission: None,
-                    local_codex: None,
                 };
             }
             #[cfg(not(unix))]
@@ -583,16 +522,10 @@ async fn read_now(
         root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
     });
     let held = watch.clone();
-    #[cfg(unix)]
-    let host_checked = host_checked || local_codex.is_some();
     let judged = tokio::task::spawn_blocking(move || {
         #[cfg(all(unix, any(test, feature = "test-support")))]
         crate::services::tui_o::shadow::capture::io_trace::take();
-        let answer = if host_checked {
-            judge_presence(&held, &ports, shadow, channel.get(), target)
-        } else {
-            judge(&held, &ports, shadow, channel.get(), target)
-        };
+        let answer = judge(&held, &ports, shadow, channel.get(), target);
         #[cfg(all(unix, any(test, feature = "test-support")))]
         observation_hook_test_support::record_io(
             channel.get(),
@@ -601,28 +534,8 @@ async fn read_now(
         );
         answer
     });
-    let judged = judged.await;
-    #[cfg(unix)]
-    if let (Some(source), Ok((answer, stamp))) = (&local_codex, &judged) {
-        if answer.activity != Activity::Unknown
-            && !source.matches_read(stamp.as_ref().and_then(|stamp| stamp.source.as_deref()))
-        {
-            return Reading::bound(
-                observed(Activity::Unknown, "source_changed"),
-                None,
-                None,
-                None,
-            );
-        }
-    }
-    match judged {
-        Ok((observed, stamp)) => Reading {
-            #[cfg(unix)]
-            admission,
-            #[cfg(unix)]
-            local_codex,
-            ..Reading::bound(observed, stamp, Some(watch), Some(&label))
-        },
+    match judged.await {
+        Ok((observed, stamp)) => Reading::bound(observed, stamp, Some(watch), Some(&label)),
         Err(_) => unstamped(observed(Activity::Unknown, "probe_failed")),
     }
 }
@@ -796,6 +709,7 @@ fn judge_with_policy(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn judge_presence(
     watch: &Arc<Mutex<Watch>>,
     ports: &Arc<dyn Ports>,
@@ -1065,23 +979,7 @@ pub struct LivePorts {
     pub root: Option<std::path::PathBuf>,
 }
 
-impl LivePorts {
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(in crate::services::discord) fn scoped<R>(&self, read: impl FnOnce() -> R) -> R {
-        read()
-    }
-
-    /// Test binding logs live under a per-thread root, so each read re-enters it.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn scoped<R>(&self, read: impl FnOnce() -> R) -> R {
-        use crate::services::tui_prompt_dedupe::binding_events as p5;
-        let saved = p5::test_root();
-        p5::set_test_root(self.root.as_deref());
-        let value = read();
-        p5::set_test_root(saved.as_deref());
-        value
-    }
-}
+mod binding_scope;
 
 impl Ports for LivePorts {
     fn restart_version(&self, channel: u64) -> u64 {
@@ -1093,22 +991,11 @@ impl Ports for LivePorts {
     ) -> Result<Vec<crate::services::tui_o::store::restart_end::RestartEnd>, String> {
         self.scoped(|| effort_restart::read(self, channel))
     }
-    fn liveness(&self, provider: ShadowProvider, channel: u64, session: &str) -> SessionLiveness {
-        let provider = match provider {
-            ShadowProvider::Claude => ProviderKind::Claude,
-            ShadowProvider::Codex => ProviderKind::Codex,
-            ShadowProvider::Antigravity => return SessionLiveness::Unknown,
-        };
+    fn liveness(&self, _provider: ShadowProvider, _channel: u64, session: &str) -> SessionLiveness {
         self.scoped(|| {
-            let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
-                &provider, channel,
-            );
-            match row {
-                Ok(row) => {
-                    crate::services::discord::host_liveness::observe_liveness(session, row.as_ref())
-                }
-                Err(_) => SessionLiveness::ProbeFailed,
-            }
+            crate::services::session_host::operation_policy::historical_execution_liveness(session)
+                .map(SessionLiveness::from)
+                .unwrap_or(SessionLiveness::Unknown)
         })
     }
     fn binding_seq(&self, channel: u64) -> Result<u64, String> {
@@ -1129,8 +1016,10 @@ impl Ports for LivePorts {
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
     fn session_present(&self, session: &str) -> bool {
-        use crate::services::platform::tmux::{SessionPresence, session_presence};
-        session_presence(session) != SessionPresence::Missing
+        use crate::services::session_host::{
+            HostLiveness, operation_policy::historical_execution_liveness,
+        };
+        historical_execution_liveness(session) != Some(HostLiveness::DeadOrAbsent)
     }
 
     fn final_ready(&self, session: &str) -> bool {
@@ -1186,3 +1075,37 @@ mod effort_restart_baseline_tests;
 
 #[cfg(all(test, unix))]
 mod claude_activity_tests;
+
+#[cfg(not(unix))]
+pub async fn admitted_session(_: &SharedData, _: &ProviderKind, _: ChannelId) -> Option<String> {
+    None
+}
+
+#[cfg(unix)]
+pub async fn admitted_session(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Option<String> {
+    unbound::herdr_bound::read_admitted(shared, provider, channel)
+        .await
+        .map(|(name, _, _)| name)
+}
+
+#[cfg(not(unix))]
+pub async fn admitted_sessions(
+    _: &SharedData,
+    _: &ProviderKind,
+    _: &[ChannelId],
+) -> HashMap<ChannelId, String> {
+    HashMap::new()
+}
+
+#[cfg(unix)]
+pub async fn admitted_sessions(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channels: &[ChannelId],
+) -> HashMap<ChannelId, String> {
+    unbound::herdr_bound::read_admitted_names(shared, provider, channels).await
+}

@@ -2,6 +2,7 @@
 //! host the channel's session has, and answers its notice once, with a warning line at most.
 #![cfg(unix)]
 
+use crate::services::discord::health::test_support::queued_for_process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -9,7 +10,7 @@ use poise::serenity_prelude as serenity;
 use serde_json::Value;
 use serenity::{ChannelId, MessageId, UserId};
 
-use crate::db::session_transcripts::{ChannelClearFence, observe_channel_clear_fence_once};
+use crate::db::session_transcripts::{ChannelClearFence, capture_channel_clear_fence_for_test};
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::discord::admin_host_guard::tests::{Recorder, process};
 use crate::services::discord::commands::SESSION_CLEARED_RESPONSE;
@@ -19,7 +20,8 @@ use crate::services::discord::host_teardown_gate::test_support::{Stored, channel
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, Error, SharedData};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{Intervention, InterventionMode, QueuePersistenceContext};
+use crate::services::provider_hosting::ForcedHosting;
+use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
 
 const NODE: &str = "mac-mini";
 
@@ -108,14 +110,10 @@ impl Rig {
 
     /// The channel's transcript clear generation as PostgreSQL holds it now.
     async fn clear_fence(&self, channel: ChannelId) -> ChannelClearFence {
-        let slot = tokio::sync::OnceCell::new();
-        let channel = channel.get().to_string();
-        observe_channel_clear_fence_once(&slot, Some(&self.pool), &channel).await;
-        slot.into_inner().expect("an observed fence")
+        capture_channel_clear_fence_for_test(Some(&self.pool), &channel.get().to_string()).await
     }
 
     /// Sends `!clear` on `channel` through the dispatcher: its result and the replies it posted,
-    /// each as `(replied-to message, content)`. Any other Discord request fails the test.
     async fn text_clear(&self, channel: &Channel) -> (Result<bool, Error>, Vec<(u64, String)>) {
         let mut message = serenity::Message::default();
         message.id = MessageId::new(channel.id.get() + 2);
@@ -129,7 +127,9 @@ impl Rig {
         ))
         .await;
         let posted = format!("POST /api/v10/channels/{}/messages ", channel.id.get());
-        let replies = self.api.take().into_iter().map(|call| {
+        let mut writes = self.api.take();
+        writes.retain(|call| !call.starts_with("GET "));
+        let replies = writes.into_iter().map(|call| {
             let body = call.strip_prefix(&posted);
             let body = body.unwrap_or_else(|| panic!("an unexpected Discord request: {call}"));
             let body: Value = serde_json::from_str(body).expect("a JSON message body");
@@ -157,19 +157,8 @@ impl Rig {
 fn input(id: MessageId) -> Intervention {
     Intervention {
         author_id: UserId::new(1),
-        author_is_bot: false,
-        message_id: id,
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![id],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
         text: "queued before the clear".into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..queued_for_process(id.get())
     }
 }
 
@@ -215,7 +204,7 @@ async fn assert_cleared(
 #[tokio::test]
 async fn a_text_clear_of_an_unsettled_herdr_channel_runs_and_warns_pg() {
     let rig = Rig::start().await;
-    let channel = rig.channel(1_479_671_305_340_101_000, Stored::Hosted).await;
+    let channel = rig.channel(1_479_671_304_007_000_000, Stored::Hosted).await;
     let id = channel.id.get();
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(id, NODE)]);
     let _switch = crate::services::turn_host::force_switch_for_test(Some(true));
@@ -242,20 +231,19 @@ async fn a_text_clear_of_an_unsettled_herdr_channel_runs_and_warns_pg() {
     rig.finish(&[&channel]).await;
 }
 
-// A tmux channel whose stored host is not a confirmed legacy one used to refuse `!clear`; the
-// clear now runs and ends the tmux session.
 #[tokio::test]
-async fn a_text_clear_of_an_unconfirmed_tmux_host_runs_and_ends_the_session_pg() {
+async fn a_text_clear_of_an_unconfigured_channel_runs_and_warns_pg() {
     let rig = Rig::start().await;
     let _switch = crate::services::turn_host::force_switch_for_test(Some(false));
-    let channel = rig.channel(1_479_671_305_340_102_000, Stored::Future).await;
+    let channel = rig.channel(1_479_671_304_091_000_000, Stored::Future).await;
 
     let cleared = rig.text_clear(&channel).await;
 
-    assert_cleared(&rig, &channel, cleared, None).await;
+    let unconfirmed = "이전 세션 프로세스의 종료를 확인하지 못했어요.";
+    assert_cleared(&rig, &channel, cleared, Some(unconfirmed)).await;
     assert!(
-        !channel.alive.load(Ordering::SeqCst),
-        "the session's process ends"
+        channel.alive.load(Ordering::SeqCst),
+        "a process it cannot verify is left alone"
     );
     rig.finish(&[&channel]).await;
 }
@@ -265,30 +253,12 @@ async fn a_text_clear_of_an_unconfirmed_tmux_host_runs_and_ends_the_session_pg()
 async fn a_text_clear_that_runs_answers_only_the_cleared_notice_pg() {
     let rig = Rig::start().await;
     let _switch = crate::services::turn_host::force_switch_for_test(Some(false));
-    let channel = rig.channel(1_479_671_305_340_103_000, Stored::Legacy).await;
+    let _hosting = ForcedHosting::non_terminal("claude");
+    let channel = rig.channel(1_479_671_304_174_000_000, Stored::Legacy).await;
 
-    let (handled, replies) = rig.text_clear(&channel).await;
+    let cleared = rig.text_clear(&channel).await;
 
-    assert!(handled.expect("the clear ran"), "the command is consumed");
-    let notice = format!("{SESSION_CLEARED_RESPONSE}\n{WAITING}");
-    assert_eq!(
-        replies,
-        [(channel.id.get() + 2, notice)],
-        "one cleared notice"
-    );
-    let core = rig.shared.core.lock().await;
-    let session = &core.sessions[&channel.id];
-    assert_eq!(
-        (session.session_id.as_deref(), session.cleared),
-        (None, true)
-    );
-    drop(core);
-    assert!(
-        !channel.alive.load(Ordering::SeqCst),
-        "the managed reset ran"
-    );
-    let fence = rig.clear_fence(channel.id).await;
-    assert_ne!(fence, channel.fence, "the transcript boundary moved");
+    assert_cleared(&rig, &channel, cleared, None).await;
     rig.finish(&[&channel]).await;
 }
 

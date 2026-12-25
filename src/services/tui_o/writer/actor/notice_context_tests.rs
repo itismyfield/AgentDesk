@@ -51,7 +51,7 @@ impl Fixture {
         let path = crate::config::runtime_root()
             .unwrap()
             .join("runtime/injected_frames.json");
-        let mut history: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut history = history::v2::Registry::at(path.clone()).json().unwrap();
         let seed = history["live"][0].clone();
         let mut registrations = vec![seed.clone()];
         for n in 1..rows {

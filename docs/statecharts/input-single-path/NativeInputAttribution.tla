@@ -3,6 +3,7 @@ EXTENDS Naturals, FiniteSets, Sequences
 \* Pre-key intent/AnyKey/NotSent are refined in NativeInputPreparation; finalization stays B2.
 CONSTANTS Mode, Scenario, Legacy
 Ids == {1, 2}
+QueueCheck == Scenario = "Queue" /\ Mode \in {"Current", "Fixed"} /\ ~Legacy
 VARIABLES pc, native, members, nativeQueue, stage, lease, rows, pending,
           result, count, proof, closed, ran, injected, wake, booted,
           generation, known, restarted, foreignBody, staleReleased, warned,
@@ -29,6 +30,8 @@ Init == /\ pc = 0 /\ native = "Idle" /\ members = {} /\ nativeQueue = <<>>
         /\ warned = {} /\ incarnation = 1 /\ inputInc = [i \in Ids |-> 0]
         /\ proofInc = [i \in Ids |-> 0] /\ replaced = FALSE /\ staleSeen = FALSE /\ outsideQueued = FALSE
         /\ review \in [phase : {IF ReviewBoot \/ Mode \in ConsumerModes THEN "Prepare" ELSE IF Mode \in ReviewModes THEN "Registered" ELSE "Dormant"},
+             lastHead : {0}, anonymous : {FALSE}, participation : {"Absent"}, candidate : {FALSE},
+             receipts : {{}}, runClosed : {FALSE},
              outcome : {"Executed", "Withdrawn"}, commits : {0, 1}, result : {"None", "Executed"},
              row : {Mode \notin {"BootQueueBefore", "BootQueueFixed", "TransferBefore", "TransferFixed", "TransferDeletes", "TransferAbsentBefore", "TransferAbsentFixed", "TransferUnreadable", "TransferAbsentUnreadable", "NeutralTransferBefore", "NeutralTransferFixed"}}, preserved : {FALSE}, prepared : {FALSE}, head : {FALSE},
              failed : {Mode \in {"BootFailureFixed", "BootIgnoreFailure", "DebtBefore", "DebtFixed", "DebtNoRetry",
@@ -58,7 +61,8 @@ Inject == /\ booted /\ pc = 1 /\ lease = 0
               closed, ran, wake, booted, generation, known, restarted, foreignBody,
               staleReleased, warned, incarnation, proofInc, replaced, staleSeen, outsideQueued, review>>
 Enqueue == /\ booted /\ pc = 2
-           /\ nativeQueue' = <<1>> /\ stage' = [stage EXCEPT ![1] = "Waiting"]
+           /\ nativeQueue' \in (IF QueueCheck THEN {<<0, 1>>, <<1>>} ELSE {<<1>>})
+           /\ stage' = [stage EXCEPT ![1] = "Waiting"]
            /\ pc' = 3
            /\ UNCHANGED <<native, members, lease, rows, pending, result, count,
                proof, closed, ran, injected, wake, booted, generation, known,
@@ -98,38 +102,65 @@ ExternalDuration ==
         injected, wake, booted, generation, known, restarted, foreignBody,
         staleReleased, warned, incarnation, inputInc, replaced, staleSeen, outsideQueued, review>>
 Dequeue == /\ booted /\ Scenario = "Queue" /\ pc = 6
-           /\ nativeQueue' = <<>> /\ pc' = 7
-           /\ stage' = [stage EXCEPT ![1] = "Dequeued"]
+           /\ nativeQueue # <<>> /\ nativeQueue' = Tail(nativeQueue)
+           /\ review' = [review EXCEPT !.lastHead = Head(nativeQueue)]
+           /\ pc' = IF Head(nativeQueue) = 1 THEN 7 ELSE 6
+           /\ stage' = IF Head(nativeQueue) = 1 THEN [stage EXCEPT ![1] = "Dequeued"] ELSE stage
            /\ UNCHANGED <<native, members, lease, rows, pending, result, count,
                proof, closed, ran, injected, wake, booted, generation, known,
-               restarted, foreignBody, staleReleased, warned, incarnation, inputInc, proofInc, replaced, staleSeen, outsideQueued, review>>
-OwnStart == /\ booted /\ Scenario = "Queue" /\ pc = 7
+               restarted, foreignBody, staleReleased, warned, incarnation, inputInc, proofInc, replaced, staleSeen, outsideQueued>>
+QueueStable == <<pc, native, members, nativeQueue, stage, lease, rows, pending,
+                 result, count, proof, closed, ran, injected, wake, booted, generation,
+                 known, restarted, foreignBody, staleReleased, warned, incarnation,
+                 inputInc, proofInc, replaced, staleSeen, outsideQueued>>
+AnonymousDequeue == /\ QueueCheck /\ booted /\ pc = 7 /\ nativeQueue = <<>> /\ ~review.anonymous
+                    /\ review' = [review EXCEPT !.anonymous = TRUE]
+                    /\ UNCHANGED QueueStable
+OwnStart == /\ booted /\ Scenario = "Queue" /\ pc = 7 /\ stage[1] = "Dequeued"
+            /\ IF QueueCheck
+               THEN \E seen \in {"Exact", "Twin", "Absent"} :
+                       review' = [review EXCEPT !.participation = seen,
+                           !.candidate = (seen = "Exact" /\ ~(Mode = "Current" /\ review.anonymous))]
+               ELSE UNCHANGED review
             /\ native' = "Own" /\ members' = {1} /\ ran' = ran \cup {1}
             /\ stage' = [stage EXCEPT ![1] = "Running"] /\ pc' = 8
             /\ UNCHANGED <<nativeQueue, lease, rows, pending, result, count, proof,
                 closed, injected, wake, booted, generation, known, restarted,
-                foreignBody, staleReleased, warned, incarnation, inputInc, proofInc, replaced, staleSeen, outsideQueued, review>>
+                foreignBody, staleReleased, warned, incarnation, inputInc, proofInc, replaced, staleSeen, outsideQueued>>
+ConfirmMembership == /\ QueueCheck /\ booted /\ 1 \in ran
+                     /\ \E ticket \in (IF review.candidate THEN {1, 3} ELSE {1}) \ review.receipts :
+                         review' = [review EXCEPT !.receipts = @ \cup {ticket}]
+                     /\ UNCHANGED QueueStable
 OwnAssistantEnd == /\ booted /\ Scenario = "Queue" /\ pc = 8 /\ pc' = 9
                    /\ UNCHANGED <<native, members, nativeQueue, stage, lease, rows,
                        pending, result, count, proof, closed, ran, injected, wake,
                        booted, generation, known, restarted, foreignBody, staleReleased, warned, incarnation, inputInc, proofInc, replaced, staleSeen, outsideQueued, review>>
 OwnDuration == /\ booted /\ Scenario = "Queue" /\ pc = 9 /\ pc' = 10
+               /\ review' = [review EXCEPT !.runClosed = QueueCheck /\ 1 \in members /\ inputInc[1] = incarnation]
                /\ native' = "Idle" /\ closed' = closed \cup members /\ members' = {}
                /\ proof' = IF Mode = "Current" THEN proof
                            ELSE [proof EXCEPT ![1] = "Complete"]
                /\ proofInc' = IF Mode = "Current" THEN proofInc ELSE [proofInc EXCEPT ![1] = inputInc[1]]
     /\ UNCHANGED <<nativeQueue, stage, lease, rows, pending, result,
                    count, ran, injected, wake, booted, generation, known, restarted,
-                   foreignBody, staleReleased, warned, incarnation, inputInc, replaced, staleSeen, outsideQueued, review>>
+                   foreignBody, staleReleased, warned, incarnation, inputInc, replaced, staleSeen, outsideQueued>>
 
 \* Outcome commit is durable before releasing the mailbox; replay is idempotent.
 ObserveProof(i) == /\ booted /\ known /\ proof[i] # "None" /\ result[i] = "None"
+                   /\ (QueueCheck /\ i = 1) => (i \in review.receipts /\ review.runClosed)
                    /\ result' = [result EXCEPT ![i] = proof[i]]
                    /\ count' = [count EXCEPT ![i] = @ + 1]
                    /\ pending' = pending \ {i}
                    /\ UNCHANGED <<pc, native, members, nativeQueue, stage, lease,
                        rows, proof, closed, ran, injected, wake, booted, generation,
                        known, restarted, foreignBody, staleReleased, warned, incarnation, inputInc, proofInc, replaced, staleSeen, outsideQueued, review>>
+ObserveJoined == /\ QueueCheck /\ booted /\ review.runClosed /\ 3 \in review.receipts
+                 /\ review.result = "None"
+                 /\ review' = [review EXCEPT !.result = "Executed", !.commits = @ + 1]
+                 /\ UNCHANGED QueueStable
+SettleJoined == /\ QueueCheck /\ booted /\ review.result = "Executed" /\ ~review.nativeAck
+                /\ review' = [review EXCEPT !.nativeAck = TRUE]
+                /\ UNCHANGED QueueStable
 Settle(i) == /\ booted /\ result[i] # "None" /\ lease = i
              /\ lease' = 0
              /\ UNCHANGED <<pc, native, members, nativeQueue, stage, rows, pending,
@@ -249,7 +280,8 @@ ReviewRestore == /\ ReviewBoot /\ review.phase = "Reaped" /\ review.preserved
                       !.result = "Executed", !.commits = 1]
                  /\ UNCHANGED <<pc, native, members, nativeQueue, stage, lease, rows, pending, result, count, proof, closed, ran, injected, wake, booted, generation, known, restarted, foreignBody, staleReleased, warned, incarnation, inputInc, proofInc, replaced, staleSeen, outsideQueued>>
 Next == ReviewFollowerCommit \/ ReviewPrepare \/ ReviewReap \/ ReviewRestore \/ ExternalEnqueue \/ ExternalStart \/ Inject \/ Enqueue \/ MidTurnJoin \/ Withdraw
-        \/ ExternalAssistantEnd \/ ExternalDuration \/ Dequeue \/ OwnStart
+        \/ ExternalAssistantEnd \/ ExternalDuration \/ Dequeue \/ AnonymousDequeue \/ OwnStart
+        \/ ConfirmMembership \/ ObserveJoined \/ SettleJoined
         \/ OwnAssistantEnd \/ OwnDuration \/ (\E i \in Ids : ObserveProof(i) \/ Settle(i) \/ ProjectionClear(i))
         \/ Kick \/ InjectHead \/ HeadAssistantEnd \/ HeadDuration \/ OperatorRelease
         \/ AdjacentEnd \/ Restart \/ BootRestore \/ Reconstruct \/ WarnIdle
@@ -260,10 +292,22 @@ Spec == Init /\ [][Next]_vars
         /\ WF_vars(MidTurnJoin) /\ WF_vars(Withdraw) /\ WF_vars(ExternalAssistantEnd)
         /\ WF_vars(ExternalDuration) /\ WF_vars(Dequeue) /\ WF_vars(OwnStart)
         /\ WF_vars(OwnAssistantEnd) /\ WF_vars(OwnDuration)
+        /\ WF_vars(ConfirmMembership) /\ WF_vars(ObserveJoined) /\ WF_vars(SettleJoined)
         /\ (\A i \in Ids : WF_vars(ObserveProof(i)) /\ WF_vars(Settle(i)) /\ WF_vars(ProjectionClear(i)))
         /\ WF_vars(Kick) /\ WF_vars(InjectHead) /\ WF_vars(HeadAssistantEnd)
         /\ WF_vars(HeadDuration) /\ WF_vars(BootRestore) /\ WF_vars(Reconstruct)
 
+FifoHeadOnly == /\ (pc = 6 => stage[1] = "Waiting")
+                /\ (pc = 7 => (stage[1] = "Dequeued" /\ nativeQueue = <<>> /\ review.lastHead = 1))
+IndependentReceipt == (review.anonymous /\ review.participation = "Exact") => review.candidate
+ExecutedHasMembership ==
+    /\ result[1] = "Complete" => (review.runClosed /\ 1 \in review.receipts)
+    /\ review.result = "Executed" => (review.runClosed /\ review.participation = "Exact" /\ 3 \in review.receipts)
+ObserveKeepsPrimary ==
+    /\ review.commits <= 1 /\ (review.nativeAck => review.commits = 1)
+    /\ (booted /\ 1 \in injected /\ result[1] = "None") =>
+        (lease = 1 /\ rows = {1} /\ ~wake /\ count[1] = 0 /\ review.parentActive = 1)
+JoinedEventuallyAcked == (review.runClosed /\ review.participation = "Exact") ~> review.nativeAck
 CompletionExactlyOnce == \A i \in Ids : count[i] = IF result[i] = "None" THEN 0 ELSE 1
 NoForeignEnd == \A i \in Ids : result[i] = "Complete" => i \in closed /\ i \in ran
 NoSilentLoss == \A i \in Ids : i \in pending \/ result[i] # "None"

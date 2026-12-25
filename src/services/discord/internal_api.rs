@@ -1,12 +1,9 @@
-use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
-use reqwest::Method;
+use reqwest::{Method, RequestBuilder};
 use serde::Serialize;
 use serde_json::Value;
-
-use crate::services::dispatches::LinkDispatchThreadBody;
 
 #[derive(Clone)]
 struct DirectApiContext {
@@ -106,51 +103,33 @@ fn timing_header() -> reqwest::header::HeaderMap {
     headers
 }
 
-async fn request_json(method: Method, path: &str) -> Result<Value, String> {
+async fn send(
+    method: Method,
+    path: &str,
+    fill: impl FnOnce(RequestBuilder) -> RequestBuilder,
+) -> Result<reqwest::Response, String> {
     let ctx = load_context()?;
-    let response = client()
+    let request = client()
         .request(method, api_url(&ctx, path))
         .header(reqwest::header::ORIGIN, api_origin(&ctx))
         .header(reqwest::header::REFERER, api_origin(&ctx))
-        .headers(timing_header())
-        .send()
-        .await
-        .map_err(|error| format!("direct runtime API {path}: {error}"))?;
-    read_response(response).await
+        .headers(timing_header());
+    let sent = fill(request).send().await;
+    sent.map_err(|error| format!("direct runtime API {path}: {error}"))
 }
 
 async fn request_query<Q>(method: Method, path: &str, query: &Q) -> Result<Value, String>
 where
     Q: Serialize + ?Sized,
 {
-    let ctx = load_context()?;
-    let response = client()
-        .request(method, api_url(&ctx, path))
-        .query(query)
-        .header(reqwest::header::ORIGIN, api_origin(&ctx))
-        .header(reqwest::header::REFERER, api_origin(&ctx))
-        .headers(timing_header())
-        .send()
-        .await
-        .map_err(|error| format!("direct runtime API {path}: {error}"))?;
-    read_response(response).await
+    read_response(send(method, path, |request| request.query(query)).await?).await
 }
 
 async fn request_body<B>(method: Method, path: &str, body: &B) -> Result<Value, String>
 where
     B: Serialize + ?Sized,
 {
-    let ctx = load_context()?;
-    let response = client()
-        .request(method, api_url(&ctx, path))
-        .json(body)
-        .header(reqwest::header::ORIGIN, api_origin(&ctx))
-        .header(reqwest::header::REFERER, api_origin(&ctx))
-        .headers(timing_header())
-        .send()
-        .await
-        .map_err(|error| format!("direct runtime API {path}: {error}"))?;
-    read_response(response).await
+    read_response(send(method, path, |request| request.json(body)).await?).await
 }
 
 /// `GET /api/agents/{id}/input-result`; the id is a checked delegation worker id.
@@ -159,38 +138,44 @@ pub async fn get_input_result(agent_id: &str, origin_id: &str) -> Result<Value, 
     request_query(Method::GET, &path, &[("origin_id", origin_id)]).await
 }
 
-/// `POST /api/turns/{channel}/cancel` without force; the id is a checked numeric channel id.
-pub async fn cancel_channel_turn(channel_id: &str) -> Result<Value, String> {
-    request_json(Method::POST, &format!("/api/turns/{channel_id}/cancel")).await
+pub async fn stop_automation(id: &str) -> Result<Value, String> {
+    let body = serde_json::json!({"action": "stop", "scope": "item", "id": id});
+    request_body(Method::POST, "/api/automations/control", &body).await
 }
 
-pub async fn lookup_dispatch_info(dispatch_id: &str) -> Result<Value, String> {
-    let mut params = HashMap::new();
-    params.insert("dispatch_id".to_string(), dispatch_id.to_string());
-    request_query(Method::GET, "/api/internal/card-thread", &params).await
+pub async fn end_channel_turn(channel: u64) -> Result<bool, String> {
+    let path = format!("/api/turns/{channel}/cancel");
+    let response = send(Method::POST, &path, |request| request).await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(false);
+    }
+    read_response(response).await.map(|_| true)
 }
 
-pub async fn lookup_dispatch_type(dispatch_id: &str) -> Result<Option<String>, String> {
-    let body = lookup_dispatch_info(dispatch_id).await?;
-    Ok(body
-        .get("dispatch_type")
-        .and_then(|value| value.as_str())
-        .map(str::to_string))
-}
-
-pub async fn link_dispatch_thread(body: LinkDispatchThreadBody) -> Result<Value, String> {
-    request_body(Method::POST, "/api/internal/link-dispatch-thread", &body).await
-}
-
-pub async fn lookup_pending_dispatch_for_thread(thread_id: u64) -> Result<Value, String> {
-    let mut params = HashMap::new();
-    params.insert("thread_id".to_string(), thread_id.to_string());
-    request_query(
-        Method::GET,
-        "/api/internal/pending-dispatch-for-thread",
-        &params,
+pub async fn close_session(session_key: &str, reason: &str) -> Result<Value, String> {
+    let key = crate::services::session_forwarding::encode_path_segment(session_key);
+    let path = format!("/api/sessions/{key}/force-kill");
+    request_body(
+        Method::POST,
+        &path,
+        &serde_json::json!({ "reason": reason }),
     )
     .await
+}
+
+pub async fn artifact(hash: &str, limit: usize) -> Result<Vec<u8>, String> {
+    let path = format!("/api/project-artifacts/{hash}");
+    let failed = |error: reqwest::Error| format!("direct runtime API {path}: {error}");
+    let response = send(Method::GET, &path, |request| request).await?;
+    let mut response = response.error_for_status().map_err(failed)?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > limit {
+            return Err(format!("{hash} is larger than {limit} bytes"));
+        }
+    }
+    Ok(bytes)
 }
 
 pub async fn hook_session(
@@ -215,42 +200,6 @@ pub async fn hook_session_terminal(
         .await
         .map_err(|error| format!("terminal session hook: {error}"))?;
     read_response(response).await
-}
-
-pub async fn mark_session_idle_if_not_newer_live(
-    session_key: &str,
-    provider: &str,
-    agent_id: Option<&str>,
-    cutoff: chrono::DateTime<chrono::Utc>,
-) -> Result<bool, String> {
-    let ctx = load_context()?;
-    let Some(pool) = ctx.pg_pool else {
-        return Err("postgres pool unavailable".to_string());
-    };
-
-    let row = sqlx::query(
-        "UPDATE sessions
-            SET status = 'idle',
-                provider = $2,
-                agent_id = COALESCE(NULLIF(BTRIM($3::TEXT), ''), agent_id),
-                last_heartbeat = NOW()
-          WHERE session_key = $1
-            AND NOT (
-                lower(COALESCE(status, '')) IN ('turn_active', 'working')
-                AND last_heartbeat IS NOT NULL
-                AND last_heartbeat > $4
-            )
-          RETURNING session_key",
-    )
-    .bind(session_key)
-    .bind(provider)
-    .bind(agent_id)
-    .bind(cutoff)
-    .fetch_optional(&pool)
-    .await
-    .map_err(|error| format!("mark session idle for {session_key}: {error}"))?;
-
-    Ok(row.is_some())
 }
 
 pub async fn delete_session(session_key: &str) -> Result<Value, String> {
@@ -298,197 +247,33 @@ pub async fn get_provider_session_id(
     .await
 }
 
-pub async fn fetch_dispatch(dispatch_id: &str) -> Result<Value, String> {
-    request_json(Method::GET, &format!("/api/dispatches/{dispatch_id}")).await
+fn direct_pg_pool() -> Result<sqlx::PgPool, String> {
+    load_context()?
+        .pg_pool
+        .ok_or_else(|| "direct runtime pg context is unavailable".to_string())
 }
 
-/// Outcome of a PATCH /api/dispatches/{id} call.
-///
-/// `Conflict` distinguishes the case where the dispatch row is already in a
-/// terminal status (HTTP 409) from a transport / 5xx error (`Err`). Callers
-/// completing dispatches must NOT run a DB-write fallback on `Conflict` —
-/// the row is already final and overwriting it would clobber the prior
-/// result (#2194 regression risk).
-#[derive(Debug)]
-pub enum DispatchUpdateOutcome {
-    // #3034: parsed success body retained for symmetry/diagnostics; callers
-    // match `Updated(_)` (only the `Conflict` body is read, for the 409 path).
-    Updated(#[allow(dead_code)] Value),
-    Conflict { body: Value },
-}
-
-pub async fn update_dispatch(
-    dispatch_id: &str,
-    body: crate::services::dispatches::UpdateDispatchBody,
-) -> Result<DispatchUpdateOutcome, String> {
-    update_dispatch_request(dispatch_id, Some(&body)).await
-}
-
-pub async fn publish_dispatch_update(dispatch_id: &str) -> Result<DispatchUpdateOutcome, String> {
-    update_dispatch_request(dispatch_id, None).await
-}
-
-async fn update_dispatch_request(
-    dispatch_id: &str,
-    body: Option<&crate::services::dispatches::UpdateDispatchBody>,
-) -> Result<DispatchUpdateOutcome, String> {
-    let ctx = load_context()?;
-    let path = format!("/api/dispatches/{dispatch_id}");
-    let mut request = client()
-        .request(Method::PATCH, api_url(&ctx, &path))
-        .header(reqwest::header::ORIGIN, api_origin(&ctx))
-        .header(reqwest::header::REFERER, api_origin(&ctx))
-        .headers(timing_header());
-    if let Some(body) = body {
-        request = request.json(body);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| format!("direct runtime API {path}: {error}"))?;
-    let status = response.status();
-    let body_value = response.json::<Value>().await.unwrap_or_else(
-        |error| serde_json::json!({ "error": format!("invalid direct API response: {error}") }),
-    );
-    if status.is_success() {
-        Ok(DispatchUpdateOutcome::Updated(body_value))
-    } else if status == reqwest::StatusCode::CONFLICT {
-        Ok(DispatchUpdateOutcome::Conflict { body: body_value })
-    } else {
-        Err(body_value
-            .get("error")
-            .and_then(|value| value.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{}: {}", status, body_value)))
-    }
-}
-
-pub async fn submit_review_decision(
-    body: crate::services::review_decision::ReviewDecisionBody,
-) -> Result<Value, String> {
-    request_body(Method::POST, "/api/reviews/decision", &body).await
-}
-
-pub async fn submit_review_verdict(
-    body: crate::services::review_decision::SubmitVerdictBody,
-) -> Result<Value, String> {
-    request_body(Method::POST, "/api/reviews/verdict", &body).await
-}
-
-pub fn set_kv_value(key: &str, value: &str) -> Result<(), String> {
-    let ctx = load_context()?;
-    let Some(pool) = ctx.pg_pool.as_ref() else {
-        return Err("direct runtime pg context is unavailable".to_string());
+pub async fn get_kv_value_async(
+    pool: Option<&sqlx::PgPool>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    let pool = match pool {
+        Some(pool) => pool.clone(),
+        None => direct_pg_pool()?,
     };
-    let key = key.to_string();
-    let value = value.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            sqlx::query(
-                "INSERT INTO kv_meta (key, value, expires_at)
-                 VALUES ($1, $2, NULL)
-                 ON CONFLICT (key) DO UPDATE
-                 SET value = EXCLUDED.value,
-                     expires_at = EXCLUDED.expires_at",
-            )
-            .bind(&key)
-            .bind(&value)
-            .execute(&bridge_pool)
-            .await
-            .map_err(|err| format!("upsert pg kv_meta {key}: {err}"))?;
-            Ok(())
-        },
-        |error| error,
+    sqlx::query_scalar::<_, String>(
+        "SELECT value
+         FROM kv_meta
+         WHERE key = $1
+           AND (expires_at IS NULL OR expires_at > NOW())
+         LIMIT 1",
     )
+    .bind(key)
+    .fetch_optional(&pool)
+    .await
+    .map_err(|err| format!("load pg kv_meta {key}: {err}"))
 }
 
-pub fn get_kv_value(key: &str) -> Result<Option<String>, String> {
-    let ctx = load_context()?;
-    let Some(pool) = ctx.pg_pool.as_ref() else {
-        return Err("direct runtime pg context is unavailable".to_string());
-    };
-    let key = key.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            sqlx::query_scalar::<_, String>(
-                "SELECT value
-                 FROM kv_meta
-                 WHERE key = $1
-                   AND (expires_at IS NULL OR expires_at > NOW())
-                 LIMIT 1",
-            )
-            .bind(&key)
-            .fetch_optional(&bridge_pool)
-            .await
-            .map_err(|err| format!("load pg kv_meta {key}: {err}"))
-        },
-        |error| error,
-    )
-}
-
-pub fn take_kv_value(key: &str) -> Result<Option<String>, String> {
-    let ctx = load_context()?;
-    let Some(pool) = ctx.pg_pool.as_ref() else {
-        return Err("direct runtime pg context is unavailable".to_string());
-    };
-    let key = key.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            sqlx::query_scalar::<_, String>(
-                "DELETE FROM kv_meta
-                 WHERE key = $1
-                   AND (expires_at IS NULL OR expires_at > NOW())
-                 RETURNING value",
-            )
-            .bind(&key)
-            .fetch_optional(&bridge_pool)
-            .await
-            .map_err(|err| format!("take pg kv_meta {key}: {err}"))
-        },
-        |error| error,
-    )
-}
-
-pub(crate) fn delete_kv_value(key: &str) -> Result<(), String> {
-    let ctx = load_context()?;
-    let Some(pool) = ctx.pg_pool.as_ref() else {
-        return Err("direct runtime pg context is unavailable".to_string());
-    };
-    let key = key.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            sqlx::query("DELETE FROM kv_meta WHERE key = $1")
-                .bind(&key)
-                .execute(&bridge_pool)
-                .await
-                .map_err(|err| format!("delete pg kv_meta {key}: {err}"))?;
-            Ok(())
-        },
-        |error| error,
-    )
-}
-
-pub fn clear_kv_prefix(prefix: &str) -> Result<(), String> {
-    let ctx = load_context()?;
-    let Some(pool) = ctx.pg_pool.as_ref() else {
-        return Err("direct runtime pg context is unavailable".to_string());
-    };
-    let prefix_text = prefix.to_string();
-    let pattern = format!("{prefix}%");
-    crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            sqlx::query("DELETE FROM kv_meta WHERE key LIKE $1")
-                .bind(&pattern)
-                .execute(&bridge_pool)
-                .await
-                .map_err(|err| format!("delete pg kv_meta prefix {prefix_text}: {err}"))?;
-            Ok(())
-        },
-        |error| error,
-    )
+pub async fn post_card_input(path: &str, body: &Value) -> Result<Value, String> {
+    request_body(Method::POST, path, body).await
 }

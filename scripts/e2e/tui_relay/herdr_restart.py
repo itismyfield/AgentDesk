@@ -67,9 +67,8 @@ def load_mark(path, args):
     # Older marks without completed_at still load; restart_evidence refuses to confirm with them.
     if "completed_at" in mark and parse_time(mark["completed_at"]) < observed:
         raise ValueError("restart mark time invalid")
-    herdr.clean_turn(herdr.ready({"herdr": before.get("herdr")}, endpoint=args.herdr_endpoint, channel=args.channel_id))
-    herdr.current_row({"executions": [before.get("row")], "other_input_holds": []},
-                      channel=args.channel_id, provider=args.cell.split("-", 1)[0])
+    herdr.ready({"herdr": before.get("herdr")}, endpoint=args.herdr_endpoint, channel=args.channel_id)
+    herdr.execution_identity(before, channel=args.channel_id, provider=args.cell.split("-", 1)[0])
     return mark
 
 
@@ -159,11 +158,14 @@ def run(driver, args):
             restart["before"] = mark["observation"]
             restart["mark_run_id"] = mark["run_id"]
             # Same cell lease key as the driver's normal sweep, so the two never share a channel.
-            with driver.lease.acquire(f"{args.cell}-{run_id}", cell=args.cell.replace("-herdr", "-tui")):
+            with driver.lease.acquire(f"{args.cell}-{run_id}", cell=args.cell):
                 verify_clock = boot_clock()
-                after = herdr.observe(driver, args, reconnected=True)
+                after = herdr.observe(driver, args)
                 restart["after"] = after
-                if any(after["row"].get(k) != mark["observation"]["row"].get(k) for k in ("channel", "provider", "nonce")):
+                pane = after["row"].get("pane_id")
+                if not isinstance(pane, str) or not pane.strip() or any(
+                        after["row"].get(k) != mark["observation"]["row"].get(k)
+                        for k in ("channel", "provider", "pane_id", "nonce")):
                     raise ValueError("restart target row continuity failed")
                 restart.update(incarnation_evidence(after, mark) or restart_evidence(after, mark, verify_clock))
                 if restart["restart_evidence"] == "not_observed" and "boot_incarnation_before" in restart:
@@ -187,13 +189,7 @@ def run(driver, args):
         restart.update(status="fail", reason=f"{type(error).__name__}: {error}")
         if hasattr(error, "herdr_observation"):
             restart["failed_observation"] = error.herdr_observation
-    # The whole run: mark/verify observations plus every follow-up turn's own observations.
-    observations = [restart.get(k) for k in ("before", "after", "failed_observation")]
-    observations += [o for r in report["scenarios"] if isinstance(r, dict) for o in r.get("herdr_observations") or []]
-    report["herdr_readiness_waiver"] = herdr.waiver_summary(args, observations)
     path = output / f"report.{args.cell}.json"
     path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"[e2e] observe-only {restart['status']}; {restart['limitation']}; report → {path}")
-    if getattr(args, "herdr_allowed_degraded_reason", None):
-        print(f"[e2e] herdr readiness waiver: {json.dumps(report['herdr_readiness_waiver'], ensure_ascii=False)}")
     return int(restart["status"] == "fail" or any(r["status"] != "pass" for r in report["scenarios"]))

@@ -9,15 +9,10 @@
 mod enum_label_macros;
 
 pub mod domain {
-    pub mod auto_queue_log;
-    pub mod automation_contract;
     pub mod bot_role;
     pub mod conversation;
-    pub mod dispatch_route;
-    pub mod dispatch_summary;
     pub mod fix_safety;
     pub mod host_observation;
-    pub mod intake_consent;
     pub mod intake_identity;
     pub mod lifecycle;
     pub mod memory;

@@ -6,7 +6,6 @@ use super::*;
 #[test]
 fn claude_tui_launch_carries_fast_beside_hooks_and_resume() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _context = crate::services::claude_compact_context::state_test_guard();
     let root = tempfile::tempdir().unwrap();
     let provider = super::auto_compact_launch_tests::write_provider_setting(root.path(), None);
     let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
@@ -23,7 +22,7 @@ fn claude_tui_launch_carries_fast_beside_hooks_and_resume() {
         let config = ClaudeTuiLaunchConfig {
             tmux_session_name: format!("AgentDesk-claude-6486-{}", uuid::Uuid::new_v4()),
             working_dir: root.path().to_path_buf(),
-            claude_bin: ClaudeBinary::from_tmux_wrapper_argv("/fixture/claude"),
+            claude_bin: ClaudeBinary::from_fixture_path("/fixture/claude"),
             agentdesk_exe: PathBuf::from("/fixture/agentdesk"),
             hook_endpoint: "http://127.0.0.1:1".to_string(),
             session_id: session.to_string(),
@@ -31,7 +30,12 @@ fn claude_tui_launch_carries_fast_beside_hooks_and_resume() {
             model: None,
             resume: true,
         };
-        let files = prepare_claude_tui_launch_with_fast(&config, fast).unwrap();
+        let launch = ClaudeTuiLaunchSettings {
+            fast_mode: fast,
+            ..Default::default()
+        };
+        let files =
+            prepare_claude_tui_launch_with_continuation_owner(&config, launch, false).unwrap();
         let settings: serde_json::Value =
             serde_json::from_slice(&fs::read(&files.hook_settings_path).unwrap()).unwrap();
         assert_eq!(

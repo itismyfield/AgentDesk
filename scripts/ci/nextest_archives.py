@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import xml.etree.ElementTree as ET
@@ -246,15 +247,80 @@ def _take_junit(extract, record, stem):
     return None
 
 
+def iter_junit_cases(path, child_tags, error_type):
+    try:
+        with open(path, "rb") as source:
+            parents = []
+            case = root_tag = None
+            for event, element in ET.iterparse(source, events=("start", "end")):
+                if event == "start":
+                    if not parents:
+                        root_tag = element.tag
+                    if (len(parents) == 2 and root_tag == "testsuites"
+                            and parents[-1].tag == "testsuite" and element.tag == "testcase"):
+                        case = element
+                    parents.append(element)
+                    continue
+
+                parents.pop()
+                if not parents:
+                    continue
+                parent = parents[-1]
+                if element is case:
+                    yield parent.get("name"), element
+                    case = None
+                elif parent is case and element.tag in child_tags:
+                    continue
+                parent.remove(element)
+                element.clear()
+        if root_tag != "testsuites":
+            raise error_type(f"JUnit {path} root is <{root_tag}>, expected <testsuites>")
+    except (OSError, ET.ParseError) as exc:
+        raise error_type(f"cannot parse JUnit {path}: {exc}") from exc
+
+
+def _stage_junit(path, staged, *, keep_root_children=False):
+    with open(path, "rb") as source:
+        events = ET.iterparse(source, events=("start", "end"))
+        _, root = next(events)
+        depth = 1
+        completed_child = None
+        for event, element in events:
+            if completed_child is not None:
+                if keep_root_children or completed_child.tag == "testsuite":
+                    ET.ElementTree(completed_child).write(staged, encoding="utf-8")
+                root.remove(completed_child)
+                completed_child = None
+            if event == "start":
+                depth += 1
+            else:
+                if depth == 2:
+                    completed_child = element
+                depth -= 1
+    return root
+
+
 def merge_junit(paths, output):
-    roots = [ET.parse(path).getroot() for path in paths]
-    first = roots[0]
-    for other in roots[1:]:
-        first.extend(other.findall("testsuite"))
-        for key in JUNIT_COUNTS:
-            if key in first.attrib or key in other.attrib:
-                first.set(key, str(int(first.get(key, 0)) + int(other.get(key, 0))))
-    ET.ElementTree(first).write(output, encoding="utf-8", xml_declaration=True)
+    paths = iter(paths)
+    output = Path(output)
+    with tempfile.TemporaryFile() as staged:
+        root = _stage_junit(next(paths), staged, keep_root_children=True)
+        for path in paths:
+            counts = _stage_junit(path, staged).attrib
+            for key in JUNIT_COUNTS:
+                if key in root.attrib or key in counts:
+                    root.set(key, str(int(root.get(key, 0)) + int(counts.get(key, 0))))
+
+        opening, closing = ET.tostring(root, encoding="utf-8", xml_declaration=True,
+                                      short_empty_elements=False).rsplit(b"</", 1)
+        staged.seek(0)
+        with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+            merged = Path(directory) / output.name
+            with merged.open("wb") as report:
+                report.write(opening)
+                shutil.copyfileobj(staged, report, length=64 * 1024)
+                report.write(b"</" + closing)
+            merged.replace(output)
 
 
 def cmd_run_worker(ci, args):
@@ -277,8 +343,9 @@ def cmd_run_worker(ci, args):
                                  "--workspace-remap", args.workspace_remap, "--extract-to", str(extract),
                                  "--extract-overwrite", "--config-file", args.config, "--profile", "ci",
                                  "--no-tests", no_tests]).returncode
-        code = code or result
         report = _take_junit(extract, record, stem)
+        if result and code in (0, 100):
+            code = 1 if result == 100 and not report else result
         if report:
             reports.append(report)
     (record / "exit-code").write_text(f"{code}\n")

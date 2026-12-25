@@ -48,16 +48,16 @@ fn registrations(
 ) -> Vec<super::super::input_facts::native::Registration> {
     let mut registrations = f.history.native_evidence_registrations().unwrap();
     for registration in &mut registrations {
-        let nonce = registration.ticket.key["attempt"]["nonce"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let nonce = registration.ticket.key.nonce().unwrap().to_owned();
         let id = anchors
             .iter()
             .find(|(n, _)| *n == nonce)
             .map(|(_, id)| *id)
             .unwrap();
-        std::sync::Arc::make_mut(registration).ticket.key["identity"]["primary"] = json!(id);
+        let ticket = &mut std::sync::Arc::make_mut(registration).ticket;
+        let mut key = ticket.key.to_value();
+        key["identity"]["primary"] = json!(id);
+        ticket.key = key.into();
     }
     registrations
 }
@@ -99,6 +99,7 @@ fn settle(
 
 fn piece(f: &Fixture, key: &str, range: std::ops::Range<u64>) -> Derived {
     Derived::Piece(PieceWork {
+        tool_card_members: Vec::new(),
         output_origin: None,
         unit_key: unit(key),
         index: 0,
@@ -241,4 +242,93 @@ async fn reply_to_left_before_its_prepared_is_no_other_pieces_reply() {
         let replies = (ledger.violation(), ledger.reply_to(0));
         assert_eq!(replies, (None, reply), "{case}");
     }
+}
+
+#[tokio::test]
+async fn http_turn_first_body_posts_without_a_discord_reply() {
+    for (id, expected) in [(A, Some(A)), (17_219_935_083_925_223_181, None)] {
+        let f = Fixture::new();
+        f.register("start", "prompt");
+        let range = append(&f, &[user("opener", "prompt"), answer("first")]);
+        let harness = Harness::new();
+        harness.gate.acquired();
+        let (mut writer, anchors) = (harness.writer(), Anchors::default());
+        writer.attach_reply_anchors(anchors.clone());
+        settle(&f, &anchors, &registrations(&f, &[("start", id)]));
+        let body = piece(&f, "first", range);
+        assert_eq!(writer.deliver(&body).await, Step::Done);
+        assert_eq!(*harness.port.reply_to.lock().unwrap(), [expected], "{id}");
+    }
+}
+
+const NOTICE: &str =
+    "<task-notification>\n<task-id>bg</task-id>\n<status>completed</status>\n</task-notification>";
+
+fn notice() -> Value {
+    json!({"type":"user", "uuid":"opener", "sessionId":"parent", "turnOrigin":"task_notification",
+        "promptSource":"system", "origin":{"kind":"task-notification"}, "message":{"content":NOTICE}})
+}
+
+#[test]
+fn direct_human_join_splits_ticketless_run() {
+    let line = "typed while it ran";
+    let mut pasted = user("line", &format!("{NOTICE}\n이 알림의 원인을 분석해 줘"));
+    pasted["turnOrigin"] = json!("human");
+    pasted["promptSource"] = json!("typed");
+    for (case, registered, join, [front, back]) in [
+        ("notice, queued", false, command("line", line), [true, true]),
+        ("notice, prompt", false, user("line", line), [true, true]),
+        ("notice, pasted", false, pasted, [true, true]),
+        ("ours, queued", true, command("line", line), [false, false]),
+        ("ours, prompt", true, user("line", line), [false, true]),
+    ] {
+        let f = Fixture::new();
+        let (opener, ours) = if registered {
+            f.register("b", "ours");
+            (user("opener", "ours"), registrations(&f, &[("b", B)]))
+        } else {
+            (notice(), Vec::new())
+        };
+        let cut = append(&f, &[opener, answer("front"), join]).start;
+        let end = append(&f, &[answer("back"), close()]).end;
+        let anchors = Anchors::default();
+        settle(&f, &anchors, &ours);
+        let expected: Vec<_> = [(front, (0, cut)), (back, (cut, end))]
+            .into_iter()
+            .filter_map(|(stored, range)| stored.then_some(range))
+            .collect();
+        assert_eq!(
+            anchors
+                .ticketless(&f.binding.source)
+                .into_iter()
+                .map(|s| (s.start, s.end))
+                .collect::<Vec<_>>(),
+            expected,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn copied_join_receipt_cuts_ticketless_prefix() {
+    let f = Fixture::new();
+    f.register("b", "ours");
+    f.append(&[notice(), answer("front")]);
+    f.append(&[queue("enqueue", "ours"), absorbed("ours")]);
+    let cut = append(&f, &[command("command", "ours")]).start;
+    f.append(&[answer("back"), close()]);
+    let mut copied = registrations(&f, &[("b", B)]);
+    let registration = std::sync::Arc::make_mut(&mut copied[0]);
+    registration.receipts = vec!["command".into()];
+    registration.ticket.source.as_mut().unwrap().transcript = "/parent.jsonl".into();
+    let anchors = Anchors::default();
+    settle(&f, &anchors, &copied);
+    assert_eq!(
+        anchors
+            .ticketless(&f.binding.source)
+            .into_iter()
+            .map(|s| (s.start, s.end))
+            .collect::<Vec<_>>(),
+        [(0, cut)]
+    );
 }

@@ -3,13 +3,6 @@ set -euo pipefail
 
 # Consumer-owned PostgreSQL tunnel supervisor entrypoint (#4378).
 #
-# launchd owns this foreground process.  The consumer owns the -L forwarding
-# direction so a sleeping/moving mac-book cannot leave a reverse -R process
-# alive-but-useless on mac-mini.  The forwarding endpoints are intentionally
-# fixed: this P1 path must not become coupled to auxiliary tunnels.
-#
-# Machine-local config (deploy passes $ADK_REL/config/pg-tunnel.env):
-#   PG_TUNNEL_SSH_TARGET=mac-mini
 # PG_TUNNEL_HOST is accepted as a backwards-friendly alias.  No config file is
 # shipped in the repository; deploy-release.sh only arms launchd when the local
 # file exists, passes --check-config, and proves the remote Unix-socket path with

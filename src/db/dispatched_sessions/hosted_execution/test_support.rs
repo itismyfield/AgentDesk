@@ -71,6 +71,45 @@ pub fn wire(record: &HostedExecution) -> Value {
     serde_json::to_value(record).unwrap()
 }
 
+pub async fn insert_session(pool: &PgPool, hosted: &HostedExecution) {
+    let owner = &hosted.owner;
+    let channel = &owner.channel_id;
+    sqlx::query(
+        "INSERT INTO sessions
+         (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution)
+         VALUES ($1, $5, 'idle', 'discord_channel', $2, $3, $4)",
+    )
+    .bind(format!(
+        "{}/{}/{}:fixture-{channel}",
+        owner.provider, owner.discord_token_hash, owner.owner_node
+    ))
+    .bind(&owner.discord_token_hash)
+    .bind(channel)
+    .bind(wire(hosted))
+    .bind(&owner.provider)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+pub async fn insert_herdr_target(
+    pool: &PgPool,
+    provider: &str,
+    token_hash: &str,
+    channel: u64,
+    target: &Value,
+) {
+    let mut owner = owner(&channel.to_string());
+    owner.discord_token_hash = token_hash.into();
+    owner.provider = provider.into();
+    owner.logical_key = target["owner"].as_str().unwrap().into();
+    owner.runtime_root = target["root"].as_str().unwrap().into();
+    let nonce = target["execution_nonce"].as_str().unwrap();
+    let mut hosted = record(&owner, nonce, HostedState::Bound);
+    hosted.expected.as_mut().unwrap().binding_provider = provider.into();
+    insert_session(pool, &hosted).await;
+}
+
 pub fn future_schema(owner: &HostedOwner) -> Value {
     let mut raw = wire(&record(owner, "n-future", HostedState::Retired));
     raw["schema"] = json!(2);
@@ -84,9 +123,89 @@ impl HostedObservation {
             session_id: 0,
             session_key: None,
             raw,
-            record: HostedRecord::Known(record),
+            record: HostedRecord::Known(Box::new(record)),
             status: None,
-            claude_session_id: None,
         }
     }
+}
+
+pub async fn seed_session_row_keyed(
+    pool: &sqlx::PgPool,
+    key: &str,
+    channel_id: u64,
+    raw: Option<Value>,
+) {
+    seed_session_row_hashed(pool, key, channel_id, TOKEN, raw).await;
+}
+
+pub async fn seed_session_row_hashed(
+    pool: &sqlx::PgPool,
+    key: &str,
+    channel_id: u64,
+    hash: &str,
+    raw: Option<Value>,
+) {
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
+    };
+    let channel = channel_id.to_string();
+    let params = crate::db::dispatched_sessions::HookSessionUpsert {
+        session_key: key,
+        instance_id: Some("test-node"),
+        agent_id: None,
+        provider: "claude",
+        status: "idle",
+        session_info: None,
+        model: None,
+        tokens: None,
+        cwd: None,
+        thread_channel_id: None,
+        channel_id: Some(&channel),
+        claude_session_id: None,
+        raw_provider_session_id: None,
+        turn_start_nonce: None,
+        dispatched_origin: false,
+    };
+    let identity = CanonicalSessionIdentity {
+        kind: SessionIdentityKind::DiscordChannel,
+        discord_token_hash: hash,
+        channel_id: &channel,
+    };
+    upsert_hook_session_with_identity_pg(pool, params, Some(identity))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE session_key = $1")
+        .bind(key)
+        .bind(raw)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+pub fn externally_owned(
+    record: &HostedExecution,
+    transcript: &std::path::Path,
+    sid: &str,
+) -> HostedExecution {
+    use crate::services::session_host::adopted;
+    let transcript_path = transcript.display().to_string();
+    let children = adopted::child_transcripts(&record.owner.provider, sid, transcript)
+        .unwrap()
+        .iter()
+        .map(|(agent, path)| adopted::pin_transcript(agent, path).unwrap())
+        .collect();
+    let mut adopted_record = record.clone();
+    adopted_record.source_ref.initial_source = Some(transcript_path.clone());
+    adopted_record.ownership = HostedOwnership::ExternalOwned(Box::new(ExternalAdoption {
+        provider_session_id: sid.into(),
+        transcript_path,
+        parent: adopted::pin_transcript(sid, transcript).unwrap(),
+        children,
+        server_identity: "pid=7".into(),
+        owner_generation: 1,
+        parent_channel_id: "826500".into(),
+        channel_name: format!("ops-t{}", record.owner.channel_id),
+        cwd: record.owner.runtime_root.clone(),
+    }));
+    adopted_record
 }

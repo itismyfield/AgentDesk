@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 pub mod cancel_token_claude_interrupt;
 pub mod cancel_token_cleanup;
-mod cancel_token_codex_owed;
 mod cancel_watchdog;
 pub(crate) mod channel_rules;
 #[cfg(all(test, target_os = "linux"))]
@@ -20,7 +19,7 @@ pub mod session_probe;
 pub mod session_prompt;
 pub mod session_source;
 pub use output_reader::herdr_provider_terminal_only;
-pub use output_reader::{fold_read_output_result, poll_output_file_until_result};
+pub use output_reader::poll_output_file_until_result;
 #[cfg(any(test, feature = "test-support"))]
 pub mod read_fault;
 pub use cancel_watchdog::{CancelWatchdog, spawn_cancel_watchdog};
@@ -31,52 +30,11 @@ pub use registry::{
 };
 pub use session_probe::SessionProbe;
 
-pub use crate::domain::provider::LegacyDispatchKind;
-pub use crate::domain::provider::naming::tmux_env_suffix;
+pub use crate::domain::provider::naming::parse_thread_channel_name;
 pub use crate::domain::provider::{ProviderCapabilities, ProviderDefaultBehavior, ProviderKind};
 pub use runtime::{ProviderRuntimeExt, ProviderRuntimeProbe};
 
 pub use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
-
-pub fn should_omit_repeated_system_prompt(
-    provider: &ProviderKind,
-    session_id: Option<&str>,
-) -> bool {
-    matches!(provider, ProviderKind::Codex)
-        && session_id
-            .map(str::trim)
-            .is_some_and(|value| !value.is_empty())
-}
-
-/// Returns `Some(prompt)` if the caller should include the system prompt
-/// in this turn, or `None` if it can be safely omitted. The omission
-/// decision is deliberately narrow:
-///
-/// 1. Empty system prompts (always omitted — nothing to send).
-/// 2. The legacy Codex+resumed-session rule
-///    ([`should_omit_repeated_system_prompt`]).
-pub fn system_prompt_for_provider_turn<'a>(
-    provider: &ProviderKind,
-    session_id: Option<&str>,
-    system_prompt: &'a str,
-) -> Option<&'a str> {
-    let trimmed = system_prompt.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if should_omit_repeated_system_prompt(provider, session_id) {
-        return None;
-    }
-    Some(system_prompt)
-}
-
-pub fn compact_resumed_provider_turn_prompt(
-    _provider: &ProviderKind,
-    _session_id: Option<&str>,
-    prompt: String,
-) -> String {
-    prompt
-}
 
 pub fn is_readonly_tool_policy(allowed_tools: Option<&[String]>) -> bool {
     let Some(allowed_tools) = allowed_tools.filter(|tools| !tools.is_empty()) else {
@@ -89,78 +47,6 @@ pub fn is_readonly_tool_policy(allowed_tools: Option<&[String]>) -> bool {
             "read" | "grep" | "glob"
         )
     })
-}
-
-#[cfg(test)]
-mod prompt_reuse_tests {
-    use super::{
-        ProviderKind, compact_resumed_provider_turn_prompt, should_omit_repeated_system_prompt,
-        system_prompt_for_provider_turn,
-    };
-
-    #[test]
-    fn provider_registry_exposes_managed_tmux_wrapper_subcommands() {
-        assert_eq!(
-            ProviderKind::Claude.managed_tmux_wrapper_subcommand(),
-            Some("tmux-wrapper")
-        );
-        assert_eq!(
-            ProviderKind::Codex.managed_tmux_wrapper_subcommand(),
-            Some("codex-tmux-wrapper")
-        );
-        assert_eq!(
-            ProviderKind::Antigravity.managed_tmux_wrapper_subcommand(),
-            None
-        );
-    }
-
-    #[test]
-    fn codex_resume_omits_repeated_system_prompt() {
-        assert!(should_omit_repeated_system_prompt(
-            &ProviderKind::Codex,
-            Some("thread-1")
-        ));
-        assert_eq!(
-            system_prompt_for_provider_turn(
-                &ProviderKind::Codex,
-                Some("thread-1"),
-                "full Discord prompt"
-            ),
-            None
-        );
-        assert_eq!(
-            system_prompt_for_provider_turn(&ProviderKind::Codex, None, "full Discord prompt"),
-            Some("full Discord prompt")
-        );
-        assert_eq!(
-            system_prompt_for_provider_turn(
-                &ProviderKind::Claude,
-                Some("session-1"),
-                "full Discord prompt"
-            ),
-            Some("full Discord prompt")
-        );
-    }
-
-    #[test]
-    fn codex_resume_context_preserves_payload_without_reuse_prologue() {
-        let prompt = compact_resumed_provider_turn_prompt(
-            &ProviderKind::Codex,
-            Some("thread-1"),
-            "[User Request]\nhello".to_string(),
-        );
-
-        assert_eq!(prompt, "[User Request]\nhello");
-        assert!(!prompt.contains("[Provider Session Reuse]"));
-        assert!(!prompt.contains("[Authoritative Instructions]"));
-
-        let fresh = compact_resumed_provider_turn_prompt(
-            &ProviderKind::Codex,
-            None,
-            "[User Request]\nhello".to_string(),
-        );
-        assert_eq!(fresh, "[User Request]\nhello");
-    }
 }
 
 /// Coarse-grained classification of who triggered a cancellation.
@@ -214,6 +100,7 @@ impl CancelSource {
 
 /// Cooperative cancellation token shared by provider runtimes and Discord orchestration.
 pub struct CancelToken {
+    pub input_created_at: std::time::Instant,
     pub cancelled: AtomicBool,
     pub(crate) prompt_capture: std::sync::OnceLock<std::sync::Arc<session_prompt::Capture>>,
     child_pid: Mutex<Option<CapturedProcess>>,
@@ -238,39 +125,29 @@ pub struct CancelToken {
     claude_interrupt_claim: AtomicU8,
     /// Monotonic Claude turn identity used for diagnostics and fence observability.
     claude_interrupt_generation: u64,
-    /// Durable episode identity shared with the Discord mailbox actor and inflight row.
-    /// `None` is reserved for explicitly restored legacy rows.
     turn_nonce: Option<String>,
-    /// Wrapper prompt handoff completed before its JSONL user envelope appeared.
-    /// The stop path must treat this window as submitted, not as prior-turn idle.
-    claude_interrupt_submit_pending: AtomicBool,
     /// Herdr-only input observation and user-stop intent; absent on all existing paths.
     herdr_interrupt:
         Mutex<Option<std::sync::Arc<cancel_token_claude_interrupt::HerdrInterruptState>>>,
-    /// The protected request attempt this turn's executor started; absent on every legacy turn.
-    replay_attempt: std::sync::OnceLock<
-        std::sync::Arc<crate::services::discord::replay_policy::live::LiveAttempt>,
-    >,
     pub native_stop: native_stop::State,
-    /// Lifecycle-aware restart/handoff mode for inflight preservation.
-    pub restart_mode: AtomicU8,
     #[cfg(any(test, feature = "test-support"))]
     /// Independent destructive claims prevent a PID-only cleanup from suppressing tmux cleanup.
     pub pid_kill_claim: AtomicU8,
     #[cfg(not(any(test, feature = "test-support")))]
     /// Independent destructive claims prevent a PID-only cleanup from suppressing tmux cleanup.
     pub(crate) pid_kill_claim: AtomicU8,
-    #[cfg(any(test, feature = "test-support"))]
-    pub name_kill_claim: AtomicU8,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) name_kill_claim: AtomicU8,
     /// Set when a destructive cleanup is admitted: the turn's process must end, not only stop.
     termination_requested: AtomicBool,
-    /// The exact Codex episode record owed delivery checks; unset on every current path.
-    codex_owed: std::sync::OnceLock<std::sync::Arc<cancel_token_codex_owed::Record>>,
 }
 
 impl CancelToken {
+    pub fn for_input(created_at: std::time::Instant) -> Self {
+        Self {
+            input_created_at: created_at,
+            ..Self::new()
+        }
+    }
+
     pub fn new() -> Self {
         Self::with_turn_nonce(Some(uuid::Uuid::new_v4().to_string()))
     }
@@ -285,6 +162,7 @@ impl CancelToken {
         static NEXT_CLAUDE_INTERRUPT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
         Self {
+            input_created_at: std::time::Instant::now(),
             cancelled: AtomicBool::new(false),
             prompt_capture: std::sync::OnceLock::new(),
             child_pid: Mutex::new(None),
@@ -299,30 +177,11 @@ impl CancelToken {
             claude_interrupt_generation: NEXT_CLAUDE_INTERRUPT_GENERATION
                 .fetch_add(1, Ordering::Relaxed),
             turn_nonce,
-            claude_interrupt_submit_pending: AtomicBool::new(false),
             herdr_interrupt: Mutex::new(None),
-            replay_attempt: std::sync::OnceLock::new(),
             native_stop: Default::default(),
-            restart_mode: AtomicU8::new(0),
             pid_kill_claim: AtomicU8::new(0),
-            name_kill_claim: AtomicU8::new(0),
             termination_requested: AtomicBool::new(false),
-            codex_owed: std::sync::OnceLock::new(),
         }
-    }
-
-    pub fn replay_attempt(
-        &self,
-    ) -> Option<&std::sync::Arc<crate::services::discord::replay_policy::live::LiveAttempt>> {
-        self.replay_attempt.get()
-    }
-
-    /// Binds the attempt whose start permit this turn's executor spent; at most once per token.
-    pub fn attach_replay_attempt(
-        &self,
-        live: std::sync::Arc<crate::services::discord::replay_policy::live::LiveAttempt>,
-    ) -> bool {
-        self.replay_attempt.set(live).is_ok()
     }
 
     pub fn mark_completion_cleanup(&self) {
@@ -412,15 +271,6 @@ impl CancelToken {
         *self.child_pid.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    pub fn store_child_pid_if_empty(&self, pid: u32) {
-        let captured = CapturedProcess::capture(pid);
-        let mut child_pid = self.child_pid.lock().unwrap_or_else(|e| e.into_inner());
-        if child_pid.is_none() {
-            self.child_pid_generation.fetch_add(1, Ordering::Relaxed);
-            *child_pid = Some(captured);
-        }
-    }
-
     /// Compatibility adapter for legacy callers; cleanup authority lives in request_cleanup.
     pub fn cancel_with_tmux_cleanup(&self) {
         let _ = self.request_cleanup(cancel_token_cleanup::executor::CleanupRequest {
@@ -429,20 +279,6 @@ impl CancelToken {
             termination_reason: None,
             hard_stop_target: None,
         });
-    }
-
-    pub fn set_restart_mode(&self, mode: Option<crate::domain::lifecycle::InflightRestartMode>) {
-        self.restart_mode.store(
-            mode.map(crate::domain::lifecycle::InflightRestartMode::as_u8)
-                .unwrap_or(0),
-            Ordering::Relaxed,
-        );
-    }
-
-    pub fn restart_mode(&self) -> Option<crate::domain::lifecycle::InflightRestartMode> {
-        crate::domain::lifecycle::InflightRestartMode::from_u8(
-            self.restart_mode.load(Ordering::Relaxed),
-        )
     }
 
     fn set_cancel_source_if_absent_locked(&self, source: impl Into<String>) {
@@ -517,11 +353,7 @@ impl CancelToken {
             .cancellation_publication
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if let Some(nonce) = self.turn_nonce() {
-            crate::services::tui_o::cutover::invalidate_codex_first(None, Some(nonce), None);
-        }
         self.set_cancel_source_locked(source);
-        let _record = self.codex_owed_publication();
         self.cancelled.store(true, Ordering::Release);
     }
 
@@ -530,11 +362,7 @@ impl CancelToken {
             .cancellation_publication
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if let Some(nonce) = self.turn_nonce() {
-            crate::services::tui_o::cutover::invalidate_codex_first(None, Some(nonce), None);
-        }
         self.set_cancel_source_if_absent_locked(source);
-        let _record = self.codex_owed_publication();
         self.cancelled.store(true, Ordering::Release);
     }
 
@@ -617,225 +445,9 @@ pub enum FollowupResult {
     RecreateSession { error: String },
 }
 
-/// Best-effort tmux watcher handoff after follow-up output polling fails.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TmuxFollowupFallback {
-    /// Offset the watcher should resume from.
-    pub last_offset: u64,
-    /// Whether the provider path should synthesize an empty Done event first
-    /// because the pane is already idle and no unread bytes remain.
-    pub emit_synthetic_done: bool,
-}
-
-/// Decide whether a managed tmux provider can recover from a follow-up read
-/// failure by attaching a watcher instead of silently leaving the dispatch
-/// without a watcher on a reused session.
-pub fn tmux_followup_fallback_after_read_error(
-    start_offset: u64,
-    last_observed_offset: u64,
-    current_file_len: Option<u64>,
-    session_alive: bool,
-    ready_for_input: bool,
-    output_path_exists: bool,
-    input_path_exists: bool,
-) -> Option<TmuxFollowupFallback> {
-    if !session_alive || !output_path_exists || !input_path_exists {
-        return None;
-    }
-
-    let file_len = current_file_len.unwrap_or(last_observed_offset);
-    let last_offset = std::cmp::min(last_observed_offset, file_len);
-    let emit_synthetic_done =
-        ready_for_input && last_offset == file_len && last_offset > start_offset;
-
-    Some(TmuxFollowupFallback {
-        last_offset,
-        emit_synthetic_done,
-    })
-}
-
-pub fn tmux_capture_indicates_ready_for_input(capture: &str, provider: &ProviderKind) -> bool {
-    if let ProviderKind::Unsupported(_) = provider {
-        return crate::services::tmux_common::tmux_capture_indicates_generic_ready_banner(capture)
-            || tmux_capture_contains_wrapper_ready_marker(capture, provider);
-    }
-    let Some(adapter) = provider.readiness_adapter() else {
-        return false;
-    };
-    match adapter {
-        ProviderReadinessAdapter::Claude => {
-            crate::services::tmux_common::tmux_capture_indicates_claude_tui_ready_for_input(capture)
-        }
-        ProviderReadinessAdapter::Codex => {
-            crate::services::codex_tui::input::pane_looks_ready_for_codex_prompt(capture)
-                || crate::services::tmux_common::tmux_capture_indicates_generic_ready_banner(
-                    capture,
-                )
-                || tmux_capture_contains_wrapper_ready_marker(capture, provider)
-        }
-        ProviderReadinessAdapter::GenericBanner(_) => {
-            crate::services::tmux_common::tmux_capture_indicates_generic_ready_banner(capture)
-                || tmux_capture_contains_wrapper_ready_marker(capture, provider)
-        }
-    }
-}
-
 #[cfg(test)]
 #[path = "provider/provider_conformance_invariant_tests.rs"]
 mod provider_conformance_invariant_tests;
-
-fn tmux_capture_contains_wrapper_ready_marker(capture: &str, provider: &ProviderKind) -> bool {
-    capture
-        .lines()
-        .rev()
-        .filter(|line| !line.trim().is_empty())
-        .take(12)
-        .any(|line| wrapper_ready_marker_matches_provider(line, provider))
-}
-
-fn wrapper_ready_marker_matches_provider(line: &str, provider: &ProviderKind) -> bool {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
-        return false;
-    };
-    value.get("type").and_then(|field| field.as_str())
-        == Some(crate::services::tmux_common::WRAPPER_READY_FOR_INPUT_EVENT)
-        && value.get("provider").and_then(|field| field.as_str()) == Some(provider.as_str())
-}
-
-#[cfg(all(test, unix))]
-mod ready_input_prompt_tests {
-    use super::ProviderKind;
-
-    #[test]
-    fn detects_ready_banner() {
-        let capture = "\
-build logs\n\
-Ready for input (type message + Enter)\n\
-> ";
-        assert!(super::tmux_capture_indicates_ready_for_input(
-            capture,
-            &ProviderKind::Claude
-        ));
-        assert!(super::tmux_capture_indicates_ready_for_input(
-            capture,
-            &ProviderKind::Antigravity
-        ));
-    }
-
-    #[test]
-    fn detects_claude_tui_prompt_above_footer() {
-        let capture = "\
-output recap\n\
-─────────────────────────────────────────────────────────────────────────────\n\
-❯\u{00a0}\n\
-─────────────────────────────────────────────────────────────────────────────\n\
-  🤖 Opus(H) │ ██░░░░░░░░ │ 24%\n\
-  📁 agentdesk (main*) │ Todos: -\n\
-  ⏵⏵ bypass permissions on";
-        assert!(super::tmux_capture_indicates_ready_for_input(
-            capture,
-            &ProviderKind::Claude
-        ));
-        assert!(!super::tmux_capture_indicates_ready_for_input(
-            capture,
-            &ProviderKind::Codex
-        ));
-        assert!(!super::tmux_capture_indicates_ready_for_input(
-            capture,
-            &ProviderKind::Antigravity
-        ));
-    }
-
-    #[test]
-    fn detects_codex_tui_prompt_for_codex_only() {
-        let capture = "\
-some earlier output\n\
-╭──────────────────────────────────────────────────────────────╮\n\
-│ ▌                                                            │\n\
-╰──────────────────────────────────────────────────────────────╯\n\
-  Esc to interrupt   Ctrl+J newline   ⏎ send";
-        assert!(super::tmux_capture_indicates_ready_for_input(
-            capture,
-            &ProviderKind::Codex
-        ));
-        assert!(!super::tmux_capture_indicates_ready_for_input(
-            capture,
-            &ProviderKind::Claude
-        ));
-        assert!(!super::tmux_capture_indicates_ready_for_input(
-            capture,
-            &ProviderKind::Antigravity
-        ));
-    }
-
-    #[test]
-    fn detects_provider_scoped_wrapper_ready_marker() {
-        let agy_capture =
-            r#"{"type":"ready_for_input","provider":"antigravity","ts":"2026-05-18T00:00:00Z"}"#;
-        assert!(super::tmux_capture_indicates_ready_for_input(
-            agy_capture,
-            &ProviderKind::Antigravity
-        ));
-        assert!(!super::tmux_capture_indicates_ready_for_input(
-            agy_capture,
-            &ProviderKind::Codex
-        ));
-    }
-
-    #[test]
-    fn rejects_non_ready_capture() {
-        let capture = "\
-build logs\n\
-waiting for tool output\n\
-still running";
-        assert!(!super::tmux_capture_indicates_ready_for_input(
-            capture,
-            &ProviderKind::Claude
-        ));
-    }
-}
-
-pub fn fallback_capture_ready_for_input(
-    capture: &str,
-    provider: &ProviderKind,
-    runtime_kind: Option<crate::services::agent_protocol::RuntimeHandoffKind>,
-) -> Option<crate::services::pane_readiness::FallbackPaneReadiness> {
-    crate::services::pane_readiness::FallbackPaneReadiness::from_pane_scrape(
-        provider,
-        runtime_kind,
-        || {
-            let ready = tmux_capture_indicates_ready_for_input(capture, provider);
-            ready
-                && (!matches!(provider, ProviderKind::Claude)
-                    || !crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(
-                        capture,
-                    ))
-        },
-    )
-}
-
-#[cfg(unix)]
-pub fn tmux_session_fallback_ready_for_input(
-    tmux_session_name: &str,
-    provider: &ProviderKind,
-    runtime_kind: Option<crate::services::agent_protocol::RuntimeHandoffKind>,
-) -> Option<crate::services::pane_readiness::FallbackPaneReadiness> {
-    crate::services::platform::tmux::capture_pane(tmux_session_name, -80)
-        .and_then(|capture| fallback_capture_ready_for_input(&capture, provider, runtime_kind))
-}
-
-#[cfg(not(unix))]
-pub fn tmux_session_fallback_ready_for_input(
-    _tmux_session_name: &str,
-    provider: &ProviderKind,
-    runtime_kind: Option<crate::services::agent_protocol::RuntimeHandoffKind>,
-) -> Option<crate::services::pane_readiness::FallbackPaneReadiness> {
-    crate::services::pane_readiness::FallbackPaneReadiness::from_pane_scrape(
-        provider,
-        runtime_kind,
-        || false,
-    )
-}
 
 const READY_FOR_INPUT_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const READY_FOR_INPUT_IDLE_MIN_PROBES: u32 = 3;

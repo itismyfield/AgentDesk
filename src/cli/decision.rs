@@ -9,7 +9,7 @@ mod owner_cache;
 use crate::services::discord::decisions::requester::HEADER;
 
 #[derive(Args)]
-#[command(about = "Ask the operator to decide, and read a Decision request")]
+#[command(about = "Ask the operator to decide, and read, answer or close the request")]
 pub(crate) struct DecisionArgs {
     #[command(subcommand)]
     command: DecisionCommand,
@@ -17,16 +17,35 @@ pub(crate) struct DecisionArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum DecisionCommand {
-    /// Store a Decision request from a JSON body; nothing is posted until publication is wired
+    /// Post a Decision request from a JSON body in its category's Decision forum; with
+    /// `record_only: true` the answer is only recorded for `get` and never sent to a session
     Ask {
         /// Path of the request JSON, or `-` for stdin
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. recipient: Discord user ID to mention and take the answer from, the owner or one of the posting bot's allowed_user_ids; omit for the owner. multiple: true lets the answer take any number of up to 25 options; recommended: true marks the options its 추천대로 button confirms."
+        )]
         json_file: String,
     },
     /// Read one Decision request
     Get {
-        /// Request id the ask answered
-        id: String,
+        /// The request's ref, or the id the ask answered
+        request: String,
+    },
+    /// Post a follow-up that mentions the recipient under the request
+    Reply {
+        /// The request's ref, or the id the ask answered
+        request: String,
+        body: String,
+        /// Names this reply when the same text is meant twice
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Close the request with its conclusion
+    Close {
+        /// The request's ref, or the id the ask answered
+        request: String,
+        conclusion: String,
     },
 }
 
@@ -45,24 +64,43 @@ pub(crate) fn run(args: DecisionArgs) -> Result<(), String> {
                     .map_err(unanswered)
             })?;
             print(&reply);
-            if status != 202 {
-                return Err(format!("decision ask: HTTP {status}"));
+            let remembered = remember(&root, &body, &reply, presented.as_deref());
+            match status {
+                201 | 202 => remembered,
+                status => Err(format!("decision ask: HTTP {status}")),
             }
-            remember(&root, &reply, presented.as_deref())
         }
-        DecisionCommand::Get { id } => {
-            let id = uuid::Uuid::parse_str(id.trim())
-                .map_err(|_| "decision get: the id is not a request id".to_string())?;
-            let (status, reply) = get(&root, id, |path, capability| {
+        DecisionCommand::Get { request } => {
+            answered(owned(&root, &request, |path, capability| {
                 super::client::get_local_with(&base, path, read, (HEADER, capability))
                     .map_err(unanswered)
-            })?;
-            print(&reply);
-            match status {
-                200 => Ok(()),
-                status => Err(format!("decision get: HTTP {status}")),
-            }
+            })?)
         }
+        DecisionCommand::Reply { request, body, key } => {
+            let body = serde_json::json!({"body": body, "idempotency_key": key});
+            answered(owned(&root, &request, |path, capability| {
+                let (path, owner) = (format!("{path}/reply"), Some((HEADER, capability)));
+                super::client::post_local_with(&base, &path, &body, read, owner).map_err(unanswered)
+            })?)
+        }
+        DecisionCommand::Close {
+            request,
+            conclusion,
+        } => {
+            let body = serde_json::json!({"body": conclusion});
+            answered(owned(&root, &request, |path, capability| {
+                let (path, owner) = (format!("{path}/close"), Some((HEADER, capability)));
+                super::client::post_local_with(&base, &path, &body, read, owner).map_err(unanswered)
+            })?)
+        }
+    }
+}
+
+fn answered((status, reply): (u16, Value)) -> Result<(), String> {
+    print(&reply);
+    match status {
+        200 | 202 => Ok(()),
+        status => Err(format!("decision: HTTP {status}")),
     }
 }
 
@@ -79,33 +117,36 @@ fn ask<T>(
 }
 
 /// Links the request an ask's answer names to the capability it was asked under.
-fn remember(root: &std::path::Path, reply: &Value, capability: Option<&str>) -> Result<(), String> {
+fn remember(
+    root: &std::path::Path,
+    body: &Value,
+    reply: &Value,
+    capability: Option<&str>,
+) -> Result<(), String> {
     let id = reply["request_id"].as_str().map(uuid::Uuid::parse_str);
     match (id, capability) {
-        (Some(Ok(id)), Some(capability)) => owner_cache::remember(root, id, capability),
+        (Some(Ok(id)), Some(capability)) => {
+            let request_ref = body["ref"].as_str().unwrap_or_default();
+            owner_cache::remember(root, (id, request_ref), capability)
+        }
         _ => Err("decision ask: the answer names no request".into()),
     }
 }
 
-/// Reads a request this host asked: its capability comes from the private cache and goes in the
-/// request header, never on the command line or in the output.
-fn get<T>(
+fn owned<T>(
     root: &std::path::Path,
-    id: uuid::Uuid,
+    request: &str,
     send: impl FnOnce(&str, &str) -> Result<T, String>,
 ) -> Result<T, String> {
+    let id = owner_cache::named(root, request)?;
     let capability = owner_cache::of_request(root, id)?;
     send(&format!("/api/decisions/{id}"), &capability)
 }
 
 fn read_body(path: &str) -> Result<Value, String> {
-    let text = match path {
-        "-" => std::io::read_to_string(std::io::stdin()),
-        path => std::fs::read_to_string(path),
-    };
-    let text = text.map_err(|error| format!("decision ask: cannot read {path}: {error}"))?;
-    serde_json::from_str(&text)
-        .map_err(|error| format!("decision ask: {path} is not JSON: {error}"))
+    let mut body = super::utils::read_json(path, "decision ask")?;
+    crate::services::discord::decisions::images::upload(&mut body, std::path::Path::new("."))?;
+    Ok(body)
 }
 
 fn print(reply: &Value) {

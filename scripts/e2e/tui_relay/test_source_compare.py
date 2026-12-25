@@ -324,18 +324,27 @@ class SourceCompareTests(unittest.TestCase):
         self.assertEqual(self.main_rc(self.messages), 2)  # the nested metadata marker reaches the entry point
 
     def test_text_command_marker_is_command_not_lost(self):
-        command = message(1, "!clear " + MARKER, author=OUR_BOT_ID)
+        command = message(1, "!restart " + MARKER, author=OUR_BOT_ID)
         self.write([])
         self.assertEqual(self.compare([command])["verdict"], "command")
         self.assertEqual(self.main_rc([command]), 0)
         # A command that reached the provider or relay is a defect, and plain prompts stay strict.
-        self.write([self.user("!clear " + MARKER)])
+        self.write([self.user("!restart " + MARKER)])
         self.assertEqual(self.compare([command])["verdict"], "command_forwarded")
         self.assertEqual(self.main_rc([command]), 1)
         self.write([])
         self.assertEqual(self.compare([message(1, "clear " + MARKER, author=OUR_BOT_ID)])["verdict"], "lost")
-        self.assertEqual(self.compare([command, message(3, "!clear " + MARKER, author=OUR_BOT_ID)])["verdict"],
+        self.assertEqual(self.compare([command, message(3, "!restart " + MARKER, author=OUR_BOT_ID)])["verdict"],
                          "duplicated")
+
+    def test_clear_with_trailing_words_requires_normal_delivery_evidence(self):
+        prompt = "!clear 뒤 답 누락은 왜이렇게 자주 실패하는거같지? " + MARKER
+        source = message(1, prompt, author="human", bot=False)
+        self.write([])
+        self.assertEqual(self.compare([source])["verdict"], "lost")
+        self.assertEqual(self.main_rc([source]), 1)
+        self.write([self.user(prompt)])
+        self.assertEqual(self.compare([source, message(2)])["verdict"], "ok")
 
     def test_deliver_input_without_mirror_is_known_gap_but_relay_loss_stays_strict(self):
         header = ('[Headless trigger context]\nsource: e2e\nmetadata: {"human_input":{"origin_id":"%s"}}\n\n'
@@ -589,7 +598,7 @@ class AutonomousDispatchTests(unittest.TestCase):
         args = Namespace(queue_runtime_root=self.root, transcript_root=self.root, final_refetches=1)
         with patch.object(driver.source_compare, "get_json", return_value=self.identity), \
              patch.object(driver.time, "sleep"), patch.object(driver, "assert_cell_idle", return_value={}):
-            record = driver.run_one_cell(scenario=scenario, cell="claude-tui", channel_id="123",
+            record = driver.run_one_cell(scenario=scenario, cell="claude-herdr", channel_id="123",
                                          client=client, run_id="fixture", dry_run=False, args=args)
         self.assertEqual(record["autonomous_background_turn"]["task_id"], "task-1")
         self.assertTrue(record["assertions"][0]["passed"])
@@ -599,11 +608,11 @@ class AutonomousDispatchTests(unittest.TestCase):
         with patch.object(driver.urllib.request, "urlopen", side_effect=AssertionError("unexpected network")):
             loaded = {cell: driver.load_scenarios(scenarios, cell=cell) for cell in driver.SUPPORTED_CELLS}
         self.assertTrue(all(loaded.values()))
-        self.assertIn("E-53", {scenario["id"] for scenario in loaded["claude-tui"]})
-        self.assertIn("E-36", {scenario["id"] for scenario in loaded["claude-tui"]})
+        self.assertIn("E-53", {scenario["id"] for scenario in loaded["claude-herdr"]})
+        self.assertIn("E-36", {scenario["id"] for scenario in loaded["claude-herdr"]})
 
     def test_health_and_autonomous_schema_still_reject_unknown_options(self):
-        for kind, action, params in (("steps", "assert_health", {"require_status": ["healthy"]}),
+        for kind, action, params in (("steps", "assert_health", {"timeout_s": 1}),
                                      ("assertions", "autonomous_background_turn", self.spec["autonomous_background_turn"])):
             driver.validate_scenario_schema({kind: [{action: params}]})
             with self.subTest(action=action), self.assertRaisesRegex(ValueError, "unsupported"):
@@ -641,7 +650,7 @@ class FinalSnapshotDriverTests(unittest.TestCase):
                     "assertions": specs if specs is not None else [{"completion_per_turn": {"exact": 1, "marker": self.MARKER}}]}
         args = Namespace(queue_runtime_root="/offline-denied", final_refetches=1)
         with patch.object(driver.time, "sleep"), patch.object(driver, "assert_cell_idle", side_effect=idle):
-            record = driver.run_one_cell(scenario=scenario, cell="claude-tui", channel_id="123",
+            record = driver.run_one_cell(scenario=scenario, cell="claude-herdr", channel_id="123",
                                         client=client, run_id="fixture", dry_run=False, args=args)
         return record, requests
 
@@ -730,26 +739,6 @@ class FinalSnapshotDriverTests(unittest.TestCase):
         result = {"assertions": []}
         driver._merge_record_into_result(result, record)
         self.assertFalse(result["revalidated_after_idle"][0]["passed"])
-
-    def test_actual_captured_full_page_is_not_mistaken_for_complete(self):
-        from argparse import Namespace
-        rows = [message(mid, "plain body") for mid in range(100, 200)]
-        response = Mock(status=200, headers={}, read=Mock(return_value=json.dumps(rows).encode()))
-        response.__enter__ = Mock(return_value=response)
-        response.__exit__ = Mock(return_value=False)
-        client = driver.discord.DiscordClient("http://offline.invalid", captures=[], capture_after_id="99")
-        scenario = {"id": "captured-full", "agent_mode": "none", "coverage_class": "fixture",
-                    "steps": [], "assertions": []}
-        with patch.object(driver.urllib.request, "urlopen", return_value=response) as get, \
-             patch.object(driver.discord.DiscordClient, "send_control", return_value={"id": "100"}), \
-             patch.object(driver.time, "sleep"), \
-             self.assertRaisesRegex(driver.HarnessEvidenceError, "captured snapshot incomplete"):
-            driver.run_one_cell(scenario=scenario, cell="claude-tui", channel_id="123", client=client,
-                                run_id="fixture", dry_run=False,
-                                args=Namespace(queue_runtime_root="/offline-denied", final_refetches=1))
-        self.assertEqual(get.call_count, 1)
-        self.assertEqual(len(client.captures[0]["pages"][0]["messages"]), 100)
-
 
 class SourceCompareGapTests(unittest.TestCase):
     RUN = "20261109T223903Z-99211-E-51-codex-tui"
@@ -857,18 +846,17 @@ class SourceCompareGapTests(unittest.TestCase):
 
     def setup_run(self, provider="codex", run=None, legacy=False):
         run = run or self.RUN
-        markers = [self.marker(label, run, legacy=legacy) for label in ("T1", "T2", "CLEAR", "AFTER_CLEAR")]
+        markers = [self.marker(label, run, legacy=legacy) for label in ("T1", "T2", "AFTER_CLEAR")]
         root = self.root / provider
         paths = [root / "project" / f"{sid}.jsonl" if provider == "claude" else
                  root / "2026/11/09" / f"rollout-2026-11-09T22-39-03-{sid}.jsonl"
                  for sid in ("before", "after", "current")]
-        for path, texts in zip(paths, (markers[:2], markers[3:], [])):
+        for path, texts in zip(paths, (markers[:2], markers[2:], [])):
             self.write(path, texts, provider, self.START)
         identity = dict(agent_id="worker", channel_id="123", provider=provider,
                         session_key="key", raw_provider_session_id="current")
-        messages = self.messages(*markers)
-        messages = [row for row in messages if row["content"] != markers[2] or row["author"]["id"] == OUR_BOT_ID]
-        next(row for row in messages if row["content"] == markers[2])["content"] = "!clear " + markers[2]
+        messages = self.messages(*markers[:2], "!clear", markers[2])
+        messages = [row for row in messages if row["content"] != "!clear" or row["author"]["id"] == OUR_BOT_ID]
         return root, paths, identity, messages, markers
 
     def audit(self, setup, run=None):
@@ -886,8 +874,8 @@ class SourceCompareGapTests(unittest.TestCase):
             with self.subTest(provider=provider):
                 setup = self.setup_run(provider)
                 rc, result = self.audit(setup)
-                self.assertEqual([row["verdict"] for row in result["markers"].values()],
-                                 ["ok", "command", "ok", "ok"])
+                self.assertEqual({marker: row["verdict"] for marker, row in result["markers"].items()},
+                                 dict.fromkeys(setup[-1], "ok"))
                 self.assertEqual(rc, 0)
                 self.assertEqual(set(result["binding"]["transcript_paths"]), set(map(str, setup[1])))
 
@@ -897,7 +885,7 @@ class SourceCompareGapTests(unittest.TestCase):
                 with self.subTest(provider=provider, modified=modified):
                     setup = self.setup_run(provider)
                     _, paths, _, messages, markers = setup
-                    before, after = markers[0], markers[3]
+                    before, after = markers[0], markers[2]
                     self.write(paths[0], [before], provider, self.START)
                     self.write(paths[1], [], provider, self.START)
                     self.write(paths[2], [after], provider, modified)
@@ -915,7 +903,7 @@ class SourceCompareGapTests(unittest.TestCase):
                 rc, result = self.audit(setup)
                 self.assertEqual(rc, 0)
                 self.assertCountEqual(result["binding"]["transcript_paths"], list(map(str, setup[1][:2])))
-                self.assertEqual(result["markers"][setup[-1][3]]["native_user_count"], 1)
+                self.assertEqual(result["markers"][setup[-1][2]]["native_user_count"], 1)
 
     def test_missing_current_binding_evidence_cannot_pass_on_history(self):
         setup = self.setup_run()
@@ -967,7 +955,7 @@ class SourceCompareGapTests(unittest.TestCase):
             self.assertEqual(sc.main(["--channel-id", "123", "--run-id", self.RUN,
                              "--transcript-root", str(setup[0])]), 2)
         self.assertIn("unsupported marker-bearing", err.getvalue())
-        self.write(paths[1], [markers[0], markers[3]], "codex", self.START)
+        self.write(paths[1], [markers[0], markers[2]], "codex", self.START)
         rc, result = self.audit(setup)
         self.assertEqual(result["markers"][markers[0]]["verdict"], "duplicated")
         self.assertEqual(rc, 1)

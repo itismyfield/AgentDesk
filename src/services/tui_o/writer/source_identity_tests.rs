@@ -95,6 +95,67 @@ fn stored_apart(harness: &Harness, w: &SourceId, d: &SourceId, ahead: bool) -> S
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_rekey_and_replacement_in_one_batch_preserve_proof_and_retire_the_reader() {
+    use crate::services::tui_o::writer::pieces::UnitDeriver;
+    use crate::services::tui_o::writer::rotation::RETIRE_QUIET;
+    use crate::services::tui_o::writer::test_support::transition::hop_at;
+    use std::collections::VecDeque;
+
+    let (harness, path, old, bindings) = started(b"");
+    let (_, successor) = transcript(&path, "next.jsonl", "next", &row("m1", "new output"));
+    let mut writer = harness.writer();
+    let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone());
+    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+    let mut owed = VecDeque::new();
+    sources
+        .resume(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    sources.follow(&mut writer).unwrap();
+    assert_eq!(writer.store().binding_checkpoint().unwrap(), Some(1));
+
+    let _reboot = renumber::shift(&path, REBOOT);
+    let refreshed = named(&old, &old.session_id);
+    assert_ne!(old.dev, refreshed.dev);
+    bindings.commit(hop_at(
+        2,
+        "tmux",
+        Some(&old),
+        &refreshed,
+        BindingCause::SameSessionVerified,
+        "user_prompt_submit",
+    ));
+    let mut replacement = hop_at(
+        3,
+        "tmux",
+        Some(&refreshed),
+        &successor,
+        BindingCause::Clear,
+        "session_start",
+    );
+    replacement.execution_nonce = "replacement".into();
+    bindings.commit(replacement);
+    sources.follow(&mut writer).unwrap();
+    let (rotation, checkpoint, atomic) = writer.store().binding_snapshot().unwrap();
+    assert_eq!((checkpoint, atomic), (Some(3), true));
+    assert!(writer.store().cursor(&old).is_none());
+    let hop = &rotation.successors[&source_key(&refreshed)];
+    assert_eq!(
+        (&hop.source, hop.proof, hop.replaced_by),
+        (&successor, Some(3), Some(3))
+    );
+
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    sources.tend(&mut writer).unwrap();
+    assert!(!writer.store().cursor(&refreshed).unwrap().retired);
+    tokio::time::advance(RETIRE_QUIET).await;
+    sources.tend(&mut writer).unwrap();
+    assert!(writer.store().cursor(&refreshed).unwrap().retired);
+    assert!(!writer.store().cursor(&successor).unwrap().retired);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_filled_return_to_an_empty_session_source_survives_restarts_without_reviving_its_old_hop()
 {
     let (harness, path, w, bindings) = started_empty(&row("m0", "before the switch"));

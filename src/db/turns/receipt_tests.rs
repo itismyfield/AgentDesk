@@ -128,7 +128,6 @@ async fn analytics_rows_and_receipts_share_a_row_in_either_order_pg() {
         agent_id: Some("receipt-agent".into()),
         provider: Some("claude".into()),
         session_id: Some("provider-session".into()),
-        dispatch_id: None,
         started_at: Some("2026-10-27T15:00:00Z".into()),
         finished_at: Some("2026-10-27T15:01:00Z".into()),
         duration_ms: Some(60_000),
@@ -191,8 +190,6 @@ async fn analytics_rows_and_receipts_share_a_row_in_either_order_pg() {
     db.drop().await;
 }
 
-/// The origin lookup answers only for the agent's own executions: by agent id or by one of its
-/// channels.
 #[tokio::test]
 async fn an_origin_receipt_is_found_only_for_its_agent_or_channel_pg() {
     let (db, pool) = database("turn_receipt_scope").await;
@@ -204,7 +201,7 @@ async fn an_origin_receipt_is_found_only_for_its_agent_or_channel_pg() {
     let lookup = |agent: &'static str, channels: Vec<String>| {
         let pool = pool.clone();
         async move {
-            find_origin_receipt(&pool, "G-scoped", agent, &channels)
+            find_agent_input_receipt(&pool, "G-scoped", agent, &channels)
                 .await
                 .unwrap()
                 .map(|found| found.turn_id)
@@ -215,6 +212,19 @@ async fn an_origin_receipt_is_found_only_for_its_agent_or_channel_pg() {
         lookup("other-agent", Vec::new()).await.as_deref(),
         Some("discord:9999:1")
     );
+    assert!(
+        find_origin_receipt(&pool, "G-scoped", "receipt-agent", &["9999".into()])
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(lookup("receipt-agent", vec!["9999".into()]).await, None);
+    assert_eq!(lookup("other-agent", vec!["7340".into()]).await, None);
+    sqlx::query("UPDATE turns SET agent_id=NULL WHERE turn_id=$1")
+        .bind("discord:9999:1")
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(
         lookup("receipt-agent", vec!["9999".into()])
             .await
@@ -247,7 +257,7 @@ async fn retention_keeps_receipt_columns_and_the_origin_lookup_reads_the_archive
     .await
     .unwrap();
     let before = stored(&pool, "turns", turn).await;
-    crate::services::maintenance::jobs::db_retention::db_retention_job(&pool, false)
+    crate::services::maintenance::jobs::db_retention::db_retention_job(&pool)
         .await
         .unwrap();
     let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM turns WHERE turn_id = $1")
@@ -343,6 +353,46 @@ async fn receipt_instants_survive_non_utc_host_and_session_zones_pg() {
         .unwrap()
         .unwrap();
     assert_eq!(found.terminal_confirmed_at, confirmed);
+    pool.close().await;
+    db.drop().await;
+}
+
+async fn store_completed_receipt(pool: &PgPool, turn: &str, stored_origins: &[String]) {
+    let mut legacy = receipt(turn, stored_origins, TerminalOutcome::Completed, now_us());
+    legacy.session_key = Some("claude/legacy-tmux-session");
+    legacy.started_at = Some("2026-12-20T02:34:00Z");
+    record_turn_receipt(pool, &legacy).await.unwrap();
+}
+
+#[tokio::test]
+async fn native_cancel_settles_a_legacy_completed_row_without_origins_pg() {
+    let (db, pool) = database("turn_receipt_legacy_clear").await;
+    let turn = "discord:7340:24";
+    store_completed_receipt(&pool, turn, &[]).await;
+    let before = stored(&pool, "turns", turn).await;
+    let ids = origins(&["G-clear"]);
+    let mut cancel = receipt(turn, &ids, TerminalOutcome::Cancelled, now_us());
+    cancel.started_at = Some("2026-12-21T01:00:00Z");
+    record_native_turn_receipt(&pool, &cancel).await.unwrap();
+    record_native_turn_receipt(&pool, &cancel).await.unwrap();
+    assert_eq!(stored(&pool, "turns", turn).await, before);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn native_cancel_keeps_a_completed_row_that_consumed_origins_pg() {
+    let (db, pool) = database("turn_receipt_native_first").await;
+    let turn = "discord:7340:25";
+    store_completed_receipt(&pool, turn, &origins(&["origin-1"])).await;
+    let before = stored(&pool, "turns", turn).await;
+    let ids = origins(&["G-cancelled"]);
+    let mut cancel = receipt(turn, &ids, TerminalOutcome::Cancelled, now_us());
+    cancel.started_at = Some("2026-12-21T01:00:00Z");
+    for _ in 0..2 {
+        record_native_turn_receipt(&pool, &cancel).await.unwrap();
+        assert_eq!(stored(&pool, "turns", turn).await, before);
+    }
     pool.close().await;
     db.drop().await;
 }

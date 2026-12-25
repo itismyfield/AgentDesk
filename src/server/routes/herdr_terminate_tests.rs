@@ -11,8 +11,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::herdr_terminate::route_tests::{
-    JSON, LOOPBACK, body, capture, closed_pool, current_thread, in_child, post, refusal, switch,
-    unreachable_pool,
+    JSON, LOOPBACK, body, capture, closed_pool, current_thread, in_child, post, post_to, refusal,
+    send_to, switch, unreachable_pool,
 };
 use crate::services::discord::herdr_terminate::{
     OperatorTerminate, TerminationResult, terminate_registered_herdr,
@@ -20,6 +20,7 @@ use crate::services::discord::herdr_terminate::{
 
 const REMOTE: &str = "100.64.0.5:1234";
 const TOKEN: &str = "t0k";
+const ADOPT: &str = "/sessions/adopt-external";
 
 /// The API router with its auth middleware, `token` as the server's configured token.
 pub(crate) fn app(
@@ -27,14 +28,11 @@ pub(crate) fn app(
     registry: Option<Arc<HealthRegistry>>,
     pool: Option<sqlx::PgPool>,
 ) -> Router {
-    let mut engine_config = crate::config::Config::default();
-    engine_config.policies.hot_reload = false;
-    let engine = crate::ke_engine_test_host::policy_engine(&engine_config).unwrap();
     let tx = crate::eventbus::new_broadcast();
     let buffer = crate::eventbus::spawn_batch_flusher(tx.clone());
     let mut config = crate::config::Config::default();
     config.server.auth_token = token.map(str::to_string);
-    crate::server::routes::api_router_with_pg(engine, config, tx, buffer, registry, pool)
+    crate::server::routes::api_router_with_pg(config, tx, buffer, registry, pool)
 }
 
 fn config(token: Option<&str>) -> crate::config::Config {
@@ -45,12 +43,9 @@ fn config(token: Option<&str>) -> crate::config::Config {
 
 /// The state behind a router built here without the auth middleware.
 fn state(token: Option<&str>, pool: sqlx::PgPool) -> crate::server::routes::AppState {
-    let mut engine_config = crate::config::Config::default();
-    engine_config.policies.hot_reload = false;
     let broadcast_tx = crate::eventbus::new_broadcast();
     crate::server::routes::AppState {
         pg_pool: Some(pool),
-        engine: crate::ke_engine_test_host::policy_engine(&engine_config).unwrap(),
         config: Arc::new(config(token)),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
@@ -142,6 +137,14 @@ fn act_route_non_loopback_peer_or_browser_origin_refused() {
                 forbidden,
                 "T {on}"
             );
+            assert_eq!(
+                post_to(&open, ADOPT, REMOTE, &[JSON], &valid).await,
+                forbidden
+            );
+            assert_eq!(
+                post_to(&token, ADOPT, REMOTE, &headers, &valid).await,
+                forbidden
+            );
         }
         switch(true);
         let origin = format!("http://127.0.0.1:{}", config(None).server.port);
@@ -149,6 +152,78 @@ fn act_route_non_loopback_peer_or_browser_origin_refused() {
         let headers = [JSON, ("origin", origin.as_str())];
         assert_eq!(post(&open, LOOPBACK, &headers, &valid).await, forbidden);
     });
+}
+
+#[tokio::test]
+async fn a_tokenless_forward_is_taken_only_from_a_registered_node_pg() {
+    use crate::services::cluster::node_registry::force_kill::Authority;
+    use serde_json::json;
+
+    const ORIGIN: &str = "http://100.64.0.5:8791";
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let api = json!({"agentdesk_api": {"base_url": ORIGIN, "session_forwarding": true}});
+    Authority::register_for_test(&pool, "node-a", false, api).await;
+    let mut config = config(None);
+    let trusted = crate::config::ClusterNodeConfig {
+        trusted_forward_origin: Some(ORIGIN.into()),
+        allow_private_forwarding: true,
+        allow_insecure_http_forwarding: true,
+    };
+    config.cluster.nodes.insert("node-a".into(), trusted);
+    let registry = Some(Arc::new(HealthRegistry::new()));
+    let app = crate::server::routes::cancel_route_test_app(
+        config,
+        Some(pool.clone()),
+        registry,
+        "node-b",
+    );
+
+    let request = json!({"node": "node-b", "endpoint": "none", "pane_id": "w1:p2",
+        "parent_channel_id": "826500"})
+    .to_string();
+    let (post, get) = (("POST", ADOPT), ("GET", ADOPT));
+    let release = ("DELETE", "/sessions/adopt-external/826501");
+    let force = (
+        "DELETE",
+        "/sessions/adopt-external/826501?force_offline=true",
+    );
+    let page = Some("http://node-b:8791");
+    let cases = [
+        (post, REMOTE, "node-a", None, 404, "endpoint_unknown"),
+        (release, REMOTE, "node-a", None, 404, "not_adopted"),
+        (post, "100.64.0.6:1234", "node-a", None, 401, "unauthorized"),
+        (post, REMOTE, "node-c", None, 401, "unauthorized"),
+        (post, REMOTE, "node-a", page, 401, "unauthorized"),
+        (
+            release,
+            "100.64.0.6:1234",
+            "node-a",
+            None,
+            401,
+            "unauthorized",
+        ),
+        (get, REMOTE, "node-a", None, 403, "forbidden"),
+        (force, REMOTE, "node-a", None, 403, "forbidden"),
+    ];
+    let mut wrong = Vec::new();
+    for (route, peer, node, origin, status, result) in cases {
+        let mut headers = vec![
+            JSON,
+            ("x-agentdesk-forwarded-by", node),
+            ("x-agentdesk-session-owner", "node-b"),
+        ];
+        headers.extend(origin.map(|origin| ("origin", origin)));
+        let (got, reply) = send_to(&app, route, peer, &headers, &request).await;
+        if (got.as_u16(), reply["result"].as_str()) != (status, Some(result)) {
+            wrong.push(format!(
+                "{route:?} from {peer} as {node} {origin:?}: {got} {reply}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    pool.close().await;
+    db.drop().await;
 }
 
 /// Request headers, then the status and `result` the route must answer.
@@ -164,9 +239,13 @@ async fn serve(app: Router) -> SocketAddr {
 
 /// One POST over a real loopback connection, as the CLI or a browser would send it.
 async fn http(addr: SocketAddr, headers: &[(&str, &str)]) -> (u16, Value) {
+    http_to(addr, "/herdr/terminate", headers).await
+}
+
+async fn http_to(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> (u16, Value) {
     let payload = body("k", "n");
     let mut request = format!(
-        "POST /herdr/terminate HTTP/1.1\r\nhost: {addr}\r\nconnection: close\r\n\
+        "POST {path} HTTP/1.1\r\nhost: {addr}\r\nconnection: close\r\n\
          content-type: application/json\r\ncontent-length: {}\r\n",
         payload.len()
     );
@@ -216,6 +295,16 @@ fn act_route_token_mode_requires_server_admin() {
                 (got, result(reply.clone())),
                 (status, expected.map(str::to_string)),
                 "{headers:?}: {reply}"
+            );
+            let (status, expected) = match status {
+                409 => (400, Some("bad_request")),
+                refused => (refused, expected),
+            };
+            let (got, reply) = http_to(token, ADOPT, headers).await;
+            assert_eq!(
+                (got, result(reply.clone())),
+                (status, expected.map(str::to_string)),
+                "adopt {headers:?}: {reply}"
             );
         }
         for token in [None, Some("")] {

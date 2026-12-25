@@ -1,10 +1,6 @@
 //! Child init ordering, prepared behind the compiled capability until complete activation.
 
-use std::fs::{self, File};
-use std::io;
-
 use super::{InitOrigin, Initialized, OStore, StoreError, durable};
-use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::session_host::surface_policy::InitScope;
 use crate::services::session_host::surface_policy::VerifiedSurface;
 
@@ -14,9 +10,98 @@ pub use child_store::ChildStore;
 pub(crate) use lifecycle::ChildLifecycle;
 
 const FLOOR: &str = "thread_children.floor";
-const CONTENT: &[u8] = b"1\n";
+
+fn pristine_ledger(path: &std::path::Path) -> Option<()> {
+    use super::ledger::{
+        LedgerEntry, LedgerLine,
+        input_notices::{MigrationHistory, MigrationSnapshot, NoticeEntry},
+    };
+    use std::{
+        fs::File,
+        io::{BufRead, BufReader},
+    };
+
+    let mut ledger = BufReader::new(File::open(path).ok()?);
+    let mut line = Vec::new();
+    let mut seen: Option<MigrationSnapshot> = None;
+    loop {
+        line.clear();
+        if ledger.read_until(b'\n', &mut line).ok()? == 0 {
+            return Some(());
+        }
+        if line.last() != Some(&b'\n') {
+            return None;
+        }
+        let LedgerEntry::InputNotice { entry } =
+            serde_json::from_slice::<LedgerLine>(&line).ok()?.entry
+        else {
+            return None;
+        };
+        if !matches!(entry.as_ref(), NoticeEntry::MigrationStarted { snapshot }
+            if snapshot.sources.is_empty()
+                && snapshot.binding_checkpoint == 0
+                && matches!(snapshot.history, MigrationHistory::Fixed { lower: 0, .. })
+                && *seen.get_or_insert_with(|| snapshot.clone()) == *snapshot)
+        {
+            return None;
+        }
+    }
+}
 
 impl OStore {
+    pub fn pristine_child_prelaunch(&self, channel: u64, parent: u64) -> Option<Initialized> {
+        use super::{
+            CURSOR_DIR, ERA_FILE, INIT_FILE, LEDGER_FILE, SPOOL_DIR, rotation::CHECKPOINT_FILE,
+            source_refresh,
+        };
+        use std::fs::{read_dir, symlink_metadata};
+
+        let dir = self.channel_dir(channel);
+        if !symlink_metadata(&self.root).ok()?.is_dir()
+            || !symlink_metadata(&dir).ok()?.is_dir()
+            || !symlink_metadata(self.root.join(ERA_FILE)).ok()?.is_file()
+        {
+            return None;
+        }
+        let _snapshot = source_refresh::snapshot(&dir).ok()??;
+        self.read_era().ok()??;
+        let mut entries = 0;
+        for entry in read_dir(&dir).ok()? {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            let metadata = symlink_metadata(&path).ok()?;
+            let allowed = match entry.file_name().to_str()? {
+                INIT_FILE | LEDGER_FILE => metadata.is_file(),
+                CURSOR_DIR | SPOOL_DIR => {
+                    metadata.is_dir() && read_dir(&path).ok()?.next().is_none()
+                }
+                CHECKPOINT_FILE => {
+                    if !metadata.is_file() || self.peek_binding_checkpoint(channel).ok()? != Some(0)
+                    {
+                        return None;
+                    }
+                    continue;
+                }
+                _ => false,
+            };
+            if !allowed {
+                return None;
+            }
+            entries += 1;
+        }
+        if entries != 4 {
+            return None;
+        }
+        let init = self.read_init(channel).ok()??;
+        (init.policy_parent == Some(parent)
+            && init.sources.is_empty()
+            && init.initial_anchor == 0
+            && init.initial_binding_seq == Some(0)
+            && self.read_init_origin(channel).ok()? == InitOrigin::Fresh
+            && pristine_ledger(&dir.join(LEDGER_FILE)).is_some())
+        .then_some(init)
+    }
+
     pub(super) fn init_channel_checked(
         &self,
         init: &Initialized,
@@ -40,37 +125,13 @@ impl OStore {
                     "child output requires verified surface and complete activation",
                 ));
             }
-            self.publish_child_floor()?;
+            durable::ensure_schema_one_floor(&self.root, FLOOR, "child floor")?;
         } else if init.policy_parent.is_some() {
             return Err(reject(
                 "policy_parent requires an unconfigured verified child",
             ));
         }
         self.publish_init(init, origin)
-    }
-
-    fn publish_child_floor(&self) -> io::Result<()> {
-        let path = self.root.join(FLOOR);
-        match fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if let Err(error) = durable::create_once(&path, CONTENT)
-                    && error.kind() != io::ErrorKind::AlreadyExists
-                {
-                    return Err(error);
-                }
-            }
-            Err(error) => return Err(error),
-            Ok(_) => {}
-        }
-        if !fs::symlink_metadata(&path)?.is_file() || fs::read(&path)? != CONTENT {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "child floor is not a regular schema-1 marker",
-            ));
-        }
-        // A failed init never lowers the durable deployment floor.
-        File::open(self.root.join(FLOOR))?.sync_all()?;
-        fsync_parent_dir(&path)
     }
 }
 

@@ -62,6 +62,16 @@ impl ResumeStart {
         source: &SourceId,
         store: &crate::services::tui_o::store::OStore,
     ) -> Result<Self, String> {
+        Self::capture_proven(operation, channel, source, store, false)
+    }
+
+    pub(crate) fn capture_proven(
+        operation: String,
+        channel: u64,
+        source: &SourceId,
+        store: &crate::services::tui_o::store::OStore,
+        allow_retired: bool,
+    ) -> Result<Self, String> {
         let mut file = File::open(&source.path).map_err(|e| e.to_string())?;
         let metadata = file.metadata().map_err(|e| e.to_string())?;
         let start = Self {
@@ -85,7 +95,10 @@ impl ResumeStart {
         let cursor = same
             .next()
             .ok_or("codex herdr resume: no matching O cursor")?;
-        if same.next().is_some() || cursor.captured_through != start.offset || cursor.retired {
+        if same.next().is_some()
+            || cursor.captured_through != start.offset
+            || (cursor.retired && !allow_retired)
+        {
             return Err("codex herdr resume: O cursor must equal the ended source EOF".into());
         }
         file.rewind().map_err(|e| e.to_string())?;
@@ -110,9 +123,25 @@ impl ResumeStart {
 }
 
 #[cfg(unix)]
+fn adopted_start(context: &BindingContext, source: &SourceId) -> Option<Result<u64, String>> {
+    let nonce = &context.execution_nonce;
+    let held = crate::services::session_host::adopted::by_nonce(&context.provider, nonce)?;
+    let adoption = held.external()?;
+    let same = adoption.provider_session_id == source.session_id
+        && source.path == std::path::Path::new(&adoption.transcript_path);
+    Some(
+        same.then_some(adoption.parent.delivery_start)
+            .ok_or_else(|| "codex herdr adoption: transcript differs".into()),
+    )
+}
+
+#[cfg(unix)]
 pub(crate) fn start_offset(context: &BindingContext, source: &SourceId) -> Result<u64, String> {
     if context.launch_mode == "fresh" && context.resume_start.is_none() {
         return Ok(0);
+    }
+    if let Some(held) = adopted_start(context, source) {
+        return held;
     }
     let start = context
         .resume_start
@@ -132,7 +161,8 @@ pub(crate) fn start_offset(context: &BindingContext, source: &SourceId) -> Resul
 #[cfg(unix)]
 pub(crate) fn pending_start(nonce: &str) -> Result<Option<(SourceId, u64)>, String> {
     let context = execution_context("codex", nonce)?;
-    if context.launch_mode == "fresh" && context.resume_start.is_none() {
+    if matches!(context.launch_mode.as_str(), "fresh" | "adopted") && context.resume_start.is_none()
+    {
         return Ok(None);
     }
     let start = context
@@ -150,4 +180,83 @@ pub(crate) fn pending_start(nonce: &str) -> Result<Option<(SourceId, u64)>, Stri
     };
     let offset = start_offset(&context, &source)?;
     Ok(Some((source, offset)))
+}
+
+#[cfg(unix)]
+pub fn operator_resume_records(
+    channel: u64,
+    owner_runtime_root: &str,
+) -> Result<Vec<crate::services::tui_prompt_dedupe::binding_events::BindingEvent>, String> {
+    use crate::services::tui_prompt_dedupe::binding_events::{
+        BINDING_EVENTS_DIR, records_strict_at,
+    };
+    let root = crate::config::runtime_root()
+        .filter(|root| root.as_path() == std::path::Path::new(owner_runtime_root))
+        .ok_or("operator resume runtime root differs from the execution")?;
+    let path = root.join(BINDING_EVENTS_DIR).join(format!("{channel}.log"));
+    records_strict_at(&path)
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("operator resume binding log: {error:?}"))
+}
+
+#[cfg(unix)]
+pub fn current_transcript_pin(
+    provider: &str,
+    logical: &str,
+    channel: u64,
+    nonce: &str,
+) -> Option<(BindingContext, SourceId)> {
+    use crate::services::tui_prompt_dedupe::binding_events;
+    let context = execution_context(provider, nonce).ok()?;
+    let root = crate::config::runtime_root()?;
+    if context.tmux_session != logical
+        || context.channel_id != Some(channel)
+        || std::path::Path::new(&context.owner_runtime_root) != root
+        || context
+            .host
+            .as_ref()
+            .is_some_and(|stored| super::stable_host_identity().as_ref() != Some(stored))
+    {
+        return None;
+    }
+    let pin = match provider {
+        "claude" => {
+            let (pin, history) =
+                binding_events::claude_history(channel, logical, Some(nonce)).ok()?;
+            let pin = pin?;
+            if !history.complete
+                || history.awaiting.is_some()
+                || history.current.as_ref().and_then(|v| v.pin.as_ref()) != Some(&pin)
+            {
+                return None;
+            }
+            pin
+        }
+        "codex"
+            if matches!(
+                context.source_policy.as_deref(),
+                None | Some("legacy" | "shadow")
+            ) || context.thread_parent().is_some() =>
+        {
+            let event = binding_events::records_strict(channel)
+                .ok()?
+                .ok()?
+                .into_iter()
+                .rfind(|event| {
+                    event.channel_id == channel
+                        && event.provider == "codex"
+                        && event.tmux_session == logical
+                })?;
+            if event.execution_nonce.as_deref() != Some(nonce) {
+                return None;
+            }
+            match event.new {
+                binding_events::BindingTarget::Source(source)
+                | binding_events::BindingTarget::Resolved { source, .. } => source,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some((context, pin))
 }

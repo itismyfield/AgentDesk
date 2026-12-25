@@ -31,7 +31,7 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_sign_config.sh"
 }
 
 for fn in _deploy_peer_env_prelude _extract_yaml_server_port_shell _prepare_peer_binary _deploy_to_one_peer; do
@@ -90,6 +90,9 @@ git() {
 }
 
 # shellcheck disable=SC2329
+_send_shared_config_to_peer() { :; }
+
+# shellcheck disable=SC2329
 rsync() {
     local dest="${*: -1}"
     printf '%s\n' "$dest" >"$CASE_DIR/rsync-dest"
@@ -120,6 +123,7 @@ write_peer_checkout() {
     # The resolution block sources the deploy helpers next to the script.
     cp "$REPO_ROOT"/scripts/_*.sh "$dir/scripts/"
     cp "$REPO_ROOT/scripts/lib/deploy_allow_degraded.sh" "$dir/scripts/lib/"
+    bash "$REPO_ROOT/tests/fixtures/copy_deploy_smoke.sh" "$dir/scripts"
     cat >"$dir/scripts/resolve-config-path.sh" <<'RESOLVER'
 #!/bin/bash
 printf '%s\n' "$1/selected.yaml"

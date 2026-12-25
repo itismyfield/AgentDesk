@@ -7,24 +7,9 @@
 //! command assembled outside this module.
 
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
 use std::process::Command;
 
 use crate::services::platform::BinaryResolution;
-
-/// Drop the account-scoped resume flag and its token from a fresh launch.
-pub(super) fn without_resume_arg(args: &[String]) -> Vec<String> {
-    let mut fresh = Vec::new();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--resume" {
-            let _ = iter.next();
-        } else {
-            fresh.push(arg.clone());
-        }
-    }
-    fresh
-}
 
 /// Opaque capability for the builder's resolved Claude executable path.
 ///
@@ -77,15 +62,10 @@ impl ClaudeBinary {
         Ok((binary, resolution))
     }
 
-    pub fn from_tmux_wrapper_argv(program: &str) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_fixture_path(program: &str) -> Self {
         Self {
-            program: OsString::from(program),
-        }
-    }
-
-    fn from_cli_boundary(program: impl AsRef<OsStr>) -> Self {
-        Self {
-            program: program.as_ref().to_os_string(),
+            program: program.into(),
         }
     }
 
@@ -96,19 +76,10 @@ impl ClaudeBinary {
     // The established wrapper/script contracts below require string argv egress.
     // These controlled conversions are not general path getters or raw-spawn
     // escape hatches.
-    pub(crate) fn append_process_backend_wrapper_args(&self, args: &mut Vec<String>) {
-        args.push("--".to_string());
-        args.push(self.program.to_string_lossy().into_owned());
-    }
-
     pub(crate) fn append_shell_escaped_to(&self, output: &mut String) {
         output.push_str(&crate::services::process::shell_escape(
             self.program.to_string_lossy().as_ref(),
         ));
-    }
-
-    pub(crate) fn augment_exec_path(&self, command: &mut Command) {
-        crate::services::platform::augment_exec_path(command, Path::new(&self.program));
     }
 }
 
@@ -122,17 +93,15 @@ impl ClaudeBinary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExecutionPurpose {
     VersionProbe,
-    TuiWrapper,
     Simple,
     Agents,
-    Legacy,
     #[cfg(any(test, feature = "test-support"))]
     Future,
 }
 
 impl ExecutionPurpose {
     fn allowed_in_opt_in(self) -> bool {
-        matches!(self, Self::VersionProbe | Self::TuiWrapper)
+        matches!(self, Self::VersionProbe)
     }
 }
 
@@ -145,13 +114,11 @@ impl ClaudeCommandBuilder {
     /// Shared construction path for every builder flavour.
     fn build(
         program: impl AsRef<OsStr>,
-        resolution: Option<&BinaryResolution>,
+        resolution: &BinaryResolution,
         purpose: ExecutionPurpose,
     ) -> Self {
         let mut command = Command::new(program);
-        if let Some(resolution) = resolution {
-            crate::services::platform::apply_binary_resolution(&mut command, resolution);
-        }
+        crate::services::platform::apply_binary_resolution(&mut command, resolution);
         Self { command, purpose }
     }
 
@@ -163,25 +130,16 @@ impl ClaudeCommandBuilder {
     /// Build a command that launches the Claude binary directly. Applies the
     /// binary-resolution PATH by construction.
     pub(crate) fn for_simple(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
-        Self::build(binary.program(), Some(resolution), ExecutionPurpose::Simple)
+        Self::build(binary.program(), resolution, ExecutionPurpose::Simple)
     }
 
     pub fn for_agents(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
-        Self::build(binary.program(), Some(resolution), ExecutionPurpose::Agents)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_legacy_for_test(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
-        Self::for_legacy(binary, resolution)
-    }
-
-    pub(crate) fn for_legacy(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
-        Self::build(binary.program(), Some(resolution), ExecutionPurpose::Legacy)
+        Self::build(binary.program(), resolution, ExecutionPurpose::Agents)
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_future_for_test(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
-        Self::build(binary.program(), Some(resolution), ExecutionPurpose::Future)
+        Self::build(binary.program(), resolution, ExecutionPurpose::Future)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -199,37 +157,7 @@ impl ClaudeCommandBuilder {
         binary: &ClaudeBinary,
         resolution: &BinaryResolution,
     ) -> Self {
-        Self::build(
-            binary.program(),
-            Some(resolution),
-            ExecutionPurpose::VersionProbe,
-        )
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_version_smoke_for_test(program: &str, canonical_path: &str) -> Self {
-        Self::for_version_smoke(program, canonical_path)
-    }
-
-    /// Build the native Claude version-smoke probe. This uses the CLI boundary
-    /// string only after the provider discriminator selected `claude`.
-    pub(crate) fn for_version_smoke(program: &str, canonical_path: &str) -> Self {
-        let binary = ClaudeBinary::from_cli_boundary(program);
-        let canonical = ClaudeBinary::from_cli_boundary(canonical_path);
-        let mut builder = Self::build(binary.program(), None, ExecutionPurpose::VersionProbe);
-        canonical.augment_exec_path(builder.command_mut());
-        builder
-    }
-
-    /// Build a command that launches the Claude binary delivered by the
-    /// `agentdesk tmux-wrapper` boundary. The wrapper boundary is the sole
-    /// untyped CLI argv ingress; once it is wrapped, the path cannot escape this
-    /// module. Applies the exec-path PATH by construction.
-    pub fn for_tmux_wrapper_argv(program: &str) -> Self {
-        let binary = ClaudeBinary::from_tmux_wrapper_argv(program);
-        let mut builder = Self::build(binary.program(), None, ExecutionPurpose::TuiWrapper);
-        binary.augment_exec_path(builder.command_mut());
-        builder
+        Self::build(binary.program(), resolution, ExecutionPurpose::VersionProbe)
     }
 
     /// Mutable access to the wrapped command for site-specific configuration
@@ -240,14 +168,11 @@ impl ClaudeCommandBuilder {
     }
 
     /// Consume the builder and return the fully-guarded `Command`.
-    pub fn into_command(mut self) -> Result<Command, String> {
-        if crate::config::test_instance::environment::claude_login_enabled_checked()? {
-            if !self.purpose.allowed_in_opt_in() {
-                return Err("test instance Claude execution purpose rejected".into());
-            }
-            if self.purpose == ExecutionPurpose::TuiWrapper {
-                crate::config::test_instance::environment::admit_claude_wrapper(&mut self.command)?;
-            }
+    pub fn into_command(self) -> Result<Command, String> {
+        if crate::config::test_instance::environment::claude_login_enabled_checked()?
+            && !self.purpose.allowed_in_opt_in()
+        {
+            return Err("test instance Claude execution purpose rejected".into());
         }
         Ok(self.command)
     }
@@ -260,11 +185,9 @@ mod tests {
     #[test]
     fn opt_in_allowlist_denies_a_future_purpose() {
         assert!(ExecutionPurpose::VersionProbe.allowed_in_opt_in());
-        assert!(ExecutionPurpose::TuiWrapper.allowed_in_opt_in());
         for purpose in [
             ExecutionPurpose::Simple,
             ExecutionPurpose::Agents,
-            ExecutionPurpose::Legacy,
             ExecutionPurpose::Future,
         ] {
             assert!(!purpose.allowed_in_opt_in(), "{purpose:?}");

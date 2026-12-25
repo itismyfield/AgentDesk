@@ -1,0 +1,842 @@
+use super::autonomous::{Relay, owns, watched};
+use super::producer::BootHost;
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedExecution, HostedRecord, HostedState, SourceRef,
+};
+use crate::services::agy_acp::dialect::Dialect;
+use crate::services::provider::ProviderKind;
+use crate::services::tui_o::channel_policy::BootChannels;
+use serde_json::Value;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub fn scan_journal_custody(provider: &ProviderKind) -> Result<(), String> {
+    if Dialect::named(provider.as_str()).is_some()
+        && let Some(root) = crate::config::runtime_root()
+    {
+        match crate::services::tui_o::store::agy_delivery::journal_channels(&root) {
+            Ok(journals) => super::record_custody_scan(&root, journals),
+            Err(error) if *provider == ProviderKind::Antigravity => {
+                return Err(format!("{error:?}"));
+            }
+            Err(error) => tracing::warn!(?error, "recorded journals could not be listed"),
+        }
+    }
+    Ok(())
+}
+
+pub async fn bound_executions(
+    scope: &RecoveryScope<'_>,
+) -> Result<Vec<(u64, uuid::Uuid)>, sqlx::Error> {
+    let node = crate::config::session_hosts::local_node();
+    let records = local_records(scope, node.as_deref(), None).await?;
+    Ok(records
+        .iter()
+        .filter_map(|record| {
+            Some((
+                record.owner.channel_id.parse().ok()?,
+                uuid::Uuid::parse_str(&record.execution_nonce).ok()?,
+            ))
+        })
+        .collect())
+}
+
+async fn local_records(
+    scope: &RecoveryScope<'_>,
+    node: Option<&str>,
+    only: Option<u64>,
+) -> Result<Vec<HostedExecution>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (String, Value)>(
+        "SELECT channel_id, hosted_execution FROM sessions WHERE provider=$1 AND identity_kind='discord_channel'
+         AND discord_token_hash=$2 AND channel_id IS NOT NULL AND instance_id=$3 AND ($4::text IS NULL OR channel_id=$4)
+         AND hosted_execution->>'state'='bound' AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL",
+    ).bind(scope.provider.as_str()).bind(scope.token_hash).bind(node).bind(only.map(|id| id.to_string())).fetch_all(scope.pool).await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(channel, raw)| match HostedRecord::decode(Some(&raw)) {
+            HostedRecord::Known(r) if scope.owns(&r, channel.parse().ok()?, node) => Some(*r),
+            _ => None,
+        })
+        .collect())
+}
+
+fn relay_source(record: &HostedExecution) -> Option<(u64, uuid::Uuid, PathBuf)> {
+    let (log, dir) = record
+        .source_ref
+        .initial_source
+        .as_deref()?
+        .split_once(':')?;
+    let dir = PathBuf::from(dir);
+    let destination = record.owner.channel_id.parse().ok()?;
+    Some((
+        destination,
+        uuid::Uuid::parse_str(log).ok()?,
+        dir.is_absolute().then_some(dir)?,
+    ))
+}
+
+fn recover(record: &HostedExecution) -> Option<crate::services::session_host::HostRecovery> {
+    use crate::services::session_host::{
+        HerdrExecutionReader, HostRecover, NoHerdrEndpoint, SocketHerdrReader, host_for,
+    };
+    let kind = crate::services::session_host::model::HostKind::from_persisted(
+        &record.location.as_ref()?.host,
+    )?;
+    let socket = SocketHerdrReader::of(record);
+    let reader: &dyn HerdrExecutionReader = match &socket {
+        Some(reader) => reader,
+        None => &NoHerdrEndpoint,
+    };
+    Some(host_for(kind).recover(HostRecover::herdr(record, reader)))
+}
+
+pub struct RecoveryScope<'a> {
+    pub root: &'a Path,
+    pub pool: &'a sqlx::PgPool,
+    pub provider: &'a ProviderKind,
+    pub token_hash: &'a str,
+}
+
+impl RecoveryScope<'_> {
+    fn owns(&self, record: &HostedExecution, channel: u64, node: Option<&str>) -> bool {
+        let owner = &record.owner;
+        owner.provider == self.provider.as_str()
+            && owner.channel_id == channel.to_string()
+            && owner.discord_token_hash == self.token_hash
+            && Some(owner.owner_node.as_str()) == node
+            && Path::new(&owner.runtime_root) == self.root
+    }
+}
+
+pub struct RecoveryTurn {
+    pub lease: super::TurnLease,
+    pub execution: uuid::Uuid,
+    pub cancel: Option<Arc<crate::services::provider::CancelToken>>,
+    pub restarted: bool,
+}
+
+impl RecoveryTurn {
+    fn same(&self, current: &Self) -> bool {
+        current.restarted && current.lease == self.lease && current.execution == self.execution
+    }
+}
+
+async fn selected_destination(snapshot: &BootChannels, channel: u64) -> bool {
+    if snapshot.agy_target(channel).is_some() {
+        return true;
+    }
+    if channel == 0 || snapshot.configured_binding(channel) {
+        return false;
+    }
+    let Some(lookup) =
+        crate::services::tui_o::cutover::channel_lookup(ProviderKind::Antigravity.as_str())
+    else {
+        return false;
+    };
+    matches!(lookup(channel).await, Ok(Some(read)) if read.id.get()==channel && snapshot.record_agy_thread(&read))
+}
+
+pub(super) async fn check_owner(
+    pool: &sqlx::PgPool,
+    record: &HostedExecution,
+    timer: Option<super::TurnLease>,
+) -> Result<bool, sqlx::Error> {
+    let owner = &record.owner;
+    sqlx::query_scalar(
+        "WITH owned AS (SELECT id FROM sessions WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
+            AND discord_token_hash=$3 AND instance_id=$4 AND hosted_execution=$5 FOR UPDATE),
+         claimed AS (UPDATE sessions s SET status='turn_active',active_turn_nonce=$6,last_heartbeat=NOW()
+            WHERE id=(SELECT id FROM owned) AND $6::text IS NOT NULL
+              AND (active_turn_nonce IS NULL OR active_turn_nonce=$6) AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
+            RETURNING id)
+         SELECT EXISTS(SELECT id FROM claimed UNION ALL SELECT id FROM owned WHERE $6::text IS NULL)",
+    ).bind(&owner.provider).bind(&owner.channel_id).bind(&owner.discord_token_hash).bind(&owner.owner_node)
+       .bind(sqlx::types::Json(record)).bind(timer.map(|t| t.key.nonce.to_string())).fetch_one(pool).await
+}
+
+fn checked<T, E: std::fmt::Debug>(
+    result: Result<T, E>,
+    channel: Option<u64>,
+    why: &str,
+) -> Option<T> {
+    result
+        .inspect_err(|error| tracing::warn!(channel, ?error, "{why}"))
+        .ok()
+}
+
+pub async fn recover_pending<P, O, M>(
+    scope: RecoveryScope<'_>,
+    only: Option<u64>,
+    connect: impl Future<Output = Option<P>> + Send,
+    lease: &impl crate::services::tui_o::writer::DeliveryLease,
+    projection: &(impl super::Projection + Sync),
+    (observe, mailbox_active): (
+        impl Fn(u64) -> O + Send + Sync,
+        impl Fn(u64) -> M + Send + Sync,
+    ),
+    permit: impl Fn(u64) -> Result<Option<BootHost>, String> + Send + Sync,
+) -> Vec<Relay>
+where
+    P: super::live::LatePort,
+    O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
+    M: Future<Output = Result<bool, String>> + Send,
+{
+    use super::{finish_recorded, recover_custody, recovery::sealed_plans};
+    use crate::services::tui_o::store::agy_delivery::journal_channels;
+    use crate::services::tui_o::{cutover, ownership};
+
+    let RecoveryScope {
+        root,
+        pool,
+        provider,
+        token_hash,
+    } = scope;
+    let mut settled = Vec::new();
+    if !super::idle_scan_complete(root) {
+        return settled;
+    }
+    let Some(snapshot) = cutover::boot_snapshot() else {
+        return settled;
+    };
+    let streams = *provider != ProviderKind::Antigravity;
+    if !streams && !snapshot.agy_home() {
+        return settled;
+    }
+    let gate = ownership::gate(provider.as_str());
+    let Some(epoch) = gate.current().epoch() else {
+        return settled;
+    };
+    let node = crate::config::session_hosts::local_node();
+    let records = checked(
+        local_records(&scope, node.as_deref(), only).await,
+        only,
+        "agy recorded rows could not be read",
+    )
+    .unwrap_or_default();
+    let observed = async |channel| {
+        checked(
+            observe(channel).await,
+            Some(channel),
+            "agy recovery mailbox could not be verified",
+        )
+    };
+    let mut connect = std::pin::pin!(connect);
+    let transport = tokio::sync::OnceCell::new();
+    for record in records {
+        let Some((channel, log_id, dir)) = relay_source(&record) else {
+            continue;
+        };
+        let Ok(nonce) = uuid::Uuid::parse_str(&record.execution_nonce) else {
+            continue;
+        };
+        if !streams && !selected_destination(&snapshot, channel).await {
+            continue;
+        }
+        let scope_root = root.to_owned();
+        let candidate = tokio::task::spawn_blocking(move || {
+            let within = dir
+                .canonicalize()
+                .ok()?
+                .starts_with(scope_root.canonicalize().ok()?);
+            let header = crate::services::agy_acp::relay::Prefix::header(&dir, log_id).ok()?;
+            if !within
+                || header.destination != channel
+                || header.execution_nonce != nonce
+                || header.owner_node.as_deref() != Some(record.owner.owner_node.as_str())
+            {
+                return None;
+            }
+            let timer = if !streams && super::idle_clear(&scope_root, channel, nonce) {
+                Some(
+                    crate::services::agy_acp::relay::output::pending_timer(
+                        &scope_root,
+                        &dir,
+                        &header,
+                    )
+                    .ok()??,
+                )
+            } else {
+                None
+            };
+            let host = recover(&record);
+            Some((dir, header, host, record, timer))
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some((dir, header, host, record, timer)) = candidate else {
+            continue;
+        };
+        let transition = if timer.is_some() {
+            let Ok(Some(hold)) = permit(channel) else {
+                continue;
+            };
+            if !matches!(mailbox_active(channel).await, Ok(false))
+                || !super::unfinished(root, channel).is_ok_and(|v| v.is_empty())
+                || crate::services::agy_acp::relay::output::pending_timer(root, &dir, &header)
+                    != Ok(timer)
+            {
+                continue;
+            }
+            Some(hold)
+        } else {
+            None
+        };
+        match super::guarded(&gate, epoch, check_owner(pool, &record, timer), || Ok(())).await {
+            Ok(Ok(true)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(channel, %error, "agy recovery execution could not be rechecked");
+                continue;
+            }
+            _ => continue,
+        }
+        if let Some(timer) = timer
+            && super::LiveReplay::reserve_recorded(
+                root,
+                &gate,
+                epoch,
+                timer,
+                (nonce, &[], None),
+                None,
+            )
+            .is_err()
+        {
+            continue;
+        }
+        drop(transition);
+        let pending = connect.as_mut();
+        let Some(port) = transport.get_or_init(move || pending).await.as_ref() else {
+            break;
+        };
+        let Some(turn) = observed(channel).await else {
+            continue;
+        };
+        let cancel = match turn.as_ref() {
+            Some(turn) if turn.execution == nonce => turn.cancel.as_ref(),
+            Some(turn) if turn.cancel.is_some() => continue,
+            _ => None,
+        };
+        let relay = (dir.as_path(), &header, host, cancel);
+        match recover_custody(root, channel, relay, &gate, port, lease, projection).await {
+            Ok(true) if streams => settled.push((dir, header)),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(channel, ?error, "agy delivery custody recovery held");
+            }
+        }
+    }
+    if only.is_some() {
+        return settled;
+    }
+    let journals = checked(
+        journal_channels(root),
+        None,
+        "agy sealed custody destinations could not be read",
+    )
+    .unwrap_or_default();
+    let mut owned = Vec::new();
+    if let Some(node) = node.as_deref() {
+        let channels: Result<Vec<String>, _> = sqlx::query_scalar(
+            "SELECT s.channel_id FROM sessions s
+          WHERE s.provider = $1 AND s.identity_kind = 'discord_channel'
+            AND s.discord_token_hash = $2 AND s.channel_id IS NOT NULL
+            AND (s.instance_id IS NULL OR s.instance_id = $3)
+            AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id <> s.id
+              AND other.provider = s.provider AND other.identity_kind = s.identity_kind
+              AND other.channel_id = s.channel_id)",
+        )
+        .bind(provider.as_str())
+        .bind(token_hash)
+        .bind(node)
+        .fetch_all(pool)
+        .await;
+        let channels = checked(
+            channels,
+            None,
+            "agy unsent custody owners could not be read",
+        )
+        .unwrap_or_default();
+        owned = channels
+            .into_iter()
+            .filter_map(|value| value.parse::<u64>().ok())
+            .filter(|channel| !streams || journals.contains(channel))
+            .collect();
+        for &channel in &owned {
+            if let Err(error) = finish_unbound(
+                &scope,
+                &snapshot,
+                (&gate, epoch),
+                (channel, node),
+                (&observe, &permit),
+            )
+            .await
+            {
+                tracing::warn!(channel, %error, "agy pre-prompt custody could not be settled");
+            }
+        }
+    }
+    for channel in journals {
+        let selected = if streams {
+            owned.contains(&channel)
+        } else {
+            selected_destination(&snapshot, channel).await
+        };
+        if !selected {
+            continue;
+        }
+        if let Err(error) =
+            close_orphaned(&scope, (&gate, epoch), channel, false, &mailbox_active).await
+        {
+            tracing::warn!(channel, %error, "agy orphan custody could not be established");
+        }
+        if let Err(error) =
+            reconcile_cleared(&scope, (&gate, epoch), channel, None, &mailbox_active).await
+        {
+            tracing::warn!(channel, %error, "agy cleared custody projection held");
+        }
+        let plans = checked(
+            sealed_plans(root, channel),
+            Some(channel),
+            "agy sealed custody could not be read",
+        )
+        .unwrap_or_default();
+        if plans.is_empty() {
+            continue;
+        }
+        let conflict = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM sessions
+              WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
+                AND (discord_token_hash IS DISTINCT FROM $3
+                     OR (instance_id IS NOT NULL AND instance_id IS DISTINCT FROM $4)))",
+        )
+        .bind(provider.as_str())
+        .bind(channel.to_string())
+        .bind(token_hash)
+        .bind(node.as_deref())
+        .fetch_one(pool)
+        .await;
+        if checked(
+            conflict,
+            Some(channel),
+            "agy sealed custody owner could not be rechecked",
+        ) != Some(false)
+        {
+            continue;
+        }
+        let pending = connect.as_mut();
+        let Some(port) = transport.get_or_init(move || pending).await.as_ref() else {
+            continue;
+        };
+        let Some(current) = observed(channel).await else {
+            continue;
+        };
+        for plan in plans.into_iter().filter(|plan| !owns(plan.key)) {
+            if current
+                .as_ref()
+                .is_some_and(|turn| turn.cancel.is_some() && turn.lease.key != plan.key)
+            {
+                continue;
+            }
+            if let Err(error) =
+                finish_recorded(root, &gate, epoch, &plan, port, lease, projection).await
+            {
+                tracing::warn!(channel, ?error, "agy sealed custody settlement held");
+            }
+        }
+    }
+    settled
+}
+
+pub async fn stop_autonomous(
+    scope: &RecoveryScope<'_>,
+    channel: u64,
+) -> Result<Option<bool>, String> {
+    if let Some(stopped) = super::autonomous::stop(channel).await {
+        return Ok(Some(stopped));
+    }
+    let node = crate::config::session_hosts::local_node();
+    let records = local_records(scope, node.as_deref(), Some(channel))
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some((_, log_id, dir)) = records.first().and_then(relay_source) else {
+        return Ok(None);
+    };
+    let header = crate::services::agy_acp::relay::Prefix::header(&dir, log_id)
+        .map_err(|error| error.to_string())?;
+    let gate = crate::services::tui_o::ownership::gate(scope.provider.as_str());
+    super::autonomous::stop_unwatched(&(dir, header), &gate).await
+}
+
+pub async fn close_orphaned<O>(
+    scope: &RecoveryScope<'_>,
+    (gate, epoch): (&crate::services::tui_o::ownership::OwnershipGate, u64),
+    channel: u64,
+    explicit_clear: bool,
+    mailbox_active: &(impl Fn(u64) -> O + Sync),
+) -> Result<(), String>
+where
+    O: Future<Output = Result<bool, String>> + Send,
+{
+    use crate::services::herdr_launch::unplaced::launch_in_flight;
+    let node = crate::config::session_hosts::local_node();
+    let turns = super::unfinished_all(scope.root, channel).map_err(|error| format!("{error:?}"))?;
+    for turn in turns
+        .into_iter()
+        .filter(|turn| explicit_clear || !turn.sealed && !watched(channel, turn.execution))
+    {
+        let nonce = turn.execution.simple().to_string();
+        let mut retry = super::recovery::LockRetry::new();
+        loop {
+            if launch_in_flight(&nonce) || mailbox_active(channel).await? {
+                break;
+            }
+            let mut tx = scope
+                .pool
+                .begin()
+                .await
+                .map_err(|error| error.to_string())?;
+            let closed = close_orphan_locked(
+                scope,
+                (gate, epoch),
+                (turn, explicit_clear),
+                node.as_deref(),
+                mailbox_active,
+                &mut tx,
+            )
+            .await;
+            tx.rollback().await.map_err(|error| error.to_string())?;
+            match closed? {
+                Some(Err(error)) => {
+                    if !retry.wait(&error).await {
+                        return Err(format!("{error:?}"));
+                    }
+                }
+                Some(Ok(_)) | None => break,
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn close_orphan_locked<O>(
+    scope: &RecoveryScope<'_>,
+    (gate, epoch): (&crate::services::tui_o::ownership::OwnershipGate, u64),
+    (turn, explicit_clear): (super::Unfinished, bool),
+    node: Option<&str>,
+    mailbox_active: &(impl Fn(u64) -> O + Sync),
+    tx: &mut sqlx::PgConnection,
+) -> Result<Option<Result<bool, crate::services::tui_o::store::StoreError>>, String>
+where
+    O: Future<Output = Result<bool, String>> + Send,
+{
+    type Row = (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<Value>,
+    );
+    let channel = turn.lease.key.destination.get();
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT discord_token_hash, instance_id, active_turn_nonce::text, hosted_execution
+           FROM sessions WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
+          LIMIT 2 FOR UPDATE NOWAIT",
+    )
+    .bind(scope.provider.as_str())
+    .bind(channel.to_string())
+    .fetch_all(tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let orphaned = match rows.as_slice() {
+        [] => true,
+        [(token, owner, active, raw)]
+            if token.as_deref() == Some(scope.token_hash)
+                && owner.as_deref().is_none_or(|owner| Some(owner) == node) =>
+        {
+            let awaiting_unbound = !explicit_clear && active.is_none() && turn.empty_reservation;
+            match HostedRecord::decode(raw.as_ref()) {
+                HostedRecord::Legacy => active.is_none() && !awaiting_unbound,
+                HostedRecord::Known(record) if scope.owns(&record, channel, node) => {
+                    uuid::Uuid::parse_str(&record.execution_nonce).is_ok_and(|id| {
+                        id != turn.execution
+                            || (record.state == HostedState::Retired && !awaiting_unbound)
+                    })
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    };
+    if !orphaned
+        || crate::services::herdr_launch::unplaced::launch_in_flight(
+            &turn.execution.simple().to_string(),
+        )
+        || mailbox_active(channel).await?
+    {
+        return Ok(None);
+    }
+    Ok(Some(super::recovery::close_turn(
+        scope.root,
+        gate,
+        epoch,
+        turn,
+        !explicit_clear,
+    )))
+}
+
+pub async fn reconcile_cleared<O>(
+    scope: &RecoveryScope<'_>,
+    (gate, epoch): (&crate::services::tui_o::ownership::OwnershipGate, u64),
+    channel: u64,
+    expected_execution: Option<uuid::Uuid>,
+    mailbox_active: &(impl Fn(u64) -> O + Sync),
+) -> Result<(), String>
+where
+    O: Future<Output = Result<bool, String>> + Send,
+{
+    let Some(node) = crate::config::session_hosts::local_node() else {
+        return Ok(());
+    };
+    let cleared: Vec<_> = super::recovery::cleared_turns(scope.root, channel)
+        .map_err(|error| format!("{error:?}"))?
+        .into_iter()
+        .filter(|(_, execution)| expected_execution.is_none_or(|expected| expected == *execution))
+        .collect();
+    if cleared.is_empty() || mailbox_active(channel).await? {
+        return Ok(());
+    }
+    let channel_key = channel.to_string();
+    let sql = "SELECT id, active_turn_nonce, hosted_execution
+                FROM sessions s WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
+                  AND discord_token_hash=$3 AND (instance_id IS NULL OR instance_id=$4)
+                  AND active_turn_nonce IS NOT NULL
+                  AND hosted_execution->>'state'='retired'
+                  AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
+                  AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id<>s.id
+                    AND other.provider=s.provider AND other.identity_kind=s.identity_kind
+                    AND other.channel_id=s.channel_id)";
+    let candidate: Option<(i64, String, Value)> = sqlx::query_as(sql)
+        .bind(scope.provider.as_str())
+        .bind(&channel_key)
+        .bind(scope.token_hash)
+        .bind(&node)
+        .fetch_optional(scope.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some((row, turn_nonce, raw)) = candidate else {
+        return Ok(());
+    };
+    let HostedRecord::Known(record) = HostedRecord::decode(Some(&raw)) else {
+        return Ok(());
+    };
+    if record.state != HostedState::Retired
+        || !scope.owns(&record, channel, Some(&node))
+        || !cleared.iter().any(|(lease, execution)| {
+            uuid::Uuid::parse_str(&record.execution_nonce).ok() == Some(*execution)
+                && uuid::Uuid::parse_str(&turn_nonce).ok() == Some(lease.key.nonce)
+        })
+        || crate::services::herdr_launch::unplaced::launch_in_flight(&record.execution_nonce)
+        || mailbox_active(channel).await?
+    {
+        return Ok(());
+    }
+    let write = sqlx::query(
+        "UPDATE sessions s SET active_turn_nonce=NULL, status='disconnected'
+          WHERE id=$1 AND hosted_execution=$2 AND active_turn_nonce=$3
+            AND provider=$4 AND identity_kind='discord_channel' AND channel_id=$5
+            AND discord_token_hash=$6 AND (instance_id IS NULL OR instance_id=$7)
+            AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
+            AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id<>s.id
+              AND other.provider=s.provider AND other.identity_kind=s.identity_kind
+              AND other.channel_id=s.channel_id)",
+    )
+    .bind(row)
+    .bind(raw)
+    .bind(turn_nonce)
+    .bind(scope.provider.as_str())
+    .bind(channel_key)
+    .bind(scope.token_hash)
+    .bind(node)
+    .execute(scope.pool);
+    super::guarded(gate, epoch, write, || Ok(()))
+        .await
+        .map_err(|error| format!("{error:?}"))?
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+async fn finish_unbound<O>(
+    scope: &RecoveryScope<'_>,
+    snapshot: &BootChannels,
+    (gate, epoch): (&Arc<crate::services::tui_o::ownership::OwnershipGate>, u64),
+    (channel, node): (u64, &str),
+    (observe, permit): (
+        &(impl Fn(u64) -> O + Sync),
+        &(impl Fn(u64) -> Result<Option<BootHost>, String> + Sync),
+    ),
+) -> Result<(), String>
+where
+    O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
+{
+    let Some(turn) = observe(channel)
+        .await?
+        .filter(|turn| turn.restarted && turn.lease.key.destination.get() == channel)
+    else {
+        return Ok(());
+    };
+    if *scope.provider == ProviderKind::Antigravity
+        && !selected_destination(snapshot, channel).await
+    {
+        return Ok(());
+    }
+    let mut resolved_source = None;
+    loop {
+        let mut tx = scope
+            .pool
+            .begin()
+            .await
+            .map_err(|error| error.to_string())?;
+        let pending = settle_unbound_locked(
+            scope,
+            (gate, epoch),
+            (&turn, node),
+            resolved_source.as_ref(),
+            observe,
+            &mut tx,
+        )
+        .await;
+        tx.rollback().await.map_err(|error| error.to_string())?;
+        let Some(record) = pending? else {
+            return Ok(());
+        };
+        let source = record.source_ref.clone();
+        if !unadmitted(scope.root, &turn, &record).await?
+            || !observe(channel).await?.is_some_and(|now| turn.same(&now))
+        {
+            return Ok(());
+        }
+        let Some(host) = permit(channel)? else {
+            return Ok(());
+        };
+        if !super::producer::retire_unadmitted_pending(scope.pool, *record, (gate, epoch), host)
+            .await?
+        {
+            return Ok(());
+        }
+        resolved_source = Some(source);
+    }
+}
+
+async fn settle_unbound_locked<O>(
+    scope: &RecoveryScope<'_>,
+    (gate, epoch): (&crate::services::tui_o::ownership::OwnershipGate, u64),
+    (turn, node): (&RecoveryTurn, &str),
+    resolved_source: Option<&SourceRef>,
+    observe: &(impl Fn(u64) -> O + Sync),
+    tx: &mut sqlx::PgConnection,
+) -> Result<Option<Box<HostedExecution>>, String>
+where
+    O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
+{
+    let channel = turn.lease.key.destination.get();
+    let rows: Vec<Option<Value>> = sqlx::query_scalar(
+        "SELECT s.hosted_execution FROM sessions s
+          WHERE s.provider=$1 AND s.identity_kind='discord_channel' AND s.channel_id=$2
+            AND s.discord_token_hash=$3 AND (s.instance_id IS NULL OR s.instance_id=$4)
+            AND s.active_turn_nonce IS NULL
+            AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id <> s.id
+              AND other.provider=s.provider AND other.identity_kind=s.identity_kind
+              AND other.channel_id=s.channel_id)
+          LIMIT 2 FOR UPDATE OF s NOWAIT",
+    )
+    .bind(scope.provider.as_str())
+    .bind(channel.to_string())
+    .bind(scope.token_hash)
+    .bind(node)
+    .fetch_all(tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let [raw] = rows.as_slice() else {
+        return Ok(None);
+    };
+    let nonce = turn.execution.simple().to_string();
+    if !observe(channel).await?.is_some_and(|now| turn.same(&now)) {
+        return Ok(None);
+    }
+    let unlaunched =
+        || no_local_launch(scope.root, turn.execution).map_err(|error| error.to_string());
+    let unbound = match HostedRecord::decode(raw.as_ref()) {
+        HostedRecord::Legacy => resolved_source.is_none() && unlaunched()?,
+        HostedRecord::Known(record)
+            if resolved_source.is_none()
+                && record.state == HostedState::Pending
+                && scope.owns(&record, channel, Some(node))
+                && record.execution_nonce == nonce
+                && record.source_ref.initial_source.is_some() =>
+        {
+            return Ok(Some(record));
+        }
+        HostedRecord::Known(record)
+            if record.state == HostedState::Retired && scope.owns(&record, channel, Some(node)) =>
+        {
+            if record.execution_nonce == nonce {
+                resolved_source.is_none_or(|source| source == &record.source_ref)
+                    && unadmitted(scope.root, turn, &record).await?
+            } else {
+                resolved_source.is_none() && unlaunched()?
+            }
+        }
+        HostedRecord::Known(_) | HostedRecord::Unknown(_) => false,
+    };
+    if unbound && observe(channel).await?.is_some_and(|now| turn.same(&now)) {
+        super::recovery::seal_unbound(scope.root, gate, epoch, turn.lease, turn.execution)
+            .map_err(|error| format!("{error:?}"))?;
+    }
+    Ok(None)
+}
+
+async fn unadmitted(
+    root: &Path,
+    turn: &RecoveryTurn,
+    record: &HostedExecution,
+) -> Result<bool, String> {
+    if record.source_ref.initial_source.is_none() {
+        return no_local_launch(root, turn.execution).map_err(|error| error.to_string());
+    }
+    if crate::services::herdr_launch::unplaced::launch_in_flight(&record.execution_nonce) {
+        return Ok(false);
+    }
+    let (record, key) = (record.clone(), turn.lease.key);
+    tokio::task::spawn_blocking(move || {
+        crate::services::agy_acp::relay::launch::RelayLaunch::unadmitted_for_recovery(
+            (
+                &record.owner.runtime_root,
+                &record.execution_nonce,
+                &record.owner.owner_node,
+            ),
+            record.source_ref.initial_source.as_deref(),
+            (key.destination, key.nonce),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
+}
+
+fn no_local_launch(root: &Path, execution: uuid::Uuid) -> std::io::Result<bool> {
+    let nonce = execution.simple().to_string();
+    if execution.is_nil() || crate::services::herdr_launch::unplaced::launch_in_flight(&nonce) {
+        return Ok(false);
+    }
+    let mut dir = root.to_owned();
+    for part in ["ar", &nonce, "relay"] {
+        dir.push(part);
+        match std::fs::symlink_metadata(&dir) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error),
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Ok(false),
+        }
+    }
+    Ok(false)
+}

@@ -89,12 +89,11 @@ fn provider_kind_catalog_helpers_preserve_known_alias_and_unknown_contract() {
             .map(|(_, _, label, _)| *label)
             .collect::<Vec<_>>()
     );
-    for (index, (kind, display_name, label, counterparts)) in known.iter().enumerate() {
+    for (index, (kind, display_name, _, counterparts)) in known.iter().enumerate() {
         let input = format!(" {} ", kind.as_str().to_ascii_uppercase());
         assert_eq!(ProviderKind::from_str(&input), Some(kind.clone()));
         assert_eq!(ProviderKind::from_str_or_unsupported(&input), *kind);
         assert_eq!(kind.display_name(), *display_name);
-        assert_eq!(kind.cli_init_label(), *label);
         assert_eq!(
             ProviderKind::provider_for_cli_init_index(index),
             Some(kind.clone())
@@ -114,10 +113,11 @@ fn provider_kind_catalog_helpers_preserve_known_alias_and_unknown_contract() {
         Some(ProviderKind::Antigravity)
     );
     assert_eq!(
-        ProviderKind::Antigravity.stream_json_dialect(),
-        Some(super::StreamJsonDialectId::Agy)
+        ProviderKind::Antigravity.execution_adapter(),
+        Some(super::ProviderExecutionAdapter::StreamJsonCli(
+            super::StreamJsonDialectId::Agy
+        ))
     );
-    assert_eq!(ProviderKind::Claude.stream_json_dialect(), None);
     assert_eq!(ProviderKind::provider_for_cli_init_index(3), None);
     assert_eq!(ProviderKind::provider_for_cli_init_index(usize::MAX), None);
     for raw in [
@@ -133,13 +133,11 @@ fn provider_kind_catalog_helpers_preserve_known_alias_and_unknown_contract() {
         let unknown = ProviderKind::Unsupported(raw.trim().to_string());
         assert_eq!(ProviderKind::from_str_or_unsupported(raw), unknown);
         assert_eq!(unknown.display_name(), raw.trim());
-        assert_eq!(unknown.cli_init_label(), "claude");
         assert!(unknown.preferred_counterparts().is_empty());
         assert_eq!(unknown.counterpart(), unknown);
     }
     let unsupported_known_id = ProviderKind::Unsupported("claude".into());
     assert_eq!(unsupported_known_id.display_name(), "claude");
-    assert_eq!(unsupported_known_id.cli_init_label(), "claude");
     assert!(unsupported_known_id.preferred_counterparts().is_empty());
     assert_eq!(unsupported_known_id.counterpart(), unsupported_known_id);
 }
@@ -154,16 +152,16 @@ fn provider_tmux_name_preserves_sanitization_byte_budget_and_thread_suffix() {
             "AgentDesk-claude-01234567890123456789012345678901234567890123",
         ),
         (
-            "01234567890123456789012345678901234567890123456789-t1234567890123456789",
-            "AgentDesk-claude-01234567890123456789012-t1234567890123456789",
+            "01234567890123456789012345678901234567890123456789-t1255500000250000000",
+            "AgentDesk-claude-01234567890123456789012-t1255500000250000000",
         ),
         (
             "가나다라마바사아자차카타파하거",
             "AgentDesk-claude-가나다라마바사아자차카타파하",
         ),
         (
-            "가나다라마바사아자차카타파하거-t1234567890123456789",
-            "AgentDesk-claude-가나다라마바사-t1234567890123456789",
+            "가나다라마바사아자차카타파하거-t1255500000250000000",
+            "AgentDesk-claude-가나다라마바사-t1255500000250000000",
         ),
         (
             "01234567890123456789012345678901234567890123456789-tthread",
@@ -184,4 +182,20 @@ fn provider_tmux_name_preserves_sanitization_byte_budget_and_thread_suffix() {
         ProviderKind::Antigravity.build_tmux_session_name("dev-ag"),
         "AgentDesk-antigravity-dev-ag"
     );
+    let prefix = super::naming::tmux_session_prefix();
+    for basis in [
+        "dm-123456789012345678",
+        "routine-cleanup-worker",
+        "lane-t41",
+        "AgentDesk-ops",
+    ] {
+        assert_eq!(
+            ProviderKind::Claude.build_tmux_session_name(basis),
+            format!("{prefix}-claude-{basis}")
+        );
+        assert_eq!(
+            ProviderKind::Codex.build_tmux_session_name(basis),
+            format!("{prefix}-codex-{basis}")
+        );
+    }
 }

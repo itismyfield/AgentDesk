@@ -10,6 +10,7 @@ set. Any TLC end that is not a named rule breaking or a clean finish fails.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -37,17 +38,10 @@ CHECKER_PATHS = {
     "scripts/ci/statecharts_tlc.py", "scripts/ci/StatechartFairness.java",
     ".github/workflows/statecharts-tlc.yml",
 }
-CONFIG_TIMEOUTS = {
-    "campaign-execution/CampaignVerificationClaimKept.cfg": (
-        600.0, "Full claim state space: nine invariants and five liveness properties require "
-        "eight TLC runs plus fairness validation; keep every rule and state."),
-}
-
-# JVM GC/JIT thread pools scale with host cores; cap them so `--jobs N` TLC runs do not
-# oversubscribe the CPU. (env name, flag, default, minimum: tiered JIT needs two compilers)
-JVM_THREAD_CAPS = (("TLC_GC_THREADS", "-XX:ParallelGCThreads", 1, 1),
-                   ("TLC_JIT_THREADS", "-XX:CICompilerCount", 2, 2))
-JVM_THREAD_FLAGS = [f"{flag}={default}" for _, flag, default, _ in JVM_THREAD_CAPS]
+JVM_THREAD_CAPS = (
+    ("TLC_ACTIVE_PROCESSOR_COUNT", "-XX:ActiveProcessorCount", 1, 1),
+    ("TLC_JIT_THREADS", "-XX:CICompilerCount", 2, 2),
+)
 
 
 # tlc2.output.EC message codes and tlc2.TLC exit codes (tla2tools 1.7.4).
@@ -248,7 +242,7 @@ def run_java(java: str, jar: Path, workdir: Path, cfg_name: str, arguments: list
         raise CheckError("timed out")
     jtmp = workdir / f"{cfg_name}.tmp"
     jtmp.mkdir()
-    cmd = [java, "-XX:+UseParallelGC", *JVM_THREAD_FLAGS, f"-Djava.io.tmpdir={jtmp}", "-cp", str(jar), *arguments]
+    cmd = [java, *JVM_THREAD_FLAGS, f"-Djava.io.tmpdir={jtmp}", "-cp", str(jar), *arguments]
     proc = subprocess.Popen(cmd, cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, start_new_session=True)
     try:
@@ -261,14 +255,16 @@ def run_java(java: str, jar: Path, workdir: Path, cfg_name: str, arguments: list
 
 
 def jvm_thread_flags(environ: dict[str, str]) -> list[str]:
-    """Return the JVM thread cap flags; an empty or unset variable keeps the default."""
-    flags = []
+    flags = ["-XX:+UseSerialGC"]
     for name, flag, default, minimum in JVM_THREAD_CAPS:
         text = environ.get(name, "").strip() or str(default)
         if not re.fullmatch(r"[0-9]+", text) or int(text) < minimum:
             raise CheckError(f"{name} must be an integer >= {minimum}, got {text!r}")
         flags.append(f"{flag}={int(text)}")
     return flags
+
+
+JVM_THREAD_FLAGS = jvm_thread_flags({})
 
 
 def run_tlc(java: str, jar: Path, workdir: Path, module: str, cfg_name: str, deadline: float) -> tuple[int, str]:
@@ -416,11 +412,18 @@ def module_dependencies(text: str) -> set[str]:
     return names
 
 
+def configs_on_disk(root: Path) -> set[str]:
+    return {path.relative_to(root).as_posix() for path in root.rglob("*.cfg")}
+
+
 def select_configs(root: Path, expected: dict[str, tuple[str, set[str]]],
                    changed_paths: list[str] | None,
-                   previous_expected: dict[str, str] | None = None) -> list[str]:
+                   previous_expected: dict[str, str] | None = None, *,
+                   on_disk: set[str] | None = None) -> list[str]:
     """Select existing configs from repository-relative changed paths; None means all."""
-    configs = {path.relative_to(root).as_posix() for path in root.rglob("*.cfg")} & set(expected)
+    if on_disk is None:
+        on_disk = configs_on_disk(root)
+    configs = on_disk.intersection(expected)
     if changed_paths is None or CHECKER_PATHS.intersection(changed_paths):
         return sorted(configs)
     changed = set()
@@ -443,42 +446,83 @@ def select_configs(root: Path, expected: dict[str, tuple[str, set[str]]],
     if not changed_modules:
         return sorted(selected)
     sources = {p.relative_to(root) for p in root.rglob("*.tla")}
+    known = sources | changed_modules
     by_name: dict[str, set[Path]] = {}
-    # Deleted modules remain dependency candidates so their consumers cannot be skipped.
-    for path in sources | changed_modules:
+    for path in known:
         by_name.setdefault(path.stem, set()).add(path)
-    graph = {}
+    consumers: dict[Path, set[Path]] = {}
     for path in sources:
-        dependencies = set()
         try:
             names = module_dependencies((root / path).read_text(encoding="utf-8"))
         except CheckError as error:
             raise CheckError(f"{path}: {error}") from error
         for name in names:
             local = path.with_name(f"{name}.tla")
-            dependencies.update({local} if local in sources | changed_modules else by_name.get(name, set()))
-        graph[path] = dependencies
-    for cfg in configs:
-        pending = [Path(cfg).parent / f"{expected[cfg][0]}.tla"]
-        visited = set()
-        while pending:
-            path = pending.pop()
-            if path in visited:
-                continue
-            if path in changed_modules:
-                selected.add(cfg)
-                break
-            visited.add(path)
-            pending.extend(graph.get(path, set()) - visited)
+            for dependency in {local} if local in known else by_name.get(name, set()):
+                consumers.setdefault(dependency, set()).add(path)
+    affected, pending = set(changed_modules), list(changed_modules)
+    while pending:
+        for consumer in consumers.get(pending.pop(), set()) - affected:
+            affected.add(consumer)
+            pending.append(consumer)
+    selected.update(cfg for cfg in configs if Path(cfg).parent / f"{expected[cfg][0]}.tla" in affected)
     return sorted(selected)
+
+
+def _selection_git(*arguments: str, data: bytes | None = None) -> bytes:
+    result = subprocess.run(["git", "-C", str(REPO_ROOT), *arguments], input=data, capture_output=True, check=False)
+    if result.returncode:
+        raise CheckError(f"git selection failed: {result.stderr.decode('utf-8', errors='replace').strip()}")
+    return result.stdout
+
+
+def _previous_expected(comparison_base: str, changed: set[str]) -> dict[str, str]:
+    tree = _selection_git("ls-tree", "-rz", comparison_base, "--", EXPECTED_REPO_PATH.as_posix()).decode("utf-8")
+    if tree and not tree.endswith("\0"):
+        raise CheckError(f"{comparison_base}: incomplete git ls-tree output")
+    blobs = {}
+    for record in tree.split("\0")[:-1]:
+        metadata, _, path = record.partition("\t")
+        if not path:
+            raise CheckError(f"{comparison_base}: invalid git ls-tree entry")
+        if path in changed:
+            blob = re.fullmatch(r"[0-7]{6} blob ([0-9a-f]{40}|[0-9a-f]{64})", metadata)
+            if not blob:
+                raise CheckError(f"{comparison_base}:{path}: expected a git ls-tree blob")
+            blobs[path] = blob[1].encode("ascii")
+    if not blobs:
+        return {}
+
+    paths = sorted(blobs)
+    requests = b"".join(blobs[path] + b"\n" for path in paths)
+    batch = io.BytesIO(_selection_git("cat-file", "--batch", data=requests))
+    previous = {}
+    for path in paths:
+        source = f"{comparison_base}:{path}"
+        header = re.fullmatch(rb"([0-9a-f]+) blob ([0-9]+)\n", batch.readline())
+        if not header or header[1] != blobs[path]:
+            raise CheckError(f"{source}: invalid git cat-file blob header")
+        try:
+            size = int(header[2])
+            body = batch.read(size)
+        except (ValueError, OverflowError) as error:
+            raise CheckError(f"{source}: invalid git cat-file size") from error
+        if len(body) != size or batch.read(1) != b"\n":
+            raise CheckError(f"{source}: incomplete git cat-file blob")
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise CheckError(f"{source}: {error}") from error
+        parse_expected(text, source)
+        previous.update(expected_rows(text))
+    if batch.read(1):
+        raise CheckError(f"{comparison_base}: unexpected trailing git cat-file output")
+    return previous
 
 
 def git_selection(base: str, head: str) -> tuple[list[str] | None, dict[str, str]]:
     def git(*arguments: str) -> str:
-        result = subprocess.run(["git", "-C", str(REPO_ROOT), *arguments], capture_output=True, check=False)
-        if result.returncode:
-            raise CheckError(f"git selection failed: {result.stderr.decode('utf-8', errors='replace').strip()}")
-        return result.stdout.decode("utf-8")
+        return _selection_git(*arguments).decode("utf-8")
 
     try:
         comparison_base = git("merge-base", base, head).strip()
@@ -493,23 +537,13 @@ def git_selection(base: str, head: str) -> tuple[list[str] | None, dict[str, str
     if not CHECKER_PATHS.intersection(paths):
         changed = {path for path in paths if is_expected_file(path)}
         if changed:
-            tracked = git("ls-tree", "-rz", "--name-only", comparison_base, "--",
-                          EXPECTED_REPO_PATH.as_posix()).split("\0")
-            for path in sorted(changed.intersection(tracked)):
-                source = f"{comparison_base}:{path}"
-                text = git("show", source)
-                parse_expected(text, source)
-                previous.update(expected_rows(text))
+            previous = _previous_expected(comparison_base, changed)
     return [path for path in paths if path], previous
 
 
 def shard_configs(selected: list[str], index: int, count: int) -> list[str]:
     """Round-robin a sorted selection, including configs added after this code."""
     return sorted(selected)[index::count]
-
-
-def config_timeout(cfg: str, default: float) -> float:
-    return max(default, CONFIG_TIMEOUTS.get(cfg, (default, ""))[0])
 
 
 def coverage_problems(selected: list[str], results: list[dict], pending: list[str] = ()) -> list[str]:
@@ -521,15 +555,30 @@ def coverage_problems(selected: list[str], results: list[dict], pending: list[st
 
 
 def aggregate_reports(directory: Path, selected: list[str], count: int) -> dict:
-    reports = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(directory.rglob("*.json"))]
-    identities = Counter((r["shard_index"], r["run_attempt"]) for r in reports)
+    identities, latest = Counter(), {}
+    identity_error = attempt_error = None
+    for path in sorted(directory.rglob("*.json")):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            index, attempt = report["shard_index"], report["run_attempt"]
+            identities[index, attempt] += 1
+        except (KeyError, TypeError) as error:
+            if identity_error is None:
+                identity_error = error.with_traceback(None)
+        else:
+            try:
+                if index not in latest or attempt > latest[index]["run_attempt"]:
+                    latest[index] = report
+            except TypeError as error:
+                if attempt_error is None:
+                    attempt_error = error.with_traceback(None)
+        del report
+    if identity_error is not None:
+        raise identity_error
     if any(copies != 1 for copies in identities.values()):
         raise CheckError("duplicate shard reports for the same run attempt")
-    latest = {}
-    for report in reports:
-        index = report["shard_index"]
-        if index not in latest or report["run_attempt"] > latest[index]["run_attempt"]:
-            latest[index] = report
+    if attempt_error is not None:
+        raise attempt_error
     reports = list(latest.values())
     if Counter(r["shard_index"] for r in reports) != Counter(range(count)):
         raise CheckError("shard coverage mismatch: missing, duplicate or unexpected reports")
@@ -567,7 +616,10 @@ def summarize(report: dict, selected_count: int, summary: Path | None) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        epilog="SerialGC is fixed. Set TLC_ACTIVE_PROCESSOR_COUNT or TLC_JIT_THREADS to adjust the JVM limits.",
+    )
     parser.add_argument("--java", default=os.environ.get("JAVA", "java"))
     parser.add_argument("--jar", default=os.environ.get("TLA2TOOLS"), help="tla2tools.jar 1.7.4 (env TLA2TOOLS)")
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
@@ -598,15 +650,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         expected = read_expected(root / EXPECTED_DIR)
         paths, previous = git_selection(args.base, args.head) if args.base else (None, None)
-        selected = select_configs(root, expected, paths, previous)
+        on_disk = configs_on_disk(root)
+        selected = select_configs(root, expected, paths, previous, on_disk=on_disk)
     except (CheckError, OSError) as error:
         print(f"FAIL {error}", file=sys.stderr)
         return 1
-    on_disk = {p.relative_to(root).as_posix() for p in root.rglob("*.cfg")}
-    problems = [f"{cfg}: config not listed in expectations" for cfg in sorted(on_disk - set(expected))]
-    problems += [f"{cfg}: listed in expectations but the file is gone" for cfg in sorted(set(expected) - on_disk)]
+    problems = [f"{cfg}: config not listed in expectations" for cfg in sorted(on_disk - expected.keys())]
+    problems += [f"{cfg}: listed in expectations but the file is gone" for cfg in sorted(expected.keys() - on_disk)]
     if not selected and (paths is None or any(
-        is_expected_file(path) or (path.endswith((".tla", ".cfg")) and Path(path).is_relative_to(STATECHARTS_PATH))
+        (is_expected_file(path) or (path.endswith((".tla", ".cfg")) and Path(path).is_relative_to(STATECHARTS_PATH)))
+        and (root / Path(path).relative_to(STATECHARTS_PATH)).exists()
         for path in paths
     )):
         problems.append("NO_TARGETS: no configs selected; TLC was not run.")
@@ -631,7 +684,7 @@ def main(argv: list[str] | None = None) -> int:
     selected = shard_configs(all_selected, args.shard_index, args.shard_count)
 
     def write_report(rows: list[dict], pending: list[str], report_problems: list[str]) -> dict:
-        report = {"shard_index": args.shard_index, "shard_count": args.shard_count,
+        report = {"shard_index": args.shard_index, "shard_count": args.shard_count, "jobs": args.jobs,
                   "run_attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")),
                   "selected": all_selected, "started": wall_started, "seconds": time.monotonic() - started,
                   "results": rows, "pending": pending, "problems": report_problems}
@@ -655,8 +708,6 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Selected {len(selected)} configs ({'changed' if args.base else 'all'}):", flush=True)
     for cfg in selected:
         print(f"  {cfg}", flush=True)
-        if cfg in CONFIG_TIMEOUTS:
-            print(f"CONFIG_LIMIT {cfg}: {config_timeout(cfg, args.timeout):g}s; {CONFIG_TIMEOUTS[cfg][1]}", flush=True)
     if not all_selected:
         return finish_shard([])
     if not selected:
@@ -664,41 +715,41 @@ def main(argv: list[str] | None = None) -> int:
               "the aggregate check validates full coverage.", flush=True)
     if not args.jar or not Path(args.jar).is_file():
         parser.error("tla2tools.jar not found: pass --jar or set TLA2TOOLS")
-    results = []
 
-    def row(result: Result) -> dict:
-        return {"cfg": result.cfg, "status": "fail" if result.problems() else "pass", "seconds": result.seconds,
-                "runs": result.runs, "limit_seconds": config_timeout(result.cfg, args.timeout)}
+    def row(result: Result, cfg_problems: list[str]) -> dict:
+        return {"cfg": result.cfg, "status": "fail" if cfg_problems else "pass", "seconds": result.seconds,
+                "runs": result.runs, "limit_seconds": args.timeout}
 
-    # Each finished config rewrites the report, so a job stopped by a time limit or cancel still
-    # leaves the finished configs to compare and the unfinished ones listed as pending.
     lock, finished, base_problems = threading.Lock(), [], list(problems)
     write_report([], list(selected), base_problems)
 
-    def check(cfg: str) -> Result:
+    def check(cfg: str) -> tuple[Result, dict, list[str]]:
         module, rules = expected[cfg]
-        result = check_cfg(root, cfg, module, rules, args.java, Path(args.jar).resolve(), config_timeout(cfg, args.timeout))
+        result = check_cfg(root, cfg, module, rules, args.java, Path(args.jar).resolve(), args.timeout)
+        cfg_problems = result.problems()
+        result_row = row(result, cfg_problems)
         with lock:
-            finished.append((cfg, result))
+            finished.append((cfg, result_row, cfg_problems))
             done = sorted(finished, key=lambda item: item[0])
-            names = {name for name, _ in done}
-            write_report([row(r) for _, r in done], [name for name in selected if name not in names],
-                         base_problems + [p for _, r in done for p in r.problems()])
-        return result
+            names = {name for name, _, _ in done}
+            write_report([r for _, r, _ in done], [name for name in selected if name not in names],
+                         base_problems + [p for _, _, diagnostics in done for p in diagnostics])
+        return result, result_row, cfg_problems
 
+    results, rows = [], []
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for result in pool.map(check, selected):
-            status = "ok" if not result.problems() else "FAIL"
+        for result, result_row, cfg_problems in pool.map(check, selected):
+            status = "FAIL" if cfg_problems else "ok"
             print(f"{status:4} {result.cfg} runs={result.runs} {result.seconds:.1f}s broken={','.join(sorted(result.broken)) or '-'}",
                   flush=True)
             results.append(result)
-            problems += result.problems()
+            rows.append(result_row)
+            problems += cfg_problems
     print("\n| cfg | expected to break | broken | seconds |\n|---|---|---|---|")
     for r in results:
         actual = "ERROR" if r.error else (", ".join(sorted(r.broken)) or "-")
         print(f"| {r.cfg} | {', '.join(sorted(r.expected)) or '-'} | {actual} | {r.seconds:.1f} |")
     print(f"\ntotal {time.monotonic() - started:.1f}s, {len(results)} configs")
-    rows = [row(r) for r in results]
     problems += coverage_problems(selected, rows)
     return finish_shard(rows)
 

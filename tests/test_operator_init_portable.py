@@ -38,7 +38,7 @@ class OperatorInitPortableTests(unittest.TestCase):
             config = root / "config" / "agentdesk.yaml"
             launchd_env = root / "config" / "launchd.env.example"
             shared_prompt = root / "config" / "agents" / "_shared.prompt.md"
-            agent_prompt = root / "config" / "agents" / "ch-td.prompt.md"
+            agent_prompt = root / "config" / "agents" / "operator.prompt.md"
 
             self.assertFalse(plan["dry_run"])
             for path in (config, launchd_env, shared_prompt, agent_prompt):
@@ -47,32 +47,20 @@ class OperatorInitPortableTests(unittest.TestCase):
                 root / "data",
                 root / "logs",
                 root / "runtime",
-                root / "workspaces" / "ch-td",
-                root / "workspaces" / "agentfactory",
-                root / "ObsidianVault",
-                root / "ObsidianVault" / "RemoteVault" / "adk-config" / "agents",
-                root / "ObsidianVault" / "RemoteVault" / "99_Skills",
+                root / "workspaces" / "operator",
+                root / "config" / "connectors" / "prompts",
+                root / "config" / "connectors" / "skills",
             ):
                 self.assertTrue(path.is_dir(), path)
 
             rendered = "\n".join(path.read_text(encoding="utf-8") for path in (config, launchd_env))
             self.assertIn("routines:\n  enabled: false", rendered)
             self.assertIn("host: \"127.0.0.1\"", rendered)
-            self.assertIn("AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR", rendered)
-            self.assertIn(
-                "# export OBSIDIAN_REMOTE_VAULT_ROOT="
-                f"{shlex.quote(str(resolved_root / 'ObsidianVault' / 'RemoteVault'))}",
-                rendered,
-            )
-            self.assertIn(
-                (
-                    "# export AGENTDESK_OBSIDIAN_SKILL_ROOT="
-                    f"{shlex.quote(str(resolved_root / 'ObsidianVault' / 'RemoteVault' / '99_Skills'))}"
-                ),
-                rendered,
-            )
-            self.assertNotIn("/Users/itismyfield", rendered)
-            self.assertNotIn("mac-mini-release", rendered)
+            for suffix, key in ("prompts", "AGENTS_SRC"), ("skills", "SKILL_ROOT"):
+                expected = shlex.quote(str(resolved_root / "config" / "connectors" / suffix))
+                self.assertIn(f"# export AGENTDESK_OBSIDIAN_{key}={expected}", rendered)
+            for private_default in ("ObsidianVault", "RemoteVault", "agentfactory", "mac-mini-release"):
+                self.assertNotIn(private_default, rendered)
             self.assertNotIn("YOUR_COMMAND_BOT_TOKEN", rendered)
 
     def test_existing_files_are_not_overwritten_without_force(self):

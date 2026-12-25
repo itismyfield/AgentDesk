@@ -10,6 +10,7 @@ generated_by: "spec-writer"
 created_at: "2026-05-02"
 updated_at: "2026-05-02"
 ---
+<!-- doc-path-refs: removed policies/__tests__/support/routine-harness.js -->
 
 > **2026-09-05 status note:** the QuickJS routine scripts this document describes (`routines/monitoring/*.js`) were removed from the repository — they were never attached as production routines. The Rust automation-candidate API/DB surface remains; treat the routine-side sections below as historical.
 

@@ -70,7 +70,6 @@ async fn apply_queue_exit_feedback_adds_feedback_reaction_through_reconciler() {
             MessageId::new(100_000_000_000_232),
             QueueExitKind::Cancelled,
         ),
-        (MessageId::new(100_000_000_000_233), QueueExitKind::Expired),
         (
             MessageId::new(100_000_000_000_234),
             QueueExitKind::Superseded,

@@ -5,19 +5,14 @@ use std::time::{Instant, SystemTime};
 use super::shared_state::catch_up_retry::{
     should_trigger_catch_up_retry, take_catch_up_retry_checkpoint_after_queue_drain,
 };
-#[cfg(unix)]
-use super::tmux;
 use super::{
     ActiveTurnKind, Arc, AutomaticQueueProgression, CancelToken, ChannelId, ChannelMailboxSnapshot,
     HasPendingSoftQueueResult, HashMap, HydratePendingQueueResult, Intervention,
-    MailboxEnqueueOutcome, MailboxTakeNextSoftOutcome, MessageId,
-    PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER, ProviderKind, SharedData, UserId,
-    VALVE_CLEARED_DISPATCH_MARKER_GRACE, apply_queue_exit_feedback, automatic_queue_progression,
-    inflight, load_channel_pending_dispatch_marker, mailbox_finish,
-    mailbox_has_blocking_active_turn, mailbox_take_next_automatic_intervention, queue_io,
-    queue_persistence_context, schedule_deferred_idle_queue_kickoff,
-    schedule_deferred_idle_queue_kickoff_immediate, task_supervisor, tui_direct_pending_start,
-    turn_bridge,
+    MailboxEnqueueOutcome, MailboxTakeNextSoftOutcome, MessageId, ProviderKind, SharedData, UserId,
+    apply_queue_exit_feedback, automatic_queue_progression, load_channel_pending_dispatch_marker,
+    mailbox_finish, mailbox_has_blocking_active_turn, queue_io, queue_persistence_context,
+    schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
+    task_supervisor,
 };
 use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
 
@@ -29,50 +24,6 @@ pub async fn mailbox_snapshot(
         Some(handle) => handle.snapshot().await,
         None => ChannelMailboxSnapshot::no_actor(channel_id),
     }
-}
-
-pub fn infer_inflight_tmux_session_for_channel(channel_id: ChannelId) -> Option<String> {
-    [ProviderKind::Claude, ProviderKind::Codex]
-        .into_iter()
-        .find_map(|provider| {
-            inflight::load_inflight_state(&provider, channel_id.get())
-                .and_then(|state| state.tmux_session_name)
-        })
-}
-
-#[cfg(unix)]
-pub async fn record_turn_stop_tombstone(
-    channel_id: ChannelId,
-    tmux_session_name: Option<&str>,
-    reason: &str,
-) {
-    tmux::record_recent_turn_stop(channel_id, tmux_session_name, reason).await;
-}
-
-#[cfg(not(unix))]
-pub async fn record_turn_stop_tombstone(
-    _channel_id: ChannelId,
-    _tmux_session_name: Option<&str>,
-    _reason: &str,
-) {
-}
-
-pub fn cleanup_retry_inflight_blocks_idle_kickoff(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> bool {
-    let Some(state) = inflight::load_inflight_state(provider, channel_id.get()) else {
-        return false;
-    };
-    let Some(current_msg_id) = inflight::opt_message_id(state.current_msg_id) else {
-        return false;
-    };
-
-    shared
-        .ui
-        .placeholder_cleanup
-        .terminal_cleanup_retry_pending(provider, channel_id, current_msg_id)
 }
 
 pub fn idle_queue_snapshot_has_pending_or_marker_backlog(
@@ -91,21 +42,20 @@ pub fn idle_queue_snapshot_has_pending_or_marker_backlog(
     };
     if snapshot
         .recently_valve_cleared_dispatch
-        .is_some_and(|(cleared_id, cleared_at)| {
-            cleared_id == marker.message_id
-                && cleared_at.elapsed() < VALVE_CLEARED_DISPATCH_MARKER_GRACE
+        .is_some_and(|(cleared_id, grace_ends_at)| {
+            cleared_id == marker.message_id && Instant::now() < grace_ends_at
         })
     {
         return false;
     }
     match (
         snapshot.pending_user_dispatch,
-        snapshot.pending_user_dispatch_since,
+        snapshot.pending_user_dispatch_orphaned_at,
     ) {
-        (Some(reserved_id), Some(reserved_at)) => {
+        (Some(reserved_id), Some(orphaned_at)) => {
             reserved_id == marker.message_id
                 && !snapshot.pending_user_dispatch_lease_held_by_caller
-                && reserved_at.elapsed() >= PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER
+                && Instant::now() >= orphaned_at
         }
         (Some(_), None) => false,
         (None, _) => true,
@@ -130,16 +80,6 @@ pub fn idle_queue_snapshot_has_kickable_backlog(
     !blocked_by_real_turn
         && snapshot.recovery_started_at.is_none()
         && idle_queue_snapshot_has_pending_or_marker_backlog(shared, provider, channel_id, snapshot)
-        && !cleanup_retry_inflight_blocks_idle_kickoff(shared, provider, channel_id)
-        // #3154: while a deferred synthetic turn-start is pending for this
-        // channel, the per-channel worker is waiting for the prior turn to
-        // finalize before claiming. Do NOT kick normal queued work in the
-        // meantime — that would re-introduce the very turn-interleave this fix
-        // serializes away.
-        && !tui_direct_pending_start::pending_synthetic_start_blocks_idle_kickoff(
-            provider.as_str(),
-            channel_id.get(),
-        )
 }
 
 pub async fn idle_queue_channel_has_kickable_backlog(
@@ -196,45 +136,14 @@ pub async fn mailbox_try_start_turn_kinded(
     .await
 }
 
-pub fn ensure_cancel_token_bound_from_inflight_state(
-    provider: &ProviderKind,
-    state: &inflight::InflightTurnState,
-    cancel_token: &Arc<CancelToken>,
-    reason: &str,
-) -> bool {
-    let Some(tmux_session_name) = state.tmux_session_name.as_deref() else {
-        tracing::error!(target: "agentdesk::services::discord",
-            "cancel token rebind failed: provider={} channel_id={} reason={} error=inflight_missing_tmux_session",
-            provider.as_str(),
-            state.channel_id,
-            reason
-        );
-        return false;
-    };
-
-    turn_bridge::bind_cancel_token_tmux_runtime(provider, cancel_token, tmux_session_name, reason);
-    true
-}
-
 pub async fn mailbox_enqueue_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
     intervention: Intervention,
 ) -> MailboxEnqueueOutcome {
-    let message_id = intervention.message_id.get();
-    let outcome = queue_io::mailbox_enqueue_observed_intervention(
-        shared,
-        provider,
-        channel_id,
-        intervention,
-        None,
-    )
-    .await;
-    if outcome.enqueued && outcome.persistence_error.is_none() {
-        crate::logging::intake_stage::mark(message_id, "queued", None);
-    }
-    outcome
+    queue_io::mailbox_enqueue_live_intervention(shared, provider, channel_id, intervention, None)
+        .await
 }
 
 pub async fn mailbox_has_pending_soft_queue(
@@ -311,6 +220,13 @@ pub async fn idle_queue_take_next_soft_if_ready(
     {
         Ok(guard) => guard,
         Err(_) => {
+            queue_io::kick_after_transition(
+                shared,
+                provider,
+                channel_id,
+                channel_id,
+                "idle_take_transition_released",
+            );
             return MailboxTakeNextSoftOutcome::default();
         }
     };
@@ -319,9 +235,7 @@ pub async fn idle_queue_take_next_soft_if_ready(
     // cleanup-retry guard remains a correctness guard; the hosted-TUI busy-pane
     // re-scrape gate was removed in #4048 S3 because finalize completion is now
     // the drain authority.
-    if mailbox_has_blocking_active_turn(shared, channel_id).await
-        || cleanup_retry_inflight_blocks_idle_kickoff(shared, provider, channel_id)
-    {
+    if mailbox_has_blocking_active_turn(shared, channel_id).await {
         return MailboxTakeNextSoftOutcome::default();
     }
 
@@ -331,12 +245,6 @@ pub async fn idle_queue_take_next_soft_if_ready(
     // the background turn's token and re-kick: the background turn's own
     // identity-guarded finalizer releases the slot, and the immediate re-kick
     // retries against a now-idle mailbox and dequeues the user intervention.
-    //
-    // RACE-SAFETY: the user turn only ever claims the slot through the normal
-    // actor-serialized `mailbox_try_start_turn` AFTER the background turn fully
-    // releases — never two concurrent real turns. Cancelling the monitor/loop
-    // turn loses no terminal output: the watcher relays output independently of
-    // the mailbox slot.
     //
     // #3167 BLOCKER-1 — the kind check and the cancel are performed as a SINGLE
     // atomic, kind-guarded actor step. The previous code read
@@ -371,7 +279,13 @@ pub async fn idle_queue_take_next_soft_if_ready(
         return MailboxTakeNextSoftOutcome::default();
     }
 
-    mailbox_take_next_automatic_intervention(shared, provider, channel_id).await
+    super::queue_dispatch::mailbox_take_next_automatic_under_transition(
+        shared,
+        provider,
+        channel_id,
+        _transition_guard,
+    )
+    .await
 }
 
 pub async fn mailbox_abandon_pending_dispatch(
@@ -451,12 +365,9 @@ pub async fn mailbox_hydrate_pending_queue_from_disk(
     crate::services::turn_orchestrator::registry_purge::MailboxRefusal,
 > {
     let persistence = queue_persistence_context(shared, provider, channel_id);
-    mailbox_finish::try_restitution(shared, channel_id, |handle| async move {
-        handle
-            .hydrate_pending_queue_from_disk_or_refused(persistence)
-            .await
-    })
-    .await
+    shared
+        .hydrate_pending_queue_from_disk(channel_id, persistence)
+        .await
 }
 
 pub async fn mailbox_restart_drain_all(
@@ -503,24 +414,4 @@ pub async fn mailbox_queue_snapshots(shared: &SharedData) -> HashMap<ChannelId, 
         }
     }
     queues
-}
-
-/// codex review round-6 P2 (#1332): snapshot every mailbox in `shared` and
-/// collect the union of `intervention.message_id` + every
-/// `intervention.source_message_ids` entry per channel. The result is the
-/// set of user message ids the queued-placeholder filter accepts as
-/// "still live" on this channel.
-pub async fn collect_live_queue_message_ids(
-    shared: &SharedData,
-) -> std::collections::HashMap<ChannelId, std::collections::HashSet<u64>> {
-    let mut by_channel: std::collections::HashMap<ChannelId, std::collections::HashSet<u64>> =
-        std::collections::HashMap::new();
-    let snapshots = shared.mailboxes.snapshot_all().await;
-    for (channel_id, snapshot) in snapshots {
-        let ids = crate::services::discord::queued_message_ids(&snapshot);
-        if !ids.is_empty() {
-            by_channel.insert(channel_id, ids);
-        }
-    }
-    by_channel
 }

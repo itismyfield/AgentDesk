@@ -1,9 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { z } from "zod";
 import type {
   PendingProviderLogin,
-  ProviderAuthProfilesResponse,
-  ProviderLoginStartResponse,
 } from "../components/settings/SettingsProvidersModel";
 import { loginAttachInstruction } from "../components/settings/SettingsProvidersModel";
 
@@ -12,28 +9,10 @@ import {
   CLI_PROVIDERS,
   LEGACY_ONLY_PROVIDERS,
 } from "../components/agent-manager/constants";
+import type { ProviderAuthProfilesResponse, ProviderCatalogEntry } from "./generated/dashboardResponses";
 import { request } from "./httpClient";
 
-const providerCatalogEntrySchema = z.object({
-  id: z.string().trim().min(1),
-  display_name: z.string().trim().min(1),
-  channel_suffix: z.string().nullable(),
-  binary_name: z.string().trim().min(1),
-  execution_surface: z.string().trim().min(1),
-  supports_resume: z.boolean(),
-  supports_structured_output: z.boolean(),
-  supports_tool_stream: z.boolean(),
-  supports_restricted_tool_policy: z.boolean(),
-  supports_tui_hosting: z.boolean(),
-  system_prompt_transport: z.string().trim().min(1),
-  context_window_tokens: z.number().int().positive().nullable(),
-});
-
-const providerCatalogResponseSchema = z.looseObject({
-  catalog: z.array(providerCatalogEntrySchema),
-});
-
-export type ProviderCatalogEntry = z.infer<typeof providerCatalogEntrySchema>;
+export type { ProviderCatalogEntry };
 
 const LEGACY_ONLY = new Set<string>(LEGACY_ONLY_PROVIDERS);
 
@@ -41,20 +20,20 @@ export async function getProviderCatalog(): Promise<ProviderCatalogEntry[]> {
   const body = await request(
     "/api/provider-cli",
     undefined,
-    providerCatalogResponseSchema,
+    "ProviderCliStatusResponse",
   );
   return body.catalog;
 }
 
 export async function getProviderAuthProfiles(): Promise<ProviderAuthProfilesResponse> {
-  return request("/api/provider-auth-profiles");
+  return request("/api/provider-auth-profiles", undefined, "ProviderAuthProfilesResponse");
 }
 
 export async function startProviderAuthLogin(
   providerId: string,
   profileId?: string,
 ): Promise<PendingProviderLogin> {
-  const body = await request<ProviderLoginStartResponse>(
+  const body = await request(
     `/api/provider-auth-profiles/${encodeURIComponent(providerId)}/login-start`,
     {
       method: "POST",
@@ -62,6 +41,7 @@ export async function startProviderAuthLogin(
       body: JSON.stringify(profileId ? { profile_id: profileId } : {}),
       maxRetries: 0,
     },
+    "ProviderLoginStartResponse",
   );
   return {
     providerId,
@@ -76,33 +56,34 @@ export async function completeProviderAuthLogin(
   providerId: string,
   profileId: string,
   home?: string,
-): Promise<{ ok: boolean; profile_id: string; home: string }> {
+) {
   return request(`/api/provider-auth-profiles/${encodeURIComponent(providerId)}/login-complete`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ profile_id: profileId, home }),
-  });
+  }, "ProviderLoginCompleteResponse");
 }
 
 export async function removeProviderAuthProfile(
   providerId: string,
   profileId: string,
-): Promise<{ ok: boolean; credentials_retained: boolean }> {
+) {
   return request(
     `/api/provider-auth-profiles/${encodeURIComponent(providerId)}/${encodeURIComponent(profileId)}`,
     { method: "DELETE" },
+    "ProviderProfileRemovedResponse",
   );
 }
 
 export async function setProviderAuthPrimaryProfile(
   providerId: string,
   profileId: string,
-): Promise<{ ok: boolean; primary_profile_id: string }> {
+) {
   return request(`/api/provider-auth-profiles/${encodeURIComponent(providerId)}/primary`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ profile_id: profileId }),
-  });
+  }, "ProviderPrimaryProfileResponse");
 }
 
 export function selectableCatalogIds(

@@ -40,7 +40,6 @@ impl BusyClaudeHerdr {
             name: self.name,
             nonce: self.nonce,
             text: self.text,
-            draft_notice: None,
         }
         .leaf()
     }

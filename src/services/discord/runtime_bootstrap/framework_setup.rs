@@ -1,11 +1,5 @@
 use super::*;
-
-pub(super) fn credential_watcher_dedupe_window() -> Option<std::time::Duration> {
-    let config = crate::config::runtime_config().mcp;
-    config
-        .watch_credentials
-        .then(|| std::time::Duration::from_secs(config.credential_notify_dedupe_secs))
-}
+use adk_runtime::services::discord_http::admitted;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_bot_framework_setup(
@@ -14,13 +8,9 @@ pub(super) async fn run_bot_framework_setup(
     framework: &poise::Framework<Data, Error>,
     shared_for_migrate: Arc<SharedData>,
     shared_clone: Arc<SharedData>,
-    health_registry_for_setup: Arc<health::HealthRegistry>,
     provider_for_setup: ProviderKind,
-    token_for_ready: String,
     token_owned: String,
-    startup_reconcile_remaining: Arc<std::sync::atomic::AtomicUsize>,
-    startup_doctor_started: Arc<std::sync::atomic::AtomicBool>,
-    api_port: u16,
+    reconcile: Arc<ReconcileBarrier>,
 ) -> Result<Data, Error> {
     // Register in each guild for instant slash command propagation
     // (register_globally can take up to 1 hour)
@@ -32,7 +22,8 @@ pub(super) async fn run_bot_framework_setup(
         .known_slash_commands
         .set(cmd_names.clone());
     for guild in &ready.guilds {
-        if let Err(e) = poise::builtins::register_in_guild(ctx, commands, guild.id).await {
+        if let Err(e) = admitted(poise::builtins::register_in_guild(ctx, commands, guild.id)).await
+        {
             tracing::warn!(
                 "  ⚠ Failed to register commands in guild {}: {}",
                 guild.id,
@@ -49,27 +40,19 @@ pub(super) async fn run_bot_framework_setup(
         .bot_connected
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = shared_for_migrate.http.cached_serenity_ctx.set(ctx.clone());
-    let _ = shared_for_migrate
-        .http
-        .cached_bot_token
-        .set(token_for_ready.clone());
+    let health_registry_for_setup = &reconcile.health_registry;
+    super::super::chat_cards::recover(&shared_for_migrate, health_registry_for_setup);
+    super::super::decisions::worker::spawn(&shared_for_migrate, health_registry_for_setup.clone());
+    super::super::user_pairing::spawn(&shared_for_migrate);
     super::spawn_turn_completion_idle_queue_listener(
         shared_for_migrate.clone(),
         provider_for_setup.clone(),
     );
-    super::drain_pending_queue_exit_placeholder_clears(&shared_for_migrate).await;
-    // Parking remains enabled even when the periodic retry is disabled.
-    super::spawns::run_bot_spawn_queue_exit_clear_retry(&shared_for_migrate);
     health_registry_for_setup
         .register_http(provider_for_setup.as_str().to_string(), ctx.http.clone())
         .await;
 
     let shared_for_tmux = shared_for_migrate.clone();
-
-    super::footer_retirement::enqueue_completed_singletons(
-        &provider_for_setup,
-        &shared_for_tmux.token_hash,
-    );
 
     // (Phase 5.1 of intake-node-routing — issue #2007: `run_bot()` starts the
     // intake worker only after the lease result authorizes a registered gateway
@@ -78,27 +61,6 @@ pub(super) async fn run_bot_framework_setup(
     // Background: hot-reload skills on file changes (30s polling)
     // Scans home-level AND all active project-level skill directories.
     super::spawns::run_bot_spawn_skills_hot_reload(&shared_for_tmux, &provider_for_setup);
-
-    // #799: MCP credential watcher (Claude only).
-    // Watches ~/.claude.json and ~/.claude/.mcp.json (the MCP server registries)
-    // and posts a one-line notification to all active Claude sessions when the
-    // registered server set changes, so the operator can run /restart to pick up
-    // newly-authenticated MCP servers without losing context. The OAuth token file
-    // (~/.claude/.credentials.json) is intentionally not watched (#3554) — its
-    // refresh churn is not an MCP change.
-    if matches!(provider_for_setup, ProviderKind::Claude) {
-        if let Some(dedupe_window) = credential_watcher_dedupe_window() {
-            super::mcp_credential_watcher::spawn_watcher(
-                shared_for_tmux.clone(),
-                dedupe_window,
-                "🔔 MCP credential 변화 감지됨. 새 MCP 적용하려면 `/restart`.",
-            );
-        } else {
-            tracing::info!(
-                "MCP credential watcher disabled via config (mcp.watch_credentials=false)"
-            );
-        }
-    }
 
     // Restore inflight turns FIRST, then flush restart reports.
     // Recovery skips channels that have a pending restart report,
@@ -109,10 +71,7 @@ pub(super) async fn run_bot_framework_setup(
         &shared_for_tmux,
         &token_owned,
         &provider_for_setup,
-        &startup_reconcile_remaining,
-        &startup_doctor_started,
-        &health_registry_for_setup,
-        api_port,
+        &reconcile,
     );
     super::spawns::run_bot_spawn_periodic_catch_up(
         ctx.http.clone(),
@@ -123,67 +82,6 @@ pub(super) async fn run_bot_framework_setup(
     // Background: periodic cleanup for stale Discord upload files
     super::spawns::run_bot_spawn_upload_cleanup(&provider_for_setup);
 
-    // #1115 placeholder stall sweeper: safety net for placeholders
-    // whose owning turn task is stuck or dead. Edits Discord
-    // messages into stalled / abandoned states based on the
-    // inflight state file mtime.
-    //
-    // #2438 (#2427 final): thresholds relaxed to safety-net
-    // tone (stall 300s, abandon 1800s, initial 180s) after
-    // the four explicit-signal wires landed.
-    super::placeholder_sweeper::spawn_placeholder_sweeper(
-        ctx.http.clone(),
-        shared_clone.clone(),
-        provider_for_setup.clone(),
-    );
-
-    // #3412/#4342 startup reclaim: independent bounded passes finalize prior-
-    // generation frozen panels after the boot settle window and later delete
-    // current-bot `...` placeholders left unlinked by a POST-before-persist
-    // crash. Both passes reload durable protections and fail closed on identity.
-    super::startup_reclaim::spawn_startup_reclaim_sweep(
-        ctx.http.clone(),
-        shared_clone.clone(),
-        provider_for_setup.clone(),
-        health_registry_for_setup.started_at_unix(),
-    );
-
-    // #2436 (#2427 B wire): heartbeat-gap → explicit
-    // inflight cleanup. Faster cadence than the placeholder
-    // sweeper so a silently hung watcher loop is evicted
-    // before the time-based safety net has to act.
-    super::inflight_heartbeat_sweeper::spawn_heartbeat_sweeper(
-        shared_clone.clone(),
-        provider_for_setup.clone(),
-    );
-
-    // #1446 stall-deadlock recovery: complementary to the
-    // placeholder sweeper — scans attached watchers for the
-    // `attached=true && desynced=true && inflight stale` triad
-    // and force-cleans the channel so THREAD-GUARD does not
-    // queue the parent forever. Strictly more conservative
-    // thresholds than the THREAD-GUARD's intake-time check.
-    super::health::spawn_stall_watchdog(
-        health_registry_for_setup.clone(),
-        provider_for_setup.clone(),
-    );
-
-    // #1031 server-level idle detection (Option A — turn idle
-    // heuristic). Periodically scans each provider's active
-    // mailboxes and registers `system-detected:idle` monitoring
-    // entries when watcher heartbeat (#982) has not advanced
-    // within the configured threshold.
-    super::idle_detector::spawn_idle_detector(shared_clone.clone(), provider_for_setup.clone());
-
-    // Background: periodic reaper for dead tmux sessions that
-    // still show as working in the DB (catches watcher gaps)
-    #[cfg(unix)]
-    super::spawns::run_bot_spawn_dead_tmux_reaper(&shared_clone, &provider_for_setup);
-
-    // Background: periodic GC for stale thread sessions in DB.
-    // Normal idle/disconnected thread rows expire after 1 hour,
-    // but rows still carrying an active_dispatch_id stay until the
-    // 3-hour safety TTL so warm-resume sessions keep DB ownership.
     super::spawns::run_bot_spawn_stale_session_gc(&shared_clone, &provider_for_setup);
     super::intake_delivery_sweep::spawn_intake_delivery_sweep(shared_clone.clone());
 
@@ -202,7 +100,6 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
         commands::cmd_resume(),
         commands::cmd_pwd(),
         commands::cmd_status(),
-        commands::cmd_inflight(),
         commands::cmd_clear(),
         commands::cmd_stop(),
         commands::cmd_cancel_queued(),
@@ -212,10 +109,14 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
         commands::cmd_sidecar(),
         commands::cmd_fast(),
         commands::cmd_tool_call(),
-        commands::cmd_goals(),
+        poise::Command {
+            description: Some(
+                "/thinking on|off|status — 이 채널의 생각 줄을 켜거나 끄거나 상태를 봅니다".into(),
+            ),
+            ..commands::cmd_thinking()
+        },
         commands::cmd_effort(),
         commands::cmd_compact(),
-        commands::cmd_adk(),
     ];
     slash_commands.extend([
         commands::cmd_queue(),
@@ -234,7 +135,7 @@ async fn audit_or_prune_global_slash_commands(
     ctx: &serenity::Context,
     current_guild_command_names: std::collections::HashSet<String>,
 ) {
-    let globals = match serenity::Command::get_global_commands(ctx).await {
+    let globals = match admitted(serenity::Command::get_global_commands(ctx)).await {
         Ok(commands) => commands,
         Err(error) => {
             tracing::warn!("failed to list global slash commands for pruning: {error}");
@@ -266,7 +167,9 @@ async fn audit_or_prune_global_slash_commands(
             );
             continue;
         }
-        if let Err(error) = serenity::Command::delete_global_command(ctx, command.id).await {
+        if let Err(error) =
+            admitted(serenity::Command::delete_global_command(ctx, command.id)).await
+        {
             tracing::warn!(
                 command = %command_name,
                 command_id = command.id.get(),

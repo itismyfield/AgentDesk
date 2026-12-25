@@ -75,26 +75,15 @@ fn invariant_4371_hook_rejects_traversal_outside_projects_root() {
         inspect_claude_transcript(&outside, &root),
         Err(HookOutputGuardError::OutsideProjectsRoot)
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn invariant_4371_hook_rejects_symlink_escape() {
-    use std::os::unix::fs::symlink;
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = temp.path().join("projects");
-    let project = root.join("project");
-    std::fs::create_dir_all(&project).expect("project dir");
-    let outside = temp.path().join("outside.jsonl");
-    std::fs::write(&outside, assistant("clean").to_string()).expect("outside transcript");
-    let escape = project.join("escape.jsonl");
-    symlink(&outside, &escape).expect("symlink");
-
-    assert_eq!(
-        inspect_claude_transcript(&escape, &root),
-        Err(HookOutputGuardError::OutsideProjectsRoot)
-    );
+    #[cfg(unix)]
+    {
+        let escape = root.join("escape.jsonl");
+        std::os::unix::fs::symlink(&outside, &escape).expect("symlink");
+        assert_eq!(
+            inspect_claude_transcript(&escape, &root),
+            Err(HookOutputGuardError::OutsideProjectsRoot)
+        );
+    }
 }
 
 #[test]
@@ -128,7 +117,6 @@ async fn invariant_4371_blocked_stop_and_subagent_stop_emit_no_terminal_signal()
         let state = HookServerState::new_with_claude_projects_root(root);
         let mut broadcast = state.subscribe();
         let key = RegistryKey::new("claude", Some(&session_id), None).expect("registry key");
-        let _ = super::hook_registry::global().claim_once(key.clone());
         let response = hook_receiver_router_with_state(state)
             .oneshot(
                 Request::builder()
@@ -157,8 +145,9 @@ async fn invariant_4371_blocked_stop_and_subagent_stop_emit_no_terminal_signal()
             Err(tokio::sync::broadcast::error::TryRecvError::Empty
                 | tokio::sync::broadcast::error::TryRecvError::Closed)
         ));
-        assert!(
-            super::hook_registry::global().claim_once(key).is_empty(),
+        assert_eq!(
+            super::hook_registry::global().buffered_len(&key),
+            0,
             "blocked hook entered registry"
         );
     }

@@ -5,7 +5,8 @@ EXTENDS Naturals
 CONSTANTS Mode   \* "Before": shutdown marks the stamped row and boot fails on a pending receipt.
                  \* "MarkerStrict": the native CAS refuses every restart marker, even after the receipt commits.
 
-VARIABLES pg, receipt, row, marker, phase
+VARIABLES pg, receipt, row, marker, phase, consumed, visible, acknowledged, injected
+facts == <<consumed, visible, acknowledged, injected>>
 vars == <<pg, receipt, row, marker, phase>>
 
 \* The execution either has no native result yet or already stamped a failed receipt write.
@@ -55,10 +56,63 @@ WriterRetry == phase = "Running" /\ receipt # "None" /\ Cleanup("Running")
 
 Next == PgRecover \/ Complete \/ LiveRetry \/ Shutdown \/ Boot \/ BootSettle \/ WriterRetry
 
-Spec == Init /\ [][Next]_vars /\ WF_vars(PgRecover) /\ WF_vars(Complete) /\ WF_vars(Boot)
+Spec == Init /\ consumed = {} /\ visible = {} /\ acknowledged = {} /\ injected = FALSE
+        /\ [][Next /\ UNCHANGED facts]_<<vars, facts>>
+        /\ WF_vars(PgRecover) /\ WF_vars(Complete) /\ WF_vars(Boot)
         /\ WF_vars(BootSettle) /\ WF_vars(WriterRetry)
 
 NoBootHeld == phase # "Held"
 NoRowLossWithoutReceipt == ~row => receipt = "Committed"
 ReceiptEventuallySettled == (phase # "Live") ~> (receipt = "Committed" /\ ~row)
+
+delivery == <<pg, receipt, phase, facts>>
+
+DeliveryInit ==
+    /\ row = FALSE /\ marker = FALSE
+    /\ pg = "Down" /\ phase = "Live" /\ receipt = "None"
+    /\ consumed \in {{1}, {1, 2}}
+    /\ visible = {} /\ acknowledged = {} /\ injected = FALSE
+
+CommitReceipt ==
+    /\ phase # "Stopped" /\ pg = "Up" /\ receipt = "None"
+    /\ receipt' = "Committed"
+    /\ UNCHANGED <<pg, phase, consumed, visible, acknowledged, injected>>
+
+Put ==
+    /\ phase # "Stopped" /\ receipt = "Committed"
+    /\ \E id \in consumed \ acknowledged : visible' = visible \cup {id}
+    /\ UNCHANGED <<pg, phase, receipt, consumed, acknowledged, injected>>
+
+Ack ==
+    /\ phase # "Stopped"
+    /\ \E id \in visible \ acknowledged : acknowledged' = acknowledged \cup {id}
+    /\ UNCHANGED <<pg, phase, receipt, consumed, visible, injected>>
+
+Inject ==
+    /\ phase # "Stopped" /\ ~injected /\ injected' = TRUE
+    /\ UNCHANGED <<pg, phase, receipt, consumed, visible, acknowledged>>
+
+Resume ==
+    /\ phase = "Stopped" /\ phase' = "Running"
+    /\ UNCHANGED <<pg, receipt, consumed, visible, acknowledged, injected>>
+
+RecoverPg ==
+    /\ pg = "Down" /\ pg' = "Up"
+    /\ UNCHANGED <<phase, receipt, consumed, visible, acknowledged, injected>>
+
+DeliveryNext ==
+    \/ CommitReceipt \/ Put \/ Ack \/ Inject \/ Resume \/ RecoverPg
+    \/ /\ phase = "Live" /\ phase' = "Stopped"
+       /\ UNCHANGED <<pg, receipt, consumed, visible, acknowledged, injected>>
+
+DeliverySpec ==
+    /\ DeliveryInit /\ [][DeliveryNext /\ UNCHANGED <<row, marker>>]_<<delivery, row, marker>>
+    /\ WF_delivery(Resume) /\ WF_delivery(RecoverPg) /\ WF_delivery(CommitReceipt)
+    /\ WF_delivery(Put) /\ WF_delivery(Ack)
+
+OnlyConsumedAfterReceipt ==
+    /\ visible \subseteq consumed /\ acknowledged \subseteq visible
+    /\ (visible # {} => receipt = "Committed")
+IndependentAdmission == (phase # "Stopped" /\ ~injected) => ENABLED Inject
+DeliveryEventuallySettled == <>(acknowledged = consumed)
 =============================================================================

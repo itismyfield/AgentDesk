@@ -1,9 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { getDispatchedSessions } from "../../api/agentActivity";
 import { PageFrame } from "../../app/PageFrame";
 import { AlertDialog } from "../../kit/free/dialog-clean";
 import type { Notification } from "../NotificationCenter";
-import { useKanban } from "../../contexts/KanbanContext";
 import { useWorkspace } from "../../contexts/WorkspaceContext";
 import type { Agent } from "../../types";
 import { isSameSessionRow } from "../session-panel/SessionPanelModel";
@@ -16,11 +14,9 @@ import {
   buildTodoItems,
   buildTriageAlerts,
   buildUsageRows,
-  type SourceState,
 } from "./homeModel";
 import {
   campaignTodoSource,
-  cleanupStaleIdleSession,
   loadHomeCampaigns,
   loadHomeHealth,
   loadHomeMemento,
@@ -31,6 +27,9 @@ import {
   useAgentTurns,
   usePolled,
 } from "./useHomeData";
+import { useOpenDecisions } from "../decisions/decisionModel";
+import { useProjectScope } from "../projects/workspaces";
+import { CardBoundary } from "../common/CardBoundary";
 
 /** v3 home: 3-second unified triage + collapsed empty banner, agents & unlinked lanes, campaigns, routines, usage. */
 export default function HomePageView({
@@ -47,9 +46,13 @@ export default function HomePageView({
   onNotify?: (message: string, type?: Notification["type"]) => void;
 }) {
   const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
-  const { sessions, setSessions, sessionsFailed, refreshAgents } = useWorkspace();
-  const { kanbanCards, kanbanCardsState } = useKanban();
-  const campaigns = usePolled(loadHomeCampaigns, 60_000);
+  const { sessions, setSessions, sessionsFailed, refreshAgents, refreshSessions } = useWorkspace();
+  const scope = useProjectScope();
+  const shared = scope?.digest;
+  const ownCampaigns = usePolled(loadHomeCampaigns, 60_000, !shared);
+  const campaigns = shared ?? ownCampaigns;
+  const workspaceCampaigns = scope && campaigns.data ? { ...campaigns, data: { legacy: scope.projects } } : campaigns;
+  const decisions = useOpenDecisions();
   const health = usePolled(loadHomeHealth, 30_000);
   const usage = usePolled(loadHomeUsage, 60_000);
   const runtime = usePolled(loadRuntimeConfig, 300_000);
@@ -81,14 +84,12 @@ export default function HomePageView({
   const todo = useMemo(
     () =>
       buildTodoItems({
-        cards: kanbanCards,
-        campaigns: campaigns.data?.summaries ?? null,
-        documents: campaigns.data?.documents,
+        decisions: decisions.data?.decisions,
         legacy: campaigns.data?.legacy,
         tr,
         isKo,
       }),
-    [kanbanCards, campaigns.data, tr, isKo],
+    [decisions.data, campaigns.data, tr, isKo],
   );
   const usageRows = useMemo(() => buildUsageRows(usage.data ?? [], isKo), [usage.data, isKo]);
   const rule = useMemo(() => autoPauseRule(runtime.data), [runtime.data]);
@@ -112,44 +113,25 @@ export default function HomePageView({
     setBusyKeys((prev) => new Set(prev).add(sessionKey));
     try {
       const target = sessions.find((session) => session.session_key === sessionKey);
-      if (target?.status === "idle") {
-        const result = await cleanupStaleIdleSession(sessionKey);
-        if (result.disconnected) {
-          setSessions((prev) =>
-            prev.map((session) =>
-              isSameSessionRow(session, target) ? { ...session, status: "disconnected" } : session,
-            ),
-          );
-          onNotify?.(tr("오래된 세션을 정리했어요.", "Cleaned up the stale session."), "success");
-        } else {
-          onNotify?.(
-            result.reason
-              ? tr(`세션 상태 확인 완료 (${result.reason})`, `Session checked (${result.reason})`)
-              : tr("아직 활성 상태라 세션을 유지했어요.", "Session is still active; kept as-is."),
-            "info",
-          );
-        }
+      const result = await reconcileStaleSessionTurn(sessionKey);
+      if (result.reconciled) {
+        setSessions((prev) =>
+          prev.map((session) =>
+            isSameSessionRow(session, target)
+              ? { ...session, status: "idle", last_seen_at: Date.now() }
+              : session,
+          ),
+        );
+        onNotify?.(tr("멈춘 세션을 정리했어요.", "Reconciled the stale session."), "success");
       } else {
-        const result = await reconcileStaleSessionTurn(sessionKey);
-        if (result.reconciled) {
-          setSessions((prev) =>
-            prev.map((session) =>
-              isSameSessionRow(session, target)
-                ? { ...session, status: "idle", last_seen_at: Date.now() }
-                : session,
-            ),
-          );
-          onNotify?.(tr("멈춘 세션을 정리했어요.", "Reconciled the stale session."), "success");
-        } else {
-          onNotify?.(
-            result.reason
-              ? tr(`세션 상태 확인 완료 (${result.reason})`, `Session checked (${result.reason})`)
-              : tr("멈춘 세션 상태를 확인했어요.", "Checked session state."),
-            "info",
-          );
-        }
+        onNotify?.(
+          result.reason
+            ? tr(`세션 상태 확인 완료 (${result.reason})`, `Session checked (${result.reason})`)
+            : tr("멈춘 세션 상태를 확인했어요.", "Checked session state."),
+          "info",
+        );
       }
-      void getDispatchedSessions("live", { suppressErrorToast: true, maxRetries: 0, shareInflight: false }).then(setSessions).catch(() => {});
+      refreshSessions();
     } catch (error) {
       onNotify?.(
         error instanceof Error ? error.message : tr("세션 정리에 실패했어요.", "Failed to reconcile session."),
@@ -162,7 +144,7 @@ export default function HomePageView({
         return next;
       });
     }
-  }, [onNotify, sessions, setSessions, tr]);
+  }, [onNotify, refreshSessions, sessions, setSessions, tr]);
 
   const confirmStopAgentTurn = useCallback(async (agent: Agent) => {
     const name = agentName(agent, isKo);
@@ -185,56 +167,56 @@ export default function HomePageView({
     }
   }, [isKo, onNotify, refreshAgents, setSessions, tr]);
 
-  const cardsSource: SourceState = kanbanCardsState === "error" ? "failed" : kanbanCardsState === "ready" ? "ok" : "loading";
   const campaignsSource = campaignTodoSource(campaigns);
-  const details = campaigns.data && !campaigns.failed ? { failed: campaigns.data.detailFailed, cut: campaigns.data.detailsCut } : undefined;
-  const todoCollapsed = todo.length === 0 && triageAlerts.length === 0 && cardsSource === "ok" && campaignsSource === "ok";
+  const decisionsSource = decisions.isError ? "failed" : decisions.data ? "ok" : "loading";
+  const todoCollapsed = todo.length === 0 && triageAlerts.length === 0 && campaignsSource === "ok" && decisionsSource === "ok";
   const stopName = stopTarget ? agentName(stopTarget, isKo) : "";
 
   return (
     <PageFrame
       testId="home-page"
       title={tr("홈", "Home")}
-      description={tr(
-        "사람이 할 일이 맨 위예요. 그 아래로 에이전트·캠페인·루틴이 이어져요.",
-        "What needs a person comes first, followed by agents, campaigns, and routines.",
-      )}
     >
       <div className="flex min-w-0 flex-col gap-3 sm:gap-4">
         {todoCollapsed ? (
           <>
+            <CardBoundary name={tr("할 일", "to-dos")} isKo={isKo}>
             <HomeTodoCard
               items={todo}
               alerts={triageAlerts}
               agents={agents}
-              cards={cardsSource}
+              decisions={decisionsSource}
               campaigns={campaignsSource}
-              details={details}
-              isMobile={isMobileViewport}
               tr={tr}
               onReconcileSession={handleReconcileSession}
               busySessionKeys={busyKeys}
             />
-            <HomeSystemCard campaigns={campaigns} healthState={health} mementoState={memento} agents={agents} onlyWhenOff={isMobileViewport} healthTriageShown={hasHealthTriage} tr={tr} />
+            </CardBoundary>
+            <CardBoundary name={tr("시스템", "system status")} isKo={isKo}>
+            <HomeSystemCard healthState={health} mementoState={memento} agents={agents} onlyWhenOff={isMobileViewport} healthTriageShown={hasHealthTriage} tr={tr} />
+            </CardBoundary>
           </>
         ) : (
           <div className="flex min-w-0 flex-wrap items-stretch gap-3 sm:gap-4">
+            <CardBoundary name={tr("할 일", "to-dos")} isKo={isKo}>
             <HomeTodoCard
               items={todo}
               alerts={triageAlerts}
               agents={agents}
-              cards={cardsSource}
+              decisions={decisionsSource}
               campaigns={campaignsSource}
-              details={details}
-              isMobile={isMobileViewport}
               tr={tr}
               onReconcileSession={handleReconcileSession}
               busySessionKeys={busyKeys}
               className="flex-[2_1_32.5rem]"
             />
-            <HomeSystemCard campaigns={campaigns} healthState={health} mementoState={memento} agents={agents} onlyWhenOff={isMobileViewport} healthTriageShown={hasHealthTriage} tr={tr} className="flex-[1_1_18.75rem]" />
+            </CardBoundary>
+            <CardBoundary name={tr("시스템", "system status")} isKo={isKo}>
+            <HomeSystemCard healthState={health} mementoState={memento} agents={agents} onlyWhenOff={isMobileViewport} healthTriageShown={hasHealthTriage} tr={tr} className="flex-[1_1_18.75rem]" />
+            </CardBoundary>
           </div>
         )}
+        <CardBoundary name={tr("에이전트", "agents")} isKo={isKo}>
         <HomeAgentsCard
           entries={entries}
           turns={liveTurns}
@@ -244,10 +226,17 @@ export default function HomePageView({
           onOpenAgent={onOpenAgent}
           onStopAgentTurn={setStopTarget}
         />
+        </CardBoundary>
         <div className="flex min-w-0 flex-wrap items-stretch gap-3 sm:gap-4">
-          <HomeCampaignsCard campaigns={campaigns} tr={tr} className="flex-[3_1_26.25rem]" />
+          <CardBoundary name={tr("프로젝트", "projects")} isKo={isKo}>
+          <HomeCampaignsCard campaigns={workspaceCampaigns} tr={tr} className="flex-[3_1_26.25rem]" />
+          </CardBoundary>
+          <CardBoundary name={tr("오늘 루틴", "today's routines")} isKo={isKo}>
           <HomeRoutinesCard tr={tr} isKo={isKo} className="flex-[2_1_18.75rem]" />
+          </CardBoundary>
+          <CardBoundary name={tr("사용량", "usage")} isKo={isKo}>
           <HomeUsageCard tr={tr} isKo={isKo} usageState={usage} runtimeState={runtime} className="flex-[2_1_16.25rem]" />
+          </CardBoundary>
         </div>
       </div>
 

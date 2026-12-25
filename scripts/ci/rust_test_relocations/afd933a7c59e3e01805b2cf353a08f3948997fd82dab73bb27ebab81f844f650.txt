@@ -1,0 +1,1 @@
+agentdesk src/server/routes/agents_crud.rs server::routes::agents_crud::prompt_auto_commit_tests::prompt_auto_commit_only_commits_requested_path_and_preserves_other_changes agentdesk src/services/agent_prompt.rs services::agent_prompt::prompt_auto_commit_tests::prompt_auto_commit_only_commits_requested_path_and_preserves_other_changes

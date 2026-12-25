@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 
@@ -14,28 +15,20 @@ def listen(ready: Path) -> None:
     release = ready.with_suffix(".release")
     expired = ready.with_suffix(".expired")
     deadline = time.monotonic() + 180
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server, ExitStack() as clients:
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind(("127.0.0.1", 0))
         server.listen(4)
         server.settimeout(0.1)
         ready.write_text(str(server.getsockname()[1]), encoding="ascii")
-        connection = None
         while not release.exists() and time.monotonic() < deadline:
             try:
-                if connection is None:
-                    connection, _ = server.accept()
-                    connection.settimeout(0.1)
-                elif not connection.recv(65536):
-                    break
+                connection, _ = server.accept()
+                clients.enter_context(connection)
             except socket.timeout:
                 continue
-            except ConnectionResetError:
-                break
         if time.monotonic() >= deadline:
             expired.touch()
-        if connection is not None:
-            connection.close()
 
 
 def measure(case: Path) -> int:

@@ -32,6 +32,11 @@ pub(in crate::services::discord) fn identity_for_session_key<'a>(
     })
 }
 
+pub(super) fn thread_channel_id(channel_name: &str) -> Option<u64> {
+    let (_, id) = crate::services::provider::parse_thread_channel_name(channel_name)?;
+    id.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

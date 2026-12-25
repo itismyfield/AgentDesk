@@ -1,0 +1,10 @@
+stateDiagram-v2
+    [*] --> Requested
+    Requested --> Pinned: named owned open rollout, no current Stop hook, approval signal read and clear
+    Requested --> Held: deny or unobserved
+    Pinned --> Pinned: Stop hook, terminal record, replacement, approval or unread signal arrives
+    Pinned --> Held: any recheck fails; discard pin
+    Pinned --> Sent: same owned open rollout rechecked; Escape once
+    Held --> Requested: live request, same turn activity after Stop hook
+    Sent --> [*]
+    Held --> [*]

@@ -1,7 +1,13 @@
 # 재시작 뒤 쉬는 herdr Claude 세션의 첫 입력 (#8161 3차)
+<!-- doc-path-refs: removed herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/owner.rs src/services/discord/recovery_engine/herdr_row_end_settle_tests.rs -->
+<!-- doc-path-refs: removed src/services/claude_tui/readiness/compact.rs src/services/claude_tui/readiness/compact/completion.rs -->
 
 설계 기준: `land/batch-1115c` 9b42e53297(#8184 포함). 코드 좌표는 이 커밋 기준이고, 구현 레그에서 더한 새 함수·init 좌표(`observe_restored`, `idle_reading`, `launched_before_start`, `restored_screen_idle`, `dcserver.rs:969`, `evidence.rs:167-181`)만 구현 커밋 기준이다.
 범위: herdr 경로(`claude/herdr_turn`)만 고친다. tmux·legacy 경로와 공유 `observe()`의 의미는 바꾸지 않는다.
+
+## #8081 적용 기준 (2026-12-24)
+
+§5의 화면 조건 S1(`restored_screen_idle`)과 S2, D3의 행 끝 정산은 더는 쓰지 않는다. 재시작 뒤의 준비는 대화 기록과 원장 조건(T1–T5)과 내구 기록(D1, D2)으로만 본다. 아래 본문은 당시 설계 기록이다.
 
 ## 1. 관측 (맥 release 5726d52ca8, 2026-11-15 KST, 읽기 전용)
 
@@ -153,12 +159,12 @@ composer::when_idle 루프 (기존)
 | unread continuation | `:529-543` | unread_continuations | 조기 반환으로 거부 |
 | clear 인증 복원 | `readiness/source/clear.rs:217-245`(`:238-240`) | start=true, recovery=None | 대상 아님(기존 경로) |
 | clear adopt/wakeable | `source/clear.rs:330`, `:355`; `first_input.rs:100-122`, `:151-156` | clear 소비 | awaiting_clear면 restored를 쓰지 않음 |
-| compact 예약·완료 | `readiness/compact.rs:181`; `compact/completion.rs:114-115`, `:150-152` | compact_ticket, compact_done | T3에서 거부. compact는 restored proof를 쓰지 않음 |
+| compact 예약·완료 | `readiness/compact.rs:181`; `src/services/claude_tui/readiness/compact/completion.rs`의 `Reservation::compact_submitted`·`Reservation::finish_compact` | compact_ticket, compact_done | T3에서 거부. compact는 restored proof를 쓰지 않음 |
 | herdr 첫 입력 | `claude/herdr_turn/composer.rs:113-167` | (호출자) | observe_restored + S1 |
 | herdr 보류 감시 | `claude/herdr_turn/first_input.rs:148-171` | (호출자) | observe_restored + S1 |
 | herdr Busy 재관측 | `claude_tui/host_input/busy/herdr.rs:271-289` | 예약 후 즉시 not_sent | 변경 없음. 화면이 실행 중일 때의 Busy 분류라 대상이 아님 |
-| tmux 대기·초안 정리 | `claude_tui/input.rs:375-435`, `readiness/wait.rs:7` | (호출자) | 변경 없음(범위 밖). 특히 `claude_tui/input.rs:408` 초안 정리는 observe()에 묶여 있어 넓히지 않는다 |
-| tmux submission | `claude_tui/input/submission.rs:154-180` | (호출자) | 변경 없음 |
+| tmux 대기·초안 정리 | `claude_tui/input.rs`, [T3 이전 wait](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/readiness/wait.rs#L7) | (호출자) | 변경 없음(범위 밖). 특히 `claude_tui/input.rs` 초안 정리는 observe()에 묶여 있어 넓히지 않는다 |
+| tmux submission | [T3 이전 submission](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/input/submission.rs#L154-L180) | (호출자) | 변경 없음 |
 | 활동 표시 | `discord/turn_presence/activity/claude_activity.rs:82` | 읽기 | 변경 없음 |
 | watch_draft/current/modal | `readiness/mod.rs:625-676` | 감시 등록 | 변경 없음(tmux) |
 

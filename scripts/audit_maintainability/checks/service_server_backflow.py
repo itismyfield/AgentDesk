@@ -152,72 +152,65 @@ def _runtime_root_forwarders(text: str, is_root: bool) -> Iterable[tuple[int, st
                 yield path[-1][1], "::".join(names)
 
 
-def _removed_alias_findings() -> list[Finding]:
-    from ..common import all_rust_files
-
+def _removed_alias_findings(path: Path, raw: str) -> list[Finding]:
     findings: list[Finding] = []
-    for path in all_rust_files():
-        raw = path.read_text(encoding="utf-8")
-        rel = rel_posix(path)
-        forwarding_scope = (
-            rel in ROOT_FILES or rel == "src/cli.rs" or rel.startswith("src/cli/")
-        ) and not common.is_test_rs(path)
-        if not REMOVED_ALIAS.search(raw) and not (
-            forwarding_scope and RUNTIME_ROOT.search(raw)
-        ):
-            continue
-        state = StripState()
-        for lineno, line in enumerate(raw.splitlines(), start=1):
-            if REMOVED_ALIAS.search(strip_line(line, state)):
-                findings.append(
-                    Finding(
-                        rule=ALIAS_RULE,
-                        severity="error",
-                        file=rel_posix(path),
-                        line=lineno,
-                        message=(
-                            "removed alias `agentdesk_runtime_root` is referenced; "
-                            "call `crate::config::runtime_root()` directly"
-                        ),
-                        extra={"reference": "agentdesk_runtime_root"},
-                    )
+    rel = rel_posix(path)
+    forwarding_scope = (
+        rel in ROOT_FILES or rel == "src/cli.rs" or rel.startswith("src/cli/")
+    ) and not common.is_test_rs(path)
+    if not REMOVED_ALIAS.search(raw) and not (forwarding_scope and RUNTIME_ROOT.search(raw)):
+        return findings
+    state = StripState()
+    for lineno, line in enumerate(raw.splitlines(), start=1):
+        if REMOVED_ALIAS.search(strip_line(line, state)):
+            findings.append(
+                Finding(
+                    rule=ALIAS_RULE,
+                    severity="error",
+                    file=rel_posix(path),
+                    line=lineno,
+                    message=(
+                        "removed alias `agentdesk_runtime_root` is referenced; "
+                        "call `crate::config::runtime_root()` directly"
+                    ),
+                    extra={"reference": "agentdesk_runtime_root"},
                 )
-        if forwarding_scope and RUNTIME_ROOT.search(raw):
-            text = _production_text(path)
-            for offset, reference in _runtime_root_forwarders(text, rel in ROOT_FILES):
-                findings.append(
-                    Finding(
-                        rule=ALIAS_RULE,
-                        severity="error",
-                        file=rel,
-                        line=line_of(text, offset),
-                        message=(
-                            f"public runtime_root forwarding alias `{reference}`; "
-                            "call `crate::config::runtime_root()` directly"
-                        ),
-                        extra={"reference": reference},
-                    )
+            )
+    if forwarding_scope and RUNTIME_ROOT.search(raw):
+        text = _production_text(path)
+        for offset, reference in _runtime_root_forwarders(text, rel in ROOT_FILES):
+            findings.append(
+                Finding(
+                    rule=ALIAS_RULE,
+                    severity="error",
+                    file=rel,
+                    line=line_of(text, offset),
+                    message=(
+                        f"public runtime_root forwarding alias `{reference}`; "
+                        "call `crate::config::runtime_root()` directly"
+                    ),
+                    extra={"reference": reference},
                 )
+            )
     return findings
 
 
 def _run(allowlist: set[str]) -> Iterable[Finding]:
     del allowlist
-    from ..common import production_rust_files
+    from ..common import all_rust_files
 
     workspace_roots = {
         root for _, root in workspace_lib_roots(common.REPO_ROOT).values()
     }
-    # A library root declared by a workspace member can already be under src/.
-    sources = set(production_rust_files()) | workspace_roots
-
-    findings: list[Finding] = _removed_alias_findings()
-    for path in sorted(sources):
+    src_files = set(all_rust_files())
+    alias_findings: list[Finding] = []
+    findings: list[Finding] = []
+    for path in sorted(src_files | workspace_roots):
+        raw = path.read_text(encoding="utf-8")
+        if path in src_files:
+            alias_findings.extend(_removed_alias_findings(path, raw))
         rel = rel_posix(path)
-        if _is_assembly_file(rel) or common.is_test_rs(path):
-            continue
-        # Unreadable sources raise instead of reading as zero references.
-        if not PREFILTER.search(path.read_text(encoding="utf-8")):
+        if _is_assembly_file(rel) or common.is_test_rs(path) or not PREFILTER.search(raw):
             continue
         text = _production_text(path)
         is_root = rel in ROOT_FILES or path in workspace_roots
@@ -237,6 +230,7 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
                     extra={"reference": reference},
                 )
             )
+    findings = alias_findings + findings
     findings.sort(key=lambda f: (f.file, f.line or 0, f.extra.get("reference", "")))
     return findings
 

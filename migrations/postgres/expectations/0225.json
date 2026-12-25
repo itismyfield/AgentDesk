@@ -1,0 +1,8 @@
+[
+  "validated_constraint:public.auto_queue_entries:auto_queue_entries_status_check",
+  "validated_constraint:public.auto_queue_runs:auto_queue_runs_status_check",
+  "validated_constraint:public.message_outbox:message_outbox_status_check",
+  "validated_constraint:public.dispatch_outbox:dispatch_outbox_status_check",
+  "validated_constraint:public.routines:routines_status_check",
+  "validated_constraint:public.routine_runs:routine_runs_status_check"
+]

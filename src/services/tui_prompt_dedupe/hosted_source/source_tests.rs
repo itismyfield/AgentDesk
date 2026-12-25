@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use std::path::PathBuf;
 use std::sync::MutexGuard;
 
@@ -67,7 +68,7 @@ impl Fixture {
         )
         .unwrap();
         let source = source_id_for(session, &path).unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(LOGICAL, "spawn_nonce");
+        let marker = session_host::session_temp_path(LOGICAL, "spawn_nonce");
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, nonce).unwrap();
         let proposal = Proposal {
@@ -92,7 +93,7 @@ impl Fixture {
             execution_nonce: nonce.into(),
             tmux_session: LOGICAL.into(),
             channel_id: Some(CHANNEL),
-            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: Some(session.into()),
             launch_mode: "resume".into(),
@@ -138,7 +139,7 @@ impl Fixture {
         writeln!(log, "{}", serde_json::to_string(&event).unwrap()).unwrap();
         log.sync_all().unwrap();
         std::fs::write(
-            crate::services::tmux_common::session_temp_path(LOGICAL, "spawn_nonce"),
+            session_host::session_temp_path(LOGICAL, "spawn_nonce"),
             nonce,
         )
         .unwrap();
@@ -166,57 +167,9 @@ impl Drop for Fixture {
 fn a_source_reused_by_two_executions_does_not_choose_the_latest_nonce() {
     let fx = Fixture::new();
     let source = fx.source(N1, "native-one");
-    let original = capture("claude", LOGICAL, CHANNEL, &source.path, None).unwrap();
+    let payload = serde_json::json!({"session_id": "native-one", "transcript_path": source.path});
+    let original = capture_hook("claude", LOGICAL, CHANNEL, &payload, None).unwrap();
     fx.recorded_execution_source(N2, &source);
-    assert!(capture("claude", LOGICAL, CHANNEL, &source.path, None).is_none());
-    assert_eq!(
-        restore(
-            "claude",
-            LOGICAL,
-            CHANNEL,
-            &(source.path.display().to_string(), 0),
-            ("native-one", N1),
-        ),
-        Some(original.clone())
-    );
-    assert!(
-        restore(
-            "claude",
-            LOGICAL,
-            CHANNEL,
-            &(source.path.display().to_string(), 0),
-            ("native-one", "unrecorded-execution"),
-        )
-        .is_none()
-    );
+    assert!(capture_hook("claude", LOGICAL, CHANNEL, &payload, None).is_none());
     assert_eq!(original.execution_nonce, N1);
-}
-
-#[test]
-fn a_parked_observation_retains_its_source_until_the_handoff_drains() {
-    let fx = Fixture::new();
-    let source = fx.source(N1, "native-one");
-    let payload =
-        serde_json::json!({"session_id": source.session_id, "transcript_path": source.path});
-    let reservation = dedupe::reserve_discord_handoff("claude", LOGICAL, "discord origin");
-    let mut observed = dedupe::subscribe_observed_prompts();
-    let answer = observe_hook_at(
-        "claude",
-        LOGICAL,
-        "parked input",
-        (None, None),
-        chrono::Utc::now(),
-        &payload,
-        None,
-    );
-    assert_eq!(answer, dedupe::PromptObservation::ParkedForHandoff);
-    assert!(observed.try_recv().is_err());
-    fx.source(N2, "native-two");
-    drop(reservation);
-    let prompt = observed
-        .try_recv()
-        .expect("the real handoff drained its parked input");
-    let pin = prompt.hosted_source.unwrap();
-    assert_eq!(pin.execution_nonce, N1);
-    assert_eq!(pin.source, source);
 }

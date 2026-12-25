@@ -8,6 +8,22 @@ use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 mod tailnet_peer;
 pub(super) use tailnet_peer::is_tailnet_peer;
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct DashboardSession {
+    ok: bool,
+    auth_enabled: bool,
+    authenticated: bool,
+    csrf_token: &'static str,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct DashboardSocketTicket {
+    ticket: String,
+    expires_in: u64,
+}
+
 /// GET /api/auth/session
 /// Public authentication probe; never treats reaching this handler as proof.
 pub async fn get_session(
@@ -28,12 +44,12 @@ pub async fn get_session(
             ("cache-control", "no-store"),
             ("vary", "Authorization, Origin, Referer"),
         ],
-        Json(json!({
-            "ok": true,
-            "auth_enabled": auth_enabled,
-            "authenticated": authenticated,
-            "csrf_token": "",
-        })),
+        Json(DashboardSession {
+            ok: true,
+            auth_enabled,
+            authenticated,
+            csrf_token: "",
+        }),
     )
 }
 
@@ -44,7 +60,7 @@ pub(crate) async fn issue_ws_ticket(
     match access.issue(&headers) {
         Ok((ticket, expires_in)) => (
             [("cache-control", "no-store")],
-            Json(json!({"ticket": ticket, "expires_in": expires_in})),
+            Json(DashboardSocketTicket { ticket, expires_in }),
         )
             .into_response(),
         Err(status) => (
@@ -69,9 +85,7 @@ pub(crate) async fn issue_ws_ticket(
 /// Same-origin (Origin/Referer) bypass is intentionally NOT honoured for these
 /// paths because headers are trivially forgeable by a LAN attacker.
 fn is_internal_loopback_path(path: &str) -> bool {
-    path.starts_with("/hook/")
-        || path.starts_with("/hooks/")
-        || path.starts_with("/tui/")
+    path.starts_with("/hooks/")
         || path == "/dispatched-sessions/webhook"
         || path.starts_with("/internal/")
 }
@@ -91,6 +105,42 @@ fn peer_addr_from_request(req: &axum::extract::Request) -> Option<SocketAddr> {
 
 fn is_loopback_peer(peer: Option<SocketAddr>) -> bool {
     peer.is_some_and(|addr| addr.ip().is_loopback())
+}
+
+fn direct_collector_metadata(req: &axum::extract::Request) -> bool {
+    let headers = req.headers();
+    let hosts = headers.get_all(axum::http::header::HOST);
+    let mut hosts = hosts.iter();
+    let host = hosts.next();
+    let uri = req.uri().authority();
+    let local = |a: &axum::http::uri::Authority| {
+        !a.as_str().contains('@') && crate::utils::loopback_url::is_loopback_host(a.host())
+    };
+    (host.is_some() || uri.is_some())
+        && hosts.next().is_none()
+        && host.is_none_or(|h| {
+            h.to_str()
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .as_ref()
+                .is_some_and(local)
+        })
+        && uri.is_none_or(local)
+        && !headers.keys().any(|name| {
+            let key = name.as_str();
+            matches!(
+                key,
+                "authorization"
+                    | "origin"
+                    | "referer"
+                    | "forwarded"
+                    | "via"
+                    | "x-real-ip"
+                    | "x-agentdesk-forwarded-by"
+            ) || key.starts_with("x-forwarded-")
+                || key.starts_with("sec-fetch-")
+                || key.starts_with("tailscale-")
+        })
 }
 
 fn dashboard_auth_strength(
@@ -157,10 +207,9 @@ pub async fn auth_middleware(
     let headers = req.headers().clone();
     let peer = peer_addr_from_request(&req);
 
-    // Keep local control paths behind loopback/Bearer proof. Tokenless tailnet
-    // trust below is restricted to the two node-to-node routes.
-    if is_internal_loopback_path(path) {
-        if is_loopback_peer(peer) {
+    let ingest = req.method() == axum::http::Method::POST && path == "/rate-limits/ingest";
+    if is_internal_loopback_path(path) || ingest {
+        if is_loopback_peer(peer) && (!ingest || direct_collector_metadata(&req)) {
             return run_with_request_principal(req, next, AuthStrength::Loopback).await;
         }
         if let Some(expected_token) = state.config.server.auth_token.as_deref() {
@@ -188,26 +237,23 @@ pub async fn auth_middleware(
         return unauthorized_response();
     }
 
-    let Some(expected_token) = state.config.server.auth_token.as_deref() else {
-        // No auth configured — pass through
-        return run_with_request_principal(req, next, AuthStrength::None).await;
+    let Some(strength) = dashboard_auth_strength(&state.config, &headers, peer) else {
+        return unauthorized_response();
     };
-
-    if expected_token.is_empty() {
-        return run_with_request_principal(req, next, AuthStrength::None).await;
+    if super::super::web_surface::cluster_setup::matches_path(path)
+        && strength != AuthStrength::ServerAdmin
+        && req
+            .extensions()
+            .get::<super::super::web_surface::cluster_setup::GuardedClusterSetup>()
+            .is_none()
+    {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            Json(json!({"error":"forbidden","code":"cluster_setup_not_allowed"})),
+        )
+            .into_response();
     }
-
-    // Truly-public endpoints. These return no privileged data and are safe to
-    // expose without authentication on any interface.
-    if path == "/health" || path == "/auth/session" {
-        return run_with_request_principal(req, next, AuthStrength::None).await;
-    }
-
-    if let Some(strength) = dashboard_auth_strength(&state.config, &headers, peer) {
-        return run_with_request_principal(req, next, strength).await;
-    }
-
-    unauthorized_response()
+    run_with_request_principal(req, next, strength).await
 }
 
 /// Who may speak for a human on the human-input route: a non-browser process on this host,

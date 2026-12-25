@@ -1,5 +1,6 @@
 //! Stored-row cases and a scripted tmux the router, idle and resume host-check tests share.
 
+use crate::services::session_host;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 
@@ -9,7 +10,7 @@ use sqlx::PgPool;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, pending, wire};
 use crate::services::discord::host_key_derivation::test_support::seed_row;
 use crate::services::discord::host_teardown_gate::test_support::{Stored, seed};
-use crate::services::discord::{DiscordSession, SharedData, inflight};
+use crate::services::discord::{DiscordSession, SharedData};
 use crate::services::provider::ProviderKind;
 
 /// What the stored rows say about one session, as a host-checked caller reads them.
@@ -31,25 +32,12 @@ impl Case {
         Self::Conflict,
     ];
 
-    /// A found legacy row, or no row yet with no other trace, keeps main's path.
-    pub fn admitted(self) -> bool {
-        matches!(self, Self::Stored(Stored::Legacy | Stored::Missing))
-    }
-
-    /// Whether a sessions row exists for the case.
-    pub fn has_row(self) -> bool {
-        !matches!(
-            self,
-            Self::Stored(Stored::Missing | Stored::MissingHerdrMarker)
-        )
-    }
-
     pub async fn seed(self, pool: &PgPool, key: &str, tmux_name: &str, channel_id: u64) {
         match self {
             Self::Stored(stored) => seed(pool, key, tmux_name, channel_id, stored).await,
             Self::Conflict => {
                 let foreign = wire(&pending(&owner("1"), "n9"));
-                inflight::seed_session_row_keyed(pool, key, channel_id, Some(foreign)).await;
+                crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(pool, key, channel_id, Some(foreign)).await;
             }
         }
     }
@@ -70,6 +58,7 @@ pub async fn map_channel(shared: &SharedData, channel: ChannelId, channel_name: 
     let session = DiscordSession {
         session_id: None,
         memento_context_loaded: false,
+        selector_generation: 0,
         memento_reflected: false,
         current_path: None,
         history: Vec::new(),
@@ -214,7 +203,7 @@ impl Nameless {
             seed_row(pool, "claude", Some(other), &key(other), channel, None).await;
         }
         if self == Self::LegacyHerdrMarker {
-            let marker = crate::services::tmux_common::session_temp_path(tmux_name, "host_kind");
+            let marker = session_host::session_temp_path(tmux_name, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(marker, "herdr").unwrap();
         }

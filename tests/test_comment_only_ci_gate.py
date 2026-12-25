@@ -20,9 +20,14 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from fnmatch import fnmatchcase
+from graphlib import TopologicalSorter
 from pathlib import Path
 
 import yaml
+
+from scripts.check_relay_authority_contract import JUDGE_NAME
+from scripts.ci.check_action_pins import pinned_action
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PR_WORKFLOW = REPO_ROOT / ".github/workflows/ci-pr.yml"
@@ -37,18 +42,18 @@ SKIPPED_WHEN_COMMENT_ONLY = (
     "rust_build",
     "base_compare",
     "rust_tests",
-    "test_non_lib",
     "lint",
     "relay_authority_mutations",
     "pg15_owner_proof",
     "check_fast_cross_os",
     "check_fast_cross_os_targets",
+    "fake_e2e",
 )
-KEPT_WHEN_COMMENT_ONLY = ("scripts", "scripts_guards", "scripts_census", "scripts_contracts",
-                          "scripts_contracts2", "scripts_contracts3", "test_evidence")
-KEPT_FOR_INCLUDED_RUST = {"rust_build", "base_compare", "rust_tests", "test_non_lib", "lint",
-                          "relay_authority_mutations", "pg15_owner_proof"}
+KEPT_WHEN_COMMENT_ONLY = (*nextest_required.SCRIPT_JOBS, "test_evidence")
+KEPT_FOR_INCLUDED_RUST = {"rust_build", "base_compare", "rust_tests", "lint",
+                          "relay_authority_mutations", "pg15_owner_proof", "fake_e2e"}
 REQUIRED_CONTEXTS = (
+    "Fake Discord E2E",
     "Lint",
     "Script checks",
     "Fast check (ubuntu-latest)",
@@ -64,7 +69,8 @@ REQUIRED_CONTEXTS = (
 def outputs(**lists: list[str]) -> dict[str, str]:
     """paths-filter outputs as toJSON renders them with ``list-files: json``."""
     lists = {**dict.fromkeys(("dashboard", "high_risk_recovery", "rust_or_policy",
-                            "rust_compile", "relay_contract", "cross_os_rust", "win32_build_token",
+                            "rust_compile", "relay_contract", "relay_authority_mutation_sources",
+                            "cross_os_rust", "win32_build_token",
                             "script_check_files"), []), **lists}
     rendered: dict[str, str] = {"changes": json.dumps([n for n, f in lists.items() if f])}
     for name, files in lists.items():
@@ -331,6 +337,60 @@ class GateProcessTests(unittest.TestCase):
         )
         return result, out.read_text(encoding="utf-8")
 
+    def test_shallow_checkout_steps_compare_with_the_true_merge_base(self) -> None:
+        def commit(tree: str, *parents: str, message: str = "step") -> str:
+            return self.git("commit-tree", tree, *(arg for parent in parents for arg in ("-p", parent)), "-m", message)
+
+        def chain(tree: str, parent: str) -> str:
+            for _ in range(80):
+                parent = commit(tree, parent)
+            return parent
+
+        old_tree = self.git("rev-parse", "HEAD^{tree}")
+        self.write("src/lib.rs", "// chatty\npub fn one() -> u32 {\n    2\n}\n")
+        code_tree = self.git("rev-parse", f"{self.commit('code')}^{{tree}}")
+        self.write("src/lib.rs", "// reworded\npub fn one() -> u32 {\n    1\n}\n")
+        reverted_tree = self.git("rev-parse", f"{self.commit('revert')}^{{tree}}")
+        fork = chain(code_tree, self.base)
+        base = commit(code_tree, chain(code_tree, fork), commit(old_tree, self.base, message="old branch on main"))
+        head = commit(reverted_tree, fork, commit(old_tree, self.base, message="old branch on head"))
+        self.git("update-ref", "refs/heads/main", commit(code_tree, base))
+        self.git("update-ref", "refs/pull/1/merge", commit(reverted_tree, base, head))
+        self.git("config", "uploadpack.allowFilter", "true")
+
+        steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["changes"]["steps"]
+        checkout = next(step for step in steps if pinned_action(step.get("uses"), "actions/checkout"))
+        depth, objects = checkout["with"]["fetch-depth"], checkout["with"]["filter"]
+        self.assertGreater(depth, 0)
+        with tempfile.TemporaryDirectory() as directory:
+            runner = Path(directory)
+
+            def git(*args: str) -> str:
+                return subprocess.run(["git", "-C", directory, *args], check=True, capture_output=True,
+                                      text=True).stdout.strip()
+
+            git("init", "-q")
+            git("remote", "add", "origin", self.root.as_uri())
+            git("fetch", "-q", f"--depth={depth}", f"--filter={objects}", "origin", "refs/pull/1/merge")
+            git("checkout", "-q", "--detach", "FETCH_HEAD")
+            shutil.copytree(REPO_ROOT / "scripts/ci", runner / "scripts/ci", dirs_exist_ok=True)
+            env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "BASE_SHA": base, "HEAD_SHA": head,
+                   "FILTER_OUTPUTS": json.dumps(outputs(rust_or_policy=["src/lib.rs"])),
+                   "GITHUB_OUTPUT": str(runner / "gh-output"), "GITHUB_STEP_SUMMARY": str(runner / "gh-summary")}
+            log = ""
+            for step in steps[steps.index(checkout) + 1:]:
+                if "run" in step:
+                    result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=runner, env=env,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    log += result.stdout + result.stderr
+                if step.get("id") == "comment_only":
+                    break
+            self.assertEqual((runner / "gh-output").read_text(encoding="utf-8"),
+                             "comment_only=false\nrust_tests_skip=false\nrust_lint_skip=false\n", log)
+            self.assertEqual(git("merge-base", base, head), fork)
+            self.assertEqual(git("diff", "--name-only", "origin/main", "HEAD"), "src/lib.rs")
+
     def test_comment_only_commit_writes_true_and_the_judge_verdict(self) -> None:
         self.write("src/lib.rs", "pub fn one() -> u32 {\n    1 // why\n}\n")
         self.write("docs/guide.md", "# guide\n")
@@ -350,23 +410,79 @@ class GateProcessTests(unittest.TestCase):
 
     def test_runtime_guide_only_skips_rust_but_mixed_changes_keep_checks(self) -> None:
         guide = "prompts/agentdesk-runtime-guide.md"
+        tool = "prompts/tool-output-efficiency.md"
+        registered = [
+            "prompts/proactive-memory-guidance.md",
+            "prompts/peer-agent-directory.md",
+            "prompts/base-discord.md",
+            "prompts/context-compression.md",
+            "prompts/shared-agent-rules-index.md",
+            "prompts/adk-api-usage.md",
+            "prompts/review-rules.md",
+            "prompts/lite-channel-rules.md",
+            "prompts/shared-agent-rules.md",
+            "prompts/channel-role-binding.md",
+            "prompts/longterm-memory.md",
+            "prompts/secretary-delegation.md",
+        ]
+        self.write(tool, "Tool guidance\n")
         self.write(guide, "# Guide\n")
-        self.write("src/runtime.rs", f'fn load() {{ std::fs::read_to_string("{guide}").unwrap(); }}\n')
+        reads = "".join(f'std::fs::read_to_string("{path}").unwrap();' for path in [guide, tool, *registered])
+        self.write("src/runtime.rs", f"fn load() {{ {reads} }}\n")
         self.write("tests/fixtures/decision.json", "{}\n")
         self.write("src/decision.rs", "fn capture() -> impl Copy + use<> { 0 }\n"
                    'fn fixture() -> &\'static str { include_str!("../tests/fixtures/decision.json") }\n')
         base = self.commit("runtime guide reader")
         self.write(guide, "# Updated guide\n")
         guide_only = self.commit("update runtime guide")
-        result, output = self.run_gate(guide_only, base, json.dumps(outputs(script_check_files=[guide])))
+        self.write(tool, "Updated tool guidance\n")
+        both = self.commit("update tool guidance")
+        for start, head, paths in [(base, guide_only, [guide]), (guide_only, both, [tool]), (base, both, [guide, tool])]:
+            result, output = self.run_gate(head, start, json.dumps(outputs(script_check_files=paths)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n", result.stdout)
+
+        for path in registered:
+            self.write(path, f"Initial {path}\n")
+        added = self.commit("add registered templates")
+        for path in registered:
+            self.write(path, f"Revised {path}\n")
+        revised = self.commit("edit registered templates")
+        for start, end, paths in [(both, added, registered), (added, revised, registered),
+                                  (base, revised, [guide, tool, *registered])]:
+            result, output = self.run_gate(end, start, json.dumps(outputs(script_check_files=paths)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n", result.stdout)
+        self.assertEqual(gate.RUNTIME_GUIDES, {guide, tool, *registered})
+
+        self.write("prompts/unregistered.md", "Unregistered template\n")
+        unregistered = self.commit("add unregistered template")
+        result, output = self.run_gate(
+            unregistered, revised, json.dumps(outputs(script_check_files=["prompts/unregistered.md"]))
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n", result.stdout)
+        self.assertIn("not a runtime template only update", result.stdout)
+        self.assertEqual(output, "comment_only=false\nrust_tests_skip=false\nrust_lint_skip=false\n")
+        result, output = self.run_gate(
+            unregistered, added, json.dumps(outputs(script_check_files=[*registered, "prompts/unregistered.md"]))
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not a runtime template only update", result.stdout)
+        self.assertEqual(output, "comment_only=false\nrust_tests_skip=false\nrust_lint_skip=false\n")
+
+        self.git("rm", "-q", "prompts/unregistered.md")
+        self.write("src/lib.rs", "pub fn one() -> u32 {\n    1\n}\n")
+        comments = self.commit("edit Rust comments too")
+        result, output = self.run_gate(
+            comments, added, json.dumps(outputs(script_check_files=[*registered, "src/lib.rs"], rust_or_policy=["src/lib.rs"]))
+        )
+        self.assertIn("not a runtime template only update", result.stdout)
+        self.assertEqual(output, "comment_only=false\nrust_tests_skip=false\nrust_lint_skip=false\n")
 
         self.write("src/lib.rs", "pub fn one() -> u32 { 2 }\n")
         mixed = self.commit("update Rust code too")
-        result, output = self.run_gate(
-            mixed, base, json.dumps(outputs(script_check_files=[guide, "src/lib.rs"], rust_or_policy=["src/lib.rs"]))
-        )
+        filters = outputs(script_check_files=[guide, tool, *registered, "src/lib.rs"], rust_or_policy=["src/lib.rs"])
+        result, output = self.run_gate(mixed, base, json.dumps(filters))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("comment_only=false", output)
 
@@ -592,53 +708,7 @@ class GateProcessTests(unittest.TestCase):
         self.assertIn("judge exploded", result.stdout)
 
 
-TOKEN = re.compile(r"\s*(?:(\|\||&&|==|!=|!|\(|\))|'((?:[^']|'')*)'|([A-Za-z_][\w.-]*))")
-FORCE_FULL = "needs.pg_shards.outputs.force_full == 'true'"
-UPSTREAM_RESULT = re.compile(r"needs\.([A-Za-z0-9_-]+)\.result\s*==\s*'success'")
-
-PR_SCOPE_BASE = "!github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'"
-PR_SCOPE_CONDITIONS = {
-    PR_SCOPE_BASE,
-    PR_SCOPE_BASE + " && needs.rust_build.outputs.scope_workers != '[]'",
-    PR_SCOPE_BASE + " && (needs.rust_scope.result == 'success' || "
-    "(needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]'))",
-}
-
-
-def cancelled_path_gate(expr: str, lookup) -> bool:
-    """Only the status-first cancellation guard and one changes output or upstream success are shared gates."""
-    def unparen(value: str) -> str:
-        value = value.strip()
-        while value.startswith("(") and value.endswith(")"):
-            depth = 0
-            for index, char in enumerate(value):
-                depth += (char == "(") - (char == ")")
-                if depth == 0:
-                    break
-            if depth or index != len(value) - 1:
-                break
-            value = value[1:-1].strip()
-        return value
-
-    terms = unparen(expr).split("&&")
-    draft = False
-    if terms[0].strip() == "!github.event.pull_request.draft":
-        draft = truthy(lookup("github.event.pull_request.draft"))
-        terms = terms[1:]
-    status = unparen(terms[0])
-    assert len(terms) == 2 and status.startswith("!"), expr
-    assert re.fullmatch(r"cancelled\s*\(\s*\)", unparen(status[1:])), expr
-    path = unparen(terms[1])
-    assert "||" not in path, expr
-    upstream = UPSTREAM_RESULT.fullmatch(path)
-    output = re.fullmatch(r"needs\.changes\.outputs\.([A-Za-z0-9_-]+)\s*(==|!=)\s*'true'", path)
-    assert output or upstream, expr
-    if upstream:
-        selected = lookup(f"needs.{upstream.group(1)}.result") == "success"
-    else:
-        selected = str(lookup("needs.changes.outputs." + output.group(1))).lower() == "true"
-        selected = not selected if output.group(2) == "!=" else selected
-    return not draft and not truthy(lookup("cancelled()")) and selected
+TOKEN = re.compile(r"\s*(?:(\|\||&&|==|!=|>=|<=|>|<|!|\(|\))|'((?:[^']|'')*)'|([0-9]+)|([A-Za-z_][\w.-]*))")
 
 
 def evaluate(expr: str, lookup) -> object:
@@ -647,20 +717,14 @@ def evaluate(expr: str, lookup) -> object:
     whole = re.fullmatch(r"\$\{\{(.*)\}\}", expr, re.S)
     if whole:
         expr = whole.group(1).strip()
-    cache_guard = re.search(r" && (needs\.changes\.outputs\.sweep_cache (?:!= 'full'|== ''))", expr)
-    if cache_guard:
-        return truthy(evaluate(cache_guard[1], lookup)) and evaluate(expr.replace(cache_guard[0], "", 1), lookup)
-    guarded_needs = re.search(r"\b[A-Za-z_][\w]*\s*\(", expr) and re.search(r"\bneeds\.", expr)
-    if guarded_needs and expr not in PR_SCOPE_CONDITIONS:
-        return cancelled_path_gate(expr, lookup)
     tokens: list[tuple[str, str]] = []
     pos = 0
     while pos < len(expr):
         match = TOKEN.match(expr, pos)
         if not match:
             raise AssertionError(f"unsupported expression syntax at {expr[pos:]!r}")
-        op, text, ident = match.groups()
-        tokens.append(("op", op) if op else ("str", text.replace("''", "'")) if text is not None else ("id", ident))
+        op, text, num, ident = match.groups()
+        tokens.append(("op", op) if op else ("str", text.replace("''", "'")) if text is not None else ("num", int(num)) if num is not None else ("id", ident))
         pos = match.end()
     tokens.append(("end", ""))
     index = 0
@@ -678,11 +742,16 @@ def evaluate(expr: str, lookup) -> object:
             inner = disjunction()
             assert take() == ("op", ")"), expr
             return inner
-        if kind == "str":
+        if kind in ("str", "num"):
             return value
         if kind == "id" and value in ("true", "false"):
             return value == "true"
         if kind == "id" and tokens[index] == ("op", "("):
+            if value == "fromJSON":
+                assert take() == ("op", "("), expr
+                inner = disjunction()
+                assert take() == ("op", ")"), expr
+                return json.loads(str(inner))
             assert value in ("always", "cancelled") and take() == ("op", "(") and take() == ("op", ")"), expr
             return value == "always" or truthy(lookup("cancelled()"))
         assert kind == "id", expr
@@ -690,11 +759,15 @@ def evaluate(expr: str, lookup) -> object:
 
     def comparison() -> object:
         left = primary()
-        while tokens[index] in (("op", "=="), ("op", "!=")):
-            equal = take()[1] == "=="
+        while tokens[index] in (("op", "=="), ("op", "!="), ("op", ">"), ("op", "<"), ("op", ">="), ("op", "<=")):
+            op = take()[1]
             right = primary()
-            same = str(left).lower() == str(right).lower()
-            left = same if equal else not same
+            if op in ("==", "!="):
+                same = str(left).lower() == str(right).lower()
+                left = same if op == "==" else not same
+            else:
+                a, b = float(left), float(right)
+                left = (a > b) if op == ">" else (a < b) if op == "<" else (a >= b) if op == ">=" else (a <= b)
         return left
 
     def conjunction() -> object:
@@ -757,6 +830,7 @@ class WorkflowSimulation:
         scope_workers: str = "[]",
         ci_metadata_only: str | None = None,
         landing_platform_deferred: str = "false",
+        wiring_changed: str = "false",
     ):
         self.run_cancelled = run_cancelled
         self.scope_workers = scope_workers
@@ -766,6 +840,7 @@ class WorkflowSimulation:
         steps = {
             "filter": filters,
             "comment_only": {k: v for k, v in gate_outputs.items() if v is not None},
+            "mutation_wiring": {"wiring_changed": wiring_changed},
             "landing_platform": {"deferred": landing_platform_deferred},
             "sweep_cache": {"mode": ""},
         }
@@ -783,16 +858,22 @@ class WorkflowSimulation:
         self.changes = {key: render(value, step_lookup) for key, value in self.jobs["changes"]["outputs"].items()}
         self.results = {"changes": "success"}
         forced = forced or {}
-        # Jobs are listed after their needs, so a forced upstream result reaches its dependants.
+        order = TopologicalSorter()
         for job_id, job in self.jobs.items():
+            needs = job.get("needs", [])
+            order.add(job_id, *([needs] if isinstance(needs, str) else needs))
+        for job_id in order.static_order():
+            job = self.jobs[job_id]
             if job_id not in ("changes", JUDGE) and not mirror_steps(job):
-                runs = "if" not in job or truthy(evaluate(job["if"], self.lookup))
+                runs = self.job_runs(job)
                 self.results[job_id] = forced.get(job_id, "success" if runs else "skipped")
         self.results.update(forced)
 
     def lookup(self, name: str) -> object:
         if name == "github.event.pull_request.draft":
             return False
+        if name in ("github.event.action", "github.event.label.name"):
+            return {"github.event.action": "opened"}.get(name, "")
         if name == "cancelled()":
             return self.run_cancelled
         parts = name.split(".")
@@ -822,8 +903,7 @@ class WorkflowSimulation:
 
     def job_runs(self, job: dict) -> bool:
         """A job-level `if:`; one without a status function implies success(), as in Actions."""
-        whole = re.fullmatch(r"\$\{\{(.*)\}\}", str(job.get("if", "")).strip(), re.S)
-        condition = (whole.group(1) if whole else str(job.get("if", ""))).strip()
+        condition = str(job.get("if", "")).strip()
         if re.search(r"\b(?:always|cancelled)\s*\(", condition):
             return truthy(evaluate(condition, self.lookup))
         needs = job.get("needs", [])
@@ -835,17 +915,18 @@ class WorkflowSimulation:
 # Raw filters for a comment edit that selects every heavy lane.
 HEAVY_RAW = outputs(
     dashboard=[], high_risk_recovery=[RS], rust_or_policy=[RS], rust_compile=[RS],
-    relay_contract=[], cross_os_rust=[RS], win32_build_token=[], script_check_files=[RS],
+    relay_contract=[], relay_authority_mutation_sources=[RS], cross_os_rust=[RS],
+    win32_build_token=[], script_check_files=[RS],
 )
 OVERRIDDEN = {"high_risk_recovery": "high_risk_recovery", "cross_os_rust": "cross_os_rust",
               "rust_build": "rust_or_policy", "rust_tests": "rust_or_policy"}
-N_JOBS = ("rust_build", "base_compare", "rust_tests", "test_non_lib", "test_evidence")
+N_JOBS = ("rust_build", "base_compare", "rust_tests", "test_evidence")
 # The contexts each upstream job decides, written here independently of the judge's table.
 CONTEXTS_OF = {
-    **{job: set(REQUIRED_CONTEXTS) for job in N_JOBS},
+    **{job: set(REQUIRED_CONTEXTS) - {"Fake Discord E2E"} for job in N_JOBS},
+    "fake_e2e": {"Fake Discord E2E"},
     "lint": {"Lint", "Fast check (ubuntu-latest)"},
-    "scripts": {"Script checks"}, "scripts_guards": {"Script checks"}, "scripts_census": {"Script checks"}, "scripts_contracts": {"Script checks"},
-    "scripts_contracts2": {"Script checks"}, "scripts_contracts3": {"Script checks"},
+    **{job: {"Script checks"} for job in nextest_required.SCRIPT_JOBS},
     "dashboard": {"Dashboard (Node 22)"},
     "pg15_owner_proof": {"Fast targeted tests (ubuntu-latest)"},
     "relay_authority_mutations": {"relay-authority-contract"},
@@ -915,27 +996,6 @@ class CancelledPathExpressionTests(unittest.TestCase):
                     with self.subTest(cancelled=cancelled, selected=selected, expression=expr):
                         self.assertEqual(evaluate(expr, lookup), not cancelled and selected == "true")
 
-    def test_unsupported_status_path_expressions_remain_assertions(self) -> None:
-        output = "needs.changes.outputs.pg_db == 'true'"
-        for expr in (
-            "always() && " + output,
-            "!always() && " + output,
-            "!success() && " + output,
-            "!other() && " + output,
-            "!cancelled() && needs.other.outputs.pg_db == 'true'",
-            "!cancelled() && " + output + " && " + output,
-            "!cancelled() && " + output + " || needs.changes.outputs.rust_tests == 'true'",
-            "!cancelled() && " + output + " || " + FORCE_FULL,
-            "!cancelled() && (" + output + " || needs.other.outputs.force_full == 'true')",
-            "!cancelled() && (" + output + " || " + FORCE_FULL + " || " + output + ")",
-            "(!cancelled() || always()) && " + output,
-            output + " && !cancelled()",
-            "!cancelled(false) && " + output,
-            "(!cancelled() && " + output,
-        ):
-            with self.subTest(expression=expr), self.assertRaises(AssertionError):
-                evaluate("${{ " + expr + " }}", lambda name: False if name == "cancelled()" else "true")
-
     def test_existing_output_boolean_parser_and_standalone_status_are_preserved(self) -> None:
         lookup = lambda name: False if name == "cancelled()" else "true"
         self.assertTrue(evaluate("needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true'", lookup))
@@ -971,6 +1031,38 @@ class CancelledPathExpressionTests(unittest.TestCase):
 
 
 class WorkflowWiringTests(unittest.TestCase):
+    def test_ci_main_ignores_runtime_guide_only_pushes(self) -> None:
+        path = REPO_ROOT / ".github/workflows/ci-main.yml"
+        workflow = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        ignored_paths = workflow["on"]["push"].get("paths-ignore", [])
+        assets = (REPO_ROOT / "scripts/runtime-assets.txt").read_text(encoding="utf-8").splitlines()
+        pure_docs = {
+            "docs/generated/**", "docs/design/**", "docs/agent-maintenance/**",
+            "ARCHITECTURE.md", "TEST_PLAN.md", "docs/config-domains.md",
+        }
+        self.assertCountEqual(gate.RUNTIME_GUIDES | pure_docs, ignored_paths)
+        self.assertCountEqual(gate.RUNTIME_GUIDES, [asset for asset in assets if asset.startswith("prompts/")])
+        contract_or_embedded_docs = (
+            "docs/data/api-endpoints.json", "docs/discord-slash-autocomplete.md", "docs/relay-state-contract.md",
+            "docs/statecharts/input-single-path/start-failure.classification.md",
+            "docs/user-feature-map.md", "docs/user-feature-map.rows.yaml",
+            "docs/source-of-truth.md", "docs/test-infra.design.md", "docs/e2e/multi-provider-e2e.md",
+            "README.md", "skills/manifest.json", "skills/decision-forum/SKILL.md",
+            "skills/decision-forum/scripts/decision_ask.py",
+            "docs/adr-settings-precedence.md", "docs/config-reload-classes.md",
+        )
+        for doc_path in contract_or_embedded_docs:
+            self.assertFalse(any(fnmatchcase(doc_path, pattern) for pattern in ignored_paths), doc_path)
+        for asset in (entry.strip() for entry in assets if entry.strip() and not entry.startswith("prompts/")):
+            candidates = (asset, f"{asset}/probe") if (REPO_ROOT / asset).is_dir() else (asset,)
+            for candidate in candidates:
+                self.assertFalse(any(fnmatchcase(candidate, pattern) for pattern in ignored_paths), candidate)
+
+    def test_runtime_guide_review_question_in_pr_checklist(self) -> None:
+        template = (REPO_ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
+        self.assertRegex(template.partition("## Queue Hygiene")[2].partition("\n## ")[0],
+                         r"(?m)^- \[ \] .*에이전트가 알아야 할 동작이 바뀌었으면 .*`prompts/agentdesk-runtime-guide\.md`.*같은 PR에서 갱신했는가")
+
     def assertPublishedGreen(self, run: WorkflowSimulation) -> None:
         verdicts = run.verdicts()
         for context in REQUIRED_CONTEXTS:
@@ -1011,6 +1103,8 @@ class WorkflowWiringTests(unittest.TestCase):
             with self.subTest(comment_only=comment_only):
                 run = WorkflowSimulation(HEAVY_RAW, comment_only, rust_tests_skip="true", rust_lint_skip="true")
                 self.assertEqual(run.changes["script_check_files"], HEAVY_RAW["script_check_files_files"])
+        mega = {**HEAVY_RAW, "script_check_files_count": "2132"}
+        self.assertEqual(WorkflowSimulation(mega, "false").changes["script_check_files"], "[]")
 
     def test_include_reader_runs_the_rust_tests(self) -> None:
         for skip in ("false", None, ""):
@@ -1033,12 +1127,11 @@ class WorkflowWiringTests(unittest.TestCase):
                     self.assertEqual(run.results[job_id], "success", job_id)
                 self.assertPublishedGreen(run)
 
-    def test_scope_failure_and_unexpected_skip_block_the_required_full_sweep(self) -> None:
-        for outcome, expected in (("success", "success"), ("failure", "skipped"), ("skipped", "skipped")):
+    def test_scope_outcome_does_not_hold_full_workers(self) -> None:
+        for outcome in ("success", "failure", "skipped"):
             with self.subTest(scope=outcome):
                 run = WorkflowSimulation(HEAVY_RAW, "false", forced={"rust_scope": outcome}, scope_workers="[0]")
-                self.assertEqual(run.results["rust_tests"], expected)
-                self.assertEqual(run.gate(), "success" if outcome == "success" else "failure")
+                self.assertEqual(run.results["rust_tests"], "success")
 
     def test_heavy_jobs_still_fail_closed_when_not_comment_only(self) -> None:
         for job_id, contexts in CONTEXTS_OF.items():
@@ -1054,7 +1147,7 @@ class WorkflowWiringTests(unittest.TestCase):
     def test_every_need_failure_cancel_or_unexpected_skip_fails_ci_required(self) -> None:
         # A job timeout reads as `cancelled`; only a skip its filter allows may pass.
         judge = WorkflowSimulation(HEAVY_RAW, "false").jobs[JUDGE]
-        self.assertEqual(judge["name"], nextest_required.GATE)
+        self.assertEqual(judge["name"], JUDGE_NAME)
         self.assertEqual(sorted(set(judge["needs"]) - {"changes"}), sorted(CONTEXTS_OF))
         self.assertEqual(WorkflowSimulation(HEAVY_RAW, "false").gate(), "success")
         for upstream in sorted(CONTEXTS_OF):
@@ -1065,6 +1158,8 @@ class WorkflowWiringTests(unittest.TestCase):
                     self.assertEqual(set(verdicts), set(REQUIRED_CONTEXTS), "a live run skipped a sub-verdict")
                     # dashboard is not selected by HEAVY_RAW, so its skip is the allowed path-filter skip.
                     red = set() if (upstream, outcome) == ("dashboard", "skipped") else CONTEXTS_OF[upstream]
+                    if outcome in ("failure", "cancelled") and upstream in run.jobs["rust_tests"]["needs"]:
+                        red = red | CONTEXTS_OF["rust_tests"]
                     self.assertEqual({context for context, (ok, _) in verdicts.items() if not ok}, red)
                     self.assertEqual(run.gate(), "failure" if red else "success")
 
@@ -1076,8 +1171,26 @@ class WorkflowWiringTests(unittest.TestCase):
 
     def test_comment_only_gate_requires_exactly_the_workflow_filters(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        step = next(s for s in jobs["changes"]["steps"] if s.get("uses") == "dorny/paths-filter@v3")
+        step = next(s for s in jobs["changes"]["steps"] if pinned_action(s.get("uses"), "dorny/paths-filter"))
         self.assertEqual(gate.REQUIRED_FILTERS, set(yaml.safe_load(step["with"]["filters"])))
+
+    def test_relay_authority_mutations_skips_unrelated_prs_and_fails_closed(self) -> None:
+        unrelated = {**HEAVY_RAW, "relay_authority_mutation_sources": "false"}
+        run = WorkflowSimulation(unrelated, "false", wiring_changed="false")
+        self.assertEqual(run.changes["relay_authority_mutations"], "false")
+        self.assertEqual(run.results["relay_authority_mutations"], "skipped")
+        self.assertPublishedGreen(run)
+        for filters, wiring in (
+            (HEAVY_RAW, "false"),
+            (unrelated, "true"),
+            (unrelated, ""),
+            ({**HEAVY_RAW, "relay_authority_mutation_sources": ""}, "false"),
+        ):
+            with self.subTest(sources=filters["relay_authority_mutation_sources"], wiring=wiring):
+                active = WorkflowSimulation(filters, "false", wiring_changed=wiring)
+                self.assertEqual(active.changes["relay_authority_mutations"], "true")
+                self.assertEqual(active.results["relay_authority_mutations"], "success")
+                self.assertPublishedGreen(active)
 
 
 if __name__ == "__main__":

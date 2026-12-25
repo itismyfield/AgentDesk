@@ -1,7 +1,5 @@
 #[path = "recap_tests.rs"]
 mod recap;
-#[path = "restart_notice_actor_tests.rs"]
-mod restart_notice;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 #[path = "tool_card_actor_tests.rs"]
@@ -130,22 +128,21 @@ async fn the_actor_posts_each_unit_after_the_switch_once_even_across_a_restart()
     halt(stop, task).await;
 }
 
+const SAFETY_REFUSAL_NOTICE: &str = "⚠️ Claude 안전 검토로 응답이 중단되었습니다. 막힌 메시지는 다음 요청에 포함되지 않으니 표현을 바꿔 이어서 입력해 주세요.";
+
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     use crate::services::agent_protocol::NativeTerminalKind;
     use crate::services::claude::herdr_turn::HerdrTurnLines;
-    use crate::services::provider::ProviderKind;
     use crate::services::tui_o::shadow::SourceBinding;
     use crate::services::tui_o::writer::input_facts::{InputFacts, TurnState};
     use crate::services::tui_turn_state::{
-        jsonl_completion_scan_idle, observe_claude_jsonl_running_turn_state,
-        observe_claude_jsonl_turn_state,
+        observe_claude_jsonl_running_turn_state, observe_claude_jsonl_turn_state,
     };
     use serde_json::json;
 
     const QUOTE: &str = "Your response above was stopped by a safety classifier";
-    const NOTICE: &str = "Claude의 응답이 안전 분류기에 의해 중단되었습니다.";
 
     let (harness, path, source) = switched_over(b"");
     harness.gate.acquired();
@@ -227,7 +224,6 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
         );
     }
     replay(&refusal("foreign-stop", "earlier"), &mut reader);
-    assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
     let line = refusal("own-stop", "current").to_string();
     let (beginning, end) = line.split_at(line.len() - 1);
     append(&path, beginning.as_bytes());
@@ -238,11 +234,14 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
         TurnState::Open { .. }
     ));
     assert_eq!(reader.terminal(), None);
-    assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
     assert!(harness.port.posts().is_empty());
 
     append(&path, format!("{end}\n").as_bytes());
     assert!(reader.process_for_test(&line, &tx));
+    let api = json!({"type":"assistant", "uuid":"api-refusal", "sessionId":"s1",
+        "isApiErrorMessage":true, "message":{"role":"assistant", "stop_reason":"refusal",
+        "content":[{"type":"text", "text":"API Error: blocked"}]}});
+    replay(&api, &mut reader);
     polls(3).await;
     assert_eq!(
         (
@@ -255,10 +254,9 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
             Some(NativeTerminalKind::Aborted),
             TurnState::Idle,
             Some(true),
-            vec![NOTICE.to_owned()]
+            vec![SAFETY_REFUSAL_NOTICE.to_owned()]
         ),
     );
-    assert!(jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
     assert_eq!(
         observe_claude_jsonl_turn_state(&path),
         crate::services::tui_turn_state::TuiTurnState::Idle
@@ -273,12 +271,18 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     let mut next = HerdrTurnLines::default();
     replay(&prompt("next"), &mut next);
     replay(&refusal("own-stop", "current"), &mut next);
+    replay(&api, &mut next);
     polls(3).await;
+    assert_eq!(
+        facts.poll(MAX_READ_BYTES).unwrap().state,
+        TurnState::Open {
+            native_turn_id: Some("next".into())
+        }
+    );
     assert_eq!(next.terminal(), None);
-    assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
     append(&path, &row("next-answer", "next answer"));
     polls(3).await;
-    assert_eq!(harness.port.posts(), [NOTICE, "next answer"]);
+    assert_eq!(harness.port.posts(), [SAFETY_REFUSAL_NOTICE, "next answer"]);
     assert!(harness.alarms.taken().is_empty());
     halt(stop, task).await;
 }
@@ -490,6 +494,46 @@ async fn a_resumed_sessions_synthetic_chrome_is_excluded_and_the_next_answer_pos
             ("msg_e1:0#turn".into(), "turn_summary_open".into())
         ]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unplaced_resume_chrome_alarms_without_stopping_but_a_body_still_halts() {
+    for with_body in [false, true] {
+        let (harness, path, _) = switched_over(&row("m0", "before the switch"));
+        harness.gate.acquired();
+        let (stop, task) = spawn(harness.writer());
+        let last = if with_body {
+            "Unplaced assistant output."
+        } else {
+            "No response requested."
+        };
+        let synthetic = serde_json::json!({
+            "type": "assistant",
+            "uuid": "u-resume",
+            "message": {"model":"<synthetic>", "role":"assistant", "content":[
+                {"type":"text", "text":"No response requested."},
+                {"type":"text", "text":last}
+            ]}
+        });
+        append(&path, format!("{synthetic}\n").as_bytes());
+        append(&path, &row("m1", "later authoritative body"));
+        polls(3).await;
+        if with_body {
+            assert!(matches!(
+                harness.alarms.taken().as_slice(),
+                [WriterAlarm::SchemaBlocked { .. }]
+            ));
+            assert!(harness.port.posts().is_empty());
+            assert!(task.await.unwrap().is_some());
+        } else {
+            assert!(matches!(
+                harness.alarms.taken().as_slice(),
+                [WriterAlarm::ResumeChromeSkipped { .. }]
+            ));
+            assert_eq!(harness.port.posts(), ["later authoritative body"]);
+            halt(stop, task).await;
+        }
+    }
 }
 
 #[derive(Clone, Default)]

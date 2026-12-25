@@ -19,8 +19,7 @@ from .interrupted_tool_result import witness as interrupted_tool_result_witness
 from .normal_intake_evidence import content, tool_result
 from .wait_timeout import expand_markers, marker_identity
 
-# Discord text command (`!clear ...`): the router consumes it, so no native input or body follows.
-TEXT_COMMAND = re.compile(r"^![a-z][a-z_-]*(?:\s|$)")
+TEXT_COMMAND = re.compile(r"^(![a-z][a-z_-]*)(?:\s|$)")
 # turn/deliver input has no Discord mirror yet. Started turns carry `human_input` headless-trigger
 # metadata (its only producer); queued ones keep only the `[User: … (ID: author)]` prefix,
 # a busy one's with its attempt tag.
@@ -163,7 +162,8 @@ def compare(path, messages, *, marker_regex=None, run_id=None, input_mirror_auth
         elif (not author.get("bot") or is_our_send(message)
               or str(author.get("id")) in input_mirror_author_ids):
             target = mirrors
-            if TEXT_COMMAND.match(text):
+            command = TEXT_COMMAND.match(text)
+            if command and (command[1] != "!clear" or text.strip() == "!clear"):
                 commands.update(markers(text, pattern))
         else:
             text = relay_body(message) or ""

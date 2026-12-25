@@ -48,7 +48,7 @@ extract_function() {
 . "$PEER_VERDICT_SH"
 
 # Exercise the production functions without executing the deploy script.
-eval "$(extract_function _emit_terminal_deploy_marker)"
+eval "$(extract_function _emit_terminal_deploy_marker "${DEPLOY_SH%/*}/lib/deploy_lock.sh")"
 
 failures=0
 fail_test() {
@@ -103,7 +103,17 @@ fi
 run_bounded() {
     # (deadline_secs, out_path, command-string) -> rc, 124 on deadline.
     local deadline="$1" out="$2" cmd="$3"
-    ( eval "$cmd" ) > "$out" 2>&1 &
+    (
+        sleep() {
+            [ ! -e "$TMP_ROOT/poll.wait" ] || exit 1
+            printf '%s\n' "$*" > "$TMP_ROOT/poll.wait"
+            {
+                printf '%s\n' '✗ Cluster deploy: 1/2 peer(s) did not prove promotion: mac-mini'
+                printf '%s\n' '═══ DEPLOY FAILED (exit=1) ═══'
+            } >> "$log_path"
+        }
+        eval "$cmd"
+    ) > "$out" 2>&1 &
     local pid=$! waited=0
     while kill -0 "$pid" 2>/dev/null; do
         if [ "$waited" -ge "$deadline" ]; then
@@ -118,7 +128,7 @@ run_bounded() {
     return 0
 }
 
-poll_stmt="$(grep -F 'until [ -f ' "$DEPLOY_SH" | head -1)"
+poll_stmt="$(grep -F 'until [ -f ' "${DEPLOY_SH%/*}/lib/deploy_lock.sh" | head -1)"
 if [ -z "$poll_stmt" ]; then
     fail_test "could not find the one-shot wait command the script prints for the operator"
 else
@@ -132,20 +142,14 @@ else
         printf '%s\n' '═══ Cluster Deploy → Peers ═══'
         printf '%s\n' '  ✓ mac-air — ═══ Deploy Complete ═══; repo_head 4ee96e55e'
     } > "$log_path"
-    (
-        sleep 4
-        {
-            printf '%s\n' '✗ Cluster deploy: 1/2 peer(s) did not prove promotion: mac-mini'
-            printf '%s\n' '═══ DEPLOY FAILED (exit=1) ═══'
-        } >> "$log_path"
-    ) &
-    writer_pid=$!
     poll_rc=0
     run_bounded 40 "$TMP_ROOT/poll.out" "$poll_cmd" || poll_rc=$?
-    wait "$writer_pid" 2>/dev/null || true
+    if ! cmp -s "$TMP_ROOT/poll.wait" <(printf '3\n'); then
+        fail_test "polling must request exactly one three-second wait before the verdict"
+    fi
     if [ "$poll_rc" -eq 124 ]; then
         fail_test "the advised polling command never terminated on a log that reached a terminal marker"
-    elif ! grep -q '═══ DEPLOY FAILED (exit=1) ═══' "$TMP_ROOT/poll.out"; then
+    elif [ "$poll_rc" -ne 0 ] || ! cmp -s "$TMP_ROOT/poll.out" <(printf '%s\n' '═══ DEPLOY FAILED (exit=1) ═══'); then
         fail_test "an operator polling exactly as instructed must be handed the cluster verdict; got: $(cat "$TMP_ROOT/poll.out")"
     fi
     if grep -q 'repo_head 4ee96e55e' "$TMP_ROOT/poll.out"; then
@@ -648,7 +652,7 @@ fi
 # success-returning statements (e.g. echo that should be before not after the verdict call).
 
 # First, the structural check (text exists in the function).
-peer_deploy_body="$(extract_function _deploy_to_one_peer)"
+peer_deploy_body="$(extract_function _deploy_to_one_peer "${DEPLOY_SH%/*}/lib/deploy_peers.sh")"
 case "$peer_deploy_body" in
     *_wait_for_peer_deploy_verdict*) : ;;
     *) fail_test "_deploy_to_one_peer must use the observed peer verdict after SSH launches the deploy" ;;
@@ -660,8 +664,8 @@ esac
 
 # Now test rc propagation: load the function, stub its dependencies, and verify
 # that when _wait_for_peer_deploy_verdict fails (rc=1), _deploy_to_one_peer also fails.
-eval "$(extract_function _prepare_peer_binary)"
-eval "$(extract_function _deploy_to_one_peer)"
+eval "$(extract_function _prepare_peer_binary "${DEPLOY_SH%/*}/lib/deploy_peers.sh")"
+eval "$(extract_function _deploy_to_one_peer "${DEPLOY_SH%/*}/lib/deploy_peers.sh")"
 
 # Stub git to match actual invocation: git -C "$REPO" rev-parse HEAD
 # $1="-C", $2=$REPO path, $3="rev-parse", $4="HEAD"
@@ -690,6 +694,8 @@ ssh() {
 rsync() {
     return 0
 }
+
+_send_shared_config_to_peer() { :; }
 
 # Stub _deploy_peer_env_prelude to return empty string
 _deploy_peer_env_prelude() {
@@ -741,7 +747,7 @@ else
     esac
 fi
 
-if grep -q 'Cluster Deploy Complete (all peers healthy)' "$DEPLOY_SH"; then
+if grep -q 'Cluster Deploy Complete (all peers healthy)' "${DEPLOY_SH%/*}/lib/deploy_peers.sh"; then
     fail_test "the cluster verdict must not claim all peers healthy without naming the verified verdict"
 fi
 

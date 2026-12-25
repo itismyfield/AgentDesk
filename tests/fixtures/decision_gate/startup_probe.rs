@@ -10,9 +10,6 @@ mod config {
             pub fn claude_login_enabled_checked() -> Result<bool, String> {
                 Ok(false)
             }
-            pub fn admit_claude_wrapper(_: &mut std::process::Command) -> Result<(), String> {
-                Ok(())
-            }
         }
     }
 }
@@ -25,7 +22,6 @@ mod services {
         }
     }
     pub mod platform {
-        use std::collections::BTreeSet;
         use std::ffi::{OsStr, OsString};
         use std::path::{Path, PathBuf};
         use std::process::Command;
@@ -34,13 +30,12 @@ mod services {
             pub resolved_path: Option<String>,
         }
         pub fn apply_binary_resolution(_: &mut Command, _: &BinaryResolution) {}
-        pub fn augment_exec_path(_: &mut Command, _: &Path) {}
         pub mod binary_resolver {
             pub fn resolve_claude_binary_sealed(
                 _: crate::services::claude_command::ClaudeSeal,
             ) -> super::BinaryResolution {
                 super::BinaryResolution {
-                    resolved_path: None,
+                    resolved_path: std::env::args().nth(1),
                 }
             }
         }
@@ -53,13 +48,12 @@ mod services {
         fn standard_fallback_dirs() -> Vec<PathBuf> {
             Vec::new()
         }
-        fn extend_split_paths(
-            _: Option<OsString>,
-            _: &mut Vec<PathBuf>,
-            _: &mut BTreeSet<PathBuf>,
-        ) {
+        fn os_value_is_empty(_: &OsStr) -> bool {
+            true
         }
-        fn push_unique_path(_: PathBuf, _: &mut Vec<PathBuf>, _: &mut BTreeSet<PathBuf>) {}
+        fn unique_paths(_: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+            Vec::new()
+        }
         fn join_paths_lossy(_: Vec<PathBuf>) -> Option<OsString> {
             None
         }
@@ -81,9 +75,10 @@ fn main() {
     assert_eq!(key.as_deref(), Some("fixture-probe-sentinel"));
     assert_eq!(fallback.as_deref(), Some("fixture-fallback-sentinel"));
     let stub = std::env::args().nth(1).unwrap();
+    let (claude, resolution) = services::claude_command::ClaudeBinary::resolve().unwrap();
     for mut command in [
         services::platform::runtime_path::runtime_command(&stub).unwrap(),
-        services::claude_command::ClaudeCommandBuilder::for_tmux_wrapper_argv(&stub)
+        services::claude_command::ClaudeCommandBuilder::for_agents(&claude, &resolution)
             .into_command()
             .unwrap(),
     ] {

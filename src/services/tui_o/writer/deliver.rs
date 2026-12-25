@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::{Future, poll_fn};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -17,19 +18,19 @@ use super::pieces::{Derived, ImageAttachment, PieceWork};
 use super::{AlarmSink, DeliveryLease, DiscordPort, PostOutcome, SeenMessage, WriterAlarm};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::repost::admission::OriginalGate;
-use crate::services::tui_o::repost::dispatch::{DispatchPermit, RepostWriter};
-use crate::services::tui_o::repost::identity::PieceKey;
+use crate::services::tui_o::repost::dispatch::{DispatchPermit, RepostWriter, ids_for_key};
+use crate::services::tui_o::repost::o_piece_delivery::PieceKey;
 use crate::services::tui_o::repost::projection::ReceiptOverlay;
 use crate::services::tui_o::repost::runner::{RepostHook, TurnWriter};
 use crate::services::tui_o::repost::send::{DispatchReport, WireOutcome};
-use crate::services::tui_o::shadow::{SourceId, UnitKey};
+use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKind};
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::{
-    LedgerEntry, LedgerState, LocalRetryMark, PieceDisposition, PieceOutcome, PieceRecord, Unsent,
+    LedgerEntry, LedgerState, LocalRetryMark, PieceDisposition, PieceOutcome, PieceRecord,
+    SettledCoord, Unsent,
 };
-use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission::EpisodePermissionRecord;
-use crate::services::tui_prompt_dedupe::codex_verified::provenance::dormant::OwedOrigin;
 
+mod card_edits;
 #[path = "input_notices/migration.rs"]
 mod notice_migration;
 #[path = "input_notices/retry.rs"]
@@ -54,14 +55,9 @@ pub enum Step {
     LeaseBusy,
     /// The gateway is not Owned; retry this item once ownership returns.
     NoGateway,
-    /// The channel stays stopped until an operator acts; its alarm is raised.
     Stopped,
-    /// The exact episode permit refused the piece before its `Prepared`; it stays owed.
     Withheld,
 }
-
-/// Verified owed work's exact permit, checked under the gate before `Prepared` is appended.
-pub(crate) type Admission<'a> = (&'a EpisodePermissionRecord, &'a OwedOrigin);
 
 /// Highest message id O posted per channel in this process; Legacy keeps its live panel below it.
 static LAST_POSTED: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
@@ -78,6 +74,12 @@ pub fn seed_last_posted(channel: u64, ledger: &LedgerState) {
     }
 }
 
+fn resend_waits((_, unsent): (u64, &PieceRecord)) -> bool {
+    unsent
+        .retry_due(super::local_retry::LOCAL_RETRY_DELAY)
+        .is_some_and(|due| chrono::Utc::now() < due)
+}
+
 fn note_posted(channel: u64, msg_id: u64) {
     let mut posted = LAST_POSTED
         .lock()
@@ -86,48 +88,28 @@ fn note_posted(channel: u64, msg_id: u64) {
     *last = (*last).max(msg_id);
 }
 
-type Counts = Mutex<BTreeMap<u64, Arc<AtomicUsize>>>;
+type CountScope = (Option<PathBuf>, u64);
+type Counts = Mutex<BTreeMap<CountScope, Weak<AtomicUsize>>>;
 
-/// POSTs started per channel in this process and not ended yet. A channel's
-/// writers share one count, so a POST that outlives its writer still counts. Tests keep one per thread.
-#[cfg(not(any(test, feature = "test-support")))]
-static IN_FLIGHT: Counts = Mutex::new(BTreeMap::new());
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static IN_FLIGHT: Counts = const { Mutex::new(BTreeMap::new()) };
-}
+static POST_SCOPES: Counts = Mutex::new(BTreeMap::new());
 
-fn with_in_flight<R>(use_counts: impl FnOnce(&mut BTreeMap<u64, Arc<AtomicUsize>>) -> R) -> R {
-    let locked =
-        |counts: &Counts| use_counts(&mut counts.lock().unwrap_or_else(PoisonError::into_inner));
-    #[cfg(not(any(test, feature = "test-support")))]
-    return locked(&IN_FLIGHT);
-    #[cfg(any(test, feature = "test-support"))]
-    IN_FLIGHT.with(locked)
-}
-
-/// The POSTs of `channel` started and not ended in this process; `None` until a writer of the
-/// channel counted them.
-pub fn posts_in_flight(channel: u64) -> Option<usize> {
-    with_in_flight(|counts| {
-        counts
-            .get(&channel)
-            .map(|count| count.load(Ordering::SeqCst))
-    })
+fn shared_post_count(store: &ChannelStore) -> Arc<AtomicUsize> {
+    let scope = (
+        store.runtime_root().ok().map(Path::to_path_buf),
+        store.init().channel,
+    );
+    let mut counts = POST_SCOPES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(count) = counts.get(&scope).and_then(Weak::upgrade) {
+        return count;
+    }
+    counts.retain(|_, count| count.strong_count() != 0);
+    let count = Arc::default();
+    counts.insert(scope, Arc::downgrade(&count));
+    count
 }
 
 /// Counts one POST from before its request exists until the request is dropped, ended or aborted.
 struct Running(Arc<AtomicUsize>);
-
-pub(super) fn source_delivery_allowed(
-    channel: u64,
-    sources: impl IntoIterator<Item = SourceId>,
-) -> bool {
-    crate::services::tui_prompt_dedupe::codex_verified_channel_delivery_allowed(channel)
-        && sources.into_iter().all(|source| {
-            crate::services::tui_prompt_dedupe::codex_verified_o_source_allowed(channel, &source)
-        })
-}
 
 impl Running {
     fn start(count: Arc<AtomicUsize>) -> Self {
@@ -148,6 +130,22 @@ type Request = Pin<Box<dyn Future<Output = PostOutcome> + Send>>;
 enum Started {
     Done(PostOutcome),
     Running(Request),
+}
+
+impl Started {
+    fn poll(post: Request, running: Option<Running>, cx: &mut std::task::Context<'_>) -> Self {
+        let mut request: Request = match running {
+            Some(running) => Box::pin(post.map(move |outcome| {
+                drop(running);
+                outcome
+            })),
+            None => post,
+        };
+        match request.as_mut().poll(cx) {
+            Poll::Ready(outcome) => Self::Done(outcome),
+            Poll::Pending => Self::Running(request),
+        }
+    }
 }
 
 enum Refusal {
@@ -184,13 +182,22 @@ impl<H> Drop for LeaseReturn<H> {
     }
 }
 
+pub(super) struct StaleProgress {
+    pub(super) suspension: super::suspension::Suspension,
+    pub(super) closed_through: HashMap<SourceId, u64>,
+    pub(super) progress: [HashMap<String, Option<SettledCoord>>; 4],
+}
+
 pub struct ChannelWriter<P, L, A> {
+    pub(super) native_notices: Option<super::input_notices::NativeNoticeLookup>,
     pub(super) notice_owners: crate::services::tui_input::human_frame::history::notice_owner::Batch,
     pub(super) notice_cache:
         crate::services::tui_input::human_frame::history::notice_owner::generation::WorkCache,
     pub(super) notice_pending: super::input_notices::NoticePending,
     pub(super) notice_missing: std::collections::HashSet<UnitKey>,
     pub(super) boot: super::boot::Trace,
+    pub(super) stale_backlog: Option<StaleProgress>,
+    pub(super) undecided: std::collections::HashSet<UnitKey>,
     pub(super) suspension: super::suspension::Suspension,
     channel: u64,
     store: ChannelStore,
@@ -246,16 +253,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     ) -> Self {
         let channel = store.init().channel;
         let (stopped, paused) = (None, false);
-        let shared = |counts: &mut BTreeMap<_, Arc<AtomicUsize>>| {
-            Arc::clone(counts.entry(channel).or_default())
-        };
-        let posts = Some(with_in_flight(shared));
+        let posts = Some(shared_post_count(&store));
         let mut writer = Self {
+            native_notices: None,
             notice_owners: Default::default(),
             notice_cache: Default::default(),
             notice_pending: HashMap::new(),
             notice_missing: Default::default(),
             boot: super::boot::Trace::new(channel, None, 0, 0),
+            stale_backlog: None,
+            undecided: Default::default(),
             suspension: super::suspension::Suspension::default(),
             channel,
             store,
@@ -323,21 +330,35 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         self.repost_stops.iter().any(|stop| *stop.borrow())
     }
 
-    /// Outstanding ordinary pieces pin retired cursors; re-post turns have nothing owed.
-    pub fn delivery_allowed(&self, owing: bool) -> bool {
-        source_delivery_allowed(
-            self.channel,
-            self.store
-                .cursors()
-                .filter(|cursor| {
-                    (!cursor.retired || owing) && !self.suspension.contains(&cursor.source)
-                })
-                .map(|cursor| cursor.source.clone()),
-        )
+    pub(super) fn boot_capture_ready(&self) -> bool {
+        self.stale_backlog
+            .as_ref()
+            .is_some_and(|boot| boot.caught_up(&self.store))
+    }
+
+    pub(super) fn record_stale_piece(
+        &mut self,
+        piece: &PieceWork,
+        coord: Option<SettledCoord>,
+    ) -> Step {
+        self.record(LedgerEntry::Excluded {
+            unit_key: piece.unit_key.clone(),
+            reason: crate::services::tui_o::store::ledger::exclusion_reason::STALE_BACKLOG.into(),
+            settled_coord: coord,
+        })
+        .map_or_else(|step| step, |()| Step::Done)
     }
 
     pub fn store(&mut self) -> &mut ChannelStore {
         &mut self.store
+    }
+
+    pub(super) fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {
+        self.port.codex_profile_for_sessions()
+    }
+
+    pub(super) fn codex_subscription_check(&self) -> fn(&str) -> bool {
+        self.port.codex_subscription_check()
     }
 
     pub(super) fn retry_state(
@@ -361,6 +382,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
 
     pub fn channel(&self) -> u64 {
         self.channel
+    }
+
+    pub(super) fn posts_in_flight(&self) -> Option<usize> {
+        self.posts
+            .as_ref()
+            .map(|count| count.load(Ordering::SeqCst))
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -411,7 +438,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 io,
                 unsent,
             });
-            self.alarms.raise(self.channel, alarm);
+            use adk_failure_policy::{Failure, resolve};
+            let _ = resolve(Failure::IntegrityUnproved, |_| {
+                self.alarms.raise(self.channel, alarm)
+            });
         }
         Step::Stopped
     }
@@ -431,8 +461,22 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             Some(detail) => Err(self.stop(WriterAlarm::LedgerViolation { detail })),
             None => {
                 if let Some((serial, msg_id)) = posted {
+                    self.alarms.unresolved_cleared(self.channel);
                     self.boot.posted(self.store.ledger(), serial, msg_id);
                     note_posted(self.channel, msg_id);
+                    if let Some(piece) = self.store.ledger().piece(serial)
+                        && piece.unit_key.provider == ShadowProvider::Claude
+                    {
+                        let key = &piece.unit_key;
+                        if key.kind == UnitKind::Body
+                            && key.native_key.ends_with("#safety_classifier")
+                        {
+                            self.port
+                                .claude_turn_posted(self.channel, Some(&key.native_key));
+                        } else if key.is_turn_summary() {
+                            self.port.claude_turn_posted(self.channel, None);
+                        }
+                    }
                 }
                 Ok(())
             }
@@ -440,14 +484,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     }
 
     pub async fn deliver(&mut self, item: &Derived) -> Step {
-        self.deliver_admitted(item, None).await
+        self.deliver_at(item, None).await
     }
 
-    /// As [`Self::deliver`]; a piece with an admission posts only while its exact permit holds.
-    pub(crate) async fn deliver_admitted(
+    pub(crate) async fn deliver_at(
         &mut self,
         item: &Derived,
-        admission: Option<Admission<'_>>,
+        settled_coord: Option<SettledCoord>,
     ) -> Step {
         if self.is_stopped() {
             return Step::Stopped;
@@ -456,7 +499,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return step;
         }
         if let Derived::Piece(piece) = item
-            && let Some(step) = self.exclude_tool_result(&piece.unit_key)
+            && let Some(step) = self.exclude_tool_result_at(&piece.unit_key, settled_coord.as_ref())
         {
             return step;
         }
@@ -464,6 +507,26 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return Step::LeaseBusy;
         }
         match item {
+            Derived::SkipResumeChrome { at } => {
+                use adk_failure_policy::{Disposition, Failure, resolve};
+                let disposition = resolve(Failure::IsolatedItem, |alarm| {
+                    tracing::warn!(
+                        channel = self.channel,
+                        at,
+                        ?alarm,
+                        "[tui_o] unplaced synthetic resume chrome skipped"
+                    );
+                    self.alarms
+                        .raise(self.channel, WriterAlarm::ResumeChromeSkipped { at: *at });
+                });
+                if disposition == Disposition::SkipAndWarn {
+                    Step::Done
+                } else {
+                    self.stop(WriterAlarm::SchemaBlocked {
+                        reason: format!("unplaced synthetic row at {at}"),
+                    })
+                }
+            }
             Derived::Blocked { reason } => self.stop(WriterAlarm::SchemaBlocked {
                 reason: reason.clone(),
             }),
@@ -474,12 +537,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             }
             Derived::Excluded { unit_key, reason } => {
                 let (unit_key, reason) = (unit_key.clone(), reason.clone());
-                self.record(LedgerEntry::Excluded { unit_key, reason })
-                    .map_or_else(|step| step, |()| Step::Done)
+                self.record(LedgerEntry::Excluded {
+                    unit_key,
+                    reason,
+                    settled_coord,
+                })
+                .map_or_else(|step| step, |()| Step::Done)
             }
-            Derived::Piece(piece) => self.deliver_piece(piece, admission).await,
+            Derived::Piece(piece) => Box::pin(self.deliver_piece(piece, settled_coord)).await,
             Derived::Image(piece, attachment) => {
-                self.deliver_image(piece, attachment, admission).await
+                Box::pin(self.deliver_image(piece, attachment, settled_coord)).await
             }
         }
     }
@@ -488,23 +555,23 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     pub(super) async fn send_piece(
         &mut self,
         piece: &PieceWork,
-        admission: Option<Admission<'_>>,
         local_retry: Option<LocalRetryMark>,
         approved: Option<u64>,
+        settled_coord: Option<SettledCoord>,
     ) -> Step {
-        self.send_prepared(piece, admission, local_retry, approved, None)
+        self.send_prepared(piece, local_retry, approved, None, settled_coord)
             .await
     }
 
     async fn send_prepared(
         &mut self,
         piece: &PieceWork,
-        admission: Option<Admission<'_>>,
         local_retry: Option<LocalRetryMark>,
         approved: Option<u64>,
         attachment: Option<&ImageAttachment>,
+        settled_coord: Option<SettledCoord>,
     ) -> Step {
-        if let Some(step) = self.exclude_tool_result(&piece.unit_key) {
+        if let Some(step) = self.exclude_tool_result_at(&piece.unit_key, settled_coord.as_ref()) {
             return step;
         }
         let reply_to = match self.reply_for(piece).await {
@@ -519,10 +586,18 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return super::diagnostics::before_prepare(piece, "delivery_lease", Step::LeaseBusy);
         };
         let (gate, port, channel) = (Arc::clone(&self.gate), Arc::clone(&self.port), self.channel);
+        let nonce = if attachment.is_none() && port.enforces_nonce() {
+            PieceKey::new(piece.unit_key.clone(), piece.index)
+                .and_then(|key| ids_for_key(&key))
+                .map(|ids| ids.nonce().to_owned())
+        } else {
+            None
+        };
         let mut posts = self.posts.clone();
         let stops = self.repost_stops.clone();
         let boot = self.boot.clone();
         let owners = &self.notice_owners;
+        let native = self.native_notices.as_ref();
         let store = &mut self.store;
         let retry_cycle = &mut self.retry_cycle;
         // The first poll of the request runs under the gate, so no request starts after a
@@ -534,75 +609,54 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 {
                     return Err(Refusal::Later);
                 }
-                super::input_notices::admission::admit_notice(piece, store, Some(owners), |store| {
-                    // The exact permit is checked first and its lock held through the first poll.
-                    let mut start = || {
-                        let prepared = || LedgerEntry::Prepared {
-                            notice_origin: piece.notice_origin.clone(),
-                            serial,
-                            unit_key: piece.unit_key.clone(),
-                            piece_index: piece.index,
-                            payload: piece.payload.clone(),
-                            anchor_id,
-                            epoch,
-                            local_retry: local_retry.clone(),
-                            reply_to: Some(reply_to),
-                        };
-                        if attachment.is_some() {
-                            // The live port still receives the origin for authorization. Persisting
-                            // it separately here could leave it attached to a later body after a crash.
-                            store.append_ledger(prepared::image_attempt(piece)).map_err(|error| {
-                                Refusal::Store { detail: format!("{error:?}"), unsent: None }
-                            })?;
-                        } else {
-                            prepared::append_origins(store, serial, piece.output_origin.clone(), reply_to)
-                                .map_err(Refusal::Violation)?;
-                        }
-                        store
-                            .append_ledger(prepared())
-                            .map_err(|error| Refusal::Store {
-                                detail: format!("{error:?}"),
-                                unsent: Unsent::new(prepared()).map(Box::new),
-                            })?;
-                        if let Some(detail) = store.ledger().violation() {
-                            return Err(Refusal::Violation(detail.to_string()));
-                        }
-                        if let Some(rejected_serial) = approved {
-                            tracing::info!(channel, rejected_serial, serial, unit_key = ?piece.unit_key,
-                                "[tui_o] operator approval consumed by Prepared");
-                        }
-                        let running = posts.take().map(Running::start);
-                        let post: Request = match attachment {
-                            Some(image) => Box::pin(port.post_unit_attachment(
-                                channel, piece.payload.clone(), piece.output_origin.clone(),
-                                image.bytes.clone(), image.filename.clone(),
-                            )),
-                            None => Box::pin(port.post_origin_reply(
-                                channel, piece.payload.clone(), piece.output_origin.clone(),
-                                reply_to,
-                            )),
-                        };
-                        // `map` forwards each poll to the request; the count ends when it is ready or dropped.
-                        let mut request: Request = match running {
-                            Some(running) => Box::pin(post.map(move |outcome| {
-                                drop(running);
-                                outcome
-                            })),
-                            None => post,
-                        };
-                        boot.first_post(serial, epoch);
-                        Ok(match request.as_mut().poll(cx) {
-                            Poll::Ready(outcome) => Started::Done(outcome),
-                            Poll::Pending => Started::Running(request),
-                        })
+                super::input_notices::admission::admit_notice(piece, store, Some(owners), native, settled_coord.as_ref(), |store| {
+                    let prepared = || LedgerEntry::Prepared {
+                        tool_card_members: piece.tool_card_members.clone(),
+                        notice_origin: piece.notice_origin.clone(),
+                        serial,
+                        unit_key: piece.unit_key.clone(),
+                        piece_index: piece.index,
+                        payload: piece.payload.clone(),
+                        anchor_id,
+                        epoch,
+                        nonce: nonce.clone(),
+                        local_retry: local_retry.clone(),
+                        reply_to: Some(reply_to),
                     };
-                    match admission {
-                        None => start(),
-                        Some((record, origin)) => {
-                            let started = record.admit(origin, start);
-                            started.unwrap_or_else(|reason| Err(Refusal::Withheld(reason)))
-                        }
+                    if attachment.is_some() {
+                        store.append_ledger(prepared::image_attempt(piece)).map_err(|error| {
+                            Refusal::Store { detail: format!("{error:?}"), unsent: None }
+                        })?;
+                    } else {
+                        prepared::append_origins(store, serial, piece.output_origin.clone(), reply_to)
+                            .map_err(Refusal::Violation)?;
                     }
+                    store
+                        .append_ledger(prepared())
+                        .map_err(|error| Refusal::Store {
+                            detail: format!("{error:?}"),
+                            unsent: Unsent::new(prepared()).map(Box::new),
+                        })?;
+                    if let Some(detail) = store.ledger().violation() {
+                        return Err(Refusal::Violation(detail.to_string()));
+                    }
+                    if let Some(rejected_serial) = approved {
+                        tracing::info!(channel, rejected_serial, serial, unit_key = ?piece.unit_key,
+                            "[tui_o] operator approval consumed by Prepared");
+                    }
+                    let running = posts.take().map(Running::start);
+                    let post: Request = match attachment {
+                        Some(image) => Box::pin(port.post_unit_attachment(
+                            channel, piece.payload.clone(), piece.output_origin.clone(),
+                            image.bytes.clone(), image.filename.clone(),
+                        )),
+                        None => Box::pin(port.post_origin_reply(
+                            channel, piece.payload.clone(), piece.output_origin.clone(),
+                            reply_to, nonce.clone(), piece.unit_key.kind == UnitKind::Body,
+                        )),
+                    };
+                    boot.first_post(serial, epoch);
+                    Ok(Started::poll(post, running, cx))
                 }).unwrap_or_else(|reason| Err(match reason {
                     // Notice-only contention rotates the notice; the delivery lease was not the cause.
                     super::input_notices::admission::NoticeRefusal::Busy => {
@@ -656,7 +710,23 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if std::mem::take(&mut self.paused) {
             crate::services::tui_o::alarm::gateway_resumed(channel);
         }
-        let (outcome, held) = match started {
+        let (outcome, held) = Self::finish_post(started, held, POST_TIMEOUT).await;
+        let step = if attachment.is_some() {
+            self.record_image_outcome(serial, outcome, settled_coord)
+        } else {
+            self.record_outcome(serial, &piece.payload, outcome, settled_coord)
+                .await
+        };
+        drop(held);
+        step
+    }
+
+    async fn finish_post(
+        started: Started,
+        held: L::Held,
+        timeout: Duration,
+    ) -> (PostOutcome, Option<L::Held>) {
+        match started {
             Started::Done(outcome) => (outcome, Some(held)),
             Started::Running(request) => {
                 let (back, returned) = oneshot::channel();
@@ -666,7 +736,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     let _guard = guard;
                     request.await
                 });
-                let outcome = match tokio::time::timeout(POST_TIMEOUT, &mut task).await {
+                let outcome = match tokio::time::timeout(timeout, &mut task).await {
                     Ok(Ok(outcome)) => outcome,
                     Ok(Err(join)) => PostOutcome::Uncertain(format!("post task ended: {join}")),
                     Err(_) => {
@@ -678,18 +748,19 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 };
                 (outcome, returned.await.ok())
             }
-        };
-        let step = if attachment.is_some() {
-            self.record_image_outcome(serial, outcome)
-        } else {
-            self.record_outcome(serial, &piece.payload, outcome).await
-        };
-        drop(held);
-        step
+        }
     }
 
     /// Settles the one `Prepared` without a result, if any, before anything else is posted.
     pub(super) async fn settle_open(&mut self) -> Result<(), Step> {
+        self.settle_open_at(None, true).await
+    }
+
+    async fn settle_open_at(
+        &mut self,
+        current: Option<(u64, SettledCoord)>,
+        recovered: bool,
+    ) -> Result<(), Step> {
         let ledger = self.store.ledger();
         let Some((serial, open)) = ledger.unresolved() else {
             return Ok(());
@@ -698,30 +769,94 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return self.close_open_image();
         }
         let (payload, anchor) = (open.payload.clone(), ledger.anchor());
-        let earlier_same_payload =
-            (0..serial)
-                .filter_map(|earlier| ledger.piece(earlier))
-                .any(|piece| {
-                    let unsettled = matches!(
-                        piece.outcome,
-                        Some(
-                            PieceOutcome::NotFound
-                                | PieceOutcome::Ambiguous(_)
-                                | PieceOutcome::Unresolved(_)
-                        )
-                    );
-                    unsettled && piece.payload == payload
-                });
-        // This bot's latest posts here, newest first; one read back by id proves history readable.
-        let posted = (0..serial)
-            .rev()
-            .filter_map(|earlier| match ledger.piece(earlier)?.outcome {
-                Some(PieceOutcome::Posted(msg_id)) => Some(msg_id),
-                _ => None,
-            });
+        let earlier = (0..serial).filter_map(|index| ledger.piece(index));
+        let echo = confirm::echo_text(&payload);
+        let earlier_same_payload = earlier.clone().any(|piece| {
+            matches!(
+                piece.outcome,
+                Some(
+                    PieceOutcome::NotFound
+                        | PieceOutcome::Ambiguous(_)
+                        | PieceOutcome::Unresolved(_)
+                )
+            ) && confirm::echo_text(&piece.payload) == echo
+        });
+        let posted = earlier.rev().filter_map(|piece| match piece.outcome {
+            Some(PieceOutcome::Posted(msg_id)) => Some(msg_id),
+            _ => None,
+        });
         let proof_ids: Vec<u64> = posted.take(confirm::PROOF_IDS).collect();
-        let verdict = if open.unit_key.kind == crate::services::tui_o::shadow::UnitKind::InputNotice
-        {
+        let managed = self.repost.is_some()
+            && open.local_retry.is_none()
+            && PieceKey::new(open.unit_key.clone(), open.piece_index).is_some();
+        let verdict = if recovered && managed {
+            if let Some(verdict) = confirm::scan_once(
+                &*self.port,
+                self.channel,
+                anchor,
+                &payload,
+                earlier_same_payload,
+            )
+            .await
+            {
+                verdict
+            } else if let Some(nonce) = open.nonce.clone()
+                && self.port.enforces_nonce()
+                && !earlier_same_payload
+                && ledger.excluded(&open.unit_key).is_none()
+                && (chrono::Duration::zero()..chrono::Duration::seconds(120))
+                    .contains(&(chrono::Utc::now() - open.prepared_at))
+            {
+                let held = self
+                    .lease
+                    .try_acquire(self.channel, serial)
+                    .ok_or(Step::LeaseBusy)?;
+                let origin = ledger.output_origin(serial).cloned();
+                let reply = ledger.reply_to(serial);
+                let port = &self.port;
+                let channel = self.channel;
+                let gate = &self.gate;
+                let stops = &self.repost_stops;
+                let posts = &self.posts;
+                let started = poll_fn(|cx| {
+                    Poll::Ready(gate.admit(|_| {
+                        if stops.iter().any(|stop| *stop.borrow()) {
+                            return Err(Step::Withheld);
+                        }
+                        let request = port.post_origin_reply(
+                            channel,
+                            payload.clone(),
+                            origin.clone(),
+                            reply,
+                            Some(nonce.clone()),
+                            open.unit_key.kind == UnitKind::Body,
+                        );
+                        Ok(Started::poll(
+                            Box::pin(request),
+                            posts.clone().map(Running::start),
+                            cx,
+                        ))
+                    }))
+                })
+                .await
+                .ok_or(Step::NoGateway)??;
+                let (outcome, _held) =
+                    Self::finish_post(started, held, Duration::from_secs(4)).await;
+                if matches!(&outcome, PostOutcome::Created(msg) if msg.author_id == self.port.bot_id())
+                    || matches!(outcome, PostOutcome::Refused(_))
+                {
+                    return match Box::pin(self.record_outcome(serial, &payload, outcome, None))
+                        .await
+                    {
+                        Step::Done => Ok(()),
+                        step => Err(step),
+                    };
+                }
+                Verdict::Unresolved("recovered POST unconfirmed".into())
+            } else {
+                Verdict::Unresolved("recovered POST requires repost evidence".into())
+            }
+        } else if open.unit_key.kind == crate::services::tui_o::shadow::UnitKind::InputNotice {
             confirm::settle_notice(
                 &*self.port,
                 self.channel,
@@ -748,7 +883,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 LedgerEntry::Posted {
                     serial,
                     msg_id,
+                    tool_card_members: open.tool_card_members.clone(),
                     confirmation: None,
+                    settled_coord: current
+                        .filter(|(current, _)| *current == serial)
+                        .map(|(_, coord)| coord),
                 },
                 None,
             ),
@@ -817,18 +956,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
     fn live(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
         let live = Arc::clone(&self.repost_live.0);
         let stops = self.repost_stops.clone();
-        let channel = self.channel;
-        let sources: Arc<[SourceId]> = self
-            .store
-            .cursors()
-            .filter(|cursor| !cursor.retired)
-            .map(|cursor| cursor.source.clone())
-            .collect();
-        Arc::new(move || {
-            live.load(Ordering::SeqCst)
-                && stops.iter().all(|stop| !*stop.borrow())
-                && source_delivery_allowed(channel, sources.iter().cloned())
-        })
+        Arc::new(move || live.load(Ordering::SeqCst) && stops.iter().all(|stop| !*stop.borrow()))
     }
 
     fn start_request(&self) -> Box<dyn Send> {
@@ -846,8 +974,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
         let ledger = self.store.ledger();
         let (serial, anchor_id) = (ledger.next_serial(), ledger.anchor());
         let (origin, reply) = self.piece_origins(permit.key());
+        let tool_card_members = ledger
+            .latest_piece(permit.key().unit(), permit.key().piece_index())
+            .map(|(_, piece)| piece.tool_card_members.clone())
+            .unwrap_or_default();
         prepared::append_origins(&mut self.store, serial, origin, reply)?;
         let prepared = || LedgerEntry::Prepared {
+            tool_card_members: tool_card_members.clone(),
             notice_origin: None,
             serial,
             unit_key: permit.key().unit().clone(),
@@ -855,6 +988,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
             payload: permit.payload().to_owned(),
             anchor_id,
             epoch,
+            nonce: None,
             local_retry: None,
             reply_to: Some(reply),
         };
@@ -894,15 +1028,18 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
             };
             if matches!(
                 report.outcome,
-                WireOutcome::Unsent(_) | WireOutcome::Throttled
+                WireOutcome::Unsent(_) | WireOutcome::Throttled(_)
             ) && report.counted == 0
                 && report.wire == report.throttled
             {
-                let _ = self.record(LedgerEntry::NotSent { serial });
+                let _ = self.record(LedgerEntry::NotSent {
+                    serial,
+                    retry_at: None,
+                });
                 return;
             }
             let payload = open.payload.clone();
-            self.record_outcome(serial, &payload, outcome).await;
+            self.record_outcome(serial, &payload, outcome, None).await;
         }
     }
 }

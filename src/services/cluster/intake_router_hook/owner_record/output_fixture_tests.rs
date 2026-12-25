@@ -1,9 +1,6 @@
-//! Output-origin fixtures other custody tests share: a staged delivery whose origin is sealed.
 use super::*;
 use crate::db::{intake_outbox as outbox, test_postgres_db::TestPostgresDb};
-use crate::services::cluster::intake_router_hook::owner_record::{
-    custody, input_start, transfer_owner_in_tx,
-};
+use crate::services::cluster::intake_router_hook::owner_record::{custody, transfer_owner_in_tx};
 use serde_json::json;
 
 pub fn payload(channel: &str, message: &str, gateway: &str) -> outbox::InsertPendingPayload {
@@ -141,28 +138,13 @@ pub async fn fixture_for_provider(channel: &str, provider: &str) -> (FixtureDb, 
             .await
             .unwrap()
     );
-    let start = input_start::prepare(
+    let origin = start_delivery(
         &pool,
-        input_start::StartRequest {
-            delivery_id: delivery,
-            executor: "executor",
-            claim_owner: "worker-token",
-            incarnation: "origin-runtime",
-            frame: "input",
-            native_binding: &json!({"native":"original","nonce":"fixed"}),
-        },
+        delivery,
+        ("executor", "worker-token", "origin-runtime"),
+        &json!({"native":"original","nonce":"fixed"}),
     )
-    .await
-    .unwrap();
-    let origin = start.output_origin();
-    start
-        .submit(
-            "input",
-            &json!({"native":"original","nonce":"fixed"}),
-            |_| async {},
-        )
-        .await
-        .unwrap();
+    .await;
     (
         FixtureDb {
             _db: db,
@@ -171,6 +153,34 @@ pub async fn fixture_for_provider(channel: &str, provider: &str) -> (FixtureDb, 
         pool,
         origin,
     )
+}
+
+pub async fn start_delivery(
+    pool: &PgPool,
+    delivery: i64,
+    (executor, claim_owner, incarnation): (&str, &str, &str),
+    binding: &serde_json::Value,
+) -> Origin {
+    let started = sqlx::query("UPDATE intake_outbox r SET replay_disposition='started_unclassified',replay_owner_incarnation=$4,replay_preserved=COALESCE(r.replay_preserved,'{}'::jsonb)||jsonb_build_object('projection',jsonb_build_object('nonce',r.replay_episode_nonce,'binding',$5::jsonb)) FROM intake_outbox d JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation AND o.status='active' AND o.routing_cleanup IS NULL WHERE d.id=$1 AND r.id=d.routing_receipt_id AND d.routing_state='admitted' AND d.status='spawned' AND d.target_instance_id=$2 AND d.claim_owner=$3 AND r.replay_disposition='registered_not_started'")
+        .bind(delivery)
+        .bind(executor)
+        .bind(claim_owner)
+        .bind(incarnation)
+        .bind(binding)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(started.rows_affected(), 1);
+    let row: (String, String) =
+        sqlx::query_as("SELECT provider, channel_id FROM intake_outbox WHERE id=$1")
+            .bind(delivery)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    source_origin(Some(pool), &row.0, &row.1, "", Some(delivery))
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 pub async fn revoke(pool: &PgPool, origin: &Origin) {

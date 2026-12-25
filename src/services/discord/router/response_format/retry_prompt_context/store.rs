@@ -1,24 +1,28 @@
-pub(in crate::services::discord) fn peek(pool: Option<&sqlx::PgPool>, key: &str) -> Option<String> {
-    let Some(pool) = pool else {
-        return crate::services::discord::internal_api::get_kv_value(key)
-            .ok()
-            .flatten();
+use crate::services::discord::internal_api;
+use std::time::Instant;
+
+pub(in crate::services::discord) async fn read_before<T, E>(
+    deadline: Option<Instant>,
+    query: impl Future<Output = Result<T, E>>,
+) -> Option<T> {
+    let Some(deadline) = deadline else {
+        return query.await.ok();
     };
-    let key = key.to_owned();
-    crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |pool| async move {
-            sqlx::query_scalar::<_, String>(
-                "SELECT value FROM kv_meta WHERE key = $1
-                 AND (expires_at IS NULL OR expires_at > NOW())",
-            )
-            .bind(key)
-            .fetch_optional(&pool)
-            .await
-            .map_err(|error| error.to_string())
-        },
-        |error| error,
-    )
-    .ok()
-    .flatten()
+    if Instant::now() >= deadline {
+        return None;
+    }
+    match tokio::time::timeout_at(deadline.into(), query).await {
+        Ok(result) if Instant::now() < deadline => result.ok(),
+        _ => None,
+    }
+}
+
+pub(in crate::services::discord) async fn peek(
+    pool: Option<&sqlx::PgPool>,
+    key: &str,
+    deadline: Option<Instant>,
+) -> Option<String> {
+    read_before(deadline, internal_api::get_kv_value_async(pool, key))
+        .await
+        .flatten()
 }

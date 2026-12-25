@@ -1,62 +1,45 @@
 use crate::services::discord::health::state::EngineRuntime;
-#[cfg(test)]
-use adk_discord::services::discord::abandon_request_store;
 use adk_discord::services::discord::adk_session;
 pub(crate) mod admin_host_guard;
 pub(crate) mod agent_handoff;
-mod previous_provider_session;
 pub(crate) use adk_discord::services::discord::agentdesk_config;
-pub(crate) use adk_discord::services::discord::announce_audit;
-use adk_discord::services::discord::answer_flush_barrier;
+pub(crate) use adk_discord::services::discord::command_audit;
+#[cfg(unix)]
+pub(crate) use adk_discord::services::discord::external_adopt;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::herdr_terminate;
+use adk_discord::services::discord::previous_provider_session;
 pub(crate) use adk_discord::services::discord::session_locator;
 pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
 #[cfg(all(test, unix))]
 pub(crate) mod session_locator_fixture_test_support;
 // #3479 item-2: restart-gap message recovery extracted to its catch-up sibling.
 mod catch_up;
-pub(crate) use adk_runtime::services::discord::codex_absence;
-mod commands;
-#[cfg(test)]
-use adk_discord::services::discord::compact_turn_authority;
+use adk_discord::services::discord::thread_api;
+pub(crate) mod commands;
 #[cfg(unix)]
 pub(crate) use commands::stop::run_herdr_agent_stop;
+pub(crate) mod chat_cards;
 pub(crate) mod decision_forums;
 pub(crate) mod decisions;
 pub(crate) mod delegation_card;
-use adk_discord::services::discord::delete_ownership;
-use adk_discord::services::discord::delivery_lease_cell;
-mod delivery_lease_key;
-use adk_discord::services::discord::destructive_cancel_gate;
 use adk_discord::services::discord::discord_io;
-pub(crate) use adk_discord::services::discord::dispatch_policy;
+pub(crate) use adk_discord::services::discord::turn_admission;
 pub(crate) mod e2e_control;
-use adk_discord::services::discord::footer_retirement;
-use adk_discord::services::discord::footer_view_reconciler;
 pub(crate) use adk_discord::services::discord::formatting;
 use adk_discord::services::discord::gateway;
 pub use adk_discord::services::discord::gateway_tenure;
 pub(crate) mod health;
 pub(crate) use adk_discord::services::discord::host_defer_gate;
 pub(crate) use adk_discord::services::discord::host_key_derivation;
-pub(crate) use adk_discord::services::discord::host_liveness;
 #[cfg(test)]
 pub(crate) mod host_teardown_fixture_test_host;
 pub(crate) use adk_discord::services::discord::host_teardown_gate;
 pub(crate) use adk_discord::services::discord::http;
-mod idle_detector;
-use adk_discord::services::discord::idle_relay_drift;
-use adk_discord::services::discord::inflight;
-#[cfg(test)]
-pub(crate) use inflight::read_only_owner_snapshot::save_actual_episode_for_tests;
-pub(crate) use inflight::{install_codex_absence_reader, install_engine_probes};
-mod inflight_heartbeat_sweeper;
 use adk_discord::services::discord::mailbox_finish;
 use adk_discord::services::discord::mailbox_probe;
 pub(crate) use adk_engine::services::discord::inject_disposition;
 pub(crate) use adk_engine::services::discord::internal_api;
-mod mcp_credential_watcher;
 mod model_catalog;
 mod model_picker_interaction;
 pub(crate) mod monitoring_status;
@@ -65,61 +48,40 @@ pub(crate) use adk_runtime::services::discord::org_schema;
 pub(crate) mod org_writer;
 pub(crate) use adk_discord::services::discord::outbound;
 mod picker_components;
-use adk_discord::services::discord::placeholder_cleanup;
 use adk_discord::services::discord::placeholder_controller;
-use adk_discord::services::discord::placeholder_live_events;
-use adk_discord::services::discord::placeholder_sweeper;
 pub(crate) use adk_discord::services::discord::prompt_builder;
 use adk_discord::services::discord::queue_dispatch;
 pub(crate) use adk_discord::services::discord::queue_io;
 use adk_discord::services::discord::queue_marker;
 use adk_discord::services::discord::queue_reactions;
-// #5191: catch-up recovery dedup identity set (queue + active + reservation).
-use adk_discord::services::discord::queued_placeholders_store;
+use formatting::text_reply;
 mod reaction_cleanup;
 use adk_discord::services::discord::reaction_lifecycle;
-use adk_discord::services::discord::readopted_mailbox_ledger;
-use adk_discord::services::discord::relay_coord;
+
 use adk_discord::services::discord::relay_health;
 use adk_engine::services::discord::recovery_known_ids;
-pub(crate) mod relay_recovery;
-use adk_discord::services::discord::replace_outcome_policy;
 pub(crate) use adk_runtime::services::discord::response_sanitizer;
-// #3983 item4: one-shot top session banner emit + dual-path (sink/watcher) de-dup.
-use adk_discord::services::discord::session_banner;
-#[cfg(unix)]
-mod session_relay_sink;
-#[cfg(unix)]
-pub(crate) use session_relay_sink::journal::append_exact_metadata;
-#[cfg(all(test, unix))]
-pub(crate) use session_relay_sink::journal::exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt;
-#[cfg(all(test, unix))]
-pub(crate) use session_relay_sink::journal::install_exact_append;
 mod sidecar_interaction;
-// #1074: landing zone for the future recovery-engine module split (restart / runtime / manual_rebind; see `docs/recovery-paths.md`). Named `recovery_paths` to avoid shadowing the `recovery_engine as recovery` alias until the split lands.
 use adk_discord::services::discord::recovery_engine;
-#[cfg(test)]
-use adk_discord::services::discord::recovery_paths;
-mod restart_mode;
-// Scheduled-delivery isolation mark and outcome settlement for inflight turns.
-use adk_discord::services::discord::scheduled_turn;
 // Execution receipts of every row-removing ending, and settlement of rows kept marked.
 use adk_discord::services::discord::receipt_settle;
 #[cfg(test)]
 pub(crate) use receipt_settle::settle_v2_drops;
 // #1074: session identity parsing SSoT (legacy + namespaced session_key forms).
+pub(crate) use adk_discord::services::discord::pg_wakeup;
+mod gateway_holder;
 pub(crate) mod restart_report;
 mod router;
 mod runtime_bootstrap;
+mod safety_refusal;
+use adk_discord::services::discord::safety_refusal_card;
 use adk_discord::services::discord::skills_scan;
 use adk_discord::services::discord::turn_presence;
-#[cfg(all(test, unix))]
-pub(crate) use runtime_bootstrap::shared_data_without_policy_for_tests;
-pub(crate) use runtime_bootstrap::{GatewayReleaseError, request_gateway_release};
-mod turn_teardown_clearance;
-// #1446 stall-deadlock recovery: shared post-clear bookkeeping for the THREAD-GUARD
-// + stall-watchdog cleanup paths so neither leaks `global_active` / cancel tokens.
+mod user_pairing;
 pub use adk_runtime::services::discord::runtime_store;
+#[cfg(all(test, unix))]
+pub(crate) use runtime_bootstrap::routine_gateway_for_test;
+pub(crate) use runtime_bootstrap::{GatewayReleaseError, request_gateway_release};
 pub(crate) mod session_identity;
 use adk_discord::services::discord::session_idle_cleanup;
 use adk_discord::services::discord::session_runtime;
@@ -127,54 +89,32 @@ use adk_discord::services::discord::session_status_hook;
 pub(crate) use adk_discord::services::discord::settings;
 pub(super) use adk_runtime::services::discord::session_transition;
 pub(crate) mod shared_memory;
-// #3038 S1/S2: extracted SharedData field clusters (named sub-structs + their
-// dedicated inherent impls). See `shared_state::{QueuedPlaceholderState, SessionOverrideState}`.
 use adk_discord::services::discord::shared_state;
-use adk_discord::services::discord::single_message_panel;
-mod stall_recovery;
-mod startup_reclaim;
-use adk_discord::services::discord::status_panel_orphan_store;
 #[cfg(test)]
-use adk_discord::services::discord::status_panel_singleton_store;
+mod stall_recovery {
+    mod ke_queue_tests;
+    #[cfg(unix)]
+    mod ke_queue_unix_tests;
+}
+use adk_discord::services::discord::status_panel_orphan_store;
 pub(crate) use adk_runtime::services::discord::session_notice;
 pub(crate) mod session_notice_delivery;
 use adk_discord::services::discord::task_notification_delivery;
 #[cfg(unix)]
 mod subagent_card;
 pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
-use adk_engine::services::discord::synthetic_headless_message_id;
-mod terminal_coordinate;
 #[cfg(test)]
 pub(crate) use adk_discord::services::discord::test_fixtures;
-#[cfg(unix)]
-use adk_discord::services::discord::tmux;
+use adk_engine::services::discord::synthetic_headless_message_id;
 #[cfg(all(test, unix))]
 pub(crate) use test_fixtures::{
-    RestGuardForTest, claim_cross_channel_tmux_watcher_for_high_risk_test,
-    gateway_context_for_test, input_mailbox_for_test, input_queue_path_for_test,
+    RestGuardForTest, gateway_context_for_test, input_mailbox_for_test, input_queue_path_for_test,
     ready_gateway_for_test, rest_for_test,
 };
-#[cfg(test)]
-pub(crate) use test_fixtures::{register_resume_watcher_for_tests, resume_owner_channel_for_tests};
-// Keep the parent fixture path available to tests on every platform.
-#[cfg(all(test, not(unix)))]
-const _: fn(&SharedData, &str) -> Option<ChannelId> = resume_owner_channel_for_tests;
 
 use adk_discord::services::discord::turn_completion_events;
-#[cfg(test)]
-use adk_discord::services::discord::turn_end_summary;
+use adk_discord::services::discord::turn_end_wip_warning;
 
-use adk_discord::services::discord::live_bridge;
-#[cfg(unix)]
-use adk_discord::services::discord::tmux_lifecycle;
-#[cfg(unix)]
-mod tmux_reaper;
-#[cfg(all(test, unix))]
-use adk_discord::services::discord::tmux_restart_handoff;
-use adk_discord::services::discord::tmux_watcher_registry;
-#[rustfmt::skip]
-#[cfg(test)]
-mod tmux_watcher_registry_restore_tests;
 #[cfg(test)]
 mod dl_herdr_terminate_test_host;
 #[cfg(all(test, unix))]
@@ -185,12 +125,6 @@ mod dl_misc_test_host;
 mod dl_misc_unix_test_host;
 #[cfg(test)]
 mod dl_recovery_engine_test_host;
-#[cfg(all(test, unix))]
-mod dl_recovery_engine_unix_test_host;
-#[cfg(test)]
-mod dl_tmux_watcher_test_host;
-#[cfg(all(test, unix))]
-mod dl_tmux_watcher_unix_test_host;
 #[cfg(test)]
 mod dl_turn_bridge_test_host;
 #[cfg(all(test, unix))]
@@ -204,79 +138,48 @@ mod dl_turn_finalizer_unix_test_host;
 mod dl_turn_presence_test_host;
 #[cfg(all(test, unix))]
 mod dl_turn_presence_unix_test_host;
+#[cfg(any(unix, test))]
+use adk_discord::services::discord::herdr_owner_port;
 #[cfg(test)]
 pub(crate) use adk_discord::services::discord::krx_session_host_test_host;
 #[cfg(test)]
 pub(crate) use adk_discord::services::discord::krx_tui_o_test_host;
-#[cfg(test)]
-mod relay_coord_tests;
-#[cfg(any(unix, test))]
-use adk_discord::services::discord::herdr_owner_port;
-pub(crate) use adk_discord::services::discord::terminal_delivery_custody;
-use adk_discord::services::discord::tui_direct_abort_marker;
-use adk_discord::services::discord::tui_direct_pending_start;
+use adk_discord::services::discord::turn_retirement;
 #[cfg(any(unix, test))]
 pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
 mod tui_prompt_relay;
-use adk_discord::services::discord::turn_bridge;
 use adk_discord::services::discord::turn_finalizer;
-pub(crate) use adk_runtime::services::discord::replay_policy;
-#[cfg(all(test, unix))]
-pub(crate) use tui_prompt_relay::run_codex_rehydrate_pass_for_tests;
-#[cfg(unix)]
-#[path = "queue_io/input_owner/hold_bound.rs"]
-mod hold_bound;
-#[cfg(all(test, unix))]
-#[path = "queue_io/input_owner/admission_tests.rs"]
-mod input_owner_admission_tests;
-pub(crate) mod turn_lease;
+use adk_discord::services::discord::turn_stop;
 use adk_discord::services::discord::turn_view_reconciler;
-#[cfg(test)]
-use adk_discord::services::discord::watcher_lifecycle_decision;
 pub(crate) use adk_discord::services::discord::zombie_foreground_release;
-#[cfg(test)]
-pub(in crate::services::discord) use delivery_lease_cell::LeaseSnapshot;
-pub(in crate::services::discord) use delivery_lease_cell::{
-    DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseCell, DeliveryLeaseHeartbeat, LeaseHolder,
-    LeaseOutcome, lease_now_ms,
-};
 #[cfg(unix)]
 pub(crate) use recovery_engine::herdr_reader::local_reconnect_health as herdr_reconnect_health;
-#[allow(unused_imports)]
-pub(in crate::services) use relay_coord::TmuxRelayCoord;
-#[allow(unused_imports)]
-pub(in crate::services::discord) use tmux_watcher_registry::{
-    TMUX_WATCHER_STALE_HEARTBEAT_MS, TmuxWatcherBinding, TmuxWatcherHandle, TmuxWatcherRegistry,
-    TmuxWatcherRegistryGuard, lock_tmux_watcher_registry, tmux_watcher_now_ms,
-};
-pub(in crate::services::discord) use {
-    crate::services::discord::health::relay_state::lease::DeliveryLeaseKey,
-    relay_health::RelayFrontierToken,
-};
 // Bootstrap uses this entry point for the startup sweep.
 pub(in crate::services::discord) use catch_up::catch_up_missed_messages;
 #[cfg(test)]
 pub(in crate::services::discord) use mailbox_finish::mailbox_finish_cancelled_turn;
 #[cfg(test)]
+pub(in crate::services::discord) use mailbox_finish::mailbox_finish_turn;
+#[cfg(test)]
 pub(in crate::services::discord) use mailbox_finish::mailbox_finish_turn_if_matches;
+#[cfg(test)]
+pub(in crate::services::discord) use mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before;
 pub(in crate::services::discord) use mailbox_finish::{
     MailboxLookup, mailbox_clear_channel, mailbox_clear_recovery_marker,
-    mailbox_finish_cancelled_turn_on, mailbox_finish_judged_turn, mailbox_finish_turn,
-    mailbox_finish_turn_if_matches_episode_started_before, unavailable_finish_turn_result,
+    mailbox_finish_cancelled_turn_on, mailbox_finish_judged_turn, unavailable_finish_turn_result,
 };
 pub(in crate::services::discord) use mailbox_probe::{
     mailbox_has_active_turn, mailbox_has_blocking_active_turn,
     mailbox_has_blocking_active_turn_or_unreachable,
 };
-pub(in crate::services::discord) use recovery_engine as recovery;
 // #3038 S1: re-export the extracted cluster type so the `SharedData` field
 // declaration and constructor literals reference it without a module-qualified
 // path (surface freeze, #3294/#3295 pattern).
 pub(crate) use crate::services::turn_orchestrator::HeadlessTurnStartError;
 pub(crate) use queue_io::decision_drain;
-pub(crate) use queue_io::input_ingress::takes_start as owner_takes_start;
+pub(crate) use queue_io::input_owner::ingress::takes_start as owner_takes_start;
 #[cfg(all(test, unix))]
-pub(crate) use queue_io::input_ingress::{
+pub(crate) use queue_io::input_owner::ingress::{
     ADOPTS as OWNER_ADOPTS_FOR_TEST, execution as owner_execution_for_test,
     installed as input_owner_installed_for_test,
 };
@@ -285,17 +188,13 @@ pub(crate) use queue_io::input_owner::origin::Execution as OwnerExecutionForTest
 #[cfg(all(test, unix))]
 pub(crate) use queue_io::input_owner::{
     drive as owner_drive_for_test, effect as owner_effect_for_test,
-    held_watch as owner_held_watch_for_test, recovery as owner_recovery_for_test,
+    held_watch as owner_held_watch_for_test,
 };
 #[cfg(all(test, unix))]
 pub(crate) use router::TurnKind;
 #[cfg(test)]
-pub(crate) use router::{checkpoint_waits_for_admission, execute_intake_turn_core};
-#[cfg(unix)]
-pub(crate) use session_relay_sink::run_session_bound_discord_relay_supervisor;
-pub(in crate::services::discord) use shared_state::{
-    PlaceholderState, PolicyRuntime, QueuedPlaceholderState, RuntimeHttpCache,
-};
+pub(crate) use router::execute_intake_turn_core;
+pub(in crate::services::discord) use shared_state::RuntimeHttpCache;
 // #3038 S2: the cluster-D members were `pub(super)` on `SharedData` (visible up
 // to `crate::services`), so the group type is re-exported with that same scope.
 pub(in crate::services) use shared_state::SessionOverrideState;
@@ -317,56 +216,33 @@ use std::time::Instant;
 
 use tokio::sync::Mutex;
 
-#[cfg(test)]
-use crate::services::agent_protocol::StreamMessage;
-use crate::services::claude;
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::ui::ai_screen::{self, HistoryItem, HistoryType};
+use crate::ui::ai_screen::{HistoryItem, HistoryType};
 use adk_session::{build_adk_session_key, derive_adk_session_info};
-#[cfg(test)]
-pub(in crate::services) use compact_turn_authority::ManagedCompactTurnIdentity;
 use formatting::truncate_str;
-use inflight::InflightTurnState;
-#[cfg(test)]
-pub(crate) use inflight::lock_inflight_state_path;
-pub(crate) use inflight::open_tui_thread_hints;
-#[cfg(test)]
-pub(crate) use inflight::policy_op;
-pub(crate) use inflight::{clear_inflight_state, fence_custody_notice};
-use placeholder_controller::queued_card_gate::{self, QueuedCardDisposition};
 use poise::serenity_prelude as serenity;
+use prompt_builder::build_system_prompt_with_manifest;
 pub(in crate::services::discord) use prompt_builder::load_channel_recent_context;
-use prompt_builder::{RecoveryContextManifestInput, build_system_prompt_with_manifest};
 pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
+use queue_dispatch::mailbox_restore_dequeued_head;
 #[cfg(test)]
 use queue_dispatch::mailbox_take_next_soft_intervention;
 #[cfg(test)]
 use queue_dispatch::{
     mailbox_abandon_unclaimed_dispatch_after_success, mailbox_take_next_automatic_intervention,
 };
-use queue_dispatch::{mailbox_requeue_intervention_front, mailbox_restore_dequeued_head};
-use recovery_engine::restore_inflight_turns;
 use restart_report::flush_restart_reports;
 use serenity::{ChannelId, MessageId, UserId};
-use session_idle_cleanup::maybe_cleanup_sessions;
 use session_status_hook::{
     post_canonical as post_adk_session_status_with_canonical_identity,
     post_channel_turn as post_adk_session_status_for_channel,
-    post_legacy as post_adk_session_status,
 };
 use settings::{channel_upload_dir, cleanup_old_uploads, load_bot_settings, resolve_role_binding};
 pub(super) use skills_scan::scan_skills;
-use skills_scan::skill_dir_fingerprint_with_projects;
-#[cfg(unix)]
-use tmux::restore_tmux_watchers;
-#[cfg(unix)]
-use tmux_reaper::{cleanup_orphan_tmux_sessions, reap_dead_tmux_sessions};
-use turn_bridge::{TurnBridgeContext, spawn_turn_bridge, tmux_runtime_paths};
 
-pub(crate) use crate::services::turn_orchestrator::has_soft_intervention_at;
 pub(crate) use prompt_builder::{DispatchProfile, PromptProfiles};
-pub(crate) use runtime_bootstrap::RunBotContext;
 pub(crate) use runtime_bootstrap::run_bot;
+pub(crate) use runtime_bootstrap::{ReconcileBarrier, RunBotContext};
 
 #[cfg(test)]
 use crate::services::turn_orchestrator::QueuePersistenceContext;
@@ -377,16 +253,13 @@ use crate::services::turn_orchestrator::{
     ChannelMailboxSnapshot, FinishTurnResult, load_pending_dispatch_markers, load_pending_queues,
     warn_legacy_pending_queue_files,
 };
-pub use discord_io::{
-    retry_failed_dm_notifications, send_file_to_channel, send_message_to_channel,
-    send_message_to_user,
-};
-pub(in crate::services::discord) use dispatch_policy::{
-    is_allowed_turn_sender, prepend_monitor_auto_turn_origin, resolve_announce_bot_user_id,
-    should_phase2_recover_message, stale_dispatch_turn_for_text, strip_monitor_auto_turn_origin,
-};
+pub use discord_io::{send_file_to_channel, send_message_to_channel};
 pub use settings::{
     load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
+};
+pub(in crate::services::discord) use turn_admission::{
+    is_allowed_turn_sender, resolve_command_bot_user_id, should_phase2_recover_message,
+    strip_monitor_auto_turn_origin,
 };
 // #2047 Finding 5 — expose the role-map resolver so HTTP channel lookups can deny channels that are
 // not registered with this AgentDesk instance.
@@ -394,63 +267,41 @@ pub(crate) use settings::resolve_role_binding as resolve_channel_role_binding;
 
 use adk_discord::services::discord::bot_runtime;
 pub(super) use bot_runtime::Context;
-#[cfg(unix)]
-use bot_runtime::DEAD_SESSION_REAP_INTERVAL;
 use bot_runtime::DEFERRED_RESTART_POLL_INTERVAL;
 pub(super) use bot_runtime::Data;
 pub(super) use bot_runtime::Error;
 pub(super) use bot_runtime::IdleQueueKickoffChannelOutcome;
 use bot_runtime::RESTART_REPORT_FLUSH_INTERVAL;
-#[cfg(test)]
-use bot_runtime::SESSION_MAX_IDLE;
 use bot_runtime::UPLOAD_CLEANUP_INTERVAL;
 use bot_runtime::UPLOAD_MAX_AGE;
 pub(in crate::services::discord) use bot_runtime::advance_last_message_checkpoint;
 #[cfg(test)]
 pub(super) use bot_runtime::check_deferred_restart;
-#[cfg(test)]
-pub(crate) use bot_runtime::has_fresh_inflight_for_channel;
 pub(in crate::services::discord) use bot_runtime::increment_global_active;
-pub(crate) use bot_runtime::inflight_state_allows_idle_tmux_repair_for_channel;
 pub(super) use bot_runtime::mark_reconcile_complete;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use bot_runtime::mark_reconcile_complete_for_test;
 pub(in crate::services::discord) use bot_runtime::saturating_decrement_global_active;
-pub(super) use bot_runtime::single_message_panel_enabled;
-#[cfg(test)]
-pub(super) use bot_runtime::status_update_interval;
 pub(in crate::services::discord) use synthetic_headless_message_id::is_internal_message_id;
 /// Discord message length limit
 pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
 
-pub(crate) use bot_runtime::clear_inflight_state_for_channel;
+pub(in crate::services::discord) use recovery_known_ids::recovery_known_arms_and_ids;
 
-pub(in crate::services::discord) use recovery_known_ids::{
-    RecoveryKnownIdArm, queued_message_ids, recovery_known_arms_and_ids,
-};
-
-#[cfg(test)]
-pub(crate) use crate::services::dispatches::thread_archive_defer::should_defer_thread_archive_pg;
 pub(in crate::services::discord) use queue_io::{
     arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
     schedule_deferred_idle_queue_kickoff_immediate, spawn_turn_completion_idle_queue_listener,
 };
 
 #[cfg(test)]
-pub(crate) use router::try_intake_runtime_transition_after_redirect;
-#[cfg(test)]
 pub(crate) use session_runtime::resume_launch_state_for_tests;
-#[cfg(all(unix, test))]
-pub(crate) use tui_prompt_relay::rehydration::rehydrate_codex_tui_binding_for_tests;
 
 use session_runtime::{
     DiscordSession, RuntimeChannelBindingStatus, WorktreeInfo, auto_restore_session,
-    auto_restore_session_force, auto_restore_session_with_dm_hint, bootstrap_thread_session,
-    create_git_worktree, detect_worktree_conflict, provider_handles_channel,
-    rebind_channel_session, resolve_channel_category, resolve_is_dm_channel,
-    resolve_reusable_worktree, resolve_runtime_channel_binding_status, resolve_thread_parent,
-    synthetic_thread_channel_name, validate_live_channel_routing,
-    validate_live_channel_routing_with_dm_hint,
+    auto_restore_session_force, bootstrap_thread_session, create_git_worktree,
+    detect_worktree_conflict, provider_handles_channel, rebind_channel_session,
+    resolve_channel_category, resolve_is_dm_channel, resolve_reusable_worktree,
+    resolve_runtime_channel_binding_status, resolve_thread_parent, synthetic_thread_channel_name,
 };
 
 use adk_discord::services::discord::bot_settings_state;
@@ -486,32 +337,19 @@ use mailbox_ops::mailbox_queue_snapshots;
 use mailbox_ops::mailbox_restart_drain_all;
 use mailbox_ops::mailbox_snapshot;
 use mailbox_ops::mailbox_try_start_turn;
+#[cfg(test)]
 use mailbox_ops::mailbox_try_start_turn_kinded;
-pub(crate) use mailbox_ops::record_turn_stop_tombstone;
 
 use adk_discord::services::discord::mailbox_stop;
 use mailbox_stop::mailbox_cancel_active_turn;
 
-#[cfg(test)]
-use queue_io::mailbox_recovery_kickoff;
-
 use adk_discord::services::discord::queue_exit;
-#[cfg(test)]
-use queue_exit::QueueExitVisibleCard;
 use queue_exit::apply_queue_exit_feedback;
-pub(in crate::services::discord) use queue_exit::drain_pending_queue_exit_placeholder_clears;
-pub(in crate::services::discord) use queue_exit::drain_pending_queue_exit_placeholder_clears_with;
-#[cfg(test)]
-use queue_exit::queue_exit_drain_queued_placeholders;
+#[cfg(all(test, unix))]
 pub(in crate::services::discord) use queue_exit::queue_exit_feedback_emoji;
-
-#[cfg(test)]
-pub(in crate::services::discord) use queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry as mailbox_requeue_inflight_for_followup_retry;
 
 #[cfg(test)]
 use queue_dispatch::kickoff::kickoff_idle_queue_channel;
 use queue_dispatch::kickoff::kickoff_idle_queues;
 
-use discord_io::{check_auth, check_owner, rate_limit_wait, try_handle_pending_dm_reply};
-
-pub(super) use adk_discord::services::discord::routine_presentation;
+use discord_io::{check_auth, check_owner, rate_limit_wait};

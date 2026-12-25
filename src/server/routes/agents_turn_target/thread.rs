@@ -86,7 +86,7 @@ pub(super) async fn resolve(
     Ok(target)
 }
 
-fn parent_unverified() -> TargetError {
+pub(super) fn parent_unverified() -> TargetError {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         Json(json!({"ok":false,"status":"thread_parent_unverified","retryable":true})),

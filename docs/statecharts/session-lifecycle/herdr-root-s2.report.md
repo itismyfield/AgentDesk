@@ -1,8 +1,11 @@
 # Herdr RootReplaced recovery — S2 preclaim and completion wake
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs -->
 
 기준 코드는 S1 r2와 main `b8af0ace7000a024570ef1791211138a3fcc1b9e`를 병합한 `61bc2876e3f4d593ec062031af10f7cb4dab8af1`이다. 반례 대조 표의 Rust 좌표는 이 고정 병합 SHA를 기준으로 대조했다. S2 실제 연결은 별도의 `61bc + S2` 좌표 절에 구분한다. production 수정 뒤의 실행 증거는 레인 구현 보고서에서 따로 확인한다. 이 문서는 TLA+ 실행과 코드 경로의 정적 대조 결과다.
 
 S1의 `HerdrRootBefore.cfg`, `HerdrRootFixed.cfg`, `HerdrSameRoot.cfg`에는 S2 연결을 끄는 상수만 추가했다. 기대 위반 집합은 그대로다. Before는 claim 권리와 실제 start의 분리로 상태 수만 28→33이며 Fixed/SameRoot는 16/7로 유지된다. `HerdrSession.tla`·`HerdrSession.cfg`도 바꾸지 않았다.
+
+이후 #7651이 진행 중 턴의 행 파일과 이전 세대의 행을 정리하던 전이 `SettleRestartedInflight`를 없앴다. 모델의 `inflight`는 이제 메일박스에 남은 진행 중 턴이고, `quiet`는 메일박스와 Herdr 입장 판정을 읽는다. 아래 표의 좌표는 기준 SHA의 것이다.
 
 ## 검사 결과
 
@@ -110,4 +113,4 @@ $JAVA -XX:+UseParallelGC -jar "$TLA2TOOLS" -metadir /tmp/herdr-preclaim-fresh-me
 ~/.codex/skills/statechart/scripts/statechart docs/statecharts/session-lifecycle/HerdrRootRecovery.tla --config docs/statecharts/session-lifecycle/HerdrPreclaimFixed.cfg --view docs/statecharts/session-lifecycle/herdr-root-s2.view.mjs --out /tmp/herdr-preclaim-fresh-chart
 ```
 
-최종 모델 SHA256은 `57ac02623dcc66aa44bb97b8b07608f1b990e8f2745fdb05bc26f4a7c991685e`, TLC jar SHA256은 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`이다. 최종 전체 검사 로그는 `s2-model-suite-claim-separated.log`다. 원시 증거는 `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i7788/logs/s2-model-*`에 있다. direct-results JSON은 TLC13과 frontend1을 구분하며, frontend-results JSON·각 `*-chart-separated-final`의 `report.md`·TLC 원문은 실제 chart의 반례를 보존한다. `s2-model-suite-claim-separated.log`는 전체 68개 기대값 대조, environment.json은 모델/config/view/jar fingerprint다. 초기 직접 TLC의 repo-root `states/`는 내용 확인 후 `s2-model-tlc-default-states/`로 이동해 보존했다. cargo·PG·운영 herdr 연결은 하지 않았다.
+최종 모델 SHA256은 `57ac02623dcc66aa44bb97b8b07608f1b990e8f2745fdb05bc26f4a7c991685e`, TLC jar SHA256은 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`이다. 최종 전체 검사 로그는 `s2-model-suite-claim-separated.log`다. 원시 증거는 `/Users/example/.adk/release/lane-runs/hl-20260925/i7788/logs/s2-model-*`에 있다. direct-results JSON은 TLC13과 frontend1을 구분하며, frontend-results JSON·각 `*-chart-separated-final`의 `report.md`·TLC 원문은 실제 chart의 반례를 보존한다. `s2-model-suite-claim-separated.log`는 전체 68개 기대값 대조, environment.json은 모델/config/view/jar fingerprint다. 초기 직접 TLC의 repo-root `states/`는 내용 확인 후 `s2-model-tlc-default-states/`로 이동해 보존했다. cargo·PG·운영 herdr 연결은 하지 않았다.

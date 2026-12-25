@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 
 use super::{StoreError, damage};
 use crate::domain::file_sync::fsync_parent_dir;
+use crate::services::platform::private_file::create_private;
 
 /// Creates `dir` if absent (a symlink is refused) and flushes its entry in the parent.
 pub(super) fn ensure_dir(dir: &Path) -> io::Result<()> {
@@ -36,10 +37,14 @@ fn tmp_path(path: &Path) -> PathBuf {
 }
 
 /// `create_new` never opens, and so never truncates, an inode that is already published.
-fn write_synced(path: &Path, bytes: &[u8], mut options: OpenOptions) -> io::Result<()> {
+fn write_synced(
+    path: &Path,
+    bytes: &[u8],
+    create: impl FnOnce(&Path) -> io::Result<File>,
+) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     fault::strike(path, fault::Step::Write)?;
-    let mut file = options.write(true).create_new(true).open(path)?;
+    let mut file = create(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -56,7 +61,7 @@ pub(super) fn sweep_tmp(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn unlink_synced(path: &Path, allow_missing: bool) -> io::Result<()> {
+pub(crate) fn unlink_synced(path: &Path, allow_missing: bool) -> io::Result<()> {
     if let Err(error) = fs::remove_file(path)
         && !(allow_missing && error.kind() == io::ErrorKind::NotFound)
     {
@@ -68,28 +73,52 @@ pub(super) fn unlink_synced(path: &Path, allow_missing: bool) -> io::Result<()> 
 /// Publishes `bytes` at `path` once; the link fails if it exists, and a crash leaves it absent or whole.
 pub(super) fn create_once(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = tmp_path(path);
-    write_synced(&tmp, bytes, OpenOptions::new())?;
+    write_synced(&tmp, bytes, |tmp| File::create_new(tmp))?;
     fs::hard_link(&tmp, path)?;
     fsync_parent_dir(path)?;
     fs::remove_file(&tmp)
 }
 
+pub(super) fn ensure_schema_one_floor(root: &Path, name: &str, label: &str) -> io::Result<()> {
+    const CONTENT: &[u8] = b"1\n";
+    let path = &root.join(name);
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if let Err(error) = create_once(path, CONTENT)
+                && error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(error);
+            }
+        }
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
+    if !fs::symlink_metadata(path)?.is_file() || fs::read(path)? != CONTENT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{label} is not a regular schema-1 marker"),
+        ));
+    }
+    File::open(root.join(name))?.sync_all()?;
+    fsync_parent_dir(path)
+}
+
 /// Replaces `path` atomically: temp write, fsync, rename, then the directory entry.
 pub(super) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_with_options(path, bytes, OpenOptions::new())
+    replace_with(path, bytes, |tmp| File::create_new(tmp))
 }
 
-#[cfg(unix)]
 pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut options = OpenOptions::new();
-    options.mode(0o600);
-    replace_with_options(path, bytes, options)
+    replace_with(path, bytes, |tmp| create_private(tmp, false))
 }
 
-fn replace_with_options(path: &Path, bytes: &[u8], options: OpenOptions) -> io::Result<()> {
+fn replace_with(
+    path: &Path,
+    bytes: &[u8],
+    create: impl FnOnce(&Path) -> io::Result<File>,
+) -> io::Result<()> {
     let tmp = tmp_path(path);
-    write_synced(&tmp, bytes, options)?;
+    write_synced(&tmp, bytes, create)?;
     fs::rename(&tmp, path)?;
     #[cfg(any(test, feature = "test-support"))]
     fault::strike(path, fault::Step::ReplaceDirSync)?;
@@ -160,6 +189,10 @@ impl Drop for LockedFile {
     }
 }
 
+pub(super) fn replace_json(path: &Path, record: &impl serde::Serialize) -> Result<(), StoreError> {
+    Ok(replace(path, &serde_json::to_vec(record)?)?)
+}
+
 /// Reads a JSON file; absent is `None`, unparsable is store damage.
 pub(super) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, StoreError> {
     match fs::read(path) {
@@ -186,14 +219,10 @@ pub mod fault {
     pub enum Step {
         /// A synced append that first writes none, half or all of its bytes.
         Append(Keep),
-        /// Synchronizing the agy segment before publishing its frontier.
-        AgySegmentSync,
         /// A temp file written for a create or a replace.
         Write,
         /// The directory sync of a replace, after its rename already published the new file.
         ReplaceDirSync,
-        /// Synchronizing a restart notice's done marker before releasing its retry obligation.
-        RestartNoticeDirSync,
         /// Cutting a withdrawn ledger line, before the cut or before its sync.
         Cut,
         CutSync,

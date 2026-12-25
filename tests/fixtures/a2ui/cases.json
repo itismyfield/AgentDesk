@@ -14,7 +14,7 @@
         {"id":"review-label","component":"Text","text":"Review finding"}
       ]}},
     "steps":[
-      ["message",{"flags":32768,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[
+      ["message",{"flags":32772,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[
         {"type":10,"content":"## Quarterly audit\n3 open findings"},
         {"type":1,"components":[{"type":3,"custom_id":"a2ui:picker","placeholder":"Choose finding","options":[
           {"value":"owner","label":"Missing owner","default":false},{"value":"backup","label":"Backup restore untested","default":false},{"value":"rotation","label":"Key rotation overdue","default":false}]}]},
@@ -25,7 +25,7 @@
       ["click",{"component_type":3,"custom_id":"a2ui:picker","values":["backup"]},null],
       ["apply",{"version":"1.0","updateDataModel":{"surfaceId":"quarterly-audit","path":"/detail","value":"**Backup restore untested**\nThe March backup has no recorded restore test."}}],
       ["restore"],
-      ["message",{"flags":32768,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[
+      ["message",{"flags":32772,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[
         {"type":10,"content":"## Quarterly audit\n3 open findings"},
         {"type":1,"components":[{"type":3,"custom_id":"a2ui:picker","placeholder":"Choose finding","options":[
           {"value":"owner","label":"Missing owner","default":false},{"value":"backup","label":"Backup restore untested","default":true},{"value":"rotation","label":"Key rotation overdue","default":false}]}]},
@@ -36,7 +36,7 @@
       ["rejectUpdate",{"version":"1.0","updateComponents":{"surfaceId":"quarterly-audit","components":[{"id":"root","component":"Column","children":["root"]}]}}],
       ["apply",{"version":"1.0","updateComponents":{"surfaceId":"quarterly-audit","components":[{"id":"root","component":"Text","text":"Closed"}]}}],
       ["rejectClick",{"component_type":2,"custom_id":"a2ui:review"}],
-      ["message",{"flags":32768,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":10,"content":"Closed"}]}]}]
+      ["message",{"flags":32772,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":10,"content":"Closed"}]}]}]
     ]
   },
   {
@@ -60,7 +60,7 @@
       {"id":"label","component":"Text","text":"Submit"}
     ]}},
     "steps":[
-      ["message",{"flags":32768,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":1,"components":[{"type":2,"style":2,"custom_id":"a2ui:root","label":"Submit"}]}]}]}],
+      ["message",{"flags":32772,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":1,"components":[{"type":2,"style":2,"custom_id":"a2ui:root","label":"Submit"}]}]}]}],
       ["apply",{"version":"1.0","updateDataModel":{"surfaceId":"form","value":{"status":"Ready","extra":true}}}],
       ["apply",{"version":"1.0","updateDataModel":{"surfaceId":"form","path":"/extra","value":null}}],
       ["model",{"status":"Ready"}],
@@ -93,7 +93,7 @@
       ["apply",{"version":"1.0","updateDataModel":{"surfaceId":"review","path":"/labels/a~1b~0c","value":"Apply tags"}}],
       ["restore"],
       ["model",{"items":[{"tags":["old"]},{"tags":["c","a"]}],"labels":{"a/b~c":"Apply tags"}}],
-      ["message",{"flags":32768,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[
+      ["message",{"flags":32772,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[
         {"type":1,"components":[{"type":3,"custom_id":"a2ui:tags","max_values":3,"options":[{"label":"One","value":"a","default":true},{"label":"Two","value":"b","default":false},{"label":"Three","value":"c","default":true}]}]},
         {"type":14},
         {"type":1,"components":[{"type":2,"style":1,"label":"Apply tags","custom_id":"a2ui:assign"},{"type":2,"style":2,"label":"Skip","custom_id":"a2ui:skip"}]}
@@ -117,14 +117,46 @@
       {"id":"root","component":"Image","url":"https://charts.example.org/daily%20totals.png?width=640&scale=2"}
     ],"dataModel":{"chart":{"url":"attachment://totals.png","alt":"Tuesday: 12 tickets."}}}},
     "steps":[
-      ["message",{"flags":32768,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":12,"items":[{"media":{"url":"https://charts.example.org/daily%20totals.png?width=640&scale=2"}}]}]}]}],
+      ["message",{"flags":32772,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":12,"items":[{"media":{"url":"https://charts.example.org/daily%20totals.png?width=640&scale=2"}}]}]}]}],
       ["apply",{"version":"1.0","updateComponents":{"surfaceId":"chart","components":[{"id":"root","component":"Image","url":{"@path":"/chart/url"},"description":{"@path":"/chart/alt"}}]}}],
       ["rejectUpdate",{"version":"1.0","updateDataModel":{"surfaceId":"chart","path":"/chart/url","value":"attachment://../totals.png"}}],
       ["rejectUpdate",{"version":"1.0","updateDataModel":{"surfaceId":"chart","path":"/chart/url","value":"data:image/png;base64,AAAA"}}],
       ["rejectUpdate",{"version":"1.0","updateDataModel":{"surfaceId":"chart","path":"/chart/alt","value":null}}],
       ["rejectUpdate",{"version":"1.0","updateComponents":{"surfaceId":"chart","components":[{"id":"root","component":"Image","url":"attachment://totals.png","fit":"cover"}]}}],
       ["restore"],
-      ["message",{"flags":32768,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":12,"items":[{"media":{"url":"attachment://totals.png"},"description":"Tuesday: 12 tickets."}]}]}]}]
+      ["message",{"flags":32772,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":12,"items":[{"media":{"url":"attachment://totals.png"},"description":"Tuesday: 12 tickets."}]}]}]}]
+    ]
+  },
+  {
+    "name":"OpenUI display, links and actions",
+    "create":{"version":"1.0","createSurface":{"surfaceId":"report","catalogId":"https://openui.com/catalogs/channels","dataModel":{"choices":[]},"components":[
+      {"id":"root","component":"Card","children":["h","h2","h3","row","section","list","select"]},
+      {"id":"h","component":"Header","text":"Report","size":1},
+      {"id":"h2","component":"Header","text":"Summary","size":2},
+      {"id":"h3","component":"Header","text":"Detail","size":3},
+      {"id":"row","component":"Row","children":["docs","ok","no"]},
+      {"id":"docs","component":"LinkButton","label":"Docs","url":"https://example.org:8443/doc?q=1"},
+      {"id":"ok","component":"Button","variant":"success","child":"yes-label","action":{"event":{"name":"yes"}}},
+      {"id":"no","component":"Button","style":"danger","child":"no-label","action":{"event":{"name":"no"}}},
+      {"id":"yes-label","component":"Text","text":"Yes"},
+      {"id":"no-label","component":"Text","text":"No"},
+      {"id":"section","component":"Section","text":"Preview","image":"https://example.org/preview.png"},
+      {"id":"list","component":"List","ordered":true,"items":["Prepare",{"text":"Open","action":"report"},"Finish"]},
+      {"id":"report","component":"LinkButton","label":"Report","url":"https://example.org/report"},
+      {"id":"select","component":"Select","value":{"@path":"/choices"},"options":[{"label":"Ready","value":"ready","description":"Can proceed"}]}
+    ]}},
+    "steps":[
+      ["message",{"flags":32772,"allowed_mentions":{"parse":[]},"components":[{"type":17,"components":[{"type":10,"content":"# Report"},{"type":10,"content":"## Summary"},{"type":10,"content":"### Detail"},{"type":1,"components":[{"type":2,"style":5,"url":"https://example.org:8443/doc?q=1","label":"Docs"},{"type":2,"style":3,"label":"Yes","custom_id":"a2ui:ok"},{"type":2,"style":4,"label":"No","custom_id":"a2ui:no"}]},{"type":9,"components":[{"type":10,"content":"Preview"}],"accessory":{"type":11,"media":{"url":"https://example.org/preview.png"}}},{"type":10,"content":"1. Prepare"},{"type":9,"components":[{"type":10,"content":"2. Open"}],"accessory":{"type":2,"style":5,"url":"https://example.org/report","label":"Report"}},{"type":10,"content":"3. Finish"},{"type":1,"components":[{"type":3,"custom_id":"a2ui:select","options":[{"label":"Ready","value":"ready","description":"Can proceed","default":false}]}]}]}]}],
+      ["rejectClick",{"component_type":2,"custom_id":"a2ui:docs"}],
+      ["rejectUpdate",{"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"docs","component":"LinkButton","label":"Docs","url":"http://example.org"}]}}],
+      ["rejectUpdate",{"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"docs","component":"LinkButton","label":"Docs","url":"javascript:alert(1)"}]}}],
+      ["rejectUpdate",{"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"docs","component":"LinkButton","label":"Docs","url":"https:///example.org"}]}}],
+      ["rejectUpdate",{"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"docs","component":"LinkButton","label":"Docs","url":"https://name:pass@example.org"}]}}],
+      ["rejectUpdate",{"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"docs","component":"LinkButton","label":"Docs","url":"https://bad\\path"}]}}],
+      ["rejectUpdate",{"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"h","component":"Header","text":"Report","size":4}]}}],
+      ["rejectUpdate",{"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"select","component":"Select","value":{"@path":"/choices"},"options":[{"label":"Ready","value":"ready","description":"two\nlines"}]}]}}],
+      ["rejectUpdate",{"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"list","component":"List","ordered":"true","items":["Prepare",{"text":"Open","action":"report"},"Finish"]}]}}],
+      ["rejectUpdate",{"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"section","component":"Section","text":"Preview","image":"file:///preview.png"}]}}]
     ]
   }
 ]

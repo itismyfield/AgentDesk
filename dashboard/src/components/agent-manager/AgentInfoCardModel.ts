@@ -1,6 +1,7 @@
+import { stopAgentTurn as stopTurn } from "../../api/agentActivity";
 import type { SkillRankingByAgentRow } from "../../api";
-import type { CronJob, DiscordBinding } from "../../api/client";
-import { ApiRequestError, request } from "../../api/httpClient";
+import type { DiscordBinding } from "../../api/client";
+import { ApiRequestError } from "../../api/httpClient";
 import type { AgentMonitorStep, AgentMonitorStepKind, AgentMonitorStepStatus } from "../../kit/pro/agent-monitor";
 import type { DispatchedSession } from "../../types";
 import type { HomeTurn } from "../home/homeModel";
@@ -49,11 +50,7 @@ export function turnMonitorSteps(turn: HomeTurn | undefined, tr: Translator): Ag
 
 export async function stopAgentTurn(agentId: string): Promise<{ ok: boolean; message: string }> {
   try {
-    await request<unknown>(`/api/agents/${encodeURIComponent(agentId)}/turn/stop`, {
-      method: "POST",
-      suppressErrorToast: true,
-      maxRetries: 0,
-    });
+    await stopTurn(agentId);
     return { ok: true, message: "" };
   } catch (error) {
     const detail = error instanceof ApiRequestError ? error.message : "stop failed";
@@ -76,29 +73,6 @@ export function agentSkillCalls(rows: SkillRankingByAgentRow[], agentId: string)
     .map((row) => ({ id: row.skill_name, label: row.skill_name, value: row.calls }));
 }
 
-export function formatSchedule(schedule: CronJob["schedule"], isKo: boolean): string {
-  if (schedule.kind === "every" && schedule.everyMs) {
-    const mins = Math.round(schedule.everyMs / 60000);
-    if (mins >= 60) {
-      const hrs = Math.round(mins / 60);
-      return isKo ? `${hrs}시간마다` : `Every ${hrs}h`;
-    }
-    return isKo ? `${mins}분마다` : `Every ${mins}m`;
-  }
-  if (schedule.kind === "cron" && schedule.cron) {
-    return schedule.cron;
-  }
-  if (schedule.kind === "at" && schedule.atMs) {
-    return new Date(schedule.atMs).toLocaleString();
-  }
-  return schedule.kind;
-}
-
-export function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
-}
-
 export function timeAgo(ms: number, isKo: boolean): string {
   const diff = Date.now() - ms;
   const mins = Math.floor(diff / 60000);
@@ -111,7 +85,7 @@ export function timeAgo(ms: number, isKo: boolean): string {
 }
 
 export function inferBindingSource(binding: DiscordBinding): string {
-  if (binding.channelId.startsWith("dm:")) return "dm";
+  if (binding.channelId?.startsWith("dm:")) return "dm";
   if (binding.source) return binding.source;
   return "channel";
 }
@@ -131,9 +105,4 @@ export function bindingSourceLabel(source: string): string {
     default:
       return "Channel";
   }
-}
-
-export function compactToken(value: string, head = 8, tail = 4): string {
-  if (value.length <= head + tail + 3) return value;
-  return `${value.slice(0, head)}...${value.slice(-tail)}`;
 }

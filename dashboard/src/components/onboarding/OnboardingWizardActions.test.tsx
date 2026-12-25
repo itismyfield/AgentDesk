@@ -28,16 +28,16 @@ afterEach(async () => {
 async function render(overrides: Partial<Args> = {}) {
   const noop = () => undefined;
   const args: Args = {
-    agents: [], announceToken: "  test-announce\n", channelAssignments: [],
-    commandBots: [
+    agents: [], commandToken: "  test-utility\n", channelAssignments: [],
+    providerBots: [
       { provider: "claude", token: " test-command ", botInfo: null },
       { provider: "codex", token: "\ttest-command-2\n", botInfo: null },
     ],
     completionReady: true, confirmRerunOverwrite: false, customDesc: "", customDescEn: "",
     customName: "", customNameEn: "", hasExistingSetup: false, notifyToken: " test-notify ",
     onComplete: vi.fn(), ownerId: "", primaryProvider: "claude", selectedGuild: "test-guild",
-    selectedTemplate: null, setAgents: noop, setAnnounceBotInfo: noop,
-    setChannelAssignments: noop, setCheckingProviders: noop, setCommandBots: noop,
+    selectedTemplate: null, setAgents: noop, setCommandBotInfo: noop,
+    setChannelAssignments: noop, setCheckingProviders: noop, setProviderBots: noop,
     setCompleting: noop, setCompletionChecklist: noop, setCustomDesc: noop,
     setCustomDescEn: noop, setCustomName: noop, setCustomNameEn: noop,
     setDraftNoticeVisible: noop, setError: vi.fn(), setExpandedAgent: noop,
@@ -79,19 +79,38 @@ it("uses the same normalized tokens for validation, channel lookup and completio
   await render();
   await act(async () => { await actions.validateStep1(); await actions.fetchChannels(); await actions.handleComplete(); });
   expect(payloads("/api/onboarding/validate-token").map((value) => value.token))
-    .toEqual(["test-command", "test-command-2", "test-announce", "test-notify"]);
-  expect(payloads("/api/onboarding/channels")).toEqual([{ token: "test-announce" }]);
+    .toEqual(["test-command", "test-command-2", "test-utility", "test-notify"]);
+  expect(payloads("/api/onboarding/channels")).toEqual([{ token: "test-utility" }]);
   expect(payloads("/api/onboarding/complete")[0]).toMatchObject({
-    token: "test-command", command_token_2: "test-command-2",
-    announce_token: "test-announce", notify_token: "test-notify",
+    token: "test-command", provider_token_2: "test-command-2", provider_provider_2: "codex",
+    command_token: "test-utility", notify_token: "test-notify",
   });
 });
 
-it("rejects whitespace-only required command tokens without sending a request", async () => {
-  const args = await render({ commandBots: [{ provider: "claude", token: " \n\t", botInfo: null }] });
+it("carries explicit secretary and general choices for each channel but omits legacy choices", async () => {
+  const agents: Args["agents"] = [
+    { id: "assistant", name: "Assistant", description: "", prompt: "Prompt", kind: "secretary" },
+    { id: "clear", name: "Clear", description: "", prompt: "Prompt", kind: "general" },
+    { id: "legacy", name: "Legacy", description: "", prompt: "Prompt" },
+  ];
+  const channelAssignments = [...agents, agents[0]].map((agent, index) => ({
+    agentId: agent.id, agentName: agent.name, recommendedName: agent.id,
+    channelId: String(index + 1), channelName: `${agent.id}-${index}`,
+  }));
+  await render({ agents, channelAssignments });
+  await act(async () => { await actions.handleComplete(); });
+  const channels = payloads("/api/onboarding/complete")[0].channels;
+  expect(channels.map((channel: { kind?: string }) => channel.kind)).toEqual([
+    "secretary", "general", undefined, "secretary",
+  ]);
+  expect(channels[2]).not.toHaveProperty("kind");
+});
+
+it("rejects whitespace-only required provider tokens without sending a request", async () => {
+  const args = await render({ providerBots: [{ provider: "claude", token: " \n\t", botInfo: null }] });
   await act(async () => { await actions.validateStep1(); });
   expect(fetchMock).not.toHaveBeenCalled();
-  expect(args.setError).toHaveBeenLastCalledWith("Enter token for Command Bot 1.");
+  expect(args.setError).toHaveBeenLastCalledWith("Enter token for Provider Bot 1.");
 });
 
 it("treats a whitespace-only optional token as absent", async () => {
@@ -101,11 +120,11 @@ it("treats a whitespace-only optional token as absent", async () => {
   expect(payloads("/api/onboarding/complete")[0].notify_token).toBeNull();
 });
 
-it("rejects an empty communication token and uses the command token for channel lookup", async () => {
-  const args = await render({ announceToken: " \n" });
+it("rejects an empty command token and uses the provider token for channel lookup", async () => {
+  const args = await render({ commandToken: " \n" });
   await act(async () => { await actions.validateStep1(); await actions.fetchChannels(); });
   expect(payloads("/api/onboarding/validate-token")).toHaveLength(2);
-  expect(args.setError).toHaveBeenLastCalledWith("Enter communication bot token.");
+  expect(args.setError).toHaveBeenLastCalledWith("Enter command bot token.");
   expect(payloads("/api/onboarding/channels")).toEqual([{ token: "test-command" }]);
 });
 
@@ -147,4 +166,21 @@ it("sends the tab token on every wizard action and still renders the server's fa
   expect(setGuilds).toHaveBeenLastCalledWith([{ id: "g1", name: "Guild", channels: [] }]);
   expect(setAgents.mock.calls.at(-1)![0]([{ id: "a1", prompt: "" }])).toEqual([{ id: "a1", prompt: "generated" }]);
   expect(args.setError).toHaveBeenLastCalledWith(expect.stringMatching(/^discord apply failed Setup was partially applied/));
+});
+
+it("only offers Discord channels with a selectable ID and name", async () => {
+  const channels = [
+    { id: null, name: "unknown", category_id: null },
+    { id: "42", name: null, category_id: null },
+    { id: "43", name: "general", category_id: null },
+  ];
+  fetchMock.mockResolvedValue({ ok: true, status: 200,
+    json: async () => ({ guilds: [{ id: "guild", name: "Guild", channels }] }),
+  });
+  const setGuilds = vi.fn();
+  await render({ setGuilds });
+  await act(async () => { await actions.fetchChannels(); });
+  expect(setGuilds).toHaveBeenLastCalledWith([
+    { id: "guild", name: "Guild", channels: [channels[2]] },
+  ]);
 });

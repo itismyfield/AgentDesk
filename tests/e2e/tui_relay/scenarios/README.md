@@ -8,19 +8,16 @@ directory. Reclassifying live scenarios as fixtures is separate work.
 
 ## Classification and CI evidence
 
-The current inventory is **44 active YAML files: 39 live, 2 fixture, 3 unsupported**.
+The current inventory is **35 active YAML files: 31 live, 1 fixture, 3 unsupported**.
 The [original audit in #6026](https://github.com/itismyfield/AgentDesk/issues/6026)
-counted 35 files, including 30 live specifications; those counts are historical.
-The six live specifications added since (`E-37`, `E-50`–`E-54`), retirement of
-`E-32`–`E-34`, and additions of `E-60`–`E-62`, `E-63`–`E-64` and `E-68` account for the difference. Retired
-manual specifications are archived in `retired/` and excluded from the active
-top-level scan; fixture and known-gap counts are unchanged.
+predates this inventory. Manual specifications for removed runtimes belong in
+[retired/](retired/README.md), which is excluded from the active scan.
 
 | `coverage_class` | Meaning | CI execution |
 | --- | --- | --- |
 | `live` | A specification requiring live runtime/provider boundaries; all current rows declare `agent_mode: real_live`. An operator must select and run it with the required environment. | The census inventories and excludes these rows; it does not execute their steps. |
-| `fixture` | Deterministic local replay without Discord, tmux, dcserver or provider contact. `E-24` and `E-25` cover parser/finalization behavior. | The census replays these two fixtures through production parsers. A fixture PASS cannot satisfy live relay acceptance. |
-| `unsupported-known-gap` | An unimplemented boundary with acceptance criteria and a machine-readable `skip_reason` (`E-26`, `E-27`, `E-28`). | Inventoried and excluded, never counted as passing live coverage. |
+| `fixture` | Deterministic local replay without Discord, tmux, dcserver or provider contact. `E-24` covers task notification parsing. | The census replays it through the production Claude parser. A fixture PASS cannot satisfy live relay acceptance. |
+| `unsupported-known-gap` | An unimplemented boundary with acceptance criteria and a machine-readable `skip_reason` (`E-27`, `E-28`). | Inventoried and excluded, never counted as passing live coverage. |
 
 `agent_mode` describes provider contact (`none`, `controlled`, `real_live`);
 `coverage_class` describes the evidence class, not a CI schedule. Metadata such
@@ -30,15 +27,13 @@ the selected run's evidence; it does not arrange a run.
 The `rust_tests` workers run
 `services::discord::tui_prompt_relay::tests::scenario_census_e2e` in the single nextest run, and
 `rust_build` requires it on that run's list
-([`.github/workflows/ci-pr.yml:718`](../../../../.github/workflows/ci-pr.yml#L718)).
-Its independent pins remain `CENSUS_FIXTURE=2`, `CENSUS_LIVE=39`, and
-`CENSUS_UNSUPPORTED=3`
-([`scenario_census_e2e.rs:30`](../../../../src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs#L30)).
-Only `fixture` rows are runnable there: `is_runnable` (`:106`) selects inputs for
-`runnable_scenarios_replay_their_declared_markers_through_production_parsers`
-(`:314`). Python harness unit tests are wired under the
+([`.github/workflows/ci-pr.yml:898`](../../../../.github/workflows/ci-pr.yml#L898)).
+Its independent pins are `CENSUS_FIXTURE=1`, `CENSUS_LIVE=23`, and
+`CENSUS_UNSUPPORTED=2`
+([`scenario_census_e2e.rs`](../../../../src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs)).
+Only the `fixture` row is replayed. Python harness unit tests are wired under the
 `TUI relay e2e harness unit tests (#5065/#5997)` guard in
-[`scripts/ci-script-checks.sh:451`](../../../../scripts/ci-script-checks.sh#L451);
+[`scripts/ci/checks.d/0510-tui-relay-e2e-harness-unit-tests-5065-5997.sh`](../../../../scripts/ci/checks.d/0510-tui-relay-e2e-harness-unit-tests-5065-5997.sh);
 mocked/local checks do not execute the live specifications.
 
 ## User-feature claims
@@ -67,7 +62,7 @@ The handwritten feature rows also carry `needs_live` and `test_names`.
 `needs_live: true` means the complete user-visible contract still needs live
 execution evidence, including when supporting unit tests already exist.
 `test_names` references existing definitions as
-`<path.py>::Class.test_method` or `<path.rs>::test_fn`. A declaration
+a relative Python file with `::Class.test_method` or a relative Rust file with `::test_fn`. A declaration
 establishes a source link only: it neither runs that test nor records PASS,
 execution count, current-head freshness, or provider/Discord contact. Empty
 lists remain valid when no matching implementation test has been identified;
@@ -91,16 +86,10 @@ provider, host or output-profile differences. References contribute zero to
 claim satisfying the exact row combination and every required assertion can
 fill a feature cell.
 
-The initial declared coverage therefore remains **4 cells**, all common
-message delivery claims from `E-50`/`E-51`. References from `E-18`, `E-19`,
-`E-30`, `E-37`, `E-50`, `E-51` and `E-54` document existing partial contracts;
-they do not fill reset/clear acknowledgement and identity, human cancellation
-preservation, Herdr identity checks that are N/A, or actual effort/model
-application. Reaction, busy injection and thread host/output requirements stay
-pending. The runner operations `reaction_history`, `busy_injection_within`,
-`thread_session_started` and `session_host` (driver guide) are attached to `E-63`
-and `E-14`, but no claim uses them, so those rows still list pending assertions. These counts are generated from the inputs and are not live PASS
-counts.
+References document partial contracts, not live PASS counts. E-9/E-19 require
+the same observed Herdr pane and execution nonce across a confirmed dcserver
+restart. Reaction, busy injection and thread host/output claims require separate
+witnesses; retired tmux checks do not prove those Herdr contracts.
 
 The separate S0 catalog is absent from this main baseline. This change does
 not create a handwritten substitute for that catalog. When it lands, refresh
@@ -111,7 +100,7 @@ hand.
 
 Initial claims in `E-50`/`E-51` cover common message delivery only. Their
 `send_discord_prompt` step calls `DiscordClient.send` with `channel_id` and
-`content`; the send API defaults to source `system` and the announce bot
+`content`; the send API defaults to source `system` and the command bot
 (`scripts/e2e/tui_relay/discord.py`, `src/services/discord/outbound/send_api.rs`).
 That transport is `input_source: legacy_automation`, not human input.
 `output_path: unspecified` records that these assertions do not observe a
@@ -135,9 +124,8 @@ provision:
 1. A running dcserver exposing `/api/health` and `/api/health/detail` with mailbox
    evidence. Discord POSTs go through that server; Discord credentials belong
    to the server, not the Python runner.
-2. `tmux` on the runner for pipe/TUI session inspection and key injection.
-3. Authenticated real model sessions for the original four-cell matrix:
-   `claude-pipe`, `claude-tui`, `codex-pipe`, `codex-tui`. Later Herdr scenarios
+2. A Herdr server and its matching CLI for session inspection on the Herdr cells.
+3. Authenticated real model sessions for `claude-herdr` and `codex-herdr`. Both cells
    additionally need their declared backend and isolated-server prerequisites.
 4. Dedicated Claude/Codex E2E channels bound to the tested workers, plus a
    thread channel for `requires_thread_channel` scenarios.
@@ -147,7 +135,7 @@ provision:
 6. A separate wall-clock budget. The original audit counted about 3.3 hours of
    declared waits, not measured elapsed time. The census runs inside the
    `rust_tests` workers' 75-minute timeout
-   (`ci-pr.yml:741`); it is not a live-matrix time budget.
+   (`ci-pr.yml:1113`); it is not a live-matrix time budget.
 7. A disposable environment for destructive cases, including pane termination
    and dcserver restart. These require explicit destructive opt-in.
 
@@ -160,7 +148,8 @@ runtime directory first. The variables below must identify that E2E environment:
 ```bash
 python3 scripts/e2e/run_tui_relay.py \
   --base-url "$E2E_BASE_URL" \
-  --cell claude-tui --channel-id "$E2E_CHANNEL_ID" \
+  --cell claude-herdr --channel-id "$E2E_CHANNEL_ID" \
+  --herdr-endpoint "$E2E_HERDR_ENDPOINT" \
   --queue-runtime-root "$E2E_RUNTIME_ROOT" \
   --scenarios tests/e2e/tui_relay/scenarios --filter E-1 \
   --required-agent-mode real_live --required-coverage-class live \
@@ -180,24 +169,11 @@ Destructive scenarios require both `--allow-destructive` and
 scenario target or override that disagrees with the port is refused before any
 send. Thread scenarios need `--thread-channel-id`.
 
-For live E-9, E-19, E-53, E-54 and E-63 steps that use `operator_baseline`,
-export `AGENTDESK_E2E_RELAY_POLICY` from the private deployment configuration.
-List the exact approved health reasons, including any channel suffixes, in
-`allowed_degraded_reasons`. Use `[]` when no reasons are approved. Restart
-readiness and final health checks use the same list when they request the
-baseline.
+Each health step requires HTTP 200 and complete proof for the resolved cell mailbox.
+The restart safety guard still examines other channels before restarting.
+E-63 permits only the tested mailbox’s bounded queued inputs after restart.
 
-Live `claude-tui` E-22 reads `e22_channel_id` from the same JSON object. Set
-it to the channel approved for the duplicate-marker exception. The exception
-requires that ID to match the scenario target passed via `--channel-id`. This
-example uses fictional IDs.
-
-```bash
-export AGENTDESK_E2E_RELAY_POLICY='{"allowed_degraded_reasons":["tui_o:released:42"],"e22_channel_id":"43"}'
-```
-
-Dry runs show the planned steps. Herdr uses row health and applies the
-standard duplicate-marker assertion to E-22.
+Dry runs show the planned steps. Herdr uses row health.
 
 `E-11` and `E-17` have `cells: []` and are owned by the matrix orchestrator;
 the single-cell driver does not execute them. For that matrix, pass the isolated
@@ -210,7 +186,7 @@ python3 scripts/e2e/run_multi_provider_matrix.py \
   --output out/e2e/tui_relay/manual-matrix --dry-run
 ```
 
-`E-54` also lists `claude-herdr`. A Herdr cell does not run its tmux steps but
+`E-54` runs only on `claude-herdr`, which does not run the YAML steps but
 the cases in [`herdr_stop.py`](../../../../scripts/e2e/tui_relay/herdr_stop.py):
 `E-54-AB` stops a hold with `!stop`, sends an idle `!stop` 15s later whose single
 no-active-turn reply is the early-idle witness, and requires the late sentinel to
@@ -220,9 +196,41 @@ delivered with no not-delivered or not-kept notice, and remains a known gap
 `--herdr-endpoint` and the destructive opt-in. Without that opt-in the scenario is
 skipped and the coverage gate reports `coverage_class_actual=unsupported-known-gap`.
 
+[`E-8322`](8322-interrupted-tool-result.yaml) is manual-only and excluded from
+default sweeps, the continuous bundle, and deployment smoke. Select only
+`--filter E-8322 --cell claude-herdr` on a prepared isolated, non-canary cell
+after the writer fix is deployed. Prepare a `tui-live` dev instance with
+`features.herdr_claude: true`, `features.tui_writer: true`, and
+`features.tui_turn: true`, a private Claude login (`prepare --claude-login`),
+and a verified live startup receipt. The native Claude executable must match
+the instance declaration and its transcript must live under the private
+instance root. A shell launcher or shared Claude profile is not sufficient.
+The Herdr opt-in binds only the declaration's Claude channel. A stock `tui-live` instance has no Herdr channel.
+Use the instance's loopback URL, declared Claude channel, and private root:
+
+```bash
+AGENTDESK_E2E_ALLOW_DESTRUCTIVE=1 python3 scripts/e2e/run_tui_relay.py \
+  --base-url "$E2E_BASE_URL" --channel-id "$E2E_CHANNEL_ID" \
+  --queue-runtime-root "$E2E_RUNTIME_ROOT" \
+  --dev-instance-base "$E2E_INSTANCE_BASE" --dev-instance-id "$E2E_INSTANCE_ID" \
+  --handoff-to-agent claude --handoff-from-agent codex \
+  --herdr-endpoint "test-$E2E_INSTANCE_ID" --herdr-isolated-server \
+  --filter E-8322 --cell claude-herdr --allow-destructive --no-reset-before-each \
+  --required-agent-mode real_live --required-coverage-class live
+```
+
+The runner must prove the current lease and exact provider execution belong to this run
+before sending a signal. It does not restart dcserver or terminate the host.
+
+The run distinguishes a relayed residual assistant body with no recovery
+notice from a provider-exit notice when there was no residual body. An
+unobserved branch remains unmeasured. Unknown exit cause, missing matching
+Herdr event, or missing same-session tool-result evidence does not count as
+live GREEN. YAML registration is not evidence that the live run happened.
+
 Inspect each selected YAML's prerequisites and acceptance criteria before live
-execution. In particular, `E-36` needs exclusive `--filter E-36`,
-`--phase-deadline-s 3540`, and `--e36-intake-log`; unfiltered sweeps omit it.
+execution. In particular, `E-36` needs exclusive `--filter E-36` and
+`--phase-deadline-s 3540`; unfiltered sweeps omit it.
 `E-63` restarts while its turn is busy, so it needs the default kickstart restart;
 a `--restart-script` that drains live turns first would move the restart past the turn.
 Feature-gated scenarios also require an accurate `AGENTDESK_E2E_FEATURES`
@@ -233,20 +241,32 @@ does not establish live coverage.
 
 ## Automatic post-deploy smoke is a subset
 
-After `DEPLOY_OK`, the `smoke-disposition region` in
-[`scripts/deploy-release.sh`](../../../../scripts/deploy-release.sh)
-automatically calls `_run_post_deploy_functional_smoke`. Its default `full` scope
+After `DEPLOY_OK`, [`scripts/deploy-release.sh`](../../../../scripts/deploy-release.sh)
+runs the `smoke-disposition region` in [`post_deploy_smoke.sh`](../../../../scripts/e2e/post_deploy_smoke.sh).
+It calls `_run_post_deploy_functional_smoke`. Its default `full` scope
 conditionally selects these live specifications:
 
 | Scenario | Operational check and selection | Source function |
 | --- | --- | --- |
-| `E-1` | Headless relay round-trip on the configured relay cell (default `claude-tui`); not applicable when Herdr owns that channel. | `_post_deploy_smoke_check_relay_round_trip`, `--filter E-1` |
+| `E-1` | Headless relay round-trip on the configured relay cell (default `claude-herdr`); not applicable when Herdr owns that channel. | `_post_deploy_smoke_check_relay_round_trip`, `--filter E-1` |
 | `E-35` | Normal Discord short turn with exact durable receipt and covering frontier on the resolved relay cell; not applicable when Herdr owns that channel. | `_post_deploy_smoke_check_durable_record`, `--filter E-35` |
 | `E-50` | Consecutive Claude turns, `!clear`, then a new-session turn; selected only for a `claude-*` relay cell. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_run_turn_scenario E-50` |
-| `E-51` | Consecutive Codex turns, `!clear`, then a new-session turn; configured Codex cell defaults to `codex-tui`. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_run_turn_scenario E-51` |
+| `E-51` | Consecutive Codex turns, `!clear`, then a new-session turn; configured Codex cell defaults to `codex-herdr`. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_run_turn_scenario E-51` |
 
 Defaults are declared by `POST_DEPLOY_SMOKE_SCOPE`, `POST_DEPLOY_SMOKE_RELAY_CELL`
 and `POST_DEPLOY_SMOKE_CODEX_TURNS_CELL` in the deploy script's initialization.
+To override the defaults, set these variables before deployment:
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `AGENTDESK_POST_DEPLOY_SMOKE_RELAY_CELL` | `claude-herdr` | Selects the E-1 relay cell and, for a Claude cell, E-50 (60 seconds per prompt turn). |
+| `AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL` | `codex-herdr` | Selects the E-51 cell. An unconfigured cell is skipped. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S` | 200 | Caps the entire E-51 run, including `!clear`, in seconds. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S` | 600 | Bounds the wait for startup recovery in seconds. A timeout records a coverage gap, not a failure. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_LOG_LINES` | 500 | Limits the [post-restart log sample](../../../../scripts/e2e/post_deploy_smoke_log.sh) to this many recent lines. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_WARN_LIMIT` | 5 | Triggers a finding at this many fail-closed WARN lines in the sample. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_CREATE_ISSUE` | `off` | Failures write a local draft. Only `confirmed` also requests live issue creation for a confirmed regression. |
+
 In `_run_post_deploy_functional_smoke`, `AGENTDESK_POST_DEPLOY_SMOKE_SCOPE=api` or
 unconfirmed startup recovery leaves all four **not evaluated**.
 `_post_deploy_smoke_check_relay_round_trip` records `relay E-1=skipped` for standby,
@@ -256,7 +276,7 @@ disabled gateway, missing channels and unproven/busy target state.
 make `E-35/E-50/E-51` depend on the relay channel resolved during `E-1`.
 `_post_deploy_smoke_run_turn_scenario` performs a fresh `post_deploy_turn_smoke.py preflight`.
 Before the first scenario message the smoke records the relay cell's session host
-(`relay cell=… path=herdr|tui`, from `session_hosts.herdr.channels`) and waits, at most
+(`relay cell=… path=herdr|pipe`, from `session_hosts.herdr.channels`) and waits, at most
 `AGENTDESK_POST_DEPLOY_SMOKE_GATEWAY_READY_S` seconds, until `/api/health/detail` shows a
 recovered, connected gateway and a Discord read of the channel answers; not ready by then is
 one FAIL and no scenario runs. On a Herdr-owned relay channel `E-1` (headless `turn/start`
@@ -271,7 +291,7 @@ A foreign driver lease skips that cell; reset failure blocks only that cell's sc
 The `smoke-disposition region` is fail-open after a healthy deploy;
 `_run_post_deploy_functional_smoke` results need their own evidence.
 [`post_deploy_turn_smoke.py`](../../../../scripts/e2e/post_deploy_turn_smoke.py)'s
-`main` registers `cell-guard`, `cell-reset`, `cell-path`, `gateway-ready`, `reset-status`, `preflight` and `judge`,
+`main` registers `cell-guard`, `cell-reset`, `reset-status`, `cell-path`, `quota`, `gateway-ready`, `preflight` and `judge`,
 while the deploy script invokes the scenario runner. The judge evaluates its report
 and run-scoped dcserver log excerpt; it is not an additional live execution lane.
 

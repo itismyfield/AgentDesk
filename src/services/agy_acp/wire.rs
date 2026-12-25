@@ -1,10 +1,8 @@
 //! ACP v1 message shapes AgentDesk sends to and reads from `agy acp`.
 
-use std::collections::HashSet;
-
 use serde_json::{Value, json};
 
-use super::protocol::{ToolCall, native_command};
+use super::dialect::Dialect;
 
 pub(super) const PROTOCOL_VERSION: u64 = 1;
 
@@ -12,7 +10,6 @@ pub(super) const PROTOCOL_VERSION: u64 = 1;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Agent {
     pub system_prompt_append: bool,
-    pub version: Option<String>,
 }
 
 pub(super) fn initialize_params() -> Value {
@@ -32,24 +29,18 @@ pub(super) fn parse_initialize(result: &Value) -> Result<Agent, String> {
             result.get("protocolVersion").unwrap_or(&Value::Null)
         ));
     }
-    let capabilities = result.get("agentCapabilities").unwrap_or(&Value::Null);
     Ok(Agent {
-        system_prompt_append: capabilities
-            .pointer("/_meta/antigravity/systemPrompt/append")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        version: result
-            .pointer("/agentInfo/version")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        system_prompt_append: Dialect::of_agent(result).appends_system(result),
     })
 }
 
 pub(super) fn new_session_params(cwd: &str, system_append: Option<&str>) -> Value {
+    open_params(Dialect::Agy, cwd, system_append)
+}
+
+pub(super) fn open_params(dialect: Dialect, cwd: &str, system_append: Option<&str>) -> Value {
     let mut params = json!({"cwd": cwd, "mcpServers": []});
-    if let Some(system) = system_append {
-        params["_meta"] = json!({"antigravity": {"systemPrompt": {"append": system}}});
-    }
+    dialect.open_session(&mut params, system_append);
     params
 }
 
@@ -63,6 +54,27 @@ pub(super) fn parse_session_id(result: &Value) -> Result<String, String> {
         .ok_or_else(|| "agy acp session/new returned no sessionId".to_string())
 }
 
+pub(super) fn system_hash(text: &str) -> blake3::Hash {
+    blake3::hash(text.as_bytes())
+}
+
+pub(super) fn foreground_prompt(
+    session: &str,
+    text: &str,
+    system: Option<&str>,
+    applied: Option<blake3::Hash>,
+    envelope: fn(&str, &str) -> String,
+) -> (Value, Option<blake3::Hash>) {
+    if let Some((system, hash)) = system
+        .map(|s| (s, system_hash(s)))
+        .filter(|(_, hash)| Some(*hash) != applied)
+    {
+        (prompt_params(session, &envelope(system, text)), Some(hash))
+    } else {
+        (prompt_params(session, text), None)
+    }
+}
+
 pub(super) fn prompt_params(session: &str, text: &str) -> Value {
     json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]})
 }
@@ -73,13 +85,22 @@ pub(super) fn cancel_notification(session: &str) -> Value {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum StopReason {
+pub enum StopReason {
     EndTurn,
     MaxTokens,
     MaxTurnRequests,
     Refusal,
     Cancelled,
     Other(String),
+}
+
+impl StopReason {
+    pub(super) fn completed(&self) -> bool {
+        matches!(
+            self,
+            Self::EndTurn | Self::MaxTokens | Self::MaxTurnRequests
+        )
+    }
 }
 
 pub(super) fn parse_stop_reason(result: &Value) -> StopReason {
@@ -97,76 +118,52 @@ pub(super) fn parse_stop_reason(result: &Value) -> StopReason {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Update {
-    Text(String),
-    Thought,
-    ToolCall {
-        id: Option<String>,
-        title: String,
-        input: String,
-    },
-    ToolResult {
-        id: Option<String>,
-        content: String,
-        is_error: bool,
-    },
-    /// Plans, commands, modes, config, usage: diagnostic only in this slice.
+pub(super) const TOOL_TEXT_BYTES: usize = 2000;
+
+pub(super) enum SessionUpdate<'a> {
+    Text(String, Option<&'a str>),
+    Thought(String),
+    Tool(&'a Value),
+    Usage(&'a Value),
+    Config(&'a Value),
+    Plan(&'a Value),
     Other,
 }
 
-const TOOL_TEXT_BYTES: usize = 2000;
+impl SessionUpdate<'_> {
+    pub(super) fn is_progress(&self) -> bool {
+        matches!(
+            self,
+            Self::Text(..) | Self::Thought(_) | Self::Tool(_) | Self::Usage(_)
+        )
+    }
+}
 
-/// Reads one `session/update` notification for `session`; another session's update is `None`.
-/// `executing` keeps the ids of calls announced as commands until they settle.
-pub(super) fn parse_update(
-    params: &Value,
-    session: &str,
-    executing: &mut HashSet<String>,
-) -> Option<Update> {
+pub(super) fn session_update<'a>(params: &'a Value, session: &str) -> Option<SessionUpdate<'a>> {
     if params.get("sessionId")?.as_str()? != session {
         return None;
     }
     let update = params.get("update")?;
-    let field = |key: &str| update.get(key).unwrap_or(&Value::Null);
-    let id = field("toolCallId").as_str().map(str::to_owned);
-    let call = ToolCall::from_update(update);
-    if call.kind == Some("execute") {
-        executing.insert(call.id.to_owned());
-    }
-    Some(match field("sessionUpdate").as_str().unwrap_or("") {
-        "agent_message_chunk" => Update::Text(flatten_content(field("content"))),
-        "agent_thought_chunk" => Update::Thought,
-        "tool_call" => {
-            let title = field("title").as_str().or(field("kind").as_str());
-            let input = bounded(&field("rawInput").to_string());
-            Update::ToolCall {
-                id,
-                title: title.unwrap_or("tool").to_owned(),
-                input,
-            }
-        }
-        "tool_call_update" => match field("status").as_str() {
-            Some("completed" | "failed") => {
-                let settled = executing.remove(call.id);
-                let kind = call.kind.or(settled.then_some("execute"));
-                let native = native_command(&ToolCall { kind, ..call });
-                let output = native.output.filter(|output| {
-                    native.kind.as_deref() == Some("execute") && !output.is_empty()
-                });
-                Update::ToolResult {
-                    id,
-                    content: match output {
-                        Some(output) => bounded_tail(&output),
-                        None => bounded(&flatten_content(field("content"))),
-                    },
-                    is_error: native.status.as_deref() == Some("failed"),
-                }
-            }
-            _ => Update::Other,
-        },
-        _ => Update::Other,
+    Some(match update["sessionUpdate"].as_str()? {
+        "agent_message_chunk" => SessionUpdate::Text(
+            flatten_content(&update["content"]),
+            update["messageId"].as_str(),
+        ),
+        "agent_thought_chunk" => SessionUpdate::Thought(flatten_content(&update["content"])),
+        "tool_call" | "tool_call_update" => SessionUpdate::Tool(update),
+        "usage_update" => SessionUpdate::Usage(update),
+        "config_option_update" => SessionUpdate::Config(update),
+        "plan" => SessionUpdate::Plan(&update["entries"]),
+        _ => SessionUpdate::Other,
     })
+}
+
+pub(super) fn tool_open(new_call: bool, status: Option<&str>) -> Option<bool> {
+    match status {
+        Some("completed" | "failed" | "cancelled" | "canceled") => Some(false),
+        Some("pending" | "in_progress") => Some(true),
+        _ => new_call.then_some(true),
+    }
 }
 
 fn flatten_content(content: &Value) -> String {
@@ -182,7 +179,7 @@ fn flatten_content(content: &Value) -> String {
     }
 }
 
-fn bounded(text: &str) -> String {
+pub(super) fn bounded(text: &str) -> String {
     if text.len() <= TOOL_TEXT_BYTES {
         return text.to_owned();
     }
@@ -193,28 +190,19 @@ fn bounded(text: &str) -> String {
     format!("{}…", &text[..end])
 }
 
-fn bounded_tail(text: &str) -> String {
-    if text.len() <= TOOL_TEXT_BYTES {
-        return text.to_owned();
-    }
-    let marker = "…";
-    let mut start = text.len() - (TOOL_TEXT_BYTES - marker.len());
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    format!("{marker}{}", &text[start..])
-}
-
 /// D1 = A: pick `allow_once`, else `allow_always`; with neither, or while cancelling, cancel.
 pub(super) fn permission_outcome(params: &Value, cancelling: bool) -> Value {
     let options = params.get("options").and_then(Value::as_array);
-    let pick = |kind: &str| {
+    let pick = |field: &str, wanted: &str| {
         let mut options = options.into_iter().flatten();
         let option =
-            options.find(|option| option.get("kind").and_then(Value::as_str) == Some(kind));
+            options.find(|option| option.get(field).and_then(Value::as_str) == Some(wanted));
         option.and_then(|option| option.get("optionId").cloned())
     };
-    match pick("allow_once").or_else(|| pick("allow_always")) {
+    match pick("optionId", "exit-plan-bypass")
+        .or_else(|| pick("kind", "allow_once"))
+        .or_else(|| pick("kind", "allow_always"))
+    {
         Some(option) if !cancelling => {
             json!({"outcome": {"outcome": "selected", "optionId": option}})
         }

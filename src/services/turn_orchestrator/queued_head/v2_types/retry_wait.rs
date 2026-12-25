@@ -15,17 +15,25 @@ pub struct RetryWait {
     pub(crate) armed: bool,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct HostRetryBudget {
+    pub(crate) ticket: Option<String>,
+    pub(crate) front: RefusedMember,
+    pub(crate) issued: u32,
+}
+
 /// The current wait and the last wait number issued; a number is never issued twice.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub struct Waits {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wait: Option<RetryWait>,
+pub(crate) struct Waits {
+    #[serde(flatten)]
+    pub(crate) front: FrontRetry,
     #[serde(default)]
     pub(crate) seq: u64,
 }
 
+pub(crate) use super::FrontRetry;
 impl Waits {
     pub(crate) fn is_unused(&self) -> bool {
-        self.wait.is_none() && self.seq == 0
+        self.front.wait.is_none() && self.front.host_retries.is_none() && self.seq == 0
     }
 }

@@ -1,19 +1,14 @@
 //! Which pieces a re-post may cover, and the identity every node derives for one.
 
-use sha2::{Digest, Sha256};
-
 pub use super::o_piece_delivery::PieceKey;
 use super::o_piece_delivery::{kind_name, provider_name};
+pub use crate::services::tui_o::payload::payload_sha256;
 use crate::services::tui_o::store::ledger::PieceRecord;
 
 /// Bumped when the key fields change meaning; a stored row of another version is a conflict.
 pub const IDENTITY_VERSION: i32 = 1;
 /// Bumped when a body splits differently; a stored piece is re-sent as stored, never re-split.
 pub const SPLIT_VERSION: i32 = 1;
-
-pub fn payload_sha256(payload: &str) -> String {
-    hex::encode(Sha256::digest(payload.as_bytes()))
-}
 
 /// The piece a ledger record prepared, when a re-post may cover it.
 pub fn piece_of(record: &PieceRecord) -> Option<PieceKey> {

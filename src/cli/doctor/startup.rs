@@ -5,9 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+use super::contract::LATEST_STARTUP_DOCTOR_ENDPOINT;
 use crate::runtime_layout::boot_id::current_boot_id_at;
-
-pub(crate) const LATEST_STARTUP_DOCTOR_ENDPOINT: &str = "/api/doctor/startup/latest";
 
 pub(crate) fn startup_artifact_root() -> Option<PathBuf> {
     crate::config::runtime_root().map(|root| root.join("runtime").join("doctor").join("startup"))
@@ -276,6 +275,33 @@ pub(crate) fn latest_startup_doctor_effective_counts(
     }
 }
 
+fn unavailable_startup_health_json(
+    status: &'static str,
+    path: Option<&PathBuf>,
+    detailed: bool,
+) -> Value {
+    json!({
+        "available": false,
+        "doctor_status": status,
+        "summary": Value::Null,
+        "failed_count": 0,
+        "warned_count": 0,
+        "detail_endpoint": LATEST_STARTUP_DOCTOR_ENDPOINT,
+        "artifact_path": if detailed { path_json(path) } else { Value::Null },
+    })
+}
+
+fn unavailable_startup_response_json(ok: bool, path: Option<&PathBuf>) -> Value {
+    json!({
+        "ok": ok,
+        "available": false,
+        "artifact_path": path_json(path),
+        "detail_source": "startup_doctor_artifact",
+        "followup_context": followup_context(),
+        "artifact": Value::Null,
+    })
+}
+
 pub(crate) fn latest_startup_doctor_health_json(detailed: bool) -> Value {
     match load_latest_startup_doctor_artifact() {
         LatestStartupDoctorArtifact::Available { path, report } => {
@@ -286,47 +312,28 @@ pub(crate) fn latest_startup_doctor_health_json(detailed: bool) -> Value {
             lock_path,
             reason,
         } => {
-            let mut summary = json!({
-                "available": false,
-                "doctor_status": "pending",
-                "summary": Value::Null,
-                "failed_count": 0,
-                "warned_count": 0,
-                "detail_endpoint": LATEST_STARTUP_DOCTOR_ENDPOINT,
-                "reason": reason,
-                "artifact_path": if detailed { path_json(path.as_ref()) } else { Value::Null },
-            });
+            let mut summary = unavailable_startup_health_json("pending", path.as_ref(), detailed);
+            summary["reason"] = json!(reason);
             if detailed {
                 summary["lock_path"] = path_json(lock_path.as_ref());
                 summary["followup_context"] = json!(followup_context());
             }
             summary
         }
-        LatestStartupDoctorArtifact::Missing { path, reason } => json!({
-            "available": false,
-            "doctor_status": "missing",
-            "summary": Value::Null,
-            "failed_count": 0,
-            "warned_count": 0,
-            "detail_endpoint": LATEST_STARTUP_DOCTOR_ENDPOINT,
-            "reason": reason,
-            // artifact_path only on detailed paths to avoid leaking internal filesystem layout
-            "artifact_path": if detailed { path_json(path.as_ref()) } else { Value::Null },
-        }),
+        LatestStartupDoctorArtifact::Missing { path, reason } => {
+            let mut summary = unavailable_startup_health_json("missing", path.as_ref(), detailed);
+            summary["reason"] = json!(reason);
+            summary
+        }
         LatestStartupDoctorArtifact::Error {
             path,
             error,
             detail: _,
-        } => json!({
-            "available": false,
-            "doctor_status": "error",
-            "summary": Value::Null,
-            "failed_count": 0,
-            "warned_count": 0,
-            "detail_endpoint": LATEST_STARTUP_DOCTOR_ENDPOINT,
-            "error": error,
-            "artifact_path": if detailed { path_json(path.as_ref()) } else { Value::Null },
-        }),
+        } => {
+            let mut summary = unavailable_startup_health_json("error", path.as_ref(), detailed);
+            summary["error"] = json!(error);
+            summary
+        }
     }
 }
 
@@ -355,39 +362,27 @@ pub(crate) fn latest_startup_doctor_response_json() -> Value {
             path,
             lock_path,
             reason,
-        } => json!({
-            "ok": true,
-            "available": false,
-            "artifact_path": path_json(path.as_ref()),
-            "lock_path": path_json(lock_path.as_ref()),
-            "detail_source": "startup_doctor_artifact",
-            "followup_context": followup_context(),
-            "reason": reason,
-            "artifact": Value::Null,
-        }),
-        LatestStartupDoctorArtifact::Missing { path, reason } => json!({
-            "ok": true,
-            "available": false,
-            "artifact_path": path_json(path.as_ref()),
-            "detail_source": "startup_doctor_artifact",
-            "followup_context": followup_context(),
-            "reason": reason,
-            "artifact": Value::Null,
-        }),
+        } => {
+            let mut response = unavailable_startup_response_json(true, path.as_ref());
+            response["lock_path"] = path_json(lock_path.as_ref());
+            response["reason"] = json!(reason);
+            response
+        }
+        LatestStartupDoctorArtifact::Missing { path, reason } => {
+            let mut response = unavailable_startup_response_json(true, path.as_ref());
+            response["reason"] = json!(reason);
+            response
+        }
         LatestStartupDoctorArtifact::Error {
             path,
             error,
             detail,
-        } => json!({
-            "ok": false,
-            "available": false,
-            "artifact_path": path_json(path.as_ref()),
-            "detail_source": "startup_doctor_artifact",
-            "followup_context": followup_context(),
-            "error": error,
-            "detail": detail,
-            "artifact": Value::Null,
-        }),
+        } => {
+            let mut response = unavailable_startup_response_json(false, path.as_ref());
+            response["error"] = json!(error);
+            response["detail"] = json!(detail);
+            response
+        }
     }
 }
 
@@ -527,7 +522,6 @@ fn write_startup_doctor_artifact(
             fix: true,
             json: true,
             allow_restart: false,
-            repair_sqlite_cache: false,
             allow_remote: false,
             profile: None,
             run_context: super::contract::RunContext::StartupOnce,

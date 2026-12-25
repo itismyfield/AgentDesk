@@ -1,7 +1,8 @@
 //! The gated content write returns before Source and provider completion observation.
 use super::*;
+use crate::services::claude::host_poll_probe;
 use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
-use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::{session_host, tui_o::shadow::capture::file_identity};
 
 mod submitted {
     use super::Attached;
@@ -48,6 +49,7 @@ impl Attached {
             resumed: false,
             awaiting_clear,
             physical,
+            child: None,
         }
     }
 
@@ -62,6 +64,33 @@ impl Attached {
     pub fn target_for_test(&self) -> &HerdrTarget {
         &self.target
     }
+}
+
+impl Attached {
+    fn fresh_child(&self) -> Option<&dyn ChildExecution> {
+        self.child
+            .as_deref()
+            .filter(|_| !self.bound && !self.awaiting_clear && !self.resumed)
+    }
+
+    fn admit_child(&self) -> Result<(), String> {
+        let Some(child) = self.fresh_child() else {
+            return Ok(());
+        };
+        let _permit = clear_epoch::current()
+            .map(|scope| scope.check_epoch()?.begin_effect())
+            .transpose()?;
+        child.check_pending(self, true)
+    }
+}
+
+pub(super) fn first_record(path: &Path, native: &str, identity: Option<(u64, u64)>) -> bool {
+    use crate::services::claude_tui::source_verify::{
+        FirstRecord, OpenedTranscript, observe_transcript,
+    };
+    matches!(observe_transcript(path),
+        Ok(OpenedTranscript::Opened { file: SourceFileIdentity::Unix {dev, ino}, first: FirstRecord::Session(session) })
+            if session == native && identity.is_none_or(|id| id == (dev, ino)))
 }
 
 /// Posts the hold's one notice row; keyed by execution and hold, so a repeat returns the row.
@@ -79,6 +108,7 @@ pub(super) fn submit(
     sender: &Sender<StreamMessage>,
 ) -> Result<Option<Submitted>, String> {
     let (logical, cancel) = (turn.owner.logical_key.as_str(), turn.cancel.as_deref());
+    attached.admit_child()?;
     write(logical, cancel, attached, turn.prompt, sender, None)
         .map_err(SubmissionError::into_legacy)
 }
@@ -114,6 +144,7 @@ pub fn owned_pending_prompt_for_tests(
             resumed: false,
             awaiting_clear: false,
             physical: physical(record),
+            child: None,
         })
     };
     let (_, lineage) = pending_handover(record, |_| source(attached))?;
@@ -133,6 +164,7 @@ pub(super) fn submit_owned(
     attached: Attached,
     sender: &Sender<StreamMessage>,
 ) -> Result<Submitted, String> {
+    attached.admit_child()?;
     let (socket, pane) = attached
         .physical
         .clone()
@@ -149,39 +181,33 @@ pub(super) fn submit_owned(
         _ => serde_json::json!({"kind":"pre_source","expected_session_id":attached.session_id,
             "expected_transcript":transcript,"binding_watermark":null}),
     };
-    let slot = Arc::new(std::sync::Mutex::new(None));
-    let (ticket, cancel, sender) = (slot.clone(), turn.cancel.clone(), sender.clone());
-    let epoch_scope = clear_epoch::current();
+    let (cancel, sender) = (turn.cancel.clone(), sender.clone());
     let nonce = attached.nonce.clone();
-    let notice = post.map(|post| Arc::new(move |hold: &str| post(&nonce, hold)) as Arc<Notice>);
-    let submit = Box::new(move |frame: String| {
-        let _epoch = clear_epoch::install(epoch_scope);
-        guarded_outcome::capture_preparation(|| {
-            let notice = notice.as_deref();
-            let written = write(
-                &logical,
-                cancel.as_deref(),
-                attached,
-                &frame,
-                &sender,
-                notice,
-            )?;
-            let submitted = written.ok_or_else(|| {
-                before_payload(&logical, "input cancelled before first key", None)
-            })?;
-            *ticket.lock().unwrap_or_else(|e| e.into_inner()) = Some(submitted);
-            Ok(())
-        })
-    });
-    hook(
+    let notice = post.map(|post| notice_of(post, &nonce));
+    crate::services::claude_tui::owner_input::run_herdr_hook(
+        hook,
         lineage,
         target,
         source,
-        Some(format!("{socket}#{pane}")),
-        submit,
-    )?;
-    let submitted = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-    submitted.ok_or_else(|| "herdr turn: the owner submitted without a ticket".into())
+        format!("{socket}#{pane}"),
+        clear_epoch::scoped_effect(move |frame: String| {
+            guarded_outcome::capture_preparation_value(|| {
+                let notice = notice.as_deref();
+                let written = write(
+                    &logical,
+                    cancel.as_deref(),
+                    attached,
+                    &frame,
+                    &sender,
+                    notice,
+                )?;
+                let submitted = written.ok_or_else(|| {
+                    before_payload(&logical, "input cancelled before first key", None)
+                })?;
+                Ok(submitted)
+            })
+        }),
+    )
 }
 
 /// The direct submit, for tests outside this module.
@@ -258,6 +284,9 @@ fn write(
     let transcript = path.display().to_string();
     let length = || std::fs::metadata(path).map_or(0, |meta| meta.len());
     let session_id = attached.session_id.clone();
+    if let Some(token) = cancel {
+        token.observe_native_session(&session_id);
+    }
     let _ = sender.send(StreamMessage::Init {
         session_id: session_id.clone(),
         raw_session_id: Some(session_id),
@@ -297,6 +326,14 @@ fn write(
                     );
                 }
             };
+            if let Some(child) = attached.fresh_child()
+                && let Err(error) = child.check_pending(&attached, false)
+            {
+                denied = Some(error);
+                return InputRun::Refused(
+                    crate::services::claude_tui::host_input::InputRefusal::Conflict,
+                );
+            }
             // The earlier hold is judged, this hold recorded, keys sent and the outcome recorded
             // under one lock, so no pass ever reads a hold whose write still runs.
             let pending = match crate::services::claude_tui::owner_input::active() {
@@ -312,42 +349,25 @@ fn write(
                     crate::services::claude_tui::host_input::InputRefusal::Unknown,
                 );
             }
-            if let Err(error) = hold_resolve::clear_leftover(&attached.nonce, &ports) {
-                tracing::warn!(logical, %error, "herdr turn: leftover frame not cleared");
-            }
             if let Err(error) = hold_record::write(&record) {
                 *failed.borrow_mut() = Some(error);
                 return InputRun::Refused(
                     crate::services::claude_tui::host_input::InputRefusal::Unknown,
                 );
             }
-            let run = (|| {
-                if attached.awaiting_clear {
-                    match composer::wait_for(cancel, Duration::from_secs(10), || {
-                        if crate::services::claude_tui::readiness::adopt_awaiting_clear(
-                            logical,
-                            &attached.nonce,
-                            path,
-                        ) {
-                            std::ops::ControlFlow::Break(())
-                        } else {
-                            std::ops::ControlFlow::Continue(())
-                        }
-                    }) {
-                        Ok(()) => (),
-                        Err(composer::WaitStop::Cancelled) => {
-                            return InputRun::Cancelled { confirmed: 0 };
-                        }
-                        Err(composer::WaitStop::TimedOut) => {
-                            return InputRun::Refused(
-                                crate::services::claude_tui::host_input::InputRefusal::Unknown,
-                            );
-                        }
-                    }
-                }
+            let clear = attached
+                .awaiting_clear
+                .then(|| composer::wait_for_clear(logical, &attached.nonce, path, cancel))
+                .transpose();
+            let run = clear.map_or_else(std::convert::identity, |_| {
                 let _ = composer::take_touched();
-                composer::run_ready(logical, path, &attached.target, &plan, cancel)
-            })();
+                let submit = if attached.bound && !attached.awaiting_clear {
+                    composer::run_followup
+                } else {
+                    composer::run_ready
+                };
+                submit(logical, path, &attached.target, &plan, cancel)
+            });
             record_outcome(record.clone(), &run);
             run
         })
@@ -370,50 +390,28 @@ fn write(
     if let Some(error) = failed.into_inner() {
         return Err(error.into());
     }
-    crate::services::tui_o::exact_submission::observe_untouched(matches!(
-        run,
-        InputRun::Refused(_) | InputRun::Cancelled { confirmed: 0 }
-    ));
     match run {
         InputRun::Applied => {
             crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Applied)
         }
         stopped @ (InputRun::Refused(_) | InputRun::Cancelled { confirmed: 0 }) => {
-            let pane = attached.target.clone();
-            let watched_session = logical.to_owned();
-            let clearing = attached.awaiting_clear;
+            use crate::services::claude_tui::host_input::InputRefusal;
+            let session = logical.to_owned();
+            let (clearing, bound) = (attached.awaiting_clear, attached.bound);
             let epoch = attached.nonce.clone();
-            let clear_path = path.to_path_buf();
-            let watched_path = attached.transcript.clone();
+            let path = path.to_path_buf();
             crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(
                 move || {
-                    held_input_screen(
-                        &watched_session,
-                        &pane,
-                        clearing,
-                        &epoch,
-                        &clear_path,
-                        &watched_path,
-                    )
+                    let clearing = clearing.then_some(epoch.as_str());
+                    composer::retry_screen(&session, &path, clearing, bound)
                 },
             ));
-            use crate::services::claude_tui::host_input::InputRefusal;
             let unproven = match stopped {
                 InputRun::Refused(InputRefusal::Unproven(end)) => Some(end),
                 _ => None,
             };
-            let modal = matches!(
-                stopped,
-                InputRun::Refused(InputRefusal::Waits(
-                    crate::services::claude_tui::readiness::WaitCause::Modal
-                ))
-            );
             let detail = format!("Claude composer held before first key: {stopped:?}");
-            let mut held = before_payload(logical, &detail, unproven);
-            if let SubmissionError::Held(hold) = &mut held {
-                hold.modal = modal;
-            }
-            return Err(held);
+            return Err(before_payload(logical, &detail, unproven));
         }
         stopped => return Err(SubmissionError::Guarded(stopped)),
     }
@@ -433,19 +431,43 @@ fn held_record(
     before: u64,
     started_at: chrono::DateTime<chrono::Utc>,
 ) -> hold_record::HoldRecord {
-    let file = std::fs::metadata(&attached.transcript).ok();
+    input_record(
+        "claude",
+        logical,
+        &attached.nonce,
+        prompt,
+        Some((&attached.transcript, before)),
+        started_at,
+    )
+}
+
+pub(crate) fn notice_of(post: Arc<HoldNotice>, nonce: &str) -> Arc<Notice> {
+    let nonce = nonce.to_owned();
+    Arc::new(move |hold: &str| post(&nonce, hold))
+}
+
+pub(crate) fn input_record(
+    provider: &str,
+    logical: &str,
+    nonce: &str,
+    prompt: &str,
+    source: Option<(&Path, u64)>,
+    started_at: chrono::DateTime<chrono::Utc>,
+) -> hold_record::HoldRecord {
+    let file = source.and_then(|(path, _)| std::fs::metadata(path).ok());
     hold_record::HoldRecord {
         schema: 2,
         recorded_at: chrono::Utc::now().to_rfc3339(),
-        provider: "claude".into(),
+        provider: provider.into(),
         logical_key: logical.into(),
-        execution_nonce: attached.nonce.clone(),
+        execution_nonce: nonce.into(),
         hold_id: uuid::Uuid::new_v4().simple().to_string(),
         frame_sha256: hold_record::sha256_hex(prompt.as_bytes()),
-        screen_exact: hold_record::screen_exact(prompt),
-        transcript: attached.transcript.display().to_string(),
+        transcript: source
+            .map(|(path, _)| path.display().to_string())
+            .unwrap_or_default(),
         file: file.as_ref().map(file_identity),
-        offset_before: before,
+        offset_before: source.map_or(0, |(_, offset)| offset),
         started_at: started_at.to_rfc3339(),
         send_outcome: hold_record::SendOutcome::InFlight,
         outcome_at: None,
@@ -456,7 +478,6 @@ fn held_record(
         unclear_passes: 0,
         notice_intent_at: None,
         notice_enqueued_at: None,
-        residue: Vec::new(),
     }
 }
 
@@ -492,9 +513,7 @@ fn before_payload(
         reason: "herdr_composer_not_ready",
         phase: crate::services::claude_tui::input::EffectPhase::BeforePayload,
         detail: detail.into(),
-        modal: false,
         unproven,
-        confirmed_turn: false,
     })
 }
 
@@ -503,10 +522,10 @@ fn before_payload(
 fn publishes(
     logical: &str,
     nonce: &str,
-    publish: impl FnOnce(&crate::services::tmux_common::TmuxSourceAuthority<'_>),
+    publish: impl FnOnce(&session_host::TmuxSourceAuthority<'_>),
 ) -> bool {
-    crate::services::tmux_common::with_tmux_source_authority(logical, |authority| {
-        let live = !crate::services::session_host::execution_closing(nonce);
+    session_host::with_tmux_source_authority(logical, |authority| {
+        let live = !session_host::execution_closing(nonce);
         if live {
             publish(authority);
         }
@@ -514,11 +533,49 @@ fn publishes(
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn first_model_answer_for_test(
+    path: &Path,
+    session: &str,
+    (start, end, file): (u64, u64, SourceFileIdentity),
+) -> Option<serde_json::Value> {
+    first_model_answer(path, session, (start, end, file))
+}
+
+fn first_model_answer(
+    path: &Path,
+    session: &str,
+    (start, end, expected): (u64, u64, SourceFileIdentity),
+) -> Option<serde_json::Value> {
+    use std::io::{BufRead, Read, Seek};
+
+    let count = end.checked_sub(start)?;
+    if !matches!(expected, SourceFileIdentity::Unix { .. }) {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    if SourceFileIdentity::from_open_file(&file) != expected || file.metadata().ok()?.len() < end {
+        return None;
+    }
+    file.seek(std::io::SeekFrom::Start(start)).ok()?;
+    let bytes = file.take(count.min(2 * 1024 * 1024));
+    std::io::BufReader::new(bytes)
+        .split(b'\n')
+        .find_map(|line| {
+            let record: serde_json::Value = serde_json::from_slice(&line.ok()?).ok()?;
+            (record["type"] == "assistant"
+                && record["sessionId"].as_str() == Some(session)
+                && record["isSidechain"] != true)
+                .then_some(record)
+        })
+}
+
 pub(super) fn observe(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
     submitted: Submitted,
     sender: Sender<StreamMessage>,
+    model_seen: Option<impl FnOnce(&str, &serde_json::Value)>,
 ) -> Result<(), String> {
     use crate::services::claude_tui::{readiness, source_verify};
     use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context};
@@ -539,9 +596,10 @@ pub(super) fn observe(
     } else {
         readiness::launch_start_hook(logical, &attached.nonce, &attached.session_id, path)
     };
+    let child = attached.fresh_child().is_some_and(ChildExecution::is_child);
     let transcript_ready = || {
         use source_verify::{FirstRecord, OpenedTranscript};
-        if launch_start.is_none() {
+        if launch_start.is_none() && !child {
             return path.exists();
         }
         // An empty or partial first record cannot verify the launch source yet.
@@ -554,34 +612,38 @@ pub(super) fn observe(
                 })
         )
     };
-    let unread = || PromptReadinessSnapshot {
-        prompt_marker_detected: false,
-        prompt_draft_detected: false,
-        tmux_pane_alive: false,
-        capture_available: false,
-        pane_tail: String::new(),
-    };
-    let early = super::super::wait_for_claude_tui_transcript_file_inner(
-        &transcript,
-        start,
-        cancel,
-        logical,
-        super::super::CLAUDE_TUI_TRANSCRIPT_INITIAL_WAIT_TIMEOUT,
-        transcript_ready,
-        || true,
-        unread,
-    )?;
-    if early.is_some() {
-        return Ok(());
+    if !transcript_ready() {
+        let started = Instant::now();
+        let timeout = Duration::from_secs(120);
+        let mut interval = Duration::from_millis(10);
+        loop {
+            if cancel_requested(cancel) {
+                return Ok(());
+            }
+            if transcript_ready() {
+                break;
+            }
+            if started.elapsed() >= timeout {
+                tracing::warn!(logical, transcript_path = %transcript, timeout_secs = timeout.as_secs(),
+                    "claude_tui transcript file did not appear after prompt submission");
+                return Err(format!(
+                    "timeout waiting for claude tui transcript file after {}s; capture_available=false; prompt_marker_detected=false",
+                    timeout.as_secs()
+                ));
+            }
+            std::thread::sleep(interval);
+            interval = Duration::from_millis((interval.as_millis() as u64 * 3 / 2).min(500));
+        }
     }
-    let binding = |last_offset| TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::ClaudeTui,
-        output_path: transcript.clone(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some(attached.session_id.clone()),
-        last_offset,
-        relay_last_offset: None,
+    if child && !first_record(path, &attached.session_id, None) {
+        return Err("child transcript identity unverified".into());
+    }
+    let binding = |last_offset| {
+        TuiRuntimeBinding::claude(
+            transcript.clone(),
+            Some(attached.session_id.clone()),
+            last_offset,
+        )
     };
     // Resolve and verify the launch source before the first read exposes the busy turn.
     let mut bound = attached.bound;
@@ -601,32 +663,36 @@ pub(super) fn observe(
                 tracing::warn!(logical, %error, "Claude launch source verification not persisted");
             }
         });
-        bound = live && runtime.block_on(bind_once_logged(turn, &attached.nonce));
+        bound = live
+            && runtime.block_on(bind_once_logged(
+                turn,
+                &attached.nonce,
+                attached.child.as_deref(),
+            ));
     }
     let (mut terminal, mut unconfirmed) = (None, false);
-    if early.is_none() {
-        let kind = Some(RuntimeHandoffKind::ClaudeTui);
-        let probe =
-            super::super::host_gate::host_poll_probe(None, ProviderKind::Claude, kind, &transcript);
-        let cancel = turn.cancel.clone();
-        if let Some(token) = cancel.as_ref()
-            && herdr_provider_terminal_only(Some(token)).is_some()
-        {
-            let ended =
-                |at| terminal_replay::ended_tail(&transcript, at, started_at, &attached.target);
-            let read = read_to_provider_terminal(&transcript, start, &sender, token, ended);
-            terminal = read?.map(|terminal| (terminal, token.clone()));
-            unconfirmed = terminal.is_none();
-        } else {
-            read_output_file_until_result_with_harvest(
-                &transcript,
-                start,
-                sender.clone(),
-                cancel,
-                probe,
-            )
-            .map_err(|failure| failure.error)?;
-        }
+    let kind = Some(RuntimeHandoffKind::ClaudeTui);
+    let probe = host_poll_probe(kind, &transcript);
+    let cancel = turn.cancel.clone();
+    if let Some(token) = cancel.as_ref()
+        && herdr_provider_terminal_only(Some(token)).is_some()
+    {
+        let ended = |at: (u64, SourceFileIdentity)| {
+            terminal_replay::ended_tail(&transcript, at, started_at, &attached.target)
+                .or_else(|| (token.is_completion_cleanup() && length() == at.0).then(String::new))
+        };
+        let read = read_to_provider_terminal(&transcript, start, &sender, token, ended);
+        terminal = read?.map(|terminal| (terminal, token.clone()));
+        unconfirmed = terminal.is_none();
+    } else {
+        read_output_file_until_result_with_harvest(
+            &transcript,
+            start,
+            sender.clone(),
+            cancel,
+            probe,
+        )
+        .map_err(|failure| failure.error)?;
     }
     // A read the row pass woke after settling the turn elsewhere binds nothing to its execution.
     let woken = turn
@@ -645,9 +711,38 @@ pub(super) fn observe(
         dedupe::register_launched_tmux_runtime_binding_under_source_authority(authority, handoff);
     });
     if live && !bound {
-        runtime.block_on(bind_once_logged(turn, &attached.nonce));
+        runtime.block_on(bind_once_logged(
+            turn,
+            &attached.nonce,
+            attached.child.as_deref(),
+        ));
     }
     if let Some((read, token)) = terminal.take() {
+        if live
+            && read.kind.is_completed()
+            && read.session_id.as_deref() == Some(attached.session_id.as_str())
+            && let Some(model_seen) = model_seen
+            && let Some(selector) = turn.model
+            && let Some(answer) = first_model_answer(
+                path,
+                &attached.session_id,
+                (
+                    read.start,
+                    read.end,
+                    SourceFileIdentity::Unix {
+                        dev: read.file.0,
+                        ino: read.file.1,
+                    },
+                ),
+            )
+        {
+            publishes(logical, &attached.nonce, |_| {
+                if dedupe::herdr_execution_is(logical, &attached.nonce) {
+                    model_seen(selector, &answer);
+                }
+            });
+        }
+
         let _ = sender.send(read.frame(&transcript, logical, &token));
     }
     // A read that ended without this turn's terminal hands no runtime to a watcher to finish.
@@ -677,60 +772,13 @@ pub(super) fn observe_cold_for_tests(
         before: 0,
         started_at: chrono::Utc::now(),
     };
-    observe(turn, &Handle::current(), submitted, sender)
-}
-
-/// A held input's recheck: a settled stop's own prompt is cleared first, then the same
-/// restart-aware proof and screen check the composer admits.
-pub(crate) fn held_input_screen(
-    session: &str,
-    pane: &HerdrTarget,
-    clearing: bool,
-    epoch: &str,
-    clear_path: &Path,
-    watched_path: &Path,
-) -> crate::services::claude_tui::busy_inject::Screen {
-    use crate::services::claude_tui::busy_inject::Screen;
-    let _ = crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock(
-        session,
-        || {
-            use crate::services::claude::herdr_stop_restored as restored;
-            restored::clear_settled(clear_path, &restored::pane(pane));
-            let ports = hold_resolve::LivePorts {
-                target: pane,
-                notice: None,
-            };
-            let _ = hold_resolve::clear_leftover(epoch, &ports);
-        },
-    );
-    let restart = (!clearing).then(|| {
-        crate::services::claude_tui::readiness::observe_restored(session, Some(watched_path))
-            .map(|proof| proof.restart())
-    });
-    let ready = match restart {
-        None => crate::services::claude_tui::readiness::clear_wakeable(session, epoch, clear_path),
-        Some(proof) => proof.is_some(),
-    };
-    // The screen is read only once the transcript proves the session ready.
-    if !ready {
-        return Screen::Unknown;
-    }
-    let capture = pane.capture_ansi(-80);
-    let modal = (capture.as_deref()).is_some_and(|capture| composer::modal_open(session, capture));
-    if composer::unread_after_settled_stop(clear_path, capture.as_deref())
-        || capture.as_deref().is_none_or(|capture| {
-            use crate::services::claude_tui::busy_inject::{ComposerOwner, composer_owner};
-            !modal
-                && !matches!(
-                    composer_owner(capture),
-                    ComposerOwner::Person | ComposerOwner::AgentDesk
-                )
-        })
-    {
-        Screen::Ready
-    } else {
-        Screen::Unknown
-    }
+    observe(
+        turn,
+        &Handle::current(),
+        submitted,
+        sender,
+        None::<fn(&str, &serde_json::Value)>,
+    )
 }
 
 #[cfg(test)]
@@ -788,6 +836,7 @@ pub mod regression_tests {
                 system_prompt: None,
                 model: None,
                 effort: None,
+                fast_mode: None,
                 hook_endpoint: None,
                 cancel: Some(token),
             };
@@ -798,7 +847,14 @@ pub mod regression_tests {
                 started_at: chrono::Utc::now(),
             };
             let (sender, receiver) = std::sync::mpsc::channel();
-            observe(&turn, &runtime.handle(), submitted, sender).unwrap();
+            observe(
+                &turn,
+                &runtime.handle(),
+                submitted,
+                sender,
+                None::<fn(&str, &serde_json::Value)>,
+            )
+            .unwrap();
             let frames: Vec<_> = receiver.try_iter().collect();
             assert!(
                 !frames
@@ -819,7 +875,7 @@ pub mod regression_tests {
     }
 
     pub fn regression_attached(
-        rig: &crate::services::session_host::herdr_socket_rig_tests::HerdrRig,
+        rig: &session_host::herdr_socket_rig_tests::HerdrRig,
         logical: &str,
         transcript: &Path,
     ) -> (HostedOwner, Attached) {
@@ -837,6 +893,7 @@ pub mod regression_tests {
             runtime_root: "test".into(),
         };
         let record = HostedExecution {
+            ownership: Default::default(),
             schema: 1,
             state: HostedState::Bound,
             execution_nonce: nonce.into(),
@@ -872,6 +929,7 @@ pub mod regression_tests {
                 resumed: false,
                 awaiting_clear: false,
                 physical: None,
+                child: None,
             },
         )
     }

@@ -100,3 +100,33 @@ async fn prepared_old_footer_reconciles_using_its_saved_bytes_after_format_chang
     );
     assert!(matches!(saved.outcome, Some(PieceOutcome::Posted(_))));
 }
+
+#[tokio::test]
+async fn i9935_clear_does_not_post_a_completion_footer_for_a_rejected_answer() {
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let rows = records("refused", 0);
+    let mut writer = harness.writer();
+    let mut derive = deriver(&mut writer);
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Refused(400));
+    for row in &rows[..2] {
+        for item in derive.derive(row) {
+            writer.deliver(&item).await;
+        }
+    }
+    assert_eq!(writer.store().ledger().blocked(), Some((0, 400)));
+    drop(writer);
+    harness.channel().clear_rejected().unwrap();
+    let mut writer = harness.writer();
+    replay(&mut writer, &rows).await;
+    assert_eq!(harness.port.posts(), ["answer refused"]);
+    replay(&mut writer, &records("fresh", 20)).await;
+    let posts = harness.port.posts();
+    assert_eq!(posts[1], "answer fresh");
+    assert_eq!(posts.len(), 3);
+}

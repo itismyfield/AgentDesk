@@ -1,4 +1,5 @@
 # F5/F6 admission model integration
+<!-- doc-path-refs: removed src/services/discord/router/message_handler/foreign_row.rs -->
 
 The integration uses F5 `107fe59871725337cac306a807cee0ee11bf7249`, F6
 `0ce3611b2bd5f95901622b01bc00593a49800471`, and the main merge at `57ac1b884e`.
@@ -11,7 +12,7 @@ The following production coordinates refer to the fixed F5 source above:
 
 | Branch | Production path | Model |
 |---|---|---|
-| Ordinary Discord owner, idle mailbox, busy native pane | `intake_turn.rs:1720-1771` calls `owner.into_busy_pane` and returns before inflight create/admit | `DriveIdleBusyPane` keeps `row # "carried"` and preserves `fvars`, including a marked row |
+| Ordinary Discord owner, idle mailbox, busy native pane | [the intake turn busy branch at that time, L1720–L1771](https://github.com/itismyfield/AgentDesk/blob/b8af0ace7000a024570ef1791211138a3fcc1b9e/src/services/discord/router/message_handler/intake_turn.rs#L1720-L1771) calls `owner.into_busy_pane` and returns before inflight create/admit | `DriveIdleBusyPane` keeps `row # "carried"` and preserves `fvars`, including a marked row |
 | Headless start, including an owner front with preserved admission context | `owner_input.rs:464-470` selects `start_owner_headless`; `headless_turn.rs:916-919` creates/adopts before provider execution; `foreign_row.rs:43-47` settles a marked row and retries create | `DriveStartBusy` uses `RowClear`, writes `row' = "none"`, and preserves `ep`, `leak`, `outside`, `observer` |
 | Ordinary idle start | F5's create/settle/retry admission | `DriveIdle` updates `row` and explicitly preserves `observer` alongside the other F6 variables |
 

@@ -18,7 +18,6 @@ import { Cap, Chip } from "../common/KitPrimitives";
 import type { Translator } from "../agent-manager/types";
 import { fetchSessionOutput, normalizeTimestamp, sessionStateText, type SessionOutputSnapshot } from "./SessionPanelModel";
 
-/** Infers model context window size from model identifier, defaulting to 200K. */
 export function inferSessionContextLimit(model: string | null | undefined): number {
   const normalized = (model ?? "").toLowerCase();
   if (/\[1m\]|-1m\b|\b1m\b|1000k|gemini/.test(normalized)) return 1_000_000;
@@ -27,7 +26,6 @@ export function inferSessionContextLimit(model: string | null | undefined): numb
   return 200_000;
 }
 
-/** What the server sends about one unlinked session, under its row: state, Provider, summary, signals, key and live output preview. */
 export function SessionInfoCard({ id, session: s, tr, isKo }: {
   id: string; session: DispatchedSession; locale?: string; tr: Translator; isKo: boolean;
 }) {
@@ -76,9 +74,9 @@ export function SessionInfoCard({ id, session: s, tr, isKo }: {
   const hasTokenMetrics = typeof s.tokens === "number" && Number.isFinite(s.tokens) && s.tokens > 0;
 
   return (
-    <div id={id} className="flex min-w-0 flex-col gap-3 border-t border-(--line-soft) bg-(--bg-1) px-3 py-3 text-[13px] leading-5 sm:px-4">
+    <div id={id} className="flex min-w-0 flex-col gap-3 border-t border-(--line-soft) px-3 py-3 text-[13px] leading-5 sm:px-4">
       {(stopDiag || replyInvite) ? (
-        <div data-testid={`session-diagnosis-${s.id}`} className="flex min-w-0 flex-wrap items-center gap-2 rounded-(--r-sm) border border-(--line-soft) bg-(--bg-2) px-2.5 py-2 text-xs">
+        <div data-testid={`session-diagnosis-${s.id}`} className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
           {stopDiag ? (
             <>
               <Chip tone="warn">{formatStopBadgeLabel(stopDiag, tr)}</Chip>

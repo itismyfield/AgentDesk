@@ -8,7 +8,6 @@ use tracing::field;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::writer::MakeWriter;
 
-pub mod auto_queue;
 pub mod intake_stage;
 pub mod intake_timing;
 pub mod observation;
@@ -18,14 +17,6 @@ const DEFAULT_DCSERVER_LOG_MAX_BYTES: u64 = 100 * 1024 * 1024;
 const DEFAULT_DCSERVER_LOG_MAX_FILES: usize = 10;
 
 /// The directive every shipped dcserver process adds on top of `RUST_LOG`.
-///
-/// Exported because it is a CONTRACT on tracing targets, not a local detail: its
-/// target match is a path prefix, so any `tracing` target whose first segment is
-/// none of these crates is dropped unless an operator edits `RUST_LOG`. Instrumented
-/// call sites that must survive in `dcserver.stdout.log` filter a subscriber
-/// with this exact constant in their tests
-/// (`turn_bridge::…::body_mutation_telemetry_tests`), so a change here fails
-/// those tests instead of silently muting a production record.
 pub const DEFAULT_TRACING_DIRECTIVE: &str =
     "agentdesk=info,adk_discord=info,adk_engine=info,adk_runtime=info,maintenance=info";
 
@@ -119,35 +110,14 @@ pub mod tests {
     }
 
     #[test]
-    fn trace_context_span_records_turn_correlation_fields() {
-        let logs = capture_logs_with_default_filter(|| {
-            let payload = serde_json::json!({
-                "channel_id": u64::MAX,
-                "turn_id": "turn-4221",
-                "session_key": "session-4221"
-            });
-            let span = TraceContext::from_payload(&payload).span("mutation-guard");
-            span.in_scope(|| tracing::info!("trace context mutation marker"));
-        });
-
-        assert!(
-            logs.contains("channel_id=Some(\"18446744073709551615\")"),
-            "logs={logs}"
-        );
-        assert!(logs.contains("turn_id=Some(\"turn-4221\")"), "logs={logs}");
-        assert!(
-            logs.contains("session_key=Some(\"session-4221\")"),
-            "logs={logs}"
-        );
-    }
-
-    #[test]
     fn trace_context_builder_fields_are_recorded_and_inherited_by_a_nested_child_event() {
         let logs = capture_logs_with_default_filter(|| {
-            let span = TraceContext::default()
-                .with_channel_id(Some(Cow::Borrowed("builder-channel")))
-                .with_session_key(Some("builder-session"))
-                .span("builder-consumer");
+            let span = session_span(
+                "builder-consumer",
+                None,
+                Some(Cow::Borrowed("builder-channel")),
+                Some("builder-session"),
+            );
             span.in_scope(|| {
                 tracing::info!("parent scope marker");
                 let child = tracing::info_span!("nested_child_operation");
@@ -500,132 +470,19 @@ fn copy_tail(source: &Path, dest: &Path, max_bytes: u64) -> io::Result<()> {
     output.flush()
 }
 
-#[derive(Clone, Debug, Default)]
-pub(crate) struct TraceContext<'a> {
-    pub(crate) dispatch_id: Option<&'a str>,
-    pub(crate) card_id: Option<&'a str>,
-    pub(crate) agent_id: Option<&'a str>,
-    pub(crate) hook_name: Option<&'a str>,
-    pub(crate) channel_id: Option<Cow<'a, str>>,
-    pub(crate) turn_id: Option<&'a str>,
-    pub(crate) session_key: Option<&'a str>,
-}
-
-impl<'a> TraceContext<'a> {
-    pub(crate) fn from_payload(payload: &'a serde_json::Value) -> Self {
-        Self {
-            dispatch_id: find_string(payload, &["dispatch_id", "pending_dispatch_id"]),
-            card_id: find_string(payload, &["card_id", "kanban_card_id"]),
-            agent_id: find_string(
-                payload,
-                &[
-                    "agent_id",
-                    "to_agent_id",
-                    "assigned_agent_id",
-                    "source_agent",
-                ],
-            ),
-            hook_name: None,
-            channel_id: find_string_or_u64(payload, &["channel_id", "discord_channel_id"]),
-            turn_id: find_string(payload, &["turn_id"]),
-            session_key: find_string(payload, &["session_key"]),
-        }
-    }
-
-    pub(crate) fn with_dispatch_id(mut self, dispatch_id: Option<&'a str>) -> Self {
-        self.dispatch_id = dispatch_id.or(self.dispatch_id);
-        self
-    }
-
-    pub(crate) fn with_card_id(mut self, card_id: Option<&'a str>) -> Self {
-        self.card_id = card_id.or(self.card_id);
-        self
-    }
-
-    pub(crate) fn with_agent_id(mut self, agent_id: Option<&'a str>) -> Self {
-        self.agent_id = agent_id.or(self.agent_id);
-        self
-    }
-
-    pub(crate) fn with_hook_name(mut self, hook_name: Option<&'a str>) -> Self {
-        self.hook_name = hook_name.or(self.hook_name);
-        self
-    }
-
-    pub(crate) fn with_channel_id(mut self, channel_id: Option<Cow<'a, str>>) -> Self {
-        self.channel_id = channel_id.or(self.channel_id);
-        self
-    }
-
-    pub(crate) fn with_session_key(mut self, session_key: Option<&'a str>) -> Self {
-        self.session_key = session_key.or(self.session_key);
-        self
-    }
-
-    pub(crate) fn span(self, name: &'static str) -> tracing::Span {
-        tracing::info_span!(
-            "trace_context",
-            span_name = name,
-            dispatch_id = field::debug(self.dispatch_id),
-            card_id = field::debug(self.card_id),
-            agent_id = field::debug(self.agent_id),
-            hook_name = field::debug(self.hook_name),
-            channel_id = field::debug(self.channel_id),
-            turn_id = field::debug(self.turn_id),
-            session_key = field::debug(self.session_key),
-        )
-    }
-}
-
-pub fn dispatch_span(
-    name: &'static str,
-    dispatch_id: Option<&str>,
-    card_id: Option<&str>,
-    agent_id: Option<&str>,
-) -> tracing::Span {
-    TraceContext::default()
-        .with_dispatch_id(dispatch_id)
-        .with_card_id(card_id)
-        .with_agent_id(agent_id)
-        .span(name)
-}
-
-pub fn hook_span(hook_name: &str, payload: &serde_json::Value) -> tracing::Span {
-    TraceContext::from_payload(payload)
-        .with_hook_name(Some(hook_name))
-        .span("policy_hook")
-}
-
-/// Sibling to `dispatch_span` for callers that also carry a channel/session
-/// identity; `dispatch_span`'s signature stays unchanged for existing callers.
 pub fn session_span(
     name: &'static str,
-    dispatch_id: Option<&str>,
     agent_id: Option<&str>,
     channel_id: Option<Cow<'_, str>>,
     session_key: Option<&str>,
 ) -> tracing::Span {
-    TraceContext::default()
-        .with_dispatch_id(dispatch_id)
-        .with_agent_id(agent_id)
-        .with_channel_id(channel_id)
-        .with_session_key(session_key)
-        .span(name)
-}
-
-fn find_string<'a>(value: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter()
-        .find_map(|key| value.get(key).and_then(|v| v.as_str()))
-}
-
-fn find_string_or_u64<'a>(value: &'a serde_json::Value, keys: &[&str]) -> Option<Cow<'a, str>> {
-    keys.iter().find_map(|key| {
-        let value = value.get(key)?;
-        value
-            .as_str()
-            .map(Cow::Borrowed)
-            .or_else(|| value.as_u64().map(|number| Cow::Owned(number.to_string())))
-    })
+    tracing::info_span!(
+        "trace_context",
+        span_name = name,
+        agent_id = field::debug(agent_id),
+        channel_id = field::debug(channel_id),
+        session_key = field::debug(session_key),
+    )
 }
 
 #[cfg(test)]
@@ -645,38 +502,6 @@ mod rotation_tests {
         .unwrap();
 
         assert_eq!(redacted, "connection error carried *** into Display");
-    }
-
-    #[test]
-    fn trace_context_extracts_turn_correlation_fields_from_payload() {
-        let payload = serde_json::json!({
-            "dispatch_id": "dispatch-4221",
-            "discord_channel_id": "channel-4221",
-            "turn_id": "turn-4221",
-            "session_key": "session-4221"
-        });
-
-        let context = super::TraceContext::from_payload(&payload);
-
-        assert_eq!(context.dispatch_id, Some("dispatch-4221"));
-        assert_eq!(context.channel_id.as_deref(), Some("channel-4221"));
-        assert_eq!(context.turn_id, Some("turn-4221"));
-        assert_eq!(context.session_key, Some("session-4221"));
-    }
-
-    #[test]
-    fn trace_context_prefers_numeric_canonical_channel_id_key() {
-        let payload = serde_json::json!({
-            "channel_id": u64::MAX,
-            "discord_channel_id": "legacy-channel"
-        });
-
-        let context = super::TraceContext::from_payload(&payload);
-
-        assert!(
-            context.channel_id.as_deref() == Some("18446744073709551615"),
-            "canonical numeric channel ID should render as u64::MAX in decimal"
-        );
     }
 
     #[test]
@@ -724,6 +549,12 @@ pub mod test_capture {
     use tracing::level_filters::LevelFilter;
     use tracing::subscriber::{Interest, Subscriber};
     use tracing::{Dispatch, Event, Metadata, span};
+
+    pub fn intake_subscriber() -> impl Subscriber + Send + Sync {
+        use tracing_subscriber::layer::SubscriberExt;
+        pin_callsite_interest();
+        tracing_subscriber::registry().with(super::intake_timing::layer())
+    }
 
     /// Registered but never installed as any thread's default, so it receives no
     /// events. `sometimes` keeps every callsite's cached interest off `never`.

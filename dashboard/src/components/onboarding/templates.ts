@@ -11,7 +11,6 @@ export interface Template {
   key: string;
   name: string;
   nameEn: string;
-  icon: string;
   description: string;
   descriptionEn: string;
   agents: TemplateAgent[];
@@ -22,7 +21,6 @@ export const TEMPLATES: Template[] = [
     key: "delivery",
     name: "전달 스쿼드",
     nameEn: "Delivery Squad",
-    icon: "🚀",
     description: "출시와 납품에 집중하는 역할별 실행 팀",
     descriptionEn: "Role-based execution team focused on shipping",
     agents: [
@@ -68,7 +66,6 @@ export const TEMPLATES: Template[] = [
     key: "operations",
     name: "운영 셀",
     nameEn: "Operations Cell",
-    icon: "🛠️",
     description: "반복 업무와 실행 흐름을 안정화하는 운영 팀",
     descriptionEn: "Role-based operations team for recurring workflows",
     agents: [
@@ -114,7 +111,6 @@ export const TEMPLATES: Template[] = [
     key: "insight",
     name: "인사이트 데스크",
     nameEn: "Insight Desk",
-    icon: "📚",
     description: "조사, 분석, 문서화를 담당하는 인사이트 팀",
     descriptionEn: "Role-based research and analysis team",
     agents: [

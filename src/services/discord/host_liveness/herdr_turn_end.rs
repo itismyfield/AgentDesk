@@ -3,8 +3,9 @@
 use super::{Arc, CancelToken, ProviderKind, SharedData};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
-use crate::services::discord::inflight::save_store::identity_gate::runtime_stamp::herdr_terminal_admission::observed_own_terminal;
-use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
+use crate::services::provider::cancel_token_claude_interrupt::{
+    HerdrInterruptState, HerdrSubmission, HerdrTurnStart,
+};
 use crate::services::session_host::herdr_endpoints;
 
 pub(in crate::services::discord) async fn confirmed(
@@ -65,7 +66,7 @@ pub(in crate::services::discord) async fn confirmed(
         let root = crate::services::tui_prompt_dedupe::binding_events::test_root();
         let terminal = tokio::task::spawn_blocking(move || {
             #[cfg(any(test, feature = "test-support"))]
-            let _scope = crate::services::discord::turn_bridge::tmux_runtime::codex_stop_delivery_hook_test_support::TestBindingRoot::enter(root.as_deref());
+            let _scope = crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::TestBindingRoot::enter(root.as_deref());
             observed_own_terminal(channel, &state.owner.logical_key, &provider, &state, &token)
         })
         .await
@@ -79,7 +80,7 @@ pub(in crate::services::discord) async fn confirmed(
     match record.state {
         HostedState::Bound => {
             let target = herdr_endpoints().target(&record)?;
-            (execution_end(target, record).await == ExecutionEnd::Ended).then_some(())
+            (execution_end(target, *record).await == ExecutionEnd::Ended).then_some(())
         }
         HostedState::Retired => {
             let probe = herdr_endpoints().retired_probe(&record)?;
@@ -88,5 +89,89 @@ pub(in crate::services::discord) async fn confirmed(
                 .ok()?
         }
         HostedState::Pending => None,
+    }
+}
+
+fn observed_own_terminal(
+    channel: u64,
+    logical: &str,
+    provider: &ProviderKind,
+    state: &HerdrInterruptState,
+    actor: &Arc<CancelToken>,
+) -> Option<()> {
+    let start = state.turn_start.get()?;
+    crate::services::session_host::with_tmux_source_authority(logical, |_| {
+        if !crate::services::discord::turn_stop::herdr_marked(logical) {
+            return None;
+        }
+        let source = canonical_source(channel, logical, provider, start)?;
+        let mut file = std::fs::File::open(&source.path).ok()?;
+        let meta = file.metadata().ok()?;
+        let opened = opened_identity(&meta);
+        if opened != Some((source.dev, source.ino))
+            || start.file.is_some_and(|file| Some(file) != opened)
+            || meta.len() <= start.offset
+        {
+            return None;
+        }
+        if *provider == ProviderKind::Codex
+            && let Some(seen) = state.seen_turn_id()
+            && start.codex_own_turn().ok()?.turn_id != seen
+        {
+            return None;
+        }
+        let replayed = replayed_start(provider, &mut file, start, meta.len(), actor)?;
+        let named = std::fs::metadata(&source.path).ok()?;
+        (replayed >= start.offset && opened_identity(&named) == opened).then_some(())
+    })
+}
+
+fn canonical_source(
+    channel: u64,
+    logical: &str,
+    provider: &ProviderKind,
+    start: &HerdrTurnStart,
+) -> Option<crate::services::tui_prompt_dedupe::binding_events::SourceId> {
+    use crate::services::tui_prompt_dedupe::binding_events::{BindingTarget, binding_events_since};
+    let events = binding_events_since(channel, 0).ok()?;
+    let event = events.into_iter().rev().find(|event| {
+        event.tmux_session == logical && !matches!(event.new, BindingTarget::Rejected { .. })
+    })?;
+    if event.execution_nonce.as_deref() != Some(start.execution_nonce.as_str())
+        || event.provider != provider.as_str()
+    {
+        return None;
+    }
+    let source = match event.new {
+        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => source,
+        _ => return None,
+    };
+    let canonical = |path: &std::path::Path| std::fs::canonicalize(path).ok();
+    (canonical(&start.source)? == canonical(&source.path)?).then_some(source)
+}
+
+fn opened_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((meta.dev(), meta.ino()))
+}
+
+fn replayed_start(
+    provider: &ProviderKind,
+    file: &mut std::fs::File,
+    start: &HerdrTurnStart,
+    len: u64,
+    actor: &Arc<CancelToken>,
+) -> Option<u64> {
+    match provider {
+        ProviderKind::Codex => {
+            let decoder =
+                crate::services::codex_tui::rollout_tail::RolloutRecordDecoder::replay_herdr_turn;
+            decoder(file, start.offset, len, actor).map(|_| start.offset)
+        }
+        ProviderKind::Claude => {
+            let replay = crate::services::claude::herdr_turn::replay_herdr_turn;
+            replay(file, start.submitted_at?, len).map(|(start, ..)| start)
+        }
+        _ => None,
     }
 }

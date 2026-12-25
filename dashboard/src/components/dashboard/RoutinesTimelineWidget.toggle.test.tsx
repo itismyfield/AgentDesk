@@ -1,3 +1,4 @@
+import { routineDefaults } from "../../../tests/routineDefaults";
 // @vitest-environment happy-dom
 
 import { act } from "react";
@@ -15,6 +16,9 @@ const api = vi.hoisted(() => ({
   resumeRoutine: vi.fn(),
 }));
 vi.mock("../../api", () => api);
+vi.mock("../../contexts/SettingsContext", () => ({ useSettings: () => ({ settings: { language: "ko" } }) }));
+
+import RoutinesPageView from "../RoutinesPageView";
 
 import { RoutinesTimelineWidget } from "./RoutinesTimelineWidget";
 
@@ -24,17 +28,15 @@ function routine(id: string, status: string): RoutineRecord {
   return {
     id,
     agent_id: null,
-    script_ref: `${id}.js`,
+    ...routineDefaults, script_ref: `${id}.js`,
     name: id,
     status,
-    execution_strategy: "fresh",
     schedule: "0 9 * * *",
     next_due_at: null,
     last_run_at: null,
     last_result: null,
     checkpoint: null,
     discord_thread_id: null,
-    timeout_secs: null,
     in_flight_run_id: null,
     created_at: "2026-11-01T00:00:00Z",
     updated_at: "2026-11-01T00:00:00Z",
@@ -79,6 +81,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     await act(async () => root.unmount());
     container.remove();
     document.body.innerHTML = "";
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -93,6 +96,92 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     await flush();
   }
 
+  it("drills into KST archive days across a month boundary without stale runs or lost focus", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-31T15:05:30Z"));
+    const routines = [routine("late", "enabled"), routine("early", "paused")];
+    api.getRoutines.mockImplementation(async (filter) => routines.filter((row) => !filter || row.status === filter.status));
+    const late = "2026-12-31", early = "2027-01-01";
+    const runs = [
+      { id: "a", routine_id: "late", name: "late", started_at: "2026-12-31T14:55:00Z", status: "succeeded", result_json: { outcome_summary: "월말 보고 완료" }, error: null },
+      { id: "b", routine_id: "early", name: "early", started_at: "2026-12-31T14:54:00Z", status: "paused", result_json: null, error: null },
+      { id: "c", routine_id: "early", name: "early", started_at: "2026-12-31T15:05:00Z", status: "error", result_json: null, error: "수집 실패" },
+    ];
+    const pending = deferred<Response>();
+    const fetchArchive = vi.fn(async (path: string) => {
+      const params = new URL(path, "https://localhost").searchParams;
+      const from = params.get("from")!, to = params.get("to")!, date = params.get("date");
+      if (date === "2027-01-02") return pending.promise;
+      const days = [];
+      for (let ms = Date.parse(from); ms <= Date.parse(to); ms += 86_400_000) {
+        const key = new Date(ms).toISOString().slice(0, 10);
+        days.push({ date: key, total: key === late || key === early ? 2 : 0, succeeded: +(key === late),
+          failed: key === early ? 2 : 0, interrupted: 0, paused: +(key === late) });
+      }
+      return Response.json({ timezone: "Asia/Seoul", from, to, date, days, limit: date === early ? 1 : 20,
+        runs: date === late ? runs.slice(0, 2) : date === early ? runs.slice(2) : [] });
+    });
+    vi.stubGlobal("fetch", fetchArchive);
+    const button = (label: string) => Array.from(container.querySelectorAll("button"))
+      .find((el) => el.textContent === label || el.getAttribute("aria-label") === label);
+    const archiveRun = (name: string) => Array.from(container.querySelectorAll<HTMLButtonElement>("li button"))
+      .find((el) => el.querySelector("time") && el.textContent?.includes(name));
+    const day = (key: string) => container.querySelector<HTMLButtonElement>(`button[aria-label^="${key}"]`)!;
+    const click = async (el: HTMLButtonElement) => { await act(async () => el.click()); await flush(); };
+    await act(async () => root.render(<ToastProvider><RoutinesPageView /></ToastProvider>));
+    expect(container.querySelector("[data-testid='routines-run-window']")).toBeTruthy();
+    expect(button("실행 기록")).toBeDefined();
+    await click(button("활성")!);
+    expect(api.getRoutines).toHaveBeenLastCalledWith({ status: "enabled" });
+    await click(button("실행 기록")!);
+    expect(api.getRoutines).toHaveBeenLastCalledWith(undefined);
+    expect(fetchArchive.mock.calls[0][0]).toBe("/api/routines/runs/archive?from=2027-01-01&to=2027-01-31");
+    expect(day(early).getAttribute("aria-current")).toBe("date");
+    expect(day(early).getAttribute("aria-label")).toContain("오류 2");
+    expect(container.textContent).toContain("활동 일수 1");
+    await click(day("2027-01-02"));
+    expect(container.textContent).toContain("불러오는 중");
+    await click(day(early));
+    await act(async () => pending.resolve(Response.json({}, { status: 400 })));
+    expect(container.querySelector("[role='alert']")).toBeNull();
+    expect(container.textContent).toContain("전체 2건 중 1건 표시");
+    expect(container.textContent).toContain("00:05");
+    expect(container.textContent).toContain("수집 실패");
+    const trigger = archiveRun("early")!;
+    trigger.focus();
+    await click(trigger);
+    expect(api.getRoutineRuns).toHaveBeenCalledWith("early", 8);
+    const dialog = document.querySelector("[role='dialog']")!;
+    expect(dialog.textContent).toContain("일시정지");
+    await click(dialog.querySelector<HTMLButtonElement>("button[aria-label='상세 닫기']")!);
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(day(early).getAttribute("aria-pressed")).toBe("true");
+    await click(button("주간")!);
+    expect(container.textContent).toContain("활동 일수 2");
+    expect(container.textContent).toContain("완료 1");
+    await click(day(late));
+    expect(container.textContent).toContain("23:55");
+    expect(container.textContent).toContain("월말 보고 완료");
+    expect(container.textContent).not.toContain("수집 실패");
+    expect(archiveRun("late")).toBeDefined();
+    expect(archiveRun("early")).toBeDefined();
+    await click(button("월간")!);
+    expect(fetchArchive.mock.calls.at(-1)?.[0]).toBe("/api/routines/runs/archive?from=2026-12-01&to=2026-12-31&date=2026-12-31");
+    await click(button("다음 기간")!);
+    await click(button("다음 기간")!);
+    expect(fetchArchive.mock.calls.at(-1)?.[0]).toBe("/api/routines/runs/archive?from=2027-02-01&to=2027-02-28");
+    expect(container.textContent).toContain("이 기간에는 실행 기록이 없어요.");
+    expect(container.textContent).not.toContain("월말 보고 완료");
+    fetchArchive.mockResolvedValueOnce(Response.json({}, { status: 400 }));
+    await click(day("2027-02-01"));
+    expect(container.querySelector("[role='alert']")?.textContent).toContain("실행 기록을 불러오지 못했어요.");
+    await click(button("새로고침")!);
+    expect(container.textContent).toContain("이날은 실행 기록이 없어요.");
+    await click(button("시간표")!);
+    expect(api.getRoutines).toHaveBeenLastCalledWith({ status: "enabled" });
+    expect(container.querySelector("[data-testid='routines-run-window']")).toBeTruthy();
+  });
+
   it("pauses at once, locks only that switch, then reloads the list and the detail follows", async () => {
     api.getRoutines
       .mockResolvedValueOnce([routine("rt-a", "enabled"), routine("rt-b", "enabled"), routine("rt-c", "detached")])
@@ -104,7 +193,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(switchOf("rt-c").disabled).toBe(true);
     expect(switchOf("rt-c").getAttribute("aria-label")).toContain("분리된 루틴이라 켜고 끌 수 없어요");
     await act(async () => container.querySelector<HTMLButtonElement>("[data-row='rt-a']")!.click());
-    const pane = () => container.querySelector("[data-testid='routine-detail-pane']")!;
+    const pane = () => document.querySelector("[role='dialog'] [data-testid='routine-detail']")!;
     expect(pane().textContent).toContain("활성");
 
     await act(async () => switchOf("rt-a").click());
@@ -157,52 +246,91 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     vi.useRealTimers();
   });
 
-  it("renders English ScheduledRuns labels without Korean leaks when language='en'", async () => {
-    const enT: TFunction = (translations) => translations.en;
-    api.getRoutines.mockResolvedValue([{ ...routine("rt-en", "enabled"), agent_id: "personal-obiseo" }]);
-    await act(async () => {
-      root.render(
-        <ToastProvider>
-          <RoutinesTimelineWidget t={enT} localeTag="en-US" language="en" />
-        </ToastProvider>,
-      );
-    });
+  it("shows historical results without exposing retired run placement", async () => {
+    const row = routine("history", "enabled");
+    api.getRoutines.mockResolvedValue([row]);
+    api.getRoutineRuns.mockResolvedValue([
+      { id: "legacy", routine_id: row.id, status: "succeeded", started_at: row.created_at,
+        finished_at: null, error: null, result_json: { outcome_summary: "이전 실행 성공" },
+        run_spec: { placement: { execution_instance_id: "historical-instance", fallback_reason: "placement_inactive" } } },
+      { id: "current", routine_id: row.id, status: "failed", started_at: row.created_at,
+        finished_at: null, error: "현재 실행 실패", result_json: null },
+    ]);
+    await mount();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-row="history"]')!.click());
     await flush();
 
-    const board = container.querySelector<HTMLElement>("[data-testid='routines-scheduled-runs']")!;
-    expect(board.textContent).toContain("7-day routine board");
-    expect(board.querySelectorAll("[data-piece-key]").length).toBe(7);
-    expect(board.textContent).toContain("1 routines");
-    expect(board.querySelector("[role='grid']")?.getAttribute("aria-label")).toBe("Sessions by day");
-    expect(board.querySelector(".aui-scheduled-runs-agents")?.getAttribute("aria-label")).toBe("Highlight agent");
-    expect(board.textContent).not.toMatch(/[가-힣]/);
-
-    const runWindow = container.querySelector<HTMLElement>("[data-testid='routines-run-window']")!;
-    expect(runWindow).toBeTruthy();
-    expect(runWindow.querySelector(".aui-run-window")).toBeTruthy();
-    expect(runWindow.querySelectorAll("[role='slider']")).toHaveLength(0);
-    expect(runWindow.textContent).toContain("Next active routine daily window (KST · read-only)");
-    expect(runWindow.textContent).toContain("09:00");
-    expect(runWindow.textContent).not.toMatch(/[가-힣]/);
+    const history = document.querySelector("[data-testid='routine-run-history']")?.textContent;
+    expect(history).toContain("이전 실행 성공");
+    expect(history).toContain("현재 실행 실패");
+    expect(history).not.toContain("historical-instance");
+    expect(history).not.toContain("실행 위치 미확인");
+    expect(document.querySelector("[data-testid='routine-execution-node']")).toBeNull();
   });
 
-  it("does not count down to a run that is due on a later day", async () => {
-    const enT: TFunction = (translations) => translations.en;
+  const enT: TFunction = (translations) => translations.en;
+  const timeline = () => container.querySelector<HTMLElement>("[data-testid='routines-run-window'], [data-testid='routines-scheduled-runs']")!;
+  const scale = (label: string) => act(async () =>
+    Array.from(timeline().querySelectorAll<HTMLButtonElement>("[role='radio']")).find((el) => el.textContent?.trim() === label)!.click());
+  async function mountEnglish(rows: RoutineRecord[]) {
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-12-01T01:00:00Z")); // 10:00 KST
-    api.getRoutines.mockResolvedValue([{ ...routine("rt-later", "enabled"), next_due_at: "2026-12-02T14:55:00Z" }]);
+    vi.setSystemTime(new Date("2026-12-01T01:00:00Z"));
+    api.getRoutines.mockResolvedValue(rows);
     await act(async () => {
-      root.render(
-        <ToastProvider>
-          <RoutinesTimelineWidget t={enT} localeTag="en-US" language="en" />
-        </ToastProvider>,
-      );
+      root.render(<ToastProvider><RoutinesTimelineWidget t={enT} localeTag="en-US" language="en" /></ToastProvider>);
     });
     await flush();
+  }
 
-    const note = container.querySelector("[data-testid='routines-run-window']")!.textContent;
-    expect(note).toContain("Due 12/02 23:55 KST");
-    expect(note).not.toContain("Starts in");
-    vi.useRealTimers();
+  it("draws the 24-hour window and the seven-day board with one now line each and no Korean in English", async () => {
+    await mountEnglish([{ ...routine("rt-en", "enabled"), agent_id: "personal-alpha" }, { ...routine("rt-off", "paused") }]);
+
+    expect(timeline().dataset.testid).toBe("routines-run-window");
+    expect(timeline().querySelectorAll("[data-timeline-row]")).toHaveLength(1);
+    expect(timeline().querySelectorAll("[data-bar]")).toHaveLength(1);
+    expect(timeline().textContent).toContain("09:00");
+    expect(timeline().textContent).toContain("Now 10:00");
+    const line = () => timeline().querySelectorAll<HTMLElement>("[data-testid='routine-now-line']");
+    expect(line()).toHaveLength(1);
+    expect(line()[0].style.left).toBe("41.667%");
+    expect(timeline().textContent).not.toMatch(/[가-힣]/);
+
+    await scale("7 days");
+    expect(timeline().dataset.testid).toBe("routines-scheduled-runs");
+    expect(Array.from(timeline().querySelectorAll<HTMLElement>("[data-bar]"), (bar) => bar.dataset.day)).toEqual(["0", "1", "2", "3", "4", "5", "6"]);
+    expect(line()).toHaveLength(1);
+    expect(line()[0].style.left).toBe("5.952%");
+    expect(timeline().textContent).not.toMatch(/[가-힣]/);
+  });
+
+  it("shows a run that is due on a later day on that day only", async () => {
+    await mountEnglish([{ ...routine("rt-later", "enabled"), schedule: null, next_due_at: "2026-12-02T14:55:00Z" }]);
+    expect(timeline().querySelectorAll("[data-timeline-row]")).toHaveLength(0);
+    expect(timeline().textContent).toContain("Nothing is scheduled today.");
+
+    await scale("7 days");
+    const bars = timeline().querySelectorAll<HTMLElement>("[data-bar]");
+    expect(Array.from(bars, (bar) => [bar.dataset.day, bar.lastElementChild?.textContent])).toEqual([["1", "23:55"]]);
+  });
+
+  it("opens the same detail from a timeline row and moves the now line no more than once a minute", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T01:00:00Z"));
+    api.getRoutines.mockResolvedValue([routine("rt-a", "enabled")]);
+    await act(async () => {
+      root.render(<ToastProvider><RoutinesTimelineWidget t={koT} localeTag="ko-KR" language="ko" /></ToastProvider>);
+    });
+    await flush();
+    const line = () => timeline().querySelector<HTMLElement>("[data-testid='routine-now-line']")!.style.left;
+    const start = line();
+    await act(async () => { vi.advanceTimersByTime(59_000); });
+    expect(line()).toBe(start);
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    expect(line()).not.toBe(start);
+
+    await act(async () => timeline().querySelector<HTMLButtonElement>("[data-timeline-row='rt-a']")!.click());
+    await flush();
+    expect(document.querySelector("[role='dialog'] [data-testid='routine-detail']")!.textContent).toContain("rt-a");
+    expect(api.getRoutineRuns).toHaveBeenCalledWith("rt-a", 8);
   });
 });

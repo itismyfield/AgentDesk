@@ -1,4 +1,4 @@
-import { TONE_COLOR, type DotTone } from "../components/common/KitPrimitives";
+import type { DotTone } from "../components/common/KitPrimitives";
 import type { Notification } from "../components/NotificationCenter";
 
 export function notificationTone(type: Notification["type"]): DotTone {
@@ -12,10 +12,6 @@ export function notificationTone(type: Notification["type"]): DotTone {
     default:
       return "info";
   }
-}
-
-export function notificationColor(type: Notification["type"]): string {
-  return TONE_COLOR[notificationTone(type)];
 }
 
 export function formatRelativeTime(timestamp: number, isKo: boolean): string {

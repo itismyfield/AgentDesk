@@ -4,19 +4,12 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { request } from "../../api/httpClient";
-import { getServerCampaignSummaries } from "../../api/serverCampaigns";
-import { todoStatus, type HomeTurn } from "./homeModel";
+import { getCampaigns } from "../../api/campaigns";
+import { type HomeTurn } from "./homeModel";
 import { AgentTurnsProvider, campaignTodoSource, cleanupStaleIdleSession, loadHomeCampaigns, loadHomeMemento, useAgentTurns, usePolled, type Loaded } from "./useHomeData";
 
 vi.mock("../../api/httpClient", () => ({ ApiRequestError: class extends Error {}, request: vi.fn(async () => ({ status: "working" })) }));
 vi.mock("../../api/campaigns", () => ({ getCampaigns: vi.fn(async () => ({ campaigns: [] })) }));
-vi.mock("../../api/serverCampaigns", () => ({
-  getServerCampaignSummaries: vi.fn(async () => ["ok", "lost"].map((id) => ({ definition: { title: id }, view: { campaign_id: id, display: "running" } }))),
-  getServerCampaign: vi.fn(async (id: string) => {
-    if (id === "lost") throw new Error("detail failed");
-    return { definition: { nodes: [] }, view: { campaign_id: id, nodes: [] } };
-  }),
-}));
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 describe("home data", () => {
@@ -26,17 +19,25 @@ describe("home data", () => {
     vi.mocked(request).mockReset().mockImplementation(async () => ({ status: "working" }));
   });
 
-  it("leaves the campaign to-dos partial, never empty, when a campaign detail fails to load", async () => {
+  it("sums up each project and reports a failed read rather than an empty to-do source", async () => {
+    const node = (id: string, status: string, extra: object = {}) => ({ id, title: id, status, assignee: null, issue_url: null, stage: "", next_action: null, blocker: null, updated_at: null, ...extra });
+    const nodes = [
+      node("land", "running", { stage: "리뷰 → 착지 승인 대기" }),
+      node("moved-on", "running", { stage: "착지 승인 대기 → 배포 뒤 확인" }),
+      node("done", "completed", { next_action: "배포 승인 대기" }),
+      node("held", "blocked", { blocker: "사용자 승인 대기", issue_url: "https://github.com/example/CookingHeart/issues/1" }),
+    ];
+    const campaign = (id: string, status: string) => ({ id, title: id, status, updated_at: "2026-12-22T00:00:00Z", nodes });
+    vi.mocked(getCampaigns).mockResolvedValueOnce({ campaigns: [campaign("open", "active"), campaign("over", "cancelled")], live: {} } as never);
     const data = await loadHomeCampaigns();
-    expect([data.documents.length, data.detailFailed, data.detailsCut]).toEqual([1, 1, 0]);
-    expect(todoStatus(0, ["ok", campaignTodoSource({ data, failed: false, at: 0 })])).toBe("partial");
-  });
-
-  it("leaves the to-dos partial when campaigns past the detail limit go unread", async () => {
-    const open = Array.from({ length: 10 }, (_, index) => ({ definition: { title: `c${index}` }, view: { campaign_id: `c${index}`, display: "running" } }));
-    vi.mocked(getServerCampaignSummaries).mockResolvedValueOnce(open as never);
-    const data = await loadHomeCampaigns();
-    expect([data.detailFailed, data.detailsCut, campaignTodoSource({ data, failed: false, at: 0 })]).toEqual([0, 2, "partial"]);
+    expect(data.legacy).toMatchObject([
+      { id: "open", workspace: "cookingheart", node_total: 4, node_counts: { running: 2, completed: 1, blocked: 1 }, pending_approvals: [{ id: "land" }, { id: "held" }] },
+      { id: "over", pending_approvals: [] },
+    ]);
+    expect(campaignTodoSource({ data, failed: false, at: 0 })).toBe("ok");
+    vi.mocked(getCampaigns).mockRejectedValueOnce(new Error("ledger unreadable"));
+    await expect(loadHomeCampaigns()).rejects.toThrow("ledger unreadable");
+    expect(campaignTodoSource({ data, failed: true, at: 0 })).toBe("failed");
   });
 
   let latest = new Map<string, HomeTurn>();
@@ -122,23 +123,27 @@ describe("home data", () => {
     await act(async () => root.unmount());
   });
 
-  it("disconnects a tmuxless stale idle session in one kill-tmux call and follows up once after killing live tmux", async () => {
-    const key = "antigravity/discord_fb5/MacBook-Pro-14:AgentDesk-antigravity-게임-ag";
-    vi.mocked(request).mockResolvedValueOnce({ ok: true, tmux_was_alive: false, session_row_disconnected: true });
+  it("requests one guarded idle cleanup and never retries a preserved execution", async () => {
+    const key = "claude/discord_test/host:AgentDesk-claude-cell";
+    vi.mocked(request).mockResolvedValueOnce({ ok: true, hosted_terminated: true, session_row_disconnected: true });
     expect(await cleanupStaleIdleSession(key)).toEqual({ disconnected: true, reason: undefined });
+    expect(vi.mocked(request)).toHaveBeenCalledWith(
+      `/api/sessions/${encodeURIComponent(key)}/idle-cleanup`,
+      { method: "POST", body: "{}", maxRetries: 0, suppressErrorToast: true },
+      expect.anything(),
+    );
     expect(vi.mocked(request)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(request).mock.calls[0][0]).toBe(`/api/sessions/${encodeURIComponent(key)}/kill-tmux`);
 
     vi.mocked(request).mockClear();
-    vi.mocked(request)
-      .mockResolvedValueOnce({ ok: true, tmux_was_alive: true, tmux_killed: true, session_row_disconnected: false })
-      .mockResolvedValueOnce({ ok: true, tmux_was_alive: false, session_row_disconnected: true });
-    expect(await cleanupStaleIdleSession(key)).toEqual({ disconnected: true, reason: undefined });
-    expect(vi.mocked(request)).toHaveBeenCalledTimes(2);
+    vi.mocked(request).mockResolvedValueOnce({ ok: true, preserved_reason: "session_occupied_or_recent" });
+    expect(await cleanupStaleIdleSession(key)).toEqual({ disconnected: false, reason: "session_occupied_or_recent" });
+    expect(vi.mocked(request)).toHaveBeenCalledTimes(1);
 
     vi.mocked(request).mockClear();
-    vi.mocked(request).mockResolvedValueOnce({ ok: true, tmux_killed: false, session_row_disconnected: false, preserved_reason: "host_not_legacy_tmux" });
-    expect(await cleanupStaleIdleSession(key)).toEqual({ disconnected: false, reason: "host_not_legacy_tmux" });
+    vi.mocked(request).mockResolvedValueOnce({ ok: true, session_row_disconnected: true });
+    expect(await cleanupStaleIdleSession(key)).toEqual({ disconnected: false, reason: undefined });
+    await expect(cleanupStaleIdleSession(" ")).rejects.toThrow("Session key unavailable");
+    expect(vi.mocked(request)).toHaveBeenCalledTimes(1);
   });
 
   it("probes live Memento connection status from the first bound non-test agent's anchors endpoint", async () => {
@@ -149,5 +154,9 @@ describe("home data", () => {
     ]);
     expect(status).toEqual({ connected: true, status: "connected" });
     expect(vi.mocked(request).mock.calls[0][0]).toBe("/api/agents/adk-dashboard/anchors?provider=claude");
+
+    vi.mocked(request).mockClear().mockResolvedValueOnce({ memento: { status: "connected" } });
+    await loadHomeMemento([{ id: "agy-agent", cli_provider: "antigravity", discord_channel_id: "3" } as never]);
+    expect(vi.mocked(request).mock.calls[0][0]).toBe("/api/agents/agy-agent/anchors?provider=antigravity");
   });
 });

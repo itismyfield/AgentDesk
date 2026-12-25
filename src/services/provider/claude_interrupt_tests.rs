@@ -2,70 +2,6 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
-fn wrapper_followup_publishes_then_writes_then_marks_pending() {
-    let session = "AgentDesk-claude-wrapper-followup-submit-order";
-    let stale = CancelToken::new();
-    let current = CancelToken::new();
-    stale.bind_claude_tmux_session(session);
-    let write_observed = AtomicUsize::new(0);
-
-    submit_claude_wrapper_followup(Some(&current), session, || {
-        assert!(
-            stale
-                .lock_current_claude_interrupt_session(session)
-                .is_none(),
-            "current generation must publish before FIFO write"
-        );
-        assert!(
-            !current.claude_interrupt_submit_pending(),
-            "submit-pending must remain false until FIFO flush succeeds"
-        );
-        write_observed.store(1, Ordering::Release);
-        Ok(())
-    })
-    .unwrap();
-
-    assert_eq!(write_observed.load(Ordering::Acquire), 1);
-    assert!(current.claude_interrupt_submit_pending());
-}
-
-#[test]
-fn wrapper_followup_write_failure_does_not_mark_submit_pending() {
-    let token = CancelToken::new();
-    assert!(
-        submit_claude_wrapper_followup(
-            Some(&token),
-            "AgentDesk-claude-wrapper-write-failure",
-            || { Err("write failed".to_string()) }
-        )
-        .is_err()
-    );
-    assert!(!token.claude_interrupt_submit_pending());
-}
-
-#[test]
-fn wrapper_followup_read_end_clears_submit_pending() {
-    for expected_ok in [true, false] {
-        let token = CancelToken::new();
-        token.mark_claude_interrupt_submit_pending();
-
-        let observed = observe_claude_wrapper_followup(Some(&token), || {
-            if expected_ok {
-                Ok("completed")
-            } else {
-                Err("read failed".to_string())
-            }
-        });
-
-        assert_eq!(observed.is_ok(), expected_ok);
-        assert!(
-            !token.claude_interrupt_submit_pending(),
-            "terminal and error read exits must close the submitted window"
-        );
-    }
-}
-
-#[test]
 fn session_generation_advance_blocks_stale_stop_operation() {
     let session = "AgentDesk-claude-session-generation-advance";
     let stale = CancelToken::new();
@@ -116,30 +52,6 @@ fn stale_rebind_cannot_replace_a_newer_session_generation() {
 }
 
 #[test]
-fn stale_pending_stop_is_rejected_after_next_generation_publishes() {
-    let session = "AgentDesk-claude-session-pending-generation-advance";
-    let stale = CancelToken::new();
-    let current = CancelToken::new();
-    stale.bind_claude_tmux_session(session);
-    stale.mark_claude_interrupt_submit_pending();
-
-    current.bind_claude_tmux_session(session);
-
-    assert!(stale.claude_interrupt_submit_pending());
-    assert!(
-        stale
-            .lock_current_claude_interrupt_session(session)
-            .is_none(),
-        "pending state must never bypass a newer generation publication"
-    );
-    assert!(
-        current
-            .lock_current_claude_interrupt_session(session)
-            .is_some()
-    );
-}
-
-#[test]
 fn unmanaged_binding_stores_name_without_registry_authority() {
     let token = CancelToken::new();
     token.bind_unmanaged_session_name("AgentDesk-codex-name-only-binding");
@@ -157,23 +69,6 @@ fn unmanaged_binding_stores_name_without_registry_authority() {
         authority::authorize(binding.as_ref()),
         KillAuthorization::Unregistered
     ));
-}
-
-#[test]
-fn submitted_window_clears_when_delivery_commits() {
-    let session = "AgentDesk-claude-session-pending-commit";
-    let token = CancelToken::new();
-    token.bind_claude_tmux_session(session);
-    token.mark_claude_interrupt_submit_pending();
-    assert!(token.claim_claude_interrupt());
-
-    token
-        .lock_current_claude_interrupt_session(session)
-        .unwrap()
-        .commit_success(Ok::<(), ()>(()))
-        .unwrap();
-
-    assert!(!token.claude_interrupt_submit_pending());
 }
 
 #[test]
@@ -205,59 +100,6 @@ fn herdr_owner(
         owner_node: "node".into(),
         runtime_root: "/tmp".into(),
     }
-}
-
-/// A live Herdr turn stays found by its own nonce whichever other turns, of this or another
-/// channel, its session registers or drops.
-#[test]
-fn a_live_herdr_turn_is_found_by_its_own_nonce_beside_other_turns() {
-    let logical = format!("AgentDesk-codex-turn-index-{}", std::process::id());
-    let older = CancelToken::new();
-    let a = older.prepare_herdr_interrupt(ProviderKind::Codex, &herdr_owner("1", &logical));
-    let newer = CancelToken::new();
-    let b = newer.prepare_herdr_interrupt(ProviderKind::Codex, &herdr_owner("2", &logical));
-    let (a_nonce, b_nonce) = (older.turn_nonce().unwrap(), newer.turn_nonce().unwrap());
-    let found = |nonce: &str, state: &Arc<HerdrInterruptState>| {
-        herdr_turn(&logical, nonce).is_some_and(|found| Arc::ptr_eq(&found, state))
-    };
-    assert!(
-        found(a_nonce, &a),
-        "a newer turn never evicts a live older one"
-    );
-    assert!(found(b_nonce, &b));
-    assert!(herdr_turn("AgentDesk-codex-turn-index-other", a_nonce).is_none());
-    let b_nonce = b_nonce.to_owned();
-    drop((b, newer));
-    assert!(
-        herdr_turn(&logical, &b_nonce).is_none(),
-        "a dropped turn is gone"
-    );
-    assert!(
-        found(a_nonce, &a),
-        "dropping the newer turn keeps the older one"
-    );
-    let a_nonce = a_nonce.to_owned();
-    drop((a, older));
-    assert!(herdr_turn(&logical, &a_nonce).is_none());
-}
-
-/// A nonce two live turns share names neither; the survivor is found once the other drops.
-#[test]
-fn a_nonce_two_live_herdr_turns_share_names_neither() {
-    let logical = format!("AgentDesk-codex-turn-collision-{}", std::process::id());
-    let nonce = format!("collision-{}", std::process::id());
-    let owner = herdr_owner("1", &logical);
-    let first = CancelToken::from_persisted_turn_nonce(Some(nonce.clone()));
-    let a = first.prepare_herdr_interrupt(ProviderKind::Codex, &owner);
-    let second = CancelToken::from_persisted_turn_nonce(Some(nonce.clone()));
-    let b = second.prepare_herdr_interrupt(ProviderKind::Codex, &owner);
-    assert!(
-        herdr_turn(&logical, &nonce).is_none(),
-        "a shared nonce is unknown"
-    );
-    drop((b, second));
-    let survivor = herdr_turn(&logical, &nonce);
-    assert!(survivor.is_some_and(|found| Arc::ptr_eq(&found, &a)));
 }
 
 /// A token's Herdr state is taken once, by its own owner: another owner's prepare gets none

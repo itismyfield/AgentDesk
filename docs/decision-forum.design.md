@@ -1,16 +1,54 @@
+<!-- doc-path-refs: removed src/services/discord/router/thread_binding.rs -->
 # Decision 포럼 설계 (#8211)
 
-<!-- doc-path-refs: proposed src/cli/args/decision.rs src/db/decisions/followups.rs src/db/decisions/messages.rs src/db/decisions/selection.rs src/server/routes/agents_turn_deliver/decision.rs src/services/discord/decisions/action_handle.rs src/services/discord/decisions/classify.rs src/services/discord/decisions/component.rs src/services/discord/decisions/followup.rs src/services/discord/decisions/lifecycle.rs src/services/discord/decisions/opinion.rs src/services/discord/decisions/scan.rs src/services/discord/decisions/thread_target.rs src/services/discord/decisions/transport.rs src/services/discord/decisions/worker.rs -->
+<!-- doc-path-refs: proposed src/cli/args/decision.rs src/db/decisions/followups.rs src/db/decisions/messages.rs src/db/decisions/selection.rs src/server/routes/agents_turn_deliver/decision.rs src/services/discord/decisions/action_handle.rs src/services/discord/decisions/classify.rs src/services/discord/decisions/component.rs src/services/discord/decisions/lifecycle.rs src/services/discord/decisions/opinion.rs src/services/discord/decisions/scan.rs src/services/discord/decisions/thread_target.rs src/services/discord/decisions/transport.rs -->
 
 설계 기준 코드는 `1161162a18`이다. 이 문서는 #8211 설계 개정 3(독립 리뷰 P0 0·P1 0·P2 3)의 요지이며, 리뷰 P2 3건을 다음 조각의 수용 조건으로 넣었다. 상태 모델은 [decision-request 모델](statecharts/decision-request/decision-request.report.md)에 있다. 줄 번호는 설계 기준 코드의 좌표이며 이후 편집으로 밀릴 수 있다.
 
 사용자 원칙: 거부된 입력은 옛 경로로 보내지도 보관하지도 않는다. 정상화가 먼저이고, 실패하면 이유를 분명히 보이고 버린다. 선택지 밖 의견 입력과 요청자의 reply/close도 이 기능 범위다.
 
+## 구현 상태
+
+여섯 조각이 모두 배선됐다. 아래 설계와 구현이 다른 곳은 다음과 같고, 코드 좌표는 [상태 모델 보고서](statecharts/decision-request/decision-request.report.md)의 "조각 3b~6" 절에 있다.
+
+- 선택과 의견은 별도 테이블 없이 `decision_events`의 유일한 source key로 한 번만 받는다.
+- 버튼 ID는 `decision:<uuid>`이며 게시 원장에 저장한다.
+- 포럼 이름은 `decision`으로 고정이다. `forum_name`, `required_tag_ids_by_category`, `reply_scan_interval_secs` 설정은 두지 않았다. 작업자는 15초마다 돌고 글 하나의 누락 보완 스캔은 60초 간격이다.
+- reply와 close의 본문 필드는 `body`다. close는 별도 idempotency key 없이 결론 본문으로 같은 호출을 가린다. 다른 결론은 409 `decision_already_closed`다.
+- 결론은 답글로 올리고 starter에는 "요청자가 종료함"을 표시한다.
+- 아직 시작할 수 없는 대상은 예약하지 않고 기다린다.
+- 루틴은 `pause`의 `decision`으로 같은 요청을 만든다. 이 요청은 `record_only`이고 `expires_at`을 가지며, 기한이 지나면 선택 유무를 다시 확인한 뒤 닫힌다. 계약은 [루틴 조건 문서](routines/conditional-triggers.md#wait-for-a-decision)에 있다.
+- 캠페인 노드는 `decision` 대기의 답을 `stale` 사유(`wait_satisfied`·`wait_rejected`)로만 읽는다. 결속은 요청의 `campaign_wait`로 하며, 그 계약은 [캠페인 원장](campaign-ledger.md)에 있다.
+
+## 대시보드 선택·의견 (#10106)
+
+- 대시보드의 `/api/decision-inbox`와 Discord 버튼·답글은 같은 `admit` 트랜잭션을 쓴다. 요청 행을 `FOR UPDATE`로 잠그고 `selection:<request_id>`가 유일하므로 먼저 기록된 선택만 남는다. 기존 `/api/decisions`의 ask·show·reply·close 권한은 그대로다.
+- 대시보드 입력은 `decision_input_events.source = 'dashboard'`이고 `source_message_id`가 없다. 의견 알림의 멱등 키는 `COALESCE(source_message_id, event_id)`이며 답글 참조와 멘션이 없다.
+- 선택과 의견은 소유자 기기 세션만 보낼 수 있다. 연결 승인은 `src/services/discord/user_pairing.rs`가 소유자 DM으로 보낸 버튼 하나로 하고, 화면에 입력하는 코드는 없다. DB에는 임시 쿠키·버튼·세션 값의 해시만 남는다.
+- 결정 테이블 트리거가 `adk_dashboard`로 변경을 알린다. `scanned_at` 갱신은 알리지 않는다.
+
+## 받는 사람 (#10260)
+
+- 요청의 `recipient`(Discord 사용자 ID)는 `decision_requests.recipient_user_id`에 저장한다. 비우면 소유자다. 소유자이거나 글을 올리는 봇 설정의 `allowed_user_ids`에 있어야 하며, 아니면 저장 전에 403 `recipient_not_allowed`다.
+- 멘션과 버튼·답글 권한은 `src/services/discord/decisions/publication.rs`의 `Audience`가 정한다. 답할 때도 현재 설정으로 다시 확인하므로 목록에서 빠진 사람의 답은 받지 않고 멘션은 소유자로 돌아간다. 소유자는 모든 글에 답할 수 있다.
+- 캠페인 대기는 소유자 승인만 읽으므로 `campaign_wait`와 `recipient`를 함께 쓴 요청은 `campaign_wait_invalid`다.
+- 세션 입력의 머리는 `[사용자 결정 ref=<ref> · <이름> (ID: <id>)]`, `[사용자 의견 ref=<ref> · <이름> (ID: <id>)]`다.
+
+## 여러 개 고르기 (#8211)
+
+- 요청의 `multiple: true`가 여는 방식이다. 항목은 1~25개이고 `campaign_wait`와 함께 쓰면 `campaign_wait_invalid`다. 하나만 고르는 글의 2~5개 제한, 글 모양, 전달 문장은 그대로다.
+- 선택은 두 방식 모두 `decision_input_events.option_ordinals` 배열 한 칸에 저장한다. 하나 고르기는 원소가 하나인 배열이고, 모두 제외는 빈 배열이다. 행이 없으면 아직 고르지 않은 것이다. 세션 문장, 글 상태 줄, `GET /api/decisions/{id}`의 `selected_options`, 대시보드의 `selection.ordinals`가 이 값을 읽는다.
+- 추천은 요청자가 항목에 붙인 `recommended`다. `decision_gate`를 부르지 않고 `recommendation_percent`를 받지 않는다.
+- 글은 항목을 섹션 버튼 없이 글로 늘어놓고, 열려 있는 동안만 맨 아래에 A2UI `ChoicePicker` 목록과 `이대로 결정`, `추천대로`, `모두 제외` 버튼을 둔다. 항목 25개와 그림 4장이 Components V2 한도인 40개를 채운다.
+- 목록에서 고른 값은 `decision_publications.draft`에 저장하고 상태 줄에 `확정 전 선택`으로 보인다. 확정이 아니므로 세션에 보내지 않는다. `이대로 결정`은 저장된 값을 확정하고, 저장된 값이 없으면 아무것도 확정하지 않는다.
+- `1,3,5`처럼 쉼표로 이은 답글은 조각이 모두 번호나 이름일 때만 선택이고, 하나라도 아니면 의견이다. 하나만 고르는 글에서는 지금처럼 의견이다.
+- 마이그레이션이 `option_ordinal` 열을 `option_ordinals`로 바꾸므로, 아직 올리지 않은 노드는 올릴 때까지 결정을 읽지 못한다. 그 사이 누른 버튼은 다시 누르라는 안내를 받고, 답글은 올린 뒤 스캔이 읽는다.
+
 ## 설계
 
 ### 1. 계약·수명
 
-- 사용자가 고른 선택은 PG 사실 기록으로 남는다. 주입은 승인된 event당 workflow 하나다. 정상 busy는 기존 original 하나로 턴 경계를 기다린다. 세션 부재·거부는 한 번 정상화하고, 실패하면 사유를 표시한 뒤 입력 실행권을 버린다. 실패 입력 retry queue·주기 재주입·재전송 버튼은 없다.
+- 사용자가 고른 선택은 PG 사실 기록으로 남는다. 주입은 승인된 event당 workflow 하나다. 정상 busy는 기존 original 하나로 실행 중인 턴에 합류하고, 합류할 수 없거나 busy 프레임이 원문 줄바꿈을 바꿀 의견이면 턴 경계를 기다린다. 세션 부재·거부는 한 번 정상화하고, 실패하면 사유를 표시한 뒤 입력 실행권을 버린다. 실패 입력 retry queue·주기 재주입·재전송 버튼은 없다.
 - 의견은 source message ID마다 event 하나다. 버튼·숫자·이름 선택은 request당 choice 하나로 합친다.
 - 논리 상태는 Open → Selecting → Closed, 또는 Open/Selecting → 명시 Closed다. Open만 새 의견·선택을 받는다. 유효 선택 commit은 즉시 Selecting으로 신규 접수를 봉인하고 기존 choice 전달은 계속한다. 선택 전달 workflow가 terminal이면(실패·unknown 포함) 결과를 표시하고 archive+lock한다. 같은 선택을 다시 실행하지 않는다.
 - 명시 close는 새 입력과 writer를 먼저 막고 미시도 event를 종결한 뒤 결론을 출력하고 archive+lock한다.
@@ -58,18 +96,18 @@
 
 ### 5. API·CLI·requester capability
 
-- `POST /api/decisions`, `GET /api/decisions/{id}`는 기존 HumanInputCaller 인증을 쓴다. GET은 그 요청을 물은 cap도 요구한다: cap이 없거나 다른 requester의 것이면 403이고 요청 본문을 돌려주지 않는다(없는 id도 같은 403). CLI `get`은 사설 cache에서 그 요청의 cap을 찾아 자동으로 붙인다. body는 agent_id, target.channel_id, provider_hint, ref/idempotency_key, title/context, options 2~5개, recommendation이다. category·forum·operator·선택 결과는 body가 정하지 못한다.
+- `POST /api/decisions`, `GET /api/decisions/{id}`는 기존 HumanInputCaller 인증을 쓴다. GET은 그 요청을 물은 cap도 요구한다: cap이 없거나 다른 requester의 것이면 403이고 요청 본문을 돌려주지 않는다(없는 id도 같은 403). CLI `get`은 사설 cache에서 그 요청의 cap을 찾아 자동으로 붙인다. body는 agent_id, target.channel_id, provider_hint, ref/idempotency_key, title/context, options 2~5개(`multiple`이면 1~25개), recommendation이다. category·forum·operator·선택 결과는 body가 정하지 못한다.
 - ask CLI는 요청 전에 256-bit requester capability를 만들어 현재 agent/logical channel 사설 cache(디렉터리 0700, 파일 0600)에 저장하고 `X-AgentDesk-Decision-Owner` 헤더로 보낸다. 서버는 hash와 scope만 저장한다. 같은 idempotency key는 같은 cap hash를 요구한다. GET·표시·오류·기본 출력·로그에는 cap을 내보내지 않는다.
 - `POST /api/decisions/{id}/reply`({text, idempotency_key}), `POST /api/decisions/{id}/close`({conclusion, idempotency_key})는 HumanInputCaller와 그 요청의 cap이 모두 필요하다. 다른 agent·다른 요청의 cap이나 cap 없음은 403이고 게시·수명 변경은 0이다.
 - CLI: `agentdesk decision ask --json-file <path|->`, `get <id>`, `reply <ref> "<답>" [--request-id]`, `close <ref> "<결론>" [--request-id]`. ref는 현재 requester scope에서만 해석하고 모호하면 `ambiguous_ref`다.
 - ask 응답: 201=해당 interface 활성까지 확인, 202=저장·게시·비활성 준비 중, 4xx=검증·권한, 502/503=확정 외부 실패·미준비. 같은 key/hash/cap은 같은 request, 다른 payload/cap은 409다. 초기 게시 확정 실패는 자동 재POST하지 않는다.
 - reply는 Open/Selecting/Closed 모두 허용하고 논리 상태를 바꾸지 않는다. close는 Open/Selecting을 Closed로 만든다. 같은 close key/body는 같은 결과, 다른 결론의 같은 key는 409, 이미 결론이 있으면 `already_concluded`다. 공개 choose/retry/force/reopen API는 없다.
-- 글은 제목·배경·결정 이유·선택별 결과/비용/위험·Gemini 추천 %·agent/ref·owner 멘션·상태로 그 글만 읽어도 이해되게 쓴다. 2,000 UTF-16 unit 한도를 넘으면 422로 돌린다. Gemini %는 helper가 주고 서버는 범위·합계만 검사한다. 미확보면 "추천 확인 불가"다.
+- 글은 제목·배경·결정 이유·선택별 결과/비용/위험·Gemini 추천 %·agent/ref·owner 멘션·상태로 그 글만 읽어도 이해되게 쓴다. 제목·맥락·선택지·agent/ref 합이 1,400 UTF-16 unit을 넘으면 422로 돌린다(Components V2 글 한도 4,000 안). 맥락, 선택지별 Section(제목 줄·설명·accessory 버튼), 작은 글씨 상태 줄을 Separator로 나눈다. Helper는 % 없이 요청하고 서버의 decision_gate가 추천 %를 계산한다. 일시 오류는 재시도하며 게시 시점 미확보면 "추천 확인 불가"로 먼저 게시한 뒤 같은 글에 후속 판정을 반영한다.
 
 ### 6. 게시·버튼·물리 lifecycle
 
 - 최초 Forum starter는 provider Http 어댑터로 만든다. CLI subprocess를 부르지 않는다. intent/handle을 PG에 먼저 저장하고 비활성 버튼 글을 만든 뒤 같은 starter의 버튼을 활성화한다. timeout 뒤에는 request ID marker·author·app으로 같은 글만 회수하고 새 글을 POST하지 않는다.
-- 버튼 handle은 ActionHandle 코덱에 `decision:v1` namespace를 더한다. 기존 `msteer:v1` 직렬화는 바이트 호환이다. 실제 일회성은 choice PK/row CAS다.
+- 버튼 handle은 `decision:v1` namespace를 사용한다. 실제 일회성은 choice PK/row CAS다.
 - component는 빠른 deferred ACK 뒤 owner·글·handle을 검증하고 선택부터 commit한다. live target 검사를 INSERT 앞에 두지 않는다. 재클릭은 최초 선택만 알린다.
 - 물리 목표: Open=열림, Selecting=버튼 비활성, Closed=archived+locked. reply 정비 중에는 잠시 editable일 수 있으나 작업 뒤 최신 lifecycle 목표로 복원한다. 출력 순서는 바인딩 확인 → announce unlock/unarchive → provider PATCH/POST → 최신 PG lifecycle 재조회 → archive+lock 복원이다.
 - 출력 POST는 followup key/nonce를 먼저 기록한다. 응답 유실은 같은 message를 marker/nonce로 확인할 뿐 주기 재POST하지 않는다. logical/physical 상태를 분리하고 즉시 화면 일치를 주장하지 않는다.
@@ -79,7 +117,7 @@
 - 입력 형식: `[사용자 결정 ref=<ref> decision=<id>] <질문> → 선택: <label> (Gemini 추천 <n>% / 추천 확인 불가)`, 의견은 `[사용자 의견 ref=<ref>] <제목> → 선택지 밖 의견: <원문>`. author=실제 owner, author_is_bot=false, trust=user_instruction, source=decision.
 - `InputOrigin::Decision`과 검증된 provenance를 더한다. imessage로 위장하지 않고 전용 domain prefix로 stable message/ticket을 만든다. API body의 source/metadata는 권한 증거가 아니다.
 - not_started→resolving CAS로 한 번 시작한다. 주입·drain 시점에 현재 binding/provider/session을 해석한다. S1 종료·S2 교체는 정상적인 현재 S2 선택이다.
-- 정상 busy는 기존 original 하나로 턴 경계를 기다린다. 세션 부재나 기동 확정 거부는 normalization_used=false일 때 같은 workflow에서 한 번 정상화한다. 정상화가 그 event를 첫 prompt로 이미 전달했으면 두 번째 deliver는 없다.
+- 정상 busy는 기존 original 하나로 실행 중인 턴에 합류하고, 합류할 수 없거나 busy 프레임이 원문 줄바꿈을 바꿀 의견이면 턴 경계를 기다린다. 세션 부재나 기동 확정 거부는 normalization_used=false일 때 같은 workflow에서 한 번 정상화한다. 정상화가 그 event를 첫 prompt로 이미 전달했으면 두 번째 deliver는 없다.
 - 확정 NotSentProof만 정상화 continuation의 근거다. admitting/unknown/timeout/MayHaveSent는 근거가 아니다. 실제 쓰기는 최대 한 번이다. 정상 busy와 실패는 typed 결과로 구별하며 decision adapter가 그 분기를 소유한다.
 
 ### 8. 실패 입력의 실행권 종결
@@ -192,13 +230,13 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 
 | ID | 기존 file:line / 신규 예정 지점 | 모델 행동·값과 배선 |
 |---|---|---|
-| E01 | 기존 CLI src/cli/args.rs:408, src/cli/run.rs:367, src/cli/direct.rs:800 | PostBegin 전 포럼 생성. 현 Text 전용·동시성 잠금 없음 |
+| E01 | 기존 CLI src/cli/args.rs:408, src/cli/run.rs:367, `src/cli/direct.rs`의 `cmd_discord_channel_create` | PostBegin 전 포럼 생성. 현 Text 전용·동시성 잠금 없음 |
 | E02 | 기존 src/cli/discord_thread_create.rs:308 | PostFinish; forum starter payload 재사용 후보. CLI는 announce HTTP이므로 결정 게시에 직접 호출 금지 |
 | E03 | 기존 API src/server/routes/agents.rs:660 | 단일 workflow 내부 idle start. 원래 session ID는 조건 아님, 현재 route와 실행권 확인 |
 | E04 | 기존 API src/server/routes/agents_turn_deliver.rs:126 | Submit; 사람 입력의 idle/busy 처리 공통 경로 |
 | E05 | 기존 src/server/routes/agents_turn_target.rs:15 | 논리 agent/channel 및 thread 부모 권한. 선택 저장 전에 live session을 검사하지 않음 |
-| E06 | 기존 src/server/routes/auth.rs:260 | 생성·조회 API 호출자 인증. HumanInputCaller를 새 API에도 적용 |
-| E07 | 기존 src/server/routes/agents_turn_deliver/legacy_origin.rs:11 | 동일 origin INSERT 승자만 실행. preflight 거부/unknown을 새 admission으로 재실행하지 않음 |
+| E06 | 기존 src/server/routes/auth.rs:272 | 생성·조회 API 호출자 인증. HumanInputCaller를 새 API에도 적용 |
+| E07 | 기존 src/server/routes/agents_turn_deliver/origin_admission.rs | 동일 origin INSERT 승자만 실행. preflight 거부/unknown을 새 admission으로 재실행하지 않음 |
 | E08 | 기존 src/services/imsg_reply/admission.rs:125, src/db/imsg_reply.rs:146 | admission 및 종료 tombstone. not_started만 CAS, failed/unknown_closed는 replay 결과만 |
 | E09 | 기존 src/server/routes/agents_input_result.rs:35, src/services/agents/input_result.rs:69 | 전송 중 재시작 때 1회 기존 증거 조회. 주기적 전달 재시도/결과 polling 없음 |
 | E10 | 기존 src/services/discord/health/turn_deliver.rs:199, src/services/discord/health/turn_deliver/prepared.rs:11 | 현재 세션 ResolvePresent/NormalizeAbsent/정상 busy. 일반 fallback enqueue와 decision 실패를 분기 |
@@ -216,21 +254,20 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E22 | 기존 src/services/discord/runtime_bootstrap/queued_recovery.rs:26 | 일반 큐 복원도 origin→PG 상태 확인. not_started/정상 busy 원본/unknown을 구별 |
 | E23 | 기존 src/services/discord/runtime_bootstrap/spawns.rs:211 | worker 시작: 부팅의 미시도 선택 1회, input retry_due 없음. projection repair만 주기 가능 |
 | E24 | 기존 src/services/turn_orchestrator/incarnation.rs:18, :32 | mailbox incarnation. 기존 actor handle을 보존하고 callback을 채널로 재해석하지 않음 |
-| E25 | 기존 src/services/turn_orchestrator/registry_purge.rs:416 | actor 교체가 새 전달권을 만들지 않음. failed tombstone은 PG에 남음 |
+| E25 | 기존 src/services/turn_orchestrator/registry_purge.rs | actor 교체가 새 전달권을 만들지 않음. failed tombstone은 PG에 남음 |
 | E26 | 기존 src/services/discord/router/intake_gate.rs:128 | Click 진입: InteractionCreate → message component. 일반 채팅 intake와 분리 |
 | E27 | 기존 src/services/discord/router/intake_gate/component_events.rs:12 | 신규 decision namespace를 기존 component 라우팅에 추가할 지점 |
 | E28 | 기존 src/services/discord/router/herdr_consent.rs:128 | ACK/글 바인딩 검사 형태 재사용. 원래 target live 검사는 선택 INSERT 조건에서 제외 |
-| E29 | 기존 src/services/manual_steer/action_handle.rs:24 | one-time 128-bit handle 생성/코덱. PG 소비 여부는 별도로 필요 |
 | E30 | 기존 src/services/discord/router/herdr_consent/transport.rs:49, src/services/discord/http.rs:306 | Render·버튼 비활성화. send helper는 일반 메시지용, 최초 forum post는 별도 어댑터 필요 |
-| E31 | 기존 src/services/discord/runtime_bootstrap/gateway_runtime.rs:113, src/services/discord/runtime_bootstrap/orphan_recovery.rs:63 | gateway 이벤트 수신. utility bot은 agent runtime launch 제외 가능 |
+| E31 | 기존 src/services/discord/runtime_bootstrap/gateway_runtime.rs:113, src/services/discord/runtime_bootstrap/orphan_recovery.rs:32 | gateway 이벤트 수신. utility bot은 agent runtime launch 제외 가능 |
 | E32 | 기존 src/services/discord/health/runtime_resolve.rs:233 | 요청 채널을 소유하는 provider bot 선택. 포럼 ID로 runtime을 고르면 안 됨 |
-| E33 | 기존 src/services/discord/discord_io.rs:64, src/services/discord/settings/read.rs:311 | actor=current owner 검사와 설정 투영. allow_all_users/일반 allowed_user는 결정 권한 아님 |
+| E33 | 기존 src/services/discord/discord_io.rs:64, src/services/discord/settings/read.rs의 `bot_settings_from_entries` | actor=current owner 검사와 설정 투영. allow_all_users/일반 allowed_user는 결정 권한 아님 |
 | E34 | 기존 src/services/discord/commands/control.rs:717, src/services/turn_orchestrator/queued_head/v2/control.rs:191 | CancelClear: 정확한 미시도 decision 원본만 종결. 선택 기록·다른 입력 불변 |
 | E35 | 기존 src/services/discord/commands/control.rs:510, src/services/turn_orchestrator/queued_head/v2/clear.rs:17 | 명시 clear로 제거된 원본은 종결. 단순 세션 교체는 현재 세션 해석, request pin 거부 아님 |
 | E36 | 기존 src/services/discord/commands/control.rs:619, src/services/turn_orchestrator/herdr_user_stop.rs:14 | Stop은 기존 실행기 intent. 실패 입력 재큐잉/선택 삭제/새 kill 권한 없음 |
 | E37 | 기존 API src/server/routes/queue_api.rs:209, src/server/routes/agents_stop.rs:4 | HTTP Cancel/stop 인접 경로. 기존 결과·receipt를 읽어 결정 상태 갱신 |
-| E38 | 기존 src/services/tui_input/target_epoch.rs:51, src/services/turn_host.rs:182 | 현재 물리 실행기 fence만 유지. 요청 시점 session fence 제거. Herdr start는 #8125 |
-| E39 | 기존 src/services/discord/router/message_handler/intake_turn/adk_thread.rs:82 | thread의 현재 부모/category·정확한 thread 세션 시작은 #8125 계약 소비 |
+| E38 | 기존 src/services/tui_input/target_epoch.rs, src/services/turn_host.rs:182 | 현재 물리 실행기 fence만 유지. 요청 시점 session fence 제거. Herdr start는 #8125 |
+| E39 | 기존 src/services/discord/router/message_handler/intake_turn/adk_thread.rs | thread의 현재 부모/category·정확한 thread 세션 시작은 #8125 계약 소비 |
 | E40 | 기존 src/config.rs:195, src/db/postgres.rs:25 | 새 설정 타입 연결·migration 부팅. 운영 설정 파일을 읽거나 바꾸지 않음 |
 | E41 | 기존 src/services/discord/queue_dispatch/kickoff.rs:116, :272, :280 | DrainCurrent(non-owner); 실패 뒤 무조건 restore_dequeued_head하지 않도록 decision 결과 분기 |
 | E42 | 기존 src/services/discord/router/intake_dispatch/queued.rs:85, :291 | 원본 origin으로 PG 선택/논리 route 복원. queued_submission의 metadata 소실을 source=queued로 우회하지 않음 |
@@ -264,10 +301,10 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E50 | 기존 src/services/discord/runtime_bootstrap.rs:103, src/services/discord/runtime_bootstrap/gateway_runtime.rs:81 | GUILD_MESSAGES/MESSAGE_CONTENT 코드 경로. 앱의 실제 승인 상태는 별도이며 REST도 우회 아님 |
 | E51 | 기존 src/services/discord/catch_up/phase1_sweep.rs:302, :315, :398 | after/before 페이지 조회 재사용 형태. decision은 별도 PG cursor로 전체 구간 증거를 보존 |
 | E52 | 기존 src/services/discord/catch_up/phase2.rs:134, :171 | 기존 checkpoint/봉인 개념 대조. gateway high ID만으로 decision scan cursor를 올리지 않음 |
-| E53 | 기존 src/server/routes/auth.rs:213, :260 | HumanInputCaller는 host/server 인증이며 requester ownership 증거는 아님 |
+| E53 | 기존 src/server/routes/auth.rs:228, :260 | HumanInputCaller는 host/server 인증이며 requester ownership 증거는 아님 |
 | E54 | 기존 src/services/tui_prompt_dedupe/binding_context.rs:113, :207, :272 | CLI 현재 agent/channel namespace 선택에 사용. base64 context만으로 후속 API 권한 부여 금지 |
 | E55 | 기존 src/services/discord/http.rs:174, src/services/discord/outbound/transport.rs:22 | 동일 후속 메시지 nonce 재사용. recent nonce만으로 재시작 후 영구 중복 방지를 주장하지 않음 |
-| E56 | 기존 src/services/discord/health.rs:469, src/cli/direct.rs:697 | announce REST client는 scoped thread archive/unlock/lock에만 재사용, 글/버튼/답글은 provider |
+| E56 | 기존 src/services/discord/health.rs:469, `src/cli/direct.rs`의 `cmd_discord_thread_archive` | announce REST client는 scoped thread archive/unlock/lock에만 재사용, 글/버튼/답글은 provider |
 | N21 | 신규 src/services/discord/decisions/classify.rs:NEW classify_reply | 숫자/표시 이름 exact match는 선택, 나머지 원문은 의견, 봇·비운영자 무시 |
 | N22 | 확장 src/services/discord/decisions/ingress.rs:NEW handle_message | GatewayObserve. 등록된 decision thread는 일반 agent intake로 절대 fallthrough하지 않음 |
 | N23 | 신규 src/services/discord/decisions/scan.rs:NEW scan_threads | PeriodicScan. 창 anchor/before/covered cursor와 재스캔, 이미 처리한 message key는 실행하지 않음 |
@@ -295,9 +332,9 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E65 | 기존 src/services/discord/runtime_bootstrap/queued_recovery_held.rs:159 settle_once | 확보한 HeldRestore.queue를 나중에 다시 merge. merge 시점에도 terminal 검사 |
 | E66 | 기존 src/services/discord/queue_io/input_owner/notice.rs:68 → src/services/discord/queue_io/retained_notice.rs:32 | 원문 보관·재전송 전제 안내. decision 원본에는 내지 않음 |
 | E67 | 기존 src/services/claude_tui/input.rs:126 plan_prompt_submit | CRLF·단독 CR→LF. P2-2 보존 정책을 여기까지 전달 |
-| E68 | 기존 src/services/codex_tui/input.rs:474 plan_prompt_submit | 같은 정규화. P2-2 |
+| E68 | 기존 src/services/codex_tui/input.rs plan_prompt_submit | 같은 정규화. P2-2 |
 | E69 | 기존 src/services/codex_tui/input/submission.rs:10 owned_prompt_plan | 위 결과로 bracketed paste 구성. owner 경로도 같은 변형. P2-2 |
-| E70 | 기존 src/services/codex_tui/input.rs:1182 admit_owned_codex_prompt | owner admission 연결 지점. P2-2 transport 비교 경계 |
+| E70 | 기존 src/services/codex_tui/input.rs admit_owned_codex_prompt | owner admission 연결 지점. P2-2 transport 비교 경계 |
 
 ## 상태 모델
 
@@ -308,3 +345,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 - 실제 gateway intent 승인, provider/announce 역할, forum/category 권한은 조회하지 않았다. 권한이 없으면 입력을 꾸며 만들지 않고 capture/projection/moderation 오류를 보인다.
 - #8125의 최종 thread/Herdr 정상화 helper 계약은 설계 기준 코드에 아직 없다. §13 P2-3의 최소 계약으로 확인한다.
 - 영구 PG/queue/Discord 장애·삭제된 글·moderation 권한 부재에서는 표시 수렴을 무조건 보장하지 않는다. commit 안 된 실행·종결을 성공으로 쓰지 않는다.
+
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/transport.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/queue_io/queued_head_inject.rs src/services/discord/health/turn_deliver/inject/queued_reconcile.rs -->

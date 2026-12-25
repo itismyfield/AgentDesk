@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 use poise::serenity_prelude::ChannelId;
@@ -7,17 +9,10 @@ use crate::services::discord::relay_health::{
     FrontierProvenanceReport, RelayHealthSnapshot, RelayStallState,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
 
 use super::HealthRegistry;
-// #5071 T4-B6: `health::reachability` is `#[cfg(unix)]`, so every item this file
-// takes from it — the `RelayVerdictReport` import and the field typed by it — is
-// gated the same way. Windows keeps the pre-B6 entry, which had no such field.
-#[cfg(unix)]
-use super::reachability::composite::RelayVerdictReport;
 use super::recovery::ProviderMailboxState;
-use super::stall_verdict::StallVerdict;
 
 #[derive(Debug, Serialize)]
 pub(super) struct MailboxHealthSnapshot {
@@ -25,21 +20,15 @@ pub(super) struct MailboxHealthSnapshot {
     pub(super) channel_id: u64,
     pub(super) has_cancel_token: bool,
     pub(super) queue_depth: usize,
+    #[cfg(unix)]
+    pub(super) front_wait:
+        Option<crate::services::discord::queue_io::input_owner::hold_once::FrontWait>,
+    pub(super) queue_holds_input: Option<bool>,
     pub(super) recovery_started: bool,
     pub(super) active_request_owner: Option<u64>,
     pub(super) active_user_message_id: Option<u64>,
     pub(super) agent_turn_status: &'static str,
     pub(super) watcher_attached: bool,
-    pub(super) inflight_state_present: bool,
-    pub(super) tmux_present: bool,
-    pub(super) process_present: bool,
-    pub(super) active_dispatch_present: bool,
-    pub(super) stall_shadow_verdict: Option<StallVerdict>,
-    /// #5071 T4-B6 (4987 §4.4): the composed relay verdict for this channel.
-    /// Published in both `RelayVerdictSource` modes; its
-    /// `governs_health_polarity` field says whether it also decided anything.
-    #[cfg(unix)]
-    pub(super) reachability: RelayVerdictReport,
     /// #5071 relay-tail S1 (I-4): which witnesses produced this channel's
     /// frontier reading, and which E2 hypothesis the pair is consistent with.
     /// Published beside the relay-health snapshot rather than inside it: this
@@ -48,73 +37,16 @@ pub(super) struct MailboxHealthSnapshot {
     /// observation-only field has no business within their reach.
     pub(super) frontier_provenance: FrontierProvenanceReport,
     pub(super) relay_stall_state: RelayStallState,
-    #[serde(default, skip_serializing_if = "super::TailObservation::is_unmeasured")]
-    pub(super) tail_observation: super::TailObservation,
     pub(super) relay_health: RelayHealthSnapshot,
 }
 
-/// How a guarded-finish residue is sitting on this channel's mailbox, as the
-/// finalizer reconciler's own predicates answer it (#5068 r3).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::services::discord) enum ResidualOccupancy {
-    /// No residue is anchored to the owner the mailbox currently reports.
-    None,
-    /// A residue is anchored but the reconciler has NOT been handed release
-    /// authority. Nothing resolves this on its own: it takes a user cancel or a
-    /// newer episode taking the channel. Reporting it as `active` — which is
-    /// what this surface did before r3 — makes a permanently stranded mailbox
-    /// indistinguishable from a turn that is simply running.
-    Held,
-    /// A residue is anchored AND authorized. The reconciler releases it as soon
-    /// as its I/O evidence gates clear, so this state is transient by
-    /// construction.
-    Releasable,
-}
+pub(super) type PersistedQueues = BTreeMap<String, Option<BTreeMap<u64, Option<bool>>>>;
 
-pub(in crate::services::discord) const fn mailbox_agent_turn_status(
-    has_cancel_token: bool,
-    residual: ResidualOccupancy,
-) -> &'static str {
-    match residual {
-        ResidualOccupancy::Releasable => "residual",
-        ResidualOccupancy::Held => "residual_held",
-        ResidualOccupancy::None if has_cancel_token => "active",
-        ResidualOccupancy::None => "idle",
-    }
-}
-
-/// #5068: health REPORTS the question the finalizer reconciler DECIDES, by
-/// calling its predicates instead of restating them — an observer that says
-/// `residual` where the decider says "held, evidence insufficient" is the #5052
-/// split-brain shape.
-///
-/// r3 splits the answer in two rather than collapsing it. Both arms come from
-/// the SAME two predicates the reconciler branches on
-/// (`matches_observed_owner`, `release_authorized`), so there is still exactly
-/// one definition of release authority in the codebase; what changed is only
-/// that health stopped throwing away the second bit. Health deliberately does
-/// NOT consult the I/O evidence gates (`inflight_state_present`,
-/// `tui_structurally_idle`) — those decide WHEN the reconciler acts, not whether
-/// a residue exists, and a residue waiting on them is still one an operator
-/// wants to see. That keeps this a projection of the decider's state, never a
-/// second opinion about it.
-pub(in crate::services::discord) fn residual_occupancy(
-    shared: &super::super::SharedData,
+pub(super) fn queue_holds_input(
+    held: Option<&BTreeMap<u64, Option<bool>>>,
     channel: ChannelId,
-    snapshot: &ChannelMailboxSnapshot,
-) -> ResidualOccupancy {
-    shared
-        .turn_finalizer
-        .guarded_finish_residues()
-        .get(&channel)
-        .filter(|residue| residue.matches_observed_owner(snapshot))
-        .map_or(ResidualOccupancy::None, |residue| {
-            if residue.release_authorized(snapshot) {
-                ResidualOccupancy::Releasable
-            } else {
-                ResidualOccupancy::Held
-            }
-        })
+) -> Option<bool> {
+    held?.get(&channel.get()).copied().unwrap_or(Some(false))
 }
 
 /// #3293 (c): probe a channel's mailbox state WITHOUT creating a registry
@@ -158,7 +90,7 @@ pub async fn purge_idle_channel_mailbox_registry_entry(
             Some(provider) => registry.all_shared_for_provider(&provider).await,
             None => Vec::new(),
         },
-        None => registry.all_registered_shared().await,
+        None => registry.provider_runtimes().await,
     };
     if runtimes.is_empty() {
         return MailboxRegistryPurgeResult {

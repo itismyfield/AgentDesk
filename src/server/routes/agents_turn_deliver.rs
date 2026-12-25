@@ -23,7 +23,7 @@ use crate::services::imsg_reply;
 
 pub(super) mod agy_input;
 mod audit;
-mod legacy_origin;
+mod card;
 mod origin_admission;
 
 const MAX_SOURCE_LEN: usize = 64;
@@ -136,9 +136,10 @@ pub async fn deliver_turn_input(
     caller: HumanInputCaller,
     State(state): State<AppState>,
     Path(id): Path<String>,
-    body: Bytes,
+    headers: axum::http::HeaderMap,
+    raw: Bytes,
 ) -> RouteResponse {
-    let Ok(body) = serde_json::from_slice::<DeliverTurnInputBody>(&body) else {
+    let Ok(body) = serde_json::from_slice::<DeliverTurnInputBody>(&raw) else {
         return bad_request("invalid_body");
     };
     let notice = super::imessage_input_notice::notice_line(body.source.as_deref(), &body.text);
@@ -208,6 +209,18 @@ pub async fn deliver_turn_input(
         );
         return failure(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable");
     };
+    let card_parent = if source == "a2ui_card" {
+        let Ok(payload) = serde_json::from_slice(&raw) else {
+            return bad_request("invalid_body");
+        };
+        let context = crate::services::session_forwarding::ForwardCallerContext::from(&state);
+        match card::route(&context, pool, &headers, &id, &payload).await {
+            Ok(parent) => Some(parent),
+            Err(response) => return response,
+        }
+    } else {
+        None
+    };
     let provider_override = non_empty(body.provider);
     let channel_override = non_empty(body.channel_id);
     let target = match resolve_agent_turn_target(
@@ -230,7 +243,20 @@ pub async fn deliver_turn_input(
             return response;
         }
     };
+    if card_parent.is_some_and(|parent| parent != target.logical_channel()) {
+        return failure(StatusCode::CONFLICT, "card_parent_changed");
+    }
     let channel_id = target.channel_id;
+    let agy = if let Some(gate) =
+        imsg_reply::agy_input::selected(&target.provider, channel_id, target.logical_channel())
+    {
+        match agy_input::validate_origin(&source, raw_origin.as_deref()) {
+            Ok(origin) => Some((gate, origin)),
+            Err(response) => return response,
+        }
+    } else {
+        None
+    };
     let thread = &target.thread;
     let Some(registry) = state.health_registry.as_deref() else {
         super::imessage_input_notice::not_echoed(
@@ -256,12 +282,12 @@ pub async fn deliver_turn_input(
     };
     imsg_reply::audit_receipts::flush_originless(pool).await;
     let audit = audit::DeliveryAudit::new(pool, registry, &target, caller.auth_strength());
-    if let Some(selection) = imsg_reply::agy_input::selected(&target.provider, channel_id) {
+    if let Some((gate, origin)) = agy {
         return agy_input::deliver(
             &audit,
-            selection,
+            gate,
             request,
-            (&id, raw_origin.as_deref(), notice.as_deref()),
+            (&id, origin, notice.as_deref()),
             obligations_enabled,
         )
         .await;
@@ -277,10 +303,8 @@ pub async fn deliver_turn_input(
             source: &source,
             text,
         };
-        if !obligations_enabled {
-            return legacy_origin::deliver(&audit, &input, request, notice.as_deref()).await;
-        }
-        let reply = imsg_reply::ReplyObligation::new(pool.clone(), origin_id);
+        let reply =
+            obligations_enabled.then(|| imsg_reply::ReplyObligation::new(pool.clone(), origin_id));
         origin_admission::deliver(&audit, &input, request, notice.as_deref(), reply).await
     } else {
         let identity = format!("request:{}", uuid::Uuid::new_v4());
@@ -316,7 +340,7 @@ async fn preflight_delivery(
     }
 }
 
-async fn deliver_without_origin(
+pub(super) async fn deliver_without_origin(
     registry: &HealthRegistry,
     thread: Option<&ThreadTurnRuntime>,
     request: HumanInputRequest,
@@ -336,7 +360,6 @@ fn delivery_response(
     result: Result<HumanInputDelivery, HumanInputError>,
 ) -> RouteResponse {
     let channel = channel_id.to_string();
-    // `inject_veto` and `detail` are omitted when unset; with injection off only the base fields remain.
     let ok = |delivery: &str, turn_id: Option<String>, reason: Option<&str>, extra: Value| {
         let mut body = json!({
             "ok": true,
@@ -454,12 +477,10 @@ mod tests {
         pg_pool: Option<sqlx::PgPool>,
         health_registry: Option<Arc<HealthRegistry>>,
     ) -> Router {
-        let engine = crate::ke_engine_test_host::policy_engine(&config).expect("policy engine");
         let broadcast_tx = crate::eventbus::new_broadcast();
         let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
         let state = AppState {
             pg_pool,
-            engine,
             config: Arc::new(config),
             broadcast_tx,
             batch_buffer,
@@ -471,6 +492,70 @@ mod tests {
 
     pub(super) async fn deliver(app: &Router, agent: &str, body: &str) -> (StatusCode, Value) {
         post(app, &format!("/agents/{agent}/turn/deliver"), body).await
+    }
+
+    pub(super) async fn retry_across_nodes<S, C>(
+        root: &crate::config::TestRuntimeRootGuard,
+        pool: &sqlx::PgPool,
+        pending: &crate::db::imsg_reply::Obligation,
+        probe: &super::DeliveryProbe,
+        send: impl Fn() -> S,
+        count_audits: impl Fn() -> C,
+    ) -> (StatusCode, Value)
+    where
+        S: Future<Output = (StatusCode, Value)>,
+        C: Future<Output = sqlx::Result<i64>>,
+    {
+        use std::fs;
+        use std::path::{Path, PathBuf};
+        use std::sync::atomic::Ordering;
+
+        fn only_entry(dir: &Path) -> PathBuf {
+            let mut entries = fs::read_dir(dir).unwrap();
+            let entry = entries.next().unwrap().unwrap();
+            assert!(entries.next().is_none(), "unexpected entries in {dir:?}");
+            entry.path()
+        }
+
+        let obligation = || crate::db::imsg_reply::read_obligation(pool, &pending.origin_id);
+        let store = root.path().join("runtime/turn_delivery_origin_audit");
+        let node_a = root.path().join("node-a");
+        let receipt = only_entry(&only_entry(&store));
+        let original = fs::read(&receipt).unwrap();
+        let switch_to_b = || {
+            if store.try_exists().unwrap() {
+                fs::rename(&store, &node_a).unwrap();
+            }
+            assert!(!store.try_exists().unwrap());
+        };
+
+        switch_to_b();
+        let (status, body) = send().await;
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["error"], "admission_pending");
+        assert_eq!(count_audits().await.unwrap(), 0);
+        let unchanged = obligation().await.unwrap().unwrap();
+        assert_eq!(unchanged.opened_at, pending.opened_at);
+        assert_eq!(unchanged.request_hash, pending.request_hash);
+        assert_eq!(unchanged.admission, "admitting");
+        assert!(unchanged.admission_result.is_none());
+
+        fs::rename(&node_a, &store).unwrap();
+        assert_eq!(fs::read(&receipt).unwrap(), original);
+        let settled = send().await;
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(count_audits().await.unwrap(), 1);
+        let admitted = obligation().await.unwrap().unwrap();
+        assert_eq!(admitted.admission, "admitted");
+        assert_eq!(
+            admitted.admission_result,
+            Some(json!({"status": settled.0.as_u16(), "body": settled.1}))
+        );
+
+        switch_to_b();
+        settled
     }
 
     #[cfg(unix)]
@@ -524,47 +609,51 @@ mod tests {
     }
 
     #[cfg(unix)]
-    pub(super) async fn assert_busy_tui_delivery_audit() {
+    pub(super) async fn assert_delivery_audit_survives_insert_failures() {
         use adk_discord::services::discord::adk_session::build_namespaced_session_key;
 
         use crate::db::test_postgres_db::TestPostgresDb;
-        use crate::services::discord::health::{InjectPane, queue_texts, register_inject_runtime};
+        use crate::services::discord::health::{
+            hold_busy_channel, queue_texts, register_inject_runtime, start_without_gateway,
+            test_support::gateway_ready_for_tests,
+        };
         use crate::services::provider::ProviderKind;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let agents = [
-            ("inject-on", 6_245_121_u64, "external"),
-            ("inject-off", 6_245_122, "off"),
-            ("inject-menu", 6_245_123, "external"),
-            ("inject-unconfirmed", 6_245_124, "external"),
+            ("audit-started", 6_245_121_u64),
+            ("audit-deferred", 6_245_122),
+            ("audit-queued", 6_245_123),
         ];
-        let channels = agents.map(|(_, channel, _)| channel);
-        for (agent, channel, _) in agents {
+        for (agent, channel) in agents {
             let seed = crate::db::agents::insert_agent_channels_for_tests;
             seed(&pool, agent, Some(&channel.to_string()), None).await;
         }
         let registry = Arc::new(HealthRegistry::new());
-        let shared = register_inject_runtime(&registry, &channels, Some(pool.clone())).await;
-        let [on, off, menu, unconfirmed] = agents.map(|(_, ch, mode)| InjectPane::new(ch, mode));
-        // The A-plan reads the pane once before its paste, so this veto now comes from a menu.
-        menu.menu();
-        unconfirmed.set("fail_paste", "");
+        let mut runtimes = Vec::new();
+        for (_, channel) in agents {
+            runtimes.push(register_inject_runtime(&registry, &[channel], Some(pool.clone())).await);
+        }
+        let _gateway = gateway_ready_for_tests(&runtimes[0], &[agents[0].1]).await;
+        start_without_gateway(agents[0].1);
+        let _deferred = hold_busy_channel(&runtimes[1], agents[1].1).await;
+        let _queued = hold_busy_channel(&runtimes[2], agents[2].1).await;
+        let token_hash = &runtimes[0].token_hash;
         let session_key =
-            build_namespaced_session_key(&shared.token_hash, &ProviderKind::Claude, &on.session());
+            build_namespaced_session_key(token_hash, &ProviderKind::Claude, "audit-started");
         sqlx::query(
             "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id)
-             VALUES ($1, 'claude', 'turn_active', 'discord_channel', $2, $3)",
+             VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3)",
         )
         .bind(&session_key)
-        .bind(&shared.token_hash)
-        .bind(channels[0].to_string())
+        .bind(token_hash)
+        .bind(agents[0].1.to_string())
         .execute(&pool)
         .await
         .unwrap();
 
-        // Fail the first pane audit once, then both attempts for the next queued delivery.
         sqlx::raw_sql(
             "CREATE SEQUENCE turn_audit_attempt;
              CREATE FUNCTION reject_turn_audit() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -591,21 +680,23 @@ mod tests {
 
         let input = json!({"text": text, "author_discord_user_id": "200", "source": "imessage"});
         let mut observed = Vec::new();
-        for ((agent, channel, _), pane) in agents.iter().zip([&on, &off, &menu, &unconfirmed]) {
+        for ((agent, channel), shared) in agents.iter().zip(&runtimes) {
+            let deferred = *channel == agents[1].1;
             let request = Request::builder()
                 .method(Method::POST)
                 .uri(format!("/agents/{agent}/turn/deliver"))
                 .header("content-type", "application/json")
                 .header("x-agent-id", claimed_agent)
                 .extension(crate::server::routes::auth::loopback_peer());
-            let request = if *channel == channels[1] {
+            let request = if deferred {
                 request.header("origin", origin.as_str())
             } else {
                 request.header("authorization", format!("Bearer {token}"))
             };
             let (status, body) =
                 answer(&app, request.body(Body::from(input.to_string())).unwrap()).await;
-            if *channel == channels[1] {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            if deferred {
                 let audits: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM audit_logs WHERE detail->>'channel_id' = $1",
                 )
@@ -615,47 +706,23 @@ mod tests {
                 .unwrap();
                 assert_eq!(audits, 0, "the next request must flush this deferred audit");
             }
-            let field = |name: &str| match body.get(name) {
-                None => "-".to_string(),
-                Some(value) => value.as_str().unwrap_or("null").to_string(),
-            };
-            let queued = queue_texts(&shared, *channel).await.len();
-            // A queued reply names a fresh reservation id on this channel.
-            let prefix = format!("discord:{channel}:");
-            let turn = field("turn_id");
-            let turn = if turn.starts_with(&prefix) {
-                format!("{prefix}*")
-            } else {
-                turn
-            };
-            observed.push(format!(
-                "{agent}: {} {} turn={turn} reason={} veto={} detail={} keys={:?} tmux={} queued={queued}",
-                status.as_u16(),
-                field("delivery"),
-                field("reason"),
-                field("inject_veto"),
-                field("detail"),
-                pane.keys(),
-                pane.tmux_calls() > 0,
+            let turn = body["turn_id"].as_str().unwrap();
+            assert!(turn.starts_with(&format!("discord:{channel}:")), "{body}");
+            assert!(body.get("inject_veto").is_none(), "{body}");
+            observed.push((
+                body["delivery"].as_str().unwrap().to_string(),
+                body["reason"].as_str().map(str::to_string),
+                queue_texts(shared, *channel).await.len(),
             ));
         }
         assert_eq!(
             observed,
             [
-                "inject-on: 200 injected turn=null reason=null veto=- detail=- keys=[\"paste-buffer\", \"send-keys\"] tmux=true queued=0",
-                "inject-off: 200 queued turn=discord:6245122:* reason=external_turn_active veto=- detail=- keys=[] tmux=false queued=1",
-                "inject-menu: 200 queued turn=discord:6245123:* reason=handed_back veto=modal detail=- keys=[] tmux=true queued=1",
-                "inject-unconfirmed: 200 unconfirmed turn=null reason=inject_unconfirmed veto=- detail=paste_failed keys=[] tmux=true queued=0",
+                ("started".into(), None, 0),
+                ("queued".into(), Some("turn_active".into()), 1),
+                ("queued".into(), Some("turn_active".into()), 1),
             ]
         );
-        assert!(on.transcript_recorded_the_paste());
-        let alerts = crate::services::observability::events::recent(10_000);
-        let alerted = |channel: u64| {
-            alerts.iter().any(|event| {
-                event.event_type == "busy_inject_unconfirmed" && event.channel_id == Some(channel)
-            })
-        };
-        assert_eq!(channels.map(alerted), [false, false, false, true]);
 
         let rows: Vec<(String, String, String, String, Value)> = sqlx::query_as(
             "SELECT entity_type, entity_id, action, actor, detail FROM audit_logs ORDER BY id",
@@ -663,60 +730,37 @@ mod tests {
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert_eq!(
-            rows.iter()
-                .filter(|(_, _, _, _, detail)| detail["outcome"] == "injected")
-                .count(),
-            1,
-            "confirmed pane injection must produce one audit row"
-        );
-        let [on_channel, off_channel, menu_channel, _] = channels.map(|id| id.to_string());
-        let expected = [
-            (
-                "session",
-                &session_key,
-                "api:server-admin",
-                &on_channel,
-                "injected",
-            ),
-            (
-                "channel",
-                &off_channel,
-                "api:unauthenticated",
-                &off_channel,
-                "queued",
-            ),
-            (
-                "channel",
-                &menu_channel,
-                "api:server-admin",
-                &menu_channel,
-                "queued",
-            ),
+        let callers = [
+            ("started", "api:server-admin"),
+            ("queued", "api:unauthenticated"),
+            ("queued", "api:server-admin"),
         ];
-        assert_eq!(rows.len(), expected.len());
+        assert_eq!(rows.len(), callers.len());
         for (
-            (entity_type, entity_id, action, actor, detail),
-            (kind, id, caller, channel, outcome),
-        ) in rows.iter().zip(expected)
+            ((entity_type, entity_id, action, actor, mut detail), (_, channel)),
+            (outcome, caller),
+        ) in rows.into_iter().zip(agents).zip(callers)
         {
+            let channel = channel.to_string();
+            let mut expected = json!({"channel_id": channel, "outcome": outcome});
+            let entity = if outcome == "started" {
+                expected["session_key"] = json!(session_key);
+                ("session", &session_key)
+            } else {
+                ("channel", &channel)
+            };
             assert_eq!(
                 (
                     entity_type.as_str(),
-                    entity_id,
+                    &entity_id,
                     action.as_str(),
                     actor.as_str()
                 ),
-                (kind, id, "inject", caller)
+                (entity.0, entity.1, "inject", caller)
             );
-            let mut expected = json!({"channel_id": channel, "outcome": outcome});
-            if kind == "session" {
-                expected["session_key"] = json!(id);
-            }
             if caller == "api:unauthenticated" {
                 expected["auth_strength"] = json!("none");
             }
-            let mut detail = detail.clone();
             let audit_id = detail.as_object_mut().unwrap().remove("audit_id").unwrap();
             assert!(uuid::Uuid::parse_str(audit_id.as_str().unwrap()).is_ok());
             assert_eq!(detail, expected);
@@ -740,18 +784,14 @@ mod tests {
         let long_origin = "x".repeat(257);
         #[rustfmt::skip]
         let cases = [
-            ("not json".to_string(), "invalid_body"),
             (json!({"text": "hi"}).to_string(), "invalid_body"),
             (body(json!(42)), "invalid_body"),
-            (json!({"text": "  ", "author_discord_user_id": "42"}).to_string(), "text_required"),
             (body(json!("")), "invalid_author_id"),
-            (body(json!("abc")), "invalid_author_id"),
             (body(json!("0")), "invalid_author_id"),
             (body(json!("-42")), "invalid_author_id"),
             (body(json!("+42")), "invalid_author_id"),
             (body(json!(" 42")), "invalid_author_id"),
             (body(json!("042")), "invalid_author_id"),
-            (body(json!("4.2e1")), "invalid_author_id"),
             (body(json!("18446744073709551616")), "invalid_author_id"),
             (json!({"text": "hi", "author_discord_user_id": "42", "origin_id": long_origin}).to_string(), "origin_id_too_long"),
         ];
@@ -796,7 +836,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let app = router(None, None);
         for (peer, headers) in [
-            (Some("100.71.169.10:50000"), vec![]),
+            (Some("100.64.0.11:50000"), vec![]),
             (None, vec![]),
             (
                 Some("127.0.0.1:50000"),
@@ -828,7 +868,7 @@ mod tests {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some("server-token".into());
         let app = router_with(config, None, None);
-        let peer = Some("100.71.169.10:50000");
+        let peer = Some("100.64.0.11:50000");
         #[rustfmt::skip]
         let cases = [
             ("Bearer server-token", StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable"),

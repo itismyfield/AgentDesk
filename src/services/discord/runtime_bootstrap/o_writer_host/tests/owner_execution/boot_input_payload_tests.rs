@@ -40,7 +40,7 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
                     sha256: transfer::attachment_sha256_hex(&bundle_bytes), bytes: bundle_bytes.clone(),
                 }],
             }, &identity).unwrap();
-            let reference = transfer::store::put(&pool, &bundle).await.unwrap();
+            let reference = transfer::store::put_checked(&pool, &bundle).await.unwrap();
             let uploads = vec![Upload::Local(local_record.clone()), Upload::Bundle(reference.clone())];
             let mut request = f.request();
             request.user_text = "  원문 _WIP_\r\n첨부를 읽어 주세요.\n".into();
@@ -54,7 +54,7 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
                 http: &f.discord.http, cache: None, ctx_for_chained_dispatch: None,
                 shared: &f.shared, token: "test-token",
             };
-            herdr_consent::dispatch_boot_payload_for_tests(&deps, request, uploads.clone(), move || {
+            boot_probe::dispatch_boot_payload_for_tests(&deps, request, uploads.clone(), move || {
                 checkpoint.fetch_add(1, Ordering::SeqCst);
             }).await.unwrap();
             let saved = stored_payload(f);
@@ -75,6 +75,8 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
             let http = f.shared.http.cached_serenity_ctx.get().unwrap().http.clone();
             crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
                 &http, &f.shared, &ProviderKind::Claude).await;
+            assert!(!f.shared.channel_restart_recovery_pending(channel(f)));
+            assert_eq!(done.started_requests(), 0);
             let restored = stored_payload(f);
             for field in ["message_id", "queued_generation", "source_message_ids",
                 "source_message_queued_generations", "source_text_segments", "text", "reply_context",
@@ -94,7 +96,7 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
                 .as_bundle().entries[0].bytes, bundle_bytes);
             let (effects, checkpoints) = (f.effects.clone(), f.checkpoints.clone());
             let expected_uploads = uploads.clone();
-            let effect_override = herdr_consent::override_boot_payload_for_tests(move |request, uploads| {
+            let effect_override = boot_probe::override_boot_payload_for_tests(move |request, uploads| {
                 assert_eq!(request.user_text.as_bytes(), original_request.user_text.as_bytes());
                 assert_eq!(request.reply_context, original_request.reply_context);
                 assert!(request.has_reply_boundary);

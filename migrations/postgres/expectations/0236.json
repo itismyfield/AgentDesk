@@ -1,0 +1,10 @@
+[
+  "function:adk_notify_outbox",
+  "trigger:message_outbox:adk_outbox_wakeup",
+  "function:adk_notify_cluster_intake",
+  "trigger:intake_outbox:adk_cluster_intake_wakeup",
+  "function:adk_notify_routine_due",
+  "trigger:routines:adk_routine_due_wakeup",
+  "function:adk_notify_routine_run",
+  "trigger:routine_runs:adk_routine_run_wakeup"
+]

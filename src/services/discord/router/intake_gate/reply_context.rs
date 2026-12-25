@@ -11,15 +11,19 @@ pub(super) async fn build_reply_context(
         .iter()
         .map(AttachmentReplyItem::from)
         .collect::<Vec<_>>();
-    let preceding = channel_id
-        .messages(
-            &ctx.http,
-            serenity::builder::GetMessages::new()
-                .before(ref_msg.id)
-                .limit(4),
-        )
-        .await
-        .unwrap_or_default();
+    let history =
+        crate::logging::intake_stage::Span::start(new_message.id.get(), "reply_history_http");
+    let page = serenity::builder::GetMessages::new()
+        .before(ref_msg.id)
+        .limit(4);
+    let preceding =
+        adk_runtime::services::discord_http::admitted(channel_id.messages(&ctx.http, page)).await;
+    history.finish(if preceding.is_ok() {
+        "read"
+    } else {
+        "unavailable"
+    });
+    let preceding = preceding.unwrap_or_default();
     let preceding = preceding
         .iter()
         .map(|m| (m.author.name.as_str(), m.content.as_str()))
@@ -61,7 +65,20 @@ fn strip_subtext(content: &str) -> String {
 }
 
 fn truncate_reply_content(content: &str, max_len: usize) -> String {
-    let mut text = truncate_str(content, max_len);
+    let trim = |s: &str, budget: usize| {
+        let mut end = budget.min(s.len());
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        let prefix = &s[..end];
+        let end = (end < s.len())
+            .then(|| prefix.rfind('\n'))
+            .flatten()
+            .filter(|cut| *cut >= budget / 2)
+            .unwrap_or(end);
+        s[..end].to_owned()
+    };
+    let mut text = trim(content, max_len);
     loop {
         let mut code_fence = None;
         for line in text.lines() {
@@ -76,7 +93,7 @@ fn truncate_reply_content(content: &str, max_len: usize) -> String {
             return text;
         }
         // Reserve the closing line inside the content budget, then rescan the shorter text.
-        text = truncate_str(&text, max_len.saturating_sub(closing.len()));
+        text = trim(&text, max_len.saturating_sub(closing.len()));
     }
 }
 
@@ -89,18 +106,20 @@ fn format_reply_context(
 ) -> Option<String> {
     let mut entries = Vec::new();
     let mut budget: usize = 1000;
-    for (author, content) in preceding_newest_first.iter().take(4).rev() {
+    for (author, content) in preceding_newest_first.iter().take(4) {
         let content = strip_subtext(content);
         if content.is_empty() {
             continue;
         }
         let entry = format!("{}: {}", author, truncate_reply_content(&content, 300));
-        if entry.len() > budget {
+        let cost = entry.len() + usize::from(!entries.is_empty());
+        if cost > budget {
             break;
         }
-        budget -= entry.len();
+        budget -= cost;
         entries.push(entry);
     }
+    entries.reverse();
     let mut parts = Vec::new();
     if !entries.is_empty() {
         parts.push(format!(
@@ -183,21 +202,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn attachment_reply_context_keeps_canonical_message_id_and_all_files() {
-        let attachments = (1..=5)
-            .map(|index| AttachmentReplyItem {
-                filename: format!("photo-{index}.png"),
-                size: 1024 * index,
-                description: (index == 3).then_some("middle attachment".to_string()),
-            })
-            .collect::<Vec<_>>();
-        let context = format_reply_context("사용자", 1500, "", &attachments, &[]).unwrap();
-        assert!(context.starts_with("[Reply context — replied-to message]\nAuthor: 사용자\n"));
-        assert!(context.ends_with("\n[End of reply context — the user's reply follows]"));
-        assert!(context.contains("Canonical Discord message id: 1500"));
-        assert!(context.contains("photo-1.png"));
-        assert!(context.contains("photo-3.png"));
-        assert!(context.contains("middle attachment"));
-        assert!(context.contains("photo-5.png"));
+    fn newest_context_wins_the_budget_and_a_short_heading_keeps_its_body() {
+        let body = format!("h\n{}", "한".repeat(200));
+        let preceding = [
+            ("newest", body.as_str()),
+            ("second", &body),
+            ("third", &body),
+            ("oldest", &body),
+        ];
+        let reply = format_reply_context("target", 1, &body, &[], &preceding).unwrap();
+        assert!(!reply.contains("oldest:"));
+        assert!(reply.find("third:").unwrap() < reply.find("second:").unwrap());
+        assert!(reply.find("second:").unwrap() < reply.find("newest:").unwrap());
+        assert!(reply.contains(&format!("Content: h\n{}", "한".repeat(166))));
+        assert_eq!(truncate_reply_content(&body, 5), "h\n한");
     }
 }

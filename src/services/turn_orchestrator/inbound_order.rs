@@ -38,7 +38,7 @@ pub(super) fn discount_restored_head(state: &mut ChannelMailboxState, head: &Has
     streak.head.clone_from(head);
     streak.restores = streak.restores.saturating_add(1);
     if streak.restores <= RESTORES_DISCOUNTED_PER_HEAD {
-        state.inbound_stall_since = None;
+        state.inbound_stall_ends_at = None;
     }
 }
 
@@ -60,8 +60,10 @@ pub(super) fn pause_inbound_stall_for_turn(
     state: &mut ChannelMailboxState,
     turn_started: Option<Instant>,
 ) {
-    if let (Some(stalled_since), Some(held_since)) = (state.inbound_stall_since, turn_started) {
-        state.inbound_stall_since = Some(stalled_since + held_since.max(stalled_since).elapsed());
+    if let (Some(ends_at), Some(held_since)) = (state.inbound_stall_ends_at, turn_started) {
+        let stalled =
+            (Instant::now() + INBOUND_ORDER_FAIL_OPEN_AFTER).saturating_duration_since(ends_at);
+        state.inbound_stall_ends_at = Some(ends_at + held_since.elapsed().min(stalled));
     }
 }
 
@@ -80,10 +82,7 @@ pub(super) fn claim_yields(
     }
     let background = background_defers_claim(state, turn_kind);
     let order = inbound_order_defers_claim(state, user_message_id, admission_order);
-    // An injection reservation is held outside the fail-open and dequeued-head exceptions above.
-    let behind = admission_order == TurnAdmissionOrder::BehindQueue;
-    let injection = behind && super::injected_inputs::holds_order(state);
-    background || order || injection
+    background || order
 }
 
 /// #3167 BLOCKER-2 — a background cycle that wins the freed slot ahead of the
@@ -133,7 +132,7 @@ fn inbound_order_defers_claim(
             .pending_user_dispatch_source_ids
             .contains(&user_message_id)
     {
-        state.inbound_stall_since = None;
+        state.inbound_stall_ends_at = None;
         state.inbound_restore_streak = HeadRestoreStreak::default();
         return false;
     }
@@ -147,11 +146,14 @@ fn inbound_order_defers_claim(
     let reserved =
         state.pending_user_dispatch.is_some() && !pending_dispatch_lease_is_orphaned(state);
     if !foreign_backlog && !reserved {
-        state.inbound_stall_since = None;
+        state.inbound_stall_ends_at = None;
         return false;
     }
-    let stalled_since = *state.inbound_stall_since.get_or_insert_with(Instant::now);
-    if stalled_since.elapsed() < INBOUND_ORDER_FAIL_OPEN_AFTER {
+    let now = Instant::now();
+    let ends_at = *state
+        .inbound_stall_ends_at
+        .get_or_insert(now + INBOUND_ORDER_FAIL_OPEN_AFTER);
+    if now < ends_at {
         return true;
     }
     // The same stalled window proves the reservation's holder is gone, so retire it. With no
@@ -166,12 +168,6 @@ fn inbound_order_defers_claim(
 mod tests {
     use super::super::actor_hydrate_regression_tests::make_intervention;
     use super::*;
-
-    fn past_the_window() -> Instant {
-        Instant::now()
-            .checked_sub(INBOUND_ORDER_FAIL_OPEN_AFTER + Duration::from_secs(1))
-            .expect("test clock reaches past the fail-open window")
-    }
 
     fn with_queued(message_id: u64, created_at: Instant) -> ChannelMailboxState {
         let mut state = ChannelMailboxState::default();
@@ -193,7 +189,7 @@ mod tests {
     #[test]
     fn a_stalled_drain_fails_open_even_when_every_queued_item_is_fresh() {
         let mut state = with_queued(5_937_411, Instant::now());
-        state.inbound_stall_since = Some(past_the_window());
+        state.inbound_stall_ends_at = Some(Instant::now());
 
         assert!(!defers(&mut state, 5_937_412), "a wedged drain yields");
     }
@@ -202,7 +198,9 @@ mod tests {
     /// empty, so an aged queue entry must not answer for it.
     #[test]
     fn an_aged_queue_item_does_not_release_a_live_reservation() {
-        let mut state = with_queued(5_937_421, past_the_window());
+        let now = Instant::now();
+        let aged = now.checked_sub(INBOUND_ORDER_FAIL_OPEN_AFTER + Duration::from_secs(1));
+        let mut state = with_queued(5_937_421, aged.unwrap_or(now));
         state.pending_user_dispatch = Some(MessageId::new(5_937_422));
 
         assert!(defers(&mut state, 5_937_423), "the reservation holds");

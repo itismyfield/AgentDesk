@@ -28,9 +28,9 @@ BootNoSilentLoss, BootExecuteOnce, BootCheckpointOnlyAccepted, BootPermanentNeve
 
 ## 재현 및 증거
 
-원시 출력: /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8055/sc-land/route-current-2. 새 출력 디렉터리로 재현한다.
+원시 출력: /Users/example/.adk/release/lane-runs/hl-20260925/i8055/sc-land/route-current-2. 새 출력 디렉터리로 재현한다.
 
     unset TMUX TMUX_PANE
-    TLA2TOOLS=/Users/itismyfield/.local/share/tla2tools/tla2tools-1.7.4.jar JAVA=/opt/homebrew/opt/openjdk/bin/java /Users/itismyfield/.codex/skills/statechart/scripts/statechart docs/statecharts/tui-o-writer/WriterWake.tla --config docs/statecharts/tui-o-writer/WriterWakeI8055RouteCurrent.cfg --view docs/statecharts/tui-o-writer/i8055-route.view.mjs --out <새-출력-디렉터리>
+    TLA2TOOLS=/Users/example/.local/share/tla2tools/tla2tools-1.7.4.jar JAVA=/opt/homebrew/opt/openjdk/bin/java /Users/example/.codex/skills/statechart/scripts/statechart docs/statecharts/tui-o-writer/WriterWake.tla --config docs/statecharts/tui-o-writer/WriterWakeI8055RouteCurrent.cfg --view docs/statecharts/tui-o-writer/i8055-route.view.mjs --out <새-출력-디렉터리>
 
 chart와 report 본문은 위 공식 statechart 실행 산출물을 그대로 사용했다. view는 stuttering만 숨기며 bug path의 두 행동과 Gateway 복구/기존 이벤트를 숨기지 않는다.

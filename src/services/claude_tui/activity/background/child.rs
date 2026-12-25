@@ -1,5 +1,6 @@
 //! Each exact child rollout is replayed once, then read from its saved cursor.
 use super::super::source::Source;
+use crate::services::agent_protocol::claude_record::LocalCommand;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::{
@@ -12,6 +13,8 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Cursor {
     identity: (u64, u64),
+    local_command: LocalCommand,
+    open: bool,
     failed: bool,
     modified: SystemTime,
     len: u64,
@@ -20,10 +23,10 @@ pub(super) struct Cursor {
     terminal: Option<bool>,
 }
 pub(super) fn path(source: &Source, id: &str) -> Option<PathBuf> {
-    rollout_path(&source.path, id)
+    child_path(&source.path, id, "jsonl")
 }
 
-fn rollout_path(parent: &Path, id: &str) -> Option<PathBuf> {
+fn child_path(parent: &Path, id: &str, extension: &str) -> Option<PathBuf> {
     (!id.is_empty()
         && id.len() <= 128
         && id
@@ -33,7 +36,7 @@ fn rollout_path(parent: &Path, id: &str) -> Option<PathBuf> {
         parent
             .with_extension("")
             .join("subagents")
-            .join(format!("agent-{id}.jsonl"))
+            .join(format!("agent-{id}.{extension}"))
     })
 }
 pub(super) fn read(
@@ -45,14 +48,8 @@ pub(super) fn read(
     read_rollout(&source.path, &source.native, id, at, previous)
 }
 
-fn read_rollout(
-    parent_path: &Path,
-    native: &str,
-    id: &str,
-    at: DateTime<Utc>,
-    previous: &mut Option<Cursor>,
-) -> Result<Option<bool>, ()> {
-    let path = rollout_path(parent_path, id).ok_or(())?;
+fn open_child(parent_path: &Path, id: &str, extension: &str) -> Result<(PathBuf, File), ()> {
+    let path = child_path(parent_path, id, extension).ok_or(())?;
     // Resolve accepted source-parent aliases without allowing links to redirect
     // the exact child subtree or transcript.
     let parent = parent_path.parent().ok_or(())?;
@@ -62,7 +59,27 @@ fn read_rollout(
     if fs::canonicalize(&path).map_err(|_| ())? != expected {
         return Err(());
     }
-    let mut file = File::open(&path).map_err(|_| ())?;
+    let file = File::open(&path).map_err(|_| ())?;
+    Ok((path, file))
+}
+
+pub fn child_description(parent: &Path, agent: &str) -> Option<String> {
+    let (_, file) = open_child(parent, agent, "meta.json").ok()?;
+    let meta: Value = serde_json::from_reader(BufReader::new(file.take(64 * 1024))).ok()?;
+    meta["description"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .map(str::to_owned)
+}
+
+fn read_rollout(
+    parent_path: &Path,
+    native: &str,
+    id: &str,
+    at: DateTime<Utc>,
+    previous: &mut Option<Cursor>,
+) -> Result<Option<bool>, ()> {
+    let (path, mut file) = open_child(parent_path, id, "jsonl")?;
     let meta = file.metadata().map_err(|_| ())?;
     #[cfg(unix)]
     let identity = {
@@ -74,6 +91,8 @@ fn read_rollout(
     let modified = meta.modified().map_err(|_| ())?;
     let mut cursor = previous.clone().unwrap_or(Cursor {
         identity,
+        local_command: LocalCommand::default(),
+        open: false,
         failed: false,
         modified,
         len: meta.len(),
@@ -127,12 +146,18 @@ fn read_rollout(
         if time.is_none_or(|time| time < at) {
             continue;
         }
-        let terminal = row["type"] == "result"
+        let terminal = cursor.local_command.observe(&row, first)
+            || row["type"] == "result"
             || (row["type"] == "system" && row["subtype"] == "turn_duration")
             || (row["type"] == "assistant" && row["message"]["stop_reason"] == "end_turn");
+        if cursor.open && cursor.local_command.pending() {
+            cursor.local_command = LocalCommand::default();
+        }
         if terminal {
+            cursor.open = false;
             cursor.terminal = Some(row["is_error"] != true);
         } else if matches!(row["type"].as_str(), Some("user" | "assistant")) {
+            cursor.open = true;
             cursor.terminal = None;
         }
     }
@@ -164,6 +189,53 @@ pub struct ChildCompletion {
 }
 
 impl ChildCompletion {
+    pub fn read_output(
+        parent: &Path,
+        native: Option<&str>,
+        agent: &str,
+        start: u64,
+        launched: DateTime<Utc>,
+        mut emit: impl FnMut(&Value),
+    ) -> Option<(u64, bool)> {
+        let (_, mut file) = open_child(parent, agent, "jsonl").ok()?;
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut reader = BufReader::new(file);
+        let mut offset = start;
+        let mut line = Vec::new();
+        while offset - start < 256 * 1024 {
+            line.clear();
+            let limit = crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES;
+            let n = reader
+                .by_ref()
+                .take(limit as u64)
+                .read_until(b'\n', &mut line)
+                .ok()?;
+            if !line.ends_with(b"\n") {
+                return Some((offset, true));
+            }
+            offset += n as u64;
+            if let Ok(row) = serde_json::from_slice::<Value>(&line)
+                && row["agentId"]
+                    .as_str()
+                    .or_else(|| row["agent_id"].as_str())
+                    .is_none_or(|id| id == agent)
+                && row["sessionId"]
+                    .as_str()
+                    .or_else(|| row["session_id"].as_str())
+                    .zip(native)
+                    .is_none_or(|(id, expected)| id == expected)
+                && matches!(row["type"].as_str(), Some("assistant" | "user"))
+                && row["timestamp"]
+                    .as_str()
+                    .and_then(|s| s.parse::<DateTime<Utc>>().ok())
+                    .is_none_or(|at| at >= launched)
+            {
+                emit(&row);
+            }
+        }
+        Some((offset, false))
+    }
+
     pub fn refresh(
         &mut self,
         parent: &Path,
@@ -185,6 +257,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn local_command_only_completes_an_idle_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("parent.jsonl");
+        let child = child_path(&parent, "child", "jsonl").unwrap();
+        fs::create_dir_all(child.parent().unwrap()).unwrap();
+        let tool = include_str!("../../../../../tests/fixtures/claude_letter_active_tool.jsonl");
+        let command =
+            include_str!("../../../../../tests/fixtures/claude_letter_local_command.jsonl");
+        for (prefix, expected) in [("", Some(true)), (tool, None)] {
+            fs::write(&child, format!("{prefix}{command}")).unwrap();
+            assert_eq!(
+                read_rollout(
+                    &parent,
+                    "00000000-0000-4000-8000-000091090004",
+                    "child",
+                    DateTime::UNIX_EPOCH,
+                    &mut None
+                ),
+                Ok(expected)
+            );
+        }
+    }
+
+    #[test]
     fn source_parent_alias_is_allowed_but_child_symlinks_are_rejected() {
         use std::os::unix::fs::symlink;
 
@@ -203,6 +299,7 @@ mod tests {
             path: alias.join("native.jsonl"),
             file: (0, 0),
             visit: Utc::now(),
+            launched: Utc::now(),
         };
         let path = path(&source, "child-a").unwrap();
         let subagents = path.parent().unwrap();

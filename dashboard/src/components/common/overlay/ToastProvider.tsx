@@ -121,15 +121,7 @@ function ToastViewport({ toasts, onDismiss }: ToastViewportProps) {
           <div
             key={toast.id}
             role="status"
-            className="pointer-events-auto flex items-start gap-2 rounded-xl border px-3 py-2 text-sm shadow-lg"
-            style={{
-              borderColor: "color-mix(in oklch, " + VARIANT_TONE[variant] + " 45%, var(--line))",
-              background:
-                "linear-gradient(135deg, color-mix(in oklch, " +
-                VARIANT_TONE[variant] +
-                " 14%, transparent), color-mix(in oklch, var(--bg-2) 94%, transparent))",
-              color: "var(--fg)",
-            }}
+            className="pointer-events-auto flex items-start gap-2 rounded-[var(--r-md)] border border-[var(--line-soft)] bg-[var(--bg-2)] px-3 py-2 text-sm text-[var(--fg)] shadow-[var(--shadow-md)]"
           >
             <span
               className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full"
@@ -140,10 +132,7 @@ function ToastViewport({ toasts, onDismiss }: ToastViewportProps) {
             <button
               type="button"
               onClick={() => onDismiss(toast.id)}
-              className="flex h-7 w-7 max-[899px]:h-11 max-[899px]:w-11 max-[899px]:-my-1.5 max-[899px]:-mr-1 pointer-coarse:h-11 pointer-coarse:w-11 pointer-coarse:-my-1.5 pointer-coarse:-mr-1 shrink-0 items-center justify-center rounded-lg border text-[var(--fg-muted)] hover:bg-[var(--th-overlay-light)] hover:text-[var(--fg)] transition-colors"
-              style={{
-                borderColor: "color-mix(in oklch, var(--line) 64%, transparent)",
-              }}
+              className="flex h-7 w-7 max-[899px]:h-11 max-[899px]:w-11 max-[899px]:-my-1.5 max-[899px]:-mr-1 pointer-coarse:h-11 pointer-coarse:w-11 pointer-coarse:-my-1.5 pointer-coarse:-mr-1 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--fg-muted)] hover:bg-[var(--th-overlay-light)] hover:text-[var(--fg)] transition-colors"
               aria-label={t({ ko: "닫기", en: "Dismiss", ja: "閉じる", zh: "关闭" })}
             >
               <X size={12} />

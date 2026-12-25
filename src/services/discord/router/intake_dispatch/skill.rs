@@ -1,12 +1,8 @@
 use poise::serenity_prelude as serenity;
 
-use super::{
-    IntakeOrigin, IntakeSubmission, LocalAdmissionPermit, dispatch_text_intake,
-    finish_admitted_local,
-};
+use super::{IntakeOrigin, IntakeSubmission, SourceDisposition, dispatch_text_intake};
 use crate::services::provider::ProviderKind;
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn dispatch_skill_intake(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     provider: ProviderKind,
@@ -15,10 +11,7 @@ pub(crate) async fn dispatch_skill_intake(
     request_owner: serenity::UserId,
     request_owner_name: String,
     prompt: String,
-    origin: IntakeOrigin,
-    preloaded_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-    admitted_local: Option<LocalAdmissionPermit>,
-) -> Result<(), super::super::super::Error> {
+) -> Result<SourceDisposition, super::super::super::Error> {
     let submission = IntakeSubmission {
         provider,
         request: super::super::message_handler::IntakeRequest {
@@ -38,20 +31,14 @@ pub(crate) async fn dispatch_skill_intake(
             has_reply_boundary: false,
             dm_hint: None,
             turn_kind: super::super::TurnKind::Foreground,
+            prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
             preserve_on_cancel: false,
         },
-        origin,
-        preserve_on_cancel: false,
-        has_nonportable_uploads: preloaded_uploads.iter().any(|upload| upload.is_local()),
+        origin: IntakeOrigin::SlashSkill,
+        has_nonportable_uploads: false,
         attachments: Vec::new(),
-        preloaded_uploads,
+        preloaded_uploads: Vec::new(),
         owner: None,
     };
-    if let Some(permit) = admitted_local {
-        finish_admitted_local(deps, permit, submission)
-            .await
-            .map(|_| ())
-    } else {
-        dispatch_text_intake(deps, submission).await
-    }
+    dispatch_text_intake(deps, submission).await
 }

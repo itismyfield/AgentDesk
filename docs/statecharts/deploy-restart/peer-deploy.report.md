@@ -47,7 +47,7 @@ The chart is the `fixed` run.
 | `peer = up` | `start_standby_runtime` / gateway start, both spawning `run_bot_spawn_deferred_restart_poller` (`spawns.rs`) |
 | `PollerConsumes` | `spawns.rs` poller: `commit_deferred_restart_sentinel` → `identity_safe_dispose_restart_marker` → `exit(0)` |
 | `SelfRequest` | `gateway_lease_recovery.rs` `attempt_clean_standby_promotion` (UUID nonce) and `gateway_lease.rs` `self_fence_gateway` (UUID nonce) |
-| `DeployRequest` / `Ack` / `Timeout` | `scripts/_defaults.sh` `request_restart_drain_mode_or_fail` (20s, `clear_restart_drain_mode` on timeout) and `wait_for_restart_persistence_or_fail` (30s) |
+| `DeployRequest` / `Ack` / `Timeout` | `scripts/_defaults.sh` `request_restart_handoff_or_fail` (20s, `clear_restart_handoff` on timeout) and `wait_for_restart_persistence_or_fail` (30s) |
 | `Swap` | `scripts/deploy-release.sh` bootout/bootstrap after the durability gate |
 
 ## Left out

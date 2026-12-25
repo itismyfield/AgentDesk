@@ -7,88 +7,44 @@ use serde::Deserialize;
 use serde_json::Value;
 
 mod agy_cell;
-pub(crate) mod claude_slot;
 pub mod environment;
 pub mod lifecycle;
+mod slots;
 
 const MARKER: &str = "AGENTDESK_TEST_MANIFEST";
 static INSTANCE: OnceLock<Result<TestInstance, String>> = OnceLock::new();
 
 #[derive(Debug)]
 pub struct TestInstance {
-    #[cfg(any(test, feature = "test-support"))]
     pub root: PathBuf,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) root: PathBuf,
     config_path: PathBuf,
-    #[cfg(any(test, feature = "test-support"))]
     pub instance_id: String,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) instance_id: String,
+    pub(crate) node_id: String,
     #[cfg(unix)]
     pub(crate) head: String,
     #[cfg(unix)]
     pub(crate) worktree: PathBuf,
-    #[cfg(any(test, feature = "test-support"))]
-    pub tmux: TmuxHost,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) tmux: TmuxHost,
-    #[cfg(any(test, feature = "test-support"))]
+    pub tmux: TestTmuxHost,
     pub herdr: HerdrHost,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) herdr: HerdrHost,
     environment: environment::Environment,
 }
 
-mod tmux_host {
-    use super::*;
-
-    #[derive(Debug, Deserialize, PartialEq)]
-    #[serde(deny_unknown_fields)]
-    pub struct TmuxHost {
-        #[cfg(any(test, feature = "test-support"))]
-        pub socket: PathBuf,
-        #[cfg(not(any(test, feature = "test-support")))]
-        pub(crate) socket: PathBuf,
-        pub(crate) tmpdir: PathBuf,
-        #[cfg(any(test, feature = "test-support"))]
-        pub prefix: String,
-        #[cfg(not(any(test, feature = "test-support")))]
-        pub(crate) prefix: String,
-    }
+#[derive(Debug, Deserialize, serde::Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TestTmuxHost {
+    pub socket: PathBuf,
+    pub(crate) tmpdir: PathBuf,
+    pub prefix: String,
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use tmux_host::TmuxHost;
-#[cfg(any(test, feature = "test-support"))]
-pub use tmux_host::TmuxHost;
-
-mod herdr_host {
-    use super::*;
-
-    #[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq)]
-    #[serde(deny_unknown_fields)]
-    pub struct HerdrHost {
-        #[cfg(any(test, feature = "test-support"))]
-        pub socket: PathBuf,
-        #[cfg(not(any(test, feature = "test-support")))]
-        pub(crate) socket: PathBuf,
-        pub(crate) home: PathBuf,
-        #[cfg(any(test, feature = "test-support"))]
-        pub session: String,
-        #[cfg(not(any(test, feature = "test-support")))]
-        pub(crate) session: String,
-        #[cfg(any(test, feature = "test-support"))]
-        pub endpoint_key: String,
-        #[cfg(not(any(test, feature = "test-support")))]
-        pub(crate) endpoint_key: String,
-    }
+#[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HerdrHost {
+    pub socket: PathBuf,
+    pub(crate) home: PathBuf,
+    pub session: String,
+    pub endpoint_key: String,
 }
-
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use herdr_host::HerdrHost;
-#[cfg(any(test, feature = "test-support"))]
-pub use herdr_host::HerdrHost;
 
 pub fn requested() -> bool {
     INSTANCE.get().is_some() || std::env::var_os(MARKER).is_some()
@@ -146,6 +102,34 @@ fn rejected(check: &'static str) -> String {
     MESSAGE.to_owned()
 }
 
+fn require_exact_keys(value: &Value, keys: &[&str]) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key))
+    })
+}
+
+fn json_text<'a>(value: &'a Value, key: &str, check: &'static str) -> Result<&'a str, String> {
+    value[key].as_str().ok_or_else(|| rejected(check))
+}
+
+fn json_path(value: &Value, key: &str, check: &'static str) -> Result<PathBuf, String> {
+    json_text(value, key, check).map(PathBuf::from)
+}
+
+fn lower_hex(value: &str, length: usize) -> bool {
+    let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    value.len() == length && value.bytes().all(digit)
+}
+
+#[cfg(unix)]
+fn private_file(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    metadata.is_file()
+        && metadata.mode() & 0o7777 == 0o600
+        && metadata.uid() == unsafe { libc::geteuid() }
+        && metadata.nlink() == 1
+}
+
 fn checked_path(path: &Path) -> Result<(), String> {
     if !path.is_absolute()
         || path.components().any(|part| {
@@ -157,17 +141,11 @@ fn checked_path(path: &Path) -> Result<(), String> {
     {
         return Err(rejected("checked_path.syntax"));
     }
-    let parts: Vec<_> = path.components().collect();
-    if parts.windows(2).any(|pair| {
-        pair[0]
-            .as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(".adk")
-            && pair[1]
-                .as_os_str()
-                .to_string_lossy()
-                .eq_ignore_ascii_case("release")
-    }) {
+    let parts: Vec<_> = path.iter().collect();
+    if parts
+        .windows(2)
+        .any(|pair| pair[0].eq_ignore_ascii_case(".adk") && pair[1].eq_ignore_ascii_case("release"))
+    {
         return Err(rejected("checked_path.release"));
     }
     for ancestor in path.ancestors() {
@@ -183,16 +161,23 @@ fn checked_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn read_json(path: &Path) -> Result<Value, String> {
+fn read_declaration(path: &Path) -> Result<Vec<u8>, String> {
     checked_path(path)?;
     if !std::fs::metadata(path)
-        .map_err(|_| rejected("read_json.metadata"))?
+        .map_err(|_| rejected("read_declaration.metadata"))?
         .is_file()
     {
-        return Err(rejected("read_json.file_type"));
+        return Err(rejected("read_declaration.file_type"));
     }
-    serde_json::from_slice(&std::fs::read(path).map_err(|_| rejected("read_json.read"))?)
-        .map_err(|_| rejected("read_json.parse"))
+    std::fs::read(path).map_err(|_| rejected("read_declaration.read"))
+}
+
+fn read_yaml(path: &Path) -> Result<Value, String> {
+    serde_yaml::from_slice(&read_declaration(path)?).map_err(|_| rejected("read_yaml.parse"))
+}
+
+fn read_json(path: &Path) -> Result<Value, String> {
+    serde_json::from_slice(&read_declaration(path)?).map_err(|_| rejected("read_json.parse"))
 }
 
 fn load_instance_declaration(
@@ -201,10 +186,11 @@ fn load_instance_declaration(
     config_path: &Path,
 ) -> Result<TestInstance, String> {
     checked_path(root)?;
+    let home_path = crate::runtime_layout::config_file_path(root);
+    let standby = config_path == root.join("config/standby.yaml");
     if std::fs::canonicalize(root).map_err(|_| rejected("declaration.root_canonical"))? != root
         || path != root.join("manifest.json")
-        || config_path.parent() != Some(crate::runtime_layout::config_dir(root).as_path())
-        || config_path.file_name() != Some(std::ffi::OsStr::new("agentdesk.yaml"))
+        || (config_path != home_path && !standby)
     {
         return Err(rejected("declaration.root_layout"));
     }
@@ -226,11 +212,10 @@ fn load_instance_declaration(
         "hosts",
         "preferred_node_seed_required",
     ];
+    let logins = ["claude_login", "codex_login", "agy_login"];
     if manifest.as_object().is_none_or(|object| {
-        object.len()
-            != keys.len()
-                + usize::from(object.contains_key("claude_login"))
-                + usize::from(object.contains_key("agy_login"))
+        let declared = logins.iter().filter(|key| object.contains_key(**key));
+        object.len() != keys.len() + declared.count()
             || keys.iter().any(|key| !object.contains_key(*key))
     }) || manifest["hosts"]
         .as_object()
@@ -238,22 +223,11 @@ fn load_instance_declaration(
     {
         return Err(rejected("declaration.schema"));
     }
-    let id = manifest["instance_id"]
-        .as_str()
-        .ok_or_else(|| rejected("declaration.instance_id"))?;
-    let head = manifest["head"]
-        .as_str()
-        .ok_or_else(|| rejected("declaration.head"))?;
-    let worktree = Path::new(
-        manifest["worktree"]
-            .as_str()
-            .ok_or_else(|| rejected("declaration.worktree"))?,
-    );
+    let id = json_text(&manifest, "instance_id", "declaration.instance_id")?;
+    let head = json_text(&manifest, "head", "declaration.head")?;
+    let worktree = Path::new(json_text(&manifest, "worktree", "declaration.worktree")?);
     checked_path(worktree)?;
-    if head.len() != 40
-        || !head
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    if !lower_hex(head, 40)
         || std::fs::canonicalize(worktree)
             .map_err(|_| rejected("declaration.worktree_canonical"))?
             != worktree
@@ -263,7 +237,7 @@ fn load_instance_declaration(
     if !uuid::Uuid::parse_str(id).is_ok_and(|id_value| id_value.hyphenated().to_string() == id)
         || root.file_name() != Some(std::ffi::OsStr::new(id))
         || manifest["root"] != root.to_string_lossy().as_ref()
-        || manifest["config_path"] != config_path.to_string_lossy().as_ref()
+        || manifest["config_path"] != home_path.to_string_lossy().as_ref()
         || manifest["schema_version"] != 1
         || manifest["execution_node_id"] != id
         || manifest["live_ready"] != false
@@ -271,7 +245,7 @@ fn load_instance_declaration(
     {
         return Err(rejected("declaration.identity"));
     }
-    let tmux: TmuxHost = serde_json::from_value(manifest["hosts"]["tmux"].clone())
+    let tmux: TestTmuxHost = serde_json::from_value(manifest["hosts"]["tmux"].clone())
         .map_err(|_| rejected("declaration.tmux"))?;
     let herdr: HerdrHost = serde_json::from_value(manifest["hosts"]["herdr"].clone())
         .map_err(|_| rejected("declaration.herdr"))?;
@@ -288,35 +262,9 @@ fn load_instance_declaration(
     for target in [&tmux.socket, &tmux.tmpdir, &herdr.socket, &herdr.home] {
         checked_path(target)?;
     }
-    let mut receipt = serde_json::Map::new();
-    for key in [
-        "schema_version",
-        "status",
-        "live_ready",
-        "instance_id",
-        "root",
-        "worktree",
-        "head",
-        "api",
-        "postgres",
-        "applied_env",
-        "execution_node_id",
-        "preferred_node_seed_required",
-        "hosts",
-    ] {
-        receipt.insert(
-            key.into(),
-            manifest
-                .get(key)
-                .ok_or_else(|| rejected("declaration.receipt_field"))?
-                .clone(),
-        );
-    }
-    for key in ["claude_login", "agy_login"] {
-        if let Some(login) = manifest.get(key) {
-            receipt.insert(key.into(), login.clone());
-        }
-    }
+    let mut receipt = manifest.as_object().cloned().unwrap_or_default();
+    receipt.remove("profile");
+    receipt.remove("config_path");
     for key in ["features", "bots", "channels"] {
         receipt.insert(
             key.into(),
@@ -326,24 +274,54 @@ fn load_instance_declaration(
                 .clone(),
         );
     }
-    let config = read_json(config_path)?;
+    let config = read_yaml(&home_path)?;
     if read_json(&root.join("receipt.json"))? != Value::Object(receipt)
         || config["cluster"]["instance_id"] != id
         || config["cluster"]["gateway_preferred_instance_id"] != id
     {
         return Err(rejected("declaration.receipt"));
     }
+    let node_id = if standby {
+        format!("{id}-standby")
+    } else {
+        id.into()
+    };
+    let config = if standby {
+        if manifest["profile"]["name"] != "agy-acp"
+            || manifest["profile"]["features"]["preferred_node"] != "test-home"
+            || config["cluster"]["enabled"] != true
+            || config["cluster"]["nodes"]
+                .as_object()
+                .is_none_or(|nodes| !nodes.is_empty())
+        {
+            return Err(rejected("declaration.standby_profile"));
+        }
+        let mut expected = config;
+        expected["cluster"]["instance_id"] = Value::String(node_id.clone());
+        if read_yaml(config_path)? != expected {
+            return Err(rejected("declaration.standby_config"));
+        }
+        expected
+    } else {
+        config
+    };
+    let mut environment = environment::Environment::load(root, &manifest, &config)?;
+    environment.required.insert(
+        "AGENTDESK_CONFIG".into(),
+        config_path.to_string_lossy().into_owned(),
+    );
     Ok(TestInstance {
         root: root.into(),
         config_path: config_path.into(),
         instance_id: id.into(),
+        node_id,
         #[cfg(unix)]
         head: head.into(),
         #[cfg(unix)]
         worktree: worktree.into(),
         tmux,
         herdr,
-        environment: environment::Environment::load(root, &manifest, &config)?,
+        environment,
     })
 }
 
@@ -446,6 +424,8 @@ mod owner {
     struct OwnedPane {
         workspace_id: String,
         pane_id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        child_panes: Vec<String>,
     }
 
     fn identifier(value: &str) -> bool {
@@ -483,7 +463,15 @@ mod owner {
         }
 
         pub(crate) fn contains_pane(&self, pane: &str) -> bool {
-            self.workspaces.iter().any(|owned| owned.pane_id == pane)
+            self.workspaces.iter().any(|owned| {
+                owned.pane_id == pane || owned.child_panes.iter().any(|child| child == pane)
+            })
+        }
+
+        pub(crate) fn owns_root(&self, workspace: &str, parent: &str) -> bool {
+            self.workspaces
+                .iter()
+                .any(|owned| owned.workspace_id == workspace && owned.pane_id == parent)
         }
 
         pub(crate) fn contains_workspace(&self, workspace: &str) -> bool {
@@ -504,16 +492,16 @@ mod owner {
                 && self.endpoint == instance.herdr
                 && self.pid() > 0
                 && start
-                && self.binary_sha256.len() == 64
-                && self
-                    .binary_sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && lower_hex(&self.binary_sha256, 64)
                 && self.workspaces.iter().all(|pane| {
                     identifier(&pane.workspace_id)
                         && identifier(&pane.pane_id)
                         && workspaces.insert(&pane.workspace_id)
                         && panes.insert(&pane.pane_id)
+                        && pane
+                            .child_panes
+                            .iter()
+                            .all(|child| identifier(child) && panes.insert(child))
                 })
         }
     }
@@ -552,13 +540,7 @@ mod owner {
             .split_once('#')
             .map_or((label, None), |(l, n)| (l, Some(n)));
         validate_tmux_target(logical).map_err(|_| rejected("herdr_create.label"))?;
-        if nonce.is_some_and(|nonce| {
-            nonce.len() != 32
-                || !nonce
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        }) || !cwd.starts_with(&instance.root)
-        {
+        if nonce.is_some_and(|nonce| !lower_hex(nonce, 32)) || !cwd.starts_with(&instance.root) {
             return Err(rejected("herdr_create.scope"));
         }
         checked_path(cwd)?;
@@ -588,7 +570,7 @@ mod owner {
             return Ok(None);
         };
         validate_herdr_create_target(cwd, label)?;
-        if endpoint.execution_node != instance.instance_id
+        if endpoint.execution_node != instance.node_id
             || endpoint.config_key != instance.herdr.endpoint_key
             || endpoint.socket_addr != instance.herdr.socket.to_string_lossy()
             || endpoint.herdr_session != instance.herdr.session
@@ -620,11 +602,8 @@ mod owner {
         ) -> Result<(), String> {
             if !identifier(workspace_id)
                 || !identifier(pane_id)
-                || self
-                    .baseline
-                    .workspaces
-                    .iter()
-                    .any(|pane| pane.workspace_id == workspace_id || pane.pane_id == pane_id)
+                || self.baseline.contains_workspace(workspace_id)
+                || self.baseline.contains_pane(pane_id)
                 || read(self.instance, &self.directory)? != self.baseline
             {
                 return Err(rejected("record_created.ownership"));
@@ -632,7 +611,34 @@ mod owner {
             self.baseline.workspaces.push(OwnedPane {
                 workspace_id: workspace_id.into(),
                 pane_id: pane_id.into(),
+                child_panes: Vec::new(),
             });
+            self.publish()
+        }
+
+        pub(crate) fn record_child(
+            &mut self,
+            workspace_id: &str,
+            parent_pane_id: &str,
+            pane_id: &str,
+        ) -> Result<(), String> {
+            if !identifier(pane_id)
+                || self.baseline.contains_pane(pane_id)
+                || read(self.instance, &self.directory)? != self.baseline
+            {
+                return Err(rejected("record_child.ownership"));
+            }
+            let workspace = self
+                .baseline
+                .workspaces
+                .iter_mut()
+                .find(|root| root.workspace_id == workspace_id && root.pane_id == parent_pane_id)
+                .ok_or_else(|| rejected("record_child.parent"))?;
+            workspace.child_panes.push(pane_id.to_owned());
+            self.publish()
+        }
+
+        fn publish(&self) -> Result<(), String> {
             let bytes = serde_json::to_vec(&self.baseline)
                 .map_err(|_| rejected("record_created.encode"))?;
             self.directory

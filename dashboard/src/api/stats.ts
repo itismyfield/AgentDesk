@@ -8,7 +8,7 @@ import {
 } from "./httpClient";
 
 export async function getStats(): Promise<DashboardStats> {
-  return request("/api/stats");
+  return request("/api/stats", undefined, "DashboardStats");
 }
 
 export async function getTokenAnalytics(
@@ -32,7 +32,7 @@ export async function getTokenAnalytics(
     signal: opts?.signal,
     cache: opts?.forceRefresh ? "reload" : "default",
     suppressErrorToast: opts?.suppressErrorToast,
-  });
+  }, "TokenAnalyticsData");
 }
 
 export function getCachedTokenAnalytics(
@@ -43,48 +43,3 @@ export function getCachedTokenAnalytics(
   );
 }
 
-// ── Home KPI sparklines (#1242) ──
-export interface HomeKpiSeries {
-  label: string;
-  unit: string;
-  values: number[];
-}
-
-export interface HomeKpiRateLimitProvider {
-  provider: string;
-  current_pct: number | null;
-  unsupported: boolean;
-  stale: boolean;
-  reason: string | null;
-  values: number[];
-}
-
-export interface HomeKpiRateLimit {
-  label: string;
-  unit: string;
-  providers: HomeKpiRateLimitProvider[];
-}
-
-export interface HomeKpiTrendsResponse {
-  days: number;
-  generated_at: string;
-  dates: string[];
-  tokens: HomeKpiSeries;
-  cost: HomeKpiSeries;
-  in_progress: HomeKpiSeries;
-  rate_limit: HomeKpiRateLimit;
-}
-
-export async function getHomeKpiTrends(
-  days: number = 14,
-  opts?: { signal?: AbortSignal },
-): Promise<HomeKpiTrendsResponse> {
-  return request(`/api/home/kpi-trends?days=${days}`, {
-    signal: opts?.signal,
-  });
-}
-
-// ── Kanban & Dispatches ──
-
-// #2050 P2 finding 5 — surface server-side filters (status / repo_id /
-// assignee_agent_id) the API already supports, so callers no longer have to

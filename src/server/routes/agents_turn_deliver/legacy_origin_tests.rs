@@ -15,10 +15,9 @@ use super::tests::{deliver_with_probe, imsg_reply_obligation_count, router};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::{
-    HealthRegistry, InjectPane, inflight_rows_for_tests, queue_texts, register_bot_auth_for_tests,
-    register_inject_runtime,
+    BusyChannel, HealthRegistry, HumanInputDelivery, hold_busy_channel, queue_texts,
+    register_bot_auth_for_tests, register_inject_runtime,
 };
-use crate::services::provider::ProviderKind;
 
 const AGENT: &str = "legacy-origin-agent";
 
@@ -61,6 +60,14 @@ impl Fixture {
         }
     }
 
+    async fn busy(&self) -> BusyChannel {
+        hold_busy_channel(&self.shared, self.channel).await
+    }
+
+    async fn queued(&self) -> usize {
+        queue_texts(&self.shared, self.channel).await.len()
+    }
+
     fn probe(&self) -> DeliveryProbe {
         DeliveryProbe {
             calls: self.calls.clone(),
@@ -95,7 +102,7 @@ fn input(origin: Option<&str>) -> Value {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn legacy_http_unready_start_preserves_origin_until_a_pane_can_deliver_pg() {
+async fn legacy_http_unready_start_preserves_origin_until_the_runtime_is_ready_pg() {
     let f = Fixture::create(9_727_408).await;
     let body = input(Some("legacy-boot-unready"));
     let unregistered = router(Some(f.pool.clone()), Some(Arc::new(HealthRegistry::new())));
@@ -111,10 +118,6 @@ async fn legacy_http_unready_start_preserves_origin_until_a_pane_can_deliver_pg(
     assert_eq!(imsg_reply_obligation_count(&f.pool).await, 0);
     assert_eq!(f.calls.load(Ordering::SeqCst), 0);
     assert!(queue_texts(&f.shared, f.channel).await.is_empty());
-    assert_eq!(
-        inflight_rows_for_tests(&ProviderKind::Claude, &[f.channel]),
-        0
-    );
     drop(unregistered);
     let first = f.call(&body).await;
     assert_eq!(first.0, StatusCode::SERVICE_UNAVAILABLE, "{}", first.1);
@@ -123,54 +126,48 @@ async fn legacy_http_unready_start_preserves_origin_until_a_pane_can_deliver_pg(
     let first_admissions = imsg_reply_obligation_count(&f.pool).await;
     let first_calls = f.calls.load(Ordering::SeqCst);
     let first_queue = queue_texts(&f.shared, f.channel).await;
-    let first_inflight = inflight_rows_for_tests(&ProviderKind::Claude, &[f.channel]);
 
-    let pane = InjectPane::new(f.channel, "external");
+    let busy = f.busy().await;
     let ready = f.call(&body).await;
     eprintln!(
         "boot retry first_status={} admission_rows={first_admissions} backend_calls={first_calls} next_status={} next_body={}",
         first.0, ready.0, ready.1
     );
     assert_eq!(ready.0, StatusCode::OK, "ready retry: {}", ready.1);
-    assert_eq!(ready.1["delivery"], "injected");
+    assert_eq!(ready.1["delivery"], "queued");
     assert_eq!(
         first_admissions, 0,
         "unready start must not reserve the origin"
     );
     assert_eq!(first_calls, 0, "preparation must stop before the backend");
     assert!(first_queue.is_empty());
-    assert_eq!(first_inflight, 0, "unready start has no turn effect");
-    assert_eq!(pane.records().len(), 1);
+    assert_eq!(f.queued().await, 1);
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
     assert_eq!(f.call(&body).await, ready);
-    assert_eq!(pane.records().len(), 1);
+    assert_eq!(f.queued().await, 1);
     let different = f.call(&input(Some("legacy-boot-distinct"))).await;
     assert_eq!(different.0, StatusCode::OK, "{}", different.1);
-    assert_eq!(pane.records().len(), 2);
+    assert_eq!(f.queued().await, 2);
     assert_eq!(f.calls.load(Ordering::SeqCst), 2);
-    drop(pane);
+    drop(busy);
     f.close().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn legacy_http_saved_replay_and_authorization_precede_new_start_readiness_pg() {
-    let f = Fixture::create(9_727_409).await;
-    let pane = InjectPane::new(f.channel, "external");
+    let mut f = Fixture::create(9_727_409).await;
+    let busy = f.busy().await;
     let body = input(Some("legacy-cached-before-readiness"));
     let first = f.call(&body).await;
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
-    assert_eq!(first.1["delivery"], "injected");
-    assert_eq!(pane.records().len(), 1);
+    assert_eq!(first.1["delivery"], "queued");
+    assert_eq!(f.queued().await, 1);
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
-    drop(pane);
-    assert!(crate::services::discord::clear_inflight_state(
-        &ProviderKind::Claude,
-        f.channel,
-    ));
-    assert_eq!(
-        inflight_rows_for_tests(&ProviderKind::Claude, &[f.channel]),
-        0
-    );
+    drop(busy);
+    let unready = Arc::new(HealthRegistry::new());
+    let channels = [f.channel, f.channel + 100];
+    register_inject_runtime(&unready, &channels, Some(f.pool.clone())).await;
+    f.app = router(Some(f.pool.clone()), Some(unready));
     let fresh_unready = f.call(&input(Some("legacy-new-while-unready"))).await;
     assert_eq!(
         fresh_unready.0,
@@ -206,7 +203,7 @@ async fn legacy_http_saved_replay_and_authorization_precede_new_start_readiness_
         assert_eq!(pending.1["error"], error);
     }
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
-    assert!(queue_texts(&f.shared, f.channel).await.is_empty());
+    assert_eq!(f.queued().await, 1);
     assert_eq!(imsg_reply_obligation_count(&f.pool).await, 1);
     f.close().await;
 }
@@ -214,7 +211,7 @@ async fn legacy_http_saved_replay_and_authorization_precede_new_start_readiness_
 #[tokio::test(flavor = "current_thread")]
 async fn legacy_http_concurrent_same_origin_enters_backend_once_pg() {
     let f = Fixture::create(9_727_402).await;
-    let pane = InjectPane::new(f.channel, "external");
+    let busy = f.busy().await;
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let first_probe = DeliveryProbe {
@@ -236,16 +233,16 @@ async fn legacy_http_concurrent_same_origin_enters_backend_once_pg() {
     let first = first.await.unwrap();
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
     assert_eq!(f.call(&input(Some("legacy-concurrent"))).await, first);
-    assert_eq!(pane.records().len(), 1);
+    assert_eq!(f.queued().await, 1);
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
-    drop(pane);
+    drop(busy);
     f.close().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn legacy_http_payload_and_provider_conflicts_never_enter_backend_pg() {
     let f = Fixture::create(9_727_403).await;
-    let pane = InjectPane::new(f.channel, "external");
+    let busy = f.busy().await;
     let mut body = input(Some("legacy-conflict"));
     body["channel_id"] = json!(f.channel.to_string());
     assert_eq!(f.call(&body).await.0, StatusCode::OK);
@@ -292,55 +289,50 @@ async fn legacy_http_payload_and_provider_conflicts_never_enter_backend_pg() {
         provider_changed.1
     );
     assert_eq!(provider_changed.1["error"], "origin_conflict");
-    assert_eq!(pane.records().len(), 1, "conflicting payload content=0");
+    assert_eq!(f.queued().await, 1, "conflicting payload content=0");
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
-    drop(pane);
+    drop(busy);
     f.close().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn legacy_http_true_paste_ambiguity_stays_200_and_never_retries_pg() {
+async fn legacy_http_unconfirmed_delivery_stays_200_and_never_retries_pg() {
+    use crate::services::imsg_reply::{AdmissionInput, admission};
     let f = Fixture::create(9_727_406).await;
-    let pane = InjectPane::new(f.channel, "external");
-    std::fs::copy(pane.path("tmux"), pane.path("tmux-original")).unwrap();
-    let wrapper = format!(
-        r#"#!/bin/sh
-d='{}'
-"$d/tmux-original" "$@"
-rc=$?
-case "$2" in
-paste-buffer) paste=1 ;;
-if-shell) case "$7" in paste-buffer*) paste=1 ;; esac ;;
-esac
-if [ "$rc" = 0 ] && [ "${{paste:-0}}" = 1 ]; then
-  python3 -c 'import json,sys; print(json.dumps(open(sys.argv[1]).read()))' "$d/buffer" >> "$d/content-effects"
-  exit 1
-fi
-exit "$rc"
-"#,
-        pane.path("tmux").parent().unwrap().display()
-    );
-    pane.set("tmux", &wrapper);
-    let body = input(Some("legacy-write-ambiguity"));
-    let first = f.call(&body).await;
-    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
-    assert_eq!(first.1["delivery"], "unconfirmed", "{}", first.1);
-    assert_eq!(first.1["reason"], "inject_unconfirmed");
-    assert_eq!(first.1["detail"], "paste_failed");
-    assert!(
-        pane.path("pasted").exists(),
-        "the real shim applied content before losing its answer"
-    );
-    let effects = pane.read("content-effects").unwrap();
-    assert_eq!(effects.lines().count(), 1);
-    assert_eq!(f.call(&body).await, first);
-    assert_eq!(pane.read("content-effects").unwrap(), effects);
+    let input = AdmissionInput {
+        origin_id: "legacy-write-ambiguity",
+        agent_id: AGENT,
+        provider: "claude",
+        channel_id: f.channel,
+        author_id: 200,
+        source: "external",
+        text: "status?",
+    };
+    let deliver = || {
+        admission::deliver_once(
+            &f.pool,
+            &input,
+            "external",
+            || async { Ok(()) },
+            || async {
+                f.calls.fetch_add(1, Ordering::SeqCst);
+                let result = Ok(HumanInputDelivery::Unconfirmed {
+                    turn_id: None,
+                    detail: "not_observed".into(),
+                });
+                (result, None)
+            },
+            |result| super::delivery_response(f.channel, result),
+        )
+    };
+    let first = deliver().await;
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1.0);
+    assert_eq!(first.1.0["delivery"], "unconfirmed", "{}", first.1.0);
+    assert_eq!(first.1.0["reason"], "inject_unconfirmed");
+    assert_eq!(first.1.0["detail"], "not_observed");
+    let replay = deliver().await;
+    assert_eq!((replay.0, replay.1.0), (first.0, first.1.0));
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
-    assert!(
-        pane.records().is_empty(),
-        "uncertain paste sends no second Enter"
-    );
-    drop(pane);
     f.close().await;
 }
 
@@ -354,15 +346,8 @@ async fn restart_child() {
         .unwrap();
     let channel = 9_727_407;
     let registry = Arc::new(HealthRegistry::new());
-    register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
-    let pane = InjectPane::new(channel, "external");
-    let shim = std::env::var("ADK_LEGACY_CHILD_SHIM").unwrap();
-    pane.set("tmux", &std::fs::read_to_string(&shim).unwrap());
-    // The parent's shim records into the parent's transcript, so the child reads that one.
-    let transcript = pane.path(InjectPane::TRANSCRIPT);
-    std::fs::remove_file(&transcript).unwrap();
-    let parent = std::path::Path::new(&shim).with_file_name(InjectPane::TRANSCRIPT);
-    std::os::unix::fs::symlink(parent, &transcript).unwrap();
+    let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+    let busy = hold_busy_channel(&shared, channel).await;
     let app = router(Some(pool.clone()), Some(registry));
     let origin = std::env::var("ADK_LEGACY_CHILD_ORIGIN").unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -386,8 +371,9 @@ async fn restart_child() {
         .unwrap();
     assert_eq!(answer.0.as_u16(), expected_status, "{}", answer.1);
     assert_eq!(calls.load(Ordering::SeqCst), expected_calls, "{}", answer.1);
+    assert_eq!(queue_texts(&shared, channel).await.len(), expected_calls);
     if expected_status == 200 {
-        assert_eq!(answer.1["delivery"], "injected", "{}", answer.1);
+        assert_eq!(answer.1["delivery"], "queued", "{}", answer.1);
     } else {
         let error = if expected_status == 503 {
             "admission_settlement_failed"
@@ -400,11 +386,11 @@ async fn restart_child() {
         "restart child pid={} origin={origin} status={expected_status} backend_calls={expected_calls}",
         std::process::id()
     );
-    drop((pane, app));
+    drop((busy, app));
     pool.close().await;
 }
 
-async fn run_child(f: &Fixture, pane: &InjectPane, origin: &str, status: u16, calls: usize) {
+async fn run_child(f: &Fixture, origin: &str, status: u16, calls: usize) {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     let test = concat!(
         module_path!(),
@@ -415,7 +401,6 @@ async fn run_child(f: &Fixture, pane: &InjectPane, origin: &str, status: u16, ca
     command
         .args(["--exact", test, "--nocapture", "--test-threads=1"])
         .env("ADK_LEGACY_CHILD_DB", &f.db.database_url)
-        .env("ADK_LEGACY_CHILD_SHIM", pane.path("tmux"))
         .env("ADK_LEGACY_CHILD_ORIGIN", origin)
         .env("ADK_LEGACY_CHILD_STATUS", status.to_string())
         .env("ADK_LEGACY_CHILD_CALLS", calls.to_string());
@@ -445,19 +430,11 @@ async fn legacy_http_process_restart_preserves_saved_and_unsettled_origins_pg() 
         return;
     }
     let f = Fixture::create(9_727_407).await;
-    let pane = InjectPane::new(f.channel, "external");
-    run_child(&f, &pane, "legacy-restart-saved", 200, 1).await;
-    assert_eq!(pane.records().len(), 1);
-    run_child(&f, &pane, "legacy-restart-saved", 200, 0).await;
-    assert_eq!(
-        pane.records().len(),
-        1,
-        "fresh process replays the saved response without content"
-    );
+    run_child(&f, "legacy-restart-saved", 200, 1).await;
+    run_child(&f, "legacy-restart-saved", 200, 0).await;
     sqlx::raw_sql("CREATE FUNCTION legacy_fail_settlement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'response storage failed'; END $$; CREATE TRIGGER legacy_fail_settlement BEFORE UPDATE ON imsg_reply_obligations FOR EACH ROW WHEN (NEW.admission IS DISTINCT FROM OLD.admission) EXECUTE FUNCTION legacy_fail_settlement()")
         .execute(&f.pool).await.unwrap();
-    run_child(&f, &pane, "legacy-restart-unsettled", 503, 1).await;
-    assert_eq!(pane.records().len(), 2);
+    run_child(&f, "legacy-restart-unsettled", 503, 1).await;
     let pending: String = sqlx::query_scalar(
         "SELECT admission FROM imsg_reply_obligations WHERE origin_id='legacy-restart-unsettled'",
     )
@@ -465,22 +442,16 @@ async fn legacy_http_process_restart_preserves_saved_and_unsettled_origins_pg() 
     .await
     .unwrap();
     assert_eq!(pending, "admitting");
-    run_child(&f, &pane, "legacy-restart-unsettled", 202, 0).await;
+    run_child(&f, "legacy-restart-unsettled", 202, 0).await;
     sqlx::query("DROP TRIGGER legacy_fail_settlement ON imsg_reply_obligations")
         .execute(&f.pool)
         .await
         .unwrap();
-    run_child(&f, &pane, "legacy-restart-unsettled", 200, 0).await;
+    run_child(&f, "legacy-restart-unsettled", 200, 0).await;
     let audits: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_logs WHERE action = 'inject'")
         .fetch_one(&f.pool)
         .await
         .unwrap();
     assert_eq!(audits, 2, "one audit per confirmed origin after recovery");
-    assert_eq!(
-        pane.records().len(),
-        2,
-        "different origins each have one content after restart"
-    );
-    drop(pane);
     f.close().await;
 }

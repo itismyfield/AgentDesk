@@ -6,7 +6,7 @@ use super::deliver::{ChannelWriter, Step};
 use super::pieces::TOOL_RESULT_INTERNAL;
 use super::{AlarmSink, DeliveryLease, DiscordPort};
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
-use crate::services::tui_o::store::ledger::LedgerEntry;
+use crate::services::tui_o::store::ledger::{LedgerEntry, SettledCoord};
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     /// Outcomes remain intact: an uncertain Prepared is still settled from Discord history.
@@ -29,6 +29,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
 
     /// Also guards saved/operator/shared-receipt payloads that bypass native derivation.
     pub(super) fn exclude_tool_result(&mut self, key: &UnitKey) -> Option<Step> {
+        self.exclude_tool_result_at(key, None)
+    }
+
+    pub(super) fn exclude_tool_result_at(
+        &mut self,
+        key: &UnitKey,
+        coord: Option<&SettledCoord>,
+    ) -> Option<Step> {
         if key.kind != UnitKind::ToolResult {
             return None;
         }
@@ -38,6 +46,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         let entry = LedgerEntry::Excluded {
             unit_key: key.clone(),
             reason: TOOL_RESULT_INTERNAL.into(),
+            settled_coord: coord.cloned(),
         };
         Some(self.record(entry).map_or_else(|step| step, |()| Step::Done))
     }

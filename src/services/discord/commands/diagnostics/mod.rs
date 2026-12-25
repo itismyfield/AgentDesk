@@ -5,7 +5,7 @@ mod reports;
 mod session_details;
 
 pub(in crate::services::discord) use reports::{
-    build_health_report, build_inflight_report, build_queue_report, build_status_report,
+    build_health_report, build_queue_report, build_status_report,
 };
 
 /// /health — Show runtime health summary
@@ -19,10 +19,14 @@ pub(in crate::services::discord) async fn cmd_health(ctx: Context<'_>) -> Result
 
     log_command_received!(ctx.channel_id().get(), user_name, "/health");
 
+    run_health(ctx).await
+}
+
+pub(super) async fn run_health(ctx: Context<'_>) -> Result<(), Error> {
+    ctx.defer().await?;
     let text =
         build_health_report(&ctx.data().shared, &ctx.data().provider, ctx.channel_id()).await;
-    send_long_message_ctx(ctx, &text).await?;
-    Ok(())
+    send_long_message_ctx(ctx, &text).await
 }
 
 /// /status — Show concise per-channel runtime state
@@ -35,28 +39,14 @@ pub(in crate::services::discord) async fn cmd_status(ctx: Context<'_>) -> Result
     }
 
     log_command_received!(ctx.channel_id().get(), user_name, "/status");
-
-    let text =
-        build_status_report(&ctx.data().shared, &ctx.data().provider, ctx.channel_id()).await;
-    send_long_message_ctx(ctx, &text).await?;
-    Ok(())
+    run_status(ctx).await
 }
 
-/// /inflight — Show saved inflight turn state
-#[poise::command(slash_command, rename = "inflight")]
-pub(in crate::services::discord) async fn cmd_inflight(ctx: Context<'_>) -> Result<(), Error> {
-    let user_id = ctx.author().id;
-    let user_name = &ctx.author().name;
-    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-
-    log_command_received!(ctx.channel_id().get(), user_name, "/inflight");
-
+pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
+    ctx.defer().await?;
     let text =
-        build_inflight_report(&ctx.data().shared, &ctx.data().provider, ctx.channel_id()).await;
-    send_long_message_ctx(ctx, &text).await?;
-    Ok(())
+        build_status_report(&ctx.data().shared, &ctx.data().provider, ctx.channel_id()).await;
+    send_long_message_ctx(ctx, &text).await
 }
 
 /// /queue — Show pending intervention queue state

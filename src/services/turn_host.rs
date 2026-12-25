@@ -1,12 +1,9 @@
-//! Which host runs a provider turn, judged once before spawn. A channel configured for Herdr, or
-//! one whose row still holds a Herdr execution, is never handed to tmux or the process driver.
-
 use sqlx::PgPool;
 
 use crate::config::session_hosts::{self, ChannelEndpoint};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLocation, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner,
-    HostedRecord, HostedState, load_hosted_execution_pg,
+    HostedLocation, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner, HostedRecord,
+    HostedState, load_hosted_execution_pg,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::agy_acp::plan::RecordedStdio;
@@ -18,25 +15,46 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::HoldReason;
 use crate::services::session_host::thread_host;
 use crate::services::session_host::thread_launch::{
-    HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts, ThreadLaunchQuery,
+    HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts,
 };
-use crate::services::tui_prompt_dedupe::clear_relaunch::herdr_bootstrap;
 
 #[derive(Debug)]
 pub enum TurnHost {
-    /// The existing path, unchanged.
-    Tmux,
+    NonTerminal,
     Herdr(Box<HerdrTurnPlan>),
-    /// The channel left Herdr while its local Claude execution still holds the row, or has not
-    /// finished moving back: that execution ends and its session returns to tmux first.
-    Return(Box<ReturnPlan>),
     Refused(HerdrRefusal),
 }
 
-#[derive(Debug)]
-pub struct ReturnPlan {
-    pub row: HostedObservation,
-    pub record: HostedExecution,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionMode {
+    Interactive,
+    NonTerminal,
+}
+
+impl ExecutionMode {
+    pub fn for_request(provider: &ProviderKind, channel: u64, logical: Option<&str>) -> Self {
+        if logical.is_some()
+            || !matches!(
+                thread_host::parent_policy(channel),
+                thread_host::PolicyHost::Unconfigured
+            )
+        {
+            Self::for_channel(provider, channel)
+        } else {
+            Self::NonTerminal
+        }
+    }
+
+    pub fn for_channel(provider: &ProviderKind, channel: u64) -> Self {
+        use crate::services::provider_hosting::resolve_provider_session_selection_with_channel;
+        if resolve_provider_session_selection_with_channel(provider, true, Some(channel))
+            .requested_tui_hosting
+        {
+            Self::Interactive
+        } else {
+            Self::NonTerminal
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -52,6 +70,7 @@ pub struct HerdrTurnPlan {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HerdrRefusal {
+    HostUnconfigured,
     /// The row holds a Pending or Bound Herdr execution (`None`: an unreadable record) but the
     /// channel is not configured.
     HostedHerdrUnconfigured {
@@ -80,6 +99,7 @@ pub enum HerdrRefusal {
 impl HerdrRefusal {
     pub fn reason_code(&self) -> &'static str {
         match self {
+            Self::HostUnconfigured => "host_unconfigured",
             Self::HostedHerdrUnconfigured { .. } => "hosted_herdr_unconfigured",
             Self::ProviderUnsupported { .. } => "provider_unsupported",
             Self::EndpointNotLocal { .. } => "endpoint_not_local",
@@ -102,7 +122,7 @@ impl std::fmt::Display for HerdrRefusal {
             Self::EndpointNotLocal { node } => write!(f, "({node})"),
             Self::HostedRowUnreadable { detail } => write!(f, "({detail})"),
             Self::AdmissionStopped { cause } => write!(f, "({})", cause.as_str()),
-            Self::OWriterNotReady | Self::ExecutorNotWired => Ok(()),
+            Self::HostUnconfigured | Self::OWriterNotReady | Self::ExecutorNotWired => Ok(()),
             Self::RecordedPlanHeld { detail } => write!(f, "({detail})"),
         }
     }
@@ -125,46 +145,10 @@ fn herdr_trace(row: &RowRead) -> Option<Option<HostedState>> {
     }
 }
 
-/// A Bound Claude execution on this node, or a retired one whose move back is unfinished: its
-/// marker still names Herdr or this process still lists it there. Pending rows are not.
-fn return_plan(provider: &ProviderKind, row: &RowRead) -> Option<ReturnPlan> {
-    let Ok(Some(observed)) = row else {
-        return None;
-    };
-    let HostedRecord::Known(record) = &observed.record else {
-        return None;
-    };
-    let local = session_hosts::local_node();
-    let at = record.location.as_ref()?;
-    let ours = *provider == ProviderKind::Claude
-        && record.owner.provider == "claude"
-        && local.as_deref() == Some(at.execution_node.as_str());
-    let due = match record.state {
-        HostedState::Bound => true,
-        HostedState::Retired => !returned(&record.owner.logical_key, &record.execution_nonce),
-        HostedState::Pending => false,
-    };
-    let (row, record) = (observed.clone(), record.clone());
-    (ours && due).then_some(ReturnPlan { row, record })
-}
-
-/// Whether execution `nonce`'s session finished moving back: its marker names tmux and this
-/// process no longer lists it as a Herdr pane.
-#[cfg(unix)]
-pub(crate) fn returned(logical: &str, nonce: &str) -> bool {
-    crate::services::claude::host_gate::tmux_marked(logical)
-        && crate::services::tui_prompt_dedupe::herdr_listed_execution(logical).as_deref()
-            != Some(nonce)
-}
-
-#[cfg(not(unix))]
-pub(crate) fn returned(_logical: &str, _nonce: &str) -> bool {
-    true
-}
-
 pub(crate) async fn read_row(pool: Option<&PgPool>, session_key: Option<&str>) -> RowRead {
-    let (Some(pool), Some(session_key)) = (pool, session_key) else {
-        return Err("no database or session key".into());
+    let pool = pool.filter(|pool| !pool.is_closed()).ok_or("no database")?;
+    let Some(session_key) = session_key else {
+        return Ok(None);
     };
     match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(session_key)).await {
         HostedLookup::Found(observed) => Ok(Some(observed)),
@@ -172,6 +156,10 @@ pub(crate) async fn read_row(pool: Option<&PgPool>, session_key: Option<&str>) -
         HostedLookup::Unknown(detail) => Err(detail),
         HostedLookup::Conflict(kind) => Err(format!("{kind:?}")),
     }
+}
+
+async fn read_planned_row(pool: Option<&PgPool>, session_key: Option<&str>) -> RowRead {
+    read_row(pool, Some(session_key.ok_or("no planned session key")?)).await
 }
 
 /// Called again right before spawn, after [`refusal_before_turn`]. Admission and O readiness are
@@ -182,22 +170,44 @@ pub async fn for_turn(
     channel_id: u64,
     session_key: Option<&str>,
 ) -> TurnHost {
-    for_key(pool, provider, channel_id, session_key, true).await
+    for_key(
+        pool,
+        provider,
+        channel_id,
+        session_key,
+        ExecutionMode::Interactive,
+    )
+    .await
 }
 
-/// [`for_turn`], recording its judgement only for the channel's own session key.
 pub async fn for_key(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
     channel_id: u64,
     session_key: Option<&str>,
-    channel_key: bool,
+    mode: ExecutionMode,
 ) -> TurnHost {
-    let (host, verified_bound) =
-        resolve(pool, provider, channel_id, session_key, (true, None)).await;
-    if channel_key {
+    let unsupported = || {
+        TurnHost::Refused(HerdrRefusal::ProviderUnsupported {
+            provider: provider.as_str().into(),
+        })
+    };
+    if !cfg!(unix) && *provider == ProviderKind::Antigravity {
+        return unsupported();
+    }
+    let execution = (true, mode, None);
+    let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
+    if *provider == ProviderKind::Antigravity {
+        if matches!(host, TurnHost::NonTerminal) {
+            return unsupported();
+        }
+    } else {
         // Synchronous readers of a thread's current execution read this final judgement.
-        thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
+        thread_host::record_judged(
+            channel_id,
+            provider,
+            recorded_execution(&host, verified_bound),
+        );
     }
     host
 }
@@ -207,8 +217,8 @@ pub async fn for_key(
 /// a return, forgets.
 fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
     match host {
-        TurnHost::Herdr(_) => Some(true),
-        TurnHost::Tmux => Some(false),
+        TurnHost::Herdr(_) => verified_bound.then_some(true),
+        TurnHost::NonTerminal => None,
         TurnHost::Refused(
             HerdrRefusal::ProviderUnsupported { .. }
             | HerdrRefusal::EndpointNotLocal { .. }
@@ -217,12 +227,17 @@ fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
             | HerdrRefusal::ExecutorNotWired,
         ) => verified_bound.then_some(true),
         TurnHost::Refused(
-            HerdrRefusal::HostedHerdrUnconfigured { .. }
+            HerdrRefusal::HostUnconfigured
+            | HerdrRefusal::HostedHerdrUnconfigured { .. }
             | HerdrRefusal::HostedRowUnreadable { .. }
             | HerdrRefusal::RecordedPlanHeld { .. },
-        )
-        | TurnHost::Return(_) => None,
+        ) => None,
     }
+}
+
+#[cfg(unix)]
+pub fn recorded_endpoint(channel: u64, logical_channel: u64) -> Option<HerdrLaunchEndpoint> {
+    session_hosts::recorded_channel_endpoint(channel, logical_channel).map(launch_endpoint)
 }
 
 /// The turn host of `plan`'s turn. Without a recorded relay it is [`for_turn`]'s judgement; with
@@ -237,9 +252,13 @@ pub async fn for_planned_turn(
     let Some(recorded) = &plan.recorded else {
         return for_turn(pool, provider, channel_id, session_key).await;
     };
-    let execution = (true, Some(recorded));
+    let execution = (true, ExecutionMode::Interactive, Some(recorded));
     let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
-    thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
+    thread_host::record_judged(
+        channel_id,
+        provider,
+        recorded_execution(&host, verified_bound),
+    );
     host
 }
 
@@ -250,30 +269,38 @@ pub async fn for_observation(
     channel_id: u64,
     session_key: Option<&str>,
 ) -> TurnHost {
-    resolve(pool, provider, channel_id, session_key, (false, None))
+    for_observation_in_mode(
+        pool,
+        provider,
+        channel_id,
+        session_key,
+        ExecutionMode::Interactive,
+    )
+    .await
+}
+
+pub async fn for_observation_in_mode(
+    pool: Option<&PgPool>,
+    provider: &ProviderKind,
+    channel_id: u64,
+    session_key: Option<&str>,
+    mode: ExecutionMode,
+) -> TurnHost {
+    let observation = (false, mode, None);
+    resolve(pool, provider, channel_id, session_key, observation)
         .await
         .0
 }
 
-/// Whether the session strategy can report a cold resume. This observation grants no launch
-/// authority. The legacy driver keeps its `has-session` answer, including probe failures.
 pub async fn session_start_is_cold(
     pool: &PgPool,
     provider: &ProviderKind,
     channel_id: u64,
-    (session_key, session_name): (Option<&str>, Option<&str>),
+    session_key: Option<&str>,
+    mode: ExecutionMode,
 ) -> bool {
-    match for_observation(Some(pool), provider, channel_id, session_key).await {
-        TurnHost::Tmux | TurnHost::Return(_) => {
-            let Some(name) = session_name.filter(|name| !name.trim().is_empty()) else {
-                return true;
-            };
-            let name = name.to_owned();
-            use crate::services::session_host::legacy_collapse::tmux_present_bool;
-            tokio::task::spawn_blocking(move || tmux_present_bool(&name))
-                .await
-                .is_ok_and(|present| !present)
-        }
+    match for_observation_in_mode(Some(pool), provider, channel_id, session_key, mode).await {
+        TurnHost::NonTerminal => true,
         #[cfg(unix)]
         TurnHost::Herdr(plan) => {
             let owner = expected_owner(provider, channel_id, session_key);
@@ -325,46 +352,79 @@ async fn resolve(
     provider: &ProviderKind,
     channel_id: u64,
     session_key: Option<&str>,
-    (execution, recorded): (bool, Option<&RecordedStdio>),
+    (execution, mode, recorded): (bool, ExecutionMode, Option<&RecordedStdio>),
 ) -> (TurnHost, bool) {
-    let facts = ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn);
-    let preflight = facts.preflight(Some(provider));
-    if let Some(ThreadLaunch::Herdr { endpoint, .. }) = preflight {
-        let host = match recorded {
-            Some(plan) => {
+    #[cfg(unix)]
+    if let Some(plan) = recorded {
+        let host = match session_hosts::recorded_channel_endpoint(channel_id, plan.logical_channel)
+        {
+            Some(endpoint) if *provider == ProviderKind::Antigravity => {
                 recorded_turn(pool, plan, provider, channel_id, session_key, endpoint).await
             }
-            None => {
-                let execution = (endpoint, execution);
-                configured_turn(pool, provider, channel_id, session_key, execution, None).await
-            }
+            _ => TurnHost::Refused(HerdrRefusal::RecordedPlanHeld { detail: "endpoint" }),
         };
         return (host, false);
     }
+    #[cfg(not(unix))]
     if recorded.is_some() {
-        let held = HerdrRefusal::RecordedPlanHeld { detail: "endpoint" };
-        return (TurnHost::Refused(held), false);
+        return (
+            TurnHost::Refused(HerdrRefusal::RecordedPlanHeld { detail: "endpoint" }),
+            false,
+        );
     }
-
-    let row = read_row(pool, session_key).await;
-    let unconfigured = preflight.is_some();
-    let launch =
-        preflight.unwrap_or_else(|| facts.with_observation(session_key, &row).judge(provider));
-    match launch {
-        ThreadLaunch::Herdr { endpoint, kind } => {
+    if mode == ExecutionMode::NonTerminal && provider != &ProviderKind::Antigravity {
+        let row = if session_key.is_some() {
+            read_row(pool, session_key).await
+        } else {
+            Ok(None)
+        };
+        return (unconfigured_turn(provider, mode, row), false);
+    }
+    let facts = ThreadLaunchFacts::new(channel_id);
+    let preflight = facts.preflight(Some(provider));
+    let (launch, observed) = match preflight {
+        Some(launch @ ThreadLaunch::Herdr { .. }) => (launch, None),
+        Some(ThreadLaunch::Unconfigured) if session_key.is_none() => {
+            (ThreadLaunch::Unconfigured, Some(Ok(None)))
+        }
+        initial => {
+            let row = read_row(pool, session_key).await;
+            let launch = initial
+                .unwrap_or_else(|| facts.with_observation(session_key, &row).judge(provider));
+            (launch, Some(row))
+        }
+    };
+    match (launch, observed) {
+        (ThreadLaunch::Herdr { endpoint, kind }, row) => {
+            if *provider == ProviderKind::Antigravity
+                && (!execution
+                    || !crate::services::agy_acp::ENABLED
+                        .load(std::sync::atomic::Ordering::Relaxed))
+            {
+                if row.is_some() {
+                    return (
+                        TurnHost::Refused(HerdrRefusal::RecordedPlanHeld {
+                            detail: "thread ACP",
+                        }),
+                        false,
+                    );
+                }
+                return (TurnHost::NonTerminal, false);
+            }
+            let verified_bound = row.is_some() && kind == HerdrLaunchKind::Bound;
             let host = configured_turn(
                 pool,
                 provider,
                 channel_id,
                 session_key,
                 (endpoint, execution),
-                Some(row),
+                row,
             )
             .await;
-            (host, kind == HerdrLaunchKind::Bound)
+            (host, verified_bound)
         }
-        ThreadLaunch::Hold(reason) => {
-            let refusal = match herdr_trace(&row) {
+        (ThreadLaunch::Hold(reason), row) => {
+            let refusal = match row.as_ref().and_then(herdr_trace) {
                 Some(state) => HerdrRefusal::HostedHerdrUnconfigured { state },
                 None => {
                     let detail = match reason {
@@ -376,17 +436,25 @@ async fn resolve(
             };
             (TurnHost::Refused(refusal), false)
         }
-        ThreadLaunch::Tmux if unconfigured => {
-            if let Some(plan) = return_plan(provider, &row) {
-                return (TurnHost::Return(Box::new(plan)), false);
-            }
-            let host = herdr_trace(&row).map_or(TurnHost::Tmux, |state| {
-                TurnHost::Refused(HerdrRefusal::HostedHerdrUnconfigured { state })
-            });
+        (ThreadLaunch::Unconfigured, Some(row)) => {
+            let host = unconfigured_turn(provider, mode, row);
             (host, false)
         }
-        ThreadLaunch::Tmux => (TurnHost::Tmux, false),
+        (ThreadLaunch::Unconfigured, None) => unreachable!(),
     }
+}
+
+fn unconfigured_turn(provider: &ProviderKind, mode: ExecutionMode, row: RowRead) -> TurnHost {
+    if let Some(state) = herdr_trace(&row) {
+        return TurnHost::Refused(HerdrRefusal::HostedHerdrUnconfigured { state });
+    }
+    if mode == ExecutionMode::NonTerminal || *provider == ProviderKind::Antigravity {
+        return match row {
+            Err(detail) => TurnHost::Refused(HerdrRefusal::HostedRowUnreadable { detail }),
+            Ok(_) => TurnHost::NonTerminal,
+        };
+    }
+    TurnHost::Refused(HerdrRefusal::HostUnconfigured)
 }
 
 /// A checked child can keep its current Herdr pane under its parent's configured endpoint.
@@ -423,32 +491,24 @@ pub(crate) fn thread_location_matches(
         && location.named_session == endpoint.herdr_session
 }
 
-/// Before resetting, reconciling or clearing a turn, refuse a configured Herdr session.
-/// An unconfigured channel passes without I/O. `channel_key` as in [`for_key`].
 pub async fn refusal_before_turn<F>(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
     channel_id: u64,
     session_key: impl FnOnce() -> F,
-    channel_key: bool,
+    mode: ExecutionMode,
 ) -> Option<HerdrRefusal>
 where
     F: std::future::Future<Output = Option<String>>,
 {
-    if !ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn).needs_turn_key() {
-        return None;
-    }
     let key = session_key().await;
-    match for_key(pool, provider, channel_id, key.as_deref(), channel_key).await {
-        TurnHost::Tmux => None,
+    match for_key(pool, provider, channel_id, key.as_deref(), mode).await {
+        TurnHost::NonTerminal => Some(HerdrRefusal::HostUnconfigured),
         TurnHost::Refused(refusal) => Some(refusal),
         TurnHost::Herdr(_) => Some(HerdrRefusal::ExecutorNotWired),
-        TurnHost::Return(_) => None,
     }
 }
 
-/// The intake's first judgement: a configured turn only the missing executor refused passes while
-/// its provider's Herdr switch is on.
 pub async fn intake_refusal_before_turn<F>(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
@@ -458,7 +518,27 @@ pub async fn intake_refusal_before_turn<F>(
 where
     F: std::future::Future<Output = Option<String>>,
 {
-    match refusal_before_turn(pool, provider, channel_id, session_key, true).await {
+    intake_refusal_before_turn_in_mode(
+        pool,
+        provider,
+        channel_id,
+        session_key,
+        ExecutionMode::for_channel(provider, channel_id),
+    )
+    .await
+}
+
+pub async fn intake_refusal_before_turn_in_mode<F>(
+    pool: Option<&PgPool>,
+    provider: &ProviderKind,
+    channel_id: u64,
+    session_key: impl FnOnce() -> F,
+    mode: ExecutionMode,
+) -> Option<HerdrRefusal>
+where
+    F: std::future::Future<Output = Option<String>>,
+{
+    match refusal_before_turn(pool, provider, channel_id, session_key, mode).await {
         Some(HerdrRefusal::ExecutorNotWired) if herdr_turn_switched_on_for(provider) => None,
         judged => judged,
     }
@@ -580,7 +660,7 @@ async fn configured_plan(
     }
     let read = match observed {
         Some(read) => read,
-        None => read_row(pool, session_key).await,
+        None => read_planned_row(pool, session_key).await,
     };
     if herdr_trace(&read) == Some(None) {
         let detail = "hosted execution record is unreadable".into();
@@ -589,7 +669,13 @@ async fn configured_plan(
     let row = read.map_err(|detail| HerdrRefusal::HostedRowUnreadable { detail })?;
     let bootstrap = if execution {
         herdr_admission::check().map_err(|cause| HerdrRefusal::AdmissionStopped { cause })?;
-        if o_writer_ready(channel_id, kind) {
+        let ready = o_writer_ready(channel_id, kind);
+        #[cfg(unix)]
+        let ready = ready
+            || (kind == RuntimeHandoffKind::ClaudeTui
+                && (claude_missing_eligible(channel_id, session_key, row.as_ref(), &endpoint)
+                    || matches!(thread_host::parent_policy(channel_id), thread_host::PolicyHost::Herdr {via_parent:Some(parent), ..} if crate::services::herdr_launch::ChildLaunchPermit::eligible(channel_id,parent,execution,&Ok(row.clone()),crate::services::tui_o::cutover::claude_thread::launch_policy,o_writer_ready))));
+        if ready {
             false
         } else if kind == RuntimeHandoffKind::CodexTui
             && bootstrap_eligible(provider, channel_id, session_key, row.as_ref()).is_ok()
@@ -611,6 +697,7 @@ async fn configured_plan(
 
 /// For a configured relay turn, checks the endpoint, local node, row readability and ownership,
 /// and the admission switch. Output writer readiness is outside this check.
+#[cfg(unix)]
 async fn recorded_turn(
     pool: Option<&PgPool>,
     plan: &RecordedStdio,
@@ -634,7 +721,7 @@ async fn recorded_turn(
         {
             return held("owner");
         }
-        let read = read_row(pool, session_key).await;
+        let read = read_planned_row(pool, session_key).await;
         if herdr_trace(&read) == Some(None) {
             let detail = "hosted execution record is unreadable".into();
             return Err(HerdrRefusal::HostedRowUnreadable { detail });
@@ -658,15 +745,39 @@ async fn recorded_turn(
     }
 }
 
-/// Whether the pin-blocked canary can start a Herdr turn: this host owns the writer claim,
-/// the O store is seeded, the old pane is vacant, and this owner's Retired row has no hold.
+#[cfg(unix)]
+pub fn claude_missing_eligible(
+    channel: u64,
+    session_key: Option<&str>,
+    row: Option<&HostedObservation>,
+    endpoint: &ChannelEndpoint,
+) -> bool {
+    use crate::services::claude::herdr_turn::handoff;
+    let Some(HostedRecord::Known(record)) = row.map(|observed| &observed.record) else {
+        return false;
+    };
+    let admits: fn(u64, &str, &str) -> bool = match &record.location {
+        Some(at) if at.host == "herdr" && thread_location_matches(at, endpoint) => {
+            handoff::missing_writer_admits
+        }
+        None if record.expected.is_none() => handoff::missing_writer_admits_unplaced,
+        _ => return false,
+    };
+    record.state == HostedState::Retired
+        && expected_owner(&ProviderKind::Claude, channel, session_key).as_ref()
+            == Some(&record.owner)
+        && hold_released(&record.execution_nonce)
+        && o_bootstrap_base(channel, RuntimeHandoffKind::ClaudeTui)
+        && admits(channel, &record.owner.logical_key, &record.execution_nonce)
+}
+
 fn bootstrap_eligible(
     provider: &ProviderKind,
     channel: u64,
     session_key: Option<&str>,
     row: Option<&HostedObservation>,
 ) -> Result<(), &'static str> {
-    let pin = herdr_bootstrap::local_eligible(channel)?;
+    crate::services::tui_prompt_dedupe::herdr_bootstrap_vacant(channel)?;
     let Some(HostedRecord::Known(record)) = row.map(|observed| &observed.record) else {
         return Err("row_not_known");
     };
@@ -677,9 +788,6 @@ fn bootstrap_eligible(
         || expected_owner(provider, channel, session_key).as_ref() != Some(&record.owner)
     {
         return Err("owner_differs");
-    }
-    if record.execution_nonce == pin {
-        return Err("row_is_pin");
     }
     // A withheld listing of this very execution is what a failed marker write leaves behind.
     match crate::services::tui_prompt_dedupe::herdr_listing(CANARY_TMUX) {
@@ -697,19 +805,31 @@ fn bootstrap_eligible(
 }
 
 /// The owner a turn under `session_key` would write, as the Codex Herdr turn builds it.
-pub(crate) fn expected_owner(
+pub fn expected_owner(
     provider: &ProviderKind,
     channel: u64,
     session_key: Option<&str>,
 ) -> Option<HostedOwner> {
     let identity = crate::domain::session_identity::SessionIdentity::parse(session_key?)?;
+    let (owner_node, root) = runtime_owner_scope()?;
     Some(HostedOwner {
         provider: provider.as_str().into(),
         discord_token_hash: identity.token_hash?,
         channel_id: channel.to_string(),
         logical_key: identity.tmux_name,
-        owner_node: session_hosts::local_node()?,
-        runtime_root: crate::config::runtime_root()?.display().to_string(),
+        owner_node,
+        runtime_root: root.display().to_string(),
+    })
+}
+
+fn runtime_owner_scope() -> Option<(String, std::path::PathBuf)> {
+    Some((session_hosts::local_node()?, crate::config::runtime_root()?))
+}
+
+#[cfg(unix)]
+pub(crate) fn owns_recorded_runtime(owner: &HostedOwner) -> bool {
+    runtime_owner_scope().is_some_and(|(node, root)| {
+        owner.owner_node == node && std::path::Path::new(&owner.runtime_root) == root
     })
 }
 
@@ -741,8 +861,6 @@ pub enum HeldLook {
     Unread,
 }
 
-/// The turn host's own judgement for a held front; the row is not read while the pin, the vacant
-/// pane or the live actor already refuse.
 pub async fn held_look(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
@@ -753,7 +871,8 @@ pub async fn held_look(
         return HeldLook::Ready;
     }
     if !o_writer_ready(channel, RuntimeHandoffKind::CodexTui)
-        && (herdr_bootstrap::local_eligible(channel).is_err() || writer_refusal(channel).is_some())
+        && (crate::services::tui_prompt_dedupe::herdr_bootstrap_vacant(channel).is_err()
+            || writer_refusal(channel).is_some())
     {
         return HeldLook::Wait;
     }
@@ -767,6 +886,22 @@ pub async fn held_look(
 }
 
 /// The launch endpoint a channel's configured Herdr endpoint names.
+pub(crate) fn seed_child(
+    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
+    channel: u64,
+    endpoint: &HerdrLaunchEndpoint,
+) {
+    if context.channel_id == Some(channel)
+        && let Some(provider) = ProviderKind::from_str(&context.provider)
+        && let Some(parent) = context.thread_parent()
+        && matches!(thread_host::parent_policy(channel),thread_host::PolicyHost::Herdr{via_parent:Some(id),..} if id==parent)
+        && let Some(route) = thread_host::reattach_route(channel)
+        && launch_endpoint(route.endpoint.clone()) == *endpoint
+    {
+        thread_host::record_reconnected(channel, &provider, route);
+    }
+}
+
 pub fn launch_endpoint(endpoint: ChannelEndpoint) -> HerdrLaunchEndpoint {
     HerdrLaunchEndpoint {
         execution_node: endpoint.execution_node,
@@ -779,3 +914,62 @@ pub fn launch_endpoint(endpoint: ChannelEndpoint) -> HerdrLaunchEndpoint {
 #[cfg(test)]
 #[path = "turn_host_tests.rs"]
 pub(crate) mod tests;
+
+pub fn permits_cold_dispatch(host: &TurnHost) -> bool {
+    match host {
+        TurnHost::Herdr(plan) => plan.row.as_ref().is_none_or(|row| match &row.record {
+            HostedRecord::Legacy => true,
+            HostedRecord::Known(record) => record.state == HostedState::Retired,
+            HostedRecord::Unknown(_) => false,
+        }),
+        TurnHost::NonTerminal => true,
+        TurnHost::Refused(_) => false,
+    }
+}
+
+pub async fn recheck_cold_dispatch(
+    host: &TurnHost,
+    pool: Option<&PgPool>,
+    provider: &ProviderKind,
+    channel: u64,
+    key: Option<&str>,
+) -> bool {
+    if !permits_cold_dispatch(host) {
+        return false;
+    }
+    let row = if key.is_some() {
+        match read_row(pool, key).await {
+            Ok(row) => row,
+            Err(_) => return false,
+        }
+    } else {
+        None
+    };
+    match host {
+        TurnHost::Herdr(plan) => match (plan.row.as_ref(), row.as_ref()) {
+            (None, None) => key.is_some(),
+            (Some(selected), Some(current))
+                if selected.session_id() == current.session_id()
+                    && selected.record == current.record =>
+            {
+                match &current.record {
+                    HostedRecord::Known(record) => {
+                        expected_owner(provider, channel, key).as_ref() == Some(&record.owner)
+                            && record.location.as_ref().is_none_or(|location| {
+                                location.host == "herdr"
+                                    && location.execution_node == plan.endpoint.execution_node
+                                    && location.endpoint_config_key == plan.endpoint.config_key
+                                    && location.socket_addr == plan.endpoint.socket_addr
+                                    && location.named_session == plan.endpoint.herdr_session
+                            })
+                    }
+                    HostedRecord::Legacy => true,
+                    _ => false,
+                }
+            }
+            _ => false,
+        },
+        TurnHost::NonTerminal => herdr_trace(&Ok(row)).is_none(),
+        TurnHost::Refused(_) => false,
+    }
+}

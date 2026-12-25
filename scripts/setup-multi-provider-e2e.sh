@@ -8,7 +8,7 @@ set -euo pipefail
 #
 # Requires:
 #  - PR 2 deployed (provides `agentdesk discord category-create / channel-create`).
-#  - announce bot has admin perms in the target guild.
+#  - command bot has admin perms in the target guild.
 #  - dcserver running (the CLI builds AppState).
 #
 # Usage:
@@ -110,15 +110,9 @@ category_json="$(run_cli discord category-create --name "$CATEGORY_NAME" "${guil
 echo "$category_json"
 category_id="$(printf '%s' "$category_json" | extract_id)"
 
-# 2. Channels — 5 workers + 1 orchestrator. claude-tui uses its own tmux-hosted
-# worker; adk-claude-tui-e2e serves claude-herdr once its channel is mapped to Herdr.
 channels=(
-  "adk-claude-pipe-e2e|Claude pipe runtime E2E worker"
   "adk-claude-tui-e2e|Claude tui runtime E2E worker"
-  "adk-claude-tui-2-e2e|Claude tui (tmux) runtime E2E worker"
-  "adk-codex-pipe-e2e|Codex pipe runtime E2E worker"
   "adk-codex-tui-e2e|Codex tui runtime E2E worker"
-  "adk-e2e-orchestrator|Multi-provider E2E orchestrator (전체 e2e 시작 등)"
 )
 
 for entry in "${channels[@]}"; do
@@ -144,6 +138,6 @@ Next steps:
      shape.)
   3. \`agentdesk restart-dcserver\` so the workers come online.
   4. Smoke a single cell:
-       scripts/e2e/run_tui_relay.py --cell claude-pipe \\
-         --channel-id <id of adk-claude-pipe-e2e>
+       scripts/e2e/run_tui_relay.py --cell claude-herdr \\
+         --channel-id <id of adk-claude-tui-e2e>
 NEXT

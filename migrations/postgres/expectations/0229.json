@@ -1,0 +1,4 @@
+[
+  "table:github_open_issues",
+  "validated_constraint:public.github_open_issues:github_open_issues_pkey"
+]

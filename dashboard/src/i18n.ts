@@ -5,7 +5,6 @@ import { readLocalStorageValue } from "./lib/useLocalStorage";
 
 export type UiLanguage = "ko" | "en" | "ja" | "zh";
 export const LANGUAGE_STORAGE_KEY = STORAGE_KEYS.language;
-export const LANGUAGE_USER_SET_STORAGE_KEY = STORAGE_KEYS.languageUserSet;
 
 export type LangText = {
   ko: string;
@@ -29,12 +28,11 @@ export function normalizeLanguage(value?: string | null): UiLanguage {
   return parseLanguage(value) ?? "en";
 }
 
-/** 로캘별 이름 반환. alias가 있으면 언어와 무관하게 우선 반환. 해당 로캘 이름이 비어있으면 영문(name) fallback */
+/** 로캘별 이름 반환. 해당 로캘 이름이 비어있으면 영문(name) fallback */
 export function localeName(
   locale: UiLanguage | string,
-  obj: { name: string; alias?: string | null; name_ko?: string | null; name_ja?: string | null; name_zh?: string | null },
+  obj: { name: string; name_ko?: string | null; name_ja?: string | null; name_zh?: string | null },
 ): string {
-  if (obj.alias) return obj.alias;
   const lang = (typeof locale === "string" ? locale : "en").slice(0, 2);
   if (lang === "ko") return obj.name_ko || obj.name;
   if (lang === "ja") return obj.name_ja || obj.name;

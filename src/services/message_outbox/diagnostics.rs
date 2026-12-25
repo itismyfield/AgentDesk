@@ -1,9 +1,15 @@
-//! Existing enqueue error formatting and structured warning helpers.
+use std::fmt;
 
-use super::{OutboxEnqueueError, OutboxMessage, normalized_reason_code, normalized_session_key};
+use super::{normalized_reason_code, normalized_session_key};
 
-impl std::fmt::Display for OutboxEnqueueError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+#[derive(Debug)]
+pub enum OutboxEnqueueError {
+    SourceNotAllowed { source: String },
+    Database(sqlx::Error),
+}
+
+impl fmt::Display for OutboxEnqueueError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SourceNotAllowed { source } => write!(
                 formatter,
@@ -23,43 +29,21 @@ impl std::error::Error for OutboxEnqueueError {
     }
 }
 
-impl From<sqlx::Error> for OutboxEnqueueError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
-
-pub(super) fn warn_outbox_enqueue_failure(
-    backend: &'static str,
-    message: OutboxMessage<'_>,
-    error: impl std::fmt::Display,
-) {
-    let reason_code = normalized_reason_code(message.reason_code);
-    let session_key = normalized_session_key(message.target, message.session_key);
-    tracing::warn!(
-        backend,
-        target = message.target,
-        bot = message.bot,
-        source = message.source,
-        reason_code,
-        session_key = session_key.as_deref(),
-        "failed to enqueue outbox message: {error}"
-    );
-}
-
-pub(super) fn warn_lifecycle_enqueue_failure(
-    backend: &'static str,
+pub(super) fn enqueue_failed(
     target: &str,
+    sender: Option<(&str, &str)>,
     session_key: Option<&str>,
-    reason_code: &str,
-    error: impl std::fmt::Display,
+    reason_code: Option<&str>,
+    error: &dyn fmt::Display,
 ) {
     let session_key = normalized_session_key(target, session_key);
     tracing::warn!(
-        backend,
+        backend = "postgres",
         target,
-        reason_code,
+        bot = sender.map(|sender| sender.0),
+        source = sender.map(|sender| sender.1),
+        reason_code = normalized_reason_code(reason_code),
         session_key = session_key.as_deref(),
-        "failed to enqueue lifecycle notification: {error}"
+        "failed to enqueue outbox message: {error}"
     );
 }

@@ -249,20 +249,11 @@ fn save_runtime_bot_settings_checked(
         .cloned()
         .collect();
     sorted_fast_mode_reset_pending.sort();
-    let mut sorted_codex_goals_reset_pending: Vec<_> = settings
-        .channel_codex_goals_reset_pending
-        .iter()
-        .cloned()
-        .collect();
-    sorted_codex_goals_reset_pending.sort();
 
     if yaml_manages_bot {
         if !settings.channel_model_overrides.is_empty()
             || !settings.channel_fast_modes.is_empty()
             || !sorted_fast_mode_reset_pending.is_empty()
-            || !settings.channel_codex_goals.is_empty()
-            || !sorted_codex_goals_reset_pending.is_empty()
-            || !settings.channel_node_overrides.is_empty()
         {
             let mut runtime_entry = serde_json::Map::new();
             if !settings.channel_model_overrides.is_empty() {
@@ -281,24 +272,6 @@ fn save_runtime_bot_settings_checked(
                 runtime_entry.insert(
                     "channel_fast_mode_reset_pending".to_string(),
                     serde_json::json!(sorted_fast_mode_reset_pending),
-                );
-            }
-            if !settings.channel_codex_goals.is_empty() {
-                runtime_entry.insert(
-                    "channel_codex_goals".to_string(),
-                    serde_json::json!(settings.channel_codex_goals),
-                );
-            }
-            if !sorted_codex_goals_reset_pending.is_empty() {
-                runtime_entry.insert(
-                    "channel_codex_goals_reset_pending".to_string(),
-                    serde_json::json!(sorted_codex_goals_reset_pending),
-                );
-            }
-            if !settings.channel_node_overrides.is_empty() {
-                runtime_entry.insert(
-                    "channel_node_overrides".to_string(),
-                    serde_json::json!(settings.channel_node_overrides),
                 );
             }
             obj.insert(key, serde_json::Value::Object(runtime_entry));
@@ -401,30 +374,6 @@ fn save_runtime_bot_settings_checked(
             entry.insert(
                 "channel_fast_mode_reset_pending".to_string(),
                 serde_json::json!(sorted_fast_mode_reset_pending),
-            );
-        }
-        if settings.channel_codex_goals.is_empty() {
-            entry.remove("channel_codex_goals");
-        } else {
-            entry.insert(
-                "channel_codex_goals".to_string(),
-                serde_json::json!(settings.channel_codex_goals),
-            );
-        }
-        if sorted_codex_goals_reset_pending.is_empty() {
-            entry.remove("channel_codex_goals_reset_pending");
-        } else {
-            entry.insert(
-                "channel_codex_goals_reset_pending".to_string(),
-                serde_json::json!(sorted_codex_goals_reset_pending),
-            );
-        }
-        if settings.channel_node_overrides.is_empty() {
-            entry.remove("channel_node_overrides");
-        } else {
-            entry.insert(
-                "channel_node_overrides".to_string(),
-                serde_json::json!(settings.channel_node_overrides),
             );
         }
         obj.insert(key, serde_json::Value::Object(entry));
@@ -563,6 +512,114 @@ pub fn save_bot_settings(token: &str, settings: &DiscordBotSettings) {
 }
 
 #[cfg(test)]
+mod runtime_settings_tests {
+    use super::*;
+
+    #[test]
+    fn file_only_credentials_do_not_launch_a_bot_or_resolve_a_token() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let path = bot_settings_path().unwrap();
+        assert!(path.starts_with(root.path()));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let key = discord_token_hash("fixture-bot");
+        fs::write(path, serde_json::json!({
+            (key.clone()): {"token": "fixture-bot", "provider": "codex", "allow_all_users": true}
+        }).to_string()).unwrap();
+        assert!(load_discord_bot_launch_configs().is_empty());
+        assert!(resolve_discord_token_by_hash(&key).is_none());
+        let loaded = load_bot_settings("fixture-bot");
+        assert_eq!(loaded.provider, ProviderKind::Claude);
+        assert!(!loaded.allow_all_users);
+    }
+
+    #[test]
+    fn retired_runtime_keys_leave_model_and_effort_settings_in_force() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let yaml = crate::runtime_layout::config_file_path(root.path());
+        fs::create_dir_all(yaml.parent().unwrap()).unwrap();
+        fs::write(
+            yaml,
+            "server: {port: 8791}\ndiscord:\n  bots:\n    main: {token: managed-bot, provider: codex, auth: {allowed_tools: [], allowed_channel_ids: [61]}}\n",
+        )
+        .unwrap();
+        let path = bot_settings_path().unwrap();
+        let entry_of = |token: &str| {
+            let saved: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            saved[crate::utils::discord::discord_token_hash(token)].clone()
+        };
+        let retired = [
+            "channel_codex_goals",
+            "channel_codex_goals_reset_pending",
+            "channel_node_overrides",
+        ];
+        for (token, provider) in [
+            ("managed-bot", ProviderKind::Codex),
+            ("file-only-bot", ProviderKind::Claude),
+        ] {
+            let mut json = serde_json::Map::new();
+            json.insert(
+                crate::utils::discord::discord_token_hash(token),
+                serde_json::json!({
+                    "token": token,
+                    "provider": "antigravity",
+                    "agent": "file-agent",
+                    "allow_all_users": true,
+                    "owner_user_id": 73,
+                    "allowed_user_ids": [74],
+                    "allowed_bot_ids": [75],
+                    "allowed_channel_ids": [76],
+                    "require_mention_channel_ids": [77],
+                    "allowed_tools": ["WebSearch"],
+                    "channel_fast_mode_reset_pending": ["codex:42"],
+                    "channel_model_overrides": {"42": "model-a"},
+                    "channel_effort_levels": {"42": "high"},
+                    "channel_fast_modes": {"codex:42": true},
+                    "channel_relaunch_pending": ["42"],
+                    "channel_codex_goals": {"42": true},
+                    "channel_codex_goals_reset_pending": ["codex:42"],
+                    "channel_node_overrides": {"42": "node-b"},
+                }),
+            );
+            fs::write(&path, serde_json::Value::Object(json).to_string()).unwrap();
+
+            let loaded = load_bot_settings(token);
+            assert_eq!(loaded.provider, provider);
+            assert_eq!(loaded.agent, None);
+            assert_eq!(loaded.owner_user_id, None);
+            assert!(loaded.allowed_user_ids.is_empty() && loaded.allowed_bot_ids.is_empty());
+            assert!(!loaded.allow_all_users && loaded.require_mention_channel_ids.is_empty());
+            if token == "managed-bot" {
+                assert_eq!(loaded.allowed_channel_ids, [61]);
+                assert!(loaded.allowed_tools.is_empty());
+            } else {
+                assert!(loaded.allowed_channel_ids.is_empty());
+                assert_eq!(
+                    loaded.allowed_tools,
+                    DiscordBotSettings::default().allowed_tools
+                );
+            }
+            loaded.try_save_bot_settings(token).unwrap();
+            for settings in [&loaded, &load_bot_settings(token)] {
+                assert_eq!(settings.channel_model_overrides["42"], "model-a");
+                assert_eq!(settings.channel_effort_levels["42"], "high");
+                assert!(settings.channel_fast_modes["codex:42"]);
+                assert!(
+                    settings
+                        .channel_fast_mode_reset_pending
+                        .contains("codex:42")
+                );
+                assert!(settings.channel_relaunch_pending.contains("42"));
+            }
+            let managed = token == "managed-bot";
+            for key in retired {
+                assert_eq!(entry_of(token).get(key).is_none(), managed, "{key}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod yaml_write_back_secret_tests {
     use super::*;
 
@@ -668,11 +725,6 @@ mod yaml_write_back_secret_tests {
     /// the dial's own shape rather than inferring it from the top-level case.
     ///
     /// The fixture MUST carry a modelled `runtime` key beside the unknown one.
-    /// `Config::runtime` is `skip_serializing_if = "RuntimeSettingsConfig::is_empty"`,
-    /// so a `runtime` section holding only the unknown key parses to all-defaults,
-    /// is omitted from `typed_document`, and reaches the write-back as an UNMATCHED
-    /// top-level key — preserved by the same branch as `unmodelled_section` above,
-    /// which would make this test a duplicate of it rather than the nested case.
     #[test]
     fn bot_settings_write_back_preserves_unknown_keys_inside_modelled_sections() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -825,6 +877,40 @@ relay_authority_dial_from_a_newer_binary: enforce\n"
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_scope_accepts_config_saved_after_clear() {
+        use crate::config::test_instance::{load_instance_declaration_for_test, test_support};
+
+        let (_temp, root) = test_support::fixture();
+        let path = root.join("config/agentdesk.yaml");
+        let manifest = root.join("manifest.json");
+        let mut config = crate::config::test_instance::read_json_for_test(&path).unwrap();
+        config["discord"] = serde_json::json!({"bots": {"claude": {"provider": "claude"}}});
+        let original = config.to_string();
+        let settings = DiscordBotSettings {
+            agent: Some("claude".into()),
+            allowed_channel_ids: vec![900004, 900005],
+            allowed_bot_ids: vec![900003],
+            ..DiscordBotSettings::default()
+        };
+        let patched = patch_bot_settings_yaml(
+            &original,
+            serde_yaml::from_str(&original).unwrap(),
+            "claude",
+            None,
+            &settings,
+        )
+        .unwrap();
+        fs::write(&path, &patched).unwrap();
+        load_instance_declaration_for_test(&manifest, &root, &path).unwrap();
+
+        let mut changed: serde_yaml::Value = serde_yaml::from_str(&patched).unwrap();
+        yaml_remove(&mut changed, "mcp_servers");
+        fs::write(&path, serde_yaml::to_string(&changed).unwrap()).unwrap();
+        assert!(load_instance_declaration_for_test(&manifest, &root, &path).is_err());
     }
 
     #[test]

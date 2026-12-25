@@ -93,7 +93,7 @@ class PrCapCheckTest(unittest.TestCase):
         self.assertEqual(len(self.git(self.repo, "diff", "--numstat", "main", "HEAD").splitlines()), 22)
         result = self.check_cap()
         self.assert_pass(result, "1 files net +1 code")
-        self.assertIn("remaining 29 files/+1499", result.stdout)
+        self.assertIn("CAP: PASS (limit net +5000; 1 files/+1 net code)", result.stdout)
         self.assertIn(f"base={fresh}", result.stdout)
         self.assertEqual(self.git(self.repo, "rev-parse", "origin/main"), fresh)
         self.assertEqual(self.git(self.repo, "rev-parse", "main"), self.initial)
@@ -106,35 +106,35 @@ class PrCapCheckTest(unittest.TestCase):
         self.git(self.producer, "push", "origin", "main")
         self.assert_pass(self.check_cap(), "1 files net +2 code")
 
-    def test_exact_caps_pass(self) -> None:
-        for index in range(30):
-            self.add_lines(1 if index else 1471, f"file-{index}")
+    def test_exact_net_cap_passes(self) -> None:
+        self.add_lines(5000)
         self.commit()
         result = self.check_cap()
-        self.assert_pass(result, "30 files net +1500 code")
-        self.assertIn("remaining 0 files/+0", result.stdout)
+        self.assert_pass(result, "1 files net +5000 code")
+        self.assertIn("CAP: PASS (limit net +5000; 1 files/+5000 net code)", result.stdout)
 
-    def test_1501_additions_fail(self) -> None:
-        self.add_lines(1501)
+    def test_5001_additions_fail(self) -> None:
+        self.add_lines(5001)
         self.commit()
         result = self.check_cap()
         self.assert_fail(result)
-        self.assertIn("1 files net +1501 code", result.stdout)
+        self.assertIn("1 files net +5001 code", result.stdout)
+        self.assertIn("CAP: FAIL (limit net +5000 code;", result.stdout)
 
-    def test_31_files_fail(self) -> None:
-        for index in range(31):
-            self.add_lines(1, f"file-{index}")
+    def test_many_files_with_small_net_pass(self) -> None:
+        for index in range(40):
+            self.add_lines(2 + index % 2, f"file-{index}")
         self.commit()
         result = self.check_cap()
-        self.assert_fail(result)
-        self.assertIn("31 files net +31 code", result.stdout)
+        self.assert_pass(result, "40 files net +100 code")
+        self.assertIn("CAP: PASS (limit net +5000; 40 files/+100 net code)", result.stdout)
 
     def test_deletions_offset_additions(self) -> None:
         (self.repo / "existing.txt").unlink()
-        self.add_lines(1501)
+        self.add_lines(5001)
         self.commit()
         result = self.check_cap()
-        self.assert_pass(result, "2 files net +501 code")
+        self.assert_pass(result, "2 files net +4001 code")
 
     def test_fetch_failure_cannot_use_existing_local_refs(self) -> None:
         self.git(self.repo, "remote", "set-url", "origin", str(self.root / "missing.git"))
@@ -162,7 +162,7 @@ class PrCapCheckTest(unittest.TestCase):
         self.assertIn("no usable merge-base", result.stderr)
 
     def test_ambiguous_ref_does_not_select_a_smaller_target(self) -> None:
-        self.add_lines(1501)
+        self.add_lines(5001)
         self.commit()
         self.git(self.repo, "tag", "feature", "main")
         self.git(self.repo, "config", "core.warnAmbiguousRefs", "false")
@@ -215,7 +215,7 @@ class PrCapCheckTest(unittest.TestCase):
         self.env.update(PR_CAP_CI="1", GITHUB_EVENT_PATH=str(path))
 
     def test_modes_and_exception(self):
-        self.add_lines(1501)
+        self.add_lines(5001)
         self.commit()
         self.assert_fail(self.check_cap())
         self.env["PR_CAP_MODE"] = "report-only"
@@ -233,7 +233,7 @@ class PrCapCheckTest(unittest.TestCase):
         self.assert_fail(self.check_cap())
 
     def test_exemption_accepts_crlf_and_cr_body_lines(self):
-        self.add_lines(1501)
+        self.add_lines(5001)
         self.commit()
         for ending in ("\r\n", "\r"):
             with self.subTest(ending=repr(ending)):
@@ -243,7 +243,7 @@ class PrCapCheckTest(unittest.TestCase):
                 self.assertIn("CAP: EXEMPT (compatibility migration)", result.stdout)
 
     def test_exemption_examples_do_not_authorize_a_violation(self):
-        self.add_lines(1501)
+        self.add_lines(5001)
         self.commit()
         examples = (
             "```text\nPR-CAP-EXEMPT: example\n```",
@@ -266,7 +266,7 @@ class PrCapCheckTest(unittest.TestCase):
                 self.assertIn("CAP: EXEMPT (reviewed migration)", result.stdout)
 
     def test_lazy_quote_continuation_cannot_authorize_exemption(self):
-        self.add_lines(1501)
+        self.add_lines(5001)
         self.commit()
         self.event("> Quoted example\nPR-CAP-EXEMPT: quoted reason")
         result = self.check_cap()
@@ -280,7 +280,7 @@ class PrCapCheckTest(unittest.TestCase):
     def test_multiple_exemptions_error_only_after_measured_violation(self):
         self.event("PR-CAP-EXEMPT: one\nPR-CAP-EXEMPT: two")
         self.assert_pass(self.check_cap(), "0 files net +0 code")
-        self.add_lines(1501)
+        self.add_lines(5001)
         self.commit()
         self.event("PR-CAP-EXEMPT: one\nPR-CAP-EXEMPT: two")
         result = self.check_cap()
@@ -289,7 +289,7 @@ class PrCapCheckTest(unittest.TestCase):
         self.assertIn("multiple exemption reasons", result.stderr)
 
     def test_advisory_modes_and_exemption_annotate_github_checks(self):
-        self.add_lines(1501)
+        self.add_lines(5001)
         self.commit()
         summary = self.root / "step-summary.md"
         self.env.update(GITHUB_ACTIONS="true", GITHUB_STEP_SUMMARY=str(summary))
@@ -308,7 +308,7 @@ class PrCapCheckTest(unittest.TestCase):
                 self.assertEqual(summary.read_text(), "Earlier step\n" + status + "\n")
 
     def test_github_annotation_escapes_exemption_and_summary_is_optional(self):
-        self.add_lines(1501)
+        self.add_lines(5001)
         self.commit()
         self.env["GITHUB_ACTIONS"] = "true"
         self.env.pop("GITHUB_STEP_SUMMARY", None)
@@ -339,7 +339,7 @@ class PrCapCheckTest(unittest.TestCase):
         self.assertFalse(summary.exists())
 
     def test_report_only_and_exemption_cannot_hide_errors(self):
-        self.add_lines(1501)
+        self.add_lines(5001)
         self.commit()
         self.event("PR-CAP-EXEMPT: migration")
         self.env["PR_CAP_MODE"] = "report-only"
@@ -347,7 +347,7 @@ class PrCapCheckTest(unittest.TestCase):
         self.assert_fail(self.check_cap())
 
     def test_ci_declared_stack_base_and_event_head(self):
-        self.add_lines(1501)
+        self.add_lines(5001)
         self.commit()
         parent = self.git(self.repo, "rev-parse", "HEAD")
         self.add_lines(1, "child")
@@ -430,17 +430,17 @@ class PrCapCheckTest(unittest.TestCase):
         self.git(self.producer, "push", "origin", "main")
         self.git(self.repo, "fetch", "origin", "main")
         self.git(self.repo, "checkout", "-B", "feature", "origin/main")
-        (self.repo / "test_conv.py").write_text("x = 1\n" * 1501)
+        (self.repo / "test_conv.py").write_text("x = 1\n" * 5001)
         self.commit()
-        self.assertIn("+1501/-0 code lines", self.check_cap().stdout)
+        self.assertIn("+5001/-0 code lines", self.check_cap().stdout)
         self.assert_fail(self.check_cap())
         (self.repo / "test_tool.py").write_text("def test_a():\n    assert True\n")
         self.commit()
-        self.assert_pass(self.check_cap(), "2 files net +501 code (+1501/-1000")
+        self.assert_pass(self.check_cap(), "2 files net +4001 code (+5001/-1000")
         (self.repo / "scripts/cap_generated_data.tsv").unlink()
-        (self.repo / "big.json").write_text("[]\n" * 1501)
+        (self.repo / "big.json").write_text("[]\n" * 5001)
         self.commit()
-        self.assertIn("4 files net +2001 code (+3002/-1001", self.check_cap().stdout)
+        self.assertIn("4 files net +9001 code (+10002/-1001", self.check_cap().stdout)
 
     def test_blob_reads_stay_constant_for_mixed_python_changes(self):
         for index in range(4):
@@ -479,7 +479,7 @@ class PrCapCheckTest(unittest.TestCase):
 
     def test_canonical_snapshot(self):
         digest = hashlib.sha256(HELPER.with_name("pr_cap_prod.py").read_bytes()).hexdigest()
-        self.assertEqual(digest, "f2695bba43c6ec88c44e5b23fe7825266c2ff8873a10e575fcf1ba27a8bd1343")
+        self.assertEqual(digest, "c8d1907a065e56a9451f13f681a0e3c07fde717a7ad49d9a52badab1f73619e1")
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,13 +30,17 @@ fn unit(native_key: &str, kind: UnitKind) -> UnitKey {
 
 fn record(native_key: &str, payload: &str, outcome: Option<PieceOutcome>) -> PieceRecord {
     PieceRecord {
+        tool_card_members: Vec::new(),
         notice_origin: None,
+        nonce: None,
         local_retry: None,
         outcome_at: None,
+        retry_at: None,
         unit_key: unit(native_key, UnitKind::Body),
         piece_index: 0,
         payload: payload.into(),
         posted_payload_nonblank: false,
+        posted_payload_thinking: false,
         anchor_id: 40,
         epoch: 1,
         prepared_at: Utc::now(),

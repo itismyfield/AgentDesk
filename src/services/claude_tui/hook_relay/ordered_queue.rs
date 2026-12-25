@@ -1,8 +1,7 @@
-use crate::services::process::reaping::CommandReapExt;
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -18,7 +17,7 @@ use super::{
     FAILURE_MARKER_WORKER_ENV, HookRelayFailureMarker, HookRelayFailureMarkerWriteRequest,
     NON_WAIT_RELAY_WORKER_ENV, failure_marker_dir, marker_component,
     relay_hook_event_response_with_request_timeout, relay_hook_event_with_request,
-    write_hook_relay_failure_marker,
+    transport_retry::RelayFailure, write_hook_relay_failure_marker,
 };
 use crate::services::claude_tui::hook_server::relay_receipts::{DELIVERY_TTL, LEDGER_RETENTION};
 
@@ -483,28 +482,22 @@ pub(super) fn start_ordered_hook_relay_worker(queue_dir: &Path) -> Result<(), St
     };
     let encoded = serde_json::to_string(&request)
         .map_err(|err| format!("serialize non-wait hook relay worker handoff: {err}"))?;
-    let executable = std::env::current_exe()
-        .map_err(|err| format!("resolve non-wait hook relay worker: {err}"))?;
-    let mut command = Command::new(executable);
+    let mut command = super::reentry_command("non-wait hook relay worker")?;
+    command.stdout(Stdio::null());
     #[cfg(test)]
     command.args([
         "--ignored",
         "--exact",
         "services::claude_tui::hook_relay::tests::non_wait_relay_worker_subprocess_entry",
     ]);
-    crate::config::test_instance::configure_reentry_command(&mut command)?;
-    let child = command
-        .env(NON_WAIT_RELAY_WORKER_ENV, encoded)
-        .env_remove(FAILURE_MARKER_WORKER_ENV)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn_reaping()
-        .map_err(|err| format!("start non-wait hook relay worker: {err}"))?;
-    drop(child);
-    Ok(())
+    super::spawn_reentry_worker(
+        &mut command,
+        encoded,
+        NON_WAIT_RELAY_WORKER_ENV,
+        FAILURE_MARKER_WORKER_ENV,
+        "non-wait hook relay worker",
+    )
 }
-
 pub(super) fn handoff_non_wait_hook_event(
     endpoint: &str,
     provider: &str,
@@ -745,17 +738,12 @@ fn process_ordered_hook_relay_request(
             request.binding.as_ref(),
             super::RELAY_TIMEOUT,
         );
-        let pin_mismatch = result
-            .as_ref()
-            .err()
-            .is_some_and(|error| error.contains("HTTP 409"));
-        if result
-            .as_ref()
-            .err()
-            .is_some_and(|error| error.contains("HTTP 425"))
-        {
-            return Ok(OrderedHookRelayProcessOutcome::TooEarly);
-        }
+        let pin_mismatch = match result {
+            Err(RelayFailure::Status(425)) => return Ok(OrderedHookRelayProcessOutcome::TooEarly),
+            Err(RelayFailure::Status(409)) => true,
+            _ => false,
+        };
+        let result = result.map_err(|error| error.to_string());
         let encoded = serde_json::to_vec(&OrderedHookRelayResponse { result })
             .map_err(|err| format!("serialize ordered hook relay response: {err}"))?;
         if may_publish(respond_by, Utc::now()) {
@@ -783,18 +771,17 @@ fn process_ordered_hook_relay_request(
         request.binding.as_ref(),
     ) {
         Ok(()) => Ok(OrderedHookRelayProcessOutcome::Completed),
+        Err(RelayFailure::Status(425)) => Ok(OrderedHookRelayProcessOutcome::TooEarly),
         Err(error) => {
-            if error.contains("HTTP 425") {
-                return Ok(OrderedHookRelayProcessOutcome::TooEarly);
-            }
             if super::transport_retry::retries(&request.provider, &request.event, &error) {
                 return Ok(OrderedHookRelayProcessOutcome::Retry);
             }
-            record_request_failure(&request, &error)?;
-            if error.contains("HTTP 409") {
-                Ok(OrderedHookRelayProcessOutcome::Quarantine(error))
-            } else {
-                Ok(OrderedHookRelayProcessOutcome::Completed)
+            record_request_failure(&request, &error.to_string())?;
+            match error {
+                RelayFailure::Status(409) => Ok(OrderedHookRelayProcessOutcome::Quarantine(
+                    error.to_string(),
+                )),
+                _ => Ok(OrderedHookRelayProcessOutcome::Completed),
             }
         }
     }
@@ -1099,39 +1086,24 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn atomic_publication_syncs_the_fully_written_temp_file() {
+        use crate::services::discord::runtime_store::parent_sync_probe::SYNCED;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("destination");
         std::fs::write(&path, b"old").unwrap();
         SYNCED_TEMPS.with(|synced| *synced.borrow_mut() = Some(Vec::new()));
+        SYNCED.with(|synced| *synced.borrow_mut() = Some(Vec::new()));
         let result = publish_atomic_file(&path, b"published", "ordered hook relay request");
         let synced = SYNCED_TEMPS
             .with(|synced| synced.borrow_mut().take())
             .unwrap();
+        let parents = SYNCED.with(|synced| synced.borrow_mut().take()).unwrap();
         result.unwrap();
         assert_eq!(
             synced,
             vec![(b"published".len() as u64, true)],
             "the temp file is synced whole and before its rename"
         );
-        assert_eq!(std::fs::read(&path).unwrap(), b"published");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn atomic_publication_syncs_the_parent_directory_it_renamed_into() {
-        use crate::services::discord::runtime_store::parent_sync_probe::SYNCED;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("destination");
-        std::fs::write(&path, b"old").unwrap();
-        SYNCED.with(|synced| *synced.borrow_mut() = Some(Vec::new()));
-        let result = publish_atomic_file(&path, b"published", "ordered hook relay request");
-        let synced = SYNCED.with(|synced| synced.borrow_mut().take()).unwrap();
-        result.unwrap();
-        assert_eq!(
-            synced,
-            vec![dir.path().to_path_buf()],
-            "the parent directory handle itself is synced"
-        );
+        assert_eq!(parents, [dir.path().to_path_buf()]);
         assert_eq!(std::fs::read(&path).unwrap(), b"published");
     }
 
@@ -1618,7 +1590,7 @@ mod tests {
         );
         std::thread::sleep(Duration::from_millis(300));
         assert!(
-            crate::services::claude_tui::hook_relay::drain_hook_relay_failure_markers(
+            crate::services::claude_tui::hook_relay::tests::failure_markers(
                 "claude",
                 "double-scanner",
             )

@@ -29,9 +29,25 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 JUDGE = REPO_ROOT / "scripts" / "check_comment_only_change.py"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 MARKDOWN_STATUSES = {"A", "M", "D", "R", "C"}
-RUNTIME_GUIDE = "prompts/agentdesk-runtime-guide.md"
+RUNTIME_GUIDES = {
+    "prompts/agentdesk-runtime-guide.md",
+    "prompts/tool-output-efficiency.md",
+    "prompts/proactive-memory-guidance.md",
+    "prompts/peer-agent-directory.md",
+    "prompts/base-discord.md",
+    "prompts/context-compression.md",
+    "prompts/shared-agent-rules-index.md",
+    "prompts/adk-api-usage.md",
+    "prompts/review-rules.md",
+    "prompts/lite-channel-rules.md",
+    "prompts/shared-agent-rules.md",
+    "prompts/channel-role-binding.md",
+    "prompts/longterm-memory.md",
+    "prompts/secretary-delegation.md",
+}
 REQUIRED_FILTERS = {"dashboard", "high_risk_recovery", "rust_or_policy", "rust_compile",
-                    "relay_contract", "cross_os_rust", "win32_build_token", "script_check_files"}
+                    "relay_contract", "relay_authority_mutation_sources", "cross_os_rust",
+                    "win32_build_token", "script_check_files"}
 PROTECTED_FILTERS = {"dashboard", "relay_contract", "win32_build_token"}
 SUMMARY_LINE_LIMIT = 200
 # str.splitlines() boundaries other than LF and CRLF; the judge rejoins split lines with LF.
@@ -240,11 +256,11 @@ def evaluate(base, head, raw_filters, merge_base, entries) -> tuple[bool, list[s
     data_paths = {path for path in changed if not path.endswith(".rs")}
     if any(site.reads(path) for site in sites for path in data_paths):
         return False, readers, judge_log, False, notes, False
-    # Release deploy distributes this exact Markdown path independently of
-    # the binary. The include scan above still guards compiled-in content.
-    if all(status in {"A", "M"} and old == new == RUNTIME_GUIDE
-           for status, old, new in entries):
-        return True, [], judge_log, True, notes, True
+    if any(path.startswith("prompts/") for path in changed):
+        if all(status in {"A", "M"} and old == new and new in RUNTIME_GUIDES
+               for status, old, new in entries):
+            return True, [], judge_log, True, notes, True
+        return False, ["not a runtime template only update"], judge_log, False, notes, False
     try:
         from rust_runtime_reads import runtime_readers
 

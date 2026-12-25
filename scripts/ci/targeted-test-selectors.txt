@@ -3,12 +3,8 @@
 # One cargo-test filter per line (substring of the test ID); a leading = means an exact test ID.
 
 [High-risk recovery: High-risk recovery lane]
-high_risk_recovery::
-services::discord::recovery_engine::state_extractors::tests
 services::discord::relay_health::tests
 services::discord::health::session_enrichment::tests
-services::discord::health::relay_dead_reattach::tests
-services::discord::relay_recovery::tests
 services::discord::stall_recovery::ke_queue_tests::hang_forensics::
 services::discord::health::recovery::self_watchdog
 services::health_diagnostics::tests
@@ -17,40 +13,31 @@ services::health_diagnostics::tests
 services::discord::krx_session_host_test_host::herdr_gate::root_replaced_tests::
 services::discord::router::message_handler::provider_dispatch::herdr_tests::reconnect::root_replaced_recovery_tests::
 services::tui_prompt_dedupe::hosted_source::tests::
-services::discord::tui_prompt_relay::synthetic_start::claim::admitted::tests::
 
 [High-risk recovery: Operational alert intake admission regressions]
-services::discord::dispatch_policy::allowed_turn_sender_tests
+services::discord::turn_admission::allowed_turn_sender_tests
 services::discord::formatting::delivery::attachment_delivery_tests
 =services::discord::catch_up::classification_order_tests::catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected
 services::discord::router::intake_gate::gate::tests
 server::outbox_actionable_delivery::tests
-server::policy_tick_logging::
 services::observability::events::
-server::policy_tick_schedule_tests::
+server::maintenance_tick::slo::policy_tick_schedule_tests::
 services::message_outbox::dedupe_key_tests
 
 [High-risk recovery: Accepted turn lifetime regressions]
-accepted_turn_tests
-child_exit_tests
+stdout_and_exit_remain_checkable_after_controller_disconnects
 services::process::stream_child::stream_queue::tests
 services::process::process_group_tests
 services::process::simple_cancel_watcher_tests
 services::provider::cancel_token_cleanup::executor::tests
-accepted_stream_runs_past_virtual_day_until_real_eof
-productive_turns_older_than_four_and_six_hours_defer_cleanup
-quiet_native_turn_resumes_after_virtual_day
+blocked_stdin_and_detach_preserve_accepted_work_across_barrier
 services::provider::cancel_watchdog::tests
-
-[High-risk recovery: Cancel-preserved queue observation regression]
-verified_codex_queued_followup_waits_before_dequeue_with_unknown_permission
 
 [High-risk recovery: Local model durable queue wake regression]
 services::discord::tui_prompt_relay::local_model_queue_wake_e2e
 
 [High-risk recovery: Input observer attachment regressions]
 services::discord::router::message_handler::provider_dispatch::owner_input::tests::idle::
-services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::single_marker::
 services::discord::runtime_bootstrap::shared_data::tests::
 
 [High-risk recovery: Transition-busy requeue spin regressions]
@@ -59,29 +46,16 @@ services::discord::router::message_handler::intake_turn::race_loss::
 services::discord::queue_io::
 
 [High-risk recovery: Codex resume ownership regressions]
-services::discord::dl_misc_test_host::codex_verified_tests::executed_resume::
-services::discord::router::message_handler::codex_resume_companion_queue_tests::
-services::discord::dl_tmux_watcher_unix_test_host::resume_companion_restore_tests::
-services::tui_o::writer::adoption::terminal_tests::
-services::discord::dl_misc_test_host::tui_o_executed_resume_tests::resume_companion_live_era_advances_past_exact_terminals_and_restarts_without_repost
+services::tui_prompt_dedupe::runtime_binding::codex_hook::herdr_resume_tests::
+services::codex::tui_session_launch::launch_policy::resume_tests::
+services::discord::runtime_bootstrap::o_writer_host::fence_tests::b1b_fresh_launch_tests::ordinary_restart_tests::
 services::discord::krx_tui_o_test_host::host_start::first_init::
-services::discord::dl_turn_presence_unix_test_host::activity_tests::codex_historical_terminals_remain_closed_in_next_incarnation
-services::discord::dl_turn_presence_unix_test_host::activity_tests::codex_unterminated_historical_pending_keeps_next_incarnation_queue_held
+services::discord::krx_claude_tests::codex_herdr_turn_restart_resume::
 services::tui_o::writer::tests::actor::rotation::retire_tests::codex_end_proof_tests::
 services::tui_o::store::codex_end::tests::
-services::discord::commands::control::clear_teardown::codex_end_tests::successor_tests::
-
-[High-risk recovery: Scheduled binding presence regressions]
-=services::discord::dl_turn_presence_test_host::owner_tests::completed_scheduled_binding_opens_turn_start_pg
-=services::discord::dl_turn_presence_test_host::owner_tests::completed_scheduled_inventory_with_primary_binding_opens_turn_start_pg
-=services::discord::dl_turn_presence_test_host::owner_tests::completed_scheduled_inventory_resolves_other_channels_and_pins_foreign_binding_pg
-=services::discord::dl_turn_presence_test_host::owner_tests::live_primary_without_watcher_stays_unknown_pg
-=services::discord::dl_turn_presence_test_host::owner_tests::scheduled_binding_requires_terminal_evidence_and_current_incarnation_pg
-=services::discord::dl_turn_presence_test_host::owner_tests::scheduled_binding_with_inflight_stays_held_pg
 
 [Fast targeted tests: Footer-only marker regressions]
 task_notification
-services::discord::tmux::tmux_watcher::discrete_trigger_marker::tests
 
 [Fast targeted tests: Trusted session forwarding tests]
 services::session_forwarding
@@ -89,15 +63,6 @@ krx_services_tests::session_forwarding_probe::
 
 [Fast targeted tests: Terminal delivery evidence regressions]
 =services::tui_o::store::ledger::tests::i7441d5_post_confirmation_preserves_both_ledger_format_directions
-=services::discord::outbound::o_delivery_evidence::tests::i7441d5_durable_post_confirmation_rejects_foreign_or_changed_identity
-=services::discord::tmux::tmux_watcher::terminal_relay_plan::soft_terminal_direct_send_authority_tests::i7441d5_late_local_receipts_precede_pending_shared_lookup_pg
-=services::discord::tmux::tmux_watcher::terminal_relay_plan::soft_terminal_direct_send_authority_tests::i7441d5_split_delivery_keeps_proof_before_late_receipts_pg
-=services::discord::tmux::tmux_watcher::terminal_relay_plan::soft_terminal_direct_send_authority_tests::i7441d5_successful_post_is_evidence_when_get_is_unavailable_pg
-=services::discord::tmux::tmux_watcher::terminal_relay_plan::soft_terminal_direct_send_authority_tests::i7441d5_transformed_post_still_records_the_missing_body_pg
-inflight::terminal_delivery_evidence_loss::tests
-services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests
-watcher_terminal_commit_identity_mismatch_skips_without_clobbering_newer_row
-identity_guarded_save_rejects_stale_write_against_newer_turn
 
 [Fast targeted tests: Turn timestamp storage]
 db::timestamps::tests::
@@ -105,13 +70,4 @@ db::timestamps::tests::
 
 [High-risk recovery: O writer restart replay]
 services::discord::krx_tui_o_test_host::host_start::managed::restart_replay::
-services::tui_o::writer::owed::tests::verified::tool_card_provenance::replay_metadata::
-
-[Fast targeted tests: PR tracking owner]
-engine::ops::pr_tracking_owner_tests::
-=engine::ops::pr_tracking_owner_tests::policy_pr_tracking_raw_write_guard_pg
-engine::sql_guard::tests::
-
-[Fast targeted tests: Phase gate owner]
-engine::ops::phase_gate_owner_tests::
-services::krx_db_b_tests::auto_queue_phase_gate_verdict_tests::
+services::tui_o::writer::tests::tool_card_replay::

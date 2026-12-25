@@ -1,10 +1,7 @@
-//! Caller idempotency identity and the structured outbound dedup key.
-
 use serde::{Deserialize, Serialize};
 
-use super::ids::{OutboundChannelId, OutboundMessageId, OutboundUserId};
+use super::ids::{OutboundChannelId, OutboundMessageId};
 
-/// `correlation_id` groups related attempts; `semantic_event_id` names one event in the group.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutboundDeliveryId {
     pub correlation_id: String,
@@ -39,7 +36,26 @@ pub struct ManualOutboundDeliveryId<'a> {
     pub semantic_event_id: &'a str,
 }
 
-/// Typed components instead of a joined string, so `("a::b", "c")` and `("a", "b::c")` differ.
+impl<'a> ManualOutboundDeliveryId<'a> {
+    pub fn parse_optional(
+        correlation_id: Option<&'a str>,
+        semantic_event_id: Option<&'a str>,
+    ) -> Result<Option<Self>, &'static str> {
+        match (correlation_id, semantic_event_id) {
+            (None, None) => Ok(None),
+            (Some(correlation_id), Some(semantic_event_id))
+                if !correlation_id.trim().is_empty() && !semantic_event_id.trim().is_empty() =>
+            {
+                Ok(Some(Self {
+                    correlation_id,
+                    semantic_event_id,
+                }))
+            }
+            _ => Err("correlation_id and semantic_event_id must both be nonblank or omitted"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct OutboundDedupKey {
     #[cfg(any(test, feature = "test-support"))]
@@ -57,16 +73,7 @@ pub struct OutboundDedupKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OutboundTargetKey {
-    Channel {
-        channel: OutboundChannelId,
-    },
-    Thread {
-        parent: OutboundChannelId,
-        thread: OutboundChannelId,
-    },
-    DmUser {
-        user: OutboundUserId,
-    },
+    Channel { channel: OutboundChannelId },
 }
 
 impl OutboundTargetKey {

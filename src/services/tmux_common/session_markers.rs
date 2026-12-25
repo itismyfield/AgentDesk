@@ -1,6 +1,7 @@
 //! Session markers.
 
 use super::*;
+use crate::services::session_host::resolve_session_temp_path;
 
 /// Return whether a provider wrapper was created for the requested auth
 /// profile.  A legacy wrapper without a marker is safe to reuse only for the
@@ -14,16 +15,6 @@ pub fn tmux_session_auth_profile_matches(session_name: &str, requested_profile_i
         Some(profile_id) => profile_id == requested_profile_id,
         None => requested_profile_id == crate::services::provider_auth_profile::DEFAULT_PROFILE_ID,
     }
-}
-
-/// Persist the selected profile beside a newly-created provider wrapper so warm
-/// follow-ups are never routed across account boundaries.
-pub fn write_tmux_session_auth_profile(session_name: &str, profile_id: &str) -> Result<(), String> {
-    std::fs::write(
-        session_temp_path(session_name, TMUX_AUTH_PROFILE_TEMP_EXT),
-        profile_id.trim(),
-    )
-    .map_err(|error| format!("write tmux auth profile marker: {error}"))
 }
 
 /// Record the account for this exact Claude session ID, or clear it with an empty ID.
@@ -145,5 +136,5 @@ pub fn resolve_tmux_runtime_kind_marker(
 ) -> Option<crate::services::agent_protocol::RuntimeHandoffKind> {
     let path = resolve_session_temp_path(tmux_session_name, TMUX_RUNTIME_KIND_TEMP_EXT)?;
     let raw = std::fs::read_to_string(path).ok()?;
-    crate::services::agent_protocol::RuntimeHandoffKind::from_str(&raw)
+    crate::services::agent_protocol::RuntimeHandoffKind::from_label(&raw)
 }

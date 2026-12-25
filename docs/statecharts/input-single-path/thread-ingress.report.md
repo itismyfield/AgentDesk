@@ -1,4 +1,5 @@
 # API thread ingress 상태 차트 — #8125 설계 D2
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs -->
 
 코드 기준: **main `ad04f6f3ecc33e86e7dc0968822ce2ce3f087e90`**. 설계1 `2b142514b6`의 ThreadIngress/ThreadIngressRace를 갱신했다. 생산 코드·운영 상태 변경, cargo·Rust/PG 수용 시험은 0이다. 모델 GREEN은 구현·운영 수용 완료가 아니다. #8118 O-b는 merge하지 않았다.
 
@@ -10,10 +11,10 @@ TIME start=2026-11-16T01:58:47+09:00 / end=2026-11-16T02:14:35+09:00 elapsed=15m
 
 | 모델 값·행동 | main 코드 근거 | 투영한 계약 |
 |---|---|---|
-| `checked/denied/queued`, `hstatus={0,200,403,422,503}` | `agents_turn_target.rs:59,65`; `agents.rs:892,894`; `agents_turn_deliver.rs:345,347`; `message_handler/headless_turn.rs:159`; `turn_host.rs:177,191,203,208` | deterministic 권한/host/runtime 거절은 custody와 효과 이전. main generic ExecutorNotWired는 **422**; runtimeUnavailable는 503. 새 public start가 열렸다는 기능 규칙은 `HerdrExternalWired`로 별도 검사 |
+| `checked/denied/queued`, `hstatus={0,200,403,422,503}` | `agents_turn_target.rs:59,65`; `src/server/routes/agents.rs`의 `start_agent_turn`; `agents_turn_deliver.rs:345,347`; `message_handler/headless_turn.rs:159`; `turn_host.rs:177,191,203,208` | deterministic 권한/host/runtime 거절은 custody와 효과 이전. main generic ExecutorNotWired는 **422**; runtimeUnavailable는 503. 새 public start가 열렸다는 기능 규칙은 `HerdrExternalWired`로 별도 검사 |
 | `hactivity={idle,busy,booting}`, `hprobe={none,idle,busy}` | N01 `owned_busy.rs:18,38,46`; N02 `:150,157,173,190`; N04 `busy/herdr.rs:211,215,218,237` | Idle/Busy/Held 관측값과 준비 중 보관을 분리. booting은 기존 부팅/restore/ready port의 유계 상태이며 새 실행 권한이 아님 |
 | `hreserved` 및 `HReturnRead` | N04 `busy/herdr.rs:252,258,277,280,288` | 공개 readiness 읽기예약은 **키 0**으로 반환한 다음 기존 Idle driver에 위임. 위임 자체는 물리 입력이 아님 |
-| `hepoch={1,2}`, `hreadEpoch={0,1,2}` | N03 `claude_handoff.rs:464,475`; N04 `busy/herdr.rs:258,280,297`; N07 `owner_input.rs:690,701,707`; `restore_inflight.rs:128,140,153,204` | 실제 nonce/generation 숫자 1/2가 아니다. prior/current execution nonce·process generation을 최대 1회 교체하는 **bounded projection**, 0은 proof 없음. owner node/token/root/provider/logical/channel/source identity도 이 비교 포트에 포함 |
+| `hepoch={1,2}`, `hreadEpoch={0,1,2}` | N03 `claude_handoff.rs,475`; N04 `busy/herdr.rs:258,280,297`; N07 `owner_input.rs:690,701,707`; `restore_inflight.rs:128,140,153,204` | 실제 nonce/generation 숫자 1/2가 아니다. prior/current execution nonce·process generation을 최대 1회 교체하는 **bounded projection**, 0은 proof 없음. owner node/token/root/provider/logical/channel/source identity도 이 비교 포트에 포함 |
 | `HBegin`, `hstarted`, `hdelivered={0,1,2(mutant)}` | N05 `busy/herdr.rs:71,75,90,96,106,111`; `provider_dispatch/owner_input.rs:1470`; `provider_dispatch.rs:338,343` | `HBegin`은 실제 첫 native prompt/key 효과이며 여기서 카운트를 올린다. Idle은 native turn 시작, Busy person은 이미 시작된 native turn에 해당 입력이 합류. `HReceipt`는 후속 ACK 관측뿐이며 효과 카운트를 다시 올리지 않음 |
 | `HRestart`, `HUncertainFailure` | E14/N07 복원 및 기존 Unconfirmed/owed notice; N05 keyed 뒤 Uncertain | 효과 **전** 재시작만 proof를 버리고 새 incarnation으로 재관측. 효과 **뒤** 재시작은 uncertain→실제로 보이는 실패 포트, 재전송 0. ACK 전 crash를 다시 submit해 effect 2를 숨기지 않음 |
 | `horigin=externalAPI`, Race `origins` | `input_owner/origin.rs:26,31,42,49,59`; `start.rs:21,32,43,47` | `externalAPI`는 API에서 온 canonical provenance의 추상값이며 실제 source 문자열을 바꾸라는 뜻이 아님. iMessage source/GUID는 그대로다. Race는 `imessageStart`, `humanApiDeliver`, `discordPerson`의 **서로 다른 사람 original** 3개. generic HttpStart나 routine을 Person으로 승격하지 않음 |
@@ -105,7 +106,7 @@ Race 신규 3cfg는 **이미 채택한 서로 다른 사람 original**의 owner 
 
 [정상 Idle](thread-ingress-herdr.chart.mmd), [옛 incarnation 제어](thread-ingress-herdr-stale.chart.mmd), [wake 제거](thread-ingress-herdr-no-wake.chart.mmd)는 최종 모델/config bytes를 statechart wrapper로 다시 실행해 만든 산출물이다. `HBegin` 직후 `입력1`이고 `HReceipt`가 카운트를 올리지 않는 것을 상태에서 확인할 수 있다.
 
-원시 로그 정본: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8125/logs/design2-model/`.
+원시 로그 정본: `/Users/example/.adk/release/lane-runs/hl-20260925/i8125/logs/design2-model/`.
 
 - `before.log`, `before/`: 수정 전 원본 19cfg.
 - `final-v5.log`, `final-v5/`: 최종 **36cfg=22 GREEN+14 expected RED**, 모든 기대집합 일치. mismatch/tool error/skip/미선택 0. 기존19+신규 Herdr14+새 경합3. 141 TLC runs, 64.3s. 모든 cfg에는 liveness가 있고 official harness가 각 PROPERTY를 독립 검사한다.
@@ -140,6 +141,6 @@ T1은 main `d40c06eb47a358373a740b8596144640a3b8ba63`을 먼저 병합했다. �
 
 수정 전 모델에 빠졌던 환경 전이를 추가하고 재검사를 제거한 동일 fixture는 단일·Race 모두 `HNoIdleStartWhileBusy` RED다. machine Held 분기 제거는 `MachineNeverJoinsBusy` RED다. 각 정상 Idle/Busy/MachineBusy/Restart cfg는 GREEN이며 기존 mutant 위반집합은 보존했다. 예약 미반환 제어는 위임 직후 reservation도 검사한다.
 
-공식 harness 실행: **39 cfg = 22 GREEN + 17 expected RED**, 기대집합 불일치·도구 오류·skip·미선택 0. 원시 로그는 `/home/adk/adk/lane-runs/i8125/logs/model-t1-verified.log`이고 scratch cfg/expected는 같은 디렉터리의 `model-t1-verified/`다. 재현 명령은 `python3 /home/adk/adk/lane-runs/i8125/logs/check-t1-model.py <새 scratch>`이며 `.cfg.example` 39개를 materialize한 뒤 `scripts/ci/statecharts_tlc.py --root <scratch> --jar /home/adk/adk/lane-runs/i8119/logs/s1/statechart/tla2tools.jar --jobs 3`을 실행한다. initial 2회 진단 로그는 최종 증거가 아니다. 모델 수정·실행은 30분 이내에 마쳤다. 정식 CI cfg/expected 등록은 바꾸지 않았다.
+공식 harness 실행: **39 cfg = 22 GREEN + 17 expected RED**, 기대집합 불일치·도구 오류·skip·미선택 0. 원시 로그는 `/home/example/adk/lane-runs/i8125/logs/model-t1-verified.log`이고 scratch cfg/expected는 같은 디렉터리의 `model-t1-verified/`다. 재현 명령은 `python3 /home/example/adk/lane-runs/i8125/logs/check-t1-model.py <새 scratch>`이며 `.cfg.example` 39개를 materialize한 뒤 `scripts/ci/statecharts_tlc.py --root <scratch> --jar /home/example/adk/lane-runs/i8119/logs/s1/statechart/tla2tools.jar --jobs 3`을 실행한다. initial 2회 진단 로그는 최종 증거가 아니다. 모델 수정·실행은 30분 이내에 마쳤다. 정식 CI cfg/expected 등록은 바꾸지 않았다.
 
 구현 인계: 실제 HTTP→owner 경로에서 read proof 반환 뒤 Busy가 된 early/late barrier는 새 Idle own-turn 효과 0이어야 한다. machine은 native end 이전 Busy join 0, 이후 자기 turn 효과 1이어야 한다. 모델은 HTTP·PG·native 실행 증거를 대신하지 않는다.

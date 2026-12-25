@@ -159,3 +159,85 @@ async fn f5_t01_lost_commit_reply_never_recreates_a_permit_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn receipted_pieces_do_not_trigger_per_piece_ledger_scans_pg() {
+    use super::admission_tests::CHANNEL;
+    use super::repost_probe_support::Fake;
+    use crate::db::test_postgres_db::relation_scans;
+    use crate::services::tui_o::repost::o_piece_delivery::{
+        Receipt, ReceiptMethod, record_receipt,
+    };
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(1).await;
+    let dir = tempfile::tempdir().unwrap();
+    let keys = admit_on(&pool, &mut sidecar(&dir), &[(3, "a"), (4, "b")], "same").await;
+    for (key, id) in [(&keys[0], 81), (&keys[0], 82), (&keys[1], 83)] {
+        let receipt = Receipt::for_test(key.clone(), id, BOT, None, ReceiptMethod::Marker);
+        record_receipt(&pool, &receipt).await.unwrap();
+    }
+    sqlx::query("ANALYZE o_piece_delivery, o_piece_attempts, o_piece_receipts")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let tables = ["o_piece_delivery", "o_piece_attempts"];
+    let before = relation_scans(&pool, tables).await;
+    let reader = Fake::default();
+    let tick = runner(&pool, &holder("a"))
+        .tick_for_test(CHANNEL, &reader, &[], tokio::time::Instant::now())
+        .await
+        .unwrap();
+    let crate::services::tui_o::repost::runner::Tick::Ran(report) = tick;
+    assert!(report.ready.is_empty() && report.recorded.is_empty());
+    let after = relation_scans(&pool, tables).await;
+    for ((table, old), new) in tables.into_iter().zip(before).zip(after) {
+        assert!(new - old <= 1, "{table}: terminal pieces were reread");
+    }
+    assert_eq!(reader.reads(), 0);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn i9743_probe_recovers_unique_trimmed_echo_and_leaves_rivals_unclaimed_pg() {
+    use super::admission_tests::CHANNEL;
+    use super::repost_probe_support::{Fake, message};
+    use crate::services::tui_o::repost::io::probe::evidence::FIRST_PASS_AFTER;
+    use crate::services::tui_o::repost::runner::Tick;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = sidecar(&dir);
+    for (serial, native, payload) in [
+        (3, "unique", "  - item\n"),
+        (4, "left", "  ok"),
+        (5, "right", "ok"),
+        (6, "edited", "  original\n"),
+    ] {
+        admit_on(&pool, &mut log, &[(serial, native)], payload).await;
+    }
+    let observed = |id, text: &str| {
+        let mut seen = message(id, BOT, text);
+        seen.channel_id = CHANNEL;
+        seen
+    };
+    let mut reader = Fake::with([
+        observed(101, "- item"),
+        observed(102, "ok"),
+        observed(103, "edited"),
+    ]);
+    reader.singles.insert(103, Some(observed(103, "original")));
+    let mut runner = runner(&pool, &holder("a"));
+    let settled = tokio::time::Instant::now() - FIRST_PASS_AFTER;
+    let Tick::Ran(report) = runner
+        .tick_for_test(CHANNEL, &reader, &[103], settled)
+        .await
+        .unwrap();
+    pool.close().await;
+    db.drop().await;
+    let mut ids: Vec<_> = report.recorded.into_iter().map(|(id, _)| id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [101, 103]);
+}

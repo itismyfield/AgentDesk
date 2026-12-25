@@ -12,29 +12,10 @@ use std::process::Command;
 use crate::config::{Config, McpServerAuthType, McpServerConfig};
 use crate::services::discord::runtime_store::atomic_write;
 use crate::services::provider::ProviderKind;
+use crate::utils::home_path::env_first_home_dir as current_home_dir;
 
 const CODEX_SYNC_STATE_FILE: &str = "codex-mcp-sync-state.json";
 const MEMENTO_SERVER_NAME: &str = "memento";
-const REVIEW_MCP_ALLOWLIST_ENV: &str = "AGENTDESK_REVIEW_MCP_ALLOWLIST";
-const DEFAULT_REVIEW_MCP_ALLOWLIST: &[&str] = &[
-    "memento",
-    "github",
-    "github-mcp",
-    "github_mcp",
-    "gh",
-    "git",
-    "filesystem",
-    "file",
-    "files",
-    "fs",
-    "grep",
-    "ripgrep",
-    "rg",
-    "editor",
-    "edit",
-    "apply_patch",
-];
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ResolvedMcpServer {
     name: String,
@@ -76,26 +57,12 @@ pub(crate) fn provider_has_mcp_server(provider: &ProviderKind, server_name: &str
     }
 }
 
-pub(crate) fn claude_mcp_config_arg(dispatch_type: Option<&str>) -> Option<String> {
-    let servers = load_runtime_mcp_servers(dispatch_type);
-    claude_mcp_config_arg_from_servers(&servers)
-}
-
-#[cfg(test)]
-pub(crate) fn claude_mcp_config_arg_from_config(
-    config: &Config,
-    dispatch_type: Option<&str>,
-) -> Option<String> {
-    let servers = resolved_mcp_servers(config, dispatch_type);
-    claude_mcp_config_arg_from_servers(&servers)
-}
-
 pub fn sync_codex_mcp_servers(config: &Config) -> Result<(), String> {
     let runtime_root = crate::config::runtime_root()
         .ok_or_else(|| "AGENTDESK_ROOT_DIR is unavailable".to_string())?;
     let sync_state_path =
         crate::runtime_layout::config_dir(&runtime_root).join(CODEX_SYNC_STATE_FILE);
-    let desired = resolved_mcp_servers(config, None);
+    let desired = resolved_mcp_servers(config);
     let previous = load_codex_sync_state_from_path(&sync_state_path);
     let desired_names = desired.keys().cloned().collect::<BTreeSet<_>>();
     let previous_names = previous
@@ -147,93 +114,11 @@ pub fn sync_codex_mcp_servers(config: &Config) -> Result<(), String> {
     Ok(())
 }
 
-fn claude_mcp_config_arg_from_servers(
-    servers: &BTreeMap<String, ResolvedMcpServer>,
-) -> Option<String> {
-    if servers.is_empty() {
-        return None;
-    }
-
-    let mut mcp_servers = Map::new();
-    for server in servers.values() {
-        let mut entry = Map::new();
-        entry.insert("type".to_string(), Value::String("http".to_string()));
-        entry.insert("url".to_string(), Value::String(server.url.clone()));
-        if let Some(token_env_var) = server
-            .bearer_token_env_var
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            // Claude Code SDK does not expand ${VAR} in --mcp-config HTTP
-            // headers, so resolve the env var here and emit the literal token.
-            // If the env var is unset, omit the header so the SDK can still
-            // attempt connection (useful for OAuth-protected servers).
-            if let Some(token_value) = std::env::var(token_env_var)
-                .ok()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-            {
-                let mut headers = Map::new();
-                headers.insert(
-                    "Authorization".to_string(),
-                    Value::String(format!("Bearer {token_value}")),
-                );
-                entry.insert("headers".to_string(), Value::Object(headers));
-            }
-        }
-        mcp_servers.insert(server.name.clone(), Value::Object(entry));
-    }
-
-    serde_json::to_string(&Value::Object(Map::from_iter([(
-        "mcpServers".to_string(),
-        Value::Object(mcp_servers),
-    )])))
-    .ok()
-}
-
-fn resolved_mcp_servers(
-    config: &Config,
-    dispatch_type: Option<&str>,
-) -> BTreeMap<String, ResolvedMcpServer> {
-    let servers = config
+fn resolved_mcp_servers(config: &Config) -> BTreeMap<String, ResolvedMcpServer> {
+    config
         .mcp_servers
         .iter()
         .filter_map(|(name, server)| resolve_mcp_server(name, server))
-        .collect::<Vec<_>>();
-
-    if !review_mcp_slim_mode_enabled(dispatch_type) {
-        return servers
-            .into_iter()
-            .map(|server| (server.name.clone(), server))
-            .collect();
-    }
-
-    let allowlist = review_mcp_allowlist(config);
-    let (allowed, filtered): (Vec<_>, Vec<_>) = servers
-        .into_iter()
-        .partition(|server| allowlist.contains(&normalize_mcp_server_name(&server.name)));
-    if !filtered.is_empty() {
-        let filtered_names = filtered
-            .iter()
-            .map(|server| server.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        tracing::info!(
-            "[mcp] review slim mode filtered {} MCP server(s): {}",
-            filtered.len(),
-            filtered_names
-        );
-    }
-    if allowed.is_empty() && !config.mcp_servers.is_empty() {
-        tracing::warn!(
-            "[mcp] review slim mode produced an empty MCP catalog; set {} or review_mcp_allowlist in agentdesk.yaml if the reviewer needs MCP tools",
-            REVIEW_MCP_ALLOWLIST_ENV
-        );
-    }
-
-    allowed
-        .into_iter()
         .map(|server| (server.name.clone(), server))
         .collect()
 }
@@ -261,16 +146,16 @@ fn resolve_mcp_server(name: &str, server: &McpServerConfig) -> Option<ResolvedMc
     })
 }
 
-fn load_runtime_mcp_servers(dispatch_type: Option<&str>) -> BTreeMap<String, ResolvedMcpServer> {
+fn load_runtime_mcp_servers() -> BTreeMap<String, ResolvedMcpServer> {
     load_runtime_config()
-        .map(|config| resolved_mcp_servers(&config, dispatch_type))
+        .map(|config| resolved_mcp_servers(&config))
         .unwrap_or_default()
 }
 
 /// Identity of the actual managed provider MCP, which can differ from the
 /// backend memory adapter endpoint. Do not merge unknown/global MCP tenants.
 pub(crate) fn managed_memento_hook_identity() -> Option<(String, String)> {
-    let server = load_runtime_mcp_servers(None).remove(MEMENTO_SERVER_NAME)?;
+    let server = load_runtime_mcp_servers().remove(MEMENTO_SERVER_NAME)?;
     memento_hook_identity(server, |name| std::env::var(name).ok())
 }
 
@@ -311,157 +196,7 @@ fn memento_writer_hook_identity_uses_managed_url_and_requires_configured_auth() 
 }
 
 fn runtime_config_contains_server(server_name: &str) -> bool {
-    load_runtime_mcp_servers(None).contains_key(server_name)
-}
-
-fn review_mcp_slim_mode_enabled(dispatch_type: Option<&str>) -> bool {
-    matches!(dispatch_type, Some("review") | Some("review-decision"))
-}
-
-fn review_mcp_allowlist(config: &Config) -> BTreeSet<String> {
-    let mut allowlist = DEFAULT_REVIEW_MCP_ALLOWLIST
-        .iter()
-        .map(|name| normalize_mcp_server_name(name))
-        .collect::<BTreeSet<_>>();
-
-    allowlist.extend(
-        config
-            .review_mcp_allowlist
-            .iter()
-            .map(|name| normalize_mcp_server_name(name))
-            .filter(|name| !name.is_empty()),
-    );
-
-    if let Some(raw) = std::env::var_os(REVIEW_MCP_ALLOWLIST_ENV) {
-        allowlist.extend(parse_review_mcp_allowlist(raw.to_string_lossy().as_ref()));
-    }
-
-    allowlist
-}
-
-fn parse_review_mcp_allowlist(raw: &str) -> impl Iterator<Item = String> + '_ {
-    raw.split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
-        .map(normalize_mcp_server_name)
-        .filter(|name| !name.is_empty())
-}
-
-fn normalize_mcp_server_name(name: &str) -> String {
-    name.trim().to_ascii_lowercase()
-}
-
-#[cfg(test)]
-mod review_slim_tests {
-    use super::*;
-    use serde_json::Value;
-
-    static REVIEW_ALLOWLIST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn with_clean_review_allowlist_env<F>(f: F)
-    where
-        F: FnOnce(),
-    {
-        let _guard = REVIEW_ALLOWLIST_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let previous_review_mcp_allowlist = std::env::var_os(REVIEW_MCP_ALLOWLIST_ENV);
-        unsafe { std::env::remove_var(REVIEW_MCP_ALLOWLIST_ENV) };
-        f();
-        match previous_review_mcp_allowlist {
-            Some(value) => unsafe { std::env::set_var(REVIEW_MCP_ALLOWLIST_ENV, value) },
-            None => unsafe { std::env::remove_var(REVIEW_MCP_ALLOWLIST_ENV) },
-        }
-    }
-
-    fn config_with_servers(names: &[&str]) -> Config {
-        let mut config = Config::default();
-        for name in names {
-            config.mcp_servers.insert(
-                (*name).to_string(),
-                McpServerConfig {
-                    url: format!("http://localhost/{name}"),
-                    auth: None,
-                },
-            );
-        }
-        config
-    }
-
-    fn rendered_mcp_servers(config: &Config, dispatch_type: Option<&str>) -> Value {
-        let rendered = claude_mcp_config_arg_from_config(config, dispatch_type).expect("config");
-        serde_json::from_str(&rendered).expect("mcp config json")
-    }
-
-    #[test]
-    fn claude_mcp_config_arg_keeps_full_catalog_for_non_review_dispatches() {
-        with_clean_review_allowlist_env(|| {
-            let config = config_with_servers(&["memento", "github", "family-morning-briefing"]);
-
-            let value = rendered_mcp_servers(&config, Some("implementation"));
-
-            assert!(value["mcpServers"]["memento"].is_object());
-            assert!(value["mcpServers"]["github"].is_object());
-            assert!(value["mcpServers"]["family-morning-briefing"].is_object());
-        });
-    }
-
-    #[test]
-    fn claude_mcp_config_arg_filters_review_catalog_to_allowlist() {
-        with_clean_review_allowlist_env(|| {
-            let config = config_with_servers(&[
-                "memento",
-                "github",
-                "family-morning-briefing",
-                "architecture",
-            ]);
-
-            let value = rendered_mcp_servers(&config, Some("review"));
-
-            assert!(value["mcpServers"]["memento"].is_object());
-            assert!(value["mcpServers"]["github"].is_object());
-            assert!(value["mcpServers"]["family-morning-briefing"].is_null());
-            assert!(value["mcpServers"]["architecture"].is_null());
-        });
-    }
-
-    #[test]
-    fn claude_mcp_config_arg_extends_review_allowlist_from_config_and_env() {
-        with_clean_review_allowlist_env(|| {
-            unsafe {
-                std::env::set_var(
-                    REVIEW_MCP_ALLOWLIST_ENV,
-                    "family-morning-briefing, screenshot",
-                )
-            };
-            let mut config = config_with_servers(&[
-                "memento",
-                "family-morning-briefing",
-                "architecture",
-                "screenshot",
-                "speech",
-            ]);
-            config.review_mcp_allowlist.push("architecture".to_string());
-
-            let value = rendered_mcp_servers(&config, Some("review-decision"));
-
-            assert!(value["mcpServers"]["memento"].is_object());
-            assert!(value["mcpServers"]["family-morning-briefing"].is_object());
-            assert!(value["mcpServers"]["architecture"].is_object());
-            assert!(value["mcpServers"]["screenshot"].is_object());
-            assert!(value["mcpServers"]["speech"].is_null());
-        });
-    }
-}
-
-fn current_home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-        })
-        .or_else(dirs::home_dir)
+    load_runtime_mcp_servers().contains_key(server_name)
 }
 
 fn load_runtime_config() -> Option<Config> {
@@ -485,19 +220,9 @@ fn claude_user_mcp_config_path(home: &Path) -> PathBuf {
 }
 
 fn claude_global_mcp_config_contains_server(server_name: &str) -> bool {
-    let Some(path) = current_home_dir().map(|home| claude_user_mcp_config_path(&home)) else {
-        return false;
-    };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
-        return false;
-    };
-    value
-        .get("mcpServers")
-        .and_then(Value::as_object)
-        .is_some_and(|servers| servers.contains_key(server_name))
+    current_home_dir().is_some_and(|home| {
+        json_mcp_config_contains_server(&claude_user_mcp_config_path(&home), server_name)
+    })
 }
 
 fn codex_config_contains_server(server_name: &str) -> bool {
@@ -507,9 +232,12 @@ fn codex_config_contains_server(server_name: &str) -> bool {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return false;
     };
-    raw.lines()
-        .filter_map(parse_codex_mcp_section_name)
-        .any(|candidate| candidate == server_name)
+    raw.parse::<toml_edit::DocumentMut>().is_ok_and(|document| {
+        document
+            .get("mcp_servers")
+            .and_then(toml_edit::Item::as_table_like)
+            .is_some_and(|servers| servers.contains_key(server_name))
+    })
 }
 
 fn json_mcp_config_contains_server(path: &Path, server_name: &str) -> bool {
@@ -523,21 +251,6 @@ fn json_mcp_config_contains_server(path: &Path, server_name: &str) -> bool {
         .get("mcpServers")
         .and_then(Value::as_object)
         .is_some_and(|servers| servers.contains_key(server_name))
-}
-
-fn parse_codex_mcp_section_name(line: &str) -> Option<String> {
-    let trimmed = line.trim();
-    let prefix = "[mcp_servers.";
-    if !trimmed.starts_with(prefix) || !trimmed.ends_with(']') {
-        return None;
-    }
-
-    let mut section = &trimmed[prefix.len()..trimmed.len() - 1];
-    if section.starts_with('"') && section.ends_with('"') && section.len() >= 2 {
-        section = &section[1..section.len() - 1];
-    }
-
-    Some(section.to_string())
 }
 
 fn run_codex_command(codex_bin: &str, args: [&str; 3]) -> Result<(), String> {
@@ -573,10 +286,6 @@ fn run_codex_command_vec(codex_bin: &str, args: &[String]) -> Result<(), String>
         )
     })
 }
-
-#[cfg(test)]
-#[path = "mcp_config_snapshot_tests.rs"]
-mod snapshot_tests;
 
 #[cfg(test)]
 #[path = "mcp_config_retirement_tests.rs"]

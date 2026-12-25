@@ -1,68 +1,78 @@
-//! Provider check + AI prompt generation handlers for the onboarding flow.
-//!
-//! Extracted from the historical monolithic `onboarding.rs`. These handlers
-//! are intentionally self-contained — they only use upstream service helpers
-//! (`crate::services::platform`, `crate::services::provider_exec`) and do not
-//! depend on any private helpers from the parent `onboarding` module.
+use std::time::Duration;
 
 use axum::{Json, http::StatusCode};
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 
-use crate::services::provider::ProviderKind;
+use crate::services::platform::{BinaryResolution, apply_binary_resolution};
+use crate::services::provider::{ProviderKind, supported_provider_ids};
 use crate::services::provider_exec;
 
+const AGY_LOGIN_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_PROMPT_GENERATION_TIMEOUT_SECS: u64 = 30;
-
-// ── Provider Check ──────────────────────────────────────────
 
 #[derive(Debug, Deserialize)]
 pub struct CheckProviderBody {
     pub provider: String,
 }
 
-/// POST /api/onboarding/check-provider
-/// Checks if a CLI provider (claude/codex) is installed and authenticated.
-pub async fn check_provider(body: CheckProviderBody) -> (StatusCode, Json<serde_json::Value>) {
-    let cmd = match body.provider.as_str() {
-        "claude" => "claude",
-        "codex" => "codex",
-        _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": "provider must be 'claude' or 'codex'"})),
-            );
-        }
-    };
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum OnboardingProviderCheckResponse {
+    Checked {
+        installed: bool,
+        logged_in: bool,
+        version: Option<String>,
+        path: Option<String>,
+        canonical_path: Option<String>,
+        source: Option<String>,
+        failure_kind: Option<String>,
+        attempts: Vec<String>,
+    },
+    Error {
+        error: String,
+    },
+}
 
-    // Resolve binary using the exact same provider-specific resolver as the runtime,
-    // including known-path fallbacks (~/bin, /opt/homebrew/bin, etc.).
-    // This ensures onboarding and actual launch always agree on availability.
-    let probe = {
-        let provider = cmd.to_string();
-        tokio::task::spawn_blocking(move || {
-            crate::services::platform::probe_provider_binary_version(&provider)
-        })
-        .await
-        .ok()
-    }
-    .unwrap_or_else(|| crate::services::platform::probe_provider_binary_version(cmd));
+pub async fn check_provider(
+    body: CheckProviderBody,
+) -> (StatusCode, Json<OnboardingProviderCheckResponse>) {
+    let Some((provider, capabilities)) = ProviderKind::from_str(&body.provider)
+        .and_then(|provider| provider.capabilities().map(|caps| (provider, caps)))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(OnboardingProviderCheckResponse::Error {
+                error: format!(
+                    "provider must be one of {}",
+                    supported_provider_ids().join(", ")
+                ),
+            }),
+        );
+    };
+    let cmd = capabilities.binary_name;
+
+    let probe = tokio::task::spawn_blocking(move || {
+        crate::services::platform::probe_provider_binary_version(cmd)
+    })
+    .await
+    .unwrap_or_else(|_| crate::services::platform::probe_provider_binary_version(cmd));
     let resolution = probe.resolution;
     let mut failure_kind = resolution.failure_kind.clone();
 
     if resolution.resolved_path.is_none() {
         return (
             StatusCode::OK,
-            Json(json!({
-                "installed": false,
-                "logged_in": false,
-                "version": null,
-                "path": null,
-                "canonical_path": null,
-                "source": null,
-                "failure_kind": resolution.failure_kind,
-                "attempts": resolution.attempts,
-            })),
+            Json(OnboardingProviderCheckResponse::Checked {
+                installed: false,
+                logged_in: false,
+                version: None,
+                path: None,
+                canonical_path: None,
+                source: None,
+                failure_kind: resolution.failure_kind,
+                attempts: resolution.attempts,
+            }),
         );
     }
 
@@ -72,34 +82,49 @@ pub async fn check_provider(body: CheckProviderBody) -> (StatusCode, Json<serde_
         failure_kind = probe_failure_kind.clone();
     }
 
-    // Check login (heuristic: config directory exists with content)
-    let logged_in = dirs::home_dir()
-        .map(|home| {
-            let config_dir = if cmd == "claude" {
-                home.join(".claude")
-            } else {
-                home.join(".codex")
-            };
-            config_dir.is_dir()
-        })
-        .unwrap_or(false);
+    let home_has = |dir: &str| dirs::home_dir().is_some_and(|home| home.join(dir).is_dir());
+    let logged_in = match provider {
+        ProviderKind::Claude => home_has(".claude"),
+        ProviderKind::Codex => home_has(".codex"),
+        ProviderKind::Antigravity => agy_signed_in(&resolution).await,
+        ProviderKind::Unsupported(_) => false,
+    };
 
     (
         StatusCode::OK,
-        Json(json!({
-            "installed": true,
-            "logged_in": logged_in,
-            "version": version,
-            "path": resolution.resolved_path,
-            "canonical_path": resolution.canonical_path,
-            "source": resolution.source,
-            "failure_kind": failure_kind,
-            "attempts": resolution.attempts,
-        })),
+        Json(OnboardingProviderCheckResponse::Checked {
+            installed: true,
+            logged_in,
+            version,
+            path: resolution.resolved_path,
+            canonical_path: resolution.canonical_path,
+            source: resolution.source,
+            failure_kind,
+            attempts: resolution.attempts,
+        }),
     )
 }
 
-// ── AI Prompt Generation ────────────────────────────────────
+async fn agy_signed_in(resolution: &BinaryResolution) -> bool {
+    let Some(path) = resolution.resolved_path.as_deref() else {
+        return false;
+    };
+    let mut command = std::process::Command::new(path);
+    apply_binary_resolution(&mut command, resolution);
+    if crate::config::test_instance::environment::configure_child_command(&mut command).is_err() {
+        return false;
+    }
+    let mut command = tokio::process::Command::from(command);
+    command
+        .args(["login", "--status"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    tokio::time::timeout(AGY_LOGIN_STATUS_TIMEOUT, command.status())
+        .await
+        .is_ok_and(|status| status.is_ok_and(|status| status.success()))
+}
 
 #[derive(Debug, Deserialize)]
 pub struct GeneratePromptBody {
@@ -115,9 +140,16 @@ fn prompt_generation_provider(requested: Option<&str>) -> ProviderKind {
         .unwrap_or(ProviderKind::Claude)
 }
 
-/// POST /api/onboarding/generate-prompt
-/// Generates a system prompt for a custom agent using the local CLI.
-pub async fn generate_prompt(body: GeneratePromptBody) -> (StatusCode, Json<serde_json::Value>) {
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct OnboardingPromptResponse {
+    prompt: String,
+    source: &'static str,
+}
+
+pub async fn generate_prompt(
+    body: GeneratePromptBody,
+) -> (StatusCode, Json<OnboardingPromptResponse>) {
     let provider = prompt_generation_provider(body.provider.as_deref());
 
     let instruction = format!(
@@ -132,7 +164,7 @@ pub async fn generate_prompt(body: GeneratePromptBody) -> (StatusCode, Json<serd
     let result = provider_exec::execute_simple_with_timeout(
         provider,
         instruction,
-        std::time::Duration::from_secs(timeout_secs),
+        Duration::from_secs(timeout_secs),
         "onboarding prompt generation".to_string(),
     )
     .await;
@@ -141,12 +173,14 @@ pub async fn generate_prompt(body: GeneratePromptBody) -> (StatusCode, Json<serd
         if !text.trim().is_empty() {
             return (
                 StatusCode::OK,
-                Json(json!({ "prompt": text.trim(), "source": "ai" })),
+                Json(OnboardingPromptResponse {
+                    prompt: text.trim().to_owned(),
+                    source: "ai",
+                }),
             );
         }
     }
 
-    // Fallback to template
     let fallback = format!(
         "당신은 '{name}'입니다. {desc}\n\n\
          ## 역할\n\
@@ -162,7 +196,10 @@ pub async fn generate_prompt(body: GeneratePromptBody) -> (StatusCode, Json<serd
 
     (
         StatusCode::OK,
-        Json(json!({ "prompt": fallback, "source": "template" })),
+        Json(OnboardingPromptResponse {
+            prompt: fallback,
+            source: "template",
+        }),
     )
 }
 
@@ -177,6 +214,42 @@ mod tests {
             assert_eq!(provider, ProviderKind::Unsupported(requested.to_string()));
             assert!(provider.execution_adapter().is_none());
         }
+        for requested in ["agy", "antigravity"] {
+            assert_eq!(
+                prompt_generation_provider(Some(requested)),
+                ProviderKind::Antigravity
+            );
+        }
         assert_eq!(prompt_generation_provider(None), ProviderKind::Claude);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn agy_check_reports_the_cli_login_status() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        for (login_exit, expected) in [(0, true), (1, false)] {
+            let cli = dir.path().join(format!("agy-{login_exit}"));
+            let script = format!(
+                "#!/bin/sh\n[ \"$1 $2\" = 'login --status' ] && exit {login_exit}\necho 1.6.4\n"
+            );
+            std::fs::write(&cli, script).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let _cli = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_AGY_PATH",
+                &cli,
+            );
+            let (status, Json(response)) = check_provider(CheckProviderBody {
+                provider: "antigravity".into(),
+            })
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let response = serde_json::to_value(response).unwrap();
+            assert_eq!(response["installed"], true);
+            assert_eq!(response["version"], "1.6.4");
+            assert_eq!(response["logged_in"], expected);
+        }
     }
 }

@@ -6,12 +6,6 @@ enum LegacyDiscordPayload<'a> {
     Message(&'a str),
 }
 
-#[derive(Clone, Copy)]
-enum LegacyDiscordDestination {
-    Channel(u64),
-    User(u64),
-}
-
 trait LegacyDiscordSender {
     async fn send_file(
         &self,
@@ -24,13 +18,6 @@ trait LegacyDiscordSender {
         &self,
         token: &str,
         channel_id: u64,
-        message: &str,
-    ) -> Result<(), Box<dyn std::error::Error>>;
-
-    async fn send_user_message(
-        &self,
-        token: &str,
-        user_id: u64,
         message: &str,
     ) -> Result<(), Box<dyn std::error::Error>>;
 }
@@ -55,15 +42,6 @@ impl LegacyDiscordSender for ServiceLegacyDiscordSender {
     ) -> Result<(), Box<dyn std::error::Error>> {
         services::discord::send_message_to_channel(token, channel_id, message).await
     }
-
-    async fn send_user_message(
-        &self,
-        token: &str,
-        user_id: u64,
-        message: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        services::discord::send_message_to_user(token, user_id, message).await
-    }
 }
 
 impl LegacyDiscordPayload<'_> {
@@ -71,65 +49,30 @@ impl LegacyDiscordPayload<'_> {
         self,
         sender: &S,
         token: &str,
-        destination: LegacyDiscordDestination,
+        channel_id: u64,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        match (self, destination) {
-            (Self::File(path), LegacyDiscordDestination::Channel(channel_id)) => {
-                sender.send_file(token, channel_id, path).await
-            }
-            (Self::Message(message), LegacyDiscordDestination::Channel(channel_id)) => {
+        match self {
+            Self::File(path) => sender.send_file(token, channel_id, path).await,
+            Self::Message(message) => {
                 sender
                     .send_channel_message(token, channel_id, message)
                     .await
             }
-            (Self::Message(message), LegacyDiscordDestination::User(user_id)) => {
-                sender.send_user_message(token, user_id, message).await
-            }
-            (Self::File(_), LegacyDiscordDestination::User(_)) => {
-                unreachable!("legacy Discord file sends only support channels")
-            }
-        }
-    }
-}
-
-impl LegacyDiscordDestination {
-    fn success_message(self, payload: LegacyDiscordPayload<'_>) -> String {
-        match (payload, self) {
-            (LegacyDiscordPayload::File(path), Self::Channel(_)) => format!("File sent: {path}"),
-            (LegacyDiscordPayload::Message(_), Self::Channel(channel_id)) => {
-                format!("Message sent to channel {channel_id}")
-            }
-            (LegacyDiscordPayload::Message(_), Self::User(user_id)) => {
-                format!("Message sent to user {user_id}")
-            }
-            (LegacyDiscordPayload::File(_), Self::User(_)) => {
-                unreachable!("legacy Discord file sends only support channels")
-            }
         }
     }
 
-    fn failure_message(self, payload: LegacyDiscordPayload<'_>, error: &str) -> String {
-        match (payload, self) {
-            (LegacyDiscordPayload::File(_), Self::Channel(_)) => {
-                format!("Failed to send file: {error}")
-            }
-            (LegacyDiscordPayload::Message(_), Self::Channel(_)) => {
-                format!("Failed to send message: {error}")
-            }
-            (LegacyDiscordPayload::Message(_), Self::User(_)) => {
-                format!("Failed to send DM: {error}")
-            }
-            (LegacyDiscordPayload::File(_), Self::User(_)) => {
-                unreachable!("legacy Discord file sends only support channels")
-            }
+    fn success_message(self, channel_id: u64) -> String {
+        match self {
+            Self::File(path) => format!("File sent: {path}"),
+            Self::Message(_) => format!("Message sent to channel {channel_id}"),
         }
     }
 
-    fn supports(self, payload: LegacyDiscordPayload<'_>) -> bool {
-        !matches!(
-            (payload, self),
-            (LegacyDiscordPayload::File(_), Self::User(_))
-        )
+    fn failure_message(self, error: &str) -> String {
+        match self {
+            Self::File(_) => format!("Failed to send file: {error}"),
+            Self::Message(_) => format!("Failed to send message: {error}"),
+        }
     }
 }
 
@@ -141,7 +84,7 @@ enum LegacyDiscordTokenSelection<'a> {
 
 struct LegacyDiscordSend<'a> {
     payload: LegacyDiscordPayload<'a>,
-    destination: LegacyDiscordDestination,
+    channel_id: u64,
     token_selection: LegacyDiscordTokenSelection<'a>,
 }
 
@@ -188,7 +131,6 @@ where
 }
 
 fn execute_legacy_discord_send(request: LegacyDiscordSend<'_>) {
-    debug_assert!(request.destination.supports(request.payload));
     let tokens = match resolve_legacy_discord_tokens(request.token_selection) {
         Ok(tokens) => tokens,
         Err(error) => {
@@ -203,11 +145,11 @@ fn execute_legacy_discord_send(request: LegacyDiscordSend<'_>) {
         for token in tokens {
             match request
                 .payload
-                .send(&ServiceLegacyDiscordSender, &token, request.destination)
+                .send(&ServiceLegacyDiscordSender, &token, request.channel_id)
                 .await
             {
                 Ok(()) => {
-                    println!("{}", request.destination.success_message(request.payload));
+                    println!("{}", request.payload.success_message(request.channel_id));
                     return;
                 }
                 Err(error) => last_error = Some(error.to_string()),
@@ -215,10 +157,7 @@ fn execute_legacy_discord_send(request: LegacyDiscordSend<'_>) {
         }
 
         let error = last_error.unwrap_or_else(|| "unknown error".to_string());
-        eprintln!(
-            "{}",
-            request.destination.failure_message(request.payload, &error)
-        );
+        eprintln!("{}", request.payload.failure_message(&error));
         std::process::exit(1);
     });
 }
@@ -226,7 +165,7 @@ fn execute_legacy_discord_send(request: LegacyDiscordSend<'_>) {
 pub fn handle_discord_sendfile(path: &str, channel_id: u64, hash_key: &str) {
     execute_legacy_discord_send(LegacyDiscordSend {
         payload: LegacyDiscordPayload::File(path),
-        destination: LegacyDiscordDestination::Channel(channel_id),
+        channel_id,
         token_selection: LegacyDiscordTokenSelection::RequiredHash(hash_key),
     });
 }
@@ -234,15 +173,7 @@ pub fn handle_discord_sendfile(path: &str, channel_id: u64, hash_key: &str) {
 pub fn handle_discord_sendmessage(message: &str, channel_id: u64, hash_key: Option<&str>) {
     execute_legacy_discord_send(LegacyDiscordSend {
         payload: LegacyDiscordPayload::Message(message),
-        destination: LegacyDiscordDestination::Channel(channel_id),
-        token_selection: LegacyDiscordTokenSelection::OptionalHash(hash_key),
-    });
-}
-
-pub fn handle_discord_senddm(message: &str, user_id: u64, hash_key: Option<&str>) {
-    execute_legacy_discord_send(LegacyDiscordSend {
-        payload: LegacyDiscordPayload::Message(message),
-        destination: LegacyDiscordDestination::User(user_id),
+        channel_id,
         token_selection: LegacyDiscordTokenSelection::OptionalHash(hash_key),
     });
 }
@@ -252,8 +183,8 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use super::{
-        LegacyDiscordDestination, LegacyDiscordPayload, LegacyDiscordSender,
-        LegacyDiscordTokenSelection, resolve_legacy_discord_tokens_with,
+        LegacyDiscordPayload, LegacyDiscordSender, LegacyDiscordTokenSelection,
+        resolve_legacy_discord_tokens_with,
     };
 
     #[derive(Debug, PartialEq, Eq)]
@@ -266,11 +197,6 @@ mod tests {
         ChannelMessage {
             token: String,
             channel_id: u64,
-            message: String,
-        },
-        UserMessage {
-            token: String,
-            user_id: u64,
             message: String,
         },
     }
@@ -308,20 +234,6 @@ mod tests {
             });
             Ok(())
         }
-
-        async fn send_user_message(
-            &self,
-            token: &str,
-            user_id: u64,
-            message: &str,
-        ) -> Result<(), Box<dyn std::error::Error>> {
-            self.sends.borrow_mut().push(RecordedSend::UserMessage {
-                token: token.to_string(),
-                user_id,
-                message: message.to_string(),
-            });
-            Ok(())
-        }
     }
 
     #[test]
@@ -329,7 +241,6 @@ mod tests {
         for selection in [
             LegacyDiscordTokenSelection::RequiredHash("file-key"),
             LegacyDiscordTokenSelection::OptionalHash(Some("message-key")),
-            LegacyDiscordTokenSelection::OptionalHash(Some("dm-key")),
         ] {
             let configured_loaded = Cell::new(false);
             let expected_key = match selection {
@@ -392,39 +303,18 @@ mod tests {
     #[test]
     fn payload_messages_preserve_each_legacy_cli_contract() {
         let file = LegacyDiscordPayload::File("/tmp/report.txt");
-        let channel = LegacyDiscordDestination::Channel(42);
-        assert_eq!(channel.success_message(file), "File sent: /tmp/report.txt");
+        assert_eq!(file.success_message(42), "File sent: /tmp/report.txt");
         assert_eq!(
-            channel.failure_message(file, "denied"),
+            file.failure_message("denied"),
             "Failed to send file: denied"
         );
 
         let message = LegacyDiscordPayload::Message("hello");
+        assert_eq!(message.success_message(42), "Message sent to channel 42");
         assert_eq!(
-            channel.success_message(message),
-            "Message sent to channel 42"
-        );
-        assert_eq!(
-            channel.failure_message(message, "denied"),
+            message.failure_message("denied"),
             "Failed to send message: denied"
         );
-
-        let user = LegacyDiscordDestination::User(43);
-        assert_eq!(user.success_message(message), "Message sent to user 43");
-        assert_eq!(
-            user.failure_message(message, "denied"),
-            "Failed to send DM: denied"
-        );
-    }
-
-    #[test]
-    fn destination_contract_accepts_only_the_three_legacy_send_shapes() {
-        let channel = LegacyDiscordDestination::Channel(42);
-        let user = LegacyDiscordDestination::User(43);
-        assert!(channel.supports(LegacyDiscordPayload::File("report.txt")));
-        assert!(channel.supports(LegacyDiscordPayload::Message("hello")));
-        assert!(user.supports(LegacyDiscordPayload::Message("hello")));
-        assert!(!user.supports(LegacyDiscordPayload::File("report.txt")));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -432,21 +322,13 @@ mod tests {
         let sender = RecordingSender::default();
 
         LegacyDiscordPayload::File("/tmp/report.txt")
-            .send(&sender, "file-token", LegacyDiscordDestination::Channel(42))
+            .send(&sender, "file-token", 42)
             .await
             .expect("file dispatch should succeed");
         LegacyDiscordPayload::Message("channel body")
-            .send(
-                &sender,
-                "channel-token",
-                LegacyDiscordDestination::Channel(43),
-            )
+            .send(&sender, "channel-token", 43)
             .await
             .expect("channel message dispatch should succeed");
-        LegacyDiscordPayload::Message("dm body")
-            .send(&sender, "dm-token", LegacyDiscordDestination::User(44))
-            .await
-            .expect("user message dispatch should succeed");
 
         assert_eq!(
             *sender.sends.borrow(),
@@ -460,11 +342,6 @@ mod tests {
                     token: "channel-token".to_string(),
                     channel_id: 43,
                     message: "channel body".to_string(),
-                },
-                RecordedSend::UserMessage {
-                    token: "dm-token".to_string(),
-                    user_id: 44,
-                    message: "dm body".to_string(),
                 },
             ]
         );

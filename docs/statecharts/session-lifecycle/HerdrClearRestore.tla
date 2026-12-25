@@ -134,4 +134,61 @@ AuthorizedClearEnds == (HasExactTarget /\ s.request = "started") ~> (s.row = "re
 
 NoUnprovenWorkspaceRemoved == ~s.unsafe
 EmptyWorkspaceEventuallyCleared == Eligible ~> (s.workspace = "closed" \/ ~Eligible)
+
+FenceRetired == {"retired", "retired-placed"}
+FenceRows == {"pending-exact", "pending-placed", "bound"} \cup FenceRetired
+FenceErrors == {"missing", "unknown", "read-error"}
+ForeignRows == {"other-row", "other-nonce", "other-owner", "other-location",
+                "other-expected", "other-source"}
+
+Advances(old, new) ==
+    \/ old = "pending-exact" /\ new \in {"bound", "retired"}
+    \/ old = "bound" /\ new = "retired"
+    \/ old = "pending-placed" /\ new = "retired-placed"
+
+FenceInit ==
+    \E original \in FenceRows :
+        s = [seen |-> original, phase |-> "fence", retries |-> 0,
+             writes |-> 0, firstChanged |-> FALSE, blocked |-> FALSE,
+             ready |-> FALSE, endProven |-> FALSE, observedRetired |-> FALSE]
+
+PrepareFence ==
+    /\ s.phase = "fence"
+    /\ \E proof \in {"ended", "running", "unavailable"} :
+        IF s.seen \notin FenceRetired \/ (s.seen = "retired" /\ proof = "ended")
+        THEN s' = [s EXCEPT !.phase = "check", !.endProven = s.seen = "retired" /\ proof = "ended"]
+        ELSE s' = [s EXCEPT !.phase = IF proof = "unavailable" THEN "unconfirmed" ELSE "refused",
+                            !.blocked = TRUE]
+
+CompareFencedRow ==
+    /\ s.phase = "check"
+    /\ \E current \in FenceRows \cup FenceErrors \cup ForeignRows :
+        IF current = s.seen
+        THEN s' = [s EXCEPT !.phase = IF current \in FenceRetired THEN "done" ELSE "send",
+                            !.ready = TRUE, !.observedRetired = current \in FenceRetired]
+        ELSE IF Advances(s.seen, current) /\ s.retries = 0
+             THEN IF Variant = "FenceBefore"
+                  THEN s' = [s EXCEPT !.phase = "refused", !.firstChanged = TRUE]
+                  ELSE s' = [s EXCEPT !.phase = "fence", !.seen = current, !.retries = 1, !.firstChanged = TRUE]
+             ELSE s' = [s EXCEPT !.phase = "refused", !.blocked = TRUE]
+
+SendClose ==
+    /\ s.phase = "send"
+    /\ s' = [s EXCEPT !.phase = "sent", !.writes = @ + 1]
+
+ObserveClose ==
+    /\ s.phase = "sent"
+    /\ \E outcome \in {"done", "unconfirmed"} :
+        s' = [s EXCEPT !.phase = outcome]
+
+FenceNext == PrepareFence \/ CompareFencedRow \/ SendClose \/ ObserveClose
+FenceSpec == FenceInit /\ [][FenceNext]_vars
+             /\ WF_vars(PrepareFence) /\ WF_vars(CompareFencedRow) /\ WF_vars(SendClose) /\ WF_vars(ObserveClose)
+
+FenceBeforeClose == s.writes # 0 => s.ready /\ ~s.blocked /\ ~s.observedRetired
+FenceRetiredNeedsProof == s.observedRetired => s.seen = "retired" /\ s.endProven /\ s.ready /\ ~s.blocked
+FenceEffectsBounded == s.retries <= 1 /\ s.writes <= 1
+FirstAdvancementRetried == s.firstChanged => s.retries = 1
+FenceClearResolves == (s.phase = "fence") ~> (s.phase \in {"done", "refused", "unconfirmed"})
+
 ====

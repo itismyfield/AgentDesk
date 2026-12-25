@@ -1,0 +1,5 @@
+[
+  "column:intake_session_owners.routing_cleanup",
+  "constraint:execution_cleanup_shape",
+  "function:intake_routing_bundle_retention"
+]

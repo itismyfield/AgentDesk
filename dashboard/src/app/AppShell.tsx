@@ -19,9 +19,10 @@ import type { Notification } from "../components/NotificationCenter";
 import { useFocusTrap } from "../components/common/overlay";
 import { AlertDialog } from "../kit/free/dialog-clean";
 import { agentName, buildRunningNowTasks, classifyAgents } from "../components/home/homeModel";
-import { AgentTurnsProvider, reconcileStaleSessionTurn, stopAgentTurn, useAgentTurns } from "../components/home/useHomeData";
+import { AgentTurnsProvider, loadHomeCampaigns, reconcileStaleSessionTurn, stopAgentTurn, useAgentTurns, usePolled } from "../components/home/useHomeData";
+import { ProjectScopeProvider } from "../components/projects/workspaces";
 import { MOBILE_LAYOUT_MEDIA_QUERY, TABLET_RAIL_MEDIA_QUERY } from "./breakpoints";
-import { DEFAULT_ROUTE_PATH, PRIMARY_ROUTES, findRouteByPath, type AppRouteEntry, type AppRouteId } from "./routes";
+import { DEFAULT_ROUTE_PATH, PRIMARY_ROUTES, findRouteByPath, type AppRouteEntry } from "./routes";
 import { AppMobileNavigation } from "./AppMobileNavigation";
 import { AppSidebar } from "./AppSidebar";
 import { AppTopBar } from "./AppTopBar";
@@ -53,7 +54,6 @@ type StopTaskPrompt =
 
 interface AppShellProps {
   wsConnected: boolean;
-  wsLastEventTs: number | null;
   notifications: Notification[];
   pushNotification: (message: string, type?: Notification["type"]) => string;
   updateNotification: (
@@ -74,7 +74,6 @@ const SHELL_BOTTOM_SHEET_Z_INDEX = ROUTE_OVERLAY_BASE_Z_INDEX - 5;
 
 export default function AppShell({
   wsConnected,
-  wsLastEventTs,
   notifications,
   pushNotification,
   updateNotification,
@@ -99,6 +98,7 @@ export default function AppShell({
   } = useWorkspace();
 
   const mainRef = useRef<HTMLElement>(null);
+  const projectDigest = usePolled(loadHomeCampaigns, 60_000);
   const [agentInfoAgent, setAgentInfoAgent] = useState<Agent | null>(null);
   const [showCommandPalette, setShowCommandPaletteState] = useState(false);
   const [showShortcutHelp, setShowShortcutHelpState] = useState(false);
@@ -225,7 +225,6 @@ export default function AppShell({
   const unreadCount = notifications.filter(
     (notification) => Date.now() - notification.ts < 60_000,
   ).length;
-  const attentionCount = (stats?.kanban.review_queue ?? 0) + (stats?.kanban.blocked ?? 0);
   const resolvedTheme = useMemo(
     () => resolveThemePreference(themePreference, prefersDarkScheme),
     [prefersDarkScheme, themePreference],
@@ -484,11 +483,6 @@ export default function AppShell({
     applyShellThemePreference(activeTheme === "dark" ? "light" : "dark");
   }, [applyShellThemePreference, resolvedTheme]);
 
-  const syncedSettings = useMemo(
-    () => (settings.theme === themePreference ? settings : { ...settings, theme: themePreference }),
-    [settings, themePreference],
-  );
-
   const toggleSidebarCollapsed = useCallback(() => {
     setSidebarOverride((prev) => {
       const currentlyCollapsed = prev !== null ? prev === "collapsed" : isTabletRailViewport;
@@ -556,15 +550,10 @@ export default function AppShell({
     (currentRoute && !MOBILE_PRIMARY_ROUTE_IDS.includes(currentRoute.id))
       ? "more"
       : currentRoute?.id ?? "home";
-  const sidebarBadgeForRoute = useCallback(
-    (routeId: AppRouteId): number | undefined => {
-      return routeId === "campaigns" && attentionCount > 0 ? attentionCount : undefined;
-    },
-    [attentionCount],
-  );
 
   return (
     <AgentTurnsProvider turns={runningTurns} watched={workingAgentIds}>
+    <ProjectScopeProvider digest={projectDigest}>
     <div
       className="fixed inset-0 flex overflow-hidden"
       style={{
@@ -576,6 +565,19 @@ export default function AppShell({
         inert={modalOverlayOpen || undefined}
         className="flex min-w-0 flex-1 overflow-hidden"
       >
+        {!focused && (
+          <a
+            href="#main-content"
+            className="skip-to-content"
+            onClick={(event) => {
+              event.preventDefault();
+              mainRef.current?.focus();
+            }}
+          >
+            {tr("본문으로 건너뛰기", "Skip to main content")}
+          </a>
+        )}
+
         {!isMobileViewport && !focused && (
           <AppSidebar
             collapsed={sidebarCollapsed}
@@ -583,12 +585,10 @@ export default function AppShell({
             currentRouteId={currentRoute?.id ?? null}
             iconForRoute={iconForRoute}
             isKo={isKo}
-            routeBadge={sidebarBadgeForRoute}
             routes={PRIMARY_ROUTES}
             sections={SIDEBAR_SECTION_ORDER}
             setAgentsPageTab={setAgentsPageTab}
             wsConnected={wsConnected}
-            wsLastEventTs={wsLastEventTs}
           />
         )}
 
@@ -618,7 +618,9 @@ export default function AppShell({
           )}
 
           <main
+            id="main-content"
             ref={mainRef}
+            tabIndex={-1}
             data-testid="app-main-scroll"
             className="min-h-0 flex-1 overflow-hidden"
             style={{
@@ -660,12 +662,11 @@ export default function AppShell({
                         openDefaultAgentInfo,
                         pushNotification,
                         setAgentsPageTab,
-                        settings: syncedSettings,
+                        settings,
                         stats,
                         updateNotification,
                         visibleDispatchedSessions,
                         wsConnected,
-                        wsLastEventTs,
                         refreshAgents,
                       }}
                     />
@@ -690,7 +691,6 @@ export default function AppShell({
           navigateToRoute={navigateToRoute}
           primaryRoutes={mobilePrimaryRoutes}
           resolvedTheme={resolvedTheme}
-          routeBadge={sidebarBadgeForRoute}
           setMoreOpen={setShowMobileMoreMenu}
           setShowTweaksPanel={setShowTweaksPanel}
           toggleShellTheme={toggleShellTheme}
@@ -767,6 +767,7 @@ export default function AppShell({
         onCancel={() => setStopTaskPrompt(null)}
       />
     </div>
+    </ProjectScopeProvider>
     </AgentTurnsProvider>
   );
 }

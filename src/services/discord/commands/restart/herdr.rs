@@ -1,4 +1,5 @@
 //! The restart command consumes the existing exact termination and preserves waiting input.
+use adk_runtime::services::discord_http::admitted;
 use std::sync::Arc;
 
 use futures::{FutureExt, future::BoxFuture};
@@ -11,6 +12,11 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
+    resume_plan::{self, OperatorSource, OperatorTarget},
+};
+use crate::services::discord::external_adopt::EXTERNAL_OWNED_NOTICE;
+use crate::services::discord::health::health_port::{
+    HostedResumeError, HostedResumeRequest, HostedResumeResult,
 };
 use crate::services::discord::herdr_terminate::http_force::{self, Released};
 use crate::services::discord::herdr_terminate::{
@@ -207,6 +213,9 @@ pub(in crate::services::discord::commands) async fn select(
         _ => return Selected::Refused(REFUSED.into()),
     };
     let record = match &row.record {
+        HostedRecord::Known(record) if record.external().is_some() => {
+            return Selected::Refused(EXTERNAL_OWNED_NOTICE.into());
+        }
         HostedRecord::Known(record) => record,
         // A row no Herdr execution ever held: the greeting's own turn launches or migrates it.
         HostedRecord::Legacy => return Selected::Vacant,
@@ -247,7 +256,7 @@ pub(in crate::services::discord::commands) async fn select(
     Selected::Target(Box::new(Target {
         pool,
         row,
-        record,
+        record: *record,
         key,
         dispatch,
     }))
@@ -378,6 +387,30 @@ async fn terminate(
     expected: http_force::Expected,
     epoch: Arc<Epoch>,
 ) -> Result<Applied, String> {
+    let id = target.row.session_id();
+    let pool = target.pool.clone();
+    let applied = end_exact(shared, target, expected, ("restart", None), move |held| {
+        async move { apply(held, &pool, id, &epoch).await }.boxed()
+    })
+    .await
+    .map_err(failure)?;
+    match applied {
+        Applied::Failed => Err(Applied::Failed.response().into()),
+        applied => Ok(applied),
+    }
+}
+
+async fn end_exact<T, P>(
+    shared: &Arc<SharedData>,
+    target: Target,
+    expected: http_force::Expected,
+    (reason, mut transition): (&str, Option<tokio::sync::OwnedMutexGuard<()>>),
+    postlude: P,
+) -> Result<T, TerminationResult>
+where
+    T: Released,
+    P: for<'a> FnOnce(&'a RetiredExclusion) -> BoxFuture<'a, T> + Send + 'static,
+{
     let Target {
         pool,
         row,
@@ -385,49 +418,646 @@ async fn terminate(
         key,
         ..
     } = target;
-    let Some(registry) = shared.health_registry() else {
-        return Err(REFUSED.into());
-    };
+    let registry = shared
+        .health_registry()
+        .ok_or_else(|| TerminationResult::Refused(REFUSED.into()))?;
     let request = || OperatorTerminate {
         session_key: key.clone(),
         execution_nonce: record.execution_nonce.clone(),
     };
-    let id = row.session_id();
-    let recovered = herdr_terminate::restart_recovery::recover_ended(
+    let recovered = herdr_terminate::restart_recovery::recover_ended_with_transition(
         request(),
         expected.clone(),
         shared.clone(),
         &pool,
-    );
-    let applied = match recovered.await.map_err(failure)? {
-        Some(held) => {
-            tracing::info!(
-                sessions_row = id,
-                "restart finished an execution that had already ended"
-            );
-            let result = apply(&held, &pool, id, &epoch).await;
-            drop(held);
-            result.released().await
-        }
-        None => {
-            let pool_for_postlude = pool.clone();
-            let (result, applied) = http_force::terminate_for_http(
-                registry.as_ref(),
-                pool,
-                (request(), expected),
-                "restart",
-                move |held| {
-                    async move { apply(held, &pool_for_postlude, id, &epoch).await }.boxed()
-                },
-            )
-            .await;
-            applied.ok_or_else(|| failure(result))?
-        }
-    };
-    match applied {
-        Applied::Failed => Err(Applied::Failed.response().into()),
-        applied => Ok(applied),
+        &mut transition,
+    )
+    .await?;
+    if let Some(held) = recovered {
+        tracing::info!(
+            sessions_row = row.session_id(),
+            reason,
+            "finished an execution that had already ended"
+        );
+        let applied = postlude(&held).await;
+        drop(held);
+        return Ok(applied.released().await);
     }
+    let (result, applied) = http_force::terminate_for_http_with_transition(
+        registry.as_ref(),
+        pool,
+        (request(), expected),
+        reason,
+        transition.map(|guard| (shared.clone(), guard)),
+        postlude,
+    )
+    .await;
+    applied.ok_or(result)
+}
+
+struct Rebound(Result<HostedResumeResult, HostedResumeError>);
+
+impl Released for Rebound {}
+
+pub(in crate::services::discord) async fn resume(
+    shared: Arc<SharedData>,
+    request: HostedResumeRequest,
+    transition: tokio::sync::OwnedMutexGuard<()>,
+) -> Result<HostedResumeResult, HostedResumeError> {
+    tokio::spawn(resume_inner(shared, request, transition))
+        .await
+        .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?
+}
+
+fn resume_refusal() -> HostedResumeError {
+    HostedResumeError::HostUnsupported(
+        "the exact Herdr execution or resume proof is unverified".into(),
+    )
+}
+
+fn resume_close_error(result: TerminationResult) -> HostedResumeError {
+    if matches!(&result, TerminationResult::Refused(reason) if reason == "resume channel is busy or unverified")
+    {
+        return HostedResumeError::ActiveTurn;
+    }
+    let (_, detail) = result.outcome();
+    HostedResumeError::HostUnsupported(detail.to_string())
+}
+
+async fn resume_inner(
+    shared: Arc<SharedData>,
+    request: HostedResumeRequest,
+    transition: tokio::sync::OwnedMutexGuard<()>,
+) -> Result<HostedResumeResult, HostedResumeError> {
+    let channel = request.channel;
+    let provider = &request.provider;
+    let gate = Gate::begin(&shared, channel).map_err(|_| HostedResumeError::TransitionBusy)?;
+    let epoch = clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get());
+    if !epoch.unchanged() {
+        return Err(HostedResumeError::TransitionBusy);
+    }
+    let agy = *provider == ProviderKind::Antigravity;
+    let target = match select(&shared, provider, channel).await {
+        Selected::Target(target) => target,
+        Selected::Vacant if agy => return Err(HostedResumeError::NoPreviousSession),
+        _ => return Err(resume_refusal()),
+    };
+    if target.dispatch.is_some() {
+        return Err(HostedResumeError::ActiveTurn);
+    }
+    let placed = target.record.location.as_ref().is_some_and(|location| {
+        location.host == "herdr"
+            && location.execution_node == request.execution_node
+            && location.endpoint_config_key == request.endpoint_key
+    });
+    if target.row.session_id() != request.row_id
+        || crate::domain::session_identity::tmux_name_from_session_key(&request.key).as_deref()
+            != Some(&target.record.owner.logical_key)
+        || !matches!(
+            target.record.state,
+            HostedState::Bound | HostedState::Retired
+        )
+        || !(placed || agy && !target.live())
+        || agy
+            && crate::services::turn_host::expected_owner(
+                provider,
+                channel.get(),
+                Some(&request.key),
+            )
+            .as_ref()
+                != Some(&target.record.owner)
+    {
+        return Err(resume_refusal());
+    }
+    herdr_terminate::require_resume_idle(&shared, channel, &target.record.execution_nonce)
+        .await
+        .map_err(resume_close_error)?;
+    if agy {
+        return resume_agy(&shared, &target, &request, &epoch).await;
+    }
+    let logical = target.record.owner.logical_key.clone();
+    let expected_logical = logical.clone();
+    let host_clear = tokio::task::spawn_blocking(move || {
+        use crate::services::session_host::{HostKind, HostKindMarker, read_host_kind_marker};
+        matches!(
+            read_host_kind_marker(&logical),
+            HostKindMarker::Absent | HostKindMarker::Known(HostKind::Herdr)
+        )
+    })
+    .await
+    .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?;
+    if !host_clear {
+        return Err(resume_refusal());
+    }
+    let (pin, auto) = prepare_resume_target(&shared, &target, &request).await?;
+    if request
+        .target_is_background(&pin.source.session_id, &expected_logical)
+        .await
+    {
+        return Err(HostedResumeError::BackgroundSession(pin.source.session_id));
+    }
+    if !epoch.unchanged() {
+        return Err(HostedResumeError::TransitionBusy);
+    }
+    let expected = http_force::Expected {
+        owner: target.record.owner.clone(),
+        dispatch: None,
+        captured_dispatch: true,
+    };
+    let pool = target.pool.clone();
+    let mirror = shared.clone();
+    let applied = end_exact(
+        &shared,
+        *target,
+        expected,
+        ("resume", Some(transition)),
+        move |held| {
+            async move {
+                Rebound(
+                    async {
+                        let record = held.execution().ok_or_else(resume_refusal)?;
+                        if !epoch.unchanged() {
+                            return Err(HostedResumeError::TransitionBusy);
+                        }
+                        let next = pin.clone();
+                        tokio::task::spawn_blocking(move || {
+                            verify_resume_target(&next)?;
+                            check_age(&next, false)?;
+                            std::fs::File::open(&next.source.path)
+                                .and_then(|file| file.set_modified(std::time::SystemTime::now()))
+                                .map_err(|error| HostedResumeError::Filesystem(error.to_string()))
+                        })
+                        .await
+                        .map_err(|error| HostedResumeError::Filesystem(error.to_string()))??;
+                        let saved = resume_plan::save_operator_target_pg(
+                            &pool,
+                            request.row_id,
+                            record,
+                            &pin,
+                        )
+                        .await
+                        .map_err(|error| HostedResumeError::Database(error.to_string()))?;
+                        if !saved || !epoch.unchanged() {
+                            return Err(HostedResumeError::TransitionBusy);
+                        }
+                        crate::services::discord::rebind_channel_session(
+                            &mirror,
+                            request.channel,
+                            &pin.cwd,
+                            &pin.source.session_id,
+                        )
+                        .await;
+                        if !epoch.unchanged() {
+                            return Err(HostedResumeError::TransitionBusy);
+                        }
+                        mirror.archive_replaced_session(
+                            &request.provider,
+                            request.channel,
+                            (
+                                request.current_session.as_deref(),
+                                Some(&pin.source.session_id),
+                            ),
+                            None,
+                        );
+                        Ok(HostedResumeResult {
+                            cwd: pin.cwd,
+                            native: pin.source.session_id,
+                            auto_selected: auto,
+                        })
+                    }
+                    .await,
+                )
+            }
+            .boxed()
+        },
+    )
+    .await
+    .map_err(resume_close_error)?;
+    drop(gate);
+    applied.0
+}
+
+async fn resume_agy(
+    shared: &SharedData,
+    target: &Target,
+    request: &HostedResumeRequest,
+    epoch: &Epoch,
+) -> Result<HostedResumeResult, HostedResumeError> {
+    use crate::services::{agy_acp::session_files, tui_o::writer::agy_delivery};
+    let database = |error: anyhow::Error| HostedResumeError::Database(error.to_string());
+    let clear = resume_plan::operator_clear_pg(&target.pool, &target.record.owner, request.row_id)
+        .await
+        .map_err(database)?;
+    let record = target.record.clone();
+    let (native, cwd) =
+        tokio::task::spawn_blocking(move || agy_delivery::recorded_conversation(&record))
+            .await
+            .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?
+            .ok_or(HostedResumeError::NoPreviousSession)?;
+    let requested = request
+        .requested_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let real = |cwd: &str| std::fs::canonicalize(cwd).ok().filter(|cwd| cwd.is_dir());
+    if requested.is_some_and(|id| id != native)
+        || (request.requested_cwd.as_deref()).is_some_and(|wanted| real(wanted) != real(&cwd))
+    {
+        return Err(HostedResumeError::TargetTranscriptMissing(format!(
+            "this agy channel can only resume its recorded conversation {native} in {cwd}"
+        )));
+    }
+    if !session_files::is_native_session_id(&native) || real(&cwd).is_none() {
+        return Err(HostedResumeError::TargetTranscriptMissing(format!(
+            "the recorded agy conversation or its worktree is missing: {cwd}"
+        )));
+    }
+    if requested.is_none()
+        && request.current_session.as_ref() == Some(&native)
+        && request.current_cwd.as_ref() == Some(&cwd)
+    {
+        return Err(HostedResumeError::NoPreviousSession);
+    }
+    if !epoch.unchanged() {
+        return Err(HostedResumeError::TransitionBusy);
+    }
+    if !resume_plan::rebind_recorded_pg(
+        &target.pool,
+        request.row_id,
+        &target.record,
+        clear,
+        (&cwd, &native),
+    )
+    .await
+    .map_err(database)?
+    {
+        return Err(HostedResumeError::HostUnsupported(
+            "the stored agy session changed or another session holds its conversation".into(),
+        ));
+    }
+    crate::services::discord::rebind_channel_session(shared, request.channel, &cwd, &native).await;
+    Ok(HostedResumeResult {
+        cwd,
+        native,
+        auto_selected: requested.is_none(),
+    })
+}
+
+async fn prepare_resume_target(
+    shared: &SharedData,
+    current: &Target,
+    request: &HostedResumeRequest,
+) -> Result<(OperatorTarget, bool), HostedResumeError> {
+    let owned = current.record.owner.clone();
+    let (clear_generation, clear_token) =
+        resume_plan::operator_clear_pg(&current.pool, &owned, request.row_id)
+            .await
+            .map_err(|error| HostedResumeError::Database(error.to_string()))?;
+    let auto = request
+        .requested_id
+        .as_deref()
+        .is_none_or(|session| session.trim().is_empty());
+    let request = (*request).clone();
+    let record = current.record.clone();
+    let channel = request.channel;
+    let alternate = shared
+        .dispatch
+        .role_overrides
+        .get(&channel)
+        .map(|role| *role);
+    let (channel_name, parent, live_route) = if alternate.is_none() {
+        resume_channel_labels(shared, channel).await?
+    } else {
+        (None, None, false)
+    };
+    let target = tokio::task::spawn_blocking(move || {
+        let inherited = parent
+            .as_ref()
+            .map(|(id, name)| (*id, name.as_deref()))
+            .filter(|(id, name)| {
+                crate::services::discord::agentdesk_config::thread_inheritance_enabled(*id, *name)
+            });
+        let launch_role = crate::services::discord::org_schema::launch_role;
+        let role = match alternate {
+            Some(role) => Some(launch_role(role, None, None).ok_or_else(resume_refusal)?),
+            None => launch_role(channel, channel_name.as_deref(), inherited),
+        };
+        if (alternate.is_some() || live_route)
+            && role
+                .as_ref()
+                .and_then(|role| role.provider.as_ref())
+                .is_some_and(|provider| provider != &request.provider)
+        {
+            return Err(resume_refusal());
+        }
+        let agent = role.as_ref().map(|role| role.role_id.as_str());
+        find_resume_target(request, record, (clear_generation, clear_token), agent)
+    })
+    .await
+    .map_err(|error| HostedResumeError::Filesystem(error.to_string()))??;
+    if target.owner.provider == "claude" {
+        let profile = resume_plan::operator_profile_pg(
+            &current.pool,
+            current.row.session_id(),
+            &target.source.binding_nonce,
+        )
+        .await
+        .map_err(|error| HostedResumeError::Database(error.to_string()))?;
+        let proven = profile.as_ref().is_some_and(|(profile, root)| {
+            *profile == target.profile && root.as_deref() == target.provider_root.to_str()
+        });
+        if !proven {
+            return Err(resume_refusal());
+        }
+    }
+    let available = resume_plan::operator_target_available_pg(
+        &current.pool,
+        current.row.session_id(),
+        &target.owner.provider,
+        &target.source.session_id,
+    )
+    .await
+    .map_err(|error| HostedResumeError::Database(error.to_string()))?;
+    if !available {
+        return Err(resume_refusal());
+    }
+    Ok((target, auto))
+}
+
+type ResumeParent = (ChannelId, Option<String>);
+
+async fn resume_channel_labels(
+    shared: &SharedData,
+    channel: ChannelId,
+) -> Result<(Option<String>, Option<ResumeParent>, bool), HostedResumeError> {
+    use crate::services::discord::session_runtime::{
+        known_thread_parent, resolve_thread_parent_and_record,
+    };
+    use crate::services::session_host::surface_policy::VerifiedSurface;
+    use poise::serenity_prelude::{Channel, ChannelType};
+
+    let parent = known_thread_parent(channel)
+        .map(ChannelId::new)
+        .or_else(|| super::super::config::provider_settings::feature_settings_parent(channel));
+    let (channel_name, parent) = {
+        let data = shared.core.lock().await;
+        let name = |id| {
+            data.sessions
+                .get(&id)
+                .and_then(|session| session.channel_name.clone())
+        };
+        (name(channel), parent.map(|id| (id, name(id))))
+    };
+    if channel_name.is_some() && parent.as_ref().is_some_and(|(_, name)| name.is_some()) {
+        return Ok((channel_name, parent, false));
+    }
+    let Some(http) = shared.serenity_http_or_token_fallback() else {
+        return Ok((channel_name, parent, false));
+    };
+    let refuse = || {
+        HostedResumeError::HostUnsupported(
+            "the Discord channel and its thread parent could not be verified".into(),
+        )
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let parent_id = parent.as_ref().map(|(id, _)| *id);
+        let (channel_name, checked_parent) = if channel_name.is_none() || parent_id.is_none() {
+            let read = admitted(channel.to_channel(&http))
+                .await
+                .map_err(|_| refuse())?;
+            if read.id() != channel {
+                return Err(refuse());
+            }
+            match read {
+                Channel::Guild(guild) => {
+                    let parent = match guild.kind {
+                        ChannelType::PublicThread
+                        | ChannelType::PrivateThread
+                        | ChannelType::NewsThread => Some(ChannelId::new(
+                            VerifiedSurface::checked_parent(&guild).ok_or_else(refuse)?,
+                        )),
+                        ChannelType::Unknown(_) => return Err(refuse()),
+                        _ => None,
+                    };
+                    if parent_id.is_some() && parent_id != parent {
+                        return Err(refuse());
+                    }
+                    (Some(guild.name), parent)
+                }
+                Channel::Private(_) if parent_id.is_none() => (channel_name, None),
+                _ => return Err(refuse()),
+            }
+        } else {
+            (channel_name, parent_id)
+        };
+        let parent = match (parent, checked_parent) {
+            (Some((id, name @ Some(_))), _) => Some((id, name)),
+            (Some((id, None)), _) => match admitted(id.to_channel(&http)).await {
+                Ok(Channel::Guild(guild)) if guild.id == id => Some((id, Some(guild.name))),
+                _ => return Err(refuse()),
+            },
+            (None, Some(expected)) => {
+                let confirmed = resolve_thread_parent_and_record(&http, channel)
+                    .await
+                    .filter(|(id, name)| *id == expected && name.is_some())
+                    .ok_or_else(refuse)?;
+                Some(confirmed)
+            }
+            (None, None) => None,
+        };
+        Ok((channel_name, parent, true))
+    })
+    .await
+    .map_err(|_| refuse())?
+}
+
+fn find_resume_target(
+    request: HostedResumeRequest,
+    record: hosted_execution::HostedExecution,
+    (clear_generation, clear_token): (i64, Option<uuid::Uuid>),
+    agent: Option<&str>,
+) -> Result<OperatorTarget, HostedResumeError> {
+    use crate::services::tui_prompt_dedupe::{binding_context::execution_context, binding_events};
+    use binding_events::BindingTarget;
+    let provider = &request.provider;
+    let channel = request.channel.get();
+    let overlay = crate::services::discord::org_schema::preview_resume_launch_overlay(
+        provider, channel, agent,
+    )
+    .map_err(HostedResumeError::Filesystem)?;
+    let root = match provider {
+        ProviderKind::Claude => {
+            crate::services::claude::herdr_turn::handoff::operator_claude_root(&overlay)
+        }
+        ProviderKind::Codex => {
+            crate::services::codex::herdr_turn::restart_intent::operator_codex_root(&overlay)
+        }
+        _ => None,
+    }
+    .ok_or_else(resume_refusal)?;
+    let records =
+        crate::services::herdr_launch::operator_resume_records(channel, &record.owner.runtime_root)
+            .map_err(HostedResumeError::TargetTranscriptMissing)?;
+    let requested = request
+        .requested_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let known = records.iter().rev().filter_map(|event| {
+        if event.channel_id != channel
+            || event.provider != record.owner.provider
+            || event.tmux_session != record.owner.logical_key
+            || event.evidence.hook_event.is_none()
+        {
+            return None;
+        }
+        let nonce = event.execution_nonce.as_deref()?;
+        let source = match &event.new {
+            BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => source,
+            _ => return None,
+        };
+        Some((event, nonce, source))
+    });
+    let stored = request.current_session.as_deref();
+    let live_bound_session = if record.state == HostedState::Bound {
+        let (latest, nonce, source) = known.clone().next().ok_or_else(resume_refusal)?;
+        if nonce != record.execution_nonce
+            || stored.is_some_and(|id| id != source.session_id)
+            || records
+                .iter()
+                .rev()
+                .find(|event| {
+                    event.tmux_session == record.owner.logical_key
+                        && !matches!(event.new, BindingTarget::Rejected { .. })
+                })
+                .map(|event| event.seq)
+                != Some(latest.seq)
+        {
+            return Err(resume_refusal());
+        }
+        Some(source.session_id.as_str())
+    } else {
+        stored
+    };
+    let cwds = request.candidate_cwds();
+    let mut seen = std::collections::HashSet::new();
+    for (event, nonce, source) in known.clone().filter(|(_, _, source)| {
+        requested.map_or(
+            Some(source.session_id.as_str()) != live_bound_session,
+            |id| id == source.session_id,
+        ) && seen.insert(source.session_id.as_str())
+    }) {
+        if known
+            .clone()
+            .any(|(_, _, other)| other.session_id == source.session_id && other != source)
+        {
+            return Err(resume_refusal());
+        }
+        let context = execution_context(provider.as_str(), nonce).map_err(|_| resume_refusal())?;
+        if context.host.as_deref() != Some(record.owner.owner_node.as_str())
+            || context.channel_id != Some(channel)
+            || context.tmux_session != record.owner.logical_key
+            || context.owner_runtime_root != record.owner.runtime_root
+            || context.provider_root.as_ref() != Some(&root)
+        {
+            return Err(resume_refusal());
+        }
+        let mut target = OperatorTarget {
+            owner: record.owner.clone(),
+            predecessor: record.execution_nonce.clone(),
+            source: OperatorSource {
+                session_id: source.session_id.clone(),
+                path: source.path.clone(),
+                dev: source.dev,
+                ino: source.ino,
+                binding_seq: event.seq,
+                binding_nonce: nonce.to_owned(),
+            },
+            cwd: String::new(),
+            provider_root: root.clone(),
+            profile: overlay.profile_id.clone(),
+            clear_generation,
+            clear_token,
+            launch_nonce: None,
+            completed: false,
+        };
+        verify_worktree(&mut target, &cwds)?;
+        if check_age(&target, requested.is_none())? {
+            return Ok(target);
+        }
+    }
+    Err(if requested.is_some() {
+        HostedResumeError::TargetTranscriptMissing(
+            "no verified source for that session on this channel".into(),
+        )
+    } else {
+        HostedResumeError::NoPreviousSession
+    })
+}
+
+fn check_age(target: &OperatorTarget, auto: bool) -> Result<bool, HostedResumeError> {
+    use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
+    use std::os::unix::fs::MetadataExt;
+    let source = &target.source;
+    let (metadata, _, expired) =
+        transcript_evidence::inspect(&source.path, std::time::SystemTime::now())
+            .map_err(|e| HostedResumeError::Filesystem(e.to_string()))?
+            .ok_or_else(resume_refusal)?;
+    if (metadata.dev(), metadata.ino()) != (source.dev, source.ino) {
+        return Err(resume_refusal());
+    }
+    if expired && !auto {
+        return Err(HostedResumeError::TargetTranscriptMissing(
+            "세션 기록이 만료되었습니다.".into(),
+        ));
+    }
+    Ok(!expired)
+}
+
+fn verify_worktree(
+    target: &mut OperatorTarget,
+    cwds: &[std::path::PathBuf],
+) -> Result<(), HostedResumeError> {
+    if cwds.is_empty() {
+        return Err(HostedResumeError::MissingCwd);
+    }
+    let mut matched = None;
+    for path in cwds {
+        let Some(cwd) = path
+            .canonicalize()
+            .ok()
+            .filter(|cwd| cwd.is_dir())
+            .and_then(|cwd| cwd.into_os_string().into_string().ok())
+        else {
+            continue;
+        };
+        if matched.as_ref() == Some(&cwd) {
+            continue;
+        }
+        target.cwd = cwd;
+        if verify_resume_target(target).is_ok() {
+            if matched.replace(target.cwd.clone()).is_some() {
+                return Err(resume_refusal());
+            }
+        }
+    }
+    target.cwd = matched.ok_or_else(|| {
+        HostedResumeError::TargetTranscriptMissing(
+            "the selected provider transcript is unverified in the requested worktree".into(),
+        )
+    })?;
+    Ok(())
+}
+
+fn verify_resume_target(target: &OperatorTarget) -> Result<(), HostedResumeError> {
+    let observed = match target.owner.provider.as_str() {
+        "claude" => {
+            crate::services::claude::herdr_turn::handoff::operator_claude_source(target).map(drop)
+        }
+        "codex" => crate::services::herdr_launch::operator_codex_start(target).map(drop),
+        _ => return Err(resume_refusal()),
+    };
+    observed.map_err(HostedResumeError::TargetTranscriptMissing)
 }
 
 /// The greeting starts only once the execution it was queued against is retired and detached;
@@ -526,11 +1156,7 @@ impl Applied {
         }
     }
 }
-impl Released for Applied {
-    fn released(self) -> BoxFuture<'static, Self> {
-        Box::pin(async move { self })
-    }
-}
+impl Released for Applied {}
 #[cfg(test)]
 type DisconnectProbe = Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>;
 #[cfg(test)]

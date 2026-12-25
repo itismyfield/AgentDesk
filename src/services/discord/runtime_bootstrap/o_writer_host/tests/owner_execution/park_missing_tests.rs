@@ -19,6 +19,100 @@ mod missing_halt_tests;
 #[path = "../../../../herdr_terminate/missing_marker_turn_tests.rs"]
 mod missing_marker_turn_tests;
 
+#[tokio::test(flavor = "current_thread")]
+async fn presence_census_separates_supervisor_missing_publication_and_mirror_pg() {
+    use crate::logging::pg_census::{path, test_access::statement_census};
+    use crate::services::discord::make_shared_data_for_tests_with_storage as make;
+    use crate::services::discord::turn_presence::activity::{
+        reading_now, unbound::live::fixture_tests::Rig,
+    };
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+    use tracing::Instrument as _;
+
+    let channel = 69_189_291;
+    let rig = Rig::new_on(make, channel, true, false).await;
+    let _pane = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("TMUX");
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
+    use crate::logging::pg_census::test_access::acquire_census;
+    use crate::services::discord::pg_wakeup::{Topic, subscribe};
+    let pool = rig.shared.pg_pool.as_ref().unwrap();
+    let worker = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, channel);
+    let measured = sqlx::postgres::PgPoolOptions::new()
+        .acquire_time_level(log::LevelFilter::Debug)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let mut wake = subscribe(&measured, Topic::PresenceUnbound);
+    tokio::time::timeout(Duration::from_secs(5), wake.changed())
+        .await
+        .unwrap();
+    let shared = make(Some(measured));
+    let server = gateway_context(&shared, channel).await;
+    let io = test_host::over(shared, Duration::ZERO, None);
+    let reading = reading_now(&rig.shared, &ProviderKind::Claude, rig.channel).await;
+    let (dispatch, count) = statement_census();
+    let capture = tracing::dispatcher::set_default(&dispatch);
+    let publish = reading
+        .publish_if_current(|| ())
+        .instrument(path("turn_presence.unbound"));
+    assert!(publish.await.is_some());
+    assert!(count("turn_presence.publish.revalidate") > 0);
+    assert_eq!(count("turn_presence.supervisor"), 0);
+    assert_eq!(count("turn_presence.missing"), 0);
+
+    worker.tick().await;
+    let supervisor = count("turn_presence.supervisor");
+    assert!(supervisor > 0);
+    assert_eq!(count("turn_presence.missing"), 0);
+    let published = count("turn_presence.publish.revalidate");
+    let producer = host::test_io::read_missing_producer(&io, channel, ShadowProvider::Claude).await;
+    assert!(producer.is_some());
+    assert!(count("turn_presence.missing") > 0);
+    assert!(count("turn_presence.publish.revalidate") > published);
+    assert_eq!(count("turn_presence.supervisor"), supervisor);
+    assert_eq!(count("turn_presence.read"), 0);
+    assert_eq!(count("turn_presence.unbound"), 0);
+    assert_eq!(count("turn_presence.publish"), 0);
+    drop(capture);
+
+    let source = missing_halt_tests::transcript(rig.root.path(), "lost.jsonl");
+    std::fs::remove_file(&source.path).unwrap();
+    let (acquisitions, reads) = acquire_census();
+    let parked = host::test_io::wait_for_missing_evidence(&io, channel, rig.root.path(), &source);
+    let mut parked = std::pin::pin!(parked);
+    let capture = tracing::dispatcher::set_default(&acquisitions);
+    let window = Duration::from_millis(1500);
+    let missing = || reads("turn_presence.missing");
+    assert!(tokio::time::timeout(window, &mut parked).await.is_err());
+    let warm = missing();
+    assert!(warm > 0);
+    assert!(tokio::time::timeout(window, &mut parked).await.is_err());
+    assert_eq!(missing() - warm, 0);
+    sqlx::query(
+        "INSERT INTO sessions (session_key,channel_id,status) VALUES ('parked', $1, 'turn_active')",
+    )
+    .bind((channel + 1).to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), wake.changed())
+        .await
+        .unwrap();
+    assert!(tokio::time::timeout(window, &mut parked).await.is_err());
+    let notified = missing();
+    assert!(notified > warm);
+    tokio::time::pause();
+    tokio::time::advance(crate::services::discord::pg_wakeup::FALLBACK).await;
+    tokio::time::resume();
+    assert!(tokio::time::timeout(window, &mut parked).await.is_err());
+    assert!(missing() > notified);
+    let next = missing_halt_tests::transcript(rig.root.path(), "next.jsonl");
+    missing_halt_tests::bind(rig.root.path(), channel, &rig.name(), 1, None, &next);
+    tokio::time::timeout(window, &mut parked).await.unwrap();
+    drop(capture);
+    server.abort();
+}
+
 fn retained_bytes(root: &Path, channel: u64, source: &SourceId) -> BTreeMap<PathBuf, String> {
     let channel = root.join("o_store").join(channel.to_string());
     let key = source_key(source);
@@ -133,7 +227,7 @@ async fn scenario(cleanup_first: bool, superseded_first: bool, dormant: bool) {
         + 2 * u64::from(superseded_first)
         + 100 * u64::from(dormant);
     let name = format!("park-missing-{channel}");
-    let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[]);
+    let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[(channel, "mac-a")]);
     let config: crate::config::Config = serde_json::from_value(json!({"server":{},
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"park-agent","name":"fixture","provider":"claude",
@@ -300,377 +394,4 @@ async fn owner_cleanup_reader_config_parks_missing_source_without_cleanup_eviden
         return;
     }
     scenario(true, false, true).await;
-}
-
-#[cfg(unix)]
-async fn fresh_input_after_halt(explicit_clear: bool) {
-    use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
-    use crate::services::codex::CodexSourceMode;
-    use crate::services::codex_tui::canary::CANARY_CHANNEL;
-    use crate::services::discord::commands::control::codex_clear_relaunch_tests::{
-        CanaryFixture, NEW_NATIVE_ID, absent_launch_tests::auxiliary_tests as launch,
-        settled_owner_observation,
-    };
-    use crate::services::discord::router::{IntakeDeps, admit_text_intake};
-    use crate::services::discord::runtime_bootstrap::o_writer_host::fence_tests::b1b_fresh_launch_tests;
-    use crate::services::discord::turn_presence::activity::{self, Activity};
-    use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
-    use crate::services::tui_o::shadow::{UnitKey, UnitKind};
-    use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
-    use crate::test_support::wait::{WAIT_CAP, await_within};
-    use missing_halt_tests::{Log, until};
-
-    let channel = CANARY_CHANNEL;
-    let provider = ProviderKind::Codex;
-    let reply = "fresh reply after the writer stopped";
-    let cases: &[(bool, bool)] = if explicit_clear {
-        &[(false, false)]
-    } else {
-        &[(false, false), (true, false), (false, true)]
-    };
-    for &(rehalt, unknown_post) in cases {
-        let mut fixture = CanaryFixture::build_with_host(
-            0,
-            CodexSourceMode::Verified,
-            Some("b1-absent-test-host"),
-        )
-        .await;
-        let api = launch::recorder(&mut fixture).await;
-        let _hook = crate::services::claude_tui::hook_server::publish_hook_endpoint(format!(
-            "http://127.0.0.1:{}",
-            api.port
-        ));
-        let _cli = fixture.cold_cli();
-        let _routing = fixture.scoped_test_env("ADK_INTAKE_ROUTING_MODE", "disabled".as_ref());
-        let channels = serde_json::to_string(&[(channel, CodexTui)]).unwrap();
-        let _env = fixture.scoped_test_env(cutover::test_override::CHANNELS_ENV, channels.as_ref());
-        let _selected = cutover::test_override::force_channels(&[(channel, CodexTui)]);
-        let root = fixture.root.path();
-        let old_source = fixture.old_source.clone();
-        let old = &old_source;
-        let bytes = std::fs::read(&old.path).unwrap();
-        let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root)
-            .unwrap()
-            .unwrap();
-        let era = store
-            .begin_fixture_era(&[channel], chrono::Utc::now(), |channel| {
-                Ok(Initialized {
-                    initial_binding_seq: None,
-                    policy_parent: None,
-                    channel,
-                    sources: vec![InitSource {
-                        source_id: old.clone(),
-                        delivery_start: bytes.len() as u64,
-                        prefix_hash: hex::encode(Sha256::digest(&bytes)),
-                    }],
-                    initial_anchor: 0,
-                    build_digest: "missing-halt-fresh-input".into(),
-                    at: chrono::Utc::now(),
-                })
-            })
-            .unwrap();
-        let mut initial = store.open_channel(&era, channel).unwrap().unwrap();
-        let mut rotation = initial.rotation().unwrap();
-        rotation.links.insert(
-            source_key(old),
-            crate::services::tui_o::store::rotation::SourceLink {
-                source: old.clone(),
-                seq: 1,
-                parent: None,
-                committed_at: fixture.context.created_at,
-                boundary: crate::services::tui_o::store::rotation::Boundary::Owed {
-                    from: bytes.len() as u64,
-                },
-                hot_candidate: None,
-            },
-        );
-        initial.write_rotation(&rotation).unwrap();
-        initial.set_binding_checkpoint(1).unwrap();
-        initial
-            .append_ledger(LedgerEntry::Prepared {
-                serial: 0,
-                unit_key: UnitKey {
-                    channel_id: channel,
-                    provider: ShadowProvider::Codex,
-                    native_key: "previous-answer".into(),
-                    kind: UnitKind::Body,
-                },
-                piece_index: 0,
-                payload: "previous answer from the ledger".into(),
-                anchor_id: 0,
-                epoch: 1,
-                reply_to: None,
-                notice_origin: None,
-                local_retry: None,
-            })
-            .unwrap();
-        if !unknown_post {
-            initial
-                .append_ledger(LedgerEntry::Posted {
-                    serial: 0,
-                    msg_id: 9000,
-                    confirmation: None,
-                })
-                .unwrap();
-        }
-        drop(initial);
-
-        let log = Log::default();
-        let fresh_path = old
-            .path
-            .with_file_name(format!("rollout-{NEW_NATIVE_ID}.jsonl"));
-        let held_old = root.join("held-old.jsonl");
-        let held_fresh = root.join("held-fresh.jsonl");
-        let paths = [
-            (old.path.clone(), held_old.clone()),
-            (fresh_path.clone(), held_fresh.clone()),
-        ];
-        let mut losses = paths.into_iter().take(if rehalt { 2 } else { 1 });
-        let evidence_checked = Arc::new(tokio::sync::Notify::new());
-        let checked = evidence_checked.clone();
-        log.on_step(move |line| {
-            // Unlink after the verified identity check, before the actor opens the transcript.
-            if line.contains("stage=\"resume\" status=\"start\"")
-                && let Some((path, held)) = losses.next()
-            {
-                std::fs::rename(path, held).unwrap();
-            }
-            if explicit_clear
-                && (line.contains("missing-source retry remains parked")
-                    || line.contains("missing-source evidence changed; recovering"))
-            {
-                checked.notify_waiters();
-            }
-        });
-        let _tracing = tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .without_time()
-                .with_ansi(false)
-                .with_max_level(if explicit_clear {
-                    tracing::Level::TRACE
-                } else {
-                    tracing::Level::INFO
-                })
-                .with_writer(log.clone())
-                .finish(),
-        );
-        let discord = Discord::new().await;
-        let config = TuiOConfig {
-            alert_channel_id: rehalt.then_some(channel + 1),
-            ..TuiOConfig::default()
-        };
-        let _producer = (!explicit_clear).then(|| {
-            super::super::super::fence_tests::force_producer_non_absent_for_tests(channel)
-        });
-        let shared = Arc::clone(&fixture.shared);
-        let prep = || {
-            parts_with_rest(
-                &shared,
-                &provider,
-                Some(&config),
-                Some(discord.http.clone()),
-            )
-        };
-        let gate = crate::services::tui_o::ownership::gate("codex");
-        gate.acquired();
-        let start =
-            || host::start_managed(ShadowProvider::Codex, true, cutover::boot_ownership(), prep);
-        let mut handles = start();
-        let handle = handles
-            .pop()
-            .expect("the selected channel must host a writer");
-        let readiness = host::process_readiness();
-        let generation = handle.generation();
-        until(|| log.count("writer stopped and stays stopped") == 1).await;
-        assert!(!host::channel_accepts(channel));
-        let first_actor = readiness.submission(channel).unwrap();
-        let assert_waiting_for_binding = || {
-            assert!(
-                !host::channel_accepts(channel)
-                    && readiness
-                        .submission(channel)
-                        .is_some_and(|actor| first_actor.same_run(&actor))
-                    && log.count("missing-source evidence changed; recovering") == 0
-                    && log.count("stage=\"hosted\" status=\"start\"") == 1,
-                "the missing writer spent its retry before the successor bound a source\n{}",
-                log.contents()
-            );
-        };
-        if explicit_clear {
-            let discord_channel = serenity::ChannelId::new(channel);
-            await_within(
-                crate::services::discord::commands::control::clear_channel_session_state(
-                    &api.http,
-                    &fixture.shared,
-                    &provider,
-                    discord_channel,
-                    "!clear",
-                ),
-                WAIT_CAP,
-            )
-            .await
-            .unwrap();
-            let absent = settled_owner_observation(
-                "missing writer after !clear",
-                || activity::activity_now(&fixture.shared, &provider, discord_channel),
-                |sample| sample.reason == "superseded",
-            )
-            .await;
-            assert_eq!(
-                (absent.activity, absent.reason),
-                (Activity::Idle, "no_session")
-            );
-            assert_waiting_for_binding();
-            await_within(evidence_checked.notified(), WAIT_CAP).await;
-            assert_waiting_for_binding();
-        } else {
-            launch::target_missing(&fixture, true);
-        }
-        let deps = IntakeDeps {
-            http: &api.http,
-            cache: None,
-            ctx_for_chained_dispatch: None,
-            shared: &fixture.shared,
-            token: "e51-isolated-test-bot",
-        };
-        let input = b1b_fresh_launch_tests::input();
-        // An owned stopped writer may admit only a verified fresh start; loss still blocks it.
-        gate.lost();
-        assert!(matches!(
-            intake_route::for_input_placement("codex", channel).await,
-            IntakeRoute::Hold(_)
-        ));
-        gate.acquired();
-        let admission = admit_text_intake(&deps, &input).await;
-
-        if unknown_post {
-            assert!(!admission.is_local_for_tests(), "{admission:?}");
-            std::fs::rename(&held_old, &old.path).unwrap();
-        } else {
-            assert!(
-                admission.is_local_for_tests(),
-                "stopped writer blocked fresh start: {admission:?}"
-            );
-            launch::restore_instructions(
-                &mut fixture,
-                vec![launch::instruction(channel + 101, launch::Q1)],
-            )
-            .await;
-            assert!(
-                await_within(launch::kickoff(&fixture, &api), WAIT_CAP).await,
-                "fresh queued turn did not start\ntmux: {:?}\n{}",
-                fixture.fake.take_calls(),
-                log.contents()
-            );
-            let turn = fixture.turn_failure_guard().await;
-            let token = fixture
-                .shared
-                .mailbox(serenity::ChannelId::new(channel))
-                .snapshot()
-                .await
-                .cancel_token
-                .unwrap();
-            let fresh =
-                launch::wait_context_after(&fixture, &fixture.context.execution_nonce).await;
-            assert_eq!(fresh.launch_mode, "fresh");
-            if explicit_clear {
-                // Let the writer evaluate the live pane before sending its SessionStart hook.
-                assert_waiting_for_binding();
-                await_within(evidence_checked.notified(), WAIT_CAP).await;
-                assert_waiting_for_binding();
-            }
-            let path = launch::publish_named_source(&fixture, &fresh, NEW_NATIVE_ID);
-            if rehalt {
-                until(|| log.count("writer stopped and stays stopped") == 2).await;
-                std::fs::rename(&held_fresh, &fresh_path).unwrap();
-            }
-            b1b_fresh_launch_tests::terminal(&path, "new-clear-turn", reply);
-            if !rehalt {
-                until(|| {
-                    discord.posts.lock().unwrap().iter().any(|post| {
-                        post["content"]
-                            .as_str()
-                            .is_some_and(|body| body.contains(reply))
-                    })
-                })
-                .await;
-                assert!(host::channel_accepts(channel));
-                assert!(!first_actor.same_run(&readiness.submission(channel).unwrap()));
-                launch::wait_completion(&token).await;
-                turn.finish();
-            } else {
-                drop(turn);
-                launch::wait_idle(&fixture).await;
-            }
-        }
-
-        if rehalt || unknown_post {
-            tokio::time::pause();
-            tokio::time::advance(Duration::from_secs(5)).await;
-            tokio::time::resume();
-            assert!(!host::channel_accepts(channel));
-            if rehalt {
-                assert_eq!(host::initial_fresh_refusal(channel), Some("actor_closed"));
-            }
-        } else {
-            assert!(
-                !crate::services::tui_o::alarm::health_reasons()
-                    .contains(&format!("tui_o:halted:{channel}"))
-            );
-        }
-        assert_eq!(readiness.hosted_by(channel), Some(generation));
-        assert!(start().is_empty());
-        await_within(handle.stop_and_join(), WAIT_CAP)
-            .await
-            .unwrap();
-        gate.lost();
-
-        let recovered = store.open_channel(&era, channel).unwrap().unwrap();
-        {
-            let posts = discord.posts.lock().unwrap();
-            let matching = |text: &str| {
-                posts
-                    .iter()
-                    .filter(|post| {
-                        post["content"]
-                            .as_str()
-                            .is_some_and(|body| body.contains(text))
-                    })
-                    .count()
-            };
-            assert_eq!(matching("previous answer from the ledger"), 0);
-            assert_eq!(matching(reply), usize::from(!rehalt && !unknown_post));
-            assert_eq!(
-                log.count("stage=\"hosted\" status=\"start\""),
-                if unknown_post { 1 } else { 2 }
-            );
-            if unknown_post {
-                assert!(posts.is_empty());
-                assert_eq!(recovered.ledger().unresolved().unwrap().0, 0);
-            } else {
-                assert_eq!(
-                    recovered.ledger().piece(0).unwrap().outcome,
-                    Some(PieceOutcome::Posted(9000))
-                );
-            }
-        }
-        if rehalt {
-            let pool = fixture.shared.pg_pool.as_ref().unwrap();
-            let target = format!("channel:{}", channel + 1);
-            await_within(async {
-                loop {
-                    let count: i64 = sqlx::query_scalar(
-                        "SELECT count(*) FROM message_outbox WHERE source = 'tui_o_alarm' AND target = $1 AND content LIKE '[tui_o] halted on channel %'"
-                    ).bind(&target).fetch_one(pool)
-                        .await.unwrap();
-                    if count > 0 {
-                        assert_eq!(count, 1, "one operator notice through the failed retry");
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-            }, WAIT_CAP).await;
-        }
-        eprintln!("MISSING_HALT_FRESH_CASE rehalt={rehalt} unknown_post={unknown_post} PG=real");
-    }
 }

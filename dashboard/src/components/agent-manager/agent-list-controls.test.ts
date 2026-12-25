@@ -11,13 +11,13 @@ const entry = (state: HomeAgent["state"], overrides: Partial<Agent>): HomeAgent 
   agent: {
     id: "a1", name: "Alpha", name_ko: "알파", avatar_emoji: "🤖", personality: null,
     status: "idle", stats_tasks_done: 0, stats_tokens: 0, created_at: 0, ...overrides,
-  } as Agent,
+  },
 });
 
 const entries: HomeAgent[] = [
   entry("resting", { id: "a", name: "Alpha", name_ko: "알파", agentdesk_working_count: 5, stats_tasks_done: 10, created_at: 1700000000 }),
   entry("working", { id: "b", name: "Beta", name_ko: "베타", status: "working", stats_tasks_done: 50, created_at: 1700000200 }),
-  entry("noSession", { id: "c", name: "Charlie", name_ko: "찰리", alias: "CC" }),
+  entry("noSession", { id: "c", name: "Charlie", name_ko: "찰리" }),
   entry("background", { id: "d-e2e", name: "Delta", name_ko: "델타" }),
   entry("working", { id: "f-e2e", name: "Foxtrot", name_ko: "폭스", status: "working" }),
 ];
@@ -31,16 +31,20 @@ describe("filterAgents", () => {
     expect(ids(filterAgents(entries, { ...all, includeTests: true }))).toHaveLength(5);
   });
 
-  it("matches search against name, name_ko and alias", () => {
-    expect(ids(filterAgents(entries, { ...all, search: "cc" }))).toEqual(["c"]);
+  it("matches search against name and name_ko", () => {
+    expect(ids(filterAgents(entries, { ...all, search: "charlie" }))).toEqual(["c"]);
     expect(ids(filterAgents(entries, { ...all, search: "베타" }))).toEqual(["b"]);
   });
 });
 
 describe("classifyRoster", () => {
   it("does not synthesize agent stand-ins from unlinked sessions even if legacy department_id is present", () => {
-    const sessions = [{ id: "s9", session_key: "s9", name: "adk-cc", department_id: "dev", linked_agent_id: null, status: "idle" }] as DispatchedSession[];
-    const roster = classifyRoster([entries[2].agent], sessions, false);
+    const session: DispatchedSession & { department_id: string } = {
+      id: "s9", session_key: "s9", name: "adk-cc", department_id: "dev", linked_agent_id: null,
+      provider: "claude", model: null, status: "idle", session_info: null, avatar_emoji: "🤖",
+      tokens: 0, connected_at: 0, last_seen_at: null,
+    };
+    const roster = classifyRoster([entries[2].agent], [session], false);
     expect(roster.map(({ agent, state }) => [agent.id, state, isStandIn(agent)])).toEqual([
       ["c", "noSession", false],
     ]);

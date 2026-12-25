@@ -1,4 +1,17 @@
+use super::rotation::CHECKPOINT_FILE;
 use super::*;
+
+impl ChannelStore {
+    pub fn set_binding_checkpoint(&mut self, seq: u64) -> Result<(), StoreError> {
+        let checkpoint = serde_json::json!({"channel": self.init.channel, "seq": seq});
+        self.mutate(|store| {
+            Ok(durable::replace(
+                &store.dir.join(CHECKPOINT_FILE),
+                &serde_json::to_vec(&checkpoint)?,
+            )?)
+        })
+    }
+}
 
 impl OStore {
     pub fn seed_boundary_resolved(

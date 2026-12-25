@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 const MODEL_CONFIG: &str = "model";
 const DEFAULT_MODEL: &str = "antigravity-default";
+const EFFORT_CONFIG: &str = "thought_level";
 
 #[derive(Default)]
 pub(super) struct ModelOptions(Vec<Value>);
@@ -68,7 +69,29 @@ impl ModelOptions {
         })
     }
 
+    pub(super) fn selected(&self, requested: Option<&str>) -> Option<SelectedModel> {
+        let id = self.current().filter(|s| !s.is_empty())?;
+        let name = self
+            .resolve(id)
+            .and_then(|listed| self.options().find(|o| o["value"] == listed))
+            .and_then(|o| o["name"].as_str());
+        let effort = self
+            .select(EFFORT_CONFIG)
+            .and_then(|config| config["currentValue"].as_str())
+            .or_else(|| effort_suffix(id))
+            .or_else(|| effort_suffix(requested.filter(|model| self.applied(model))?));
+        Some(SelectedModel {
+            id: id.into(),
+            name: name.map(str::to_owned),
+            effort: effort.map(str::to_owned),
+        })
+    }
+
     fn values(&self) -> impl Iterator<Item = &str> {
+        self.options().filter_map(|option| option["value"].as_str())
+    }
+
+    fn options(&self) -> impl Iterator<Item = &Value> {
         self.config()
             .and_then(|config| config["options"].as_array())
             .into_iter()
@@ -83,13 +106,28 @@ impl ModelOptions {
                         .unwrap_or_default()
                 }
             })
-            .filter_map(|option| option["value"].as_str())
     }
 
     fn config(&self) -> Option<&Value> {
+        self.select(MODEL_CONFIG)
+    }
+
+    fn select(&self, id: &str) -> Option<&Value> {
         self.0
             .iter()
-            .find(|option| option["id"] == MODEL_CONFIG)
+            .find(|option| option["id"] == id)
             .filter(|option| option["type"] == "select")
     }
+}
+
+fn effort_suffix(model: &str) -> Option<&str> {
+    let (_, level) = model.rsplit_once('-')?;
+    matches!(level, "low" | "medium" | "high" | "xhigh" | "max").then_some(level)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectedModel {
+    pub id: String,
+    pub name: Option<String>,
+    pub effort: Option<String>,
 }

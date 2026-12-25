@@ -2,24 +2,16 @@ use poise::serenity_prelude as serenity;
 
 use super::{IntakeAdmission, LocalAdmissionPermit};
 use crate::services::discord::{
-    HistoryItem, HistoryType, auto_restore_session, auto_restore_session_with_dm_hint,
-    bootstrap_thread_session,
+    HistoryItem, HistoryType, auto_restore_session, bootstrap_thread_session,
 };
 
 pub(crate) type AttachmentAdmissionGate = Result<LocalAdmissionPermit, IntakeAdmission>;
 
-fn resolve_attachment_admission_with<T>(
-    admission: IntakeAdmission,
-    on_local: impl FnOnce(LocalAdmissionPermit) -> T,
-) -> Result<T, IntakeAdmission> {
+pub(crate) fn resolve_attachment_admission(admission: IntakeAdmission) -> AttachmentAdmissionGate {
     match admission {
-        IntakeAdmission::Local(permit) => Ok(on_local(permit)),
+        IntakeAdmission::Local(permit) => Ok(permit),
         nonlocal => Err(nonlocal),
     }
-}
-
-pub(crate) fn resolve_attachment_admission(admission: IntakeAdmission) -> AttachmentAdmissionGate {
-    resolve_attachment_admission_with(admission, std::convert::identity)
 }
 
 /// A non-local attachment is received here once its outbox row hands it to the owning node.
@@ -79,7 +71,6 @@ pub(in crate::services::discord::router) async fn prepare_admitted_live_attachme
     local_permit: &LocalAdmissionPermit,
     channel_id: serenity::ChannelId,
     effective_channel_id: serenity::ChannelId,
-    is_dm: bool,
     attachments: &[super::super::message_handler::AttachmentDescriptor],
 ) -> Result<
     crate::services::cluster::attachment_transfer::uploads::PendingUploads,
@@ -96,7 +87,29 @@ pub(in crate::services::discord::router) async fn prepare_admitted_live_attachme
         std::io::Error::other("live attachment preparation requires a gateway context")
     })?;
 
-    auto_restore_session_with_dm_hint(deps.shared, channel_id, ctx, Some(is_dm)).await;
+    restore_thread_session(deps, ctx, channel_id, effective_channel_id).await;
+
+    let attachment_permit =
+        super::super::message_handler::LocalAttachmentPreparationPermit::after_local_admission();
+    let upload_records = super::super::message_handler::prepare_admitted_local_attachment(
+        deps.http,
+        channel_id,
+        attachments,
+        deps.shared,
+        &attachment_permit,
+    )
+    .await?;
+    record_upload_history(deps.shared, channel_id, &upload_records).await;
+    Ok(upload_records)
+}
+
+pub(in crate::services::discord::router) async fn restore_thread_session(
+    deps: &super::super::message_handler::IntakeDeps<'_>,
+    ctx: &serenity::Context,
+    channel_id: serenity::ChannelId,
+    effective_channel_id: serenity::ChannelId,
+) {
+    auto_restore_session(deps.shared, channel_id, ctx).await;
     if effective_channel_id != channel_id {
         let needs_parent = {
             let data = deps.shared.core.lock().await;
@@ -116,17 +129,4 @@ pub(in crate::services::discord::router) async fn prepare_admitted_live_attachme
             }
         }
     }
-
-    let attachment_permit =
-        super::super::message_handler::LocalAttachmentPreparationPermit::after_local_admission();
-    let upload_records = super::super::message_handler::prepare_admitted_local_attachment(
-        deps.http,
-        channel_id,
-        attachments,
-        deps.shared,
-        &attachment_permit,
-    )
-    .await?;
-    record_upload_history(deps.shared, channel_id, &upload_records).await;
-    Ok(upload_records)
 }

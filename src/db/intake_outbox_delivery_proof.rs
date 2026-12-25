@@ -1,17 +1,8 @@
 //! Stale intake delivery-debt queries and transactional settlement.
-//!
-//! The reducer keeps judgment and proof locking in one transaction. It
-//! attempts at most one terminal CAS only after the locked row remains strictly
-//! stale; a refreshed row needs no CAS. Autocommit ends the lock at its `SELECT`.
 
 use super::intake_outbox_status::IntakeOutboxStatus;
 use chrono::{DateTime, Utc};
 use sqlx::{AssertSqlSafe, PgConnection, PgPool};
-
-#[derive(Clone, Copy, Debug, sqlx::FromRow)]
-pub struct StaleDispatchedRow {
-    pub id: i64,
-}
 
 const LIST_STALE_DISPATCHED_SQL: &str = "SELECT id FROM public.intake_outbox
  WHERE status = $1 AND dispatched_at < $2 ORDER BY dispatched_at ASC, id ASC LIMIT $3";
@@ -105,31 +96,86 @@ fn normalize_limit(limit: i64) -> i64 {
     limit.clamp(1, 500)
 }
 
-#[allow(dead_code)]
-pub async fn list_stale_dispatched(
-    pool: &PgPool,
-    cutoff: DateTime<Utc>,
-    limit: i64,
-) -> Result<Vec<StaleDispatchedRow>, sqlx::Error> {
-    sqlx::query_as(LIST_STALE_DISPATCHED_SQL)
-        .bind(IntakeOutboxStatus::Dispatched)
-        .bind(cutoff)
-        .bind(normalize_limit(limit))
-        .fetch_all(pool)
-        .await
+#[derive(Clone, Copy)]
+pub enum SettlementPhase {
+    Dispatched,
+    Spawned,
 }
 
-pub async fn list_stale_spawned(
-    pool: &PgPool,
-    cutoff: DateTime<Utc>,
-    limit: i64,
-) -> Result<Vec<StaleDispatchedRow>, sqlx::Error> {
-    sqlx::query_as(LIST_STALE_SPAWNED_SQL)
-        .bind(IntakeOutboxStatus::Spawned)
-        .bind(cutoff)
-        .bind(normalize_limit(limit))
-        .fetch_all(pool)
-        .await
+impl SettlementPhase {
+    pub fn status(self) -> IntakeOutboxStatus {
+        match self {
+            Self::Dispatched => IntakeOutboxStatus::Dispatched,
+            Self::Spawned => IntakeOutboxStatus::Spawned,
+        }
+    }
+
+    pub async fn stale(
+        self,
+        pool: &PgPool,
+        cutoff: DateTime<Utc>,
+        limit: i64,
+    ) -> Result<Vec<i64>, sqlx::Error> {
+        let query = match self {
+            Self::Dispatched => LIST_STALE_DISPATCHED_SQL,
+            Self::Spawned => LIST_STALE_SPAWNED_SQL,
+        };
+        sqlx::query_scalar(query)
+            .bind(self.status())
+            .bind(cutoff)
+            .bind(normalize_limit(limit))
+            .fetch_all(pool)
+            .await
+    }
+
+    async fn lock(self, conn: &mut PgConnection, id: i64) -> Result<bool, sqlx::Error> {
+        let query = match self {
+            Self::Dispatched => {
+                "SELECT id FROM public.intake_outbox WHERE id = $1 AND status = $2 FOR UPDATE SKIP LOCKED"
+            }
+            Self::Spawned => {
+                "SELECT id FROM public.intake_outbox WHERE id = $1 AND status = $2 FOR UPDATE"
+            }
+        };
+        Ok(sqlx::query_scalar::<_, i64>(query)
+            .bind(id)
+            .bind(self.status())
+            .fetch_optional(conn)
+            .await?
+            .is_some())
+    }
+
+    pub async fn settle(
+        self,
+        conn: &mut PgConnection,
+        id: i64,
+        cutoff: DateTime<Utc>,
+        heartbeat_fresh: DateTime<Utc>,
+    ) -> Result<bool, sqlx::Error> {
+        if !self.lock(conn, id).await?
+            || lock_and_classify_durable_inflight(conn, id, heartbeat_fresh, cutoff)
+                .await?
+                .grade
+                != 0
+        {
+            return Ok(false);
+        }
+        let query = match self {
+            Self::Dispatched => {
+                "UPDATE public.intake_outbox SET status='unknown',completed_at=NOW() WHERE id=$1 AND status='dispatched' AND dispatched_at < $2"
+            }
+            Self::Spawned => {
+                "UPDATE public.intake_outbox SET status='unknown',completed_at=NOW() WHERE id=$1 AND status='spawned' AND spawned_at < $2"
+            }
+        };
+        Ok(sqlx::query(query)
+            .bind(id)
+            .bind(cutoff)
+            .execute(conn)
+            .await?
+            .rows_affected()
+            == 1)
+    }
 }
 
 /// Whether any spawned or dispatched row remains unsettled.
@@ -141,50 +187,6 @@ pub async fn open_stamp_debt_exists(pool: &PgPool) -> Result<bool, sqlx::Error> 
     )
     .fetch_one(pool)
     .await
-}
-
-/// Tries to retain the dispatched row for a delivery-proof decision.
-///
-/// `reconcile_in_tx` judges the journal before this lock, rechecks the cutoff,
-/// and attempts at most one terminal CAS only while the row remains stale. A
-/// refreshed row returns unchanged without a CAS. `false` conflates absence,
-/// another state, and lock contention.
-#[allow(dead_code)]
-pub async fn try_lock_dispatched_for_proof(
-    conn: &mut PgConnection,
-    outbox_id: i64,
-) -> Result<bool, sqlx::Error> {
-    let locked: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM public.intake_outbox
-         WHERE id = $1 AND status = $2 FOR UPDATE SKIP LOCKED",
-    )
-    .bind(outbox_id)
-    .bind(IntakeOutboxStatus::Dispatched)
-    .fetch_optional(&mut *conn)
-    .await?;
-    Ok(locked.is_some())
-}
-
-/// Applies a successful delivery-proof decision with a dispatched-state CAS.
-///
-/// The caller must already have judged delivery and locked this row inside an
-/// active caller-owned transaction, and must pass that same connection here.
-/// Autocommit use is forbidden. Dispatch audit fields are intentionally kept.
-#[allow(dead_code)]
-pub async fn mark_done_from_delivery_proof(
-    conn: &mut PgConnection,
-    outbox_id: i64,
-) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query(
-        "UPDATE public.intake_outbox SET status = $2, completed_at = NOW()
-         WHERE id = $1 AND status = $3",
-    )
-    .bind(outbox_id)
-    .bind(IntakeOutboxStatus::Done)
-    .bind(IntakeOutboxStatus::Dispatched)
-    .execute(&mut *conn)
-    .await?;
-    Ok(result.rows_affected() == 1)
 }
 
 /// Locks every existing durable session row for the intake row's channel and
@@ -224,76 +226,6 @@ async fn lock_and_classify_durable_inflight(
     Ok(liveness)
 }
 
-/// Locks and settles a strictly stale dispatched row as official `Unknown`.
-///
-/// `conn` must belong to the caller-owned active transaction that performed
-/// reconciliation judgment at READ COMMITTED isolation. The same connection
-/// retains the outbox lock and channel session share locks through the freshness
-/// and cutoff rechecks and CAS; autocommit use is forbidden. READ COMMITTED is
-/// required so the post-lock statement observes a heartbeat that committed
-/// while session-lock acquisition waited.
-#[allow(dead_code)]
-pub async fn settle_dispatched_unknown(
-    conn: &mut PgConnection,
-    outbox_id: i64,
-    cutoff: DateTime<Utc>,
-    heartbeat_fresh: DateTime<Utc>,
-) -> Result<bool, sqlx::Error> {
-    if !try_lock_dispatched_for_proof(conn, outbox_id).await? {
-        return Ok(false);
-    }
-    let liveness =
-        lock_and_classify_durable_inflight(conn, outbox_id, heartbeat_fresh, cutoff).await?;
-    if liveness.grade != 0 {
-        return Ok(false);
-    }
-    let result = sqlx::query(
-        "UPDATE public.intake_outbox AS io SET status = 'unknown', completed_at = NOW()
-         WHERE io.id = $1 AND io.status = 'dispatched' AND io.dispatched_at < $2",
-    )
-    .bind(outbox_id)
-    .bind(cutoff)
-    .execute(&mut *conn)
-    .await?;
-    Ok(result.rows_affected() == 1)
-}
-
-/// Settles stale spawned debt inside a caller-owned active READ COMMITTED
-/// transaction. The caller must commit or roll back the transaction; autocommit
-/// use is forbidden. The outbox and channel session locks remain held through
-/// the liveness recheck and terminal CAS.
-pub async fn settle_spawned_unknown(
-    conn: &mut PgConnection,
-    outbox_id: i64,
-    cutoff: DateTime<Utc>,
-    heartbeat_fresh: DateTime<Utc>,
-) -> Result<bool, sqlx::Error> {
-    let locked: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM public.intake_outbox
-          WHERE id = $1 AND status = 'spawned' FOR UPDATE",
-    )
-    .bind(outbox_id)
-    .fetch_optional(&mut *conn)
-    .await?;
-    if locked.is_none() {
-        return Ok(false);
-    }
-    let liveness =
-        lock_and_classify_durable_inflight(conn, outbox_id, heartbeat_fresh, cutoff).await?;
-    if liveness.grade != 0 {
-        return Ok(false);
-    }
-    sqlx::query(
-        "UPDATE public.intake_outbox AS io SET status = 'unknown', completed_at = NOW()
-         WHERE io.id = $1 AND io.status = 'spawned' AND io.spawned_at < $2",
-    )
-    .bind(outbox_id)
-    .bind(cutoff)
-    .execute(conn)
-    .await
-    .map(|result| result.rows_affected() == 1)
-}
-
 async fn settle_operator_unknown(
     conn: &mut PgConnection,
     outbox_id: i64,
@@ -328,7 +260,6 @@ mod tests {
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
     use chrono::Duration;
-    use std::sync::Arc;
     use tokio::sync::Barrier;
     use tokio::time::{Duration as TokioDuration, timeout};
 
@@ -379,7 +310,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn list_stale_dispatched_is_strict_ordered_and_bounded_pg() {
+    async fn list_stale_dispatched_is_strict_ordered_and_bounded_pg() -> Result<(), sqlx::Error> {
         assert_eq!(
             [-1, 0, 500, i64::MAX].map(normalize_limit),
             [1, 1, 500, 500]
@@ -397,91 +328,14 @@ mod tests {
         let done_at = cutoff - Duration::minutes(3);
         seed(&pool, "after", IntakeOutboxStatus::Dispatched, after_at).await;
         seed(&pool, "done", IntakeOutboxStatus::Done, done_at).await;
-        let ids: Vec<_> = list_stale_dispatched(&pool, cutoff, 3)
-            .await
-            .expect("list stale rows") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-            .into_iter()
-            .map(|row| row.id)
-            .collect();
+        let ids: Vec<_> = SettlementPhase::Dispatched.stale(&pool, cutoff, 3).await?;
         assert_eq!(ids, vec![earliest, tied_first, tied_second]);
-        let all_ids: Vec<_> = list_stale_dispatched(&pool, cutoff, 10)
-            .await
-            .expect("list all eligible rows") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-            .into_iter()
-            .map(|row| row.id)
-            .collect();
+        let all_ids: Vec<_> = SettlementPhase::Dispatched.stale(&pool, cutoff, 10).await?;
         assert_eq!(all_ids, vec![earliest, tied_first, tied_second]);
         assert!(!all_ids.contains(&equal), "cutoff equality is not stale");
         pool.close().await;
         pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn mark_done_from_delivery_proof_is_idempotent_and_preserves_dispatch_audit_fields_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let dispatched_at = pg_time(Utc::now()) - Duration::minutes(2);
-        let id = seed(&pool, "done", IntakeOutboxStatus::Dispatched, dispatched_at).await;
-        let mut tx = pool.begin().await.expect("begin proof transaction"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        assert!(
-            try_lock_dispatched_for_proof(&mut *tx, id)
-                .await
-                .expect("lock row") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        );
-        assert!(
-            mark_done_from_delivery_proof(&mut *tx, id)
-                .await
-                .expect("mark done") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        );
-        let inside: Audit = sqlx::query_as("SELECT status, completed_at, claim_owner, dispatched_at FROM intake_outbox WHERE id=$1")
-            .bind(id).fetch_one(&mut *tx).await.expect("audit uncommitted done"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        assert_eq!(inside.0, IntakeOutboxStatus::Done);
-        assert!(inside.1.is_some());
-        tx.rollback().await.expect("rollback proof transaction"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        assert_eq!(
-            audit(&pool, id).await,
-            (
-                IntakeOutboxStatus::Dispatched,
-                None,
-                Some("dispatch-worker".into()),
-                Some(dispatched_at)
-            )
-        );
-
-        let mut tx = pool
-            .begin()
-            .await
-            .expect("begin committed proof transaction"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        assert!(
-            try_lock_dispatched_for_proof(&mut *tx, id)
-                .await
-                .expect("lock row") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        );
-        assert!(
-            mark_done_from_delivery_proof(&mut *tx, id)
-                .await
-                .expect("mark done") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        );
-        tx.commit().await.expect("commit done"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        let committed = audit(&pool, id).await;
-        assert_eq!(
-            (committed.0, committed.2, committed.3),
-            (
-                IntakeOutboxStatus::Done,
-                Some("dispatch-worker".into()),
-                Some(dispatched_at)
-            )
-        );
-        assert!(committed.1.is_some());
-        let mut repeat = pool.begin().await.expect("begin repeat transaction"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        assert!(
-            !mark_done_from_delivery_proof(&mut *repeat, id)
-                .await
-                .expect("repeat CAS") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        );
-        repeat.rollback().await.expect("rollback repeat"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        pool.close().await;
-        pg_db.drop().await;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -497,7 +351,8 @@ mod tests {
         for (id, expected) in [(old, true), (equal, false), (fresh, false)] {
             let mut tx = pool.begin().await.expect("begin unknown transaction"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
             assert_eq!(
-                settle_dispatched_unknown(&mut *tx, id, cutoff, cutoff)
+                SettlementPhase::Dispatched
+                    .settle(&mut *tx, id, cutoff, cutoff)
                     .await
                     .expect("settle unknown"), // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
                 expected
@@ -516,7 +371,8 @@ mod tests {
         assert!(settled.1.is_some());
         let mut repeat = pool.begin().await.expect("begin repeat"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
         assert!(
-            !settle_dispatched_unknown(&mut *repeat, old, cutoff, cutoff)
+            !SettlementPhase::Dispatched
+                .settle(&mut *repeat, old, cutoff, cutoff)
                 .await
                 .expect("repeat unknown") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
         );
@@ -536,14 +392,15 @@ mod tests {
         let id = seed(&pool, "contended", IntakeOutboxStatus::Dispatched, old_at).await;
         let mut holder = pool.begin().await.expect("begin lock holder"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
         assert!(
-            try_lock_dispatched_for_proof(&mut *holder, id)
+            SettlementPhase::Dispatched
+                .lock(&mut *holder, id)
                 .await
                 .expect("holder lock") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
         );
         let mut contender = pool.begin().await.expect("begin contender"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
         let skipped = timeout(
             TokioDuration::from_secs(1),
-            try_lock_dispatched_for_proof(&mut *contender, id),
+            SettlementPhase::Dispatched.lock(&mut *contender, id),
         )
         .await
         .expect("SKIP LOCKED must not block") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
@@ -552,36 +409,21 @@ mod tests {
         contender.rollback().await.expect("rollback contender"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
         holder.rollback().await.expect("release holder lock"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
 
-        let gate = Arc::new(Barrier::new(2));
-        let done = async {
-            let mut tx = pool.begin().await.expect("begin done actor"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-            gate.wait().await;
-            let won = try_lock_dispatched_for_proof(&mut *tx, id)
-                .await
-                .expect("done lock") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-                && mark_done_from_delivery_proof(&mut *tx, id)
-                    .await
-                    .expect("done CAS"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-            tx.commit().await.expect("commit done actor"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-            won
-        };
-        let unknown_gate = Arc::clone(&gate);
-        let unknown = async {
+        let gate = Barrier::new(2);
+        let unknown = || async {
             let mut tx = pool.begin().await.expect("begin unknown actor"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-            unknown_gate.wait().await;
-            let won = settle_dispatched_unknown(&mut *tx, id, cutoff, cutoff)
+            gate.wait().await;
+            let won = SettlementPhase::Dispatched
+                .settle(&mut *tx, id, cutoff, cutoff)
                 .await
                 .expect("unknown CAS"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
             tx.commit().await.expect("commit unknown actor"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
             won
         };
-        let (done_won, unknown_won) = tokio::join!(done, unknown);
-        assert_ne!(done_won, unknown_won, "exactly one terminal CAS wins");
+        let (first, second) = tokio::join!(unknown(), unknown());
+        assert_ne!(first, second, "exactly one terminal CAS wins");
         let winner = audit(&pool, id).await;
-        assert!(matches!(
-            winner.0,
-            IntakeOutboxStatus::Done | IntakeOutboxStatus::Unknown
-        ));
+        assert_eq!(winner.0, IntakeOutboxStatus::Unknown);
         assert!(winner.1.is_some(), "winner stamps completed_at");
         pool.close().await;
         pg_db.drop().await;

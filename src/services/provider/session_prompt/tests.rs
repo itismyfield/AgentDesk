@@ -100,10 +100,7 @@ fn system_prompt_records_real_codex_config_and_claude_argv() {
     drop(scope);
     let token = fresh_token();
     let scope = Scope::enter(&token);
-    claude_args(&[
-        "--append-system-prompt".into(),
-        "verbatim\n```\nbody".into(),
-    ]);
+    record(Some("verbatim\n```\nbody"), false);
     scope.success();
     observe(&token, "claude");
     assert_eq!(
@@ -152,4 +149,21 @@ fn system_prompt_capture_scope_unwinds_and_final_resume_clears_fresh_candidate()
             .unwrap()
             .success
     );
+}
+
+#[test]
+fn a_fresh_session_panel_requires_a_fresh_launch_and_a_native_identity() {
+    for resume in [true, false] {
+        let token = fresh_token();
+        let _capture = Scope::enter(&token);
+        let (send, panel) = std::sync::mpsc::channel();
+        on_fresh_launch(&token, move |prompt| send.send(prompt.to_owned()).unwrap());
+        record(Some("instructions"), resume);
+        assert!(panel.try_recv().is_err());
+        observe(&token, "actual-native-session");
+        assert_eq!(
+            panel.try_recv().ok().as_deref(),
+            (!resume).then_some("instructions")
+        );
+    }
 }

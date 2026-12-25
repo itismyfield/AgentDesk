@@ -1,5 +1,8 @@
 //! Writes a tmux session's per-spawn `.generation` and `.spawn_nonce` markers under its source authority.
 
+use crate::services::session_host::{
+    TmuxSourceAuthority, resolve_session_temp_path, session_temp_path, with_tmux_source_authority,
+};
 use std::io::Write;
 
 /// Read the `.generation` marker file mtime in nanoseconds since the unix
@@ -16,9 +19,7 @@ use std::io::Write;
 /// consumer ONLY. The status-panel session-instance key (#3087) reads the
 /// dedicated `.spawn_nonce` marker content instead.
 pub fn read_generation_file_mtime_ns(tmux_session_name: &str) -> i64 {
-    let Some(path) =
-        crate::services::tmux_common::resolve_session_temp_path(tmux_session_name, "generation")
-    else {
+    let Some(path) = resolve_session_temp_path(tmux_session_name, "generation") else {
         return 0;
     };
     let Ok(meta) = std::fs::metadata(&path) else {
@@ -194,33 +195,12 @@ fn bump_generation_mtime_past_previous(
     current_ns
 }
 
-/// Stamp the `.generation` marker for one successful provider spawn.
-///
-/// A successful call creates a new sibling inode with `create_new` and atomically
-/// renames that inode over the marker path. Adoption can therefore keep writing
-/// an fd for the prior inode without changing the marker visible at this path.
-/// Failures leave the destination untouched, emit one warning, and do not fail
-/// the provider spawn. The write is not fsynced.
-///
-/// Before the rename publishes the new inode, its mtime is bumped past the
-/// mtime the PREVIOUS incarnation published under this session name whenever the
-/// fresh inode did not already land after it (#5437) — so the published marker
-/// never carries a colliding generation key even transiently. That bump is
-/// best-effort: see `bump_generation_mtime_past_previous` for what it does and
-/// does not guarantee.
-#[cfg(any(test, feature = "test-support"))]
-pub fn stamp_session_generation_marker(tmux_session_name: &str) -> Option<i64> {
-    crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
-        stamp_session_generation_marker_under_source_authority(authority, tmux_session_name)
-    })
-}
-
 fn stamp_session_generation_marker_under_source_authority(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     tmux_session_name: &str,
 ) -> Option<i64> {
     let generation = crate::services::discord::runtime_store::process_generation();
-    let path = crate::services::tmux_common::session_temp_path(tmux_session_name, "generation");
+    let path = session_temp_path(tmux_session_name, "generation");
     let tmp_path = format!(
         "{path}.tmp.{}.{}",
         std::process::id(),
@@ -293,7 +273,7 @@ pub fn stamp_spawn_markers(
     tmux_session_name: &str,
     prepared: Option<&crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation>,
 ) -> std::io::Result<String> {
-    crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
+    with_tmux_source_authority(tmux_session_name, |authority| {
         if let Some(prepared) = prepared {
             prepared.validate(tmux_session_name)?;
         }
@@ -311,7 +291,7 @@ pub fn stamp_spawn_markers(
 /// Create a fresh nonce for legacy callers; production spawns use the combined gate.
 #[cfg(any(test, feature = "test-support"))]
 pub fn write_spawn_nonce(tmux_session_name: &str) -> std::io::Result<String> {
-    crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
+    with_tmux_source_authority(tmux_session_name, |authority| {
         write_spawn_nonce_value(
             authority,
             tmux_session_name,
@@ -321,12 +301,11 @@ pub fn write_spawn_nonce(tmux_session_name: &str) -> std::io::Result<String> {
 }
 
 fn write_spawn_nonce_value(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     tmux_session_name: &str,
     nonce: String,
 ) -> std::io::Result<String> {
-    let path =
-        crate::services::tmux_common::session_temp_path(tmux_session_name, SPAWN_NONCE_SUFFIX);
+    let path = session_temp_path(tmux_session_name, SPAWN_NONCE_SUFFIX);
     // Distinct per-process temp sibling to avoid clobbering across concurrent
     // spawns; replaced atomically into `path` on success.
     let tmp_path = format!("{path}.tmp.{}", std::process::id());

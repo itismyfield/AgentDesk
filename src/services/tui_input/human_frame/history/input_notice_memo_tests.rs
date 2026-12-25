@@ -55,7 +55,10 @@ fn classification_is_reused_only_under_the_same_history() {
     );
     settle();
     assert!(input_notice_content(&prompt).is_some());
-    let raw = std::fs::read_to_string(&path).unwrap();
+    let raw = super::v2::Registry::at(path.clone())
+        .json()
+        .unwrap()
+        .to_string();
     let swap = |text: &str, from: &str, to: &str| {
         let hash = |frame: &str| format!("{:x}", sha2::Sha256::digest(frame.trim().as_bytes()));
         text.replace(&hash(from), &hash(to))

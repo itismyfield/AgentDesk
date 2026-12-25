@@ -1,4 +1,7 @@
 use super::*;
+use crate::services::discord::queue_dispatch::busy_followup_retry::requeue_inflight;
+use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
+use std::time::Instant;
 
 const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
 
@@ -15,36 +18,26 @@ impl Drop for EnvGuard {
     }
 }
 
-fn followup_inflight(
+fn followup_turn(
     channel_id: ChannelId,
     user_msg_id: MessageId,
     preserve_on_cancel: bool,
-) -> InflightTurnState {
-    let mut state = InflightTurnState::new(
+) -> ExecutionContext {
+    let mut turn = ExecutionContext::new(
         ProviderKind::Claude,
         channel_id.get(),
-        Some("adk-cc".to_string()),
         42,
         user_msg_id.get(),
-        user_msg_id.get() + 1,
         "please continue".to_string(),
-        Some("session-3752".to_string()),
-        Some("AgentDesk-claude-3752".to_string()),
-        Some("/tmp/agentdesk-3752.jsonl".to_string()),
-        None,
-        0,
     );
-    state.set_followup_requeue_context(
-        Some("reply context".to_string()),
-        true,
-        false,
-        vec![
-            crate::services::cluster::attachment_transfer::uploads::Upload::from("attachment-a"),
-            crate::services::cluster::attachment_transfer::uploads::Upload::from("attachment-b"),
-        ],
-        preserve_on_cancel,
-    );
-    state
+    turn.followup_reply_context = Some("reply context".to_string());
+    turn.followup_has_reply_boundary = true;
+    turn.followup_pending_uploads = vec![
+        crate::services::cluster::attachment_transfer::uploads::Upload::from("attachment-a"),
+        crate::services::cluster::attachment_transfer::uploads::Upload::from("attachment-b"),
+    ];
+    turn.followup_preserve_on_cancel = preserve_on_cancel;
+    turn
 }
 
 #[test]
@@ -73,12 +66,10 @@ fn pre_submit_requeue_preserves_context_and_returns_enqueue_outcome() {
         let channel_id = ChannelId::new(3_752_001);
         let user_msg_id = MessageId::new(3_752_101);
         let retry_user_msg_id = MessageId::new(3_752_100);
-        let mut state = followup_inflight(channel_id, user_msg_id, false);
-        state.busy_followup_retry_user_msg_id = retry_user_msg_id.get();
+        let mut turn = followup_turn(channel_id, user_msg_id, false);
+        turn.busy_followup_retry_user_msg_id = retry_user_msg_id.get();
 
-        let outcome =
-            mailbox_requeue_inflight_for_followup_retry(&shared, &provider, channel_id, &state)
-                .await;
+        let outcome = requeue_inflight(&shared, &provider, channel_id, &turn, Instant::now()).await;
 
         assert!(outcome.enqueued);
         assert!(!outcome.merged);
@@ -127,9 +118,6 @@ fn pre_submit_requeue_preserves_context_and_returns_enqueue_outcome() {
 /// genuine-human turn whose `followup_preserve_on_cancel` decision was
 /// stored as `true` must reconstruct a MARKED `Intervention` (non-empty
 /// `source_message_queued_generations`, `preserve_on_cancel() == true`).
-/// Mutating `mailbox_requeue_inflight_for_followup_retry` back to the
-/// unconditional `Vec::new()` this fix replaced makes this assertion fail
-/// (not a compile error).
 #[test]
 fn pre_submit_requeue_of_marked_followup_reconstructs_marked_intervention() {
     let _lock = crate::config::shared_test_env_lock()
@@ -150,11 +138,9 @@ fn pre_submit_requeue_of_marked_followup_reconstructs_marked_intervention() {
         let provider = ProviderKind::Claude;
         let channel_id = ChannelId::new(3_752_003);
         let user_msg_id = MessageId::new(3_752_103);
-        let state = followup_inflight(channel_id, user_msg_id, true);
+        let turn = followup_turn(channel_id, user_msg_id, true);
 
-        let outcome =
-            mailbox_requeue_inflight_for_followup_retry(&shared, &provider, channel_id, &state)
-                .await;
+        let outcome = requeue_inflight(&shared, &provider, channel_id, &turn, Instant::now()).await;
         assert!(outcome.enqueued);
 
         let snapshot = mailbox_snapshot(&shared, channel_id).await;
@@ -192,7 +178,7 @@ fn inflight_retry_restores_earlier_message_without_reversing_fifo_4797() {
         let channel_id = ChannelId::new(4_797_001);
         let first_id = MessageId::new(4_797_101);
         let later_id = MessageId::new(4_797_102);
-        let state = followup_inflight(channel_id, first_id, false);
+        let turn = followup_turn(channel_id, first_id, false);
         let later = Intervention {
             author_id: UserId::new(43),
             author_is_bot: true,
@@ -211,9 +197,7 @@ fn inflight_retry_restores_earlier_message_without_reversing_fifo_4797() {
         };
         mailbox_enqueue_intervention(&shared, &provider, channel_id, later.clone()).await;
 
-        let retry =
-            mailbox_requeue_inflight_for_followup_retry(&shared, &provider, channel_id, &state)
-                .await;
+        let retry = requeue_inflight(&shared, &provider, channel_id, &turn, Instant::now()).await;
         assert!(retry.enqueued);
 
         let snapshot = mailbox_snapshot(&shared, channel_id).await;
@@ -227,8 +211,7 @@ fn inflight_retry_restores_earlier_message_without_reversing_fifo_4797() {
         assert!(snapshot.intervention_queue[1].author_is_bot);
 
         let duplicate =
-            mailbox_requeue_inflight_for_followup_retry(&shared, &provider, channel_id, &state)
-                .await;
+            requeue_inflight(&shared, &provider, channel_id, &turn, Instant::now()).await;
         assert!(!duplicate.enqueued);
         assert_eq!(
             duplicate.refusal_reason,

@@ -1,19 +1,24 @@
 use super::*;
-use crate::services::discord::shared_state::gateway_lease_diagnostics::LeaseResult;
+use crate::services::cluster::intake_worker_capabilities::GatewayCandidate;
+use crate::services::discord::shared_state::gateway_lease_diagnostics::{Diagnostics, LeaseResult};
+use adk_failure_policy::{Failure, RetryBudget, resolve};
+use std::sync::LazyLock;
+use tokio::sync::watch;
 
-pub(super) static STANDBY_PROMOTION_IN_PROGRESS: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StandbyPromotionState {
+    Idle,
+    InProgress,
+    FencedUnproved,
+}
+
+pub(super) static STANDBY_PROMOTION: LazyLock<watch::Sender<StandbyPromotionState>> =
+    LazyLock::new(|| watch::channel(StandbyPromotionState::Idle).0);
 
 pub(super) const GATEWAY_STANDBY_RETRY_MIN_SECS: u64 = 30;
 pub(super) const GATEWAY_STANDBY_RETRY_JITTER_SECS: u64 = 30;
-pub(super) const GATEWAY_ORPHAN_MIN_AGE_SECS: i64 = 30 * 60;
-pub(super) const GATEWAY_LEASE_APPLICATION_PREFIX: &str = "agentdesk:gateway:";
-
-fn gateway_instance_tag(instance_id: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(instance_id.as_bytes());
-    hex::encode(&digest[..8])
-}
+use crate::services::discord::gateway_holder::gateway_holder_rows;
+pub(super) use crate::services::discord::gateway_holder::gateway_lease_application_name_for;
 
 pub(super) fn gateway_lease_application_name(provider: &ProviderKind) -> String {
     let config = crate::config::snapshot().unwrap_or_default();
@@ -30,19 +35,6 @@ pub(super) fn gateway_lease_application_name(provider: &ProviderKind) -> String 
     gateway_lease_application_name_for(&instance_id, std::process::id(), provider.as_str())
 }
 
-pub(super) fn gateway_lease_application_name_for(
-    instance_id: &str,
-    dcserver_pid: u32,
-    provider: &str,
-) -> String {
-    let name = format!(
-        "{GATEWAY_LEASE_APPLICATION_PREFIX}{}:{dcserver_pid}:{provider}",
-        gateway_instance_tag(instance_id)
-    );
-    debug_assert!(name.len() <= 63);
-    name
-}
-
 /// The waiter advertisement survives acquisition. Match the actual lock to the registered
 /// process so an older boot of the same instance cannot end the current waiter's grace.
 pub(super) async fn preferred_gateway_holds_lease(
@@ -51,170 +43,18 @@ pub(super) async fn preferred_gateway_holds_lease(
     instance_id: &str,
     provider: &ProviderKind,
 ) -> Result<bool, String> {
-    let holder = sqlx::query_as::<_, (String, Option<i32>)>(
-        "SELECT a.application_name, n.process_id
-           FROM pg_locks l
-           JOIN pg_stat_activity a ON a.pid = l.pid
-           LEFT JOIN worker_nodes n ON n.instance_id = $2
-          WHERE l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock'
-            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-            AND l.classid = (($1::BIGINT >> 32) & 4294967295)::OID
-            AND l.objid = ($1::BIGINT & 4294967295)::OID AND l.objsubid = 1",
-    )
-    .bind(lock_id)
-    .bind(instance_id)
-    .fetch_optional(pool);
+    let holder = gateway_holder_rows(pool, lock_id, Some(instance_id));
     let holder = tokio::time::timeout(Duration::from_secs(2), holder)
         .await
         .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))
         .map_err(|e| e.to_string())?;
-    let Some((name, pid)) = holder else {
+    let Some((name, _, pid)) = holder.into_iter().next() else {
         return Ok(false);
     };
     let pid = pid
         .and_then(|pid| u32::try_from(pid).ok())
         .ok_or_else(|| format!("no registered process ID for {instance_id}"))?;
     Ok(name == gateway_lease_application_name_for(instance_id, pid, provider.as_str()))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
-pub(super) struct GatewayLeaseHolder {
-    pub(super) pid: i32,
-    pub(super) application_name: String,
-    pub(super) instance_id: Option<String>,
-    pub(super) node_status: Option<String>,
-    pub(super) heartbeat_recent: Option<bool>,
-    pub(super) process_matches: Option<bool>,
-    pub(super) dcserver_pid: Option<i32>,
-}
-
-pub(super) fn gateway_holder_is_reapable(holder: &GatewayLeaseHolder) -> bool {
-    holder
-        .application_name
-        .starts_with(GATEWAY_LEASE_APPLICATION_PREFIX)
-        && holder.instance_id.is_some()
-        && holder.node_status.as_deref() != Some("online")
-        && holder.heartbeat_recent == Some(false)
-        && holder.process_matches == Some(true)
-        && holder.dcserver_pid.is_some()
-}
-
-pub(super) async fn reap_orphaned_gateway_lease_once(
-    pool: &sqlx::PgPool,
-    lock_id: i64,
-    provider: &ProviderKind,
-) -> Result<bool, String> {
-    reap_orphaned_gateway_lease_with_min_age(pool, lock_id, provider, GATEWAY_ORPHAN_MIN_AGE_SECS)
-        .await
-}
-
-pub(super) async fn reap_orphaned_gateway_lease_with_min_age(
-    pool: &sqlx::PgPool,
-    lock_id: i64,
-    provider: &ProviderKind,
-    min_age_secs: i64,
-) -> Result<bool, String> {
-    let config = crate::config::snapshot().unwrap_or_default();
-    let instance_id = config
-        .cluster
-        .instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            crate::services::cluster::node_registry::resolve_self_instance_id_without_config()
-        });
-    reap_orphaned_gateway_lease_for_instance_with_min_age(
-        pool,
-        lock_id,
-        provider,
-        min_age_secs,
-        &instance_id,
-    )
-    .await
-}
-
-pub(super) async fn reap_orphaned_gateway_lease_for_instance_with_min_age(
-    pool: &sqlx::PgPool,
-    lock_id: i64,
-    provider: &ProviderKind,
-    min_age_secs: i64,
-    instance_id: &str,
-) -> Result<bool, String> {
-    let instance_tag = gateway_instance_tag(instance_id);
-    let holder = sqlx::query_as::<_, GatewayLeaseHolder>(
-        r#"
-        SELECT a.pid,
-               a.application_name,
-               n.instance_id,
-               n.status AS node_status,
-               (n.last_heartbeat_at >= NOW() - ($2::BIGINT * INTERVAL '1 second')) AS heartbeat_recent,
-               (n.process_id IS NOT NULL) AS process_matches,
-               parsed[2]::INTEGER AS dcserver_pid
-          FROM pg_locks l
-          JOIN pg_stat_activity a ON a.pid = l.pid
-          LEFT JOIN LATERAL regexp_match(
-              a.application_name,
-              '^agentdesk:gateway:([0-9a-f]{16}):([0-9]+):([^:]+)$'
-          ) parsed ON TRUE
-          LEFT JOIN worker_nodes n
-            ON n.instance_id = $5
-           AND n.process_id = parsed[2]::INTEGER
-           AND parsed[1] = $6
-           AND parsed[3] = $4
-         WHERE l.locktype = 'advisory'
-           AND l.granted
-           AND l.classid = (($1::BIGINT >> 32) & 4294967295)::OID
-           AND l.objid = ($1::BIGINT & 4294967295)::OID
-           AND l.objsubid = 1
-           AND a.pid <> pg_backend_pid()
-           AND a.application_name LIKE $3 || '%'
-           AND a.state = 'idle'
-           AND a.state_change < NOW() - ($2::BIGINT * INTERVAL '1 second')
-           AND a.backend_start < NOW() - ($2::BIGINT * INTERVAL '1 second')
-        "#,
-    )
-    .bind(lock_id)
-    .bind(min_age_secs)
-    .bind(GATEWAY_LEASE_APPLICATION_PREFIX)
-    .bind(provider.as_str())
-    .bind(instance_id)
-    .bind(&instance_tag)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("inspect discord gateway lease holder: {error}"))?;
-
-    let Some(holder) = holder else {
-        return Ok(false);
-    };
-    if !gateway_holder_is_reapable(&holder) {
-        tracing::warn!(
-            pid = holder.pid,
-            application_name = %holder.application_name,
-            instance_id = ?holder.instance_id,
-            node_status = ?holder.node_status,
-            heartbeat_recent = ?holder.heartbeat_recent,
-            process_matches = ?holder.process_matches,
-            "GATEWAY-LEASE: stale-looking holder failed orphan safety checks; leaving it untouched"
-        );
-        return Ok(false);
-    }
-
-    let terminated = sqlx::query_scalar::<_, bool>("SELECT pg_terminate_backend($1)")
-        .bind(holder.pid)
-        .fetch_one(pool)
-        .await
-        .map_err(|error| format!("terminate orphaned discord gateway lease holder: {error}"))?;
-    if terminated {
-        tracing::warn!(
-            pid = holder.pid,
-            instance_id = holder.instance_id.as_deref().unwrap_or("unknown"),
-            provider = provider.as_str(),
-            "GATEWAY-LEASE: terminated orphaned stale lease backend"
-        );
-    }
-    Ok(terminated)
 }
 
 pub(super) fn standby_retry_delay() -> Duration {
@@ -401,7 +241,10 @@ pub(super) enum PromotionHandoffOutcome {
     Committed,
     Cancelled,
     Superseded,
+    Unproved,
 }
+
+pub(super) const PROMOTION_HANDOFF_CAP: Duration = Duration::from_secs(300);
 
 pub(super) async fn wait_for_promotion_handoff(
     root: &std::path::Path,
@@ -420,20 +263,6 @@ pub(super) async fn wait_for_promotion_handoff(
         match terminal_proof(root, nonce) {
             TerminalProof::Proven => return PromotionHandoffOutcome::Committed,
             TerminalProof::LegacyIndexOnly => {
-                // R3-E5: the index is not a durability authority, and this arm
-                // asserts no durability of its own. It decides more than the
-                // shared fence, though: `Committed` keeps every runtime fenced,
-                // returns `true` out of `attempt_clean_standby_promotion`, and
-                // so ends `spawn_standby_gateway_retry`'s loop for good behind a
-                // success log that does not restate this demotion. That is
-                // deliberately main's disposition, which #5254 S1 must preserve
-                // for a nonce-bearing marker: a pre-I2c publisher that already
-                // renamed our nonce into place has resolved the handoff, so stop
-                // retrying the lease. What this arm cannot claim is that nothing
-                // promotes an index observation — the deploy gate in
-                // `scripts/_defaults.sh` still matches this fixed-name body by
-                // nonce and calls that green (`acknowledged:nonce`) until S4/S5
-                // remove it. The label below is this arm's honesty, not its fix.
                 tracing::warn!(
                     root = %root.display(),
                     "GATEWAY-LEASE: restart handoff resolved by a legacy fixed-name publisher; durability is not proven for this nonce"
@@ -461,34 +290,44 @@ pub(super) async fn follow_promotion_handoff_chain(
     root: &std::path::Path,
     initial_nonce: String,
 ) -> PromotionHandoffOutcome {
-    let mut nonce = initial_nonce;
-    loop {
-        match wait_for_promotion_handoff(root, &nonce).await {
-            PromotionHandoffOutcome::Superseded => {
-                // The process-wide cancellation owner transfers to the current
-                // pending nonce. Keep following until the chain commits or is
-                // cancelled; no provider poller is assumed to have observed it.
-                if restart_file_nonce(root, "restart_pending").as_deref() == Some(nonce.as_str()) {
-                    continue;
+    let began = tokio::time::Instant::now();
+    let followed = tokio::time::timeout_at(began + PROMOTION_HANDOFF_CAP, async {
+        let mut nonce = initial_nonce;
+        loop {
+            match wait_for_promotion_handoff(root, &nonce).await {
+                PromotionHandoffOutcome::Superseded => {
+                    tokio::task::yield_now().await;
+                    match restart_file_nonce(root, "restart_pending") {
+                        Some(next_nonce) => nonce = next_nonce,
+                        None => return PromotionHandoffOutcome::Cancelled,
+                    }
                 }
-                if let Some(next_nonce) = restart_file_nonce(root, "restart_pending") {
-                    nonce = next_nonce;
-                    continue;
-                }
-                // #5254 D8: no nonce-free shortcut. A marker that carries no
-                // nonce cannot attribute a terminal artifact to any request, so
-                // the chain folds to cancellation and the caller restores its
-                // preflight fence and resumes lease retry.
-                return PromotionHandoffOutcome::Cancelled;
+                terminal => return terminal,
             }
-            terminal => return terminal,
         }
+    })
+    .await;
+    if let Ok(terminal) = followed {
+        return terminal;
     }
+    resolve(
+        Failure::Transient(RetryBudget::Time {
+            elapsed: began.elapsed(),
+            cap: PROMOTION_HANDOFF_CAP,
+        }),
+        |alarm| {
+            tracing::error!(
+                ?alarm,
+                "standby promotion handoff retry cap reached; admission remains fenced"
+            )
+        },
+    );
+    PromotionHandoffOutcome::Unproved
 }
 
 pub(super) fn recover_cancelled_promotion(runtimes: &[Arc<SharedData>]) {
     unfence_runtimes(runtimes);
-    STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
+    STANDBY_PROMOTION.send_replace(StandbyPromotionState::Idle);
 }
 
 async fn release_observed_lease(
@@ -507,22 +346,31 @@ async fn release_observed_lease(
     released
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StandbyPromotionAttempt {
+    Retry,
+    Committed,
+    FencedUnproved,
+}
+
 pub(super) async fn attempt_clean_standby_promotion(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     lease: crate::db::postgres::AdvisoryLockLease,
-) -> bool {
-    if STANDBY_PROMOTION_IN_PROGRESS
-        .compare_exchange(
-            false,
-            true,
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-        )
-        .is_err()
-    {
+) -> StandbyPromotionAttempt {
+    if !STANDBY_PROMOTION.send_if_modified(|state| {
+        if *state != StandbyPromotionState::Idle {
+            return false;
+        }
+        *state = StandbyPromotionState::InProgress;
+        true
+    }) {
         release_observed_lease(shared, lease).await;
-        return false;
+        return if *STANDBY_PROMOTION.borrow() == StandbyPromotionState::FencedUnproved {
+            StandbyPromotionAttempt::FencedUnproved
+        } else {
+            StandbyPromotionAttempt::Retry
+        };
     }
 
     let runtimes = crate::services::discord::health::registry_for(shared)
@@ -543,9 +391,8 @@ pub(super) async fn attempt_clean_standby_promotion(
 
     if !runtime_is_idle(shared) {
         release_observed_lease(shared, lease).await;
-        unfence_runtimes(&runtimes);
-        STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
-        return false;
+        recover_cancelled_promotion(&runtimes);
+        return StandbyPromotionAttempt::Retry;
     }
 
     for runtime in &runtimes {
@@ -553,28 +400,26 @@ pub(super) async fn attempt_clean_standby_promotion(
         let drain = mailbox_restart_drain_all(runtime, &runtime_provider).await;
         if drain.queued_count > 0 || !drain.persistence_errors.is_empty() {
             release_observed_lease(shared, lease).await;
-            unfence_runtimes(&runtimes);
-            STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
-            return false;
+            recover_cancelled_promotion(&runtimes);
+            return StandbyPromotionAttempt::Retry;
         }
     }
 
     if !release_observed_lease(shared, lease).await {
         recover_cancelled_promotion(&runtimes);
-        return false;
+        return StandbyPromotionAttempt::Retry;
     }
     let Some(root) = crate::config::runtime_root() else {
-        unfence_runtimes(&runtimes);
-        STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
-        return false;
+        recover_cancelled_promotion(&runtimes);
+        return StandbyPromotionAttempt::Retry;
     };
     let nonce = uuid::Uuid::new_v4().to_string();
     let request = format!(
         "nonce={nonce}\nreason=gateway_standby_promotion\nprovider={}\n",
         provider.as_str()
     );
-    match try_create_restart_marker(&root, &nonce, &request) {
-        Ok(true) => {}
+    let (nonce, joined_existing) = match try_create_restart_marker(&root, &nonce, &request) {
+        Ok(true) => (nonce, false),
         Ok(false) => {
             // A deploy/restart request already owns the marker. Monitor that
             // nonce as the process-wide handoff owner: if it commits, the shared
@@ -588,38 +433,33 @@ pub(super) async fn attempt_clean_standby_promotion(
                 // to stand in for attribution is retired. Restore the preflight
                 // fence and let the retry loop take another lease attempt.
                 recover_cancelled_promotion(&runtimes);
-                return false;
+                return StandbyPromotionAttempt::Retry;
             };
-            return match follow_promotion_handoff_chain(&root, existing_nonce).await {
-                PromotionHandoffOutcome::Committed => {
-                    STANDBY_PROMOTION_IN_PROGRESS
-                        .store(false, std::sync::atomic::Ordering::Release);
-                    true
-                }
-                PromotionHandoffOutcome::Cancelled => {
-                    recover_cancelled_promotion(&runtimes);
-                    false
-                }
-                PromotionHandoffOutcome::Superseded => {
-                    unreachable!("handoff chain resolves supersession internally")
-                }
-            };
+            (existing_nonce, true)
         }
         Err(error) => {
             tracing::error!(%error, "GATEWAY-LEASE: failed to publish standby promotion restart marker");
-            unfence_runtimes(&runtimes);
-            STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
-            return false;
+            recover_cancelled_promotion(&runtimes);
+            return StandbyPromotionAttempt::Retry;
         }
-    }
+    };
     // Keep every runtime fenced while the process-wide owner watches the nonce.
     // A cancellation may remove the marker before any 10s provider poller sees
     // it; this owner still restores every runtime and permits lease retries.
     match follow_promotion_handoff_chain(&root, nonce).await {
-        PromotionHandoffOutcome::Committed => true,
+        PromotionHandoffOutcome::Committed => {
+            if joined_existing {
+                STANDBY_PROMOTION.send_replace(StandbyPromotionState::Idle);
+            }
+            StandbyPromotionAttempt::Committed
+        }
         PromotionHandoffOutcome::Cancelled => {
             recover_cancelled_promotion(&runtimes);
-            false
+            StandbyPromotionAttempt::Retry
+        }
+        PromotionHandoffOutcome::Unproved => {
+            STANDBY_PROMOTION.send_replace(StandbyPromotionState::FencedUnproved);
+            StandbyPromotionAttempt::FencedUnproved
         }
         PromotionHandoffOutcome::Superseded => {
             unreachable!("handoff chain resolves supersession internally")
@@ -640,60 +480,86 @@ pub(super) async fn spawn_standby_gateway_retry(
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
-    let candidate =
-        crate::services::cluster::intake_worker_capabilities::GatewayCandidate::register(
-            provider.as_str(),
-            &token_hash,
-        );
+    let candidate = GatewayCandidate::register(provider.as_str(), &token_hash);
+    let mut promotion = STANDBY_PROMOTION.subscribe();
     tokio::spawn(async move {
-        let _candidate = candidate;
-        loop {
-            tokio::time::sleep(standby_retry_delay()).await;
-            if shared
-                .restart
-                .shutting_down
-                .load(std::sync::atomic::Ordering::Acquire)
-            {
-                return;
-            }
-            let diagnostics = &shared.restart.gateway_lease_diagnostics;
-            match super::gateway_lease::try_acquire_standby_gateway(
-                &pool,
-                &token_hash,
-                &provider,
-                &mut handback_breaker,
-                diagnostics,
-            )
-            .await
-            {
-                Ok(Some(lease)) => {
-                    if attempt_clean_standby_promotion(&shared, &provider, lease).await {
-                        diagnostics.adopted(None);
-                        tracing::warn!(
-                            provider = provider.as_str(),
-                            "GATEWAY-LEASE: standby published a fenced graceful promotion restart"
-                        );
-                        return;
-                    }
-                    let result = diagnostics
-                        .projection()
-                        .last_result
-                        .unwrap_or(LeaseResult::Err);
-                    diagnostics
-                        .failure(
-                            &pool,
-                            super::gateway_lease::discord_gateway_lock_id(&token_hash),
-                            result,
-                            false,
-                        )
-                        .await;
+        let diagnostics = &shared.restart.gateway_lease_diagnostics;
+        let retry = async {
+            loop {
+                tokio::time::sleep(standby_retry_delay()).await;
+                if shared
+                    .restart
+                    .shutting_down
+                    .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    return;
                 }
-                Ok(None) => {}
-                Err(error) => tracing::warn!(
-                    provider = provider.as_str(),
-                    "GATEWAY-LEASE: standby retry failed: {error}"
-                ),
+                if *STANDBY_PROMOTION.borrow() != StandbyPromotionState::Idle {
+                    continue;
+                }
+                match super::gateway_lease::try_acquire_standby_gateway(
+                    &pool,
+                    &token_hash,
+                    &provider,
+                    &mut handback_breaker,
+                    diagnostics,
+                )
+                .await
+                {
+                    Ok(Some(lease)) => {
+                        match attempt_clean_standby_promotion(&shared, &provider, lease).await {
+                            StandbyPromotionAttempt::Committed => {
+                                diagnostics.adopted(None);
+                                tracing::warn!(
+                                    provider = provider.as_str(),
+                                    "GATEWAY-LEASE: standby published a fenced graceful promotion restart"
+                                );
+                                return;
+                            }
+                            StandbyPromotionAttempt::FencedUnproved => {
+                                diagnostics.record(LeaseResult::Err);
+                                return;
+                            }
+                            StandbyPromotionAttempt::Retry => {}
+                        }
+                        let result = diagnostics
+                            .projection()
+                            .last_result
+                            .unwrap_or(LeaseResult::Err);
+                        diagnostics
+                            .failure(
+                                &pool,
+                                super::gateway_lease::discord_gateway_lock_id(&token_hash),
+                                result,
+                                false,
+                            )
+                            .await;
+                    }
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(
+                        provider = provider.as_str(),
+                        "GATEWAY-LEASE: standby retry failed: {error}"
+                    ),
+                }
             }
-        }
+        };
+        standby_until_fenced(&mut promotion, diagnostics, candidate, retry).await;
     });
+}
+
+pub(super) async fn standby_until_fenced(
+    promotion: &mut watch::Receiver<StandbyPromotionState>,
+    diagnostics: &Diagnostics,
+    candidate: GatewayCandidate,
+    retry: impl std::future::Future<Output = ()>,
+) {
+    tokio::select! {
+        biased;
+        fenced = promotion.wait_for(|state| *state == StandbyPromotionState::FencedUnproved) => {
+            drop(fenced);
+            diagnostics.record(LeaseResult::Err);
+        }
+        () = retry => {}
+    }
+    drop(candidate);
 }

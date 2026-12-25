@@ -4,11 +4,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
 
-use crate::services::tmux_common::with_tmux_source_authority;
+use crate::services::session_host::{self, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::binding_context::{
     CapturedContext, HookBindingEnvelope, SpawnNonceMarker, observe_spawn_nonce_marker,
 };
-use crate::services::tui_prompt_dedupe::binding_events::HookSignal;
+use crate::services::tui_prompt_dedupe::binding_events::{HookSignal, refreshes_source};
 use crate::services::tui_prompt_dedupe::{
     AdoptSkip, adopt_claude_continuation_moved, claude_rotation_blocks_adoption,
     observe_current_claude_hook, resolve_tmux_session_name,
@@ -273,12 +273,11 @@ pub(crate) fn observe_launch_hook(
         // A termination that chose this execution takes no start of it any more.
         if nonce
             .as_deref()
-            .is_some_and(crate::services::session_host::execution_closing)
+            .is_some_and(session_host::execution_closing)
         {
             return Err(NotDurableReason::ExecutionChanged);
         }
-        let refresh =
-            nonce.is_some() && matches!(hook.event.as_str(), "user_prompt_submit" | "stop");
+        let refresh = nonce.is_some() && refreshes_source(&hook.event);
         let mut skip = None;
         let reclaimed = observe_current_claude_hook(
             authority, session_id, hook, refresh, &mut skip,
@@ -333,18 +332,13 @@ fn settle(tmux: &str, request: &DeferredAdoption, queued: bool) -> SettleOutcome
         && resolve_tmux_session_name(provider, command_session_id.trim()).as_deref() != Some(tmux)
     {
         pop_front(tmux);
-        // A restored Pending dropped here is seeded again by the next pass once its alias returns.
-        if request.pending && request.pending_record.is_some() {
-            crate::services::tui_prompt_dedupe::pending::forget_seeded_restore(tmux);
-        }
         let http = AdoptionHttp::Skipped(AdoptSkip::UnmappedCommandSession);
         return SettleOutcome {
             http,
             queue: QueueStep::Pop,
         };
     }
-    let refresh = request.execution_nonce.is_some()
-        && matches!(request.hook.event.as_str(), "user_prompt_submit" | "stop");
+    let refresh = request.execution_nonce.is_some() && refreshes_source(&request.hook.event);
     match adopt_claude_continuation_moved(
         command_session_id,
         payload_session_id,
@@ -440,15 +434,24 @@ fn settle(tmux: &str, request: &DeferredAdoption, queued: bool) -> SettleOutcome
             match persisted {
                 // Only the in-memory binding moved here; the rotation ledger carries the rest,
                 // so the message must not read as end-to-end delivery.
-                Ok(changed) => tracing::warn!(
+                Ok(true) => tracing::warn!(
                     provider,
                     command_session_id,
                     payload_session_id,
                     tmux_session_name,
                     transcript_path,
-                    persistent_artifacts_changed = changed,
+                    persistent_artifacts_changed = true,
                     "rebound Claude TUI runtime binding to the continuation session reported by \
                      the hook payload; rotation queued for delivery-path propagation (#5188)"
+                ),
+                Ok(false) => tracing::debug!(
+                    provider,
+                    command_session_id,
+                    payload_session_id,
+                    tmux_session_name,
+                    transcript_path,
+                    persistent_artifacts_changed = false,
+                    "Claude TUI runtime binding already follows the continuation session"
                 ),
                 Err(error) => tracing::error!(
                     provider,
@@ -478,28 +481,6 @@ fn settle(tmux: &str, request: &DeferredAdoption, queued: bool) -> SettleOutcome
             }
         }
     }
-}
-
-/// Queues a Pending restored from the log as recorded, so the poll adopts it once its transcript
-/// is verified and a hook naming another session replaces it. The restore holds the pane's authority.
-pub(crate) fn seed_restored(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
-    command_session_id: &str,
-    payload_session_id: &str,
-    hook: &HookSignal,
-    execution_nonce: &str,
-    pending_record: (u64, u64),
-) {
-    let request = DeferredAdoption {
-        command_session_id: command_session_id.to_owned(),
-        payload_session_id: payload_session_id.to_owned(),
-        hook: hook.clone(),
-        execution_nonce: Some(execution_nonce.to_owned()),
-        pending_record: Some(pending_record),
-        recorded: true,
-        pending: true,
-    };
-    queue_behind(authority.session(), &request);
 }
 
 /// Re-runs each pane's deferred adoptions in hook order with their original evidence.

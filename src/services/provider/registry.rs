@@ -27,8 +27,6 @@ pub struct ProviderRegistryEntry {
     pub supports_restricted_tool_policy: bool,
     pub supports_tui_hosting: bool,
     pub system_prompt_transport: &'static str,
-    pub managed_tmux_backend: bool,
-    pub managed_tmux_wrapper_subcommand: Option<&'static str>,
     pub auth: ProviderAuthSpec,
 }
 
@@ -51,8 +49,6 @@ impl ProviderRegistryEntry {
             supports_restricted_tool_policy: value.supports_restricted_tool_policy,
             supports_tui_hosting: value.supports_tui_hosting,
             system_prompt_transport: value.system_prompt_transport,
-            managed_tmux_backend: value.managed_tmux_backend,
-            managed_tmux_wrapper_subcommand: value.managed_tmux_wrapper_subcommand,
             auth,
         }
     }
@@ -113,9 +109,7 @@ pub(super) fn resolve_kind_runtime_path(kind: &ProviderKind) -> Option<String> {
             crate::services::platform::resolve_provider_binary("claude").resolved_path
         }
         ProviderKind::Codex => crate::services::codex::resolve_codex_path(),
-        ProviderKind::Antigravity => {
-            crate::services::stream_json_cli::dialects::agy::resolve_agy_path()
-        }
+        ProviderKind::Antigravity => crate::services::platform::resolve_agy_binary().resolved_path,
         ProviderKind::Unsupported(_) => None,
     }
 }

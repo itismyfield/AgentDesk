@@ -2,7 +2,7 @@ agentdesk.routines.register({
   name: "queue-stability-batch",
   metadata: {
     migrated_launchd: {
-      entrypoint: "scripts/launchd-migrated/queue-stability-batch.sh",
+      entrypoint: "bin/queue-stability-batch.sh",
     },
   },
   tick(ctx) {

@@ -1,41 +1,30 @@
 use serde_json::json;
-use sqlx::{PgPool, Row};
-
-use crate::db::auto_queue::run_owner_guard as owner_guard;
-use crate::db::session_agent_resolution::normalize_thread_channel_id;
+use sqlx::PgPool;
 
 #[path = "dispatched_sessions/listing.rs"]
 mod listing;
-mod operator_release;
 pub use listing::SessionListingMode;
 pub use listing::{DispatchedSessionSnapshot, list_dispatched_session_snapshots_pg};
-pub use operator_release::idle_released_turn_pg;
 
-#[path = "dispatched_sessions/force_kill.rs"]
-mod force_kill;
 #[path = "dispatched_sessions/hosted_execution.rs"]
 pub mod hosted_execution;
+mod provider_session_claim;
+pub use provider_session_claim::normalized_provider_session;
 mod provider_session_selector;
-pub use provider_session_selector::{ProviderSessionIds, load_provider_session_ids_pg};
+pub use provider_session_selector::{
+    ProviderSessionIds, load_provider_session_ids_pg, rebind_session_provider_by_id_pg,
+};
 #[path = "dispatched_sessions/provider_resume_fence.rs"]
 pub mod provider_resume_fence;
 #[cfg(unix)]
 #[path = "dispatched_sessions/rotation_selector.rs"]
 pub mod rotation_selector;
-#[cfg(unix)]
-pub use force_kill::{
-    ForceKillHosted, load_force_kill_session_hosted_pg, prepare_force_kill_retry_pg,
-};
-pub use force_kill::{
-    disconnect_session_and_prepare_retry_pg, fail_force_killed_dispatch_without_retry_pg,
-    load_force_kill_session_pg,
-};
+pub mod termination;
 #[path = "dispatched_sessions/thread_gc.rs"]
 mod thread_gc;
 pub use thread_gc::{
-    StaleFixedWorkingSession, delete_stale_thread_cleanup_row_pg,
-    disconnect_stale_fixed_working_session_pg, load_stale_fixed_working_sessions_pg,
-    load_stale_thread_cleanup_rows_pg, thread_session_exists_pg,
+    child_retirement_is_current_pg, delete_stale_thread_cleanup_row_pg,
+    load_stale_thread_cleanup_rows_pg,
 };
 
 async fn resolve_session_locator_pg(
@@ -48,94 +37,9 @@ async fn resolve_session_locator_pg(
         .map_err(|error| format!("resolve {operation} locator: {error:?}"))
 }
 
-pub async fn load_dispatch_thread_id_pg(pool: &PgPool, dispatch_id: &str) -> Option<String> {
-    let thread_id = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT thread_id FROM task_dispatches WHERE id = $1",
-    )
-    .bind(dispatch_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .flatten();
-    normalize_thread_channel_id(thread_id.as_deref())
-}
-
-#[derive(Debug)]
-pub struct RetryDispatchMeta {
-    pub origin_dispatch_id: String,
-    pub card_id: String,
-    pub to_agent_id: Option<String>,
-    pub dispatch_type: Option<String>,
-    pub title: Option<String>,
-    pub context: Option<String>,
-    pub retry_count: i64,
-}
-
-/// #3306: narrow durable-truth accessor for the idle-relay drift self-heal.
-///
-/// Reads the `sessions.channel_id` column (the dispatch-time owner channel a
-/// session's own hook upsert records via
-/// `channel_id = COALESCE(EXCLUDED.channel_id, sessions.channel_id)`) plus the
-/// owning `instance_id`, so a registry-drifted ROUTINE tmux session — which has
-/// no settings channel binding and whose `agent_id`/`thread_channel_id` are NULL
-/// (so `load_force_kill_session_pg` cannot resolve it) — can re-derive its
-/// authoritative owner channel. The drift self-heal still gates this value
-/// behind a live-pane check, an instance-id guard, and a dedupe-mirror agreement
-/// check before promoting it; this function is read-only and never authoritative
-/// on its own.
-pub async fn load_session_channel_id_pg(
-    pool: &PgPool,
-    session_key: &str,
-) -> Result<Option<(u64, Option<String>)>, String> {
-    let resolved_key =
-        crate::db::dispatched_session_canonical_identity::resolve_session_key_pg(pool, session_key)
-            .await
-            .map_err(|error| format!("resolve session locator {session_key}: {error:?}"))?;
-    let Some(resolved_key) = resolved_key else {
-        return Ok(None);
-    };
-    let row = sqlx::query("SELECT channel_id, instance_id FROM sessions WHERE session_key = $1")
-        .bind(&resolved_key)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| {
-            format!(
-                "load session channel_id {session_key}: {}",
-                crate::utils::redact::redact_known_secrets(&error.to_string())
-            )
-        })?;
-
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let channel_id: Option<String> = row
-        .try_get("channel_id")
-        .map_err(|error| format!("decode channel_id for {session_key}: {error}"))?;
-    let instance_id: Option<String> = row
-        .try_get("instance_id")
-        .map_err(|error| format!("decode instance_id for {session_key}: {error}"))?;
-    let Some(channel_id) = channel_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| *value != 0)
-    else {
-        return Ok(None);
-    };
-    Ok(Some((channel_id, instance_id)))
-}
-
-/// Current provider-binding context for a session row, used by the
-/// `/resume` rebind path. Returns the row's `active_dispatch_id` (so the caller
-/// can refuse to rebind a channel with in-flight dispatch work), plus the
-/// currently-bound `cwd` and `claude_session_id` that the rebind will replace.
-/// `Ok(None)` means no session row exists for `session_key`.
 pub struct SessionRebindContext {
     pub resolved_session_key: String,
     pub session_id: i64,
-    pub active_dispatch_id: Option<String>,
     pub cwd: Option<String>,
     pub claude_session_id: Option<String>,
 }
@@ -149,8 +53,8 @@ pub async fn load_session_rebind_context_pg(
     let Some(resolved_session_key) = resolved_session_key else {
         return Ok(None);
     };
-    let row = sqlx::query(
-        "SELECT id, active_dispatch_id, cwd, claude_session_id
+    let row = sqlx::query_as::<_, (i64, Option<String>, Option<String>)>(
+        "SELECT id, cwd, claude_session_id
          FROM sessions
          WHERE session_key = $1",
     )
@@ -164,30 +68,14 @@ pub async fn load_session_rebind_context_pg(
         )
     })?;
 
-    let Some(row) = row else {
-        return Ok(None);
-    };
-
-    let session_id: i64 = row
-        .try_get("id")
-        .map_err(|error| format!("decode session id: {error}"))?;
-    let active_dispatch_id: Option<String> = row
-        .try_get("active_dispatch_id")
-        .map_err(|error| format!("decode active_dispatch_id for {session_key}: {error}"))?;
-    let cwd: Option<String> = row
-        .try_get("cwd")
-        .map_err(|error| format!("decode cwd for {session_key}: {error}"))?;
-    let claude_session_id: Option<String> = row
-        .try_get("claude_session_id")
-        .map_err(|error| format!("decode claude_session_id for {session_key}: {error}"))?;
-
-    Ok(Some(SessionRebindContext {
-        resolved_session_key,
-        session_id,
-        active_dispatch_id,
-        cwd,
-        claude_session_id,
-    }))
+    Ok(row.map(
+        |(session_id, cwd, claude_session_id)| SessionRebindContext {
+            resolved_session_key,
+            session_id,
+            cwd,
+            claude_session_id,
+        },
+    ))
 }
 
 /// #4790 `/resume` auto-select guard: every provider session id that is
@@ -199,481 +87,58 @@ pub async fn load_session_rebind_context_pg(
 pub async fn load_live_bound_session_ids_pg(
     pool: &PgPool,
 ) -> Result<std::collections::HashSet<String>, String> {
-    let rows = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT claude_session_id FROM sessions
-         WHERE claude_session_id IS NOT NULL AND BTRIM(claude_session_id) <> ''
-         UNION
-         SELECT raw_provider_session_id FROM sessions
-         WHERE raw_provider_session_id IS NOT NULL AND BTRIM(raw_provider_session_id) <> ''",
-    )
+    load_bound_session_ids_pg(pool, None).await
+}
+
+pub async fn load_transcript_retained_session_ids_pg(
+    pool: &PgPool,
+    idle_limit: std::time::Duration,
+) -> Result<std::collections::HashSet<String>, String> {
+    load_bound_session_ids_pg(pool, Some(idle_limit)).await
+}
+
+const TRANSCRIPT_RETAINED: &str =
+    "(GREATEST(last_heartbeat, last_tool_at, claude_session_id_recorded_at, created_at)
+        < NOW() - make_interval(secs => $1::FLOAT8)
+    AND LOWER(BTRIM(status)) IN ('idle', 'disconnected', 'aborted')
+    AND active_children = 0
+    AND agentdesk_hosted_execution_deletable(hosted_execution)
+    AND NOT EXISTS (SELECT 1 FROM sessions child
+        WHERE child.parent_session_id = sessions.id AND child.closed_at IS NULL)) IS NOT TRUE";
+
+pub async fn load_local_codex_retained_sources_pg(
+    pool: &PgPool,
+    local_node: Option<&str>,
+    idle_limit: std::time::Duration,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT DISTINCT hosted_execution->'source_ref'->>'initial_source'
+         FROM sessions WHERE provider = 'codex'
+         AND hosted_execution->'owner'->>'owner_node' = $2
+         AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL AND {TRANSCRIPT_RETAINED}",
+    )))
+    .bind(idle_limit.as_secs_f64())
+    .bind(local_node)
+    .fetch_all(pool)
+    .await
+}
+
+async fn load_bound_session_ids_pg(
+    pool: &PgPool,
+    idle_limit: Option<std::time::Duration>,
+) -> Result<std::collections::HashSet<String>, String> {
+    let rows = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!(
+        "SELECT DISTINCT bound.id FROM sessions,
+         LATERAL (VALUES (claude_session_id), (raw_provider_session_id),
+             (CASE WHEN $1::FLOAT8 IS NOT NULL THEN hosted_execution->>'execution_nonce' END)) AS bound(id)
+         WHERE bound.id IS NOT NULL AND BTRIM(bound.id) <> ''
+         AND ($1::FLOAT8 IS NULL OR {TRANSCRIPT_RETAINED})",
+    )))
+    .bind(idle_limit.map(|limit| limit.as_secs_f64()))
     .fetch_all(pool)
     .await
     .map_err(|error| format!("load live-bound session ids: {error}"))?;
     Ok(rows.into_iter().flatten().collect())
-}
-
-/// Rebind a session row to a previous provider session: point `cwd` at the
-/// target worktree and `claude_session_id`/`raw_provider_session_id` at the
-/// target provider session id so the next turn resumes that conversation
-/// (`--resume <id>` in the target cwd). `claude_session_id_recorded_at` is
-/// refreshed when the id actually changes. Returns the number of rows updated
-/// (0 when the `session_key` no longer exists).
-///
-/// N2 caveat: both `claude_session_id` and `raw_provider_session_id` are set to
-/// the same `$3`. The auto-select path is Claude-only, where these coincide. For
-/// an *explicit* non-Claude rebind (e.g. Codex, where the raw provider session
-/// id can differ from the resume selector) this collapses the two ids; callers
-/// needing a distinct raw id must widen this signature. Acceptable today because
-/// the only non-Claude entry is an explicit `session_id` the caller already
-/// treats as the provider resume token.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn rebind_session_provider_pg(
-    pool: &PgPool,
-    session_key: &str,
-    target_cwd: &str,
-    target_session_id: &str,
-) -> Result<u64, String> {
-    let resolved_session_key =
-        resolve_session_locator_pg(pool, session_key, "provider rebind").await?;
-    let Some(resolved_session_key) = resolved_session_key else {
-        return Ok(0);
-    };
-    sqlx::query(
-        "UPDATE sessions
-         SET cwd = $2,
-             claude_session_id = $3,
-             raw_provider_session_id = $3,
-             claude_session_id_recorded_at = CASE
-               WHEN claude_session_id IS DISTINCT FROM $3 THEN NOW()
-               ELSE COALESCE(claude_session_id_recorded_at, NOW())
-             END
-         WHERE session_key = $1",
-    )
-    .bind(&resolved_session_key)
-    .bind(target_cwd)
-    .bind(target_session_id)
-    .execute(pool)
-    .await
-    .map(|result| result.rows_affected())
-    .map_err(|error| format!("rebind session {session_key} provider binding: {error}"))
-}
-
-pub async fn rebind_session_provider_by_id_pg(
-    pool: &PgPool,
-    session_id: i64,
-    target_cwd: &str,
-    target_session_id: &str,
-) -> Result<u64, String> {
-    sqlx::query(
-        "UPDATE sessions
-         SET cwd = $2,
-             claude_session_id = $3,
-             raw_provider_session_id = $3,
-             claude_session_id_recorded_at = CASE
-               WHEN claude_session_id IS DISTINCT FROM $3 THEN NOW()
-               ELSE COALESCE(claude_session_id_recorded_at, NOW())
-             END
-         WHERE id = $1",
-    )
-    .bind(session_id)
-    .bind(target_cwd)
-    .bind(target_session_id)
-    .execute(pool)
-    .await
-    .map(|result| result.rows_affected())
-    .map_err(|error| format!("rebind session #{session_id} provider binding: {error}"))
-}
-
-#[derive(Clone, Debug, sqlx::FromRow)]
-struct RetryOwnerCandidate {
-    entry_id: String,
-    run_id: String,
-    card_id: String,
-    entry_status: String,
-    dispatch_id: Option<String>,
-}
-
-#[derive(Debug, sqlx::FromRow)]
-pub struct RetryAutoQueueOwner {
-    entry_id: String,
-    run_id: String,
-    entry_status: String,
-    retry_count: i64,
-    slot_index: Option<i64>,
-}
-
-async fn select_retry_owner_on_pg_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    meta: &RetryDispatchMeta,
-) -> Result<Option<RetryOwnerCandidate>, String> {
-    let candidates = sqlx::query_as::<_, RetryOwnerCandidate>(
-        "SELECT e.id AS entry_id,
-                e.run_id,
-                e.kanban_card_id AS card_id,
-                e.status AS entry_status,
-                e.dispatch_id
-         FROM auto_queue_entry_dispatch_history h
-         JOIN auto_queue_entries e ON e.id = h.entry_id
-         WHERE h.dispatch_id = $1
-         ORDER BY e.id ASC",
-    )
-    .bind(&meta.origin_dispatch_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| {
-        format!(
-            "load auto-queue ownership for retry {}: {error}",
-            meta.origin_dispatch_id
-        )
-    })?;
-
-    if candidates
-        .iter()
-        .any(|candidate| candidate.card_id != meta.card_id)
-    {
-        return Err(format!(
-            "ambiguous auto-queue ownership for retry {}: card mismatch",
-            meta.origin_dispatch_id
-        ));
-    }
-
-    let linked = candidates
-        .iter()
-        .filter(|candidate| {
-            candidate.dispatch_id.as_deref() == Some(meta.origin_dispatch_id.as_str())
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    let eligible = if linked.len() == 1 {
-        linked
-    } else {
-        candidates
-            .into_iter()
-            .filter(|candidate| !matches!(candidate.entry_status.as_str(), "skipped" | "cancelled"))
-            .collect::<Vec<_>>()
-    };
-
-    match eligible.len() {
-        0 => Ok(None),
-        1 => Ok(eligible.into_iter().next()),
-        count => Err(format!(
-            "ambiguous auto-queue ownership for retry {}: {count} candidates",
-            meta.origin_dispatch_id
-        )),
-    }
-}
-
-pub async fn prepare_retry_owner_on_pg_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    meta: &RetryDispatchMeta,
-) -> Result<Option<RetryAutoQueueOwner>, String> {
-    let Some(candidate) = select_retry_owner_on_pg_tx(tx, meta).await? else {
-        return Ok(None);
-    };
-
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('aq_run:' || $1))")
-        .bind(&candidate.run_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            format!(
-                "lock auto-queue run {} for retry: {error}",
-                candidate.run_id
-            )
-        })?;
-
-    let run_status =
-        sqlx::query_scalar::<_, String>("SELECT status FROM auto_queue_runs WHERE id = $1")
-            .bind(&candidate.run_id)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|error| {
-                format!(
-                    "reload auto-queue run {} for retry: {error}",
-                    candidate.run_id
-                )
-            })?
-            .ok_or_else(|| {
-                format!(
-                    "auto-queue retry owner run {} no longer exists",
-                    candidate.run_id
-                )
-            })?;
-    if !crate::db::auto_queue::run_status::is_live_run_status(&run_status) {
-        return Err(format!(
-            "auto-queue retry owner run {} is not retryable (status={run_status})",
-            candidate.run_id
-        ));
-    }
-
-    load_retry_owner_on_pg_tx(tx, &candidate.entry_id, &candidate.run_id, meta)
-        .await
-        .map(Some)
-}
-
-/// Test seam: takes the retry owner locks in `tx`; the owner row itself stays private.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn prepare_retry_owner_on_pg_tx_for_test(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    meta: &RetryDispatchMeta,
-) -> Result<Option<()>, String> {
-    prepare_retry_owner_on_pg_tx(tx, meta)
-        .await
-        .map(|owner| owner.map(|_| ()))
-}
-
-async fn load_retry_owner_on_pg_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    entry_id: &str,
-    run_id: &str,
-    meta: &RetryDispatchMeta,
-) -> Result<RetryAutoQueueOwner, String> {
-    sqlx::query_as::<_, RetryAutoQueueOwner>(
-        "SELECT id AS entry_id,
-                run_id,
-                status AS entry_status,
-                retry_count::BIGINT AS retry_count,
-                slot_index::BIGINT AS slot_index
-         FROM auto_queue_entries
-         WHERE id = $1
-           AND run_id = $2
-           AND kanban_card_id = $3
-           AND dispatch_id = $4",
-    )
-    .bind(entry_id)
-    .bind(run_id)
-    .bind(&meta.card_id)
-    .bind(&meta.origin_dispatch_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| format!("reload auto-queue retry owner entry {entry_id}: {error}"))?
-    .ok_or_else(|| {
-        format!(
-            "auto-queue retry owner entry {} no longer links dispatch {}",
-            entry_id, meta.origin_dispatch_id
-        )
-    })
-}
-
-/// Retry ownership taken before the origin dispatch fails: the d1 retry token, the
-/// entry owner's run token and the context-owner publication guard.
-pub struct RetryDispatchClaim {
-    owner_before_failed_sync: Option<RetryAutoQueueOwner>,
-}
-
-impl RetryDispatchClaim {
-    fn locked_owner_run(&self) -> Option<&str> {
-        self.owner_before_failed_sync
-            .as_ref()
-            .map(|owner| owner.run_id.as_str())
-    }
-}
-
-pub async fn claim_retry_dispatch_on_pg_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    meta: &RetryDispatchMeta,
-) -> Result<RetryDispatchClaim, String> {
-    // The d1 token precedes every optional run token, including the 0-owner
-    // path, and makes concurrent retries for the same dispatch single-writer.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('aq_retry:' || $1))")
-        .bind(&meta.origin_dispatch_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            format!(
-                "lock origin dispatch {} for retry: {error}",
-                meta.origin_dispatch_id
-            )
-        })?;
-
-    let claim = RetryDispatchClaim {
-        owner_before_failed_sync: prepare_retry_owner_on_pg_tx(tx, meta).await?,
-    };
-    // Without an entry owner the copied context run is locked here, before the origin row.
-    owner_guard::guard_context_owner_publication_on_pg_tx(
-        tx,
-        meta.context.as_deref(),
-        claim.locked_owner_run(),
-    )
-    .await?;
-    Ok(claim)
-}
-
-/// Replacement dispatch rows and entry re-attachment once the origin dispatch failed on
-/// the same tx.
-pub async fn attach_retry_dispatch_on_pg_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    meta: &RetryDispatchMeta,
-    claim: RetryDispatchClaim,
-    dispatch_id: &str,
-    dispatch_type: &str,
-    title: &str,
-) -> Result<(), String> {
-    let locked_owner_run = claim.locked_owner_run().map(|run_id| run_id.to_string());
-    let locked_owner_run = locked_owner_run.as_deref();
-    let owner = match claim.owner_before_failed_sync {
-        Some(owner) => {
-            Some(load_retry_owner_on_pg_tx(tx, &owner.entry_id, &owner.run_id, meta).await?)
-        }
-        None => None,
-    };
-    if let Some(owner) = owner.as_ref() {
-        match owner.entry_status.as_str() {
-            "failed" | "dispatched" | "pending" | "skipped" => {}
-            "done" | "user_cancelled" => {
-                return Err(format!(
-                    "auto-queue retry owner entry {} is not attachable (status={})",
-                    owner.entry_id, owner.entry_status
-                ));
-            }
-            status => {
-                return Err(format!(
-                    "auto-queue retry owner entry {} has unsupported status {status}",
-                    owner.entry_id
-                ));
-            }
-        }
-    }
-
-    let row = owner_guard::NewRetryDispatchRow {
-        id: dispatch_id,
-        kanban_card_id: &meta.card_id,
-        to_agent_id: meta.to_agent_id.as_deref(),
-        dispatch_type,
-        title,
-        context: meta.context.as_deref().unwrap_or("{}"),
-        retry_count: meta.retry_count + 1,
-    };
-    owner_guard::insert_retry_dispatch_row_on_pg_tx(tx, &row, locked_owner_run)
-        .await
-        .map_err(|error| format!("insert postgres retry dispatch {dispatch_id}: {error}"))?;
-
-    sqlx::query(
-        "INSERT INTO dispatch_events (
-            dispatch_id,
-            kanban_card_id,
-            dispatch_type,
-            from_status,
-            to_status,
-            transition_source,
-            payload_json
-        ) VALUES (
-            $1, $2, $3, NULL, 'pending', 'force_kill_session_retry', NULL
-        )",
-    )
-    .bind(dispatch_id)
-    .bind(&meta.card_id)
-    .bind(dispatch_type)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| format!("insert postgres retry dispatch event {dispatch_id}: {error}"))?;
-
-    sqlx::query(
-        "INSERT INTO dispatch_outbox (
-            dispatch_id, action, agent_id, card_id, title, required_capabilities
-         )
-         SELECT $1, 'notify', $2, $3, $4, required_capabilities
-           FROM task_dispatches
-          WHERE id = $1
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(dispatch_id)
-    .bind(meta.to_agent_id.as_deref())
-    .bind(&meta.card_id)
-    .bind(title)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| format!("insert postgres retry dispatch outbox {dispatch_id}: {error}"))?;
-
-    sqlx::query(
-        "UPDATE kanban_cards
-         SET latest_dispatch_id = $1,
-             updated_at = NOW()
-         WHERE id = $2",
-    )
-    .bind(dispatch_id)
-    .bind(&meta.card_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| {
-        format!(
-            "update postgres card latest_dispatch_id for {}: {error}",
-            meta.card_id
-        )
-    })?;
-
-    if let Some(owner) = owner {
-        if owner.entry_status == crate::db::auto_queue::ENTRY_STATUS_FAILED {
-            // `pending` and `dispatched` targets never owe a run-completion attempt.
-            let pending = crate::db::auto_queue::entries::write_entry_status_on_pg_tx(
-                tx,
-                &owner.entry_id,
-                crate::db::auto_queue::ENTRY_STATUS_PENDING,
-                "force_kill_session_retry",
-                &crate::db::auto_queue::EntryStatusUpdateOptions::default(),
-            )
-            .await?
-            .without_finalize();
-            if !pending.changed {
-                return Err(format!(
-                    "auto-queue retry owner entry {} changed before pending attach",
-                    owner.entry_id
-                ));
-            }
-            let restored = sqlx::query(
-                "UPDATE auto_queue_entries
-                 SET retry_count = $1
-                 WHERE id = $2 AND status = 'pending'",
-            )
-            .bind(owner.retry_count)
-            .bind(&owner.entry_id)
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| {
-                format!(
-                    "restore auto-queue retry count for {}: {error}",
-                    owner.entry_id
-                )
-            })?
-            .rows_affected();
-            if restored != 1 {
-                return Err(format!(
-                    "auto-queue retry owner entry {} left pending state",
-                    owner.entry_id
-                ));
-            }
-        }
-
-        let attached = crate::db::auto_queue::entries::write_entry_status_on_pg_tx(
-            tx,
-            &owner.entry_id,
-            crate::db::auto_queue::ENTRY_STATUS_DISPATCHED,
-            "force_kill_session_retry",
-            &crate::db::auto_queue::EntryStatusUpdateOptions {
-                dispatch_id: Some(dispatch_id.to_string()),
-                slot_index: owner.slot_index,
-            },
-        )
-        .await?
-        .without_finalize();
-        if !attached.changed {
-            return Err(format!(
-                "auto-queue retry owner entry {} was not attached",
-                owner.entry_id
-            ));
-        }
-    } else if select_retry_owner_on_pg_tx(tx, meta).await?.is_some() {
-        // This detects ownership already visible to the final SELECT and then
-        // aborts without acquiring aq_run, preserving the global lock order.
-        // An attachment between this SELECT and commit remains possible. S2
-        // routes production attachment through a dispatch-row FOR SHARE guard;
-        // this retry-side check remains a fail-closed ownership backstop.
-        return Err(format!(
-            "auto-queue ownership appeared during retry {}",
-            meta.origin_dispatch_id
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -773,19 +238,6 @@ pub mod selector_cleanup_tests {
         .unwrap() // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
     }
 
-    pub async fn assert_cleanup_preserved_selectors(pool: &sqlx::PgPool, session_key: &str) {
-        let (status, active_dispatch_id, claude_session_id, raw_provider_session_id) =
-            session_state(pool, session_key).await;
-
-        assert_eq!(status, "disconnected");
-        assert_eq!(active_dispatch_id, None);
-        assert_eq!(claude_session_id.as_deref(), Some("claude-selector-1841"));
-        assert_eq!(
-            raw_provider_session_id.as_deref(),
-            Some("raw-selector-1841")
-        );
-    }
-
     #[cfg(test)]
     async fn upsert_claude_selector_session(
         pool: &sqlx::PgPool,
@@ -807,7 +259,6 @@ pub mod selector_cleanup_tests {
                 model: None,
                 tokens: None,
                 cwd: None,
-                active_dispatch_id: None,
                 thread_channel_id: None,
                 channel_id: None,
                 claude_session_id,
@@ -825,115 +276,11 @@ pub mod selector_cleanup_tests {
     #[cfg(test)]
     mod session_authority_pg_tests {
         use super::super::{
-            clear_session_id_by_key_pg, clear_stale_session_id_pg,
-            disconnect_stale_fixed_session_by_key_pg, load_provider_session_ids_pg,
-            mark_raw_provider_transcript_growth_if_observed_pg,
-            reconcile_orphaned_tmuxless_session_pg,
+            clear_stale_session_id_pg, load_provider_session_ids_pg,
+            mark_raw_provider_transcript_growth_if_observed_pg, reset_provider_session_pg,
             update_raw_provider_transcript_len_watermark_pg,
         };
         use super::*;
-
-        #[tokio::test]
-        async fn disconnect_stale_fixed_session_by_key_pg_preserves_provider_selectors() {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let session_key = "host:selector-stale-by-key";
-
-            seed_session_with_selectors(
-                &pool,
-                session_key,
-                "turn_active",
-                Some("dispatch-1841-key"),
-            )
-            .await;
-
-            assert_eq!(
-                disconnect_stale_fixed_session_by_key_pg(&pool, session_key).await,
-                1
-            );
-            assert_cleanup_preserved_selectors(&pool, session_key).await;
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
-
-        /// #2861: an idle row whose tmux already vanished must be reconciled to
-        /// `disconnected` (selectors preserved) so it leaves the idle-kill pool.
-        #[tokio::test]
-        async fn reconcile_orphaned_tmuxless_session_pg_disconnects_idle_row_preserving_selectors()
-        {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let session_key = "host:tmuxless-idle-zombie";
-
-            seed_session_with_selectors(&pool, session_key, "idle", None).await;
-
-            assert!(reconcile_orphaned_tmuxless_session_pg(&pool, session_key).await);
-            assert_cleanup_preserved_selectors(&pool, session_key).await;
-
-            // Idempotent: an already-disconnected row reports no further transition.
-            assert!(!reconcile_orphaned_tmuxless_session_pg(&pool, session_key).await);
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
-
-        /// #2861: a row with an in-flight dispatch is owned by force-kill / the
-        /// stuck-dispatch watchdog — the stale-tmux reconcile must leave it alone.
-        #[tokio::test]
-        async fn reconcile_orphaned_tmuxless_session_pg_skips_rows_with_active_dispatch() {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let session_key = "host:tmuxless-with-dispatch";
-
-            seed_session_with_selectors(&pool, session_key, "idle", Some("dispatch-2861")).await;
-
-            assert!(!reconcile_orphaned_tmuxless_session_pg(&pool, session_key).await);
-            let (status, active_dispatch_id, _, _) = session_state(&pool, session_key).await;
-            assert_eq!(status, "idle");
-            assert_eq!(active_dispatch_id.as_deref(), Some("dispatch-2861"));
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
-
-        /// #3052: a tmux-only idle cleanup (the reconcile path `/kill-tmux` runs
-        /// when tmux is already gone) must leave BOTH provider resume selector
-        /// columns intact, and the resume lookup (`load_provider_session_ids_pg`)
-        /// must still surface them so provider-native resume can succeed.
-        #[tokio::test]
-        async fn tmux_only_kill_preserves_resume_selectors() {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let session_key = "host:tmux-only-resume-selector";
-
-            seed_session_with_selectors(&pool, session_key, "idle", None).await;
-
-            // Simulate the tmux-only idle cleanup reconcile.
-            assert!(reconcile_orphaned_tmuxless_session_pg(&pool, session_key).await);
-
-            // Both selector columns must survive the cleanup.
-            assert_cleanup_preserved_selectors(&pool, session_key).await;
-
-            // The resume lookup used by kill-tmux's resumable check and by the
-            // session-restore fallback must still return both selectors.
-            let ids = load_provider_session_ids_pg(&pool, session_key, Some("claude"))
-                .await
-                .unwrap() // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-                .expect("session row must still exist after tmux-only cleanup"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            assert_eq!(
-                ids.claude_session_id.as_deref(),
-                Some("claude-selector-1841")
-            );
-            assert_eq!(
-                ids.raw_provider_session_id.as_deref(),
-                Some("raw-selector-1841"),
-                "raw provider selector must survive so native resume can fall back to it"
-            );
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
 
         #[tokio::test]
         async fn same_claude_session_id_heartbeats_do_not_refresh_recorded_at_guard() {
@@ -1261,9 +608,10 @@ pub mod selector_cleanup_tests {
             assert_eq!(ids.raw_provider_transcript_watermark_session_id, None);
             assert!(!ids.raw_provider_transcript_growth_proven);
 
-            clear_session_id_by_key_pg(&pool, "host:raw-selector-clear-by-key")
+            let cleared = reset_provider_session_pg(&pool, "host:raw-selector-clear-by-key", false)
                 .await
                 .expect("clear by session key"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
+            assert!(cleared.is_some());
             let ids = load_provider_session_ids_pg(
                 &pool,
                 "host:raw-selector-clear-by-key",
@@ -1280,36 +628,32 @@ pub mod selector_cleanup_tests {
             pool.close().await;
             pg_db.drop().await;
         }
-
-        /// #2861 (review): `/kill-tmux` is a public route, so the reconcile must
-        /// only touch `idle` rows — never terminal (`aborted`) or other live-ish
-        /// states (`turn_active`/`awaiting_user`/`awaiting_bg`). Those must be left
-        /// for force-kill / the dispatch watchdog, not rewritten to `disconnected`.
-        #[tokio::test]
-        async fn reconcile_orphaned_tmuxless_session_pg_only_touches_idle_status() {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-
-            for non_idle in ["aborted", "turn_active", "awaiting_user", "awaiting_bg"] {
-                let session_key = format!("host:tmuxless-{non_idle}");
-                seed_session_with_selectors(&pool, &session_key, non_idle, None).await;
-
-                assert!(!reconcile_orphaned_tmuxless_session_pg(&pool, &session_key).await);
-                let (status, _, _, _) = session_state(&pool, &session_key).await;
-                assert_eq!(status, non_idle, "non-idle status must not be rewritten");
-            }
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
     }
+}
+
+#[derive(sqlx::FromRow)]
+struct SessionEventRow {
+    id: i64,
+    session_key: Option<String>,
+    instance_id: Option<String>,
+    agent_id: Option<String>,
+    provider: Option<String>,
+    status: Option<String>,
+    model: Option<String>,
+    tokens: i64,
+    cwd: Option<String>,
+    last_heartbeat: Option<chrono::DateTime<chrono::Utc>>,
+    session_info: Option<String>,
+    sprite_number: Option<i64>,
+    avatar_emoji: Option<String>,
+    thread_channel_id: Option<String>,
 }
 
 pub async fn load_session_event_payload_pg(
     pool: &PgPool,
     session_key: &str,
 ) -> Result<Option<serde_json::Value>, String> {
-    let row = sqlx::query(
+    let row = sqlx::query_as::<_, SessionEventRow>(
         "SELECT
             s.id,
             s.session_key,
@@ -1317,7 +661,6 @@ pub async fn load_session_event_payload_pg(
             s.agent_id,
             s.provider,
             s.status,
-            s.active_dispatch_id,
             s.model,
             s.tokens,
             s.cwd,
@@ -1335,40 +678,41 @@ pub async fn load_session_event_payload_pg(
     .await
     .map_err(|error| format!("load postgres session event payload for {session_key}: {error}"))?;
 
-    let Some(row) = row else {
-        return Ok(None);
-    };
+    Ok(row.map(|row| {
+        json!({
+            "id": row.id.to_string(),
+            "session_key": row.session_key,
+            "instance_id": row.instance_id,
+            "name": row.session_key,
+            "linked_agent_id": row.agent_id,
+            "provider": row.provider,
+            "status": row.status,
+            "model": row.model,
+            "tokens": row.tokens,
+            "cwd": row.cwd,
+            "last_seen_at": row.last_heartbeat.map(|value| value.to_rfc3339()),
+            "session_info": row.session_info,
+            "sprite_number": row.sprite_number,
+            "avatar_emoji": row.avatar_emoji.unwrap_or_else(|| "\u{1F916}".to_string()),
+            "thread_channel_id": row.thread_channel_id,
+            "connected_at": null,
+        })
+    }))
+}
 
-    let id: i64 = row
-        .try_get("id")
-        .map_err(|error| format!("decode postgres session event id for {session_key}: {error}"))?;
-    let session_key_value: Option<String> = row.try_get("session_key").map_err(|error| {
-        format!("decode postgres session_key for session event {session_key}: {error}")
-    })?;
-    let last_seen_at: Option<chrono::DateTime<chrono::Utc>> =
-        row.try_get("last_heartbeat").map_err(|error| {
-            format!("decode postgres last_heartbeat for session event {session_key}: {error}")
-        })?;
-
-    Ok(Some(json!({
-        "id": id.to_string(),
-        "session_key": session_key_value,
-        "instance_id": row.try_get::<Option<String>, _>("instance_id").map_err(|error| format!("decode postgres instance_id for session event {session_key}: {error}"))?,
-        "name": session_key_value,
-        "linked_agent_id": row.try_get::<Option<String>, _>("agent_id").map_err(|error| format!("decode postgres agent_id for session event {session_key}: {error}"))?,
-        "provider": row.try_get::<Option<String>, _>("provider").map_err(|error| format!("decode postgres provider for session event {session_key}: {error}"))?,
-        "status": row.try_get::<Option<String>, _>("status").map_err(|error| format!("decode postgres status for session event {session_key}: {error}"))?,
-        "active_dispatch_id": row.try_get::<Option<String>, _>("active_dispatch_id").map_err(|error| format!("decode postgres active_dispatch_id for session event {session_key}: {error}"))?,
-        "model": row.try_get::<Option<String>, _>("model").map_err(|error| format!("decode postgres model for session event {session_key}: {error}"))?,
-        "tokens": row.try_get::<i64, _>("tokens").map_err(|error| format!("decode postgres tokens for session event {session_key}: {error}"))?,
-        "cwd": row.try_get::<Option<String>, _>("cwd").map_err(|error| format!("decode postgres cwd for session event {session_key}: {error}"))?,
-        "last_seen_at": last_seen_at.map(|value| value.to_rfc3339()),
-        "session_info": row.try_get::<Option<String>, _>("session_info").map_err(|error| format!("decode postgres session_info for session event {session_key}: {error}"))?,
-        "sprite_number": row.try_get::<Option<i64>, _>("sprite_number").map_err(|error| format!("decode postgres sprite_number for session event {session_key}: {error}"))?,
-        "avatar_emoji": row.try_get::<Option<String>, _>("avatar_emoji").map_err(|error| format!("decode postgres avatar_emoji for session event {session_key}: {error}"))?.unwrap_or_else(|| "\u{1F916}".to_string()),
-        "thread_channel_id": row.try_get::<Option<String>, _>("thread_channel_id").map_err(|error| format!("decode postgres thread_channel_id for session event {session_key}: {error}"))?,
-        "connected_at": null,
-    })))
+#[derive(sqlx::FromRow)]
+struct AgentStatusRow {
+    id: String,
+    name: String,
+    name_ko: Option<String>,
+    status: Option<String>,
+    session_info: Option<String>,
+    cli_provider: Option<String>,
+    avatar_emoji: Option<String>,
+    discord_channel_id: Option<String>,
+    discord_channel_alt: Option<String>,
+    discord_channel_cc: Option<String>,
+    discord_channel_cdx: Option<String>,
 }
 
 pub async fn load_agent_status_payload_pg(
@@ -1376,7 +720,7 @@ pub async fn load_agent_status_payload_pg(
     agent_id: &str,
     session_key: &str,
 ) -> Result<Option<serde_json::Value>, String> {
-    let row = sqlx::query(
+    let row = sqlx::query_as::<_, AgentStatusRow>(
         "SELECT
             a.id,
             a.name,
@@ -1403,137 +747,24 @@ pub async fn load_agent_status_payload_pg(
         format!("load postgres agent status payload for {agent_id}/{session_key}: {error}")
     })?;
 
-    let Some(row) = row else {
-        return Ok(None);
-    };
-
-    Ok(Some(json!({
-        "id": row.try_get::<String, _>("id").map_err(|error| format!("decode postgres agent id for {agent_id}: {error}"))?,
-        "name": row.try_get::<String, _>("name").map_err(|error| format!("decode postgres agent name for {agent_id}: {error}"))?,
-        "name_ko": row.try_get::<Option<String>, _>("name_ko").map_err(|error| format!("decode postgres agent name_ko for {agent_id}: {error}"))?,
-        "status": row.try_get::<Option<String>, _>("status").map_err(|error| format!("decode postgres agent status for {agent_id}: {error}"))?,
-        "session_info": row.try_get::<Option<String>, _>("session_info").map_err(|error| format!("decode postgres agent session_info for {agent_id}: {error}"))?,
-        "cli_provider": row.try_get::<Option<String>, _>("cli_provider").map_err(|error| format!("decode postgres cli_provider for {agent_id}: {error}"))?,
-        "avatar_emoji": row.try_get::<Option<String>, _>("avatar_emoji").map_err(|error| format!("decode postgres avatar_emoji for {agent_id}: {error}"))?,
-        "discord_channel_id": row.try_get::<Option<String>, _>("discord_channel_id").map_err(|error| format!("decode postgres discord_channel_id for {agent_id}: {error}"))?,
-        "discord_channel_alt": row.try_get::<Option<String>, _>("discord_channel_alt").map_err(|error| format!("decode postgres discord_channel_alt for {agent_id}: {error}"))?,
-        "discord_channel_cc": row.try_get::<Option<String>, _>("discord_channel_cc").map_err(|error| format!("decode postgres discord_channel_cc for {agent_id}: {error}"))?,
-        "discord_channel_cdx": row.try_get::<Option<String>, _>("discord_channel_cdx").map_err(|error| format!("decode postgres discord_channel_cdx for {agent_id}: {error}"))?,
-        "discord_channel_id_codex": row.try_get::<Option<String>, _>("discord_channel_cdx").map_err(|error| format!("decode postgres discord_channel_id_codex for {agent_id}: {error}"))?,
-    })))
+    Ok(row.map(|row| {
+        json!({
+            "id": row.id,
+            "name": row.name,
+            "name_ko": row.name_ko,
+            "status": row.status,
+            "session_info": row.session_info,
+            "cli_provider": row.cli_provider,
+            "avatar_emoji": row.avatar_emoji,
+            "discord_channel_id": row.discord_channel_id,
+            "discord_channel_alt": row.discord_channel_alt,
+            "discord_channel_cc": row.discord_channel_cc,
+            "discord_channel_cdx": row.discord_channel_cdx,
+            "discord_channel_id_codex": row.discord_channel_cdx,
+        })
+    }))
 }
 
-pub async fn load_session_update_payload_pg(
-    pool: &PgPool,
-    id: i64,
-) -> Result<Option<serde_json::Value>, String> {
-    let row = sqlx::query(
-        "SELECT
-            id,
-            session_key,
-            instance_id,
-            agent_id,
-            status,
-            provider,
-            session_info,
-            model,
-            tokens,
-            cwd,
-            active_dispatch_id,
-            last_heartbeat
-         FROM sessions
-         WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("load postgres session update payload for {id}: {error}"))?;
-
-    let Some(row) = row else {
-        return Ok(None);
-    };
-
-    let last_heartbeat: Option<chrono::DateTime<chrono::Utc>> =
-        row.try_get("last_heartbeat").map_err(|error| {
-            format!("decode postgres last_heartbeat for session update {id}: {error}")
-        })?;
-
-    Ok(Some(json!({
-        "id": row.try_get::<i64, _>("id").map_err(|error| format!("decode postgres session id for update {id}: {error}"))?.to_string(),
-        "session_key": row.try_get::<String, _>("session_key").map_err(|error| format!("decode postgres session_key for update {id}: {error}"))?,
-        "instance_id": row.try_get::<Option<String>, _>("instance_id").map_err(|error| format!("decode postgres instance_id for update {id}: {error}"))?,
-        "agent_id": row.try_get::<Option<String>, _>("agent_id").map_err(|error| format!("decode postgres agent_id for update {id}: {error}"))?,
-        "status": row.try_get::<Option<String>, _>("status").map_err(|error| format!("decode postgres status for update {id}: {error}"))?,
-        "provider": row.try_get::<Option<String>, _>("provider").map_err(|error| format!("decode postgres provider for update {id}: {error}"))?,
-        "session_info": row.try_get::<Option<String>, _>("session_info").map_err(|error| format!("decode postgres session_info for update {id}: {error}"))?,
-        "model": row.try_get::<Option<String>, _>("model").map_err(|error| format!("decode postgres model for update {id}: {error}"))?,
-        "tokens": row.try_get::<i64, _>("tokens").map_err(|error| format!("decode postgres tokens for update {id}: {error}"))?,
-        "cwd": row.try_get::<Option<String>, _>("cwd").map_err(|error| format!("decode postgres cwd for update {id}: {error}"))?,
-        "active_dispatch_id": row.try_get::<Option<String>, _>("active_dispatch_id").map_err(|error| format!("decode postgres active_dispatch_id for update {id}: {error}"))?,
-        "last_heartbeat": last_heartbeat.map(|value| value.to_rfc3339()),
-    })))
-}
-
-/// Reconcile an **idle** session row whose tmux session has already vanished.
-///
-/// When `kill-tmux` discovers `tmux_was_alive == false`, an idle row claims a
-/// live provider process that no longer exists. Left as-is (status `idle`), such
-/// a row stays in the `idle-kill` candidate pool forever and — being among the
-/// oldest — monopolizes the per-tick kill budget, starving genuinely-alive idle
-/// sessions behind it (#2861). Transition it to `disconnected` while preserving
-/// provider selectors (claude_session_id etc.) so resume on the next user
-/// message still works via the selector path.
-///
-/// The guard is deliberately tight: **only `status = 'idle'` rows with no
-/// in-flight dispatch are touched.** `kill-tmux` is a public API route, so a
-/// caller could hit a tmuxless `completed`/`failed`/`cancelled`/`aborted` row;
-/// those terminal/history states must NOT be rewritten to `disconnected`.
-/// Sessions with an active dispatch are owned by force-kill / the stuck-dispatch
-/// watchdog, not this reconcile.
-///
-/// Sibling of `mark_session_disconnected_for_idle_cleanup` in the discord
-/// module (in-memory expiry path); both preserve selectors but guard differently.
-/// Returns true if a row transitioned.
-pub async fn reconcile_orphaned_tmuxless_session_pg(pool: &PgPool, session_key: &str) -> bool {
-    let resolved_session_key =
-        match resolve_session_locator_pg(pool, session_key, "orphan reconcile").await {
-            Ok(Some(resolved_session_key)) => resolved_session_key,
-            Ok(None) => return false,
-            Err(error) => {
-                tracing::warn!(
-                    error = %crate::utils::redact::redact_known_secrets(&error),
-                    "[dispatched-sessions] orphan reconciliation locator resolution failed"
-                );
-                return false;
-            }
-        };
-    match sqlx::query(
-        "UPDATE sessions
-         SET status = 'disconnected'
-         WHERE session_key = $1
-           AND status = 'idle'
-           AND active_dispatch_id IS NULL",
-    )
-    .bind(&resolved_session_key)
-    .execute(pool)
-    .await
-    {
-        Ok(result) => result.rows_affected() > 0,
-        Err(error) => {
-            tracing::warn!(
-                "[dispatched-sessions] reconcile_orphaned_tmuxless_session_pg: failed for {}: {}",
-                session_key,
-                error
-            );
-            false
-        }
-    }
-}
-
-/// Return the effective "last seen" instant idle-kill selects on for a session
-/// (`COALESCE(last_heartbeat, created_at)`), as a unix-epoch nanosecond count.
-/// Used by the kill-time live-activity guard (#3053) to compare against runtime
-/// file mtimes (relay output / generation marker / provider transcript).
 /// `None` when the row is absent or the timestamp cannot be decoded.
 pub async fn session_last_seen_unix_nanos_pg(pool: &PgPool, session_key: &str) -> Option<i64> {
     let resolved_session_key = resolve_session_locator_pg(pool, session_key, "last-seen session")
@@ -1551,139 +782,6 @@ pub async fn session_last_seen_unix_nanos_pg(pool: &PgPool, session_key: &str) -
     last_seen.map(|value| value.timestamp_nanos_opt().unwrap_or(0))
 }
 
-/// Refresh `sessions.last_heartbeat` to the exact runtime activity timestamp.
-/// This keeps idle cleanup anchored to "last output" rather than the later
-/// cleanup tick that noticed the missed heartbeat.
-pub async fn refresh_session_heartbeat_by_key_to_unix_nanos_pg(
-    pool: &PgPool,
-    session_key: &str,
-    unix_nanos: i64,
-) -> bool {
-    let resolved_session_key =
-        match resolve_session_locator_pg(pool, session_key, "heartbeat session").await {
-            Ok(Some(resolved_session_key)) => resolved_session_key,
-            Ok(None) => return false,
-            Err(error) => {
-                tracing::warn!(
-                    error = %crate::utils::redact::redact_known_secrets(&error),
-                    "[dispatched-sessions] heartbeat locator resolution failed"
-                );
-                return false;
-            }
-        };
-    let secs = unix_nanos.div_euclid(1_000_000_000);
-    let nanos = unix_nanos.rem_euclid(1_000_000_000) as u32;
-    let Some(activity_at) = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, nanos) else {
-        return false;
-    };
-    match sqlx::query(
-        "UPDATE sessions
-         SET last_heartbeat = GREATEST(
-             COALESCE(last_heartbeat, TIMESTAMPTZ 'epoch'),
-             $2
-         )
-         WHERE session_key = $1",
-    )
-    .bind(&resolved_session_key)
-    .bind(activity_at)
-    .execute(pool)
-    .await
-    {
-        Ok(result) => result.rows_affected() > 0,
-        Err(error) => {
-            tracing::warn!(
-                "[dispatched-sessions] refresh_session_heartbeat_by_key_to_unix_nanos_pg: failed for {}: {}",
-                session_key,
-                error
-            );
-            false
-        }
-    }
-}
-
-pub async fn disconnect_stale_fixed_session_by_key_pg(pool: &PgPool, session_key: &str) -> usize {
-    let resolved_session_key =
-        match resolve_session_locator_pg(pool, session_key, "stale session").await {
-            Ok(Some(resolved_session_key)) => resolved_session_key,
-            Ok(None) => return 0,
-            Err(error) => {
-                tracing::warn!(
-                    error = %crate::utils::redact::redact_known_secrets(&error),
-                    "[dispatched-sessions] stale-session locator resolution failed"
-                );
-                return 0;
-            }
-        };
-    let stale_dispatches = match sqlx::query_scalar::<_, String>(
-        "SELECT active_dispatch_id
-         FROM sessions
-         WHERE session_key = $1
-           AND thread_channel_id IS NULL
-           AND status IN ('working', 'turn_active')
-           AND active_dispatch_id IS NOT NULL
-           AND COALESCE(last_heartbeat, created_at) < NOW() - INTERVAL '6 hours'",
-    )
-    .bind(&resolved_session_key)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::warn!(
-                "[dispatched-sessions] disconnect_stale_fixed_session_by_key_pg: failed to load stale dispatches for {}: {}",
-                session_key,
-                error
-            );
-            return 0;
-        }
-    };
-
-    for dispatch_id in stale_dispatches {
-        if let Err(error) = sqlx::query(
-            "UPDATE task_dispatches
-             SET status = 'failed',
-                 updated_at = NOW(),
-                 last_stuck_alert_at = NULL,
-                 completed_at = COALESCE(completed_at, NOW())
-             WHERE id = $1
-               AND status IN ('pending', 'dispatched')",
-        )
-        .bind(&dispatch_id)
-        .execute(pool)
-        .await
-        {
-            tracing::warn!(
-                "[dispatched-sessions] disconnect_stale_fixed_session_by_key_pg: failed to mark stale dispatch {} as failed: {}",
-                dispatch_id,
-                error
-            );
-        }
-    }
-
-    match sqlx::query(
-        "UPDATE sessions
-         SET status = 'disconnected',
-             active_dispatch_id = NULL
-         WHERE session_key = $1
-           AND thread_channel_id IS NULL
-           AND status IN ('working', 'turn_active')
-           AND COALESCE(last_heartbeat, created_at) < NOW() - INTERVAL '6 hours'",
-    )
-    .bind(&resolved_session_key)
-    .execute(pool)
-    .await
-    {
-        Ok(result) => result.rows_affected() as usize,
-        Err(error) => {
-            tracing::warn!(
-                "[dispatched-sessions] disconnect_stale_fixed_session_by_key_pg: failed to disconnect stale session {}: {}",
-                session_key,
-                error
-            );
-            0
-        }
-    }
-}
 pub async fn load_session_by_id_pg(
     pool: &PgPool,
     id: i64,
@@ -1697,7 +795,16 @@ pub async fn load_session_by_id_pg(
     )>,
     String,
 > {
-    let row = sqlx::query(
+    let row = sqlx::query_as::<
+        _,
+        (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ),
+    >(
         "SELECT session_key, agent_id, provider, status, instance_id
          FROM sessions
          WHERE id = $1",
@@ -1706,28 +813,11 @@ pub async fn load_session_by_id_pg(
     .fetch_optional(pool)
     .await
     .map_err(|error| format!("load postgres session #{id}: {error}"))?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let session_key: Option<String> = row
-        .try_get("session_key")
-        .map_err(|error| format!("decode session_key for #{id}: {error}"))?;
-    let agent_id: Option<String> = row
-        .try_get("agent_id")
-        .map_err(|error| format!("decode agent_id for #{id}: {error}"))?;
-    let provider: Option<String> = row
-        .try_get("provider")
-        .map_err(|error| format!("decode provider for #{id}: {error}"))?;
-    let status: Option<String> = row
-        .try_get("status")
-        .map_err(|error| format!("decode status for #{id}: {error}"))?;
-    let instance_id: Option<String> = row
-        .try_get("instance_id")
-        .map_err(|error| format!("decode instance_id for #{id}: {error}"))?;
-    let Some(session_key) = session_key else {
-        return Ok(None);
-    };
-    Ok(Some((session_key, agent_id, provider, status, instance_id)))
+    Ok(
+        row.and_then(|(session_key, agent_id, provider, status, instance_id)| {
+            Some((session_key?, agent_id, provider, status, instance_id))
+        }),
+    )
 }
 
 pub struct HookSessionUpsert<'a> {
@@ -1745,9 +835,6 @@ pub struct HookSessionUpsert<'a> {
     /// "really zero" and silently zeroed out real values.
     pub tokens: Option<i64>,
     pub cwd: Option<&'a str>,
-    /// Candidate link for a live report. On disconnect or abort, identifies the dispatch
-    /// releasing the link. A release without an ID needs an actor fence to clear an occupied link.
-    pub active_dispatch_id: Option<&'a str>,
     pub thread_channel_id: Option<&'a str>,
     /// #3207 (part 2) P0: the unique Discord channel the turn runs in (thread id
     /// for threads, channel id for ordinary channels). Persisted so worktree
@@ -1763,15 +850,6 @@ pub struct HookSessionUpsert<'a> {
 pub struct DeleteSessionResult {
     pub session_id: Option<i64>,
     pub deleted: u64,
-}
-
-pub struct UpdateSessionParams<'a> {
-    pub status: Option<&'a str>,
-    pub active_dispatch_id: Option<&'a str>,
-    pub model: Option<&'a str>,
-    pub tokens: Option<i64>,
-    pub cwd: Option<&'a str>,
-    pub session_info: Option<&'a str>,
 }
 
 /// Upsert a hook session row.
@@ -1920,7 +998,23 @@ pub async fn clear_stale_session_id_pg(pool: &PgPool, session_id: &str) -> Resul
     .map_err(|error| format!("{error}"))
 }
 
-pub async fn clear_session_id_by_key_pg(pool: &PgPool, session_key: &str) -> Result<u64, String> {
+pub use provider_session_selector::SelectorClear;
+
+pub async fn reset_provider_session_pg(
+    pool: &PgPool,
+    session_key: &str,
+    close_row: bool,
+) -> Result<Option<SelectorClear>, String> {
+    let (tx, cleared) = clear_session_id_by_key_pg(pool, session_key, close_row).await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(cleared)
+}
+
+pub async fn clear_session_id_by_key_pg<'a>(
+    pool: &'a PgPool,
+    session_key: &str,
+    close_row: bool,
+) -> Result<(sqlx::Transaction<'a, sqlx::Postgres>, Option<SelectorClear>), String> {
     let mut tx = pool
         .begin()
         .await
@@ -1933,70 +1027,32 @@ pub async fn clear_session_id_by_key_pg(pool: &PgPool, session_key: &str) -> Res
         .await
         .map_err(|error| format!("resolve session selector clear locator: {error:?}"))?;
     let cleared = match session_id {
-        Some(session_id) => sqlx::query(
-            "UPDATE sessions
+        Some(session_id) => sqlx::query_as(
+            "WITH prior AS MATERIALIZED (
+                 SELECT id AS cleared_id, provider, identity_kind, COALESCE(NULLIF(thread_channel_id,''),channel_id) AS channel,
+                        discord_token_hash AS token, claude_session_id AS shared, raw_provider_session_id AS raw
+                 FROM sessions WHERE id=$1
+             )
+             UPDATE sessions
              SET claude_session_id = NULL,
                  raw_provider_session_id = NULL,
                  claude_session_id_recorded_at = NULL,
                  raw_provider_transcript_len_watermark = 0,
                  raw_provider_transcript_watermark_session_id = NULL,
-                 raw_provider_transcript_growth_proven = FALSE
-             WHERE id = $1
+                 raw_provider_transcript_growth_proven = FALSE,
+                 tokens = 0, status = CASE WHEN $3 THEN 'disconnected' ELSE status END
+             FROM prior WHERE id = $1
                AND hosted_execution IS NULL
                AND COALESCE(channel_id, '') <> ALL($2::TEXT[])
-               AND COALESCE(thread_channel_id, '') <> ALL($2::TEXT[])",
+               AND COALESCE(thread_channel_id, '') <> ALL($2::TEXT[]) RETURNING prior.*",
         )
         .bind(session_id)
         .bind(crate::config::session_hosts::configured_channel_ids())
-        .execute(&mut *tx)
+        .bind(close_row)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(|error| format!("clear postgres session selectors: {error}"))?
-        .rows_affected(),
-        None => 0,
+        .map_err(|error| format!("clear postgres session selectors: {error}"))?,
+        None => None,
     };
-    tx.commit()
-        .await
-        .map_err(|error| format!("commit session selector clear transaction: {error}"))?;
-    Ok(cleared)
-}
-
-pub async fn update_session_pg(
-    pool: &PgPool,
-    id: i64,
-    params: UpdateSessionParams<'_>,
-) -> Result<u64, String> {
-    // #2045 Finding 6 (P1): mirror `upsert_hook_session_pg` semantics so PATCH
-    // callers cannot leave a zombie `active_dispatch_id` linked to a session
-    // they just transitioned to `disconnected`/`aborted`, and so the PATCH
-    // bumps `last_heartbeat` the same way the hook does. Without these two,
-    // PATCH self-reports from a worker would leave dashboard rows displaying
-    // stale active dispatches and the SessionActivityResolver would treat the
-    // session as inactive even when the caller has just provided a fresh
-    // state report.
-    sqlx::query(
-        "UPDATE sessions
-         SET status = COALESCE($1, status),
-             active_dispatch_id = CASE
-                 WHEN $1 IS NOT NULL AND lower($1) IN ('disconnected', 'aborted') THEN NULL
-                 WHEN $2 IS NOT NULL THEN $2
-                 ELSE active_dispatch_id
-             END,
-             model = COALESCE($3, model),
-             tokens = COALESCE($4, tokens),
-             cwd = COALESCE($5, cwd),
-             session_info = COALESCE($6, session_info),
-             last_heartbeat = NOW()
-         WHERE id = $7",
-    )
-    .bind(params.status)
-    .bind(params.active_dispatch_id)
-    .bind(params.model)
-    .bind(params.tokens)
-    .bind(params.cwd)
-    .bind(params.session_info)
-    .bind(id)
-    .execute(pool)
-    .await
-    .map(|result| result.rows_affected())
-    .map_err(|error| format!("{error}"))
+    Ok((tx, cleared))
 }

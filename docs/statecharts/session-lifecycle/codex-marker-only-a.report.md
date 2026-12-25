@@ -25,4 +25,4 @@ export TLA2TOOLS=~/.local/share/tla2tools/tla2tools-1.7.4.jar JAVA=/usr/bin/java
 python3 scripts/ci/statecharts_tlc.py --base 89a8ea63c4b86c79247f1d68118815b1e3ce7a3f --head HEAD --jobs 2
 ```
 
-The Mermaid file is a manually maintained summary. Raw logs/state dumps: `/home/adk/adk/lane-runs/i8057/logs/h4/`. A-fence estimate is 14 prod files/+299; A-admission is 26/+998. The 39 distinct/+1297 total is not one review slice.
+The Mermaid file is a manually maintained summary. Raw logs/state dumps: `/home/example/adk/lane-runs/i8057/logs/h4/`. A-fence estimate is 14 prod files/+299; A-admission is 26/+998. The 39 distinct/+1297 total is not one review slice.

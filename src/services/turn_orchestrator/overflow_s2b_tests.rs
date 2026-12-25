@@ -43,7 +43,7 @@ fn s2b_reserved_overflow_protects_head_at_both_enqueue_prunes() {
     queue.extend((2..=31).map(human));
     assert_eq!(queue.len(), MAX_INTERVENTIONS_PER_CHANNEL + 1);
 
-    let result = queue_enqueue::enqueue_behind(&mut queue, human(32), None, None, true);
+    let result = queue_enqueue::enqueue_behind(&mut queue, human(32), None, None, true, false);
 
     assert!(result.enqueued);
     assert!(!result.merged);

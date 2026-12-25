@@ -24,7 +24,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 readonly REPO_ROOT
 readonly TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target/relay-authority-mutations}"
 readonly LOCK_DIR="$REPO_ROOT/target/relay-authority-mutations.lock"
-readonly MUTATION_COUNT=7
+readonly MUTATION_COUNT=4
 readonly MODE="${RELAY_AUTHORITY_MUTATION_TEST_MODE:-cargo}"
 readonly FIXTURE_RUNNER="${RELAY_AUTHORITY_MUTATION_FIXTURE_RUNNER:-}"
 readonly SHARD_INDEX="${RELAY_AUTHORITY_MUTATION_SHARD_INDEX-0}"
@@ -62,18 +62,13 @@ PY
 fi
 readonly CRATE_NAME
 
-readonly TERMINAL_HANDOFF="src/services/discord/session_relay_sink/terminal_handoff.rs"
-readonly SESSION_RELAY_SINK="src/services/discord/session_relay_sink.rs"
-# Both S4 fence mutations target the engine-owned lease critical section.
-readonly WATCHER_FENCES="src/services/discord/health/relay_state.rs"
-readonly DESTRUCTIVE_CANCEL_GATE="src/services/discord/destructive_cancel_gate.rs"
-# The path filter selects these sources plus their judges and fixture owners. Other authority paths, e.g. rowless soft-terminal
-# delivery (its mutants die per PR in named target t5-c1), are listed with guard and reason in authority_surface of the targets json.
+readonly DELIVERY_LEASE="src/services/discord/health/relay_state/lease.rs"
+readonly POST_OUTCOME="src/services/tui_o/writer/deliver/prepared.rs"
+readonly TURN_CLAIM="src/services/discord/turn_finalizer/episode.rs"
 readonly -a MUTATION_FILES=(
-  "$TERMINAL_HANDOFF"
-  "$SESSION_RELAY_SINK"
-  "$WATCHER_FENCES"
-  "$DESTRUCTIVE_CANCEL_GATE"
+  "$DELIVERY_LEASE"
+  "$POST_OUTCOME"
+  "$TURN_CLAIM"
 )
 declare -a ORIGINAL_COPIES=()
 declare -a ORIGINAL_HASHES=()
@@ -404,50 +399,32 @@ validate_shards() {
 }
 
 register_mutation \
-  M10 "$TERMINAL_HANDOFF" \
-  'delivery_frontier::SinkDeliveryProofResult::Persisted => Self::Delivered,' \
-  'delivery_frontier::SinkDeliveryProofResult::Persisted => Self::NotDelivered,' \
-  'services::discord::session_relay_sink::delivery_orchestration_tests::relay_deliver_preserves_tail_anchor_and_observes_persisted_proof'
+  lease-held "$DELIVERY_LEASE" \
+  'if lease.is_some_and(|(_, deadline)| now < deadline) {' \
+  'if lease.is_some_and(|(_, deadline)| now >= deadline) {' \
+  'services::discord::health::relay_state::lease::tests::a_held_lease_admits_no_one_until_its_holder_releases_it' \
+  adk-engine
 
 register_mutation \
-  M6 "$TERMINAL_HANDOFF" \
-  'terminal_not_delivered || fenced_terminal_without_delivery' \
-  'terminal_not_delivered' \
-  'services::discord::session_relay_sink::delivery_orchestration_tests::fenced_terminal_without_parser_delivery_is_terminal_not_delivered'
+  late-release "$DELIVERY_LEASE" \
+  'if lease.is_some_and(|(held, _)| held == token) {' \
+  'if lease.is_some_and(|(held, _)| held != token) {' \
+  'services::discord::health::relay_state::lease::tests::an_expired_lease_is_free_and_its_late_release_keeps_the_successor' \
+  adk-engine
 
 register_mutation \
-  M8 "$TERMINAL_HANDOFF" \
-  $'terminal_not_delivered = true;\n                }\n                Err(error) => return Err(error),' \
-  $'terminal_not_delivered = true;\n                }\n                Err(_error) => { terminal_not_delivered = true; }' \
-  'services::discord::session_relay_sink::delivery_orchestration_tests::relay_deliver_propagates_injected_transport_error'
+  uncertain-post "$POST_OUTCOME" \
+  $'return self\n                    .settle_open_at(settled_coord.map(|coord| (serial, coord)), false)\n                    .await\n                    .map_or_else(|step| step, |()| Step::Done);' \
+  $'LedgerEntry::NotFound { serial }' \
+  'services::tui_o::writer::tests::actor::local_retry_survives_actor_restart_and_keeps_following_work_behind_it' \
+  adk-runtime
 
 register_mutation \
-  anchor-drop "$SESSION_RELAY_SINK" \
-  $'formatting::watcher_completion_footer_anchor(\n                        last_chunk_anchor.as_ref(),\n                        msg_id,\n                        &relay_text,\n                    )' \
-  $'formatting::watcher_completion_footer_anchor(\n                        None,\n                        msg_id,\n                        &relay_text,\n                    )' \
-  'services::discord::session_relay_sink::delivery_orchestration_tests::relay_deliver_preserves_tail_anchor_and_observes_persisted_proof'
-
-# Bypass the delivery lease while retaining a compilable commit path.
-register_mutation \
-  S4-m5 "$WATCHER_FENCES" \
-  '                Some(fence) => fence.commit_if_permitted(commit),' \
-  '                Some(_fence) => Some(commit()),' \
-  'services::discord::relay_recovery::tests::post_gate_identity_matched_live_delivery_lease_blocks_dead_frontier_watcher_cancel'
-
-# Let the terminal envelope bypass the relay frontier progress check.
-register_mutation \
-  S4-m6 "$DESTRUCTIVE_CANCEL_GATE" \
-  $'    let Some(expected_output_path) = snapshot.output_path.as_deref() else {' \
-  $'    if terminal_envelope_present(provider, snapshot) {\n        return DestructiveCancelGate::Allowed("terminal_envelope_present");\n    }\n    let Some(expected_output_path) = snapshot.output_path.as_deref() else {' \
-  'services::discord::destructive_cancel_gate::tests::terminal_envelope_does_not_outrank_relay_frontier_progress_on_reprobe' \
+  foreign-claim "$TURN_CLAIM" \
+  'if key.user_msg_id == 0 || (active.is_some() && !key.matches_episode_nonce(observed_nonce)) {' \
+  'if key.user_msg_id == 0 {' \
+  'services::discord::turn_finalizer::episode::tests::episode_claim_types_and_logs_identity_mismatch' \
   adk-discord
-
-# Release the judgment lock before destruction to expose a racing acquire.
-register_mutation \
-  S4-m7 "$WATCHER_FENCES" \
-  $'            #[cfg(any(test, feature = "test-support"))]\n            run_delivery_fence_permitted_hook_for_tests(self.site);\n            Some(commit())\n        })\n            }' \
-  $'            Some(())\n        })?;\n        #[cfg(any(test, feature = "test-support"))]\n        run_delivery_fence_permitted_hook_for_tests(self.site);\n        Some(commit())\n            }' \
-  'services::discord::tmux_watcher_registry_restore_tests::delivery_fence_judgment_and_destruction_are_atomic_against_a_racing_acquire'
 
 validate_shards
 printf 'MUTATION_SHARD index=%d total=%d count=%d ids=%s\n' \

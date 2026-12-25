@@ -18,19 +18,8 @@ if ! "$interpreter" -c 'import sys; raise SystemExit(sys.version_info < (3, 11))
   echo "ERROR: exact Rust proof interpreter must be >= 3.11" >&2; exit 87
 fi
 readonly interpreter
-# Windows `fsync_parent_dir` contract: one gate per engine run, so one run per owner. Both owners are
-# required; a failed proof is kept so the other owner and the Windows targets below still run.
 status=0
-readonly worker_recovery="src/server/worker_recovery.rs"
 readonly runtime_store="src/services/discord/runtime_store.rs"
-"$interpreter" "$engine" run --repo-root "$root" --platform windows \
-  --pass-prefix DIR_FSYNC_WINDOWS_TARGET --package agentdesk src/lib.rs \
-  --gate server src/lib.rs server src/server/mod.rs required \
-  --owner worker_recovery server src/server/mod.rs worker_recovery "$worker_recovery" \
-    server::worker_recovery::windows_contract::tests required \
-  --owner-id worker_recovery \
-    server::worker_recovery::windows_contract::tests::first_fatal_exit_persists_ledger_and_exits \
-  || status=$?
 # adk-runtime declares `services::discord` inline, so its gate is the `mod runtime_store;` line itself.
 "$interpreter" "$engine" run --repo-root "$root" --platform windows \
   --pass-prefix DIR_FSYNC_WINDOWS_TARGET --package adk-runtime src/adk_runtime_lib.rs \
@@ -39,10 +28,10 @@ readonly runtime_store="src/services/discord/runtime_store.rs"
     services::discord::runtime_store::windows_contract::tests required \
   --owner-id runtime_store \
     services::discord::runtime_store::windows_contract::tests::windows_parent_dir_sync_succeeds_without_flushing \
-  || { rc=$?; [ "$status" -ne 0 ] || status=$rc; }
-# Keep the Windows-only transcript refusal and keyless first registration executable in the PR job.
+  || status=$?
+# Keep the Windows-only keyless first registration executable in the PR job.
 # The CLI parse test pins the Windows 1 MiB default main-thread stack contract on Windows debug.
 cargo nextest run --workspace --lib --profile ci --no-tests fail \
-  -E 'test(=services::discord::health::turn_deliver::inject::queued_reconcile::mismatched_file_identity_refuses_transcript_proof) | test(=services::tui_input::human_frame::history::v2::keyless::platform_tests::keyless_first_register_succeeds_unless_a_directory_fsync_fails) | test(=cli::args::tests::cli_parse_fits_in_the_windows_default_main_thread_stack) | test(=runtime_layout::skill_sync::provider_sync_tests::windows_link_removal_preserves_live_targets_and_removes_dangling_links)' \
+  -E 'test(=services::tui_input::human_frame::history::v2::keyless::platform_tests::keyless_first_register_succeeds_unless_a_directory_fsync_fails) | test(=cli::args::tests::cli_parse_fits_in_the_windows_default_main_thread_stack) | test(=runtime_layout::skill_sync::provider_sync_tests::windows_link_removal_preserves_live_targets_and_removes_dangling_links)' \
   || { rc=$?; [ "$status" -ne 0 ] || status=$rc; }
 exit "$status"

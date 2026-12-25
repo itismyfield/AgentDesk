@@ -1,5 +1,3 @@
-//! Test-only consumer reads and cursor commits, keyed by the opened native file identity.
-
 use std::collections::HashMap;
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
@@ -14,7 +12,6 @@ static WATCHED: LazyLock<Mutex<HashMap<Identity, Samples>>> = LazyLock::new(Defa
 pub struct Stats {
     pub read_calls: u64,
     pub read_bytes: u64,
-    pub advance_commits: u64,
     pub events: Vec<(&'static str, u64, u64)>,
 }
 
@@ -74,40 +71,4 @@ pub(crate) fn read(file: &File, kind: &'static str, bytes: u64) {
     stats.read_calls += 1;
     stats.read_bytes += bytes;
     stats.events.push((kind, bytes, 0));
-}
-
-pub(crate) fn advance(path: &Path, kind: &'static str, start: u64, end: u64) {
-    if start == end {
-        return;
-    }
-    let Some(samples) = std::fs::metadata(path).ok().and_then(samples) else {
-        return;
-    };
-    let mut stats = samples.lock().unwrap();
-    stats.advance_commits += 1;
-    stats.events.push((kind, start, end));
-}
-
-#[test]
-fn source_io_observes_real_checkpoint_reads_and_cross_thread_identity() {
-    use std::io::Write;
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    writeln!(file, "{{\"type\":\"response_item\"}}").unwrap();
-    let watch = Watch::start(file.path());
-    let path = file.path().to_owned();
-    std::thread::spawn(move || {
-        let mut reader = File::open(path).unwrap();
-        let len = reader.metadata().unwrap().len();
-        assert_eq!(
-            crate::services::codex_tui::session::checkpoint::boundary(&mut reader, len).unwrap(),
-            len
-        );
-    })
-    .join()
-    .unwrap();
-    let stats = watch.stats();
-    assert_eq!(stats.read_calls, 1);
-    assert_eq!(stats.read_bytes, file.as_file().metadata().unwrap().len());
-    assert_eq!(stats.advance_commits, 0);
-    assert_eq!(stats.events[0].0, "checkpoint_boundary");
 }

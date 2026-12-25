@@ -70,46 +70,9 @@ must be equal in every file that has either.  This is deliberately two-sided and
 NOT a no-growth check: dropping ``.with_terminal_delivery_fence(..)`` from a
 site that keeps ``under_identity_fence(..)`` is a DECREASE, which the growth
 ratchet permits by design, and it is exactly the silent unfencing this guards.
-The compiler is the other half — ``TmuxWatcherRegistry::under_identity_fence``
-returns a view with no destructive method, so at this SHA that same deletion
-also fails to typecheck.  This check exists because that is a property of one
-type's shape, which a refactor can relax without anyone noticing, while a
-pairing diff is visible in review.
-
-``inflight_row_clear_call`` (#5462 S5) pins, per file, the calls to an inflight
-ROW-DESTRUCTION helper made from OUTSIDE the owner module
-``src/services/discord/inflight/clear_store/``.  The owner exclusion is the same
-idiom ``registry_remove`` uses for ``REGISTRY_OWNER``: definitions and
-helper-to-helper composition live there, and pinning them would count the
-implementation instead of its consumers.  The callee's NAME carries the
-destructive meaning here, which is why it sees helper-mediated destruction that a
-counter keyed on path-resolution symbols cannot: in this repository the callee,
-not the caller, resolves the inflight path.  Its limits:
-
-* A SPELLING count, not a semantic one.  Definitions and re-export wrappers are
-  counted too.  Harmless for a no-growth ratchet, wrong if read as "number of
-  destruction sites".
-* Direct filesystem unlink spellings (`fs::remove_*` and `std::fs::remove_*`)
-  are pinned in `fs_unlink`. This category scans production code only and counts
-  spellings, not semantic deletion sites; aliases, wrappers and indirection may
-  remain unseen.
-* The generation-fenced ``*_for_reconcile`` wrappers count AS destruction, not as
-  a separate fenced-entry-point category.  They delegate to the same unlink, and
-  excluding them would blind the category on the very reconcile sites it exists
-  to pin: those sites spelled the bare helper when the baseline was designed, so
-  converting one to its fenced form would otherwise read as a DECREASE the
-  no-growth ratchet waves through.  Whether the fence actually refuses is a
-  runtime property this file cannot see — ``reconcile_gate.rs`` counts that.
-* Aliases, re-export call names, macro-assembled names, general indirection and
-  semantically equivalent spellings stay unseen, same as every other category.
-  A named row-destruction entry point that this repository already exposes is
-  NOT in that residual — it belongs in the pattern.
-  ``clear_inflight_state_for_channel``,
-  ``archive_inflight_state_if_matches_identity_generation*`` (renames the row
-  into the archive path, so the inflight row is gone) and
-  ``clear_lifecycle_inflight_state_if_matches*`` were left out by the #5462 §4.5
-  enumeration and are in the pattern as of S5 r2; each has production consumers
-  that the earlier pattern let grow without limit.
+T3 has no managed watcher registry or watcher demotion. Keep the lexical
+ratchet and two-sided pairing check so a recreated registry or an unmatched
+binder fails closed.
 
 ``host_terminate`` counts spellings of the Herdr close RPCs (``pane.close``,
 ``workspace.close``, ``tab.close``, ``group.close``, ``worktree_group.close``,
@@ -133,24 +96,13 @@ ending in a raw Discord message delete spelling (``delete_message``,
 ``delete_channel_message``, ``delete_rollback_channel_message``) or edit spelling
 (``edit_message``, ``edit_channel_message``, ``edit_outbound_message``,
 ``edit_outbound_message_classified``) followed by ``(``. Definitions count too.
-A queued placeholder card may only be destroyed through ``queued_card_gate``'s
-teardown token, and that gate file is itself pinned here, so a new raw call in any
-file needs a reviewed baseline diff. ``placeholder_controller.rs`` must not call
-``.detach_by_message(`` at all (comments aside, tests included); that check has no
-baseline, fails whatever the map says, and fails when that file is missing. Likewise
-``terminal_send.rs`` and ``terminal_direct_fallback.rs`` must each call
-``reconcile_already_committed_after_edit_failure(`` outside tests, with no baseline
-and failing when either file is missing. Limits: a count-preserving move inside one
-file (a raw call relocated into a gated region while another leaves), a removed
-gate call that is not replaced by a raw spelling, and calls through aliases,
-re-exports or other wrappers stay unseen.
+Limits: a count-preserving move inside one file and calls through aliases, re-exports or
+other wrappers stay unseen.
 
 ``--check`` rejects growth in an existing file, every UNLISTED file, any
-host_terminate spelling outside its declared sites, any identity/delivery pairing
-mismatch, any controller ``detach_by_message`` call, and a terminal path that
-stops calling the shared committed-placeholder helper.  A decrease is allowed for growth: this is a
-no-growth ratchet.  For an intentional change, run ``--write-baseline`` and
-review the JSON diff in the same commit.
+host_terminate spelling outside its declared sites, and any identity/delivery pairing
+mismatch.  A decrease is allowed for growth: this is a no-growth ratchet.  For an intentional change, run
+``--write-baseline`` and review the JSON diff in the same commit.
 
 Unchanged canonical snapshots retain their measurement SHA, so regeneration
 after a baseline-only commit is byte-identical. Changed snapshot content is
@@ -166,14 +118,16 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Iterator, Mapping, Sequence
 
 try:
-    from ci.rust_test_sources import production_tokens
+    from ci import tmux_boundary
 except ModuleNotFoundError:
-    from scripts.ci.rust_test_sources import production_tokens
+    from scripts.ci import tmux_boundary
 
 
+TMUX_BOUNDARY_PATTERNS = tmux_boundary.TMUX_BOUNDARY_PATTERNS
+TMUX_BOUNDARY_CATEGORIES = (*TMUX_BOUNDARY_PATTERNS, "tmux_command_args_outside_adapter")
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BASELINE_PATH = Path("scripts/destructive_call_site_baseline.json")
 CATEGORIES = (
@@ -183,7 +137,6 @@ CATEGORIES = (
     "registry_remove",
     "identity_fence_bind",
     "delivery_fence_bind",
-    "inflight_row_clear_call",
     "fs_unlink",
     "structural_candidate_apply",
     "destructive_warrant_bind",
@@ -197,52 +150,15 @@ CATEGORIES = (
     "tmux_bounded_runner_outside_adapter",
 )
 WARNING = "These counts are a growth-blocking baseline, not proof of safety."
-MANAGED_TMUX_KILL_CATEGORY = "managed_tmux_kill_outside_adapter"
+MANAGED_TMUX_KILL_CATEGORY = tmux_boundary.MANAGED_TMUX_KILL_CATEGORY
 MANAGED_TMUX_KILL_ALLOWED = {
-    "src/cli/dcserver.rs": 1,
     "src/server/routes/provider_auth_profiles.rs": 2,
 }
-MANAGED_TMUX_KILL_PATTERN = re.compile(
-    r"\b(?:platform\s*::\s*)?tmux\s*::\s*"
-    r"kill_session(?:_output_timeout|_output|_checked)?\s*\("
-)
-TMUX_BOUNDARY_PATTERNS = {
-    "tmux_bounded_runner_outside_adapter": re.compile(
-        r"(?<!fn )\b(?:run_bounded_tmux|run_with_budget)\s*\("
-    ),
-    "tmux_create_outside_adapter": re.compile(
-        r"\b(?:platform\s*::\s*)?tmux\s*::\s*"
-        r"(?:create_session(?:_with_identity)?|respawn_dead_pane)\s*\("
-    ),
-    "tmux_input_outside_adapter": re.compile(
-        r"\b(?:platform\s*::\s*)?tmux\s*::\s*"
-        r"(?:send_keys(?:_timeout)?|send_literal|load_buffer|paste_buffer|set_option)\s*\("
-    ),
-    "tmux_observe_outside_adapter": re.compile(
-        r"\b(?:platform\s*::\s*)?tmux\s*::\s*"
-        r"(?:has_session|session_presence|has_live_pane|pane_liveness(?:_within)?"
-        r"|pane_pid|pane_current_path|capture_pane(?:_timeout|_with_escapes)?"
-        r"|list_session_names|list_sessions_with_pane_command|list_sessions_with_server_pid"
-        r"|is_available|version)\s*\("
-    ),
-}
-TMUX_COMMAND_VERBS = frozenset({
-    "new-session", "new-window", "respawn-pane", "split-window", "send-keys",
-    "load-buffer", "paste-buffer", "set-buffer", "set-option", "set-hook",
-    "has-session", "list-panes", "capture-pane", "list-sessions", "list-windows",
-    "list-clients", "display-message", "attach-session", "detach-client",
-    "select-pane", "resize-pane", "rename-session", "set-environment",
-    "show-environment", "kill-session", "kill-pane", "kill-server",
-})
-TMUX_BOUNDARY_CATEGORIES = (*TMUX_BOUNDARY_PATTERNS, "tmux_command_args_outside_adapter")
-TMUX_SHELL_COMMAND_PATTERN = re.compile(
-    r"\btmux\b[^\n;]*?\b(?:" + "|".join(sorted(TMUX_COMMAND_VERBS)) + r")\b"
-)
 REGISTRY_REMOVE_COMMENT = (
-    "Measured production external removals are 3/5/4/2 (total 14). "
-    "The design's 10/2/3/2=17 counted turn_finalizer/watcher_backstop.rs:252, "
-    "which is inside #[cfg(test)] at this SHA. health/recovery.rs remove_locked "
-    "is classified as direct channel remove, not remove_tmux_session_locked."
+    "T3 removed managed watcher registry storage and demotion; pin production registry removal at zero."
+)
+FENCE_BIND_COMMENT = (
+    "T3 retires the watcher registry binder; the two-sided pairing rule remains enforced."
 )
 HOST_TERMINATE_COMMENT = (
     "Herdr close RPC spellings (pane.close, server.stop, workspace.close, tab.close, "
@@ -279,36 +195,16 @@ REGISTRY_PATTERNS = {
     ),
     "remove_locked_helper": re.compile(r"\bremove_tmux_session_locked\s*\("),
 }
-REGISTRY_OWNER = "src/services/discord/tmux_watcher_registry.rs"
-REGISTRY_STORAGE_OWNER = "src/services/discord/health/relay_state.rs"
-REGISTRY_OWNERS = frozenset((REGISTRY_OWNER, REGISTRY_STORAGE_OWNER))
-# #5071 relay-tail S4: the binder for `WatcherIdentityFence`, and (r2) the
-# chained binder for `TerminalDeliveryFence`.  Counted with the registry
-# categories, so the owner file's own definitions are excluded the same way.
 IDENTITY_FENCE_PATTERN = re.compile(r"\bunder_identity_fence\s*\(")
 DELIVERY_FENCE_PATTERN = re.compile(r"\bwith_terminal_delivery_fence\s*\(")
 FENCE_PAIR = ("identity_fence_bind", "delivery_fence_bind")
 STRUCTURAL_CANDIDATE_PATTERN = re.compile(r"(?<!fn )\bstructural_candidate_apply\s*\(")
 DESTRUCTIVE_WARRANT_PATTERN = re.compile(r"(?<!fn )\bdestructive_warrant_bind\s*\(")
 WARRANT_PAIR = ("structural_candidate_apply", "destructive_warrant_bind")
-# #5462 S5: inflight row-destruction helpers.  Scanned over all of `src/**`, not
-# just `src/services/discord/`, because `services/turn_lifecycle.rs` calls them
-# from outside the Discord tree.
-INFLIGHT_ROW_CLEAR_PATTERN = re.compile(
-    r"\b(?:clear_inflight_state(?:_if_matches\w*|_for_reconcile\w*|_for_channel)?"
-    r"|clear_rebind_origin_inflight_state_if_matches_identity\w*"
-    r"|clear_rebind_origin_for_reconcile\w*"
-    r"|archive_inflight_state_if_matches_identity_generation\w*"
-    r"|clear_lifecycle_inflight_state_if_matches\w*"
-    r"|delete_inflight_state_file"
-    r"|clear_inflight_by_tmux_name"
-    r"|request_inflight_abandon_if_matches\w*)\s*\("
-)
 FS_UNLINK_PATTERN = re.compile(
     r"\b(?:(?:std\s*::\s*)?fs\s*::\s*remove_[A-Za-z_]\w*)"
     r"\s*(?:::<|\()"
 )
-INFLIGHT_ROW_CLEAR_OWNER_PREFIX = "src/services/discord/inflight/clear_store/"
 DISCORD_MESSAGE_DELETE_PATTERN = re.compile(
     r"\w*(?:delete_message|delete_channel_message|delete_rollback_channel_message)\s*\("
 )
@@ -316,16 +212,6 @@ DISCORD_MESSAGE_EDIT_PATTERN = re.compile(
     r"\w*(?:edit_message|edit_channel_message|edit_outbound_message"
     r"|edit_outbound_message_classified)\s*\("
 )
-# Queued cards leave the controller only through the queued-card gate's teardown.
-CONTROLLER_PATH = "src/services/discord/placeholder_controller.rs"
-CONTROLLER_DETACH_PATTERN = re.compile(r"\.\s*detach_by_message\s*\(")
-# Both terminal paths settle an already-committed placeholder through the one shared helper.
-COMMITTED_CLEANUP_CALLERS = (
-    "src/services/discord/tmux_watcher/terminal_send.rs",
-    "src/services/discord/tmux_watcher/terminal_direct_fallback.rs",
-)
-COMMITTED_CLEANUP_HELPER = "reconcile_already_committed_after_edit_failure"
-COMMITTED_CLEANUP_PATTERN = re.compile(rf"(?<!fn )\b{COMMITTED_CLEANUP_HELPER}\s*\(")
 HOST_TERMINATE_OWNER = "src/services/termination_audit/host_terminate.rs"
 # Fixed model, judged leaf and test spellings need no baseline growth;
 # any additional spelling still exceeds a measured per-file ceiling.
@@ -352,9 +238,6 @@ HOST_TERMINATE_IDENT_PATTERN = re.compile(
     r"close_?(?:pane|workspace|tab|group|worktree_?group)|stop_?server)"
     r"(?:(?<=[a-z])(?![a-z])|(?<=[A-Z])(?![A-Za-z]))"
 )
-_ESCAPE = re.compile(
-    r"\\(?:x([0-9A-Fa-f]{2})|u\{([0-9A-Fa-f_]+)\}|\n\s*|(.))", re.S
-)
 _CODE_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\S")
 _CONCAT_MACROS = frozenset({"concat", "concat_bytes"})
 # Macros whose first argument (after the writer for `write*!`) is a format string.
@@ -364,7 +247,6 @@ _FORMAT_MACROS = frozenset(
 _WRITE_MACROS = frozenset({"write", "writeln"})
 # `lit.to_owned()` and friends keep a literal's value inside a `+` chain.
 _STRING_CONVERSIONS = frozenset({"to_owned", "to_string", "into", "as_str", "clone"})
-_SIMPLE_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0"}
 
 
 class RatchetError(RuntimeError):
@@ -406,30 +288,6 @@ def _stripped_text(text: str) -> str:
     )
 
 
-def _literal_content(token: str) -> str:
-    """Decoded text of one complete string or char literal token."""
-    raw = re.fullmatch(r'b?r(#*)"(.*)"\1', token, flags=re.S)
-    if raw:
-        return raw.group(2)
-    quoted = re.fullmatch(r"b?([\"'])(.*)\1", token, flags=re.S)
-    body = quoted.group(2) if quoted else token
-
-    def decode(match: re.Match[str]) -> str:
-        hex_byte, unicode, simple = match.groups()
-        if hex_byte:
-            return chr(int(hex_byte, 16))
-        if unicode is not None:
-            digits = unicode.replace("_", "")
-            if not digits or int(digits, 16) > 0x10FFFF:
-                return "\0"
-            return chr(int(digits, 16))
-        if simple is None:
-            return ""
-        return _SIMPLE_ESCAPES.get(simple, simple)
-
-    return _ESCAPE.sub(decode, body)
-
-
 def _host_terminate_tokens(text: str) -> tuple[str, list[tuple[str, str]]]:
     """Comment-free code text plus a token stream of decoded literals and code."""
     state = RUST_LEX.StripState()
@@ -439,7 +297,7 @@ def _host_terminate_tokens(text: str) -> tuple[str, list[tuple[str, str]]]:
 
     def close_literal() -> None:
         nonlocal open_literal
-        tokens.append(("lit", _literal_content("\n".join(open_literal))))
+        tokens.append(("lit", RUST_LEX.literal_content("\n".join(open_literal))))
         open_literal = None
 
     for line in text.splitlines():
@@ -709,42 +567,42 @@ def _is_whole_test_file(path: Path, rel: str) -> bool:
     )
 
 
-def tmux_adapter_file(rel: str) -> bool:
-    return (
-        rel == "src/services/session_host/tmux_host.rs"
-        or rel.startswith("src/services/session_host/tmux_host/")
-        or rel == "src/services/platform/tmux.rs"
-        or rel.startswith("src/services/platform/tmux/")
-    )
-
-
-def tmux_command_args_count(path: Path, text: str) -> int:
-    """Count command-argument literal spellings, including shell snippets; not data flow."""
-    if not any(verb in text for verb in TMUX_COMMAND_VERBS):
-        return 0
-    tokens = production_tokens(path) or []
-    return sum(
-        token.value in TMUX_COMMAND_VERBS
-        or len(TMUX_SHELL_COMMAND_PATTERN.findall(token.value))
-        for token in tokens if token.kind == "string"
-    )
-
-
-def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
-    root = Path(repo_root).resolve()
+def rust_sources(root: Path) -> Iterator[tuple[Path, str]]:
     source_root = root / "src"
     if not source_root.is_dir():
         raise RatchetError("scan root src/ is missing")
-    counts: dict[str, dict[str, int]] = {category: {} for category in CATEGORIES}
-    counts[MANAGED_TMUX_KILL_CATEGORY] = {}
-    registry_subcounts = {name: 0 for name in REGISTRY_PATTERNS}
     paths = sorted(source_root.rglob("*.rs"))
     if not paths:
         raise RatchetError("scan root src/ contains no Rust files")
     for path in paths:
         if path.is_symlink():
             raise RatchetError(f"source symlink is outside the lexical model: {path}")
-        rel = path.relative_to(root).as_posix()
+        yield path, path.relative_to(root).as_posix()
+
+
+def tmux_census(root: Path) -> Iterator[dict[str, str | int]]:
+    for path, rel in rust_sources(root):
+        if _is_whole_test_file(path, rel) or tmux_boundary.is_adapter(rel):
+            continue
+        source = path.read_text(encoding="utf-8")
+        if not any(word in source for word in ("tmux", "run_with_budget", *tmux_boundary.TMUX_COMMAND_VERBS)):
+            continue
+        production = RUST_LEXER._production_text(path)
+        sites = tmux_boundary.sites(path, source, production)
+        for category, start, target in sorted(sites, key=lambda site: site[1]):
+            yield {
+                "path": rel, "line": 1 + source.count("\n", 0, start),
+                "column": start - source.rfind("\n", 0, start),
+                "category": category, "target": target,
+            }
+
+
+def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
+    root = Path(repo_root).resolve()
+    counts: dict[str, dict[str, int]] = {category: {} for category in CATEGORIES}
+    counts[MANAGED_TMUX_KILL_CATEGORY] = {}
+    registry_subcounts = {name: 0 for name in REGISTRY_PATTERNS}
+    for path, rel in rust_sources(root):
         source = path.read_text(encoding="utf-8")
         stripped = _stripped_text(source)
         close_found = host_terminate_count(source)
@@ -758,17 +616,9 @@ def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
         if _is_whole_test_file(path, rel):
             continue
         production = RUST_LEXER._production_text(path)
-        if not tmux_adapter_file(rel):
-            kill_found = len(MANAGED_TMUX_KILL_PATTERN.findall(production))
-            if kill_found:
-                counts[MANAGED_TMUX_KILL_CATEGORY][rel] = kill_found
-            for category, pattern in TMUX_BOUNDARY_PATTERNS.items():
-                found = len(pattern.findall(production))
-                if found:
-                    counts[category][rel] = found
-            args_found = tmux_command_args_count(path, source)
-            if args_found:
-                counts["tmux_command_args_outside_adapter"][rel] = args_found
+        if not tmux_boundary.is_adapter(rel):
+            for category, _, _ in tmux_boundary.sites(path, source, production):
+                counts[category][rel] = counts[category].get(rel, 0) + 1
         unlink_found = len(FS_UNLINK_PATTERN.findall(production))
         if unlink_found:
             counts["fs_unlink"][rel] = unlink_found
@@ -778,11 +628,7 @@ def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
         warrant_found = len(DESTRUCTIVE_WARRANT_PATTERN.findall(production))
         if warrant_found:
             counts["destructive_warrant_bind"][rel] = warrant_found
-        # Row destruction and message operations are counted across src.
-        if not rel.startswith(INFLIGHT_ROW_CLEAR_OWNER_PREFIX):
-            clear_found = len(INFLIGHT_ROW_CLEAR_PATTERN.findall(production))
-            if clear_found:
-                counts["inflight_row_clear_call"][rel] = clear_found
+        # Message operations are counted across src.
         for category, pattern in (
             ("discord_message_delete", DISCORD_MESSAGE_DELETE_PATTERN),
             ("discord_message_edit", DISCORD_MESSAGE_EDIT_PATTERN),
@@ -795,10 +641,6 @@ def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
             process_found = len(PROCESS_PATTERN.findall(production))
             if process_found:
                 counts["process_kill"][rel] = process_found
-        # Registry APIs are services-visible. Count all consumers, excluding
-        # only the exact wrapper and storage owners' internal composition.
-        if rel in REGISTRY_OWNERS:
-            continue
         registry_found = 0
         for name, pattern in REGISTRY_PATTERNS.items():
             found = len(pattern.findall(production))
@@ -927,43 +769,6 @@ def owner_only_errors(
     return errors
 
 
-def controller_detach_errors(repo_root: Path) -> list[str]:
-    """``placeholder_controller.rs`` calls no ``.detach_by_message(``; no baseline relaxes it."""
-    path = Path(repo_root) / CONTROLLER_PATH
-    if not path.is_file():
-        # A moved controller would otherwise lift this check silently.
-        return [
-            f"discord_message_ops: {CONTROLLER_PATH} is missing; "
-            "point CONTROLLER_PATH at the moved controller"
-        ]
-    stripped = _stripped_text(path.read_text(encoding="utf-8"))
-    found = len(CONTROLLER_DETACH_PATTERN.findall(stripped))
-    if not found:
-        return []
-    return [
-        f"discord_message_ops: {CONTROLLER_PATH} calls .detach_by_message( {found}x; "
-        "queued cards detach only through queued_card_gate's teardown token"
-    ]
-
-
-def committed_cleanup_parity_errors(repo_root: Path) -> list[str]:
-    """Each terminal path calls the committed-placeholder helper outside tests; no baseline relaxes it."""
-    errors: list[str] = []
-    for rel in COMMITTED_CLEANUP_CALLERS:
-        path = Path(repo_root) / rel
-        if not path.is_file():
-            errors.append(
-                f"discord_message_ops: {rel} is missing; if the terminal path moved or was "
-                "deleted, update COMMITTED_CLEANUP_CALLERS"
-            )
-        elif not COMMITTED_CLEANUP_PATTERN.search(RUST_LEXER._production_text(path)):
-            errors.append(
-                f"discord_message_ops: {rel} no longer calls {COMMITTED_CLEANUP_HELPER}( "
-                "outside tests; both terminal paths settle a committed placeholder through it"
-            )
-    return errors
-
-
 def _snapshot(
     counts: Mapping[str, Mapping[str, int]],
     registry_subcounts: Mapping[str, int],
@@ -986,45 +791,12 @@ def _snapshot(
                 "files": dict(sorted(counts["registry_remove"].items())),
             },
             "identity_fence_bind": {
-                "comment": (
-                    "#5071 relay-tail S4: production `under_identity_fence` binders, "
-                    "excluding the owner file that defines it. These are the ONLY "
-                    "destructive removals that carry the WatcherIdentityFence and "
-                    "TerminalDeliveryFence conjuncts; every other entry in "
-                    "registry_remove reaches an unfenced helper. Pinning this set does "
-                    "not fence those — it makes adding, moving or dropping a fenced "
-                    "site a reviewed baseline diff."
-                ),
+                "comment": FENCE_BIND_COMMENT,
                 "files": dict(sorted(counts["identity_fence_bind"].items())),
             },
             "delivery_fence_bind": {
-                "comment": (
-                    "#5071 relay-tail S4 r2: production "
-                    "`with_terminal_delivery_fence` binders, same exclusions as "
-                    "identity_fence_bind. This must be the SAME per-file set: the "
-                    "checker's pairing pass rejects any file where the two counts "
-                    "differ, which is what catches a delivery fence being dropped "
-                    "from a site that keeps its identity fence — a DECREASE the "
-                    "no-growth ratchet would otherwise wave through."
-                ),
+                "comment": FENCE_BIND_COMMENT,
                 "files": dict(sorted(counts["delivery_fence_bind"].items())),
-            },
-            "inflight_row_clear_call": {
-                "comment": (
-                    "#5462 S5: calls to an inflight ROW-DESTRUCTION helper from "
-                    "outside the owner module src/services/discord/inflight/"
-                    "clear_store/. A spelling count: definitions and re-export "
-                    "wrappers are counted, filesystem unlink calls are counted "
-                    "in fs_unlink, and the generation-fenced *_for_reconcile "
-                    "wrappers count AS destruction so converting a bare call to "
-                    "its fenced form is not scored as a decrease. S5 r2 added "
-                    "the three named entry points the design's enumeration "
-                    "missed: clear_inflight_state_for_channel, "
-                    "archive_inflight_state_if_matches_identity_generation* and "
-                    "clear_lifecycle_inflight_state_if_matches*. See the module "
-                    "docstring for the full limits."
-                ),
-                "files": dict(sorted(counts["inflight_row_clear_call"].items())),
             },
             "fs_unlink": {
                 "comment": (
@@ -1039,7 +811,7 @@ def _snapshot(
                 "files": dict(sorted(counts["structural_candidate_apply"].items())),
             },
             "destructive_warrant_bind": {
-                "comment": '#5464 T5 S6b-B: per-file warrant/structural counts are a two-sided pairing check, not no-growth; calls do not prove result consumption, argument identity, or control-flow dominance. The stale-sweep behavioral witness enforces veto consumption. See the module docstring.',
+                "comment": '#5464 T5 S6b-B: per-file warrant/structural counts are a two-sided pairing check, not no-growth; calls do not prove result consumption, argument identity, or control-flow dominance. The former stale-turn sweep and its warrant consumer were retired together. See the module docstring.',
                 "files": dict(sorted(counts["destructive_warrant_bind"].items())),
             },
             "discord_message_delete": {
@@ -1047,8 +819,7 @@ def _snapshot(
                     "Production identifiers ending in delete_message, "
                     "delete_channel_message or delete_rollback_channel_message "
                     "followed by '('; test files and cfg(test) code are excluded. "
-                    "Queued cards are destroyed only through queued_card_gate.rs, "
-                    "which is listed here too. See the module docstring for limits."
+                    "See the module docstring for limits."
                 ),
                 "files": dict(sorted(counts["discord_message_delete"].items())),
             },
@@ -1123,9 +894,16 @@ def main(argv: Sequence[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
     modes.add_argument("--check", action="store_true")
     modes.add_argument("--write-baseline", action="store_true")
     modes.add_argument("--write-tmux-boundary-baseline", action="store_true")
+    modes.add_argument(
+        "--tmux-census", action="store_true",
+        help="list tmux boundary spellings and source coordinates as JSON",
+    )
     args = parser.parse_args(argv)
     root = Path(repo_root).resolve()
     try:
+        if args.tmux_census:
+            print(json.dumps(list(tmux_census(root)), indent=2))
+            return 0
         counts, registry_subcounts = scan(root)
         if args.write_baseline or args.write_tmux_boundary_baseline:
             sha = subprocess.run(
@@ -1145,8 +923,6 @@ def main(argv: Sequence[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
             + managed_tmux_kill_errors(counts)
             + owner_only_errors(counts, baseline)
             + pairing_errors(counts)
-            + controller_detach_errors(root)
-            + committed_cleanup_parity_errors(root)
         )
     except Exception as exc:
         print(f"FAIL: destructive call-site ratchet: {type(exc).__name__}: {exc}", file=sys.stderr)

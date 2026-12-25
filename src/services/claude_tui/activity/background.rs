@@ -1,7 +1,7 @@
 //! Parent completion never closes children; only exact child-scoped evidence does.
 mod child;
 use super::{events, source::Source, transcript::Turn};
-pub use child::ChildCompletion;
+pub use child::{ChildCompletion, child_description};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -14,7 +14,6 @@ pub enum Background {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Child {
-    pub tool_id: String,
     pub tool_name: String,
     pub agent_id: Option<String>,
     task_id: Option<String>,
@@ -27,6 +26,11 @@ pub struct Child {
 struct Slot {
     child: Child,
     cursor: Option<child::Cursor>,
+}
+impl Slot {
+    fn open(&self, source: &Source) -> bool {
+        self.child.finished.is_none() && self.child.at >= source.launched
+    }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Children {
@@ -110,7 +114,6 @@ impl Children {
                 }
                 self.slots.entry(key).or_insert_with(|| Slot {
                     child: Child {
-                        tool_id: id.into(),
                         tool_name: block["name"].as_str().unwrap_or("Background").into(),
                         agent_id: None,
                         task_id: None,
@@ -166,6 +169,16 @@ impl Children {
             {
                 slot.child.finished = Some(true);
             }
+        }
+        if let Some(task) = stopped_task(row)
+            && let Some(slot) = self.slots.values_mut().find(|slot| {
+                slot.child.finished.is_none()
+                    && [&slot.child.task_id, &slot.child.agent_id]
+                        .into_iter()
+                        .any(|id| id.as_deref() == Some(task))
+            })
+        {
+            slot.child.finished = Some(false);
         }
         let duplicate_agent = {
             let mut agents = std::collections::HashSet::new();
@@ -254,21 +267,11 @@ impl Children {
     pub(super) fn refresh(&mut self, source: &Source) {
         self.reconcile_stops();
         self.unread = false;
-        if self
-            .slots
-            .values()
-            .filter(|s| s.child.finished.is_none())
-            .count()
-            > 32
-        {
+        if self.slots.values().filter(|s| s.open(source)).count() > 32 {
             self.unread = true;
             return;
         }
-        for slot in self
-            .slots
-            .values_mut()
-            .filter(|s| s.child.finished.is_none())
-        {
+        for slot in self.slots.values_mut().filter(|s| s.open(source)) {
             if let Some(id) = &slot.child.agent_id {
                 match child::read(source, id, slot.child.at, &mut slot.cursor) {
                     Ok(Some(success)) => slot.child.finished = Some(success),
@@ -293,11 +296,11 @@ impl Children {
         if self
             .slots
             .values()
-            .any(|s| s.child.finished.is_none() && s.child.at < source.visit)
+            .any(|s| s.open(source) && s.child.at < source.visit)
         {
             return Background::Unknown;
         }
-        if self.slots.values().any(|s| s.child.finished.is_none()) {
+        if self.slots.values().any(|s| s.open(source)) {
             Background::ChildPending
         } else {
             Background::Clear
@@ -320,11 +323,22 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
             .trim(),
     )
 }
+fn stopped_task(row: &Value) -> Option<&str> {
+    let result = &row["toolUseResult"];
+    result["task_type"].as_str()?;
+    result["task_id"].as_str().filter(|id| !id.is_empty())
+}
 pub(super) fn notice(row: &Value) -> Option<(&str, Option<&str>, bool)> {
-    if row["type"] != "user" || row["isMeta"] != true {
-        return None;
-    }
-    let content = &row["message"]["content"];
+    let native = |record: &Value| record["origin"]["kind"] == "task-notification";
+    let content = match row["type"].as_str()? {
+        "user" if row["isMeta"] == true || native(row) => &row["message"]["content"],
+        "attachment"
+            if row["attachment"]["type"] == "queued_command" && native(&row["attachment"]) =>
+        {
+            &row["attachment"]["prompt"]
+        }
+        _ => return None,
+    };
     let text = content
         .as_str()
         .or_else(|| {
@@ -348,6 +362,84 @@ pub(super) fn notice(row: &Value) -> Option<(&str, Option<&str>, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn poll_start_retries_once_and_releases_ledger() {
+        use super::super::{Ledger, poll};
+        use crate::test_support::wait::WAIT_CAP;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Condvar, Mutex};
+        use std::time::Duration;
+
+        let started = Mutex::new(false);
+        let mut attempts = 0;
+        let mut successes = 0;
+        for _ in 0..3 {
+            poll::start_with(&started, |_| {
+                attempts += 1;
+                if attempts == 1 {
+                    return false;
+                }
+                successes += 1;
+                true
+            });
+        }
+        assert_eq!((attempts, successes), (2, 1));
+        let ledger = Mutex::new(Ledger::default());
+        let source = Source {
+            session: "poll".into(),
+            channel: 9_106_201,
+            owner: String::new(),
+            host: None,
+            nonce: String::new(),
+            native: String::new(),
+            path: Default::default(),
+            file: (1, 2),
+            visit: Utc::now(),
+            launched: Utc::now(),
+        };
+        ledger
+            .lock()
+            .unwrap()
+            .entries
+            .insert(source, Default::default());
+        let mut observations = 0;
+        let changed = Condvar::new();
+        for notified in [false, true] {
+            poll::cycle(
+                &ledger,
+                |guard, timeout| {
+                    assert_eq!(timeout, Duration::from_secs(1));
+                    if !notified {
+                        let (guard, result) = changed
+                            .wait_timeout_while(guard, Duration::ZERO, |_| true)
+                            .unwrap();
+                        assert!(result.timed_out());
+                        return guard;
+                    }
+                    let sent = AtomicBool::new(false);
+                    std::thread::scope(|scope| {
+                        scope.spawn(|| {
+                            let _locked = ledger.lock().unwrap();
+                            sent.store(true, Ordering::Release);
+                            changed.notify_one();
+                        });
+                        let (guard, result) = changed
+                            .wait_timeout_while(guard, WAIT_CAP, |_| !sent.load(Ordering::Acquire))
+                            .unwrap();
+                        assert!(!result.timed_out());
+                        guard
+                    })
+                },
+                |session| {
+                    assert!(ledger.try_lock().is_ok());
+                    assert_eq!(session, "poll");
+                    observations += 1;
+                },
+            );
+        }
+        assert_eq!(observations, 2);
+    }
+
     fn fixture() -> Children {
         let at = Utc::now();
         let turn = Turn {
@@ -361,7 +453,6 @@ mod tests {
                 (turn.clone(), id.into()),
                 Slot {
                     child: Child {
-                        tool_id: id.into(),
                         tool_name: "Agent".into(),
                         agent_id: Some(id.into()),
                         task_id: None,
@@ -396,9 +487,10 @@ mod tests {
         assert_eq!(
             children
                 .slots
-                .values()
-                .find(|s| s.child.tool_id == "a")
+                .iter()
+                .find(|((_, tool), _)| tool == "a")
                 .unwrap()
+                .1
                 .child
                 .finished,
             Some(true)
@@ -406,9 +498,10 @@ mod tests {
         assert!(
             children
                 .slots
-                .values()
-                .find(|s| s.child.tool_id == "b")
+                .iter()
+                .find(|((_, tool), _)| tool == "b")
                 .unwrap()
+                .1
                 .child
                 .finished
                 .is_none()

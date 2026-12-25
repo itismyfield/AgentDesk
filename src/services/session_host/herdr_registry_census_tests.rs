@@ -36,6 +36,7 @@ impl HerdrTransport for CensusTransport {
                     },
                     version: "0.9.3".into(),
                     workspaces: None,
+                    tabs: None,
                     panes: self
                         .panes
                         .iter()
@@ -46,7 +47,7 @@ impl HerdrTransport for CensusTransport {
                             revision: 1,
                             cwd: None,
                             foreground_cwd: None,
-                            agent_status: None,
+                            terminal_title: None,
                         })
                         .collect(),
                 },
@@ -94,15 +95,60 @@ fn registry(panes: &[&str], fault: &'static str) -> (HerdrRegistry, Arc<CensusTr
 fn partial_mismatched_witness_protocol_id_and_duplicate_are_not_complete() {
     for fault in ["partial", "witness", "protocol", "id", "result"] {
         assert!(
-            registry(&["w1-1"], fault).0.read_pane_census(10).is_err(),
+            registry(&["w1-1"], fault)
+                .0
+                .visit_panes(10, |_, _, _| Ok(()))
+                .is_err(),
             "{fault}"
         );
     }
     assert!(
         registry(&["w1-1", "w1-1"], "")
             .0
-            .read_pane_census(10)
+            .visit_panes(10, |_, _, _| Ok(()))
             .is_err()
     );
-    assert!(registry(&["w1-1"], "").0.read_pane_census(0).is_err());
+    assert!(
+        registry(&["w1-1"], "")
+            .0
+            .visit_panes(0, |_, _, _| Ok(()))
+            .is_err()
+    );
+}
+
+#[test]
+fn boot_registry_stays_unset_until_local_endpoints_are_available() {
+    use crate::config::session_hosts;
+    use std::ptr::eq;
+
+    let cell = OnceLock::new();
+    let calls = std::cell::Cell::new(0);
+    let lookup = |installed| {
+        cached_registry(&cell, |build| {
+            calls.set(calls.get() + 1);
+            if installed {
+                session_hosts::with_boot(|boot| boot.map(build))
+            } else {
+                None
+            }
+        })
+    };
+    assert!(eq(lookup(false), &EMPTY));
+    assert!(cell.get().is_none());
+    let _boot = session_hosts::force_for_test(Some("local"), &[(41, "local"), (42, "away")]);
+    let first = lookup(true);
+    assert_eq!(first.endpoints.len(), 1);
+    assert_eq!(first.endpoints[0].endpoint.execution_node(), "local");
+    assert!(eq(first, lookup(false)));
+    assert_eq!(calls.get(), 2);
+    let previous = super::registry();
+    let outer = force_for_test(registry(&[], "").0);
+    let outer_registry = super::registry();
+    {
+        let _inner = force_for_test(HerdrRegistry::EMPTY);
+        assert!(!eq(outer_registry, super::registry()));
+    }
+    assert!(eq(outer_registry, super::registry()));
+    drop(outer);
+    assert!(eq(previous, super::registry()));
 }

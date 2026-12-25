@@ -17,17 +17,10 @@ pub(super) fn resolve(channel: Option<&str>, fallback: Option<&str>) -> Option<S
     select(channel, environment.as_deref(), fallback)
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub(super) fn from_env() -> Option<String> {
-    resolve(None, None)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::codex::{
-        CodexLaunchOptions, build_codex_exec_args, build_codex_wrapper_cli_args,
-    };
+    use crate::services::codex::{CodexLaunchOptions, build_codex_exec_args};
 
     #[test]
     fn channel_effort_outranks_env_and_wrapper_high() {
@@ -50,31 +43,6 @@ mod tests {
                 .iter()
                 .any(|arg| arg.contains("reasoning_effort=\"low\""))
         );
-        let wrapper = build_codex_wrapper_cli_args(&options, "/fixture/codex");
-        assert!(
-            wrapper
-                .windows(2)
-                .any(|pair| pair == ["--reasoning-effort", "ultra"])
-        );
-        let script = crate::services::codex::render_codex_wrapper_tmux_script(
-            "",
-            "/fixture/agentdesk",
-            "/fixture/output",
-            "/fixture/fifo",
-            "/fixture/prompt",
-            "/fixture/cwd",
-            "/fixture/codex",
-            Some("model"),
-            None,
-            None,
-            None,
-            None,
-            Some("ultra"),
-            None,
-        );
-        assert!(script.contains("'--reasoning-effort'"));
-        assert_eq!(script.matches("'ultra'").count(), 1);
-        assert!(!script.contains("'low'"));
         assert_eq!(resolve(None, Some("high")).as_deref(), Some("low"));
         assert_eq!(select(None, None, Some("high")).as_deref(), Some("high"));
         assert_eq!(select(None, None, None), None);

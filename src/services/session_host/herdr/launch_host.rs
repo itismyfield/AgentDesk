@@ -1,11 +1,10 @@
-//! Socket launch adapter; legacy E7 and user-default permits remain separate.
+mod placement;
 
 use super::policy::grant_store::GrantRestoration;
 use super::policy::permit::{
     CreatePermit, ExistingMutationEvidence, ExistingMutationPermit, LaunchAdmissionGrant,
 };
 use super::policy::{LocalChecker, PeerSource, ProofCache, Unverified, peer::SocketPeerSource};
-use crate::config::session_hosts::EndpointMode;
 use crate::services::herdr_launch::policy::{PermitFuture, UserDefaultCreateRequest};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -13,9 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::contract::{self, CreatedPane, HerdrTransport, ServerWitness};
+use super::contract::{self, CreatedPane, HerdrTransport, ServerWitness, WriteAdmission};
 use super::model::{HerdrCall, HerdrEndpoint, HerdrRequest, LAUNCH_TOKEN};
-use super::observe::{self, RESTORE_RESUME_NOT_OFF, RestoreResume, RestoreUnverified};
+use super::observe::RestoreUnverified;
 use super::pane_probe::{
     self, EvidenceGap, HostOs, PROVIDER_WINDOW, PaneProcesses, ProbeRequest, ProcessOs,
 };
@@ -24,7 +23,7 @@ use super::wire::LineJsonFraming;
 use crate::db::dispatched_sessions::hosted_execution::ExpectedExecution;
 use crate::services::herdr_launch::unplaced::{ChannelPane, Residue, candidate_label};
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, HerdrPlacement,
     launch_command_eligible, workspace_marker,
 };
 use crate::services::session_host::herdr_gate::residue;
@@ -62,7 +61,6 @@ pub struct SocketHerdrLaunchHost {
     grants: Mutex<GrantCache>,
     grant_store: super::policy::grant_store::FileGrantStore,
     next_id: AtomicU64,
-    read_restore: fn(&HerdrSocketTransport, &HerdrEndpoint) -> RestoreResume,
     os: Box<dyn ProcessOs>,
     provider_window: Duration,
 }
@@ -123,6 +121,7 @@ impl GrantCache {
 }
 
 struct PaneCommand<'a> {
+    placement: &'a HerdrPlacement,
     endpoint: &'a HerdrLaunchEndpoint,
     label: &'a str,
     nonce: &'a str,
@@ -177,7 +176,6 @@ fn peer_source(socket: &Path, transport: &Arc<HerdrSocketTransport>) -> Arc<dyn 
     Arc::new(source)
 }
 
-/// The same peer source a launch host gives consent, for a one-off read-only probe of `socket`.
 pub(crate) fn probe_source(socket: &Path) -> Result<Arc<dyn PeerSource>, String> {
     let endpoint = HerdrEndpoint::new("probe", "probe", socket, "probe")
         .map_err(|error| format!("herdr probe socket {}: {error:?}", socket.display()))?;
@@ -226,7 +224,6 @@ impl SocketHerdrLaunchHost {
             grants: Mutex::new(grants),
             grant_store: super::policy::boot_grants::store(),
             next_id: AtomicU64::new(1),
-            read_restore: observe::read_restore_resume,
             os: Box::new(HostOs),
             provider_window: PROVIDER_WINDOW,
         }
@@ -282,6 +279,28 @@ impl SocketHerdrLaunchHost {
         (checked, observation)
     }
 
+    pub async fn admit_external(
+        &self,
+        launch: &HerdrLaunchEndpoint,
+        nonce: &str,
+        witness: &ServerWitness,
+    ) -> Result<LaunchAdmissionGrant, String> {
+        let proof = self.observe_policy(launch).await?;
+        let grant = CreatePermit::new(launch.clone(), proof)
+            .map_err(|why| format!("{why:?}"))?
+            .grant(nonce);
+        if grant.witness_for(launch, nonce) != Ok(witness) {
+            return Err("server changed while it was admitted".into());
+        }
+        Ok(grant)
+    }
+
+    pub async fn keep_grant(&self, grant: LaunchAdmissionGrant) -> Result<(), String> {
+        self.grants().save(grant.clone()).await?;
+        self.remember_grant(grant);
+        Ok(())
+    }
+
     /// Remember settled admission observations per server/config incarnation; strict targets
     /// still decide whether the observation actually proved this server's startup policy.
     pub async fn prepare_existing_policy(
@@ -290,9 +309,6 @@ impl SocketHerdrLaunchHost {
         nonce: &str,
     ) -> Result<(), Unverified> {
         let (endpoint, transport) = self.endpoint(launch).ok_or(Unverified::Peer)?;
-        if endpoint.mode() != EndpointMode::UserDefault {
-            return Ok(());
-        }
         let evidence = self.mutation_evidence(endpoint, nonce)?;
         let transport = transport.clone();
         let current = tokio::task::spawn_blocking(move || transport.server_witness())
@@ -380,10 +396,6 @@ impl SocketHerdrLaunchHost {
             })
             .and_then(|index| self.sources.get(index))
             .cloned()
-    }
-
-    pub fn consent_source(&self, endpoint: &HerdrLaunchEndpoint) -> Option<Arc<dyn PeerSource>> {
-        self.source(endpoint)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -523,15 +535,6 @@ impl SocketHerdrLaunchHost {
         self
     }
 
-    /// Test seam: replaces the E7 read every endpoint check goes through.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_read_restore_for_test(
-        &mut self,
-        read: fn(&HerdrSocketTransport, &HerdrEndpoint) -> RestoreResume,
-    ) {
-        self.read_restore = read;
-    }
-
     /// Test seam: replaces the process table and the provider window the pane probe reads.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_process_os_for_test(&mut self, os: Box<dyn ProcessOs>, window: Duration) {
@@ -551,32 +554,11 @@ impl SocketHerdrLaunchHost {
         self.endpoints.pop()
     }
 
-    /// Test seam: a create that skips the launch admission, as an admitted create runs.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn create_eligible_for_test(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        self.create_eligible(request)
-    }
-
     fn call(&self, request: HerdrRequest) -> HerdrCall {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         HerdrCall {
             id: format!("adk-launch-{id}"),
             request,
-        }
-    }
-
-    /// E7 read afresh, and it must name the server the caller's reading named: a new
-    /// server that also reads `Off` is not the one this launch was checked against.
-    fn still_off(
-        &self,
-        (endpoint, transport): &(HerdrEndpoint, Arc<HerdrSocketTransport>),
-        witness: &ServerWitness,
-    ) -> Result<(), String> {
-        match (self.read_restore)(transport, endpoint) {
-            RestoreResume::Off { witness: now } if now == *witness => Ok(()),
-            other => Err(format!(
-                "{RESTORE_RESUME_NOT_OFF}: {other:?}, checked {witness:?}"
-            )),
         }
     }
 
@@ -615,63 +597,81 @@ impl SocketHerdrLaunchHost {
             return HerdrCreateOutcome::NotSent("endpoint is not configured".into());
         };
         let witness = request.witness;
+        let transport = &configured.1;
+        let (create, before) = match self.placement(transport, &request, marker) {
+            Ok(ready) => ready,
+            Err(detail) => return HerdrCreateOutcome::NotSent(detail),
+        };
         if let Err(detail) = fence(configured, witness) {
             return HerdrCreateOutcome::NotSent(detail);
         }
-        let transport = &configured.1;
-        let call = self.call(HerdrRequest::WorkspaceCreate {
-            cwd: request.cwd.to_string_lossy().into_owned(),
-            label: marker,
-            focus: false,
-        });
-        let outcome = transport.call_with_witness(&call, witness);
-        let pane = match contract::created_result(&call, outcome) {
-            CreatedPane::Root(pane) => pane,
-            CreatedPane::NotSent(detail) => return HerdrCreateOutcome::NotSent(detail),
-            CreatedPane::Indeterminate(detail) => return HerdrCreateOutcome::Indeterminate(detail),
+        let (pane, lost_at) = match self.create_once(transport, &request, create, before) {
+            Ok(created) => created,
+            Err(outcome) => return outcome,
         };
         let unconfirmed = |detail: String| HerdrCreateOutcome::CreatedUnconfirmed {
             pane_id: pane.pane_id.clone(),
             detail,
         };
-        if let Some(ownership) = &mut ownership
-            && let Err(detail) = ownership.record_created(&pane.workspace_id, &pane.pane_id)
-        {
-            return unconfirmed(detail);
-        }
-        if !same_dir(request.cwd, pane.cwd.as_deref()) {
-            return unconfirmed(format!("pane opened in {:?}", pane.cwd));
-        }
-        if let Err(detail) = fence(configured, witness) {
-            return unconfirmed(detail);
-        }
         let without_command = |detail| HerdrCreateOutcome::CreatedWithoutCommand {
             pane_id: pane.pane_id.clone(),
             detail,
         };
-        let call = self.call(HerdrRequest::WorkspaceReportMetadata {
-            workspace_id: pane.workspace_id.clone(),
-            source: "agentdesk".into(),
-            tokens: [(LAUNCH_TOKEN.into(), request.nonce.to_owned())].into(),
-        });
-        let outcome = transport.call_with_witness(&call, witness);
-        match contract::mutation_result(&call, outcome, &pane.pane_id) {
-            Ok(HostMutation::Confirmed) => {}
-            other => return without_command(format!("launch token: {other:?}")),
+        let withheld = |detail| match request.placement {
+            HerdrPlacement::ParentTab { .. } => without_command(detail),
+            HerdrPlacement::Workspace => unconfirmed(detail),
+        };
+        if let Some(ownership) = &mut ownership {
+            let recorded = match request.placement {
+                HerdrPlacement::Workspace => {
+                    ownership.record_created(&pane.workspace_id, &pane.pane_id)
+                }
+                HerdrPlacement::ParentTab { parent, .. } => {
+                    ownership.record_child(&pane.workspace_id, &parent.pane, &pane.pane_id)
+                }
+            };
+            if let Err(detail) = recorded {
+                return withheld(detail);
+            }
+        }
+        if let Some(sent_at) = lost_at
+            && !self.fresh_shell(transport, &pane.pane_id, request.witness, sent_at)
+        {
+            return HerdrCreateOutcome::Indeterminate(
+                "child tab root not proven after lost reply".into(),
+            );
+        }
+        if !same_dir(request.cwd, pane.cwd.as_deref()) {
+            return withheld(format!("pane opened in {:?}", pane.cwd));
         }
         if let Err(detail) = fence(configured, witness) {
-            return unconfirmed(detail);
+            return withheld(detail);
         }
-        let call = self.call(HerdrRequest::WorkspaceRename {
-            workspace_id: pane.workspace_id.clone(),
-            label: request.label.to_owned(),
-        });
-        let outcome = transport.call_with_witness(&call, witness);
-        if let Err(error) = contract::renamed_result(&call, outcome) {
-            return without_command(format!("workspace rename: {error:?}"));
-        }
-        if let Err(detail) = fence(configured, witness) {
-            return unconfirmed(detail);
+        if *request.placement == HerdrPlacement::Workspace {
+            let call = self.call(HerdrRequest::WorkspaceReportMetadata {
+                workspace_id: pane.workspace_id.clone(),
+                source: "agentdesk".into(),
+                tokens: [(LAUNCH_TOKEN.into(), request.nonce.to_owned())].into(),
+            });
+            let outcome = transport.call_with_witness(&call, witness);
+            match contract::mutation_result(&call, outcome, &pane.pane_id) {
+                Ok(HostMutation::Confirmed) => {}
+                other => return without_command(format!("launch token: {other:?}")),
+            }
+            if let Err(detail) = fence(configured, witness) {
+                return unconfirmed(detail);
+            }
+            let call = self.call(HerdrRequest::WorkspaceRename {
+                workspace_id: pane.workspace_id.clone(),
+                label: request.label.to_owned(),
+            });
+            let outcome = transport.call_with_witness(&call, witness);
+            if let Err(error) = contract::renamed_result(&call, outcome) {
+                return without_command(format!("workspace rename: {error:?}"));
+            }
+            if let Err(detail) = fence(configured, witness) {
+                return unconfirmed(detail);
+            }
         }
         let call = self.call(HerdrRequest::PaneSendInput {
             pane_id: pane.pane_id.clone(),
@@ -679,25 +679,17 @@ impl SocketHerdrLaunchHost {
             keys: vec!["enter".to_string()],
         });
         let outcome = transport.call_with_witness(&call, witness);
+        if *request.placement != HerdrPlacement::Workspace
+            && let Err(contract::HerdrTransportError::NotSent(detail)) = &outcome
+        {
+            return without_command(detail.clone());
+        }
         match contract::mutation_result(&call, outcome, &pane.pane_id) {
             Ok(HostMutation::Confirmed) => HerdrCreateOutcome::Created {
                 pane_id: pane.pane_id.clone(),
             },
             other => unconfirmed(format!("command input: {other:?}")),
         }
-    }
-    fn create_eligible(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        self.create_checked(
-            PaneCommand {
-                endpoint: &request.endpoint,
-                label: &request.label,
-                nonce: &request.nonce,
-                cwd: &request.cwd,
-                command: &request.command,
-                witness: &request.restore_off_witness,
-            },
-            |configured, witness| self.still_off(configured, witness),
-        )
     }
 }
 
@@ -718,15 +710,10 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         }
     }
 
-    fn mode(&self, launch: &HerdrLaunchEndpoint) -> EndpointMode {
-        self.endpoint(launch)
-            .map_or(EndpointMode::LegacyDedicated, |(e, _)| e.mode())
-    }
-
     fn create_permit<'a>(&'a self, launch: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
         Box::pin(async move {
-            if self.mode(launch) != EndpointMode::UserDefault {
-                return Err("endpoint mode is not user_default".into());
+            if self.endpoint(launch).is_none() {
+                return Err("endpoint is not configured".into());
             }
             // A start only makes a server answer; the policy below still decides the permit.
             super::autostart::spawn::ensure(launch).await;
@@ -743,6 +730,48 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             .map_err(|why| format!("{why:?}"))
     }
 
+    fn parent_workspace(
+        &self,
+        launch: &HerdrLaunchEndpoint,
+        parent: &crate::services::herdr_launch::policy::ParentExecutionIdentity,
+        witness: &ServerWitness,
+    ) -> Result<Option<String>, String> {
+        let (_, transport) = self.endpoint(launch).ok_or("endpoint is not configured")?;
+        let snapshot = residue::snapshot_on(transport.as_ref(), witness, &self.next_id)?;
+        snapshot.checked_tabs()?;
+        if !snapshot
+            .panes
+            .iter()
+            .any(|pane| pane.pane_id == parent.pane)
+        {
+            return Ok(None);
+        }
+        self.resolve_parent(transport.as_ref(), &snapshot, parent, witness)
+            .map(Some)
+    }
+
+    fn child_panes(
+        &self,
+        launch: &HerdrLaunchEndpoint,
+        marker: &str,
+        witness: &ServerWitness,
+    ) -> Result<Vec<ChannelPane>, String> {
+        let (_, transport) = self.endpoint(launch).ok_or("endpoint is not configured")?;
+        let snapshot = residue::snapshot_on(transport.as_ref(), witness, &self.next_id)?;
+        let Some(pane) = snapshot.exact_tab(marker)? else {
+            return Ok(Vec::new());
+        };
+        let reading = self.read_processes(transport, &pane.pane_id);
+        Ok(Vec::from([ChannelPane {
+            workspace_id: pane.workspace_id.clone(),
+            pane_id: pane.pane_id.clone(),
+            label: marker.to_owned(),
+            token: None,
+            pristine: true,
+            occupant: pane_probe::occupant(reading, self.os.as_ref(), witness),
+        }]))
+    }
+
     fn create_user_default(&self, request: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
         if let Err(detail) = launch_command_eligible(&request.cwd, &request.command) {
             return HerdrCreateOutcome::NotSent(detail);
@@ -755,6 +784,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         };
         self.create_checked(
             PaneCommand {
+                placement: &request.placement,
                 endpoint: &request.endpoint,
                 label: &request.label,
                 nonce: &request.nonce,
@@ -769,22 +799,6 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
                     .map_err(|why| format!("policy fence: {why:?}"))
             },
         )
-    }
-
-    fn restore_resume(&self, launch: &HerdrLaunchEndpoint) -> RestoreResume {
-        match self.endpoint(launch) {
-            Some((endpoint, transport)) => (self.read_restore)(transport, endpoint),
-            None => RestoreResume::Unverified(RestoreUnverified::NotBootstrapped),
-        }
-    }
-
-    /// Create, check the pane's cwd, read E7 again, then type the command with Enter, each
-    /// sent only to the server E7 named; the launch itself never removes or retries the pane.
-    fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        if let Err(detail) = launch_command_eligible(&request.cwd, &request.command) {
-            return HerdrCreateOutcome::NotSent(detail);
-        }
-        self.create_eligible(request)
     }
 
     /// The pane probe over the location's configured socket and this host's process table.
@@ -803,6 +817,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             return Err(EvidenceGap::UnknownEndpoint);
         };
         let request = ProbeRequest {
+            external: false,
             provider: &probe.provider,
             nonce: &probe.execution_nonce,
             launched_at: probe.launched_at,
@@ -815,8 +830,6 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         probed
     }
 
-    /// LegacyDedicated: a fresh E7 `Off` reading. UserDefault: the server execution `nonce`'s grant
-    /// or the startup proof admits, as for any write to an existing pane.
     fn unplaced_witness(
         &self,
         launch: &HerdrLaunchEndpoint,
@@ -824,12 +837,6 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
     ) -> Result<ServerWitness, String> {
         let configured = self.endpoint(launch).ok_or("endpoint is not configured")?;
         let (endpoint, transport) = configured;
-        if endpoint.mode() != EndpointMode::UserDefault {
-            return match (self.read_restore)(transport, endpoint) {
-                RestoreResume::Off { witness } => Ok(witness),
-                other => Err(format!("{RESTORE_RESUME_NOT_OFF}: {other:?}")),
-            };
-        }
         let evidence = self.mutation_evidence(endpoint, nonce);
         let evidence = evidence.map_err(|why| format!("mutation evidence: {why:?}"))?;
         let current = transport
@@ -865,6 +872,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             for pane in held {
                 let reading = self.read_processes(transport, &pane.pane_id);
                 panes.push(ChannelPane {
+                    workspace_id: pane.workspace_id.clone(),
                     pane_id: pane.pane_id.clone(),
                     label: workspace.label.clone(),
                     token: workspace.launch_token().map(str::to_owned),
@@ -882,6 +890,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         launch: &HerdrLaunchEndpoint,
         nonce: &str,
         residue: &Residue,
+        admission: Option<&WriteAdmission>,
     ) -> Result<(), String> {
         if crate::config::test_instance::requested() {
             return Err("test Herdr residue disposal is not admitted".into());
@@ -891,6 +900,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             return Err("the endpoint's server changed".into());
         }
         let shell = residue::CreateResidue {
+            child_tab: residue.child_tab,
             pane_id: residue.pane_id.clone(),
             label: residue.label.clone(),
             token: residue.token.clone(),
@@ -903,6 +913,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             &residue.witness,
             &self.next_id,
             &shell,
+            admission,
         )
     }
 }

@@ -5,13 +5,13 @@
  "provenance": "captured",
  "captured_at": "2026-11-14T09:06:00+09:00/2026-11-14T09:10:00+09:00",
  "capture": {
-  "host": "MacBook-Pro-14 (mac-book)",
+  "host": "example-capture-host",
   "env": "env -i HOME USER LOGNAME PATH LANG TERM; tmux sessions i8082-cap-a and i8082-cap-b",
   "hook_injection": "--dangerously-bypass-hook-trust -c features.hooks=true -c hooks={SessionStart(startup|resume|clear),UserPromptSubmit,Stop} in the render_codex_hook_config_override shape without the state table, command = capture stub",
   "launch": "codex --no-alt-screen --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust -c check_for_update_on_startup=false -C /private/tmp",
   "global_config_changed": false,
   "user_layer_hooks": "~/.codex/hooks.json (moshi-hook, herdr) also ran in every trial; they are not part of this fixture",
-  "redaction": "session, turn and window ids are placeholders that keep equality; the home directory is /Users/redacted; base_instructions, turn_attribution and error bodies are omitted"
+  "redaction": "session, turn and window ids are placeholders that keep equality; the home directory is /Users/example; base_instructions, turn_attribution and error bodies are omitted"
  },
  "rollout_identity": {
   "session_meta_id_field": "payload.id",
@@ -72,7 +72,7 @@
      ],
      "payload": {
       "session_id": "00000000-0000-7000-8000-000000000001",
-      "transcript_path": "/Users/redacted/.codex/sessions/2026/11/14/rollout-2026-11-14T09-06-30-00000000-0000-7000-8000-000000000001.jsonl",
+      "transcript_path": "/Users/example/.codex/sessions/2026/11/14/rollout-2026-11-14T09-06-30-00000000-0000-7000-8000-000000000001.jsonl",
       "cwd": "/private/tmp",
       "hook_event_name": "SessionStart",
       "model": "gpt-6.1-sol",
@@ -94,7 +94,7 @@
      "payload": {
       "session_id": "00000000-0000-7000-8000-000000000001",
       "turn_id": "00000000-0000-7000-8000-000000000002",
-      "transcript_path": "/Users/redacted/.codex/sessions/2026/11/14/rollout-2026-11-14T09-06-30-00000000-0000-7000-8000-000000000001.jsonl",
+      "transcript_path": "/Users/example/.codex/sessions/2026/11/14/rollout-2026-11-14T09-06-30-00000000-0000-7000-8000-000000000001.jsonl",
       "cwd": "/private/tmp",
       "hook_event_name": "UserPromptSubmit",
       "model": "gpt-6.1-sol",
@@ -116,7 +116,7 @@
      "payload": {
       "session_id": "00000000-0000-7000-8000-000000000001",
       "turn_id": "00000000-0000-7000-8000-000000000002",
-      "transcript_path": "/Users/redacted/.codex/sessions/2026/11/14/rollout-2026-11-14T09-06-30-00000000-0000-7000-8000-000000000001.jsonl",
+      "transcript_path": "/Users/example/.codex/sessions/2026/11/14/rollout-2026-11-14T09-06-30-00000000-0000-7000-8000-000000000001.jsonl",
       "cwd": "/private/tmp",
       "hook_event_name": "Stop",
       "model": "gpt-6.1-sol",
@@ -138,7 +138,7 @@
      ],
      "payload": {
       "session_id": "00000000-0000-7000-8000-000000000003",
-      "transcript_path": "/Users/redacted/.codex/sessions/2026/11/14/rollout-2026-11-14T09-06-45-00000000-0000-7000-8000-000000000003.jsonl",
+      "transcript_path": "/Users/example/.codex/sessions/2026/11/14/rollout-2026-11-14T09-06-45-00000000-0000-7000-8000-000000000003.jsonl",
       "cwd": "/private/tmp",
       "hook_event_name": "SessionStart",
       "model": "gpt-6.1-sol",
@@ -160,7 +160,7 @@
      "payload": {
       "session_id": "00000000-0000-7000-8000-000000000003",
       "turn_id": "00000000-0000-7000-8000-000000000004",
-      "transcript_path": "/Users/redacted/.codex/sessions/2026/11/14/rollout-2026-11-14T09-06-45-00000000-0000-7000-8000-000000000003.jsonl",
+      "transcript_path": "/Users/example/.codex/sessions/2026/11/14/rollout-2026-11-14T09-06-45-00000000-0000-7000-8000-000000000003.jsonl",
       "cwd": "/private/tmp",
       "hook_event_name": "UserPromptSubmit",
       "model": "gpt-6.1-sol",
@@ -182,7 +182,7 @@
      "payload": {
       "session_id": "00000000-0000-7000-8000-000000000003",
       "turn_id": "00000000-0000-7000-8000-000000000004",
-      "transcript_path": "/Users/redacted/.codex/sessions/2026/11/14/rollout-2026-11-14T09-06-45-00000000-0000-7000-8000-000000000003.jsonl",
+      "transcript_path": "/Users/example/.codex/sessions/2026/11/14/rollout-2026-11-14T09-06-45-00000000-0000-7000-8000-000000000003.jsonl",
       "cwd": "/private/tmp",
       "hook_event_name": "Stop",
       "model": "gpt-6.1-sol",
@@ -205,7 +205,7 @@
      "payload": {
       "session_id": "00000000-0000-7000-8000-000000000003",
       "turn_id": "00000000-0000-7000-8000-000000000005",
-      "transcript_path": "/Users/redacted/.codex/sessions/2026/11/14/rollout-2026-11-14T09-06-45-00000000-0000-7000-8000-000000000003.jsonl",
+      "transcript_path": "/Users/example/.codex/sessions/2026/11/14/rollout-2026-11-14T09-06-45-00000000-0000-7000-8000-000000000003.jsonl",
       "cwd": "/private/tmp",
       "hook_event_name": "UserPromptSubmit",
       "model": "gpt-6.1-sol",
@@ -412,7 +412,7 @@
      ],
      "payload": {
       "session_id": "00000000-0000-7000-8000-000000000008",
-      "transcript_path": "/Users/redacted/.codex/sessions/2026/11/14/rollout-2026-11-14T09-08-31-00000000-0000-7000-8000-000000000008.jsonl",
+      "transcript_path": "/Users/example/.codex/sessions/2026/11/14/rollout-2026-11-14T09-08-31-00000000-0000-7000-8000-000000000008.jsonl",
       "cwd": "/private/tmp",
       "hook_event_name": "SessionStart",
       "model": "i8082-no-such-model",
@@ -434,7 +434,7 @@
      "payload": {
       "session_id": "00000000-0000-7000-8000-000000000008",
       "turn_id": "00000000-0000-7000-8000-000000000009",
-      "transcript_path": "/Users/redacted/.codex/sessions/2026/11/14/rollout-2026-11-14T09-08-31-00000000-0000-7000-8000-000000000008.jsonl",
+      "transcript_path": "/Users/example/.codex/sessions/2026/11/14/rollout-2026-11-14T09-08-31-00000000-0000-7000-8000-000000000008.jsonl",
       "cwd": "/private/tmp",
       "hook_event_name": "UserPromptSubmit",
       "model": "i8082-no-such-model",

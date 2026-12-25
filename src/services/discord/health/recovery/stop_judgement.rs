@@ -1,15 +1,16 @@
 //! A provider channel's turn stop, judged before its first write and carried out on that verdict.
 
+use crate::db::dispatched_sessions::termination::KillExecution;
 use std::sync::Arc;
 
 use serenity::ChannelId;
 
 use super::{HardStopRuntimeResult, HealthRegistry, RuntimeTurnStopResult, shared_for_provider};
 use crate::services::discord::MailboxLookup::{Create, Peek};
-use crate::services::discord::turn_bridge::{ChannelJudgement, ChannelStop, keeps_turn};
+use crate::services::discord::turn_stop::{ChannelJudgement, ChannelStop, keeps_turn};
 use crate::services::discord::{self as discord, SharedData};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{FinishTurnResult, TokenFinish};
+use crate::services::turn_orchestrator::{FinishTurnResult, TokenFinish, fenced_execution};
 use poise::serenity_prelude as serenity;
 
 #[cfg(test)]
@@ -30,9 +31,16 @@ impl ProviderChannelStop {
     /// The channel's active turn runs on a host that is not a confirmed legacy tmux, or its
     /// turn could not be read.
     pub(crate) fn host_refused(&self) -> bool {
+        match &self.0 {
+            Some(judged) => keeps_turn(&judged.stop),
+            None => fenced_execution().is_some(),
+        }
+    }
+
+    pub(crate) fn idle(&self) -> bool {
         self.0
             .as_ref()
-            .is_some_and(|judged| keeps_turn(&judged.stop))
+            .is_some_and(|judged| matches!(judged.stop, Ok(None)))
     }
 
     pub(crate) fn unobserved_reason(&self) -> Option<&'static str> {
@@ -63,7 +71,7 @@ pub(crate) async fn judge_provider_channel_stop(
         let provider = ProviderKind::from_str(provider_name)?;
         let shared = shared_for_provider(registry, &provider, channel).await?;
         let stop = ChannelStop::offline_if_closed(
-            ChannelStop::judge(&shared, &provider, channel, None, false).await,
+            ChannelStop::judge(&shared, &provider, channel, None).await,
         );
         Some(JudgedChannel {
             shared,
@@ -94,20 +102,8 @@ pub(crate) async fn stop_judged_provider_channel(
         stop,
         reason,
         cleanup_policy,
-        None,
     );
     Some(stop.await)
-}
-
-pub(crate) async fn stop_provider_channel_runtime_with_policy(
-    registry: &HealthRegistry,
-    provider_name: &str,
-    channel_id: ChannelId,
-    reason: &str,
-    cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
-) -> Option<RuntimeTurnStopResult> {
-    let judged = judge_provider_channel_stop(registry, provider_name, channel_id).await;
-    stop_judged_provider_channel(judged, reason, cleanup_policy).await
 }
 
 /// A turn stop on `shared`'s channel; a force-kill passes the session its verdict approved
@@ -118,12 +114,23 @@ pub(crate) async fn stop_channel_runtime(
     channel_id: ChannelId,
     reason: &str,
     cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
-    approved: Option<Option<&str>>,
+    (approved, execution): (Option<Option<&str>>, Option<&KillExecution>),
 ) -> RuntimeTurnStopResult {
-    let stop = ChannelStop::judge(shared, provider, channel_id, approved, false).await;
-    let policy = cleanup_policy;
-    let run = super::stop_judged_channel_runtime;
-    run(shared, provider, channel_id, stop, reason, policy, approved).await
+    let stop = ChannelStop::judge(shared, provider, channel_id, approved).await;
+    if let Some(execution) = execution {
+        let actor = stop.as_ref().ok().and_then(|stop| stop.as_ref());
+        let same = actor.is_some_and(|actor| {
+            execution.active()
+                && actor.token().turn_nonce() == execution.nonce.as_deref()
+                && approved.flatten().is_none()
+                && !actor.refused()
+        });
+        if !same {
+            return host_guard_preserved(shared, channel_id).await;
+        }
+    }
+    super::stop_judged_channel_runtime(shared, provider, channel_id, stop, reason, cleanup_policy)
+        .await
 }
 
 /// The result of a stop the host guard kept before its first write.

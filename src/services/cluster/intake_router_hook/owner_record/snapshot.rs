@@ -1,4 +1,3 @@
-//! A shared PG observation is a plan input, never execution permission.
 use super::{OwnerIdentity, OwnerRecordSnapshot, fallback};
 use crate::db::channel_custody_lock;
 use crate::services::cluster::{execution_requirements::ExecutionRequirements, readiness};
@@ -9,6 +8,7 @@ use sqlx::{Postgres, Transaction};
 #[derive(Clone)]
 pub struct Context {
     pub policy_channel: String,
+    pub(crate) fixed: bool,
     pub pair: [String; 2],
     pub gateway: Option<String>,
     pub auth_profile: String,
@@ -38,6 +38,7 @@ impl Shared {
             self.home.as_deref().map_or(Home::Unknown, Home::Known)
         };
         fallback::choose_target(&fallback::Snapshot {
+            fixed: self.context.fixed,
             home,
             pair: [&self.context.pair[0], &self.context.pair[1]],
             availability: self.availability,
@@ -52,8 +53,7 @@ fn override_home(value: &Value) -> Option<String> {
         .flatten()
 }
 
-/// Raw override, parent override and agent defaults: the evidence a stored plan keeps.
-async fn home_rows(
+pub(super) async fn home_rows(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
     policy_channel: &str,
@@ -68,22 +68,6 @@ async fn home_rows(
     .fetch_one(&mut **tx).await
 }
 
-/// Promotion rechecks only the stored home evidence, so stored custody still drains while off.
-pub(crate) async fn proof_holds_on_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    id: &OwnerIdentity,
-    proof: &Value,
-) -> Result<bool, sqlx::Error> {
-    let Some(policy_channel) = proof["policy_channel"].as_str() else {
-        return Ok(false);
-    };
-    let home = home_rows(tx, id, policy_channel).await?;
-    Ok(["raw", "parent", "agents"]
-        .iter()
-        .all(|part| home[*part] == proof[*part]))
-}
-
-/// Each node publishes its own control/REST providers; the gateway never vouches for another Mac.
 fn published(node: &Value, kind: &str, provider: &str) -> Availability {
     match node["capabilities"]["routing_owner"][kind].as_array() {
         None => Availability::Unknown,
@@ -92,13 +76,20 @@ fn published(node: &Value, kind: &str, provider: &str) -> Availability {
     }
 }
 
-/// Control/REST observations come from each node's fresh heartbeat, not gateway ownership.
 pub(crate) async fn read_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
     context: &Context,
 ) -> Result<Shared, sqlx::Error> {
     channel_custody_lock::lock(tx, id).await?;
+    read_without_custody(tx, id, context).await
+}
+
+pub(crate) async fn read_without_custody(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &OwnerIdentity,
+    context: &Context,
+) -> Result<Shared, sqlx::Error> {
     let home = home_rows(tx, id, &context.policy_channel).await?;
     let (now, nodes): (i64, Value) = sqlx::query_as(
         "SELECT (EXTRACT(EPOCH FROM NOW())*1000)::BIGINT,
@@ -169,8 +160,14 @@ pub(crate) async fn read_on_tx(
             Availability::Available
         };
     }
-    let proof = json!({"raw":data["raw"],"parent":data["parent"],"agents":data["agents"],
+    let mut proof = json!({"raw":data["raw"],"parent":data["parent"],"agents":data["agents"],
         "policy_channel":context.policy_channel,"auth_profile":context.auth_profile});
+    let home = if context.fixed {
+        proof["o_home"] = context.pair[0].clone().into();
+        Some(context.pair[0].clone())
+    } else {
+        home
+    };
     Ok(Shared {
         raw_revision: data["raw"]["revision"].as_i64().unwrap_or(0),
         context: context.clone(),

@@ -18,8 +18,17 @@ pub fn notice_boundary_for_test(
     (seq, HISTORY_VISITS.with(|v| v.get()))
 }
 
+#[cfg(unix)]
+impl<B: BindingEvents> Sources<B> {
+    pub fn native_reply_for_test(&self, coord: super::super::reply_anchor::Coord) -> Option<u64> {
+        match self.reply_anchors()?.resolve(&coord) {
+            super::super::reply_anchor::Reply::To { binding, .. } => Some(binding.anchor),
+            _ => None,
+        }
+    }
+}
+
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
-    /// An actor over `writer` with nothing owed, no transition receiver and no verified log.
     pub fn new_for_test(
         writer: ChannelWriter<P, L, A>,
         deriver: UnitDeriver,
@@ -31,15 +40,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             writer,
             deriver,
             owed: VecDeque::new(),
-            verified: None,
             sources,
             bindings,
-            transitions: transition::Transitions::new(None, watch::channel(false).1),
             notice: None,
             waiting: Waiting::default(),
             clock: (tokio::time::Instant::now(), chrono::Utc::now()),
-            scope_hold: None,
-            boot_previous_nonce: None,
         }
     }
 
@@ -91,6 +96,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .derive_scoped(record, source, version, origin, logical_session)
     }
 
+    pub fn applied_restart_ends_for_test(&mut self) -> usize {
+        self.deriver.restart_projection().applied.len()
+    }
+
+    pub fn start_notice_migration_for_test(&mut self) -> bool {
+        self.start_notice_migration()
+    }
+
     pub fn take_notice_evidence_for_test(&mut self) -> Vec<NoticeEvidence> {
         self.deriver.take_notice_evidence()
     }
@@ -115,11 +128,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     pub async fn refresh_for_test(&mut self, provider: ShadowProvider) -> Result<(), WriterAlarm> {
         let bindings = self.bindings.as_ref();
         super::super::restart_end::refresh(&mut self.writer, &mut self.deriver, bindings, provider)
-            .await
+            .await?;
+        let openers = self.deriver.restart_projection().failed_openers();
+        self.sources.install_failures(openers);
+        Ok(())
     }
 
     /// Restores the actor's sources into its writer, deriver and owed queue.
     pub fn resume_sources_for_test(&mut self) -> Result<(), WriterAlarm> {
+        self.deriver.track_owed_coords();
         self.sources
             .resume(&mut self.writer, &mut self.deriver, &mut self.owed)
     }
@@ -130,6 +147,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     pub async fn deliver_owed_for_test(&mut self, progress: &super::super::progress::Publisher) {
         self.deliver_owed(progress, false).await;
+    }
+
+    pub async fn expire_sources_for_test(&mut self, now: std::time::SystemTime) {
+        self.expire_sources(now).await;
     }
 
     pub fn progress_for_test(&mut self) -> super::super::progress::ChannelProgress {
@@ -145,11 +166,26 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.undelivered(asked)
     }
 
-    pub fn transition_queue_debt_for_test(&mut self) -> usize {
-        self.obligations().unwrap().owed
+    pub fn spool_queue_debt_for_test(&mut self) -> usize {
+        self.writer
+            .posts_in_flight()
+            .expect("the channel's POSTs in flight are not counted");
+        let retry = usize::from(self.writer.has_local_retry());
+        let queued = if self.sources.transition_provider() == ShadowProvider::Claude
+            && self.notice_raw_independent()
+        {
+            0
+        } else {
+            self.owed.len() + self.notice_debt_open()
+        };
+        queued + retry
     }
 
     pub fn read_sources_for_test(&mut self) -> Vec<UnitKey> {
         self.read_sources()
+    }
+
+    pub fn collect_settled_for_test(&mut self) {
+        self.collect_settled(self.utc_now().into(), true);
     }
 }

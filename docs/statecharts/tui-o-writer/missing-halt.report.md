@@ -22,7 +22,7 @@ The checker matches the full violation set for all ten F1 configurations. `NoUnc
 The [before chart](missing-halt-before.chart.mmd) and [fixed chart](missing-halt.chart.mmd) are concise hand-authored projections of the checked transitions, with labels supplied by `missing-halt.view.mjs`; they are not renderer-generated reachability dumps. The optional statechart renderer is unavailable on this lane. The repository's documented plain TLC checker is used:
 
 ```sh
-TLA2TOOLS=/home/adk/.local/share/tla2tools/tla2tools-1.7.4.jar JAVA=/usr/bin/java \
+TLA2TOOLS=/home/example/.local/share/tla2tools/tla2tools-1.7.4.jar JAVA=/usr/bin/java \
   python3 scripts/ci/statecharts_tlc.py --root <scoped-model-root>
 ```
 
@@ -78,7 +78,7 @@ A claim stays reserved while the host checks the joined actor's ledger, waits fo
 | Queued and restored input | `src/services/discord/router/intake_dispatch/boot_custody.rs:39` checks the writer route before local start. `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:220` and `:1094` recheck readiness when rearming a held front. |
 | Intake worker claim | `src/services/cluster/intake_worker.rs:305` filters discovery. `:352` and `:422` call `src/services/cluster/intake_worker/o_input.rs:6` at preaccept and final acceptance. The route rechecks SQL claim identity, child policy and fresh admission. |
 | Writer claim | `src/services/discord/runtime_bootstrap/o_writer_host.rs:543`, `:861` and `:884` cover gateway boot, execution-owner boot, and refresh. They reach `src/services/tui_o/writer/host/managed_start.rs:5` and `src/services/tui_o/writer/host.rs:224`. |
-| tmux fresh start | `src/services/tui_prompt_dedupe/runtime_binding/codex_policy/fresh_admission.rs:63` observes exact absence or clear. `src/services/codex/absence_launch.rs:359` and `:373` recheck absence and writer ownership at the existing create boundary. |
+| tmux fresh start | [T3 이전 fresh admission](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/fresh_admission.rs#L63) observes exact absence or clear. [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L359) and `:373` recheck absence and writer ownership at the existing create boundary. |
 | Herdr fresh start | `src/services/turn_host.rs:304`, `:435`, `:491` and `:574` cover preflight, plan, bootstrap eligibility, and the held-front watch. `src/services/codex/herdr_turn.rs:253` rechecks vacancy and writer ownership at the existing launch fence. |
 | Actor exit | `src/services/tui_o/writer/host.rs:781` joins normal exit, closed readiness, ownership-watch closure, and explicit stop. Abnormal join preserves the claim there. `src/services/tui_o/writer/host/restart.rs:25` consumes the joined stop cause. |
 
@@ -92,3 +92,21 @@ The module-layer audit against `4ce8652b89` identified these four paths. The pro
 | `ab8c9008d193` | `codex::absence_launch` → `tui_o::writer::host` | The same tmux check reads current writer readiness in the host. |
 | `ebbc2c398fc6` | `codex::absence_launch` → `turn_host` | The tmux create boundary calls `codex::fresh_start::tmux_writer_refusal`. |
 | `b82c5ecb6643` | `codex::herdr_turn` → `turn_host` | The Herdr launch fence and turn planner share `codex::fresh_start::writer_refusal`. |
+
+## #9299 fixed Claude source loss
+
+A verified fresh successor now authorizes retiring the old, exactly missing cursor under the same writer claim. The replayed ledger must have no unresolved POST; a known unread tail still prevents retirement. The old cursor's retained spool and ledger remain readable, including after a restart. Producer presence changes or a Pending hook alone do not authorize this retirement.
+
+The existing cycle configurations now also check `MissingCursorNeedsSuccessor` and `DurableFreshResume`. The first requires the bound replacement and fresh admission before cursor retirement. The second prevents the new actor from reopening a known-missing retired input dependency. `OwnerOnlyEffects` covers the retirement. The model treats proof of file identity, channel and pane as external facts, and Rust checks them at the store and bind boundaries.
+
+TLC passed all 14 WriterMissingHalt configurations with their existing expected failures. Removing only the restart prerequisite broke `DurableFreshResume`; removing only the verified-successor prerequisite broke `MissingCursorNeedsSuccessor`.
+
+## #9559 Dormant Claude source cleanup
+
+For a verified Claude Herdr pin, `WriterMissingHaltDormant.cfg` checks an alternative to the successor path. A missing file, an absent producer, a readable binding history with no successor, and a settled ledger with no unread tail allow the host to retire the cursor and resume under its original claim without starting another session. Pending, unreadable and bound successors do not take this transition. The existing #9299 configurations still require their verified replacement.
+
+`DormantRetirementSafe` guards retirement; `DormantResumes` requires readiness without a POST. The model treats the metadata, binding log and producer sample as stable inputs. In Rust, `ClaudeMissing::retire` checks ownership, file absence, binding history and settlement again under source authority. Disabling dormant cleanup violated progress; dropping either the binding or the producer guard violated safety. Scoped TLC matched all 15 expected configurations. These checks do not measure live channel recovery or exercise PostgreSQL.
+
+The runtime loss path now keeps the missing-writer launch claim private until the first stable observation rules out dormant cleanup. Once the host publishes this claim for a successor, it cannot switch to dormant retirement on a later retry. In the dormant case the host retires the cursor before restarting the actor; queued input waits for normal readiness. The PG regression checks both placement and claimed input while the producer sample is in flight and again after the actor resumes.
+
+`WriterMissingHaltDormantRace.cfg` checks admission and retirement with concurrent fresh launch, owner loss and host stop. The progress configuration keeps the owner stable. Allowing early publication in the race model violates `DormantAdmissionSafe` and permits a fresh start before cursor retirement, violating `DormantRetirementSafe`. Scoped TLC matched all 16 expected configurations, including the existing counterexamples.

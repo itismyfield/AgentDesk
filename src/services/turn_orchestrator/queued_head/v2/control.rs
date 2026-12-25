@@ -6,8 +6,8 @@ use crate::db::turns::TerminalOutcome;
 use crate::services::turn_orchestrator::{
     CancelQueuedMessageResult, ChannelMailboxMsg as M, ChannelMailboxState,
     EnqueueInterventionResult, EnqueueRefusalReason, HasPendingSoftQueueResult,
-    HydratePendingQueueResult, Intervention, RequeueInterventionResult, RestartDrainResult,
-    TakeNextSoftResult,
+    HydratePendingQueueResult, Intervention, QueuedCancelTarget, RequeueInterventionResult,
+    RestartDrainResult, TakeNextSoftResult,
     pending_queue_persistence::{
         pending_queue_item_from_intervention, pending_queue_item_to_intervention,
     },
@@ -30,28 +30,19 @@ pub(in crate::services::turn_orchestrator) fn route(
     match msg {
         // Reads, turn lifecycle and injection keep the V1 path: the V1 queue is empty and every
         // V1 queue write they could attempt is refused by the legacy guard on the V2 file.
-        M::CommitCapturedReadyDelivery { .. }
-        | M::Snapshot { .. }
+        M::Snapshot { .. }
         | M::HasActiveTurn { .. }
         | M::HasBlockingActiveTurn { .. }
-        | M::ActiveTurnKind { .. }
         | M::CancelToken { .. }
-        | M::CancelActiveTurnWithReason { .. }
-        | M::CancelActiveTurnIfCurrent { .. }
-        | M::CancelActiveTurnIfCurrentWithReason { .. }
+        | M::CancelActiveTurn { .. }
         | M::CancelActiveTurnIfCurrentUnlessHerdr { .. }
         | M::CancelActiveBackgroundTurnIfCurrent { .. }
         | M::TryStartTurn { .. }
-        | M::RestoreActiveTurn { .. }
         | M::RecoveryKickoff { .. }
         | M::ClearRecoveryMarker { .. }
         | M::FinishTurn { .. }
         | M::FinishTurnIfToken { .. }
         | M::FinishTurnIfMatches { .. }
-        | M::ReleaseWitnessedEpisode(_)
-        | M::PolicyClose { .. }
-        | M::ClaimPolicyTail(_)
-        | M::ControlCustody(_)
         | M::FinishCancelledTurn { .. }
         | M::CloseIfIdle { .. }
         | M::Injection(_)
@@ -63,9 +54,7 @@ pub(in crate::services::turn_orchestrator) fn route(
         #[cfg(unix)]
         M::CaptureOwnQueue(request) => request.refuse_v2(),
         #[cfg(any(test, feature = "test-support"))]
-        M::CancelActiveTurnIfUserMessageWithReason { .. } => return Some(msg),
-        #[cfg(any(test, feature = "test-support"))]
-        M::HardStop { .. } => return Some(msg),
+        M::HardStop { .. } | M::TurnFixture(_) => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]
         M::AgeActiveTurnForTest { .. } | M::AgeInboundWaitsForTest { .. } => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]
@@ -100,9 +89,9 @@ pub(in crate::services::turn_orchestrator) fn route(
             });
         }
         M::CancelQueuedPrimaryMessage {
-            message_id, reject_ambiguous, reply, ..
+            target, reply, ..
         } => {
-            let _ = reply.send(cancel(owner, message_id, reject_ambiguous));
+            let _ = reply.send(cancel(owner, target));
         }
         M::RestartDrain { reply, .. } => {
             let _ = reply.send(RestartDrainResult {
@@ -183,6 +172,14 @@ pub(super) fn untried(owner: &Owner) -> usize {
     (owner.snapshot.head_injection.as_ref()).map_or(0, |head| head.members().count())
 }
 
+pub(super) fn attempted(owner: &Owner) -> usize {
+    let head = owner.snapshot.head_injection.as_ref();
+    match head.is_some_and(|head| head.phase == HeadPhase::Reserved) && owner.pending.is_none() {
+        true => 0,
+        false => untried(owner),
+    }
+}
+
 /// Requeues the proven-unsent retained inputs `pick` names in the snapshot a cancel or clear
 /// commits, so neither leaves an original it should have taken to come back later.
 fn requeued(owner: &mut Owner, pick: impl Fn(&RetainedInput) -> bool) -> SnapshotV2 {
@@ -193,12 +190,20 @@ fn requeued(owner: &mut Owner, pick: impl Fn(&RetainedInput) -> bool) -> Snapsho
     next
 }
 
+pub(super) fn cancel_first(owner: &mut Owner, message_id: MessageId) -> CancelQueuedMessageResult {
+    cancel(owner, QueuedCancelTarget::FirstMatch(message_id))
+}
+
 /// Takes only the cancelled original; an unrelated retained input stays where it is.
-pub(super) fn cancel(
-    owner: &mut Owner,
-    message_id: MessageId,
-    reject_ambiguous: bool,
-) -> CancelQueuedMessageResult {
+pub(super) fn cancel(owner: &mut Owner, target: QueuedCancelTarget) -> CancelQueuedMessageResult {
+    let (message_id, reject_ambiguous) = match target {
+        QueuedCancelTarget::FirstMatch(id) => (id, false),
+        QueuedCancelTarget::SingleSelection(id) => (id, true),
+        QueuedCancelTarget::Origin(origin) => match owner.message_of(&origin, untried(owner)) {
+            Some(id) => (MessageId::new(id), true),
+            None => return CancelQueuedMessageResult::default(),
+        },
+    };
     if reject_ambiguous
         && owner
             .cancelable_primary_counts()
@@ -267,7 +272,6 @@ impl SnapshotV2 {
             super::effort_continue::Dropped::Only(std::slice::from_ref(&item)),
         );
         self.handoff_input_left(&sources::identity(&item));
-        self.unbind_item(index);
         item
     }
 }
@@ -299,18 +303,64 @@ pub struct ClearedWaiting {
 }
 
 impl Owner {
+    #[cfg(unix)]
+    pub(crate) fn native_cancel_reservation(
+        &mut self,
+        selected: Option<u64>,
+    ) -> Result<Option<AttemptRef>, String> {
+        self.recover()?;
+        let head = self.snapshot.head_injection.as_ref();
+        let Some(head) = head.filter(|head| head.phase == HeadPhase::Reserved) else {
+            return Ok(None);
+        };
+        if let Some(id) = selected {
+            let inside = head
+                .members()
+                .filter(|member| member.message_id == id)
+                .count();
+            if inside == 0 {
+                return Ok(None);
+            }
+            let outside = self
+                .cancelable_behind(untried(self))
+                .filter(|(member, _)| member.message_id == id)
+                .count();
+            if inside + outside > 1 {
+                return Err(
+                    "모호한 ID: 취소 가능한 원본이 여러 개여서 단일 취소를 거절합니다.".into(),
+                );
+            }
+        }
+        match head.attempt {
+            Some(_) => self.active_attempt().map(Some),
+            None => Ok(None),
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn release_cancelled(&mut self, selected: Option<u64>) -> Result<(), String> {
+        match self.native_cancel_reservation(selected)? {
+            Some(key) => self.release_reserved(&key).map(drop),
+            None => Ok(()),
+        }
+    }
+
     fn cancelable_items(&self) -> impl Iterator<Item = (&PendingQueueItem, bool)> {
+        self.cancelable_behind(attempted(self))
+    }
+
+    fn cancelable_behind(&self, first: usize) -> impl Iterator<Item = (&PendingQueueItem, bool)> {
         let queued = self
             .snapshot
             .items
             .iter()
-            .skip(untried(self))
+            .skip(first)
             .map(|item| (item, false));
         let retained = self
             .snapshot
             .retained_inputs
             .iter()
-            .filter(|entry| super::retained::requeueable(entry, &self.snapshot.terminal_identities))
+            .filter(|entry| super::retained::requeueable(entry, &self.snapshot.closed))
             .flat_map(|entry| entry.input.members().map(|item| (item, true)));
         queued.chain(retained)
     }
@@ -338,7 +388,7 @@ impl Owner {
         &mut self,
         claimed: (&Front, u64),
         followers: usize,
-    ) -> Result<(), String> {
+    ) -> Result<(), BeforeEffect> {
         self.take_claimed(claimed, followers, TerminalOutcome::Completed)
     }
 
@@ -348,7 +398,7 @@ impl Owner {
         &mut self,
         claimed: (&Front, u64),
         followers: usize,
-    ) -> Result<(), String> {
+    ) -> Result<(), BeforeEffect> {
         self.take_claimed(claimed, followers, TerminalOutcome::Failed)
     }
 
@@ -357,19 +407,15 @@ impl Owner {
         (front, number): (&Front, u64),
         followers: usize,
         outcome: TerminalOutcome,
-    ) -> Result<(), String> {
-        let claimed = number == self.claim_number
-            && (self.front_claim.as_ref()).is_some_and(|c| is_front(c, front))
-            && self.front().is_some_and(|now| is_front(&now, front));
-        if !claimed {
-            return Err("NotSent(\"front_not_granted\")".into());
+    ) -> Result<(), BeforeEffect> {
+        if !self.owns_claim(front, number) {
+            return Err(BeforeEffect::FrontChanged);
         }
         let mut next = self.snapshot.clone();
         let taken = (1 + followers).min(next.items.len());
         next.owe_queued(0..taken, outcome, super::origin::now_ms());
         for _ in 0..taken {
             next.items.remove(0);
-            next.unbind_item(0);
         }
         self.commit(next)?;
         self.revoke_front();
@@ -378,7 +424,7 @@ impl Owner {
 
     /// Whether `clear_waiting` takes an item or retained entry, or closes a pending continuation.
     pub fn clears_anything(&self) -> bool {
-        self.snapshot.items.len() > untried(self)
+        self.snapshot.items.len() > attempted(self)
             || self.snapshot.retained_inputs.iter().any(clears_retained)
             || super::effort_continue::unqueued_continuation(&self.snapshot).is_some()
     }
@@ -408,8 +454,7 @@ impl Owner {
             if owes_cancelled(entry) {
                 owed.push(entry.input.clone());
             }
-            entry.notice.enqueued = true;
-            entry.notice.kind = super::retained::CLEARED_NOTICE.into();
+            entry.notice.mark_cleared();
         }
         for input in owed {
             next.owe_attempt(&input, TerminalOutcome::Cancelled, at);
@@ -422,7 +467,14 @@ impl Owner {
             queued,
             retained,
             uncertain,
-            kept: first,
+            kept: first
+                + self
+                    .snapshot
+                    .retained_inputs
+                    .iter()
+                    .filter(|entry| entry.native_held())
+                    .map(|entry| entry.input.members().count())
+                    .sum::<usize>(),
             continuation_cancelled,
         })
     }
@@ -430,12 +482,12 @@ impl Owner {
 
 /// A retained entry a clear takes: every one an earlier clear has not already answered.
 fn clears_retained(entry: &RetainedInput) -> bool {
-    entry.notice.kind != super::retained::CLEARED_NOTICE
+    !entry.native_held() && !entry.notice.is_cleared()
 }
 
 /// Only a proven-unsent attempt without an earlier terminal notice can acquire cancellation debt.
 pub(super) fn owes_cancelled(entry: &RetainedInput) -> bool {
-    entry.notice.kind != super::retained::CLEARED_NOTICE
+    !entry.notice.is_cleared()
         && matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
         && entry.input.attempt.is_some()
         && !entry.notice.enqueued

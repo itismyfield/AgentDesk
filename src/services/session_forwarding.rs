@@ -10,7 +10,7 @@ use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCo
 pub mod acp_cancel;
 mod cancel_lookup;
 pub mod probe;
-mod trusted_target;
+pub(crate) mod trusted_target;
 #[cfg(test)]
 use cancel_lookup::legacy_session_key_matches_channel;
 #[cfg(unix)]
@@ -23,6 +23,34 @@ use trusted_target::{TrustedForwardTarget, TrustedTargetError};
 
 const FORWARDED_BY_HEADER: &str = "x-agentdesk-forwarded-by";
 const SESSION_OWNER_HEADER: &str = "x-agentdesk-session-owner";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AuditCaller(bool);
+
+impl AuditCaller {
+    const HEADER: &'static str = "x-agentdesk-origin-server-admin";
+
+    pub fn from_request(verified: bool, headers: &HeaderMap) -> Self {
+        Self(
+            verified
+                && (!is_forwarded_request(headers)
+                    || headers.get(Self::HEADER).is_some_and(|v| v == "1")),
+        )
+    }
+
+    pub fn forward(self, request: RequestBuilder) -> RequestBuilder {
+        request.header(Self::HEADER, if self.0 { "1" } else { "0" })
+    }
+
+    pub fn actor(self, detail: &mut Value) -> &'static str {
+        if self.0 {
+            "api:server-admin"
+        } else {
+            detail["auth_strength"] = json!("none");
+            "api:unauthenticated"
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ForwardResolution {
@@ -42,7 +70,6 @@ pub struct CancelTurnSessionInfo {
     pub match_rank: i64,
 }
 
-/// Narrow state needed by session-control callers outside HTTP route handlers.
 #[derive(Clone)]
 pub struct ForwardCallerContext {
     pub pg_pool: Option<PgPool>,
@@ -81,6 +108,18 @@ pub(crate) fn forwarded_by(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(FORWARDED_BY_HEADER)
         .and_then(|value| value.to_str().ok())
+}
+
+pub async fn forwarder_is_at(
+    state: &ForwardCallerContext,
+    headers: &HeaderMap,
+    peer: std::net::IpAddr,
+    pool: &PgPool,
+) -> bool {
+    match resolve_forward_target(state, forwarded_by(headers), pool).await {
+        ForwardResolution::Forward(node) => node.is_pinned_to(peer),
+        ForwardResolution::Local | ForwardResolution::Unavailable { .. } => false,
+    }
 }
 
 pub fn enforce_receiver_fence(
@@ -292,39 +331,26 @@ async fn resolve_forward_target_with_capability(
     .await
 }
 
-pub async fn forward_tmux_output(
-    state: &ForwardCallerContext,
-    target: &TrustedForwardTarget,
-    session_id: i64,
-    lines: i32,
-) -> (StatusCode, Json<Value>) {
-    let endpoint = format!("/api/sessions/{session_id}/tmux-output");
-    let request = match trusted_request(state, target, reqwest::Method::GET, &endpoint) {
-        Ok(request) => request.query(&[("lines", lines)]),
-        Err(response) => return response,
-    };
-    forward_json_response(request, "tmux-output", target).await
-}
-
 pub async fn forward_force_kill(
     state: &ForwardCallerContext,
     target: &TrustedForwardTarget,
     session_key: &str,
-    retry: bool,
     reason: &str,
+    caller: AuditCaller,
 ) -> (StatusCode, Json<Value>) {
     let endpoint = format!(
         "/api/sessions/{}/force-kill",
         encode_path_segment(session_key)
     );
+    let body = json!({ "reason": reason });
     let request = match trusted_request(state, target, reqwest::Method::POST, &endpoint) {
-        Ok(request) => request.json(&json!({ "retry": retry, "reason": reason })),
+        Ok(request) => caller.forward(request).json(&body),
         Err(response) => return response,
     };
     forward_json_response(request, "force-kill", target).await
 }
 
-pub async fn forward_kill_tmux(
+pub async fn forward_idle_cleanup(
     state: &ForwardCallerContext,
     target: &TrustedForwardTarget,
     session_key: &str,
@@ -332,7 +358,7 @@ pub async fn forward_kill_tmux(
     minimum_idle_minutes: Option<u64>,
 ) -> (StatusCode, Json<Value>) {
     let endpoint = format!(
-        "/api/sessions/{}/kill-tmux",
+        "/api/sessions/{}/idle-cleanup",
         encode_path_segment(session_key)
     );
     let request = match trusted_request(state, target, reqwest::Method::POST, &endpoint) {
@@ -341,23 +367,7 @@ pub async fn forward_kill_tmux(
         }
         Err(response) => return response,
     };
-    forward_json_response(request, "kill-tmux", target).await
-}
-
-pub(crate) async fn forward_resume_candidates(
-    state: &ForwardCallerContext,
-    target: &TrustedForwardTarget,
-    session_key: &str,
-) -> (StatusCode, Json<Value>) {
-    let endpoint = format!(
-        "/api/sessions/{}/resume-candidates",
-        encode_path_segment(session_key)
-    );
-    let request = match trusted_request(state, target, reqwest::Method::GET, &endpoint) {
-        Ok(request) => request,
-        Err(response) => return response,
-    };
-    forward_json_response(request, "resume-candidates", target).await
+    forward_json_response(request, "idle-cleanup", target).await
 }
 
 pub async fn forward_resume_previous(
@@ -382,11 +392,11 @@ pub(crate) async fn forward_cancel_turn(
     state: &ForwardCallerContext,
     target: &TrustedForwardTarget,
     channel_id: &str,
-    force: bool,
+    command: &Value,
 ) -> (StatusCode, Json<Value>) {
     let endpoint = format!("/api/turns/{}/cancel", encode_path_segment(channel_id));
     let request = match trusted_request(state, target, reqwest::Method::POST, &endpoint) {
-        Ok(request) => request.json(&json!({ "force": force })),
+        Ok(request) => request.json(command),
         Err(response) => return response,
     };
     forward_json_response(request, "cancel-turn", target).await
@@ -432,10 +442,10 @@ pub(crate) fn classify_cancel_forward_response(
 pub(crate) async fn forward_cancel_with_owner_retry(
     state: &ForwardCallerContext,
     channel_id: &str,
-    force: bool,
+    command: &Value,
     first_target: TrustedForwardTarget,
 ) -> ServiceResult<Option<Value>> {
-    let (status, Json(body)) = forward_cancel_turn(state, &first_target, channel_id, force).await;
+    let (status, Json(body)) = forward_cancel_turn(state, &first_target, channel_id, command).await;
     match classify_cancel_forward_response(status, &body, &first_target, channel_id) {
         CancelRetryDecision::Success => {
             return Ok(Some(cancel_success_body(status, body, channel_id)));
@@ -464,7 +474,7 @@ pub(crate) async fn forward_cancel_with_owner_retry(
         }
     };
 
-    let (status, Json(body)) = forward_cancel_turn(state, &retry_target, channel_id, force).await;
+    let (status, Json(body)) = forward_cancel_turn(state, &retry_target, channel_id, command).await;
     match classify_cancel_forward_response(status, &body, &retry_target, channel_id) {
         CancelRetryDecision::Success => Ok(Some(cancel_success_body(status, body, channel_id))),
         CancelRetryDecision::RetryOwner | CancelRetryDecision::Fail => {
@@ -477,7 +487,7 @@ pub async fn forward_remote_cancel_if_needed(
     state: &ForwardCallerContext,
     headers: &HeaderMap,
     channel_id: &str,
-    force: bool,
+    command: &Value,
 ) -> ServiceResult<Option<Value>> {
     let pool = state.pg_pool_ref().ok_or_else(|| {
         ServiceError::internal("postgres pool unavailable for cancel owner lookup")
@@ -504,7 +514,7 @@ pub async fn forward_remote_cancel_if_needed(
     match resolution {
         ForwardResolution::Local => Ok(None),
         ForwardResolution::Forward(target) => {
-            forward_cancel_with_owner_retry(state, channel_id, force, target).await
+            forward_cancel_with_owner_retry(state, channel_id, command, target).await
         }
         ForwardResolution::Unavailable { status, body } => {
             Err(cancel_forward_error(status, body, channel_id))
@@ -693,7 +703,7 @@ pub async fn forward_json_response(
     (status, Json(body))
 }
 
-fn encode_path_segment(raw: &str) -> String {
+pub fn encode_path_segment(raw: &str) -> String {
     let mut encoded = String::with_capacity(raw.len());
     for byte in raw.bytes() {
         match byte {
@@ -1103,17 +1113,13 @@ mod tests {
         assert!(followed.is_err(), "{operation} followed the redirect");
     }
 
-    /// Every session forwarder, named by the operation it reports.
-    const FORWARDERS: [&str; 6] = [
-        "tmux-output",
+    const FORWARDERS: [&str; 4] = [
         "force-kill",
-        "kill-tmux",
-        "resume-candidates",
+        "idle-cleanup",
         "resume-previous",
         "cancel-turn",
     ];
 
-    /// Upper bound for one forwarded request/response exchange on loopback.
     const EXCHANGE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
     async fn call_forwarder(
@@ -1123,14 +1129,17 @@ mod tests {
     ) -> (axum::http::StatusCode, Json<serde_json::Value>) {
         let key = "host:AgentDesk-claude-a";
         match operation {
-            "tmux-output" => super::forward_tmux_output(state, target, 7, 20).await,
-            "force-kill" => super::forward_force_kill(state, target, key, false, "test").await,
-            "kill-tmux" => super::forward_kill_tmux(state, target, key, "test", None).await,
-            "resume-candidates" => super::forward_resume_candidates(state, target, key).await,
+            "force-kill" => {
+                super::forward_force_kill(state, target, key, "test", Default::default()).await
+            }
+            "idle-cleanup" => super::forward_idle_cleanup(state, target, key, "test", None).await,
             "resume-previous" => {
                 super::forward_resume_previous(state, target, key, None, None).await
             }
-            "cancel-turn" => super::forward_cancel_turn(state, target, "42", false).await,
+            "cancel-turn" => {
+                let command = serde_json::json!({"force": false});
+                super::forward_cancel_turn(state, target, "42", &command).await
+            }
             other => panic!("unknown forwarder {other}"),
         }
     }
@@ -1145,7 +1154,6 @@ mod tests {
         }
     }
 
-    /// Accepts one request, answers `{"ok":true}`, and returns the lowercased request head.
     async fn answer_one_request(listener: tokio::net::TcpListener) -> String {
         let (mut socket, _) = listener.accept().await.expect("accept forwarded request");
         let mut request = Vec::new();
@@ -1195,6 +1203,9 @@ mod tests {
                 ),
             );
             let request = request.unwrap_or_else(|_| panic!("{operation} sent no request"));
+            if operation == "force-kill" {
+                assert!(request.contains("x-agentdesk-origin-server-admin: 0"));
+            }
             let (status, Json(body)) =
                 response.unwrap_or_else(|_| panic!("{operation} got no response"));
             for header in [
@@ -1333,7 +1344,6 @@ mod tests {
         ));
     }
 
-    // PostgreSQL cases below pin sessions.instance_id as cancel authority.
     async fn insert_cancel_owner_fixture(
         pool: &sqlx::PgPool,
         session_key: &str,

@@ -2,6 +2,7 @@
 //! finished signal stay untouched whatever the occupant's identity or state.
 
 use super::*;
+use futures::FutureExt;
 
 const OWNER_A: UserId = UserId::new(51);
 const OWNER_B: UserId = UserId::new(52);
@@ -20,16 +21,8 @@ fn is_activated(result: &RecoveryKickoffResult) -> bool {
     result.activated_turn()
 }
 
-async fn signal_latched(registry: &ChannelMailboxRegistry, channel_id: ChannelId) -> bool {
-    let signal = registry.turn_finished(channel_id);
-    tokio::time::timeout(std::time::Duration::from_millis(25), signal.wait())
-        .await
-        .is_ok()
-}
-
-async fn recovery_done_latched(registry: &ChannelMailboxRegistry, channel_id: ChannelId) -> bool {
-    let signal = registry.recovery_done(channel_id);
-    tokio::time::timeout(std::time::Duration::from_millis(25), signal.wait())
+async fn signal_latched(wait: impl Future<Output = ()>) -> bool {
+    tokio::time::timeout(Duration::from_millis(25), wait)
         .await
         .is_ok()
 }
@@ -83,8 +76,18 @@ async fn empty_slot_kickoff_installs_and_releases_its_own_episode() {
     let registry = ChannelMailboxRegistry::default();
     let channel_id = ChannelId::new(5_951_104);
     let handle = registry.handle(channel_id);
-    registry.turn_finished(channel_id).mark_done();
-    registry.recovery_done(channel_id).mark_done();
+    let turn = registry.turn_finished(channel_id);
+    let recovery = registry.recovery_done(channel_id);
+    recovery.mark_done();
+    assert!(recovery.is_latched_for_tests());
+    assert!(recovery.wait().now_or_never().is_some());
+    assert!(turn.wait().now_or_never().is_none());
+    turn.mark_done();
+    recovery.reset();
+    assert!(!recovery.is_latched_for_tests());
+    assert!(recovery.wait().now_or_never().is_none());
+    assert!(turn.wait().now_or_never().is_some());
+    recovery.mark_done();
     let token = episode(Some("r"));
 
     let result = handle
@@ -99,8 +102,8 @@ async fn empty_slot_kickoff_installs_and_releases_its_own_episode() {
     assert_eq!(installed.nonce.as_deref(), Some("r"));
     assert!(installed.recovery_started_at.is_some());
     assert!(installed.turn_started_at.is_some());
-    assert!(!signal_latched(&registry, channel_id).await);
-    assert!(!recovery_done_latched(&registry, channel_id).await);
+    assert!(!signal_latched(registry.turn_finished(channel_id).wait()).await);
+    assert!(!signal_latched(registry.recovery_done(channel_id).wait()).await);
     let removed = finish_episode(&handle, MessageId::new(301), "r").await;
     assert!(removed.is_some_and(|removed| Arc::ptr_eq(&removed, &token)));
     assert!(!handle.has_active_turn().await.unwrap());

@@ -47,11 +47,13 @@ RED cfg를 첫 위반에서 멈춘 상태 수와 혼동하지 않는다. 위 집
 않으며 기존 9 cfg의 Next에 모두 포함된다.
 
 - `SweepPreAccept(i)`: 같은 epoch의 claimed row를 pending으로 돌리고 이전
-  worker의 pc를 claimed로 남긴다. `worker_status.rs`의 `sweep_stamped_claims`는
-  실행 중 worker를 중단시키지 않으며, `Change::from` :226–233은 Rearm을
-  claimed에만 허용한다.
+  worker의 pc를 claimed로 남긴다. `worker_status.rs:401`의
+  `sweep_stale_pre_accept_claims`를 리더 정비 주기
+  `node_registry.rs`의 `run_leader_intake_retry_maintenance_once`가
+  `stale_claim_recovery_secs`로 부른다. 이 회수는 실행 중 worker를 중단시키지
+  않으며, `Change::from` :258–265는 Rearm을 claimed에만 허용한다.
 - `CancelPreAccept(i)`: 같은 상태 전이 뒤 해당 worker를 done으로 만든다.
-  `intake_worker.rs:310`와 :529–545가 반환 뒤 executor에 진입하지 않는 경로다.
+  `intake_worker.rs:311`, :357, :390과 :499–515가 반환 뒤 executor에 진입하지 않는 경로다.
 - 기존 Claim은 process token을 재사용할 수 있고, 기존 AdvanceStatus는
   serial이 아닌 실제 stamp/status로 비교한다. 가상의 새 DB fence를 넣지 않았다.
 
@@ -65,7 +67,7 @@ status='accepted' 경쟁에서는 한 worker만 성공하며, official 9 cfg의 
 효과·rollback·소비 규칙에는 새 위반이 없다.
 
 코드 대조에서 stamp token이 재사용될 수 있음을 숨기지 않는다.
-`worker_status.rs:246–288`은 claimed/accepted 상태와 claim_owner·owner stamp를
+`worker_status.rs:280–319`는 claimed/accepted 상태와 claim_owner·owner stamp를
 검사하며 serial을 검사하지 않는다. 이 모델 확장 때문에 코드에 새 rearm,
 cleanup 또는 중단 권한을 추가하지 않았다.
 
@@ -103,7 +105,7 @@ CHECK_DEADLOCK FALSE만으로 진행성을 주장하지 않는다.
 
 OwnerOnly는 생산 owner transfer가 같은 transaction에서 old open rows를 retire하는
 기존 결합을 제거한다. 실제 `owner_record/custody.rs:190–203`, :323–324,
-:383–392와 `replay_disposition/write.rs:217–228`은 old spawned row를 unknown으로
+:383–392와 `replay_disposition/write.rs`은 old spawned row를 unknown으로
 바꿔 status CAS를 막는다. 새 active-owner hold query나 cleanup은 없다.
 
 MaxClaims=2, epoch 0/1, 한 번의 drift와 consent 변경을 탐색한다. restart는
@@ -116,7 +118,7 @@ private constructor와 API 조합은 Rust/PG 시험의 책임이다. raw SQL·un
 ## 증거
 
 로그 루트:
-`/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i7353/logs/s4-07-3/`.
+`/Users/example/.adk/release/lane-runs/hl-20260925/i7353/logs/s4-07-3/`.
 
 - `model-check.log`: 공식 9 cfg 선택, 실제 broken 집합, PROPERTY 결과, exit 0.
 - `model-evidence.py`, `model-evidence.json`, `model-evidence.log`: 별도 raw TLC

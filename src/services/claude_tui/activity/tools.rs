@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 
 pub(super) const TOOL_LEASE: chrono::Duration = chrono::Duration::seconds(30);
+pub(super) const PROGRESS_LEASE: chrono::Duration = chrono::Duration::seconds(5);
 const PAIR_LIMIT: usize = 4096;
 #[derive(Default, Clone, PartialEq, Eq)]
 struct Pair {
@@ -108,24 +109,67 @@ impl Tools {
             self.overflow = false;
         }
     }
-    pub(super) fn lease_end(&self, frame: &Frame, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    pub(super) fn lease_end(
+        &self,
+        frame: &Frame,
+        now: DateTime<Utc>,
+        continuation: u64,
+    ) -> Option<DateTime<Utc>> {
+        let turn = frame.turn.as_ref()?;
         if self.overflow {
             return None;
         }
-        let turn = frame.turn.as_ref()?;
         frame
             .uses
             .iter()
-            .filter(|(id, invocation)| !invocation.background && !frame.results.contains(*id))
-            .filter_map(|(id, _)| {
-                let pair = self.pairs.get(&(turn.clone(), id.clone()))?;
-                let at = pair.pre?;
-                (!pair.complete && now >= at && now - at < TOOL_LEASE).then_some(at + TOOL_LEASE)
+            .filter(|(_, invocation)| !invocation.background)
+            .filter_map(|(id, invocation)| {
+                let pair = self.pairs.get(&(turn.clone(), id.clone()));
+                let returned = frame.results.contains(id);
+                let complete = returned || pair.is_some_and(|pair| pair.complete);
+                let hook = pair
+                    .and_then(|pair| pair.pre)
+                    .filter(|at| {
+                        !complete
+                            && invocation.offset > continuation
+                            && now >= *at
+                            && now - *at < TOOL_LEASE
+                    })
+                    .map(|at| at + TOOL_LEASE);
+                let progress = invocation
+                    .progress
+                    .filter(|(offset, at)| {
+                        (!complete || (returned && invocation.name == "REPL"))
+                            && *offset > continuation
+                            && now >= *at
+                            && now - *at < PROGRESS_LEASE
+                    })
+                    .map(|(_, at)| at + PROGRESS_LEASE);
+                hook.max(progress)
             })
             .max()
     }
-    pub(super) fn busy(&self, frame: &Frame, now: DateTime<Utc>) -> bool {
-        self.lease_end(frame, now).is_some()
+
+    pub(super) fn open_for_stop(
+        &self,
+        frame: &Frame,
+        now: DateTime<Utc>,
+        continuation: u64,
+    ) -> bool {
+        let Some(turn) = &frame.turn else {
+            return false;
+        };
+        !self.overflow
+            && frame.uses.iter().any(|(id, invocation)| {
+                !invocation.background
+                    && !invocation.name.is_empty()
+                    && invocation.offset > continuation
+                    && !frame.results.contains(id)
+                    && self
+                        .pairs
+                        .get(&(turn.clone(), id.clone()))
+                        .is_some_and(|pair| !pair.complete && pair.pre.is_some_and(|at| now >= at))
+            })
     }
 }
 
@@ -140,20 +184,51 @@ mod tests {
                 len: 200,
                 modified: SystemTime::UNIX_EPOCH,
             },
+            local_command: Default::default(),
+            standalone_local: false,
             turn: Some(Turn {
                 floor: 10,
                 prompt: Some("root-a".into()),
                 at: DateTime::from_timestamp(100, 0).unwrap(),
             }),
-            uses: HashMap::from([("same-id".into(), Invocation { background: false })]),
+            uses: HashMap::from([(
+                "same-id".into(),
+                Invocation {
+                    background: false,
+                    name: "Bash".into(),
+                    offset: 20,
+                    progress: None,
+                },
+            )]),
             results: HashSet::new(),
             terminal: 0,
+            stopped: 0,
+            continued: 0,
             progress: None,
             through: 200,
+            guard: Vec::new(),
             partial: Vec::new(),
             children: Default::default(),
         }
     }
+    #[test]
+    fn long_bash_stop_requires_an_open_matched_pre() {
+        let frame = frame();
+        let turn = frame.turn.as_ref().unwrap();
+        let at = turn.at;
+        let later = at + chrono::Duration::seconds(31);
+        let mut pairs = Tools::default();
+        assert!(!pairs.open_for_stop(&frame, later, 0));
+        pairs.note(turn, "same-id", at, false);
+        assert!(!pairs.open_for_stop(&frame, at - chrono::Duration::seconds(1), 0));
+        assert!(pairs.open_for_stop(&frame, later, 0));
+        assert!(pairs.lease_end(&frame, later, 0).is_none());
+        assert!(!pairs.open_for_stop(&frame, later, 20));
+        assert!(pairs.lease_end(&frame, at, 20).is_none());
+        pairs.note(turn, "same-id", later, true);
+        assert!(!pairs.open_for_stop(&frame, later, 0));
+    }
+
     #[test]
     fn lost_hooks_exact_result_and_terminal_high_water_recover() {
         let mut frame = frame();
@@ -161,26 +236,26 @@ mod tests {
         let at = turn.at;
         let mut pairs = Tools::default();
         assert!(
-            !pairs.busy(&frame, at),
+            pairs.lease_end(&frame, at, 0).is_none(),
             "restart/lost Pre cannot invent a fresh lease"
         );
         pairs.note(&turn, "same-id", at, false);
         pairs.note(&turn, "other-id", at, true);
-        assert!(pairs.busy(&frame, at));
+        assert!(pairs.lease_end(&frame, at, 0).is_some());
         frame.results.insert("other-id".into());
         pairs.reconcile(&frame);
-        assert!(pairs.busy(&frame, at));
+        assert!(pairs.lease_end(&frame, at, 0).is_some());
         frame.results.insert("same-id".into());
         pairs.reconcile(&frame);
         frame.results.clear();
         assert!(
-            !pairs.busy(&frame, at),
+            pairs.lease_end(&frame, at, 0).is_none(),
             "a transcript result closes the lost Post"
         );
         let mut pairs = Tools::default();
         pairs.note(&turn, "same-id", at, false);
         frame.terminal = 100;
         pairs.reconcile(&frame);
-        assert!(!pairs.busy(&frame, at));
+        assert!(pairs.lease_end(&frame, at, 0).is_none());
     }
 }

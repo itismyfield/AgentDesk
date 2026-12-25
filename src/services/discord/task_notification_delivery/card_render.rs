@@ -1,6 +1,7 @@
 //! Single-line task surfaces; completion metadata remains with the response footer.
 use super::super::{session_notice as inline, tui_task_card as card};
 use super::*;
+use crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin;
 
 impl TaskCardPayload {
     pub(super) fn is_monitor(&self) -> bool {
@@ -62,16 +63,8 @@ impl TaskCardPayload {
                     };
                     inline::finish(format!("-# 📡 {detail} · {count}회"))
                 } else {
-                    let detail = if !summary.trim().is_empty() {
-                        summary
-                    } else if !result.trim().is_empty() {
-                        result
-                    } else if status.is_empty() {
-                        "Task notification".to_string()
-                    } else {
-                        format!("Task {status}")
-                    };
-                    inline::subtext(card::status_icon(status), &detail)
+                    let (icon, detail) = card::notice_title(status, summary.trim());
+                    prepend_inline_operational_alert_origin(&inline::subtext(icon, &detail))
                 }
             }
             Self::Subagent(text) if self.is_completion_card() => {
@@ -103,25 +96,5 @@ impl TaskCardPayload {
                 inline::subtext(icon, if body.is_empty() { header } else { &body })
             }
         }
-    }
-
-    pub(super) fn render_with_completion_metadata(
-        &self,
-        count: u64,
-        metadata: &super::super::completion_footer_metadata::CompletionFooterMetadata,
-    ) -> String {
-        let rendered = self.render(count);
-        if !self.is_completion_card() || !matches!(self, Self::Task(_)) {
-            return rendered;
-        }
-        let lines = metadata.subtext_lines();
-        if lines.is_empty() {
-            return rendered;
-        }
-        card::clamp_discord_message_content(&format!(
-            "{}\n\n{}",
-            rendered.trim_end(),
-            lines.join("\n")
-        ))
     }
 }

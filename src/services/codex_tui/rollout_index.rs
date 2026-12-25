@@ -68,6 +68,16 @@ pub struct RolloutSessionMeta {
 }
 
 impl RolloutSessionMeta {
+    fn parent(&self) -> Option<&str> {
+        let spawned = || {
+            self.source
+                .as_ref()?
+                .pointer("/subagent/thread_spawn/parent_thread_id")?
+                .as_str()
+        };
+        self.parent_thread_id.as_deref().or_else(spawned)
+    }
+
     pub fn is_subagent(&self) -> bool {
         self.source
             .as_ref()
@@ -135,23 +145,31 @@ fn cache() -> &'static Mutex<IndexState> {
 /// discovery primitive reused by `session.rs` and `rollout_tail.rs` (REQ-006);
 /// it does **no** caching and reads **no** file contents.
 pub fn rollout_files_under(root: &Path) -> Vec<PathBuf> {
+    rollout_files_matching(root, |_| true)
+}
+pub(super) fn rollout_files_matching(
+    root: &Path,
+    admitted: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
     let mut stack = vec![root.to_path_buf()];
     let mut files = Vec::new();
     while let Some(path) = stack.pop() {
+        if !admitted(&path) {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&path) else {
             continue;
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            if !admitted(&path) {
+                continue;
+            }
             if path.is_dir() {
                 stack.push(path);
                 continue;
             }
-            if path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
-            {
+            if is_rollout_jsonl(&path) {
                 files.push(path);
             }
         }
@@ -182,21 +200,60 @@ pub fn archived_rollout(path: &Path) -> bool {
 /// the first [`HEADER_SCAN_LINE_LIMIT`] lines (REQ-005). This is the direct
 /// (uncached) read used on the cold path and when the cache is disabled.
 pub fn read_rollout_session_meta(path: &Path) -> Option<RolloutSessionMeta> {
-    session_meta_from_header(std::fs::File::open(path).ok()?)
+    read_session_meta(path).ok().flatten()
+}
+
+pub fn descendants(root: &Path, session_id: &str) -> std::io::Result<Vec<(String, PathBuf)>> {
+    let mut proven: HashMap<_, _> = cached_indexed_rollouts(root)
+        .into_iter()
+        .filter_map(|rollout| Some((rollout.path, rollout.meta?)))
+        .collect();
+    let mut rollouts = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if is_rollout_jsonl(&path) {
+                let meta = match proven.remove(&path) {
+                    Some(meta) => Some(meta),
+                    None => read_session_meta(&path)?,
+                };
+                rollouts.extend(meta.map(|meta| (path, meta)));
+            }
+        }
+    }
+    let mut held = vec![session_id.to_owned()];
+    let mut found = Vec::new();
+    let mut next = 0;
+    while let Some(parent) = held.get(next).cloned() {
+        next += 1;
+        for (path, meta) in &rollouts {
+            if let Some(id) = &meta.id
+                && meta.parent() == Some(parent.as_str())
+                && !held.contains(id)
+            {
+                held.push(id.clone());
+                found.push((id.clone(), path.clone()));
+            }
+        }
+    }
+    Ok(found)
 }
 
 pub fn rollout_is_subagent(path: &Path) -> bool {
     read_rollout_session_meta(path).is_some_and(|meta| meta.is_subagent())
 }
 
-fn session_meta_from_header(file: std::fs::File) -> Option<RolloutSessionMeta> {
-    let reader = std::io::BufReader::new(file);
-    reader
-        .lines()
-        .map_while(Result::ok)
-        .take(HEADER_SCAN_LINE_LIMIT)
-        .find_map(|line| header_line_meta(line.as_bytes()))
-        .flatten()
+fn read_session_meta(path: &Path) -> std::io::Result<Option<RolloutSessionMeta>> {
+    let reader = std::io::BufReader::new(std::fs::File::open(path)?);
+    for line in reader.split(b'\n').take(HEADER_SCAN_LINE_LIMIT) {
+        if let Some(found) = header_line_meta(&line?) {
+            return Ok(found);
+        }
+    }
+    Ok(None)
 }
 
 /// Binding-check header read: an I/O error is returned, never folded into "no session_meta".
@@ -594,8 +651,7 @@ pub(crate) fn complete_indexed_rollouts(root: &Path) -> std::io::Result<Vec<Inde
             }
             let modified = metadata.modified()?;
             let len = metadata.len();
-            let file = std::fs::File::open(&path)?;
-            let meta = strict_session_meta_from_header(strict_header_reader(file, &path))?;
+            let meta = strict_rollout_header(&path)?;
             results.push(IndexedRollout {
                 path,
                 modified,
@@ -607,9 +663,13 @@ pub(crate) fn complete_indexed_rollouts(root: &Path) -> std::io::Result<Vec<Inde
     Ok(results)
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-fn strict_header_reader(file: std::fs::File, _path: &Path) -> std::fs::File {
-    file
+fn strict_rollout_header(path: &Path) -> std::io::Result<Option<RolloutSessionMeta>> {
+    let file = std::fs::File::open(path)?;
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(fault) = injected_header_reader(path) {
+        return strict_session_meta_from_header(fault);
+    }
+    strict_session_meta_from_header(file)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -620,23 +680,28 @@ thread_local! {
 
 /// Test seam: strict header reads of `path` still open the file, then every read fails.
 #[cfg(any(test, feature = "test-support"))]
-pub fn fail_header_reads_for_tests(path: Option<PathBuf>) {
-    FAILING_HEADER_READ.with(|slot| *slot.borrow_mut() = path);
+pub fn fail_header_reads_for_tests<T>(path: &Path, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<PathBuf>);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FAILING_HEADER_READ.set(self.0.take());
+        }
+    }
+
+    let _restore = Restore(FAILING_HEADER_READ.replace(Some(path.to_path_buf())));
+    run()
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn strict_header_reader(file: std::fs::File, path: &Path) -> Box<dyn std::io::Read> {
+fn injected_header_reader(path: &Path) -> Option<impl Read> {
     struct FailingRead;
-    impl std::io::Read for FailingRead {
+    impl Read for FailingRead {
         fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
             Err(std::io::Error::other("injected header read failure"))
         }
     }
-    if FAILING_HEADER_READ.with(|slot| slot.borrow().as_deref() == Some(path)) {
-        Box::new(FailingRead)
-    } else {
-        Box::new(file)
-    }
+    FAILING_HEADER_READ.with_borrow(|slot| (slot.as_deref() == Some(path)).then_some(FailingRead))
 }
 
 fn lock_cache() -> std::sync::MutexGuard<'static, IndexState> {
@@ -732,6 +797,64 @@ mod tests {
         )
         .unwrap();
         path
+    }
+
+    #[test]
+    fn nested_header_read_failure_restores_the_outer_scan() {
+        let _guard = lock_test();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let a = write_rollout(root, "one/rollout-a.jsonl", "a", root);
+        let b = write_rollout(root, "two/rollout-b.jsonl", "b", root);
+        let scan = |path: &Path| complete_indexed_rollouts(path.parent().unwrap());
+        let assert_failed = |result: std::io::Result<Vec<IndexedRollout>>| {
+            let error = result.expect_err("the scoped read fault must fail the whole scan");
+            assert_eq!(error.to_string(), "injected header read failure");
+        };
+        let assert_meta = |path: &Path, id: Option<&str>| {
+            let rows = scan(path).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].path, path);
+            assert_eq!(rows[0].meta.as_ref().and_then(|m| m.id.as_deref()), id);
+        };
+
+        fail_header_reads_for_tests(&a, || {
+            assert_failed(complete_indexed_rollouts(root));
+            assert_meta(&b, Some("b"));
+            let inner = fail_header_reads_for_tests(&b, || {
+                assert_meta(&a, Some("a"));
+                scan(&b)
+            });
+            assert_failed(inner);
+            assert_failed(scan(&a));
+            assert_meta(&b, Some("b"));
+
+            let unwind = std::panic::catch_unwind(|| {
+                fail_header_reads_for_tests(&b, || panic!("interrupt header read fixture"));
+            });
+            assert!(unwind.is_err());
+            assert_failed(scan(&a));
+            assert_meta(&b, Some("b"));
+        });
+
+        assert_eq!(complete_indexed_rollouts(root).unwrap().len(), 2);
+        assert_meta(&a, Some("a"));
+        assert_meta(&b, Some("b"));
+        std::fs::write(&b, br#"{"type":"session_meta","payload":"#).unwrap();
+        assert_meta(&b, None);
+        assert_eq!(complete_indexed_rollouts(root).unwrap().len(), 2);
+
+        let absent = root.join("rollout-absent.jsonl");
+        let error = fail_header_reads_for_tests(&absent, || strict_rollout_header(&absent));
+        assert_eq!(error.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+
+        let mut line = vec![b' '; 64 * 1024];
+        std::fs::write(&b, &line).unwrap();
+        assert_meta(&b, None);
+        line.push(b'\n');
+        std::fs::write(&b, line).unwrap();
+        let oversized = complete_indexed_rollouts(root).unwrap_err();
+        assert_eq!(oversized.to_string(), "oversized rollout header");
     }
 
     #[test]

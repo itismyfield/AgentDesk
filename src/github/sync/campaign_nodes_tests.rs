@@ -7,7 +7,10 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::super::{GhIssue, GhPullRequestReference, sync_github_issues_for_repo_pg_with_adapter};
+use super::super::{
+    GhIssue, GhPullRequestReference, sync_github_issues_for_repo_pg_with_adapter,
+    sync_github_issues_for_repo_pg_with_adapter_and_mainline,
+};
 use crate::db::campaigns::{
     self, Campaign, CampaignError, CampaignInput, DriftReason, Node, NodeStatus,
     issue_sync::AUTO_COMPLETED_STAGE,
@@ -35,7 +38,6 @@ fn pr_closer(number: i64) -> Value {
     json!({"__typename": "PullRequest", "number": number, "url": pr_url(number), "merged": true})
 }
 
-/// A closed issue whose latest ClosedEvent happened `event_offset_secs` after `closedAt`.
 fn closed(
     number: i64,
     reason: &str,
@@ -55,7 +57,6 @@ fn reopened(number: i64) -> Value {
            "timelineItems": {"nodes": []}})
 }
 
-/// A row of the `gh issue list` window, with the linked pull requests GitHub reports.
 fn listed(
     number: i64,
     state: &str,
@@ -80,8 +81,6 @@ fn listed(
     }
 }
 
-/// Stands in for GitHub's GraphQL endpoint: answers the issues a query names from a script.
-/// A query that does not ask for the fields the closer evidence needs is refused.
 #[derive(Default)]
 struct ScriptedGitHub {
     issues: std::sync::Mutex<HashMap<i64, Value>>,
@@ -109,7 +108,6 @@ impl ScriptedGitHub {
         github
     }
 
-    /// Answers stop before returning until `release` is notified; `entered` fires first.
     fn gated(issues: impl IntoIterator<Item = Value>) -> (Arc<Self>, Arc<Notify>, Arc<Notify>) {
         let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
         let github = Self {
@@ -173,7 +171,9 @@ impl crate::github::GitHubAdapter for ScriptedGitHub {
         _timeout_context: String,
     ) -> crate::github::GitHubFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            if let Some((entered, release)) = &self.gate {
+            if let Some((entered, release)) = &self.gate
+                && args.iter().any(|arg| arg.starts_with("query="))
+            {
                 entered.notify_one();
                 release.notified().await;
             }
@@ -185,6 +185,12 @@ impl crate::github::GitHubAdapter for ScriptedGitHub {
 fn node(id: &str, status: &str, stage: &str, issue: Option<i64>) -> Value {
     json!({"id": id, "title": id, "status": status, "stage": stage, "round": 1,
            "issue_url": issue.map(issue_url)})
+}
+
+fn blocked(mut node: Value) -> Value {
+    node["wait"] = json!({"kind": "human", "ref": "operator merges the window"});
+    node["due_at"] = json!("2999-01-01T00:00:00Z");
+    node
 }
 
 async fn seed(pool: &sqlx::PgPool, id: &str, status: &str, nodes: Vec<Value>) -> Campaign {
@@ -203,8 +209,6 @@ async fn sync(pool: &sqlx::PgPool, issues: &[GhIssue], github: &ScriptedGitHub) 
         .expect("github sync");
 }
 
-/// Reads the campaign and edits one node the way the coordinator helper does: the whole
-/// document read back, one node changed, saved against the revision just read.
 async fn put_node(
     pool: &sqlx::PgPool,
     campaign: &str,
@@ -242,7 +246,6 @@ fn last_evidence(node: &Node) -> &campaigns::EvidenceRecord {
 async fn postgres_closed_issue_completes_or_skips_linked_nodes_with_the_actual_closer_pg() {
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    // #1's card already finished before the issue closed; the other issues have no card.
     sqlx::query(
         "INSERT INTO kanban_cards (id, title, status, repo_id, github_issue_number)
          VALUES ('card-1', 'card-1', 'done', $1, 1)",
@@ -258,14 +261,13 @@ async fn postgres_closed_issue_completes_or_skips_linked_nodes_with_the_actual_c
         vec![
             node("listed-pr", "pending", "implement", Some(1)),
             node("listed-manual", "running", "review", Some(2)),
-            node("window-pr", "blocked", "merge", Some(3)),
+            blocked(node("window-pr", "blocked", "merge", Some(3))),
             node("window-manual", "failed", "fix", Some(4)),
             node("unconfirmed", "pending", "implement", Some(5)),
             node("unlinked", "pending", "implement", None),
         ],
     )
     .await;
-    // The first linked PR of #1 and #2 is an open one that did not close anything.
     let window = [
         listed(1, "CLOSED", Some(at(0)), &[901]),
         listed(2, "CLOSED", Some(at(1)), &[901]),
@@ -276,7 +278,6 @@ async fn postgres_closed_issue_completes_or_skips_linked_nodes_with_the_actual_c
         closed(2, "NOT_PLANNED", at(1), Value::Null, 0),
         closed(3, "COMPLETED", at(3), pr_closer(903), 30),
         closed(4, "DUPLICATE", at(4), Value::Null, -60),
-        // The latest closing event is two hours older than closedAt: not this closing.
         closed(5, "COMPLETED", at(5), pr_closer(905), -7200),
     ]);
     sync(&pool, &window, &github).await;
@@ -346,7 +347,6 @@ async fn postgres_closed_issue_completes_or_skips_linked_nodes_with_the_actual_c
     assert!(unconfirmed.auto_closed_from.is_none());
     assert_eq!(by_id["unlinked"].input.status, NodeStatus::Pending);
 
-    // Next cycle GitHub reports the event of this closing, so the node completes with it.
     github.script([closed(5, "COMPLETED", at(5), pr_closer(905), 0)]);
     sync(&pool, &window, &github).await;
     let unconfirmed = stored(&pool, "close", "unconfirmed").await;
@@ -364,13 +364,9 @@ async fn postgres_closed_issue_completes_or_skips_linked_nodes_with_the_actual_c
 async fn postgres_reopened_issue_restores_the_auto_closed_node_pg() {
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    seed(
-        &pool,
-        "reopen",
-        "active",
-        vec![node("a", "running", "review r2", Some(7))],
-    )
-    .await;
+    let mut waiting = blocked(node("a", "blocked", "review r2", Some(7)));
+    waiting["due_at"] = json!(at(-60));
+    seed(&pool, "reopen", "active", vec![waiting]).await;
     let github = ScriptedGitHub::new([closed(7, "COMPLETED", at(0), pr_closer(907), 0)]);
     sync(&pool, &[], &github).await;
     assert_eq!(
@@ -378,9 +374,9 @@ async fn postgres_reopened_issue_restores_the_auto_closed_node_pg() {
         NodeStatus::Completed
     );
 
-    // A writer that does not know the server fields sends the node back without them.
     put_node(&pool, "reopen", "a", |node| {
         node.as_object_mut().unwrap().remove("auto_closed_from");
+        node["due_at"] = Value::Null;
     })
     .await
     .expect("old writer save");
@@ -391,23 +387,32 @@ async fn postgres_reopened_issue_restores_the_auto_closed_node_pg() {
             .is_some()
     );
 
-    // While GitHub cannot be read the node keeps its state.
     github.script([reopened(7)]);
     github.fail.store(true, Ordering::SeqCst);
     sync(&pool, &[], &github).await;
     let kept = stored(&pool, "reopen", "a").await;
     assert_eq!(kept.input.status, NodeStatus::Completed);
+    assert_eq!(kept.input.due_at, None);
     assert!(kept.auto_closed_from.is_some());
 
     github.fail.store(false, Ordering::SeqCst);
     sync(&pool, &[], &github).await;
-    let restored = stored(&pool, "reopen", "a").await;
+    let campaign = campaigns::get(&pool, "reopen").await.unwrap();
+    let restored = &campaign.nodes[0];
     assert_eq!(
         (restored.input.status, restored.input.stage.as_str()),
-        (NodeStatus::Running, "review r2")
+        (NodeStatus::Blocked, "review r2")
+    );
+    assert_eq!(
+        serde_json::to_value(&restored.input.wait).unwrap(),
+        json!({"kind": "human", "ref": "operator merges the window"}),
+        "the wait survives a save while the node was auto-closed"
     );
     assert!(restored.auto_closed_from.is_none());
-    assert_eq!(last_evidence(&restored).result.as_deref(), Some("restored"));
+    assert_eq!(last_evidence(restored).result.as_deref(), Some("restored"));
+    assert_eq!(restored.input.due_at, Some(at(-60)));
+    let stale = campaigns::stale::stale_nodes(&campaign, at(5), &HashMap::new());
+    assert_eq!(stale[0].reasons, [campaigns::stale::StaleReason::Overdue]);
 
     pool.close().await;
     fixture.drop().await;
@@ -440,7 +445,6 @@ async fn postgres_reopen_keeps_a_hand_changed_node_and_reports_drift_pg() {
     })
     .await
     .unwrap();
-    // Status away and back to the value the sync wrote; stage untouched throughout.
     put_node(&pool, "hand", "status-round-trip", |node| {
         node["status"] = json!("running")
     })
@@ -541,6 +545,53 @@ async fn postgres_post_merge_hold_keeps_a_node_open_when_its_issue_closes_pg() {
     fixture.drop().await;
 }
 
+#[tokio::test]
+async fn postgres_deploy_check_node_stays_open_when_its_issue_closes_pg() {
+    let fixture = TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let mut checking = node("checking", "running", "merged", Some(31));
+    checking["phase"] = json!("deploy_check");
+    checking["head_sha"] = json!("abc1234");
+    checking["checks"] = json!([{"kind": "log", "cmd": "grep relay-ok dcserver.log", "due_h": 24}]);
+    let seeded = seed(&pool, "checking", "active", vec![checking]).await;
+    let github = ScriptedGitHub::default();
+    github.fail.store(true, Ordering::SeqCst);
+    let listed_report = sync_github_issues_for_repo_pg_with_adapter(
+        &pool,
+        REPO,
+        &[listed(31, "CLOSED", Some(at(0)), &[931])],
+        &github,
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed_report, Default::default());
+
+    seed(
+        &pool,
+        "ordinary",
+        "active",
+        vec![node("other", "running", "merged", Some(31))],
+    )
+    .await;
+    let github = ScriptedGitHub::new([closed(31, "COMPLETED", at(0), pr_closer(931), 0)]);
+    sync(&pool, &[], &github).await;
+    assert_eq!(
+        stored(&pool, "ordinary", "other").await.input.status,
+        NodeStatus::Completed
+    );
+
+    let after = campaigns::get(&pool, "checking").await.unwrap();
+    assert_eq!(
+        after.revision, seeded.revision,
+        "a deploy_check node is not written"
+    );
+    assert_eq!(after.nodes[0].input.status, NodeStatus::Running);
+    assert!(after.nodes[0].auto_closed_from.is_none());
+
+    pool.close().await;
+    fixture.drop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_issue_sync_and_a_concurrent_put_keep_every_node_change_pg() {
     let fixture = TestPostgresDb::create().await;
@@ -550,8 +601,6 @@ async fn postgres_issue_sync_and_a_concurrent_put_keep_every_node_change_pg() {
         closed(32, "COMPLETED", at(0), pr_closer(932), 0),
     ]));
 
-    // A coordinator read the document, then the sync wrote: the stale save is refused,
-    // and the reload-and-reapply keeps both changes.
     seed(
         &pool,
         "stale-put",
@@ -584,7 +633,6 @@ async fn postgres_issue_sync_and_a_concurrent_put_keep_every_node_change_pg() {
         Some("write the handoff note")
     );
 
-    // A save holding the row when the sync arrives: the sync plans on what that save wrote.
     let held = seed(
         &pool,
         "locked-put",
@@ -674,7 +722,6 @@ async fn postgres_a_node_reopened_by_hand_is_not_closed_again_for_the_same_closi
         NodeStatus::Running
     );
 
-    // Reopened and closed again between two syncs: a new closing completes it again.
     github.script([closed(41, "COMPLETED", at(90), pr_closer(942), 0)]);
     sync(&pool, &[], &github).await;
     let closed_again = stored(&pool, "again", "a").await;
@@ -690,7 +737,6 @@ async fn postgres_a_node_reopened_by_hand_is_not_closed_again_for_the_same_closi
     fixture.drop().await;
 }
 
-/// Runs a sync whose GitHub answer is held back, returning once it has asked.
 async fn start_gated_sync(
     pool: &sqlx::PgPool,
     answer: Value,
@@ -698,7 +744,6 @@ async fn start_gated_sync(
     let (github, entered, release) = ScriptedGitHub::gated([answer]);
     let pool = pool.clone();
     let task = tokio::spawn(async move { sync(&pool, &[], &github).await });
-    // Without a GitHub read there is nothing to hold back; fail rather than wait forever.
     tokio::time::timeout(std::time::Duration::from_secs(30), entered.notified())
         .await
         .expect("the sync never read the linked issue from GitHub");
@@ -723,7 +768,6 @@ async fn postgres_a_stale_github_observation_does_not_undo_a_newer_write_pg() {
     let closing_51 = closed(51, "COMPLETED", at(0), pr_closer(951), 0);
     sync(&pool, &[], &ScriptedGitHub::new([closing_51.clone()])).await;
 
-    // A read CLOSED, then the issue reopened and B restored the node before A applied.
     let (a, release) = start_gated_sync(&pool, closing_51).await;
     sync(&pool, &[], &ScriptedGitHub::new([reopened(51)])).await;
     release.notify_one();
@@ -732,8 +776,6 @@ async fn postgres_a_stale_github_observation_does_not_undo_a_newer_write_pg() {
     assert_eq!(restored.input.status, NodeStatus::Running);
     assert!(restored.auto_closed_from.is_none());
 
-    // A read OPEN, then the issue closed, B completed the node and a person reopened it.
-    // A's old OPEN must not consume the record that keeps the node open for this closing.
     let closing_52 = closed(52, "COMPLETED", at(0), pr_closer(952), 0);
     let (a, release) = start_gated_sync(&pool, reopened(52)).await;
     sync(&pool, &[], &ScriptedGitHub::new([closing_52.clone()])).await;
@@ -759,8 +801,6 @@ async fn postgres_a_stale_github_observation_does_not_undo_a_newer_write_pg() {
         NodeStatus::Running
     );
 
-    // A person set the node running; A read the old CLOSED, then B saw the reopen and
-    // consumed the record without restoring. That consumption is newer than A's read.
     let closing_53 = closed(53, "COMPLETED", at(0), pr_closer(953), 0);
     sync(&pool, &[], &ScriptedGitHub::new([closing_53.clone()])).await;
     put_node(&pool, "stale", "running-by-hand", |node| {
@@ -807,8 +847,6 @@ async fn postgres_a_stale_closed_list_keeps_the_report_of_a_reopened_node_pg() {
         Some(DriftReason::ChangedAfterAutoClose)
     );
 
-    // An older list still shows the closing: without a fresh read it cannot clear the report,
-    // and a fresh read finds the issue open.
     sync(&pool, &old_window, &ScriptedGitHub::default()).await;
     sync(&pool, &old_window, &github).await;
     sync(&pool, &[], &github).await;
@@ -816,7 +854,6 @@ async fn postgres_a_stale_closed_list_keeps_the_report_of_a_reopened_node_pg() {
     assert_eq!(kept.input.status, NodeStatus::Skipped);
     assert_eq!(reason(&kept), Some(DriftReason::ChangedAfterAutoClose));
 
-    // A real new closing, read by number, ends the report.
     github.script([closed(71, "COMPLETED", at(120), pr_closer(972), 0)]);
     sync(&pool, &[listed(71, "CLOSED", Some(at(120)), &[])], &github).await;
     let resolved = stored(&pool, "report", "a").await;
@@ -911,4 +948,602 @@ async fn postgres_every_out_of_window_linked_issue_is_fetched_in_one_sync_pg() {
 
     pool.close().await;
     fixture.drop().await;
+}
+
+const ANNOUNCEMENT_TEST_REPO: &str = "owner/agentdesk-announcement-test";
+
+fn closed_announcement_issue(number: i64, title: &str, pr: Option<(i64, &str)>) -> GhIssue {
+    GhIssue {
+        number,
+        state: "CLOSED".to_string(),
+        title: title.to_string(),
+        labels: Vec::new(),
+        body: None,
+        url: Some(format!(
+            "https://github.com/{ANNOUNCEMENT_TEST_REPO}/issues/{number}"
+        )),
+        closed_at: Some(Utc::now().to_rfc3339()),
+        closed_by_pull_requests_references: pr
+            .into_iter()
+            .map(|(pr_number, pr_url)| GhPullRequestReference {
+                number: Some(pr_number),
+                url: Some(pr_url.to_string()),
+            })
+            .collect(),
+    }
+}
+
+fn create_temp_git_repo_with_issue_commits(issue_numbers: &[i64]) -> tempfile::TempDir {
+    let dir = tempfile::TempDir::new().expect("create temp git repo dir");
+    let run_git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .expect("spawn git");
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.name", "AgentDesk Test"]);
+    run_git(&["config", "user.email", "test@agentdesk.local"]);
+
+    for issue_number in issue_numbers {
+        let subject = format!("feat: resolve issue #{issue_number}");
+        run_git(&["commit", "--allow-empty", "-m", &subject]);
+    }
+    dir
+}
+
+async fn seed_github_repo(pool: &sqlx::PgPool, repo: &str) {
+    sqlx::query(
+        "INSERT INTO github_repos (id, display_name, sync_enabled)
+         VALUES ($1, $1, TRUE)
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(repo)
+    .execute(pool)
+    .await
+    .expect("seed github_repos row");
+}
+
+async fn seed_open_announcement(
+    pool: &sqlx::PgPool,
+    repo: &str,
+    issue_number: i64,
+    title: &str,
+    channel_id: &str,
+    message_id: &str,
+) {
+    sqlx::query(
+        "INSERT INTO issue_announcements (
+            repo, issue_number, issue_url, title, channel_id, message_id, created_at, updated_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())",
+    )
+    .bind(repo)
+    .bind(issue_number)
+    .bind(format!("https://github.com/{repo}/issues/{issue_number}"))
+    .bind(title)
+    .bind(channel_id)
+    .bind(message_id)
+    .execute(pool)
+    .await
+    .expect("seed open issue announcement");
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AnnouncementTableScanStats {
+    scans: i64,
+    updates: i64,
+}
+
+async fn issue_announcements_table_stats(pool: &sqlx::PgPool) -> AnnouncementTableScanStats {
+    use sqlx::Row;
+
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(pool)
+        .await
+        .expect("flush pg stats");
+    let row = sqlx::query(
+        "SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0) AS scans,
+                COALESCE(n_tup_upd, 0) AS updates
+         FROM pg_stat_user_tables
+         WHERE relname = 'issue_announcements'",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("read pg_stat_user_tables for issue_announcements");
+    AnnouncementTableScanStats {
+        scans: row.try_get("scans").expect("read scans"),
+        updates: row.try_get("updates").expect("read updates"),
+    }
+}
+
+struct MockDiscordHarness {
+    edits: Arc<std::sync::Mutex<Vec<(String, String, Value)>>>,
+    server: tokio::task::JoinHandle<()>,
+    _root_dir: tempfile::TempDir,
+    _api_env: crate::config::TestEnvVarGuard,
+    _root_env: crate::config::TestEnvVarGuard,
+    _env_lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
+}
+
+fn install_test_discord_http_port() {
+    adk_runtime::services::discord_http::install(
+        |_conn, _intent| {
+            Box::pin(async {
+                crate::domain::outbound::DeliveryResult::Skip {
+                    reason: "unused in announcement sync tests".to_string(),
+                }
+            })
+        },
+        |conn, channel_id, message_id, content| {
+            Box::pin(async move {
+                let url = adk_runtime::services::discord_http::discord_api_url(
+                    &conn.discord_api_base,
+                    &format!("channels/{channel_id}/messages/{message_id}"),
+                );
+                let resp = conn
+                    .client
+                    .patch(&url)
+                    .header("Authorization", format!("Bot {}", conn.token))
+                    .json(&json!({ "content": content }))
+                    .send()
+                    .await
+                    .map_err(|error| {
+                        crate::domain::outbound::port::DispatchMessagePostError::new(
+                            crate::domain::outbound::port::DispatchMessagePostErrorKind::Other,
+                            error.to_string(),
+                        )
+                    })?;
+                if !resp.status().is_success() {
+                    return Err(
+                        crate::domain::outbound::port::DispatchMessagePostError::new(
+                            crate::domain::outbound::port::DispatchMessagePostErrorKind::Other,
+                            format!("mock discord returned HTTP {}", resp.status()),
+                        ),
+                    );
+                }
+                Ok(message_id.to_string())
+            })
+        },
+    );
+}
+
+impl MockDiscordHarness {
+    async fn start() -> Self {
+        use axum::extract::{Path as AxumPath, State};
+        use axum::routing::patch;
+        use axum::{Json, Router};
+
+        install_test_discord_http_port();
+        let env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+
+        let root_dir = tempfile::TempDir::new().expect("create mock agentdesk root");
+        let _ = crate::runtime_layout::ensure_credential_layout(root_dir.path());
+        let token_path = crate::runtime_layout::credential_token_path(
+            root_dir.path(),
+            crate::domain::bot_role::UtilityBotRole::Notify.alias(),
+        );
+        std::fs::create_dir_all(token_path.parent().expect("token parent dir"))
+            .expect("create credential dir");
+        std::fs::write(&token_path, "test-notify-token").expect("write notify token");
+
+        let edits = Arc::new(std::sync::Mutex::new(Vec::<(String, String, Value)>::new()));
+        let app = Router::new()
+            .route(
+                "/api/v10/channels/{channel_id}/messages/{message_id}",
+                patch(
+                    |State(edits): State<Arc<std::sync::Mutex<Vec<(String, String, Value)>>>>,
+                     AxumPath((channel_id, message_id)): AxumPath<(String, String)>,
+                     Json(payload): Json<Value>| async move {
+                        edits.lock().expect("edits lock").push((
+                            channel_id,
+                            message_id.clone(),
+                            payload,
+                        ));
+                        Json(json!({ "id": message_id }))
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&edits));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock discord server");
+        let base = format!("http://{}", listener.local_addr().expect("mock addr"));
+        let api_env = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_DISCORD_API_BASE_URL",
+            std::ffi::OsStr::new(&base),
+        );
+        let root_env = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            root_dir.path().as_os_str(),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("serve mock discord");
+        });
+
+        Self {
+            edits,
+            server,
+            _root_dir: root_dir,
+            _api_env: api_env,
+            _root_env: root_env,
+            _env_lock: env_lock,
+        }
+    }
+
+    fn captured_edits(&self) -> Vec<(String, String, Value)> {
+        self.edits.lock().expect("edits lock").clone()
+    }
+}
+
+impl Drop for MockDiscordHarness {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+#[tokio::test]
+async fn zero_open_announcements_skips_git_scan_and_runs_single_select() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(1).await;
+    seed_github_repo(&pool, ANNOUNCEMENT_TEST_REPO).await;
+
+    let commit_issues: Vec<i64> = (1..=120).collect();
+    let repo_dir = create_temp_git_repo_with_issue_commits(&commit_issues);
+    let repo_dir_str = repo_dir.path().to_str().expect("utf8 path").to_string();
+    let scanned_if_run = crate::services::git::git_mainline_issue_numbers(&repo_dir_str)
+        .expect("direct git scan should succeed");
+    assert_eq!(scanned_if_run.len(), 120);
+
+    let closed_issues: Vec<GhIssue> = (1..=25)
+        .map(|n| closed_announcement_issue(n, &format!("Historical closed #{n}"), None))
+        .collect();
+
+    let scanner_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let scanner_calls_clone = Arc::clone(&scanner_calls);
+    let before = issue_announcements_table_stats(&pool).await;
+
+    sync_github_issues_for_repo_pg_with_adapter_and_mainline(
+        &pool,
+        ANNOUNCEMENT_TEST_REPO,
+        &closed_issues,
+        &ScriptedGitHub::default(),
+        move |_| {
+            scanner_calls_clone.fetch_add(1, Ordering::SeqCst);
+            crate::services::git::git_mainline_issue_numbers(&repo_dir_str)
+                .expect("git mainline scan")
+        },
+    )
+    .await
+    .expect("sync should succeed");
+
+    let after = issue_announcements_table_stats(&pool).await;
+    let scan_delta = after.scans - before.scans;
+    let update_delta = after.updates - before.updates;
+
+    assert_eq!(
+        scanner_calls.load(Ordering::SeqCst),
+        0,
+        "git_mainline_issue_numbers must be skipped when zero open announcements exist"
+    );
+    assert_eq!(update_delta, 0, "no announcement rows should be updated");
+    assert!(
+        scan_delta <= 1,
+        "expected at most 1 SELECT against issue_announcements, got {scan_delta}"
+    );
+    assert_eq!(scan_delta, 1, "expected exactly 1 batch SELECT");
+
+    let last_synced_at: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT last_synced_at FROM github_repos WHERE id = $1")
+            .bind(ANNOUNCEMENT_TEST_REPO)
+            .fetch_one(&pool)
+            .await
+            .expect("query last_synced_at");
+    assert!(
+        last_synced_at.is_some(),
+        "github_repos.last_synced_at must still be updated"
+    );
+
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn completes_closed_and_mainline_announcements_without_querying_non_announced_commits() {
+    use sqlx::Row;
+
+    let harness = MockDiscordHarness::start().await;
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(1).await;
+    seed_github_repo(&pool, ANNOUNCEMENT_TEST_REPO).await;
+
+    seed_open_announcement(
+        &pool,
+        ANNOUNCEMENT_TEST_REPO,
+        201,
+        "Closed with PR",
+        "7001",
+        "9001",
+    )
+    .await;
+    seed_open_announcement(
+        &pool,
+        ANNOUNCEMENT_TEST_REPO,
+        202,
+        "Mainline merged only",
+        "7001",
+        "9002",
+    )
+    .await;
+
+    let mut commit_issues: Vec<i64> = (1001..=1120).collect();
+    commit_issues.push(201);
+    commit_issues.push(202);
+    let repo_dir = create_temp_git_repo_with_issue_commits(&commit_issues);
+    let repo_dir_str = repo_dir.path().to_str().expect("utf8 path").to_string();
+
+    let pr_url = format!("https://github.com/{ANNOUNCEMENT_TEST_REPO}/pull/501");
+    let closed_issues = vec![
+        closed_announcement_issue(201, "Closed with PR", Some((501, &pr_url))),
+        closed_announcement_issue(999, "Unannounced closed issue", None),
+    ];
+
+    let scanner_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let scanner_calls_clone = Arc::clone(&scanner_calls);
+    let before = issue_announcements_table_stats(&pool).await;
+
+    sync_github_issues_for_repo_pg_with_adapter_and_mainline(
+        &pool,
+        ANNOUNCEMENT_TEST_REPO,
+        &closed_issues,
+        &ScriptedGitHub::default(),
+        move |_| {
+            scanner_calls_clone.fetch_add(1, Ordering::SeqCst);
+            crate::services::git::git_mainline_issue_numbers(&repo_dir_str)
+                .expect("git mainline scan")
+        },
+    )
+    .await
+    .expect("sync should succeed");
+
+    let after = issue_announcements_table_stats(&pool).await;
+    let scan_delta = after.scans - before.scans;
+    let update_delta = after.updates - before.updates;
+    let select_scans = scan_delta - update_delta;
+
+    assert_eq!(
+        scanner_calls.load(Ordering::SeqCst),
+        1,
+        "git_mainline_issue_numbers should run once when an open announcement remains"
+    );
+    assert_eq!(update_delta, 2, "both open announcements should be updated");
+    assert_eq!(
+        select_scans, 1,
+        "expected exactly 1 SELECT (batch preload) and 0 queries for non-announced commits; total_scans={scan_delta}, updates={update_delta}"
+    );
+
+    let row_201 = sqlx::query(
+        "SELECT completed_at, completion_kind, completion_pr_number, completion_pr_url
+         FROM issue_announcements
+         WHERE repo = $1 AND issue_number = 201",
+    )
+    .bind(ANNOUNCEMENT_TEST_REPO)
+    .fetch_one(&pool)
+    .await
+    .expect("fetch #201");
+    assert!(
+        row_201
+            .try_get::<Option<DateTime<Utc>>, _>("completed_at")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        row_201
+            .try_get::<Option<String>, _>("completion_kind")
+            .unwrap()
+            .as_deref(),
+        Some("merged")
+    );
+    assert_eq!(
+        row_201
+            .try_get::<Option<i64>, _>("completion_pr_number")
+            .unwrap(),
+        Some(501)
+    );
+    assert_eq!(
+        row_201
+            .try_get::<Option<String>, _>("completion_pr_url")
+            .unwrap()
+            .as_deref(),
+        Some(pr_url.as_str())
+    );
+
+    let row_202 = sqlx::query(
+        "SELECT completed_at, completion_kind, completion_pr_number, completion_pr_url
+         FROM issue_announcements
+         WHERE repo = $1 AND issue_number = 202",
+    )
+    .bind(ANNOUNCEMENT_TEST_REPO)
+    .fetch_one(&pool)
+    .await
+    .expect("fetch #202");
+    assert!(
+        row_202
+            .try_get::<Option<DateTime<Utc>>, _>("completed_at")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        row_202
+            .try_get::<Option<String>, _>("completion_kind")
+            .unwrap()
+            .as_deref(),
+        Some("merged")
+    );
+    assert_eq!(
+        row_202
+            .try_get::<Option<i64>, _>("completion_pr_number")
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        row_202
+            .try_get::<Option<String>, _>("completion_pr_url")
+            .unwrap(),
+        None
+    );
+
+    let edits = harness.captured_edits();
+    assert_eq!(edits.len(), 2, "expected exactly 2 Discord edit calls");
+    assert_eq!(edits[0].1, "9001");
+    assert_eq!(edits[1].1, "9002");
+
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn all_open_announcements_closed_by_github_skips_git_scan() {
+    use sqlx::Row;
+
+    let harness = MockDiscordHarness::start().await;
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    seed_github_repo(&pool, ANNOUNCEMENT_TEST_REPO).await;
+
+    seed_open_announcement(
+        &pool,
+        ANNOUNCEMENT_TEST_REPO,
+        301,
+        "Closed without PR",
+        "7001",
+        "9003",
+    )
+    .await;
+
+    let scanner_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let scanner_calls_clone = Arc::clone(&scanner_calls);
+    let closed_issues = vec![closed_announcement_issue(301, "Closed without PR", None)];
+
+    sync_github_issues_for_repo_pg_with_adapter_and_mainline(
+        &pool,
+        ANNOUNCEMENT_TEST_REPO,
+        &closed_issues,
+        &ScriptedGitHub::default(),
+        move |_| {
+            scanner_calls_clone.fetch_add(1, Ordering::SeqCst);
+            vec![301]
+        },
+    )
+    .await
+    .expect("sync should succeed");
+
+    assert_eq!(
+        scanner_calls.load(Ordering::SeqCst),
+        0,
+        "git_mainline_issue_numbers must be skipped when all open announcements matched closed GitHub issues"
+    );
+
+    let row_301 = sqlx::query(
+        "SELECT completed_at, completion_kind, completion_pr_number, completion_pr_url
+         FROM issue_announcements
+         WHERE repo = $1 AND issue_number = 301",
+    )
+    .bind(ANNOUNCEMENT_TEST_REPO)
+    .fetch_one(&pool)
+    .await
+    .expect("fetch #301");
+    assert!(
+        row_301
+            .try_get::<Option<DateTime<Utc>>, _>("completed_at")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        row_301
+            .try_get::<Option<String>, _>("completion_kind")
+            .unwrap()
+            .as_deref(),
+        Some("closed")
+    );
+    assert_eq!(
+        row_301
+            .try_get::<Option<i64>, _>("completion_pr_number")
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        row_301
+            .try_get::<Option<String>, _>("completion_pr_url")
+            .unwrap(),
+        None
+    );
+    assert_eq!(harness.captured_edits().len(), 1);
+
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn single_issue_complete_issue_announcement_pg_still_works() {
+    use crate::services::issue_announcements::{
+        IssueCompletionEvent, IssueCompletionKind, complete_issue_announcement_pg,
+    };
+
+    let harness = MockDiscordHarness::start().await;
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+
+    let missed = complete_issue_announcement_pg(
+        &pool,
+        IssueCompletionEvent {
+            repo: ANNOUNCEMENT_TEST_REPO.to_string(),
+            issue_number: 404,
+            title: Some("Missing".to_string()),
+            kind: IssueCompletionKind::Closed,
+            pr_number: None,
+            pr_url: None,
+        },
+    )
+    .await
+    .expect("miss should not error");
+    assert!(!missed);
+
+    seed_open_announcement(
+        &pool,
+        ANNOUNCEMENT_TEST_REPO,
+        405,
+        "Single issue completion",
+        "7001",
+        "9005",
+    )
+    .await;
+    let completed = complete_issue_announcement_pg(
+        &pool,
+        IssueCompletionEvent {
+            repo: ANNOUNCEMENT_TEST_REPO.to_string(),
+            issue_number: 405,
+            title: Some("Single issue completion".to_string()),
+            kind: IssueCompletionKind::Closed,
+            pr_number: None,
+            pr_url: None,
+        },
+    )
+    .await
+    .expect("hit should succeed");
+    assert!(completed);
+    assert_eq!(harness.captured_edits().len(), 1);
+
+    pool.close().await;
+    db.drop().await;
 }

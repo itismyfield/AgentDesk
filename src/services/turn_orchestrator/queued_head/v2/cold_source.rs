@@ -21,7 +21,7 @@ impl Owner {
             return self.flush_source_intent();
         }
         let key: AttemptRef =
-            serde_json::from_value(ticket.key.clone()).map_err(|e| e.to_string())?;
+            serde_json::from_value(ticket.key.to_value()).map_err(|e| e.to_string())?;
         let head = self
             .snapshot
             .head_injection
@@ -50,13 +50,6 @@ impl Owner {
         });
         self.commit(next)?;
         self.flush_source_intent()
-    }
-
-    /// The tickets whose pre-key pins still wait for their history ACK.
-    pub fn source_binding_tickets(&self) -> Vec<NativeTicket> {
-        (self.snapshot.source_bindings.iter())
-            .map(|intent| intent.ticket.clone())
-            .collect()
     }
 
     pub fn source_binding(&self, ticket: &NativeTicket) -> Result<Option<BindingIntent>, String> {
@@ -135,7 +128,7 @@ impl Owner {
         if let Some(source) = source {
             let value = serde_json::to_value(source).map_err(|e| e.to_string())?;
             let key: AttemptRef =
-                serde_json::from_value(ticket.key.clone()).map_err(|e| e.to_string())?;
+                serde_json::from_value(ticket.key.to_value()).map_err(|e| e.to_string())?;
             for input in next
                 .head_injection
                 .iter_mut()
@@ -156,7 +149,7 @@ impl Owner {
                 if let BindAt::Settled {
                     attempt, source, ..
                 } = &mut bind.at
-                    && ticket.key["attempt"]["nonce"] == *attempt
+                    && ticket.key.nonce() == Some(attempt.as_str())
                 {
                     *source = Some(value.clone());
                 }

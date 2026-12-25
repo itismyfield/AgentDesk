@@ -1,4 +1,9 @@
+<!-- doc-path-refs: removed src/engine/ops/exec_ops.rs src/engine/ops/exec_ops/inflight_remove_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/inflight/circuit_removal.rs src/services/discord/inflight/clear_store/identity.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/clear_store/mod.rs src/services/discord/inflight/rebind_reap.rs src/services/discord/inflight/removal.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop/content_arms.rs src/services/discord/turn_bridge/terminal_outcome_delivery.rs -->
 # Owner start failure slice
+<!-- doc-path-refs: removed src/services/discord/inflight/clear_store/abandon.rs src/services/discord/inflight/removal/boot_reaper.rs src/services/discord/inflight/removal/scoped_restore.rs -->
 
 Historical RED code SHA: `b0bab6ebf693502f86c0b2e2c0307033fa411c29`.
 Live repair code SHA: `5ddbd56e9a06f163fedec1807ee38d718ff0cef0`; two-fact contract follows below.
@@ -37,9 +42,9 @@ ReserveResetsFailures exit 12; repository model bytes remain unchanged during th
 Historical RED replay at the historical SHA above:
 ingress admits A/B (`input_owner/ingress.rs:400–463`); wake grants A (`drive.rs:96–123,168–180`,
 `v2.rs:300–313`); wrapper fails before reserve (`owner_input.rs:510–571,702–735`). The bound refusal
-is now `provider_dispatch.rs:725–758`, through `claude/herdr_turn.rs:288–287` before its hook.
+is now `provider_dispatch.rs`, through `claude/herdr_turn.rs:288–287` before its hook.
 Generic Error renders the placeholder (`content_arms.rs:437` onward). QueueEligible completion
-(`queue_io/backstop.rs:689–723`, `queue_dispatch/kickoff.rs:126`) opens a fresh pass with
+(`queue_io/backstop.rs`, `queue_dispatch/kickoff.rs:126`) opens a fresh pass with
 `stalled=false`, regranting A for a second and third start. NotSent-only suppression
 (`content_arms.rs:418–436`, `terminal_outcome_delivery.rs:247–255`) deletes the placeholder and
 emits no completion; quiet recovery supplies no wake. Existing holds are uncounted.
@@ -89,10 +94,10 @@ and duplicate notifications cannot release another closing pin or create another
 | Physical point | Existing path / authority |
 |---|---|
 | `inflight.rs:578` | Policy API `remove_inflight_row_for_policy_op`; public JS `src/engine/ops/exec_ops.rs:323–389` |
-| `inflight/circuit_removal.rs:74` | Checked delete with circuit handoff |
+| `inflight/circuit_removal.rs` `delete` | Checked delete with circuit handoff |
 | `inflight/rebind_reap.rs:311` | Abandoned rebind reap |
-| `inflight/rebind_reap.rs:387` | Other-provider abandoned rebind reap |
-| `inflight/removal.rs:377` | Existing stale-generation invalidation |
+| `inflight/rebind_reap.rs` | Other-provider abandoned rebind reap |
+| `inflight/removal.rs` | Existing stale-generation invalidation |
 | `inflight/removal/boot_reaper.rs:218` | Locked boot verdict for stale/provider-mismatch/malformed rows |
 | `inflight/clear_store/mod.rs:79` | Ordinary receipt-protected clear |
 | `inflight/clear_store/mod.rs:324` | Guarded active-path archive rename |

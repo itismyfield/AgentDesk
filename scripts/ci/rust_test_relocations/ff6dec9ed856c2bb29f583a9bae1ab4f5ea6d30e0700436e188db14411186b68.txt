@@ -1,0 +1,1 @@
+adk-engine src/services/agents/serialization.rs services::agents::serialization::tests::build_channel_deeplinks_emits_https_and_discord_scheme_pair adk-engine src/services/agents/query.rs services::agents::query::tests::build_channel_deeplinks_emits_https_and_discord_scheme_pair

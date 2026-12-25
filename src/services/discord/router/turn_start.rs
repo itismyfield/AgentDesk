@@ -1,10 +1,8 @@
 use super::super::*;
-use super::response_format::retry_prompt_context::store;
 use crate::services::discord::session_runtime::load_session_runtime_state;
-use crate::services::discord::turn_bridge::{emit_session_strategy_lifecycle, retry_prompt_store};
-use crate::services::observability::recovery_audit::RecoveryAuditRecord;
 use crate::services::observability::turn_lifecycle::{
-    SessionStrategyDetails, TurnEvent, provider_session_fingerprint,
+    SessionStrategyDetails, TurnEvent, TurnLifecycleEmit, emit_turn_lifecycle,
+    provider_session_fingerprint,
 };
 use crate::services::turn_orchestrator::TurnAdmissionOrder;
 use poise::serenity_prelude::{ChannelId, MessageId};
@@ -19,13 +17,27 @@ pub(crate) use crate::services::turn_orchestrator::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HeadlessTurnReservation {
     pub(super) user_msg_id: MessageId,
-    pub(super) placeholder_msg_id: MessageId,
     /// How the start claims the mailbox: at once, or behind input queued or reserved before it.
     admission: TurnAdmissionOrder,
+    pub(super) http_input: bool,
+    pub(super) preserve_prompt_whitespace: bool,
 }
 
 impl HeadlessTurnReservation {
-    /// Names a new iMessage or Decision admission by its origin (iMessage before its reply episode binds); restored owner fronts keep their ID.
+    pub(in crate::services::discord) fn http_start(self) -> Self {
+        Self {
+            http_input: true,
+            ..self.behind_queue()
+        }
+    }
+
+    pub(in crate::services::discord) fn preserving_prompt_whitespace(self) -> Self {
+        Self {
+            preserve_prompt_whitespace: true,
+            ..self
+        }
+    }
+
     pub(in crate::services::discord) fn for_input(
         self,
         channel: ChannelId,
@@ -61,9 +73,6 @@ pub(super) fn discord_turn_id(channel_id: ChannelId, user_msg_id: MessageId) -> 
     crate::db::turns::discord_turn_id(channel_id.get(), user_msg_id.get())
 }
 
-#[cfg(test)]
-pub(super) const HEADLESS_TURN_MESSAGE_ID_BASE: u64 = 9_100_000_000_000_000_000;
-#[cfg(not(test))]
 const HEADLESS_TURN_MESSAGE_ID_BASE: u64 = 9_100_000_000_000_000_000;
 const HEADLESS_TURN_MESSAGE_ID_EPOCH_MILLIS: u64 = 1_700_000_000_000;
 const HEADLESS_TURN_MESSAGE_IDS_PER_MILLI: u64 = 1_024;
@@ -93,17 +102,7 @@ fn current_unix_millis() -> u64 {
         .unwrap_or(0)
 }
 
-#[cfg(test)]
-pub(super) fn headless_turn_message_id_seed(now_millis: u64, process_id: u32) -> u64 {
-    headless_turn_message_id_seed_impl(now_millis, process_id)
-}
-
-#[cfg(not(test))]
 fn headless_turn_message_id_seed(now_millis: u64, process_id: u32) -> u64 {
-    headless_turn_message_id_seed_impl(now_millis, process_id)
-}
-
-fn headless_turn_message_id_seed_impl(now_millis: u64, process_id: u32) -> u64 {
     let max_elapsed_millis =
         (u64::MAX - HEADLESS_TURN_MESSAGE_ID_BASE - (HEADLESS_TURN_MESSAGE_IDS_PER_MILLI - 1))
             / HEADLESS_TURN_MESSAGE_IDS_PER_MILLI;
@@ -119,20 +118,40 @@ fn headless_turn_message_id_seed_impl(now_millis: u64, process_id: u32) -> u64 {
 pub(in crate::services::discord) fn owner_headless_turn(
     message: MessageId,
 ) -> HeadlessTurnReservation {
-    let placeholder_msg_id = next_headless_turn_message_id();
     let admission = TurnAdmissionOrder::BehindQueue;
     HeadlessTurnReservation {
         user_msg_id: message,
-        placeholder_msg_id,
         admission,
+        http_input: false,
+        preserve_prompt_whitespace: false,
     }
 }
 
 pub(in crate::services::discord) fn reserve_headless_turn() -> HeadlessTurnReservation {
     HeadlessTurnReservation {
         user_msg_id: next_headless_turn_message_id(),
-        placeholder_msg_id: next_headless_turn_message_id(),
         admission: TurnAdmissionOrder::Immediate,
+        http_input: false,
+        preserve_prompt_whitespace: false,
+    }
+}
+
+#[derive(Debug)]
+pub(in crate::services::discord) enum ClaimBusy {
+    Transition(u64),
+    Mailbox(u64),
+}
+
+impl From<ClaimBusy> for HeadlessTurnStartError {
+    fn from(busy: ClaimBusy) -> Self {
+        Self::Conflict(match busy {
+            ClaimBusy::Transition(channel) => {
+                let wait = super::super::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT
+                    .as_secs();
+                format!("session transition stayed busy for {wait} seconds on channel {channel}")
+            }
+            ClaimBusy::Mailbox(channel) => format!("agent mailbox is busy for channel {channel}"),
+        })
     }
 }
 
@@ -144,175 +163,34 @@ pub(in crate::services::discord) async fn claim_reserved_headless_turn(
     channel_id: ChannelId,
     request_owner: UserId,
     reservation: &HeadlessTurnReservation,
-    (provider, role_id): (ProviderKind, Option<String>),
     front: Option<crate::services::turn_orchestrator::OwnerFront>,
-) -> Result<(tokio::sync::OwnedMutexGuard<()>, Arc<CancelToken>), HeadlessTurnStartError> {
+) -> Result<(tokio::sync::OwnedMutexGuard<()>, Arc<CancelToken>), ClaimBusy> {
     let channel = channel_id.get();
-    let transition = shared.session_transition_locks.acquire(channel_id).await;
-    let transition = transition.map_err(|_| {
-        let wait = super::super::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT.as_secs();
-        let error =
-            format!("session transition stayed busy for {wait} seconds on channel {channel}");
-        HeadlessTurnStartError::Conflict(error)
-    })?;
+    let transition = shared
+        .session_transition_locks
+        .acquire(channel_id)
+        .await
+        .map_err(|_| ClaimBusy::Transition(channel))?;
     let cancel_token = Arc::new(CancelToken::new());
-    cancel_token.native_stop.receipt_sink().arm_first_key();
+    cancel_token.native_stop.first_key().arm();
     let (token, message) = (cancel_token.clone(), reservation.user_msg_id);
-    let claim = async move {
-        match reservation.admission {
-            TurnAdmissionOrder::Immediate if front.is_none() => {
-                let start = super::super::mailbox_try_start_turn;
-                start(shared, channel_id, token, request_owner, message).await
-            }
-            _ => {
-                let start = super::super::queue_io::mailbox_try_start_turn_behind_queue;
-                start(shared, channel_id, token, request_owner, message, front).await
-            }
+    let started = match reservation.admission {
+        TurnAdmissionOrder::Immediate if front.is_none() => {
+            let start = super::super::mailbox_try_start_turn;
+            start(shared, channel_id, token, request_owner, message).await
+        }
+        _ => {
+            let start = super::super::queue_io::mailbox_try_start_turn_behind_queue;
+            start(shared, channel_id, token, request_owner, message, front).await
         }
     };
-    let with_identity = crate::services::agent_recovery::admission::with_turn_identity;
-    if !with_identity(provider, role_id, claim).await {
-        let error = format!("agent mailbox is busy for channel {channel}");
-        return Err(HeadlessTurnStartError::Conflict(error));
+    if !started {
+        return Err(ClaimBusy::Mailbox(channel));
     }
     Ok((transition, cancel_token))
 }
 
 // idle/턴수와 무관하게 resume id를 보존한다. 명시적 초기화는 !clear 또는 /clear로 한다.
-
-pub(super) fn dispatch_reset_lifecycle_code(
-    reset_provider_state: bool,
-    recreate_tmux: bool,
-) -> &'static str {
-    match (reset_provider_state, recreate_tmux) {
-        (true, true) => "dispatch_provider_reset_recreate_tmux",
-        (true, false) => "dispatch_provider_reset",
-        (false, true) => "dispatch_recreate_tmux",
-        (false, false) => "dispatch_session_reuse",
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct FormattedSessionRetryContext {
-    pub(super) raw_context: String,
-    pub(super) formatted_context: String,
-    pub(super) audit_record: Option<RecoveryAuditRecord>,
-}
-
-impl FormattedSessionRetryContext {
-    pub(super) fn recovery_message_count(&self) -> usize {
-        count_recovery_message_lines(&self.raw_context)
-    }
-}
-
-pub(super) fn count_recovery_message_lines(raw_context: &str) -> usize {
-    raw_context
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .count()
-}
-
-pub(super) fn take_session_retry_context(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    turn_id: Option<&str>,
-) -> Option<FormattedSessionRetryContext> {
-    let context = super::super::turn_bridge::take_session_retry_context_for_turn_with_audit(
-        shared.pg_pool.as_ref(),
-        channel_id.get(),
-        turn_id,
-    )?;
-    let formatted_context =
-        super::response_format::format_session_retry_context(&context.raw_context)?;
-    Some(FormattedSessionRetryContext {
-        raw_context: context.raw_context,
-        formatted_context,
-        audit_record: context.audit_record,
-    })
-}
-
-pub(super) fn put_back_session_retry_context(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    context: Option<&FormattedSessionRetryContext>,
-    reason: Option<&str>,
-) {
-    let Some(context) = context else {
-        return;
-    };
-    if let Err(error) =
-        super::super::turn_bridge::recovery_text::restore_session_retry_context_after_take(
-            shared.pg_pool.as_ref(),
-            channel_id.get(),
-            &context.raw_context,
-        )
-    {
-        tracing::warn!(
-            channel_id = channel_id.get(),
-            reason = reason.unwrap_or("unknown"),
-            error = %error,
-            "failed to put back recovery context after TUI-busy enqueue refusal"
-        );
-    }
-}
-
-/// Borrow the provider-scoped WIP warning until input and answer delivery are confirmed.
-pub(super) fn take_turn_end_wip_warning(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> Option<String> {
-    store::peek(
-        shared.pg_pool.as_ref(),
-        &retry_prompt_store::key("turn_end_wip_warning", provider, channel_id.get()),
-    )
-}
-
-/// Select one WIP warning; requeue returns raw context while the stash keeps ownership.
-pub(super) fn take_and_merge_wip_warning(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    reply_context: Option<String>,
-) -> (Option<String>, Option<String>) {
-    let wip_warning = take_turn_end_wip_warning(shared, provider, channel_id);
-    let reply_context = super::response_format::merge_reply_contexts(
-        reply_context,
-        wip_warning
-            .as_deref()
-            .and_then(super::response_format::format_turn_end_wip_warning_injection),
-    );
-    (wip_warning, reply_context)
-}
-
-// Restore a taken WIP warning under the same provider-scoped key when turn start fails.
-pub(super) fn put_back_turn_end_wip_warning(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    warning: Option<&str>,
-    reason: Option<&str>,
-) {
-    let Some(warning) = warning else {
-        return;
-    };
-    if let Err(error) =
-        super::super::turn_bridge::recovery_text::restore_turn_end_wip_warning_after_take(
-            shared.pg_pool.as_ref(),
-            provider,
-            channel_id.get(),
-            warning,
-        )
-    {
-        tracing::warn!(
-            channel_id = channel_id.get(),
-            provider = provider.as_str(),
-            reason = reason.unwrap_or("unknown"),
-            error = %error,
-            "failed to put back turn-end WIP warning after TUI-busy enqueue refusal"
-        );
-    }
-}
 
 type PlannedSessionSelection = (Option<String>, &'static str, Option<usize>);
 
@@ -322,19 +200,62 @@ pub(super) async fn emit_planned_session_strategy(
     channel_id: ChannelId,
     turn_id: &str,
     session_key: Option<&str>,
-    dispatch_id: Option<&str>,
-    (selection, host, provider, tmux): (
-        &PlannedSessionSelection,
+    ((selection, token), host, provider, logical): (
+        (
+            &PlannedSessionSelection,
+            &crate::services::provider::CancelToken,
+        ),
         &crate::services::turn_host::TurnHost,
         &ProviderKind,
         Option<&str>,
     ),
 ) {
-    use crate::services::turn_host::{TurnHost, session_start_is_cold};
+    use crate::services::turn_host::{ExecutionMode, TurnHost, session_start_is_cold};
+    let mode = ExecutionMode::for_request(provider, channel_id.get(), logical);
     let Some(pool) = shared.pg_pool.as_ref() else {
         return;
     };
     let awaits_proof = matches!(host, TurnHost::Herdr(_) | TurnHost::Refused(_));
+    let planned_fresh = (selection.0.is_none() && selection.2.is_some())
+        .then(|| session_strategy_lifecycle_event(None, selection.1, selection.2));
+    if selection.0.is_none()
+        && let Some(pairs) = selection.2
+    {
+        crate::services::turn_summary_line::recovery::publish(
+            provider.as_str(),
+            channel_id.get(),
+            pairs,
+        );
+    }
+    if awaits_proof {
+        let pool = pool.clone();
+        let turn = turn_id.to_owned();
+        let key = session_key.map(str::to_owned);
+        let runtime = tokio::runtime::Handle::current();
+        crate::services::provider::session_prompt::on_fresh_launch_with_recovery(
+            token,
+            move |_, recovery_pairs| {
+                let Some(event) = recovery_pairs
+                    .map(|pairs| {
+                        session_strategy_lifecycle_event(None, "resume_failed", Some(pairs))
+                    })
+                    .or(planned_fresh)
+                else {
+                    return;
+                };
+                runtime.spawn(async move {
+                    emit_session_strategy_lifecycle(
+                        &pool,
+                        channel_id,
+                        &turn,
+                        key.as_deref(),
+                        event,
+                    )
+                    .await;
+                });
+            },
+        );
+    }
     let Some(event) = planned_session_strategy_event(
         awaits_proof,
         selection.0.as_deref(),
@@ -345,19 +266,45 @@ pub(super) async fn emit_planned_session_strategy(
     };
     if let TurnEvent::SessionResumed(details) = &event
         && details.reason != "db_provider_session_restored"
-        && !session_start_is_cold(pool, provider, channel_id.get(), (session_key, tmux)).await
+        && !session_start_is_cold(pool, provider, channel_id.get(), session_key, mode).await
     {
         return;
     }
-    emit_session_strategy_lifecycle(
-        Some(pool),
-        channel_id,
-        turn_id,
-        session_key,
-        dispatch_id,
+    emit_session_strategy_lifecycle(pool, channel_id, turn_id, session_key, event).await;
+}
+
+async fn emit_session_strategy_lifecycle(
+    pool: &sqlx::PgPool,
+    channel_id: ChannelId,
+    turn_id: &str,
+    session_key: Option<&str>,
+    event: TurnEvent,
+) {
+    let summary = match &event {
+        TurnEvent::SessionResumed(details) => format!(
+            "selected resumed provider session strategy: {}",
+            details.reason
+        ),
+        TurnEvent::SessionFresh(details) => format!(
+            "selected fresh provider session strategy: {}",
+            details.reason
+        ),
+    };
+    let mut emit = TurnLifecycleEmit::new(
+        turn_id.to_string(),
+        channel_id.get().to_string(),
         event,
-    )
-    .await;
+        summary,
+    );
+    if let Some(session_key) = session_key.map(str::trim).filter(|value| !value.is_empty()) {
+        emit = emit.session_key(session_key.to_string());
+    }
+    if let Err(error) = emit_turn_lifecycle(pool, emit).await {
+        tracing::warn!(
+            "failed to emit session strategy lifecycle event for turn {}: {error}",
+            turn_id
+        );
+    }
 }
 
 pub(super) fn planned_session_strategy_event(
@@ -408,30 +355,11 @@ pub(super) async fn log_session_strategy_diagnostic(
     provider_session_id: Option<&str>,
     adk_session_key: Option<&str>,
     tmux_session_name: Option<&str>,
-    recovery_context_present: bool,
     memento_context_loaded: bool,
 ) {
-    let tmux_alive = if let Some(tmux_name) = tmux_session_name
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        let tmux_name = tmux_name.to_string();
-        tokio::task::spawn_blocking(move || {
-            crate::services::platform::tmux::has_session(&tmux_name)
-        })
-        .await
-        .ok()
-    } else {
-        None
-    };
     let provider_session = provider_session_id
         .map(provider_session_fingerprint)
         .unwrap_or_else(|| "none".to_string());
-    let tmux_alive_label = match tmux_alive {
-        Some(true) => "true",
-        Some(false) => "false",
-        None => "unknown",
-    };
     let tmux_label = tmux_session_name
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -439,7 +367,7 @@ pub(super) async fn log_session_strategy_diagnostic(
     crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Strategy);
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
-        "  [{ts}] [session-strategy] channel={} provider={} dispatch={} reason={} provider_session_fp={} adk_key_present={} tmux={} tmux_alive={} recovery_context_present={} memento_context_loaded={}",
+        "  [{ts}] [session-strategy] channel={} provider={} dispatch={} reason={} provider_session_fp={} adk_key_present={} logical={} memento_context_loaded={}",
         channel_id.get(),
         provider.as_str(),
         super::response_format::dispatch_profile_label(dispatch_profile),
@@ -447,8 +375,6 @@ pub(super) async fn log_session_strategy_diagnostic(
         provider_session,
         adk_session_key.is_some(),
         tmux_label,
-        tmux_alive_label,
-        recovery_context_present,
         memento_context_loaded
     );
 }
@@ -477,15 +403,10 @@ pub(super) async fn refresh_session_strategy_after_pending_reset(
 
 pub(crate) struct IntakeRuntimeTransition {
     pub(crate) state: (Option<String>, bool, String),
-    pub(crate) recovered_fresh: bool,
     _guard: tokio::sync::OwnedMutexGuard<()>,
 }
 
 impl IntakeRuntimeTransition {
-    pub(in crate::services::discord) fn session_was_cleared(&self, taken_cleared: bool) -> bool {
-        taken_cleared || self.recovered_fresh
-    }
-
     /// The held channel lock, lent to a recovery that must not block its own intake.
     pub(in crate::services::discord) fn guard(&self) -> &tokio::sync::OwnedMutexGuard<()> {
         &self._guard
@@ -495,22 +416,6 @@ impl IntakeRuntimeTransition {
         let output = claim.await;
         drop(self);
         output
-    }
-}
-
-async fn intake_runtime_transition_with_guard(
-    shared: &Arc<SharedData>,
-    effective_channel_id: ChannelId,
-    fallback_state: (Option<String>, bool, String),
-    guard: tokio::sync::OwnedMutexGuard<()>,
-) -> IntakeRuntimeTransition {
-    let mut data = shared.core.lock().await;
-    let state = load_session_runtime_state(&mut data.sessions, effective_channel_id)
-        .unwrap_or(fallback_state);
-    IntakeRuntimeTransition {
-        state,
-        recovered_fresh: false,
-        _guard: guard,
     }
 }
 
@@ -524,53 +429,11 @@ pub(crate) async fn try_intake_runtime_transition_after_redirect(
         .lock(effective_channel_id)
         .try_lock_owned()
         .map_err(|_| super::super::session_transition::SessionTransitionBusy)?;
-    Ok(
-        intake_runtime_transition_with_guard(shared, effective_channel_id, fallback_state, guard)
-            .await,
-    )
-}
-
-pub(in crate::services::discord) async fn release_mailbox_after_placeholder_post_failure(
-    shared: &Arc<SharedData>,
-    provider: &super::super::ProviderKind,
-    channel_id: ChannelId,
-) -> bool {
-    let finish = super::super::mailbox_finish_turn(shared, provider, channel_id).await;
-    if finish.mailbox_online && finish.has_pending {
-        super::super::schedule_deferred_idle_queue_kickoff(
-            shared.clone(),
-            provider.clone(),
-            channel_id,
-            "intake_placeholder_post_failed",
-        );
-        true
-    } else {
-        false
-    }
-}
-
-pub(in crate::services::discord) async fn release_mailbox_after_hosted_tui_busy_pre_submit(
-    shared: &Arc<SharedData>,
-    provider: &super::super::ProviderKind,
-    channel_id: ChannelId,
-) -> bool {
-    let finish = super::super::mailbox_finish_turn(shared, provider, channel_id).await;
-    if finish.mailbox_online && finish.has_pending {
-        // #4270 B — edge-trigger conversion: do NOT re-arm the fast ~2s deferred
-        // kickoff for a hosted-TUI busy-defer release (that fixed-delay re-kick,
-        // combined with the mailbox-only kickoff gate, was the ~2s promote
-        // spin). Arm ONLY the slow (60s) fail-open backstop; the fast wakeup is
-        // delegated to the watcher-idle re-drain when the TUI reaches Idle, and
-        // the pre-claim readiness gate (#4270 A) absorbs any interim kick
-        // without re-claiming the mailbox.
-        super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            provider,
-            channel_id,
-            "hosted_tui_busy_pre_submit_pending",
-        )
-        .await
-    } else {
-        false
-    }
+    let mut data = shared.core.lock().await;
+    let state = load_session_runtime_state(&mut data.sessions, effective_channel_id)
+        .unwrap_or(fallback_state);
+    Ok(IntakeRuntimeTransition {
+        state,
+        _guard: guard,
+    })
 }

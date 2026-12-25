@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import check_durable_frontier_writer_call_sites as rust
 import generate_inventory_docs as inventory
@@ -76,15 +77,7 @@ REMOVED_MODULE = "input" + "_runtime"
 
 def module_revivals(root):
     """Paths under src that bring the removed module back by name or path."""
-    word = re.compile(r"\b" + REMOVED_MODULE + r"\b")
-    revived = []
-    for path in sorted((root / "src").rglob("*")):
-        relative = path.relative_to(root)
-        if REMOVED_MODULE in relative.parts or path.stem == REMOVED_MODULE or (
-            path.suffix == ".rs" and path.is_file() and word.search(path.read_text())
-        ):
-            revived.append(relative.as_posix())
-    return revived
+    return revival_paths(root)[0]
 
 
 INPUT_ROOT = "src/services/tui_input"
@@ -103,27 +96,36 @@ REMOVED_INPUT_NAMES = (
 
 def input_engine_revivals(root):
     """Paths that bring a removed tui_input engine file, its mod line or its type back."""
+    return revival_paths(root)[1]
+
+
+def revival_paths(root):
     base = root / INPUT_ROOT
-    revived = set()
+    engines = set()
     for stem in REMOVED_INPUT_FILES:
         for candidate in (base / (stem + ".rs"), base / stem):
             if candidate.exists():
-                revived.add(candidate.relative_to(root).as_posix())
+                engines.add(candidate.relative_to(root).as_posix())
     mods = re.compile(r"\bmod\s+(?:" + "|".join(Path(s).name for s in REMOVED_INPUT_FILES) + r")\b")
     names = re.compile(r"\b(?:" + "|".join(REMOVED_INPUT_NAMES) + r")\b")
-    for path in sorted((root / "src").rglob("*.rs")):
-        text = path.read_text()
-        if names.search(text) or (base in path.parents and mods.search(text)):
-            revived.add(path.relative_to(root).as_posix())
-    return sorted(revived)
+    word = re.compile(r"\b" + REMOVED_MODULE + r"\b")
+    modules = []
+    for path in sorted((root / "src").rglob("*")):
+        relative = path.relative_to(root)
+        text = path.read_text() if path.match("*.rs") else ""
+        if REMOVED_MODULE in relative.parts or path.stem == REMOVED_MODULE or (
+            path.suffix == ".rs" and word.search(text)
+        ):
+            modules.append(relative.as_posix())
+        if text and (names.search(text) or (base in path.parents and mods.search(text))):
+            engines.add(relative.as_posix())
+    return modules, sorted(engines)
 
 
 EXPECTED = {
-    "health/snapshot.rs": {"get": 1, "iter": 2, "contains_key": 1},
+    "external_adopt.rs": {"iter": 1},
+    "health/snapshot.rs": {"get": 1, "iter": 1},
     "reaction_lifecycle.rs": {"declare": 1, "into_iter": 1, "iter": 1},
-    "relay_recovery/apply.rs": {"len": 2, "retain": 1},
-    "router/intake_gate.rs": {"get": 1, "remove": 1},
-    "router/intake_gate/thread_guard_release.rs": {"iter": 1, "remove_if": 1},
     "router/message_handler/intake_turn/adk_thread.rs": {"contains_key": 1, "insert": 1, "iter": 1, "retain": 1},
     "router/message_handler/intake_turn.rs": {"contains_key": 1},
     "runtime_bootstrap/shared_data.rs": {"initialize": 1},
@@ -138,24 +140,14 @@ RETAIN_ARGUMENTS = {
     "turn_finalizer/cleanup.rs": [
         "|parent,thread|{letremove=*thread==channel_id;ifremove{parents.push(*parent);}!remove}",
     ],
-    "relay_recovery/apply.rs": [
-        "|parent,thread|{letremove=*parent==channel||*thread==channel;ifremove{removed_parents.push(*parent);}!remove}",
-    ],
 }
 
 RELEASES = {
     "collect_and_clear_thread_parents": {
         "turn_finalizer/cleanup.rs": 1,
-        "router/intake_gate/stale_turn.rs": 1,
-        "relay_recovery/apply.rs": 1,
-        "turn_finalizer/policy_commit.rs": 1,
     },
     "kick_thread_parents_after_turn_release": {
-        "turn_finalizer/finalize.rs": 1,
-        "turn_finalizer/cleanup/terminal_release.rs": 1,
-        "health/recovery.rs": 2,
-        "turn_finalizer/guarded_finish_residue.rs": 1,
-        "turn_finalizer/cleanup/already_finalized.rs": 1,
+        "health/recovery.rs": 1,
     },
 }
 
@@ -164,6 +156,7 @@ class Census(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         files = sorted((ROOT / "src").rglob("*.rs"))
+        cls.removed_modules, cls.removed_engines = revival_paths(ROOT)
         excluded = cfg_test_files(files)
         cls.sources = {
             path.relative_to(ROOT).as_posix(): rust._production_text(path)
@@ -177,7 +170,7 @@ class Census(unittest.TestCase):
         }
         self.assertEqual(actual, {path: Counter(ops) for path, ops in EXPECTED.items()})
 
-    def test_all_thirteen_release_paths_remain_in_the_census(self):
+    def test_all_release_paths_remain_in_the_census(self):
         for helper, expected in RELEASES.items():
             actual = {}
             for path, source in self.sources.items():
@@ -186,9 +179,6 @@ class Census(unittest.TestCase):
                 if count:
                     actual[path.removeprefix(D)] = count
             self.assertEqual(actual, expected, helper)
-        self.assertEqual(sum(RELEASES["kick_thread_parents_after_turn_release"].values())
-                         + sum(RELEASES["collect_and_clear_thread_parents"].values())
-                         - 1 + 4, 13)  # Remove the wrapper; add four direct deletions.
 
     def test_retain_predicates_only_remove_edges(self):
         # Retain exposes a mutable value, so operation counts alone miss edge replacement.
@@ -214,30 +204,51 @@ class Census(unittest.TestCase):
     def test_writer_target_admission_and_claimed_route_order_remain(self):
         writer = self.sources[D + "router/message_handler/intake_turn/adk_thread.rs"]
         compact = re.sub(r"\s+", "", writer)
-        # The one writer publishes a resolved route; each route names its parent only after its
-        # target is admitted and bootstrapped, and intake publishes it only once the claim succeeded.
         writes = [m.start() for m in re.finditer(r"thread_parents\.insert\(", compact)]
         self.assertEqual(len(writes), 1)
-        self.assertLess(compact.index("fnpublish(route:&Route,shared:&Arc<SharedData>,provider:&ProviderKind)"), writes[0])
-        # A replaced parent edge is released with its queue kick, like every other edge removal.
+        publish = compact.index("fnpublish(route:&Route,shared:&Arc<SharedData>,provider:&ProviderKind){")
+        _, end = inventory.scan_balanced(compact, compact.index("{", publish), "{", "}")
         kick = compact.index("cleanup::kickoff_thread_parents_after_finalize(shared,provider,replaced);")
+        self.assertLess(publish, writes[0])
         self.assertLess(writes[0], kick)
-        self.assertLess(writes[0], compact.index("asyncfnredirect_dispatch("))
-        inserts = [m.start() for m in re.finditer(r"parent=Some\(channel_id\);", compact)]
-        self.assertEqual(len(inserts), 2)
-        # A reused thread passes its host judgment before it is bootstrapped.
-        start = compact.index("host_refusal::admitted_uploads(http,shared,provider,target,input)")
-        for index, target in enumerate(["tid", "thread.id"]):
-            bootstrap = compact.index("bootstrap_thread_session(shared," + target + ",", start)
-            self.assertLess(bootstrap, inserts[index])
+        self.assertLess(kick, end)
+
+        resolver = compact.index("fnresolve(shared:&SharedData,channel_id:ChannelId,queued:Option<Route>)->Route{")
+        resolved, _ = inventory.scan_balanced(compact, compact.index("{", resolver), "{", "}")
+        self.assertEqual(
+            resolved,
+            "matchqueued{Some(queued)ifqueued.target==channel_id=>queued,_=>Route{"
+            "target:channel_id,parent:parent_of(shared,channel_id),role:inherited_role(shared,channel_id),},}",
+        )
+
         root = re.sub(r"\s+", "", self.sources[D + "router/message_handler/intake_turn.rs"])
-        claim = root.index(".complete_mailbox_claim(")
-        self.assertEqual(root.count("adk_thread::publish(&route,shared,&provider);"), 1)
-        self.assertLess(claim, root.index("ifstarted{adk_thread::publish(&route,shared,&provider);}"))
         body = root.index("pub(super)asyncfnhandle_text_message(")
-        redirect = root.index("adk_thread::redirect_dispatch(", body)
-        self.assertIn("letIntakeRequest{intake_outbox_id,channel_id,", root[body:redirect])
-        self.assertIn("letoriginal_channel_id=channel_id;", root[body:redirect])
+        admitted = root.index(
+            "letinbound=(channel_id,channel_id,_queued_drain);letinput=(preloaded_uploads,agy_ready);"
+            "letadmitted=host_refusal::admitted_owner_uploads(http,shared,(&settings_provider,channel_lookup.as_ref()),inbound,owner.as_ref(),input);"
+            "letSome(preloaded_uploads)=admitted.await?else{returnOk(IntakeExecution::Executed);};",
+            body,
+        )
+        resolve = root.index("letroute=adk_thread::resolve(shared,channel_id,queued);", body)
+        binding = root.index(
+            "letSome(resolved_role_binding)=adk_thread::turn_binding(deps,route,final_thread_parent.as_ref(),"
+            "(&mutpending_uploads,taken),).awaitelse{"
+            "returnpre_admission_control::handled_locally(owner).await;};",
+            body,
+        )
+        claim = root.index(
+            "letstarted=intake_runtime_transition.complete_mailbox_claim(try_start_intake_turn("
+            "shared,channel_id,",
+            body,
+        )
+        publication = "adk_thread::publish(&route,shared,&provider);"
+        self.assertEqual(root.count(publication), 1)
+        published = root.index("ifstarted{" + publication + "}", body)
+        observed = root.index("claim_bootstrap::bootstrap_claimed_turn(", body)
+        order = (admitted, resolve, binding, claim, published, observed)
+        self.assertEqual(order, tuple(sorted(order)))
+        self.assertIn("letIntakeRequest{intake_outbox_id,channel_id,", root[body:admitted])
+        self.assertNotIn("letchannel_id=route.target;", root)
         self.assertNotIn("handle_text_message_" + "admitted", root)
         self.assertNotIn("intake_gate::" + "ledger", root)
 
@@ -278,9 +289,25 @@ class Census(unittest.TestCase):
             parent.write_text('#[cfg(any(test, feature="live"))]\nmod fixture;\n')
             self.assertEqual(cfg_test_files([parent, fixture]), set())
 
+    def test_revival_checks_read_a_shared_source_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            removed = root / "src" / REMOVED_MODULE
+            removed.mkdir(parents=True)
+            (removed / "data.txt").touch()
+            (root / INPUT_ROOT / REMOVED_INPUT_FILES[0]).mkdir(parents=True)
+            live = root / INPUT_ROOT / "live.rs"
+            live.write_text(f"mod {REMOVED_MODULE}; struct {REMOVED_INPUT_NAMES[0]};")
+            with patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+                modules, engines = revival_paths(root)
+            directory_path = "src/" + REMOVED_MODULE
+            live_path = INPUT_ROOT + "/live.rs"
+            self.assertEqual(modules, [directory_path, directory_path + "/data.txt", live_path])
+            self.assertEqual(engines, [INPUT_ROOT + "/" + REMOVED_INPUT_FILES[0], live_path])
+            read.assert_called_once_with(live)
 
     def test_removed_input_module_stays_removed(self):
-        self.assertEqual(module_revivals(ROOT), [])
+        self.assertEqual(self.removed_modules, [])
 
     def test_module_revivals_catch_paths_and_identifiers(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -298,7 +325,7 @@ class Census(unittest.TestCase):
             self.assertEqual(module_revivals(root), ["src/" + REMOVED_MODULE + ".rs"])
 
     def test_removed_input_engine_stays_removed(self):
-        self.assertEqual(input_engine_revivals(ROOT), [])
+        self.assertEqual(self.removed_engines, [])
 
     def test_input_engine_revivals_catch_files_mods_and_names(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -3,20 +3,20 @@
 
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Path, Query, State, rejection::JsonRejection},
     http::StatusCode,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::AppState;
+use super::agents_remote_requests::{RemoteRequest, exchange};
 use super::auth::HumanInputCaller;
 use super::respond::{POOL_UNAVAILABLE, Reply, fail, ok};
-use crate::db::agents::AgentChannelBindings;
+use crate::services::agents::delegation::delegated_channel;
 use crate::services::agents::input_result::{
-    FinalAnswer, InputResult, MAX_ORIGIN_ID_LEN, OriginChannel, final_answer, lookup,
+    InputResult, MAX_ORIGIN_ID_LEN, lookup, origin_channels, terminal_details,
 };
-use crate::services::provider::ProviderKind;
 
 const CONTRACT: &str = "input-result-v1";
 
@@ -48,20 +48,25 @@ pub async fn input_result(
         Ok(None) => return fail(StatusCode::NOT_FOUND, "agent_not_found"),
         Err(_) => return fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable"),
     };
-    match lookup(pool, &id, origin, &origin_channels(&bindings)).await {
-        Ok(Some(result)) => {
-            let answer = match &result {
-                InputResult::Terminal(receipt) => final_answer(pool, receipt).await,
-                _ => Ok(None),
-            };
-            match answer {
-                Ok(answer) => ok(result_body(&id, origin, result, answer)),
-                Err(error) => {
-                    tracing::warn!(agent_id = %id, %error, "input result answer read failed");
-                    fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable")
-                }
+    let found = match delegated_channel(pool, &id, origin).await {
+        Ok(delegated) => {
+            let channels = origin_channels(&bindings, delegated);
+            if channels.is_empty() {
+                Ok(None)
+            } else {
+                lookup(pool, &id, origin, &channels).await
             }
         }
+        Err(error) => Err(error),
+    };
+    match found {
+        Ok(Some(result)) => match result_body(pool, &id, origin, result).await {
+            Ok(body) => ok(body),
+            Err(error) => {
+                tracing::warn!(agent_id = %id, %error, "input result answer read failed");
+                fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable")
+            }
+        },
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(json!({"ok": false, "contract": CONTRACT, "error": "origin_not_found"})),
@@ -73,28 +78,16 @@ pub async fn input_result(
     }
 }
 
-/// Every bound channel of the agent with the provider that runs there; a channel whose binding
-/// names no single provider is read for each.
-fn origin_channels(bindings: &AgentChannelBindings) -> Vec<OriginChannel> {
-    let mut channels = Vec::new();
-    for channel in bindings.all_channels() {
-        let Some(channel_id) =
-            crate::config::resolve_channel_alias(&channel).or_else(|| channel.parse::<u64>().ok())
-        else {
-            continue;
-        };
-        let providers = match bindings.provider_for_channel(|candidate| {
-            super::agents::channel_identifier_matches(candidate, &channel)
-        }) {
-            Some(provider) => vec![provider],
-            None => vec![ProviderKind::Claude, ProviderKind::Codex],
-        };
-        channels.extend(providers.into_iter().map(|provider| OriginChannel {
-            provider: provider.as_str().to_string(),
-            channel_id,
-        }));
-    }
-    channels
+pub async fn remote_request(
+    _caller: HumanInputCaller,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<RemoteRequest>, JsonRejection>,
+) -> Reply {
+    let Ok(Json(body)) = body else {
+        return fail(StatusCode::BAD_REQUEST, "invalid_body");
+    };
+    exchange(state.pg_pool_ref(), &state.config.remote_agents, &id, body).await
 }
 
 /// The Discord-message turn id when the execution is named by one, else null.
@@ -108,39 +101,58 @@ fn message_turn_id(execution_id: &str) -> Option<&str> {
     .then_some(execution_id)
 }
 
-fn result_body(
+async fn result_body(
+    pool: &sqlx::PgPool,
     agent_id: &str,
     origin_id: &str,
     result: InputResult,
-    answer: Option<FinalAnswer>,
-) -> Value {
+) -> Result<Value, String> {
     let (channel_id, execution_id, terminal) = match result {
         // Admitted and waiting: no execution has taken the input yet.
         InputResult::Accepted { channel_id } => {
-            return json!({
+            return Ok(json!({
                 "ok": true, "contract": CONTRACT, "origin_id": origin_id, "agent_id": agent_id,
                 "channel_id": channel_id.to_string(), "consumption": "accepted",
                 "execution_id": null, "turn_id": null, "terminal": null,
-            });
+            }));
         }
         InputResult::Running {
             channel_id,
             execution_id,
         } => (channel_id.to_string(), execution_id, Value::Null),
-        InputResult::Terminal(receipt) => (
-            receipt.channel_id,
-            receipt.turn_id,
-            json!({
-                "outcome": receipt.terminal_outcome,
-                "confirmed_at": receipt.terminal_confirmed_at.to_rfc3339(),
-                // All three null unless the execution completed with a verified final record.
-                "final_answer_text": answer.as_ref().map(|a| a.text.as_str()),
-                "final_answer_boundary": answer.as_ref().map(|a| &a.boundary),
-                "final_answer_source": answer.as_ref().map(|a| a.source),
-            }),
-        ),
+        InputResult::Retained(receipt) => {
+            return Ok(json!({
+                "ok": true, "contract": CONTRACT, "origin_id": origin_id, "agent_id": agent_id,
+                "channel_id": receipt.channel_id, "consumption": "retained",
+                "retained_reason": receipt.retained_reason,
+                "execution_id": null, "turn_id": null, "terminal": null,
+            }));
+        }
+        InputResult::Terminal(receipt) => {
+            let details = terminal_details(pool, &receipt, agent_id).await?;
+            let answer = details.answer.as_ref();
+            (
+                receipt.channel_id,
+                receipt.turn_id,
+                json!({
+                    "outcome": receipt.terminal_outcome,
+                    "confirmed_at": receipt.terminal_confirmed_at.to_rfc3339(),
+                    "final_answer_text": answer.map(|a| a.text.as_str()),
+                    "final_answer_boundary": answer.map(|a| &a.boundary),
+                    "final_answer_source": answer.map(|a| a.source),
+                    "answer_absence_reason": details.answer_absence,
+                    "status": details.status,
+                    "summary": details.summary,
+                    "artifacts": details.artifacts,
+                    "unresolved_items": details.unresolved_items,
+                    "blocked": details.blocked,
+                    "next_human_action": details.next_human_action,
+                    "attempted_methods": details.attempted_methods,
+                }),
+            )
+        }
     };
-    json!({
+    Ok(json!({
         "ok": true,
         "contract": CONTRACT,
         "origin_id": origin_id,
@@ -150,9 +162,9 @@ fn result_body(
         "execution_id": execution_id,
         "turn_id": message_turn_id(&execution_id),
         "terminal": terminal,
-    })
+    }))
 }
 
 #[cfg(test)]
 #[path = "agents_input_result_tests.rs"]
-mod tests;
+pub(super) mod tests;

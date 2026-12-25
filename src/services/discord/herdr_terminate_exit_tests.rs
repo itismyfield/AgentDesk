@@ -87,13 +87,6 @@ fn act_terminate_process_exit_after_close_recovers_pg() {
             let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
             assert_eq!(herdr::row(&pool, &key).await, Some(retired));
             assert!(!herdr::held());
-            eprintln!(
-                "R11_OBSERVED {}",
-                stdout
-                    .lines()
-                    .find_map(|line| line.split_once("R11_OBSERVED ").map(|(_, seen)| seen))
-                    .unwrap_or("none")
-            );
             pool.close().await;
             db.drop().await;
         });
@@ -154,7 +147,6 @@ fn child(phase: &str) {
         let result = terminate_registered_herdr(registry.as_ref(), pool.clone(), request(), "rerun".into());
         assert_eq!(result.await, TerminationResult::Retired);
         assert_eq!(rig.writes(), Vec::new(), "an ended pane is never closed again");
-        println!("R11_OBSERVED inflight={:?}", test_turn::inflight(channel));
         pool.close().await;
     });
 }
@@ -205,7 +197,7 @@ fn clear_root_replaced_retires_without_close_pg() {
         let reply = clear.await.expect("a clear always commits").reply();
 
         let cleared = crate::services::discord::commands::SESSION_CLEARED_RESPONSE;
-        assert_eq!(reply, format!("{cleared}\n대기 메시지 0건을 비웠어요."));
+        assert_eq!(reply, cleared);
         assert!(rig.writes().is_empty(), "the restored shell is not closed");
         let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
         assert_eq!(herdr::row(&pool, &key).await, Some(retired));

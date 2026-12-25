@@ -77,40 +77,34 @@ enum_labels!(
 
 /// IPv4-mapped IPv6 is judged as IPv4.
 fn classify_peer(ip: IpAddr) -> PeerClass {
-    match ip.to_canonical() {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            if v4.is_loopback() {
-                PeerClass::Loopback
-            } else if a == 100 && (b & 0xc0) == 64 {
-                PeerClass::Tailscale
-            } else {
-                PeerClass::Outside
-            }
-        }
-        IpAddr::V6(v6) => {
-            if v6.is_loopback() {
-                PeerClass::Loopback
-            } else if v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0] {
-                PeerClass::Tailscale
-            } else {
-                PeerClass::Outside
-            }
-        }
+    if ip.to_canonical().is_loopback() {
+        PeerClass::Loopback
+    } else if crate::cluster_join::is_tailnet_ip(ip) {
+        PeerClass::Tailscale
+    } else {
+        PeerClass::Outside
     }
 }
 
-async fn filter(State(filter): State<PeerFilter>, req: Request, next: Next) -> Response {
+async fn filter(State(filter): State<PeerFilter>, mut req: Request, next: Next) -> Response {
     // In-process requests have no socket; the served listener always supplies one.
-    let Some(peer) = req
+    let Some(socket) = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|info| info.0.ip())
+        .map(|info| info.0)
     else {
         return next.run(req).await;
     };
+    let peer = socket.ip();
     let class = classify_peer(peer);
     if matches!(class, PeerClass::Loopback | PeerClass::Tailscale) {
+        if super::cluster_setup::matches_path(req.uri().path())
+            && filter.mode == PeerFilterMode::TailnetOnly
+            && !matches!(socket, SocketAddr::V6(address) if address.scope_id() != 0)
+        {
+            req.extensions_mut()
+                .insert(super::cluster_setup::TrustedSetupPeer);
+        }
         return next.run(req).await;
     }
     let total = filter.flagged_total.fetch_add(1, Ordering::Relaxed) + 1;

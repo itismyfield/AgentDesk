@@ -169,6 +169,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 None,
             )
         } else {
+            if self.writer.native_notices.is_some() {
+                return false;
+            }
             let (Some(origin), Some(key)) =
                 (evidence.origin.as_deref(), evidence.unit_key.as_ref())
             else {

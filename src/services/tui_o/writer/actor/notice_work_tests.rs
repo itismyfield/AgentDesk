@@ -1,4 +1,5 @@
 use crate::services::discord::krx_tui_o_test_host::admission::bind;
+use crate::services::session_host;
 use crate::services::tui_input::human_frame::history;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
@@ -55,7 +56,7 @@ impl DiscordPort for Port {
                 let (held, taken) = std::sync::mpsc::channel();
                 let (release, released) = std::sync::mpsc::channel::<()>();
                 let thread = std::thread::spawn(move || {
-                    crate::services::tmux_common::with_tmux_source_authority(&logical, |_| {
+                    session_host::with_tmux_source_authority(&logical, |_| {
                         held.send(()).unwrap();
                         let _ = released.recv();
                     })
@@ -242,9 +243,10 @@ fn undelivered_reports_notice_debt_once_across_queue_and_evidence() {
         .unwrap();
     let snapshot = actor.undelivered_for_test(1).unwrap();
     assert_eq!((snapshot.owed, snapshot.notice_owed), (1, 1));
-    assert_eq!(actor.transition_queue_debt_for_test(), 0);
+    assert_eq!(actor.spool_queue_debt_for_test(), 0);
 
     let mut piece = PieceWork {
+        tool_card_members: Vec::new(),
         output_origin: None,
         unit_key: evidence.unit_key.unwrap(),
         index: 0,
@@ -261,7 +263,7 @@ fn undelivered_reports_notice_debt_once_across_queue_and_evidence() {
         (1, 1),
         "queued evidence must not be counted again as extra notice debt"
     );
-    assert_eq!(actor.transition_queue_debt_for_test(), 0);
+    assert_eq!(actor.spool_queue_debt_for_test(), 0);
 
     piece.unit_key.native_key = "queued-only-notice".into();
     piece.notice_origin = None;
@@ -270,7 +272,7 @@ fn undelivered_reports_notice_debt_once_across_queue_and_evidence() {
         .push_back(Derived::Piece(piece.clone()));
     let snapshot = actor.undelivered_for_test(3).unwrap();
     assert_eq!((snapshot.owed, snapshot.notice_owed), (2, 2));
-    assert!(actor.transition_queue_debt_for_test() > 0);
+    assert!(actor.spool_queue_debt_for_test() > 0);
 
     actor.owed_mut_for_test().pop_back().unwrap();
     piece.unit_key.kind = crate::services::tui_o::shadow::UnitKind::Body;
@@ -282,7 +284,7 @@ fn undelivered_reports_notice_debt_once_across_queue_and_evidence() {
         (2, 1),
         "unfinished output remains separate from notice debt"
     );
-    assert!(actor.transition_queue_debt_for_test() > 0);
+    assert!(actor.spool_queue_debt_for_test() > 0);
 }
 
 fn era(o: &OStore, source: &crate::services::tui_o::shadow::SourceId) {

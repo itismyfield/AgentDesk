@@ -23,3 +23,8 @@ pub fn set_owner_answered_hook(channel: ChannelId, hook: Option<OwnerAnsweredHoo
         OWNER_ANSWERED_HOOKS.remove(&channel);
     }
 }
+
+pub fn request_unobserved(shared: &super::SharedData, channel: ChannelId) {
+    let slot = shared.restart.deferred_hook_channels.get(&channel).unwrap();
+    slot.request(super::Schedule::Slow, channel);
+}

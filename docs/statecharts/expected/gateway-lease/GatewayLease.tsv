@@ -1,4 +1,7 @@
 gateway-lease/GatewayLeaseAfter.cfg	GatewayLease	-	-
 gateway-lease/GatewayLeaseAfterRefused.cfg	GatewayLease	-	ForeignQueueDrains,LeaseReturnsToPreferred
 gateway-lease/GatewayLeaseBefore.cfg	GatewayLease	-	ForeignQueueDrains,LeaseReturnsToPreferred
+gateway-lease/GatewayLeaseLateCheckpoint.cfg	GatewayLease	UnreadSourcePreserved	ForeignQueueDrains
+gateway-lease/GatewayLeaseLateIntake.cfg	GatewayLease	-	-
+gateway-lease/GatewayLeaseLateRefusal.cfg	GatewayLease	NoForeignRefusal	-
 gateway-lease/GatewayLeaseNoYield.cfg	GatewayLease	-	ForeignQueueDrains,LeaseReturnsToPreferred

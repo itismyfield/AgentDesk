@@ -31,44 +31,37 @@ fn boot_snapshot(channel: ChannelId, items: &[Intervention]) -> Vec<Intervention
     queues.remove(&channel).unwrap_or_default()
 }
 
-fn with_root<F: std::future::Future<Output = ()>>(test: impl FnOnce() -> F) {
-    let _lock = lock_test_env();
-    let tmp = tempfile::tempdir().unwrap();
-    let _env = EnvGuard::set_root(tmp.path());
-    run_async(test());
-}
-
 async fn memory(handle: &ChannelMailboxHandle) -> Vec<u64> {
     ids(&handle.snapshot().await.intervention_queue)
 }
 
 #[test]
 fn a_boot_item_cleared_before_the_merge_stays_cleared() {
-    with_root(|| async {
-        let channel = ChannelId::new(6_258_001);
-        let snapshot = boot_snapshot(channel, &[item(6_258_011)]);
-        let handle = ChannelMailboxRegistry::default().handle(channel);
-        handle.clear(ctx()).await;
-        assert!(disk_ids(channel).is_empty(), "the clear emptied the file");
-
-        let merged = handle.merge_restored_queue_items(snapshot, ctx()).await;
-        assert_eq!((merged.absorbed, merged.persistence_error), (0, None));
-        assert!(memory(&handle).await.is_empty(), "Q stays discarded");
-        assert!(disk_ids(channel).is_empty(), "Q is not written back");
+    let root = crate::config::TestRuntimeRootGuard::new();
+    run_async(async {
+        for (channel, first, live) in [
+            (6_258_001, 6_258_011, None),
+            (6_258_009, 6_258_091, Some(6_258_092)),
+        ] {
+            let channel = ChannelId::new(channel);
+            let snapshot = boot_snapshot(channel, &[item(first)]);
+            let handle = ChannelMailboxRegistry::default().handle(channel);
+            let expected = if let Some(live) = live {
+                assert!(handle.enqueue(item(live), ctx()).await.enqueued);
+                vec![first, live]
+            } else {
+                handle.clear(ctx()).await;
+                assert!(disk_ids(channel).is_empty(), "the clear emptied the file");
+                Vec::new()
+            };
+            let merged = handle.merge_restored_queue_items(snapshot, ctx()).await;
+            assert_eq!(merged.persistence_error, None);
+            if live.is_none() {
+                assert_eq!(merged.absorbed, 0);
+            }
+            assert_eq!(memory(&handle).await, expected);
+            assert_eq!(disk_ids(channel), expected);
+        }
     });
-}
-
-#[test]
-fn a_live_enqueue_before_the_merge_keeps_both_items() {
-    with_root(|| async {
-        let channel = ChannelId::new(6_258_009);
-        let snapshot = boot_snapshot(channel, &[item(6_258_091)]);
-        let handle = ChannelMailboxRegistry::default().handle(channel);
-        assert!(handle.enqueue(item(6_258_092), ctx()).await.enqueued);
-
-        let merged = handle.merge_restored_queue_items(snapshot, ctx()).await;
-        assert_eq!(merged.persistence_error, None);
-        assert_eq!(memory(&handle).await, [6_258_091, 6_258_092]);
-        assert_eq!(disk_ids(channel), [6_258_091, 6_258_092]);
-    });
+    drop(root);
 }

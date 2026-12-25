@@ -75,6 +75,17 @@ fn usage_fmt_tokens(tokens: u64) -> String {
 
 fn build_usage_report(data: &receipt::ReceiptData) -> String {
     let total_tokens: u64 = data.models.iter().map(|model| model.total_tokens).sum();
+    let unpriced: Vec<&str> = data
+        .models
+        .iter()
+        .filter(|model| model.cost.is_none())
+        .map(|model| model.display_name.as_str())
+        .collect();
+    let estimated = if !unpriced.is_empty() && unpriced.len() == data.models.len() {
+        "no listed price".to_string()
+    } else {
+        receipt_fmt_cost(data.total)
+    };
     let mut lines = vec![
         format!(
             "**Usage ({})** — {} to {}",
@@ -88,10 +99,16 @@ fn build_usage_report(data: &receipt::ReceiptData) -> String {
         ),
         format!(
             "Estimated cost: {} (cache saved {})",
-            receipt_fmt_cost(data.total),
+            estimated,
             receipt_fmt_cost(data.cache_discount)
         ),
     ];
+    if !unpriced.is_empty() {
+        lines.push(format!(
+            "Not in the estimate (no listed price): {}",
+            unpriced.join(", ")
+        ));
+    }
 
     if !data.providers.is_empty() {
         lines.push("Providers:".to_string());
@@ -113,11 +130,48 @@ fn build_usage_report(data: &receipt::ReceiptData) -> String {
                 model.display_name,
                 model.provider,
                 usage_fmt_tokens(model.total_tokens),
-                receipt_fmt_cost(model.cost)
+                model
+                    .cost
+                    .map_or_else(|| "no listed price".to_string(), receipt_fmt_cost)
             ));
         }
     }
 
     lines.push("`/usage` summarizes provider token/rate-limit usage.".to_string());
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_report_shows_antigravity_tokens_as_unpriced_instead_of_free() {
+        let home = tempfile::tempdir().unwrap();
+        let logs = home
+            .path()
+            .join(".gemini/antigravity-acp/brain/a/.system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(
+            logs.join("transcript.jsonl"),
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-10-04T00:00:01Z","model":"gemini-4-neon-high","input_tokens":1200,"cache_read_tokens":0,"output_tokens":300}"#,
+        )
+        .unwrap();
+        let data = receipt::collect_from_home(
+            home.path(),
+            "2026-10-01T00:00:00Z".parse().unwrap(),
+            "2026-10-30T00:00:00Z".parse().unwrap(),
+            "Last 30 Days",
+        );
+
+        let report = build_usage_report(&data);
+        for line in [
+            "Estimated cost: no listed price",
+            "Not in the estimate (no listed price): Gemini 4 Neon High",
+            "- Antigravity: 1.5K tokens (100.0%)",
+            "- Gemini 4 Neon High (Antigravity): 1.5K tokens, no listed price",
+        ] {
+            assert!(report.contains(line), "{line} missing in {report}");
+        }
+    }
 }

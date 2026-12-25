@@ -1,0 +1,15 @@
+stateDiagram-v2
+    [*] --> PrepareFence
+    PrepareFence --> CheckFence: 정확한 live 대상 또는 종료 확인된 Retired
+    PrepareFence --> Refused: Retired의 실행 증거 없음 또는 실행 중
+    PrepareFence --> Unconfirmed: Retired 종료 관측 불명
+    CheckFence --> PrepareFence: 같은 실행의 첫 상태 전진 · 새 관측과 fence
+    CheckFence --> Refused: 두 번째 변경 · 교체 · 조회 불명
+    CheckFence --> Done: 종료 증거와 일치하는 Retired · 재종료하지 않음
+    CheckFence --> SendClose: 정확히 일치하는 live 대상
+    SendClose --> Sent: 종료 전송 1회
+    Sent --> Done: 종료 확인
+    Sent --> Unconfirmed: 종료 미확인 · 재전송 금지
+    Refused --> [*]
+    Done --> [*]
+    Unconfirmed --> [*]

@@ -5,26 +5,27 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import uuid
 from pathlib import Path
 
 
-CREDENTIAL_NAMES = frozenset({"claude_bot_token", "codex_bot_token", "driver_bot_token"})
-LIVE_CREDENTIAL_NAMES = frozenset({"claude_bot_token", "codex_bot_token", "announce_bot_token", "notify_bot_token"})
-AGY_CREDENTIAL_NAMES = frozenset({"antigravity_bot_token", "announce_bot_token", "notify_bot_token"})
+LIVE_CREDENTIAL_NAMES = frozenset({"claude_bot_token", "codex_bot_token", "command_bot_token", "notify_bot_token"})
+AGY_CREDENTIAL_NAMES = frozenset({"antigravity_bot_token", "command_bot_token", "notify_bot_token"})
 # Optional agy provider key beside the bot tokens; it is never probed on Discord.
 AGY_PROVIDER_CREDENTIAL_NAMES = frozenset({"gemini_api_key"})
 # Each live profile admits exactly one of these credential sets.
 ADMISSION_NAME_SETS = (LIVE_CREDENTIAL_NAMES, AGY_CREDENTIAL_NAMES)
-STORED_CREDENTIAL_NAMES = CREDENTIAL_NAMES | LIVE_CREDENTIAL_NAMES | AGY_CREDENTIAL_NAMES | AGY_PROVIDER_CREDENTIAL_NAMES
+STORED_CREDENTIAL_NAMES = LIVE_CREDENTIAL_NAMES | AGY_CREDENTIAL_NAMES | AGY_PROVIDER_CREDENTIAL_NAMES
+AGY_CLI_LOG_LINK = ("home", ".gemini", "antigravity-cli", "cli.log")
 LAYOUT_DIRS = (
-    "config", "runtime", "data", "logs", "outputs", "policies", "workspaces",
-    "credential", "postgres", "postgres/data", "postgres/socket",
-    "routines", "config/agents", "workspaces/claude", "workspaces/codex",
+    "config", "runtime", "data", "logs", "outputs", "credential",
+    "postgres", "postgres/data", "postgres/socket", "routines", "config/agents",
     "data/memory", "data/memory/shared", "data/memory/long-term", "data/memory/auto",
-    "home", "tmp", "xdg", "home/.adk", "home/.adk/profiles",
+    "home", "home/workspaces", "home/workspaces/claude", "home/workspaces/codex",
+    "tmp", "xdg", "home/.adk", "home/.adk/profiles",
     "home/.adk/profiles/claude", "home/.adk/profiles/claude/test-claude",
     "home/.adk/profiles/codex", "home/.adk/profiles/codex/test-codex",
 )
@@ -68,7 +69,7 @@ def instance_root(base: str | Path, instance_id: str) -> Path:
     return safe_absolute(safe_absolute(base) / instance_id)
 
 
-def _open_dir(path: Path) -> int:
+def _open_dir(path: Path, *, raise_missing: bool = False) -> int:
     safe_absolute(path)
     descriptor = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -77,8 +78,10 @@ def _open_dir(path: Path) -> int:
             os.close(descriptor)
             descriptor = child
         return descriptor
-    except OSError:
+    except OSError as error:
         os.close(descriptor)
+        if raise_missing and isinstance(error, FileNotFoundError):
+            raise
         raise InstanceError("instance directory cannot be opened without following links") from None
 
 
@@ -179,7 +182,77 @@ def credential_alias(root, relative, descriptor, metadata):
     return True
 
 
-def validate_tree(root: str | Path, require_credentials: bool = False, live_sockets=None) -> None:
+def codex_arg0_path(relative) -> bool:
+    return (
+        len(relative) == 9
+        and relative[:6] == ("home", ".adk", "profiles", "codex", "test-codex", "tmp")
+        and relative[6] in {"arg0-macos", "arg0-linux"}
+        and re.fullmatch(r"codex-arg0[A-Za-z0-9_-]+", relative[7]) is not None
+        and (relative[8] in {"applypatch", "apply_patch"}
+             or (relative[6] == "arg0-linux" and relative[8] == "codex-linux-sandbox"))
+    )
+
+
+def codex_arg0_link(root, relative, descriptor, metadata) -> bool:
+    try:
+        if not stat.S_ISLNK(metadata.st_mode) or not codex_arg0_path(relative):
+            return False
+        uid = os.geteuid()
+        if metadata.st_uid != uid or metadata.st_nlink != 1 or os.fstat(descriptor).st_uid != uid:
+            return False
+        from .manifest import read_json
+        declaration = read_json(Path(root) / "manifest.json")
+        login = declaration.get("codex_login") if isinstance(declaration, dict) else None
+        cli = login.get("cli") if isinstance(login, dict) else None
+        if not isinstance(cli, str) or os.readlink(relative[-1], dir_fd=descriptor) != cli:
+            return False
+        target = safe_absolute(cli)
+        mode = target.lstat().st_mode
+        if not stat.S_ISREG(mode) or mode & 0o022 or not os.access(target, os.X_OK):
+            return False
+        current = os.stat(relative[-1], dir_fd=descriptor, follow_symlinks=False)
+        return (
+            stat.S_ISLNK(current.st_mode)
+            and (current.st_dev, current.st_ino, current.st_uid, current.st_nlink)
+            == (metadata.st_dev, metadata.st_ino, uid, 1)
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def agy_cli_log_link(relative, descriptor, metadata):
+    if relative != AGY_CLI_LOG_LINK or not stat.S_ISLNK(metadata.st_mode):
+        return False
+    uid = os.geteuid()
+    if metadata.st_uid != uid or metadata.st_nlink != 1:
+        return False
+    try:
+        if os.fstat(descriptor).st_uid != uid:
+            return False
+        target = re.fullmatch(r"log/(cli-[^/]+\.log)", os.readlink(relative[-1], dir_fd=descriptor))
+        if target is None:
+            return False
+        directory = os.open("log", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
+        try:
+            opened = os.fstat(directory)
+            log = os.stat(target[1], dir_fd=directory, follow_symlinks=False)
+            current_dir = os.stat("log", dir_fd=descriptor, follow_symlinks=False)
+            current = os.stat(relative[-1], dir_fd=descriptor, follow_symlinks=False)
+            return (
+                stat.S_ISREG(log.st_mode) and log.st_uid == uid and log.st_nlink == 1
+                and (current_dir.st_dev, current_dir.st_ino, current_dir.st_uid)
+                == (opened.st_dev, opened.st_ino, uid)
+                and stat.S_ISLNK(current.st_mode)
+                and (current.st_dev, current.st_ino, current.st_uid, current.st_nlink)
+                == (metadata.st_dev, metadata.st_ino, uid, 1)
+            )
+        finally:
+            os.close(directory)
+    except OSError:
+        return False
+
+
+def validate_tree(root: str | Path, live_sockets=None) -> None:
     root = safe_absolute(root)
     sockets = _socket_witnesses(root, live_sockets)
     descriptor = _open_dir(root)
@@ -187,29 +260,64 @@ def validate_tree(root: str | Path, require_credentials: bool = False, live_sock
         if stat.S_IMODE(os.fstat(descriptor).st_mode) != 0o700:
             raise InstanceError("instance root permissions must be 0700")
         _validate_directory(descriptor, (), sockets, root)
-        if require_credentials:
-            credentials = _open_dir(root / "credential")
-            try:
-                if set(os.listdir(credentials)) != CREDENTIAL_NAMES:
-                    raise InstanceError("all three root credentials are required")
-                values = []
-                for name in sorted(CREDENTIAL_NAMES):
-                    leaf = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=credentials)
-                    with os.fdopen(leaf, "rb") as source:
-                        values.append(_token_bytes(source.read(4098)))
-                if len(set(values)) != 3:
-                    raise InstanceError("credentials must be distinct")
-            finally:
-                os.close(credentials)
     finally:
         os.close(descriptor)
+
+
+def check_profile_credential_names(listed, names) -> None:
+    optional = AGY_PROVIDER_CREDENTIAL_NAMES if names == AGY_CREDENTIAL_NAMES else frozenset()
+    if names not in ADMISSION_NAME_SETS or set(listed) - optional != names:
+        raise InstanceError("explicit live mode requires exactly the profile credentials")
+
+
+def require_profile_credentials(root: str | Path, names) -> None:
+    credentials = _open_dir(safe_absolute(root) / "credential")
+    try:
+        check_profile_credential_names(os.listdir(credentials), names)
+        values = set()
+        for name in names:
+            leaf = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=credentials)
+            with os.fdopen(leaf, "rb") as source:
+                values.add(_token_bytes(source.read(4098)))
+        if len(values) != len(names):
+            raise InstanceError("credentials must be distinct")
+    finally:
+        os.close(credentials)
+
+
+def recorded_relay_socket(root, relative, descriptor, metadata):
+    if (len(relative) != 4 or relative[0] != "ar"
+            or relative[2:] != ("relay", "control.sock")
+            or not re.fullmatch(r"[0-9a-f]{32}", relative[1]) or not stat.S_ISSOCK(metadata.st_mode)):
+        return False
+    from ..agy_acp_rollback import nonce, relay_header
+    from .profile import AGY_ACP_PROFILE, snowflake
+    try:
+        declaration = json.loads(read_regular_text(root / "manifest.json"))
+        profile = declaration["profile"]
+        owned = os.fstat(descriptor)
+        directory = root.joinpath(*relative[:-1])
+        token = lambda entry: (entry.st_dev, entry.st_ino)
+        if (profile["name"] != AGY_ACP_PROFILE or declaration["root"] != str(root)
+                or len(profile["channels"]) != 1 or metadata.st_uid != os.geteuid()
+                or stat.S_IMODE(metadata.st_mode) != 0o600 or metadata.st_nlink != 1
+                or owned.st_uid != os.geteuid() or stat.S_IMODE(owned.st_mode) != 0o700
+                or token(directory.lstat()) != token(owned)):
+            return False
+        relay_header(directory, nonce(relative[1]), int(snowflake(profile["channels"][0])))
+        current = os.stat(relative[-1], dir_fd=descriptor, follow_symlinks=False)
+        return token(current) == token(metadata)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, root) -> None:
     for name in os.listdir(descriptor):
         child = relative + (name,)
         metadata = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
-        if credential_alias(root, child, descriptor, metadata):
+        if (credential_alias(root, child, descriptor, metadata)
+                or agy_cli_log_link(child, descriptor, metadata)
+                or codex_arg0_link(root, child, descriptor, metadata)):
             continue
         if stat.S_ISLNK(metadata.st_mode):
             raise InstanceError("instance tree contains a symlink")
@@ -232,44 +340,56 @@ def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, roo
                 _validate_directory(nested, child, sockets, root)
             finally:
                 os.close(nested)
-        elif not stat.S_ISREG(metadata.st_mode):
+        elif not stat.S_ISREG(metadata.st_mode) and not recorded_relay_socket(root, child, descriptor, metadata):
             raise InstanceError("instance tree contains a non-regular entry")
         elif child == ("credential",):
             raise InstanceError("credential directory is not a directory")
 
 
-def create_layout(root: str | Path) -> None:
+def create_layout(root: str | Path, initialize=None) -> None:
     root = safe_absolute(root)
-    descriptor = _open_dir(root.parent)
+    parent_fd = _open_dir(root.parent)
     try:
-        os.mkdir(root.name, 0o700, dir_fd=descriptor)
-    except OSError:
-        raise InstanceError("instance root must be fresh") from None
-    finally:
-        os.close(descriptor)
-    descriptor = _open_dir(root)
-    try:
-        os.fchmod(descriptor, 0o700)
-        for relative in LAYOUT_DIRS:
-            parent, name = _open_parent(root, relative)
-            try:
-                os.mkdir(name, 0o700, dir_fd=parent)
-                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            os.mkdir(root.name, 0o700, dir_fd=parent_fd)
+        except OSError:
+            raise InstanceError("instance root must be fresh") from None
+        descriptor = os.open(root.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        try:
+            os.fchmod(descriptor, 0o700)
+            for relative in LAYOUT_DIRS:
+                parent, name = _open_parent(root, relative)
                 try:
-                    os.fchmod(child, 0o700)
+                    os.mkdir(name, 0o700, dir_fd=parent)
+                    child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                    try:
+                        os.fchmod(child, 0o700)
+                    finally:
+                        os.close(child)
                 finally:
-                    os.close(child)
-            finally:
-                os.close(parent)
+                    os.close(parent)
+            if initialize is not None:
+                initialize()
+        except BaseException:
+            for name in os.listdir(descriptor):
+                if stat.S_ISDIR(os.stat(name, dir_fd=descriptor, follow_symlinks=False).st_mode):
+                    shutil.rmtree(name, dir_fd=descriptor)
+                else:
+                    os.unlink(name, dir_fd=descriptor)
+            if os.path.samestat(os.fstat(descriptor), os.stat(root.name, dir_fd=parent_fd, follow_symlinks=False)):
+                os.rmdir(root.name, dir_fd=parent_fd)
+            raise
+        finally:
+            os.close(descriptor)
     finally:
-        os.close(descriptor)
+        os.close(parent_fd)
 
 
-def _write_private(root: Path, relative: str | Path, data: bytes) -> None:
+def _write_private(root: Path, relative: str | Path, data: bytes, *, private=False) -> None:
     if _child_parts(relative)[0].casefold() == "credential":
         raise InstanceError("credentials require the shared Rust writer")
     validate_tree(root)
-    parent, name = _open_parent(root, relative)
+    parent, name = _open_parent(root, relative, private=private)
     try:
         descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
         try:
@@ -292,6 +412,19 @@ def write_private_json(root: str | Path, relative: str | Path, data: object) -> 
 
 def write_private_text(root: str | Path, relative: str | Path, text: str) -> None:
     _write_private(safe_absolute(root), relative, text.encode())
+
+
+def open_attempt_text(root, relative):
+    parent, name = _open_parent(root, relative, private=True)
+    try:
+        return os.fdopen(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent), 'w')
+    finally:
+        os.close(parent)
+
+
+def save_attempt_text(root, relative, content):
+    with open_attempt_text(root, relative) as output:
+        output.write(content)
 
 
 def publish_runtime(root, relative, data, expected_identity=None, live_sockets=None):

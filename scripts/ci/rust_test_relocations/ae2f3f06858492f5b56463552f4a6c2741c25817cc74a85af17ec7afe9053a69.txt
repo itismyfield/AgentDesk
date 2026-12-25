@@ -1,0 +1,1 @@
+agentdesk src/cli/doctor/orchestrator/provider_credentials.rs cli::doctor::orchestrator::provider_credentials::tests::named_catalog_warns_without_a_primary_profile agentdesk src/cli/doctor/orchestrator/provider_bindings.rs cli::doctor::orchestrator::provider_bindings::tests::named_catalog_warns_without_a_primary_profile

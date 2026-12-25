@@ -14,7 +14,7 @@ use sqlx::PgPool;
 
 use super::send_gate::{ManualOutboundOptions, send_message_with_backends_and_delivery_options};
 use crate::domain::bot_role::UtilityBotRole;
-use crate::services::discord::announce_audit::AnnounceActor;
+use crate::services::discord::command_audit::CommandActor;
 use crate::services::discord::session_notice::ChannelRuntimeHttp;
 use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 
@@ -53,16 +53,9 @@ pub(crate) fn parse_send_to_agent_body(
         .and_then(|value| value.as_str())
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .and_then(UtilityBotRole::from_alias)
-        .unwrap_or(UtilityBotRole::Announce);
-    if json
-        .get("mode")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .is_some_and(|value| !value.is_empty() && UtilityBotRole::from_alias(value).is_none())
-    {
-        return Err("mode must be announce or notify");
-    }
+        .map_or(Ok(UtilityBotRole::Command), |value| {
+            UtilityBotRole::from_alias(value).ok_or("mode must be command or notify")
+        })?;
 
     Ok(ParsedSendToAgentRequest {
         role_id,
@@ -75,7 +68,7 @@ pub async fn handle_send_to_agent(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     pg_pool: Option<&PgPool>,
     body: &str,
-    audit_actor: AnnounceActor,
+    audit_actor: CommandActor,
 ) -> (&'static str, String) {
     let request = match parse_send_to_agent_body(body) {
         Ok(request) => request,
@@ -98,7 +91,7 @@ pub async fn handle_send_to_agent(
         None,
         None,
         ManualOutboundOptions {
-            announce_audit_actor: (request.mode == UtilityBotRole::Announce).then_some(audit_actor),
+            command_audit_actor: (request.mode == UtilityBotRole::Command).then_some(audit_actor),
             ..Default::default()
         },
     )
@@ -111,48 +104,38 @@ mod tests {
 
     #[test]
     fn parses_minimal_request_defaults_mode_announce() {
-        let parsed =
-            parse_send_to_agent_body(r#"{"role_id":"td","message":"hi"}"#).expect("should parse");
-        assert_eq!(
-            parsed,
-            ParsedSendToAgentRequest {
-                role_id: "td".to_string(),
-                message: "hi".to_string(),
-                mode: UtilityBotRole::Announce,
-            }
-        );
-    }
-
-    #[test]
-    fn trims_role_id_and_respects_explicit_mode() {
-        let parsed =
-            parse_send_to_agent_body(r#"{"role_id":"  td  ","message":"hi","mode":"notify"}"#)
-                .expect("should parse");
-        assert_eq!(parsed.role_id, "td");
-        assert_eq!(parsed.mode, UtilityBotRole::Notify);
+        for (body, mode) in [
+            (
+                r#"{"role_id":"td","message":"hi"}"#,
+                UtilityBotRole::Command,
+            ),
+            (
+                r#"{"role_id":"  td  ","message":"hi","mode":"notify"}"#,
+                UtilityBotRole::Notify,
+            ),
+        ] {
+            assert_eq!(
+                parse_send_to_agent_body(body).expect("should parse"),
+                ParsedSendToAgentRequest {
+                    role_id: "td".into(),
+                    message: "hi".into(),
+                    mode,
+                }
+            );
+        }
     }
 
     #[test]
     fn rejects_missing_role_id() {
-        assert_eq!(
-            parse_send_to_agent_body(r#"{"message":"hi"}"#),
-            Err("role_id is required")
-        );
-    }
-
-    #[test]
-    fn rejects_missing_message() {
-        assert_eq!(
-            parse_send_to_agent_body(r#"{"role_id":"td"}"#),
-            Err("message is required")
-        );
-    }
-
-    #[test]
-    fn rejects_unknown_mode() {
-        assert_eq!(
-            parse_send_to_agent_body(r#"{"role_id":"td","message":"hi","mode":"shout"}"#),
-            Err("mode must be announce or notify")
-        );
+        for (body, message) in [
+            (r#"{"message":"hi"}"#, "role_id is required"),
+            (r#"{"role_id":"td"}"#, "message is required"),
+            (
+                r#"{"role_id":"td","message":"hi","mode":"shout"}"#,
+                "mode must be command or notify",
+            ),
+        ] {
+            assert_eq!(parse_send_to_agent_body(body), Err(message), "{body}");
+        }
     }
 }

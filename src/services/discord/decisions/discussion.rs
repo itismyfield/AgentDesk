@@ -1,0 +1,239 @@
+use crate::services::discord::text_reply;
+
+use poise::serenity_prelude as discord;
+use sqlx::PgPool;
+
+use super::publication::Audience;
+use super::{followup, publication, runtime};
+use crate::db::decisions::discussion::{self as store, Admission, Source};
+use crate::db::decisions::requests::{self, Lifecycle, RequestRow};
+use crate::services::discord::{Data, Error, SharedData};
+use crate::services::tui_input::human_frame::author_name;
+
+const PAGE: u8 = 100;
+
+pub(in crate::services::discord) async fn component(
+    ctx: &discord::Context,
+    click: &discord::ComponentInteraction,
+    data: &Data,
+) -> Result<bool, Error> {
+    if !click.data.custom_id.starts_with(publication::BUTTON) {
+        return Ok(false);
+    }
+    let ack = click.defer_ephemeral(ctx).await;
+    let answer = match select(click, &data.shared).await {
+        Ok(Selection::Recorded) => "선택을 기록했습니다.".to_owned(),
+        Ok(Selection::Undecided) => {
+            "아직 확정 전입니다. 목록에서 고른 뒤 `이대로 결정`을 눌러 주세요.".to_owned()
+        }
+        Ok(Selection::Previous(held)) => format!("이미 기록된 선택은 {held}입니다."),
+        Ok(Selection::Refused) => "이 요청에서는 선택을 받을 수 없습니다.".to_owned(),
+        Err(error) => {
+            tracing::warn!(%error, interaction = %click.id, "decision selection not recorded");
+            "선택 기록을 확인하지 못했습니다. 다시 시도해 주세요.".to_owned()
+        }
+    };
+    ack?;
+    let edit = text_reply::edit().content(answer);
+    click.edit_response(ctx, edit).await?;
+    Ok(true)
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Selection {
+    Recorded,
+    Undecided,
+    Previous(String),
+    Refused,
+}
+
+pub(super) async fn select(
+    click: &discord::ComponentInteraction,
+    shared: &SharedData,
+) -> Result<Selection, Error> {
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return Ok(Selection::Refused);
+    };
+    let Some(request) = requests::of_thread(pool, click.channel_id.get()).await? else {
+        return Ok(Selection::Refused);
+    };
+    let audience = Audience::of(shared, &request).await;
+    if !audience.is_some_and(|audience| audience.admits(&click.user)) {
+        return Ok(Selection::Refused);
+    }
+    let known = |id: &Option<String>, seen: u64| id.as_deref() == Some(seen.to_string().as_str());
+    let starter = known(
+        &request.publication.forum_message_id,
+        click.message.id.get(),
+    ) && known(&request.provider_bot_id, click.message.author.id.get())
+        && known(&request.provider_application_id, click.application_id.get());
+    let index = (request.button_handles.iter()).position(|id| *id == click.data.custom_id);
+    let Some(index) = index.filter(|_| starter) else {
+        return Ok(Selection::Refused);
+    };
+    let open = request.lifecycle == Lifecycle::Open;
+    let picks = match (&click.data.kind, index) {
+        _ if !request.multiple => vec![index as i16 + 1],
+        (discord::ComponentInteractionDataKind::StringSelect { values }, 0) if open => {
+            let draft: Result<Vec<i16>, _> = values.iter().map(|value| value.parse()).collect();
+            store::draft(pool, request.request_id, &draft?).await?;
+            runtime::wake();
+            return Ok(Selection::Undecided);
+        }
+        (_, 1) if open && request.draft.is_empty() => return Ok(Selection::Undecided),
+        (_, 0 | 1) => request.draft.clone(),
+        (_, 2) => (1..)
+            .zip(&request.options)
+            .filter_map(|(n, option)| option.recommended.then_some(n))
+            .collect(),
+        (_, 3) => Vec::new(),
+        _ => return Ok(Selection::Refused),
+    };
+    let input = (by(&click.user), Source::Discord(click.id.get()));
+    let admission = admit(pool, &request, input, Some(&picks), "").await?;
+    Ok(match admission {
+        Admission::Recorded(_) => Selection::Recorded,
+        Admission::AlreadySelected(held) if request.multiple => {
+            Selection::Previous(publication::names(&request, &held))
+        }
+        Admission::AlreadySelected(held) => {
+            let label = &request.options[held[0] as usize - 1].label;
+            Selection::Previous(format!("{}번 「{label}」", held[0]))
+        }
+        _ => Selection::Refused,
+    })
+}
+
+pub(in crate::services::discord) async fn reply(
+    message: &discord::Message,
+    data: &Data,
+) -> Result<(), Error> {
+    if let Some(pool) = data.shared.pg_pool.as_ref()
+        && let Some(request) = requests::of_thread(pool, message.channel_id.get()).await?
+        && let Some(audience) = Audience::of(&data.shared, &request).await
+    {
+        record(pool, &request, message, audience).await?;
+    }
+    Ok(())
+}
+
+async fn record(
+    pool: &PgPool,
+    request: &RequestRow,
+    message: &discord::Message,
+    audience: Audience,
+) -> Result<(), Error> {
+    let said = message.content.trim();
+    if !audience.admits(&message.author) || message.webhook_id.is_some() || said.is_empty() {
+        return Ok(());
+    }
+    let source = Source::Discord(message.id.get());
+    let picks = classify(request, said);
+    let input = (by(&message.author), source);
+    let admission = admit(pool, request, input, picks.as_deref(), &message.content).await?;
+    let taken = matches!(
+        admission,
+        Admission::Recorded(_) | Admission::Repeated { .. }
+    );
+    if taken && !message.attachments.is_empty() {
+        followup::notify_files_dropped(pool, request.request_id, message.id).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn catch_up(
+    pool: &PgPool,
+    http: &discord::Http,
+    request: &RequestRow,
+    audience: Audience,
+) -> Result<(), Error> {
+    let posted = followup::unconfirmed(pool, request.request_id).await?;
+    if request.lifecycle != Lifecycle::Open && posted.is_empty() {
+        return Ok(());
+    }
+    let thread: discord::ChannelId = publication::parsed(&request.publication.forum_thread_id)?;
+    let from = (request.scan_cursor.as_ref()).or(request.publication.forum_message_id.as_ref());
+    let mut cursor: discord::MessageId = publication::parsed(&from.cloned())?;
+    loop {
+        let query = discord::GetMessages::new().after(cursor).limit(PAGE);
+        let mut page =
+            match adk_runtime::services::discord_http::admitted(thread.messages(http, query)).await
+            {
+                Err(discord::Error::Http(discord::http::HttpError::UnsuccessfulRequest(
+                    response,
+                ))) if response.status_code.as_u16() == 404
+                    && matches!(response.error.code, 10003 | 10008) =>
+                {
+                    return Ok(store::close_deleted_post(pool, request.request_id).await?);
+                }
+                result => result?,
+            };
+        page.sort_unstable_by_key(|message| message.id);
+        for message in &page {
+            followup::confirm(pool, &posted, message).await?;
+            record(pool, request, message, audience).await?;
+        }
+        let Some(last) = page.last() else { break };
+        cursor = last.id;
+        store::scanned(pool, request.request_id, Some(cursor.get())).await?;
+        if page.len() < PAGE as usize {
+            break;
+        }
+    }
+    store::scanned(pool, request.request_id, None).await?;
+    Ok(())
+}
+
+pub(super) fn classify(request: &RequestRow, said: &str) -> Option<Vec<i16>> {
+    let pick = |said: &str| -> Option<i16> {
+        let number = said.strip_suffix('번').unwrap_or(said);
+        (1..).zip(&request.options).find_map(|(n, option)| {
+            (number == n.to_string() || said == option.label || option.key.as_deref() == Some(said))
+                .then_some(n)
+        })
+    };
+    match request.multiple {
+        true => said.split(',').map(|part| pick(part.trim())).collect(),
+        false => Some(vec![pick(said)?]),
+    }
+}
+
+fn by(user: &discord::User) -> (u64, &str) {
+    (user.id.get(), user.display_name())
+}
+
+pub(crate) async fn admit(
+    pool: &PgPool,
+    request: &RequestRow,
+    ((actor, name), source): ((u64, &str), Source),
+    picks: Option<&[i16]>,
+    said: &str,
+) -> Result<Admission, Error> {
+    let title = &request.title;
+    let asked = format!(
+        "ref={} · {} (ID: {actor})",
+        request.request_ref,
+        author_name(name, actor)
+    );
+    let text = match picks {
+        Some(picks) if request.multiple => {
+            let names = publication::names(request, picks);
+            format!("[사용자 결정 {asked}] {title} → 선택: {names}")
+        }
+        Some(picks) => {
+            let option = &request.options[picks[0] as usize - 1];
+            let chance = publication::recommendation(option.recommendation_percent);
+            format!(
+                "[사용자 결정 {asked}] {title} → 선택: {} ({chance})",
+                option.label
+            )
+        }
+        None if request.record_only => said.to_string(),
+        None => format!("[사용자 의견 {asked}] {title} → 선택지 밖 의견: {said}"),
+    };
+    let admission = store::admit(pool, request, (actor, source), picks, &text).await?;
+    if matches!(admission, Admission::Recorded(_)) {
+        runtime::wake();
+    }
+    Ok(admission)
+}

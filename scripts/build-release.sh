@@ -89,8 +89,6 @@ case "$DASHBOARD_MODE" in
 esac
 
 echo "[3/3] Packaging binary and common runtime assets"
-# package_release.py owns policies, routines, managed skills and entrypoints
-# (scripts/queue-stability-batch.sh and scripts/_defaults.sh), plus checksums.
 PACKAGE_ARGS=(--binary "$BINARY_DIR/$BINARY_NAME" --target "$TARGET" --profile "$BUILD_PROFILE" --source-record "$SOURCE_RECORD")
 if [ "$DASHBOARD_MODE" = --skip-dashboard ]; then
   PACKAGE_ARGS+=(--without-dashboard)

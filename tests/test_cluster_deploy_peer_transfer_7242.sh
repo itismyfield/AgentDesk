@@ -10,19 +10,22 @@ export PATH="$WORK/tools:$PATH"
 mkdir -p "$WORK/tools" "$WORK/leader/bin" "$WORK/peer/bin" "$WORK/repo"
 export TRACE="$WORK/trace" PEER_ROOT="$WORK/peer"
 export EXPECTED_SHA=0123456789abcdef0123456789abcdef01234567
+export FIXTURE_BUNDLE_ID=org.example.agentdesk FIXTURE_CODESIGN_IDENTITY='Developer ID Application: Fixture Identity'
+export AGENTDESK_BUNDLE_ID="$FIXTURE_BUNDLE_ID" AGENTDESK_CODESIGN_IDENTITY="$FIXTURE_CODESIGN_IDENTITY" AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN=0
 
 extract_function() {
     awk -v start="^$1[(][)] [{]$" '
         $0 ~ start { printing=1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_lock.sh" "${DEPLOY_SH%/*}/lib/deploy_source.sh" \
+        "${DEPLOY_SH%/*}/lib/deploy_sign_config.sh"
 }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 for fn in _peer_binary_platform _peer_binary_platform_difference _peer_binary_signature _verify_peer_binary \
-    _prepare_peer_binary _select_peer_binary _cleanup_peer_binary _cleanup_peer_binary_on_peer \
-    _deploy_peer_env_prelude _deploy_to_one_peer _spawn_detached_helper \
-    _emit_terminal_deploy_marker; do
+    _select_release_source _prepare_peer_binary _select_peer_binary _cleanup_peer_binary _cleanup_peer_binary_on_peer \
+    _deploy_peer_env_prelude _deploy_builder_host _deploy_to_one_peer _spawn_detached_helper \
+    _emit_terminal_deploy_marker _check_release_signing_identifier; do
     body="$(extract_function "$fn")"
     [ -z "$body" ] || eval "$body"
     printf '%s\n' "$body" >>"$WORK/functions.sh"
@@ -55,10 +58,12 @@ cat >"$WORK/tools/codesign" <<'STUB'
 #!/usr/bin/env bash
 case "${1:-}" in
     --verify) [ "${FAKE_SIGNATURE:-ok}" != bad ] ;;
+    -v) [ "$#" -eq 3 ] && [ "$2" = --strict ] && [ -f "$3" ] ;;
     -dvv|-dvvv*)
-        printf '%s\n' 'Identifier=com.itismyfield.agentdesk' 'Authority=Developer ID Application: fixture' >&2
+        printf 'Identifier=%s\nAuthority=%s\nflags=0x10000(runtime)\n' \
+            "$FIXTURE_BUNDLE_ID" "$FIXTURE_CODESIGN_IDENTITY" >&2
         case "$1" in
-            -dvvv*) printf '%s\n' 'CandidateCDHash sha256=0123456789abcdef' 'CDHash=0123456789abcdef' 'CMSDigest=fixture' >&2 ;;
+            -dvvv*) printf '%s\n%s\nCMSDigest=%*s\n' 'CandidateCDHash sha256=0123456789abcdef' 'CDHash=0123456789abcdef' "${FIXTURE_SIGNATURE_WIDTH:-7}" fixture >&2 ;;
         esac
         ;;
     *) exit 2 ;;
@@ -167,13 +172,16 @@ BIN
 chmod +x "$WORK/good-binary"
 
 # The peer driver evaluates the production binary-selection/build/staging blocks.
-python3 - "$DEPLOY_SH" "$WORK" <<'PY'
+python3 - "$DEPLOY_SH" "$ROOT/scripts/e2e/post_deploy_smoke.sh" "$WORK" <<'PY'
 import sys
 from pathlib import Path
 source = Path(sys.argv[1]).read_text()
-work = Path(sys.argv[2])
-build = source.split('# Build the release binary from HEAD by default;', 1)[1]
-build = '# Build the release binary from HEAD by default;' + build.split('# The binary itself reports its O ledger reader;', 1)[0]
+smoke_source = Path(sys.argv[2]).read_text()
+work = Path(sys.argv[3])
+assert source.count('\n_select_release_source\n') == 1
+build = source.split('\n_select_release_source\n', 1)[1]
+assert build.count('# The binary itself reports its O ledger reader;') == 1
+build = '_select_release_source\n' + build.split('# The binary itself reports its O ledger reader;', 1)[0]
 (work / 'build-block').write_text(build)
 stage_start = 'STAGED_BINARY="$(_staged_deploy_binary_path)"'
 stage = stage_start + source.split(stage_start, 1)[1]
@@ -181,19 +189,23 @@ stage = stage_start + source.split(stage_start, 1)[1]
 (work / 'leader-stage-block').write_text(stage.split('_clean_release_build_cache_after_staging', 1)[0])
 promote_start = 'rm -f "$REL_BINARY.source.json"'
 promote = promote_start + source.split(promote_start, 1)[1]
-(work / 'leader-promote-block').write_text(promote.split('# Swap policies with nothing fallible', 1)[0])
-smoke = source.split('# >>> BEGIN smoke-disposition region', 1)[1].split('\n', 1)[1]
+(work / 'leader-promote-block').write_text(promote.split('# NOTE: the immutable re-lock', 1)[0])
+smoke = smoke_source.split('# >>> BEGIN smoke-disposition region', 1)[1].split('\n', 1)[1]
 (work / 'smoke-block').write_text(smoke.split('# <<< END smoke-disposition region', 1)[0])
 # Retain the entry point and dispatch, but end before any actual local staging.
-prefix = source.split('# Stage agent prompt files', 1)[0]
+assert source.count('\n_stage_release_prompts\n') == 1
+prefix = source.split('\n_stage_release_prompts\n', 1)[0]
 entry = 'if _self_hosted_release_session; then'
 dry = 'if [ "$DEPLOY_TEST_MODE" = "1" ]; then'
-assert prefix.count(entry) == prefix.count(dry) == 1
+lib = Path(sys.argv[1]).parent / 'lib'
+preflight = (lib / 'deploy_source.sh').read_text()
+assert prefix.count(entry) == preflight.count(dry) == 1
 prefix = prefix.replace(entry, '. "$WORK/entry-stubs.sh"\n' + entry)
 # Within this isolated prefix, fake work replaces activation and all resource probes.
-prefix = prefix.replace(dry, 'if false; then')
+(work / 'deploy_source.sh').write_text(preflight.replace(dry, 'if false; then'))
 (work / 'entry.sh').write_text(prefix + '''
 if [ "${FIXTURE_CLUSTER_ENTRY:-0}" = 1 ]; then
+    _send_shared_config_to_peer() { echo config-sync >>"$TRACE"; }
     STAGING_PHASE_STARTED="$SECONDS"
     . "$WORK/leader-stage-block"
     _pin_cluster_target_to_built_source
@@ -229,9 +241,10 @@ if rc == 0 and sys.argv[1] == '--release-source':
 sys.exit(rc)
 PY
 cp "$ROOT/scripts/release_source.py" "$WORK/repo/scripts/"
-mkdir -p "$WORK/repo/scripts/lib" "$WORK/repo/skills" "$WORK/repo/policies" "$WORK/repo/dashboard"
-cp "$ROOT/scripts/lib/"*.sh "$WORK/repo/scripts/lib/"
-cp "$ROOT/scripts/_deploy_policy_generation.sh" "$WORK/repo/scripts/"
+mkdir -p "$WORK/repo/scripts/lib" "$WORK/repo/skills" "$WORK/repo/dashboard"
+cp "${DEPLOY_SH%/*}/lib/"*.sh "$WORK/repo/scripts/lib/"
+cp "$WORK/deploy_source.sh" "$WORK/repo/scripts/lib/"
+bash "$ROOT/tests/fixtures/copy_deploy_smoke.sh" "$WORK/repo/scripts"
 cp "$WORK/entry.sh" "$WORK/repo/scripts/entry.sh"
 cat >"$WORK/entry-stubs.sh" <<'STUB'
 . "$ROOT/scripts/_defaults.sh"
@@ -336,6 +349,7 @@ sign_binary_with_fallback() { echo leader-sign >>"$TRACE"; }
 xattr() { :; }
 git() { echo "$EXPECTED_SHA"; }
 _extract_yaml_server_port_shell() { :; }
+_send_shared_config_to_peer() { echo config-sync >>"$TRACE"; }
 _wait_for_peer_deploy_verdict() { echo peer-health >>"$TRACE"; }
 . "$WORK/build-block"
 STAGING_PHASE_STARTED="$SECONDS"
@@ -350,6 +364,8 @@ DRIVER
 
 # shellcheck disable=SC2329
 _extract_yaml_server_port_shell() { :; }
+# shellcheck disable=SC2329
+_send_shared_config_to_peer() { :; }
 # shellcheck disable=SC2329
 _wait_for_peer_deploy_verdict() {
     [ "$1" = peer ] && [ "$4" = 18742 ] && [ "$5" = "$EXPECTED_SHA" ] || return 1
@@ -366,7 +382,8 @@ run_case() (
     unset PEER_RUNTIME_MACOS PEER_RUNTIME_HEAD EXPECTED_PEER_FALLBACK
     unset AGENTDESK_DEPLOY_BINARY AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR
     case "$scenario" in
-        success|codesign-verbosity|stages|concurrency|detach|leader-staged|leader-live|unavailable) ;;
+        success|stages|concurrency|detach|leader-staged|leader-live|unavailable) ;;
+        codesign-verbosity) export FIXTURE_SIGNATURE_WIDTH=524288 ;;
         default-success) export EXPECTED_PEER_FALLBACK=0 ;;
         fallback-value-not-one) export CORRUPT=hash EXPECTED_PEER_FALLBACK=true ;;
         no-fallback) export CORRUPT=hash ;;
@@ -401,10 +418,10 @@ run_case() (
     if [ "$scenario" = codesign-verbosity ]; then
         local details verbosity
         details="$(codesign -dvv "$DEPLOY_PEER_BINARY_SOURCE" 2>&1)"
-        ! printf '%s\n' "$details" | grep -q '^CDHash=' || fail "codesign -dvv unexpectedly emitted CDHash"
+        ! grep -q '^CDHash=' <<< "$details" || fail "codesign -dvv unexpectedly emitted CDHash"
         for verbosity in -dvvv -dvvvv; do
             details="$(codesign "$verbosity" "$DEPLOY_PEER_BINARY_SOURCE" 2>&1)"
-            printf '%s\n' "$details" | grep -q '^CDHash=.' || fail "codesign $verbosity omitted CDHash"
+            grep -q '^CDHash=.' <<< "$details" || fail "codesign $verbosity omitted CDHash"
         done
     fi
     if declare -F _peer_binary_platform >/dev/null; then
@@ -447,7 +464,10 @@ PROBE
         DEPLOY_ALL_NODES=1
         AGENTDESK_DEPLOY_BUILD_ANYWHERE=1
         AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR="$PEER_ROOT/bin/.peer-transfer.123456"
+        AGENTDESK_DEPLOY_SHARED_CONFIG="$PEER_ROOT/runtime/shared-config.yaml"
         _spawn_detached_helper >"$WORK/$scenario.log" 2>&1
+        grep -qFx "export AGENTDESK_DEPLOY_SHARED_CONFIG=$(printf '%q' "$AGENTDESK_DEPLOY_SHARED_CONFIG")" \
+            "$(cat "$WORK/helper-path")" || fail "detached helper lost the shared config"
         env -u AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR -u AGENTDESK_DEPLOY_ALL_NODES -u AGENTDESK_DEPLOY_BUILD_ANYWHERE \
             bash "$(cat "$WORK/helper-path")"
         [ "$(sed -n '1p' "$WORK/helper-result")" = "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR" ] || fail "detached helper lost peer artifact"
@@ -686,7 +706,7 @@ PYMANIFEST
             ;;
         *) fail "unknown entry case $scenario" ;;
     esac
-    (cd "$repo" && bash "$entry" "${args[@]}") >"$stdout" 2>&1 || rc=$?
+    (cd "$repo" && bash "$entry" ${args[@]+"${args[@]}"}) >"$stdout" 2>&1 || rc=$?
     if [[ "$scenario" == detached-root-* ]]; then
         [ "$rc" = 0 ] && [ -f "$WORK/entry-helper-path" ] || fail "$scenario did not create a fixture helper"
         helper="$(cat "$WORK/entry-helper-path")"

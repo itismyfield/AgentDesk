@@ -15,23 +15,26 @@ def entry_name(rel):
     return rel.replace("/", "__") + ".txt"
 
 
+def _rows(label, text, entries, problems):
+    for number, line in enumerate(text.splitlines(), 1):
+        row = line.strip()
+        if not row:
+            continue
+        if row.startswith("#"):
+            if re.search(r"#\d+", row):
+                problems.append(f"{label}:{number} comment names an issue number")
+            continue
+        if row in entries:
+            problems.append(f"{label}:{number} duplicate entry {row}")
+        entries.setdefault(row, label)
+        yield row, line
+
+
 def parse(sources):
     """{path: label} and problems of [(label, text, is_entry_file)]; label is the file the row lives in."""
     entries, problems = {}, []
     for label, text, is_entry in sources:
-        rows = []
-        for number, line in enumerate(text.splitlines(), 1):
-            row = line.strip()
-            if not row:
-                continue
-            if row.startswith("#"):
-                if re.search(r"#\d+", row):
-                    problems.append(f"{label}:{number} comment names an issue number")
-                continue
-            if row in entries:
-                problems.append(f"{label}:{number} duplicate entry {row}")
-            rows.append(row)
-            entries.setdefault(row, label)
+        rows = [row for row, _ in _rows(label, text, entries, problems)]
         name = label.rsplit("/", 1)[-1]
         if is_entry and (len(rows) != 1 or entry_name(rows[0]) != name):
             problems.append(f"{label} must hold exactly one path and be named after it ({rows or 'empty'})")
@@ -40,8 +43,13 @@ def parse(sources):
 
 def parse_list(contents):
     """(every row of the legacy list in order, duplicates kept, problems)."""
-    rows = [row for line in contents.splitlines() if (row := line.strip()) and not row.startswith("#")]
-    return rows, parse([(LIST, contents, False)])[1]
+    problems = []
+    return [row for row, _ in _rows(LIST, contents, {}, problems)], problems
+
+
+def parse_merge_rows(contents):
+    problems = []
+    return dict(_rows(LIST, contents, {}, problems)), problems
 
 
 def read_tree(repo_root):

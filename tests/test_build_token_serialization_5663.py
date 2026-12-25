@@ -339,7 +339,10 @@ class DeployLockTimeoutTests(unittest.TestCase):
         deploy = (SCRIPTS / "deploy-release.sh").read_text()
         start = deploy.index('DEPLOY_LOCK_FILE=')
         end = deploy.index('DEPLOY_MKDIR_LOCK_DIR=', start)
-        self.assertLess(end, deploy.index('\n_acquire_release_deploy_lock "$@"'))
+        lock_import = deploy.index('. "$SCRIPT_DIR/lib/deploy_lock.sh"')
+        self.assertLess(end, lock_import)
+        self.assertLess(lock_import, deploy.index('\n_acquire_release_deploy_lock "$@"'))
+        self.assertIn('_acquire_release_deploy_lock() {', (SCRIPTS / "lib/deploy_lock.sh").read_text())
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             locked = root / "lock-entered"
@@ -385,7 +388,9 @@ class DeployPreflightTokenTests(unittest.TestCase):
         deploy = (SCRIPTS / "deploy-release.sh").read_text()
         build_start = 'if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "$PEER_BINARY_ACCEPTED" != 1 ]; then'
         self.assertEqual(deploy.count(build_start), 1)
-        build = build_start + deploy.split(build_start, 1)[1].split("# Rebuild dashboard", 1)[0]
+        build_end = "# The binary itself reports its O ledger reader;"
+        self.assertEqual(deploy.count(build_end), 1)
+        build = build_start + deploy.split(build_start, 1)[1].split(build_end, 1)[0]
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             token = root / "token"

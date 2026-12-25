@@ -1,8 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-/// Execution context passed from a Discord turn, one-shot dispatch, or other
-/// call sites through to the provider binary resolver. Enables per-agent
-/// canary selection without requiring global PATH manipulation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderExecutionContext {
     /// Provider identifier (e.g. "codex" or "claude").

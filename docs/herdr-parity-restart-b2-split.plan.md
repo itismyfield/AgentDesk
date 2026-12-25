@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/dispatches/thread_reuse.rs -->
 # Herdr restart B2 재측정과 분할 제안
 
 상태: B2a/B2b 분할 승인(2026-11-14 02:5x). B2a 종료·disconnect 조각을 먼저 구현하며, A·B1·B2a·B2b는 함께 착지한다.

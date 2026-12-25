@@ -1,0 +1,52 @@
+---
+title: "Campaign ledger: verify a deployment before releasing dependent work"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Waiting
+    lg1: Held
+    lg2: Verified
+  }
+  class lg0 blue
+  class lg1 orange
+  class lg2 teal
+  s0: No managed check armed
+  s1: Waiting for approved rollout evidence
+  s2: Verification deadline reached
+  s3: Current deployment proved
+  s4: First check claimed
+  s5: Verification expired#59; work stays blocked
+  s6: One required check passed
+  s7: A definitive failure needs repair
+  s8: Remaining check claimed
+  s9: Verification committed
+  s10: Dependent work released
+  [*] --> s0
+  s0 --> s1: A managed check is armed
+  s1 --> s2: The original deadline arrives
+  s1 --> s3: All intended targets prove the current rollout
+  s2 --> s5: Expired verification is recorded without completion
+  s3 --> s4: One current claim is recorded
+  s3 --> s2: The original deadline arrives
+  s4 --> s2: The original deadline arrives
+  s4 --> s3: The old claim is fenced after restart
+  s4 --> s6: After live recheck, one pass is committed
+  s4 --> s7: After live recheck, a definitive failure is committed once
+  s6 --> s8: One current claim is recorded
+  s6 --> s2: The original deadline arrives
+  s8 --> s2: The original deadline arrives
+  s8 --> s6: The old claim is fenced after restart
+  s8 --> s9: After live recheck, all required passes are committed
+  s8 --> s7: After live recheck, a definitive failure is committed once
+  s9 --> s10: Dependent work is released after commit
+  class s0 blue
+  class s1 blue
+  class s2 orange
+  class s3 blue
+  class s4 blue
+  class s5 orange
+  class s6 blue
+  class s7 orange
+  class s8 blue
+  class s9 teal
+  class s10 teal

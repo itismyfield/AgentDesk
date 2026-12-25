@@ -1,5 +1,4 @@
 use super::*;
-use crate::config::session_hosts::EndpointMode;
 use crate::services::herdr_launch::policy::{
     LaunchGrantStore, PermitFuture, UNINTRODUCED, UserDefaultCreateRequest,
 };
@@ -66,7 +65,6 @@ impl LaunchGrantStore for Grants {
 struct PolicyHost {
     inner: FakeHost,
     pool: PgPool,
-    mode: EndpointMode,
     events: Events,
     grants: Grants,
     grant_accesses: AtomicUsize,
@@ -77,14 +75,13 @@ struct PolicyHost {
 }
 
 impl PolicyHost {
-    fn new(pool: &PgPool, mode: EndpointMode) -> Self {
+    fn new(pool: &PgPool) -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let mut witness = ServerWitness::for_test(1);
         witness.socket = endpoint().socket_addr.into();
         Self {
             inner: FakeHost::created("pane-policy"),
             pool: pool.clone(),
-            mode,
             events: events.clone(),
             grants: Grants {
                 pool: pool.clone(),
@@ -118,33 +115,13 @@ impl PolicyHost {
         self.grants.loads.store(0, Ordering::SeqCst);
         self.grants.saves.store(0, Ordering::SeqCst);
     }
-
-    fn assert_no_new_policy(&self) {
-        assert_eq!(
-            (
-                self.permit_calls.load(Ordering::SeqCst),
-                self.grant_accesses.load(Ordering::SeqCst),
-                self.grants.loads.load(Ordering::SeqCst),
-                self.grants.saves.load(Ordering::SeqCst),
-            ),
-            (0, 0, 0, 0),
-            "legacy_launch_requires_no_proof_checker_or_grant_contract"
-        );
-    }
 }
 
 impl HerdrLaunchHost for PolicyHost {
-    fn mode(&self, _: &HerdrLaunchEndpoint) -> EndpointMode {
-        self.mode
-    }
-
     fn create_permit<'a>(&'a self, endpoint: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
         self.permit_calls.fetch_add(1, Ordering::SeqCst);
         self.events.lock().unwrap().push("policy_check");
         Box::pin(async move {
-            if self.mode == EndpointMode::LegacyDedicated {
-                return Err("legacy does not require a new policy proof".into());
-            }
             Ok(create_for_test(
                 endpoint.clone(),
                 self.witness.lock().unwrap().clone(),
@@ -176,17 +153,7 @@ impl HerdrLaunchHost for PolicyHost {
             "user_create_outside_port"
         };
         self.events.lock().unwrap().push(event);
-        self.inner.reply.clone()
-    }
-
-    fn restore_resume(&self, endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
-        self.events.lock().unwrap().push("legacy_e7");
-        self.inner.restore_resume(endpoint)
-    }
-
-    fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        self.events.lock().unwrap().push("legacy_create");
-        self.inner.create(request)
+        self.inner.reply.lock().unwrap().clone()
     }
 
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
@@ -211,7 +178,7 @@ async fn user_default_fresh_launch_commits_pending_and_grant_before_create_and_p
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_row(&pool, None).await;
-    let host = Arc::new(PolicyHost::new(&pool, EndpointMode::UserDefault));
+    let host = Arc::new(PolicyHost::new(&pool));
     let result = launch_herdr_session(
         &pool,
         launch(Some(endpoint())),
@@ -269,7 +236,7 @@ async fn user_default_pending_retry_reads_grant_and_current_witness_without_recr
             .await
             .unwrap();
         seed_row(&pool, None).await;
-        let host = Arc::new(PolicyHost::new(&pool, EndpointMode::UserDefault));
+        let host = Arc::new(PolicyHost::new(&pool));
         *host.inner.evidence.lock().unwrap() = Err(EvidenceGap::NoneYet);
         let first =
             launch_herdr_session(&pool, launch(Some(endpoint())), command, host.clone()).await;
@@ -378,7 +345,7 @@ async fn user_default_failed_or_unintroduced_grant_storage_never_mutates_pg() {
             .await
             .unwrap();
         seed_row(&pool, None).await;
-        let fixture = PolicyHost::new(&pool, EndpointMode::UserDefault);
+        let fixture = PolicyHost::new(&pool);
         fixture.unintroduced.store(unintroduced, Ordering::SeqCst);
         fixture.grants.fail_save.store(true, Ordering::SeqCst);
         let host = Arc::new(fixture);
@@ -424,7 +391,7 @@ async fn user_default_failed_pending_commit_never_records_a_grant_or_mutates_pg(
     sqlx::query("CREATE FUNCTION reject_policy_pending() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected pending write failure'; END $$").execute(&pool).await.unwrap();
     sqlx::query("CREATE TRIGGER reject_policy_pending BEFORE UPDATE ON sessions FOR EACH ROW EXECUTE FUNCTION reject_policy_pending()")
         .execute(&pool).await.unwrap();
-    let host = Arc::new(PolicyHost::new(&pool, EndpointMode::UserDefault));
+    let host = Arc::new(PolicyHost::new(&pool));
     let result = launch_herdr_session(&pool, launch(Some(endpoint())), command, host.clone()).await;
     assert_eq!(
         (
@@ -441,136 +408,6 @@ async fn user_default_failed_pending_commit_never_records_a_grant_or_mutates_pg(
         "pending_failure_is_returned_contract: {result:?}"
     );
     assert_eq!(stored(&pool).await, None);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn legacy_launch_fresh_and_pending_keep_e7_order_and_never_require_policy_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    seed_row(&pool, None).await;
-    let temporary = tempfile::tempdir().unwrap();
-    let directory = temporary.path().join("grants");
-    let mut fixture = PolicyHost::new(&pool, EndpointMode::LegacyDedicated);
-    fixture.grants.invalid_file_store = Some(
-        crate::services::session_host::policy::grant_store::FileGrantStore::new_for_test(Some(
-            directory.clone(),
-        )),
-    );
-    let host = Arc::new(fixture);
-    *host.inner.evidence.lock().unwrap() = Err(EvidenceGap::NoneYet);
-    let first = launch_herdr_session(
-        &pool,
-        launch(Some(endpoint())),
-        |incarnation| host.prepare(incarnation),
-        host.clone(),
-    )
-    .await;
-    host.assert_no_new_policy();
-    assert_eq!(
-        *host.events.lock().unwrap(),
-        [
-            "legacy_e7",
-            "prepare_command",
-            "legacy_e7",
-            "legacy_create",
-            "location_record",
-            "evidence_probe"
-        ],
-        "legacy_fresh_e7_prepare_create_probe_order_contract"
-    );
-    assert!(
-        matches!(
-            first,
-            Ok(HerdrLaunchOutcome::Launched {
-                evidence: Err(EvidenceGap::NoneYet),
-                ..
-            })
-        ),
-        "legacy_fresh_result_unchanged_contract: {first:?}"
-    );
-    host.reset_calls();
-    *host.inner.evidence.lock().unwrap() = Ok(100);
-    let prepared = AtomicUsize::new(0);
-    let retry = launch_herdr_session(
-        &pool,
-        launch(Some(endpoint())),
-        |incarnation| {
-            prepared.fetch_add(1, Ordering::SeqCst);
-            host.prepare(incarnation)
-        },
-        host.clone(),
-    )
-    .await;
-    host.assert_no_new_policy();
-    assert_eq!(
-        *host.events.lock().unwrap(),
-        ["legacy_e7", "location_record", "evidence_probe"],
-        "legacy_pending_only_e7_then_evidence_probe_contract"
-    );
-    assert_eq!(prepared.load(Ordering::SeqCst), 0);
-    assert_eq!(host.inner.creates.load(Ordering::SeqCst), 0);
-    assert_eq!(host.user_creates.load(Ordering::SeqCst), 0);
-    assert!(
-        matches!(
-            retry,
-            Ok(HerdrLaunchOutcome::Launched {
-                evidence: Ok(()),
-                ..
-            })
-        ),
-        "legacy_pending_result_unchanged_contract: {retry:?}"
-    );
-    assert!(
-        !directory.exists(),
-        "legacy_launch_policy_file_creation_zero_contract"
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn legacy_launch_keeps_restore_errors_without_proof_or_grant_reads_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    for first in [true, false] {
-        sqlx::query("DELETE FROM sessions")
-            .execute(&pool)
-            .await
-            .unwrap();
-        seed_row(&pool, None).await;
-        let mut fixture = PolicyHost::new(&pool, EndpointMode::LegacyDedicated);
-        let readings = if first {
-            vec![RestoreResume::On]
-        } else {
-            vec![
-                RestoreResume::Off {
-                    witness: ServerWitness::for_test(1),
-                },
-                RestoreResume::On,
-            ]
-        };
-        fixture.inner = fixture.inner.reading(&readings);
-        let host = Arc::new(fixture);
-        let result =
-            launch_herdr_session(&pool, launch(Some(endpoint())), command, host.clone()).await;
-        host.assert_no_new_policy();
-        assert_eq!(
-            result,
-            Err(if first {
-                HerdrLaunchError::Unsupported(RESTORE_RESUME_NOT_OFF)
-            } else {
-                HerdrLaunchError::NotSent(RESTORE_RESUME_NOT_OFF.into())
-            }),
-            "legacy_restore_error_values_unchanged_contract: first={first}"
-        );
-        assert_eq!(host.inner.creates.load(Ordering::SeqCst), 0);
-        assert_eq!(host.user_creates.load(Ordering::SeqCst), 0);
-        assert_eq!(host.inner.probes.load(Ordering::SeqCst), 0);
-    }
     pool.close().await;
     db.drop().await;
 }
@@ -597,7 +434,7 @@ async fn user_default_occupied_rows_refuse_before_checker_grant_or_prepare_pg() 
             .await
             .unwrap();
         seed_row(&pool, raw.clone()).await;
-        let host = Arc::new(PolicyHost::new(&pool, EndpointMode::UserDefault));
+        let host = Arc::new(PolicyHost::new(&pool));
         let result = launch_herdr_session(
             &pool,
             launch(Some(endpoint())),
@@ -630,7 +467,7 @@ async fn user_default_file_grant_roundtrip_failure_is_unavailable_and_never_crea
     seed_row(&pool, None).await;
     let temporary = tempfile::tempdir().unwrap();
     let directory = temporary.path().join("grants");
-    let mut fixture = PolicyHost::new(&pool, EndpointMode::UserDefault);
+    let mut fixture = PolicyHost::new(&pool);
     fixture.grants.invalid_file_store = Some(
         crate::services::session_host::policy::grant_store::FileGrantStore::new_for_test(Some(
             directory.clone(),

@@ -1,6 +1,5 @@
 //! Which deletion policy a common Discord cleanup applies to a channel, apart from body delivery.
-use super::{Evidence, IdentityError, Use, decide_with_snapshot};
-use crate::services::agent_protocol::RuntimeHandoffKind;
+use super::{BodyClaim, IdentityError};
 
 /// The cleanup policy a channel needs; Legacy keeps today's cleanup and grants no body permission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,9 +10,7 @@ pub enum CleanupReach {
     Unknown,
 }
 
-/// Peeks ownership without claiming a body or raising an alarm. A channel with no row kind is
-/// judged with its boot kind, so a released or deferred adoption stays Legacy.
-pub fn cleanup_reach(channel: u64, row_kind: Option<RuntimeHandoffKind>) -> CleanupReach {
+pub fn cleanup_reach(channel: u64) -> CleanupReach {
     if crate::services::tui_o::turn_mode::transcript_turns(channel) {
         return CleanupReach::O;
     }
@@ -21,18 +18,10 @@ pub fn cleanup_reach(channel: u64, row_kind: Option<RuntimeHandoffKind>) -> Clea
         let Some(snapshot) = snapshot else {
             return CleanupReach::Legacy;
         };
-        let kind = row_kind.or_else(|| snapshot.kind(channel));
-        let peeked = decide_with_snapshot(
-            Some(snapshot),
-            channel,
-            Use::Peek,
-            None,
-            Evidence::default(),
-            || kind,
-        );
+        let peeked = BodyClaim::new(channel, snapshot.kind(channel)).quiet_peek(Some(snapshot));
         match peeked {
-            Ok(peeked) if peeked.owned => CleanupReach::O,
-            Ok(_) | Err(IdentityError::UnselectedTui | IdentityError::MissingSnapshot) => {
+            Ok(true) => CleanupReach::O,
+            Ok(false) | Err(IdentityError::UnselectedTui | IdentityError::MissingSnapshot) => {
                 CleanupReach::Legacy
             }
             Err(_) => CleanupReach::Unknown,

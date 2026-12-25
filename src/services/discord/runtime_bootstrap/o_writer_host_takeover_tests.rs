@@ -10,21 +10,18 @@ use tokio::sync::watch;
 use super::*;
 use crate::config::Config;
 use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
-use crate::services::discord::tui_direct_pending_start::turn_retirement::codex::confirm_codex_channels;
 use crate::services::tui_o::channel_policy::BootChannels;
-use crate::services::tui_o::cutover::{o_owns_tui_output_for_channel_reserving, test_override};
+use crate::services::tui_o::cutover::{peek_o_owns_tui_output_for_channel, test_override};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::turn_mode::{TurnConfig, transcript_turns};
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::activation::test_hook::{self, Step};
-#[cfg(unix)]
-use crate::services::tui_o::writer::adoption::LegacyCursor;
-use crate::services::tui_o::writer::adoption::LegacyView;
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingEvents, BindingEvidence, BindingRecord, BindingTarget,
 };
+use crate::services::tui_o::writer::host::Custody;
 use crate::services::tui_o::writer::late_adopt;
 #[cfg(unix)]
 use poise::serenity_prelude as serenity;
@@ -102,12 +99,9 @@ impl BindingEvents for Log {
     }
 }
 
-/// The gateway host with late adoption on, the test's binding log and, when given, Legacy's
-/// delivery as `stub` reports it; all else is the gateway's.
 struct Late<H> {
     host: H,
     log: Arc<Log>,
-    stub: Option<Arc<dyn LegacyView>>,
 }
 
 impl<H: HostIo> HostIo for Late<H> {
@@ -160,14 +154,8 @@ impl<H: HostIo> HostIo for Late<H> {
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         self.host.local_custody(channel, provider)
     }
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        self.stub.clone().unwrap_or_else(|| self.host.legacy())
-    }
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        self.host.legacy_busy(channel)
-    }
-    fn relaying(&self, channel: u64) -> bool {
-        self.host.relaying(channel)
+    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
+        self.host.intake_busy(channel)
     }
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         self.host.adopted(channel, provider);
@@ -252,8 +240,6 @@ fn init_sources(store: &OStore, channel: u64) -> Vec<(SourceId, u64)> {
         .collect()
 }
 
-/// Over Legacy's open intake and Codex pending start an intake insert waits on the fence through
-/// the write and turn mode stays off; a body claimed between custody's reads waits, then is O's.
 #[test]
 fn codex_takeover_holds_the_gateway_fence_through_its_write_and_its_adoption_lock_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -275,7 +261,6 @@ async fn gateway_takeover() {
     let io = Late {
         host: test_host::over(shared, Duration::ZERO, Some(local)),
         log: Arc::clone(&log),
-        stub: None,
     };
     let stores = tempfile::tempdir().unwrap();
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, stores.path());
@@ -287,8 +272,6 @@ async fn gateway_takeover() {
     gate.acquired();
 
     open_intake(&pool, fenced_channel, "codex").await;
-    let record = pending(Codex, fenced_channel);
-    persist(&record).unwrap();
     let taken = rollout(rollouts.path(), "rollout-taken.jsonl");
     let probe = Arc::new(Mutex::new(None));
     let (slot, url) = (Arc::clone(&probe), fixture.database_url.clone());
@@ -313,23 +296,23 @@ async fn gateway_takeover() {
         "an intake insert waits on the fence until the init is written"
     );
     insert.join().unwrap();
-    let custody = io.local_custody(fenced_channel, Codex);
-    assert_eq!(custody, Ok(Custody::PendingStart), "Legacy's start is kept");
     let turn = TurnConfig {
         channels: [fenced_channel].into(),
         all_owned: Some(false),
     };
-    assert!(confirm_codex_channels(Some(&turn), || vec![fenced_channel]).is_empty());
-    delete(&record);
-    // With Legacy's start gone the takeover still waits for its turn in the rollout bound now.
-    assert!(confirm_codex_channels(Some(&turn), || vec![fenced_channel]).is_empty());
-    assert!(!transcript_turns(fenced_channel));
+    assert_eq!(
+        crate::services::discord::turn_retirement::confirm_turn_channels(Some(&turn), || vec![
+            fenced_channel
+        ]),
+        [fenced_channel]
+    );
+    assert!(transcript_turns(fenced_channel));
+    drop(crate::services::tui_o::turn_mode::TestConfirmation::confirmed(fenced_channel));
 
     let raced_log = Log::new(raced);
     let io = Late {
         host: io.host,
         log: Arc::clone(&raced_log),
-        stub: None,
     };
     // Legacy's body claim lands between custody's two reads and waits on the adoption lock.
     let claimer = Arc::new(Mutex::new(None));
@@ -339,7 +322,7 @@ async fn gateway_takeover() {
         let claim = std::thread::spawn(move || {
             let _channels = share();
             at_claim.send(()).unwrap();
-            o_owns_tui_output_for_channel_reserving(raced, Some(CodexTui)).map(|c| c.owned)
+            peek_o_owns_tui_output_for_channel(raced, Some(CodexTui))
         });
         reached.recv().unwrap();
         std::thread::sleep(Duration::from_millis(200));
@@ -360,36 +343,6 @@ async fn gateway_takeover() {
     );
     pool.close().await;
     fixture.drop().await;
-}
-
-/// Legacy's delivery for a Claude transcript: its cursor at EOF and the frontier the test sets.
-#[cfg(unix)]
-struct Delivered {
-    path: std::path::PathBuf,
-    frontier: std::sync::atomic::AtomicU64,
-}
-
-#[cfg(unix)]
-impl LegacyView for Delivered {
-    fn started(&self) -> bool {
-        true
-    }
-    fn cursor(&self, _: &str) -> LegacyCursor {
-        let offset = std::fs::metadata(&self.path).map_or(0, |meta| meta.len());
-        LegacyCursor::Bound {
-            path: self.path.clone(),
-            offset,
-        }
-    }
-    fn late_cursor(&self, tmux: &str) -> Result<LegacyCursor, String> {
-        Ok(self.cursor(tmux))
-    }
-    fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
-        Some(self.frontier.load(Ordering::SeqCst))
-    }
-    fn tail_running(&self, _: &str) -> bool {
-        false
-    }
 }
 
 /// Discord's REST API as the writer's port meets it, recording each posted message's content.
@@ -481,8 +434,6 @@ async fn within(seconds: u64, mut ready: impl FnMut() -> bool) -> bool {
     ready()
 }
 
-/// Through the real gateway writer, a new Discord turn holds the mailbox and a Row as the next
-/// transcript binds: O takes it, posts its answer once over REST, and Legacy sends none.
 #[cfg(unix)]
 #[test]
 fn claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg() {
@@ -497,10 +448,9 @@ fn claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg
 #[cfg(unix)]
 async fn busy_takeover() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::provider::{CancelToken, ProviderKind};
-    use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send};
+    use crate::services::provider::CancelToken;
     use crate::services::tui_o::shadow::{UnitKey, UnitKind};
-    use crate::services::tui_o::store::{InitOrigin, delivery_evidence};
+    use crate::services::tui_o::store::{InitOrigin, ledger::confirmed_post};
     use crate::services::tui_o::writer::host;
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
     let fixture = TestPostgresDb::create().await;
@@ -534,10 +484,6 @@ async fn busy_takeover() {
     std::fs::write(&old_path, &old).unwrap();
     let log = Log::of(channel, Claude);
     log.bind_now(&source_id_for(session, &old_path).unwrap());
-    let delivered = Arc::new(Delivered {
-        path: old_path,
-        frontier: (old.len() as u64).into(),
-    });
     let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let fired = Arc::clone(&refused);
     test_hook::set(channel, Step::AfterFence, move || {
@@ -554,7 +500,6 @@ async fn busy_takeover() {
     let io = Arc::new(Late {
         host: gateway,
         log: Arc::clone(&log),
-        stub: Some(delivered),
     });
     prepared.gate.acquired();
     let parts = host::HostParts {
@@ -576,16 +521,8 @@ async fn busy_takeover() {
     let claim = crate::services::discord::mailbox_try_start_turn;
     let claimed = claim(&shared, ChannelId::new(channel), token, owner, message);
     assert!(claimed.await, "the new Discord turn claims the mailbox");
-    let inflight = crate::services::discord::inflight::inflight_runtime_root().unwrap();
-    let row = crate::services::discord::inflight::inflight_state_path(
-        &inflight,
-        &ProviderKind::Claude,
-        channel,
-    );
-    std::fs::create_dir_all(row.parent().unwrap()).unwrap();
-    std::fs::write(&row, "{}").unwrap();
-    assert!(io.legacy_busy(channel).await);
-    assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Row));
+    assert!(io.intake_busy(channel).await);
+    assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Free));
 
     let new_path = transcripts.path().join("claude-new.jsonl");
     std::fs::write(&new_path, prompted()).unwrap();
@@ -600,17 +537,17 @@ async fn busy_takeover() {
     };
     assert!(
         within(60, || read_init().is_some()).await,
-        "busy and a Row do not stop the takeover"
+        "a busy mailbox does not stop the takeover"
     );
     let store = OStore::existing(&root).unwrap();
     assert_eq!(init_sources(&store, channel), [(taken, 0)]);
     let origin = store.read_init_origin(channel).unwrap();
     assert_eq!(origin, InitOrigin::LateClaudeTakeover);
     assert!(
-        io.legacy_busy(channel).await,
+        io.intake_busy(channel).await,
         "the Discord turn still holds the mailbox"
     );
-    assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Row));
+    assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Free));
 
     let reply_id = "msg_1";
     let piece = (
@@ -622,16 +559,7 @@ async fn busy_takeover() {
         },
         0,
     );
-    let confirmed = || {
-        delivery_evidence::local(
-            &root,
-            channel,
-            std::slice::from_ref(&piece),
-            tokio::time::Instant::now() + Duration::from_secs(1),
-        )
-        .and_then(|receipt| receipt.confirmed_post(&piece.0, piece.1, Rest::BOT_ID))
-        .is_some()
-    };
+    let confirmed = || confirmed_post(&root, channel, &piece, Rest::BOT_ID).is_some();
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .open(&new_path)
@@ -645,22 +573,14 @@ async fn busy_takeover() {
     assert!(!confirmed(), "the held response has no posting receipt yet");
     rest.release_posts.send_replace(true);
     assert!(within(60, confirmed).await, "O records the posting receipt");
-    // Legacy's own body send for the same answer goes through the one gate every body takes.
-    let sends = AtomicUsize::new(0);
-    let legacy_send = || async {
-        sends.fetch_add(1, Ordering::SeqCst);
-        ChannelId::new(channel)
-            .say(&*rest.http, reply)
-            .await
-            .is_ok()
-    };
-    let body = Some(BodyClaim::new(channel, Some(ClaudeTui)));
-    let sent = claim_then_send(body, legacy_send).await;
-    assert!(
-        matches!(sent, Ok(BodySend::OwnedByO)),
-        "O owns the answer's body: {sent:?}"
+    assert_eq!(
+        crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel(
+            channel,
+            Some(ClaudeTui)
+        ),
+        Ok(true),
+        "O owns the answer's body"
     );
-    assert_eq!(sends.load(Ordering::SeqCst), 0, "Legacy's send never runs");
     for handle in handles.drain(..) {
         crate::test_support::wait::await_within(handle.stop_and_join(), Duration::from_secs(20))
             .await

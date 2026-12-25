@@ -7,9 +7,6 @@ use super::{
     supported_provider_ids,
 };
 
-const READY_CAPTURE: &str = "Ready for input (type message + Enter)\n> ";
-const BUSY_CAPTURE: &str = "working\nstill waiting for tool output";
-
 #[test]
 fn provider_exec_registry_conformance_invariant() {
     let mut provider_ids = HashSet::new();
@@ -52,15 +49,24 @@ fn provider_exec_registry_conformance_invariant() {
         );
         match compaction_adapter {
             ProviderCompactionAdapter::ClaudeEnvironment => {
-                assert!(provider.compact_env_vars(80).is_empty());
+                assert_eq!(
+                    execution_adapter,
+                    crate::domain::provider::ProviderExecutionAdapter::Claude
+                );
                 assert!(provider.compact_cli_config(80, 100_000).is_empty());
             }
             ProviderCompactionAdapter::CodexCli => {
-                assert!(provider.compact_env_vars(80).is_empty());
+                assert_eq!(
+                    execution_adapter,
+                    crate::domain::provider::ProviderExecutionAdapter::Codex
+                );
                 assert!(!provider.compact_cli_config(80, 100_000).is_empty());
             }
             ProviderCompactionAdapter::StreamJsonDisabled(_) => {
-                assert!(provider.compact_env_vars(80).is_empty());
+                assert!(matches!(
+                    execution_adapter,
+                    crate::domain::provider::ProviderExecutionAdapter::StreamJsonCli(_)
+                ));
                 assert!(provider.compact_cli_config(80, 100_000).is_empty());
             }
         }
@@ -72,16 +78,6 @@ fn provider_exec_registry_conformance_invariant() {
             readiness_adapter.provider_id(),
             entry.id,
             "{} readiness must use a concrete provider adapter",
-            entry.id
-        );
-        assert!(
-            super::tmux_capture_indicates_ready_for_input(READY_CAPTURE, &provider),
-            "{} readiness adapter rejected its ready banner",
-            entry.id
-        );
-        assert!(
-            !super::tmux_capture_indicates_ready_for_input(BUSY_CAPTURE, &provider),
-            "{} readiness adapter accepted a generic busy capture",
             entry.id
         );
     }
@@ -114,26 +110,35 @@ fn provider_exec_registry_conformance_invariant() {
     assert_eq!(
         channels
             .get("codex")
-            .and_then(crate::config::AgentChannel::target)
+            .and_then(crate::config::AgentChannelConfig::target)
             .as_deref(),
         Some("ch-cdx")
     );
     assert_eq!(
         channels
             .get("future-cli")
-            .and_then(crate::config::AgentChannel::target)
+            .and_then(crate::config::AgentChannelConfig::target)
             .as_deref(),
         Some("ch-future"),
         "unknown provider keys must survive rolling upgrades"
     );
     let encoded_channels =
         serde_yaml::to_string(&channels).expect("provider-keyed channels should serialize");
-    assert!(encoded_channels.contains("future-cli: ch-future"));
+    let reloaded_channels: crate::config::AgentChannels =
+        serde_yaml::from_str(&encoded_channels).expect("saved channels should deserialize");
+    assert_eq!(
+        reloaded_channels
+            .get("future-cli")
+            .and_then(crate::config::AgentChannelConfig::target)
+            .as_deref(),
+        Some("ch-future"),
+        "saving must keep unknown provider keys"
+    );
 
     let mut normalized_channels = crate::config::AgentChannels::new();
     normalized_channels.insert(
         " CoDeX ",
-        crate::config::AgentChannel::from("ch-normalized"),
+        crate::config::AgentChannelConfig::from("ch-normalized"),
     );
     assert!(normalized_channels.contains_key("codex"));
     assert_eq!(
@@ -203,24 +208,4 @@ fn antigravity_runtime_probe_resolves_its_cli_name() {
         .probe_runtime()
         .expect("Antigravity is a registered provider");
     assert_eq!(probe.resolution.requested_binary, "agy");
-}
-
-#[test]
-fn unsupported_provider_preserves_generic_readiness_fallback() {
-    let provider = ProviderKind::Unsupported("future-provider".to_string());
-    let wrapper_marker =
-        r#"{"type":"ready_for_input","provider":"future-provider","ts":"2026-07-14T00:00:00Z"}"#;
-
-    assert!(super::tmux_capture_indicates_ready_for_input(
-        READY_CAPTURE,
-        &provider
-    ));
-    assert!(super::tmux_capture_indicates_ready_for_input(
-        wrapper_marker,
-        &provider
-    ));
-    assert!(!super::tmux_capture_indicates_ready_for_input(
-        BUSY_CAPTURE,
-        &provider
-    ));
 }

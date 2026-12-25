@@ -24,14 +24,27 @@ pub(in crate::services::discord) fn render_turn(input: TurnContext<'_>) -> Strin
     if let Some(reply) = input.reply {
         chunks.push(reply.to_string());
     }
-    let user_input =
-        wrap_user_prompt_with_author(input.author_name, input.author_id, input.user_input);
-    let prompt = crate::services::provider::compact_resumed_provider_turn_prompt(
-        input.provider,
-        input.session_id,
-        render_input_chunks(input.uploads, chunks, user_input),
+    let preserved = crate::services::discord::decision_drain::preserved_frame(
+        input.author_name,
+        &input.user_input,
     );
-    crate::utils::format::normalize_line_separators(&prompt)
+    let user_input = preserved.unwrap_or_else(|| {
+        wrap_user_prompt_with_author(input.author_name, input.author_id, input.user_input)
+    });
+    let context = render_input_chunks(input.uploads, chunks, String::new());
+    let context = crate::utils::format::normalize_line_separators(&context);
+    render_input_chunks(&[], (!context.is_empty()).then_some(context), user_input)
+}
+
+pub(in crate::services::discord) fn steering_frame(
+    source: &str,
+    author: u64,
+    name: &str,
+    body: &str,
+) -> String {
+    use crate::services::claude_tui::busy_inject::fresh_nonce;
+    use crate::services::tui_input::human_frame::plain_inject;
+    plain_inject(source, &author.to_string(), name, &fresh_nonce(), body)
 }
 
 /// Input chunks have one ordering regardless of the transport's outer author frame.
@@ -106,7 +119,7 @@ pub(in crate::services::discord) fn owned_original(
         };
         original.source_message_queued_generations.push(source);
     }
-    original
+    original.with_verified_human_origin(request.prompt_origin.verified_human())
 }
 
 /// A queued original's body for a running turn, its uploads prepared first; a failed preparation
@@ -116,8 +129,8 @@ pub(in crate::services::discord) async fn busy_body(
     item: &crate::services::turn_orchestrator::PendingQueueItem,
     pool: Option<&sqlx::PgPool>,
 ) -> Result<String, String> {
-    let uploads = prepare_busy_uploads(ChannelId::new(channel), &item.pending_uploads, pool).await;
-    let uploads = uploads.map_err(|_| "NotSent(\"upload_materialization_failed\")".to_string())?;
+    let uploads =
+        prepare_busy_uploads(ChannelId::new(channel), &item.pending_uploads, pool).await?;
     Ok(member_body(item, &uploads))
 }
 

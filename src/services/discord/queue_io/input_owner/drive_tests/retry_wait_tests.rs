@@ -2,9 +2,9 @@
 //! the deadline that pass arms is the wake that hands the front on.
 use super::*;
 use crate::services::discord::queue_io::input_owner::delay_notice::{DelayNotice, Request, Sender};
-use crate::services::discord::queue_io::input_owner::held_watch;
+use crate::services::discord::queue_io::input_owner::{held_watch, ingress::Hold};
 use crate::services::turn_orchestrator::RetryWaitCause;
-use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
 use poise::serenity_prelude::MessageId;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
@@ -51,15 +51,15 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
 
     use crate::services::claude_tui::busy_inject::Screen;
     let holds = [
-        (0, "Modal: /tmp/pane-a nonce 1"),
-        (0, "Modal: /tmp/pane-b nonce 2"),
-        (0, "Modal: /tmp/pane-c nonce 3"),
-        (0, "Modal: /tmp/pane-d nonce 4"),
-        (0, "Modal: /tmp/pane-e nonce 5"),
-        (0, "Modal: /tmp/pane-f nonce 6"),
-        (0, "CopyMode"),
-        (0, MODAL),
-        (1, MODAL),
+        (0, Cause::Modal, "Modal: /tmp/pane-a nonce 1"),
+        (0, Cause::Modal, "Modal: /tmp/pane-b nonce 2"),
+        (0, Cause::Modal, "Modal: /tmp/pane-c nonce 3"),
+        (0, Cause::Modal, "Modal: /tmp/pane-d nonce 4"),
+        (0, Cause::Modal, "Modal: /tmp/pane-e nonce 5"),
+        (0, Cause::Modal, "Modal: /tmp/pane-f nonce 6"),
+        (0, Cause::ComposerUnread, "ScreenUnread"),
+        (0, Cause::Modal, MODAL),
+        (1, Cause::Modal, MODAL),
     ];
     let (read, mut reads) = tokio::sync::mpsc::unbounded_channel();
     let held_mailbox = mailbox.clone();
@@ -68,7 +68,7 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
     let last_armed = AtomicUsize::new(usize::MAX);
     let handoff: Handoff = Arc::new(move |front| {
         let probe = scripted.load(Ordering::Relaxed);
-        let (index, reason) = holds[probe];
+        let (index, cause, reason) = holds[probe];
         let (mailbox, read) = (held_mailbox.clone(), read.clone());
         // Every refusal leaves its pane's probe, as the real handoff does; each read ends its watch.
         if last_armed.swap(probe, Ordering::Relaxed) != probe {
@@ -84,12 +84,13 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
             assert_eq!(front.1.message_id, original(channel, index).message_id);
             let held = mailbox.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
             await_within(held, WAIT_CAP).await.unwrap();
-            Err(format!("NotSent({reason:?})"))
+            Err(Failure::veto(NoKey::new(cause, reason)))
         })
     });
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
     let passed = step.clone();
     let drive = Arc::new(Drive {
+        shutdown: None,
         mailbox: mailbox.clone(),
         channel,
         handoff,
@@ -148,6 +149,126 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
     assert_eq!(after_each_wake, [1, 1, 1, 1, 1, 1, 2, 3, 4]);
 }
 
+#[tokio::test(start_paused = true)]
+async fn pending_retry_replaces_the_output_not_ready_probe_for_the_same_front() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    use held_watch::Verdict;
+
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_272_830;
+    let mailbox = await_within(owner(&registry, channel, 1), WAIT_CAP).await;
+    let message = original(channel, 0).message_id;
+    let (sent, mut sends) = tokio::sync::mpsc::unbounded_channel();
+    let submit = handoff(
+        mailbox.clone(),
+        channel,
+        |_| Box::pin(async {}),
+        move |frame| {
+            sent.send(frame.to_owned()).unwrap();
+            Completion::Submitted
+        },
+    );
+    let actor = mailbox.clone();
+    let attempts = AtomicUsize::new(0);
+    let drive = Arc::new(Drive {
+        shutdown: None,
+        mailbox,
+        channel,
+        settled: None,
+        notice: None,
+        handoff: Arc::new(move |front| {
+            let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+            if attempt >= 2 {
+                return submit(front);
+            }
+            let actor = actor.clone();
+            Box::pin(async move {
+                assert_eq!(front.1.message_id, message);
+                if attempt == 0 {
+                    actor
+                        .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+                        .await?;
+                    held_watch::arm(channel, Box::new(|| Screen::Blocked));
+                    return Err(Failure::veto(NoKey::new(
+                        Cause::OutputNotReady,
+                        "output_not_ready",
+                    )));
+                }
+                let claim = claim_turn(&actor, message, &front)
+                    .await?
+                    .expect("the same front is claimed");
+                let number = claim.number();
+                let pending = RetryWaitCause::PendingUnproven {
+                    nonce: "pending".into(),
+                };
+                let cause = Cause::from(&pending);
+                let wire = pending.refusal("new execution still needs evidence");
+                let now = wall_ms(channel);
+                let seq = actor
+                    .v2_request(move |slot| {
+                        slot.as_mut().unwrap().enter_retry_wait_claimed(
+                            (&front, number),
+                            pending,
+                            now,
+                        )
+                    })
+                    .await?
+                    .expect("the exact wait is armed");
+                held_watch::arm(
+                    channel,
+                    Box::new(move || {
+                        let released = actor.v2_request(move |slot| {
+                            slot.as_mut().unwrap().release_retry_wait(message, seq)
+                        });
+                        assert!(
+                            tokio::runtime::Handle::current()
+                                .block_on(released)
+                                .unwrap()
+                        );
+                        Screen::Ready
+                    }),
+                );
+                let failure = Failure::before_key(NoKey::new(cause, wire.clone()));
+                assert_eq!(failure.proof(), Refusal::BeforeKey(cause));
+                assert_eq!(failure.as_str(), wire.as_str());
+                assert_eq!(Hold::from_refusal(failure.proof()), None);
+                Err(failure)
+            })
+        }),
+    });
+
+    assert!(
+        await_within(run_pass(drive.clone(), Pass::Wake), WAIT_CAP)
+            .await
+            .is_some()
+    );
+    let old = held_watch::advance_to_next_look(channel).await;
+    assert_eq!(
+        (old.message, old.read, old.verdict),
+        (message, Some(Screen::Blocked), Verdict::Keep)
+    );
+
+    assert!(
+        await_within(run_pass(drive, Pass::Wake), WAIT_CAP)
+            .await
+            .is_some()
+    );
+    let new = held_watch::advance_to_next_look(channel).await;
+    assert_ne!(
+        new.generation, old.generation,
+        "the new cause replaced the live screen probe"
+    );
+    assert_eq!(
+        (new.message, new.read, new.verdict),
+        (message, Some(Screen::Ready), Verdict::Wake)
+    );
+    assert_eq!(
+        await_within(sends.recv(), WAIT_CAP).await.as_deref(),
+        Some("input 0")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_drive() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -172,15 +293,10 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
         .join(format!("claude/input-owner-drive/{channel}.json"));
     let registry = ChannelMailboxRegistry::default();
     let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    let history = crate::services::tui_input::human_frame::history::v2::Registry::runtime();
     let at = ("claude", channel, now());
     let queue = (path, "input-owner".to_string());
-    crate::services::discord::queue_io::input_owner::recovery::recover(
-        &mailbox,
-        queue,
-        history.unwrap(),
-        None,
-        at,
+    crate::services::discord::queue_io::input_owner::recovery::recover_owner(
+        &mailbox, queue, None, at,
     )
     .await
     .unwrap();
@@ -192,6 +308,7 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
     };
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
     let drive = Arc::new(Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
@@ -248,11 +365,15 @@ async fn held_front_rechecks_without_wake_or_arm() {
             actor
                 .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
                 .await?;
-            Err("NotSent(\"writer_boot_held\")".into())
+            Err(Failure::veto(NoKey::new(
+                Cause::WriterBoot,
+                "writer_boot_held",
+            )))
         })
     });
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
     let drive = Arc::new(Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
@@ -314,12 +435,16 @@ async fn idle_observer_retry_exhaustion_releases_the_front_and_owes_notice() {
             if message == original(channel, 0).message_id {
                 let claim = claim_turn(&mailbox, message, &front);
                 assert!(await_within(claim, WAIT_CAP).await?.is_some());
-                return Err("NotSent(\"idle_unobserved\")".into());
+                return Err(Failure::veto(NoKey::new(
+                    Cause::IdleUnobserved,
+                    "idle_unobserved",
+                )));
             }
             Ok(())
         })
     });
     wake(Arc::new(Drive {
+        shutdown: None,
         mailbox: mailbox.clone(),
         channel,
         handoff,
@@ -366,13 +491,14 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
         };
         held_watch::arm(channel, Box::new(probe));
         if unavailable {
-            Completion::ReadinessHeld("ScreenUnread".into())
+            Completion::ReadinessHeld(NoKey::new(Cause::ComposerUnread, "ScreenUnread"))
         } else {
-            Completion::Held(MODAL.into())
+            Completion::Held(NoKey::new(Cause::Modal, MODAL))
         }
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
     let drive = Arc::new(Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
@@ -430,9 +556,10 @@ async fn waiting_drive(
     let mailbox = owner(registry, channel, 1).await;
     super::super::test_clock::pin(channel, start);
     let drive = Arc::new(Drive {
+        shutdown: None,
         mailbox: mailbox.clone(),
         channel,
-        handoff: Arc::new(|_| Box::pin(std::future::pending::<Result<(), String>>())),
+        handoff: Arc::new(|_| Box::pin(std::future::pending::<Result<(), Failure>>())),
         settled: None,
         notice: Some(notice),
     });
@@ -515,7 +642,8 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
         wake(drive.clone());
     }
     at(channel, start, 1_200_000).await;
-    assert_eq!(calls.lock().unwrap().len(), 2, "no stage twice");
+    assert_eq!(posts(&calls), [format!("{episode}:1")]);
+    assert_eq!(patches(&calls), [900]);
 
     // The first post is slow: its retries are skipped in flight and stage 2 waits for its answer.
     let channel = 7_272_792;
@@ -532,7 +660,7 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     let (drive, _mailbox) = waiting_drive(&registry, channel, start, notice).await;
     wake(drive.clone());
     at(channel, start, 30_100).await;
-    assert_eq!(posts(&calls).len(), 1);
+    assert_eq!(posts(&calls), [format!("{start}:1")]);
     at(channel, start, 125_000).await;
     let first = format!("{start}:1");
     assert_eq!(
@@ -552,7 +680,8 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
         "edited right after the first answer"
     );
     at(channel, start, 1_200_000).await;
-    assert_eq!((posts(&calls).len(), patches(&calls).len()), (5, 1));
+    assert_eq!(posts(&calls), vec![first; 5]);
+    assert_eq!(patches(&calls), [901]);
 
     // A failed post and a failed edit are each sent again, the same request, at their retry due.
     let channel = 7_272_793;
@@ -564,7 +693,7 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     let (drive, _mailbox) = waiting_drive(&registry, channel, start, notice).await;
     wake(drive.clone());
     at(channel, start, 44_900).await;
-    assert_eq!(posts(&calls).len(), 1);
+    assert_eq!(posts(&calls), [format!("{start}:1")]);
     at(channel, start, 45_100).await;
     assert_eq!(posts(&calls), vec![format!("{start}:1"); 2]);
     at(channel, start, 134_900).await;
@@ -572,7 +701,8 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     at(channel, start, 135_100).await;
     assert_eq!(patches(&calls), [902, 902]);
     at(channel, start, 1_200_000).await;
-    assert_eq!(calls.lock().unwrap().len(), 4);
+    assert_eq!(posts(&calls), vec![format!("{start}:1"); 2]);
+    assert_eq!(patches(&calls), [902, 902]);
 
     // A tick whose commit fails is tried again 5 s later, not at once for its past due.
     let channel = 7_272_794;
@@ -595,4 +725,454 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     assert!(calls.lock().unwrap().is_empty(), "no retry before 5 s");
     at(channel, start, 35_100).await;
     assert_eq!(posts(&calls), [format!("{start}:1")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn i9101_dead_bound_recovery_replaces_the_output_readiness_probe() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_291_101;
+    let mailbox = owner(&registry, channel, 1).await;
+    let front = mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            owner.hold_front(&front)?;
+            Ok(front)
+        })
+        .await
+        .unwrap();
+    let drive = Arc::new(Drive {
+        shutdown: None,
+        mailbox,
+        channel,
+        handoff: Arc::new(|_| unreachable!()),
+        settled: None,
+        notice: None,
+    });
+    let arm = |failure, screen| {
+        let episode = hold_once::Episode::of(&drive.mailbox, channel, &front, &failure);
+        let change = hold_once::record(channel, Some(episode));
+        held_watch::arm(channel, Box::new(move || screen));
+        held_watch::rewatch(
+            drive.clone(),
+            (front.1.message_id, front.1.queued_generation),
+            change == Change::Repeated,
+        );
+        change
+    };
+    let first = arm(Failure::output_not_ready(), Screen::Blocked);
+    let next = arm(
+        Failure::dead_bound_recovery("session transition busy"),
+        Screen::Unknown,
+    );
+    tokio::task::yield_now().await;
+    let look = held_watch::advance_to_next_look(channel).await;
+    held_watch::discard_for_test(&drive);
+    hold_once::record(channel, None);
+    assert_eq!(
+        (first, next, look.read),
+        (Change::First, Change::Changed, Some(Screen::Unknown))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn input_owner_retries_momentary_refusals_silently_and_delivers_once() {
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    for (channel, cause, reason) in [
+        (7_292_841, Cause::WriterBusy, "LockContended"),
+        (
+            7_292_842,
+            Cause::SourceAuthorityBusy,
+            "source_authority_busy",
+        ),
+        (7_292_843, Cause::TurnChanged, "TurnChanged"),
+    ] {
+        let _on = owner_input::force_pre_key_hold_for_test(channel);
+        let mailbox = owner(&registry, channel, 1).await;
+        test_clock::pin(channel, NOTICE_START);
+        let (notice, calls) = recorded(|_| answered(Ok(Some(9284))));
+        let ready = Arc::new(AtomicBool::new(false));
+        let writable = ready.clone();
+        let refused = Arc::new(AtomicBool::new(false));
+        let held = refused.clone();
+        let (sent, mut submissions) = tokio::sync::mpsc::unbounded_channel();
+        let answer = move |frame: &str| {
+            if writable.load(Ordering::SeqCst) {
+                sent.send(frame.to_owned()).unwrap();
+                return Completion::Submitted;
+            }
+            held.store(true, Ordering::SeqCst);
+            Completion::Held(NoKey::new(cause, reason))
+        };
+        let drive = Arc::new(Drive {
+            shutdown: None,
+            notice: Some(notice),
+            mailbox: mailbox.clone(),
+            channel,
+            handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
+            settled: None,
+        });
+        wake(drive.clone());
+        at(channel, NOTICE_START, 100).await;
+        assert!(refused.load(Ordering::SeqCst), "{reason}");
+        assert!(submissions.try_recv().is_err());
+        ready.store(true, Ordering::SeqCst);
+        wake(drive);
+        assert_eq!(
+            await_within(submissions.recv(), WAIT_CAP).await.as_deref(),
+            Some("input 0"),
+            "{reason}"
+        );
+        at(channel, NOTICE_START, 125_000).await;
+        let after = snapshot(&mailbox).await;
+        assert_eq!(after["items"], json!([]), "{reason}: {after}");
+        assert!(after["head_injection"].is_null(), "{reason}: {after}");
+        assert!(
+            submissions.try_recv().is_err(),
+            "{reason}: duplicate submission"
+        );
+        let requests = calls.lock().unwrap();
+        assert!(requests.is_empty(), "{reason}: {requests:?}");
+    }
+}
+
+async fn native_io_done(
+    mailbox: &ChannelMailboxHandle,
+    channel: u64,
+    what: &str,
+    done: impl Fn(&serde_json::Value) -> bool,
+) {
+    tokio::time::resume();
+    let sample = async || {
+        let now = snapshot(mailbox).await;
+        let idle = !super::super::running_for_test(channel);
+        (idle && done(&now)).then_some(()).ok_or(now.to_string())
+    };
+    let result = poll_within(sample, WAIT_CAP, what).await;
+    tokio::time::pause();
+    result.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and_a_restart() {
+    use crate::services::discord::queue_io::input_owner::recovery;
+    use crate::services::discord::shared_state::ChannelOwners;
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+    use crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef;
+    use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_channels, v2_queue};
+    use poise::serenity_prelude::ChannelId;
+
+    for (channel, answered_late) in [(7_292_851, false), (7_292_852, true)] {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let base = root.path().canonicalize().unwrap();
+        let singleton =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+        let _on = owner_input::force_pre_key_hold_for_test(channel);
+        let (provider, token) = (ProviderKind::Claude, "native-delay");
+        let id = ChannelId::new(channel);
+        let queue = v2_queue(&QueuePersistenceContext::new(&provider, token, None), id).unwrap();
+        let active = ActivationRoot::activate(&singleton, &base, &queue.1, || Ok(())).unwrap();
+        let owners = ChannelOwners::new(active).unwrap();
+        let native = owners.channel(channel).await.unwrap();
+        let registry = ChannelMailboxRegistry::default();
+        let mailbox = registry.handle(id);
+        mailbox
+            .v2_ensure(queue.0.clone(), queue.1.clone())
+            .await
+            .unwrap();
+        let admitted = admit(&mailbox, &original(channel, 0), AdmissionTicket::new()).await;
+        assert!(matches!(
+            admitted,
+            super::super::super::admission::Admission::Accepted(_)
+        ));
+        test_clock::pin(channel, NOTICE_START);
+
+        let (release, posted) = tokio::sync::oneshot::channel::<()>();
+        let posted = Mutex::new(Some(posted));
+        let (notice, calls) = recorded(move |n| match n {
+            0 => {
+                let posted = posted.lock().unwrap().take().unwrap();
+                Box::pin(async move {
+                    let _ = posted.await;
+                    Ok(Some(MessageId::new(9284)))
+                }) as Answer
+            }
+            1 => answered(Err("transient".into())),
+            _ => answered(Ok(Some(9284))),
+        });
+        let ready = Arc::new(AtomicBool::new(false));
+        let writable = ready.clone();
+        let refused = Arc::new(AtomicBool::new(false));
+        let held = refused.clone();
+        let (sent, mut submissions) = tokio::sync::mpsc::unbounded_channel();
+        let answer = move |frame: &str| {
+            if writable.load(Ordering::SeqCst) {
+                sent.send(frame.to_owned()).unwrap();
+                return Completion::Submitted;
+            }
+            held.store(true, Ordering::SeqCst);
+            Completion::ReadinessHeld(NoKey::new(Cause::PaneUnavailable, "PaneUnavailable"))
+        };
+        let submit = handoff_through(
+            Some(native),
+            mailbox.clone(),
+            channel,
+            |_| Box::pin(async {}),
+            answer,
+        );
+        let drive = |mailbox: &ChannelMailboxHandle| {
+            Arc::new(Drive {
+                shutdown: None,
+                notice: Some(notice.clone()),
+                mailbox: mailbox.clone(),
+                channel,
+                handoff: submit.clone(),
+                settled: None,
+            })
+        };
+        wake(drive(&mailbox));
+        native_io_done(&mailbox, channel, "refused before any key", |_| {
+            refused.load(Ordering::SeqCst)
+        })
+        .await;
+        at(channel, NOTICE_START, 31_000).await;
+        native_io_done(&mailbox, channel, "one delay notice", |_| {
+            !posts(&calls).is_empty()
+        })
+        .await;
+        assert_eq!(posts(&calls).len(), 1, "held at its writer: one notice");
+        let mut release = Some(release);
+        if !answered_late {
+            release.take().unwrap().send(()).unwrap();
+            native_io_done(&mailbox, channel, "notice answered", |now| {
+                now["hold_notices"][0]["message_id"] == 9284
+            })
+            .await;
+        }
+        ready.store(true, Ordering::SeqCst);
+        wake(drive(&mailbox));
+        native_io_done(&mailbox, channel, "native custody", |now| {
+            now["retained_inputs"][0]["disposition"] == "native_held"
+        })
+        .await;
+        assert_eq!(submissions.try_recv().as_deref(), Ok("input 0"));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let held = snapshot(&mailbox).await;
+        assert_eq!(held["items"], json!([]), "{held}");
+        assert!(patches(&calls).is_empty(), "delivery is not settled yet");
+
+        let now = test_clock::now(channel).unwrap();
+        let settled = mailbox.v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let state = owner.json()?;
+            let input = &state["retained_inputs"][0]["input"];
+            let key: AttemptRef = serde_json::from_value(
+                json!({"identity": input["identity"], "attempt": input["attempt"]}),
+            )
+            .map_err(|error| error.to_string())?;
+            let originals = [key.identity.clone()];
+            owner.settle_native(&key, &originals, now)
+        });
+        settled.await.unwrap();
+        if let Some(release) = release {
+            release.send(()).unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            patches(&calls),
+            [9284],
+            "delivered but its delay notice still says it waits"
+        );
+
+        assert!(
+            v2_channels(&provider, token).contains(&id),
+            "boot recovers the owed edit"
+        );
+        let restarted = ChannelMailboxRegistry::default();
+        let mailbox = restarted.handle(id);
+        let now = test_clock::now(channel).unwrap();
+        recovery::recover_owner(&mailbox, queue, None, ("claude", channel, now))
+            .await
+            .unwrap();
+        wake(drive(&mailbox));
+        at(channel, NOTICE_START, 1_200_000).await;
+        assert_eq!(patches(&calls), [9284, 9284], "retried until it succeeds");
+        assert_eq!(posts(&calls).len(), 1);
+        {
+            let calls = calls.lock().unwrap();
+            let Some(Request::Patch { content, .. }) = calls.last() else {
+                panic!("{calls:?}");
+            };
+            assert!(content.contains("전달했습니다"), "{content}");
+            assert!(!content.contains("기다리"), "{content}");
+        }
+        assert!(submissions.try_recv().is_err(), "submitted once");
+        assert!(!v2_channels(&provider, token).contains(&id));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_between_grant_request_and_actor_turn_preserves_the_queue() {
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = 7_272_812;
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = owner(&registry, channel, 2).await;
+    let before = snapshot(&mailbox).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (signals, delivered) = (shared.clone(), seen.clone());
+    let first = original(channel, 0).message_id;
+    let drive = Arc::new(Drive {
+        shutdown: Some(shared.restart.grant_fence()),
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(
+            mailbox.clone(),
+            channel,
+            move |front| {
+                let (signals, delivered) = (signals.clone(), delivered.clone());
+                let id = front.1.message_id;
+                Box::pin(async move {
+                    delivered.lock().unwrap().push(id);
+                    if id == first {
+                        signals.restart.legacy_sigterm();
+                    }
+                })
+            },
+            |_| Completion::Submitted,
+        ),
+        settled: None,
+        notice: None,
+    });
+    let mut racing = Box::pin(grant(&drive, false, Pass::Wake));
+    assert!(futures::poll!(racing.as_mut()).is_pending());
+    shared.restart.legacy_deferred_begin();
+    assert!(racing.await.is_none());
+    assert_eq!(snapshot(&mailbox).await, before);
+    assert!(
+        !mailbox
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().front_outstanding()))
+            .await
+            .unwrap()
+    );
+
+    shared.restart.legacy_deferred_rollback();
+    run_pass(drive, Pass::Wake).await;
+    assert_eq!(*seen.lock().unwrap(), [first]);
+    let after = snapshot(&mailbox).await;
+    assert_eq!(after["items"].as_array().unwrap().len(), 1, "{after}");
+    let remaining = original(channel, 1).message_id;
+    assert_eq!(after["items"][0]["message_id"], remaining);
+    assert!(after["head_injection"].is_null());
+
+    let fresh = crate::services::discord::make_shared_data_for_tests();
+    let restarted = owner(&ChannelMailboxRegistry::default(), channel, 0).await;
+    let delivered = seen.clone();
+    run_pass(
+        Arc::new(Drive {
+            shutdown: Some(fresh.restart.grant_fence()),
+            mailbox: restarted.clone(),
+            channel,
+            handoff: handoff(
+                restarted.clone(),
+                channel,
+                move |front| {
+                    let id = front.1.message_id;
+                    let delivered = delivered.clone();
+                    Box::pin(async move {
+                        delivered.lock().unwrap().push(id);
+                    })
+                },
+                |_| Completion::Submitted,
+            ),
+            settled: None,
+            notice: None,
+        }),
+        Pass::Wake,
+    )
+    .await;
+    assert_eq!(*seen.lock().unwrap(), [first, remaining]);
+    assert!(
+        snapshot(&restarted).await["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn deferred_admission_rollback_wakes_parked_drive_but_sigterm_does_not() {
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = 7_272_813;
+    let mailbox = owner(&ChannelMailboxRegistry::default(), channel, 1).await;
+    let (delivered, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let drive = Arc::new(Drive {
+        shutdown: Some(shared.restart.grant_fence()),
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(
+            mailbox.clone(),
+            channel,
+            move |front| {
+                let delivered = delivered.clone();
+                let message = front.1.message_id;
+                Box::pin(async move {
+                    delivered.send(message).unwrap();
+                })
+            },
+            |_| Completion::Submitted,
+        ),
+        settled: None,
+        notice: None,
+    });
+    shared.restart.legacy_deferred_begin();
+    let lane = lane(channel);
+    wake(drive.clone());
+    poll_within(
+        async || {
+            lane.request()
+                .as_ref()
+                .is_some_and(|request| !request.changed)
+                .then_some(())
+                .ok_or_else(|| "drive has not taken its pass".into())
+        },
+        WAIT_CAP,
+        "drive parked",
+    )
+    .await
+    .unwrap();
+    assert!(!lane.passing.load(Ordering::Relaxed));
+    assert!(received.try_recv().is_err());
+    let reopened = Instant::now();
+    shared.restart.legacy_deferred_rollback();
+    let message = await_within(received.recv(), WAIT_CAP).await.unwrap();
+    assert_eq!(message, original(channel, 0).message_id);
+    assert_eq!(Instant::now(), reopened, "rollback woke without a timer");
+    assert!(
+        settled(&mailbox).await["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    shared.restart.legacy_sigterm();
+    shared.restart.legacy_deferred_rollback();
+    assert!(
+        shutting_down(drive.shutdown.as_ref()),
+        "hard shutdown cannot be reopened"
+    );
+    assert!(matches!(
+        admit(&mailbox, &original(channel, 1), AdmissionTicket::new()).await,
+        super::super::super::admission::Admission::Accepted(_)
+    ));
+    assert!(grant(&drive, false, Pass::Wake).await.is_none());
+    assert_eq!(
+        snapshot(&mailbox).await["items"][0]["message_id"],
+        original(channel, 1).message_id
+    );
 }

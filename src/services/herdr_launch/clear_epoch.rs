@@ -308,6 +308,17 @@ impl Drop for Current {
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn scoped_effect<T>(effect: impl FnOnce(String) -> T) -> impl FnOnce(String) -> T {
+    let scope = current();
+    move |frame| {
+        let guard = install(scope);
+        let value = effect(frame);
+        drop(guard);
+        value
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 

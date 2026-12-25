@@ -34,21 +34,21 @@ describe("SkillCatalogView", () => {
         description: "Supervisor loop",
         description_ko: "외부 감독 감사 루프",
         total_calls: 30,
-        last_used_at: Date.now() - 3_600_000,
+        disk_present: true, last_used_at: Date.now() - 3_600_000,
       },
       {
         name: "memento-recall",
         description: "Memory recall",
         description_ko: "기억 회수",
         total_calls: 15,
-        last_used_at: Date.now() - 7_200_000,
+        disk_present: true, last_used_at: Date.now() - 7_200_000,
       },
     ]);
     clientMocks.getSkillRanking.mockReset().mockResolvedValue({
-      window: "30d",
+      include_stale: false, window: "30d",
       overall: [
-        { skill_name: "adk-cc-supervisor", skill_desc_ko: "외부 감독", calls: 20, last_used_at: Date.now() },
-        { skill_name: "memento-recall", skill_desc_ko: "기억 회수", calls: 10, last_used_at: Date.now() },
+        { skill_name: "adk-cc-supervisor", skill_desc_ko: "외부 감독", calls: 20, disk_present: true, last_used_at: Date.now() },
+        { skill_name: "memento-recall", skill_desc_ko: "기억 회수", calls: 10, disk_present: true, last_used_at: Date.now() },
       ],
       byAgent: [],
     });

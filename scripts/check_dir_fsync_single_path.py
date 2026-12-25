@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 OPEN = re.compile(r"(?:File::open|\.open)\(")
@@ -36,6 +37,7 @@ FN_HEADER = re.compile(r"\bfn\s+(\w+)")
 RAW_SYNC = re.compile(
     r"\b(?:libc|nix|rustix)(?:::\w+)*::f(?:data)?sync\b|\bFlushFileBuffers\b"
 )
+RAW_SYNC_MARKERS = ("::fsync", "::fdatasync", "FlushFileBuffers")
 CANONICAL = {Path("src/domain/file_sync.rs"): 1}
 RAW_SYNC_REVIEWED: dict[tuple[Path, str], int] = {}
 
@@ -74,11 +76,9 @@ def functions(code: str) -> list[tuple[int, str, str]]:
     return [(start, name, code[start:end]) for (start, name), end in zip(starts, ends)]
 
 
-def binding_synced(name: str, later: list[str]) -> bool:
-    synced = re.compile(
-        rf"\b{name}\s*\.\s*sync_(?:all|data)\s*\(|\w*sync\w*\([^;]*?(?<![\w.]){name}\b"
-    )
-    return any(synced.search(statement) for statement in later)
+def binding_synced(name: str, later: Iterator[str]) -> bool:
+    pattern = rf"\b{name}\s*\.\s*sync_(?:all|data)\s*\(|\w*sync\w*\([^;]*?(?<![\w.]){name}\b"
+    return any(map(re.compile(pattern).search, later))
 
 
 def directory_syncs(text: str) -> list[int]:
@@ -91,13 +91,14 @@ def directory_syncs(text: str) -> list[int]:
             offset += len(statement) + 1
         write_builders: set[str] = set()
         for index, (start, statement) in enumerate(statements):
-            later = [following for _, following in statements[index + 1 :]]
             for opened in directory_opens(statement, write_builders):
-                bindings = [m for m in BINDING.finditer(statement) if m.end() <= opened]
-                if SYNC.search(statement[opened:]) or (
-                    bindings and binding_synced(bindings[-1].group(1), later)
-                ):
-                    lines.append(code.count("\n", 0, start + opened) + 1)
+                if not SYNC.search(statement[opened:]):
+                    names = [m.group(1) for m in BINDING.finditer(statement) if m.end() <= opened]
+                    if not names or not binding_synced(
+                        names[-1], (statements[i][1] for i in range(index + 1, len(statements)))
+                    ):
+                        continue
+                lines.append(code.count("\n", 0, start + opened) + 1)
             write_builders.update(match.group(1) for match in WRITE_BUILDER.finditer(statement))
     return lines
 
@@ -116,7 +117,9 @@ def audit(root: Path) -> list[str]:
     for path in sorted((root / "src").rglob("*.rs")):
         relative = path.relative_to(root)
         text = path.read_text(encoding="utf-8")
-        hits = directory_syncs(text)
+        canonical = relative in CANONICAL
+        may_sync_dir = "sync" in text and ("File::open(" in text or ".open(" in text)
+        hits = directory_syncs(text) if canonical or may_sync_dir else []
         expected = CANONICAL.get(relative, 0)
         if len(hits) != expected:
             where = ", ".join(f"{relative}:{number}" for number in hits) or str(relative)
@@ -124,6 +127,8 @@ def audit(root: Path) -> list[str]:
                 f"{where}: expected {expected} directory fsync opens, found {len(hits)}; "
                 "call domain::file_sync::fsync_parent_dir instead"
             )
+        if not canonical and not any(marker in text for marker in RAW_SYNC_MARKERS):
+            continue
         by_function: dict[str, list[int]] = {}
         for name, number in raw_syncs(text):
             by_function.setdefault(name, []).append(number)

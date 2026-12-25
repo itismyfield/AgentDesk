@@ -33,42 +33,6 @@ async fn dormant_schema_keeps_runtime_delivery_and_preaccept_retry_attempt_polic
             .await
             .unwrap()
     );
-    sqlx::query("INSERT INTO auto_queue_runs (id,status) VALUES ('normal-run','active')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO auto_queue_entries (id,run_id,status) VALUES ('normal-entry','normal-run','dispatched')")
-        .execute(&pool).await.unwrap();
-    let result = crate::services::auto_queue::transactions::record_entry_dispatch_failure_on_pg(
-        &pool,
-        "normal-entry",
-        3,
-        "normal-policy",
-    )
-    .await
-    .expect("normal AutoQueue retry still runs");
-    assert!(result.changed);
-    assert_eq!(result.to_status, "pending");
-    sqlx::query("INSERT INTO task_dispatches (id,status) VALUES ('normal-dispatch','pending')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(
-        crate::db::dispatches::outbox::dispatch_notify_delivery_suppressed_pg(
-            &pool,
-            "normal-dispatch",
-            "notify",
-        )
-        .await
-        .unwrap()
-        .is_none()
-    );
-    sqlx::query(
-        "INSERT INTO dispatch_outbox (dispatch_id,action) VALUES ('normal-dispatch','notify')",
-    )
-    .execute(&pool)
-    .await
-    .expect("normal dispatch notify remains available");
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM intake_outbox WHERE replay_disposition IS NOT NULL"
@@ -118,7 +82,7 @@ async fn dormant_schema_keeps_runtime_delivery_and_preaccept_retry_attempt_polic
             .execute(&pool)
             .await
             .unwrap();
-        let outcome = intake_outbox::sweep_failed_pre_accept_once(&pool, "leader", 3, 60, None)
+        let outcome = intake_outbox::sweep_failed_pre_accept_once(&pool, 3, 60, None)
             .await
             .expect("existing sweep chooses normal family maximum");
         let FailedPreAcceptSweepOutcome::Retried {
@@ -133,12 +97,6 @@ async fn dormant_schema_keeps_runtime_delivery_and_preaccept_retry_attempt_polic
         assert_eq!(attempt_no, expected_attempt);
         current = new_id;
     }
-    assert_eq!(
-        intake_outbox::family_max_attempt(&pool, "retry-delivery", "retry-message")
-            .await
-            .unwrap(),
-        3
-    );
     let claimed =
         intake_outbox::claim_pending_for_target(&pool, "worker-a", "claude", "worker-a:claude")
             .await
@@ -151,7 +109,7 @@ async fn dormant_schema_keeps_runtime_delivery_and_preaccept_retry_attempt_polic
             .unwrap()
     );
     assert!(!matches!(
-        intake_outbox::sweep_failed_pre_accept_once(&pool, "leader", 3, 60, None)
+        intake_outbox::sweep_failed_pre_accept_once(&pool, 3, 60, None)
             .await
             .unwrap(),
         FailedPreAcceptSweepOutcome::Retried { .. }

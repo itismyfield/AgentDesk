@@ -5,6 +5,7 @@ use super::*;
 pub(super) use crate::services::cluster::intake_router_hook::owner_record::output::Artifact;
 use crate::services::tui_o::shadow::UnitKind;
 use crate::services::tui_o::store::ledger::PostConfirmation;
+use crate::services::tui_o::store::ledger::exclusion_reason::IMAGE_ATTEMPTED;
 use crate::services::tui_o::writer::reply_anchor::{Anchors, Reply, ReplyRef};
 
 /// Returning an error comes before the POST, so the serial's POST was never created.
@@ -31,7 +32,8 @@ pub(super) fn append_origins(
 pub(super) fn image_attempt(piece: &PieceWork) -> LedgerEntry {
     LedgerEntry::Excluded {
         unit_key: piece.unit_key.clone(),
-        reason: "image_attempted".into(),
+        reason: IMAGE_ATTEMPTED.into(),
+        settled_coord: None,
     }
 }
 
@@ -40,18 +42,22 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         &mut self,
         piece: &PieceWork,
         attachment: &ImageAttachment,
-        admission: Option<Admission<'_>>,
+        settled_coord: Option<SettledCoord>,
     ) -> Step {
         let ledger = self.store.ledger();
-        if attachment.already_uploaded || ledger.excluded(&piece.unit_key).is_some() {
+        let unsent = ledger.unsent_original(&piece.unit_key, piece.index);
+        if attachment.already_uploaded || ledger.settled_exclusion(&piece.unit_key, piece.index) {
             return Step::Done;
         }
-        if ledger.image_attempted(&attachment.sha256) {
+        if unsent.is_some_and(resend_waits) {
+            return Step::LeaseBusy;
+        }
+        if unsent.is_none() && ledger.image_attempted(&attachment.sha256) {
             return self
                 .record(image_attempt(piece))
                 .map_or_else(|step| step, |()| Step::Done);
         }
-        self.send_prepared(piece, admission, None, None, Some(attachment))
+        self.send_prepared(piece, None, None, Some(attachment), settled_coord)
             .await
     }
 
@@ -71,7 +77,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         Ok(())
     }
 
-    pub(super) fn record_image_outcome(&mut self, serial: u64, outcome: PostOutcome) -> Step {
+    pub(super) fn record_image_outcome(
+        &mut self,
+        serial: u64,
+        outcome: PostOutcome,
+        settled_coord: Option<SettledCoord>,
+    ) -> Step {
         let bot_id = self.port.bot_id();
         let reason = match outcome {
             PostOutcome::Created(message) if message.author_id == bot_id => {
@@ -84,9 +95,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                         Box::new(PostConfirmation::new(serial, piece, message.id, bot_id))
                     });
                 let entry = LedgerEntry::Posted {
+                    tool_card_members: Vec::new(),
                     serial,
                     msg_id: message.id,
                     confirmation,
+                    settled_coord,
                 };
                 return self.record(entry).map_or_else(|step| step, |()| Step::Done);
             }
@@ -94,10 +107,36 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             PostOutcome::Refused(status) => format!("image_refused:{status}"),
             PostOutcome::Uncertain(detail) => format!("image_unconfirmed: {detail}"),
             PostOutcome::Withheld(reason) => reason,
+            PostOutcome::NotSent(reason, retry_at) => {
+                return self.record_not_sent(serial, &reason, retry_at);
+            }
         };
         tracing::warn!(channel = self.channel, serial, %reason, "[tui_o] image upload unconfirmed");
         self.record(LedgerEntry::Unresolved { serial, reason })
             .map_or_else(|step| step, |()| Step::Done)
+    }
+
+    fn record_not_sent(
+        &mut self,
+        serial: u64,
+        reason: &str,
+        retry_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Step {
+        tracing::warn!(
+            channel = self.channel,
+            serial,
+            reason,
+            "[tui_o] piece not sent; it stays owed"
+        );
+        if let Err(step) = self.record(LedgerEntry::NotSent { serial, retry_at }) {
+            return step;
+        }
+        let local = self.store.ledger().piece(serial);
+        if local.is_some_and(|piece| piece.local_retry.is_some()) {
+            Step::Done
+        } else {
+            Step::LeaseBusy
+        }
     }
 
     /// Shares the native reader's anchors, after the bindings already durable are read back.
@@ -113,6 +152,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
 
     /// The anchor the piece replies to, durable before it is returned; `Err` keeps it owed.
     pub(super) async fn reply_for(&mut self, piece: &PieceWork) -> Result<Option<u64>, Step> {
+        let ledger = self.store.ledger();
+        if let Some((serial, _)) = ledger.unsent_original(&piece.unit_key, piece.index) {
+            return Ok(ledger.reply_to(serial));
+        }
         let (coord, can_reply) = match &piece.reply {
             Some(ReplyRef::At(coord) | ReplyRef::Progress(Some(coord))) => (coord, true),
             Some(ReplyRef::Thinking(Some(coord), _)) => (coord, false),
@@ -189,6 +232,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         serial: u64,
         payload: &str,
         outcome: PostOutcome,
+        settled_coord: Option<SettledCoord>,
     ) -> Step {
         let entry = match outcome {
             PostOutcome::Created(message) if message.author_id == self.port.bot_id() => {
@@ -200,6 +244,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 LedgerEntry::Posted {
                     serial,
                     msg_id: message.id,
+                    tool_card_members: self
+                        .store
+                        .ledger()
+                        .piece(serial)
+                        .map(|piece| piece.tool_card_members.clone())
+                        .unwrap_or_default(),
                     confirmation: (message.id != 0 && content_matches)
                         .then(|| {
                             self.store
@@ -216,7 +266,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                                 })
                         })
                         .flatten(),
+                    settled_coord,
                 }
+            }
+            PostOutcome::NotSent(reason, retry_at) => {
+                return self.record_not_sent(serial, &reason, retry_at);
             }
             PostOutcome::Withheld(reason) => {
                 if let Err(step) = self.record(LedgerEntry::Unresolved {
@@ -248,7 +302,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             }
             PostOutcome::Created(_) | PostOutcome::Uncertain(_) => {
                 return self
-                    .settle_open()
+                    .settle_open_at(settled_coord.map(|coord| (serial, coord)), false)
                     .await
                     .map_or_else(|step| step, |()| Step::Done);
             }

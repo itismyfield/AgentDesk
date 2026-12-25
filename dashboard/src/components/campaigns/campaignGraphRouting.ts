@@ -16,7 +16,7 @@ export type EdgeRoute = {
 
 /** Which drawing a view belongs to: tie positions only mean something inside that drawing. "tasks" is the relations
  * editor, whose task scope is the editing scope key. */
-export type ViewScope = { mode: "legacy" | "server"; campaignId: string; projection: "groups" | "tasks"; taskScope: string };
+export type ViewScope = { mode: "legacy"; campaignId: string; projection: "groups" | "tasks"; taskScope: string };
 
 export type CampaignGraphView = {
   schemaVersion: 1;

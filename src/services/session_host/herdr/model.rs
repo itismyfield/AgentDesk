@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::session_hosts::EndpointMode;
-
 use crate::services::session_host::model::{HostError, HostKind, HostLiveness, HostPresence};
 
 pub const HERDR_PROTOCOL: u32 = 22;
@@ -48,9 +46,6 @@ pub struct HerdrEndpoint {
     config_key: String,
     socket_path: PathBuf,
     herdr_session: String,
-    /// Directory of the dedicated server's own config; without it E7 never reads Off.
-    herdr_home: Option<PathBuf>,
-    mode: EndpointMode,
 }
 
 impl HerdrEndpoint {
@@ -83,38 +78,7 @@ impl HerdrEndpoint {
             config_key: config_key.to_string(),
             socket_path: socket_path.to_path_buf(),
             herdr_session: herdr_session.to_string(),
-            herdr_home: None,
-            mode: EndpointMode::LegacyDedicated,
         })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_herdr_home_for_test(self, herdr_home: &Path) -> Result<Self, HostError> {
-        self.with_herdr_home(herdr_home)
-    }
-
-    /// The bootstrap home whose `config.toml` and `xdg/` the server must have been started with.
-    pub(crate) fn with_herdr_home(self, herdr_home: &Path) -> Result<Self, HostError> {
-        if !herdr_home.is_absolute() {
-            return Err(endpoint_missing());
-        }
-        Ok(Self {
-            herdr_home: Some(herdr_home.to_path_buf()),
-            ..self
-        })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_mode_for_test(self, mode: EndpointMode) -> Self {
-        self.with_mode(mode)
-    }
-
-    pub(crate) fn with_mode(self, mode: EndpointMode) -> Self {
-        Self { mode, ..self }
-    }
-
-    pub(crate) fn mode(&self) -> EndpointMode {
-        self.mode
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -133,10 +97,6 @@ impl HerdrEndpoint {
 
     pub(crate) fn config_key(&self) -> &str {
         &self.config_key
-    }
-
-    pub(crate) fn herdr_home(&self) -> Option<&Path> {
-        self.herdr_home.as_deref()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -234,13 +194,6 @@ pub enum HerdrReadSource {
     Detection,
 }
 
-/// A `pane.read` rendering other than Herdr's default `text`; only `Ansi` keeps SGR styling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HerdrReadFormat {
-    Ansi,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "method", content = "params")]
 pub enum HerdrRequest {
@@ -259,8 +212,6 @@ pub enum HerdrRequest {
         #[serde(skip_serializing_if = "Option::is_none")]
         lines: Option<u32>,
         strip_ansi: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        format: Option<HerdrReadFormat>,
     },
     #[serde(rename = "pane.close")]
     PaneClose { pane_id: String },
@@ -284,6 +235,13 @@ pub enum HerdrRequest {
     /// the same verified server.
     #[serde(rename = "workspace.create")]
     WorkspaceCreate {
+        cwd: String,
+        label: String,
+        focus: bool,
+    },
+    #[serde(rename = "tab.create")]
+    TabCreate {
+        workspace_id: String,
         cwd: String,
         label: String,
         focus: bool,
@@ -333,7 +291,7 @@ pub struct HerdrPane {
     pub revision: u64,
     pub cwd: Option<String>,
     pub foreground_cwd: Option<String>,
-    pub agent_status: Option<String>,
+    pub terminal_title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -344,6 +302,79 @@ pub struct HerdrSnapshot {
     /// Absent in a reply that omits it; a reader that needs labels treats that as incomplete.
     #[serde(default)]
     pub workspaces: Option<Vec<HerdrWorkspace>>,
+    #[serde(default)]
+    pub tabs: Option<Vec<HerdrTab>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct HerdrTab {
+    pub workspace_id: String,
+    pub tab_id: String,
+    pub label: String,
+    pub pane_count: u32,
+}
+
+#[cfg(unix)]
+impl HerdrSnapshot {
+    pub(crate) fn checked_tabs(&self) -> Result<&[HerdrTab], String> {
+        use std::collections::{HashMap, HashSet};
+        let invalid = "incomplete Herdr tab snapshot";
+        let tabs = self.tabs.as_deref().ok_or(invalid)?;
+        let mut ids = HashSet::new();
+        let mut panes = HashMap::new();
+        for pane in &self.panes {
+            if pane.pane_id.trim().is_empty() || !ids.insert(&pane.pane_id) {
+                return Err(invalid.into());
+            }
+            *panes
+                .entry((&pane.workspace_id, &pane.tab_id))
+                .or_insert(0usize) += 1;
+        }
+        let mut counts = HashMap::new();
+        for tab in tabs {
+            if tab.tab_id.trim().is_empty()
+                || panes.remove(&(&tab.workspace_id, &tab.tab_id)) != Some(tab.pane_count as usize)
+            {
+                return Err(invalid.into());
+            }
+            let count = counts.entry(&tab.workspace_id).or_insert((0usize, 0usize));
+            count.0 += 1;
+            count.1 += tab.pane_count as usize;
+        }
+        for workspace in self.workspaces.as_deref().ok_or(invalid)? {
+            if workspace.workspace_id.trim().is_empty()
+                || counts.remove(&workspace.workspace_id)
+                    != Some((workspace.tab_count as usize, workspace.pane_count as usize))
+            {
+                return Err(invalid.into());
+            }
+        }
+        if !panes.is_empty() || !counts.is_empty() {
+            return Err(invalid.into());
+        }
+        Ok(tabs)
+    }
+
+    pub(crate) fn exact_tab(&self, marker: &str) -> Result<Option<&HerdrPane>, String> {
+        let mut matching = self
+            .checked_tabs()?
+            .iter()
+            .filter(|tab| tab.label == marker);
+        let Some(tab) = matching.next() else {
+            return Ok(None);
+        };
+        if tab.pane_count != 1 || matching.next().is_some() {
+            return Err("ambiguous Herdr tab marker".into());
+        }
+        Ok(self
+            .panes
+            .iter()
+            .find(|pane| pane.workspace_id == tab.workspace_id && pane.tab_id == tab.tab_id))
+    }
+
+    pub(crate) fn child_close_safe(&self, pane: &str, marker: &str) -> bool {
+        matches!(self.exact_tab(marker), Ok(Some(child)) if child.pane_id == pane)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -408,6 +439,10 @@ pub enum HerdrResult {
         read: HerdrRead,
     },
     WorkspaceCreated {
+        root_pane: HerdrPane,
+    },
+    TabCreated {
+        tab: HerdrTab,
         root_pane: HerdrPane,
     },
     WorkspaceInfo {

@@ -3,6 +3,7 @@ use crate::services::turn_orchestrator::pending_queue_persistence::{
 };
 use crate::services::turn_orchestrator::*;
 use poise::serenity_prelude::{ChannelId, UserId};
+use std::sync::atomic::Ordering;
 
 fn run(future: impl std::future::Future<Output = ()>) {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -67,12 +68,6 @@ fn preserve_discards_waiting_inputs_without_releasing_the_actual_active_turn() {
         assert!(claim(&handle, 801).await, "actual actor admission control");
         let before = handle.snapshot().await;
         assert!(handle.enqueue(item(802), context()).await.enqueued);
-        let inflight = crate::config::runtime_root()
-            .unwrap()
-            .join("runtime/discord_inflight/claude")
-            .join(format!("{}.json", channel.get()));
-        std::fs::create_dir_all(inflight.parent().unwrap()).unwrap();
-        std::fs::write(&inflight, b"the original execution evidence").unwrap();
         let result = handle.discard_waiting_or_refused(context()).await.unwrap();
         let after = handle.snapshot().await;
         assert!(result.removed_token.is_none());
@@ -108,10 +103,6 @@ fn preserve_discards_waiting_inputs_without_releasing_the_actual_active_turn() {
         assert_eq!(after.turn_started_at, before.turn_started_at);
         assert_eq!(after.recovery_started_at, before.recovery_started_at);
         assert_eq!(after.claim_observation, before.claim_observation);
-        assert_eq!(
-            std::fs::read(inflight).unwrap(),
-            b"the original execution evidence"
-        );
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_millis(10),

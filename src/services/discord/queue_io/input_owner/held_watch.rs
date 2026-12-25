@@ -1,5 +1,3 @@
-//! A front held by its pane's screen or by a cause a read can see (a lock, a buffer load, the
-//! transcript) is watched only through that read: the first that clears wakes the drive once.
 #![cfg(unix)]
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,10 +11,8 @@ use crate::services::turn_orchestrator::ChannelMailboxHandle;
 #[path = "held_watch/readiness.rs"]
 pub mod readiness;
 
-/// One read of the refusing pane or of the cause that refused it.
 pub type ScreenProbe = Box<dyn FnMut() -> Screen + Send>;
 
-/// A held pane is read this often; each read is a few bounded tmux queries and no handoff.
 const LOOK: Duration = Duration::from_secs(2);
 const WARN_AFTER: Duration = Duration::from_secs(120);
 
@@ -460,7 +456,6 @@ async fn run_watch(drive: Arc<Drive>, runner: u64) {
     }
 }
 
-/// Rechecks the watched front and adjusts its delay clock to the pane's current evidence.
 async fn observe_front(
     drive: &Arc<Drive>,
     generation: u64,
@@ -471,10 +466,10 @@ async fn observe_front(
     let channel = drive.channel;
     let observed = drive.mailbox.v2_request(move |slot| {
         let Some(owner) = slot.as_mut() else {
-            return Ok((false, false, false));
+            return Ok((false, false));
         };
         let Some(front) = owner.front().filter(|front| front.1.message_id == message) else {
-            return Ok((false, false, false));
+            return Ok((false, false));
         };
         if !watches().get(&channel).is_some_and(|watch| {
             watch.generation == generation
@@ -482,7 +477,7 @@ async fn observe_front(
                     .queued_generation
                     .is_none_or(|queued| queued == front.1.queued_generation)
         }) {
-            return Ok((false, false, false));
+            return Ok((false, false));
         }
         if crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel) {
             match read {
@@ -492,23 +487,16 @@ async fn observe_front(
                         && (owner.front_hold().is_none() || owner.front_awaits_boot_read()) =>
                 {
                     owner.keep_episode(&front, wall_ms(channel))?;
-                    return Ok((true, true, false));
+                    return Ok((true, true));
                 }
                 _ => {}
             }
         }
-        let cold_ready = read == Some(Screen::Ready)
-            && owner
-                .front_hold()
-                .is_some_and(|hold| hold.cold_pane.is_some());
-        Ok((true, false, cold_ready))
+        Ok((true, false))
     });
-    let (leads, arm, cold_ready) = observed.await?;
+    let (leads, arm) = observed.await?;
     if arm {
         arm_deadline(Arc::clone(drive));
-    }
-    if cold_ready && drive.mailbox.has_active_turn().await != Ok(false) {
-        return Err("cold launch still unwinding".into());
     }
     Ok(leads)
 }

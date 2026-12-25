@@ -1,5 +1,4 @@
-import type { Agent } from "../../types";
-import type { GitHubRepoOption, RuntimeConfigMap, RuntimeConfigValue } from "../../api";
+import type { RuntimeConfigMap, RuntimeConfigValue } from "../../api";
 import {
   SETTINGS_CATEGORIES,
   settingKeyMeta,
@@ -8,22 +7,6 @@ import {
   type SettingsCategory,
 } from "./SettingsCopy";
 import { isDangerousConfigKey } from "./settingsDangerousConfig";
-export {
-  PIPELINE_SELECTOR_CACHE_MAX_AGE_MS,
-  PIPELINE_SELECTOR_REFRESH_TIMEOUT_MS,
-  getCachedPipelineAgentEntry,
-  getCachedPipelineRepoEntry,
-  isCacheFresh,
-  isPipelineAgentCacheEntry,
-  isPipelineRepoCacheEntry,
-  pickMostRecentCache,
-  readStoredPipelineAgentCache,
-  readStoredPipelineRepoCache,
-  writeStoredPipelineAgentCache,
-  writeStoredPipelineRepoCache,
-  type PipelineAgentCacheEntry,
-  type PipelineRepoCacheEntry,
-} from "./SettingsPipelineCache";
 
 type Tr = (ko: string, en: string) => string;
 
@@ -79,9 +62,7 @@ export interface CatalogItem {
   draft: string | null;
   baseline: string | null;
   baselineSource: string | null;
-  /** Value "되돌리기" writes: the baseline, or "" for a key that then inherits another. */
   resetTo?: string | null;
-  inherits?: boolean;
   overridden: boolean;
   restartNeeded: boolean;
   /** Server restart_behavior, or "config-file" for a config-file value that reloads live. */
@@ -104,28 +85,9 @@ export interface CatalogFilter {
 
 export const SETTINGS_CATEGORY_QUERY_KEY = "category";
 
-/** Core ~10 operational settings surfaced in the primary tier; remaining internal runtime/connector keys live in the collapsible advanced tier. */
-export const ESSENTIAL_SETTING_KEYS = new Set([
-  "language",
-  "theme",
-  "requested_timeout_min",
-  "in_progress_stale_min",
-  "review_enabled",
-  "max_review_rounds",
-  "dispatchRateLimitGateEnabled",
-  "dispatchRateLimitGateDangerPct",
-  "context_compact_percent",
-  "health.status",
-  "health.providers",
-]);
-
-export function isEssentialSetting(item: CatalogItem): boolean {
-  return ESSENTIAL_SETTING_KEYS.has(item.key);
-}
-
 // Tab ids from the previous settings page still arrive through bookmarks.
 const LEGACY_PANEL_CATEGORY: Record<string, SettingsCategory> = {
-  workflow: "workflow", pipeline: "workflow", runtime: "workflow", ai: "usage", providers: "usage",
+  ai: "usage", providers: "usage",
   connections: "connections", connectors: "connections", onboarding: "connections", machine: "system",
   general: "system", voice: "system",
 };
@@ -147,8 +109,6 @@ export function configItems(entries: ConfigEntry[], edits: Record<string, Config
     const readOnly = entry.editable === false;
     const saved = entry.value ?? "";
     const baseline = entry.baseline ?? entry.default ?? null;
-    // An inheriting key stores "" to fall back: to its config-file value when there is one, else to the shared key.
-    const inherits = Boolean(meta?.inherits);
     return {
       key: entry.key,
       source: "config",
@@ -160,9 +120,8 @@ export function configItems(entries: ConfigEntry[], edits: Record<string, Config
       draft: entry.key in edits ? String(edits[entry.key]) : null,
       baseline,
       baselineSource: entry.baseline_source ?? null,
-      resetTo: inherits ? "" : baseline,
-      inherits,
-      overridden: Boolean(entry.override_active) && !(inherits && saved === ""),
+      resetTo: baseline,
+      overridden: Boolean(entry.override_active),
       restartNeeded: entry.restart_behavior === "config-only",
       applies: entry.restart_behavior ?? "persist-live-override",
       min: meta?.min,
@@ -184,8 +143,7 @@ export interface RuntimeSnapshot {
 
 /** Runtime keys carry no server label or restart note; a reset-on-restart server shows in its config entries. */
 export function runtimeItems(runtime: RuntimeSnapshot, resetOnRestart: boolean, isKo: boolean): CatalogItem[] {
-  const keys = new Set([...Object.keys(runtime.defaults), ...Object.keys(runtime.saved)]);
-  return [...keys].map((key) => {
+  return Object.keys(runtime.defaults).map((key) => {
     const meta = settingKeyMeta(key);
     const sample = runtime.saved[key] ?? runtime.defaults[key];
     const saved = asText(sample);
@@ -283,13 +241,11 @@ export function catalogCounts(items: CatalogItem[]) {
   };
 }
 
-/** Whether a value already equals what reset writes, compared as stored text: an explicit "70" still resets to "". */
 export function isResetValue(item: CatalogItem, value: string): boolean {
   return item.resetTo != null && value === item.resetTo;
 }
 
-export function formatSettingValue(value: string, item: Pick<CatalogItem, "input" | "options" | "inherits" | "baseline">, tr: Tr): string {
-  if (value === "" && item.inherits) return item.baseline != null ? tr(`설정 파일 기본값 ${item.baseline}`, `Config file default ${item.baseline}`) : tr("공통 값 따름", "Follows the shared value");
+export function formatSettingValue(value: string, item: Pick<CatalogItem, "input" | "options">, tr: Tr): string {
   if (value === "") return tr("없음", "None");
   const option = item.options?.find((candidate) => candidate.value === value);
   if (option) return option.label;
@@ -305,18 +261,11 @@ const SOURCE_LABELS: Record<string, [string, string]> = {
   "server-default": ["서버 기본값", "server default"],
 };
 
-/** Inspector form: "3 · 코드", or "없음". */
 export function defaultText(item: CatalogItem, tr: Tr): string {
   if (item.baseline === null) return tr("없음", "None");
   const value = formatSettingValue(item.baseline, item, tr);
   const source = item.baselineSource ? SOURCE_LABELS[item.baselineSource] : undefined;
   return source ? `${value} · ${tr(source[0], source[1])}` : value;
-}
-
-/** Row form: "기본 3 · 코드", "기본 없음", or "" for status rows. */
-export function baselineText(item: CatalogItem, tr: Tr): string {
-  if (item.source === "status") return "";
-  return item.baseline === null ? tr("기본 없음", "No default") : tr(`기본 ${defaultText(item, tr)}`, `Default ${defaultText(item, tr)}`);
 }
 
 const APPLY_TEXT: Record<string, [string, string]> = {
@@ -333,10 +282,16 @@ export function applyText(item: CatalogItem, tr: Tr): string {
   return item.source === "status" && !item.applies.startsWith("config") ? "" : text ? tr(text[0], text[1]) : "";
 }
 
-/** The row's apply chip; status rows show their state instead. */
-export function applyChip(item: CatalogItem, tr: Tr): string | null {
-  if (item.applies.startsWith("config")) return tr("설정 파일에서만", "Config file only");
-  return item.source === "status" ? null : tr("바로 적용", "Applies now");
+export function shortDescription(item: CatalogItem): string {
+  return /^.*?[.!?](?=\s|$)/.exec(item.description)?.[0] ?? item.description;
+}
+
+export function rowNote(item: CatalogItem, tr: Tr): string | null {
+  if (item.draft !== null) return tr("저장 전", "Not saved yet");
+  if (!item.overridden) return null;
+  if (item.baseline === null) return tr("기본값과 다름", "Differs from default");
+  const value = formatSettingValue(item.baseline, item, tr);
+  return tr(`기본값과 다름 (${value})`, `Differs from default (${value})`);
 }
 
 /** Why a draft cannot be saved, or null. Every number key is an integer on the server; config numbers may be empty. */
@@ -387,25 +342,4 @@ export function applyConfigEdits(
     if (!(entry.key in edits)) return entry;
     return { ...entry, value: String(edits[entry.key]), override_active: true };
   });
-}
-
-export function selectDefaultPipelineRepo(
-  repos: GitHubRepoOption[],
-  viewerLogin: string,
-): string {
-  return (
-    repos.find((repo) => repo.nameWithOwner === "itismyfield/AgentDesk")
-      ?.nameWithOwner
-    || repos.find((repo) => repo.nameWithOwner.endsWith("/AgentDesk"))
-      ?.nameWithOwner
-    || repos.find(
-      (repo) => viewerLogin && repo.nameWithOwner.startsWith(`${viewerLogin}/`),
-    )?.nameWithOwner
-    || repos[0]?.nameWithOwner
-    || ""
-  );
-}
-
-export function formatPipelineAgentLabel(agent: Agent, isKo: boolean): string {
-  return isKo ? agent.name_ko || agent.name : agent.name || agent.name_ko;
 }

@@ -78,22 +78,6 @@ pub(super) fn wake_at(
     }
 }
 
-pub(super) fn run(
-    policy: &WatchdogPolicy,
-    mode: WatchdogMode,
-    state: WatchdogState,
-    next_probe_at: Instant,
-    hooks: Hooks<
-        impl FnMut(Instant) -> Observation,
-        impl FnMut() -> Breadcrumbs,
-        impl FnOnce() -> Result<(), String> + Send + 'static,
-        impl FnMut(&WatchdogState, &Decision, Option<&Sample>, Instant),
-        impl FnMut(Reason, Instant),
-    >,
-) {
-    run_with_clock(policy, mode, state, next_probe_at, hooks, SystemClock);
-}
-
 pub(super) fn run_with_clock(
     policy: &WatchdogPolicy,
     mode: WatchdogMode,
