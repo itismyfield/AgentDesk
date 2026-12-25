@@ -6,6 +6,7 @@ mod session_transition;
 use super::{
     historical_execution_ended, terminal_evidence_allows_mailbox_release, tui_structurally_idle,
 };
+use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 use crate::services::provider::{CancelToken, ProviderKind};
 use std::sync::Arc;
 
@@ -16,7 +17,9 @@ fn a_retired_host_marker_does_not_authorize_mailbox_release() {
     let marker = crate::services::session_host::session_temp_path(&name, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     let token = Arc::new(CancelToken::new());
-    token.bind_unmanaged_session_name(&name);
+    *token.tmux_binding.lock().unwrap() = Some(TmuxBinding::NameOnly {
+        name: name.to_string(),
+    });
     for evidence in ["tmux", "herdr", "unrecognized"] {
         std::fs::write(&marker, evidence).unwrap();
         assert!(!historical_execution_ended(&name), "{evidence}");

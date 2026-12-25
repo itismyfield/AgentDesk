@@ -16,7 +16,7 @@ pub async fn mailbox_cancel_active_turn(
     // task, then sent the actor a `CancelActiveTurn`. That kept the
     // ordering correct for a single canceller but allowed two concurrent
     // cancellers to both fetch the same token, race on
-    // `set_cancel_source`, and lose one of the reasons. Owning the write
+    // `cancel_source`, and lose one of the reasons. Owning the write
     // inside the actor serializes both transitions per channel and
     // removes the small ordering window.
     shared

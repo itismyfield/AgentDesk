@@ -3371,7 +3371,7 @@ mod actor_hydrate_regression_tests {
     /// reason. The first cancel wins both the flip and the label; a
     /// second cancel observing `already_stopping=true` must NOT
     /// overwrite the recorded reason. Without actor ownership of the
-    /// reason write, the caller-side `set_cancel_source` from the second
+    /// reason write, the caller-side `cancel_source` from the second
     /// canceller could race with the first canceller's write between
     /// the "is it already cancelled?" read and the actual store.
     #[tokio::test]

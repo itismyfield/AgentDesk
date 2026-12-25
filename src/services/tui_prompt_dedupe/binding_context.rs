@@ -616,8 +616,9 @@ pub mod tests {
             CREATE_FAULT.with(|f| f.set(None));
             assert!(result.unwrap_err().contains(&format!("injected {step}")));
             assert!(
-                !Path::new(&crate::services::tmux_common::tmux_owner_path(
-                    "binding-launch-fault"
+                !Path::new(&session_host::session_temp_path(
+                    "binding-launch-fault",
+                    "owner"
                 ))
                 .exists()
             );
