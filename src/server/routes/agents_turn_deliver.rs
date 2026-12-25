@@ -732,7 +732,7 @@ mod tests {
         .unwrap();
         let callers = [
             ("started", "api:server-admin"),
-            ("queued", "api:unauthenticated"),
+            ("queued", "api:unverified:turn-deliver-claimed-agent"),
             ("queued", "api:server-admin"),
         ];
         assert_eq!(rows.len(), callers.len());
@@ -758,7 +758,7 @@ mod tests {
                 ),
                 (entity.0, entity.1, "inject", caller)
             );
-            if caller == "api:unauthenticated" {
+            if caller != "api:server-admin" {
                 expected["auth_strength"] = json!("none");
             }
             let audit_id = detail.as_object_mut().unwrap().remove("audit_id").unwrap();

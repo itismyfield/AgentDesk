@@ -524,6 +524,23 @@ async fn announce_audit_records_verified_actor_once_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn announce_audit_names_an_unauthenticated_sender_as_unverified_pg() {
+    let (_root, f) = Fixture::announce(7_811_349, "").await;
+    let response = f.post_announce("", "unauthenticated announce").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    crate::db::discord_audit::publish_pending(&f.pool, None)
+        .await
+        .unwrap();
+    let actors: Vec<String> =
+        sqlx::query_scalar("SELECT actor FROM audit_logs WHERE action = 'inject'")
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(actors, ["api:unverified:imessage-sender"]);
+    f.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn announce_audit_unwritable_spool_prevents_discord_post_pg() {
     const TOKEN: &str = "announce-intent-fixture-bearer";
     let (root, f) = Fixture::announce(7_811_348, TOKEN).await;

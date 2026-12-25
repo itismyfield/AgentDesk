@@ -78,6 +78,45 @@ mod tests {
     }
 
     #[test]
+    fn unauthenticated_audits_name_each_claimed_caller_as_unverified() {
+        use crate::services::session_forwarding::AuditCaller;
+        let actor = |caller: &AuditCaller| caller.actor(&mut serde_json::json!({}));
+        for (agent, channel, expected) in [
+            (Some("coord"), Some("42"), "api:unverified:coord"),
+            (
+                Some("routine-runner"),
+                None,
+                "api:unverified:routine-runner",
+            ),
+            (None, Some("42"), "api:unverified:42"),
+            (Some("server-admin"), None, "api:unverified:server-admin"),
+            (None, None, "api:unauthenticated"),
+        ] {
+            let mut headers = HeaderMap::new();
+            for (name, claim) in [("x-agent-id", agent), ("x-channel-id", channel)] {
+                if let Some(claim) = claim {
+                    headers.insert(name, HeaderValue::from_static(claim));
+                }
+            }
+            let caller = |headers: &HeaderMap, strength| {
+                let principal = RequestPrincipal::from_headers(headers, strength);
+                RequestPrincipal::audit_caller(Some(&principal), headers)
+            };
+            let local = caller(&headers, AuthStrength::None);
+            assert_eq!(actor(&local), expected);
+            let admin = caller(&headers, AuthStrength::ServerAdmin);
+            assert_eq!(actor(&admin), "api:server-admin");
+
+            let request = reqwest::Client::new()
+                .post("http://127.0.0.1/")
+                .header("x-agentdesk-forwarded-by", "leader");
+            let forwarded = local.forward(request).build().unwrap();
+            let received = caller(forwarded.headers(), AuthStrength::ServerAdmin);
+            assert_eq!(actor(&received), expected);
+        }
+    }
+
+    #[test]
     fn request_principal_classifies_loopback_bearer_and_none() {
         let mut headers = HeaderMap::new();
         headers.insert("x-agent-id", HeaderValue::from_static("codex"));

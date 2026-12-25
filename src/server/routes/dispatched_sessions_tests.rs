@@ -1076,7 +1076,7 @@ async fn audited_process_force_kills() {
             "api:server-admin"
         } else {
             detail["auth_strength"] = serde_json::json!("none");
-            "api:unauthenticated"
+            "api:unverified:unverified-claim"
         };
         let rows = audits().await;
         assert_eq!(rows.len(), index + 1, "{outcome}");
