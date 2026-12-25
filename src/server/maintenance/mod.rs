@@ -25,6 +25,7 @@ struct MaintenanceJob {
     every: Duration,
     startup_stagger: Duration,
     scope: WorkerExecutionScope,
+    persist_runs: bool,
     run: Box<dyn Fn(PgPool) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>,
 }
 
@@ -43,6 +44,7 @@ where
         every,
         startup_stagger: Duration::from_secs(startup_stagger_secs),
         scope,
+        persist_runs: true,
         run: Box::new(move |pool| Box::pin(run(pool))),
     }
 }
@@ -134,13 +136,16 @@ fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<Mai
             LeaderOnly,
             |_| jobs::memento_consolidation::run(),
         ),
-        job(
-            "discord.audit_recovery",
-            Duration::from_secs(15),
-            0,
-            WorkerLocal,
-            recover_discord_audit,
-        ),
+        MaintenanceJob {
+            persist_runs: false,
+            ..job(
+                "discord.audit_recovery",
+                Duration::from_secs(15),
+                0,
+                WorkerLocal,
+                recover_discord_audit,
+            )
+        },
         job(
             "storage.frame_evidence_prune",
             HOUR,
@@ -284,21 +289,6 @@ impl MaintenanceJobStore for PgPool {
     }
 }
 
-struct Records(HashMap<String, String>);
-
-impl Records {
-    async fn load(store: &dyn MaintenanceJobStore) -> Self {
-        Self(store.load().await.unwrap_or_else(|error| {
-            tracing::warn!("[maintenance] failed to read job records: {error}");
-            HashMap::new()
-        }))
-    }
-
-    fn number(&self, record: &str, field: &str) -> Option<i64> {
-        self.0.get(&kv_key(record, field))?.parse().ok()
-    }
-}
-
 pub(crate) async fn scheduler_loop(
     pg_pool: Arc<PgPool>,
     prompt_manifest_retention: crate::config::PromptManifestRetentionConfig,
@@ -322,17 +312,24 @@ async fn run_scheduler_loop(
     store: &dyn MaintenanceJobStore,
     max_completed_runs: Option<usize>,
 ) {
-    let records = Records::load(store).await;
+    let records = store.load().await.unwrap_or_else(|error| {
+        tracing::warn!("[maintenance] failed to read job records: {error}");
+        HashMap::new()
+    });
     let now = Utc::now();
     let mut next_runs = Vec::new();
     let mut initial = MetricBatch::new();
     for (index, job) in jobs_in(table, scope) {
-        let record = record_name(job, node);
-        let last_run = records
-            .number(&record, "last_run_ms")
+        let record = job.persist_runs.then(|| record_name(job, node));
+        let last_run = record
+            .as_ref()
+            .and_then(|key| records.get(&kv_key(key, "last_run_ms")))
+            .and_then(|value| value.parse().ok())
             .and_then(datetime_from_millis);
         let next = startup_next_run(job, last_run, now, index);
-        initial.insert(kv_key(&record, "next_run_ms"), millis(next));
+        if let Some(key) = &record {
+            initial.insert(kv_key(key, "next_run_ms"), millis(next));
+        }
         next_runs.push((job, record, next));
     }
     write_metrics(store, initial).await;
@@ -344,7 +341,7 @@ async fn run_scheduler_loop(
             if now < *next {
                 continue;
             }
-            *next = run_job_once(pg_pool, job, record, store).await;
+            *next = run_job_once(pg_pool, job, record.as_deref(), store).await;
             completed_runs = completed_runs.saturating_add(1);
             if max_completed_runs.is_some_and(|limit| completed_runs >= limit) {
                 return;
@@ -368,39 +365,45 @@ fn next_scheduler_delay(
 async fn run_job_once(
     pg_pool: &PgPool,
     job: &MaintenanceJob,
-    record: &str,
+    record: Option<&str>,
     store: &dyn MaintenanceJobStore,
 ) -> DateTime<Utc> {
     let start = Instant::now();
-    tracing::info!(
-        job = job.name,
-        every_ms = duration_millis_i64(job.every),
-        "maintenance job started"
-    );
-    write_metrics(
-        store,
-        [
-            (kv_key(record, "last_status"), "running".into()),
-            (kv_key(record, "last_started_ms"), millis(Utc::now())),
-        ]
-        .into(),
-    )
-    .await;
+    let every_ms = duration_millis_i64(job.every);
+    tracing::info!(job = job.name, every_ms, "maintenance job started");
+    if let Some(key) = record {
+        let started = MetricBatch::from([
+            (kv_key(key, "last_status"), "running".into()),
+            (kv_key(key, "last_started_ms"), millis(Utc::now())),
+        ]);
+        write_metrics(store, started).await;
+    }
 
     let timeout = 10 * MINUTE;
     let result = tokio::time::timeout(timeout, (job.run)(pg_pool.clone()))
         .await
-        .unwrap_or_else(|_| {
-            Err(anyhow::anyhow!(
-                "maintenance job timed out after {timeout:?}"
-            ))
-        });
+        .unwrap_or_else(|_| anyhow::bail!("maintenance job timed out after {timeout:?}"));
     let duration_ms = duration_millis_i64(start.elapsed());
     let finished = Utc::now();
     let next = add_duration(finished, job.every);
+    let job = job.name;
     let (outcome, message) = match result {
-        Ok(()) => ("ok", String::new()),
-        Err(error) => ("error", error.to_string()),
+        Ok(()) => {
+            tracing::info!(
+                job,
+                duration_ms,
+                outcome = "ok",
+                "maintenance job completed"
+            );
+            ("ok", String::new())
+        }
+        Err(error) => {
+            tracing::warn!(job, duration_ms, outcome = "error", %error, "maintenance job completed");
+            ("error", error.to_string())
+        }
+    };
+    let Some(record) = record else {
+        return next;
     };
     let mut completed = MetricBatch::from([
         (kv_key(record, "run_count"), "1".into()),
@@ -408,22 +411,12 @@ async fn run_job_once(
         (kv_key(record, "next_run_ms"), millis(next)),
         (kv_key(record, "last_duration_ms"), duration_ms.to_string()),
         (kv_key(record, "last_status"), outcome.into()),
-        (kv_key(record, "last_error"), message.clone()),
+        (kv_key(record, "last_error"), message),
     ]);
     if outcome == "error" {
         completed.insert(kv_key(record, "failure_count"), "1".into());
     }
     write_metrics(store, completed).await;
-    if outcome == "ok" {
-        tracing::info!(
-            job = job.name,
-            duration_ms,
-            outcome,
-            "maintenance job completed"
-        );
-    } else {
-        tracing::warn!(job = job.name, duration_ms, outcome, error = %message, "maintenance job completed");
-    }
     next
 }
 
@@ -569,7 +562,7 @@ mod registry_membership_tests {
             nightly_replay::run(Some(projects.clone()))
         });
         let pool = PgPool::connect_lazy("postgres://fixture@127.0.0.1:1/unused").unwrap();
-        run_job_once(&pool, &job, "replay", &MemoryStore::default()).await;
+        run_job_once(&pool, &job, Some("replay"), &MemoryStore::default()).await;
         drop(guard);
 
         let log = std::fs::read_to_string(log.path()).unwrap();
@@ -656,6 +649,47 @@ mod registry_membership_tests {
     }
 
     #[tokio::test]
+    async fn idle_audit_recovery_leaves_kv_meta_untouched_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::raw_sql(
+            "CREATE TABLE observed_writes (operation TEXT);
+             CREATE FUNCTION observe_write() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 INSERT INTO observed_writes VALUES (TG_OP);
+                 RETURN NULL;
+             END; $$;
+             CREATE TRIGGER observe_write AFTER INSERT OR UPDATE OR DELETE ON kv_meta
+             FOR EACH STATEMENT EXECUTE FUNCTION observe_write();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let table = job_table(Default::default());
+        let (_, audit) = jobs_in(&table, WorkerLocal)
+            .find(|(_, job)| job.name == "discord.audit_recovery")
+            .unwrap();
+        run_scheduler_loop(
+            &pool,
+            std::slice::from_ref(audit),
+            WorkerLocal,
+            "node-a",
+            &pool,
+            Some(2),
+        )
+        .await;
+        let writes: Vec<String> = sqlx::query_scalar("SELECT operation FROM observed_writes")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        db.drop().await;
+        assert!(writes.is_empty(), "idle audit wrote kv_meta: {writes:?}");
+    }
+
+    #[tokio::test]
     async fn maintenance_writes_one_statement_per_record_phase_pg() {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -693,12 +727,12 @@ mod registry_membership_tests {
         let failure = job("probe", DAY, 0, WorkerLocal, |_| async {
             anyhow::bail!("probe failure")
         });
-        run_job_once(&pool, &failure, &record, &pool).await;
+        run_job_once(&pool, &failure, Some(&record), &pool).await;
         let bad_error = job("probe", DAY, 0, WorkerLocal, |_| async {
             anyhow::bail!("probe\0failure")
         });
-        run_job_once(&pool, &bad_error, &record, &pool).await;
-        run_job_once(&pool, &table[0], &record, &pool).await;
+        run_job_once(&pool, &bad_error, Some(&record), &pool).await;
+        run_job_once(&pool, &table[0], Some(&record), &pool).await;
 
         let states: Vec<serde_json::Value> =
             sqlx::query_scalar("SELECT fields FROM maintenance_writes ORDER BY id")
@@ -752,7 +786,7 @@ mod registry_membership_tests {
             Ok(())
         });
         let start = tokio::time::Instant::now();
-        run_job_once(&pool, &job, job.name, &store).await;
+        run_job_once(&pool, &job, Some(job.name), &store).await;
         assert!(start.elapsed() < HOUR);
         let rows = store.load().await.unwrap();
         assert_eq!(rows[&kv_key(job.name, "last_status")], "error");
