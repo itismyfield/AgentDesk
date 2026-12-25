@@ -91,9 +91,9 @@ pub(crate) fn pending_hook(
     tmux: &str,
     nonce: &str,
 ) -> io::Result<Option<(String, HookSignal)>> {
-    let latest = history(channel, tmux, nonce)?
-        .into_iter()
-        .rfind(|event| !matches!(event.new, BindingTarget::Rejected { .. }));
+    let latest = latest_logged_read(channel, tmux)?.filter(|event| {
+        event.provider == "codex" && event.execution_nonce.as_deref() == Some(nonce)
+    });
     Ok(latest.and_then(|event| match event.new {
         BindingTarget::Pending {
             payload_session_id,

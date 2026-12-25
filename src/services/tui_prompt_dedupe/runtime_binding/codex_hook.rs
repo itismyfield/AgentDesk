@@ -25,21 +25,44 @@ pub fn register_launched_tmux_runtime_binding_under_source_authority(
 /// A Herdr Codex pane before its first prompt: the hook that records its source finds a Codex pane
 /// on the channel, while the empty path gives no reader or relay and logs no binding event.
 pub fn register_codex_herdr_placeholder(logical: &str, channel_id: u64) {
-    super::register_tmux_channel(logical, channel_id);
     with_tmux_source_authority(logical, |authority| {
-        with_runtime_binding_state_under_source_authority(authority, |state| {
-            let placeholder = TuiRuntimeBinding::codex("", None, 0, (None, None));
-            let recorded_at = Instant::now();
-            let entry = TimedValue {
-                value: placeholder,
-                recorded_at,
-            };
-            state
-                .runtime_by_tmux
-                .entry(logical.to_owned())
-                .or_insert(entry);
-        })
+        register_placeholder(authority, channel_id)
     });
+}
+
+fn register_placeholder(authority: &TmuxSourceAuthority<'_>, channel: u64) {
+    register_tmux_channel_under_source_authority(authority, channel);
+    with_runtime_binding_state_under_source_authority(authority, |state| {
+        state
+            .runtime_by_tmux
+            .entry(authority.session().to_owned())
+            .or_insert_with(|| TimedValue {
+                value: TuiRuntimeBinding::codex("", None, 0, (None, None)),
+                recorded_at: Instant::now(),
+            });
+    });
+}
+
+pub fn restore_pending_codex_herdr_source(
+    authority: &TmuxSourceAuthority<'_>,
+    channel: u64,
+    nonce: &str,
+) -> bool {
+    let logical = authority.session();
+    if !matches!(
+        binding_events::codex::pending_hook(channel, logical, nonce),
+        Ok(Some(_))
+    ) {
+        return false;
+    }
+    if !crate::services::session_host::execution_closing(nonce)
+        && observe_spawn_nonce_marker(logical) == SpawnNonceMarker::Known(nonce.to_owned())
+        && runtime_binding_for_tmux_session_under_source_authority(authority).is_none()
+        && restore_herdr_execution_under_source_authority(authority, nonce)
+    {
+        register_placeholder(authority, channel);
+    }
+    true
 }
 
 /// Child rollouts cannot supply the output source of a Codex TUI pane.
@@ -145,6 +168,9 @@ fn resolve_pending_source(authority: &TmuxSourceAuthority<'_>, channel: u64) {
     let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(authority.session()) else {
         return;
     };
+    if herdr_listed_execution(authority.session()).is_some_and(|listed| listed != nonce) {
+        return;
+    }
     let pending = binding_events::codex::pending_hook(channel, authority.session(), &nonce);
     let Ok(Some((session, hook))) = pending else {
         return;
@@ -152,6 +178,9 @@ fn resolve_pending_source(authority: &TmuxSourceAuthority<'_>, channel: u64) {
     let Ok(context) = binding_context::execution_context("codex", &nonce) else {
         return;
     };
+    if context.tmux_session != authority.session() {
+        return;
+    }
     let written = context
         .provider_root
         .as_deref()
