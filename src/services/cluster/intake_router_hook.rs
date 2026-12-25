@@ -93,7 +93,11 @@ async fn check_required_target(
         super::readiness::evaluate(
             node,
             ctx.provider,
-            &super::readiness::expected_auth_profile(ctx.provider, ctx.channel_id, &agent),
+            Some(&super::readiness::expected_auth_profile(
+                ctx.provider,
+                ctx.channel_id,
+                &agent,
+            )),
             chrono::Utc::now().timestamp_millis(),
         )
         .reasons,
@@ -431,11 +435,11 @@ async fn remote(
                 let mut reasons = super::readiness::placement_readiness(
                     node,
                     ctx.provider,
-                    &super::readiness::expected_auth_profile(
+                    Some(&super::readiness::expected_auth_profile(
                         ctx.provider,
                         ctx.channel_id,
                         agent_id,
-                    ),
+                    )),
                     basis == IntakeRoutingBasis::AgentDefault,
                 )
                 .reasons;

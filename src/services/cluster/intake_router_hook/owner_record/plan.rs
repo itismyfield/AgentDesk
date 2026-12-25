@@ -25,7 +25,7 @@ fn context_from_proof(proof: &Value, policy: &str, pair: [String; 2]) -> snapsho
         gateway: Some(
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config(),
         ),
-        auth_profile: proof["auth_profile"].as_str().unwrap_or_default().into(),
+        auth_profile: proof["auth_profile"].as_str().map(str::to_owned),
         lease_seconds: i64::try_from(super::super::worker_heartbeat_lease_secs())
             .unwrap_or(i64::MAX),
     }
