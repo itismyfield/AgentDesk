@@ -113,23 +113,6 @@ pub fn write_claude_hook_settings(path: &Path, config: &HookBundleConfig) -> Res
     write_claude_launch_settings(path, config, None, None, None)
 }
 
-pub(crate) fn render_agy_memento_hook(agentdesk_exe: String) -> Value {
-    let config = HookBundleConfig {
-        endpoint: String::new(),
-        provider: "antigravity".into(),
-        session_id: String::new(),
-        agentdesk_exe,
-    };
-    json!({"PreToolUse": [{
-        "matcher": "call_mcp_tool",
-        "hooks": [{
-            "type": "command",
-            "command": hook_relay_command(&config, "PreToolUse"),
-            "timeout": 5
-        }]
-    }]})
-}
-
 fn hook_relay_command(config: &HookBundleConfig, event: &str) -> String {
     LoginRelay::Claude.command(config, event, &config.session_id, shell_quote)
 }

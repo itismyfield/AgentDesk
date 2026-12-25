@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::claude_tui::hook_bundle::render_agy_memento_hook;
+use crate::services::process::shell_escape;
 use serde_json::json;
 use std::time::Duration;
 
@@ -148,9 +148,16 @@ fn sync_memento_hook(config: &Config, home: &Path) -> Result<(), String> {
         .is_some_and(|server| server.bearer_token_env_var.is_some());
     if cfg!(unix) && guarded {
         let exe = std::env::current_exe().map_err(|_| "AgentDesk executable is unavailable")?;
+        let command = format!(
+            "{} claude-hook-relay --endpoint '' --provider antigravity --event PreToolUse --session-id ''",
+            shell_escape(&exe.to_string_lossy())
+        );
         entries.insert(
             MEMENTO_HOOK.into(),
-            render_agy_memento_hook(exe.display().to_string()),
+            json!({"PreToolUse": [{
+                "matcher": "call_mcp_tool",
+                "hooks": [{"type": "command", "command": command, "timeout": 5}]
+            }]}),
         );
     } else {
         entries.remove(MEMENTO_HOOK);
