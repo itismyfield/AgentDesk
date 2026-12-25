@@ -667,7 +667,7 @@ fn provider_error_only_turn_settles_and_frees_the_channel() {
     finish(&mut settlement, "x", executed(20));
     durable(&mut settlement, close(1)).unwrap();
 
-    assert!(settlement.committed.inputs[&1].sent());
+    assert_eq!(plan(&mut settlement, "again", 1, 3), Err(BelowFloor));
     plan(&mut settlement, "y", 2, 2).unwrap();
 }
 

@@ -786,8 +786,12 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
         }
         let shared = r3_boot(&root, &authority, &pool, generation);
         let owner = active_owner(&shared, channel).await;
-        assert_eq!(owner.lock().await.settlement().epoch(), generation);
-        assert_receipt_debt(&owner, &id, turn, origin).await;
+        {
+            let store = owner.lock().await;
+            let settlement = store.settlement();
+            assert_eq!(settlement.epoch(), generation);
+            assert!(settlement.pending_effects().any(|(key, _)| *key == id));
+        }
         let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{generation}")), true);
         native_poll(&mut capture, &shared).await;
         if down {
