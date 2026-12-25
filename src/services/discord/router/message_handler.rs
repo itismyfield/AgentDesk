@@ -28,6 +28,7 @@ mod headless_turn;
 pub(crate) use headless_turn::replay_start_tests::Host as HeadlessHost;
 pub(in crate::services::discord) mod input_payload;
 mod intake_turn;
+use intake_turn::Selection;
 mod latency_spans;
 mod pre_admission_control;
 mod provider_dispatch;
@@ -101,124 +102,28 @@ pub(in crate::services::discord) fn thread_inheritance_for_tests(
 use self::turn_lifecycle::cleanup_terminal_delivery_marker_after_turn_start;
 pub(in crate::services::discord) use self::turn_lifecycle::mailbox_try_start_turn_with_terminal_marker_cleanup;
 
-type IntakeClaimContext<'a> = (Option<&'a str>, &'a ProviderKind, LaunchState<'a>);
-
 async fn try_start_intake_turn(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     cancel_token: Arc<CancelToken>,
     request_owner: serenity::UserId,
     user_msg_id: serenity::MessageId,
-    context: IntakeClaimContext<'_>,
+    session: &mut Selection,
     front: Option<crate::services::turn_orchestrator::OwnerFront>,
 ) -> bool {
-    let (session_key, provider, launch) = context;
     let started = mailbox_try_start_turn_with_terminal_marker_cleanup(
         shared,
         channel_id,
         cancel_token,
         request_owner,
         user_msg_id,
-        (session_key, front),
+        (session.key.as_deref(), front),
     )
     .await;
     if started {
-        let current = (
-            launch.path.clone(),
-            launch.session_id.clone(),
-            *launch.loaded,
-            *launch.reason,
-        );
-        let runtime =
-            resolve_channel_runtime_for_launch(shared, provider, channel_id, current).await;
-        *launch.path = runtime.0;
-        *launch.session_id = runtime.1;
-        *launch.loaded = runtime.2;
-        *launch.reason = runtime.3;
-        *launch.selector_generation = runtime.6;
+        session.refresh(shared, channel_id).await;
     }
     started
-}
-
-struct LaunchState<'a> {
-    selector_generation: &'a mut Option<u64>,
-    path: &'a mut String,
-    session_id: &'a mut Option<String>,
-    loaded: &'a mut bool,
-    reason: &'a mut &'static str,
-}
-
-async fn resolve_channel_runtime_for_launch(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-    mut current: (String, Option<String>, bool, &'static str),
-) -> (
-    String,
-    Option<String>,
-    bool,
-    &'static str,
-    Option<String>,
-    Option<String>,
-    Option<u64>,
-) {
-    let mut data = shared.core.lock().await;
-    let session = data.sessions.get(&channel_id);
-    let generation = session.map(|s| s.selector_generation);
-    let channel_name = session.and_then(|s| s.channel_name.clone());
-    if let Some(session) = data.sessions.get_mut(&channel_id) {
-        let refreshed_path =
-            crate::services::discord::session_runtime::validated_path(session, channel_id);
-        let session_changed = session.session_id != current.1;
-        let loaded_changed = session.memento_context_loaded != current.2;
-        let path_changed = refreshed_path
-            .as_deref()
-            .is_some_and(|path| path != current.0);
-        let pending_reset = current.1.is_some() && session.session_id.is_none();
-        if pending_reset {
-            current.1 = None;
-            current.2 = session.memento_context_loaded;
-            current.3 = "explicit_provider_reset";
-        } else if refreshed_path.is_some() && (session_changed || loaded_changed || path_changed) {
-            current.0 = refreshed_path.expect("checked usable runtime path");
-            current.1 = session.session_id.clone();
-            current.2 = session.memento_context_loaded;
-            current.3 = "runtime_session_rebound";
-        }
-    }
-    drop(data);
-    let channel_name = channel_name.or_else(|| {
-        super::super::adk_session::registered_channel_fallback_name(channel_id, provider)
-    });
-    let tmux_session_name = if provider.supports_tui_hosting() {
-        channel_name
-            .as_ref()
-            .map(|name| provider.build_tmux_session_name(name))
-    } else {
-        None
-    };
-    let tmux_session_name = if let Some(name) = tmux_session_name {
-        let preferred = super::super::adk_session::build_namespaced_session_key(
-            &shared.token_hash,
-            provider,
-            &name,
-        );
-        super::super::session_locator::channel_key(shared, provider, channel_id.get(), preferred)
-            .await
-            .as_deref()
-            .and_then(super::super::session_identity::tmux_name_from_session_key)
-    } else {
-        None
-    };
-    (
-        current.0,
-        current.1,
-        current.2,
-        current.3,
-        channel_name,
-        tmux_session_name,
-        generation,
-    )
 }
 
 pub(super) use self::attachments::{
