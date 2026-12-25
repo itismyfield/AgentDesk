@@ -798,7 +798,6 @@ where
 pub(super) struct BootBacklog {
     pub(super) provider: ShadowProvider,
     pub(super) scan: HashMap<SourceId, BacklogScan>,
-    pub(super) bound_at: HashMap<SourceId, u64>,
 }
 
 #[derive(Default)]
@@ -809,8 +808,6 @@ pub(super) struct BacklogScan {
     pub(super) open: Option<(u64, Option<String>)>,
     pub(super) closed: Vec<Range<u64>>,
     pub(super) progress: Vec<(ProgressKind, String, Range<u64>)>,
-    pub(super) first: Option<String>,
-    pub(super) last_footer: Option<(Option<chrono::DateTime<chrono::Utc>>, String)>,
     pub(super) answers: HashSet<String>,
     pub(super) ends: Projection,
 }
@@ -820,5 +817,4 @@ pub(super) enum ProgressKind {
     Tool,
     Thinking,
     LegacyThinking,
-    Footer,
 }
