@@ -84,7 +84,6 @@ fn subscribe(root: &Path, channel: u64, kind: ToolCardSwitch) -> watch::Receiver
     let preference = sender(root, channel, kind);
     let unreadable = preference.borrow().is_err();
     if unreadable {
-        // Serialize recovery with writes so a reread cannot replace a newer toggle.
         let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
         let still_unreadable = preference.borrow().is_err();
         if still_unreadable {
