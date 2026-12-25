@@ -184,7 +184,7 @@ async fn watched_queue(channel: u64) -> ((std::path::PathBuf, String), u64) {
     std::fs::write(generation, "1").unwrap();
     let mailbox = shared.mailbox(id);
     let (path, namespace) =
-        v2_queue(&shared.queue_persistence_context(&shared.provider, id), id).unwrap();
+        v2_queue(&shared.queue_persistence_context(&shared.provider), id).unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     mailbox
         .v2_adopt(path.clone(), namespace.clone())

@@ -197,8 +197,6 @@ pub async fn finish_cancelled_provider_channel_mailbox(
     };
 
     let before = runtime.shared.restart.global_active.load(Ordering::Acquire);
-    let owned_role_override =
-        discord::turn_finalizer::cleanup::snapshot_role_override(&runtime.shared, channel_id);
     let finish =
         discord::mailbox_finish_cancelled_turn_on(&runtime.shared, channel_id, expected_actor)
             .await;
@@ -216,7 +214,6 @@ pub async fn finish_cancelled_provider_channel_mailbox(
         &runtime.provider,
         channel_id,
         &finish,
-        owned_role_override,
         stop_source,
         true,
     )
@@ -269,10 +266,6 @@ async fn runtime_turn_cleanup_by_lookup(
                 ..kept
             };
         }
-        let owned_role_override = discord::turn_finalizer::cleanup::snapshot_role_override(
-            &runtime.shared,
-            runtime.channel_id,
-        );
         let finish = stop_judgement::finish_found_turn(shared, provider, channel, &judged).await;
         let finish = match finish {
             Ok(finish) => finish,
@@ -283,7 +276,6 @@ async fn runtime_turn_cleanup_by_lookup(
             &runtime.provider,
             runtime.channel_id,
             &finish,
-            owned_role_override,
             stop_source,
             true,
         )

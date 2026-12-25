@@ -2,22 +2,6 @@ use crate::services::discord::relay_health::{
     RelayActiveTurn, RelayHealthSnapshot, observation_age_secs,
 };
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct RelayThreadProofSnapshot {
-    pub(super) parent_channel_id: Option<u64>,
-    pub(super) thread_channel_id: Option<u64>,
-    pub(super) stale_thread_proof: bool,
-}
-
-impl RelayThreadProofSnapshot {
-    pub(super) fn counterpart_channel_id(&self, polled_channel_id: u64) -> Option<u64> {
-        [self.thread_channel_id, self.parent_channel_id]
-            .into_iter()
-            .flatten()
-            .find(|counterpart| *counterpart != polled_channel_id)
-    }
-}
-
 pub(super) struct RelayHealthBuildInput {
     pub(super) provider: String,
     pub(super) channel_id: u64,
@@ -37,7 +21,6 @@ pub(super) struct RelayHealthBuildInput {
     pub(super) last_capture_offset: Option<u64>,
     pub(super) unread_bytes: Option<u64>,
     pub(super) desynced: bool,
-    pub(super) thread_proof: RelayThreadProofSnapshot,
     pub(super) active_turn: RelayActiveTurn,
     pub(super) last_outbound_activity_ms: Option<i64>,
 }
@@ -80,10 +63,9 @@ pub(super) fn build_relay_health_snapshot(input: RelayHealthBuildInput) -> Relay
         queue_depth: input.queue_depth,
         queue_parked: input.queue_parked,
         pending_discord_callback_msg_id: input.mailbox_active_user_msg_id,
-        pending_thread_proof: input.thread_proof.parent_channel_id.is_some()
-            || input.thread_proof.thread_channel_id.is_some(),
-        parent_channel_id: input.thread_proof.parent_channel_id,
-        thread_channel_id: input.thread_proof.thread_channel_id,
+        pending_thread_proof: false,
+        parent_channel_id: None,
+        thread_channel_id: None,
         last_relay_ts_ms,
         last_relay_age_secs: observation_age_secs(observed_at_ms, last_relay_ts_ms),
         last_outbound_activity_ms: input.last_outbound_activity_ms,
@@ -91,6 +73,6 @@ pub(super) fn build_relay_health_snapshot(input: RelayHealthBuildInput) -> Relay
         last_relay_offset: input.last_relay_offset,
         unread_bytes: input.unread_bytes,
         desynced: input.desynced,
-        stale_thread_proof: input.thread_proof.stale_thread_proof,
+        stale_thread_proof: false,
     }
 }
