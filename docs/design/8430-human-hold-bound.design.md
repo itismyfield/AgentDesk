@@ -9,6 +9,7 @@
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/foreign_row.rs src/services/discord/turn_bridge/terminal_outcome_delivery/contracts.rs -->
 <!-- doc-path-refs: removed src/services/discord/turn_finalizer/completion_admission.rs -->
 <!-- doc-path-refs: removed src/services/discord/turn_finalizer/reconcile.rs -->
+<!-- doc-path-refs: removed src/services/turn_orchestrator/queued_head/v2/claude_handoff.rs -->
 
 기준 코드 `a53f299560`. 이번 레그는 설계만 한다(prod 코드 변경 0, cargo 0).
 이후 #8705에서 보류 상한 구현과 상태 차트를 제거했다. 아래는 당시 설계이며, 삭제 전 [HumanHoldBound 모델](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/docs/statecharts/input-single-path/HumanHoldBound.tla)과 [검증 보고서](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/docs/statecharts/input-single-path/human-hold-bound.report.md)를 함께 참조한다.

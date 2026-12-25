@@ -90,8 +90,7 @@ fn recover_v2(provider: &ProviderKind, snapshot: &SnapshotRead) -> bool {
     !compat::ownerless(provider)
         && (snapshot.v2_holds_input()
             || snapshot.v2_owes_delay_notice()
-            || (*provider == ProviderKind::Claude
-                && (snapshot.unfinished_claude_handoff() || snapshot.v2_owes_source_ack())))
+            || (*provider == ProviderKind::Claude && snapshot.v2_owes_source_ack()))
 }
 
 pub fn boot_queue_channels(

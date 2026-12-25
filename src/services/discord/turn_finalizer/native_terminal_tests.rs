@@ -2224,10 +2224,11 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
                         .await;
                     assert!(
                         mailbox
-                            .finish_turn_if_matches_episode_started_before(
+                            .finish_turn_if_matches_episode_and_actor_started_before(
                                 MessageId::new(channel + 5),
                                 Some("later".into()),
                                 std::time::Instant::now(),
+                                None,
                                 persistence.clone(),
                             )
                             .await

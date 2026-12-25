@@ -1,21 +1,4 @@
 //! Durable V2 data: the owner's queue, attempts, retained inputs and admission binds.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub struct ClaudeHandoffJournal {
-    pub id: String,
-    pub logical: String,
-    pub session_key: String,
-    pub(crate) original: QueueIdentity,
-    pub pin: Option<serde_json::Value>,
-    pub ended: bool,
-    pub failures: u32,
-    pub notice_acked: bool,
-    #[serde(default)]
-    pub retry_after_ms: u64,
-    /// The front spending the retry budget; absent, the journal's original spends it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) spender: Option<QueueIdentity>,
-}
-
 use super::{HeadPhase, PendingQueueItem, QueueIdentity};
 use crate::domain::session_identity::PaneEpoch;
 use serde::{Deserialize, Serialize};
@@ -83,8 +66,6 @@ pub struct SnapshotV2 {
     /// Terminal receipts owed for removed inputs that carried an origin, committed with the removal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) owed_drop_receipts: Vec<OwedDrop>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unfinished_handoff: Option<ClaudeHandoffJournal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) effort_restart: Option<effort_restart::EffortRestart<PendingQueueItem>>,
     /// The front's retry wait and the last wait number issued.
