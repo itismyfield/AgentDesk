@@ -27,6 +27,8 @@ use super::journal::{check_socket, socket_address};
 use super::steering::SteerRequest;
 use super::{Action, CancelExecution, Grant, Header, Prefix, Record, Shared, Span};
 
+#[cfg(windows)]
+use crate::services::platform::private_file::windows::owner_only;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
 const MAX_FRAME: usize = 64 << 20;
@@ -136,7 +138,7 @@ pub(super) struct Listener {
 impl Listener {
     fn create(name: &str, first: bool) -> io::Result<Server> {
         use tokio::net::windows::named_pipe::ServerOptions;
-        windows::create(false, |attrs| {
+        owner_only(|attrs| {
             // SAFETY: attrs and its descriptor remain valid until CreateNamedPipe returns.
             unsafe {
                 ServerOptions::new()

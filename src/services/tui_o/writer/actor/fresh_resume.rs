@@ -18,11 +18,11 @@ pub(in crate::services::tui_o::writer) fn configured_deriver(
     provider: ShadowProvider,
     ledger: &crate::services::tui_o::store::ledger::LedgerState,
 ) -> UnitDeriver {
+    use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
     let inputs = super::super::pieces::ToolCardInputs {
         known: ledger.non_card_tool_keys(),
         recorded_cards: ledger.card_tool_keys(),
-        switch: crate::services::tui_o::store::tool_card_switch::ToolCardSwitch::Tool
-            .for_channel(channel),
+        switch: ToolCardSwitch::Tool.for_channel(channel),
     };
     let summary = super::super::pieces::SummaryInputs {
         turn_marks: ledger.summary_turn_marks(),
@@ -35,6 +35,7 @@ pub(in crate::services::tui_o::writer) fn configured_deriver(
             channel, provider,
         ))
         .with_tool_cards(inputs)
+        .with_thinking_switch(ToolCardSwitch::Thinking.for_channel(channel))
         .restore_tool_cards(ledger)
         .with_turn_summary(summary)
         .with_tool_images(ledger.tool_result_keys())

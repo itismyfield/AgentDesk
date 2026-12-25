@@ -11,6 +11,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::domain::file_sync::fsync_parent_dir;
+use crate::services::platform::private_file::create_private;
+#[cfg(windows)]
+use crate::services::platform::private_file::windows as private_windows;
 use crate::services::tui_o::store::{append_file_synced, replace_private};
 
 pub const LOG: &str = "relay.log";
@@ -71,19 +74,8 @@ pub(super) fn create_directory(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     fs::DirBuilder::new().mode(0o700).create(dir)?;
     #[cfg(windows)]
-    windows::create_directory(dir)?;
+    private_windows::create_directory(dir)?;
     check_directory(dir)
-}
-
-pub(super) fn create_private(path: &Path, append: bool) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    #[cfg(unix)]
-    options.mode(0o600);
-    options
-        .write(!append)
-        .append(append)
-        .create_new(true)
-        .open(path)
 }
 
 pub(super) fn check_directory(dir: &Path) -> io::Result<()> {
@@ -553,100 +545,18 @@ impl Prefix {
 pub(super) mod windows {
     use super::*;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::io::AsRawHandle;
     use std::ptr::{addr_of_mut, null_mut};
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
     use windows_sys::Win32::Security::*;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct User {
-        token: TOKEN_USER,
-        sid: [u32; SECURITY_MAX_SID_SIZE as usize / 4],
-    }
-
-    fn current_user(user: &mut User) -> io::Result<PSID> {
-        let mut token = null_mut();
-        // SAFETY: the token is owned on success and the aligned output includes the maximum SID.
-        unsafe {
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let token = OwnedHandle::from_raw_handle(token);
-            if GetTokenInformation(
-                token.as_raw_handle(),
-                TokenUser,
-                std::ptr::from_mut(user).cast(),
-                size_of::<User>() as u32,
-                &mut 0,
-            ) == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        Ok(user.token.User.Sid)
-    }
-
-    pub(in crate::services::agy_acp::relay) fn create<T>(
-        inherit: bool,
-        operation: impl FnOnce(&mut SECURITY_ATTRIBUTES) -> io::Result<T>,
-    ) -> io::Result<T> {
-        let mut user = User::default();
-        let sid = current_user(&mut user)?;
-        let mut storage = [0u32; 32];
-        let acl = storage.as_mut_ptr().cast();
-        let mut descriptor = SECURITY_DESCRIPTOR::default();
-        let sd = std::ptr::from_mut(&mut descriptor).cast();
-        let flags = if inherit {
-            OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
-        } else {
-            0
-        };
-        // SAFETY: the SID, aligned single-ACE ACL and absolute descriptor live through creation.
-        unsafe {
-            if InitializeAcl(acl, std::mem::size_of_val(&storage) as u32, ACL_REVISION) == 0
-                || AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS, sid) == 0
-                || InitializeSecurityDescriptor(sd, 1) == 0
-                || SetSecurityDescriptorOwner(sd, sid, 0) == 0
-                || SetSecurityDescriptorDacl(sd, 1, acl, 0) == 0
-                || SetSecurityDescriptorControl(sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        operation(&mut SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: sd,
-            bInheritHandle: 0,
-        })
-    }
-
-    pub(super) fn create_directory(path: &Path) -> io::Result<()> {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
-        let mut path: Vec<_> = path.as_os_str().encode_wide().collect();
-        if path.contains(&0) {
-            return Err(invalid("invalid relay directory"));
-        }
-        path.push(0);
-        create(true, |attrs| {
-            // SAFETY: path is terminated and attrs borrows a live descriptor.
-            if unsafe { CreateDirectoryW(path.as_ptr(), attrs) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        })
-    }
 
     pub(in crate::services::agy_acp::relay) fn verify(handle: &impl AsRawHandle) -> io::Result<()> {
-        let mut user = User::default();
-        let sid = current_user(&mut user)?;
+        let mut user = private_windows::User::default();
+        let sid = private_windows::current_user(&mut user)?;
         let (mut owner, mut acl, mut sd, mut ace) =
             (null_mut(), null_mut(), null_mut(), null_mut());
         // SAFETY: GetSecurityInfo owns the returned descriptor, including its ACL and owner, until LocalFree.
