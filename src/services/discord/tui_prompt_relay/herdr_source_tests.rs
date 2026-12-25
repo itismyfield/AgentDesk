@@ -937,7 +937,8 @@ fn codex_restart_resolves_a_late_rollout_on_the_source_tick_pg() {
     use dedupe::binding_context::{self, CapturedContext, HookBindingEnvelope};
     for bound in [false, true] {
         let runtime = || {
-            tokio::runtime::Builder::new_current_thread()
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
                 .enable_all()
                 .build()
                 .unwrap()
