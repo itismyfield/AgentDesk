@@ -256,6 +256,7 @@ pub struct Observation {
     /// A verified raw EOF closer at `through`; it never moves `through` itself.
     pub terminal: Option<terminal::RawWitness>,
     pub evidence: Vec<Evidence>,
+    pub running: Vec<Running>,
     pub receipts: Vec<MembershipReceipt>,
 }
 
@@ -269,9 +270,19 @@ pub(super) struct Record {
 #[cfg(unix)]
 pub use crate::services::tui_input::human_frame::history::v2::native::barrier::Barrier;
 #[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Running {
+    pub namespace: String,
+    pub ticket: Ticket,
+    pub run: u64,
+    pub range: (u64, u64),
+}
+
+#[cfg(unix)]
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Analysis {
     pub evidence: Vec<Evidence>,
+    pub running: Vec<Running>,
     pub barriers: Vec<Barrier>,
 }
 
@@ -473,8 +484,6 @@ mod projection {
                 Err(error)
             } else if !decoder.partial.is_empty() || decoder.projection.through != through {
                 Err("native prefix ends inside a record or has incomplete coverage".into())
-            } else if decoder.projection.binding.provider == ShadowProvider::Antigravity {
-                Err("native prefix requires a TUI source".into())
             } else {
                 Ok(decoder.projection)
             };
@@ -536,7 +545,9 @@ mod projection {
             raw: Option<&terminal::RawWitness>,
         ) -> Result<Analysis, String> {
             if self.binding.provider == ShadowProvider::Codex {
-                return Ok(self.rollout.analyze(&self.binding, registrations));
+                return Ok(self
+                    .rollout
+                    .analyze(&self.binding, registrations, self.through));
             }
             let raw = self.raw_closer(raw);
             let closer = raw.map(|raw| Fact::closing(raw.range(), self.closed_as(raw.aborted)));

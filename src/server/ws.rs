@@ -303,6 +303,20 @@ mod dashboard_relay_tests {
             .unwrap();
         assert_eq!(next(&mut socket).await["data"], item);
 
+        sqlx::query(
+            "INSERT INTO session_transcripts (turn_id, channel_id, agent_id, user_message, assistant_message)
+             VALUES ('discord:42:43', '42', 'agent', 'private question', 'private answer')",
+        )
+        .execute(&writer)
+        .await
+        .unwrap();
+        assert_eq!(
+            next(&mut socket).await["data"],
+            json!({"topic": "turn", "id": "discord:42:43", "project_id": null, "op": "updated",
+                   "revision": null,
+                   "hint": {"agent_id": "agent", "channel_id": "42", "running": false}})
+        );
+
         reader.close().await;
         writer.close().await;
         db.drop().await;
