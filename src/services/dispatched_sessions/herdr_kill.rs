@@ -3,7 +3,7 @@ use futures::future::BoxFuture;
 use sqlx::PgPool;
 
 use crate::app_state::AppState;
-use crate::db::dispatched_sessions::hosted_execution::http_force::herdr_execution;
+use crate::db::dispatched_sessions::hosted_execution::http_force::placed_execution;
 use crate::db::dispatched_sessions::termination::ForceKillHosted;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::discord::health::health_port::QueueCancelPort;
@@ -39,7 +39,7 @@ pub(super) async fn herdr_force_kill<R: crate::services::queue::CancelRegistry +
     reason: &str,
 ) -> Option<HerdrKillOutcome> {
     let hosted = request.hosted?;
-    let record = herdr_execution(hosted.hosted.as_ref(), &hosted.identity)?;
+    let record = placed_execution(hosted.hosted.as_ref(), &hosted.identity)?;
     let provider = ProviderKind::from_str(&record.owner.provider)?;
     let named = request.provider;
     // Only a request that named the row's own primary reaches the terminate service.

@@ -8,12 +8,12 @@ use super::{ChannelStore, StoreError, damage, durable};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::domain::token_usage::TurnTokenUsage;
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
-use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+use crate::services::tui_input::input_key::{SYNTHETIC_KEY_BASE, is_discord_key};
 use uuid::Uuid;
 
 pub(crate) type Hash = [u8; 32];
 const DIR: &str = "agy-delivery";
-pub const READABLE_VERSIONS: [u32; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+pub const READABLE_VERSIONS: [u32; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TurnKey {
@@ -35,6 +35,10 @@ impl TurnKey {
 
     pub(crate) fn is_autonomous(&self, execution: Uuid) -> bool {
         *self == Self::autonomous(self.destination, execution, self.nonce.as_u64_pair().1)
+    }
+
+    pub(crate) fn discord_message(&self) -> Option<u64> {
+        Some(self.id.get()).filter(|id| is_discord_key(*id))
     }
 }
 
@@ -179,6 +183,8 @@ pub(crate) struct Card {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<CardImage>,
     pub ordinal: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_end: Option<usize>,
     pub piece: usize,
     pub body_offset: usize,
     pub payload: String,
@@ -257,7 +263,7 @@ impl State {
     fn valid_attempt(&self) -> bool {
         match self.attempt {
             Some(Attempt::HandedOffWithHistory { .. }) => {
-                matches!(self.version, 2..=9) && self.receipts.is_empty()
+                matches!(self.version, 2..=10) && self.receipts.is_empty()
             }
             Some(Attempt::HandedOff) => self.version == 1 || !self.receipts.is_empty(),
             _ => true,
@@ -317,7 +323,7 @@ impl State {
         let mut positions = std::collections::HashSet::new();
         let mut messages = std::collections::HashSet::new();
         let mut bot = None;
-        matches!(self.version, 4..=9)
+        matches!(self.version, 4..=10)
             && (self.ended != Some(Stage::Cleared)
                 || (self.version >= 5
                     && self.attempt.is_none()
@@ -367,11 +373,11 @@ impl State {
         let fingerprint = match (self.version, plan.version, &self.recorded) {
             (1 | 2, 3, None) => plan.legacy_fingerprint,
             (3, 3, Some(source))
-            | (4 | 5, 5, Some(source))
-            | (6, 6, Some(source))
-            | (7, 7, Some(source))
-            | (8, 8, Some(source))
-            | (9, 9, Some(source))
+            | (4 | 5 | 10, 5, Some(source))
+            | (6 | 10, 6, Some(source))
+            | (7 | 10, 7, Some(source))
+            | (8 | 10, 8, Some(source))
+            | (9 | 10, 9, Some(source))
                 if source == plan.recorded =>
             {
                 plan.fingerprint
@@ -632,7 +638,7 @@ impl<'a> Journal<'a> {
         {
             return Ok(false);
         }
-        if !matches!(state.version, 5..=9) || !state.valid_live() {
+        if !matches!(state.version, 5..=10) || !state.valid_live() {
             return Err(damage("invalid recorded journal for clear"));
         }
         if state.is_terminal() || (only_unsealed && state.sealed()) {
@@ -719,6 +725,13 @@ impl<'a> Journal<'a> {
     pub(crate) fn commit(&mut self, f: impl FnOnce(&mut State)) -> Result<(), StoreError> {
         let mut next = self.state.clone();
         f(&mut next);
+        if next.live.as_ref().is_some_and(|live| {
+            live.cards
+                .iter()
+                .any(|card| card.tool_end.is_some() || card.image.is_some())
+        }) {
+            next.version = 10;
+        }
         if !next.valid_live() {
             return Err(damage("invalid agy live receipt state"));
         }

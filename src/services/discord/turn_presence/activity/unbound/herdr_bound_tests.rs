@@ -560,12 +560,17 @@ async fn restarted_nameless_channel_without_a_session_row_reads_no_session_pg() 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn restarted_channel_with_only_an_old_herdr_candidate_trace_reads_no_session_pg() {
+async fn restarted_channel_with_only_an_old_hosted_candidate_trace_reads_no_session_pg() {
     use crate::services::session_backend::{
         SessionHandle, insert_process_session, remove_process_session,
     };
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
-    for (id, named) in [(71_340_440, true), (71_340_441, false)] {
+    for (id, named, host) in [
+        (71_340_440, true, "herdr"),
+        (71_340_441, false, "herdr"),
+        (71_340_442, true, "rex"),
+        (71_340_443, false, "rex"),
+    ] {
         let rig = Rig::new_on(make, id, true, false).await;
         if !named {
             rig.shared.core.lock().await.sessions.remove(&rig.channel);
@@ -575,12 +580,12 @@ async fn restarted_channel_with_only_an_old_herdr_candidate_trace_reads_no_sessi
         rig.history(&old);
         let marker = marker_path(&old, "host_kind");
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-        std::fs::write(marker, "herdr").unwrap();
+        std::fs::write(marker, host).unwrap();
         let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
         assert_eq!(
             settle_and_take(&rig, named).await,
             ("no_session", true),
-            "named={named}"
+            "named={named} host={host}"
         );
         insert_process_session(
             &old,
@@ -593,13 +598,13 @@ async fn restarted_channel_with_only_an_old_herdr_candidate_trace_reads_no_sessi
         assert!(remove_process_session(&old).is_some());
         assert_eq!(
             running.reason, "session_identity_unresolved",
-            "named={named}"
+            "named={named} host={host}"
         );
         seed_row(&rig, &old, Case::Pending).await;
         assert_eq!(
             tick(&rig).await.reason,
             "session_identity_unresolved",
-            "named={named}"
+            "named={named} host={host}"
         );
     }
 }

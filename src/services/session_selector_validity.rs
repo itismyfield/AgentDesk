@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 mod transcript;
 pub use transcript::{
-    AgeEvidence, Expired, Probe, agy_profile, idle_cleanup_session_is_unoccupied,
+    AgeEvidence, Expired, Probe, agy_profile, agy_transcript, idle_cleanup_session_is_unoccupied,
     selected_provider_session,
 };
 pub(crate) use transcript::{

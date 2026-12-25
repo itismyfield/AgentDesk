@@ -229,10 +229,11 @@ pub(crate) async fn record_turn_receipt_pg(
 pub async fn record_native_turn_receipt(
     pool: &PgPool,
     receipt: &TurnReceipt<'_>,
+    usage: Option<TurnTokenUsage>,
     thread: Option<u64>,
 ) -> Result<()> {
     let mut conn = pool.acquire().await?;
-    record_turn_receipt_checked(&mut conn, receipt, true, None, thread).await
+    record_turn_receipt_checked(&mut conn, receipt, true, usage, thread).await
 }
 
 pub(crate) async fn record_turn_receipt_checked(

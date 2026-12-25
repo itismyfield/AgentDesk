@@ -60,7 +60,6 @@ pub fn route(
     execution: Execution,
     origin: InputOrigin,
     provider: &str,
-    host: &str,
     phase: Phase,
 ) -> Option<Route> {
     if !execution.owner_takes(origin) {
@@ -69,11 +68,11 @@ pub fn route(
     if execution == Execution::RemoteTui {
         return Some(Route::Held(Cause::RemotePlacement));
     }
-    Some(match (provider, host, phase) {
-        ("claude" | "codex", "herdr", Phase::Absent) => Route::Cold,
-        ("claude", "herdr", Phase::Busy) => Route::ClaudeBusy,
-        ("codex", "herdr", Phase::Busy) => Route::CodexHerdrBusy,
-        ("claude" | "codex", "herdr", Phase::Idle) => Route::HerdrIdle,
+    Some(match (provider, phase) {
+        ("claude" | "codex", Phase::Absent) => Route::Cold,
+        ("claude", Phase::Busy) => Route::ClaudeBusy,
+        ("codex", Phase::Busy) => Route::CodexHerdrBusy,
+        ("claude" | "codex", Phase::Idle) => Route::HerdrIdle,
         _ => Route::Held(Cause::ProviderUnsupported),
     })
 }
@@ -100,12 +99,12 @@ mod tests {
             InputOrigin::Routine,
             InputOrigin::Decision,
         ] {
-            for (provider, host, busy) in [
-                ("claude", "herdr", Route::ClaudeBusy),
-                ("codex", "herdr", Route::CodexHerdrBusy),
+            for (provider, busy) in [
+                ("claude", Route::ClaudeBusy),
+                ("codex", Route::CodexHerdrBusy),
             ] {
                 assert_eq!(
-                    route(Execution::LocalTui, origin, provider, host, Phase::Busy),
+                    route(Execution::LocalTui, origin, provider, Phase::Busy),
                     Some(busy)
                 );
             }
@@ -115,18 +114,15 @@ mod tests {
     #[test]
     fn imessage_joins_busy_panes_as_discord_does() {
         for provider in ["claude", "codex"] {
-            for host in ["herdr"] {
-                let route_for =
-                    |origin| route(Execution::LocalTui, origin, provider, host, Phase::Busy);
-                assert_eq!(
-                    route_for(InputOrigin::Imessage),
-                    route_for(InputOrigin::Discord)
-                );
-                assert!(!matches!(
-                    route_for(InputOrigin::Imessage),
-                    Some(Route::Held(_))
-                ));
-            }
+            let route_for = |origin| route(Execution::LocalTui, origin, provider, Phase::Busy);
+            assert_eq!(
+                route_for(InputOrigin::Imessage),
+                route_for(InputOrigin::Discord)
+            );
+            assert!(!matches!(
+                route_for(InputOrigin::Imessage),
+                Some(Route::Held(_))
+            ));
         }
     }
 }

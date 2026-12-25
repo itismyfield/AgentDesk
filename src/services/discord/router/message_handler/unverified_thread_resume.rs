@@ -33,7 +33,7 @@ async fn replaces(
         && cold_resume_unverified(channel, native)
         && matches!(
             for_observation(shared.pg_pool.as_ref(), provider, channel, session_key).await,
-            TurnHost::Herdr(plan) if plan.child_fresh(channel)
+            TurnHost::Hosted(plan) if plan.child_fresh(channel)
         )
 }
 

@@ -42,7 +42,7 @@ pub(in crate::services::discord) type ChannelTransition<'a> =
     SessionTransitionLease<'a, SharedData>;
 use crate::services::herdr_launch::retired_hold::{self, RetiredHoldOutcome};
 use crate::services::tui_prompt_dedupe as dedupe;
-use adk_runtime::services::session_host::{HerdrExecutionMatch, HerdrMismatch};
+use adk_runtime::services::session_host::{HerdrExecutionMatch, HerdrMismatch, registry};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -374,16 +374,12 @@ async fn recover_inner(
         use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
         if matches!(
             parent_policy(channel.get()),
-            PolicyHost::Herdr {
+            PolicyHost::Hosted {
                 via_parent: Some(_),
                 ..
             }
         ) {
-            let Some(probe) = herdr_endpoints().retired_probe(record) else {
-                return held("missing retired child endpoint".into());
-            };
-            let proof = tokio::task::spawn_blocking(move || probe.observe()).await;
-            if !matches!(proof, Ok(Ok(proof)) if proof.matches(record)) {
+            if !registry::retired_ended(record).await {
                 return held("retired child end unconfirmed".into());
             }
         }
@@ -545,12 +541,12 @@ pub async fn close_expired_bound(
         return Err(not_closed);
     }
     let pool = shared.pg_pool.as_ref().ok_or(not_closed)?;
+    let row_held = async { current(pool, row).await.is_ok() && holds.await };
     let (authority, target) = CloseAuthority::for_expired_bound(record).ok_or(not_closed)?;
     if !authority.enabled() {
         return Err("expired_herdr_termination_disabled");
     }
     guard_child_close(pool, row).await.map_err(|_| not_closed)?;
-    let row_held = async { current(pool, row).await.is_ok() && holds.await };
     let fence = close_target_execution(record, target, row_held, authority)
         .await
         .map_err(|_| not_closed)?;

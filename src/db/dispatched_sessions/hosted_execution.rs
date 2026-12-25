@@ -341,29 +341,28 @@ impl HostedLookup {
 /// The record states of a live execution.
 pub const LIVE: &[&str] = &["pending", "bound"];
 
-/// Every row whose record places a Herdr execution in one of `states` on `node`; a record that does
-/// not decode, or names another owner than its row, comes back Unknown.
-pub async fn list_local_herdr_rows_pg(
+pub async fn list_local_rows_pg(
     pool: &PgPool,
     node: &str,
+    hosts: &[&str],
     states: &[&str],
 ) -> Result<Vec<HostedObservation>, String> {
     let rows = sqlx::query(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution
          FROM sessions
-         WHERE hosted_execution->'location'->>'host' = $1
+         WHERE hosted_execution->'location'->>'host' = ANY($1)
            AND hosted_execution->'location'->>'execution_node' = $2
            AND hosted_execution->>'state' = ANY($3)
          ORDER BY id",
     )
-    .bind(HERDR_HOST)
+    .bind(hosts)
     .bind(node)
     .bind(states)
     .fetch_all(pool)
     .await
-    .map_err(|error| format!("list herdr rows: {error}"))?;
+    .map_err(|error| format!("list hosted rows: {error}"))?;
     let listed = rows.iter().map(observe_listed).collect::<Result<_, _>>();
-    listed.map_err(|error| format!("decode herdr rows: {error}"))
+    listed.map_err(|error| format!("decode hosted rows: {error}"))
 }
 
 /// Every Pending row owned by `node` whose launch recorded no pane yet.

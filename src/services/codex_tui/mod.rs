@@ -7,6 +7,5 @@ pub mod readiness;
 pub mod rollout_index;
 pub mod rollout_tail;
 pub mod session;
-#[cfg(unix)]
 pub mod signal;
 pub mod warm_followup;

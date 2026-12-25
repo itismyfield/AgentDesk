@@ -17,6 +17,7 @@ from .config import (HERDR_CONFIG, HERDR_CONFIG_FILE, HERDR_HOME, _native_codex,
                      declared_hosts, provider_home, validate_agy_login, validate_claude_login, validate_codex_login, provider_runtime_path)
 from .files import (InstanceError, LAYOUT_DIRS, _write_private, create_layout, instance_root, read_regular_text,
                     require_profile_credentials, safe_absolute, validate_tree, write_private_json, write_private_text)
+from .lease import seat_key
 from .profile import home_cycle, profile_spec, same_json, validate_profile
 
 API_PORTS = range(18791, 18807)
@@ -122,10 +123,11 @@ def check_port(port, pool):
     return port
 
 
-def allocate_port(requested, pool):
+def allocate_port(requested, pool, channels=()):
     if requested is not None:
         return check_port(requested, pool)
-    for port in pool:
+    start = int(seat_key(channels) or "0", 16) % len(pool)
+    for port in (*pool[start:], *pool[:start]):
         try:
             return check_port(port, pool)
         except InstanceError:
@@ -249,7 +251,8 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
             raise InstanceError("Codex native executable is unavailable")
     head = worktree_identity(worktree)
     manifest = declared_manifest(base, instance_id, worktree, head, profile,
-                                 allocate_port(api_port, API_PORTS), allocate_port(pg_port, PG_PORTS), claude_login, agy_login, codex_login)
+                                 allocate_port(api_port, API_PORTS, profile["channels"]),
+                                 allocate_port(pg_port, PG_PORTS, profile["channels"]), claude_login, agy_login, codex_login)
     safe_absolute(base).mkdir(mode=0o700, parents=True, exist_ok=True)
     create_layout(root, lambda: _initialize_files(root, manifest, profile, instance_id, claude_login, codex_login))
     return manifest
