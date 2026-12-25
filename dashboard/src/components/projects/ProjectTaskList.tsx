@@ -7,6 +7,7 @@ import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
 import AgentPersona from "../AgentPersona";
 import { Cap, Chip, KitCard, ROW_HOVER_CLASS, SELECTED_ROW_STYLE, StatusDot, cn, type DotTone } from "../common/KitPrimitives";
+import ProjectDependencies from "./ProjectDependencies";
 import { TaskFilterBar, useTaskFilter } from "./TaskFilterBar";
 import { TODO_STAGE, type Board } from "./projectQueries";
 import { isFinished, itemNumber, itemState, needsAttention, type Tr } from "./projectView";
@@ -32,17 +33,20 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
   const sections = SECTIONS.flatMap((section) => {
     const items = filter.matching.filter(section.has).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
     const more = section.id === "done" && !filter.filtered && Boolean(board.finishedCursor);
-    return items.length ? [{ ...section, items, more, total: more ? Math.max(project.counts.done, items.length) : items.length }] : [];
+    const isOpen = open[section.id] ?? (section.id !== "done" || filter.filtered);
+    const limit = shown[section.id] ?? PAGE;
+    const visible = isOpen ? items.slice(0, limit) : [];
+    return items.length ? [{ ...section, items, isOpen, limit, visible, more, total: more ? Math.max(project.counts.done, items.length) : items.length }] : [];
   });
 
   return (
     <div data-testid="project-task-list" className="grid min-w-0 gap-3">
       <TaskFilterBar filter={filter} tr={tr} />
+      <ProjectDependencies project={project} board={board} selectedId={selectedId} tr={tr} onMoreFinished={onMoreFinished}
+        visible={new Map(sections.flatMap(({ visible }) => visible).map(({ id }, i) => [id, i]))} />
       {sections.length === 0 ? <Cap className="block py-8 text-center">{filter.filtered ? tr("맞는 작업이 없어요.", "No task matches.") : tr("아직 작업이 없어요.", "No tasks yet.")}</Cap> : null}
       {sections.map((section) => {
-        const isOpen = open[section.id] ?? (section.id !== "done" || filter.filtered);
-        const limit = shown[section.id] ?? PAGE;
-        const visible = isOpen ? section.items.slice(0, limit) : [];
+        const { isOpen, limit, visible } = section;
         const rest = section.total - visible.length;
         return (
           <section key={section.id} aria-label={tr(...section.label)} className="grid min-w-0 gap-1">
