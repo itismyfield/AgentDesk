@@ -78,6 +78,11 @@ pub struct SelectorSnapshot {
 }
 
 impl SelectorSnapshot {
+    pub fn bind(&mut self, session: &str) {
+        self.bound_provider_session
+            .get_or_insert_with(|| session.to_owned());
+    }
+
     pub fn matches_scope(&self, provider: &str, token_hash: &str, channel_id: u64) -> bool {
         self.provider == provider
             && self.discord_token_hash == token_hash
@@ -225,13 +230,11 @@ pub async fn clear_selector_pg(
     let Some(expected) = owner.hosted(&snapshot.row) else {
         return Ok(Unconfirmed);
     };
-    let bound_since = |current: &SelectorRow| {
-        expected.as_ref().is_some_and(
-            |host| matches!(owner.hosted(current), Some(Some(bound)) if host.bound_as(&bound)),
-        )
-    };
     let same_host = |current: &SelectorRow| {
-        current.hosted_execution == snapshot.row.hosted_execution || bound_since(current)
+        current.hosted_execution == snapshot.row.hosted_execution
+            || expected.as_ref().is_some_and(
+                |host| matches!(owner.hosted(current), Some(Some(bound)) if host.bound_as(&bound)),
+            )
     };
     let (mut tx, fence) =
         crate::db::session_transcripts::channel_clear_fence_tx(pool, owner.channel_id)
@@ -267,7 +270,6 @@ pub async fn clear_selector_pg(
                 && ((current.selector == snapshot.row.selector
                     && current.raw_selector == snapshot.row.raw_selector
                     && current.recorded_at == snapshot.row.recorded_at)
-                    || (bound_since(&current) && current.selector == current.raw_selector)
                     || snapshot
                         .bound_provider_session
                         .as_deref()
@@ -287,7 +289,10 @@ pub async fn clear_selector_pg(
                  WHERE id = $1",
             )
             .bind(owner.session_row_id)
-            .bind(serde_json::json!({"token":request,"set_at":chrono::Utc::now(),"cause":"user_clear"}))
+            .bind(
+                serde_json::json!({"token":request,"set_at":chrono::Utc::now(),"cause":"user_clear",
+                "execution_nonce":expected.as_ref().map(|host| &host.execution_nonce)}),
+            )
             .execute(&mut *tx)
             .await
             .map_err(|error| format!("clear exact native selector: {error}"))?

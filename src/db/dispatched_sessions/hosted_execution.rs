@@ -532,7 +532,9 @@ pub(super) async fn set_selector(
          SET claude_session_id = $2, raw_provider_session_id = $2,
              claude_session_id_recorded_at = NOW()
          WHERE id = $1
-           AND (claude_session_id, raw_provider_session_id) IS DISTINCT FROM ($2, $2)",
+           AND (claude_session_id, raw_provider_session_id) IS DISTINCT FROM ($2, $2)
+           AND NOT COALESCE(provider_resume_fence->>'execution_nonce'
+                            = hosted_execution->>'execution_nonce', FALSE)",
     )
     .bind(session_row_id)
     .bind(session)

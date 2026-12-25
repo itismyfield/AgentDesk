@@ -51,15 +51,18 @@ pub(super) fn resume_of(
     provider_root: &Path,
 ) -> Result<StartIntent, String> {
     if let Some(operation) = OPERATION.with(|slot| slot.borrow().clone()) {
-        return Ok(match capture(turn, operation) {
-            Ok((id, boundary)) => StartIntent::Resume(id, boundary),
-            Err(_) => fresh_after(turn, provider_root),
-        });
+        return Ok(
+            match capture(turn.channel_id, retired_predecessor(turn), operation) {
+                Ok((id, boundary)) => StartIntent::Resume(id, boundary),
+                Err(_) => fresh_after(turn, provider_root),
+            },
+        );
     }
     if let Some(intent) = effort()? {
         let retired = retired_predecessor(turn).ok();
         if retired.is_some_and(|record| record.execution_nonce == intent.retired_nonce) {
-            let (session, start) = capture(turn, intent.operation)?;
+            let (session, start) =
+                capture(turn.channel_id, retired_predecessor(turn), intent.operation)?;
             if session != intent.native_session {
                 return Err("codex resume: the ended thread is not the restarted one".into());
             }
@@ -152,10 +155,14 @@ fn retired_predecessor<'a>(turn: &CodexHerdrTurn<'a>) -> Result<&'a HostedExecut
     }
 }
 
-/// The settled source's captured EOF is the ended predecessor's resume boundary.
-fn capture(turn: &CodexHerdrTurn<'_>, operation: String) -> Result<(String, ResumeStart), String> {
-    let (store, source) = live_source(turn.channel_id, retired_predecessor(turn)?)?;
-    let start = ResumeStart::capture(operation, turn.channel_id, &source, &store)?;
+/// The settled source's captured EOF is the ended execution's resume boundary.
+pub fn capture(
+    channel: u64,
+    ended: Result<&HostedExecution, String>,
+    operation: String,
+) -> Result<(String, ResumeStart), String> {
+    let (store, source) = live_source(channel, ended?)?;
+    let start = ResumeStart::capture(operation, channel, &source, &store)?;
     Ok((source.session_id, start))
 }
 

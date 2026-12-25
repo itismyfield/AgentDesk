@@ -1178,13 +1178,22 @@ fn a_clear_captured_before_the_launch_bound_clears_only_its_own_session_pg() {
     let herdr = &mut Herdr::new("clear-across-bind");
     let session = uuid();
     let nonce = herdr.launch(&session);
-    let snapshot = herdr.clear_snapshot(&nonce);
+    let mut snapshot = herdr.clear_snapshot(&nonce);
     herdr.ingress.transcript(&session);
     let reader = herdr.pane(&nonce, |_| {});
     assert!(matches!(
         herdr.launched(&nonce, &session, &reader),
         HerdrSourceAttach::Published { bound: true, .. }
     ));
+    let bound = crate::services::tui_o::writer::physical_end::bound(
+        &ProviderKind::Claude,
+        herdr.channel,
+        herdr.logical(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(bound.nonce(), nonce);
+    snapshot.bind(bound.session_id());
     let other = uuid();
     herdr.select(&other);
     let clear = || {
