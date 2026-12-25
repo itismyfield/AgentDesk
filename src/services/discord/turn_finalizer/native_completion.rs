@@ -40,7 +40,7 @@ use super::native_terminal::{stamp as capture_stamp, still_holds};
 
 #[path = "writer_completion.rs"]
 mod writer_completion;
-pub use writer_completion::{post_terminal_idle, record_effects};
+pub use writer_completion::{completion_event, post_terminal_idle, record_effects};
 
 pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
     owner: &Attempt,

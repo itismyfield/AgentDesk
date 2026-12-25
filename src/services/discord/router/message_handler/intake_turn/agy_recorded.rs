@@ -393,6 +393,7 @@ impl Candidate {
                     started_at: state.started_at.clone(),
                     default_usage_profile,
                     channel_context: true,
+                    prompt_context: state.followup_reply_context.clone(),
                 },
             },
             host,
@@ -1150,6 +1151,7 @@ mod tests {
             started_at: chrono::Utc::now().to_rfc3339(),
             default_usage_profile: false,
             channel_context: true,
+            prompt_context: None,
         });
         let reserve = |key, execution, transcript| {
             crate::services::tui_o::writer::agy_delivery::LiveReplay::reserve_for_test(
@@ -2622,6 +2624,7 @@ mod tests {
                 started_at: state.started_at.clone(),
                 default_usage_profile: request.auth_overlay.is_default(),
                 channel_context: true,
+                prompt_context: None,
             },
             state: Box::new(state),
             port: GatewayPort::new(http.clone(), 9),

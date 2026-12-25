@@ -149,33 +149,25 @@ mod recorded {
     }
 
     pub async fn delivered(
-        pool: &PgPool,
+        conn: &mut PgConnection,
         key: TurnKey,
         execution: Uuid,
         original: &TurnReceipt<'_>,
         usage: Option<crate::db::turns::TurnTokenUsage>,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<()> {
         let channel = key.destination.to_string();
-        let mut tx = pool.begin().await?;
-        input_fence(&mut tx, &channel).await?;
-        let first: bool = sqlx::query_scalar(
-            "SELECT NOT EXISTS(SELECT 1 FROM turns WHERE turn_id=$1 AND terminal_outcome IS NOT NULL)
-                AND NOT EXISTS(SELECT 1 FROM turns_archive WHERE turn_id=$1 AND terminal_outcome IS NOT NULL)",
-        )
-        .bind(original.turn_id)
-        .fetch_one(&mut *tx)
-        .await?;
+        input_fence(&mut *conn, &channel).await?;
         let mut origins = original.consumed_origin_ids.to_vec();
         if crate::services::tui_input::input_key::is_discord_key(key.id.get()) {
             origins.push(discord_delivery_origin(key.destination.get(), key.id.get()));
         }
-        for member in members(&mut *tx, key, execution).await? {
+        for member in members(&mut *conn, key, execution).await? {
             let message = member.parse()?;
             origins.push(discord_turn_id(key.destination.get(), message));
             origins.push(discord_delivery_origin(key.destination.get(), message));
         }
         crate::db::turns::record_turn_receipt_checked(
-            &mut tx,
+            &mut *conn,
             &TurnReceipt {
                 consumed_origin_ids: &origins,
                 ..*original
@@ -192,10 +184,9 @@ mod recorded {
         .bind(key.id.to_string())
         .bind(key.nonce)
         .bind(execution)
-        .execute(&mut *tx)
+        .execute(conn)
         .await?;
-        tx.commit().await?;
-        Ok(first)
+        Ok(())
     }
 }
 

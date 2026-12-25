@@ -1821,6 +1821,7 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
             } else {
                 started.to_rfc3339()
             },
+            prompt_context: None,
             channel_context: true,
             default_usage_profile,
         };
@@ -1921,6 +1922,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         channel_context: true,
         started_at: start.to_rfc3339(),
         default_usage_profile: false,
+        prompt_context: None,
     };
     let usage = crate::db::turns::TurnTokenUsage {
         input_tokens: 15,
@@ -2308,6 +2310,7 @@ async fn recover_recorded_turn(
         channel_context: true,
         started_at: started.to_rfc3339(),
         default_usage_profile: usage_model.is_some(),
+        prompt_context: None,
     };
     let port = settle_recorded_fixture(root, &header, lease, &transcript, true, effects).await;
     let messages = port.messages.lock().unwrap();
@@ -4168,6 +4171,7 @@ IFS= read -r stop
                 default_usage_profile: request.auth_overlay.is_default(),
                 started_at: chrono::Utc::now().to_rfc3339(),
                 channel_context: true,
+                prompt_context: None,
             };
             let placement = Placement {
                 execution: agy_acp::plan::ExecutionPlan::select(

@@ -116,6 +116,7 @@ impl Rig {
             default_usage_profile: true,
             started_at: chrono::Utc::now().to_rfc3339(),
             channel_context: true,
+            prompt_context: None,
         };
         let turn = ApprovedTurn {
             cancel: None,

@@ -248,11 +248,9 @@ pub mod projection {
     use std::time::Instant;
 
     use super::serenity::ChannelId;
-    use crate::services::discord::{self, SharedData};
     #[cfg(unix)]
-    use crate::services::discord::{
-        turn_end_wip_warning::stash_key, turn_finalizer::execution_context::ExecutionContext,
-    };
+    use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
+    use crate::services::discord::{self, SharedData};
     use crate::services::provider::ProviderKind;
     use crate::services::tui_o::writer::agy_delivery::{
         Effect, Projection, QueueEvidence, TurnLease,
@@ -260,8 +258,6 @@ pub mod projection {
     #[cfg(unix)]
     use crate::services::tui_o::writer::agy_delivery::{TranscriptMetadata, TranscriptSource};
     use crate::services::turn_orchestrator::QueuePersistenceContext;
-    #[cfg(unix)]
-    use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
     pub struct AgyProjection(pub Arc<SharedData>);
 
@@ -295,14 +291,6 @@ pub mod projection {
     ) -> ExecutionContext {
         let channel = lease.key.destination.get();
         let provider = ProviderKind::Antigravity;
-        let warning = stash_key(&provider, channel);
-        let mut shown = RetryPromptContext::raw(None);
-        shown.selected.wip = discord::internal_api::get_kv_value_async(Some(pool), &warning)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(channel, %error, "agy completion WIP warning unavailable");
-                None
-            });
         let workspace = sqlx::query_scalar::<_, Option<String>>(
             "SELECT cwd FROM sessions
               WHERE provider='antigravity' AND identity_kind='discord_channel'
@@ -323,7 +311,7 @@ pub mod projection {
             session_key: Some(source.session_key.clone()),
             channel_name: source.channel_name.clone(),
             worktree_path: workspace.flatten(),
-            followup_reply_context: shown.encode(),
+            followup_reply_context: source.prompt_context.clone(),
             ..ExecutionContext::new(provider, channel, 0, id, source.user_text.clone())
         }
     }
@@ -372,9 +360,12 @@ pub mod projection {
                 capture_native_transcript_revision, discord_message_started_at_millis,
                 persist_native_completion_cas_db,
             };
-            use crate::services::api_friction::extract_api_friction_reports;
+            use crate::services::api_friction::{
+                ApiFrictionRecordContext, extract_api_friction_reports, store_api_friction_reports,
+            };
             use crate::services::discord::metrics::recovered_turn_duration_ms;
-            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::record_effects;
+            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{completion_event, record_effects};
+            use crate::services::observability::record_agent_quality_event_once;
             let channel = lease.key.destination.get();
             let id = lease.key.id.get();
             let pool = self
@@ -427,10 +418,10 @@ pub mod projection {
             };
             let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
             let friction = extract_api_friction_reports(body.unwrap_or_default());
-            let body = if stopped || friction.reports.is_empty() {
-                body
-            } else {
-                Some(friction.cleaned_response.as_str())
+            let body = match friction.cleaned_response.as_str() {
+                _ if friction.reports.is_empty() => body,
+                "" => Some("NO_REPLY"),
+                cleaned => Some(cleaned),
             };
             let events = metadata.events(outcome, body);
             if let Some(row) = source
@@ -496,26 +487,47 @@ pub mod projection {
                         .await;
                 }
             }
-            let first = crate::services::agy_acp::steering::delivered(
-                pool, lease.key, execution, &receipt, usage,
+            let completed = match source {
+                Some(row) => Some((
+                    completed_turn(pool, &self.0.token_hash, lease, execution, row).await,
+                    recovered_turn_duration_ms(Some(&row.started_at)).unwrap_or_default(),
+                )),
+                None => None,
+            };
+            let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+            crate::services::agy_acp::steering::delivered(
+                &mut tx, lease.key, execution, &receipt, usage,
             )
             .await
             .map_err(|error| error.to_string())?;
+            let (mut pending, mut counted) = (Vec::new(), false);
+            if let Some((ended, duration)) = &completed {
+                let context = ApiFrictionRecordContext {
+                    channel_id: channel,
+                    session_key: ended.session_key.as_deref(),
+                    provider: ProviderKind::Antigravity.as_str(),
+                    turn_id: Some(&turn),
+                };
+                pending = store_api_friction_reports(&mut tx, &context, &friction.reports).await?;
+                if !stopped {
+                    let event =
+                        completion_event(&ProviderKind::Antigravity, ended, (outcome, *duration));
+                    counted = record_agent_quality_event_once(&mut tx, event)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            tx.commit().await.map_err(|error| error.to_string())?;
             let settled = owner.receipt_committed(&self.0, delivery).await;
-            if first
-                && !stopped
-                && let Some(row) = source
-            {
-                let turn = completed_turn(pool, &self.0.token_hash, lease, execution, row).await;
-                let duration = recovered_turn_duration_ms(Some(&row.started_at));
+            if let Some((ended, duration)) = completed {
                 Box::pin(record_effects(
                     &self.0,
-                    &turn,
+                    &ended,
                     None,
                     usage.unwrap_or_default(),
-                    friction,
+                    (friction, pending),
                     events.as_deref().unwrap_or_default(),
-                    (outcome, duration.unwrap_or_default()),
+                    counted.then_some((outcome, duration)),
                 ))
                 .await;
             }
@@ -780,6 +792,7 @@ mod tests {
             started_at: chrono::Utc::now().to_rfc3339(),
             channel_context: true,
             default_usage_profile: false,
+            prompt_context: None,
         };
         let whole = format!("first piece\n{}\nlast piece", "가".repeat(2_100));
         let whole = Some(whole.as_str());
@@ -926,6 +939,7 @@ mod tests {
             started_at: chrono::Utc::now().to_rfc3339(),
             channel_context: true,
             default_usage_profile: false,
+            prompt_context: None,
         };
         let workspace = root.path().join("workspace").display().to_string();
         std::fs::create_dir(&workspace).unwrap();
