@@ -18,7 +18,7 @@ function endText(end: Exclude<ConnectEnd, "connected">, tr: Tr): string {
   }
 }
 
-export function ConnectDeviceDialog({ tr, onClose, onConnected }: { tr: Tr; onClose: () => void; onConnected: () => void }) {
+export function ConnectDeviceDialog({ tr, followUp, onClose, onConnected }: { tr: Tr; followUp: string; onClose: () => void; onConnected: () => void }) {
   const [attempt, setAttempt] = useState(0);
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [end, setEnd] = useState<Exclude<ConnectEnd, "connected"> | null>(null);
@@ -56,7 +56,7 @@ export function ConnectDeviceDialog({ tr, onClose, onConnected }: { tr: Tr; onCl
             <p data-testid="connect-code" className="m-0 text-center font-display text-[44px] leading-[56px] font-semibold tracking-[0.04em] tabular-nums">{pairing.display_code}</p>
             <p role="status" className="m-0 text-xs leading-4 text-[var(--fg-muted)]">
               {pairing.dm_state === "sent"
-                ? tr("누르면 고른 답이 이어서 전달돼요. 이 기기에서는 한 번만 하면 돼요.", "Your answer is sent right after that. You only do this once per device.")
+                ? `${followUp} ${tr("이 기기에서는 한 번만 하면 돼요.", "You only do this once per device.")}`
                 : tr("DM을 보내고 있어요.", "Sending the DM.")}
             </p>
             <a

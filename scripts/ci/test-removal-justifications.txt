@@ -17,6 +17,7 @@
 # Python InstanceDeclarationTests.test_shared_profiles_that_still_carry_the_retired_capacity_switch_load | removed | #9307: 옛 키 허용을 폐기하고 test_profiles_reject_inline_secrets_external_overrides_and_channel_wildcards에서 불리언 값도 거절하는지 검증한다.
 # Shell test_deploy_rollback_health_4348 > single relay reason is deploy-ready | removed | keep-essential-tests-1202 (#8476): relay-only readiness already covers the allow rule across multiple reasons.
 # Shell test_deploy_rollback_health_4348 > #5736 predicate boundaries | removed | keep-essential-tests-1202 (#8476): readiness covers relay-only, mixed, and malformed relay reasons at the deploy boundary.
+# Vitest releaseNotes > lists every page of notes and treats a numeric key as an opaque string | removed | #11242: 캘린더가 /api/calendar/entries로 옮겨 가 목록 호출을 지웠다. 여러 쪽을 이어 읽는 동작은 CalendarPage.test.tsx가 화면에서 본다.
 # Vitest discord-routing > parses tmux-backed session keys into channel names | removed | keep-essential-tests-1202 (#8476): dispatch fallback covers session-key parsing at the dashboard boundary.
 # Vitest SkillCatalogModel > fills every UTC date of the window and keeps the server's counts | removed | #8711: Removed the daily skill usage chart.
 # Vitest SkillCatalogView > shows the load error, not zero calls, when the trend read fails | removed | #8711: Removed the daily skill usage chart.
