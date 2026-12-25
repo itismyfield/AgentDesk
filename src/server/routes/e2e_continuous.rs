@@ -69,7 +69,9 @@ async fn read(dir: &Path, name: &str, pick: fn(&Value) -> Option<Value>) -> Resu
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(unknown("too_large"));
     }
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| unknown("malformed"))?;
+    let value = serde_json::from_slice(&bytes)
+        .map(Value::Object)
+        .map_err(|_| unknown("malformed"))?;
     if value["schema_version"].as_u64() != Some(1) {
         return Err(unknown("unsupported_schema"));
     }
@@ -85,15 +87,17 @@ fn run(summary: &Value) -> Option<Value> {
         .as_array()?
         .iter()
         .map(|row| {
-            json!({
-                "scenario": text(&row["scenario"]),
-                "status": text(&row["status"]),
-                "answers": number(&row["answers"]),
-                "elapsed_s": number(&row["elapsed_s"]),
-                "tokens": number(&row["tokens"]),
+            row.is_object().then(|| {
+                json!({
+                    "scenario": text(&row["scenario"]),
+                    "status": text(&row["status"]),
+                    "answers": number(&row["answers"]),
+                    "elapsed_s": number(&row["elapsed_s"]),
+                    "tokens": number(&row["tokens"]),
+                })
             })
         })
-        .collect::<Vec<_>>();
+        .collect::<Option<Vec<_>>>()?;
     let head = summary["head"]
         .as_str()
         .filter(|head| head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()));
