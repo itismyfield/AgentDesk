@@ -1191,7 +1191,7 @@ async fn for_launch(
         .check(owner, endpoint)
         .map_err(HerdrLaunchError::Prepare)?;
     let valid_intent = match owner.provider.as_str() {
-        "claude" => !resume && has_native,
+        "claude" => has_native && (!resume || child.resumes()),
         "codex" => resume == has_native,
         _ => false,
     };
@@ -1291,6 +1291,7 @@ pub struct ChildLaunchPlan {
     parent: u64,
     permit: Option<ChildLaunchPermit>,
     prior: HostedRecord,
+    resumes: bool,
 }
 
 impl ChildLaunchPermit {
@@ -1361,6 +1362,8 @@ impl ChildLaunchPlan {
                     .ok_or("child writer is neither ready nor eligible for first launch")?,
             )
         };
+        let resumes =
+            permit.is_none() && unsent.is_none() && matches!(prior, HostedRecord::Known(_));
         Ok(Self {
             writer_policy,
             ready,
@@ -1369,11 +1372,16 @@ impl ChildLaunchPlan {
             parent,
             permit,
             prior,
+            resumes,
         })
     }
 
     pub(crate) fn admits(&self, record: &HostedRecord) -> bool {
         &self.prior == record
+    }
+
+    pub(crate) fn resumes(&self) -> bool {
+        self.resumes
     }
 
     pub(crate) fn check(
@@ -1409,12 +1417,11 @@ pub(crate) fn check_child(
     owner: &HostedOwner,
     endpoint: &HerdrLaunchEndpoint,
     row: Option<&HostedRecord>,
-    fresh: bool,
     error: &str,
 ) -> Result<(), String> {
     if let Some(plan) = child {
         plan.check(owner, endpoint)?;
-        if !fresh || !plan.admits(row.unwrap_or(&HostedRecord::Legacy)) {
+        if !plan.admits(row.unwrap_or(&HostedRecord::Legacy)) {
             return Err(error.into());
         }
     }

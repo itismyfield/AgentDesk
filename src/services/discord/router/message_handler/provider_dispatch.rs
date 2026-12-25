@@ -313,7 +313,7 @@ mod herdr {
     }
 
     pub(super) fn execute_claude(
-        mut herdr: HerdrTurn<'_>,
+        herdr: HerdrTurn<'_>,
         plan: &HerdrTurnPlan,
         ports: &dyn HerdrTurnPorts,
         sender: Sender<StreamMessage>,
@@ -321,7 +321,6 @@ mod herdr {
         let key = crate::services::platform::active_provider_context(&herdr.owner.provider)
             .and_then(|context| context.session_key);
         let child = herdr.plan_child(plan, key.as_deref())?;
-        herdr.force_fresh |= child.is_some();
         herdr_turn::dispatch::execute_planned(herdr, child, ports, sender)
     }
 

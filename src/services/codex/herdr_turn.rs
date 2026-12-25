@@ -153,7 +153,6 @@ pub fn execute_planned(
         &turn.owner,
         &turn.endpoint,
         turn.row,
-        true,
         "child predecessor changed",
     )?;
     let runtime = Handle::try_current().map_err(|error| format!("herdr turn: {error}"))?;

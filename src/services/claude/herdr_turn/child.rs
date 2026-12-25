@@ -26,8 +26,7 @@ pub fn of(turn: &HerdrTurn<'_>, nonce: &str) -> Result<Option<Arc<dyn ChildExecu
     }
     let inherited = matches!(relation(turn.channel_id), Relation::Child { .. })
         && !crate::config::session_hosts::has_herdr_endpoint(turn.channel_id);
-    let parent =
-        execution_context("claude", nonce).map(|context| context.claude_thread_writer_parent());
+    let parent = execution_context("claude", nonce).map(|context| context.thread_parent());
     if !inherited && !matches!(parent, Ok(Some(_))) {
         return Ok(None);
     }
@@ -150,7 +149,7 @@ impl ChildExecution for ChildReservation {
                 ..
             }
         ) || execution_context("claude", &self.nonce)
-            .is_ok_and(|context| context.claude_thread_writer_parent().is_some())
+            .is_ok_and(|context| context.thread_parent().is_some())
     }
 
     fn can_bind(&self, source: &SourceId) -> bool {
@@ -159,12 +158,13 @@ impl ChildExecution for ChildReservation {
                 context.channel_id == Some(self.channel)
                     && context.tmux_session == self.owner.logical_key
                     && context.expected_native_session_id.as_ref() == Some(&source.session_id)
-                    && context.claude_thread_writer_parent().is_some()
-                    && first_record(
-                        &source.path,
-                        &source.session_id,
-                        Some((source.dev, source.ino)),
-                    )
+                    && context.thread_parent().is_some()
+                    && (context.launch_mode == "resume"
+                        || first_record(
+                            &source.path,
+                            &source.session_id,
+                            Some((source.dev, source.ino)),
+                        ))
             })
     }
 
