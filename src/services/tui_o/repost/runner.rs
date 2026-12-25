@@ -27,6 +27,7 @@ use super::projection::ReceiptOverlay;
 use super::provenance::{ProvenanceEntry, ProvenanceLog};
 use super::send::BoundedTransport;
 use crate::services::tui_o::payload::echo_text;
+use crate::services::tui_o::shadow::UnitKey;
 use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome, PieceRecord};
 
 /// How long a granted slot stays open before another holder may settle it as abandoned.
@@ -350,7 +351,9 @@ impl Runner {
             // Auto evidence whose row went before the lock proves nothing: observe, never legacy.
             GrantOutcome::NotAdmitted if auto => Admission::ObserveOnly,
             GrantOutcome::NotAdmitted => Admission::LegacyOff,
-            GrantOutcome::Resolved => Admission::AlreadyResolved,
+            GrantOutcome::Resolved | GrantOutcome::Failed(Failure::Excluded) => {
+                Admission::AlreadyResolved
+            }
             GrantOutcome::Failed(Failure::CapUnknown) => Admission::CapUnknown,
             GrantOutcome::Failed(
                 Failure::NotFound | Failure::UnknownAtCap | Failure::Rejected | Failure::Cap,
@@ -366,6 +369,9 @@ impl Runner {
 pub trait TurnWriter: RepostWriter + Send {
     fn channel(&self) -> u64;
     fn ledger(&mut self) -> &LedgerState;
+    fn withholds(&mut self, unit: &UnitKey) -> bool {
+        self.ledger().excluded(unit).is_some()
+    }
     /// Whether a re-post request may still leave; read by every dispatch's wire guard.
     fn set_live(&self, live: bool);
 }
@@ -597,11 +603,12 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         let quiet = self.quiet_until(&report);
         for evidence in report.ready {
             // An excluded unit is never sent again, by the writer or by a re-post.
-            if writer
-                .ledger()
-                .excluded(evidence.scope().key.unit())
-                .is_some()
-            {
+            let key = &evidence.scope().key;
+            if writer.withholds(key.unit()) {
+                if let Err(error) = o_piece_delivery::exclude(&self.runner.pool, key).await {
+                    tracing::warn!(channel = self.channel, %error, "[tui_o] re-post exclusion failed");
+                    return;
+                }
                 continue;
             }
             let intent = DispatchIntent::Auto(Box::new(evidence));

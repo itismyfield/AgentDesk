@@ -7,8 +7,8 @@ use super::o_piece_attempts::{
     AttemptResult, GrantOutcome, GrantRequest, Intent, attempts, grant, settle, settle_expired,
 };
 use super::o_piece_delivery::{
-    AdmitOutcome, AdmittedBy, DeliveryRow, LedgerError, NewDelivery, PieceKey, Receipt,
-    ReceiptMethod, ReceiptOutcome, admit, admitted_keys, load, record_receipt,
+    AdmitOutcome, AdmittedBy, DeliveryRow, Failure, LedgerError, NewDelivery, PieceKey, Receipt,
+    ReceiptMethod, ReceiptOutcome, admit, admitted_keys, exclude, load, record_receipt,
 };
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
@@ -382,6 +382,38 @@ async fn a_receipt_resolves_its_piece_once_and_never_moves_to_another_piece_pg()
     let current = revision(&pool, &key).await;
     let resolved = grant(&pool, request(&key, current, "a", Duration::from_secs(60))).await;
     assert_eq!(resolved.unwrap(), GrantOutcome::Resolved);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn exclusion_keeps_a_recorded_receipt_and_an_earlier_terminal_failure_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (open, receipted, failed) = (piece("open"), piece("receipted"), piece("failed"));
+    admitted(&pool, &open).await;
+    admitted(&pool, &receipted).await;
+    let receipt = Receipt {
+        key: receipted.clone(),
+        message_id: 89,
+        author_id: BOT,
+        slot: Some(1),
+        method: ReceiptMethod::PostResponse,
+    };
+    record_receipt(&pool, &receipt).await.unwrap();
+    let ended = NewDelivery {
+        failure: Some(Failure::CapUnknown),
+        ..delivery(&failed, "node-a", 6)
+    };
+    admit(&pool, &ended).await.unwrap();
+    for (key, failure) in [
+        (&open, Some(Failure::Excluded)),
+        (&receipted, None),
+        (&failed, Some(Failure::CapUnknown)),
+    ] {
+        exclude(&pool, key).await.unwrap();
+        assert_eq!(load(&pool, key).await.unwrap().unwrap().failure, failure);
+    }
     pool.close().await;
     db.drop().await;
 }
