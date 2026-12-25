@@ -105,7 +105,6 @@ impl<B: BindingEvents> Sources<B> {
                         holes = None;
                     }
                 }
-                let prior_holes = holes.as_ref().map(Vec::len);
                 let mut output = ReplayOwe {
                     owed: &mut *owed,
                     ledger,
@@ -122,15 +121,6 @@ impl<B: BindingEvents> Sources<B> {
                 );
                 if skipped_suffix {
                     deriver.close_turn(source.0);
-                }
-                if (prior_holes != holes.as_ref().map(Vec::len)
-                    || holes
-                        .as_ref()
-                        .and_then(|kept| kept.last())
-                        .is_some_and(|range| range.start == record.start))
-                    && deriver.upload_input_source().is_some()
-                {
-                    holes = None;
                 }
             });
         };

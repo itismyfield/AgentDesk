@@ -143,12 +143,6 @@ pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool
     }
 }
 
-impl TuiTurnState {
-    pub(crate) fn claude_prompt_id(row: &Value) -> Option<&str> {
-        ClaudeRecord::new(row).prompt_id()
-    }
-}
-
 fn claude_classifier_ends_turn(row: ClaudeRecord<'_>, earlier: &[String]) -> Option<bool> {
     if !row.refusal() {
         return Some(false);
