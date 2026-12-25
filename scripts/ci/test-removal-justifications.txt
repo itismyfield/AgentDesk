@@ -1353,7 +1353,7 @@ adk-runtime config::session_hosts::migration::tests::migration_hold_blocks_even_
 adk-runtime config::snapshot_reader_tests::snapshot_facades_keep_published_value_and_preserve_boot_fallback | removed | [platform=windows] keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::test_instance::agy_cell::tests::agy_child_gets_only_declared_env_and_the_mcp_free_login_home | removed | #8120: 별도 agy 시험 서버를 삭제했다. 운영 키가 agy 자식에게 넘어가지 않는지는 recorded_acp_spawn_keeps_operating_keys_out_of_agy가 확인한다.
 adk-runtime config::test_instance::agy_cell::tests::agy_login_declaration_refuses_foreign_homes_and_profile_mismatch | removed | #8120: agy 시험 서버의 로그인 선언 형식을 삭제했다.
-adk-runtime config::test_instance::agy_cell::tests::test_slot_binds_only_its_dedicated_directory_and_admits_by_metadata | removed | #8120: config::test_instance::slots::tests로 그대로 옮겼다.
+adk-runtime config::test_instance::agy_cell::tests::test_slot_binds_only_its_dedicated_directory_and_admits_by_metadata | removed | #8120: config::test_instance::tests로 그대로 옮겼다.
 adk-runtime config::test_instance::tests::standby_requires_the_receipted_acp_profile_and_unchanged_home_resources | removed | #8120: agy 시험 서버만 쓰던 standby 설정을 삭제했다.
 adk-runtime config::tool_activity_display::tests::tool_activity_modes_round_trip_without_accepting_unknown_detail | removed | #7651: 옛 중계의 진행 표시만 쓰던 도구 출력 가림과 표시 설정을 삭제했다.
 adk-runtime config_live_reload::tests::reload_ignores_retired_placeholder_panel_switches | removed | #7651: reload_ignores_a_retired_placeholder_section_and_runtime_switches(으)로 이름을 바꿔 남은 계약을 확인한다.
@@ -1440,10 +1440,10 @@ adk-runtime services::agent_recovery::tests::test_009_dual_processing_fails | re
 adk-runtime services::agent_recovery::tests::test_010_owner_healthy_without_fallback_inflight_restores_from_wal | removed | i10202-unused-features-delete-mm-2-mm-fx (landing train): test removed by the item, justification row restored at assembly
 adk-runtime services::agent_recovery::wakeup::tests::wake_before_sleep_is_retained_and_provider_scoped | removed | i10202-unused-features-delete-mm-2-mm-fx (landing train): test removed by the item, justification row restored at assembly
 adk-runtime services::agy_acp::lifecycle_tests::* | removed | #8339: Retired the 17 direct-child actor cases. All nine recorded transport cases retain their bodies under services::agy_acp::relay::lifecycle_tests::recorded_relay.
-adk-runtime services::agy_acp::lifecycle_tests::test_instance_recorded_acp_spawn_uses_declared_tmpdir | removed | #8120: 시험 서버의 agy 선언을 삭제했다. 자식 환경 차단은 recorded_acp_spawn_keeps_operating_keys_out_of_agy가 확인한다.
 adk-runtime services::agy_acp::plan::tests::channel_input_uses_acp_regardless_of_author_but_dispatch_does_not | removed | #7651: agy_channel_input_uses_acp_only_while_it_is_enabled(으)로 이름을 바꿔 남은 계약을 확인한다.
 adk-runtime services::agy_acp::protocol::tests::agy_native_command_terminal_output | removed | #8339: The direct stream-event adapter is gone; the recorded card decoder owns native command updates.
 adk-runtime services::agy_acp::protocol::tests::native_questions_read_their_choices_and_answer_with_an_option_id | removed | #10161: 제품 호출 0인 함수 삭제에 따른 전용 시험
+adk-runtime services::agy_acp::relay::lifecycle_tests::recorded_relay::test_instance_recorded_acp_spawn_uses_declared_tmpdir | removed | #8120: 시험 서버의 agy 선언을 삭제했다. 자식 환경 차단은 recorded_acp_spawn_keeps_operating_keys_out_of_agy가 확인한다.
 adk-runtime services::agy_acp::retention::retention_tests::pins_verified_unsettled_discord_and_imessage_conversation_ids | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::agy_acp::session_files::tests::a_meta_sidecar_decides_ownership_by_its_exact_cwd | removed | #10161: 제품 호출 0인 세션 파일 소유 판정·삭제 함수 삭제에 따른 전용 시험
 adk-runtime services::agy_acp::session_files::tests::a_non_utf8_profile_path_removes_the_files_it_names | removed | #10161: 제품 호출 0인 세션 파일 소유 판정·삭제 함수 삭제에 따른 전용 시험

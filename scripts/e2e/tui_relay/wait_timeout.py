@@ -42,7 +42,8 @@ def marker_mismatches(window: assertions.Window, needle: str, after_id: str,
     for message in window.messages:
         if not _id_after(message.get("id"), after_id):
             continue
-        body = next(filter(None, (assertions.provider_relay_body(message, name) for name in providers)), "")
+        body = next(filter(None, (assertions.author_relay_body(message, assertions.PROVIDER_BOT_IDS.get(name))
+                                 for name in providers)), "")
         for match in _MARKER.finditer(body):
             if match[1] == expected[1] and match[3] == expected[3] and match[2] != expected[2]:
                 actual.add(match[0])

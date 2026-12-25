@@ -266,9 +266,7 @@ _post_deploy_smoke_check_wedges() {
         _post_deploy_smoke_note "relay wedge=${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}" || return 1
         return 0
     fi
-    _post_deploy_smoke_fail \
-        "relay stall-state marker(s) observed (point-in-time): ${markers//$'\n'/; }" \
-        || true
+    _post_deploy_smoke_fail "relay stall-state marker(s) observed (point-in-time): ${markers//$'\n'/; }" || true
     return 1
 }
 
@@ -440,9 +438,7 @@ _post_deploy_smoke_check_relay_round_trip() {
             _post_deploy_smoke_note "relay E-1=skipped: no E2E cell configured" || return 1
             return 0
         fi
-        _post_deploy_smoke_fail \
-            "relay E-1: could not resolve ${POST_DEPLOY_SMOKE_RELAY_CELL} channel from ${config_path}" \
-            || true
+        _post_deploy_smoke_fail "relay E-1: could not resolve ${POST_DEPLOY_SMOKE_RELAY_CELL} channel from ${config_path}" || true
         return 1
     fi
 
@@ -493,9 +489,7 @@ _post_deploy_smoke_check_relay_round_trip() {
     run_id="${POST_DEPLOY_SMOKE_STAMP}-E-1-${POST_DEPLOY_SMOKE_RELAY_CELL}"
     relay_output="$ADK_REL/logs/post-deploy-smoke-relay-${POST_DEPLOY_SMOKE_STAMP}"
     relay_log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-e1.log"
-    _post_deploy_smoke_note \
-        "relay E-1 cell=${POST_DEPLOY_SMOKE_RELAY_CELL} channel=${channel_id} output=${relay_output}" \
-        || return 1
+    _post_deploy_smoke_note "relay E-1 cell=${POST_DEPLOY_SMOKE_RELAY_CELL} channel=${channel_id} output=${relay_output}" || return 1
     post_deploy_smoke_run_driver E-1 "$POST_DEPLOY_SMOKE_RELAY_CELL" "$channel_id" "$relay_output" \
         --run-id "$run_id" > "$relay_log" 2>&1 || rc=$?
     if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
@@ -659,9 +653,7 @@ _post_deploy_smoke_turn_attempt() {
             start_head=$(set -o pipefail; _post_deploy_smoke_log_head_fingerprint "$POST_DEPLOY_SMOKE_LOG_PATH" "$head_bytes" 2>/dev/null) || start_head=""
             ;;
     esac
-    _post_deploy_smoke_note \
-        "relay ${scenario} cell=${cell} channel=${channel_id} ${deadline_flag#--}=${deadline_s} output=${output}" \
-        || return 1
+    _post_deploy_smoke_note "relay ${scenario} cell=${cell} channel=${channel_id} ${deadline_flag#--}=${deadline_s} output=${output}" || return 1
     post_deploy_smoke_run_driver "$scenario" "$cell" "$channel_id" "$output" \
         --run-id "$run_id" --no-reset-before-each "$deadline_flag" "$deadline_s" \
         > "$relay_log" 2>&1 || rc=$?
@@ -837,26 +829,18 @@ _run_post_deploy_functional_smoke() {
     POST_DEPLOY_SMOKE_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-post-deploy-smoke.XXXXXX") || return 1
     _post_deploy_smoke_note "post-deploy functional smoke start stamp=${POST_DEPLOY_SMOKE_STAMP} port=${REL_PORT}" || return 1
 
-    if recovery_gap=$(_post_deploy_smoke_wait_for_startup_recovery); then
-        recovery_confirmed=true
-    fi
-    if ! _post_deploy_smoke_probe_apis; then
-        failed=1
-    fi
+    recovery_gap=$(_post_deploy_smoke_wait_for_startup_recovery) && recovery_confirmed=true
+    _post_deploy_smoke_probe_apis || failed=1
     if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
         campaign_boot="$(jq -er '.boot_incarnation | strings' "${POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY:-}" 2>/dev/null)" || campaign_boot=""
         campaign_ledger_record_smoke boot "$campaign_boot"
     fi
     if [ "$recovery_confirmed" = "true" ]; then
-        if ! _post_deploy_smoke_check_wedges; then
-            failed=1
-        fi
+        _post_deploy_smoke_check_wedges || failed=1
     else
         _post_deploy_smoke_wedge_not_ready "$recovery_gap" || failed=1
     fi
-    if ! _post_deploy_smoke_check_fail_closed_warn_rate; then
-        failed=1
-    fi
+    _post_deploy_smoke_check_fail_closed_warn_rate || failed=1
     if [ "$peer_deploy_failed" = 1 ]; then
         _post_deploy_smoke_note "relay ${POST_DEPLOY_SMOKE_TURN_COVERAGE}" || failed=1
     elif [ "${POST_DEPLOY_SMOKE_SCOPE:-full}" = "api" ]; then
@@ -864,15 +848,9 @@ _run_post_deploy_functional_smoke() {
         POST_DEPLOY_SMOKE_TURN_COVERAGE="not evaluated: operator selected API smoke scope"
         _post_deploy_smoke_note "relay E-1/E-35/E-50/E-51/E-65=not evaluated: API smoke scope; no provider turns or Discord test messages" || failed=1
     elif [ "$POST_DEPLOY_SMOKE_READY" = "true" ]; then
-        if ! _post_deploy_smoke_check_relay_round_trip; then
-            failed=1
-        fi
-        if ! _post_deploy_smoke_check_durable_record; then
-            failed=1
-        fi
-        if ! _post_deploy_smoke_check_turn_scenarios; then
-            failed=1
-        fi
+        _post_deploy_smoke_check_relay_round_trip || failed=1
+        _post_deploy_smoke_check_durable_record || failed=1
+        _post_deploy_smoke_check_turn_scenarios || failed=1
     else
         _post_deploy_smoke_note "relay E-1/E-35/E-50/E-51/E-65=not evaluated: startup recovery unconfirmed for this smoke run" || failed=1
     fi
@@ -913,12 +891,9 @@ _report_post_deploy_smoke_failure() {
 node: ${node_name}
 commit: ${commit_sha}
 draft: ${draft_path}
-evidence: ${POST_DEPLOY_SMOKE_EVIDENCE}"
-    alert_text="${alert_text}
-relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE:-not run: wedge check did not execute}"
-    alert_text="${alert_text}
-durable record coverage: ${POST_DEPLOY_SMOKE_DURABLE_COVERAGE:-unevaluable: E-35 did not run}"
-    alert_text="${alert_text}
+evidence: ${POST_DEPLOY_SMOKE_EVIDENCE}
+relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE:-not run: wedge check did not execute}
+durable record coverage: ${POST_DEPLOY_SMOKE_DURABLE_COVERAGE:-unevaluable: E-35 did not run}
 turn scenarios: ${POST_DEPLOY_SMOKE_TURN_COVERAGE:-not run: turn scenarios did not execute}"
     for finding in ${POST_DEPLOY_SMOKE_FAILURES[@]+"${POST_DEPLOY_SMOKE_FAILURES[@]}"}; do
         alert_text="${alert_text}

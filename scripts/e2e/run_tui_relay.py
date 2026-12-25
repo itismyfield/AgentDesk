@@ -2661,7 +2661,7 @@ def assert_turn_active_step(client, step, *, cell, run_id, channel_id, record, a
     rows = client.fetch_messages(channel_id, after_id=after_id, limit=100)
     ingest(rows)
     provider = cell_provider(cell)
-    if any(marker in (assertions.provider_relay_body(row, provider) or "") for row in rows):
+    if any(marker in (assertions.author_relay_body(row, assertions.PROVIDER_BOT_IDS.get(provider)) or "") for row in rows):
         raise assertions.AssertionError(
             f"assert_turn_active: {marker} already relayed; the held turn ended")
     record.setdefault("turn_active_checks", []).append(check)
@@ -3004,8 +3004,7 @@ def run_one_cell(
                 found, observed = client.wait_for_message(
                     channel_id,
                     predicate=lambda message: (
-                        (body := assertions.relay_body(message) if author_id is None
-                         else assertions.author_relay_body(message, author_id)) is not None and needle in body
+                        (body := assertions.author_relay_body(message, author_id)) is not None and needle in body
                     ),
                     after_id=after_id,
                     timeout_s=float(step.get("timeout_s", 240)),
