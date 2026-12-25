@@ -1186,6 +1186,29 @@ async fn recorded_sessions_settle_for_every_provider_pg() {
         settle.await.unwrap();
         let settled = status().await == ("idle".into(), None);
         assert_eq!(settled, provider != "gemini", "{provider}");
+        if provider == "antigravity" {
+            sqlx::query(
+                "UPDATE sessions SET tokens = 91, hosted_execution =
+                     jsonb_build_object('execution_nonce', $1::text, 'state', 'retired')",
+            )
+            .bind(Uuid::new_v4().simple().to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+            let usage = crate::db::turns::TurnTokenUsage {
+                input_tokens: 20,
+                ..Default::default()
+            };
+            lease
+                .settle_session(&pool, "fixture", Some(execution), Some(usage))
+                .await
+                .unwrap();
+            let total: i64 = sqlx::query_scalar("SELECT tokens FROM sessions")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(total, 91, "another execution's tokens");
+        }
         sqlx::query("DELETE FROM sessions")
             .execute(&pool)
             .await
