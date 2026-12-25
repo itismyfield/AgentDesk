@@ -42,15 +42,16 @@ tick job은 그대로 둔다. 끌 때 돌던 실행이 끝나며 켜짐으로 �
 칸 이름은 manifest의 칸이다. `usage_wait_s`(기본 20)는 한 턴의 사용량 기록을 기다리는 한도다.
 
 E-51은 Codex/Herdr 칸이다. 운영 Codex 채널이 모두 Herdr로 돌기 때문이다(근거는 [묶음별 실측](measurements.md)).
-manifest의 `codex/herdr` 공백은 회전 묶음을 계속 막고, `E-51/herdr` capability가 이 시나리오 하나만 연다.
+manifest의 `codex/herdr` 공백은 다른 Codex 시나리오를 계속 막고, `E-51/herdr` capability가 이 시나리오 하나만 연다.
 
 ## 주기
 
-`rotation_interval_s`와 `daily_full_at`은 null 그대로다(R1–R5와 F는 실측 n=0).
+배포 확인 설정의 `rotation_interval_s`는 null이거나 없어야 한다. 값을 넣으면 runner가 설정 오류로 거절한다. agy 하루 확인만 이 값을 쓴다.
+회전 묶음과 하루 전체 묶음은 지웠다. 기기 설정에 남은 `daily_full_at`은 읽지 않는다.
 `core_interval_s`는 핵심 묶음 P를 다시 돌리는 주기다. supervisor는 현재 배포 head의 P 결과가 이 주기보다
 오래됐거나 없을 때 `core-<head 12자>-<주기 칸>` 요청 하나를 inbox에 넣는다. 같은 head·같은 칸은 요청 ID가 같아
 한 번만 돈다. 그 head의 배포 요청이 이미 기다리고 있으면 넣지 않는다. status의 `rotation_interval_s`에는
-켜진 주기(회전이 null이면 핵심 묶음 주기)를 실어, 소비자가 `주기 + max_run_s + tick_grace_s`로 결과 만료를 판정한다.
+핵심 묶음 주기(agy 상태 파일이면 23시간)를 실어, 소비자가 `주기 + max_run_s + tick_grace_s`로 결과 만료를 판정한다.
 
 배포 lock이 잡혀 있으면 배포 스모크가 같은 셀을 쓰는 중일 수 있으므로 실행하지 않고 heartbeat만 갱신한다(`DEFERRED_DEPLOY`).
 배포 중이 아닌데 서버를 관측할 수 없으면 실행도 heartbeat도 하지 않는다(`HOST_UNAVAILABLE`). tick 두 번 뒤 소비자가
@@ -97,6 +98,22 @@ manifest의 `codex/herdr` 공백은 회전 묶음을 계속 막고, `E-51/herdr`
 | 예산 gate가 남은 입력을 막아 시나리오가 끝까지 가지 못함(중복 전달·입력 거절을 본 경우는 `FAIL`) | `UNEVALUABLE` / gate 사유 |
 
 하네스 자체의 재시도 수리는 #7335 범위다.
+
+## 최근 결과 읽기
+
+`GET /api/e2e/continuous/latest`는 이 기기의 마지막 실행을 파일 값 그대로 돌려준다. 판정을 새로 하지 않는다.
+런타임 루트 옆 `e2e-continuous/state`의 `status.json`·`summary.json`이 `deploy` 칸, 그 아래 `agy/`의 같은 두 파일이 `agy` 칸이다.
+
+| 값 | 뜻 |
+| --- | --- |
+| `data` | `ok`, 파일이 없으면 `no_data`, 읽지 못하거나 깨졌거나 1 MiB를 넘거나 schema 1이 아니면 `unknown` |
+| `data_reason` | `ok`가 아닌 까닭. 예: `summary_missing`, `summary_malformed` |
+| `enabled` | `status.json`의 켜짐 여부 |
+| `run` | 마지막 실행의 `run_id`·`head`·시작과 끝 시각(epoch 초)·`result`·`reason`과 시나리오별 상태·답 수·소요 시간·토큰 |
+
+재지 않은 값은 `null`이다. P는 답 수를, agy는 토큰을 재지 않는다. 네 경우 모두 HTTP 200이다.
+`result`는 실행이 끝난 때의 판정이라 멈춘 supervisor를 드러내지 않는다. 지금 유효한 판정은 `inspect`나 소비자가 낸다.
+파일 경로나 채널 번호가 섞인 사유는 `redacted`로 바꾼다.
 
 ## 실패 처분
 

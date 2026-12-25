@@ -1382,6 +1382,7 @@ mod fake_discord {
                 let first = t.send("open9284");
                 t.visible("working9284").await;
                 let follow = t.send("follow9284");
+                t.joined_while_working(&follow, "follow9284").await;
                 t.visible("joined9284").await;
                 let id = follow["d"]["id"].as_str().unwrap();
                 t.until("follow-up handoff", || {
@@ -1403,7 +1404,6 @@ mod fake_discord {
                 t.visible("merged9284").await;
                 t.completed(&first).await;
                 t.assert_inputs(&["open9284", "follow9284"]);
-                t.assert_injection_delay(&follow, "follow9284");
             },
             WAIT_CAP,
         )
@@ -2589,5 +2589,10 @@ mod fake_discord {
                 .unwrap()
                 .contains("/api/v10/unregistered")
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_default_node_new_thread_pg() {
+        await_within(Scenario::default_node_new_thread(), WAIT_CAP).await;
     }
 }

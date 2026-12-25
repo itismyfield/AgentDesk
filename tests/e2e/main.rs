@@ -320,6 +320,17 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             if matches!(name, "clear" | "agy-clear" | "active-clear") {
                 config["runtime"]["herdr_terminate_enabled"] = json!(true);
             }
+            if name == "default-node" {
+                config["cluster"] = json!({"enabled":true,"role":"hub","instance_id":"single-node",
+                    "gateway_preferred_instance_id":"single-node",
+                    "intake_routing":{"enabled":true,"mode":"enforce"}});
+                fs::create_dir_all(r.join("home/.claude")).unwrap();
+                fs::write(
+                    r.join("home/.claude/.credentials.json"),
+                    json!({"claudeAiOauth":{"accessToken":"fake"}}).to_string(),
+                )
+                .unwrap();
+            }
             if name == "upgrade-thread" {
                 config["discord"]["bots"]["provider"]["agent"] = json!("scenario");
                 config["discord"]["bots"]["provider_2"]["agent"] = json!("other");
@@ -342,6 +353,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             if matches!(
                 name,
                 "new-thread"
+                    | "default-node"
                     | "upgrade-thread"
                     | "missing-workspace"
                     | "agy-owner-restart"
@@ -774,7 +786,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let before = t.snapshot();
             let first = t.send("thread9379");
             t.until("thread reply", || {
-                t.count("thread-ok9379") > 0 || t.count("herdr turn refused") > 0
+                t.count("thread-ok9379") > 0 || t.count("요청을 시작하지 못했어요") > 0
             })
             .await;
             assert_eq!(
@@ -897,7 +909,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             .await;
             let event = t.send("thread9379");
             t.until("thread reply", || {
-                t.count("thread-ok9379") > 0 || t.count("herdr turn refused") > 0
+                t.count("thread-ok9379") > 0 || t.count("요청을 시작하지 못했어요") > 0
             })
             .await;
             assert_eq!(
@@ -1515,6 +1527,56 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             pool.close().await;
         }
 
+        pub(crate) async fn default_node_new_thread() {
+            let t = Self::start(
+                "default-node",
+                json!({"fresh8115":{"answer":"fresh-ok8115"}}),
+            )
+            .await;
+            let origin = t.health_url.strip_suffix("/api/health").unwrap();
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let node = poll_within(
+                async || {
+                    let request = client.get(format!("{origin}/api/cluster/nodes"));
+                    let reply = request.header(reqwest::header::ORIGIN, origin).send().await;
+                    let body: Value = reply.unwrap().json().await.unwrap();
+                    let ready = &body["nodes"][0]["execution_readiness"]["providers"]["claude"];
+                    if ready["eligible"] != true {
+                        return Err(ready.to_string());
+                    }
+                    Ok(body["nodes"][0].clone())
+                },
+                FAKE_E2E_WAIT_CAP,
+                "ready default node",
+            )
+            .await
+            .unwrap();
+            assert_eq!(node["instance_id"], "single-node");
+            assert!(node["capabilities"]["execution_capacity"].is_null());
+            let reply = client
+                .put(format!("{origin}/api/agents/scenario/execution-node"))
+                .header(reqwest::header::ORIGIN, origin)
+                .json(&json!({"default_node_id":"single-node"}))
+                .send()
+                .await
+                .unwrap();
+            let status = reply.status();
+            let body = reply.text().await.unwrap();
+            assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+
+            let first = t.send("fresh8115");
+            t.until("first thread reply", || {
+                t.count("fresh-ok8115") + t.count("turn을 시작하지 않았습니다") > 0
+            })
+            .await;
+            let shown = t.mock.visible_texts(THREAD_ID);
+            assert_eq!(t.count("fresh-ok8115"), 1, "{shown:?}");
+            t.completed(&first).await;
+            assert_eq!(t.count("fresh-ok8115"), 1);
+            t.assert_inputs(&["fresh8115"]);
+            assert_eq!(t.receipts("starts").len(), 1);
+        }
+
         pub(crate) async fn refused_thread() {
             let t = Self::start(
                 "missing-workspace",
@@ -1818,7 +1880,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             test.restart_with(binary).await;
             if matches!(
                 name,
-                "thread" | "new-thread" | "upgrade-thread" | "missing-workspace"
+                "thread" | "new-thread" | "default-node" | "upgrade-thread" | "missing-workspace"
             ) {
                 test.channel = THREAD_ID;
             }
@@ -2693,6 +2755,28 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 "completed background parent held {id} on first delivery"
             );
             Self::check_delay(self.provider, marker, sent, &receipt.unwrap());
+        }
+
+        pub(crate) async fn joined_while_working(&self, event: &Value, marker: &str) {
+            let joined = poll_within(
+                async || {
+                    self.input_receipt(marker)
+                        .ok_or_else(|| "not delivered".to_owned())
+                },
+                Duration::from_secs(10),
+                marker,
+            )
+            .await;
+            let log = self.runtime_log();
+            let mut decisions = log
+                .lines()
+                .filter(|line| line.contains("busy entry decision"));
+            assert!(
+                joined.is_ok(),
+                "{marker} held while the turn keeps working: {:?}",
+                decisions.next_back()
+            );
+            self.assert_injection_delay(event, marker);
         }
 
         pub(crate) fn assert_injection_delay(&self, event: &Value, marker: &str) {
