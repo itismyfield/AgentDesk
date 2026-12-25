@@ -7,6 +7,7 @@ use super::super::model::CreateSpec;
 use super::super::thread_host::end_switch;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
+use crate::db::dispatched_sessions::hosted_execution::http_force::clear_retired_selector_pg;
 use crate::domain::provider::naming::build_hosted_session_name;
 use crate::services::codex::herdr_turn::restart_intent::moved_conversation;
 use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
@@ -113,6 +114,25 @@ async fn a_moved_conversation_goes_on_whichever_input_opens_the_new_session() {
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
         assert_eq!(policy_host(channel), Some(HostKind::Rex), "{provider:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clear_after_the_move_opens_a_new_conversation_on_the_new_core() {
+    for (provider, channel) in PROVIDERS.into_iter().zip(7_583_401..) {
+        let rig = Rig::start(HostKind::HerdrCore, provider.clone(), channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()));
+        let conversation = rig.conversation();
+        moved(&rig, "rex").await;
+        forget_conversation(&rig.pool, channel).await.unwrap();
+        let (id, record) = (rig.row().session_id(), rig.record());
+        let cleared = clear_retired_selector_pg(&rig.pool, id, &record).await;
+        assert_eq!(cleared, Ok(true), "{provider:?}");
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        assert_ne!(rig.conversation(), conversation, "{provider:?}");
+        assert_eq!(policy_host(channel), Some(HostKind::Rex), "{provider:?}");
+        assert_eq!(switching(channel), None, "{provider:?}");
     }
 }
 

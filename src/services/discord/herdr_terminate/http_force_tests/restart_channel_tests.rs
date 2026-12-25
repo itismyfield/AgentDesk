@@ -262,8 +262,14 @@ fn restart_common_retires_disconnects_keeps_selector_and_wakes_owner_pg() {
 
 #[test]
 fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting_pg() {
+    use crate::domain::host_observation::EffortResume;
     use crate::services::discord::queue_io::input_owner::drive::{self, Drive, Handoff};
-    use crate::services::session_host::thread_host::{end_switch, switching};
+    use crate::services::discord::runtime_store::channel_prefs::{
+        TerminalMove, begin_terminal_move, terminal_moves,
+    };
+    use crate::services::session_host::thread_host::{
+        begin_switch, end_switch, switch_resume, switching,
+    };
     use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
     let Some((rig, _)) = rig_child(
         "restart_channel_tests::terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting_pg",
@@ -374,6 +380,26 @@ fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting
         wake_probe::set_owner_wake_for_tests(channel(), previous);
         assert!(rig.writes().is_empty(), "{:?}", rig.writes());
         assert!(test_turn::active(&node.shared, channel()).await.is_none());
+
+        let mut moved = TerminalMove {
+            host: "rex".into(),
+            resume: Some(EffortResume {
+                operation: "terminal-switch".into(),
+                native_session: SELECTOR.into(),
+                retired_nonce: herdr::EXECUTION.into(),
+                required: true,
+            }),
+        };
+        begin_terminal_move(&node.pool, CHANNEL, &moved)
+            .await
+            .unwrap();
+        begin_switch(CHANNEL, HostKind::Rex, moved.resume.take());
+        text_clear(&node).await;
+        let kept = (switching(CHANNEL), switch_resume(CHANNEL));
+        assert_eq!(kept, (Some(HostKind::Rex), None), "/clear keeps the engine");
+        let stored = terminal_moves(&node.pool).await.unwrap();
+        assert_eq!(stored, [(CHANNEL, moved)]);
+        end_switch(CHANNEL, false);
         node.finish().await;
     });
 }

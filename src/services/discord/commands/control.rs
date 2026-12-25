@@ -356,6 +356,13 @@ async fn clear_channel_session_state_with_audit(
             .map(|ch_name| provider.build_tmux_session_name(ch_name))
     };
     #[cfg(unix)]
+    if let Some(pool) = shared.pg_pool.as_ref() {
+        use crate::services::session_host::terminal_switch::forget_conversation;
+        if let Err(error) = forget_conversation(pool, channel_id.get()).await {
+            report.fail("terminal_move", &error);
+        }
+    }
+    #[cfg(unix)]
     if !clear_epoch.overlapped_startup()
         && Box::pin(herdr_recovery::clear(
             shared,
