@@ -12,7 +12,6 @@ pub(crate) mod effort_restart;
 #[path = "v2/owner_tests/fixtures/previous_v2_reader.rs"]
 pub mod previous_v2;
 pub(crate) mod retry_wait;
-pub mod rotation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveBlock {
@@ -73,8 +72,6 @@ pub struct SnapshotV2 {
     #[serde(default, skip_serializing_if = "retry_wait::Waits::is_unused")]
     #[serde(getter = "SnapshotV2::stored_retry")]
     pub(super) retry: retry_wait::Waits,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rotation: Option<rotation::RotationIntent>,
 }
 
 pub(crate) const ROUTINE_DELIVERY_DEADLINE_FIELD: &str = "routine_delivery_deadline_ms";
