@@ -18,9 +18,6 @@ mod tests {
     use super::*;
     use crate::services::tui_input::prompt_plan::DEFAULT_LITERAL_CHUNK_CHARS;
 
-    // U-5 8 KiB single-line prompt → Literal chunks bounded by
-    // DEFAULT_LITERAL_CHUNK_CHARS, followed by Enter, reassembling
-    // to the original input.
     #[test]
     fn chunks_8kib_single_line_into_literals_then_enter() {
         let prompt: String = std::iter::repeat('B').take(8 * 1024).collect();
