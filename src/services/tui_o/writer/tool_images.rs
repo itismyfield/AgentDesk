@@ -104,7 +104,6 @@ pub(crate) fn opened_paths(provider: ShadowProvider, record: &Value) -> Vec<(&st
             let id = str_at(call, "call_id");
             id.map(|id| (id, paths)).into_iter().collect()
         }
-        ShadowProvider::Antigravity => Vec::new(),
     }
 }
 
