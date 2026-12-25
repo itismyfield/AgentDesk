@@ -27,7 +27,7 @@ mod recovery;
 pub use recovery::{
     SettledInput, Unfinished, close_for_clear, custody_open, finish_recorded, has_clear_work,
     idle_clear, idle_scan_complete, record_custody_scan, recover_custody, settled_input,
-    unfinished, unfinished_all,
+    unfinished, unfinished_all, wait_for_execution,
 };
 
 use std::future::{Future, poll_fn};
