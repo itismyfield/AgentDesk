@@ -532,7 +532,7 @@ class DriverTests(unittest.TestCase):
             ('claude', 'clear', 'text', {'clear_text': '세션을 초기화했어요.\n이전 세션의 종료를 확인하지 못했어요.'}),
             ('codex', 'clear', 'text', {'clear_text': '대화는 초기화했어요.\n세션 정리 실패'}),
             ('claude', 'clear', 'text', {
-                'clear_text': '대화는 초기화했어요.\n이전 Herdr 실행은 끝났지만 정리가 남아 있어요. 잠시 후 /clear를 다시 실행해 주세요.'}),
+                'clear_text': '대화는 초기화했어요.\n이전 실행은 끝났지만 정리가 남아 있어요. 잠시 후 /clear를 다시 실행해 주세요.'}),
             ('claude', 'post_clear_turn', 'absent', {}),
             ('claude', 'post_clear_turn', 'witness', {}),
             ('codex', 'post_clear_turn', 'wrong_transcript_marker', {}),

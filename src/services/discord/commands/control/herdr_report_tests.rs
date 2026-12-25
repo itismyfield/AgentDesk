@@ -20,7 +20,7 @@ fn held_and_partial_herdr_clear_reports_keep_input_discard_and_execution_separat
         );
         assert!(!reply.contains(SESSION_CLEARED_RESPONSE), "{reply}");
         assert!(reply.contains("/clear"), "{reply}");
-        assert!(reply.contains("이전 Herdr 실행"), "{reply}");
+        assert!(reply.contains("이전 실행"), "{reply}");
         assert!(!reply.contains("provider remains alive"), "{reply}");
         assert!(!reply.contains("hold fsync failed"), "{reply}");
     }
@@ -41,7 +41,7 @@ fn held_and_partial_herdr_clear_reports_keep_input_discard_and_execution_separat
         "an unattempted discard must not claim a retry: {reply}"
     );
     assert!(
-        reply.contains("이전 Herdr 실행을 정리했어요.")
+        reply.contains("이전 실행을 정리했어요.")
             && reply.contains("일부 정리를 완료하지 못했어요."),
         "{reply}"
     );
