@@ -391,7 +391,9 @@ fn map_turn_start_result(
             status: outcome.status.as_str(),
         }),
         Err(
-            HeadlessTurnStartError::Conflict(error) | HeadlessTurnStartError::InvalidTarget(error),
+            HeadlessTurnStartError::Conflict(error)
+            | HeadlessTurnStartError::SetupFailed(error)
+            | HeadlessTurnStartError::InvalidTarget(error),
         ) => Err(AgentHandoffError::conflict(error)),
         Err(HeadlessTurnStartError::Internal(error)) => {
             Err(AgentHandoffError::turn_unavailable(error))
