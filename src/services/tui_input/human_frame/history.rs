@@ -104,20 +104,6 @@ fn file_id(meta: &stat::Metadata) -> [u64; 2] {
     file_identity(meta).into()
 }
 
-pub fn register(
-    owner: (&str, &str, &str, &str),
-    transcript: &Path,
-    offset: u64,
-    frame: &str,
-) -> Result<(), String> {
-    v2::scoped_register(owner, transcript, offset, frame)
-        .unwrap_or_else(|| Err("frame registration outside a channel attempt".into()))
-}
-
-pub fn registered(id: &str, transcript: &Path, frame: &str) -> bool {
-    v2::scoped_registered(id, transcript, frame).unwrap_or(false)
-}
-
 pub(crate) fn known(frame: &str) -> bool {
     // A rolled-back binary still recognizes frames a V2 history records; it never rewrites them.
     let hashes = class_hashes(frame);
@@ -131,10 +117,6 @@ pub(crate) fn known(frame: &str) -> bool {
         .entries
         .iter()
         .any(|entry| hashes.contains(&entry.class_hash))
-}
-
-pub fn receipt(id: &str, transcript: &Path, offset: u64, frame: &str) -> bool {
-    v2::scoped_receipt(id, transcript, offset, frame).unwrap_or(false)
 }
 
 pub enum ObservedAttempt {
