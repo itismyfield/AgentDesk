@@ -28,7 +28,9 @@ use crate::services::tui_o::store::agy_delivery::{
 };
 use crate::services::tui_o::store::damage;
 use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
-use crate::services::turn_summary_line::{Footer, Outcome, failure_notice, quota::Quota, render};
+use crate::services::turn_summary_line::{
+    Footer, Outcome, failure_notice, quota::Quota, recovery, render,
+};
 
 const SPEECH_PIECE: usize = 1 << 31;
 
@@ -537,17 +539,20 @@ impl<'a> LiveReplay<'a> {
         });
         let dialect = prompt.output.dialect;
         let with_notice = |mut footer: String, done: bool| {
-            if prompt.context_lost {
-                footer.push_str(&format!(
-                    "\n-# 이전 {} 세션을 이어갈 수 없어 새 세션을 시작했습니다.",
+            let lost = prompt.context_lost.then(|| {
+                format!(
+                    "이전 {} 세션을 이어갈 수 없어 새 세션을 시작했습니다.",
                     dialect.label()
-                ));
-                if done && prompt.recovery_pairs > 0 {
-                    footer.push_str(&format!(
-                        " (최근 대화 {}개를 읽어들였습니다)",
-                        prompt.recovery_pairs
-                    ));
-                }
+                )
+            });
+            let restored = (prompt.recovery_pairs > 0 && (done || !prompt.context_lost))
+                .then(|| recovery::notice(prompt.recovery_pairs));
+            for (mark, notice) in ["\n-# ", " "]
+                .into_iter()
+                .zip(lost.into_iter().chain(restored))
+            {
+                footer.push_str(mark);
+                footer.push_str(&notice);
             }
             if refused {
                 footer.push_str("\n-# ");
