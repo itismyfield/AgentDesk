@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use sqlx::{PgPool, Postgres, postgres::PgArguments, query::Query};
+use sqlx::{PgConnection, PgPool, Postgres, postgres::PgArguments, query::Query};
 
 use super::helpers::saturating_i64;
 use super::{QueuedEvent, QueuedQualityEvent, SnapshotRow};
@@ -70,6 +70,20 @@ fn quality_event_insert(event: &QueuedQualityEvent) -> Query<'_, Postgres, PgArg
     .bind(&event.card_id)
     .bind(&event.event_type)
     .bind(&event.payload_json)
+}
+
+pub(super) async fn insert_turn_completion(
+    conn: &mut PgConnection,
+    quality: Option<&QueuedQualityEvent>,
+    finished: Option<&QueuedEvent>,
+) -> Result<()> {
+    if let Some(quality) = quality {
+        quality_event_insert(quality).execute(&mut *conn).await?;
+    }
+    if let Some(finished) = finished {
+        event_insert(finished).execute(conn).await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn insert_quality_events_pg(

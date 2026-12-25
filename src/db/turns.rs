@@ -315,6 +315,36 @@ pub(crate) async fn record_turn_receipt_checked(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, sqlx::FromRow)]
+pub struct TurnMeasurement {
+    pub finished_at: chrono::DateTime<chrono::Utc>,
+    pub duration_ms: i64,
+    pub first: bool,
+}
+
+pub async fn measure_turn_receipt(
+    conn: &mut sqlx::PgConnection,
+    receipt: &TurnReceipt<'_>,
+) -> Result<Option<TurnMeasurement>, sqlx::Error> {
+    sqlx::query_as(
+        "WITH archived AS (
+            SELECT finished_at, duration_ms FROM turns_archive WHERE turn_id = $1
+         )
+         UPDATE turns SET duration_ms = COALESCE(
+                (SELECT duration_ms FROM archived), duration_ms,
+                GREATEST(0, EXTRACT(EPOCH FROM finished_at - started_at) * 1000)::BIGINT)
+          WHERE turn_id = $1 AND terminal_outcome = $2
+         RETURNING COALESCE((SELECT finished_at FROM archived), finished_at) AS finished_at,
+                   duration_ms,
+                   terminal_confirmed_at = $3 AND NOT EXISTS(SELECT 1 FROM archived) AS first",
+    )
+    .bind(receipt.turn_id)
+    .bind(receipt.outcome.as_str())
+    .bind(receipt.confirmed_at)
+    .fetch_optional(conn)
+    .await
+}
+
 /// A committed terminal receipt naming one origin.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct OriginReceipt {

@@ -14,4 +14,8 @@ impl TurnTokenUsage {
             .saturating_add(self.cache_create_tokens)
             .saturating_add(self.cache_read_tokens)
     }
+
+    pub fn context_tokens(self) -> Option<u64> {
+        Some(self.context_occupancy_input_tokens()).filter(|total| *total > 0)
+    }
 }
