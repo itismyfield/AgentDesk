@@ -204,12 +204,13 @@ mod tests {
                 pool.close().await;
                 db.drop().await;
             });
-        let closed: Vec<_> = rig
-            .requests()
-            .into_iter()
-            .filter(|request| request["method"] == "workspace.close")
-            .map(|request| request["params"]["workspace_id"].clone())
-            .collect();
-        assert_eq!(closed, ["idle"]);
+        let mut changes = rig.requests();
+        changes.retain(|request| {
+            let method = request["method"].as_str();
+            !matches!(method, Some("session.snapshot" | "pane.process_info"))
+        });
+        let changed: Vec<_> = changes.iter().map(|request| &request["params"]).collect();
+        let idle_only = json!({"workspace_id": "idle", "close_group": false});
+        assert_eq!(changed, [&idle_only]);
     }
 }
