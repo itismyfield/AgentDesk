@@ -40,16 +40,29 @@ fn read_inner(
 ) -> io::Result<Option<SettledSource>> {
     let _logs = lock_logs();
     let log = settled_log(channel)?;
-    let mut bare_pending = None;
-    for event in log
+    let events: Vec<&BindingEvent> = log
         .records
         .iter()
         .map(|logged| &logged.event)
         .filter(|event| event.tmux_session == pane)
-    {
-        if event.provider != "codex" {
-            return Ok(None);
+        .collect();
+    if events.iter().any(|event| event.provider != "codex") {
+        return Ok(None);
+    }
+    let latest = events.iter().rev().find_map(|event| match &event.new {
+        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => {
+            Some((&event.execution_nonce, source))
         }
+        _ => None,
+    });
+    let Some((nonce, source)) =
+        latest.filter(|(nonce, _)| herdr_nonce.is_none_or(|own| nonce.as_deref() == Some(own)))
+    else {
+        return Ok(None);
+    };
+    let mut bare_pending = None;
+    let own = events.iter().skip_while(|e| e.execution_nonce != *nonce);
+    for event in own.copied() {
         match &event.new {
             BindingTarget::Pending { .. } if herdr_nonce.is_some() && bare_pending.is_none() => {
                 bare_pending = Some(event);
@@ -68,24 +81,10 @@ fn read_inner(
     if bare_pending.is_some() {
         return Ok(None);
     }
-    let binding_seq = log.records.last().map_or(0, |logged| logged.event.seq);
-    let latest = log.records.iter().rev().find_map(|logged| {
-        if logged.event.tmux_session != pane {
-            return None;
-        }
-        match &logged.event.new {
-            BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => {
-                Some(SettledSource {
-                    source: source.clone(),
-                    execution_nonce: logged.event.execution_nonce.clone(),
-                    binding_seq,
-                })
-            }
-            _ => None,
-        }
-    });
-    Ok(latest.filter(|settled| {
-        herdr_nonce.is_none_or(|nonce| settled.execution_nonce.as_deref() == Some(nonce))
+    Ok(Some(SettledSource {
+        source: source.clone(),
+        execution_nonce: nonce.clone(),
+        binding_seq: log.records.last().map_or(0, |logged| logged.event.seq),
     }))
 }
 
@@ -109,3 +108,7 @@ fn resolves(pending: &BindingEvent, event: &BindingEvent, seq: u64, source: &Sou
             .as_deref()
             .is_none_or(|path| codex_tui_rollout_paths_same(Path::new(path), &source.path))
 }
+
+#[cfg(test)]
+#[path = "settled_tests.rs"]
+mod tests;
