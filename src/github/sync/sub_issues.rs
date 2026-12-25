@@ -214,9 +214,11 @@ impl Child {
         let listed = lines.skip_while(|line| !line.starts_with("## DoD")).skip(1);
         let listed = listed.take_while(|line| !line.starts_with("## "));
         let texts = listed.filter_map(|line| line.strip_prefix("- [")?.split_once("] "));
-        let rules = texts.enumerate().map(|(index, (_, text))| Criterion {
-            id: format!("dod-{}", index + 1),
-            text: text.to_owned(),
+        let rules = texts.enumerate().filter_map(|(index, (mark, text))| {
+            (mark == " " && !text.trim().is_empty()).then(|| Criterion {
+                id: format!("dod-{}", index + 1),
+                text: text.to_owned(),
+            })
         });
         rules.collect()
     }
@@ -466,6 +468,9 @@ async fn follow(
                 continue;
             }
             ItemStatus::Cancelled if open && stopped == Some(&json!(CLOSED)) => {
+                if own {
+                    adopt(conn, workspaces, &item, child).await?;
+                }
                 let reason = REOPENED.to_owned();
                 Action::Reopen { reason }
             }
@@ -492,10 +497,15 @@ fn changes(item: &Item, child: &Child) -> Map<String, Value> {
     }
     if item.spec.body != child.body {
         changes.insert("body".to_owned(), json!(child.body));
-        let listed = child.acceptance();
-        if !listed.is_empty() {
-            changes.insert("acceptance".to_owned(), json!(listed));
-        }
+    }
+    let listed = child.acceptance();
+    if item.spec.acceptance != listed
+        && child
+            .body
+            .lines()
+            .any(|line| line.trim().starts_with("## DoD"))
+    {
+        changes.insert("acceptance".to_owned(), json!(listed));
     }
     if let Some(priority) = child.priority().filter(|_| item.priority.is_none()) {
         changes.insert("priority".to_owned(), json!(priority));

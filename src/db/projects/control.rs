@@ -124,6 +124,12 @@ pub async fn patch<'a>(
     if input.id != item.id {
         return Err(invalid("item_invalid", "ID는 만든 뒤에 바꾸지 않습니다."));
     }
+    if item.repo != next.repo && item.pipeline_revision_id.is_some() {
+        return Err(conflict(
+            "item_repo_pinned",
+            "고정된 작업의 저장소는 바꾸지 않습니다.",
+        ));
+    }
     items::claim(&mut tx, &mut next, Some(&item)).await?;
     if rewired {
         items::depend(&mut tx, &item, true, &input.depends_on).await?;
@@ -240,6 +246,25 @@ pub async fn repin<'a>(
         ));
     }
     let revision = pipelines::get(&mut tx, &project.id, project.pipeline_revision).await?;
+    if item
+        .pinned_spec
+        .as_ref()
+        .map(|spec| &spec.input["target_files"])
+        != Some(&item.spec.input["target_files"])
+    {
+        let live: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM stage_runs WHERE item_uid=$1 AND state <> 'settled')",
+        )
+        .bind(uid)
+        .fetch_one(&mut *tx)
+        .await?;
+        if live {
+            return Err(conflict(
+                "item_files_pinned",
+                "실행 중인 작업의 파일 범위는 바꾸지 않습니다.",
+            ));
+        }
+    }
     item.pipeline_revision_id = Some(revision.id);
     item.pinned_spec = Some(item.spec.clone());
     items::write(&mut tx, &item).await?;
