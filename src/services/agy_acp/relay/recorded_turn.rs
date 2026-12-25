@@ -819,13 +819,10 @@ impl Scan {
     fn condition(
         &self,
         expected: Option<&str>,
-        launch: &RelayLaunch,
+        (root, dir, header): (&str, &Path, &Header),
     ) -> Result<Readiness, PromptFailure> {
         if let Some((key, active)) = self.parked {
-            let (dir, header) = (launch.dir(), launch.header());
-            if output::pending_timer(Path::new(&launch.plan().owner.runtime_root), dir, header)?
-                .is_some()
-            {
+            if output::pending_timer(Path::new(root), dir, header)?.is_some() {
                 return Err(PromptFailure::TimerWoken);
             }
             if active
@@ -898,6 +895,38 @@ impl super::Spec {
         Some((scan.setup.session?, self.cwd.to_str()?.to_owned()))
     }
 
+    pub(crate) async fn setup_released(
+        &self,
+        root: &str,
+        expected: Option<&str>,
+    ) -> Result<(), PromptFailure> {
+        let mut scan = Scan::new();
+        let mut prefix = Prefix::open(&self.dir, &self.header).map_err(error)?;
+        let mut end = prefix.durable_end().map_err(error)?;
+        loop {
+            scan.read(&mut prefix, end, expected)?;
+            let Readiness::Blocked(reason) =
+                scan.condition(expected, (root, &self.dir, &self.header))?
+            else {
+                return Ok(());
+            };
+            let (.., unreadable, failed) = scan.activity.diagnostics();
+            if !scan.ended && (unreadable || failed) {
+                return Ok(());
+            }
+            if reason == "session_mismatch"
+                && scan.setup.pending.is_empty()
+                && scan.activity.quiet()
+            {
+                let _ = super::super::retire_quiet(&self.dir, self.header.clone(), end).await;
+            }
+            match transport::progressed(&self.dir, self.header.clone(), end).await {
+                Ok(next) if next > end => end = next,
+                _ => return self.exited().await.map_err(|e| error(e).into()),
+            }
+        }
+    }
+
     pub(crate) fn report_ended(&self, expected: Option<&str>) {
         let mut scan = Scan::new();
         if let Ok(mut prefix) = Prefix::open(&self.dir, &self.header)
@@ -910,6 +939,10 @@ impl super::Spec {
 }
 
 impl RelayLaunch {
+    fn resident(&self) -> (&str, &Path, &Header) {
+        (&self.plan().owner.runtime_root, self.dir(), self.header())
+    }
+
     pub(crate) async fn inspect_resident_setup(
         &self,
         expected: Option<&str>,
@@ -924,7 +957,7 @@ impl RelayLaunch {
                 Ok(Ok(_))
             ) {
             "socket_unavailable"
-        } else if let Readiness::Blocked(reason) = scan.condition(expected, self)? {
+        } else if let Readiness::Blocked(reason) = scan.condition(expected, self.resident())? {
             reason
         } else {
             return Ok(());
@@ -952,7 +985,7 @@ async fn settle(
     loop {
         scan.read(&mut driver.prefix, end, expected)?;
         let (_, _, unanswered, _, unreadable, failed) = scan.activity.diagnostics();
-        let reason = match scan.condition(expected, launch)? {
+        let reason = match scan.condition(expected, launch.resident())? {
             Readiness::Blocked(reason) => reason,
             Readiness::Handover if unanswered > 0 => {
                 driver.session.clone_from(&scan.setup.session);

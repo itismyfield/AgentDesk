@@ -1,4 +1,5 @@
 [
+  "function:adk_worker_intake_eligibility",
   "function:adk_queue_release_changed",
   "trigger:intake_outbox:adk_queue_release_outbox",
   "trigger:sessions:adk_queue_release_sessions",

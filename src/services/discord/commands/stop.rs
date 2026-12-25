@@ -76,7 +76,7 @@ impl StopReply {
                         "/stop",
                     )
                     .await;
-                    after_native_publish(shared, provider, channel, stop.token()).await;
+                    after_native_publish(shared, provider, channel, "/stop", stop.token()).await;
                 }
                 #[cfg(unix)]
                 CommandStop::Herdr(_) => {
@@ -202,13 +202,14 @@ async fn after_native_publish(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
+    source: &'static str,
     expected: &Arc<CancelToken>,
 ) {
     let release = super::super::zombie_foreground_release::release_cancelled_child_turn(
         shared,
         provider,
         channel,
-        "/stop",
+        source,
         Some(expected),
     )
     .await;
@@ -232,7 +233,6 @@ pub(super) async fn complete_text_stop(
     termination_recorded: bool,
     expected: &Arc<CancelToken>,
 ) {
-    let _ = expected;
     crate::services::turn_cancel_finalizer::finalize_turn_cancel(
         crate::services::turn_cancel_finalizer::FinalizeTurnCancelRequest::from_text_stop(
             provider.clone(),
@@ -241,7 +241,7 @@ pub(super) async fn complete_text_stop(
             termination_recorded,
         ),
     );
-    super::text_commands::schedule_text_stop_pending_queue_drain(shared, provider, channel, source);
+    after_native_publish(shared, provider, channel, source, expected).await;
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

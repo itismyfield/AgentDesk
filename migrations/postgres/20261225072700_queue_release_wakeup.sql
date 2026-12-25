@@ -1,3 +1,19 @@
+CREATE FUNCTION adk_worker_intake_eligibility(node worker_nodes) RETURNS JSONB LANGUAGE sql STABLE AS $$
+    SELECT jsonb_build_object(
+        'status', node.status,
+        'labels', node.labels,
+        'worker', node.capabilities->'intake_worker',
+        'heartbeat', node.last_heartbeat_at >= NOW() - make_interval(secs => COALESCE(jsonb_path_query_first(
+            node.capabilities, '$.cluster_lease_ttl_secs ? (@.type() == "number")')::DOUBLE PRECISION, 30)),
+        'evidence', jsonb_path_query_first(node.capabilities, '$.execution_readiness ? (@.expires_at_ms > $now)',
+            clock.at, TRUE) - '{observed_at_ms,expires_at_ms,disk_free_bytes}'::TEXT[],
+        'pollers', jsonb_path_query_array(node.capabilities,
+            '$.intake_poller.keyvalue() ? (@.value >= $now - $ttl).key', clock.at, TRUE))
+    FROM (SELECT jsonb_build_object('now', (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT,
+        'ttl', CASE WHEN node.capabilities->'intake_poller_pg_wakeup' = 'true'::JSONB
+            THEN 90000 ELSE 30000 END) AS at) clock
+$$;
+
 CREATE FUNCTION adk_queue_release_changed() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     unchanged BOOLEAN := FALSE;
@@ -20,10 +36,7 @@ BEGIN
                 OLD.owner_instance_id, OLD.generation, OLD.status, OLD.routing_cleanup)
                 IS NOT DISTINCT FROM ROW(NEW.provider, NEW.raw_channel_id,
                 NEW.owner_instance_id, NEW.generation, NEW.status, NEW.routing_cleanup);
-            ELSE unchanged := ROW(OLD.status, OLD.labels, OLD.capabilities->'intake_worker')
-                IS NOT DISTINCT FROM ROW(NEW.status, NEW.labels, NEW.capabilities->'intake_worker')
-                AND NEW.last_heartbeat_at - OLD.last_heartbeat_at <= make_interval(secs => 2 * COALESCE(
-                    jsonb_path_query_first(NEW.capabilities, '$.cluster_heartbeat_interval_secs ? (@.type() == "number")')::DOUBLE PRECISION, 10));
+            ELSE unchanged := adk_worker_intake_eligibility(OLD) IS NOT DISTINCT FROM adk_worker_intake_eligibility(NEW);
         END CASE;
     END IF;
     IF unchanged THEN RETURN NULL; END IF;

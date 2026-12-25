@@ -1010,7 +1010,7 @@ enum ChannelMailboxMsg {
     },
     DispatchDropped(
         std::sync::Weak<DispatchLease>,
-        mpsc::WeakUnboundedSender<ChannelMailboxMsg>,
+        Option<mpsc::WeakUnboundedSender<ChannelMailboxMsg>>,
     ),
     TakeNextSoft {
         on_drop: DispatchReleased,
@@ -1750,7 +1750,7 @@ fn input_mailbox_step(
             }
             let _ = reply.send(pending_result);
         }
-        ChannelMailboxMsg::DispatchDropped(lease, mailbox) => {
+        ChannelMailboxMsg::DispatchDropped(lease, settle_later) => {
             if state
                 .pending_user_dispatch_lease
                 .as_ref()
@@ -1758,8 +1758,10 @@ fn input_mailbox_step(
                 && !state.wake_after_release(|state| {
                     dispatch_reservation::release_unclaimed(state, channel_id)
                 })
+                && let Some(mailbox) = settle_later
+                && let Some(reserved_at) = state.pending_user_dispatch_since
             {
-                dispatch_reservation::retry_dropped_release(lease, mailbox);
+                dispatch_reservation::settle_once_at_expiry(reserved_at, lease, mailbox);
             }
         }
         ChannelMailboxMsg::TakeNextSoft {

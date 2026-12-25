@@ -56,6 +56,10 @@ enum Request {
         header: Header,
         end: u64,
     },
+    Progress {
+        header: Header,
+        end: u64,
+    },
     Intent(Value),
     Accept(Action),
     Frontier,
@@ -228,6 +232,23 @@ pub(super) async fn serve(mut socket: Server, shared: Shared) -> io::Result<()> 
             .await?;
         return write(&mut socket, &Reply::Frontier(end)).await;
     }
+    if let Request::Progress { header, end } = first {
+        let mut progress = shared
+            .with(move |state| {
+                if header != state.header {
+                    return Err(invalid("foreign relay progress request"));
+                }
+                Ok(state.progress.subscribe())
+            })
+            .await?;
+        let end = tokio::select! {
+            next = progress.wait_for(|next| next.end > end || next.exited || next.retiring) => {
+                next.map_err(|_| invalid("agy relay progress ended"))?.end
+            }
+            closed = wait_disconnected(&socket) => return closed,
+        };
+        return write(&mut socket, &Reply::Frontier(end)).await;
+    }
     let (header, vacant, steering) = match first {
         Request::Attach(header) => (header, false, true),
         Request::AttachWithoutSteering(header) => (header, false, false),
@@ -288,6 +309,7 @@ pub(super) async fn serve(mut socket: Server, shared: Shared) -> io::Result<()> 
                     | Request::Steer(_)
                     | Request::RetireQuiet { .. }
                     | Request::Retire { .. }
+                    | Request::Progress { .. }
                     | Request::After(_) => Err(invalid("connection already attached")),
                 })
                 .await;
@@ -444,6 +466,15 @@ pub(crate) async fn fence_steering(
         }
     })
     .await?
+}
+
+pub(super) async fn progressed(dir: &Path, header: Header, end: u64) -> io::Result<u64> {
+    let mut socket = connect(dir).await?;
+    write(&mut socket, &Request::Progress { header, end }).await?;
+    match read(&mut socket).await? {
+        Reply::Frontier(next) => Ok(next),
+        _ => Err(invalid("unexpected relay progress reply")),
+    }
 }
 
 pub(crate) async fn retire_idle(dir: &Path, header: Header, end: u64) -> io::Result<bool> {

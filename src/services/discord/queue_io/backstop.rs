@@ -193,12 +193,23 @@ impl QueueReleaseWatch {
         }
     }
 
-    pub fn retry_after(mut self, delay: std::time::Duration, reason: &'static str) {
-        self.pg = None;
-        self.arm(Some(tokio::time::Instant::now() + delay), reason);
+    pub fn arm(self, deadline: Option<tokio::time::Instant>, reason: &'static str) {
+        self.arm_until(
+            async move {
+                match deadline {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            },
+            reason,
+        );
     }
 
-    pub fn arm(self, deadline: Option<tokio::time::Instant>, reason: &'static str) {
+    pub fn arm_until(
+        self,
+        released: impl Future<Output = ()> + Send + 'static,
+        reason: &'static str,
+    ) {
         let Self {
             shared,
             provider,
@@ -218,7 +229,7 @@ impl QueueReleaseWatch {
             let changed = tokio::select! {
                 changed = config.changed() => changed.is_ok(),
                 open = pg_changed, if has_pg => open,
-                () = async { tokio::time::sleep_until(deadline.unwrap()).await }, if deadline.is_some() => true,
+                () = released => true,
             };
             if changed && let Some(shared) = shared.upgrade() {
                 schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);

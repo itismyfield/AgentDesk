@@ -7,7 +7,7 @@ use crate::ui::ai_screen::HistoryItem;
 
 #[derive(Default)]
 pub struct CoreState {
-    pub session_added: std::sync::Arc<tokio::sync::Notify>,
+    pub canary_recheck: std::sync::Arc<tokio::sync::Notify>,
     pub canary_waiting: bool,
     pub sessions: HashMap<ChannelId, EngineSession>,
 }
@@ -15,7 +15,7 @@ pub struct CoreState {
 impl CoreState {
     pub fn session_entry(&mut self, channel_id: ChannelId) -> &mut EngineSession {
         self.sessions.entry(channel_id).or_insert_with(|| {
-            self.session_added.notify_one();
+            self.canary_recheck.notify_one();
             EngineSession::new(channel_id)
         })
     }

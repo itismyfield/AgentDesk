@@ -287,14 +287,16 @@ impl ChannelMailboxState {
     }
 }
 
-pub(super) fn retry_dropped_release(
+pub(super) fn settle_once_at_expiry(
+    reserved_at: Instant,
     lease: std::sync::Weak<DispatchLease>,
     mailbox: tokio::sync::mpsc::WeakUnboundedSender<super::ChannelMailboxMsg>,
 ) {
+    let expires = reserved_at + PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER;
     tokio::spawn(async move {
-        tokio::time::sleep(PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER).await;
+        tokio::time::sleep_until(expires.into()).await;
         if let Some(sender) = mailbox.upgrade() {
-            let _ = sender.send(super::ChannelMailboxMsg::DispatchDropped(lease, mailbox));
+            let _ = sender.send(super::ChannelMailboxMsg::DispatchDropped(lease, None));
         }
     });
 }

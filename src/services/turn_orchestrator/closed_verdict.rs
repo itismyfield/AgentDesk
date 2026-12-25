@@ -62,7 +62,7 @@ impl ChannelMailboxHandle {
         let sender = self.sender.downgrade();
         let on_drop = Box::new(move |lease| {
             if let Some(mailbox) = sender.upgrade() {
-                let _ = mailbox.send(ChannelMailboxMsg::DispatchDropped(lease, sender));
+                let _ = mailbox.send(ChannelMailboxMsg::DispatchDropped(lease, Some(sender)));
             }
         });
         self.request_verdict(|reply| ChannelMailboxMsg::TakeNextSoft {

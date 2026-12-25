@@ -1,5 +1,7 @@
 use super::*;
 use crate::services::discord::queue_dispatch::busy_followup_retry::defer_unstarted_turn;
+#[cfg(unix)]
+use crate::services::discord::queue_dispatch::{AutomaticQueueProgression, automatic_progression};
 use crate::services::discord::queue_io::QueueReleaseWatch;
 #[cfg(unix)]
 use crate::services::discord::queue_io::{
@@ -9,7 +11,9 @@ use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, StartStop,
 };
 #[cfg(unix)]
-use crate::services::tui_o::writer::agy_delivery::{SettledInput, custody_open};
+use crate::services::tui_o::writer::agy_delivery::{
+    SettledInput, custody_open, is_resident_hold, resident_setup_released,
+};
 
 type Checked = Result<(), Result<IntakeExecution, Error>>;
 
@@ -109,6 +113,11 @@ pub(in crate::services::discord::router::message_handler) const TRANSITION_BUSY:
     "agy recorded channel transition busy";
 
 #[cfg(unix)]
+const EXECUTION_UNSETTLED: &str = "agy recorded execution is still unsettled";
+#[cfg(unix)]
+const WRITER_NOT_READY: &str = "agy recorded writer is not ready";
+
+#[cfg(unix)]
 fn setup_failure_reason(error: &str) -> &'static str {
     match error {
         "agy delivery journal unavailable" => "전달 기록 판독 실패",
@@ -118,9 +127,9 @@ fn setup_failure_reason(error: &str) -> &'static str {
         "cli_launch_failed" => "CLI 실행 실패/미발견",
         "setup_incomplete" => "세션 초기화 미완료",
         "agy recorded turn awaits custody recovery" => "세션 준비 시간 초과",
-        "agy recorded execution is still unsettled" => "앞 실행 기록이 정리되지 않음",
+        EXECUTION_UNSETTLED => "앞 실행 기록이 정리되지 않음",
         TRANSITION_BUSY => "채널 세션 전환 진행 중",
-        "agy recorded writer is not ready" => "세션 출력 준비 안 됨",
+        WRITER_NOT_READY => "세션 출력 준비 안 됨",
         _ => "실행 준비 중 내부 오류",
     }
 }
@@ -215,23 +224,43 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
     if !defer_unstarted_turn(shared, &provider, state, cancel, true, hold).await {
         return Err(format!("agy setup handback; channel {channel} refused the requeue").into());
     }
-    match &error {
-        SetupError::PreviousTurnOpen if !custody_open(channel) => {
-            schedule_deferred_idle_queue_kickoff_immediate(
-                shared.clone(),
-                provider.clone(),
-                held,
+    let snapshot = crate::services::discord::mailbox_snapshot(shared, held).await;
+    let kick = || {
+        schedule_deferred_idle_queue_kickoff_immediate(shared.clone(), provider.clone(), held, hold)
+    };
+    match (
+        automatic_progression(shared, &provider, held, &snapshot),
+        &error,
+    ) {
+        (AutomaticQueueProgression::Eligible(next), _) if next.get() != state.user_msg_id => kick(),
+        (
+            AutomaticQueueProgression::BlockedByCappedRetries
+            | AutomaticQueueProgression::BlockedByUnreadableRetryState,
+            _,
+        ) => {}
+        (_, SetupError::Failed(why)) if why == TRANSITION_BUSY => {
+            kick_after_transition(shared, &provider, held, held, hold);
+        }
+        (_, SetupError::Failed(why)) if is_resident_hold(why) => {
+            let (pool, token_hash) = (shared.pg_pool.clone(), shared.token_hash.clone());
+            release.arm_until(
+                async move {
+                    let Some(pool) = pool else {
+                        return std::future::pending().await;
+                    };
+                    let relay = resident_setup_released(&pool, &token_hash, &held.to_string());
+                    if let Err(error) = relay.await {
+                        tracing::warn!(channel, %error, "agy relay hold unreadable; input is tried again");
+                    }
+                },
                 hold,
             );
         }
-        SetupError::Failed(detail) if detail == TRANSITION_BUSY => {
-            kick_after_transition(shared, &provider, held, held, hold);
-        }
-        SetupError::Failed(_) if !matches!(&decision, Some(Ok(spent)) if spent.capped) => {
-            release.retry_after(retry::BUSY_RETRY_INTERVAL, hold);
-        }
-        SetupError::Failed(_) => {}
-        _ => release.arm(None, hold),
+        (_, SetupError::TimerWoken) => release.arm(None, hold),
+        (_, SetupError::Failed(why)) if why == WRITER_NOT_READY => release.arm(None, hold),
+        (_, SetupError::Failed(why)) if why != EXECUTION_UNSETTLED => kick(),
+        _ if custody_open(channel) => release.arm(None, hold),
+        _ => kick(),
     }
     let outcome = match state.intake_outbox_id {
         Some(_) => IntakeExecution::Executed,

@@ -71,6 +71,21 @@ pub struct CreateView<'a> {
     pub witness: &'a ServerWitness,
 }
 
+impl Spec {
+    pub(super) async fn exited(&self) -> io::Result<()> {
+        let lifetime = lifetime_lock(
+            self.dir
+                .parent()
+                .ok_or_else(|| invalid("missing relay base"))?,
+        )?;
+        let (ended, exit) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("agy-relay-exit".into())
+            .spawn(move || ended.send(lifetime.lock()))?;
+        exit.await.map_err(io::Error::other)?
+    }
+}
+
 fn lifetime_lock(base: &Path) -> io::Result<fs::File> {
     #[cfg(unix)]
     {
