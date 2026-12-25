@@ -346,8 +346,6 @@ fn codex_item(item: &Value, item_type: &str) -> Option<RecordFact> {
             let texts: Vec<&str> = parts.filter_map(|part| str_at(part, "text")).collect();
             return Some(RecordFact::Prompt(false, texts.join("\n")));
         }
-        // Other roles, inter-agent traffic, the session's tool list and harness configuration
-        // changes such as reasoning effort are not output.
         ("message" | "agent_message" | "additional_tools" | "configuration_update", _) => {
             return None;
         }
