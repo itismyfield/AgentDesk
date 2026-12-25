@@ -370,17 +370,6 @@ pub fn resolve_tmux_session_name(provider: &str, provider_session_id: &str) -> O
 }
 
 /// Whether `native_turn` is the turn the latest published Codex input opened.
-#[cfg(test)]
-pub(super) fn native_turn_is_open(
-    provider: &str,
-    tmux_session_name: &str,
-    native_turn: &str,
-) -> bool {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state.native_turn_open(provider, tmux_session_name, native_turn)
-}
-
 /// The relay of `prompt` ended with no owner: its own unowned slot goes, a newer one stays.
 pub fn withdraw_unowned_native_turn(prompt: &ObservedTuiPrompt) {
     let observed_by = prompt.ssh_direct_observation_generation;

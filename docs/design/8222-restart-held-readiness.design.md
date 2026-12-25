@@ -29,7 +29,7 @@
 |---|---|---|
 | E01 daemon 부팅·재시작 | `src/cli/dcserver.rs:969`; `src/services/claude_tui/readiness/mod.rs:45`, `:83`–`:87` | initialize 순서 유지. ledger/proof 유실, 첫 read가 restart floor. `phase=restart`, `proof=false` |
 | E02 SessionStart와 resume 기록 유실 | `readiness/mod.rs:158`–`:175`, `:550`–`:563`; `readiness/resume_record.rs:11`, `:62` | 기존 resume 기록부터 사용. 없으면 새 reply 복원 검사 또는 최종 미전송. `complete/pinned/afterLaunch` boolean |
-| E03 pane 재사용·native/source 재바인딩 | `readiness/source.rs:23`–`:78`; `host_input/busy/herdr.rs:320`–`:362` | nonce/native/dev+ino가 하나라도 바뀌면 이전 증거 사용 금지. `nonce/native/inode=1..2`, `pinned` boolean |
+| E03 pane 재사용·native/source 재바인딩 | `readiness/source.rs:23`–`:78`; `host_input/busy/herdr.rs:308`–`:357` | nonce/native/dev+ino가 하나라도 바뀌면 이전 증거 사용 금지. `nonce/native/inode=1..2`, `pinned` boolean |
 | E04 Busy 초기 관측 | `host_input/busy/herdr.rs:233`–`:272`, `:276`–`:312` | 일반 proof 다음에 current-reply 전용 복원 API 시도. 기존 hard-terminal 복원은 새 Busy 진입에 노출하지 않음. 키 없이 Idle 위임. 없으면 Held. `phase=queued,held`, `turn=reply,unknown` |
 | E05 early 사람 입력 | `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:53`–`:100` | 정확한 front에 typed readiness hold/deadline을 owner가 기록. fresh/legacy 분기 유지 |
 | E06 late 사람 입력 | 같은 파일 `:194`–`:264` | 같은 hold helper 사용. `unwound` 검사 뒤 기존 active row가 풀린 front만 owner가 판정 |
@@ -83,8 +83,8 @@ proof에는 내부 `ProofOrigin`(Current/Resume/RestoredHard/RestoredReply)을 �
 | 필수 조건 | main의 증거 출처 file:line | 새 helper의 의무 |
 |---|---|---|
 | 살아 있는 Herdr 실행·정확한 nonce/논리 세션 | `busy/herdr.rs:281`–`:285`; `readiness/source.rs:15`–`:29`; `src/services/tui_prompt_dedupe/binding_context.rs:26`–`:43`, `:216`–`:222` | execution_alive·spawn marker·context의 nonce/session/channel 일치. missing/unreadable context는 복원 불가 |
-| native ID 일치 | `readiness/source.rs:48`–`:76`; `busy/herdr.rs:324`–`:345`; `readiness/evidence.rs:100`–`:107` | runtime binding, nonce별 complete history, pinned native, 첫 record native, 완료 record native가 모두 같아야 함. filename fallback만으로 인증하지 않음 |
-| transcript dev+inode 일치 | `busy/herdr.rs:346`–`:362`; `src/services/claude_tui/source_verify.rs:225`–`:287`; `readiness/evidence.rs:14`–`:33` | nonce별 검증된 pin을 요구. unpinned·legacy stat 부재·다른 dev/inode·truncation은 거부. 기존 device renumber 승인과 별개로 이 복원은 exact identity만 허용 |
+| native ID 일치 | `readiness/source.rs:48`–`:76`; `busy/herdr.rs:321`–`:339`; `readiness/evidence.rs:100`–`:107` | runtime binding, nonce별 complete history, pinned native, 첫 record native, 완료 record native가 모두 같아야 함. filename fallback만으로 인증하지 않음 |
+| transcript dev+inode 일치 | `busy/herdr.rs:340`–`:356`; `src/services/claude_tui/source_verify.rs:225`–`:287`; `readiness/evidence.rs:14`–`:33` | nonce별 검증된 pin을 요구. unpinned·legacy stat 부재·다른 dev/inode·truncation은 거부. 기존 device renumber 승인과 별개로 이 복원은 exact identity만 허용 |
 | 현재 execution의 완료 응답 | `claude_meta.rs:50`–`:53`; `readiness/evidence.rs:153`–`:155`, `:256`; context `created_at`는 `binding_context.rs:29` | `end_turn`이며 tool_use 없음. 완료 record의 native·timestamp를 직접 읽어 `created_at <= timestamp <= 관측시각` 요구. 앞 incarnation의 resume history는 완료로 쓰지 않음 |
 | 새 prompt·tool continuation 없음 | `readiness/evidence.rs:136`–`:189`; `claude_meta.rs:170`; `readiness/mod.rs:185`–`:205`, `:611`–`:636` | 마지막 완료 응답부터 EOF까지 허용된 비대화 metadata만. user(isMeta 포함)·tool_use/tool_result·progress·낯선 레코드·찢긴 줄·해석 불가 거부 |
 | Stop 추가 context·지속 의도 없음 | `claude_meta.rs:76`–`:103`; `readiness/closed_turn.rs:52`–`:72`; `readiness/mod.rs:588`–`:602`, `:624`–`:636` | ledger latch 부재만으로 통과 금지. suffix의 Stop stdout additionalContext, summary hookAdditionalContext/preventedContinuation/stopReason/errors를 엄격 검사. 알 수 없는 Stop 출력은 거부. quiet Stop 형식 검증은 기존 helper와 공유 가능한 작은 child로 분리 |

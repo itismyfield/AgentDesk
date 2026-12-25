@@ -26,11 +26,6 @@ struct Prepared {
     offset: u64,
 }
 
-fn withdrawn(request: &Request<'_>) -> BusyReport {
-    history::withdraw(request.nonce, request.transcript);
-    BusyReport::refused(BusyRefusal::Owner)
-}
-
 impl Adapter {
     pub(super) fn submit(&self, request: &Request<'_>) -> BusyReport {
         match self.prepare(request) {
@@ -72,12 +67,11 @@ impl Adapter {
             return Err(BusyReport::not_sent(Veto::LoadFailed, None));
         }
         if owner_input::ready_payload().is_err() {
-            return Err(withdrawn(request));
+            return Err(BusyReport::refused(BusyRefusal::Owner));
         }
         if let Some(observation) = self.observation.as_ref()
             && !observation.admits(request)
         {
-            history::withdraw(request.nonce, request.transcript);
             owner_input::first_key_held(&BusyRefusal::TargetChanged.detail());
             return Err(observation.target_changed());
         }
@@ -87,12 +81,11 @@ impl Adapter {
     fn send(&self, request: &Request<'_>, prepared: Prepared) -> BusyReport {
         let Prepared { frame, offset } = prepared;
         if owner_input::start_payload().is_err() {
-            return withdrawn(request);
+            return BusyReport::refused(BusyRefusal::Owner);
         }
         if let Some(observation) = self.observation.as_ref()
             && !observation.admits(request)
         {
-            history::withdraw(request.nonce, request.transcript);
             owner_input::first_key_held(&BusyRefusal::TargetChanged.detail());
             return observation.target_changed();
         }
@@ -108,7 +101,6 @@ impl Adapter {
                 }
             }
             InputRun::Refused(_) => {
-                history::withdraw(request.nonce, request.transcript);
                 owner_input::first_key_held("PaneUnavailable");
                 return BusyReport::not_sent(
                     Veto::PaneUnavailable,

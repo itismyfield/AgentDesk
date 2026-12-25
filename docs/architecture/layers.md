@@ -212,7 +212,7 @@ source custody를 소유하는 adapter다. `synthetic_prompt`는 foundation,
 `services::tui_input`의 pane 관측·tmux·submission 실행은 adapter다.
 `ansi`와 `actor::gate`의 문자열·화면 판정은 foundation, `input_key`의 정적 ID namespace는
 vocabulary다. 진행 중인 `fix/i7755-owned-input-stop`과 겹치는
-`human_frame::history` 및 하위 append·compat·screen·v2·v2::collision·v2::migration은
+`human_frame::history` 및 하위 compat·screen·v2·v2::collision·v2::migration은
 명시적 미분류로 남기고, 해당 변경 착지 뒤 함께 검토한다. 그 아래에 더 긴 분류 규칙을
 두지 않는다. owner_input 계열의 C6 보류와 `services` 상위 미분류 규칙도 유지한다.
 
