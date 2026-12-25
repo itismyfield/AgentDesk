@@ -1,60 +1,37 @@
 import { createContext, createElement, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
-import type { HomeCampaigns } from "../home/useHomeData";
-import type { Loaded } from "../home/useHomeData";
-import type { HomeLegacySummary } from "../home/homeModel";
-import { readLocalStorageValue, writeLocalStorageValue } from "../../lib/useLocalStorage";
+import type { Project, Workspace } from "../../api/projects";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
+import { readLocalStorageValue, writeLocalStorageValue } from "../../lib/useLocalStorage";
+import { useProjects, useWorkspaces } from "./projectQueries";
 
-export type WorkspaceId = "daily" | "cookingheart" | "agentdesk";
+const DEFAULT_WORKSPACE = "agentdesk";
+const COLORS = ["#4b5bd6", "#1e8580", "#bc4270"];
 
-export interface WorkspaceEntry {
-  id: WorkspaceId;
-  label: [string, string];
-  mark: string;
-  color: string;
-}
-
-export const WORKSPACES: readonly WorkspaceEntry[] = [
-  { id: "daily", label: ["일상", "Daily"], mark: "일", color: "#1e8580" },
-  { id: "cookingheart", label: ["쿠킹하트", "CookingHeart"], mark: "쿠", color: "#bc4270" },
-  { id: "agentdesk", label: ["AgentDesk", "AgentDesk"], mark: "A", color: "#4b5bd6" },
-];
-
-const DEFAULT_WORKSPACE: WorkspaceId = "agentdesk";
-export const isWorkspaceId = (value: unknown): value is WorkspaceId => WORKSPACES.some((entry) => entry.id === value);
-
-export interface ProjectLike {
-  workspace?: unknown;
-  nodes?: ReadonlyArray<{ issue_url?: string | null }>;
-}
-
-export function workspaceOf(project: ProjectLike): WorkspaceId {
-  if (isWorkspaceId(project.workspace)) return project.workspace;
-  return (project.nodes ?? []).some((node) => /github\.com\/[^/]+\/CookingHeart\//i.test(node.issue_url ?? "")) ? "cookingheart" : DEFAULT_WORKSPACE;
-}
+export type WorkspaceEntry = Pick<Workspace, "id" | "name"> & { color: string };
 
 interface ProjectScope {
   workspace: WorkspaceEntry;
-  selectWorkspace: (id: WorkspaceId) => void;
-  digest: Loaded<HomeCampaigns>;
-  projects: HomeLegacySummary[];
+  workspaces: WorkspaceEntry[];
+  selectWorkspace: (id: string) => void;
+  projects: Project[];
 }
 
+const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
 const ProjectScopeContext = createContext<ProjectScope | null>(null);
 
-export function ProjectScopeProvider({ digest, children }: { digest: Loaded<HomeCampaigns>; children: ReactNode }) {
-  const [id, setId] = useState<WorkspaceId>(() =>
-    readLocalStorageValue<WorkspaceId>(STORAGE_KEYS.dashboardWorkspace, DEFAULT_WORKSPACE, { validate: isWorkspaceId }));
-  const selectWorkspace = useCallback((next: WorkspaceId) => {
-    setId(next);
-    writeLocalStorageValue(STORAGE_KEYS.dashboardWorkspace, next);
+export function ProjectScopeProvider({ children }: { children: ReactNode }) {
+  const [wanted, setWanted] = useState(() => readLocalStorageValue<string>(STORAGE_KEYS.dashboardWorkspace, DEFAULT_WORKSPACE, { validate: isText }));
+  const selectWorkspace = useCallback((id: string) => {
+    setWanted(id);
+    writeLocalStorageValue(STORAGE_KEYS.dashboardWorkspace, id);
   }, []);
-  const value = useMemo<ProjectScope>(() => ({
-    workspace: WORKSPACES.find((entry) => entry.id === id) ?? WORKSPACES[2],
-    selectWorkspace,
-    digest,
-    projects: (digest.data?.legacy ?? []).filter((project) => workspaceOf(project) === id),
-  }), [digest, id, selectWorkspace]);
+  const known = useWorkspaces().data;
+  const projects = useProjects().data;
+  const value = useMemo<ProjectScope>(() => {
+    const workspaces = [...known ?? []].sort((a, b) => a.order - b.order).map(({ id, name }, index) => ({ id, name, color: COLORS[index % COLORS.length] }));
+    const workspace = workspaces.find((entry) => entry.id === wanted) ?? workspaces[0] ?? { id: wanted, name: wanted, color: COLORS[0] };
+    return { workspace, workspaces, selectWorkspace, projects: (projects ?? []).filter((project) => project.workspace_id === workspace.id) };
+  }, [known, projects, wanted, selectWorkspace]);
   return createElement(ProjectScopeContext.Provider, { value }, children);
 }
 

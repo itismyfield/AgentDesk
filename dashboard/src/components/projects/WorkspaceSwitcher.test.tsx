@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+import { PROJECTS_KEY, WORKSPACES_KEY } from "./projectQueries";
 import { ProjectScopeProvider } from "./workspaces";
 
 let root: Root;
@@ -24,13 +26,19 @@ beforeEach(async () => {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
+  const client = new QueryClient();
+  const workspace = (id: string, name: string, order: number) => ({ id, name, order, project_count: 0, decision_agent: null, nodes: [], tools: [] });
+  client.setQueryData(WORKSPACES_KEY, [workspace("daily", "일상", 1), workspace("agentdesk", "AgentDesk", 0)]);
+  client.setQueryData([...PROJECTS_KEY, "list"], []);
   await act(async () => root.render(
-    <MemoryRouter initialEntries={["/projects?mode=legacy&campaign=one"]}>
-      <ProjectScopeProvider digest={{ data: { legacy: [] }, failed: false, at: null }}>
-        <WorkspaceSwitcher isKo />
-        <Place />
-      </ProjectScopeProvider>
-    </MemoryRouter>,
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/projects?id=one"]}>
+        <ProjectScopeProvider>
+          <WorkspaceSwitcher isKo />
+          <Place />
+        </ProjectScopeProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
   ));
 });
 
@@ -53,7 +61,7 @@ it("moves through the menu with the arrow keys and leaves the open project when 
 it("keeps the open project when the same workspace is chosen, and closes on Tab", async () => {
   await act(async () => trigger().click());
   await act(async () => (document.activeElement as HTMLButtonElement).click());
-  expect(place()).toBe("/projects?mode=legacy&campaign=one");
+  expect(place()).toBe("/projects?id=one");
   await act(async () => trigger().click());
   await press("Tab");
   expect(container.querySelector("[role=menu]")).toBeNull();

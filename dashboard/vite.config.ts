@@ -31,10 +31,6 @@ function manualChunks(rawId: string) {
     return "icons";
   }
 
-  if (pkg.startsWith("@xyflow/")) {
-    return "flow";
-  }
-
   return undefined;
 }
 

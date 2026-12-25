@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppTweaksPanel } from "../src/app/AppTweaksPanel";
 import type { AccentPreset, ThemePreference } from "../src/app/themePreferences";
-import CampaignDetail from "../src/components/campaigns/CampaignDetail";
 import { Drawer } from "../src/components/common/overlay/Drawer";
 import { Modal } from "../src/components/common/overlay/Modal";
 import { SettingsOnboardingOverlay } from "../src/components/settings/SettingsOnboardingOverlay";
@@ -229,30 +228,6 @@ describe("Dashboard Round 1 — Multi-Viewport & Overlay Regressions", () => {
     });
     expect(container.querySelector('[data-testid="tweaks-panel"]')).toBeNull();
     expect(document.activeElement).toBe(trigger);
-  });
-
-  it("puts the project title, actions, status and progress in one header", async () => {
-    mockMatchMedia(true);
-    await act(async () => {
-      root.render(
-        <CampaignDetail
-          title="프로젝트 A"
-          status={{ tone: "info", label: "진행 중" }}
-          summary="진행 1 · 대기 1 · 완료 2"
-          progress={{ ratio: 0.5, percent: 50 }}
-          actions={<button type="button" data-testid="mobile-campaign-action">삭제</button>}
-          overview={() => <div data-testid="campaign-ov">overview</div>}
-          task={null}
-          onCloseTask={() => {}}
-          tr={tr}
-        />,
-      );
-    });
-
-    const header = container.querySelector(".campaign-detail-title")!.closest("header")!;
-    expect(header.querySelector(".campaign-detail-title")?.textContent).toBe("프로젝트 A");
-    expect(header.querySelector('[data-testid="mobile-campaign-action"]')).not.toBeNull();
-    expect(header.querySelector(".campaign-detail-status")?.textContent).toBe("진행 중50%진행 1 · 대기 1 · 완료 2");
   });
 
   it("renders stats-skill-catalog-link with min-h-11 touch target class in SkillUsageCard", async () => {

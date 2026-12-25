@@ -9,7 +9,6 @@ export const STORAGE_KEYS = {
   fsmDraft: "agentdesk.fsm.v2",
   dashboardBottleneckThresholds: "agentdesk:dashboard:bottleneck-thresholds",
   dashboardActiveTab: "agentdesk.dashboard.active-tab",
-  dashboardActiveCampaign: "agentdesk.dashboard.active-campaign",
   dashboardWorkspace: "agentdesk.dashboard.workspace",
   onboardingDraft: "agentdesk.onboarding.draft.v1",
 } as const;

@@ -13,13 +13,14 @@ import { CardBoundary } from "../common/CardBoundary";
 import { Cap, CardNote, CardSkeleton, KitCard, RowButton, RowLink, StatusDot } from "../common/KitPrimitives";
 import { NotConnected } from "../common/NotConnected";
 import { agentName, buildTodoItems } from "../home/homeModel";
-import { useProjectScope } from "../projects/workspaces";
+import { useWaitingItems } from "../projects/projectQueries";
 import { DecisionDrawer } from "./DecisionDrawer";
 import { decisionStatus, useOpenDecisions, usePastDecisions } from "./decisionModel";
 
 type Tr = (ko: string, en: string) => string;
 type View = "open" | "past";
 
+const NONE: readonly Decision[] = [];
 const ROW = "border-t border-[var(--line-soft)] first:border-t-0";
 
 function DecisionRow({ decision, agent, selected, onOpen, isKo, tr }: {
@@ -51,12 +52,15 @@ function DecisionRow({ decision, agent, selected, onOpen, isKo, tr }: {
   );
 }
 
-function ProjectApprovals({ isKo, tr }: { isKo: boolean; tr: Tr }) {
-  const digest = useProjectScope()?.digest;
-  const items = useMemo(() => buildTodoItems({ legacy: digest?.data?.legacy, tr, isKo }), [digest?.data, tr, isKo]);
-  const title = tr("승인을 기다리는 프로젝트 작업", "Project tasks waiting for approval");
-  const stale = digest?.failed
-    ? <Cap>{tr("프로젝트의 최신 상태를 읽지 못해 승인을 기다리는 작업이 빠졌을 수 있어요.", "Projects could not be refreshed, so tasks waiting for approval may be missing.")}</Cap>
+function WaitingTasks({ decisions, isKo, tr }: { decisions: readonly Decision[]; isKo: boolean; tr: Tr }) {
+  const waiting = useWaitingItems();
+  const items = useMemo(
+    () => buildTodoItems({ decisions, waiting: waiting.items, tr, isKo }).filter((item) => item.kind === "attention"),
+    [decisions, waiting.items, tr, isKo],
+  );
+  const title = tr("확인이 필요한 프로젝트 작업", "Project tasks that need attention");
+  const stale = waiting.state === "failed"
+    ? <Cap>{tr("프로젝트의 최신 상태를 읽지 못해 확인이 필요한 작업이 빠졌을 수 있어요.", "Projects could not be refreshed, so tasks that need attention may be missing.")}</Cap>
     : null;
   if (items.length === 0) return stale;
   return (
@@ -160,8 +164,8 @@ export default function DecisionsPage({ isKo, agents }: { isKo: boolean; agents:
           </Button>
         ) : null}
         {view === "open" ? (
-          <CardBoundary name={tr("승인을 기다리는 작업", "tasks waiting for approval")} isKo={isKo}>
-            <ProjectApprovals isKo={isKo} tr={tr} />
+          <CardBoundary name={tr("확인이 필요한 작업", "tasks that need attention")} isKo={isKo}>
+            <WaitingTasks decisions={open.data?.decisions ?? NONE} isKo={isKo} tr={tr} />
           </CardBoundary>
         ) : null}
       </div>

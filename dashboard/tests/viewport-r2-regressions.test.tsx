@@ -7,13 +7,11 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "../src/api";
-import { campaignNodeSchema } from "../src/api/campaigns";
 import { AppTopBar } from "../src/app/AppTopBar";
 import { PRIMARY_ROUTES } from "../src/app/routes";
 import EmojiPicker from "../src/components/agent-manager/EmojiPicker";
 import EmojiPickerLibraryPanel from "../src/components/agent-manager/EmojiPickerLibraryPanel";
 import { FilterChipGroup } from "../src/components/audit/AuditDetailFrame";
-import { TaskInspector } from "../src/components/campaigns/CampaignGroupInspector";
 import { ActionMenu } from "../src/components/common/ActionMenu";
 import { BottomSheet } from "../src/components/common/overlay/BottomSheet";
 import { Drawer } from "../src/components/common/overlay/Drawer";
@@ -248,34 +246,6 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
 
     const koCloseButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="닫기"]'));
     expect(koCloseButtons).toHaveLength(2);
-  });
-
-  it("applies 44px touch heights in CampaignGroupInspector", async () => {
-    const sampleNode = campaignNodeSchema.parse({
-      id: "task-1",
-      title: "Fix touch targets",
-      status: "running",
-      issue_url: "https://github.com/itismyfield/AgentDesk/issues/8400",
-      dependencies: [],
-      acceptance: [],
-      round: 1,
-      updated_at: "2026-11-26T00:00:00Z",
-    });
-
-    await render(
-        <TaskInspector
-          node={sampleNode}
-          nodes={[sampleNode]}
-          cycles={[]}
-          onChoose={() => {}}
-          onOpenTask={() => {}}
-          tr={(_ko, en) => en}
-        />
-    );
-
-    const issueLink = container.querySelector<HTMLAnchorElement>('a[href="https://github.com/itismyfield/AgentDesk/issues/8400"]')!;
-    expect(issueLink.className).toContain("max-[899px]:min-h-11");
-    expect(issueLink.className).toContain("pointer-coarse:min-h-11");
   });
 
   it("uses theme tokens and 16px touch font classes in Step3AgentSelection and Step4ChannelSetup", async () => {

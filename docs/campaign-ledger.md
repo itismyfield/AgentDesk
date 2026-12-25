@@ -67,8 +67,7 @@ heartbeat inside the stale-turn grace window. The nullable `working_dispatch_id`
 `working_dispatch_type`, `working_session_id` (database ID as text),
 `working_session_status`, and `working_session_seen_at` identify a matching pair,
 preferring the freshest heartbeat. Newer pending or completed sidecars do not
-hide older running work. The dashboard uses this pair for running labels and
-session details; the existing dispatch/session fields retain their latest-record
+hide older running work. The existing dispatch/session fields retain their latest-record
 meaning. `live` is computed on every read and never written back, so it can
 disagree with a node's saved `status`.
 
@@ -126,11 +125,10 @@ values become null (unclassified). Existing documents without this field stay
 unclassified; no group is inferred from titles, stages, or statuses. Group
 changes use the same revision CAS and durable history as other node changes.
 `summary` (one-line plain-language gist) and `benefit` (expected effect once done)
-are optional text for the dashboard's first screen; documents written before they
+are optional text; documents written before they
 existed read them as null, and writers that omit them are unaffected.
 `post_merge_hold` names work left after the merge (deploy, observation); while it
-is set, a closed issue does not complete the node, and the dashboard shows the
-node as on hold. Clear it when that work is done.
+is set, a closed issue does not complete the node. Clear it when that work is done.
 Evidence records contain a required `summary` and optional `command`, `result`,
 `head_sha`, `recorded_at` (RFC3339), and `references` (string array).
 
@@ -369,32 +367,11 @@ witness or probe is 422, and stale/conflicting plans or evidence are 409.
 The existing ledger revision/history storage is used; no parallel
 verification queue, ledger file or migration is needed.
 
-## Dashboard navigation
+## Dashboard
 
-The first screen leads with running, then blocked, tasks as cards (running follows
-the "Running now" rule below): gist (`summary`,
-else the title), a seven-step bar (investigate → design → implement → review → fix →
-merge → deploy check) inferred from the free-text `stage` by the stage keyword
-written first (unmatched stages show their short text) (`phase` is not read by the dashboard yet), `benefit`, and `blocker`
-when present. Other statuses appear as counts that expand into a list. Commits,
-evidence and findings stay in the task details.
-
-Below it, the campaign view is a compact, collapsible list organized by the stored
-`group`, intended for campaigns with hundreds of issues. Group labels describe
-work areas; they are independent of workflow stage and status. Missing labels
-remain ungrouped rather than being inferred from titles. Search and status/group
-filters narrow the list without changing the canonical DAG or completion counts.
-
-Select a task to inspect its session, review round, evidence and next action.
-Connections first summarizes relationships between groups, then provides a focused
-task dependency view rather than a miniature rendering of the entire campaign.
-Aggregated group relationships can be cyclic even when the task DAG is acyclic.
-The task view shows direct predecessors and successors across groups and filters,
-with explicit omitted counts and a complete connection list for high fan-in/out.
-The saved `running` status remains a checkpoint, not a live process-health signal;
-the list row and task details show the `live` card, dispatch, session and queue state
-beside it. "Running now" counts nodes saved as `running`, plus nodes not saved as
-completed or skipped whose `live.running` is true.
+The dashboard does not read this ledger. Its project screens read `/api/projects`,
+and `/campaigns` in the browser redirects to `/projects`. Ledger state is read
+through `/api/campaigns` and the CLI below.
 
 ## CLI usage
 

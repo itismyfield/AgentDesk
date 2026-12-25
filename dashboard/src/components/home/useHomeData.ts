@@ -1,25 +1,16 @@
 import { z } from "zod";
 import { createContext, createElement, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getAgentTurn } from "../../api/agentActivity";
-import { getCampaigns } from "../../api/campaigns";
 import { healthDetailBlocked, noteHealthDetailError } from "../../api/healthDetailAccess";
 import type * as Wire from "../../api/generated/dashboardResponses";
 import { ApiRequestError, request, type WireInput } from "../../api/httpClient";
 import { getAgentAnchors } from "../../api/promptAudit";
 import type { RoutineRecord } from "../../api/routines";
 import { publicHealth, type RuntimeConfigResponse } from "../../api/settingsRuntime";
-import { pollWhileVisible } from "../../lib/pollWhileVisible";
+import { FAILED_READ_RETRY_MS, onLiveSignal, paced, type Paced } from "../../lib/liveChanges";
 import type { Agent } from "../../types";
 import { auditAgents, defaultAuditProvider } from "../audit/auditModel";
-import {
-  summarizeCampaign,
-  type HomeHealth,
-  type HomeLegacySummary,
-  type HomeMementoStatus,
-  type HomeTurn,
-  type RawUsageProvider,
-  type SourceState,
-} from "./homeModel";
+import type { HomeHealth, HomeMementoStatus, HomeTurn, RawUsageProvider } from "./homeModel";
 
 export interface Loaded<T> {
   data: T | null;
@@ -29,18 +20,24 @@ export interface Loaded<T> {
   at: number | null;
 }
 
-/** Reads on mount and again every `intervalMs` while the page is visible. `load` must be stable.
- * Once a newer read settles, an older one cannot overwrite it. `enabled` skips the read when a parent already supplies the value. */
-export function usePolled<T>(load: () => Promise<T>, intervalMs: number, enabled = true): Loaded<T> {
+const READ_GAP_MS = 120_000;
+const TURN_READ_GAP_MS = 30_000;
+
+export const TURN_TOPICS: readonly string[] = ["turn", "agent"];
+export const NO_TOPICS: readonly string[] = [];
+
+export function useLiveRead<T>(load: () => Promise<T>, topics: readonly string[], enabled = true): Loaded<T> {
   const [state, setState] = useState<Loaded<T>>({ data: null, failed: false, at: null });
   useEffect(() => {
     if (!enabled) return;
     let active = true;
     let generation = 0;
-    // The newest read that has settled wins. An older read can still paint until that happens,
-    // so a retry that finishes first is kept, and a late failure cannot wipe a newer success.
     let settled = 0;
+    let readAt = 0;
+    let missed = false;
     const run = () => {
+      readAt = Date.now();
+      missed = false;
       const requestId = ++generation;
       const finish = (apply: () => void) => {
         if (!active || requestId < settled) return;
@@ -49,26 +46,34 @@ export function usePolled<T>(load: () => Promise<T>, intervalMs: number, enabled
       };
       load()
         .then((data) => finish(() => setState({ data, failed: false, at: Date.now() })))
-        .catch(() => finish(() => setState((previous) => ({ ...previous, failed: true }))));
+        .catch(() => finish(() => {
+          setState((previous) => ({ ...previous, failed: true }));
+          retry.request(FAILED_READ_RETRY_MS);
+        }));
     };
+    const runIfVisible = () => { if (document.hidden) missed = true; else run(); };
+    const retry = paced(runIfVisible, 0);
     run();
-    const stop = pollWhileVisible(run, intervalMs);
-    return () => { active = false; stop(); };
-  }, [load, intervalMs, enabled]);
+    const reread = paced(runIfVisible, READ_GAP_MS, readAt);
+    const recheck = paced(run, 0);
+    const stop = onLiveSignal((signal) => {
+      if (signal.kind === "recheck") recheck.request();
+      else if (signal.kind === "resync" || topics.includes(signal.change.topic)) reread.request();
+    });
+    const onVisible = () => {
+      if (!document.hidden && (missed || Date.now() - readAt >= READ_GAP_MS)) run();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      active = false;
+      stop();
+      reread.cancel();
+      retry.cancel();
+      recheck.cancel();
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [load, topics, enabled]);
   return state;
-}
-
-export interface HomeCampaigns {
-  legacy: HomeLegacySummary[];
-}
-
-export async function loadHomeCampaigns(): Promise<HomeCampaigns> {
-  const { campaigns } = await getCampaigns();
-  return { legacy: campaigns.map(summarizeCampaign) };
-}
-
-export function campaignTodoSource({ data, failed }: Loaded<HomeCampaigns>): SourceState {
-  return failed ? "failed" : data ? "ok" : "loading";
 }
 
 function toHealth(raw: unknown): HomeHealth {
@@ -187,7 +192,6 @@ interface AgentTurnSource {
 
 const AgentTurnsContext = createContext<AgentTurnSource | null>(null);
 
-/** Shell-level turn poll. Descendants reuse it instead of reading the same agents again. */
 export function AgentTurnsProvider({ turns, watched, children }: {
   turns: Map<string, HomeTurn>;
   watched: readonly string[];
@@ -197,9 +201,7 @@ export function AgentTurnsProvider({ turns, watched, children }: {
   return createElement(AgentTurnsContext.Provider, { value }, children);
 }
 
-/** Turns of the working agents, cached per agent: one that starts working is read at once and the rest keep the polling cycle.
- * Inside `AgentTurnsProvider`, ids the provider already watches are not read again. */
-export function useAgentTurns(ids: string[], intervalMs = 30_000): Map<string, HomeTurn> {
+export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
   const source = useContext(AgentTurnsContext);
   const idsKey = ids.join("|");
   const key = (source ? ids.filter((id) => !source.watched.has(id)) : ids).join("|");
@@ -235,7 +237,27 @@ export function useAgentTurns(ids: string[], intervalMs = 30_000): Map<string, H
     setTurns((previous) => new Map([...previous].filter(([id]) => next.includes(id))));
     read.current(started);
   }, [key]);
-  useEffect(() => pollWhileVisible(() => read.current(wanted.current), intervalMs), [intervalMs]);
+  useEffect(() => {
+    const rereads = new Map<string, Paced>();
+    const reread = (id: string) => {
+      if (!wanted.current.includes(id)) return;
+      if (!rereads.has(id)) rereads.set(id, paced(() => { if (wanted.current.includes(id)) read.current([id]); }, TURN_READ_GAP_MS, Date.now()));
+      rereads.get(id)!.request();
+    };
+    const stop = onLiveSignal((signal) => {
+      if (signal.kind !== "changed") {
+        wanted.current.forEach(reread);
+        return;
+      }
+      const { topic, id, hint } = signal.change;
+      if (topic === "agent") reread(id);
+      if (topic === "turn" && hint && "agent_id" in hint && hint.agent_id) reread(hint.agent_id);
+    });
+    return () => {
+      stop();
+      for (const pending of rereads.values()) pending.cancel();
+    };
+  }, []);
   return useMemo(() => {
     if (!source) return turns;
     const merged = new Map<string, HomeTurn>();

@@ -4,12 +4,12 @@ import { useQuery } from "@tanstack/react-query";
 import { PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
 import { getServerVersion } from "../api/settingsRuntime";
 import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
-import { ROW_HOVER_CLASS, StatusDot, cn, type DotTone } from "../components/common/KitPrimitives";
+import { ROW_HOVER_CLASS, StatusDot, cn } from "../components/common/KitPrimitives";
 import { useOpenDecisions } from "../components/decisions/decisionModel";
 import { WorkspaceSwitcher } from "../components/projects/WorkspaceSwitcher";
 import { useProjectScope } from "../components/projects/workspaces";
-import type { HomeLegacySummary } from "../components/home/homeModel";
-import { campaignLocationQuery } from "../components/campaigns/relationsEditorModel";
+import { useProjects } from "../components/projects/projectQueries";
+import { isOpenProject, projectPath, projectTone } from "../components/projects/projectView";
 import type { AppRouteEntry, AppRouteId, AppSectionId } from "./routes";
 
 interface AppSidebarProps {
@@ -66,22 +66,14 @@ const SECTION_LABELS: Partial<Record<AppSectionId, [string, string]>> = {
   operate: ["운영", "Operate"],
 };
 
-export function projectTone(project: Pick<HomeLegacySummary, "status" | "node_counts" | "pending_approvals">): DotTone {
-  if (project.pending_approvals.length > 0 || project.node_counts.failed > 0 || project.node_counts.blocked > 0) return "warn";
-  if (project.status === "active") return project.node_counts.running > 0 ? "info" : "ok";
-  return "neutral";
-}
-
-const openCount = (project: HomeLegacySummary) =>
-  Math.max(0, project.node_total - project.node_counts.completed - project.node_counts.skipped);
-
 function SidebarProjects({ isKo }: { isKo: boolean }) {
   const scope = useProjectScope();
+  const query = useProjects();
   const { pathname, search } = useLocation();
   if (!scope) return null;
-  const open = scope.projects.filter((project) => project.status !== "completed" && project.status !== "cancelled");
-  const selected = pathname.startsWith("/projects") ? new URLSearchParams(search).get("campaign") : null;
-  if (scope.digest.failed && !scope.digest.data) {
+  const open = scope.projects.filter(isOpenProject);
+  const selected = pathname.startsWith("/projects") ? new URLSearchParams(search).get("id") : null;
+  if (query.isError && !query.data) {
     return <p className="m-0 px-2 py-1 text-xs leading-4 text-[var(--fg-muted)]">{isKo ? "목록을 불러오지 못했어요." : "Could not load the list."}</p>;
   }
   return (
@@ -89,14 +81,14 @@ function SidebarProjects({ isKo }: { isKo: boolean }) {
       {open.slice(0, SIDEBAR_PROJECTS).map((project) => (
         <Link
           key={project.id}
-          to={`/projects${campaignLocationQuery({ mode: "legacy", campaign: project.id, node: null })}`}
-          title={project.title}
+          to={projectPath(project.id)}
+          title={project.name}
           aria-current={selected === project.id ? "page" : undefined}
           className={cn(ITEM_CLASS, "gap-2.5 px-2")}
         >
           <span aria-hidden className="grid size-4 shrink-0 place-items-center"><StatusDot tone={projectTone(project)} /></span>
-          <span className="min-w-0 flex-1 truncate">{project.title}</span>
-          <span className="shrink-0 text-[11px] text-[var(--fg-faint)] tabular-nums">{openCount(project)}</span>
+          <span className="min-w-0 flex-1 truncate">{project.name}</span>
+          <span className="shrink-0 text-[11px] text-[var(--fg-faint)] tabular-nums">{project.counts.todo + project.counts.active}</span>
         </Link>
       ))}
     </>
@@ -121,7 +113,7 @@ export function AppSidebar({
   const toggleLabel = collapsed ? tr("사이드바 펼치기", "Expand sidebar") : tr("사이드바 접기", "Collapse sidebar");
   const waiting = useOpenDecisions().data?.open_count ?? 0;
   const projectOpen = currentRouteId === "projects" && !collapsed && Boolean(
-    scope?.projects.some((project) => project.id === new URLSearchParams(search).get("campaign")),
+    scope?.projects.some((project) => project.id === new URLSearchParams(search).get("id")),
   );
 
   return (

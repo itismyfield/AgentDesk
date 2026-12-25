@@ -1,5 +1,6 @@
 import { useCallback, useState, type CSSProperties } from "react";
 import { Link } from "react-router";
+import type { Project } from "../../api/projects";
 import type { RuntimeConfigResponse } from "../../api/settingsRuntime";
 import { Button } from "../../kit/free/button-clean";
 import { UsageMeter, type UsageMeterLabels } from "../../kit/pro/usage-meter";
@@ -10,7 +11,7 @@ Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, MeterBar, Row, RowLi
 import { describeRoutinePurpose, formatClock } from "../dashboard/routineModel";
 import {
 autoPauseRule,
-buildCampaignRows,
+buildProjectRows,
 buildTodayRoutines,
 buildUsageRows,
 pauseMeterScale,
@@ -18,44 +19,31 @@ usageDetail,
 type RawUsageProvider,
 type Tr
 } from "./homeModel";
-import { loadHomeRoutines, loadHomeUsage, loadRuntimeConfig, usePolled, type HomeCampaigns, type Loaded } from "./useHomeData";
+import { loadHomeRoutines, loadHomeUsage, loadRuntimeConfig, NO_TOPICS, TURN_TOPICS, useLiveRead, type Loaded } from "./useHomeData";
 
-const CAMPAIGN_ROWS = 4;
+const PROJECT_ROWS = 4;
 const FULL_TOUCH_BUTTON_STYLE = {
   "--aui-button-clean-h": "44px",
   "--aui-button-clean-muted": "var(--fg-dim)",
   width: "100%",
 } as CSSProperties;
 
-export function HomeCampaignsCard({
-  campaigns,
-  tr,
-  className,
-}: {
-  campaigns: Loaded<HomeCampaigns>;
-  tr: Tr;
-  className?: string;
-}) {
+export function HomeProjectsCard({ projects, failed, tr, className }: { projects: readonly Project[] | null; failed: boolean; tr: Tr; className?: string }) {
   const [expanded, setExpanded] = useState(false);
-  const { rows, shown } = buildCampaignRows({
-    legacy: campaigns.data?.legacy ?? null,
-    tr,
-    limit: CAMPAIGN_ROWS,
-  });
-  const unreadable = campaigns.failed;
+  const { rows, shown } = buildProjectRows({ projects: projects ?? [], tr, limit: PROJECT_ROWS });
   const rest = rows.length - shown;
   return (
       <SectionCard
         title={tr("프로젝트", "Projects")}
-        count={campaigns.data && !(unreadable && rows.length === 0) ? rows.length : null}
+        count={projects && !(failed && rows.length === 0) ? rows.length : null}
         aside={<HeaderLink to="/projects">{tr("모두 보기", "See all")}</HeaderLink>}
-        testId="home-campaigns"
+        testId="home-projects"
         className={className}
       >
-        {!campaigns.data && !campaigns.failed ? (
+        {!projects && !failed ? (
           <CardSkeleton label={tr("프로젝트 불러오는 중", "Loading projects")} />
         ) : rows.length === 0 ? (
-          <CardNote>{unreadable ? tr("프로젝트 목록을 읽지 못해 확인 불가예요.", "Project lists did not load, so projects are unknown.") : tr("진행 중인 프로젝트가 없어요.", "No open projects.")}</CardNote>
+          <CardNote>{failed ? tr("프로젝트 목록을 읽지 못해 확인 불가예요.", "Project lists did not load, so projects are unknown.") : tr("진행 중인 프로젝트가 없어요.", "No open projects.")}</CardNote>
         ) : (
           <ul className="m-0 list-none border-t border-[var(--line-soft)] p-0">
             {(expanded ? rows : rows.slice(0, shown)).map((row) => (
@@ -93,7 +81,7 @@ export function HomeCampaignsCard({
 }
 
 export function HomeRoutinesCard({ tr, isKo, className }: { tr: Tr; isKo: boolean; className?: string }) {
-  const routines = usePolled(loadHomeRoutines, 60_000);
+  const routines = useLiveRead(loadHomeRoutines, TURN_TOPICS);
   const now = useNow(60_000);
   const t = useCallback((messages: { ko: string; en?: string }) => (isKo ? messages.ko : messages.en ?? messages.ko), [isKo]);
   const rows = buildTodayRoutines(routines.data ?? [], now, tr);
@@ -168,8 +156,8 @@ export function HomeUsageCard({
   runtimeState?: Loaded<RuntimeConfigResponse>;
   className?: string;
 }) {
-  const internalUsage = usePolled(loadHomeUsage, 60_000, usageState === undefined);
-  const internalRuntime = usePolled(loadRuntimeConfig, 300_000, runtimeState === undefined);
+  const internalUsage = useLiveRead(loadHomeUsage, TURN_TOPICS, usageState === undefined);
+  const internalRuntime = useLiveRead(loadRuntimeConfig, NO_TOPICS, runtimeState === undefined);
   const usage = usageState ?? internalUsage;
   const runtime = runtimeState ?? internalRuntime;
   const rows = buildUsageRows(usage.data ?? [], isKo);
