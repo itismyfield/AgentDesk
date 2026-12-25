@@ -690,45 +690,45 @@ class KeeperAdmissionTests(unittest.TestCase):
 
     def test_fixed_resource_lock_is_held_until_confirmed_exit(self):
         keeper = self.api()
-        owner = keeper.ResourceLock(self.root, str(uuid.uuid4()))
-        original = (self.base / keeper.LOCK_NAME).stat()
+        owner = keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
+        original = (self.base / lease.seat_file(keeper.LOCK_NAME, CHANNELS)).stat()
         try:
             self.assertFalse(os.get_inheritable(owner.fd))
             # An independent open, not the O_EXCL marker, proves the flock contract.
             import fcntl
-            fd = os.open(self.base / keeper.LOCK_NAME, os.O_RDWR)
+            fd = os.open(self.base / lease.seat_file(keeper.LOCK_NAME, CHANNELS), os.O_RDWR)
             try:
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             finally:
                 os.close(fd)
             with self.assertRaises((ValueError, OSError)):
-                keeper.ResourceLock(self.root, str(uuid.uuid4()))
+                keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
             owner.finish()
         finally:
             owner.close()
-        again = keeper.ResourceLock(self.root, str(uuid.uuid4()))
+        again = keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
         try:
-            self.assertEqual((self.base / keeper.LOCK_NAME).stat().st_ino, original.st_ino)
+            self.assertEqual((self.base / lease.seat_file(keeper.LOCK_NAME, CHANNELS)).stat().st_ino, original.st_ino)
             again.finish()
         finally:
             again.close()
 
     def test_lost_keeper_marker_refuses_without_pid_adoption(self):
         keeper = self.api()
-        owner = keeper.ResourceLock(self.root, str(uuid.uuid4()))
-        marker = (self.base / keeper.MARKER_NAME).read_bytes()
+        owner = keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
+        marker = (self.base / lease.seat_file(keeper.MARKER_NAME, CHANNELS)).read_bytes()
         owner.close()  # Simulates kernel FD loss with unconfirmed resources.
         from unittest import mock
         with mock.patch.object(os, "kill", side_effect=AssertionError("foreign PID signal")):
             with self.assertRaises(ValueError):
-                keeper.ResourceLock(self.root, str(uuid.uuid4()))
-        self.assertEqual((self.base / keeper.MARKER_NAME).read_bytes(), marker)
+                keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
+        self.assertEqual((self.base / lease.seat_file(keeper.MARKER_NAME, CHANNELS)).read_bytes(), marker)
 
     def test_replaced_owner_or_lock_is_not_unlinked(self):
         keeper = self.api()
-        owner = keeper.ResourceLock(self.root, str(uuid.uuid4()))
-        marker = self.base / keeper.MARKER_NAME
+        owner = keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
+        marker = self.base / lease.seat_file(keeper.MARKER_NAME, CHANNELS)
         try:
             marker.rename(self.base / "owned-old")
             marker.write_text("foreign replacement")
@@ -743,9 +743,9 @@ class KeeperAdmissionTests(unittest.TestCase):
         keeper = self.api()
         foreign = self.base / "foreign"
         foreign.write_text("unchanged")
-        (self.base / keeper.LOCK_NAME).symlink_to(foreign)
+        (self.base / lease.seat_file(keeper.LOCK_NAME, CHANNELS)).symlink_to(foreign)
         with self.assertRaises((ValueError, OSError)):
-            keeper.ResourceLock(self.root, str(uuid.uuid4()))
+            keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
         self.assertEqual(foreign.read_text(), "unchanged")
 
     def test_protocol_binds_exact_root_nonce_and_action(self):

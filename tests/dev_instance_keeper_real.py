@@ -274,7 +274,7 @@ from pathlib import Path
 with open({str(capture)!r},"a") as log: print(json.dumps([os.getpid(),*sys.argv[1:]]),file=log)
 if sys.argv[1:]==["release-migrate-postgres"]:
     if {failure!r}=="foreign":
-        marker=Path(os.environ["AGENTDESK_ROOT_DIR"]).parent/".resources.owner"
+        marker=next(Path(os.environ["AGENTDESK_ROOT_DIR"]).parent.glob(".resources*.owner"))
         marker.rename(marker.with_suffix(".original"))
         marker.write_text("foreign")
         sys.exit(17)
