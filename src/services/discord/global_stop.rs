@@ -59,7 +59,8 @@ async fn apply(
     if *interrupted == Some(mark.stopped_at) {
         return true;
     }
-    if !shared.restart.reconcile_done.load(Ordering::Acquire) {
+    let recovered = shared.restart.reconcile_done.load(Ordering::Acquire);
+    if !recovered || !internal_api::listening().await {
         return false;
     }
     *interrupted = Some(mark.stopped_at);

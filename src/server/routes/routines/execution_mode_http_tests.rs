@@ -1783,7 +1783,7 @@ struct StopNode {
 }
 
 impl StopNode {
-    async fn boot(f: &StopFixture) -> Self {
+    async fn boot(f: &StopFixture, api_opens_late: bool) -> Self {
         use crate::services::discord::health::HealthRegistry;
         use crate::services::discord::internal_api::with_scoped_for_tests;
         use crate::services::provider::ProviderKind;
@@ -1826,7 +1826,12 @@ impl StopNode {
         let service = app
             .clone()
             .into_make_service_with_connect_info::<SocketAddr>();
-        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        tokio::spawn(async move {
+            if api_opens_late {
+                drop(listener.accept().await);
+            }
+            axum::serve(listener, service).await.unwrap()
+        });
         tokio::spawn(with_scoped_for_tests(port, None, follow(&shared)));
         Self {
             shared,
@@ -1858,7 +1863,7 @@ impl StopNode {
 async fn a_global_stop_holds_every_node_until_resume_and_leaves_paused_routines_paused_pg() {
     let f = StopFixture::new().await;
     let store = super::helpers::routine_store(&f.state).unwrap();
-    let node = StopNode::boot(&f).await;
+    let node = StopNode::boot(&f, false).await;
     node.until("an unmarked boot opens", |node| !node.holds_starts())
         .await;
     let call = async |method: &str, path: &str, peer: &str, body: Value| {
@@ -1914,7 +1919,7 @@ async fn a_global_stop_holds_every_node_until_resume_and_leaves_paused_routines_
     assert_eq!(items.iter().filter(kept).count(), 1, "{listed}");
     assert!(store.claim_due_runs(10).await.unwrap().is_empty());
 
-    let restarted = StopNode::boot(&f).await;
+    let restarted = StopNode::boot(&f, true).await;
     restarted
         .until("a boot reads the mark", StopNode::was_interrupted)
         .await;
