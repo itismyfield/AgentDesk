@@ -201,14 +201,11 @@ pub(crate) fn task_complete_error(payload: &Value) -> Option<(String, String)> {
 }
 
 pub(crate) fn has_connection_failure_marker(diagnostic: &str) -> bool {
-    let diagnostic = diagnostic.to_ascii_lowercase();
-    [
-        "econnrefused",
-        "connection refused",
-        "connection failed: error sending request",
-    ]
-    .into_iter()
-    .any(|marker| diagnostic.contains(marker))
+    let text = diagnostic.to_ascii_lowercase();
+    let codex = "connection failed: error sending request";
+    ["econnrefused", "connection refused", codex]
+        .into_iter()
+        .any(|marker| text.contains(marker))
 }
 
 const TEMPORARY_USAGE_LIMIT_MARKER: &str = "not your usage limit";

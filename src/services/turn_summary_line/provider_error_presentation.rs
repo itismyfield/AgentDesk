@@ -103,12 +103,10 @@ pub(crate) fn codex_terminal_notice(
 ) -> String {
     let summary = match FailureCause::from_code(code) {
         FailureCause::Limit | FailureCause::Other => {
+            let refused =
+                has_connection_failure_marker(message).then_some(FailureCause::Connection);
             codex_quota_summary(message, code, observed, fallback).unwrap_or_else(|| {
-                let cause = if has_connection_failure_marker(message) {
-                    FailureCause::Connection
-                } else {
-                    FailureCause::Other
-                };
+                let cause = refused.unwrap_or(FailureCause::Other);
                 failure_notice(&ProviderKind::Codex, cause, None)
             })
         }
