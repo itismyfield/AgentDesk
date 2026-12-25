@@ -54,10 +54,6 @@
    {"file": "src/services/platform/shell.rs", "item": "fn with_hostname_for_test", "cfg": "test"},
    {"file": "src/services/platform/shell.rs", "item": "thread_local!{TEST_HOSTNAME}", "cfg": "test"}
   ]},
-  {"name": "BOUNDARY_STOPS", "class": "A", "why": "step-e errors: src/services/provider/herdr_before_start.rs:308 E0425", "items": [
-   {"file": "src/services/provider/herdr_before_start.rs", "item": "fn stop_at_input_boundary", "cfg": "test"},
-   {"file": "src/services/provider/herdr_before_start.rs", "item": "static BOUNDARY_STOPS", "cfg": "test"}
-  ]},
   {"name": "IN_PORT", "class": "A", "why": "step-e errors: src/services/session_host/create.rs:156 E0425", "items": [
    {"file": "src/services/session_host/create.rs", "item": "fn create > stmt IN_PORT.set(entered);", "cfg": "test"},
    {"file": "src/services/session_host/create.rs", "item": "fn create > stmt let entered = IN_PORT.replace(true);", "cfg": "test"},
