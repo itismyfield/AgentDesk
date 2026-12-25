@@ -107,7 +107,6 @@ pub(crate) fn anchor_of(ticket: &Ticket) -> Option<u64> {
 pub(crate) enum Reply {
     /// Native analysis has not covered the piece yet.
     Wait,
-    /// Settled with no anchor for the piece's run, or no native view of its source, and why.
     Unbound(&'static str),
     /// `record` is set while `binding` is not yet durable; `marks` are joined inputs not yet marked;
     /// `inputs` are the run's anchors placed at or before the piece, earliest first.
