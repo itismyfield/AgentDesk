@@ -90,6 +90,7 @@ pub(super) async fn stop_restarted(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
     channel: poise::serenity_prelude::ChannelId,
+    expected: Option<&AgentHerdrStop>,
 ) -> RestartedStop {
     use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
     use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog, bound_source};
@@ -158,6 +159,11 @@ pub(super) async fn stop_restarted(
         || record.owner.logical_key != logical
         || record.owner.provider != provider.as_str()
         || shared.mailbox(channel).has_active_turn().await != Ok(false)
+    {
+        return RestartedStop::Refused;
+    }
+    if let Some(expected) = expected
+        && (expected.execution != record || !expected.still_assigned(pool).await)
     {
         return RestartedStop::Refused;
     }

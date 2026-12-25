@@ -1,7 +1,73 @@
 use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
 use super::SharedData;
+use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
+
+#[cfg(unix)]
+async fn read_settlement<T: Default + Send + 'static>(
+    shared: &Arc<SharedData>,
+    read: impl FnOnce(&super::shared_state::ChannelOwners) -> T + Send + 'static,
+) -> T {
+    let shared = Arc::clone(shared);
+    tokio::task::spawn_blocking(move || {
+        shared
+            .restart
+            .native_channel_owners
+            .get()
+            .map(read)
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "stored settlement scan unavailable");
+        T::default()
+    })
+}
+
+pub async fn settled_turn_channels(shared: &Arc<SharedData>) -> HashSet<ChannelId> {
+    #[cfg(unix)]
+    return read_settlement(shared, |owners| {
+        owners.active_turn_channels().into_iter().collect()
+    })
+    .await;
+    #[cfg(not(unix))]
+    {
+        let _ = shared;
+        HashSet::new()
+    }
+}
+
+pub async fn settlement_holds_turn(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
+    #[cfg(unix)]
+    return read_settlement(shared, move |owners| owners.has_active_turn(channel.get())).await;
+    #[cfg(not(unix))]
+    {
+        let _ = (shared, channel);
+        false
+    }
+}
+
+pub async fn running_turn_channels(
+    shared: &Arc<SharedData>,
+    mailboxes: &HashMap<ChannelId, ChannelMailboxSnapshot>,
+) -> HashSet<ChannelId> {
+    let mut running = settled_turn_channels(shared).await;
+    running.extend(
+        mailboxes
+            .iter()
+            .filter(|(_, snapshot)| snapshot.cancel_token.is_some())
+            .map(|(channel, _)| *channel),
+    );
+    running
+}
+
+pub async fn channel_runs_turn(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
+    mailbox_has_active_turn(shared, channel).await || settlement_holds_turn(shared, channel).await
+}
 
 // Every probe here looks up without creating: a purged channel stays purged, and
 // an absent mailbox holds no turn, as a freshly spawned actor would report.

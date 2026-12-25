@@ -361,7 +361,8 @@ impl QueueService {
                         "UPDATE sessions
                      SET status = 'disconnected',
                          claude_session_id = NULL
-                     WHERE session_key = $1",
+                     WHERE session_key = $1
+                       AND hosted_execution->'location'->>'host' IS DISTINCT FROM 'herdr'",
                     )
                     .bind(session_key)
                     .execute(pool)
@@ -549,7 +550,7 @@ async fn herdr_live_turn_stop<R: QueueCancelPort>(
         "[queue-api] cancel took the Herdr holder stop"
     );
     let fields = json!({
-        "ok": true,
+        "ok": stopping,
         "channel_id": channel.to_string(),
         "session_key": session_key,
         "turn_status": if stopping { "stopping" } else { "refused" },

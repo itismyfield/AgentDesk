@@ -425,3 +425,104 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
         });
     }
 }
+
+#[test]
+fn a_restarted_herdr_turn_takes_one_stop_key_and_keeps_its_session_pg() {
+    use crate::server::routes::{cancel_route_test_app, cancel_route_test_post};
+    use crate::services::discord::health::HealthRegistry;
+    use crate::services::discord::run_herdr_agent_stop;
+    use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
+    use crate::services::session_host::herdr_socket_rig_tests::NODE;
+    use crate::services::tui_o::turn_mode::TestConfirmation;
+    use std::io::Write as _;
+    use std::sync::Arc;
+
+    const AUTH: &str = "restarted-stop";
+    for surface in ["cancel", "agent", "stale", "idle"] {
+        with_cases(|case, _fx, runtime| {
+            if surface == "idle" {
+                if case.provider != ProviderKind::Codex {
+                    return;
+                }
+                let done = json!({"timestamp":chrono::Utc::now(),"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-a"}});
+                let mut rollout = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&case.path)
+                    .unwrap();
+                writeln!(rollout, "{done}").unwrap();
+            }
+            let settlement = tempfile::tempdir().unwrap();
+            let _turns = TestConfirmation::new(case.channel.get());
+            let _hosts = crate::config::session_hosts::force_for_test(
+                Some(NODE),
+                &[(case.channel.get(), NODE)],
+            );
+            let pool = case.shared.pg_pool.clone().unwrap();
+            let channel = case.channel.to_string();
+            let agent = format!("agent-{}", case.provider.as_str());
+            runtime.block_on(async {
+                sqlx::query("INSERT INTO agents (id, name) VALUES ($1, $1)")
+                    .bind(&agent)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                sqlx::query("UPDATE sessions SET status = 'turn_active', agent_id = $2, claude_session_id = 'parent', active_turn_nonce = 'turn-nonce', last_heartbeat = NOW() WHERE channel_id = $1")
+                    .bind(&channel)
+                    .bind(&agent)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                let shared = StoredRuntime::at(settlement.path()).restart(case.shared.clone());
+                let registry = Arc::new(HealthRegistry::new());
+                registry
+                    .register(case.provider.as_str().into(), shared)
+                    .await;
+                if surface == "stale" {
+                    let find = crate::services::agents::turn::find_agent_turn_session_pg;
+                    let expected = find(&pool, &agent).await.unwrap().unwrap();
+                    let expected = expected.herdr_stop.unwrap();
+                    let mut other_execution = expected.clone();
+                    other_execution.execution.execution_nonce = "other".into();
+                    let mut other_turn = expected;
+                    other_turn.turn_nonce = Some("other".into());
+                    for expected in [other_execution, other_turn] {
+                        let answer = run_herdr_agent_stop(&registry, &expected).await.unwrap();
+                        assert_eq!(answer["outcome"], "host_refused", "{answer}");
+                    }
+                } else {
+                    let mut config = crate::config::Config::default();
+                    config.server.auth_token = Some(AUTH.into());
+                    let app =
+                        cancel_route_test_app(config, Some(pool.clone()), Some(registry), "h1");
+                    let uri = match surface {
+                        "agent" => format!("/agents/{agent}/turn/stop"),
+                        _ => format!("/turns/{channel}/cancel"),
+                    };
+                    let bearer = format!("Bearer {AUTH}");
+                    let headers = [("authorization", bearer.as_str())];
+                    let (status, answer) =
+                        cancel_route_test_post(&app, &uri, &headers, r#"{"force":false}"#).await;
+                    assert_eq!(status, axum::http::StatusCode::OK, "{surface}: {answer}");
+                    assert_eq!(answer["ok"], surface != "idle", "{surface}: {answer}");
+                    let field = if surface == "agent" { "status" } else { "turn_status" };
+                    let state = if surface == "idle" { "refused" } else { "stopping" };
+                    assert_eq!(answer[field], state, "{surface}: {answer}");
+                }
+                let row: (String, Option<String>) = sqlx::query_as(
+                    "SELECT status, claude_session_id FROM sessions WHERE channel_id = $1",
+                )
+                .bind(&channel)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(
+                    row,
+                    ("turn_active".into(), Some("parent".into())),
+                    "{surface}"
+                );
+            });
+            let sent = usize::from(matches!(surface, "cancel" | "agent"));
+            assert_eq!(case.escapes(), sent, "{surface}");
+        });
+    }
+}

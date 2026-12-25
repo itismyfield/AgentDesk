@@ -140,20 +140,24 @@ impl<C> ChannelOwners<C> {
     pub fn active_turn_channels(&self) -> Vec<ChannelId> {
         self.delivery_channels()
             .into_iter()
-            .filter(|&channel| {
-                self.opened(channel)
-                    .and_then(|owner| {
-                        owner.try_lock().ok().map(|store| {
-                            store
-                                .settlement()
-                                .attempts()
-                                .any(|(_, attempt)| attempt.phase.holds_turn())
-                        })
-                    })
-                    .unwrap_or_else(|| self.root.has_active_turn(channel).unwrap_or(false))
-            })
+            .filter(|&channel| self.has_active_turn(channel))
             .filter_map(|id| std::num::NonZeroU64::new(id).map(ChannelId::from))
             .collect()
+    }
+
+    pub fn has_active_turn(&self, channel: u64) -> bool {
+        self.knows(channel)
+            && self
+                .opened(channel)
+                .and_then(|owner| {
+                    owner.try_lock().ok().map(|store| {
+                        store
+                            .settlement()
+                            .attempts()
+                            .any(|(_, attempt)| attempt.phase.holds_turn())
+                    })
+                })
+                .unwrap_or_else(|| self.root.has_active_turn(channel).unwrap_or(false))
     }
 
     pub fn recovery_channels(&self) -> impl Iterator<Item = u64> + '_ {
