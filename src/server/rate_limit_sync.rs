@@ -971,6 +971,39 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_unusable_fraction_blanks_only_its_own_window() {
+        use serde_json::json;
+
+        for fraction in [None, Some(json!(null)), Some(json!(-0.1)), Some(json!(1.1))] {
+            let mut payload = json!({"command":{"data":{"groups":[
+                {"buckets":[
+                    {"id":"gemini-weekly","remaining_fraction":0.76},
+                    {"id":"gemini-5h","reset_time":"2000-01-01T00:00:00Z"}
+                ]},
+                {"buckets":[
+                    {"id":"3p-weekly","remaining_fraction":0.5},
+                    {"id":"3p-5h","remaining_fraction":0}
+                ]}
+            ]}}});
+            if let Some(fraction) = &fraction {
+                payload["command"]["data"]["groups"][0]["buckets"][1]["remaining_fraction"] =
+                    fraction.clone();
+            }
+            let buckets = parse_antigravity_usage(&serde_json::to_vec(&payload).unwrap());
+            assert_eq!(
+                buckets.unwrap(),
+                vec![
+                    json!({"name":"7d Gemini","limit":100,"used":24,"remaining":76,"reset":null}),
+                    json!({"name":"5h Gemini","limit":100,"used":null,"remaining":null,"reset":946_684_800}),
+                    json!({"name":"7d Claude·GPT","limit":100,"used":50,"remaining":50,"reset":null}),
+                    json!({"name":"5h Claude·GPT","limit":100,"used":100,"remaining":0,"reset":null}),
+                ],
+                "remaining_fraction={fraction:?}"
+            );
+        }
+    }
+
+    #[test]
     fn antigravity_reset_is_optional_but_must_be_a_timestamp_when_present() {
         use serde_json::json;
 
