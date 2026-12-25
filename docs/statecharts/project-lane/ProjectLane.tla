@@ -10,7 +10,7 @@ Init == \E review \in BOOLEAN :
         lane = [review |-> review, changed |-> FALSE, phase |-> "Reserved", seat |-> FALSE, live |-> 0,
                 session |-> 0, node |-> 0, account |-> 0, blocked |-> {},
                 turns |-> 0, asks |-> 0, quotaFailures |-> 0,
-                cancel |-> FALSE, cancelProof |-> FALSE]
+                cancel |-> FALSE, cancelProof |-> FALSE, finish |-> FALSE, turnsAtFinish |-> 0]
 
 Refused == lane.review /\ lane.changed /\ Mutation # "accept-changed"
 
@@ -23,7 +23,7 @@ RefuseChanged ==
     /\ lane' = [lane EXCEPT !.phase = "Errored", !.seat = FALSE]
 
 Acquire ==
-    /\ lane.phase \in {"Reserved", "Deferred"}
+    /\ lane.phase \in {"Reserved", "Deferred"} /\ ~lane.finish
     /\ lane' = [lane EXCEPT !.phase = "Ready", !.seat = TRUE, !.node = 1]
 
 NoAccount ==
@@ -37,6 +37,7 @@ NoSeat ==
 
 Launch(account) ==
     /\ lane.phase = "Ready" /\ lane.live = 0 /\ lane.turns < 3 /\ ~Refused
+    /\ (~lane.finish \/ Mutation = "start-after-finish")
     /\ account \in Accounts \ lane.blocked
     /\ lane' = [lane EXCEPT !.phase = "Running", !.live = 1, !.session = 1,
                  !.account = account, !.turns = @ + 1]
@@ -74,7 +75,7 @@ ProcessExit ==
 Orphan ==
     /\ lane.phase = "Running"
     /\ \/ lane' = [lane EXCEPT !.phase = "Errored", !.seat = FALSE, !.live = 0]
-       \/ /\ lane.asks = 0
+       \/ /\ lane.asks = 0 /\ ~lane.finish
           /\ lane' = [lane EXCEPT !.phase = "Ready", !.live = 0, !.asks = 1]
 
 ValidReport ==
@@ -83,8 +84,17 @@ ValidReport ==
 
 InvalidReport ==
     /\ lane.phase = "Review" /\ ~Refused
-    /\ IF lane.asks = 0 THEN lane' = [lane EXCEPT !.phase = "Ready", !.asks = 1]
+    /\ IF lane.asks = 0 /\ ~lane.finish THEN lane' = [lane EXCEPT !.phase = "Ready", !.asks = 1]
        ELSE lane' = [lane EXCEPT !.phase = "Errored", !.seat = FALSE]
+
+FinishAssigned ==
+    /\ lane.phase \notin Terminal /\ ~lane.cancel /\ ~lane.finish
+    /\ lane' = [lane EXCEPT !.finish = TRUE, !.turnsAtFinish = lane.turns]
+
+FinishSettled ==
+    /\ lane.finish /\ ~lane.cancel /\ lane.live = 0
+    /\ lane.phase \in {"Reserved", "Ready", "Deferred"}
+    /\ lane' = [lane EXCEPT !.phase = "Cancelled", !.seat = FALSE, !.cancelProof = TRUE]
 
 Cancel ==
     /\ lane.phase \notin Terminal \cup {"Stopping"} /\ ~lane.cancel
@@ -109,7 +119,7 @@ Done == lane.phase \in Terminal /\ UNCHANGED vars
 
 Next == ChangeTarget \/ RefuseChanged \/ Acquire \/ NoAccount \/ NoSeat \/ (\E account \in Accounts : Launch(account))
     \/ RepeatPoll \/ LostContact \/ RecoverContact \/ QuotaExit \/ QuotaReset
-    \/ ProcessExit \/ Orphan \/ ValidReport \/ InvalidReport \/ Cancel \/ StopExit \/ Wait \/ Done
+    \/ ProcessExit \/ Orphan \/ ValidReport \/ InvalidReport \/ FinishAssigned \/ FinishSettled \/ Cancel \/ StopExit \/ Wait \/ Done
 
 OneLiveProcess == lane.live <= 1
 LiveOwnerHasSeat == lane.live > 0 => lane.seat /\ lane.session = 1 /\ lane.node = 1
@@ -119,6 +129,7 @@ DeferredSameSession == lane.phase = "Deferred" => lane.session = 1 /\ lane.turns
 PassedReviewSawOneTarget == lane.phase = "Passed" /\ lane.review => ~lane.changed
 QuotaDoesNotCountFailure == lane.quotaFailures = 0
 AskAtMostOnce == lane.asks <= 1
+FinishStartsNothing == lane.finish => lane.turns = lane.turnsAtFinish
 NoLaunchAfterCancel == lane.cancel => lane.phase \in {"Stopping", "Unknown", "Cancelled"}
 CancelNeedsProof == lane.phase = "Cancelled" => lane.cancelProof /\ lane.live = 0
 TerminalReleasesSeat == lane.phase \in Terminal => ~lane.seat /\ lane.live = 0

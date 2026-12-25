@@ -11,7 +11,8 @@ use super::error::{ProjectError, Result};
 use super::events::{Place, record};
 use super::items::{self, Item};
 use super::{
-    Control, Project, Workspaces, conflict, find, invalid, lock, missing, pipelines, share, write,
+    Control, Project, Workspaces, conflict, find, invalid, lock, missing, pipelines, sessions,
+    share, write,
 };
 use crate::config::WorkspaceConfig;
 use crate::domain::decision_options::AskOption;
@@ -83,6 +84,8 @@ macro_rules! due {
     () => {
         "(r.state = 'reserved' OR r.state <> 'settled' AND r.check_after <= clock_timestamp())
          AND (r.resource_held OR p.control = 'running' AND r.control_epoch = p.control_epoch
+              OR p.control = 'stopping' AND r.node_id IS NOT NULL AND r.state <> 'reserved'
+                 AND r.executor->>'type' = 'tool' AND r.started_at IS NOT NULL AND r.handle IS NOT NULL
               OR r.node_id IS NOT NULL AND r.executor->>'lane' IS NOT NULL
                  AND r.evidence->'cancel' = 'true')"
     };
@@ -205,6 +208,12 @@ impl Open {
             depends_on: self.needs,
             item: self.item,
         }
+    }
+
+    pub fn admits(&self, run: &Run) -> bool {
+        self.project.control == Control::Running
+            && self.project.control_epoch == run.control_epoch
+            && self.item.status != ItemStatus::Cancelled
     }
 
     fn startable(&self) -> bool {
@@ -621,15 +630,6 @@ pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> Result<Vec<U
     Ok(rows.bind(project).fetch_all(conn).await?)
 }
 
-pub async fn sessions(conn: &mut PgConnection, project: &str) -> Result<Vec<String>> {
-    let rows = sqlx::query_scalar(
-        "SELECT DISTINCT s.session_key FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
-         JOIN sessions s ON r.evidence->>'thread_id' IN (s.thread_channel_id, s.channel_id)
-         WHERE i.project_id = $1 AND s.status NOT IN ('disconnected', 'aborted')",
-    );
-    Ok(rows.bind(project).fetch_all(conn).await?)
-}
-
 pub async fn name_models(pool: &PgPool) -> Result<()> {
     sqlx::query(
         "UPDATE stage_runs r SET evidence = jsonb_set(r.evidence, '{model}', said.model)
@@ -801,6 +801,7 @@ async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> Result<Vec<Mat
          JOIN projects lw ON lw.id = lv.project_id
          WHERE r.id = $1 OR (CASE WHEN l.resource_held THEN r.batch_id = l.batch_id
              ELSE NOT r.resource_held AND r.owner = l.owner AND r.kind = l.kind
+                  AND l.started_at IS NULL AND r.started_at IS NULL
                   AND r.executor = l.executor
                   AND r.evidence->'tool_hash' = l.evidence->'tool_hash'
                   AND w.workspace_id = lw.workspace_id AND i.repo IS NOT DISTINCT FROM li.repo END
@@ -913,7 +914,8 @@ pub async fn consume(
     if !lead.resource_held && !cancelling_lane {
         let wait = tool.map_or(0, |tool| tool.batch_wait_s);
         let first = runs.iter().map(|run| run.reserved_at).min();
-        let early = first.is_some_and(|first| now < first + Duration::seconds(wait.into()));
+        let early = lead.started_at.is_none()
+            && first.is_some_and(|first| now < first + Duration::seconds(wait.into()));
         if early && runs.len() < most as usize {
             return Ok(Vec::new());
         }
