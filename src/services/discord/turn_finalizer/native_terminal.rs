@@ -5,9 +5,10 @@ use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
 use crate::services::discord::recovery_engine::host_reconcile::claude_row;
 use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_o::shadow::capture::{Fingerprint, MAX_PARTIAL_BYTES, SourceCapture};
-use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, SourceId};
+use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, SourceId, SourceRange};
 use crate::services::tui_o::writer::input_facts::native::terminal::{RawWitness, Tail, raw_closer};
 use crate::services::tui_o::writer::input_facts::native::{Observation, Projection};
+use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Take};
 
@@ -20,7 +21,11 @@ fn source_id(source: &Source) -> SourceId {
     }
 }
 
-pub(crate) fn ended_rows(ticket: &Ticket) -> Option<(Projection, u64)> {
+pub(crate) fn ended_rows(
+    ticket: &Ticket,
+    binding_seq: u64,
+    generation: u64,
+) -> Option<(Projection, Observation, NoticeOrigin)> {
     let source = ticket.source.as_ref()?;
     let binding = SourceBinding {
         channel_id: ticket.channel_id,
@@ -29,8 +34,31 @@ pub(crate) fn ended_rows(ticket: &Ticket) -> Option<(Projection, u64)> {
     };
     let end = std::fs::metadata(&source.transcript).ok()?.len();
     let prefix = SourceCapture::open(source_id(source), end).ok()?;
-    let (_, read) = Projection::reopen(binding, end, &prefix.prefix_hash()).ok()?;
-    Some((read.ok()?, end))
+    let (_, read) = Projection::reopen(binding.clone(), end, &prefix.prefix_hash()).ok()?;
+    let origin = NoticeOrigin {
+        record: SourceRange {
+            source: source_id(source),
+            start: 0,
+            end,
+        },
+        logical_session: ticket.key.owner()?.into(),
+        binding_seq,
+        execution_nonce: ticket.key.execution_nonce()?.into(),
+    };
+    let seen = Observation {
+        binding,
+        generation,
+        binding_seq,
+        revision: 0,
+        through: end,
+        registrations_fingerprint: String::new(),
+        devices: Vec::new(),
+        terminal: None,
+        evidence: Vec::new(),
+        running: Vec::new(),
+        receipts: Vec::new(),
+    };
+    Some((read.ok()?, seen, origin))
 }
 
 pub(crate) fn unanswered(source: Option<Source>, hash: &str) -> Option<bool> {

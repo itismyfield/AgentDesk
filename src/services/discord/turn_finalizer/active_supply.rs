@@ -25,14 +25,14 @@ use crate::services::tui_o::writer::{
     host::no_debt,
     input_facts::native::terminal::Tail,
     input_facts::native::{
-        Barrier as ObservedBarrier, MembershipReceipt, Observation, Registration,
-        registrations_fingerprint, with_devices,
+        Barrier as ObservedBarrier, Evidence, Observation, Registration, registrations_fingerprint,
+        with_devices,
     },
     input_notices::NoticeOrigin,
 };
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Barrier, ChannelStore, Command, EffectCapture, EffectReason,
-    NativeControlResult, Receipt, ReceiptKind, Refusal, SourceHandle, StoreError,
+    NativeControlResult, Receipt, ReceiptKind, Refusal, StoreError,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::{future::Future, pin::Pin};
@@ -58,19 +58,22 @@ pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEven
     }
 }
 
-pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
+fn logged_port(shared: Arc<SharedData>, channel: u64) -> Option<Port> {
     use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
-    let Some(provider) = ShadowProvider::parse(shared.provider.as_str()) else {
-        return;
-    };
-    let port = Port {
+    let provider = ShadowProvider::parse(shared.provider.as_str())?;
+    Some(Port {
         channel,
         shared,
         bindings: Arc::new(ChannelBindingLog::new(channel, provider)),
         provider_row: Default::default(),
         mark_retry: Default::default(),
-    };
-    tokio::spawn(async move { port.progress().await });
+    })
+}
+
+pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
+    if let Some(port) = logged_port(shared, channel) {
+        tokio::spawn(async move { port.progress().await });
+    }
 }
 
 pub fn drain_agy_at_boot(shared: &Arc<SharedData>) {
@@ -253,7 +256,16 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
             returned.map_err(store_error)?;
             (shared.router_ports.owner_wake)(shared, channel);
         } else {
-            if settle_answered(&mut store, &id, ticket).await.is_none() {
+            let bound = store.settlement().attempt(&id);
+            let seq = bound.and_then(|it| it.phase.source()).map(|it| it.ordinal);
+            drop(store);
+            if let (Some(port), Some(seq)) = (logged_port(shared.clone(), channel.get()), seq)
+                && let Err(detail) = port.settle_answered(&owner, ticket, seq).await
+            {
+                tracing::debug!(channel_id = channel.get(), %detail, "ended input has no answer");
+            }
+            let mut store = owner.lock().await;
+            if store.restart_group(&id, nonce).is_some() {
                 for message in originals {
                     reply(message).await?;
                 }
@@ -264,51 +276,6 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
         }
     }
     Ok(())
-}
-
-async fn settle_answered(store: &mut ChannelStore, id: &AttemptId, ticket: Ticket) -> Option<()> {
-    use crate::services::tui_input::human_frame::history::v2::native::Disposition::Executed;
-    let (asked, registrations) = (ticket.clone(), store.native_evidence_registrations());
-    let read = store.effect_io(move || {
-        let (rows, end) = ended_rows(&asked)?;
-        let receipts = rows.receipts(&registrations);
-        Some((rows, end, receipts))
-    });
-    let (rows, end, receipts) = read.await.ok()??;
-    let phase = &store.settlement().attempt(id)?.phase;
-    if phase.receipts().is_none() {
-        let found = receipts.iter().find(|it| *it.identity().1 == ticket)?;
-        let receipt = member_receipt(phase.source()?, found).ok()?;
-        let (_, row, _, hash) = found.record();
-        let recorded = store.record_exact_receipt(id, &ticket, receipt, row, hash, end);
-        recorded.await.ok()?;
-    }
-    let registrations = store.native_evidence_registrations();
-    let read = store.effect_io(move || rows.analyze_for_settlement(&registrations, None));
-    let mut read = read.await.ok()?.ok()?.evidence.into_iter();
-    let ended = read.find(|it| it.ticket == ticket && it.disposition == Executed)?;
-    let advanced = store.advance_source(id, &ended.ticket, ended.range.1);
-    advanced.await.ok()?;
-    let input = store.settlement().attempt(id)?;
-    let (command, capture) = capture_evidence(input, id, &ended, None, None, false).ok()?;
-    let settled = store.publish_effect(id.clone(), command, capture);
-    settled.await.ok()
-}
-
-fn member_receipt(bound: &SourceHandle, evidence: &MembershipReceipt) -> Result<Receipt, String> {
-    let (kind, _, (start, end), _) = evidence.record();
-    let kind = match kind {
-        "user" => ReceiptKind::User,
-        "command" => ReceiptKind::Command,
-        _ => return Err("not a native membership receipt".into()),
-    };
-    Ok(Receipt {
-        source: bound.source.clone(),
-        generation: bound.generation,
-        kind,
-        row: start,
-        end,
-    })
 }
 
 pub async fn recover_ended(
@@ -560,7 +527,52 @@ fn store_error(error: StoreError) -> String {
     format!("{error:?}")
 }
 
+fn registered(owner: &ChannelStore, observed: &Observation) -> Vec<Registration> {
+    let registrations = owner.native_evidence_registrations();
+    let known = registrations.iter().cloned();
+    known
+        .map(|registration| with_devices(registration, &observed.devices))
+        .filter(|registration| {
+            registration.ticket.source.is_none() || registration.matches(&observed.binding)
+        })
+        .collect()
+}
+
 impl Port {
+    async fn settle_answered(
+        &self,
+        owner: &ChannelOwner,
+        ticket: Ticket,
+        seq: u64,
+    ) -> Result<(), String> {
+        use crate::services::tui_input::human_frame::history::v2::native::Disposition::Executed;
+        let (asked, generation) = (ticket.clone(), self.shared.restart.current_generation);
+        let read = tokio::task::spawn_blocking(move || ended_rows(&asked, seq, generation));
+        let (rows, mut seen, origin) = (read.await.map_err(|error| error.to_string())?)
+            .ok_or("ended transcript unavailable")?;
+        for round in 0.. {
+            let registrations = registered(&*owner.lock().await, &seen);
+            seen.registrations_fingerprint = registrations_fingerprint(&registrations)?;
+            seen.receipts = rows.receipts(&registrations);
+            if seen.receipts.is_empty() || round > registrations.len() {
+                seen.evidence = rows.analyze_for_settlement(&registrations, None)?.evidence;
+                break;
+            }
+            let recorded = self.record_receipt(seen.clone(), seen.clone(), origin.clone());
+            if recorded.await? == ReceiptReply::Contested {
+                return Err("ended receipt contested".into());
+            }
+        }
+        let position = |found: &dyn Fn(&Evidence) -> bool| seen.evidence.iter().position(found);
+        let own = position(&|it| it.ticket == ticket && it.disposition == Executed)
+            .ok_or("ended input was not answered")?;
+        let run = &seen.evidence[own].run;
+        let lead = position(&|it| it.run == *run && it.ticket.owning_episode.is_some());
+        self.publish(seen.clone(), seen, lead.unwrap_or(own), origin)
+            .await
+            .map(drop)
+    }
+
     async fn owner(&self) -> Result<Owner, String> {
         self.shared
             .restart
@@ -593,16 +605,9 @@ impl Port {
         {
             return Err("native observation superseded".into());
         }
-        let registrations: Vec<_> = owner
-            .native_evidence_registrations()
-            .iter()
-            .cloned()
-            .map(|registration| with_devices(registration, &observed.devices))
-            .filter(|registration| {
-                registration.ticket.source.is_none() || registration.matches(&observed.binding)
-            })
-            .collect();
-        if registrations_fingerprint(&registrations)? != observed.registrations_fingerprint {
+        if registrations_fingerprint(&registered(owner, observed))?
+            != observed.registrations_fingerprint
+        {
             return Err("native registrations superseded".into());
         }
         Ok(ordinals)
@@ -665,8 +670,19 @@ impl Port {
         {
             return Err("native receipt source differs".into());
         }
-        let (_, row, _, hash) = evidence.record();
-        let receipt = member_receipt(bound, evidence)?;
+        let (kind, row, (start, end), hash) = evidence.record();
+        let kind = match kind {
+            "user" => ReceiptKind::User,
+            "command" => ReceiptKind::Command,
+            _ => return Err("not a native membership receipt".into()),
+        };
+        let receipt = Receipt {
+            source: bound.source.clone(),
+            generation: bound.generation,
+            kind,
+            row: start,
+            end,
+        };
         match owner
             .record_exact_receipt(&id, ticket, receipt, row, hash, current.through)
             .await
