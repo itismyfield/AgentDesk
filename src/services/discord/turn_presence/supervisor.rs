@@ -914,7 +914,7 @@ impl Effects for LiveEffects {
         self.shared.turn_view_reconciler.clear_busy_injected(
             self.shared.clone(),
             ChannelId::new(channel),
-            aborted,
+            (!aborted).then_some(('✅', true, "busy_inject_idle")),
         );
     }
 

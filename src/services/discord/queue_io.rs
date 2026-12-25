@@ -225,21 +225,26 @@ pub(in crate::services::discord) async fn clear_exited_early(
     }
     ids.sort_unstable();
     ids.dedup();
-    clear_discarded_early(shared, channel, &ids).await;
+    clear_discarded_early(shared, channel, &ids, false).await;
 }
 
-pub async fn clear_discarded_early(shared: &SharedData, channel: ChannelId, ids: &[MessageId]) {
+pub async fn clear_discarded_early(
+    shared: &SharedData,
+    channel: ChannelId,
+    ids: &[MessageId],
+    explicit_clear: bool,
+) {
     #[cfg(unix)]
     Box::pin(input_owner::early_pending::clear_left(
         shared,
         channel,
         ids.iter().copied(),
-        false,
+        explicit_clear && shared.provider == ProviderKind::Antigravity,
         "queue_exit_accept_pending",
     ))
     .await;
     #[cfg(not(unix))]
-    let _ = (shared, channel, ids);
+    let _ = (shared, channel, ids, explicit_clear);
 }
 
 pub struct CancelledInput {
