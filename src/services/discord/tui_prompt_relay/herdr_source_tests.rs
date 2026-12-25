@@ -7,6 +7,8 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use adk_engine::services::session_selector_validity::selected_provider_session;
+
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{expected, owner};
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -29,7 +31,6 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::HerdrMismatch;
 use crate::services::session_host::HerdrPaneEvidence;
 use crate::services::session_host::{EvidenceGap, ServerWitness};
-use crate::services::session_selector_validity::selected_provider_session;
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_o::store::spool::Cursor;
 use crate::services::tui_o::writer::host::test_io::{BindingLogHost, Posts};
@@ -1185,6 +1186,7 @@ fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
     let herdr = &mut Herdr::with_provider("idle-poll-codex", rt, &ProviderKind::Codex);
     let (channel, logical) = (herdr.channel, herdr.logical().to_owned());
     let (nonce, source, reader) = attach_codex(herdr, &uuid());
+    let latest = herdr.log().last().unwrap().clone();
 
     let expected = herdr
         .bound()
@@ -1256,7 +1258,7 @@ fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
     let rows: String = turn.iter().map(|row| format!("{row}\n")).collect();
     let mut file = std::fs::OpenOptions::new()
         .append(true)
-        .open(&rollout)
+        .open(&source.path)
         .unwrap();
     std::io::Write::write_all(&mut file, rows.as_bytes()).unwrap();
     for _ in 0..2 {
