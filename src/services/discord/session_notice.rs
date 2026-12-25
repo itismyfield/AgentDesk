@@ -9,7 +9,6 @@ use std::sync::Arc;
 // Injected-prompt classification and input notices, re-imported by `tui_prompt_relay`.
 pub mod injected_prompt_policy;
 pub mod input_notice;
-mod input_notice_memo;
 pub mod observed_prompt_decision;
 
 pub fn preview(text: &str) -> String {

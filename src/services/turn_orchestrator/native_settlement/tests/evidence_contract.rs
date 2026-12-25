@@ -178,7 +178,7 @@ fn prepared(dir: &std::path::Path, channel: u64) -> (Registry, native::Ticket) {
     let target =
         json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"run","root":"/test"});
     let mut f = Fixture::at_message(dir.join("base.json"), channel, 42, true, target);
-    let history = Registry::at(dir.join("injected_frames.json"));
+    let history = Registry::at(dir.join("frames.json"));
     let identity = json!({"primary":42,"queued_generation":5,"sources":[
         {"message_id":42,"queued_generation":5},{"message_id":43,"queued_generation":6}]});
     f.input["identity"] = identity.clone();

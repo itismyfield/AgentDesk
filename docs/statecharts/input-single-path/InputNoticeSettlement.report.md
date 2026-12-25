@@ -87,10 +87,10 @@ Counterexample correspondence with the baseline:
 
 1. Register → native row after enqueue-only receipt → Pending forever: admission's Pending
    branch (`src/services/tui_o/writer/input_notices/admission.rs:81`) waits for a receipt;
-   `history.rs:488` does not perform the new bounded source attribution. No user receipt for
+   `history.rs` does not perform the new bounded source attribution. No user receipt for
    attempt 1 is manufactured by the model. R1/R2/R3/R8a still require actual writer RED tests.
 2. Global known after an attempt was consumed → direct twin Excluded: this is a forbidden
-   shortcut, **not baseline behavior**. `src/services/tui_input/human_frame/history.rs:354`
+   shortcut, **not baseline behavior**. `src/services/tui_input/human_frame/history.rs`
    compares class hashes globally; using it as ownership would lose the source/UUID distinction.
    R5b must distinguish the current baseline Pending from the proposed fix Posted.
 3. Backend accepted → crash before enqueue, or backend effect with error/409 → no echo:

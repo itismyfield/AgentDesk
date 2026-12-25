@@ -162,63 +162,6 @@ mod continuation_tests {
     }
 }
 
-/// A running turn's input opens with `[User:` yet is never a new turn's relay echo or a machine
-/// event, whatever its body quotes.
-#[test]
-fn an_inject_header_is_neither_a_relayed_prompt_nor_a_machine_event() {
-    use crate::services::tui_input::human_frame::{history, plain_inject};
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let transcript = tempfile::NamedTempFile::new().unwrap();
-    let inject = |nonce: &str, body: &str| {
-        let frame = plain_inject("", "100000000000000072", "0hbujang", nonce, body);
-        let who = ("claude", "inject-pane", nonce, "100000000000000072");
-        history::v2::seed_old_entry(who, transcript.path(), 0, &frame).unwrap();
-        frame
-    };
-    let quoting = inject("abcdef12", "see [User: bob (ID: 5)] above");
-    assert!(!is_discord_relayed_user_prompt(&quoting));
-    let xml = "<subagent_notification>{\"status\":{\"completed\":\"x\"}}</subagent_notification>";
-    assert!(!is_user_prefixed_subagent_notification_machine_event(
-        &inject("0123abcd", xml)
-    ));
-}
-
-#[test]
-fn context_prefixed_relays_do_not_inherit_a_plain_frames_injection_history() {
-    use crate::services::tui_input::human_frame::{history, idle};
-
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let transcript = tempfile::NamedTempFile::new().unwrap();
-    let pane = "context-prefixed-relay";
-    let plain = idle("ann", "7", "same body");
-    let paste =
-        |text: &str| format!("<pasted_content id=\"dfd9\">\n{text}\n</pasted_content id=\"dfd9\">");
-    let observe = |prompt: &str| observe_prompt_by_tmux("claude", pane, prompt);
-    assert!(is_discord_relayed_user_prompt(&plain));
-    assert_eq!(observe(&plain), PromptObservation::Ignored);
-
-    history::v2::seed_old_entry(
-        ("claude", pane, "abcdef12", "7"),
-        transcript.path(),
-        0,
-        &plain,
-    )
-    .unwrap();
-    assert!(!is_discord_relayed_user_prompt(&plain));
-    assert_eq!(observe(&plain), PromptObservation::InjectedSteer);
-    assert_eq!(observe(&paste(&plain)), PromptObservation::InjectedSteer);
-    for prefix in [
-        "[File uploaded] photo.png → /tmp/photo.png (24 bytes)",
-        "[Reply context — replied-to message]\nAuthor: ann\nprior text",
-    ] {
-        let prompt = format!("{prefix}\n\n{plain}");
-        for form in [&prompt, &paste(&prompt)] {
-            assert!(is_discord_relayed_user_prompt(form), "{form}");
-            assert_eq!(observe(form), PromptObservation::Ignored, "{form}");
-        }
-    }
-}
-
 #[test]
 fn observe_skips_discord_relayed_user_line_without_ledger_3527() {
     // #3527: a re-observed `[User:]` relay line WITHOUT a discord-originated

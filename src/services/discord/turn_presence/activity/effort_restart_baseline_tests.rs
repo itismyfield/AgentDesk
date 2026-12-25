@@ -816,8 +816,8 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
         None
     };
     writer.refresh_for_test(provider).await.unwrap();
-    let fresh = writer.read_sources_for_test();
-    writer.prepare_notices_for_test(&fresh).await;
+    writer.read_sources_for_test();
+    writer.prepare_notices_for_test().await;
     assert!(
         !writer.writer_for_test().is_stopped(),
         "{case} {:?}",
@@ -878,8 +878,8 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
         }
         if phase != "first" {
             writer.refresh_for_test(provider).await.unwrap();
-            let fresh = writer.read_sources_for_test();
-            writer.prepare_notices_for_test(&fresh).await;
+            writer.read_sources_for_test();
+            writer.prepare_notices_for_test().await;
         }
         writer.deliver_owed_for_test(&progress).await;
         assert!(
