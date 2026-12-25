@@ -41,14 +41,12 @@ impl SnapshotV2 {
     }
 }
 
-impl PendingQueueItem {
-    fn waits_as_verified_human(&self) -> bool {
-        let sources = &self.source_message_queued_generations;
-        self.entry.start_failures == 0
-            && self.entry.retry.is_none()
-            && !sources.is_empty()
-            && sources.iter().all(|source| source.verified_human)
-    }
+fn waits_as_verified_human(item: &PendingQueueItem) -> bool {
+    let sources = &item.source_message_queued_generations;
+    item.entry.start_failures == 0
+        && item.entry.retry.is_none()
+        && !sources.is_empty()
+        && sources.iter().all(|source| source.verified_human)
 }
 
 impl Owner {
@@ -116,12 +114,12 @@ impl Owner {
         let mut at = last;
         let tried = if history { 0 } else { self.tried_unit() };
         let protected = tried.max(self.protected_unit().max(usize::from(self.seed_front())));
-        while at > protected && (history || fresh.waits_as_verified_human()) {
+        while at > protected && (history || waits_as_verified_human(fresh)) {
             let before = &next.items[at - 1];
             if before.queued_generation != fresh.queued_generation
                 || before.message_id <= fresh.message_id
                 || !self.person_at(at - 1)
-                || !(history || before.waits_as_verified_human())
+                || !(history || waits_as_verified_human(before))
             {
                 break;
             }
