@@ -1159,7 +1159,6 @@ fn m2_settlement_mailbox_unreadable_is_indeterminate_pg() {
                 probe_ended.store(true, Ordering::SeqCst);
             })
         }));
-        test_turn::arm_settlement_panic();
         let result = service.terminate(NONCE).await;
         assert!(
             ended.load(Ordering::SeqCst),

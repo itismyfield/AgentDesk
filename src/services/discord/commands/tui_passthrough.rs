@@ -246,6 +246,7 @@ async fn autocomplete_effort(
     .add_string_choice(DEFAULT_EFFORT, DEFAULT_EFFORT)
 }
 
+#[doc = "이 채널의 추론 강도(effort)를 저장하거나 기본값으로 되돌립니다"]
 #[poise::command(slash_command, rename = "effort")]
 pub(in crate::services::discord) async fn cmd_effort(
     ctx: Context<'_>,

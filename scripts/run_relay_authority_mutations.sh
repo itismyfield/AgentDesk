@@ -421,9 +421,9 @@ register_mutation \
 
 register_mutation \
   foreign-claim "$TURN_CLAIM" \
-  'if key.user_msg_id == 0 || (active.is_some() && !key.matches_episode_nonce(observed_nonce)) {' \
-  'if key.user_msg_id == 0 {' \
-  'services::discord::turn_finalizer::episode::tests::episode_claim_types_and_logs_identity_mismatch' \
+  'Some(token),' \
+  'None,' \
+  'services::discord::herdr_terminate::tests::idle_cleanup_requires_the_same_expired_rowless_turn' \
   adk-discord
 
 validate_shards

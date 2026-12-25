@@ -1,43 +1,29 @@
 use super::*;
 
 pub(super) async fn settle(
-    settled: &mut HashMap<TurnKey, Instant>,
-    key: TurnKey,
-    provider: &ProviderKind,
-    actor: Weak<CancelToken>,
     shared: &Arc<SharedData>,
-) -> FinalizeOutcome {
-    #[cfg(unix)]
-    if shared.holds_native_finalizer(provider, key) {
-        return FinalizeOutcome::Deferred;
+    provider: &ProviderKind,
+    key: TurnKey,
+    token: Arc<CancelToken>,
+) -> (Option<Arc<CancelToken>>, Option<String>) {
+    let result = episode::claim(shared, provider, key, token).await;
+    if result.0.is_some() {
+        cleanup::schedule_input_reaction(shared, key, "turn_finalizer_cleanup");
+        episode::publish_released(shared, key);
+        let decremented = crate::services::discord::saturating_decrement_global_active(shared);
+        let global_active = shared
+            .restart
+            .global_active
+            .load(std::sync::atomic::Ordering::Relaxed);
+        tracing::debug!(
+            target: "agentdesk::global_active",
+            channel_id = key.channel_id.get(),
+            user_msg_id = key.user_msg_id,
+            global_active,
+            decremented,
+            "global_active decrement"
+        );
+        episode::publish_queue_eligible(shared, key);
     }
-    if settled.contains_key(&key) {
-        return FinalizeOutcome::AlreadyFinalized;
-    }
-    settled.insert(key, Instant::now());
-    #[cfg(any(test, feature = "test-support"))]
-    test_panic_hook::maybe_panic_in_finalize();
-    let Some(actor) = actor.upgrade() else {
-        return FinalizeOutcome::AlreadyFinalized;
-    };
-    let Ok(removed_token) = episode::claim(shared, provider, key, actor).await else {
-        return FinalizeOutcome::AlreadyFinalized;
-    };
-    cleanup::schedule_input_reaction(shared, key, "turn_finalizer_cleanup");
-    episode::publish_released(shared, key);
-    let decremented = crate::services::discord::saturating_decrement_global_active(shared);
-    let global_active = shared
-        .restart
-        .global_active
-        .load(std::sync::atomic::Ordering::Relaxed);
-    tracing::debug!(
-        target: "agentdesk::global_active",
-        channel_id = key.channel_id.get(),
-        user_msg_id = key.user_msg_id,
-        global_active,
-        decremented,
-        "global_active decrement"
-    );
-    episode::publish_queue_eligible(shared, key);
-    FinalizeOutcome::Finalized { removed_token }
+    result
 }
