@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::board::{Case, Slot};
@@ -42,7 +41,7 @@ impl Case {
                     }
                     let mut run = self.past((&by.id, key), slot, Kind::Work, Outcome::Passed);
                     if let Some((maker, report)) = report {
-                        let report = Report::deserialize(report);
+                        let report = Report::parse(report);
                         let report = report.map_err(|_| Refusal::new("malformed", &by.id))?;
                         run.outputs = Some(self.drafts(by, maker, &report)?);
                     }

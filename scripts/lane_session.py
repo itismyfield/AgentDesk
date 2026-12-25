@@ -339,7 +339,9 @@ class Lane:
                   f"Write the final JSON submission to this exact file: {active / 'result.json'}. "
                   f"Put produced files under {active / 'outputs'}. The working tree is separate. "
                   "Use the supplied submit form. For commit outputs give the pushed branch tip; for file "
-                  "outputs give the path under the stated outputs directory. Do not include credentials.\n\n"
+                  "outputs give the path under the stated outputs directory. For a classified work item, "
+                  "set top-level risk_tier to risk-low or risk-mid, outside outputs and candidates; omit "
+                  "it if unclassified. Do not include credentials.\n\n"
                   + json.dumps(request, ensure_ascii=False, indent=2))
             args = [*self.command, action if action == "ask" else ("resume" if reuse else "start"),
                     "--host", self.host, "--provider", self.provider, "--session", sid, "--account", account]
@@ -411,6 +413,8 @@ class Lane:
                 return self.report("invalid_result", reason="결과의 확인 간격이 올바르지 않습니다.")
             reply = self.report("pending", started=False, check_after_s=delay,
                                 reason=str(output.get("reason", ""))[:256])
+            if "risk_tier" in output:
+                reply["risk_tier"] = output["risk_tier"]
             reply["handle"]["deferred_turn"] = turn
             return reply
         return {**self.report(output["status"]), **output}

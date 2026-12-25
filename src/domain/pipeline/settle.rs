@@ -1,5 +1,4 @@
 use chrono::Duration;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -27,7 +26,7 @@ impl Case {
         if run.executor == Executor::Decision {
             return Err(Refusal::new("decision_needs_choice", run.stage_id));
         }
-        let report = Report::deserialize(written);
+        let report = Report::parse(written);
         let report = report.map_err(|error| Refusal::new("malformed", error.to_string()))?;
         run.handle = report.handle.clone().or(run.handle);
         run.cost_usd = report.cost_usd.filter(|usd| *usd >= 0.0).or(run.cost_usd);
@@ -85,7 +84,7 @@ impl Case {
         let back = granted.filter_map(|by| {
             let target = self.index(by.target_run_id?).ok()?;
             let idle = matches!(self.runs[target].state, State::Reserved | State::Settled);
-            let report = Report::deserialize(&by.verdict.as_ref()?.report).ok()?;
+            let report = Report::parse(&by.verdict.as_ref()?.report).ok()?;
             let made = self.returned(by, &report).ok()??;
             idle.then(|| (made, Failure::new(Some(by.id), &report.reason)))
         });
