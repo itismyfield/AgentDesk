@@ -11,11 +11,13 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::herdr::BootPorts;
+use super::herdr_tests::child_scope;
 use super::*;
 use crate::config::{TestEnvVarGuard as Guard, TestRuntimeRootGuard};
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedOwner, HostedRecord, HostedState,
 };
+use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
 use crate::services::claude_tui::hook_server::observation_ingress::tests::Ingress;
 use crate::services::codex::herdr_turn::{self, CodexHerdrPorts, CodexHerdrTurn};
 use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_test};
@@ -25,7 +27,7 @@ use crate::services::herdr_launch::{
 use crate::services::session_host::herdr_socket_rig_tests::{
     HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
 };
-use crate::services::session_host::{self, EvidenceGap, HerdrTarget, ServerWitness};
+use crate::services::session_host::{self, EvidenceGap, ServerWitness};
 use crate::services::tui_o::writer::test_support::{O_CHANNEL, ODrive};
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
@@ -154,7 +156,9 @@ impl CodexHerdrPorts for Ports<'_> {
         self.boot.cancel_settings_resume(operation)
     }
 
-    fn effort_resume(&self) -> Result<Option<herdr_turn::restart_intent::EffortResume>, String> {
+    fn effort_resume(
+        &self,
+    ) -> Result<Option<crate::domain::host_observation::EffortResume>, String> {
         self.boot.effort_resume()
     }
 
@@ -170,7 +174,7 @@ impl CodexHerdrPorts for Ports<'_> {
         owner: &HostedOwner,
         record: &HostedExecution,
         source: &SourceId,
-        target: &HerdrTarget,
+        target: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<bool, String> {
         let seen = (self.rig.sends().len(), self.started.load(Ordering::SeqCst));
         self.attaches.lock().unwrap().push(seen);
@@ -194,7 +198,7 @@ impl CodexHerdrPorts for Ports<'_> {
         &self,
         owner: &HostedOwner,
         record: &HostedExecution,
-        target: &HerdrTarget,
+        target: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         CodexHerdrPorts::confirm_bound(&self.boot, owner, record, target)
     }
@@ -266,7 +270,11 @@ impl Fixture {
             }
             builder
                 .on_thread_start(move || {
-                    CHILD_SCOPE.set(Some(Box::new(followup::child_scope(parent, &rig))));
+                    CHILD_SCOPE.set(Some(Box::new(child_scope(
+                        (CHANNEL, parent),
+                        rig.socket(),
+                        CodexTui,
+                    ))));
                 })
                 .on_thread_stop(|| CHILD_SCOPE.set(None));
         }
@@ -531,7 +539,7 @@ impl Fixture {
                     bootstrap,
                 };
                 let owner_hook = replacement.then(|| followup::replacement_owner(row, turn.prompt.to_owned()));
-                let child_scope = ports.launcher.parent.map(|parent| followup::child_scope(parent, rig));
+                let child_scope = ports.launcher.parent.map(|parent| child_scope((CHANNEL, parent), rig.socket(), CodexTui));
                 let child = if child_scope.is_some() && (matches!(row, HostedRecord::Legacy)
                     || matches!(row, HostedRecord::Known(record) if record.state == HostedState::Retired)) {
                     let key = format!("codex/{TOKEN}/{NODE}:{}", turn.owner.logical_key);
@@ -539,12 +547,8 @@ impl Fixture {
                     let HostedLookup::Found(observed) = rt.block_on(load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key))) else {
                         panic!("missing child session")
                     };
-                    let plan = crate::services::turn_host::HerdrTurnPlan {
-                        endpoint: turn.endpoint.clone(),
-                        row: Some(observed),
-                        bootstrap: false,
-                    };
-                    plan.codex_child(CHANNEL, Some(&key), &turn.owner).unwrap()
+                    let thread = (CHANNEL, Some(key.as_str()));
+                    turn.endpoint.codex_child(&turn.owner, thread, Some(&observed)).unwrap()
                 } else { None };
                 let result = herdr_turn::execute_planned(turn, child, ports, sender);
                 let result = match owner_hook {

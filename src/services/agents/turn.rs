@@ -32,6 +32,7 @@ pub struct AgentTurnSession {
 pub struct AgentHerdrStop {
     session_id: i64,
     agent_id: String,
+    hosted: Option<serde_json::Value>,
     pub execution: Box<HostedExecution>,
     pub turn_nonce: Option<String>,
 }
@@ -39,8 +40,8 @@ pub struct AgentHerdrStop {
 #[cfg(unix)]
 impl AgentHerdrStop {
     fn from_row(row: &PgRow, agent_id: &str) -> Result<Option<Self>, sqlx::Error> {
-        let raw: Option<serde_json::Value> = row.try_get("hosted_execution")?;
-        let HostedRecord::Known(execution) = HostedRecord::decode(raw.as_ref()) else {
+        let hosted: Option<serde_json::Value> = row.try_get("hosted_execution")?;
+        let HostedRecord::Known(execution) = HostedRecord::decode(hosted.as_ref()) else {
             return Ok(None);
         };
         if execution.state != HostedState::Bound {
@@ -49,6 +50,7 @@ impl AgentHerdrStop {
         Ok(Some(Self {
             session_id: row.try_get("id")?,
             agent_id: agent_id.to_owned(),
+            hosted,
             execution,
             turn_nonce: row.try_get("active_turn_nonce")?,
         }))
@@ -67,7 +69,7 @@ impl AgentHerdrStop {
         .bind(self.session_id)
         .bind(&self.agent_id)
         .bind(&self.turn_nonce)
-        .bind(sqlx::types::Json(self.execution.as_ref()))
+        .bind(&self.hosted)
         .fetch_one(pool)
         .await
         .unwrap_or(false)

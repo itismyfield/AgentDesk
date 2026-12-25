@@ -30,9 +30,14 @@ that route.
 
 ## CI Main
 
-On a push to main, the verifier checks that GitHub associates the landed
+A push to main runs only `ci-main-build.yml`, which builds the test archives and
+uploads `nextest-plan` and `nextest-baseline`. It is not deployment evidence.
+CI Main (`ci-main.yml`) runs on `workflow_dispatch` from main for a deployment
+candidate. The run belongs to the main head at dispatch time.
+
+For a dispatch, the verifier checks that GitHub associates the head
 commit with a unique merged PR from the same repository. It checks the
-landed tree and pre-push main tree against the tested commit and its first
+landed tree and its first parent's tree against the tested commit and its first
 parent. A completed original sweep can also be found by tree when the merged
 PR reused an earlier result. Changes to CI paths do not block the main
 reuse because the matched tree already contains them.
@@ -47,7 +52,7 @@ base rebuild and first-parent ancestor fallback. Commit-specific optional
 release census evidence remains tied to the run that produced it.
 
 A cache miss or unsuccessful bundle upload selects the regular CI Main
-sweep. Dispatch and reruns also use the regular sweep. A successful reused
+sweep. Reruns and `cold_build` dispatches also use the regular sweep. A successful reused
 run gives deployment the normal CI Main result.
 
 ## Rollout measurement

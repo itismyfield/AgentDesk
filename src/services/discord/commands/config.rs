@@ -315,11 +315,10 @@ pub(super) mod provider_settings;
 #[cfg(test)]
 pub(in crate::services::discord) use effort::channel_model_and_effort;
 pub(in crate::services::discord) use effort::{
-    channel_effort_level, effort_entry_choices, herdr_now, update_channel_effort,
-    validate_effort_entry,
+    channel_effort_level, effort_entry_choices, update_channel_effort, validate_effort_entry,
 };
 pub(in crate::services::discord) use provider_settings::{
-    herdr_codex, update_channel_fast_mode, update_channel_model_override,
+    session_endpoint, update_channel_fast_mode, update_channel_model_override,
 };
 
 pub(in crate::services::discord) fn would_channel_model_override_change(
@@ -511,20 +510,23 @@ pub(in crate::services::discord) fn build_model_picker_action_rows(
     ]
 }
 
-pub(in crate::services::discord) fn build_model_picker_components_from_snapshot(
-    snapshot: &EffectiveModelSnapshot,
+pub(in crate::services::discord) async fn build_model_picker_components_from_snapshot(
+    snapshot: EffectiveModelSnapshot,
     target_channel_id: serenity::ChannelId,
-    provider: &ProviderKind,
-    pending_model: Option<&str>,
-) -> Vec<serenity::CreateActionRow> {
-    build_model_picker_action_rows(
-        target_channel_id,
-        provider,
-        pending_model,
-        snapshot.override_model.as_deref(),
-        &snapshot.default_model,
-        snapshot.default_source,
-    )
+    provider: ProviderKind,
+    pending_model: Option<String>,
+) -> Result<Vec<serenity::CreateActionRow>, tokio::task::JoinError> {
+    tokio::task::spawn_blocking(move || {
+        build_model_picker_action_rows(
+            target_channel_id,
+            &provider,
+            pending_model.as_deref(),
+            snapshot.override_model.as_deref(),
+            &snapshot.default_model,
+            snapshot.default_source,
+        )
+    })
+    .await
 }
 
 /// `/allowall` action; `status` reports the setting without changing it.

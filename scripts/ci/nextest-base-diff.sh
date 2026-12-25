@@ -42,8 +42,12 @@ fi
 # CI Main uploads the baseline as soon as its build job has planned, so a run that is still testing, or
 # failed or was cancelled later, carries the same IDs; base-diff still checks the SHA, scope and build.
 fetch_main_baseline() {
-  local sha="$1" runs run_id state artifact status
-  runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-main.yml --commit "$sha" --limit 20 \
+  fetch_workflow_baseline ci-main-build.yml "$1" || fetch_workflow_baseline ci-main.yml "$1"
+}
+
+fetch_workflow_baseline() {
+  local workflow="$1" sha="$2" runs run_id state artifact status
+  runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --commit "$sha" --limit 20 \
     --json databaseId,event,status,conclusion \
     --jq '.[] | select(.event == "push" or .event == "workflow_dispatch") | "\(.databaseId) \(.status)/\(.conclusion)"')" \
     || return 1

@@ -1,12 +1,13 @@
 //! Owned Codex delivery on either host, with physical refusals kept apart from uncertain writes.
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::{Cause, Completion, Leaf, NoKey, Wait, refused};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::{busy_inject, owner_input};
-use crate::services::codex_tui::{busy_inject as codex_inject, signal};
+use crate::services::codex_tui::busy_inject as codex_inject;
+use crate::services::codex_tui::signal::CodexPane;
 use crate::services::discord::queue_io::human_input::CodexLedger;
-use crate::services::session_host::HerdrTarget;
 
 /// One input as main's Codex busy transaction takes it, whichever host the pane runs on.
 pub struct CodexInput {
@@ -74,11 +75,8 @@ impl CodexInput {
     }
 }
 
-/// A busy Codex pane on Herdr: the owner's adapter on the execution's gate, held to the physical
-/// pane its execution runs on.
 pub struct BusyCodexHerdr {
-    pub target: HerdrTarget,
-    /// The pane's physical writer `socket_path#pane_id`, as the Herdr gate names it.
+    pub target: Arc<dyn CodexPane>,
     pub writer: String,
     pub input: CodexInput,
 }
@@ -96,14 +94,15 @@ impl BusyCodexHerdr {
             }
             let busy = crate::services::codex::herdr_turn::busy::inject;
             let (target, rollout) = (self.target.clone(), self.input.rollout.clone());
-            let probe = move || match signal::admit(&target, &rollout) {
+            let probe = move || match target.admit(&rollout) {
                 Ok(()) => Screen::Ready,
                 Err(codex_inject::Veto::Modal) => Screen::Blocked,
                 Err(_) => Screen::Unknown,
             };
-            Ok(self
-                .input
-                .run(|request, ledger| busy(&self.target, request, ledger), probe))
+            Ok(self.input.run(
+                |request, ledger| busy(self.target.as_ref(), request, ledger),
+                probe,
+            ))
         })
     }
 }

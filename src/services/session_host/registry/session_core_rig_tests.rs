@@ -1,0 +1,820 @@
+#![cfg(unix)]
+
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{JoinHandle, sleep, spawn};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use super::super::herdr_core::HerdrCoreHost;
+use super::super::model::{CreateSpec, HostKind, HostSessionRef};
+use super::super::rex::RexHost;
+use super::super::session_temp_path;
+use super::super::traits::InteractiveSessionHost;
+use super::live_process;
+use crate::config::Config;
+use crate::config::session_hosts::{
+    ForcedSessionHosts, boot::core_endpoint, force_config_for_test,
+};
+use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedLocation};
+use crate::domain::provider::naming::build_hosted_session_name;
+use crate::services::provider::ProviderKind;
+use crate::test_support::wait::{WAIT_CAP, join_within};
+
+const TICK: Duration = Duration::from_millis(5);
+const REX: &str = r#"#!/bin/sh
+box=$(mktemp -d "$(dirname "$0")/calls/XXXXXX")
+printf '%s\n' "$@" > "$box/args"
+cat > "$box/stdin"
+: > "$box/ready"
+n=0
+ended=
+while :; do
+  [ -e "$box/code" ] && ended=1
+  if [ -e "$box/line.$n" ]; then cat "$box/line.$n"; n=$((n + 1))
+  elif [ "$ended" ]; then break
+  else sleep 0.01; fi
+done
+cat "$box/err" >&2
+exit "$(cat "$box/code")"
+"#;
+
+#[derive(Clone)]
+enum Event {
+    Status(&'static str),
+    TaskStatus(&'static str),
+    Turn(u64),
+    Ended(Option<i32>),
+    Destroyed,
+}
+
+pub struct CoreSession {
+    pub name: String,
+    pub key: String,
+    pub argv: Value,
+    pub cwd: Value,
+    pub env: Value,
+    pub labels: Value,
+    pub live: bool,
+    pub ended_in_open_block: bool,
+    pub status: Option<&'static str>,
+    pub turn: u64,
+    pub typed: Vec<String>,
+    pub keys: Vec<String>,
+    pub conversation: String,
+    pub resumes: [&'static str; 2],
+    events: Vec<Event>,
+}
+
+type Program = Box<dyn FnMut(&mut CoreSession) + Send>;
+
+#[derive(Default)]
+pub struct World {
+    pub sessions: Vec<CoreSession>,
+    pub lose_reply: bool,
+    pub crash: bool,
+    pub down: bool,
+    pub restarts: usize,
+    pub starting: usize,
+    pub missed_status: Option<&'static str>,
+    pub calls: Vec<String>,
+    pub pid: Option<u32>,
+    pub on_create: Option<Program>,
+    pub on_input: Option<Program>,
+}
+
+impl CoreSession {
+    pub fn report(&mut self, state: &'static str) {
+        self.events.push(Event::Status(state));
+        if self.status.replace(state) == Some("working") && state != "working" {
+            self.turn += 1;
+            self.events.push(Event::Turn(self.turn));
+        }
+    }
+
+    pub fn report_task(&mut self, state: &'static str) {
+        self.events.push(Event::TaskStatus(state));
+    }
+
+    pub fn end(&mut self, exit_code: Option<i32>) {
+        self.live = false;
+        self.events.push(Event::Ended(exit_code));
+    }
+}
+
+impl World {
+    pub fn program(
+        &mut self,
+        on_create: impl FnMut(&mut CoreSession) + Send + 'static,
+        on_input: impl FnMut(&mut CoreSession) + Send + 'static,
+    ) {
+        self.on_create = Some(Box::new(on_create));
+        self.on_input = Some(Box::new(on_input));
+    }
+
+    fn open(&mut self, name: &Value, key: &Value, spec: &Value) -> usize {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let mut session = CoreSession {
+            name: text(name),
+            key: text(key),
+            argv: spec.get("argv").unwrap_or(&spec["command"]).clone(),
+            cwd: spec["cwd"].clone(),
+            env: spec["env"].clone(),
+            labels: spec["labels"].clone(),
+            live: true,
+            ended_in_open_block: false,
+            status: None,
+            turn: 0,
+            typed: Vec::new(),
+            keys: Vec::new(),
+            conversation: "native".into(),
+            resumes: ["codex", "resume"],
+            events: Vec::new(),
+        };
+        if let Some(start) = &mut self.on_create
+            && !spec.is_null()
+        {
+            start(&mut session);
+        }
+        self.sessions.push(session);
+        self.down |= self.crash;
+        self.lose_reply |= std::mem::take(&mut self.crash);
+        self.sessions.len() - 1
+    }
+
+    fn enter(&mut self, session: usize) {
+        if let Some(take) = &mut self.on_input {
+            take(&mut self.sessions[session]);
+        }
+    }
+
+    fn press(&mut self, session: usize, keys: impl Iterator<Item = String>) {
+        for key in keys {
+            self.sessions[session].keys.push(key.clone());
+            if key == "enter" {
+                self.enter(session);
+            }
+        }
+    }
+
+    fn pid(&self, session: usize) -> u64 {
+        self.pid.map_or(4_000 + session as u64, u64::from)
+    }
+
+    fn record(&self, index: usize) -> Value {
+        let session = &self.sessions[index];
+        json!({
+            "address": format!("t{index}"), "name": session.name, "labels": session.labels,
+            "argv": session.argv, "cwd": session.cwd, "pid": self.pid(index),
+            "state": if session.live { "live" } else { "finished" },
+            "status": session.status.map(|state| json!({"app": "tui", "state": state})),
+            "reported": session.status.is_some(), "turn": session.turn,
+            "foreground": {"pid": self.pid(index), "name": "tui", "cwd": session.cwd},
+        })
+    }
+
+    fn hc(&mut self, method: &str, params: &Value) -> Result<Value, &'static str> {
+        let address = params["terminal"].as_str().unwrap_or_default();
+        let found = address
+            .strip_prefix('t')
+            .and_then(|index| index.parse::<usize>().ok())
+            .filter(|index| *index < self.sessions.len());
+        let live = match found {
+            Some(index) if self.sessions[index].live => Ok(index),
+            Some(_) => Err("finished"),
+            None => Err("not_found"),
+        };
+        match method {
+            "terminal.run" => {
+                let name = params["name"].as_str().unwrap_or_default();
+                if self.sessions.iter().any(|it| it.live && it.name == name) {
+                    return Err("name_taken");
+                }
+                let index = self.open(&params["name"], &params["labels"]["adk_op"], params);
+                Ok(self.record(index))
+            }
+            "terminal.list" => {
+                let wanted = &params["labels"]["adk_op"];
+                let named = (0..self.sessions.len())
+                    .filter(|index| self.sessions[*index].live)
+                    .map(|index| self.record(index))
+                    .filter(|record| &record["labels"]["adk_op"] == wanted);
+                Ok(json!({"terminals": named.collect::<Vec<_>>(), "machines": []}))
+            }
+            "terminal.get" => found.map(|index| self.record(index)).ok_or("not_found"),
+            "events.subscribe" => found
+                .map(|index| json!({"seq": 1, "channel": null, "terminals": [self.record(index)]}))
+                .ok_or("not_found"),
+            "terminal.send" => {
+                let index = live?;
+                if let Some(left) = self.starting.checked_sub(1) {
+                    self.starting = left;
+                    return Err("unavailable");
+                }
+                let ready = self.sessions[index].status.is_some();
+                let text = params["text"].as_str().unwrap_or_default().to_owned();
+                self.sessions[index].typed.push(text);
+                self.press(index, ["enter".to_owned()].into_iter());
+                let session = &self.sessions[index];
+                let working = session.status == Some("working");
+                let started = ready.then_some(working);
+                Ok(json!({"status": session.status, "turn": session.turn, "started": started}))
+            }
+            "terminal.keys" => {
+                let index = live?;
+                let keys = params["keys"].as_array().cloned().unwrap_or_default();
+                let keys = keys
+                    .iter()
+                    .map(|key| key.as_str().unwrap_or_default().to_owned());
+                self.press(index, keys);
+                Ok(json!({}))
+            }
+            "terminal.interrupt" => {
+                let index = live?;
+                self.press(index, ["esc".to_owned()].into_iter());
+                Ok(json!({"outcome": "stopped", "key": "esc"}))
+            }
+            "terminal.kill" => {
+                let index = live?;
+                self.sessions[index].end(None);
+                Ok(self.record(index))
+            }
+            "terminal.rm" => match live {
+                Ok(_) => Err("live"),
+                Err(_) => Ok(json!({})),
+            },
+            _ => Err("unknown_method"),
+        }
+    }
+
+    fn rex(&mut self, args: &[&str], input: &Value) -> Result<Value, (i32, &'static str)> {
+        const GONE: (i32, &str) = (3, "not_found");
+        let gone_session = (3, "session_not_found");
+        let numbered = |prefix: &str, value: &str| {
+            let index: usize = value.strip_prefix(prefix)?.parse().ok()?;
+            (index < self.sessions.len()).then_some(index)
+        };
+        let session = |value: &str| numbered("session:", value).ok_or(gone_session);
+        let block = |value: &str| {
+            let index = numbered("block:", value).ok_or(GONE)?;
+            self.sessions[index].live.then_some(index).ok_or(GONE)
+        };
+        let field = |name: &str| input[name].as_str().unwrap_or_default();
+        if let ["send-key", "-s", _, "-b", id, "--", keys @ ..] = args {
+            let index = block(id)?;
+            self.press(index, keys.iter().map(|key| (*key).to_owned()));
+            return Ok(Value::Null);
+        }
+        let ["api", "call", method, "-"] = args else {
+            return Err((2, "usage"));
+        };
+        let window = |index| json!([{"block_ids": [format!("block:{index}")]}]);
+        match *method {
+            "session.create" => {
+                let options = &input["initial_windows"][0]["layout"]["block"]["options"];
+                if !options.is_null() && options["login"] != false {
+                    return Err((1, "bad_request"));
+                }
+                let key = &input["idempotency_key"];
+                let earlier = self.sessions.iter().position(|it| it.key == *key);
+                let index = earlier.unwrap_or_else(|| self.open(&input["label"], key, options));
+                if earlier.is_none() {
+                    self.sessions[index].labels =
+                        input["initial_windows"][0]["window_label"].clone();
+                    let closes = json!({"on_completion": true, "quick_exit_threshold_ms": 0});
+                    let session = &mut self.sessions[index];
+                    if !session.live && options["exit"] != closes {
+                        (session.live, session.ended_in_open_block) = (true, true);
+                    }
+                }
+                let session = json!({"session_id": format!("session:{index}")});
+                Ok(json!({"session": session, "initial_windows": window(index)}))
+            }
+            "session.list" => {
+                let sessions = self.sessions.iter().enumerate().filter(|(_, it)| it.live);
+                let sessions = sessions.map(|(index, it)| {
+                    json!({"session_id": format!("session:{index}"), "label": it.name})
+                });
+                Ok(json!({"sessions": sessions.collect::<Vec<_>>()}))
+            }
+            "session.view" => {
+                let index = session(field("session_id"))?;
+                let label = self.sessions[index].labels.as_str().unwrap_or("Window 0");
+                let layout = json!({"rect": [0, 0, 1, 1], "block_id": format!("block:{index}")});
+                Ok(json!({"windows": [{"window_id": "window:0", "label": label,
+                    "layers": [{"kind": "tiled", "layout": layout}]}]}))
+            }
+            "session.destroy" => {
+                let index = session(field("session_id"))?;
+                if !std::mem::replace(&mut self.sessions[index].live, false) {
+                    return Err(gone_session);
+                }
+                self.sessions[index].events.push(Event::Destroyed);
+                Ok(Value::Null)
+            }
+            "block.event" if input["event"]["type"] == "paste" => {
+                let index = block(field("block_id"))?;
+                let text = input["event"]["payload"]["text"].as_str();
+                self.sessions[index]
+                    .typed
+                    .push(text.unwrap_or_default().to_owned());
+                Ok(json!({}))
+            }
+            "com.superlogical.terminal.process" => {
+                let index = block(field("block_id"))?;
+                if self.sessions[index].ended_in_open_block {
+                    let exit = json!({"exit_code": 1, "error": "exit status 1"});
+                    return Ok(json!({"last_exit": exit}));
+                }
+                let process = json!({"pid": self.pid(index), "cwd": self.sessions[index].cwd});
+                Ok(json!({"child": process, "foreground": process}))
+            }
+            "com.superlogical.terminal.program_status" => {
+                let index = block(field("block_id"))?;
+                let root = self.sessions[index].status;
+                let root = root.map(|state| json!({"id": "", "record": {"state": state}}));
+                if let Some(missed) = self.missed_status.take() {
+                    self.sessions[index].status = Some(missed);
+                }
+                let task = json!({"id": "task-1", "record": {"state": "error"}});
+                let records: Vec<_> = [task].into_iter().chain(root).collect();
+                Ok(json!({"records": records}))
+            }
+            "com.superlogical.terminal.program_resume_records" => {
+                let index = block(field("block_id"))?;
+                let session = &self.sessions[index];
+                let record = |trusted: bool, id: &str| {
+                    json!({"owner": "tui", "cwd": session.cwd, "chosen": true, "trusted": trusted,
+                        "command": [session.resumes[0], session.resumes[1], id]})
+                };
+                let own = record(true, &session.conversation);
+                Ok(json!({"records": [record(false, "planted"), own]}))
+            }
+            _ => Err((3, "method_not_found")),
+        }
+    }
+
+    fn hc_line(&self, session: usize, event: &Event) -> Value {
+        let root = |state: &'static str| json!({"app": "tui", "state": state});
+        let (kind, data) = match event {
+            Event::Status(state) => ("status", json!({"records": {}, "status": root(state)})),
+            Event::TaskStatus(state) => (
+                "status",
+                json!({"records": {"task-1": root(state)},
+                    "status": self.sessions[session].status.map(root)}),
+            ),
+            Event::Turn(turn) => ("turn", json!({"state": null, "turn": turn})),
+            Event::Ended(code) => ("finished", json!({"reason": "exited", "exit_code": code})),
+            Event::Destroyed => ("removed", json!({})),
+        };
+        json!({"jsonrpc": "2.0", "method": "event",
+            "params": {"seq": 2, "terminal": format!("t{session}"), "type": kind, "data": data}})
+    }
+
+    fn rex_lines(&self, session: usize, event: &Event) -> Vec<Value> {
+        let (session_id, block_id) = (format!("session:{session}"), format!("block:{session}"));
+        let wrap = |event: Value| {
+            json!({"type": "session_event",
+                "payload": {"session_id": session_id, "event": event}})
+        };
+        let block = |name: &str, payload: Value| {
+            wrap(
+                json!({"type": "block_event", "payload": {"block_id": block_id,
+                "creator_name": "com.superlogical.terminal", "name": name, "payload": payload}}),
+            )
+        };
+        let status = |id: &str, state: &str| {
+            let record = json!({"id": id, "record": {"state": state}, "reason": "reported"});
+            block("program_status_changed", record)
+        };
+        let closed = wrap(json!({"type": "block_closed", "payload": {"block_id": block_id}}));
+        match event {
+            Event::Status(state) => vec![status("", state)],
+            Event::TaskStatus(state) => vec![status("task-1", state)],
+            Event::Turn(_) => Vec::new(),
+            Event::Ended(code) => {
+                let exit = json!({"exit_code": code.unwrap_or(-1)});
+                vec![block("child_exited", exit), closed]
+            }
+            Event::Destroyed => {
+                let session = json!({"session_id": session_id});
+                vec![
+                    closed,
+                    json!({"type": "session_destroyed", "payload": session}),
+                ]
+            }
+        }
+    }
+}
+
+struct Subscription {
+    session: usize,
+    next: usize,
+    restarts: usize,
+}
+
+impl Subscription {
+    fn new(world: &World, session: usize) -> Self {
+        Self {
+            session,
+            next: world.sessions[session].events.len(),
+            restarts: world.restarts,
+        }
+    }
+
+    fn unread(&mut self, world: &World) -> Option<Vec<Event>> {
+        if world.restarts != self.restarts || world.down {
+            return None;
+        }
+        let events = world.sessions[self.session].events[self.next..].to_vec();
+        self.next += events.len();
+        Some(events)
+    }
+}
+
+pub fn boot_config(
+    (node, channel, provider): (&str, &str, &ProviderKind),
+    host: HostKind,
+    cores: &[&FakeCore],
+) -> Config {
+    let mut hosts = json!({});
+    for core in cores {
+        let endpoint = json!({"execution_node": node, "socket_path": core.socket()});
+        let here = (core.kind == host).then(|| (channel.to_owned(), json!("core")));
+        hosts[core.kind.as_str()] =
+            json!({"endpoints": {"core": endpoint}, "channels": Value::from_iter(here)});
+    }
+    let binding = json!({"id": channel, "runtime": "tui"});
+    serde_json::from_value(json!({
+        "server": {}, "cluster": {"instance_id": node},
+        "agents": [{"id": "hosts", "name": "Hosts", "channels": {provider.as_str(): binding}}],
+        "session_hosts": hosts,
+    }))
+    .unwrap()
+}
+
+pub struct FakeCore {
+    kind: HostKind,
+    dir: tempfile::TempDir,
+    world: Arc<Mutex<World>>,
+    stop: Arc<AtomicBool>,
+    server: Option<JoinHandle<()>>,
+}
+
+fn locked(world: &Mutex<World>) -> MutexGuard<'_, World> {
+    world.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+impl FakeCore {
+    pub fn start(kind: HostKind) -> Self {
+        Self::start_in(kind, &std::env::temp_dir())
+    }
+
+    pub fn start_in(kind: HostKind, parent: &Path) -> Self {
+        let dir = tempfile::Builder::new()
+            .prefix("core")
+            .tempdir_in(parent)
+            .unwrap();
+        let world = Arc::new(Mutex::new(World::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let shared = (world.clone(), stop.clone());
+        let listener = UnixListener::bind(dir.path().join("core.sock")).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = match kind {
+            HostKind::HerdrCore => spawn(move || serve_hc(&listener, &shared.0, &shared.1)),
+            HostKind::Rex => {
+                let (source, binary) = (dir.path().join("rex.sh"), dir.path().join("rex"));
+                std::fs::create_dir(dir.path().join("calls")).unwrap();
+                std::fs::write(&source, REX).unwrap();
+                run(Command::new("cp").args([&source, &binary]));
+                run(Command::new("chmod").arg("755").arg(&binary));
+                super::use_rex_for_test(dir.path().join("core.sock"), binary);
+                let calls = dir.path().join("calls");
+                spawn(move || serve_rex((&listener, &calls), &shared.0, &shared.1))
+            }
+            other => panic!("{other:?} has no fake core"),
+        };
+        Self {
+            kind,
+            dir,
+            world,
+            stop,
+            server: Some(server),
+        }
+    }
+
+    pub fn kind(&self) -> HostKind {
+        self.kind
+    }
+
+    pub fn world(&self) -> MutexGuard<'_, World> {
+        locked(&self.world)
+    }
+
+    pub fn shared_world(&self) -> Arc<Mutex<World>> {
+        self.world.clone()
+    }
+
+    pub fn socket(&self) -> PathBuf {
+        self.dir.path().join("core.sock")
+    }
+
+    pub fn reachable(&self, yes: bool) {
+        if self.kind == HostKind::Rex {
+            self.world().down = !yes;
+            return;
+        }
+        let (socket, away) = (self.socket(), self.dir.path().join("away.sock"));
+        let (from, to) = if yes { (away, socket) } else { (socket, away) };
+        std::fs::rename(from, to).unwrap();
+    }
+
+    pub fn rex_binary(&self) -> PathBuf {
+        self.dir.path().join("rex")
+    }
+
+    pub fn thread_installer(
+        &self,
+        at: (&str, &str, &ProviderKind),
+        others: &[&FakeCore],
+    ) -> impl Fn() + Send + Sync + 'static {
+        let config = boot_config(at, self.kind, &[&[self][..], others].concat());
+        move || std::mem::forget(force_config_for_test(&config))
+    }
+
+    pub fn take_over(
+        &self,
+        record: &mut HostedExecution,
+        others: &[&FakeCore],
+    ) -> ForcedSessionHosts {
+        let owner = &record.owner;
+        let provider = ProviderKind::from_str(&owner.provider).unwrap();
+        let at = (&*owner.owner_node, &*owner.channel_id, &provider);
+        let config = boot_config(at, self.kind, &[&[self][..], others].concat());
+        let forced = force_config_for_test(&config);
+        self.world().pid = Some(std::process::id());
+        let host = self.host();
+        let channel = owner.channel_id.parse().unwrap();
+        let name = build_hosted_session_name(channel);
+        let created = host.create(&CreateSpec {
+            host_name: &name,
+            cwd: Path::new("/"),
+            argv: &["/bin/program".to_owned()],
+            env: &[],
+            idempotency_key: &record.execution_nonce,
+            labels: &[],
+        });
+        let handle = created.unwrap().handle;
+        let session = HostSessionRef {
+            kind: self.kind,
+            name: &handle,
+        };
+        let process = live_process(&*host, session).unwrap().unwrap();
+        let expected = record.expected.as_mut().unwrap();
+        (expected.root, expected.provider_process) = (process.clone(), process);
+        let at = core_endpoint(channel).unwrap();
+        record.location = Some(HostedLocation {
+            host: self.kind.as_str().into(),
+            execution_node: at.execution_node,
+            endpoint_config_key: at.key,
+            socket_addr: self.socket().display().to_string(),
+            named_session: name,
+            pane_id: handle,
+        });
+        forced
+    }
+
+    pub async fn take_over_stored(
+        &self,
+        pool: &PgPool,
+        record: &mut HostedExecution,
+        others: &[&FakeCore],
+    ) -> ForcedSessionHosts {
+        let forced = self.take_over(record, others);
+        assert!(record.is_consistent(), "{record:?}");
+        let stored = sqlx::query(
+            "UPDATE sessions SET hosted_execution = $1 WHERE channel_id = $2 AND provider = $3",
+        )
+        .bind(serde_json::to_value(&*record).unwrap())
+        .bind(&record.owner.channel_id)
+        .bind(&record.owner.provider)
+        .execute(pool)
+        .await;
+        assert_eq!(stored.unwrap().rows_affected(), 1);
+        let marker = session_temp_path(&record.owner.logical_key, "host_kind");
+        std::fs::write(marker, self.kind.as_str()).unwrap();
+        forced
+    }
+
+    pub fn host(&self) -> Arc<dyn InteractiveSessionHost> {
+        match self.kind {
+            HostKind::Rex => Arc::new(RexHost::new(self.rex_binary(), self.socket())),
+            _ => Arc::new(HerdrCoreHost::new(self.socket())),
+        }
+    }
+}
+
+impl Drop for FakeCore {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(server) = self.server.take() {
+            join_within(server, WAIT_CAP);
+        }
+    }
+}
+
+fn run(command: &mut Command) {
+    assert!(command.status().unwrap().success(), "{command:?}");
+}
+
+fn serve_hc(listener: &UnixListener, world: &Arc<Mutex<World>>, stop: &Arc<AtomicBool>) {
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let (world, stop) = (world.clone(), stop.clone());
+                spawn(move || answer_hc(&stream, &world, &stop));
+            }
+            Err(_) => sleep(TICK),
+        }
+    }
+}
+
+fn answer_hc(mut stream: &UnixStream, world: &Mutex<World>, stop: &AtomicBool) -> Option<()> {
+    stream.set_nonblocking(false).ok()?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).ok()?;
+    let request: Value = serde_json::from_str(&line).ok()?;
+    let method = request["method"].as_str()?;
+    let (reply, mut subscription) = {
+        let mut world = locked(world);
+        world.calls.push(method.to_owned());
+        if world.down {
+            return None;
+        }
+        let answer = world.hc(method, &request["params"]);
+        if matches!(method, "terminal.run" | "terminal.send")
+            && std::mem::take(&mut world.lose_reply)
+        {
+            return None;
+        }
+        let subscribed = answer
+            .as_ref()
+            .ok()
+            .filter(|_| method == "events.subscribe");
+        let session = subscribed.and_then(|reply| {
+            let address = reply["terminals"][0]["address"].as_str()?;
+            address.strip_prefix('t')?.parse().ok()
+        });
+        let reply = match answer {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": request["id"], "result": result}),
+            Err(kind) => {
+                let (message, hint) = match kind {
+                    "unavailable" => (
+                        "t0 is still starting: its output has not settled",
+                        "nothing was typed; check hc read t0, then retry",
+                    ),
+                    kind => (kind, ""),
+                };
+                json!({"jsonrpc": "2.0", "id": request["id"],
+                    "error": {"code": -32000, "message": message,
+                        "data": {"kind": kind, "hint": hint}}})
+            }
+        };
+        let subscription = session.map(|session| Subscription::new(&world, session));
+        (reply, subscription)
+    };
+    stream.write_all(format!("{reply}\n").as_bytes()).ok()?;
+    while let Some(subscription) = &mut subscription
+        && !stop.load(Ordering::SeqCst)
+    {
+        let lines: Vec<_> = {
+            let world = locked(world);
+            let events = subscription.unread(&world)?;
+            events
+                .iter()
+                .map(|event| world.hc_line(subscription.session, event))
+                .collect()
+        };
+        for line in lines {
+            stream.write_all(format!("{line}\n").as_bytes()).ok()?;
+        }
+        sleep(TICK);
+    }
+    Some(())
+}
+
+struct RexCall {
+    dir: PathBuf,
+    lines: usize,
+    subscription: Option<Subscription>,
+}
+
+impl RexCall {
+    fn put(&self, name: &str, text: &str) {
+        let part = self.dir.join("part");
+        let _ =
+            std::fs::write(&part, text).and_then(|()| std::fs::rename(part, self.dir.join(name)));
+    }
+
+    fn print(&mut self, line: &Value) {
+        self.put(&format!("line.{}", self.lines), &format!("{line}\n"));
+        self.lines += 1;
+    }
+
+    fn exit(&self, code: i32, error: &str) {
+        self.put("err", error);
+        self.put("code", &code.to_string());
+    }
+
+    fn answer(&mut self, world: &mut World) -> bool {
+        let read = |name: &str| std::fs::read_to_string(self.dir.join(name)).unwrap_or_default();
+        let (args, stdin) = (read("args"), read("stdin"));
+        let args: Vec<_> = args.lines().skip(3).collect();
+        let name = if args.first() == Some(&"api") { 2 } else { 0 };
+        let method = args.get(name).copied().unwrap_or_default().to_owned();
+        world.calls.push(method.clone());
+        if world.down {
+            self.exit(4, "Error: cannot reach the server");
+            return false;
+        }
+        if let ["events", "-s", session, "--json"] = args[..] {
+            let session = session.trim_start_matches("session:").parse().ok();
+            let Some(session) = session.filter(|index| *index < world.sessions.len()) else {
+                self.exit(
+                    3,
+                    "Error: no such session (status=404 code=session_not_found)",
+                );
+                return false;
+            };
+            self.subscription = Some(Subscription::new(world, session));
+            return true;
+        }
+        let input = serde_json::from_str(&stdin).unwrap_or_default();
+        let answer = world.rex(&args, &input);
+        if matches!(method.as_str(), "session.create" | "send-key")
+            && std::mem::take(&mut world.lose_reply)
+        {
+            self.exit(1, "Error: server went away (status=500 code=internal)");
+            return false;
+        }
+        match answer {
+            Ok(reply) => {
+                self.print(&reply);
+                self.exit(0, "");
+            }
+            Err((code, why)) => self.exit(code, &format!("Error: refused (status=400 code={why})")),
+        }
+        false
+    }
+
+    fn forward(&mut self, world: &World) -> bool {
+        let Some(subscription) = &mut self.subscription else {
+            return false;
+        };
+        let session = subscription.session;
+        let Some(events) = subscription.unread(world) else {
+            self.exit(1, "Error: connection closed");
+            return false;
+        };
+        for event in &events {
+            for line in world.rex_lines(session, event) {
+                self.print(&line);
+            }
+        }
+        true
+    }
+}
+
+fn serve_rex((listener, calls): (&UnixListener, &Path), world: &Mutex<World>, stop: &AtomicBool) {
+    let mut seen = HashSet::new();
+    let mut streams: Vec<RexCall> = Vec::new();
+    while !stop.load(Ordering::SeqCst) {
+        for entry in std::fs::read_dir(calls).into_iter().flatten().flatten() {
+            let dir = entry.path();
+            if !dir.join("ready").exists() || !seen.insert(dir.clone()) {
+                continue;
+            }
+            let mut call = RexCall {
+                dir,
+                lines: 0,
+                subscription: None,
+            };
+            if call.answer(&mut locked(world)) {
+                streams.push(call);
+            }
+        }
+        streams.retain_mut(|call| call.forward(&locked(world)));
+        while listener.accept().is_ok() {}
+        sleep(TICK);
+    }
+    for call in streams {
+        call.exit(1, "Error: connection closed");
+    }
+}

@@ -722,10 +722,10 @@ mod verified_admission_tests {
         policy::{PermitFuture, UserDefaultCreateRequest, fixture},
     };
     use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::services::session_host::EvidenceGap;
     use crate::services::session_host::herdr_socket_rig_tests::{
         HerdrRig, IdleCodex, KEY, NODE, SESSION,
     };
-    use crate::services::session_host::{EvidenceGap, HerdrTarget};
     use crate::services::tui_prompt_dedupe::binding_context;
     use std::{path::Path, sync::Arc};
 
@@ -755,7 +755,7 @@ mod verified_admission_tests {
             _: &HostedOwner,
             _: &HostedExecution,
             _: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
-            _: &HerdrTarget,
+            _: crate::services::claude::herdr_turn::Confirmed<'_>,
         ) -> Result<bool, String> {
             panic!("cancelled turn cannot attach a transcript")
         }
@@ -764,7 +764,7 @@ mod verified_admission_tests {
             &self,
             _: &HostedOwner,
             _: &HostedExecution,
-            _: &HerdrTarget,
+            _: crate::services::claude::herdr_turn::Confirmed<'_>,
         ) -> Result<(), String> {
             panic!("cancelled turn cannot inspect its pane")
         }
