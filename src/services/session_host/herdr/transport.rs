@@ -32,7 +32,7 @@ pub struct HerdrSocketConfig {
 impl Default for HerdrSocketConfig {
     fn default() -> Self {
         Self {
-            io_timeout: Duration::from_secs(2),
+            io_timeout: super::super::herdr_gate::HERDR_MUTATION_WAIT,
             read_deadline: Duration::from_secs(5),
             retry_backoff: Duration::from_millis(200),
             max_frame_bytes: MAX_FRAME_BYTES,

@@ -4,7 +4,10 @@ use std::time::{Duration, Instant};
 use sqlx::PgPool;
 
 use super::herdr::pane_probe::{HostOs, ProcessOs, start_text};
-use super::herdr_gate::{HerdrTarget, admit_recorded, close_recorded};
+use super::herdr_gate::{
+    CORE_MUTATION_WAIT, HerdrTarget, Mutation, MutationPermit, PermitResult, admit_recorded,
+    close_recorded,
+};
 #[cfg(unix)]
 use super::herdr_registry::recorded_view;
 use super::herdr_registry::{HerdrExecution, recorded_target, serves_herdr};
@@ -240,6 +243,7 @@ pub struct CoreExecution {
     at: HostedLocation,
     nonce: String,
     expected: ExpectedExecution,
+    pub(super) cancel_pin: parking_lot::Mutex<Option<MutationPermit>>,
 }
 
 pub fn recorded(record: &HostedExecution) -> Box<dyn RecordedExecution> {
@@ -304,6 +308,7 @@ impl CoreExecution {
             at: at.clone(),
             nonce: record.execution_nonce.clone(),
             expected: expected.clone(),
+            cancel_pin: Default::default(),
         })
     }
 
@@ -326,11 +331,18 @@ impl CoreExecution {
         format!("{}#{}", self.at.socket_addr, self.at.pane_id)
     }
 
-    fn admitted<R>(&self, send: impl FnOnce() -> R) -> Result<R, HostRefusal> {
-        let live = || (self.liveness() == HostLiveness::Live).then(send);
-        let why = match admit_recorded(&self.at, &self.nonce, live) {
-            Ok(Some(sent)) => return Ok(sent),
-            Ok(None) => "the recorded process is not confirmed".into(),
+    pub(super) fn permit(&self, mutation: Mutation) -> PermitResult {
+        admit_recorded(&self.at, &self.nonce, mutation)
+    }
+
+    fn admitted<R>(
+        &self,
+        permit: PermitResult,
+        send: impl FnOnce() -> R,
+    ) -> Result<R, HostRefusal> {
+        let why = match permit {
+            Ok(_permit) if self.liveness() == HostLiveness::Live => return Ok(send()),
+            Ok(_) => "the recorded process is not confirmed".into(),
             Err(why) => format!("{why:?}"),
         };
         Err(HostRefusal::Precondition(why))
@@ -345,7 +357,7 @@ impl CoreExecution {
             turn: None,
             started: None,
         };
-        match self.admitted(owned) {
+        match self.admitted(self.permit(Mutation::Input), owned) {
             Ok(Ok(sent)) => sent,
             Ok(Err(why)) => Ok(refused(HostRefusal::Precondition(why))),
             Err(why) => Ok(refused(why)),
@@ -354,13 +366,15 @@ impl CoreExecution {
 
     pub fn press(&self, keys: &[HostKey]) -> Result<HostMutation, HostError> {
         let send = || self.host.send_keys(self.session(), keys);
-        self.admitted(send)
+        self.admitted(self.permit(Mutation::Input), send)
             .unwrap_or_else(|why| Ok(HostMutation::Refused(why)))
     }
 
     pub fn interrupt(&self) -> Result<InterruptOutcome, HostError> {
         let send = || self.host.interrupt(self.session(), INTERRUPT_WAIT);
-        self.admitted(send)
+        let pin = self.cancel_pin.lock().take();
+        let permit = pin.map_or_else(|| self.permit(Mutation::Cancel(CORE_MUTATION_WAIT)), Ok);
+        self.admitted(permit, send)
             .unwrap_or_else(|why| Ok(InterruptOutcome::Refused(why)))
     }
 
