@@ -205,6 +205,7 @@ describe("Slice 4 — Routines: timetable + one-click POST /api/routines/{id}/ru
               last_result: "어제 브리핑 완료",
               checkpoint: null,
               discord_thread_id: null,
+              source_message_url: null,
               in_flight_run_id: null,
               created_at: "2026-11-01T00:00:00Z",
               updated_at: "2026-11-24T00:00:00Z",

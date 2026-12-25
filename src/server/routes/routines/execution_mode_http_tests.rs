@@ -127,6 +127,96 @@ async fn routine_post_prompt_defaults_preserves_and_updates_over_http_pg() {
     db.drop().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn routine_source_message_is_pinned_for_channel_and_thread_input_pg() {
+    use crate::ke_routines_tests::assert_source_handoff;
+
+    let scripts = tempfile::tempdir().unwrap();
+    let dir = scripts.path();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES ('source-agent','source','claude','6551001'), ('different-agent','other','claude','6551002')")
+        .execute(&pool).await.unwrap();
+    let state = conditional_state(pool.clone(), dir);
+    let store = super::helpers::routine_store(&state).unwrap();
+    let app = conditional_router(state);
+    let path = "/api/routines";
+    let peer = "100.64.0.1:1";
+    let source = "https://discord.com/channels/1234/6551001/17";
+    let replacement = "https://discord.com/channels/1234/6551001/18";
+    let call = async |method: &str, endpoint: &str, body: Value, expected: u16| {
+        let (status, _, response) =
+            conditional_request(&app, method, endpoint, peer, &body.to_string()).await;
+        assert_eq!(status.as_u16(), expected, "{method} {endpoint}: {response}");
+        response
+    };
+    let request = |url: &str, mode: &str| {
+        json!({
+            "agent_id":"source-agent", "script_ref":"input.js", "execution_mode":mode,
+            "requester_channel_id":"6551001", "source_message_url":url, "post_prompt":mode == "thread"
+        })
+    };
+    for bad in [
+        "https://discord.com.example/channels/1234/6551001/17",
+        "https://discord.com/channels/1234/6551001/17\nnext",
+        "https://discord.com/channels/1234/6551001/18446744073709551616",
+        "https://discord.com/channels/1234/6551001/0",
+        "https://discord.com/channels/1234/06551001/17",
+        "https://discord.com/channels/1234/@me/17",
+        "https://discord.com/channels/1234/6551001/17?x=1",
+        "https://discord.com/channels/1234/6551002/17",
+    ] {
+        call("POST", path, request(bad, "channel"), 422).await;
+    }
+    assert!(rows(&pool).await.is_empty());
+    for (mode, thread) in [("channel", false), ("thread", true)] {
+        let created = call("POST", path, request(source, mode), 201).await;
+        let id = created["routine"]["id"].as_str().unwrap();
+        let detail = format!("{path}/{id}");
+        assert_eq!(created["routine"]["source_message_url"], source);
+        let listed = async |expected: Value| {
+            let result = call("GET", path, Value::Null, 200).await;
+            let item = result["routines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["id"] == id)
+                .unwrap();
+            assert_eq!(item.get("source_message_url"), Some(&expected));
+        };
+        listed(json!(source)).await;
+        let patch = async |body, status| call("PATCH", &detail, body, status).await;
+        let saved = patch(json!({"name":"renamed"}), 200).await;
+        assert_eq!(saved["routine"]["source_message_url"], source);
+        patch(
+            json!({"source_message_url":"https://other.invalid/17"}),
+            422,
+        )
+        .await;
+        patch(json!({"agent_id":"different-agent"}), 409).await;
+        let claimed = store.claim_run_now(id).await.unwrap().unwrap();
+        patch(json!({"source_message_url":replacement}), 200).await;
+        listed(json!(replacement)).await;
+        let recovered =
+            super::helpers::routine_store(&conditional_state(pool.clone(), dir)).unwrap();
+        assert_source_handoff(&recovered, claimed, dir, thread, Some(source)).await;
+
+        patch(json!({"source_message_url":null}), 200).await;
+        listed(Value::Null).await;
+        let legacy = store.claim_run_now(id).await.unwrap().unwrap();
+        sqlx::query(
+            "UPDATE routine_runs SET run_spec = run_spec - 'source_message_url' WHERE id = $1",
+        )
+        .bind(&legacy.run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_source_handoff(&store, legacy, dir, thread, None).await;
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 #[test]
 fn routine_requests_reject_retired_engine_options() {
     for field in [
@@ -898,7 +988,7 @@ async fn quickjs_routine_view_hides_retired_engine_options_pg() {
         "execution_compatibility": "legacy_fresh", "execution_mode": null, "expires_at": null,
         "id": "golden", "in_flight_run_id": null, "last_result": null, "last_run_at": null,
         "name": "daily", "next_due_at": null, "one_shot": false, "pause_reason": null,
-        "post_prompt": true,
+        "post_prompt": true, "source_message_url": null,
         "runner": {"kind": "quickjs", "script_ref": "daily.js"}, "schedule": null,
         "script_ref": "daily.js", "status": "enabled",
         "updated_at": "2026-01-01T00:00:00Z", "wake_on_check": false,
@@ -976,6 +1066,7 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
         status: None,
         execution_strategy: "persistent".into(),
         post_prompt: None,
+        source_message_url: None,
         schedule: None,
         next_due_at: Some(due),
         checkpoint: None,
