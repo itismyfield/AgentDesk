@@ -245,14 +245,27 @@ fn a_ci_retry_requires_complete_recent_evidence_for_every_test() {
     }
 }
 
+fn verified_by(provider: &str, stage: &Stage, by: &Candidate) -> Result<usize, &'static str> {
+    let free = match &*stage.id {
+        "implement" => by.provider != provider,
+        "verify" => by.provider == provider,
+        _ => true,
+    };
+    free.then_some(0).ok_or("lane_full")
+}
+
 #[test]
 fn deploy_verification_is_reserved_as_a_lane_with_the_merge_and_rollout_receipts() {
-    for provider in ["claude", "codex", "antigravity"] {
-        let mut source = yaml(FLOWS[0].2);
-        let candidates = source["roles"]["verifier"].as_array_mut().unwrap();
-        candidates.retain(|by| by["provider"] == provider);
-        assert_eq!(candidates.len(), 1);
-        let mut flow = Flow::of(source, "agentdesk", 0);
+    let desks: [(&str, Load); 3] = [
+        ("claude", |stage, _, by| verified_by("claude", stage, by)),
+        ("codex", |stage, _, by| verified_by("codex", stage, by)),
+        ("antigravity", |stage, _, by| {
+            verified_by("antigravity", stage, by)
+        }),
+    ];
+    for (provider, load) in desks {
+        let mut flow = Flow::new("code", 0);
+        flow.load = load;
         let status = flow.drive(|flow, id| {
             if flow.run(id).stage_id == "verify" {
                 let run = flow.run(id);

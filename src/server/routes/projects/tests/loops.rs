@@ -1353,7 +1353,9 @@ async fn ci_history_from_another_item_allows_only_one_retry_on_the_same_input_pg
 async fn a_coordinator_ci_report_is_judged_by_the_stored_history_of_other_items_pg() {
     let mut world = ci_history().await;
     let server = world.serve(SOON);
-    world.answers("ci_status-other", &ci_failed(&["suite::old"]));
+    let mut partial = ci_failed(&["suite::old"]);
+    partial["measures"]["ci_failure_evidence"]["complete"] = json!(false);
+    world.answers("ci_status-other", &partial);
     world.add("ci-history", "other", "other").await;
     let first = world.turn().await;
     world.write(&first).await;
