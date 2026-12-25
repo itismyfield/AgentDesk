@@ -684,7 +684,7 @@ mod stop_contract {
                         _ => false,
                     })
                 && owner
-                    .current_claim(&owner.committed, &self.fence, self.claim)
+                    .current_claim(&self.fence, self.claim)
                     .is_some_and(|intent| intent.kind == self.kind && intent.result.is_none())
         }
 
@@ -789,28 +789,19 @@ mod stop_contract {
             })
         }
 
-        fn settled_claim(&self, state: &State, fence: &ControlFence, claim: (u64, u64)) -> bool {
-            (state.attempts.get(&fence.attempt)).is_some_and(|input| !input.phase.unresolved())
-                && self.fence_of(state, &fence.attempt).as_ref() == Some(fence)
-                && claim.0 == self.epoch()
+        fn claimed(&self, state: &State, fence: &ControlFence, claim: (u64, u64)) -> bool {
+            claim.0 == self.epoch()
                 && claim.1 <= state.revision
+                && self.fence_of(state, &fence.attempt).as_ref() == Some(fence)
                 && (state.controls.active.get(&fence.attempt))
                     .is_none_or(|held| held.fence == *fence && held.claim == Some(claim))
         }
 
-        fn current_claim<'a>(
-            &self,
-            state: &'a State,
-            fence: &ControlFence,
-            claim: (u64, u64),
-        ) -> Option<&'a NativeIntent> {
+        fn current_claim(&self, fence: &ControlFence, claim: (u64, u64)) -> Option<&NativeIntent> {
+            let state = &self.committed;
             let held = state.controls.active.get(&fence.attempt)?;
-            (claim.0 == self.epoch()
-                && claim.1 <= state.revision
-                && held.fence == *fence
-                && held.claim == Some(claim)
-                && self.fence_in(state, &fence.attempt).as_ref() == Some(fence))
-            .then_some(held)
+            let live = state.attempts.get(&fence.attempt)?.phase.unresolved();
+            (live && self.claimed(state, fence, claim)).then_some(held)
         }
 
         pub fn request_native_control(
@@ -979,17 +970,14 @@ mod stop_contract {
                     claim,
                     result,
                 } => {
-                    if self.settled_claim(next, &fence, claim) {
-                        return Ok(false);
-                    }
-                    if self.current_claim(next, &fence, claim).is_none() {
+                    if !self.claimed(next, &fence, claim) {
                         return Err(Refusal::ForeignSource);
                     }
-                    let held = next
-                        .controls
-                        .active
-                        .get_mut(&fence.attempt)
-                        .ok_or(Refusal::UnknownAttempt)?;
+                    if !next.attempts[&fence.attempt].phase.unresolved() {
+                        return Ok(false);
+                    }
+                    let held = (next.controls.active.get_mut(&fence.attempt))
+                        .ok_or(Refusal::ForeignSource)?;
                     if held.result.is_none()
                         && matches!(
                             (held.kind, result),
