@@ -5,6 +5,7 @@ use super::output::{Activity, RenderedActivity, SessionOutput, StopReason, TurnO
 use super::{Action, Direction, Header, Prefix, Record, Relay};
 use crate::services::agy_acp::{rpc, wire};
 use crate::services::tui_o::writer::agy_delivery::hash;
+use crate::services::turn_summary_line::Outcome;
 
 pub(super) static READ_BYTES: std::sync::Mutex<std::collections::BTreeMap<Uuid, u64>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -1191,7 +1192,7 @@ fn stream_usage_keeps_cached_tokens_apart_from_input() {
 #[test]
 fn agy_completed_footer_matches_shared_tui_format() {
     use super::output::ContextUsage;
-    use crate::services::turn_summary_line::{Footer, Model, Outcome, render};
+    use crate::services::turn_summary_line::{Footer, Model, render};
 
     let model = |id: &str| {
         update(
