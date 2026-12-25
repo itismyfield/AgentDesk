@@ -673,3 +673,77 @@ async fn boot_promotes_live_human_during_scan_without_replaying_queue_or_promoti
     );
     drop(hooks);
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn boot_runs_a_new_threads_missed_input_before_reading_unproven_channels() {
+    use super::super::scanner_progress_tests::gateway;
+    let fx = Fixture::new().await;
+    let generation = discord::runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "7").unwrap();
+    let thread = ChannelId::new(7_800_150);
+    let unproven: Vec<_> = (0..26).map(|n| ChannelId::new(7_800_160 + n)).collect();
+    let (quiet, missed) = (id(1, 20), id(2, 40));
+    discord::agentdesk_config::write_bindings_for_test(
+        fx.root.path(),
+        serde_json::json!([{"id":"new-thread", "name":"New thread", "provider":"claude",
+            "channels":{"claude":{"id":thread.to_string()}}}]),
+    );
+    let mut api = StrictApi::new(&fx.shared).with_history(thread, vec![human(thread, missed)]);
+    for &channel in &unproven {
+        fx.seed_checkpoint(channel, quiet);
+        api = api.with_history(channel, vec![own_reply(channel, quiet)]);
+    }
+    let path = write_v2_file(&fx, thread, [], [], []);
+    fx.shared
+        .mailbox(thread)
+        .v2_adopt(path, format!("claude/{}", fx.shared.token_hash))
+        .await
+        .unwrap();
+    let (rest, _rest) =
+        discord::shared_state::test_rest::recording_mock(7_800_300, thread.get()).await;
+    let (_hook, mut deliveries, _) = recording_boot_delivery(&fx.shared, thread);
+    let (returned, deliveries_after) = tokio::sync::oneshot::channel();
+    let shared = fx.shared.clone();
+    *api.before_fetch.lock().unwrap() = Some((
+        unproven[0],
+        Box::pin(async move {
+            let ran = tokio::time::timeout(Duration::from_secs(10), deliveries.recv()).await;
+            assert_eq!(
+                ran.ok().flatten(),
+                Some(vec![missed.get()]),
+                "the missed input waited for an unproven channel"
+            );
+            let reactions = shared.turn_view_reconciler.ops();
+            let first = reactions.first().expect("the missed input got a reaction");
+            assert_eq!(
+                (first.target.message_id, first.emoji, first.add),
+                (missed, '⏳', true)
+            );
+            returned.send(deliveries).unwrap();
+        }),
+    ));
+    let http = fx.shared.serenity_http_or_token_fallback().unwrap();
+    discord::catch_up::boot_catch_up_with_api(
+        &http,
+        &gateway(&[], &[(thread, Some(missed))]),
+        &fx.shared,
+        &fx.provider,
+        discord::runtime_bootstrap::register_candidates,
+        &api,
+        std::future::ready(()),
+    )
+    .await;
+
+    assert_eq!(accepted(&api), [missed.get()]);
+    assert!(deliveries_after.await.unwrap().try_recv().is_err());
+    assert!(
+        rest.lock()
+            .unwrap()
+            .iter()
+            .all(|(method, _)| method != "POST")
+    );
+    let fetched: HashSet<_> = api.fetch_log().into_iter().map(|entry| entry.0).collect();
+    assert_eq!(fetched.len(), unproven.len() + 1);
+}
