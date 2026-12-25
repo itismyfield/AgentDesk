@@ -722,15 +722,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(silent.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let backlog = if source_only {
-            0
-        } else if with_metadata {
-            2
-        } else {
-            1
-        };
+        let backlog = if with_metadata { 2 } else { 1 };
         for index in 0..backlog {
-            let (prompt, metadata) = if index == 1 {
+            let (prompt, metadata) = if source_only {
+                shared.restart.input_grants.set_stopped(true);
+                ("ordinary update", serde_json::json!({"event":"ready"}))
+            } else if index == 1 {
                 ("DISPATCH: task", serde_json::json!({"event":"ready"}))
             } else {
                 (
@@ -749,6 +746,7 @@ mod tests {
             assert_eq!(status, StatusCode::OK, "{answer}");
             assert_eq!(answer["status"], "queued", "{answer}");
         }
+        shared.restart.input_grants.set_stopped(false);
         let pending = shared.mailbox(channel).snapshot().await.intervention_queue;
         assert_eq!(pending.len(), backlog);
         let (first, second) = tokio::join!(send(&body), send(&body));

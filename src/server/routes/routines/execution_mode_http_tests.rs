@@ -1865,7 +1865,7 @@ struct StopNode {
     shared: Arc<crate::services::discord::SharedData>,
     app: Router,
     turn: Arc<crate::services::provider::CancelToken>,
-    interrupts: Arc<std::sync::atomic::AtomicUsize>,
+    interrupts: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl StopNode {
@@ -1889,21 +1889,41 @@ impl StopNode {
         state.health_registry = Some(Arc::new(registry));
 
         let turn = Arc::new(crate::services::provider::CancelToken::new());
-        let mailbox = shared
-            .queue_fixture_parts()
-            .0
-            .handle(ChannelId::new(8_540_001));
-        let started = mailbox.try_start_turn(turn.clone(), UserId::new(1), MessageId::new(11));
-        assert!(started.await);
-        let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "", None);
-        let waiting = vec![human(31, 1, "waits through the stop")];
-        mailbox.replace_queue(waiting, persistence).await;
+        if api_opens_late {
+            sqlx::query(
+                r#"INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash,
+                      status, hosted_execution, instance_id, channel_id, thread_channel_id)
+                 SELECT id, provider, 'discord_channel', token, status, '{"state":"bound"}', node, parent, child
+                   FROM (VALUES
+                     ('local', 'claude', $1, 'turn_active', 'routine-instance', '8540001', '8540011'),
+                     ('remote', 'claude', $1, 'disconnected', 'other', '8540002', NULL),
+                     ('other-bot', 'claude', 'other', 'turn_active', 'routine-instance', '8540003', NULL),
+                     ('other-provider', 'codex', $1, 'turn_active', 'routine-instance', '8540004', NULL)
+                   ) AS s(id, provider, token, status, node, parent, child)"#,
+            )
+            .bind(&shared.token_hash)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        } else {
+            let mailbox = shared
+                .queue_fixture_parts()
+                .0
+                .handle(ChannelId::new(8_540_001));
+            let started = mailbox.try_start_turn(turn.clone(), UserId::new(1), MessageId::new(11));
+            assert!(started.await);
+            let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "", None);
+            let waiting = vec![human(31, 1, "waits through the stop")];
+            mailbox.replace_queue(waiting, persistence).await;
+        }
 
-        let interrupts: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+        let interrupts: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
         let seen = interrupts.clone();
         let count = move |request: Request<Body>, next: Next| {
-            let cancel = request.uri().path().ends_with("/cancel");
-            seen.fetch_add(usize::from(cancel), SeqCst);
+            let path = request.uri().path();
+            if request.method() == "POST" && path.ends_with("/cancel") {
+                seen.lock().unwrap().push(path.to_owned());
+            }
             next.run(request)
         };
         let app = conditional_router(state).layer(from_fn(count));
@@ -1945,7 +1965,7 @@ impl StopNode {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "current_thread")]
 async fn a_global_stop_holds_every_node_until_resume_and_leaves_paused_routines_paused_pg() {
     let f = StopFixture::new().await;
     let store = super::helpers::routine_store(&f.state).unwrap();
@@ -2005,9 +2025,16 @@ async fn a_global_stop_holds_every_node_until_resume_and_leaves_paused_routines_
     assert_eq!(items.iter().filter(kept).count(), 1, "{listed}");
     assert!(store.claim_due_runs(10).await.unwrap().is_empty());
 
+    let _hosts = crate::config::session_hosts::force_for_test(Some("routine-instance"), &[]);
     let restarted = StopNode::boot(&f, true).await;
     restarted
-        .until("a boot reads the mark", StopNode::was_interrupted)
+        .until("a boot delivers the stop to the recovered thread", |node| {
+            node.interrupts
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|path| path == "/api/turns/8540011/cancel")
+        })
         .await;
     assert!(node.holds_starts() && restarted.holds_starts());
     assert!(store.claim_due_runs(10).await.unwrap().is_empty());
@@ -2016,11 +2043,11 @@ async fn a_global_stop_holds_every_node_until_resume_and_leaves_paused_routines_
     let (status, resumed) = control(local, resume).await;
     assert_eq!(status, StatusCode::OK, "{resumed}");
     assert_eq!(resumed["global_stop"], Value::Null, "{resumed}");
-    for node in [&node, &restarted] {
+    for (node, target) in [(&node, "8540001"), (&restarted, "8540011")] {
         node.until("resume opens", |node| !node.holds_starts())
             .await;
-        let interrupts = node.interrupts.load(std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(interrupts, 1);
+        let interrupts = node.interrupts.lock().unwrap();
+        assert_eq!(*interrupts, [format!("/api/turns/{target}/cancel")]);
     }
     let claimed = store.claim_due_runs(10).await.unwrap().into_iter();
     let claimed: std::collections::BTreeSet<_> = claimed.map(|run| run.routine_id).collect();

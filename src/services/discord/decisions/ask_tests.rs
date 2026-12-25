@@ -1823,31 +1823,52 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_answer_is_only_stored_during_a_global_stop_and_delivered_once_after_it_pg() {
+        use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
         let rig = Rig::new().await;
-        let courier = Courier {
+        let courier = Arc::new(Courier {
             registry: rig.registry.clone(),
             delivered: Mutex::default(),
-        };
-        let sweep = async || {
-            worker::sweep(&rig.pool, &courier, &rig.shared)
-                .await
-                .unwrap()
-        };
+        });
         let id = rig.ask().await;
-        sweep().await;
+        worker::sweep(&rig.pool, courier.as_ref(), &rig.shared)
+            .await
+            .unwrap();
         rig.shared.restart.input_grants.set_stopped(true);
         let open = rig.read(id).await;
         let chosen = click(&open, OWNER, &open.button_handles[1], 800);
         let answer = discussion::select(&chosen, &rig.shared).await.unwrap();
         assert_eq!(answer, discussion::Selection::Recorded);
-        sweep().await;
+        worker::spawn(&rig.shared, courier.clone());
+        let pending = async || {
+            rig.starter()
+                .0
+                .contains("세션 전달 대기 중")
+                .then_some(())
+                .ok_or_else(|| "answer not shown".to_owned())
+        };
+        poll_within(pending, WAIT_CAP, "pending decision")
+            .await
+            .unwrap();
         assert!(courier.delivered.lock().unwrap().is_empty());
         let stored = store::pending(&rig.pool, id).await.unwrap();
         assert_eq!(stored.len(), 1);
 
         rig.shared.restart.input_grants.set_stopped(false);
-        sweep().await;
-        sweep().await;
+        let delivered = async || {
+            (!courier.delivered.lock().unwrap().is_empty())
+                .then_some(())
+                .ok_or_else(|| "answer not delivered".to_owned())
+        };
+        poll_within(
+            delivered,
+            std::time::Duration::from_secs(5),
+            "resume delivery before periodic sweep",
+        )
+        .await
+        .unwrap();
+        worker::sweep(&rig.pool, courier.as_ref(), &rig.shared)
+            .await
+            .unwrap();
         assert_eq!(*courier.delivered.lock().unwrap(), [stored[0].1.clone()]);
         rig.close().await;
     }

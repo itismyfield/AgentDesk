@@ -733,6 +733,34 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     assert_eq!(kept, journal);
     assert!(restarted.mailbox_peek(channel).is_none());
 
+    let fourth = TurnKey {
+        id: NonZeroU64::new(message + 4).unwrap(),
+        nonce: Uuid::new_v4(),
+        ..first
+    };
+    let mut controller = Controller::attach(&dir, &id).await.unwrap();
+    prompt(&mut controller, &dir, &id, fourth, 4, conversation).await;
+    drop(controller);
+    sqlx::query(
+        "UPDATE sessions SET status='disconnected', active_turn_nonce=$2 WHERE session_key=$1",
+    )
+    .bind(key)
+    .bind(fourth.nonce.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    crate::db::global_stop::stop(&pool, None).await.unwrap();
+    restarted
+        .restart
+        .reconcile_done
+        .store(true, std::sync::atomic::Ordering::Release);
+    let follow = adk_discord::services::discord::global_stop::follow(&restarted);
+    let follower = tokio::spawn(
+        crate::services::discord::internal_api::with_scoped_for_tests(address.port(), None, follow),
+    );
+    wait_for_cancelled(&dir, &id, fourth).await;
+    follower.abort();
+
     let received = std::fs::read_to_string(log).unwrap();
     let cancels = received
         .lines()
@@ -741,7 +769,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         .collect::<Vec<_>>();
     let cancelled =
         json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":conversation}});
-    assert_eq!(cancels, [cancelled.clone(), cancelled.clone(), cancelled]);
+    assert_eq!(cancels, vec![cancelled; 4]);
     let survivors = mailbox.snapshot().await.intervention_queue;
     assert_eq!(survivors.len(), 1);
     assert_eq!(survivors[0].message_id.get(), message);

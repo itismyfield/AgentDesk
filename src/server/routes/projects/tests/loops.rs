@@ -233,6 +233,34 @@ async fn a_global_stop_plans_no_run_and_calls_no_tool_until_resume_pg() {
 }
 
 #[tokio::test]
+async fn a_global_stop_does_not_reprompt_a_cancelled_project_turn_on_resume_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(SOON);
+    world.project("code", thread()).await;
+    world.add("code", "fix", "초안").await;
+    let turn = world.turn().await;
+    world
+        .until(&turn.run(), "run", |run| run["state"] == "started")
+        .await;
+    global_stop::stop(&world.site.pool, None).await.unwrap();
+    world
+        .finish_turn(&turn, crate::db::turns::TerminalOutcome::Cancelled)
+        .await;
+    global_stop::resume(&world.site.pool).await.unwrap();
+    let decided = |run: &Value| {
+        run["outcome"].is_string()
+            || run["evidence"]["turn_id"]
+                .as_str()
+                .is_some_and(|id| id != turn.origin)
+    };
+    let run = world.until(&turn.run(), "run", decided).await;
+    assert_eq!(run["outcome"], "stopped", "{run}");
+    assert_eq!(world.trace("code", "fix", "failed").await, ["make stopped"]);
+    assert!(world.quiet());
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_restart_never_starts_the_same_run_twice_pg() {
     let mut world = World::open().await;
     world.flag("land-fix.hold");
