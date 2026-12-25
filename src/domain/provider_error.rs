@@ -44,6 +44,7 @@ impl FailureCause {
             | "cloud_credential_error"
             | CODEX_UNAUTHORIZED => Self::Authentication,
             _ if is_codex_safety_block(code) => Self::Safety,
+            _ if has_connection_failure_marker(code) => Self::Connection,
             _ => Self::Other,
         }
     }
@@ -52,7 +53,7 @@ impl FailureCause {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FailureEvidence {
     Recorded(FailureCause),
-    Diagnostic(bool),
+    Diagnostic(FailureCause),
     Excluded,
 }
 
@@ -63,29 +64,21 @@ impl FailureEvidence {
         }
         let code = row.get("error").filter(|code| !code.is_null());
         match code.map(|code| FailureCause::from_code(code.as_str().unwrap_or_default())) {
-            None if diagnostic(has_account_quota_marker) => Self::Diagnostic(true),
+            None if diagnostic(has_account_quota_marker) => Self::Diagnostic(FailureCause::Limit),
             None | Some(FailureCause::Other) if diagnostic(has_connection_failure_marker) => {
-                Self::Recorded(FailureCause::Connection)
+                Self::Diagnostic(FailureCause::Connection)
             }
             Some(cause) => Self::Recorded(cause),
-            None => Self::Diagnostic(false),
+            None => Self::Diagnostic(FailureCause::Other),
         }
     }
 
     pub(crate) fn terminal(previous: Option<Self>, closing: Option<Self>) -> Option<Self> {
         match (previous, closing) {
             (_, Some(Self::Recorded(_) | Self::Excluded)) => closing,
-            (Some(Self::Recorded(_) | Self::Diagnostic(true)), _) => previous,
+            (Some(Self::Recorded(_) | Self::Diagnostic(FailureCause::Limit)), _)
+            | (_, Some(Self::Diagnostic(FailureCause::Other))) => previous.or(closing),
             _ => closing.or(previous),
-        }
-    }
-
-    pub(crate) fn limit(self) -> Option<bool> {
-        match self {
-            Self::Recorded(cause) => Some(cause == FailureCause::Limit),
-            Self::Diagnostic(true) => Some(true),
-            Self::Diagnostic(false) => None,
-            Self::Excluded => Some(false),
         }
     }
 }
@@ -161,21 +154,26 @@ pub(crate) fn task_complete_error(payload: &Value) -> Option<(String, String)> {
             .map(str::trim)
             .filter(|value| !value.is_empty())
     };
-    let rejected_login = info.as_object().is_some_and(|fields| {
+    let status = info.as_object().and_then(|fields| {
         fields
             .values()
-            .any(|detail| detail["http_status_code"] == 401)
+            .find_map(|detail| detail["http_status_code"].as_u64())
     });
-    let code = codes()
-        .find(|value| is_codex_quota_code(value))
-        .or_else(|| rejected_login.then_some(CODEX_UNAUTHORIZED))
-        .or_else(|| codes().find(|value| is_codex_safety_block(value)))
-        .or_else(|| codes().next())
-        .unwrap_or_default();
     let message = raw
         .as_str()
         .or_else(|| raw["message"].as_str())
         .or_else(|| payload["message"].as_str());
+    let refused = status.is_none()
+        && !message.is_some_and(has_account_quota_marker)
+        && codes().chain(message).any(has_connection_failure_marker);
+    let code = codes()
+        .find(|value| is_codex_quota_code(value))
+        .or_else(|| (status == Some(401)).then_some(CODEX_UNAUTHORIZED))
+        .or_else(|| codes().find(|value| is_codex_safety_block(value)))
+        .or_else(|| codes().find(|value| FailureCause::from_code(value) != FailureCause::Other))
+        .or_else(|| refused.then_some("ECONNREFUSED"))
+        .or_else(|| codes().next())
+        .unwrap_or_default();
     if code.is_empty()
         && (raw.is_null()
             || raw == &Value::Bool(false)
@@ -200,7 +198,7 @@ pub(crate) fn task_complete_error(payload: &Value) -> Option<(String, String)> {
     ))
 }
 
-pub(crate) fn has_connection_failure_marker(diagnostic: &str) -> bool {
+fn has_connection_failure_marker(diagnostic: &str) -> bool {
     let text = diagnostic.to_ascii_lowercase();
     let codex = "connection failed: error sending request";
     text.contains("econnrefused") || text.contains("connection refused") || text.contains(codex)

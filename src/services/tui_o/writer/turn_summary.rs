@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::input_notices::NoticeOrigin;
 use super::pieces::{Derived, PieceWork};
-use crate::domain::provider_error::{FailureEvidence, claude_failure};
+use crate::domain::provider_error::{FailureCause, FailureEvidence, claude_failure};
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::tui_o::shadow::capture::same_file;
 use crate::services::tui_o::shadow::{
@@ -297,7 +297,7 @@ impl TurnSummaryRun {
             return;
         };
         match value.pointer("/payload/type").and_then(Value::as_str) {
-            Some("error") => turn.failure = Some(FailureEvidence::Diagnostic(false)),
+            Some("error") => turn.failure = Some(FailureEvidence::Diagnostic(FailureCause::Other)),
             Some("token_count") if turn.source == self.current_source => {
                 let payload = &value["payload"];
                 if payload["turn_id"]
@@ -436,9 +436,10 @@ impl TurnSummaryRun {
         let Some(mut key) = key else {
             return work;
         };
-        let closing = (self.provider == ShadowProvider::Claude)
-            .then(|| claude_failure(value))
-            .flatten();
+        let closing = claude_failure(value).or_else(|| {
+            let cause = FailureCause::from_code(&error.as_ref()?.0.code);
+            (cause == FailureCause::Connection).then_some(FailureEvidence::Recorded(cause))
+        });
         let failure = FailureEvidence::terminal(turn.failure, closing);
         let failed = error.is_some()
             || value.get("is_error") == Some(&Value::Bool(true))

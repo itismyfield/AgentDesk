@@ -23,11 +23,15 @@ pub enum Outcome {
 
 impl From<FailureEvidence> for Outcome {
     fn from(failure: FailureEvidence) -> Self {
-        match failure {
-            FailureEvidence::Recorded(FailureCause::Model) => Self::ModelUnavailable,
-            FailureEvidence::Recorded(FailureCause::Authentication) => Self::AuthenticationFailed,
-            FailureEvidence::Recorded(FailureCause::Connection) => Self::ConnectionFailed,
-            _ if failure.limit() == Some(true) => Self::AccountLimited,
+        let (FailureEvidence::Recorded(cause) | FailureEvidence::Diagnostic(cause)) = failure
+        else {
+            return Self::Failed;
+        };
+        match cause {
+            FailureCause::Limit => Self::AccountLimited,
+            FailureCause::Model => Self::ModelUnavailable,
+            FailureCause::Authentication => Self::AuthenticationFailed,
+            FailureCause::Connection => Self::ConnectionFailed,
             _ => Self::Failed,
         }
     }

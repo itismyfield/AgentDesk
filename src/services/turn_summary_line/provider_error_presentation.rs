@@ -2,9 +2,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
 
 use crate::domain::provider::ProviderKind;
-use crate::domain::provider_error::{
-    FailureCause, has_account_quota_marker, has_connection_failure_marker, is_codex_quota_code,
-};
+use crate::domain::provider_error::{FailureCause, has_account_quota_marker, is_codex_quota_code};
 
 mod quota_reset;
 
@@ -102,13 +100,9 @@ pub(crate) fn codex_terminal_notice(
     fallback: impl FnOnce() -> Option<DateTime<Utc>>,
 ) -> String {
     let summary = match FailureCause::from_code(code) {
-        FailureCause::Limit | FailureCause::Other => {
-            let refused =
-                has_connection_failure_marker(message).then_some(FailureCause::Connection);
-            codex_quota_summary(message, code, observed, fallback).unwrap_or_else(|| {
-                let cause = refused.unwrap_or(FailureCause::Other);
-                failure_notice(&ProviderKind::Codex, cause, None)
-            })
+        FailureCause::Limit | FailureCause::Connection | FailureCause::Other => {
+            codex_quota_summary(message, code, observed, fallback)
+                .unwrap_or_else(|| PROVIDER_FAILURE_SUMMARY.to_owned())
         }
         cause => failure_notice(&ProviderKind::Codex, cause, None),
     };
