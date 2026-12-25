@@ -9,6 +9,9 @@ const EXCLUDED_MEMENTO_TOOLS: &[&str] = &[
     "session_rotate",
     "reflect",
 ];
+const MEMENTO_HOOK: &str = "agentdesk-memento";
+const MEMENTO_HOOK_ARGS: &str =
+    " claude-hook-relay --endpoint '' --provider antigravity --event PreToolUse --session-id ''";
 const STATE_FILE: &str = "antigravity-mcp-sync-state.json";
 const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 
@@ -122,6 +125,7 @@ pub fn sync(config: &Config) -> Result<(), String> {
     if settings != previous_settings {
         publish(&settings_path, &settings)?;
     }
+    sync_memento_hook(config, &home)?;
     publish(
         &state_path,
         &serde_json::to_value(state).map_err(|_| "Cannot serialize MCP sync state")?,
@@ -131,6 +135,54 @@ pub fn sync(config: &Config) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+fn sync_memento_hook(config: &Config, home: &Path) -> Result<(), String> {
+    let path = home.join(".gemini/config/hooks.json");
+    let previous = read_object(&path)?;
+    let mut hooks = previous.clone();
+    let hook = object_field(&mut hooks, MEMENTO_HOOK)?;
+    let mut groups = match hook.remove("PreToolUse") {
+        Some(Value::Array(groups)) => groups,
+        None => Vec::new(),
+        Some(_) => return Err("Antigravity PreToolUse hooks must be an array".into()),
+    };
+    groups.retain_mut(|group| {
+        let Some(handlers) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        let before = handlers.len();
+        handlers.retain(|handler| {
+            !handler["command"]
+                .as_str()
+                .is_some_and(|command| command.ends_with(MEMENTO_HOOK_ARGS))
+        });
+        handlers.len() == before || !handlers.is_empty()
+    });
+    let guarded = resolved_mcp_servers(config)
+        .get(MEMENTO_SERVER_NAME)
+        .is_some_and(|server| server.bearer_token_env_var.is_some());
+    if cfg!(unix) && guarded {
+        let exe = std::env::current_exe().map_err(|_| "AgentDesk executable is unavailable")?;
+        let command = format!(
+            "'{}'{MEMENTO_HOOK_ARGS}",
+            exe.to_string_lossy().replace('\'', r"'\''")
+        );
+        groups.push(json!({
+            "matcher": "call_mcp_tool",
+            "hooks": [{"type": "command", "command": command, "timeout": 5}]
+        }));
+    }
+    if !groups.is_empty() {
+        hook.insert("PreToolUse".into(), Value::Array(groups));
+    }
+    if hook.is_empty() {
+        hooks.as_object_mut().unwrap().remove(MEMENTO_HOOK);
+    }
+    if hooks != previous {
+        publish(&path, &hooks)?;
+    }
+    Ok(())
 }
 
 fn read_object(path: &Path) -> Result<Value, String> {

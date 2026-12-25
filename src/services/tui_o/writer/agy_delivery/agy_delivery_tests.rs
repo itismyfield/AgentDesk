@@ -4278,7 +4278,10 @@ IFS= read -r stop
         };
         let start = |launch: Arc<RelayLaunch>| {
             let spec = launch.dir().parent().unwrap().join("spec.json");
-            (launch, tokio::spawn(async move { serve(&spec).await }))
+            (
+                launch,
+                tokio::spawn(async move { serve(&spec, |_, _| {}).await }),
+            )
         };
         let end = async |launch: &RelayLaunch| {
             let mut prefix = Prefix::open(launch.dir(), launch.header()).unwrap();

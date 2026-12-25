@@ -13,6 +13,8 @@ use crate::services::memory::memento_writer_guard::{
     invalidate_writer_receipts, writer_fingerprint,
 };
 
+const AGY: &str = "antigravity";
+
 struct ReceiptStore<'a> {
     dir: &'a Path,
     endpoint: &'a str,
@@ -28,7 +30,11 @@ pub(super) fn observe(
     payload: &Value,
 ) -> Option<String> {
     let provider = provider.trim().to_ascii_lowercase();
-    if !is_write(payload) || !matches!(provider.as_str(), "claude" | "codex") {
+    let agy_payload = (provider == AGY)
+        .then(|| agy_mcp_payload(payload))
+        .flatten();
+    let payload = agy_payload.as_ref().unwrap_or(payload);
+    if !is_write(payload) || !matches!(provider.as_str(), "claude" | "codex" | AGY) {
         return None;
     }
     if !event.eq_ignore_ascii_case("PreToolUse") && !event.eq_ignore_ascii_case("PostToolUse") {
@@ -54,6 +60,34 @@ pub(super) fn observe(
         session,
         payload,
     )
+}
+
+pub fn observe_agy_result(session: &str, update: &Value) {
+    let completed = update["status"] == "completed";
+    let payload = json!({
+        "toolCall": {
+            "id": update["toolCallId"],
+            "name": update["name"],
+            "args": update["rawInput"],
+        },
+        "tool_response": completed.then_some(&update["rawOutput"]),
+    });
+    observe(AGY, "PostToolUse", session, &payload);
+}
+
+fn agy_mcp_payload(payload: &Value) -> Option<Value> {
+    let call = &payload["toolCall"];
+    let args = &call["args"];
+    if call["name"] != "call_mcp_tool" {
+        return None;
+    }
+    let (server, tool) = (args["ServerName"].as_str()?, args["ToolName"].as_str()?);
+    Some(json!({
+        "tool_name": format!("mcp__{server}__{tool}"),
+        "tool_use_id": call["id"],
+        "tool_input": args["Arguments"],
+        "tool_response": payload["tool_response"],
+    }))
 }
 
 fn tool_name(payload: &Value) -> String {
@@ -114,7 +148,7 @@ fn observe_at(
     }
     let result = process(store, provider, pre, session, payload);
     match result {
-        Ok(reason) => reason.map(deny),
+        Ok(reason) => reason.map(|reason| deny(provider, reason)),
         // Local observation failure does not establish a duplicate. Preserve
         // normal writes instead of making disk/payload problems a tool ban.
         Err(error) => {
@@ -124,7 +158,10 @@ fn observe_at(
     }
 }
 
-fn deny(reason: &str) -> String {
+fn deny(provider: &str, reason: &str) -> String {
+    if provider == AGY {
+        return json!({"decision": "deny", "reason": reason}).to_string();
+    }
     // Claude and Codex (verified against rust-v0.155.1 output_parser.rs)
     // accept this contract with a nonempty permissionDecisionReason.
     json!({"hookSpecificOutput": {"hookEventName":"PreToolUse", "permissionDecision":"deny", "permissionDecisionReason":reason}}).to_string()
@@ -142,10 +179,29 @@ fn process(
         endpoint,
         identity,
     } = store;
+    let owner = payload
+        .get("tool_use_id")
+        .or_else(|| payload.get("toolUseId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| {
+            let call = json!([provider, session, id]).to_string();
+            format!("{:x}", Sha256::digest(call.as_bytes()))
+        });
     if is_mutation(payload) {
         // Pre invalidates already confirmed writes; Post invalidates writes
         // confirmed while the mutation was in flight. Neither event denies.
+        let phase = if pre { "pre" } else { "post" };
+        let applied = owner
+            .filter(|_| provider == AGY)
+            .map(|owner| (dir.join(format!("{owner}.{phase}")), owner));
+        if applied.as_ref().is_some_and(|(path, _)| path.exists()) {
+            return Ok(None);
+        }
         invalidate_writer_receipts(dir, endpoint)?;
+        if let Some((path, owner)) = applied {
+            publish_receipt(dir, &path, &owner)?;
+        }
         return Ok(None);
     }
     let args = payload
@@ -160,12 +216,7 @@ fn process(
     if !args.is_object() {
         return Err("invalid tool_input object".into());
     }
-    let tool_id = payload
-        .get("tool_use_id")
-        .or_else(|| payload.get("toolUseId"))
-        .and_then(Value::as_str)
-        .filter(|id| !id.trim().is_empty())
-        .ok_or("missing tool_use_id")?;
+    let owner = owner.ok_or("missing tool_use_id")?;
     if session.trim().is_empty() {
         return Err("missing session_id".into());
     }
@@ -183,16 +234,13 @@ fn process(
     if tool_name(payload).ends_with("reflect") {
         key = format!("{:x}", Sha256::digest(format!("reflect:{key}").as_bytes()));
     }
-    let owner = format!(
-        "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(&json!([provider, session, tool_id])).map_err(|e| e.to_string())?
-        )
-    );
-    let pending = dir.join(format!("{key}.{owner}.pending"));
+    let pending = dir.join(format!("{owner}.pending"));
     let confirmed = dir.join(format!("{key}.confirmed"));
     if pre {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        if provider == AGY && pending.exists() {
+            return Ok(None);
+        }
         // A PreToolUse callback does not prove dispatch: a later permission
         // decision or cancellation may prevent it. Only confirmed writes may
         // block the next invocation. Per-invocation observations preserve Post
@@ -207,7 +255,7 @@ fn process(
         }
         match create_receipt(&pending) {
             Ok(mut file) => {
-                file.write_all(owner.as_bytes())
+                file.write_all(key.as_bytes())
                     .and_then(|_| file.sync_all())
                     .map_err(|e| e.to_string())?;
                 sync_receipt_directory(&pending)?;
@@ -219,7 +267,7 @@ fn process(
     } else {
         // PostToolUse cannot claim another call's result, including an unrelated
         // tool/session or a blocked duplicate with a different invocation ID.
-        if read_receipt(&pending).ok().as_deref() != Some(owner.as_str()) {
+        if read_receipt(&pending).ok().as_deref() != Some(key.as_str()) {
             return Ok(None);
         }
         let response = payload
@@ -229,13 +277,13 @@ fn process(
             // Publish only a complete, synced confirmation. A previously torn
             // receipt must be repairable by a later correlated successful call.
             // Concurrent successful owners can safely replace one another.
-            confirm_receipt(dir, &confirmed, &owner)?;
+            publish_receipt(dir, &confirmed, &owner)?;
         }
         Ok(None)
     }
 }
 
-fn confirm_receipt(dir: &Path, confirmed: &Path, owner: &str) -> Result<(), String> {
+fn publish_receipt(dir: &Path, receipt: &Path, owner: &str) -> Result<(), String> {
     let temporary = dir.join(format!(
         ".confirmation-{}-{:016x}.tmp",
         std::process::id(),
@@ -245,9 +293,9 @@ fn confirm_receipt(dir: &Path, confirmed: &Path, owner: &str) -> Result<(), Stri
     let result = file
         .write_all(owner.as_bytes())
         .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&temporary, confirmed))
+        .and_then(|()| fs::rename(&temporary, receipt))
         .map_err(|error| error.to_string())
-        .and_then(|()| sync_receipt_directory(confirmed));
+        .and_then(|()| sync_receipt_directory(receipt));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }

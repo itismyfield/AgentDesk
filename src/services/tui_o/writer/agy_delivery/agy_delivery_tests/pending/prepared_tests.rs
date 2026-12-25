@@ -320,7 +320,7 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
             let context = context_path(&rig.owner.provider, &nonce).unwrap();
             *placed.provider_context.lock().unwrap() = Some(context.display().to_string());
             let spec = launch.dir().parent().unwrap().join("spec.json");
-            let running = tokio::spawn(async move { serve(&spec).await });
+            let running = tokio::spawn(async move { serve(&spec, |_, _| {}).await });
             rig.deliver(&request, placement, CHANNEL + 10).await;
             assert_eq!(rig.texts(), ["initial"]);
             record_custody_scan(&root, [CHANNEL]);
