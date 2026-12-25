@@ -967,6 +967,13 @@ mod stop_contract {
                     claim,
                     result,
                 } => {
+                    if next.attempts.get(&fence.attempt).is_some_and(|input| {
+                        !input.phase.unresolved()
+                            && (input.attribution.as_ref())
+                                .is_some_and(|attribution| attribution.key == fence.binding)
+                    }) {
+                        return Ok(false);
+                    }
                     if self.current_claim(next, &fence, claim).is_none() {
                         return Err(Refusal::ForeignSource);
                     }

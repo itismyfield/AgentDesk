@@ -201,9 +201,11 @@ stateDiagram-v2
     [*] --> Follower: Keyed or Receipted
     Follower --> Returning: Absent or silent through verified EOF
     Returning --> Queued: Restore after greeting, resume on boot
-    Follower --> Replied: Output or unreadable source
+    Follower --> Answered: Its turn ended with an answer
+    Follower --> Replied: Output of an unfinished turn or unreadable source
     Follower --> Cancelled: Stop or clear
     Queued --> [*]
+    Answered --> [*]
     Replied --> [*]
     Cancelled --> [*]
   }

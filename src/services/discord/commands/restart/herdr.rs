@@ -35,7 +35,7 @@ use crate::services::session_host::terminal_switch::Switch;
 use crate::services::session_host::thread_host::order;
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
-const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n인사말 turn은 시작하지 못했습니다.";
+const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.";
 const UNMOVED: &str =
     "터미널 엔진을 바꾸지 않았습니다. 이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둡니다.";
 const UNSAVED: &str =
@@ -95,6 +95,7 @@ where
     let target = match settled {
         Ok(target) => target,
         Err(response) => {
+            let response = refused(switch.is_some(), response);
             restart_gate::remember(&operation, response.clone());
             report(&provider, channel, (command, requester, ""), "refused");
             drop(gate);
@@ -300,18 +301,18 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     } = request;
     let epoch = Arc::new(epoch);
     let mailbox = shared.mailbox(channel);
+    let switching = switch.is_some();
     // The turn captured now decides whether the row's dispatch is this restart's to detach.
     let expected = match target.as_deref().filter(|target| target.live()) {
         Some(target) => {
             let expect = herdr_terminate::restart_recovery::expected_for_restart;
             match expect(&shared, &target.record, target.dispatch.clone()).await {
                 Ok(expected) => Some(expected),
-                Err(result) => return (failure(result), None),
+                Err(result) => return (refused(switching, failure(result)), None),
             }
         }
         None => None,
     };
-    let switching = switch.is_some();
     let mut seed = match switching {
         true => Err("a terminal switch needs no greeting".into()),
         false => Seed::of(&mailbox, &operation).await,
@@ -430,7 +431,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             };
             (format!("{}\n{greeting}", applied.response()), None)
         }
-        Err(response) => (response, seed.filter(|_| own)),
+        Err(response) => (refused(switching, response), seed.filter(|_| own)),
     }
 }
 
@@ -1179,9 +1180,7 @@ impl Applied {
             Self::Ended => "기존 세션 종료를 확인했습니다.",
             Self::Pending => "기존 세션을 종료했습니다. 답변 중 받은 글을 정리하고 있습니다.",
             Self::Cleared => "겹친 비우기 요청으로 재시작을 중단했습니다.",
-            Self::Failed => {
-                "기존 세션 종료를 확인했습니다.\n세션 정리를 마치지 못했습니다. 인사말 turn은 시작하지 못했습니다."
-            }
+            Self::Failed => "기존 세션 종료를 확인했습니다.\n세션 정리를 마치지 못했습니다.",
         }
     }
 }
@@ -1246,6 +1245,11 @@ async fn clear_selector(held: &RetiredExclusion, pool: &PgPool, id: i64) -> Appl
         Ok(true) => Applied::Cleared,
         Ok(false) | Err(_) => Applied::Failed,
     }
+}
+
+fn refused(switching: bool, response: String) -> String {
+    let kept = "터미널 엔진을 바꾸지 않았습니다. 지금 세션이 이어집니다.\n";
+    format!("{}{response}", if switching { kept } else { "" })
 }
 
 fn failure(result: TerminationResult) -> String {
