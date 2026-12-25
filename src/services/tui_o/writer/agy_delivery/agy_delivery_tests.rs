@@ -2145,6 +2145,27 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         assert_eq!(recorded.model.as_deref(), Some("gemini-test"));
         assert_eq!(effects.delivered_usage.get(), Some(usage));
         assert_eq!(recorded.tool_spans.len(), 3);
+        let mut unplaced = (*recorded).clone();
+        for span in &mut unplaced.tool_spans {
+            span.ordinal = None;
+            span.summary = None;
+            span.ended = None;
+            span.exit_code = None;
+        }
+        let unplaced = TranscriptMetadata::recorded(&unplaced).events;
+        assert_eq!(
+            unplaced
+                .iter()
+                .map(|event| (event.kind, event.span_id.as_deref(), event.is_error))
+                .collect::<Vec<_>>(),
+            [
+                (ToolUse, Some("a"), false),
+                (ToolResult, Some("a"), false),
+                (ToolUse, Some("b"), false),
+                (ToolResult, Some("b"), true),
+                (ToolUse, Some("c"), false),
+            ]
+        );
         let corrupted = serde_json::to_value(state).unwrap();
         assert_eq!(corrupted["version"], 9);
         let spans_json = corrupted["recorded"]["tool_spans"].to_string();
@@ -2377,6 +2398,11 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
                 (
                     json!({"sessionUpdate":"tool_call_update","toolCallId":"run","status":"completed",
               "rawOutput":{"exitCode":7,"combined_output":"private command output"}}),
+                    None,
+                ),
+                (
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"run","status":"in_progress",
+              "rawOutput":{"exitCode":0}}),
                     None,
                 ),
                 (
