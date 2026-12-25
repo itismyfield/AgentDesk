@@ -751,19 +751,17 @@ impl ChannelOwner {
 }
 
 pub(super) async fn drain_reactions(shared: &Arc<SharedData>, owner: &ChannelOwner) {
-    use crate::services::discord::turn_view_reconciler::TurnViewDelivery;
+    use crate::services::discord::turn_view_reconciler::{TurnViewDelivery, TurnViewState};
     use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
+    use TurnViewState::{Completed, Stopped};
     let _driver = owner.reactions.lock().await;
     let work = owner.lock().await.pending_reactions();
     for (delivery, id) in work {
         let channel = ChannelId::new(delivery.channel);
         let message = MessageId::new(id);
         let view = &shared.turn_view_reconciler;
-        let marked = if delivery.stopped {
-            view.confirm_stopped(shared, channel, message).await
-        } else {
-            view.confirm_consumed(shared, channel, message).await
-        };
+        let state = if delivery.stopped { Stopped } else { Completed };
+        let marked = view.native_marker(shared, channel, message, state).await;
         match marked {
             TurnViewDelivery::Failed => continue,
             TurnViewDelivery::FailedPermanent => {

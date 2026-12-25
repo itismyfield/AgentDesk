@@ -60,10 +60,10 @@ export function GlobalStopButton({ t, localeTag }: { t: TFunction; localeTag: st
       trigger={<Button size="sm" variant="destructive" loading={change.isPending} data-testid="global-stop">{stop}</Button>}
       title={t({ ko: "모든 작업을 멈출까요?", en: "Stop everything?", ja: "すべての作業を停止しますか？", zh: "要停止所有工作吗？" })}
       description={t({
-        ko: "진행 중인 턴을 중단해요. 대기 입력, 루틴, 감시, 프로젝트는 재개할 때까지 시작하지 않아요. 중단한 턴은 다시 실행하지 않아요.",
-        en: "Running turns are interrupted and not run again. Waiting inputs, routines, watches and projects start again only after you resume.",
-        ja: "実行中のターンは中断され、再実行されません。待機中の入力、ルーチン、監視、プロジェクトは再開するまで始まりません。",
-        zh: "正在运行的回合会被中断且不会重新运行。等待中的输入、例程、监视和项目在恢复之前不会开始。",
+        ko: "진행 중인 턴을 중단해요. 대기 입력, 루틴, 감시, 프로젝트는 재개할 때까지 시작하지 않아요. 중단한 턴은 다시 실행하지 않아요. 답변 중인 Claude·Codex 세션과 그 안의 실행 중인 명령은 종료하며, 재개하면 대화가 이어져요.",
+        en: "Running turns are interrupted and not run again. Waiting inputs, routines, watches and projects start again only after you resume. Busy Claude and Codex sessions and commands running in them end; the conversation can continue after resuming.",
+        ja: "実行中のターンは中断され、再実行されません。待機中の入力、ルーチン、監視、プロジェクトは再開するまで始まりません。応答中のClaude・Codexセッションと実行中のコマンドは終了し、再開後に会話を続けられます。",
+        zh: "正在运行的回合会被中断且不会重新运行。等待中的输入、例程、监视和项目在恢复之前不会开始。正在回复的 Claude 和 Codex 会话及其运行中的命令将结束，恢复后可继续对话。",
       })}
       confirmLabel={stop}
       cancelLabel={t({ ko: "취소", en: "Cancel", ja: "キャンセル", zh: "取消" })}
