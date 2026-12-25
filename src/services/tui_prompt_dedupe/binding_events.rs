@@ -26,7 +26,6 @@ use herdr_resume::resumes_under_new_execution;
 pub use herdr_resume::{latest_logged_read, start_log_read};
 pub const BINDING_EVENTS_DIR: &str = "binding_events";
 pub mod claude_fold;
-use claude_fold::Waiting;
 #[cfg(unix)]
 pub(crate) use claude_fold::project_binding_history;
 pub(crate) use claude_fold::published_claude_history;
@@ -220,7 +219,6 @@ struct PaneState {
     /// Commit time of the record that set `current`, which is when a verified one was pinned.
     pinned_at: Option<DateTime<Utc>>,
     pending: Option<BindingEvent>,
-    /// The waiting Pending's publish time; only a prompt published after it reclaims the pane.
     pending_published: Option<DateTime<Utc>>,
     /// `(session, reason)` of the latest refusal, so only a repeat of the same judgment is dropped.
     rejected: Option<(String, String)>,
@@ -764,16 +762,9 @@ impl Writer {
         }
         let mut reclaimed = false;
         if record.provider == "claude" {
-            let waiting = (pane.pending.as_ref()).map(|p| Waiting::of(p, pane.pending_published));
-            // Only a verified record of the source the pane already holds verified is a re-pin.
-            let same =
-                matches!(&record.new, BindingTarget::Source(s) if pane.current.as_ref() == Some(s));
-            let repinned = verified && pane.verified && same;
-            let step = claude_fold::step(record, published_at, waiting, repinned);
+            let step = claude_fold::step(record, published_at, Some(pane), verified);
             reclaimed = step == claude_fold::Step::Reclaim;
-            let kept = false;
-            // A hook that moved the pane, or a prompt of its own session it outlived, supersedes it.
-            if (step == claude_fold::Step::Switch && !kept) || step == claude_fold::Step::Reclaim {
+            if step == claude_fold::Step::Switch || reclaimed {
                 (pane.pending, pane.pending_published) = (None, None);
             }
             pane.claude
@@ -872,14 +863,12 @@ impl Writer {
     /// Whether `p`'s prompt outlived the Pending its pane waits on.
     fn reclaims(&self, p: &Proposal) -> bool {
         let pane = self.panes.get(p.tmux_session);
-        let waiting =
-            pane.and_then(|pane| Some(Waiting::of(pane.pending.as_ref()?, pane.pending_published)));
         let (event, published_at) = (
             p.hook.map(|h| h.event.as_str()),
             p.hook.and_then(|h| h.published_at),
         );
         let session = p.session().unwrap_or_default();
-        claude_fold::reclaims(p.provider, event, session, published_at, waiting)
+        claude_fold::reclaims(p.provider, event, session, published_at, pane)
     }
 
     fn plan(&mut self, p: &Proposal, mode: Plan) -> Planned {

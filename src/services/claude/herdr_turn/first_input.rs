@@ -618,10 +618,6 @@ pub(super) fn observe<T: Seat>(
     let child = attached.fresh_child().is_some_and(ChildExecution::is_child);
     let transcript_ready = || {
         use source_verify::{FirstRecord, OpenedTranscript};
-        if launch_start.is_none() && !child {
-            return path.exists();
-        }
-        // An empty or partial first record cannot verify the launch source yet.
         !matches!(
             source_verify::observe_transcript(path),
             Ok(OpenedTranscript::Missing

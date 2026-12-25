@@ -704,7 +704,7 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
     let baseline_path = herdr.ingress.path(&baseline);
     std::fs::write(&baseline_path, b"").unwrap();
     dedupe::register_tmux_channel(&logical, channel);
-    dedupe::register_launched_tmux_runtime_binding(
+    dedupe::register_tmux_runtime_binding(
         &logical,
         TuiRuntimeBinding {
             runtime_kind: RuntimeHandoffKind::ClaudeTui,
