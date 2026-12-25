@@ -19,6 +19,8 @@ pub use binding_access::{
 };
 #[cfg(test)]
 pub(crate) use codex_hook::SHADOW_IO_CALLS;
+#[cfg(unix)]
+pub use codex_hook::codex_delivery_start;
 pub use codex_hook::{
     codex_tui_binding_is_subagent, observe_codex_herdr_hook, observe_codex_hook,
     observe_codex_shadow, register_codex_herdr_placeholder, register_launched_tmux_runtime_binding,

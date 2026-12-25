@@ -247,6 +247,8 @@ use crate::services::discord::outbound::{
 
 use self::card_post::deliver_card_post_claim;
 use self::inline_delivery::deliver_claim;
+#[cfg(unix)]
+pub const CARD_RETENTION_DAYS: i64 = store::RETENTION_DAYS;
 pub(in crate::services::discord) use self::terminal_identity::footer_background_marker_session_key;
 pub use gateway::{
     CardBot, CardDeliveryClients, CardPostReconcile, DiscordTaskCardTransport, TaskCardTransport,
