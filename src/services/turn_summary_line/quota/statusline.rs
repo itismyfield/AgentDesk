@@ -20,13 +20,6 @@ impl Record {
             .and_then(super::super::model_name)
     }
 
-    pub(super) fn model(&self) -> Option<&str> {
-        self.value["model"]["display_name"]
-            .as_str()
-            .and_then(super::super::model_name)
-            .or_else(|| self.model_id())
-    }
-
     pub(super) fn effort(&self) -> Option<&str> {
         super::claude_effort(self.value.pointer("/effort/level")?.as_str()?)
     }

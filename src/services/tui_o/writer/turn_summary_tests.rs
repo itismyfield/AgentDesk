@@ -101,7 +101,7 @@ fn claude_api_quota_surfaces_in_the_failed_footer_not_in_quoted_answers() {
 }
 
 #[test]
-fn short_claude_turns_use_the_answer_model_and_effort_at_close() {
+fn claude_turns_show_the_answer_model_display_name_and_effort_at_close() {
     use crate::services::claude_tui::hook_bundle::statusline::{record_dir, record_path};
     use chrono::{Duration, Utc};
 
@@ -110,41 +110,44 @@ fn short_claude_turns_use_the_answer_model_and_effort_at_close() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = record_path(&dir, &session);
     let mut derive = enabled(ShadowProvider::Claude, inputs(None));
-    let now = chrono::DateTime::from_timestamp(Utc::now().timestamp() - 20, 0).unwrap();
-    let mut turn = |index: i64, model: &str, per_turn: Option<&str>, effort: Option<&str>| {
-        let start = now + Duration::seconds(index);
-        let id = format!("short-{index}");
-        derive.derive(&record(
-            json!({"type":"user","sessionId":session,"timestamp":start,
+    let now = chrono::DateTime::from_timestamp(Utc::now().timestamp() - 40, 0).unwrap();
+    let mut turn =
+        |index: i64, seconds: i64, model: &str, per_turn: Option<&str>, effort: Option<&str>| {
+            let start = now + Duration::seconds(index);
+            let id = format!("short-{index}");
+            derive.derive(&record(
+                json!({"type":"user","sessionId":session,"timestamp":start,
             "message":{"content":"request"}}),
-        ));
-        derive.derive(&record(
-            json!({"type":"assistant","sessionId":session,"uuid":id,
+            ));
+            derive.derive(&record(
+                json!({"type":"assistant","sessionId":session,"uuid":id,
             "timestamp":start + Duration::milliseconds(500),"apiBlockIndex":0,
             "requestedModel":"requested-only","advisorModel":"advisor-only",
             "perTurnEffort":per_turn,"effort":effort,
             "message":{"id":id,"model":model,"content":[{"type":"text","text":"ok"}]}}),
-        ));
-        let work = derive.derive(&record(
-            json!({"type":"system","subtype":"stop_hook_summary",
-            "sessionId":session,"timestamp":start + Duration::milliseconds(758)}),
-        ));
-        let footers = summaries(&work);
-        assert_eq!(footers.len(), 1);
-        assert!(footers[0].payload.starts_with("-# ⏱️ 0초 ("));
-        footers[0]
-            .payload
-            .split_once(") · ")
-            .map(|(_, fields)| fields.to_owned())
-    };
-    assert_eq!(
-        turn(0, "claude-haiku-5-5", None, Some("low")).as_deref(),
-        Some("claude-haiku-5-5 (low)")
-    );
+            ));
+            let work = derive.derive(&record(
+                json!({"type":"system","subtype":"stop_hook_summary",
+            "sessionId":session,"timestamp":start + Duration::milliseconds(seconds * 1000 + 758)}),
+            ));
+            let footers = summaries(&work);
+            assert_eq!(footers.len(), 1);
+            assert!(
+                footers[0]
+                    .payload
+                    .starts_with(&format!("-# ⏱️ {seconds}초 ("))
+            );
+            footers[0]
+                .payload
+                .split_once(") · ")
+                .map(|(_, fields)| fields.to_owned())
+        };
+    let short = turn(0, 0, "claude-haiku-5-5", None, Some("low"));
+    assert_eq!(short.as_deref(), Some("Haiku 5.5 (low)"));
 
-    let sample = |index, model| {
+    let sample = |index, model, fast| {
         let value = json!({"session_id":session,"model":{"id":model,"display_name":"Old display"},
-            "effort":{"level":"max"},"fast_mode":true});
+            "effort":{"level":"max"},"fast_mode":fast});
         std::fs::write(&path, value.to_string()).unwrap();
         std::fs::File::options()
             .write(true)
@@ -155,31 +158,39 @@ fn short_claude_turns_use_the_answer_model_and_effort_at_close() {
             )
             .unwrap();
     };
-    sample(0, "claude-haiku-5-5");
+    sample(0, "claude-haiku-5-5", true);
     assert_eq!(
-        turn(2, "claude-sonnet-5-5", Some("high"), Some("medium")).as_deref(),
-        Some("claude-sonnet-5-5 (high)")
+        turn(2, 0, "claude-sonnet-5-5", Some("high"), Some("medium")).as_deref(),
+        Some("Sonnet 5.5 (high)")
     );
     assert_eq!(
-        turn(4, "claude-haiku-5-5", None, None).as_deref(),
-        Some("claude-haiku-5-5")
+        turn(4, 0, "claude-haiku-5-5", None, None).as_deref(),
+        Some("Haiku 5.5")
     );
-    sample(6, "claude-haiku-5-5");
+    sample(6, "claude-haiku-5-5", true);
     assert_eq!(
-        turn(6, "claude-sonnet-5-5", None, None).as_deref(),
-        Some("claude-sonnet-5-5")
+        turn(6, 0, "claude-sonnet-5-5", None, None).as_deref(),
+        Some("Sonnet 5.5")
     );
-    sample(8, "claude-sonnet-5-5");
+    sample(8, "claude-sonnet-5-5", true);
     assert_eq!(
-        turn(8, "claude-sonnet-5-5", None, None).as_deref(),
-        Some("claude-sonnet-5-5 (max, fast)")
+        turn(8, 0, "claude-sonnet-5-5", None, None).as_deref(),
+        Some("Sonnet 5.5 (max, fast)")
     );
-    sample(10, "claude-opus-5-5");
+    sample(10, "claude-opus-5-5", true);
     assert_eq!(
-        turn(10, "", None, Some("ultracode")).as_deref(),
-        Some("Old display (ultra, fast)")
+        turn(10, 0, "", None, Some("ultracode")).as_deref(),
+        Some("Opus 5.5 (ultra, fast)")
     );
-    assert_eq!(turn(12, "", None, None), None);
+    assert_eq!(turn(12, 0, "", None, None), None);
+    sample(14, "claude-haiku-5-5", false);
+    assert_eq!(turn(14, 5, "claude-haiku-5-5", None, Some("low")), short);
+    for (index, model, expected) in [
+        (22, "claude-haiku-4-5-20251001", "Haiku 4.5"),
+        (24, "claude-sonnet-4-20250514", "claude-sonnet-4-20250514"),
+    ] {
+        assert_eq!(turn(index, 0, model, None, None).as_deref(), Some(expected));
+    }
     std::fs::remove_file(path).unwrap();
 }
 
@@ -192,9 +203,9 @@ fn claude_footer_ignores_synthetic_sidechain_and_foreign_answer_settings() {
         "effort":"high"})
     };
     for (later_model, expected) in [
-        (Value::Null, "-# ✅ · claude-haiku-5-5 (low)"),
-        (json!("claude-haiku-5-5"), "-# ✅ · claude-haiku-5-5 (low)"),
-        (json!("claude-sonnet-5-5"), "-# ✅ · claude-sonnet-5-5"),
+        (Value::Null, "-# ✅ · Haiku 5.5 (low)"),
+        (json!("claude-haiku-5-5"), "-# ✅ · Haiku 5.5 (low)"),
+        (json!("claude-sonnet-5-5"), "-# ✅ · Sonnet 5.5"),
     ] {
         let mut derive = enabled(ShadowProvider::Claude, inputs(None));
         let mut child = answer("first-side");
