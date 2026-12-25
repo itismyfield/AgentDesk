@@ -230,7 +230,7 @@ P0-C2는 기존 mixed coord map의 단일 entry 생성 경로와 바깥 Arc를 D
 | post_message_with_reference_and_nonce (118) | send_message(..., reply_to + idempotency) | nonce 미지원 client에서도 reference를 잃지 않는 dispatch 분기 |
 | edit_message (136) | edit_message(conv, message, body) → MessageRef | target/returned ID 및 typed length/transient error 유지 |
 | DM 채널 조회 (150) | 초안의 open_dm(user_ref) → ConversationId | #8813에서 삭제되어 이관 대상에서 제외 |
-| TurnGateway::output_pool (`src/services/discord/gateway.rs:61`) | 기존 TurnContext의 관측 accessor | 송신 caps가 아님. pool handle/None 유지 |
+| TurnGateway::output_pool (`src/services/discord/gateway.rs`) | 기존 TurnContext의 관측 accessor | 송신 caps가 아님. pool handle/None 유지 |
 | has_raw_output_boundaries (64) | TurnContext의 관측 accessor | task-local scope 존재 여부를 static caps로 캐시하지 않음 |
 | output_provider (68) | TurnContext 관측 accessor | bot_owner_provider default 위임 보존 |
 | send_message (72) | MessengerOutbound::send_message | send wrapper의 policy/dedup/raw boundary를 기존 위치에서 실행 |

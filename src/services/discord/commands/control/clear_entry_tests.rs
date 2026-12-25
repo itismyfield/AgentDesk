@@ -15,6 +15,7 @@ use crate::services::discord::admin_host_guard::tests::Recorder;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, SharedData};
+use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::test_support::fail_queue_saves;
 use crate::services::turn_orchestrator::{
@@ -193,7 +194,7 @@ impl Rig {
             let marker = session_host::session_temp_path(&name, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(marker, kind).unwrap();
-            active.bind_unmanaged_session_name(&name);
+            *active.tmux_binding.lock().unwrap() = Some(TmuxBinding::NameOnly { name: name });
             let owner = UserId::new(OWNER);
             let start = crate::services::discord::mailbox_try_start_turn;
             let id = MessageId::new(channel.get() + 4);

@@ -194,6 +194,31 @@ fn a_status_rex_reported_before_its_event_stream_began_is_read_again() {
 }
 
 #[test]
+fn a_program_that_ended_before_its_first_rex_status_read_is_told_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let rex = dir.path().join("rex");
+    let ended = serde_json::json!({"type": "session_event", "payload": {"event": {
+        "type": "block_event", "payload": {"block_id": "block:0", "name": "child_exited",
+            "payload": {"exit_code": 1}}}}});
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in\n*events*) echo '{ended}'; exec sleep 8;;\nesac\n\
+         sleep 0.5\necho '{{\"records\": []}}'\n"
+    );
+    std::fs::write(&rex, script).unwrap();
+    std::fs::set_permissions(&rex, PermissionsExt::from_mode(0o755)).unwrap();
+    let host = RexHost::new(rex, dir.path().join("core.sock"));
+    let session = HostSessionRef {
+        kind: host.kind(),
+        name: "session:0|block:0",
+    };
+    let mut stream = host.subscribe_osc_events(session).unwrap();
+    let exit_code = Some(1);
+    let told = next(&mut stream);
+    assert_eq!(told, Ok(Some(HostOscEvent::Exited { exit_code })));
+}
+
+#[test]
 fn the_event_stream_fails_only_after_its_last_retry() {
     struct Unreachable(u32);
     impl OscRawConnector for Unreachable {

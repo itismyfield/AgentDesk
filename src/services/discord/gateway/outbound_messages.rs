@@ -112,15 +112,12 @@ pub enum ClassifiedOutboundPostError {
 
 fn classify_terminal_post_result(result: &DeliveryResult) -> Option<ClassifiedOutboundPostError> {
     match result {
-        DeliveryResult::TransientFailure { reason } => {
+        DeliveryResult::TransientFailure { reason } | DeliveryResult::Skip { reason } => {
             Some(ClassifiedOutboundPostError::Transient(reason.clone()))
         }
         DeliveryResult::PermanentFailure { reason }
         | DeliveryResult::ConfirmedMissing { reason } => {
             Some(ClassifiedOutboundPostError::Permanent(reason.clone()))
-        }
-        DeliveryResult::Skip { reason } => {
-            Some(ClassifiedOutboundPostError::Transient(reason.clone()))
         }
         _ => None,
     }
@@ -139,15 +136,13 @@ pub async fn send_outbound_message_with_nonce_classified(
     if let Some(error) = classify_terminal_post_result(&result) {
         return Err(error);
     }
-    match result {
-        committed => outbound_delivery_error(committed)
-            .map_err(ClassifiedOutboundPostError::Transient)?
-            .ok_or_else(|| {
-                ClassifiedOutboundPostError::Transient(
-                    "message delivery was skipped without an authoritative rejection".to_string(),
-                )
-            }),
-    }
+    delivery_message_id(result)
+        .map_err(ClassifiedOutboundPostError::Transient)?
+        .ok_or_else(|| {
+            ClassifiedOutboundPostError::Transient(
+                "message delivery was skipped without an authoritative rejection".to_string(),
+            )
+        })
 }
 
 #[cfg(test)]
@@ -336,52 +331,5 @@ mod classified_edit_tests {
                 Err(ClassifiedOutboundEditError::Other(_))
             ));
         }
-    }
-}
-
-pub(super) fn outbound_delivery_error(result: DeliveryResult) -> Result<Option<MessageId>, String> {
-    match result {
-        DeliveryResult::Sent { messages, .. } => first_raw_message_id(&messages)
-            .map(|message_id| parse_message_id(&message_id))
-            .transpose(),
-        DeliveryResult::Fallback {
-            messages,
-            fallback_used,
-            ..
-        } => {
-            let message_id = first_raw_message_id(&messages).unwrap_or_default();
-            tracing::info!(
-                delivery_status = "fallback",
-                fallback_kind = ?fallback_used,
-                message_id,
-                "[discord] outbound delivery used fallback"
-            );
-            parse_message_id(&message_id).map(Some)
-        }
-        DeliveryResult::Duplicate {
-            existing_messages, ..
-        } => {
-            let message_id = first_raw_message_id(&existing_messages);
-            tracing::info!(
-                delivery_status = "duplicate",
-                ?message_id,
-                "[discord] outbound delivery deduplicated"
-            );
-            match message_id {
-                Some(message_id) => parse_message_id(&message_id).map(Some),
-                None => Ok(None),
-            }
-        }
-        DeliveryResult::Skip { reason } => {
-            tracing::info!(
-                delivery_status = "skip",
-                reason,
-                "[discord] outbound delivery skipped"
-            );
-            Ok(None)
-        }
-        DeliveryResult::TransientFailure { reason }
-        | DeliveryResult::ConfirmedMissing { reason }
-        | DeliveryResult::PermanentFailure { reason } => Err(reason),
     }
 }

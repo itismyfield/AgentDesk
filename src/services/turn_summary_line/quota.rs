@@ -47,6 +47,14 @@ impl Window {
 }
 
 impl Quota {
+    pub(crate) fn limit_reset(self) -> Option<DateTime<Utc>> {
+        [self.five_hour, self.seven_day, self.fable_seven_day]
+            .into_iter()
+            .flatten()
+            .max_by_key(|window| (window.exhausted, window.percent, window.reset))
+            .map(|window| window.reset)
+    }
+
     pub(super) fn append(self, line: &mut String) {
         let windows = [
             ("5h", self.five_hour, "%H:%M"),

@@ -204,7 +204,15 @@ async fn late_claude_first_output_after_failed_first_session() {
                 basis: "confirmed_clear".into(),
             };
             assert_eq!(clear_end::append(runtime, end).unwrap(), Appended::Durable);
-            tc::cleanup_session_temp_files(logical);
+            {
+                let fence = tc::runtime_hint_fence::RuntimeHintFence::acquire(logical).unwrap();
+                crate::services::session_host::with_tmux_source_authority(logical, |authority| {
+                    tc::cleanup_session_temp_files_under_source_authority(
+                        authority, logical, &fence,
+                    )
+                })
+                .unwrap();
+            }
             assert_eq!(
                 observe_spawn_nonce_marker(logical),
                 SpawnNonceMarker::Absent
