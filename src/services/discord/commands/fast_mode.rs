@@ -2,11 +2,14 @@ use crate::services::discord::text_reply;
 use crate::services::provider::ProviderKind;
 
 use super::super::{Context, Error, check_auth};
-use super::config::provider_settings::ProviderSettingsExt;
+use super::config::provider_settings::{ProviderSettingsExt, settings_store_channel};
 use super::config::{
     channel_fast_mode_setting, effective_provider_for_channel,
-    fallback_channel_name_for_feature_toggle, session_toggle_reset_line, update_channel_fast_mode,
+    fallback_channel_name_for_feature_toggle, resolve_model_for_turn, session_toggle_reset_line,
+    update_channel_fast_mode,
 };
+#[cfg(unix)]
+use super::restart::herdr::run as restart_hosted;
 
 fn build_fast_enabled_notice(provider: &ProviderKind, reset_pending: bool) -> String {
     format!(
@@ -120,9 +123,25 @@ pub(in crate::services::discord) async fn fast_save_notice(
     {
         let store = settings_store_channel(channel_id, settings_channel).await;
         if !herdr_settings::dormant(shared, channel_id).await {
-            let applied = command.fast(token, store, None).await;
-            let (enabled, _) = applied.map_err(std::io::Error::other)?;
-            return Ok(format!("fast mode를 `{enabled}`로 적용했습니다."));
+            let model = resolve_model_for_turn(shared, channel_id, effective_provider).await;
+            let model = cfg!(unix).then(|| model.unwrap_or("기본값".into()));
+            let applied = command.fast(token, store, None, model).await;
+            let (enabled, applied) = applied.map_err(std::io::Error::other)?;
+            #[cfg(unix)]
+            if let Some(model) = applied.relaunch {
+                let mut notice = format!(
+                    "fast mode를 `false`로 저장했습니다. `{model}` 모델로 돌아가려고 세션을 다시 띄웁니다.\n"
+                );
+                let (shared, provider) = (shared.clone(), effective_provider.clone());
+                let id = uuid::Uuid::new_v4().to_string();
+                let (by, warn) = ((&*id, "/fast", "/fast"), async || Ok(()));
+                let say = async |said: String| Ok(notice += &said);
+                let ran = restart_hosted(shared, provider, channel_id, by, None, warn, say);
+                ran.await.map_err(std::io::Error::other)?;
+                return Ok(notice);
+            }
+            let note = applied.note;
+            return Ok(format!("fast mode를 `{enabled}`로 적용했습니다.{note}"));
         }
         drop(command);
         let next = !channel_fast_mode_setting(shared, store)
@@ -166,15 +185,4 @@ pub(in crate::services::discord) async fn fast_save_notice(
     };
     let scope = feature_scope_notice(runtime_channel_id != channel_id);
     Ok(format!("{notice}{scope}"))
-}
-
-pub(super) async fn settings_store_channel(
-    channel: poise::serenity_prelude::ChannelId,
-    settings_channel: impl std::future::Future<Output = poise::serenity_prelude::ChannelId>,
-) -> poise::serenity_prelude::ChannelId {
-    use crate::services::session_host::surface_policy::{Relation, relation};
-    match relation(channel.get()) {
-        Relation::Child { .. } => settings_channel.await,
-        Relation::NotChild | Relation::Unresolved => channel,
-    }
 }

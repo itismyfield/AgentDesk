@@ -239,7 +239,7 @@ impl<'a> Command<'a> {
     async fn apply(
         &self,
         token: &str,
-        setting: LiveSetting,
+        (setting, model): (LiveSetting, Option<String>),
         save: impl FnOnce(LiveSetting, &mut crate::services::discord::DiscordBotSettings),
     ) -> Result<SettingApplied, String> {
         let (shared, channel) = (self.shared, self.channel);
@@ -253,6 +253,7 @@ impl<'a> Command<'a> {
             let run = hosted_run::of(record).ok_or("pane endpoint 미확인")?;
             let request = SettingRequest {
                 setting,
+                channel_model: model.as_deref(),
                 logical_key: logical,
                 provider_session: native,
                 current: &|| match handle.block_on(target(&reader, channel))? {
@@ -284,15 +285,15 @@ impl<'a> Command<'a> {
         Ok(applied)
     }
 
-    pub(super) async fn effort(&self, token: &str, level: &'static str) -> Result<(), String> {
+    pub(super) async fn effort(&self, token: &str, level: &'static str) -> Result<String, String> {
         let key = self.channel.get().to_string();
         let setting = LiveSetting::Effort(level);
-        let applied = self.apply(token, setting, |_, settings| {
+        let applied = self.apply(token, (setting, None), |_, settings| {
             settings
                 .channel_effort_levels
                 .insert(key, level.to_string());
         });
-        applied.await.map(drop).map_err(with_next_step)
+        Ok(applied.await.map_err(with_next_step)?.note)
     }
 
     pub(in crate::services::discord::commands) async fn fast(
@@ -300,11 +301,12 @@ impl<'a> Command<'a> {
         token: &str,
         store: ChannelId,
         desired: Option<bool>,
-    ) -> Result<(bool, bool), String> {
+        model: Option<String>,
+    ) -> Result<(bool, SettingApplied), String> {
         let mirror = &self.shared.overrides.fast_mode_channels;
         let mut enabled = false;
         let setting = LiveSetting::Fast(desired);
-        let applied = self.apply(token, setting, |taken, settings| {
+        let applied = self.apply(token, (setting, model), |taken, settings| {
             enabled = taken == LiveSetting::Fast(Some(true));
             settings
                 .channel_fast_modes
@@ -315,8 +317,10 @@ impl<'a> Command<'a> {
                 mirror.remove(&store);
             }
         });
-        let applied = applied.await.map_err(with_next_step)?;
-        Ok((enabled, applied.changed))
+        let applied = applied
+            .await
+            .map_err(|e| with_next_step(format!("적용 미확인: {e}")))?;
+        Ok((enabled, applied))
     }
 }
 
