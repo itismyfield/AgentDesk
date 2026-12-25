@@ -3,10 +3,12 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedState,
 };
 use crate::domain::human_input::native_source::Ticket;
+use crate::domain::provider::ProviderKind;
 use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
+use crate::services::codex::herdr_turn::restart_intent;
 use crate::services::discord::herdr_terminate::{ended_as, retire_confirmed};
 use crate::services::discord::native_owners::ChannelOwner;
-use crate::services::discord::queue_io::retained_notice;
+use crate::services::discord::queue_io::{resume_intent, retained_notice};
 use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::tui_o::writer::host::no_debt;
 use crate::services::turn_orchestrator::native_settlement::{
@@ -53,6 +55,19 @@ impl Exited<'_> {
                 .iter()
                 .find_map(|(_, ticket)| ticket.source.as_ref());
             no_debt(channel.get(), source).await?;
+        }
+        if shared.provider == ProviderKind::Codex
+            && let Some((_, record)) = live
+        {
+            let owed = match restart_intent::capture(channel.get(), Ok(record), nonce.to_owned()) {
+                Ok((thread, _)) => {
+                    resume_intent::record_herdr(shared, channel, record, thread, None).await
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = owed {
+                tracing::warn!(channel_id = channel.get(), execution_nonce = nonce, %error, "ended Codex thread owes no resume");
+            }
         }
         let mut state = owner.lock().await;
         let settlement = state.settlement();
@@ -117,7 +132,7 @@ impl Exited<'_> {
     }
 }
 
-fn shell_status(provider: &str, nonce: &str) -> Option<u8> {
+pub(super) fn shell_status(provider: &str, nonce: &str) -> Option<u8> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let context =

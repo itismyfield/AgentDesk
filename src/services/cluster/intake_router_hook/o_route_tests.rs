@@ -145,3 +145,50 @@ async fn agy_home_keeps_intake_despite_live_foreign_session_pg() {
     pool.close().await;
     fixture.drop().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn new_thread_inheriting_off_gateway_labels_waits_until_placement_recovers_pg() {
+    let fixture = TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let child = "4370003";
+    let labels = json!(["thread-worker"]);
+    seed_agent_with_preference(&pool, "parent", O, labels.clone()).await;
+    let worker = json!({"intake_worker": {"enabled": true, "providers": ["claude"],
+        "features": ["preserve_on_cancel_v1"]}});
+    seed_worker_node_with_capabilities(&pool, RUNNER, labels, "online", worker).await;
+    let _selected = test_override::force_channels(&[(O.parse().unwrap(), ClaudeTui)]);
+    let thread = serde_json::from_value(json!({
+        "id": child, "parent_id": O, "type": 11, "name": "new-thread"
+    }))
+    .unwrap();
+    assert!(crate::services::tui_o::cutover::record_thread_child(
+        &thread, true
+    ));
+    let _ready = test_probe::answer_with(|_| true);
+    let mut input = ctx_for_channel(IntakeRoutingMode::Enforce, child);
+    let parent =
+        crate::services::tui_o::cutover::writer_policy_channel(thread.id.get()).to_string();
+    assert_eq!(parent, O);
+    input.policy_channel_id = &parent;
+    assert_eq!(
+        try_route_intake(&pool, &input).await,
+        IntakeRouterDecision::Blocked {
+            reason: IntakeBlockedReason::Transient(TransientIntake::ExecutionRead)
+        }
+    );
+    assert_eq!(outbox_rows(&pool, child).await, 0);
+    sqlx::query("UPDATE worker_nodes SET status='offline' WHERE instance_id=$1")
+        .bind(RUNNER)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        try_route_intake(&pool, &input).await,
+        IntakeRouterDecision::RanLocal {
+            reason: RanLocalReason::NoEligibleWorker
+        }
+    );
+    assert_eq!(outbox_rows(&pool, child).await, 0);
+    pool.close().await;
+    fixture.drop().await;
+}

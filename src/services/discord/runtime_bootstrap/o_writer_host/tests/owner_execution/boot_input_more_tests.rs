@@ -170,11 +170,7 @@ async fn release_and_assert_one_effect(f: &Fixture) {
     assert_eq!(f.checkpoint(), Some(f.message));
 }
 
-async fn change_owner_before_commit(
-    f: &Fixture,
-    owner: Option<&str>,
-    intake: impl Future<Output = ()>,
-) {
+async fn during_preflight(change: impl Future<Output = ()>, intake: impl Future<Output = ()>) {
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     let pause = boot_probe::pause_boot_preflight_for_tests(entered.clone(), release.clone());
@@ -183,7 +179,7 @@ async fn change_owner_before_commit(
         () = &mut intake => panic!("gateway skipped the deferred writer admission"),
         () = entered.notified() => {}
     }
-    change_owner(f, owner).await;
+    change.await;
     release.add_permits(1);
     intake.await;
     drop(pause);

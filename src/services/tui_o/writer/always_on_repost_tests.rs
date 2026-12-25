@@ -14,7 +14,8 @@ use crate::services::tui_o::writer::pieces::UnitDeriver;
 use crate::services::tui_o::writer::rotation::Sources;
 use crate::services::tui_o::writer::test_support::transition::{started, transcript};
 use crate::services::tui_o::writer::test_support::{
-    FakeBindings, Reply, Writer, append, append_restart_end, bound, ledger_path, row,
+    Alarms, FakeBindings, FakeLease, Reply, Writer, append, append_restart_end, bound, ledger_path,
+    row,
 };
 use std::collections::VecDeque;
 use std::fs;
@@ -53,15 +54,14 @@ enum Restart {
     No,
     WithSpool,
     AfterGc,
+    SameActorGc,
 }
 
 const TURN_END: &[u8] = b"{\"type\":\"system\",\"subtype\":\"stop_hook_summary\"}\n";
 
-async fn collect_before_restart(
+async fn collect_between_confirmations(
     harness: &Harness,
-    mut writer: Writer,
-    mut sources: Sources<FakeBindings>,
-    mut deriver: UnitDeriver,
+    actor: &mut Actor<FakePort, Arc<FakeLease>, Alarms, FakeBindings>,
     bindings: &Arc<FakeBindings>,
     old: &SourceId,
 ) {
@@ -82,13 +82,12 @@ async fn collect_before_restart(
         BindingCause::Clear,
         Some(old),
     ));
-    sources.follow(&mut writer).unwrap();
-    let mut extra = VecDeque::new();
-    sources
-        .capture(&mut writer, &mut deriver, &mut extra)
+    actor
+        .refresh_for_test(ShadowProvider::Claude)
+        .await
         .unwrap();
-    assert!(extra.is_empty());
-    let mut actor = Actor::new_for_test(writer, deriver, sources, bindings.clone());
+    assert!(actor.read_sources_for_test().is_empty());
+    assert!(actor.owed_for_test().is_empty());
     actor.collect_settled_for_test();
     assert_eq!(segments().len(), 2);
     assert!(old_copy.is_file());
@@ -113,6 +112,18 @@ async fn collect_before_restart(
     assert_eq!(segments().len(), 1);
     assert_eq!(fs::read(&latest.path).unwrap(), TURN_END);
     assert!(!actor.writer_for_test().is_stopped());
+}
+
+async fn answer_receipts(pool: &PgPool) -> Vec<(i64, i64)> {
+    sqlx::query_as(
+        "SELECT message_id, author_id FROM o_piece_receipts WHERE channel_id = $1
+         AND provider = 'claude' AND native_key = 'answer:0'
+         AND kind = 'body' AND piece_index = 0 ORDER BY message_id",
+    )
+    .bind(CHANNEL.to_string())
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }
 
 async fn confirmation_case(found: bool, restart: Restart) {
@@ -157,14 +168,25 @@ async fn confirmation_case(found: bool, restart: Restart) {
     assert_eq!(writer.deliver(&original).await, Step::Done);
     drop(original);
     harness.port.unreadable.store(false, Ordering::SeqCst);
+    let same_actor_gc = restart == Restart::SameActorGc;
+    let original_id = if same_actor_gc && found {
+        let history = harness.port.history.lock().unwrap();
+        let original = history.iter().find(|m| m.content == "one answer").unwrap();
+        io.hidden_message.store(original.id, Ordering::SeqCst);
+        Some(original.id)
+    } else {
+        None
+    };
 
     tokio::time::pause();
+    let mut actor = Actor::new_for_test(writer, deriver, sources, bindings.clone());
     // Keep PG I/O from advancing the paused clock to its connection timeout.
     let clock = tokio::spawn(async {
         loop {
             tokio::task::yield_now().await;
         }
     });
+    let writer = actor.writer_mut_for_test();
     writer.repost_turn_for_test().await;
     let answer = key("answer:0");
     assert!(
@@ -193,16 +215,33 @@ async fn confirmation_case(found: bool, restart: Restart) {
     assert_eq!(io.wire(), 0, "first pass never creates a duplicate");
 
     let offline = path.with_extension("offline");
-    if restart != Restart::No {
+    if same_actor_gc || restart == Restart::AfterGc {
+        let admitted = load(&pool, &answer).await.unwrap().unwrap();
+        assert_eq!(admitted.key, answer);
+        assert_eq!(admitted.payload, "one answer");
+        assert!(answer_receipts(&pool).await.is_empty());
+        let after_first_pass = io.reads.load(Ordering::SeqCst);
+        collect_between_confirmations(&harness, &mut actor, &bindings, &old).await;
+        assert_eq!(load(&pool, &answer).await.unwrap(), Some(admitted));
+        assert!(answer_receipts(&pool).await.is_empty());
+        assert_eq!(
+            results(&pool, &answer).await,
+            [Some(AttemptResult::Uncertain)]
+        );
+        assert_eq!(io.reads.load(Ordering::SeqCst), after_first_pass);
+        assert_eq!(io.wire(), 0);
+        assert_eq!(fs::read(&path).unwrap(), original_bytes);
+        if same_actor_gc {
+            io.hidden_message.store(0, Ordering::SeqCst);
+        }
+    }
+    if matches!(restart, Restart::AfterGc | Restart::WithSpool) {
+        drop(actor);
         if restart == Restart::AfterGc {
-            collect_before_restart(&harness, writer, sources, deriver, &bindings, &old).await;
-            assert_eq!(fs::read(&path).unwrap(), original_bytes);
             fs::rename(&path, &offline).unwrap();
-        } else {
-            drop((writer, sources, deriver));
         }
         let hook = default_hook(&harness, pool.clone(), &io);
-        writer = harness.writer().with_repost(Some(Box::new(hook)));
+        let mut writer = harness.writer().with_repost(Some(Box::new(hook)));
         if restart == Restart::AfterGc {
             let mut restored = VecDeque::new();
             reader()
@@ -237,12 +276,25 @@ async fn confirmation_case(found: bool, restart: Restart) {
         tokio::time::advance(Duration::from_nanos(1)).await;
         writer.repost_turn_for_test().await;
         assert_eq!(io.wire(), 0, "restart needs its own second pass");
+        actor = Actor::new_for_test(
+            writer,
+            UnitDeriver::new(CHANNEL, provider),
+            reader(),
+            bindings.clone(),
+        );
     }
-    tokio::time::advance(SECOND_PASS_AFTER - Duration::from_nanos(1)).await;
+    let writer = actor.writer_mut_for_test();
+    if !same_actor_gc {
+        tokio::time::advance(SECOND_PASS_AFTER - Duration::from_nanos(1)).await;
+        writer.repost_turn_for_test().await;
+        assert_eq!(io.wire(), 0, "second confirmation cannot grant early");
+        tokio::time::advance(Duration::from_nanos(1)).await;
+    }
+    let before_second_pass = io.reads.load(Ordering::SeqCst);
     writer.repost_turn_for_test().await;
-    assert_eq!(io.wire(), 0, "second confirmation cannot grant early");
-    tokio::time::advance(Duration::from_nanos(1)).await;
-    writer.repost_turn_for_test().await;
+    if same_actor_gc {
+        assert!(io.reads.load(Ordering::SeqCst) > before_second_pass);
+    }
     assert_eq!(
         io.wire(),
         usize::from(!found),
@@ -286,6 +338,30 @@ async fn confirmation_case(found: bool, restart: Restart) {
         .find(|m| m.content == "one answer")
         .unwrap()
         .id;
+    if same_actor_gc {
+        assert_eq!(answer_receipts(&pool).await, [(id as i64, BOT as i64)]);
+        assert_eq!(
+            results(&pool, &answer).await,
+            if found {
+                vec![Some(AttemptResult::Uncertain)]
+            } else {
+                vec![Some(AttemptResult::Uncertain), Some(AttemptResult::Created)]
+            }
+        );
+        if let Some(original) = original_id {
+            assert_eq!(id, original);
+        }
+        assert_eq!(harness.port.posts(), [proof_body, "one answer"]);
+        let bodies = io.bodies.lock().unwrap();
+        assert_eq!(bodies.len(), usize::from(!found));
+        assert!(bodies.iter().all(|body| body["content"] == "one answer"));
+        let history = harness.port.history.lock().unwrap();
+        let shown: Vec<_> = history
+            .iter()
+            .map(|m| (m.author_id, m.content.as_str()))
+            .collect();
+        assert_eq!(shown, [(BOT, proof_body), (BOT, "one answer")]);
+    }
     assert!(
         is_receipt(&pool, &answer, id).await,
         "the successful path records a shared receipt"
@@ -304,7 +380,7 @@ async fn confirmation_case(found: bool, restart: Restart) {
             TURN_END
         );
     }
-    drop(writer);
+    drop(actor);
     clock.abort();
     tokio::time::resume();
     pool.close().await;
@@ -329,6 +405,13 @@ async fn always_on_restart_requires_fresh_confirmation_before_one_repost_pg() {
 #[tokio::test]
 async fn seven_day_cleanup_then_restart_reposts_missing_piece_once_from_ledger_pg() {
     confirmation_case(false, Restart::AfterGc).await;
+}
+
+#[tokio::test]
+async fn same_actor_spool_cleanup_between_confirmations_preserves_the_answer_pg() {
+    for found in [true, false] {
+        confirmation_case(found, Restart::SameActorGc).await;
+    }
 }
 
 /// Idle channels share one 30 s PG check, discover remote admissions at 30 s, and wake on signals.

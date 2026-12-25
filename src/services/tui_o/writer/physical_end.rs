@@ -15,7 +15,10 @@ use crate::services::tui_o::shadow::capture::{
 };
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
 use crate::services::tui_o::store::restart_end::{self, TurnFailure};
-use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
+use crate::services::tui_prompt_dedupe::binding_context::{
+    BindingContext, SpawnNonceMarker, observe_spawn_nonce_marker,
+};
+use crate::services::tui_prompt_dedupe::binding_events;
 
 pub struct Bound {
     binding: SourceBinding,
@@ -26,6 +29,10 @@ pub struct Bound {
 impl Bound {
     pub fn nonce(&self) -> &str {
         &self.event.execution_nonce
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.binding.source.session_id
     }
 }
 
@@ -73,6 +80,24 @@ impl Bound {
     }
 }
 
+fn current_failure_binding(bound: &SourceBinding, stop: &FailedStop) -> Result<bool, String> {
+    let (pin, history) = binding_events::claude_history(
+        stop.channel,
+        &stop.tmux_session,
+        Some(&stop.execution_nonce),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(matches!(observe_spawn_nonce_marker(&stop.tmux_session),
+        SpawnNonceMarker::Known(nonce) if nonce == stop.execution_nonce)
+        && pin.as_ref() == Some(&bound.source)
+        && history.complete
+        && history.awaiting.is_none()
+        && history.current.is_some_and(|visit| {
+            visit.pin.as_ref() == pin.as_ref()
+                && stop.published_at >= visit.since.unwrap_or(visit.seen)
+        }))
+}
+
 pub fn prepare_failure(stop: FailedStop) -> Result<Option<EndFailedTurn>, String> {
     let bound = bound(&ProviderKind::Claude, stop.channel, &stop.tmux_session)?;
     let Some(bound) = bound.filter(|bound| {
@@ -82,6 +107,9 @@ pub fn prepare_failure(stop: FailedStop) -> Result<Option<EndFailedTurn>, String
     }) else {
         return Ok(None);
     };
+    if !current_failure_binding(&bound.binding, &stop)? {
+        return Ok(None);
+    }
     let root = crate::config::runtime_root().ok_or("runtime root is missing")?;
     Ok(Some(Box::new(move || record_failure(&root, bound, stop))))
 }
@@ -92,7 +120,8 @@ pub fn failed_opener(
     transcript: &Path,
     file: (u64, u64),
 ) -> Option<u64> {
-    let ends = restart_end::read(&crate::config::runtime_root()?, context.channel_id?).ok()?;
+    let ends =
+        restart_end::read_durable(&crate::config::runtime_root()?, context.channel_id?).ok()?;
     ends.iter()
         .filter(|end| {
             end.failure.is_some()
@@ -101,8 +130,9 @@ pub fn failed_opener(
                 && end.source.path == transcript
                 && file_match(&end.source, file) != FileMatch::Other
         })
-        .map(|end| end.open_after)
-        .max()
+        .max_by_key(|end| end.cutoff)
+        .filter(|end| restart_end::checked_snapshot(end, 0).is_ok_and(|(_, tail)| tail.is_none()))
+        .map(|end| end.cutoff)
 }
 
 fn record_failure(root: &Path, bound: Bound, stop: FailedStop) -> Result<bool, String> {
@@ -121,28 +151,41 @@ fn record_failure(root: &Path, bound: Bound, stop: FailedStop) -> Result<bool, S
     if asked.is_some_and(|at| at > stop.published_at) {
         return Ok(false);
     }
-    let window = facts.open_window();
-    let named = opener["promptId"].as_str().zip(stop.prompt_id.as_deref());
-    if !named.map_or(window.is_some(), |(own, stopped)| own == stopped) {
+    let row = crate::services::agent_protocol::claude_record::ClaudeRecord::new(&opener);
+    if !row.root_prompt()
+        || row.session_id() != Some(stop.session_id.as_str())
+        || opener["promptId"].as_str() != Some(stop.prompt_id.as_str())
+    {
         return Err(UNWRITTEN.into());
     }
-    let Some((open_after, native_turn_id)) =
-        window.filter(|(open_after, _)| asked.is_some() && !facts.failure_recorded(*open_after))
-    else {
+    let Some((open_after, native_turn_id)) = facts.open_window().filter(|(open_after, native)| {
+        *open_after <= end
+            && native.is_some()
+            && asked.is_some()
+            && opener["uuid"]
+                .as_str()
+                .is_some_and(|id| !id.trim().is_empty())
+            && !facts.failure_recorded(end)
+    }) else {
         return Ok(false);
     };
-    let (prefix, _) =
-        hash_prefix_into(&file, open_after, &mut ()).map_err(|error| error.to_string())?;
+    let (prefix, _) = hash_prefix_into(&file, end, &mut ()).map_err(|error| error.to_string())?;
     let mut end = scoped_end(
         &binding,
         &event,
         format!(
-            "stop-failure-{}-{}-{open_after}",
+            "stop-failure-{}-{}-{end}",
             stop.execution_nonce, stop.session_id
         ),
-        (open_after, hex::encode(prefix.finalize())),
+        (end, hex::encode(prefix.finalize())),
         (open_after, native_turn_id),
     )?;
+    if !current_failure_binding(&binding, &stop)? {
+        return Ok(false);
+    }
     end.failure = Some(TurnFailure { error: stop.error });
-    restart_end::append(root, &end).map(|_| true)
+    match restart_end::append_observed(root, &end, Some(&snapshot))? {
+        restart_end::Appended::Durable => Ok(true),
+        restart_end::Appended::PublishedUnsynced(error) => Err(error),
+    }
 }

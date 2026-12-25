@@ -58,6 +58,11 @@ impl Record {
             Committed::Recheck => Persisted::Recheck,
         };
         match self {
+            Self::Stat
+                if proposal.provider == "claude" && proposal.cause == CauseSource::Launch =>
+            {
+                binding_events::record_claude_launch(proposal).map(persisted)
+            }
             Self::Stat => binding_events::record_source(proposal).map(persisted),
             Self::Verified(source) if binding_events::codex::source_file_matches(source) => {
                 binding_events::record_verified(proposal, source).map(persisted)

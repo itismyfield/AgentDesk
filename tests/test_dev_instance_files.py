@@ -130,6 +130,9 @@ class InstanceLiveFilesTests(unittest.TestCase):
         self.base = Path(temporary.name).resolve()
         self.worktree = self.base / "worktree"
         self.instance_id = str(uuid.uuid4())
+        templates = patch.object(manifest, "_prompt_templates", return_value={Path("prompts/fixture.md"): "Synthetic prompt.\n"})
+        templates.start()
+        self.addCleanup(templates.stop)
         with patch.object(manifest, "worktree_identity", return_value="1" * 40), \
                 patch.object(manifest, "check_port", side_effect=lambda port, pool: port):
             self.declaration = manifest.prepare(self.base, self.instance_id, self.worktree, profile(), {},

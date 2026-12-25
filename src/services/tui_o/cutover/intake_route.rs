@@ -43,7 +43,7 @@ pub(super) enum PlacementHold {
     Remote(RemoteWriter),
 }
 
-pub(crate) fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
+pub fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     super::test_override::with_channels(|snapshot| remote_in(snapshot?, provider, channel))
 }
 

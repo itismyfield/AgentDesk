@@ -1,7 +1,7 @@
 //! The re-post turn sends through the channel writer's lease, gate and ledger, never beside
 //! another post of the channel.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sqlx::PgPool;
@@ -62,6 +62,7 @@ fn run_scope() -> RunScope {
 struct Io {
     port: Option<Arc<FakePort>>,
     reads: AtomicUsize,
+    hidden_message: AtomicU64,
     wire: Arc<AtomicUsize>,
     /// Requests in flight now.
     active: Arc<AtomicUsize>,
@@ -104,15 +105,19 @@ impl Io {
             return Vec::new();
         };
         let history = port.history.lock().unwrap();
-        let observed = history.iter().map(|message| ObservedMessage {
-            id: message.id,
-            channel_id: channel,
-            author_id: message.author_id,
-            content: message.content.clone(),
-            rich_embeds: 0,
-            footers: Vec::new(),
-            nonce: None,
-        });
+        let hidden = self.hidden_message.load(Ordering::SeqCst);
+        let observed = history
+            .iter()
+            .filter(|message| message.id != hidden)
+            .map(|message| ObservedMessage {
+                id: message.id,
+                channel_id: channel,
+                author_id: message.author_id,
+                content: message.content.clone(),
+                rich_embeds: 0,
+                footers: Vec::new(),
+                nonce: None,
+            });
         observed.collect()
     }
 }

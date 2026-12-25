@@ -27,6 +27,8 @@ struct Payload {
     token: Uuid,
     set_at: chrono::DateTime<chrono::Utc>,
     cause: String,
+    #[serde(default)]
+    execution_nonce: Option<String>,
 }
 
 pub fn new_payload() -> Value {

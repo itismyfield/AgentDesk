@@ -339,6 +339,7 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
 fn exercise_owner_receipt(instance: &'static TestInstance) {
     use crate::services::herdr_launch::HerdrLaunchEndpoint;
     use crate::services::session_host::ServerWitness;
+    use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
     use crate::utils::secret_file::private_directory::PrivateDirectory;
     let directory = PrivateDirectory::open(&instance.root.join("runtime")).unwrap();
     let socket = &instance.herdr.socket;
@@ -413,6 +414,31 @@ fn exercise_owner_receipt(instance: &'static TestInstance) {
         read_json(&instance.root.join("runtime/herdr-owner.json")).unwrap(),
         value
     );
+    drop(guard);
+    let mut first = begin_herdr_create(&endpoint, &witness, &label, &instance.root)
+        .unwrap()
+        .unwrap();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        entered_tx.send(()).unwrap();
+        let mut second = begin_herdr_create(&endpoint, &witness, &label, &instance.root)
+            .unwrap()
+            .unwrap();
+        second.record_created("w4", "w4:p1").unwrap();
+        done_tx.send(()).unwrap();
+    });
+    recv_within(&entered_rx, WAIT_CAP);
+    assert_eq!(
+        done_rx.recv_timeout(std::time::Duration::from_millis(100)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    );
+    first.record_created("w3", "w3:p1").unwrap();
+    drop(first);
+    join_within(waiter, WAIT_CAP);
+    done_rx.try_recv().unwrap();
+    let receipt = owned_herdr(socket).unwrap().unwrap();
+    assert!(receipt.contains_pane("w3:p1") && receipt.contains_pane("w4:p1"));
 }
 
 #[test]

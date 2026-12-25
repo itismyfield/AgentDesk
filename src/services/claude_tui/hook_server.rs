@@ -324,6 +324,18 @@ async fn receive_hook(
         return finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
     }
 
+    let hook_kind = HookEventKind::from_path(&event);
+    if hook_kind == HookEventKind::StopFailure
+        && (provider != "claude"
+            || payload["prompt_id"]
+                .as_str()
+                .is_none_or(|id| id.trim().is_empty())
+            || payload["agent_id"].is_string()
+            || payload["agent_transcript_path"].is_string())
+    {
+        let body = json!({ "ok": true, "provider": provider, "event": event, "detached": true });
+        return finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
+    }
     let command_session_id = query.session_id.as_deref().and_then(non_empty_string);
     let observed_payload_session_id = payload_session_id(&payload);
     // Persist-before-ACK: nothing below may run for a hook whose binding evidence is not durable.
@@ -344,24 +356,31 @@ async fn receive_hook(
     ) {
         return refused;
     }
-    let hook_kind = HookEventKind::from_path(&event);
     let activity_accepted = matches!(
         ingress,
         observation_ingress::IngressOutcome::Proceed(_)
             | observation_ingress::IngressOutcome::Durable(_)
     );
-    if activity_accepted
-        && provider == "claude"
-        && hook_kind == HookEventKind::StopFailure
-        && let Some(refused) = observation_ingress::refusal(
+    if hook_kind == HookEventKind::StopFailure {
+        let (outcome, recorded) = if activity_accepted && provider == "claude" {
+            observation_ingress::record_failed_stop(&headers, &payload, ingress).await
+        } else {
+            (ingress, false)
+        };
+        if let Some(refused) = observation_ingress::refusal(
             &state.relay_receipts,
             receipt_ticket.clone(),
-            observation_ingress::record_failed_stop(&headers, &payload, ingress).await,
+            outcome,
             &provider,
             &event,
-        )
-    {
-        return refused;
+        ) {
+            return refused;
+        }
+        if !recorded {
+            let body =
+                json!({ "ok": true, "provider": provider, "event": event, "detached": true });
+            return finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
+        }
     }
     // The sender stopped waiting: a late reply or wake-up would reach the next turn instead.
     if relay_receipts::reply_window_closed(&headers, Utc::now()) {

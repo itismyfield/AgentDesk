@@ -9,8 +9,7 @@ use std::future::Future;
 use std::time::Instant;
 use tracing::Instrument as _;
 
-const OWNER_READ_TIMEOUT: Duration = Duration::from_secs(3);
-type Observation = Result<Option<Arc<execution::OwnerPermit>>, execution::ReadError>;
+use execution::OWNER_READ_TIMEOUT;
 
 struct RefreshDiagnostic {
     held_since: Instant,
@@ -209,70 +208,6 @@ fn legacy_present(
         SpawnNonceMarker::Known(_) => Ok(true),
         SpawnNonceMarker::Unreadable => Err("local native marker unreadable".into()),
     }
-}
-
-async fn read_refresh(
-    runtime_pool: &sqlx::PgPool,
-    read_pool: &sqlx::PgPool,
-    provider: &ProviderKind,
-    channel: u64,
-    local: &str,
-    shadow: ShadowProvider,
-) -> (Observation, u64, Option<u64>) {
-    let started = Instant::now();
-    let mut acquired_at = None;
-    let result = tokio::time::timeout(OWNER_READ_TIMEOUT, async {
-        let mut conn = read_pool.acquire().await?;
-        acquired_at = Some(Instant::now());
-        Ok(execution::read_observation_on(
-            &mut conn,
-            runtime_pool,
-            provider.as_str(),
-            channel,
-            local,
-            || legacy_present(provider, channel, shadow),
-        )
-        .await)
-    })
-    .await;
-    let finished = Instant::now();
-    let pool_wait_us = acquired_at
-        .unwrap_or(finished)
-        .duration_since(started)
-        .as_micros() as u64;
-    let execution_us = acquired_at.map(|at| finished.duration_since(at).as_micros() as u64);
-    let (observation, outcome) = match result {
-        Err(_) | Ok(Err(sqlx::Error::PoolTimedOut)) => (
-            Err(execution::ReadError::temporary(
-                "execution owner PG read timed out",
-            )),
-            "timeout",
-        ),
-        Ok(Err(error)) => (Err(execution::ReadError::temporary(error)), "failure"),
-        Ok(Ok(observation)) => {
-            let outcome = if observation.is_ok() {
-                "success"
-            } else {
-                "failure"
-            };
-            (observation, outcome)
-        }
-    };
-    pg_census::record_owner_refresh(
-        "owner_cleanup.execution_refresh",
-        outcome,
-        pool_wait_us,
-        execution_us,
-    );
-    tracing::debug!(
-        provider = provider.as_str(),
-        channel_id = channel,
-        pool_wait_us,
-        ?execution_us,
-        outcome,
-        "execution owner refresh read timing"
-    );
-    (observation, pool_wait_us, execution_us)
 }
 
 /// Every PG input of one channel's observation, read for all channels in one statement.
@@ -574,8 +509,15 @@ pub(super) async fn refresh(
         let (result, pool_wait_us, execution_us) = match (pool, &local) {
             (Some(pool), Ok(local)) => {
                 let read_pool = snapshot.execution_read_pool(pool);
-                let (result, pool_wait_us, execution_us) =
-                    read_refresh(pool, &read_pool, provider, channel, local, shadow).await;
+                let (result, pool_wait_us, execution_us) = execution::read_refresh(
+                    pool,
+                    &read_pool,
+                    provider.as_str(),
+                    channel,
+                    local,
+                    || legacy_present(provider, channel, shadow),
+                )
+                .await;
                 (result, Some(pool_wait_us), execution_us)
             }
             (None, _) => (
