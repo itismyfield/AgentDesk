@@ -148,7 +148,12 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
                 .then(|| blocks[0]["text"].as_str())
                 .flatten()
         });
-        let interrupted = text.is_some_and(crate::services::tui_turn_state::claude_interrupt_text);
+        let interrupted = text.is_some_and(|s| {
+            matches!(
+                s,
+                "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
+            )
+        });
         let local_end = frame.local_command.observe(&row, floor == 0);
         frame.standalone_local = local_end && floor == 0;
         if frame.local_command.pending()
