@@ -786,3 +786,65 @@ async fn cancellation_restores_admission_health_and_consumed_barrier_slot() {
         "a new request consumes exactly one restored barrier slot"
     );
 }
+
+#[tokio::test]
+async fn overlapping_provider_gc_retires_each_unused_thread_once_without_refusal_pg() {
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg;
+    use crate::services::tui_o::store::thread_children::ChildStore;
+    use futures::future::BoxFuture;
+    use std::collections::BTreeSet;
+
+    #[derive(Default)]
+    struct Children {
+        retired: std::sync::Mutex<BTreeSet<u64>>,
+        refused: std::sync::atomic::AtomicUsize,
+    }
+
+    impl ChildStore for Children {
+        type Pinned = u64;
+
+        fn pin(&self, _: u64) -> Option<u64> {
+            None
+        }
+
+        fn pin_unused(&self) -> Vec<(u64, u64)> {
+            vec![(101, 101), (102, 102)]
+        }
+
+        fn retire<'a>(
+            &'a self,
+            thread: u64,
+            successor: BoxFuture<'a, Result<bool, String>>,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async move {
+                if successor.await? || !self.retired.lock().unwrap().insert(thread) {
+                    self.refused.fetch_add(1, Ordering::SeqCst);
+                    return Err("stale retirement".into());
+                }
+                Ok(())
+            })
+        }
+    }
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let children = Arc::new(Children::default());
+    let (done, mut results) = tokio::sync::mpsc::unbounded_channel();
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let (pool, children, done) = (pool.clone(), children.clone(), done.clone());
+        spawn_session_gc_once(async move {
+            gc_stale_thread_sessions_pg(&pool, &*children).await;
+            done.send(provider).unwrap();
+        });
+    }
+    drop(done);
+    results.recv().await.unwrap();
+    while results.recv().await.is_some() {}
+    assert_eq!(
+        *children.retired.lock().unwrap(),
+        BTreeSet::from([101, 102])
+    );
+    assert_eq!(children.refused.load(Ordering::SeqCst), 0);
+    pool.close().await;
+}
