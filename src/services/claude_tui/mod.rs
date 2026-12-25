@@ -17,6 +17,7 @@ pub mod host_input;
 pub mod input;
 pub(crate) mod memento_feedback;
 pub(crate) mod memento_writer_hook;
+pub use memento_writer_hook::observe_agy_result;
 pub mod readiness;
 pub mod session;
 pub mod source_verify;

@@ -273,7 +273,7 @@ mod recorded_relay {
                 );
                 assert!(!env.lines().any(|line| line.starts_with("HERDR_")));
             }
-            let result = runtime.block_on(await_within(serve(&spec), WAIT_CAP));
+            let result = runtime.block_on(await_within(serve(&spec, |_, _| {}), WAIT_CAP));
             assert_eq!(result.is_err(), missing);
             let mut prefix = Prefix::open(relay.dir(), relay.header()).unwrap();
             let end = prefix.durable_end().unwrap();

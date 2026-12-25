@@ -280,7 +280,9 @@ mod tests {
         .unwrap();
         let _listener = Relay::create(&active.join("relay"), header).unwrap();
         for base in [&closed, &recent, &bound, &pending, &running] {
-            launch::serve(&base.join("spec.json")).await.unwrap();
+            launch::serve(&base.join("spec.json"), |_, _| {})
+                .await
+                .unwrap();
         }
         let leftover = scratch_file(&root, 44, "leftover");
         let orphan = scratch_file(&root, 48, "orphan");
@@ -335,7 +337,9 @@ mod tests {
         let (_temp, home, root) = relay_fixture_home();
         let relays = [51, 52, 53, 54, 55].map(|channel| prepared_relay(&root, channel));
         for (base, _, _) in &relays {
-            launch::serve(&base.join("spec.json")).await.unwrap();
+            launch::serve(&base.join("spec.json"), |_, _| {})
+                .await
+                .unwrap();
         }
         for (index, state, days) in [(0, "bound", 60), (1, "retired", 2), (2, "retired", 60)] {
             let header = &relays[index].1;
