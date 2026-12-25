@@ -562,11 +562,11 @@ fn restart_only_holds_do_not_notify_or_stop_owner_wakes() {
     let now = Instant::now();
     for (reason, expected_notices) in [("legacy_tui_gate", 1)] {
         let mut presence = Presence::new();
-        presence.queue_held = Some((reason, Utc::now(), now - HELD_NOTICE_AFTER));
+        presence.queue_held = Some((reason, Utc::now(), now));
         let mut actions = Vec::new();
         wake(
             &mut presence,
-            (now, true),
+            (now + HELD_NOTICE_AFTER, true),
             (false, Some(7), true),
             &mut actions,
         );
