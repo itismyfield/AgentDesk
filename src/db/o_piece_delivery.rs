@@ -161,17 +161,19 @@ enum_labels!(
         Rejected => "rejected",
         Cap => "cap",
         CapUnknown => "cap_unknown",
+        Excluded => "excluded",
     }
     fn as_str(self) -> &'static str
 );
 
 impl Failure {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::NotFound,
         Self::UnknownAtCap,
         Self::Rejected,
         Self::Cap,
         Self::CapUnknown,
+        Self::Excluded,
     ];
 
     pub(super) fn parse(raw: &str) -> Result<Self, LedgerError> {
@@ -486,12 +488,29 @@ pub async fn record_receipt(
     Ok(outcome)
 }
 
+pub(super) async fn exclude(pool: &PgPool, key: &PieceKey) -> Result<(), LedgerError> {
+    let mut tx = pool.begin().await?;
+    select(&mut *tx, key, " FOR UPDATE").await?;
+    let sql = format!(
+        "UPDATE o_piece_delivery SET failure = $6, revision = revision + 1, updated_at = NOW() \
+         WHERE {KEY_MATCH} AND failure IS NULL \
+         AND NOT EXISTS (SELECT 1 FROM o_piece_receipts WHERE {KEY_MATCH})"
+    );
+    key.bind(sqlx::query(AssertSqlSafe(sql)))
+        .bind(Failure::Excluded.as_str())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 pub(super) async fn tick_keys(
     pool: &PgPool,
     channel_id: u64,
 ) -> Result<Vec<(PieceKey, bool)>, LedgerError> {
     let sql = format!(
-        "SELECT {KEY_COLUMNS}, (r.channel_id IS NULL OR a.channel_id IS NOT NULL) AS needs_tick \
+        "SELECT {KEY_COLUMNS}, ((r.channel_id IS NULL AND d.failure IS DISTINCT FROM 'excluded') \
+            OR a.channel_id IS NOT NULL) AS needs_tick \
          FROM o_piece_delivery d \
          LEFT JOIN (SELECT DISTINCT {KEY_COLUMNS} FROM o_piece_receipts WHERE channel_id=$1) r \
             USING ({KEY_COLUMNS}) \
@@ -512,14 +531,14 @@ pub(super) async fn tick_keys(
 pub async fn active_channels(pool: &PgPool) -> Result<BTreeSet<u64>, LedgerError> {
     let sql = "SELECT DISTINCT d.channel_id \
                FROM o_piece_delivery d \
-               WHERE NOT EXISTS ( \
+               WHERE (d.failure IS DISTINCT FROM 'excluded' AND NOT EXISTS ( \
                    SELECT 1 FROM o_piece_receipts r \
                    WHERE r.channel_id = d.channel_id \
                      AND r.provider = d.provider \
                      AND r.native_key = d.native_key \
                      AND r.kind = d.kind \
                      AND r.piece_index = d.piece_index \
-               ) OR EXISTS ( \
+               )) OR EXISTS ( \
                    SELECT 1 FROM o_piece_attempts a \
                    WHERE a.channel_id = d.channel_id \
                      AND a.provider = d.provider \
