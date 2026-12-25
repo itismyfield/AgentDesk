@@ -1,6 +1,7 @@
 //! Only refusal-notice retry metadata enters the existing persistent outbox.
 use super::send_referenced_lifecycle_notice;
 use crate::services::discord::shared_state::health_ports::ChannelRuntimeLookup;
+use crate::services::message_outbox::forward_exhausted;
 #[cfg(unix)]
 use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
@@ -42,9 +43,11 @@ pub async fn deliver(
     (target, bot): (&str, &str),
     (content, key): (&str, Option<&str>),
 ) -> Option<(String, String)> {
-    if source != SOURCE || reason != Some(REASON) {
-        return None;
-    }
+    let correlation = match (source, reason?) {
+        (SOURCE, REASON) => CORRELATION,
+        (forward_exhausted::SOURCE, forward_exhausted::REASON) => forward_exhausted::CORRELATION,
+        _ => return None,
+    };
     let result = async {
         let channel = target
             .strip_prefix("channel:")
@@ -52,7 +55,7 @@ pub async fn deliver(
             .filter(|id| *id > 0)
             .ok_or("refusal notice needs an exact channel")?;
         let (anchor, claim) = key
-            .and_then(|key| key.strip_prefix(&format!("{CORRELATION}:")))
+            .and_then(|key| key.strip_prefix(&format!("{correlation}:")))
             .and_then(|key| key.split_once(":claim-"))
             .ok_or("refusal notice identity missing")?;
         let anchor = anchor
@@ -76,7 +79,7 @@ pub async fn deliver(
             channel,
             MessageId::new(anchor),
             content,
-            CORRELATION.into(),
+            correlation.into(),
             format!("claim-{claim}"),
         )
         .await?
