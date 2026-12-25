@@ -244,7 +244,7 @@ pub async fn blocked_until(
     sqlx::query_scalar(
         "SELECT (node->>'due_at')::TIMESTAMPTZ
          FROM campaigns c CROSS JOIN LATERAL jsonb_array_elements(c.document->'nodes') AS node
-         WHERE c.id = $1->>'campaign_id' AND c.document->>'status' = 'active'
+         WHERE c.id = $1::JSONB->>'campaign_id' AND c.document->>'status' = 'active'
            AND node->>'status' = 'blocked' AND $1 - 'approve' = JSONB_BUILD_OBJECT(
                'campaign_id', c.id, 'node_id', node->'id', 'phase', node->'phase',
                'head_sha', LOWER(node->>'head_sha'), 'attempt', COALESCE((node->>'attempts')::BIGINT, 0))
