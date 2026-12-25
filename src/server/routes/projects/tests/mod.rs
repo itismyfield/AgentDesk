@@ -347,6 +347,38 @@ async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
     site.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_only_graph_does_not_announce_completion_when_an_independent_project_finishes_pg()
+{
+    use world::{SOON, World, headless};
+    let world = World::open().await;
+    let server = world.serve(SOON);
+    world
+        .shaped("broken", headless(), |body| {
+            body["pipeline"]["stages"][0]["limit"] = json!(1);
+            body["pipeline"]["stages"][0]["on_limit"] = json!(["retry", "stop"]);
+            body["pipeline"]["stages"][1]["run"]["with"] = json!({});
+        })
+        .await;
+    world.add("broken", "bad", "없는 제목").await;
+    let question = world.question("broken", "bad").await;
+    world.decide(&question, Some("stop")).await;
+    world.status("broken", "bad", "failed").await;
+    world.project("healthy", headless()).await;
+    world.add("healthy", "ok", "초안").await;
+    world.status("healthy", "ok", "done").await;
+    world.told(&[("4242", "healthy")]).await;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM project_events WHERE project_id='broken' AND kind='project_done'",
+    )
+    .fetch_one(&world.site.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 0);
+    world.close(server).await;
+}
+
 #[tokio::test]
 async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
     let site = Site::open().await;
@@ -366,6 +398,20 @@ async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
         FROM project_pipeline_revisions r CROSS JOIN unnest(ARRAY['running','ready','cancelled','done','draft']) s
         WHERE r.project_id = 'doc'")
         .execute(&site.pool).await.unwrap();
+    for field in ["state", "status", "evidence", "runs"] {
+        for nested in [false, true] {
+            let mut made = save(1, false);
+            if nested {
+                made["definition"][field] = json!("passed");
+            } else {
+                made[field] = json!("passed");
+            }
+            assert!(
+                site.send("PUT", path, made).await.status.is_client_error(),
+                "{field} / {nested}"
+            );
+        }
+    }
     let preview = site.done("PUT", path, save(1, true)).await;
     let impact = json!({"dry_run": true, "revision": 1, "new_definition_items": 1, "old_definition_items": 1});
     assert_eq!(preview, impact);
