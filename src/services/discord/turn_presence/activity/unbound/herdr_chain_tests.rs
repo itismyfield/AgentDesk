@@ -392,7 +392,7 @@ async fn a_live_pane_whose_row_is_gone_holds_until_only_its_shell_is_left_pg() {
         serde_json::json!({"type": "session_snapshot", "snapshot": snapshot}),
     );
     let at = crate::config::session_hosts::herdr_endpoint(id).unwrap();
-    let endpoint = session_host::HerdrEndpoint::new(
+    let endpoint = session_host::HerdrEndpoint::new_for_test(
         &at.execution_node,
         &at.key,
         herdr.socket(),
