@@ -51,13 +51,14 @@ use crate::services::tui_o::cutover::test_override::force_channels;
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_o::store::spool::{Cursor, source_key};
 use crate::services::tui_prompt_dedupe::binding_context::{
-    BINDING_HEADER, BindingContext, CapturedContext, HookBindingEnvelope,
+    BINDING_HEADER, BindingContext, CapturedContext, HookBindingEnvelope, context_path,
 };
 use crate::services::tui_prompt_dedupe::binding_events::{
     self as events, BindingTarget, HookSignal, SourceId,
 };
 use crate::services::tui_prompt_dedupe::{self as dedupe};
 use crate::services::turn_host::{ExecutionMode, HerdrTurnPlan, TurnHost, for_observation_in_mode};
+use crate::test_support::wait::WAIT_CAP;
 
 pub const NODE: &str = "test-node";
 const PROMPT: &str = "첫 질문 @/tmp/a.txt";
@@ -757,6 +758,47 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
                 "{case}"
             );
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_signalled_session_ends_after_its_provider_and_keeps_the_exit_status() {
+    for (kind, provider, channel) in [
+        (HostKind::HerdrCore, ProviderKind::Claude, 7_583_105),
+        (HostKind::Rex, ProviderKind::Codex, 7_583_106),
+    ] {
+        let rig = Rig::start(kind, provider.clone(), channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        let at = |name: &str| rig.root.path().join(name);
+        let (runs, ended) = (at("runs"), at("ended"));
+        let ends = format!("sleep 0.3; : > '{}'; exit 7", ended.display());
+        let program = format!(
+            "#!/bin/sh\ntrap \"{ends}\" TERM\n: > '{}'\nwhile :; do sleep 0.05; done\n",
+            runs.display()
+        );
+        std::fs::write(at(provider.as_str()), program).unwrap();
+        let argv: Vec<String> = {
+            let world = rig.core(kind).world();
+            serde_json::from_value(world.sessions[0].argv.clone()).unwrap()
+        };
+        let mut session = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .current_dir(&rig.home)
+            .spawn()
+            .unwrap();
+        let begun = std::time::Instant::now();
+        while !runs.exists() {
+            assert_eq!(session.try_wait().unwrap(), None, "{provider:?}");
+            assert!(begun.elapsed() < WAIT_CAP, "{provider:?} never ran");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(unsafe { libc::kill(session.id() as i32, libc::SIGTERM) }, 0);
+        let code = session.wait().unwrap().code();
+        assert!(ended.exists(), "{provider:?} outlived its session");
+        let context = context_path(provider.as_str(), &rig.record().execution_nonce).unwrap();
+        let status = std::fs::read_to_string(context.with_extension("status"));
+        assert_eq!((code, status.ok().as_deref()), (Some(7), Some("7")));
     }
 }
 
