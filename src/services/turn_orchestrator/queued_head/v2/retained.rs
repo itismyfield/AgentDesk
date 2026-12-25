@@ -211,35 +211,31 @@ impl Owner {
         groups: &std::collections::BTreeMap<String, (AttemptRef, Vec<QueueIdentity>)>,
     ) -> Result<(), String> {
         self.recover()?;
-        let mut next = None;
-        for (index, entry) in self.snapshot.retained_inputs.iter().enumerate() {
-            if !entry.native_held() || entry.notice.enqueued {
+        let mut next = self.snapshot.clone();
+        let mut changed = false;
+        for entry in &mut next.retained_inputs {
+            let Some(nonce) = entry.untold_native() else {
                 continue;
-            }
-            let owed = !entry.input.original.author_is_bot
+            };
+            let original = &entry.input.original;
+            let owed = !original.author_is_bot
                 && crate::services::tui_input::input_key::is_real_discord_message_id_value(
-                    entry.input.original.message_id,
+                    original.message_id,
                 )
-                && entry
-                    .input
-                    .attempt
-                    .as_ref()
-                    .and_then(|attempt| groups.get(&attempt.nonce))
-                    .is_some_and(|(key, originals)| {
-                        key.matches(&entry.input) && entry.input.same_members(originals)
-                    });
+                && groups.get(&nonce).is_some_and(|(key, originals)| {
+                    !self.restarting(&key.attempt.target.execution_nonce)
+                        && key.matches(&entry.input)
+                        && entry.input.same_members(originals)
+                });
             if owed == entry.notice.kind.is_empty() {
-                let kind = if owed { "unconfirmed" } else { "" };
-                next.get_or_insert_with(|| self.snapshot.clone())
-                    .retained_inputs[index]
-                    .notice
-                    .kind = kind.into();
+                entry.notice.kind = if owed { "unconfirmed" } else { "" }.into();
+                changed = true;
             }
         }
-        match next {
-            Some(next) => self.commit(next),
-            None => Ok(()),
+        if changed {
+            self.commit(next)?
         }
+        Ok(())
     }
 
     pub fn owes_restart_notice(&self) -> bool {
@@ -581,9 +577,6 @@ impl Owner {
             &mut next,
             super::effort_continue::Dropped::Only(&dropped),
         );
-        for item in &dropped {
-            next.handoff_input_left(&sources::identity(item));
-        }
         self.commit(next)?;
         self.revoke_front();
         Ok(())
@@ -596,6 +589,7 @@ impl Owner {
         expected: &[QueueIdentity],
         ticket: &crate::services::tui_input::human_frame::history::v2::native::Ticket,
         reason: Option<String>,
+        restart: bool,
     ) -> Result<(), String> {
         self.recover()?;
         if expected.first() != Some(&key.identity)
@@ -603,7 +597,23 @@ impl Owner {
         {
             return Err("native no-key recovery identity changed".into());
         }
-        if let Some(head) = self
+        if restart && self.holds_native_group(&(key.clone(), expected.to_vec())) {
+            let mut next = self.snapshot.clone();
+            let at = self
+                .protected_unit()
+                .max(next.queued_seed().map_or(0, |i| i + 1));
+            if next
+                .requeue_at(at, |entry, _| key.matches(&entry.input))
+                .is_empty()
+            {
+                return Err("restart original conflicts with queue".into());
+            }
+            self.commit(next)?;
+            if at == 0 {
+                self.revoke_front();
+            }
+            self.project_slots();
+        } else if let Some(head) = self
             .snapshot
             .head_injection
             .as_ref()
@@ -754,6 +764,11 @@ impl Owner {
 }
 
 impl RetainedInput {
+    pub fn untold_native(&self) -> Option<String> {
+        let attempt = self.input.attempt.as_ref()?;
+        (self.native_held() && !self.notice.enqueued).then(|| attempt.nonce.clone())
+    }
+
     pub(crate) fn native_held(&self) -> bool {
         matches!(&self.disposition, Some(RetainedDisposition::NativeHeld))
     }
@@ -833,43 +848,44 @@ impl SnapshotV2 {
             .head_injection
             .as_ref()
             .map_or(0, |head| head.members().count());
+        self.requeue_at(at, |entry, closed| {
+            pick(entry) && requeueable(entry, closed)
+        })
+    }
+
+    fn requeue_at(
+        &mut self,
+        at: usize,
+        pick: impl Fn(&RetainedInput, &Closed) -> bool,
+    ) -> Vec<RetainedInput> {
         let mut moved = Vec::new();
-        let mut index = 0;
-        while index < self.retained_inputs.len() {
-            let entry = &self.retained_inputs[index];
-            let slot = at + moved.iter().map(|(_, n)| n).sum::<usize>();
-            let members: Vec<PendingQueueItem> = entry.input.members().cloned().collect();
-            let found = |m: &PendingQueueItem| {
-                let id = sources::identity(m);
-                let at = self
-                    .items
-                    .iter()
-                    .position(|item| sources::identity(item) == id);
-                at.map(|at| (at, &self.items[at]))
+        let mut slot = at;
+        for entry in std::mem::take(&mut self.retained_inputs) {
+            let conflict = |m: &PendingQueueItem| {
+                self.items.iter().enumerate().any(|(i, q)| {
+                    sources::identity(m) == sources::identity(q)
+                        && (i < slot || !source_admission::same_original(q, m))
+                })
             };
-            // A member the head or an earlier requeue holds, or queued under another body, is a
-            // conflict this cannot settle; an equal untried copy merges into its slot.
-            let conflict = members.iter().any(|m| {
-                found(m).is_some_and(|(at, q)| at < slot || !source_admission::same_original(q, m))
-            });
-            if !pick(entry) || !requeueable(entry, &self.closed) || conflict {
-                index += 1;
+            if !pick(&entry, &self.closed) || entry.input.members().any(conflict) {
+                self.retained_inputs.push(entry);
                 continue;
             }
-            let entry = self.retained_inputs.remove(index);
-            let mut tail = self.items.split_off(slot);
-            for member in &members {
+            for member in entry.input.members() {
                 let id = sources::identity(member);
-                match tail.iter().position(|item| sources::identity(item) == id) {
-                    Some(copy) => self.items.push(tail.remove(copy)),
-                    None => self.items.push(member.clone()),
+                match self.items[slot..]
+                    .iter()
+                    .position(|q| sources::identity(q) == id)
+                {
+                    Some(copy) => self.items[slot..=slot + copy].rotate_right(1),
+                    None => self.items.insert(slot, member.clone()),
                 }
+                slot += 1;
             }
-            self.items.append(&mut tail);
             self.rebind_queued(&entry.input);
-            moved.push((entry, members.len()));
+            moved.push(entry);
         }
-        moved.into_iter().map(|(entry, _)| entry).collect()
+        moved
     }
 }
 

@@ -230,9 +230,6 @@ where
         return stdout_result;
     }
 
-    // The narrow Memento remember gate runs locally before publishing stdout;
-    // relay availability cannot bypass its durable duplicate-write receipts.
-    // All other hooks retain their observational fail-open behavior.
     let rendered_stdout =
         super::memento_writer_hook::observe(provider, event, &effective_session_id, &payload)
             .unwrap_or_else(|| hook_stdout(provider, event, &payload));
@@ -243,9 +240,6 @@ where
     }
     let relay_result = relay(endpoint, provider, event, &effective_session_id, payload);
     if let Err(error) = relay_result {
-        // Provider TUI hooks must not become turn blockers. The receiver path
-        // is a boundary signal optimization; provider output capture remains
-        // the source of output truth.
         report_relay_failure_with_recorder(
             error_output,
             endpoint,
@@ -351,16 +345,11 @@ fn relay_cli_name(provider: &str) -> &'static str {
 
 fn hook_success_stdout(provider: &str) -> &'static str {
     match provider.trim().to_ascii_lowercase().as_str() {
-        // Codex parses suppressOutput for some events but does not implement it
-        // consistently yet; return an empty success object so managed relay
-        // hooks stay observational.
         "codex" | "antigravity" => "{}",
         _ => r#"{"suppressOutput":true}"#,
     }
 }
 
-// Return PostToolUse conditional memento feedback stdout when a search ran,
-// otherwise return the provider's observational success payload.
 fn hook_stdout(provider: &str, event: &str, payload: &Value) -> String {
     let provider_key = provider.trim().to_ascii_lowercase();
     let event_is_post_tool_use = event.trim().eq_ignore_ascii_case("PostToolUse");
@@ -395,24 +384,10 @@ fn hook_specific_stdout(
     .to_string()
 }
 
-/// Returns the lowercased tool name when the PostToolUse payload is a memento
-/// search (`recall` or `context` — the two tools that return a
-/// `_meta.searchEventId` eligible for `tool_feedback`). `remember`, `forget`,
-/// and the rest are excluded.
 fn memento_search_tool_name(payload: &Value) -> Option<String> {
     memento_feedback::memento_search_tool_name(payload)
 }
 
-/// Trusted-path extraction of `searchEventId` from the PostToolUse payload.
-///
-/// #4330: only the response envelope's top-level `_meta.searchEventId` is
-/// accepted (direct object, MCP content wrapper, or stringified-envelope text
-/// block under `tool_response`), and the value must be a short digit string.
-/// `searchEventId` markers echoed inside fragment bodies are ignored — they
-/// are attacker-influencable and must not steer the injected instruction.
-/// Returns `None` when absent/invalid — the nudge still fires, but without
-/// any `search_event_id` ask, since that line is conditional on the response
-/// actually carrying a trustworthy `_meta.searchEventId`.
 fn extract_search_event_id(payload: &Value) -> Option<String> {
     memento_feedback::extract_search_event_id(payload)
 }
@@ -423,12 +398,10 @@ fn memento_feedback_instruction(search_event_id: Option<String>) -> String {
 
 #[cfg(test)]
 thread_local! {
-    /// A test worker thread whose transport budget is not under test relays with this one.
     static WORKER_RELAY_TIMEOUT_FOR_TESTS: std::cell::Cell<Option<Duration>> =
         const { std::cell::Cell::new(None) };
 }
 
-/// The queue worker's transport budget for an observation it relays.
 fn worker_relay_timeout() -> Duration {
     #[cfg(test)]
     if let Some(timeout) = WORKER_RELAY_TIMEOUT_FOR_TESTS.with(std::cell::Cell::get) {
@@ -502,7 +475,6 @@ fn relay_hook_event_response_with_request_timeout(
         .map_err(|error| RelayFailure::Other(format!("parse hook receiver response: {error}")))
 }
 
-/// `(request id, published at, delivery deadline, respond by, binding)` of a queued request.
 type RelayRequestHeaders<'a> = (
     &'a str,
     DateTime<Utc>,
@@ -733,8 +705,6 @@ mod tests {
     #[cfg(unix)]
     use std::time::Instant;
 
-    /// How long a wait for something that must happen polls before failing: a hang detector, not a
-    /// bound of the contract, so a slow runner only makes a broken build fail later.
     const LIVENESS: Duration = Duration::from_secs(10);
 
     pub(super) fn failure_markers(provider: &str, session_id: &str) -> Vec<HookRelayFailureMarker> {
@@ -783,8 +753,6 @@ mod tests {
             request_tx.send(request).expect("publish non-wait request");
             let hanging_since = Instant::now();
             std::thread::sleep(RELAY_TIMEOUT + Duration::from_millis(250));
-            // Close without a response so the surviving worker records the
-            // transport failure marker after the hook command has returned.
             hanging_since.elapsed()
         });
         (endpoint, request_rx, receiver)
@@ -837,11 +805,6 @@ mod tests {
         (endpoint, request_rx, release_tx, receiver)
     }
 
-    /// Guard that serializes every test mutation of `AGENTDESK_ROOT_DIR`
-    /// against the process-global lock shared with `credential.rs`, the
-    /// integration harness, and other env-touching tests. Without this
-    /// cross-module lock, concurrent tests would race on the same env var
-    /// and intermittently observe each other's tempdirs (issue #2444).
     struct EnvVarGuard {
         key: &'static str,
         previous: Option<OsString>,
@@ -908,7 +871,6 @@ mod tests {
         assert!(path.exists(), "timed out waiting to release marker worker");
     }
 
-    // The worker half of `run_from_args`: the test-instance check, then the env-selected worker.
     fn run_worker_handoff_from_env() -> Result<(), String> {
         crate::config::test_instance::initialize()?;
         run_failure_marker_worker_from_env().expect("the entry checked its worker env")
@@ -1131,7 +1093,6 @@ mod tests {
         assert_eq!(relayed.get(), 0);
     }
 
-    // 순서 보장 hook relay 는 flock 기반이고 tmux 호스팅 TUI(Unix 전용) 런치만 설치하므로 Windows 에는 실행 경로가 없다.
     #[cfg(unix)]
     #[test]
     fn ordered_worker_preserves_search_feedback_stop_session_start_producer_sequence() {
@@ -1174,8 +1135,6 @@ mod tests {
         )
         .unwrap();
         let stop_endpoint = endpoint.clone();
-        // Stop 응답 창에는 시험이 일부러 붙잡는 search 보류가 들어가므로 운영 상한(750ms) 대신
-        // 아래 단계별 대기 합(ingress·drain×2 각 LIVENESS + 보류 100ms)보다 긴 창을 준다.
         let stop_relay = std::thread::spawn(move || {
             handoff_ordered_hook_event_response_with_timeout(
                 &stop_endpoint,

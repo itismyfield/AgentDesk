@@ -1,5 +1,3 @@
-//! Worker construction, startup staging, and supervision loops.
-
 use super::*;
 
 #[cfg(unix)]
@@ -186,9 +184,6 @@ impl SupervisedWorkerRegistry {
                         if shutdown.load(Ordering::Acquire) {
                             break;
                         }
-                        // Build the Sleep future inside `block_on` so the Tokio
-                        // reactor handle is in scope. Constructing it outside
-                        // panics with "there is no reactor running".
                         rt.block_on(async {
                             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                         });
@@ -242,16 +237,27 @@ impl SupervisedWorkerRegistry {
                 }
             }
             ServerWorkerId::RemoteAgentMailbox => {
-                if let Some(pool) = self
-                    .pg_pool
-                    .clone()
-                    .filter(|_| crate::config::remote_agents::has_work())
-                {
+                use crate::services::discord::pg_wakeup::{FALLBACK, subscribe_intake};
+                use adk_runtime::services::remote_agent_mailbox::{WAKE_TARGET, is_home, run};
+
+                if let Some(pool) = self.pg_pool.clone().filter(|_| is_home()) {
                     self.register_tokio(spec, move || {
-                        adk_runtime::services::remote_agent_mailbox::run(pool.clone())
+                        let wakeups = subscribe_intake(&pool, WAKE_TARGET, "").into_stream();
+                        run(pool.clone(), wakeups, FALLBACK)
                     });
                 } else {
-                    self.log_skip(spec, "remote mailbox disabled");
+                    self.log_skip(spec, "this node is not the remote mailbox home");
+                }
+            }
+            ServerWorkerId::RemoteAgentMailboxSweep => {
+                use crate::services::discord::pg_wakeup::{FALLBACK, subscribe_intake};
+                use adk_runtime::services::remote_agent_mailbox::{WAKE_TARGET, sweep};
+
+                if let Some(pool) = self.require_pg_pool(spec, "postgres pool unavailable") {
+                    self.register_tokio(spec, move || {
+                        let wakeups = subscribe_intake(&pool, WAKE_TARGET, "").into_stream();
+                        sweep(pool.clone(), wakeups, FALLBACK)
+                    });
                 }
             }
             ServerWorkerId::DelegationResultCards => {
@@ -378,10 +384,12 @@ impl SupervisedWorkerRegistry {
                 };
                 if spec.id == ServerWorkerId::ProjectPlanner {
                     let registry = self.health_registry.clone();
+                    let node = self.cluster_runtime.instance_id().to_owned();
                     self.register_tokio(spec, move || {
                         let asking = pool.clone();
                         let engine = Engine {
                             pool: pool.clone(),
+                            node: node.clone(),
                             bots: registry.clone().map(|by| by as Arc<dyn RoutineBotHttpPort>),
                             post: Box::new(move |question| {
                                 let pool = asking.clone();
@@ -404,6 +412,7 @@ impl SupervisedWorkerRegistry {
                         api: self.config.server.local_base_url(),
                         cancelled: Default::default(),
                         called: Default::default(),
+                        launching: Default::default(),
                     });
                     self.register_tokio(spec, move || {
                         let wakeups = woken(&runner.pool);

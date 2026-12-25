@@ -39,14 +39,10 @@ fn memento_tool_leaf(tool_name: &str) -> Option<&str> {
     None
 }
 
-// Bound inlined searchEventId values to short ASCII-digit row identifiers.
 const MAX_SEARCH_EVENT_ID_LEN: usize = 64;
 
-// Limit envelope unwrapping across MCP content wrappers and stringified JSON.
 const MAX_ENVELOPE_DEPTH: u8 = 4;
 
-// Extract searchEventId only from the response envelope's top-level `_meta`
-// so attacker-influenced fragment bodies cannot steer hook instructions.
 pub(crate) fn extract_search_event_id(payload: &Value) -> Option<String> {
     for key in ["tool_response", "toolResponse"] {
         if let Some(id) = payload

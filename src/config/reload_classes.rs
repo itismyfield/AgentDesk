@@ -1,6 +1,3 @@
-//! When an `agentdesk.yaml` edit takes effect, per field. The hot-reload
-//! restart list and `docs/config-reload-classes.md` are both derived from [`FIELDS`].
-
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -10,11 +7,8 @@ use super::Config;
 enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum ReloadClass {
-        /// Read from the live snapshot (or disk) at use time.
         Live => "live",
-        /// Captured at boot or on first access (OnceLock, long-lived task, global setter).
         Restart => "restart",
-        /// Copied into the DB/kv at boot; runtime readers (Rust or policy JS) read the copy.
         SeededAtBoot => "seeded-at-boot",
     }
     pub fn as_str(self) -> &'static str
@@ -22,20 +16,15 @@ enum_labels!(
 
 #[derive(Clone, Copy)]
 pub enum Detect {
-    /// The serialized value at `path` differs; `*` spans every map key or list index.
     Value,
-    /// A secret or boot-relative comparison the serialized snapshot cannot express.
     Custom(fn(&Config, &Config) -> bool),
-    /// Covered by a neighbouring row's custom detector (see `detect.rs`).
     Covered,
 }
 
 pub struct FieldReload {
-    /// Dotted YAML key path; `*` is a map key or list item.
     pub path: &'static str,
     pub class: ReloadClass,
     pub detect: Detect,
-    /// `file` + symbol that caches, seeds, or reads the value at use time.
     pub reader: &'static str,
 }
 
@@ -70,7 +59,6 @@ use ReloadClass::Live;
 #[cfg(test)]
 mod tests;
 
-/// Non-live rows whose value differs between two snapshots, in table order.
 pub fn changed_non_live(old: &Config, new: &Config) -> Vec<&'static FieldReload> {
     let values = snapshot(old).and_then(|old| Ok((old, snapshot(new)?)));
     FIELDS
@@ -80,7 +68,6 @@ pub fn changed_non_live(old: &Config, new: &Config) -> Vec<&'static FieldReload>
             (Detect::Value, Ok((old_value, new_value))) => {
                 values_at(old_value, field.path) != values_at(new_value, field.path)
             }
-            // An unserializable snapshot conservatively counts as changed.
             (Detect::Value, Err(_)) => true,
             (Detect::Custom(changed), _) => changed(old, new),
             (Detect::Covered, _) => false,
@@ -95,8 +82,6 @@ pub fn class_of(path: &str) -> Option<ReloadClass> {
         .map(|field| field.class)
 }
 
-/// Serialized config with the sections that `skip_serializing_if` drops at their
-/// default written out, so a default section compares equal to an absent one.
 fn snapshot(config: &Config) -> serde_json::Result<Value> {
     let mut root = serde_json::to_value(config)?;
     let mut put = |path: &[&str], value: Value| {
@@ -152,7 +137,6 @@ fn collect(value: &Value, segments: &[&str], at: String, found: &mut BTreeMap<St
                 descend(key.to_string(), child);
             }
         }
-        // A scalar where the path goes deeper (a legacy string channel) compares whole.
         (Value::Array(_), _) | (Value::Null, _) => {}
         (scalar, _) => {
             found.insert(at, scalar.clone());

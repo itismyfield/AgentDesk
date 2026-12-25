@@ -3,13 +3,9 @@ use super::command_policy::TEXT_COMMANDS;
 use crate::services::discord::text_reply;
 use crate::services::provider::ProviderKind;
 
-/// Discord rejects single messages over 2000 characters; keep headroom.
 const HELP_MESSAGE_CHAR_BUDGET: usize = 1900;
-/// Discord caps slash descriptions at 100 characters.
 const HELP_DESCRIPTION_CHAR_LIMIT: usize = 100;
 
-/// One help line. Descriptions that restate the usage as `/name [args] — text`
-/// keep that usage; others get the bare command path.
 fn slash_help_line(path: &str, description: Option<&str>) -> String {
     let description = description.unwrap_or("").trim();
     let (usage, text) = match description.trim_start_matches('`').split_once(" — ") {
@@ -65,8 +61,6 @@ fn provider_limits(provider: &ProviderKind) -> Option<&'static str> {
     }
 }
 
-/// `/help` messages generated from the registered slash commands, each under
-/// Discord's message limit. The risk-tier block is sent separately.
 fn build_slash_help_messages(
     provider: &ProviderKind,
     commands: &[poise::Command<Data, Error>],
@@ -80,6 +74,9 @@ fn build_slash_help_messages(
     lines.extend(provider_limits(provider).map(str::to_string));
     lines.extend([String::new(), "**Slash Commands**".to_string()]);
     for command in commands {
+        if command.name == "terminal" && !provider.supports_tui_hosting() {
+            continue;
+        }
         let path = format!("/{}", command.name);
         let mut line = slash_help_line(&path, command.description.as_deref());
         if let Some(scope) = session_command_scope(&command.name) {
@@ -124,7 +121,6 @@ pub(in crate::services::discord) async fn cmd_help(ctx: Context<'_>) -> Result<(
     for message in messages {
         text_reply::say(ctx, message).await?;
     }
-    // Sent separately so each message stays under Discord's 2000-char limit.
     let risk_block = super::risk_tier_summary_for_help();
     text_reply::say(ctx, risk_block).await?;
     Ok(())

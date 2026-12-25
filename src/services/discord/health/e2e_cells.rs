@@ -34,7 +34,6 @@ impl E2eCells {
                     continue;
                 };
                 let marked = channel.e2e_cell == Some(true);
-                // A shared channel stays operational if any binding leaves it unmarked.
                 bindings
                     .entry(id.get())
                     .and_modify(|cell| *cell &= marked)
@@ -62,7 +61,6 @@ impl E2eCells {
         if self.marked_channels.is_empty() {
             return false;
         }
-        // Both Discord parent checks populate this cache after confirming the thread kind.
         let id = known_thread_parent(channel).unwrap_or(channel.get());
         self.marked_channels.contains(&id)
     }

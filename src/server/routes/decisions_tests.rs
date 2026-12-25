@@ -1,5 +1,3 @@
-//! `POST /api/decisions` stores an ask under the hash of its requester's capability and posts
-//! nothing; `GET /api/decisions/{id}` reads it back without the capability.
 use super::*;
 use axum::{
     body::{Body, to_bytes},
@@ -36,7 +34,6 @@ fn app_owned_by(root: &std::path::Path, pool: sqlx::PgPool, owner: Option<u64>) 
     Router::new().nest("/api", api_router_with_dashboard_access(state, access))
 }
 
-/// One request from a local process, with the requester capability when given.
 async fn call(
     app: &Router,
     (method, path): (&str, &str),
@@ -79,8 +76,6 @@ const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const REQUESTS: &str = "SELECT COUNT(*) FROM decision_requests";
 
-/// An ask is stored once per idempotency key, only the capability's hash is kept, another
-/// capability or payload cannot take the key, and nothing is queued for Discord.
 #[tokio::test]
 async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
@@ -104,7 +99,6 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     assert_eq!(first["created"], true);
     let id = first["request_id"].as_str().unwrap().to_string();
 
-    // Only the hash of the capability is stored.
     let stored: String = sqlx::query_scalar("SELECT capability_sha256 FROM decision_requests")
         .fetch_one(&pool)
         .await
@@ -123,20 +117,17 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
         2
     );
 
-    // The same key, payload and capability is the same request.
     let (status, again) = call(&app, post, Some(&mine), &ask_body("질문")).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{again}");
     assert_eq!(
         (again["request_id"].as_str(), &again["created"]),
         (Some(id.as_str()), &json!(false))
     );
-    // The same channel spelled another way is still the same request.
     let mut spelled = ask_body("질문");
     spelled["target"]["channel_id"] = json!(format!("00{CHANNEL}"));
     let (status, again) = call(&app, post, Some(&mine), &spelled).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{again}");
     assert_eq!(again["request_id"].as_str(), Some(id.as_str()));
-    // Another capability, or another payload, cannot take the key.
     for (capability, title) in [(&other, "질문"), (&mine, "다른 질문")] {
         let (status, refused) = call(&app, post, Some(capability), &ask_body(title)).await;
         assert_eq!(status, StatusCode::CONFLICT, "{refused}");
@@ -144,7 +135,6 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     }
     assert_eq!(count(&pool, REQUESTS).await, 1);
 
-    // A request without a capability, with one option or for an unknown agent stores nothing.
     let (status, _) = call(&app, post, None, &ask_body("질문")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let mut one_option = ask_body("질문");
@@ -158,8 +148,6 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(count(&pool, REQUESTS).await, 1);
 
-    // Only the requester reads its request: the capability that asked it, and nothing of the
-    // capability or its hash comes back.
     let path = format!("/api/decisions/{id}");
     let read = ("GET", path.as_str());
     let (status, shown) = call(&app, read, Some(&mine), &json!(null)).await;
@@ -168,7 +156,6 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     assert_eq!(shown["options"].as_array().map(Vec::len), Some(2));
     let text = shown.to_string();
     assert!(!text.contains(&mine) && !text.contains(&stored), "{text}");
-    // Another requester's own request, asked under its own capability.
     let mut theirs = ask_body("남의 질문");
     theirs["idempotency_key"] = json!("k3");
     let (status, other_request) = call(&app, post, Some(&other), &theirs).await;
@@ -186,7 +173,6 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
             "{who}: {text}"
         );
     }
-    // An id nobody asked reads the same as a request that is not the caller's.
     let missing = format!("/api/decisions/{}", uuid::Uuid::new_v4());
     let (status, _) = call(&app, ("GET", missing.as_str()), Some(&mine), &json!(null)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);

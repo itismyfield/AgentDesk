@@ -57,7 +57,6 @@ pub(super) async fn deliver(
     {
         Ok(prepared) => prepared,
         Err(error) => {
-            // A concurrent winner still owns its response if readiness changed during preparation.
             super::super::imessage_input_notice::not_echoed(
                 line,
                 channel.get(),

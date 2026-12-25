@@ -1,5 +1,3 @@
-//! A committed clear reaches the real Herdr launch script before native binding selection.
-
 use super::*;
 use crate::db::dispatched_sessions::provider_resume_fence as fence;
 use crate::services::session_host;
@@ -7,7 +5,6 @@ use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use crate::services::tui_prompt_dedupe::binding_events as events;
 use std::os::unix::fs::MetadataExt;
 
-/// A native journal source, verified already or awaiting the retired-resume repin.
 fn native_source(fx: &Fixture, verified: bool) -> (String, HostedRecord) {
     let (session, path) = fx.seed_resumable(true);
     let prepared = PreparedIncarnation::prepare(
@@ -97,7 +94,6 @@ fn journal_count() -> usize {
     events::binding_events_since(CHANNEL, 0).unwrap().len()
 }
 
-/// The assertion observes the production script before its fresh start can append a journal event.
 fn fresh_turn(fx: &Fixture, row: &HostedRecord, old: &str, writes_before: usize) -> Started {
     fresh_turn_before_start(fx, row, old, writes_before, || {})
 }
@@ -138,7 +134,6 @@ fn fresh_turn_before_start(
     });
     assert_eq!(result, Ok(()));
     let started = launched.expect("fresh launch reached its verified SessionStart");
-    // The provider's Stop verifies its file after the attach resolved the missing-file Pending.
     let payload = json!({"session_id":started.session,"transcript_path":started.path});
     assert_eq!(started.hook(fx, "Stop", &payload), 202);
     started

@@ -146,18 +146,6 @@ fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<Mai
                 recover_discord_audit,
             )
         },
-        job(
-            "storage.frame_evidence_prune",
-            HOUR,
-            120,
-            WorkerLocal,
-            |_| async {
-                use crate::services::tui_input::human_frame::history::v2::Registry;
-                tokio::task::spawn_blocking(Registry::prune_idle)
-                    .await?
-                    .map_err(anyhow::Error::msg)
-            },
-        ),
         job("tui_o_nightly_replay", DAY, 0, WorkerLocal, |_| {
             nightly_replay::run(nightly_replay::configured_claude_projects_root())
         }),
@@ -501,7 +489,6 @@ mod registry_membership_tests {
             "storage.target_sweep",
             "storage.hang_dump_cleanup",
             "storage.db_retention",
-            "storage.frame_evidence_prune",
             "memory.memento_consolidation",
         ] {
             assert!(
@@ -511,9 +498,6 @@ mod registry_membership_tests {
         }
     }
 
-    /// #3561 — the relay-loss operator monitor must be registered so the
-    /// leader scheduler actually evaluates the relay signal thresholds hourly;
-    /// otherwise the signal report silently never runs.
     #[test]
     fn static_registry_includes_relay_signal_alerter() {
         let table = job_table(Default::default());
@@ -957,7 +941,6 @@ mod registry_membership_tests {
                 "storage.tmp_pipeline_sweep",
                 "storage.hang_dump_cleanup",
                 "discord.audit_recovery",
-                "storage.frame_evidence_prune",
                 "tui_o_nightly_replay",
                 "rate_limit.codex_footer_quota",
                 "storage.project_files",

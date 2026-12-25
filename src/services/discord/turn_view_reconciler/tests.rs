@@ -247,6 +247,115 @@ async fn native_direct_injection_stays_pending_until_join_and_never_shows_mailbo
 }
 
 #[tokio::test]
+async fn native_clear_removes_only_cancelled_intake_marks() {
+    use crate::domain::provider::ProviderKind;
+    let _root = scoped_runtime_root();
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().provider = provider;
+        native_clear_marks(&shared).await;
+    }
+}
+
+async fn native_clear_marks(shared: &SharedData) {
+    let view = &shared.turn_view_reconciler;
+    let offset = u64::from(shared.provider == crate::domain::provider::ProviderKind::Codex) * 100;
+    let first = target_with(
+        target().channel_id.get() + offset,
+        target().message_id.get() + offset,
+    );
+    let at = |offset| target_with(first.channel_id.get(), first.message_id.get() + offset);
+    let joined = at(0);
+    let queued = at(1);
+    let completed = at(2);
+    let stopped = at(3);
+    let successor = at(4);
+    let failed = at(5);
+    let ordinary = at(6);
+    let thread = target_with(first.channel_id.get() + 1, first.message_id.get() + 7);
+    crate::services::channel_roles::config_projection::remember_thread_parent(
+        thread.channel_id,
+        first.channel_id,
+    );
+    let generation = shared.restart.current_generation;
+    let note = |target: TurnViewTarget, state, source| {
+        view.note_state(
+            shared,
+            target,
+            TurnViewOwner::for_message(target.channel_id, target.message_id, generation),
+            TurnViewIdentity::IntakeShared,
+            state,
+            source,
+        )
+    };
+    for target in [joined, queued, successor, ordinary, thread] {
+        assert!(note(target, TurnViewState::Queued, "fixture").await);
+    }
+    for target in [joined, ordinary, thread] {
+        view.confirm_joined(shared, target.channel_id.get(), target.message_id.get())
+            .await;
+    }
+    assert!(
+        view.confirm_consumed(shared, completed.channel_id, completed.message_id)
+            .await
+            .delivered()
+    );
+    assert!(
+        view.confirm_stopped(shared, stopped.channel_id, stopped.message_id)
+            .await
+            .delivered()
+    );
+    assert!(note(failed, TurnViewState::Pending, "fixture").await);
+    assert!(note(failed, TurnViewState::Failed, "fixture").await);
+    let markers = |target| {
+        snapshot_reactions(view, target)
+            .into_iter()
+            .map(|(emoji, _)| emoji)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(markers(joined), vec!['➕']);
+    assert_eq!(markers(queued), vec!['📬']);
+    assert_eq!(markers(completed), vec!['✅']);
+    assert_eq!(markers(stopped), vec!['🛑']);
+    assert_eq!(markers(failed), vec!['⚠']);
+    assert_eq!(markers(thread), vec!['➕']);
+    assert!(note(ordinary, TurnViewState::None, "native_cancelled_release").await);
+    assert_eq!(markers(ordinary), vec!['➕']);
+    for target in [joined, queued, completed, stopped, failed] {
+        assert!(note(target, TurnViewState::None, "native_clear_cancelled").await);
+    }
+    for target in [joined, queued] {
+        assert!(
+            markers(target).is_empty(),
+            "{target:?}: {:?}",
+            markers(target)
+        );
+    }
+    assert_eq!(markers(completed), vec!['✅']);
+    assert_eq!(markers(stopped), vec!['🛑']);
+    assert_eq!(markers(failed), vec!['⚠']);
+    assert_eq!(markers(successor), vec!['📬']);
+    assert!(
+        view.note_state(
+            shared,
+            successor,
+            TurnViewOwner::for_message(successor.channel_id, successor.message_id, generation + 1),
+            TurnViewIdentity::IntakeShared,
+            TurnViewState::Pending,
+            "successor",
+        )
+        .await
+    );
+    assert!(note(successor, TurnViewState::None, "native_clear_cancelled").await);
+    assert_eq!(markers(successor), vec!['⏳']);
+    assert_eq!(markers(ordinary), vec!['➕']);
+    assert_eq!(markers(thread), vec!['➕']);
+    assert!(note(thread, TurnViewState::None, "native_clear_cancelled").await);
+    assert!(markers(thread).is_empty());
+    assert_eq!(markers(ordinary), vec!['➕']);
+}
+
+#[tokio::test]
 async fn queued_started_completed_uses_one_identity_and_leaves_checkmark() {
     use TurnViewState::{Completed, Pending, Queued};
     let _root = scoped_runtime_root();
@@ -512,7 +621,6 @@ async fn regression_4109_pre_migration_untracked_queue_markers_still_remove_reac
     let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
 
-    // A plus without a legacy queue record is an absorption receipt and stays intact.
     for (index, emoji) in ['📬', '📥', '🔄', '➕'].into_iter().enumerate() {
         let reconciler = TurnViewReconciler::default();
         let target = target_with(

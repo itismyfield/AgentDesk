@@ -262,7 +262,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E31 | 기존 src/services/discord/runtime_bootstrap/gateway_runtime.rs:113, src/services/discord/runtime_bootstrap/orphan_recovery.rs:32 | gateway 이벤트 수신. utility bot은 agent runtime launch 제외 가능 |
 | E32 | 기존 src/services/discord/health/runtime_resolve.rs:233 | 요청 채널을 소유하는 provider bot 선택. 포럼 ID로 runtime을 고르면 안 됨 |
 | E33 | 기존 src/services/discord/discord_io.rs:64, src/services/discord/settings/read.rs의 `bot_settings_from_entries` | actor=current owner 검사와 설정 투영. allow_all_users/일반 allowed_user는 결정 권한 아님 |
-| E34 | 기존 src/services/discord/commands/control.rs:717, src/services/turn_orchestrator/queued_head/v2/control.rs:191 | CancelClear: 정확한 미시도 decision 원본만 종결. 선택 기록·다른 입력 불변 |
+| E34 | 기존 src/services/discord/commands/control.rs:705, src/services/turn_orchestrator/queued_head/v2/control.rs:191 | CancelClear: 정확한 미시도 decision 원본만 종결. 선택 기록·다른 입력 불변 |
 | E35 | 기존 src/services/discord/commands/control.rs:510, src/services/turn_orchestrator/queued_head/v2/clear.rs:17 | 명시 clear로 제거된 원본은 종결. 단순 세션 교체는 현재 세션 해석, request pin 거부 아님 |
 | E36 | 기존 src/services/discord/commands/control.rs:619, src/services/turn_orchestrator/herdr_user_stop.rs:14 | Stop은 기존 실행기 intent. 실패 입력 재큐잉/선택 삭제/새 kill 권한 없음 |
 | E37 | 기존 API src/server/routes/queue_api.rs:209, src/server/routes/agents_stop.rs:4 | HTTP Cancel/stop 인접 경로. 기존 결과·receipt를 읽어 결정 상태 갱신 |
@@ -322,7 +322,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E57 | 기존 src/server/routes/agents_turn_deliver.rs:136, :226; src/server/routes/agents.rs:660 | 일반 text trim 전 검증된 decision raw 경로. OpinionRawPreserved의 API 경계 |
 | E58 | 기존 src/services/discord/router/message_handler/headless_turn.rs:54, :711 | prompt.trim 및 sanitize_user_input 대조. 승인된 opinion만 raw body 유지 child로 호출 교체 |
 | E59 | 기존 src/services/discord/router/message_handler/intake_turn.rs:762 | non-owner/일반 drain prompt sanitizer. PG 승인 event 복원 후 같은 raw 정책 |
-| E60 | 기존 src/services/tui_input/human_frame.rs:97, :99, :109; src/services/discord/router/response_format.rs:161 | idle/CRLF 정규화·plain_inject·author wrapper 경계. 일반 형식 유지, 승인 의견 원문 정책만 분리 |
+| E60 | 기존 src/services/tui_input/human_frame.rs:36, :42, :71; src/services/discord/router/response_format.rs:161 | idle/CRLF 정규화·plain_inject·author wrapper 경계. 일반 형식 유지, 승인 의견 원문 정책만 분리 |
 | E61 | 기존 src/services/discord/health/turn_deliver/inject/queued_reconcile.rs:374; src/ui/ai_screen.rs:43 | receipt frame 재구성도 전송한 raw 정책과 일치. 일반 sanitizer를 전역 삭제하지 않음 |
 | N35 | 확장 src/services/discord/decisions/opinion.rs:NEW validated_raw_payload | 원본/hash/승인 provenance 유지. 분류용 trim과 전달 문자열 분리 |
 | N36 | 확장 src/services/tui_input/human_frame.rs:NEW preserved_decision_body | 실제 idle/busy/receipt 모두 같은 원문 frame 정책. metadata 자기 선언만으로 우회 불가 |

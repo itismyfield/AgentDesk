@@ -1,5 +1,3 @@
-//! Tui session launch.
-
 #[cfg(unix)]
 mod project_trust;
 
@@ -75,8 +73,6 @@ pub fn prepare_herdr_for_login_test(
     )
 }
 
-/// Herdr pane command for one prepared incarnation: the same launch script as tmux, with
-/// the Herdr pane variables removed right before the provider exec.
 #[cfg(unix)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn prepare_claude_herdr_launch(
@@ -92,7 +88,6 @@ pub(crate) fn prepare_claude_herdr_launch(
         self, ClaudeTuiLaunchConfig, ClaudeTuiLaunchSettings,
     };
     use crate::services::herdr_launch::{HerdrLaunchCommand, unset_herdr_env_before_exec};
-    // A resume continues only the session its own launch context names.
     let context = &prepared.context;
     match context.launch_mode.as_str() {
         "fresh" => {}
@@ -162,7 +157,6 @@ pub(crate) fn prepare_claude_herdr_launch(
 
 #[cfg(all(test, unix))]
 mod tests {
-    /// The launch mode gate, judged before the binary; past it only a missing binary may fail.
     fn herdr_prepare(session: Option<&str>, resume: bool, resolved: &str) -> Result<(), String> {
         let root = tempfile::tempdir().unwrap();
         let _root = crate::config::set_agentdesk_root_for_test(root.path());
@@ -213,7 +207,6 @@ mod tests {
 mod herdr_env_tests {
     use std::collections::BTreeMap;
 
-    /// The fake provider's final environment and argv, keyed by the tag its runner set.
     fn child_env(root: &std::path::Path, tag: &str) -> (BTreeMap<String, String>, Vec<String>) {
         let read = |ext: &str| std::fs::read_to_string(root.join(format!("{tag}.{ext}"))).unwrap();
         let env = read("env")
@@ -311,14 +304,12 @@ fi
             let settings = serde_json::json!({"env": {(CODE_MODE): mode}});
             std::fs::write(path, settings.to_string()).unwrap();
         };
-        // The auth overlay sets a Herdr variable too: removal must follow every export.
         let auth = format!(
             "export CLAUDE_CONFIG_DIR={}\nexport HERDR_SOCKET_PATH=/overlay/herdr.sock\n",
             home.display()
         );
         let id = "11111111-1111-4111-8111-111111111111";
         let system_prompt = "keep this\nexec rm -rf /tmp/never";
-        // What Herdr hands every process in the pane (same set through 0.9.5), launch command included.
         const PANE_ID: &str = "w1:p1";
         const PANE_ENV: [&str; 8] = [
             "HERDR_ENV",

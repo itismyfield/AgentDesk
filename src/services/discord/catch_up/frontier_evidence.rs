@@ -1,20 +1,14 @@
-//! #6035 — the one answer to "may the frontier pass this id?" for both phases.
-//! Constructors list every variant, so a new arm or commit must be classified.
-
 use super::super::recovery_known_ids::RecoveryKnownIdArm;
 use super::classification::CatchUpClassification;
 use super::phase2::Phase2EnqueueCommit;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FrontierEvidence {
-    /// I20 evidence of dispatch or answer (or no turn is owed): the frontier may pass.
     Dispatched,
-    /// No evidence yet: the frontier must stop before this id.
     Open,
 }
 
 impl FrontierEvidence {
-    /// A skipped id: only a membership duplicate needs an arm's evidence.
     pub(super) fn of_known(
         outcome: CatchUpClassification,
         arm: Option<RecoveryKnownIdArm>,
@@ -45,8 +39,6 @@ impl FrontierEvidence {
     }
 }
 
-/// I20: only a turn that took THIS id is evidence; membership and absorption are not. An
-/// injected id passes too: an unconfirmed one by policy, as a suppressed resend, not as delivery.
 fn of_arm(arm: RecoveryKnownIdArm) -> FrontierEvidence {
     match arm {
         RecoveryKnownIdArm::ActiveTurn

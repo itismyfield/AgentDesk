@@ -4,7 +4,7 @@ use axum::{
 };
 
 use super::super::{
-    ApiRouter, AppState, docs, e2e_control, health_api, prompt_manifest_retention,
+    ApiRouter, AppState, docs, e2e_continuous, e2e_control, health_api, prompt_manifest_retention,
     protected_api_domain, public_api_domain, routines, skills_api,
 };
 
@@ -13,7 +13,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         Router::new()
             .route("/discord/card", post(health_api::card_handler))
             .route("/discord/send", post(health_api::send_handler))
-            // Destructive E2E routes are conditionally mounted in the enabled branch below.
             .route(
                 "/discord/send-to-agent",
                 post(health_api::send_to_agent_handler),
@@ -24,6 +23,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/prompt-manifest/retention",
                 get(prompt_manifest_retention::get_retention_status),
             )
+            .route("/e2e/continuous/latest", get(e2e_continuous::latest))
             .route(
                 "/routines",
                 get(routines::list_routines).post(routines::attach_routine),
@@ -53,8 +53,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         "/routines/{id}/hook/{token}",
         post(routines::routine_hook).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
     )));
-    // Keep this branch below the ordinary route chain so disabled boots expose no
-    // method router or body extractor for any /e2e/discord path.
     if crate::services::discord::e2e_control::enabled() {
         crate::services::discord::e2e_control::sweep_expired();
         router.merge(protected_api_domain(

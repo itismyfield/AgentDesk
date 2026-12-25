@@ -1,5 +1,3 @@
-//! Moved from src/services/claude/herdr_turn/handoff.rs: uses the discord herdr owner port.
-
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner};
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::claude::herdr_turn::{

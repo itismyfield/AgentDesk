@@ -202,7 +202,6 @@ fn print_json(value: &Value) {
     );
 }
 
-/// Apply embedded PostgreSQL migrations before the release binary is activated.
 pub(crate) async fn cmd_release_migrate_postgres() -> Result<(), String> {
     let config = crate::config::load().map_err(|error| format!("load release config: {error}"))?;
     if !crate::db::postgres::database_enabled(&config) {
@@ -330,9 +329,6 @@ pub(crate) async fn cmd_docs(category: Option<&str>, flat: bool) -> Result<(), S
     Ok(())
 }
 
-/// Phase 5 of intake-node-routing: operator-facing "list recent rows"
-/// command. Hits the intake_outbox table directly via the PG pool —
-/// no HTTP server required so operators can run it during deploys.
 pub(crate) async fn cmd_intake_outbox_status(
     channel_id: Option<&str>,
     limit: i64,
@@ -372,8 +368,6 @@ pub(crate) async fn cmd_intake_outbox_status(
     Ok(())
 }
 
-/// Phase 5 of intake-node-routing: operator transition-12 trigger.
-/// Calls `force_fail_and_retry_as_new` against the given stuck row id.
 pub(crate) async fn cmd_intake_outbox_force_fail(id: i64, reason: &str) -> Result<(), String> {
     let state = build_app_state(false).await?;
     let pool = state

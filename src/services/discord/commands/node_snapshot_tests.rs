@@ -22,7 +22,6 @@ fn node_choices_use_installed_lease_ttl_pg() {
                 .execute(&pool).await.unwrap();
             let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
             let before = list_online_node_choices(&shared, &ProviderKind::Claude).await.unwrap();
-            // The picker keeps registered homes even when offline; the installed lease decides which.
             let status = |nodes: &[NodeChoice]| {
                 nodes
                     .iter()

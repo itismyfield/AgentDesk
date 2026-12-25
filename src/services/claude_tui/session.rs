@@ -68,15 +68,6 @@ fn remember_persisted_continuation(tmux_session_name: &str, session_id: &str) {
         );
 }
 
-/// Persist a Claude continuation cutover into the AgentDesk-owned artifacts
-/// that survive dcserver restarts (#4423).
-///
-/// Claude can keep the live TUI pane while changing the provider session UUID.
-/// Updating only the in-memory transcript binding lets the launch script's old
-/// UUID win again after rehydration. Both artifacts are therefore repaired:
-/// the launch script selects the new transcript on the next pane restart, and
-/// the hook settings address the same identity. A partially completed repair is
-/// accepted and converges on the next call.
 pub fn persist_claude_continuation_session(
     tmux_session_name: &str,
     new_session_id: &str,
@@ -109,8 +100,6 @@ pub fn persist_claude_continuation_session(
         },
         new_session_id,
     )?;
-    // Cache only a verified success. Any read/parse/write/rollback failure is
-    // deliberately left uncached so the next mismatched hook retries it.
     remember_persisted_continuation(tmux_session_name, new_session_id);
     Ok(changed)
 }
@@ -157,7 +146,7 @@ fn single_artifact_session_id(
     }
 }
 
-fn atomic_replace_preserving_permissions(path: &Path, data: &str) -> Result<(), String> {
+pub(crate) fn atomic_replace_preserving_permissions(path: &Path, data: &str) -> Result<(), String> {
     let permissions = fs::metadata(path)
         .map_err(|error| format!("stat {}: {error}", path.display()))?
         .permissions();
@@ -196,9 +185,6 @@ fn replace_existing_file(temp_path: &Path, path: &Path) -> Result<(), String> {
 
 #[cfg(not(unix))]
 fn replace_existing_file(temp_path: &Path, path: &Path) -> Result<(), String> {
-    // Claude TUI hosting requires tmux and is Unix-only. Keep tests and shared
-    // compilation functional on Windows, where std::fs::rename cannot replace
-    // an existing file, even though that platform cannot execute this path.
     fs::remove_file(path).map_err(|error| format!("remove {}: {error}", path.display()))?;
     fs::rename(temp_path, path).map_err(|error| format!("replace {}: {error}", path.display()))
 }
@@ -231,9 +217,6 @@ fn persist_claude_continuation_session_files(
         &original_settings,
         &["--session-id "],
     )?;
-    // A process crash can leave either artifact one continuation hop ahead of
-    // the other. The caller has already authenticated the live payload against
-    // the tmux binding, so converge each generated selector independently.
     let launch = (launch_session_id != new_session_id)
         .then(|| original_launch.replace(&launch_session_id, new_session_id));
     let settings = (settings_session_id != new_session_id)
@@ -251,10 +234,6 @@ fn persist_claude_continuation_session_files(
         return Err("updated Claude launch script failed session-id validation".to_string());
     }
 
-    // Repair the launch selector first. If the settings write then fails, put
-    // the original launch script back; either partial ordering is also safe at
-    // runtime because hook_server routes a mismatched payload through whichever
-    // provider UUID is currently registered.
     if let Some(updated) = launch.as_deref() {
         atomic_replace_preserving_permissions(&files.launch_script_path, updated)?;
     }
@@ -275,13 +254,10 @@ fn persist_claude_continuation_session_files(
     Ok(true)
 }
 
-/// The launch inputs a Claude TUI process takes from its channel's settings.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClaudeTuiLaunchSettings<'a> {
     pub(crate) model: Option<&'a str>,
-    /// `None` leaves fast mode to the CLI's own settings.
     pub(crate) fast_mode: Option<bool>,
-    /// `None` leaves the effort to the environment and the CLI's own settings.
     pub(crate) effort: Option<&'a str>,
     pub(crate) code_mode: Option<bool>,
 }
@@ -327,7 +303,6 @@ pub fn prepare_claude_tui_launch(
     )
 }
 
-/// Only a verified restart whose C owns the first submission may disable native continuation.
 pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
     config: &ClaudeTuiLaunchConfig,
     launch: ClaudeTuiLaunchSettings<'_>,
@@ -422,8 +397,6 @@ fn write_launch_script(
         "--plugin-dir".to_string(),
         state_plugin.display().to_string(),
     ]);
-    // `resumed=` is read off the argv this script runs, since a launch may start fresh in place of
-    // the session its turn asked for.
     let resumed = args
         .windows(2)
         .any(|pair| pair[0] == "--resume" && pair[1] == config.session_id);
@@ -437,36 +410,6 @@ fn write_launch_script(
         .map(|arg| shell_escape(&arg))
         .collect::<Vec<_>>()
         .join(" ");
-    // Neutralise the Claude CLI's auto-resume prompt
-    // (PY6 = "Continue from where you left off.") that gets prepended
-    // every time the TUI deserialises a transcript whose last user
-    // message ended that turn.
-    //
-    // The CLI reads this via `process.env.CLAUDE_CODE_RESUME_PROMPT || …`.
-    // Setting the variable to an empty string is silently ignored
-    // (JavaScript `||` treats `""` as falsy), so we previously used a
-    // single space (#2719) — truthy enough to bypass the fallback and
-    // visually invisible.
-    //
-    // #2730 follow-up: the single-space value backfired. Claude CLI
-    // *submits* the resume-prompt verbatim as a user turn on every
-    // resume, and the JSONL transcript records it as
-    // `{"type":"text","text":" "}`. Anthropic's API then rejects every
-    // subsequent request with `400 messages: text content blocks must
-    // contain non-whitespace text` because the cached conversation
-    // history now contains a whitespace-only block. Reproduced reliably
-    // by E-17 (SETUP turn after a `--resume` spawn always returned 400).
-    //
-    // We need a value that is (1) JS-truthy, (2) non-whitespace per the
-    // Anthropic API's content-block validator, and (3) visually minimal.
-    // Use an ASCII underscore `_` — single byte, single character,
-    // unambiguously non-whitespace.
-    //
-    // TODO(#2718-upstream): if the Claude CLI moves PY6 from `||` to
-    // nullish coalescing (`??`) or exposes a flag to skip the auto-resume
-    // prompt entirely, the placeholder semantics here should be
-    // revisited. Track upstream PY6 changes and reflect them in this
-    // comment + the unit tests.
     let mut env_exports = String::new();
     if scoped_code_mode {
         env_exports.push_str("unset CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\n");
@@ -516,9 +459,6 @@ mod fast_launch_tests;
 mod tests {
     use super::*;
 
-    /// #5935 made "unset" a meaningful provider state, so every caller now states
-    /// which one it needs: `None` exercises the no-export path, `Some(window)` pins
-    /// the absolute value the window assertions below depend on.
     fn pin_provider_config_after_env_lock(
         root: &Path,
         window: Option<u64>,
@@ -566,14 +506,10 @@ mod tests {
     fn launch_script_model_switch_cannot_leave_a_stale_auto_compact_window() {
         let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let dir = tempfile::tempdir().unwrap();
-        // Model-independence is only observable when a window is actually exported,
-        // so this test pins one rather than using the #5935 unset path.
         let _config_path = pin_provider_config_after_env_lock(dir.path(), Some(700_000));
         let mut config = sample_config();
         let launch_script_path = dir.path().join("launch.sh");
 
-        // Every TUI launch fences inherited values and exports the absolute
-        // provider setting independently of its launch model.
         write_launch_script(
             &launch_script_path,
             &config,
@@ -587,7 +523,6 @@ mod tests {
         assert!(sonnet_script.contains("'--model' 'sonnet'"));
         super::auto_compact_launch_tests::assert_window(&sonnet_script, 700_000);
 
-        // A different selector keeps the same model-independent absolute value.
         config.model = Some("opus".to_string());
         write_launch_script(
             &launch_script_path,

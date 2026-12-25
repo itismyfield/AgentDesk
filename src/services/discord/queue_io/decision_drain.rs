@@ -1,6 +1,3 @@
-//! The Decision source, refused at every request boundary because only a PG event grants it,
-//! and the one settlement an approved event gets after a write, a failure or a restart.
-
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -23,7 +20,6 @@ mod approved;
 pub mod queued;
 pub use approved::{approved_origin, carrying, is_approved, preserved_frame, turn_input};
 
-/// Whether a request body claims the Decision source, in its source or its input metadata.
 pub fn self_declared(source: Option<&str>, metadata: Option<&serde_json::Value>) -> bool {
     let named = |value: &str| value.trim().eq_ignore_ascii_case(SOURCE);
     let field = |key| {
@@ -39,7 +35,6 @@ pub fn self_declared(source: Option<&str>, metadata: Option<&serde_json::Value>)
 
 pub const SOURCE_REFUSED: &str = "decision_source_not_allowed";
 
-/// A handoff never carries a Decision input: both its HTTP route and its service entry ask here.
 pub fn reject_handoff_source(
     source: Option<&str>,
     metadata: Option<&serde_json::Value>,
@@ -50,13 +45,9 @@ pub fn reject_handoff_source(
     Ok(())
 }
 
-/// Set once this process met an approved event; until then no settlement here reads PG.
 static OPEN: AtomicBool = AtomicBool::new(false);
-/// This process's run: its node and its start on the database clock, fixed once.
 static RUN: OnceLock<decisions::Run> = OnceLock::new();
 
-/// Fixes this run's start before the process moves any event, so a row it moves is never read
-/// as an earlier run's. Every entry that starts, journals or recovers an event asks here first.
 pub async fn run(pool: &PgPool) -> Result<&'static decisions::Run, sqlx::Error> {
     if let Some(run) = RUN.get() {
         return Ok(run);
@@ -65,24 +56,19 @@ pub async fn run(pool: &PgPool) -> Result<&'static decisions::Run, sqlx::Error> 
     Ok(RUN.get_or_init(|| decisions::Run::of(&node(), boot)))
 }
 
-/// The node this process runs as in the cluster's registry.
 fn node() -> String {
     crate::services::cluster::node_registry::resolve_self_instance_id_without_config()
 }
 
-/// Marks that approved events exist, so the owner's drain settles them from now on.
 pub fn note_open() {
     OPEN.store(true, Ordering::Relaxed);
 }
 
 pub const INTERRUPTED: &str = "interrupted_before_delivery";
 
-/// How a queued original's kept context relates to the Decision source.
 #[cfg(unix)]
 enum Claim<'a> {
-    /// Another source: the owner's ordinary handoff takes it.
     Other,
-    /// The Decision source without an origin that names an event: it is never written.
     Unfounded,
     Event(Uuid, &'a str),
 }
@@ -104,8 +90,6 @@ fn claim_of(context: Option<&serde_json::Value>) -> Claim<'_> {
     }
 }
 
-/// Removes a front that claims the Decision source without its event's approval: nothing of it
-/// is written and no event moves. The id alone names it, since its origin proves nothing.
 #[cfg(unix)]
 async fn refuse_unapproved(mailbox: &ChannelMailboxHandle, front: &Front) -> Attempt {
     let message = front.1.message_id;
@@ -122,13 +106,11 @@ async fn refuse_unapproved(mailbox: &ChannelMailboxHandle, front: &Front) -> Att
     )))
 }
 
-/// The message id the event's original is admitted under on its channel.
 pub fn message_of(channel: u64, origin: &str) -> u64 {
     let metadata = serde_json::json!({"human_input": {"origin_id": origin}});
     InputOrigin::decision_identity(channel, Some(SOURCE), Some(&metadata)).map_or(0, |id| id.0)
 }
 
-/// What the channel's owner holds of the original; `None` when no owner holds the channel.
 async fn held(mailbox: Option<&ChannelMailboxHandle>, row: &Unsettled) -> Option<Held> {
     let (message, origin) = (message_of(row.channel_id, &row.origin), row.origin.clone());
     let read = mailbox?.v2_request(move |slot| {
@@ -137,7 +119,6 @@ async fn held(mailbox: Option<&ChannelMailboxHandle>, row: &Unsettled) -> Option
     read.await.ok().flatten()
 }
 
-/// Removes the event's original from its owner unrun; without an owner there is none to remove.
 async fn discard(mailbox: Option<&ChannelMailboxHandle>, row: &Unsettled) -> Result<(), String> {
     let Some(mailbox) = mailbox else {
         return Ok(());
@@ -150,7 +131,6 @@ async fn discard(mailbox: Option<&ChannelMailboxHandle>, row: &Unsettled) -> Res
     removed.await
 }
 
-/// The terminal receipt of the turn that consumed the event's origin: whether it completed.
 async fn receipt(pool: &PgPool, row: &Unsettled) -> Option<bool> {
     let channels = [row.channel_id.to_string()];
     let found = crate::db::turns::find_origin_receipt(pool, &row.origin, &row.agent_id, &channels);
@@ -169,8 +149,6 @@ async fn step(
         .map_err(|error| error.to_string())
 }
 
-/// Ends a row whose holder's run PG shows over. The update checks that again, under `run` or
-/// this process's own; without a fixed run nothing proves the holder gone and the row stays.
 async fn end_abandoned(
     pool: &PgPool,
     row: &Unsettled,
@@ -186,8 +164,6 @@ async fn end_abandoned(
         .map_err(|error| error.to_string())
 }
 
-/// Ends an event as failed: the closing fence first, then exactly its original leaves the
-/// owner, then the end is recorded. A crash in between leaves the fence for the next settlement.
 pub(in crate::services::discord) async fn fail(
     pool: &PgPool,
     mailbox: Option<&ChannelMailboxHandle>,
@@ -207,7 +183,6 @@ pub(in crate::services::discord) async fn fail(
     Ok(())
 }
 
-/// Closes an event its first attempt could not hand over while the owner may hold its original.
 pub async fn close_admitted(
     pool: &PgPool,
     (event_id, origin, channel_id): (Uuid, &str, u64),
@@ -225,7 +200,6 @@ pub async fn close_admitted(
     fail(pool, global_mailbox(channel_id).as_ref(), &row, reason).await
 }
 
-/// Settles one event under this process's own run.
 pub(in crate::services::discord) async fn settle(
     pool: &PgPool,
     mailbox: Option<&ChannelMailboxHandle>,
@@ -235,8 +209,6 @@ pub(in crate::services::discord) async fn settle(
     settle_as(pool, mailbox, row, written, None).await
 }
 
-/// Settles one event from its owner's records and its turn's receipt; `written` is the attempt
-/// that just ran. A waiting or running event stays, and a stale one ends only under `run`.
 async fn settle_as(
     pool: &PgPool,
     mailbox: Option<&ChannelMailboxHandle>,
@@ -278,7 +250,6 @@ async fn settle_as(
         }
         (NormalWait, Some(Held::Gone)) => fail(pool, mailbox, row, "original_removed").await,
         (MayHaveSent, Some(Held::InFlight)) => Ok(()),
-        // The owner put the original back on a proof that no key was sent: it waits again.
         (MayHaveSent, Some(Held::Waiting)) if proven_unsent.is_some() => {
             step(pool, row, (MayHaveSent, NormalWait), None)
                 .await
@@ -287,8 +258,6 @@ async fn settle_as(
         (MayHaveSent, Some(Held::Gone)) if proven_unsent.is_some() => {
             fail(pool, mailbox, row, proven_unsent.unwrap_or("")).await
         }
-        // No proof either way: a write the owner never confirmed, a turn that ended incomplete
-        // or a journal whose holder's run is over closes without another write.
         (MayHaveSent, held)
             if row.stale || held == Some(Held::Unconfirmed) || receipt == Some(false) =>
         {
@@ -333,7 +302,6 @@ pub async fn hand_front<F: std::future::Future<Output = Attempt>>(
     if run(pool).await.is_err() {
         return Err(unavailable());
     }
-    // The journal below is taken only for the input PG approved under this very origin.
     let approved = match decisions::load_event(pool, event_id).await {
         Ok(event) => event.filter(|event| {
             event.origin() == origin
@@ -356,15 +324,12 @@ pub async fn hand_front<F: std::future::Future<Output = Attempt>>(
     };
     match decisions::begin_write(pool, event_id).await {
         Ok(true) => {}
-        // Closed, or journaled by an attempt that is gone: this original never runs.
         Ok(false) => {
             match decisions::state_of(pool, event_id).await {
                 Ok(Some(Closing)) => {
                     row.state = Closing;
                     settle(pool, Some(mailbox), &row, None).await?;
                 }
-                // This owner still holds the original unattempted, so the attempt that
-                // journaled it is gone; only that turn's own receipt can call it delivered.
                 Ok(Some(MayHaveSent)) => {
                     let to = match receipt(pool, &row).await {
                         Some(true) => Delivered,
@@ -392,8 +357,6 @@ pub async fn hand_front<F: std::future::Future<Output = Attempt>>(
     result
 }
 
-/// Settles the channel's open events, then removes each original its owner still holds of an
-/// event PG closed. Returns the originals whose removal failed: only their notices wait.
 pub async fn settle_channel(
     pool: &PgPool,
     mailbox: &ChannelMailboxHandle,
@@ -403,7 +366,6 @@ pub async fn settle_channel(
         Ok((slot.as_ref()).map_or_else(Vec::new, |owner| owner.decision_tickets()))
     });
     let tickets = tickets.await.unwrap_or_default();
-    // Without an approved event met here or a Decision original held, nothing reads PG.
     if !OPEN.load(Ordering::Relaxed) && tickets.is_empty() {
         return Vec::new();
     }
@@ -435,8 +397,6 @@ pub async fn settle_channel(
     owed
 }
 
-/// Settles, without a second write, every row whose holder's run is over for this node's run
-/// started at `boot`; a waiting original keeps waiting under its ticket.
 pub async fn recover_before(
     pool: &PgPool,
     boot: chrono::DateTime<chrono::Utc>,
@@ -456,14 +416,11 @@ pub async fn recover_before(
     Ok(rows.len())
 }
 
-/// Boot recovery; returns how many unsettled rows it read. It runs beside the first deliveries:
-/// the run's start is fixed by whichever asks first, so it never ends a row this process moved.
 pub async fn recover_boot(pool: &PgPool) -> Result<usize, sqlx::Error> {
     let boot = run(pool).await?.boot();
     recover_before(pool, boot, global_mailbox).await
 }
 
-/// Runs the boot recovery beside a runtime's other start-up work; without PG there is no event.
 pub fn spawn_boot_recovery(pool: Option<PgPool>) {
     let Some(pool) = pool else { return };
     tokio::spawn(async move {

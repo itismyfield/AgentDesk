@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use crate::services::session_host::SessionPresence;
 
@@ -12,13 +12,6 @@ pub struct HostSessionRef<'a> {
 }
 
 impl<'a> HostSessionRef<'a> {
-    pub(crate) fn process(name: &'a str) -> Self {
-        Self {
-            kind: HostKind::Process,
-            name,
-        }
-    }
-
     pub fn herdr_pane(pane_id: &'a str) -> Self {
         Self {
             kind: HostKind::Herdr,
@@ -180,17 +173,19 @@ pub enum LiveSetting {
 
 pub struct SettingRequest<'a> {
     pub setting: LiveSetting,
+    pub channel_model: Option<&'a str>,
     pub logical_key: &'a str,
     pub provider_session: &'a str,
-    pub asked_at: SystemTime,
     pub current: &'a dyn Fn() -> Result<(), String>,
     pub timeout: Duration,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingApplied {
     pub setting: LiveSetting,
     pub changed: bool,
+    pub relaunch: Option<String>,
+    pub note: String,
 }
 
 pub struct CreateSpec<'a> {

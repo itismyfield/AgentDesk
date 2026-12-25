@@ -14,8 +14,6 @@ pub(super) fn after_read() {
     });
 }
 
-// Pause the low writer after its read, then order the high writer according to the
-// actual lock. Removing the lock lets the low writer overwrite the high checkpoint.
 #[test]
 fn checkpoint_lock_keeps_max_across_a_paused_low_writer() {
     let _root = crate::config::TestRuntimeRootGuard::new();

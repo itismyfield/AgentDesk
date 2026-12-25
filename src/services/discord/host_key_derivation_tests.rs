@@ -11,8 +11,6 @@ fn label(lookup: &HostedLookup) -> String {
 
 const CLAUDE: ProviderKind = ProviderKind::Claude;
 
-// Candidates come from registered hashes under exact keys only: no hash is Unknown, a
-// row under one hash is Found, two bots' rows are a Conflict, and a name match is Missing.
 #[tokio::test]
 async fn derive_lookup_tries_every_registered_hash_by_exact_key_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -30,8 +28,6 @@ async fn derive_lookup_tries_every_registered_hash_by_exact_key_pg() {
     for hash in ["h-a", "h-b"] {
         seed(Some(hash), key(hash, &CLAUDE, "w2b-two"), 2).await;
     }
-    // A row keyed under a host name the probe no longer produces; the writer's current key
-    // joins such a row as its alias.
     seed(Some("h-a"), "claude/h-a/old-host:w2b-moved".to_string(), 3).await;
     seed(
         Some("h-a"),
@@ -143,8 +139,6 @@ async fn derive_lookup_tries_every_registered_hash_by_exact_key_pg() {
     db.drop().await;
 }
 
-// A conflict decides first, then a failed read, since either may hide a row another
-// candidate missed; found rows then need one id, then one reading of it.
 #[tokio::test]
 async fn merge_lets_conflicts_and_failed_reads_decide_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;

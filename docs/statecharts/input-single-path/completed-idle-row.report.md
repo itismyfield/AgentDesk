@@ -20,7 +20,7 @@ Refs #8656
 
 | 전이 | 코드 |
 |---|---|
-| `ObserveIdle` | 기존 host 생존 증거 `src/services/discord/health/session_enrichment.rs`, `src/services/discord/host_liveness.rs:30`. mailbox·watcher 재확인 `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:147`. 종료 범위 `src/services/tui_o/writer/input_facts.rs:622`, `src/services/discord/turn_presence/activity/closed_boundary.rs:40`, `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:166`. |
+| `ObserveIdle` | 기존 host 생존 증거 `src/services/discord/health/session_enrichment.rs`, `src/services/discord/host_liveness.rs:29`. mailbox·watcher 재확인 `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:147`. 종료 범위 `src/services/tui_o/writer/input_facts.rs:622`, `src/services/discord/turn_presence/activity/closed_boundary.rs:40`, `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:166`. |
 | `HoldFront` | `src/services/discord/router/message_handler/foreign_row.rs:92`, `src/services/discord/live_bridge.rs:272`. 선두는 durable row의 create 거부 뒤 큐에 남는다. |
 | `DeliveryThroughEnd`, `RecordReceipt` | `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:59`, `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:84`. O는 `src/services/discord/recovery_engine/o_delivery_progress.rs`의 `o_delivered_through`로 게시 대기·소스 캡처를 확인한다. 그 외에는 전체 본문과 현재 세대의 durable 전달 범위를 확인한다. |
 | `ClearInflight`, `End` | `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:87`, `src/services/discord/health/recovery/watchdog_pass/completed_idle.rs:112` → `src/services/discord/inflight/clear_store/snapshot.rs:155`. 전환 락에서 종료 증거를 재확인하고 행의 nonce 및 save generation을 비교한다. `DrainRestart`는 앞선 세대와 확정된 receipt를 요구한다. |

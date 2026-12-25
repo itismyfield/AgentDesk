@@ -1,14 +1,7 @@
-//! Nonces AgentDesk pasted into a running Codex turn, recorded before the paste so an observer that
-//! meets the input knows it is an injected Discord message and which turn it was aimed at.
-
 use super::*;
 
-/// Unsettled entries per session; a further paste is refused rather than evicting one.
 const MAX_PENDING: usize = 8;
-/// Settled entries kept per session so a later observer of the same input reuses the result.
 const MAX_SETTLED: usize = 32;
-/// Every entry, settled or not, is forgotten this long after its paste; later sightings take the
-/// ordinary observation path.
 pub(super) const INJECTED_STEER_TTL: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug)]
@@ -20,25 +13,17 @@ pub(super) struct InjectedSteer {
     retained: bool,
 }
 
-/// How the first observation with a native turn settled the input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Settled {
-    /// It joined a turn that already had an owner, which answers it.
     Joined,
-    /// It opened an unowned turn and took the ordinary direct-input path.
     Handed,
 }
 
-/// What the observation does with an input the ledger recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Claim {
-    /// No native turn yet; nothing is settled until an observer names one.
     Deferred,
-    /// Joined an owned turn now; `first` is false for a later sighting of a settled input.
     Joined { first: bool },
-    /// Opened an unowned turn now: the ordinary direct-input path runs once.
-    Handed { verified_row: bool },
-    /// Already handed: a later sighting is a duplicate.
+    Handed,
     HandedBefore,
 }
 
@@ -46,7 +31,6 @@ fn marker(nonce: &str) -> String {
     format!(" · {nonce}]")
 }
 
-/// Projection of durable retention: frees capacity without inventing a native observation.
 pub fn retain_injected_steer(provider: &str, session: &str, nonce: &str) {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ledger) = state
@@ -58,8 +42,6 @@ pub fn retain_injected_steer(provider: &str, session: &str, nonce: &str) {
     }
 }
 
-/// Records an injected input before its paste; false when the session already holds the maximum
-/// of unsettled inputs or the nonce, so the caller does not paste.
 pub fn register_injected_steer(
     provider: &str,
     tmux_session_name: &str,
@@ -107,23 +89,12 @@ pub fn withdraw_injected_steer(provider: &str, tmux_session_name: &str, nonce: &
     }
 }
 
-/// Settles the recorded input `prompts` carry, by the native turn its record names. The target
-/// turn or an already owned turn joins; any other turn is handed to the direct-input path.
 pub(super) fn claim_injected_steer(
     provider: &str,
     tmux_session_name: &str,
     prompts: &[String],
     native_turn: Option<&str>,
-    entry_id: Option<&str>,
 ) -> Option<Claim> {
-    use crate::services::tui_input::human_frame::history::{ObservedAttempt, observed_attempt};
-    let observed = observed_attempt(provider, tmux_session_name, prompts, entry_id);
-    if !matches!(observed, ObservedAttempt::None) {
-        return match provider {
-            "claude" => claude_claim(tmux_session_name, prompts, entry_id),
-            _ => Some(Claim::Deferred),
-        };
-    }
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
     state.purge_expired();
     let key = PromptKey::new(provider, tmux_session_name);
@@ -154,9 +125,7 @@ pub(super) fn claim_injected_steer(
     let claim = if joined {
         Claim::Joined { first: true }
     } else {
-        Claim::Handed {
-            verified_row: false,
-        }
+        Claim::Handed
     };
     tracing::info!(
         tmux_session_name,
@@ -177,46 +146,6 @@ pub(super) fn claim_injected_steer(
     Some(claim)
 }
 
-fn claude_claim(session: &str, prompts: &[String], row: Option<&str>) -> Option<Claim> {
-    use crate::services::tui_input::human_frame::history;
-    let channel = super::owner_channel_for_tmux_session(session);
-    if channel.is_some_and(crate::services::tui_o::turn_mode::transcript_turns) {
-        return Some(Claim::Joined { first: false });
-    }
-    let owner = row.map_or(history::RowOwner::None, |row| {
-        history::row_owner("claude", session, prompts, row)
-    });
-    let id = match owner {
-        history::RowOwner::User(id) => id,
-        // A row not yet readable is decided on a later reading, never joined now.
-        history::RowOwner::Unread => return Some(Claim::Deferred),
-        history::RowOwner::Command(_) | history::RowOwner::None => {
-            return Some(Claim::Joined { first: false });
-        }
-    };
-    let key = PromptKey::new("claude", session);
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let ledger = state.injected_steer_by_tmux.entry(key).or_default();
-    if let Some(entry) = ledger.iter().find(|entry| entry.value.nonce == id) {
-        return Some(match entry.value.settled {
-            Some(Settled::Handed) => Claim::HandedBefore,
-            _ => Claim::Joined { first: false },
-        });
-    }
-    ledger.push_back(TimedValue {
-        value: InjectedSteer {
-            nonce: id,
-            target_turn: String::new(),
-            message_id: None,
-            settled: Some(Settled::Handed),
-            retained: false,
-        },
-        recorded_at: Instant::now(),
-    });
-    Some(Claim::Handed { verified_row: true })
-}
-
 impl TuiPromptDedupeState {
     pub(super) fn purge_expired_injected_steers(&mut self, now: Instant) {
         self.injected_steer_by_tmux.retain(|_, ledger| {
@@ -227,7 +156,3 @@ impl TuiPromptDedupeState {
         });
     }
 }
-
-#[cfg(test)]
-#[path = "handed_identity_tests.rs"]
-mod handed_identity_tests;

@@ -1,15 +1,11 @@
-//! Shared single-line rendering and channel-runtime credentials for status notices.
-
 use super::tui_task_card;
 use crate::domain::provider::ProviderKind;
 use crate::utils::format::normalize_line_separators;
 use poise::serenity_prelude::{ChannelId, Http};
 use std::sync::Arc;
 
-// Injected-prompt classification and input notices, re-imported by `tui_prompt_relay`.
 pub mod injected_prompt_policy;
 pub mod input_notice;
-mod input_notice_memo;
 pub mod observed_prompt_decision;
 
 pub fn preview(text: &str) -> String {
@@ -46,7 +42,6 @@ pub fn subtext(icon: &str, text: &str) -> String {
 }
 
 pub fn finish(text: String) -> String {
-    // Bound the preview before applying the shared Discord UTF-16 clamp.
     tui_task_card::clamp_discord_message_content(&tui_task_card::truncate_chars_ascii(&text, 900))
 }
 
@@ -57,9 +52,7 @@ pub fn is_inline(text: &str) -> bool {
             .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
 }
 
-/// Channel runtime lookup for `provider_http`; the health registry implements it.
 pub trait ChannelRuntimeHttp {
-    /// `None` when no single runtime owns the channel, `Some(None)` when it has no credentials.
     fn channel_runtime_http(
         &self,
         provider: &ProviderKind,

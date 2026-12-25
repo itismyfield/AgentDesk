@@ -14,7 +14,6 @@ use crate::services::turn_orchestrator::{
     load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
 };
 
-/// No queue file on disk and no mailbox in memory: the runtime has nothing for the channel.
 fn nothing_kept(shared: &SharedData, channel_id: ChannelId) -> bool {
     let present = crate::services::turn_orchestrator::channel_queue_files_present(
         &shared.provider,
@@ -24,8 +23,6 @@ fn nothing_kept(shared: &SharedData, channel_id: ChannelId) -> bool {
     present == Some(0) && shared.mailboxes.peek(channel_id).is_none()
 }
 
-/// Whether the runtime holds an input waiting in the channel, read the way the cancel reads it; a
-/// queue file left empty does not count, and an unreadable queue does so the cancel can report it.
 async fn holds_waiting_state(shared: &SharedData, channel_id: ChannelId) -> bool {
     if nothing_kept(shared, channel_id) {
         return false;
@@ -34,7 +31,6 @@ async fn holds_waiting_state(shared: &SharedData, channel_id: ChannelId) -> bool
     !matches!(inputs, Ok(inputs) if inputs.is_empty())
 }
 
-/// A V1 clear considers the saved queue and dispatch marker even when restoration defers them.
 async fn holds_clear_targets(shared: &SharedData, channel_id: ChannelId) -> bool {
     if nothing_kept(shared, channel_id) {
         return false;
@@ -62,18 +58,14 @@ async fn holds_clear_targets(shared: &SharedData, channel_id: ChannelId) -> bool
     )
 }
 
-/// Why no single runtime answered for a channel's waiting inputs.
 pub(crate) enum WaitingInputsError {
-    /// Several providers hold waiting state for the channel; the caller names one by provider.
     Ambiguous(Vec<String>),
     RuntimeConflict(String),
     Unreadable(String),
 }
 
-/// What one HTTP cancel removed, judged by the same functions `/cancel-queued` calls.
 #[derive(Debug, Default, serde::Serialize)]
 pub(crate) struct WaitingCancelReport {
-    /// `cancelled`, `not_waiting` (nothing removed) or `unconfirmed` (persistence unproven).
     pub(crate) outcome: &'static str,
     pub(crate) provider: Option<String>,
     pub(crate) removed: Vec<WaitingInput>,
@@ -81,10 +73,7 @@ pub(crate) struct WaitingCancelReport {
     pub(crate) audit_missing: Vec<String>,
     pub(crate) continuation_cancelled: bool,
     pub(crate) unconfirmed_reservations: Vec<String>,
-    /// Waiting inputs read after the cancel and a load of any queue kept only on disk; `None` when
-    /// the queue could not be read.
     pub(crate) remaining: Option<usize>,
-    /// Inputs already on their way into a turn, which a clear leaves alone.
     pub(crate) kept: usize,
     pub(crate) error: Option<String>,
 }
@@ -212,8 +201,6 @@ impl LiveInputs for HealthRegistry {
 }
 
 impl HealthRegistry {
-    /// Per provider name, the runtime owning the channel as `/api/turns` picks it, kept when it holds
-    /// waiting state (for `clear_all`, anything the clear takes); several are the caller's to name.
     async fn waiting_input_runtime(
         &self,
         channel_id: ChannelId,
@@ -255,7 +242,6 @@ impl HealthRegistry {
         Ok(holders.pop())
     }
 
-    /// The channel's waiting inputs and the provider whose mailbox holds them.
     pub(crate) async fn waiting_inputs(
         &self,
         channel_id: ChannelId,
@@ -272,7 +258,6 @@ impl HealthRegistry {
         Ok((Some(name), inputs))
     }
 
-    /// Cancels `target`, or every waiting input without one, through the `/cancel-queued` functions.
     pub(crate) async fn cancel_waiting_inputs(
         &self,
         channel_id: ChannelId,

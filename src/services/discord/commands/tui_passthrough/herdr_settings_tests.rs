@@ -1,4 +1,3 @@
-//! The effort command through exact sessions lookup, the Input gate and a recording Herdr socket.
 #![cfg(unix)]
 
 use crate::services::session_host;
@@ -40,8 +39,6 @@ async fn herdr_settings_wait_is_scoped_to_the_command() {
     assert_eq!(command_wait(), default);
 }
 
-/// The pane's native session, unique per test process: its statusline record lives in a
-/// directory every test process shares, so a fixed id would read another test's record.
 fn native() -> &'static str {
     static NATIVE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NATIVE.get_or_init(|| uuid::Uuid::new_v4().to_string())
@@ -61,6 +58,7 @@ struct Fixture {
     bound: HostedExecution,
     db: crate::db::test_postgres_db::TestPostgresDb,
     source_root: tempfile::TempDir,
+    claude_home: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -84,7 +82,9 @@ impl Fixture {
         )
         .unwrap();
         let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let source_root = tempfile::tempdir().unwrap();
+        let claude_home = tempfile::tempdir().unwrap();
+        std::fs::write(claude_home.path().join("settings.json"), "{}").unwrap();
+        let source_root = tempfile::tempdir_in(claude_home.path()).unwrap();
         use crate::services::tui_prompt_dedupe::binding_context::{
             BindingContext, PreparedIncarnation,
         };
@@ -158,6 +158,7 @@ impl Fixture {
             bound,
             db,
             source_root,
+            claude_home,
         }
     }
 
@@ -338,7 +339,7 @@ fn a_session_core_takes_effort_and_compact_at_rest_pg() {
                 std::fs::write(&path, taken.to_string()).unwrap();
             }));
             let told = fx.command().await;
-            assert_eq!(told, "effort를 `high`로 적용했습니다.", "{kind:?}");
+            assert_eq!(told, "effort 설정을 적용했습니다: `high`.", "{kind:?}");
             {
                 let session = &mut core.world().sessions[0];
                 assert_eq!(std::mem::take(&mut session.typed), ["/effort high"]);
@@ -386,7 +387,7 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
         let notice = fx.command().await;
         assert!(!rig.requests().iter().any(|r| r["method"] == "pane.read"));
         assert!(
-            notice.contains("effort를 `high`로 적용했습니다"),
+            notice.contains("effort 설정을 적용했습니다: `high`"),
             "{notice}"
         );
         let sends = rig.sends();
@@ -452,7 +453,7 @@ fn herdr_effort_waits_for_the_turn_end_in_the_transcript_pg() {
             );
             let notice = fx.command().await;
             assert!(
-                notice.contains("effort를 `high`로 적용했습니다"),
+                notice.contains("effort 설정을 적용했습니다: `high`"),
                 "{notice}"
             );
             assert_eq!(typed(&rig.sends()), ["ctrl+s", "/effort high", "enter"]);
@@ -578,7 +579,7 @@ fn herdr_settings_apply_on_a_thread_whose_row_names_the_parent_agent_pg() {
             );
             let notice = fx.command().await;
             assert!(
-                notice.contains("effort를 `high`로 적용했습니다"),
+                notice.contains("effort 설정을 적용했습니다: `high`"),
                 "{notice}"
             );
 
@@ -780,7 +781,6 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
                 assert_eq!(typed(&sends[sent..]), ["ctrl+s", command, "enter"]);
                 assert!(sends[sent..].iter().all(|p| p["pane_id"] == PANE));
             }
-            // Direct settings callers use the same runtime pane and also stop before reset storage.
             let shared = fx.shared.clone();
             let sent = rig.sends().len();
             let changed = fx
@@ -805,7 +805,6 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
             assert_eq!(changed, "true");
             assert_eq!(typed(&rig.sends()[sent..]), ["ctrl+s", "/fast on", "enter"]);
             fx.assert_fast_preserved(rig, CHANNEL, true).await;
-            // The initial fresh receipt is not a post-toggle confirmation, even when ACK succeeds.
             let sent = rig.sends().len();
             let notice = fx
                 .fast(
@@ -871,7 +870,7 @@ fn herdr_effort_on_a_dormant_channel_runs_from_the_next_message_pg() {
                 let notice = short_wait(fx.command_level(level)).await;
                 assert_eq!(
                     notice,
-                    format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다.")
+                    format!("effort 설정을 저장했습니다: `{level}`. 다음 글부터 적용됩니다.")
                 );
                 assert_eq!(fx.next_launch().await.0.as_deref(), Some(level));
             }
@@ -891,7 +890,10 @@ fn herdr_effort_on_a_dormant_channel_runs_from_the_next_message_pg() {
                 json!({"session_id":native(),"written_at":"fresh","effort":{"level":"low"}}),
             );
             let notice = fx.command_level("low").await;
-            assert!(notice.contains("effort를 `low`로 적용했습니다"), "{notice}");
+            assert!(
+                notice.contains("effort 설정을 적용했습니다: `low`"),
+                "{notice}"
+            );
             assert_eq!(typed(&rig.sends()), ["ctrl+s", "/effort low", "enter"]);
             fx.record_execution(HostedState::Retired).await;
             assert_eq!(fx.next_launch().await.0.as_deref(), Some("low"));
@@ -952,7 +954,7 @@ fn herdr_settings_on_a_bound_channel_whose_pane_is_gone_run_from_the_next_messag
                 let notice = short_wait(fx.command_level(level)).await;
                 assert_eq!(
                     notice,
-                    format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다.")
+                    format!("effort 설정을 저장했습니다: `{level}`. 다음 글부터 적용됩니다.")
                 );
             }
             let notice = fx.fast(rig, CHANNEL, CHANNEL, None, None).await;
@@ -1168,11 +1170,266 @@ fn setting_wait_keeps_input_after_compact_effort_and_fast_pg() {
                 await_within(delivered, WAIT_CAP).await.unwrap();
             };
             let (effort, fast, ()) = tokio::join!(biased; effort, fast, input);
-            assert!(effort.contains("effort를 `medium`로 적용했습니다"), "{effort}");
+            assert!(effort.contains("effort 설정을 적용했습니다: `medium`"), "{effort}");
             let fast = fast.unwrap();
             assert!(fast.contains("fast mode를 `true`로 적용했습니다"), "{fast}");
             assert_eq!(*order.lock().unwrap(), ["/compact", "/effort medium", "/fast on", "after compact"]);
             fx.finish().await;
         })
+    });
+}
+
+#[test]
+fn settings_follow_a_finished_setting_command_without_a_turn_or_a_new_status_line_pg() {
+    with_fast_rig(|rig, rt| {
+        rt.block_on(async {
+            let fx = Fixture::new(rig).await;
+            let source = fx.source_root.path().join(format!("{}.jsonl", native()));
+            let user = |prompt: usize, meta: bool, content: String| {
+                json!({"type":"user","isMeta":meta,"promptId":format!("command-{prompt}"),
+                    "sessionId":native(),"message":{"role":"user","content":content}})
+            };
+            let ended = json!({"type":"system","subtype":"turn_duration","sessionId":native()});
+            let asked = user(0, false, "hello".into());
+            std::fs::write(&source, format!("{asked}\n{ended}\n")).unwrap();
+            let status = |fast: bool| {
+                json!({"session_id":native(),"written_at":now(),
+                    "effort":{"level":"medium"},"fast_mode":fast})
+            };
+            let record = fx.record.clone();
+            std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+            std::fs::write(&record, status(false).to_string()).unwrap();
+            let transcript = source.clone();
+            let mut command = String::new();
+            rig.on_send(move |params| {
+                if let Some(text) = params["text"].as_str() {
+                    command = text
+                        .trim_start_matches("\x1b[200~")
+                        .trim_end_matches("\x1b[201~")
+                        .to_owned();
+                }
+                if params["keys"] == json!(["enter"]) {
+                    let (name, args) = command.split_once(' ').unwrap();
+                    let mut rows = std::fs::read_to_string(&transcript).unwrap();
+                    let prompt = rows.lines().count();
+                    for (meta, content) in [
+                        (true, "<local-command-caveat>Run directly.</local-command-caveat>".into()),
+                        (false, format!("<command-name>{name}</command-name>\n<command-args>{args}</command-args>")),
+                        (false, format!("<local-command-stdout>{args}</local-command-stdout>")),
+                    ] {
+                        rows.push_str(&format!("{}\n", user(prompt, meta, content)));
+                    }
+                    std::fs::write(&transcript, rows).unwrap();
+                    std::fs::write(&record, status(command == "/fast on").to_string()).unwrap();
+                }
+            });
+            let effort = fx.command_level("medium").await;
+            assert!(effort.contains("effort 설정을 적용했습니다: `medium`"), "{effort}");
+            let channel = ChannelId::new(CHANNEL);
+            for enabled in [true, false] {
+                let fast = super::super::fast_mode::fast_save_notice(
+                    &fx.shared,
+                    "test-token",
+                    channel,
+                    &ProviderKind::Claude,
+                    async { channel },
+                )
+                .await
+                .unwrap_or_else(|error| error.to_string());
+                assert_eq!(fast, format!("fast mode를 `{enabled}`로 적용했습니다."));
+            }
+            let sends = rig.sends();
+            let commands: Vec<_> = typed(&sends)
+                .into_iter()
+                .filter(|sent| sent.starts_with('/'))
+                .collect();
+            assert_eq!(commands, ["/effort medium", "/fast on", "/fast off"]);
+            fx.finish().await;
+        })
+    });
+}
+
+impl Fixture {
+    fn claude_takes(
+        &self,
+        effort: &'static str,
+        models: [&'static str; 2],
+    ) -> impl FnMut(&str) + Send + 'static + use<> {
+        let file = self.claude_home.path().join("settings.json");
+        let record = self.record.clone();
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let status = move |fast: bool, model: &str| {
+            json!({"session_id":native(),"written_at":now(),"model":{"id":model},
+                "effort":{"level":"high"},"fast_mode":fast})
+            .to_string()
+        };
+        std::fs::write(&record, status(false, models[0])).unwrap();
+        move |command| {
+            let held = std::fs::read(&file).unwrap_or(b"{}".to_vec());
+            let mut cells: Value = serde_json::from_slice(&held).unwrap();
+            cells["theme"] = json!("light");
+            match command {
+                "/effort high" => cells["modelSettings"][models[1]]["effortLevel"] = json!(effort),
+                "/fast on" => cells["fastMode"] = json!(true),
+                _ => drop(cells.as_object_mut().unwrap().remove("fastMode")),
+            }
+            std::fs::write(&file, cells.to_string()).unwrap();
+            std::fs::write(&record, status(command == "/fast on", models[1])).unwrap();
+        }
+    }
+
+    fn answer_as_claude(&self, rig: &HerdrRig, effort: &'static str, models: [&'static str; 2]) {
+        let mut take = self.claude_takes(effort, models);
+        let mut command = String::new();
+        rig.on_send(move |params| {
+            if let Some(text) = params["text"].as_str() {
+                command = text
+                    .trim_start_matches("\x1b[200~")
+                    .trim_end_matches("\x1b[201~")
+                    .to_owned();
+            }
+            if params["keys"] == json!(["enter"]) {
+                take(&command);
+            }
+        });
+    }
+
+    async fn toggle_fast(&self) -> String {
+        let channel = ChannelId::new(CHANNEL);
+        super::super::fast_mode::fast_save_notice(
+            &self.shared,
+            "test-token",
+            channel,
+            &ProviderKind::Claude,
+            async { channel },
+        )
+        .await
+        .unwrap_or_else(|error| error.to_string())
+    }
+
+    fn channel_model(&self, channel: u64, model: &str) {
+        let models = &self.shared.overrides.model_overrides;
+        models.insert(ChannelId::new(channel), model.into());
+    }
+}
+
+fn commands(rig: &HerdrRig) -> Vec<String> {
+    let sends = rig.sends();
+    let typed = typed(&sends).into_iter();
+    typed
+        .filter(|sent| sent.starts_with('/'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn setting_commands_put_back_only_the_shared_cell_they_wrote_pg() {
+    with_fast_rig(|rig, rt| {
+        rt.block_on(async {
+            let fx = Fixture::new(rig).await;
+            let file = fx.claude_home.path().join("settings.json");
+            let shared =
+                || -> Value { serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap() };
+            let model = "claude-opus-5-5";
+            fx.channel_model(CHANNEL, "claude-opus-5-5[1m]");
+            for before in [
+                None,
+                Some(json!({"theme":"dark"})),
+                Some(json!({"theme":"dark","fastMode":true,"modelSettings":{
+                    "claude-opus-5-5":{"effortLevel":"low"},
+                    "claude-sonnet-5-6":{"effortLevel":"max"}}})),
+            ] {
+                let sent = commands(rig).len();
+                match &before {
+                    Some(before) => std::fs::write(&file, before.to_string()).unwrap(),
+                    None => std::fs::remove_file(&file).unwrap(),
+                }
+                fx.answer_as_claude(rig, "high", [model, model]);
+                let mut expected = before.unwrap_or(json!({}));
+                expected["theme"] = json!("light");
+                assert_eq!(fx.command().await, "effort 설정을 적용했습니다: `high`.");
+                assert_eq!(shared(), expected, "effort");
+                for enabled in [true, false] {
+                    let notice = fx.toggle_fast().await;
+                    assert_eq!(notice, format!("fast mode를 `{enabled}`로 적용했습니다."));
+                    assert_eq!(shared(), expected, "fast {enabled}");
+                }
+                assert_eq!(
+                    commands(rig)[sent..],
+                    ["/effort high", "/fast on", "/fast off"]
+                );
+            }
+            fx.answer_as_claude(rig, "medium", [model, model]);
+            fx.command().await;
+            assert_eq!(
+                shared()["modelSettings"][model]["effortLevel"],
+                "medium",
+                "a level a person chose meanwhile stays"
+            );
+            fx.finish().await;
+        })
+    });
+}
+
+#[test]
+fn fast_off_in_a_thread_relaunches_on_the_parent_model_only_when_the_old_session_ended_pg() {
+    use crate::services::discord::health::HealthRegistry;
+    use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
+    use session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+    const PARENT: u64 = 1_489_000_000_007_940_002;
+    let _settings = SettingsFixture::new(false);
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let allow_termination = |allowed| {
+        let mut config = crate::config::Config::default();
+        config.runtime.herdr_terminate_enabled = Some(allowed);
+        crate::config_live_reload::install(config);
+    };
+    let (rig, core) = (HerdrRig::start(), FakeCore::start(HostKind::HerdrCore));
+    let configured = CHANNEL.to_string();
+    let core_threads = core.thread_installer((NODE, &configured, &ProviderKind::Claude), &[]);
+    runtime_with(&rig, core_threads).block_on(async {
+        let mut fx = Fixture::new(&rig).await;
+        let registry = Arc::new(HealthRegistry::new());
+        Arc::get_mut(&mut fx.shared).unwrap().health_registry = (&registry).into();
+        registry.register("claude".into(), fx.shared.clone()).await;
+        remember_thread_parent_for_tests(ChannelId::new(CHANNEL), ChannelId::new(PARENT));
+        fx.channel_model(PARENT, "claude-opus-5-6");
+        let mut record = fx.bound.clone();
+        let pool = fx.shared.pg_pool.as_ref().unwrap();
+        let _hosts = core.take_over_stored(pool, &mut record, &[]).await;
+        let mut take = fx.claude_takes("high", ["claude-opus-5-6", "claude-opus-5-5"]);
+        {
+            let world = &mut core.world();
+            world.sessions[0].cwd = json!("/work");
+            world.sessions[0].report("idle");
+            world.on_input = Some(Box::new(move |session| {
+                if let Some(command) = session.typed.last() {
+                    take(command);
+                }
+            }));
+        }
+        assert_eq!(
+            fx.toggle_fast().await,
+            "fast mode를 `true`로 적용했습니다. 모델이 바뀌었습니다: `claude-opus-5-5`."
+        );
+
+        allow_termination(false);
+        let refused = fx.toggle_fast().await;
+        assert!(core.world().sessions[0].live, "{refused}");
+        assert_eq!(
+            refused,
+            "세션을 재시작하지 않았습니다. 현재 세션을 안전하게 확인할 수 없습니다."
+        );
+        assert_eq!(fx.next_launch().await.1, Some(true), "the live mode stays");
+
+        allow_termination(true);
+        let ended = fx.toggle_fast().await;
+        assert!(!core.world().sessions[0].live, "{ended}");
+        assert!(ended.contains("`claude-opus-5-6`"), "{ended}");
+        assert!(ended.contains("기존 세션 종료를 확인했습니다."), "{ended}");
+        assert_eq!(fx.next_launch().await.1, Some(false));
+        let typed = core.world().sessions[0].typed.clone();
+        assert_eq!(typed, ["/fast on"], "the relaunch needs no /fast off");
+        fx.finish().await;
     });
 }

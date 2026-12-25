@@ -5,7 +5,6 @@ use std::collections::HashMap;
 pub(in crate::services::discord) mod codex_marker;
 use codex_marker::codex_rollout_session_id;
 
-/// A newly published source wakes through its channel's existing runtime and owner drive.
 #[cfg(unix)]
 pub(crate) fn observer_binding_published(
     tmux: String,
@@ -34,7 +33,6 @@ pub(crate) fn observer_binding_published(
         _ => return,
     };
     runtime.spawn(async move {
-        // Publication keeps source authority until its channel mapping is installed too.
         let attached = tokio::task::spawn_blocking(move || {
             with_tmux_source_authority(&tmux, |authority| {
                 let current = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)?;
@@ -86,7 +84,6 @@ fn wake_observed_source(
         if pending.await != Ok(true) {
             return;
         }
-        // An idle refusal answers its drive before its bridge releases the turn token.
         if mailbox.has_active_turn().await == Ok(true) {
             #[cfg(test)]
             if let Some(waiting) = OBSERVER_WAITING_FOR_TESTS
@@ -140,7 +137,6 @@ fn wake_observed_source(
             kickoff();
             return;
         }
-        // The existing drive coalesces a source attaching during its refused handoff.
         super::super::schedule_deferred_idle_queue_kickoff_immediate(
             shared,
             provider,

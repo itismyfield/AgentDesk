@@ -1,6 +1,7 @@
 use std::fs::Permissions;
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -11,6 +12,7 @@ use chrono::{DateTime, Utc};
 use clap::Parser;
 use futures::future::BoxFuture;
 use poise::serenity_prelude::Http;
+use sqlx::PgPool;
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -286,6 +288,18 @@ pub(super) struct World {
     _live: TestLiveGuard,
 }
 
+fn runner_at(pool: PgPool, node: String, dir: PathBuf, port: u16) -> Arc<Runner> {
+    Arc::new(Runner {
+        pool,
+        node,
+        dir,
+        api: format!("http://127.0.0.1:{port}"),
+        cancelled: Default::default(),
+        called: Default::default(),
+        launching: Default::default(),
+    })
+}
+
 pub(super) fn thread() -> Value {
     json!({"agent": "lab-agent", "provider": "claude"})
 }
@@ -304,7 +318,8 @@ pub(super) async fn actual_lane_finished(
                 return Ok(run);
             }
             sqlx::query(
-                "UPDATE stage_runs SET check_after = NOW() WHERE id = $1 AND check_after > NOW()",
+                "UPDATE stage_runs SET check_after = NOW()
+                 WHERE id = $1 AND check_after > NOW() AND state <> 'settled'",
             )
             .bind(id)
             .execute(&world.site.pool)
@@ -347,7 +362,7 @@ pub(super) fn actual_lane_kill(call: &Value, field: &str) {
     assert!(status.success(), "{call}");
 }
 
-pub(super) async fn registered_lanes() -> World {
+pub(super) async fn registered_lanes(edit: impl FnOnce(&mut Value)) -> World {
     let world = World::with(|source| {
         let root =
             std::path::PathBuf::from(source["workspaces"]["lab"]["tools_dir"].as_str().unwrap());
@@ -387,6 +402,7 @@ pub(super) async fn registered_lanes() -> World {
         let mut wsl = source["workspaces"]["lab"]["tools"]["lane"].clone();
         wsl["argv"][1] = json!("wsl");
         source["workspaces"]["lab"]["tools"]["lane-wsl"] = wsl;
+        edit(source);
     })
     .await;
     for (mode, expected) in [
@@ -395,18 +411,30 @@ pub(super) async fn registered_lanes() -> World {
         ("account-contract", "12\n"),
         ("quota-contract", "15\n"),
     ] {
-        let contract = std::process::Command::new(world.tools.path().join("worker.py"))
-            .arg(mode)
-            .output()
-            .unwrap();
-        assert!(contract.status.success(), "{contract:?}");
-        assert_eq!(contract.stdout, expected.as_bytes());
+        lane_contract(&world, mode, expected);
     }
     world
 }
 
+pub(super) fn lane_contract(world: &World, mode: &str, expected: &str) {
+    let contract = std::process::Command::new(world.tools.path().join("worker.py"))
+        .arg(mode)
+        .output()
+        .unwrap();
+    assert!(contract.status.success(), "{contract:?}");
+    assert_eq!(contract.stdout, expected.as_bytes());
+}
+
 pub(super) fn headless() -> Value {
     json!({"lane": "lane", "provider": "claude", "model": "claude-opus-5-6", "effort": "max"})
+}
+
+pub(super) fn commits(body: &mut Value) {
+    body["pipeline"]["stages"][0]["outputs"]["commit"] = json!("commit");
+}
+
+pub(super) fn built() -> Value {
+    json!({"status": "ok", "outputs": {"doc": {"text": "초안"}, "commit": "a".repeat(40)}})
 }
 
 pub(super) fn draft(id: &str, writer: Value) -> Value {
@@ -535,6 +563,11 @@ impl World {
         })
     }
 
+    pub fn runner(&self) -> Arc<Runner> {
+        let (node, dir) = (self.node.to_owned(), self.tools.path().join("runs"));
+        runner_at(self.site.pool.clone(), node, dir, self.port)
+    }
+
     pub fn serve(&self, most: Duration) -> Server {
         let mut runtime = Builder::new_multi_thread();
         let runtime = runtime.worker_threads(2).enable_all().build().unwrap();
@@ -547,21 +580,15 @@ impl World {
             let woken = || subscribe(&pool, Topic::ProjectEngine).into_stream();
             let engine = Engine {
                 pool: pool.clone(),
+                node: node.clone(),
                 bots: Some(bots),
                 post: Box::new(move |question| {
                     let pool = asking.clone();
                     Box::pin(async move { ask_for_run(&pool, question).await })
                 }),
             };
-            let runner = Runner {
-                pool: pool.clone(),
-                node,
-                dir,
-                api: format!("http://127.0.0.1:{port}"),
-                cancelled: Default::default(),
-                called: Default::default(),
-            };
-            let runner = runner_loop(Arc::new(runner), woken(), most);
+            let runner = runner_at(pool.clone(), node, dir, port);
+            let runner = runner_loop(runner, woken(), most);
             tokio::join!(planner_loop(engine, woken(), most), runner);
         };
         runtime.spawn(with_scoped_for_tests(port, None, loops));

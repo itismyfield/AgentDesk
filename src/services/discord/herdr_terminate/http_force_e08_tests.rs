@@ -18,7 +18,6 @@ struct Killed {
 }
 
 impl Killed {
-    /// Herdr received closes of the rig's pane only: never a provider input.
     fn closes(&self) -> usize {
         let close =
             |(method, pane): &(String, String)| method.ends_with(".close") && pane == "w1-1";
@@ -26,7 +25,6 @@ impl Killed {
         self.writes.len()
     }
 
-    /// `self` with only Herdr's writes taken from `other`.
     fn but_writes(&self, other: &Self) -> Self {
         Self {
             writes: other.writes.clone(),
@@ -86,7 +84,6 @@ impl Node {
             .await
     }
 
-    /// The force-kill as its own task, so the test can drop or outlive its request.
     fn spawn_kill(&self) -> tokio::task::JoinHandle<(StatusCode, Value)> {
         let (app, uri) = (self.app(), path(&self.key));
         tokio::spawn(async move {
@@ -128,7 +125,6 @@ impl Node {
         .unwrap()
     }
 
-    /// The production router as the node `holder` serves it.
     fn app_on(&self, holder: &str) -> axum::Router {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some(AUTH.into());
@@ -136,7 +132,6 @@ impl Node {
         crate::server::routes::cancel_route_test_app(config, pool, registry, holder)
     }
 
-    /// A fresh database and runtime for the next case, the previous one dropped.
     async fn again_e08(previous: Self, rig: &herdr::P11TerminationRig) -> Self {
         previous.finish().await;
         Self::bind_e08(rig, herdr::HostedState::Bound).await
@@ -210,8 +205,6 @@ fn e08_force_kill_retires_then_applies_effects_once_pg() {
     });
 }
 
-// Every refusal or failure leaves session, dispatches, retries, run and queue as they were, a 500
-// past the close; only a retired, settled run reaches the effects.
 #[test]
 fn e08_force_kill_failure_matrix_pg() {
     let name = "e08_force_kill_failure_matrix_pg";
@@ -231,25 +224,21 @@ fn e08_force_kill_failure_matrix_pg() {
         let conflict = |name: &str, detail: &str| (StatusCode::CONFLICT, result(name, detail));
         let failed = |detail: &str| (StatusCode::INTERNAL_SERVER_ERROR, result("indeterminate", detail));
 
-        // A stored Retired record is refused: no close and no replay of any effect.
         let node = Node::bind_e08(&rig, herdr::HostedState::Retired).await;
         test_queue::queue_original(&node.shared, channel()).await;
         refused_case(&node, conflict("refused", "execution identity differs"), 0).await;
 
-        // A transition held by someone else past the wait is a refusal.
         let node = Node::again_e08(node, &rig).await;
         node.start_with_waiting_input().await;
         let held = node.shared.session_transition_locks.lock(channel()).lock_owned().await;
         refused_case(&node, conflict("refused", "transition busy"), 0).await;
         drop(held);
 
-        // Herdr asking for a confirmation is a typed refusal after one close; nothing is resent.
         rig.require_confirmation(true);
         let detail = "herdr asks for a confirmation the service never gives";
         refused_case(&node, conflict("confirmation_required", detail), 1).await;
         rig.require_confirmation(false);
 
-        // A close whose endpoint then vanished is a 500 that applies nothing.
         let flag = ran();
         let probe_flag = flag.clone();
         probe_after_close(Box::new(move || {
@@ -262,7 +251,6 @@ fn e08_force_kill_failure_matrix_pg() {
         assert!(flag.load(Ordering::SeqCst));
         rig.thread_installer()();
 
-        // A successor execution taking the row before the retire leaves it the successor's.
         let closed = node.killed(&rig).await.closes();
         let node = Node::again_e08(node, &rig).await;
         node.start(51, "turn-a").await;
@@ -281,10 +269,8 @@ fn e08_force_kill_failure_matrix_pg() {
         let after = node.killed(&rig).await;
         assert_eq!((after.closes(), after.session.clone()), (closed, kept("turn_active", None)));
 
-        // The retire landed but the turn's settlement failed: past the retire, still no effect.
         let node = Node::again_e08(node, &rig).await;
-        node.start(51, "turn-a").await;
-        test_turn::arm_settlement_panic();
+        node.close_mailbox_during_settlement(false).await;
         let (status, reply) = node.kill().await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{reply}");
         let detail = reply["termination"]["detail"].as_str().unwrap();
@@ -292,8 +278,8 @@ fn e08_force_kill_failure_matrix_pg() {
         let after = node.killed(&rig).await;
         assert_eq!((after.row.clone(), after.session.clone()), (retired(), kept("turn_active", None)));
         assert_eq!(node.force_kill_audits().await, 1, "a retired run is audited even when settlement fails");
+        assert!(!test_turn::answers(&node.shared, channel()).await);
 
-        // The switch turned off between the pick and the adapter: Disabled, nothing run or wired back.
         let node = Node::again_e08(node, &rig).await;
         node.start(51, "turn-a").await;
         let flag = ran();
@@ -310,8 +296,6 @@ fn e08_force_kill_failure_matrix_pg() {
         assert!(flag.load(Ordering::SeqCst));
         node._switches.set_terminate(Some(true));
 
-        // A successor execution took the row before the effects: its row is never disconnected
-        // and no dispatch outcome follows.
         let node = Node::again_e08(node, &rig).await;
         node.start(51, "turn-a").await;
         let (flag, pool, key) = (ran(), node.pool.clone(), node.key.clone());
@@ -359,7 +343,6 @@ fn e08_force_kill_duplicate_abort_restart_pg() {
         let after = node.killed(&rig).await;
         assert_eq!((after.session.clone(), after.row.clone()), (kept("disconnected", None), retired()));
 
-        // The row reads active again on the successor: a repeat neither closes nor retries.
         node.sql("UPDATE sessions SET status = 'turn_active', active_dispatch_id = $2 WHERE session_key = $1", Some(SUCCESSOR)).await;
         let before = node.killed(&rig).await;
         let (status, reply) = node.kill().await;
@@ -383,8 +366,6 @@ fn e08_force_kill_duplicate_abort_restart_pg() {
     });
 }
 
-/// A probe in which turn A ends naturally and turn B starts for the successor dispatch, which
-/// the row then names as its active one.
 pub(super) fn successor_takes_over(node: &Node, flag: Arc<AtomicBool>) -> SettlementWindowProbe {
     let (shared, pool, key) = (node.shared.clone(), node.pool.clone(), node.key.clone());
     Box::new(move || {

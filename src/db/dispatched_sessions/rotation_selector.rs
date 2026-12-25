@@ -1,7 +1,5 @@
 use sqlx::PgPool;
 
-/// Moves the session row's provider selector to `new` only while it still names one of `left`,
-/// so a cleared row or another chosen selector is not overwritten. Returns whether it moved.
 pub async fn move_provider_selector_pg(
     pool: &PgPool,
     session_row_id: i64,

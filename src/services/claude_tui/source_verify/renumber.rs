@@ -1,6 +1,3 @@
-//! A pinned transcript whose volume came back under another device number after a reboot.
-//! Only the device may differ, and only for a pin committed before this boot.
-
 use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
@@ -8,8 +5,6 @@ use chrono::{DateTime, Utc};
 use crate::services::tui_o::shadow::capture::FileMatch;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 
-/// Whether `file` is `pin`'s own file renumbered by a reboot: same inode on another device, pinned
-/// by a record committed before this boot. Without either time it is not.
 pub(crate) fn renumbered(
     pin: &SourceId,
     pinned_at: Option<DateTime<Utc>>,
@@ -18,7 +13,6 @@ pub(crate) fn renumbered(
     renumbered_file((pin.dev, pin.ino), pinned_at, file)
 }
 
-/// The same check for records that save the file identity without a source pin.
 pub(crate) fn renumbered_file(
     recorded: (u64, u64),
     recorded_at: Option<DateTime<Utc>>,
@@ -32,12 +26,10 @@ pub(crate) fn before_boot(at: DateTime<Utc>) -> bool {
     boot_time().is_some_and(|boot| at < boot)
 }
 
-/// `pin` under the device `file` was found on, which is what a re-pin records.
 pub(crate) fn under_new_device(pin: &SourceId, (dev, _): (u64, u64)) -> SourceId {
     SourceId { dev, ..pin.clone() }
 }
 
-/// When this host booted, read once per process so a later clock change cannot move it.
 fn boot_time() -> Option<DateTime<Utc>> {
     #[cfg(test)]
     if let Some(boot) = TEST_BOOT.with(std::cell::Cell::get) {
@@ -90,11 +82,9 @@ fn os_boot_time() -> Option<DateTime<Utc>> {
 
 #[cfg(test)]
 thread_local! {
-    /// `Some(boot)` replaces this thread's boot time; `Some(None)` makes it unknown.
     static TEST_BOOT: std::cell::Cell<Option<Option<DateTime<Utc>>>> = const { std::cell::Cell::new(None) };
 }
 
-/// Sets this thread's boot time until the guard drops; `None` makes the boot time unknown.
 #[cfg(test)]
 pub(crate) fn boot_time_for_tests(boot: Option<DateTime<Utc>>) -> TestBootGuard {
     TEST_BOOT.with(|cell| cell.set(Some(boot)));
@@ -128,7 +118,6 @@ mod tests {
         assert!(boot < Utc::now(), "{boot}");
     }
 
-    /// `<root>/<project>/<session>.jsonl` whose first record names `session`.
     fn transcript(root: &Path, project: &str, session: &str) -> PathBuf {
         let path = root.join(project).join(format!("{session}.jsonl"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -149,7 +138,6 @@ mod tests {
         }
     }
 
-    /// A stat of the file is judged against a pin taken at `pinned_at` under a boot at `boot`.
     #[test]
     fn only_an_earlier_boots_pin_of_the_same_inode_and_path_is_renumbered() {
         let root = tempfile::tempdir().unwrap();
@@ -224,8 +212,6 @@ mod tests {
         }
     }
 
-    /// The bound session's hook after a reboot confirms its file under the new device, which the
-    /// next hook then finds current.
     #[test]
     fn a_bound_hook_after_a_reboot_confirms_the_new_device_then_finds_it_current() {
         let root = tempfile::tempdir().unwrap();

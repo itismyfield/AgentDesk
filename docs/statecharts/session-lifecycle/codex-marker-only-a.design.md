@@ -35,7 +35,7 @@ admission은 물리 fence를 다시 취득하고 fresh proof를 재검증한 뒤
 
 ### A guard의 운반 경로와 history pin
 
-실제 운반은 `owner_input::start_front`의 A controller → `OwnerTurn`(`owner_input.rs:472`) → `StreamingTurn`(`provider_dispatch.rs:52`) → **CodexHerdrTurn 생성(`provider_dispatch.rs:609`)** → `CodexHerdrTurn`(`codex/herdr_turn.rs:65`) → fresh launch → Pending/host/spawn 게시다. `StreamingTurn`은 Clone이므로 물리 guard 자체를 Clone하지 않는다. 내부 carrier의 `Arc<Mutex<Option<AStartGuard>>>`만 운반하고, Codex 생성 경계에서 **take 한 번**으로 guard를 이동한다. 두 번째 take·owner/path/epoch 불일치는 거절한다. A carrier가 있는데 take 결과가 None이면 새 guard 재탐색으로 보충하지 않는다. A와 무관한 기존 일반 입력은 carrier=None인 정상 경로를 유지한다. 일반 StreamingTurn 생성자 `headless_turn.rs`·[당시 intake 생성 경계](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1769)에도 None 연결을 포함하고, owner_input.rs:439/1025와 provider_dispatch.rs의 `..turn` 복사/Clone은 같은 carrier를 보존한다. 같은 guard를 기존 launch/clear_fresh에 전달해 중첩 flock을 열지 않는다. 공개 요청 payload나 persisted provenance JSON에는 권한 토큰을 직렬화하지 않는다.
+실제 운반은 `owner_input::start_front`의 A controller → `OwnerTurn`(`owner_input.rs:472`) → `StreamingTurn`(`provider_dispatch.rs:47`) → **CodexHerdrTurn 생성(`provider_dispatch.rs:600`)** → `CodexHerdrTurn`(`codex/herdr_turn.rs:65`) → fresh launch → Pending/host/spawn 게시다. `StreamingTurn`은 Clone이므로 물리 guard 자체를 Clone하지 않는다. 내부 carrier의 `Arc<Mutex<Option<AStartGuard>>>`만 운반하고, Codex 생성 경계에서 **take 한 번**으로 guard를 이동한다. 두 번째 take·owner/path/epoch 불일치는 거절한다. A carrier가 있는데 take 결과가 None이면 새 guard 재탐색으로 보충하지 않는다. A와 무관한 기존 일반 입력은 carrier=None인 정상 경로를 유지한다. 일반 StreamingTurn 생성자 `headless_turn.rs`·[당시 intake 생성 경계](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1769)에도 None 연결을 포함하고, owner_input.rs:439/1025와 provider_dispatch.rs의 `..turn` 복사/Clone은 같은 carrier를 보존한다. 같은 guard를 기존 launch/clear_fresh에 전달해 중첩 flock을 열지 않는다. 공개 요청 payload나 persisted provenance JSON에는 권한 토큰을 직렬화하지 않는다.
 
 Claude도 같은 물리 marker를 쓴다. 설계 기준의 [direct `prepare_and_create_claude_tui_session`](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/claude/tui_session_launch.rs#L34-L67)은 cleanup 전에 outer fence를 취득하고 owner/runtime과 prepared host/nonce를 게시한 뒤 create/respawn까지 유지한다. [wrapper `execute_streaming_local_tmux`](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/claude.rs#L2594-L2707)도 cleanup 전에 취득하고 marker 게시와 create를 거쳐 spawn stamp를 기록한 뒤 output tail 전에 놓는다. 개별 writer의 잠금만으로는 이 구간을 보호할 수 없다. 실패 복구도 같은 guard의 under-fence API를 사용하며 기존 종료·재생성 권한은 유지한다. giant에는 이 guard 연결만 둔다.
 
@@ -247,7 +247,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `codex_tui_restore (T3 이전),317` | fence→Source→verified registration·under-authority hint writer. Source 재진입 금지 | AFenceContender/ARecheck |
 | `codex.rs,1520,1546,1588` | wrapper 기존 Herdr 거절 유지. 삭제/owner 게시/생성 경계 fence. A는 LegacyTmuxWrapper hint를 정리하지 않음 | fence; live takeover 범위 밖 |
 | `absence_launch (T3 이전),149,283,293` | 기존 거절·Source 검증 유지, under-source cleanup outer fence | ARecheck; 기존 caller 권한 불변 |
-| `tmux_common/session_markers.rs:125`, [당시 세션 파일 정리](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/tmux_common.rs#L1183-L1196) | 정상 writer/cleanup과 under-authority variant가 같은 물리 fence 참여. A는 broad cleanup 호출 금지 | AUnlinkCanonical/AUnlinkAlias의 구현 전제 |
+| `tmux_common/session_markers.rs:109`, [당시 세션 파일 정리](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/tmux_common.rs#L1183-L1196) | 정상 writer/cleanup과 under-authority variant가 같은 물리 fence 참여. A는 broad cleanup 호출 금지 | AUnlinkCanonical/AUnlinkAlias의 구현 전제 |
 | `clear_relaunch (T3 이전),220` | 기존 explicit_clear Source closure 앞 fence | AChange(epoch), 권한 불변 |
 | `discord/commands/control/clear_teardown/execution_cleanup.rs:283,298`, `managed_reset.rs (T3 이전 78행),117` | fence→try Source, 기존 end/kill 판단 유지. 경합 Retry | AChange(epoch), 권한 불변 |
 | `herdr_launch/runtime_marker.rs:14,26,68,91` | 기존 Fresh/Retired host·nonce·Missing 관문 유지, outer fence | A와 별도 nonce 엄격 경로 |
@@ -290,7 +290,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `discord/inflight/host_recovery_guard.rs (T3 이전 59행),61` | with_inflight_row | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/recovery_engine/manual_rebind_override.rs:64` | runtime_state | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/recovery_engine/rebind_runtime.rs:38` | resolve_rebind_runtime_state | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `discord/router/message_handler/headless_turn.rs:541,562` | start_reserved_headless_turn_admitted | AChange/source evidence; 기존 binding cleanup 별도 |
+| `discord/router/message_handler/headless_turn.rs` | start_reserved_headless_turn_admitted | AChange/source evidence; 기존 binding cleanup 별도 |
 | `discord/router/message_handler/provider_dispatch/owner_input.rs:1061` | execute_owned | AChange/source evidence; 기존 binding cleanup 별도 |
 | `discord/router/message_handler/provider_isolation.rs:377,549` | observed_runtime_kind_for_managed_tmux / reconcile_managed_tmux_runtime_kind_for_config | AChange/source evidence; 기존 binding cleanup 별도 |
 | `discord/terminal_ui_obligation.rs` (삭제됨) | terminal_ui_session_ready_for_input | #8104에서 sweeper와 함께 삭제되어 진입점 아님 |
@@ -308,7 +308,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | [T3 이전 claude restore](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/claude_restore.rs#L83) | claude_tui_restore_fallback_modified_since | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/host_liveness.rs` | tui_structurally_idle | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `herdr_launch/runtime_marker.rs:34,78` | clear_owned / runtime_paths | AObserve registry guard; 기존 process 효과 별도 |
-| `provider/session_probe.rs:34` | tmux | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
+| [삭제 전 session probe](https://github.com/itismyfield/AgentDesk/blob/9830ec7d9c2494c00534ba416ac9444c9fb871b3/src/services/provider/session_probe.rs#L32) | tmux | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `qwen.rs` (removed), former lines 44,45 | (module) | AObserve registry guard; 기존 process 효과 별도 |
 | `qwen/session_lifecycle.rs` (removed), former lines 378,445,469 | execute_streaming_local_process | AObserve registry guard; 기존 process 효과 별도 |
 | `session_activity.rs:79` | resolve | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
@@ -319,7 +319,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `session_resume.rs` | clear_resume_runtime_binding | AChange/source evidence; 기존 binding cleanup 별도 |
 | `stale_turn_reconciler.rs` | independent_tmux_liveness | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `tmux_common.rs:5,6,1045,1213` | (module) / cleanup_session_temp_files_under_source_authority / tmux_exact_target | AFenceContender; publisher fence |
-| `tmux_common/session_markers.rs:125,129,134,137` | resolve_tmux_runtime_kind_marker / write_tmux_runtime_kind_marker | AFenceContender; publisher fence |
+| `tmux_common/session_markers.rs:86,90,95,98` | resolve_tmux_runtime_kind_marker / write_tmux_runtime_kind_marker | AFenceContender; publisher fence |
 | `tui_o/cutover/channel_gate.rs` | session_kind | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `tui_prompt_dedupe/runtime_binding.rs` (T3 이전 927행) | clear_tmux_runtime_binding | AChange/source evidence; 기존 binding cleanup 별도 |
 | `absent_open (T3 이전),99` | runtime_markers_match / target_absent | AObserve registry guard; 기존 process 효과 별도 |

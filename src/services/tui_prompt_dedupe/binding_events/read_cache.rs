@@ -18,7 +18,7 @@ fn reads() -> MutexGuard<'static, Reads> {
     READS.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-fn stamp(path: &Path) -> io::Result<Option<Fingerprint>> {
+pub(super) fn stamp(path: &Path) -> io::Result<Option<Fingerprint>> {
     match stat::path(path) {
         Ok(meta) => Fingerprint::of(&meta).map(Some),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -26,7 +26,6 @@ fn stamp(path: &Path) -> io::Result<Option<Fingerprint>> {
     }
 }
 
-// Callers hold LOGS; this cache never acquires it. Parser types keep their own validity rules.
 pub(super) fn read<T: Send + Sync + 'static>(
     path: &Path,
     load: impl FnOnce(&Path) -> io::Result<T>,
@@ -54,7 +53,6 @@ pub(super) fn read<T: Send + Sync + 'static>(
     Ok(read)
 }
 
-// Truncate/append/rollback may restore both length and a coarse timestamp, so invalidate first.
 pub(super) fn invalidate(path: &Path) {
     reads().remove(path);
 }

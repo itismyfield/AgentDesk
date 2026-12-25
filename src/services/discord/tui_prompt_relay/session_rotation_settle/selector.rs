@@ -1,6 +1,3 @@
-//! The channel selector follows a Claude session rotation: the cached provider session and the
-//! stored selector move off the session the pane left onto the one it runs now.
-
 use super::*;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
@@ -9,17 +6,12 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
 };
 
-/// The channel's cache after following a rotation.
 enum CacheStep {
-    /// The cache names the new session.
     New,
-    /// No cached session: the stored selector decides the next turn.
     Empty,
-    /// A user clear or another chosen session, which the rotation leaves alone.
     Kept,
 }
 
-/// Moves a cache still naming a session the pane left onto the new one.
 async fn follow_cached_selector(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
@@ -50,7 +42,6 @@ async fn follow_cached_selector(
     }
 }
 
-/// The channel's canonical sessions row, the one a turn start restores from, and its record.
 async fn channel_row(
     pool: &sqlx::PgPool,
     shared: &SharedData,
@@ -74,8 +65,6 @@ async fn channel_row(
     }
 }
 
-/// Follows the rotation under the channel's turn-start transition, so no turn sees it half done;
-/// `admitted` names a Herdr execution the channel row must hold before anything moves.
 async fn follow_channel_selector(
     runtime: &Arc<SharedData>,
     channel_id: ChannelId,
@@ -124,8 +113,6 @@ async fn follow_channel_selector(
     false
 }
 
-/// The bot runtime that owns `channel_id`: the idle loop runs on one bot's runtime, while the
-/// channel's own bot holds its row, cache and transition. None when no runtime owns it alone.
 async fn channel_runtime(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
@@ -140,8 +127,6 @@ async fn channel_runtime(
     }
 }
 
-/// A Herdr pane without a watcher keeps its rotation; only its channel's selector follows, on the
-/// bot runtime that owns the channel and only while its row names the admitted execution.
 pub(super) async fn follow_herdr_rotation_selector(
     shared: &Arc<SharedData>,
     rotation: &crate::services::tui_prompt_dedupe::ClaudeSessionRotation,
@@ -165,8 +150,6 @@ pub(super) async fn follow_herdr_rotation_selector(
     }
 }
 
-/// Applies a rotation still waiting for its settle pass to the channel's cache, so a turn that
-/// starts before that pass resumes the session the pane runs now. Returns the cached session.
 pub(in crate::services::discord) async fn follow_pending_rotation_selector(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,

@@ -78,9 +78,6 @@ impl AgentHandoffError {
         }
     }
 
-    /// 409 — a turn is already active for the target mailbox. This semantic is
-    /// unique to the turn-trigger handoff (#3556); the announce-only path
-    /// silently coalesced into the running turn instead.
     fn conflict(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::CONFLICT,
@@ -88,7 +85,6 @@ impl AgentHandoffError {
         }
     }
 
-    /// 503 — the headless turn could not be reserved (runtime unavailable).
     fn turn_unavailable(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
@@ -140,30 +136,13 @@ impl AgentHandoffError {
     }
 }
 
-/// How the receiver can reach the requester when a reply is required (#4383).
-///
-/// Watchdogs and routines hand off under pseudo-source ids (`system`) that carry
-/// no Discord channel binding. Telling their receiver to run `send-to-agent --to
-/// system` yields `agent not found: system`, so the contract must route those
-/// replies back to the channel the handoff landed on instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReplyRoute {
-    /// Requester resolves to a mailbox — reply via `send-to-agent`.
     Mailbox,
-    /// Requester has no mailbox — report into the handoff's own channel.
     ChannelOnly,
     Requester(u64),
 }
 
-/// Whether `agent_id` is a routable reply target: registered *and* resolving to
-/// at least one Discord mailbox. Mirrors the reachability predicate
-/// [`send_agent_handoff`] applies to `to_agent_id`, so a contract that promises
-/// `send-to-agent` only ever names an id that command can actually deliver to.
-///
-/// A query failure propagates rather than defaulting to a route: both callers
-/// have already proven the pool healthy by loading `to_agent_id`'s bindings, so
-/// an error here is a real anomaly, and guessing would reintroduce the very
-/// class of bug this check exists to prevent — a contract that misdirects.
 async fn resolve_reply_route(
     pg_pool: &PgPool,
     agent_id: &str,
@@ -182,10 +161,6 @@ async fn resolve_reply_route(
     })
 }
 
-/// Reply-expectation contract (#3620 follow-up) appended to the end of a handoff
-/// body. `true` → 회신 필수 (the receiver must report back to the requester),
-/// `false` → 회신 불필요 (no callback expected). Kept aligned with the role
-/// response-contract: replies follow the request's callback info + channel rules.
 fn reply_expectation_contract(
     from_agent_id: &str,
     expect_reply: bool,
@@ -205,10 +180,6 @@ fn reply_expectation_contract(
     }
 }
 
-/// Build the handoff body. When `expect_reply` is `Some`, a reply-expectation
-/// contract is appended to the end of the message; `None` keeps the legacy
-/// behavior (no contract) for backward compatibility. `reply_route` decides how
-/// a required reply is addressed and is ignored otherwise.
 pub(crate) fn build_agent_handoff_content(
     from_agent_id: &str,
     to_agent_id: &str,
@@ -250,10 +221,6 @@ pub(crate) struct ThreadWorkerHandoff<'a> {
     pub(crate) reused: Option<crate::services::agents::delegation::thread_worker::ThreadWorker>,
 }
 
-/// Successful outcome of a turn-trigger handoff (#3556). Unlike
-/// [`AgentHandoffResponse`] (announce message post), this carries the reserved
-/// `turn_id` and lifecycle `status` so the caller learns the turn was actually
-/// scheduled — not merely that a message was best-effort delivered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct AgentHandoffTurnResponse {
     #[serde(skip)]
@@ -275,10 +242,6 @@ impl AgentHandoffTurnResponse {
     }
 }
 
-/// Provider that owns a given handoff channel binding. The cc binding is the
-/// Claude mailbox; cdx is the Codex mailbox. Mapping the turn to the binding's
-/// owning provider keeps the handoff envelope and the reserved turn on the same
-/// channel so the announce-bot double-trigger (#3576) cannot fire.
 fn provider_for_channel_kind(channel_kind: AgentHandoffChannelKind) -> ProviderKind {
     match channel_kind {
         AgentHandoffChannelKind::Cc => ProviderKind::Claude,
@@ -286,11 +249,6 @@ fn provider_for_channel_kind(channel_kind: AgentHandoffChannelKind) -> ProviderK
     }
 }
 
-/// Registry-independent resolution for a turn-trigger handoff: validates the
-/// agents, resolves the cc/cdx binding to a numeric Discord channel id, derives
-/// the owning provider, and builds the handoff envelope content. Split out from
-/// [`start_agent_handoff_turn`] so the resolution contract is unit-testable
-/// without a live [`HealthRegistry`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AgentHandoffTurnTarget {
     pub(crate) to_agent_id: String,
@@ -324,10 +282,6 @@ fn resolve_agent_handoff_turn_target(
         return Err(AgentHandoffError::bad_request("prompt is required"));
     }
 
-    // Prefer the explicit cc/cdx mailbox; otherwise fall back to the agent's
-    // primary channel and its real provider so Antigravity mailboxes
-    // (and cross-provider sends) dispatch the turn on the correct CLI rather
-    // than rejecting with "channel_kind unset".
     let (channel_id, provider) = match channel_for_kind(bindings, channel_kind) {
         Some(channel_id) => (channel_id, provider_for_channel_kind(channel_kind)),
         None => {
@@ -374,9 +328,6 @@ fn resolve_agent_handoff_turn_target(
     })
 }
 
-/// Map a headless turn-start result to the handoff API contract (#3556):
-/// `started`/`consumed` → 200 with `turn_id`, `Conflict` → 409 (mailbox busy —
-/// a semantic the announce-only path never had), `Internal` → 503.
 fn map_turn_start_result(
     target: &AgentHandoffTurnTarget,
     result: Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>,
@@ -428,11 +379,6 @@ impl HandoffInput {
     }
 }
 
-/// Turn-trigger handoff (#3556). Resolves the cc/cdx binding and reserves a
-/// headless turn directly on that mailbox — never posts an announce message —
-/// so the handoff is an authoritative, synchronous turn reservation rather than
-/// "post and hope". Because no announce message lands on the cc channel, the
-/// #3576 announce-trigger branch cannot start an unintended second turn.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn start_agent_handoff_turn(
     registry: &HealthRegistry,
@@ -475,7 +421,6 @@ pub(crate) async fn start_agent_handoff_turn(
         reply_route,
     )?;
 
-    // A delegation's channel is recorded before its turn starts, so its result names this run.
     crate::services::agents::delegation::record_target(
         pg_pool,
         metadata.as_ref(),
@@ -744,23 +689,19 @@ mod tests {
 
     #[test]
     fn handoff_reply_expectation_appends_contract() {
-        // None → no contract (backward compatible).
         assert_eq!(
             build_agent_handoff_content("a", "b", "hi", None, None, ReplyRoute::Mailbox),
             "hi"
         );
-        // Some(true) → 회신 필수 contract referencing the requester.
         let required =
             build_agent_handoff_content("a", "b", "hi", None, Some(true), ReplyRoute::Mailbox);
         assert!(required.starts_with("hi\n\n"));
         assert!(required.contains("회신 필수 계약"));
         assert!(required.contains("`a`"));
-        // Some(false) → 회신 불필요 contract.
         let not_required =
             build_agent_handoff_content("a", "b", "hi", None, Some(false), ReplyRoute::Mailbox);
         assert!(not_required.starts_with("hi\n\n"));
         assert!(not_required.contains("회신 불필요 계약"));
-        // Contract appends after the prefix envelope too.
         let prefixed = build_agent_handoff_content(
             "a",
             "b",
@@ -773,9 +714,6 @@ mod tests {
         assert!(prefixed.contains("회신 필수 계약"));
     }
 
-    /// #4383: a pseudo-source requester (`system`) has no mailbox, so the
-    /// required-reply contract must never emit `send-to-agent --to system` —
-    /// running it yields `agent not found: system`.
     #[test]
     fn required_reply_to_unroutable_requester_avoids_send_to_agent() {
         let contract = build_agent_handoff_content(
@@ -788,14 +726,11 @@ mod tests {
         );
         assert!(contract.contains("회신 필수 계약"));
         assert!(contract.contains("`system`"));
-        // The contract may *name* send-to-agent to explain why it is unusable,
-        // but must never hand the receiver a runnable `--to system` command.
         assert!(!contract.contains("--to system"));
         assert!(!contract.contains("--expect-reply"));
         assert!(contract.contains("이 핸드오프가 도착한 채널"));
     }
 
-    /// A routable requester keeps the executable `send-to-agent` instruction.
     #[test]
     fn required_reply_to_routable_requester_keeps_send_to_agent() {
         let contract = build_agent_handoff_content(
@@ -810,8 +745,6 @@ mod tests {
         assert!(contract.contains("--expect-reply false"));
     }
 
-    /// `expect_reply=false` renders the same 회신 불필요 contract regardless of
-    /// how the requester would have been reached.
     #[test]
     fn reply_route_is_ignored_when_reply_not_expected() {
         let mailbox = reply_expectation_contract("system", false, ReplyRoute::Mailbox);
@@ -900,8 +833,6 @@ mod tests {
         assert_eq!(error.body(), json!({"error":"command bot not configured"}));
     }
 
-    // ── #3556 turn-trigger handoff ────────────────────────────────────────
-
     #[test]
     fn handoff_turn_maps_channel_kind_to_owning_provider() {
         assert_eq!(
@@ -956,9 +887,6 @@ mod tests {
 
     #[test]
     fn handoff_turn_target_falls_back_to_primary_for_single_provider() {
-        // Codex agent (only cdx set): a cc request must fall back to the cdx
-        // mailbox and the codex provider instead of rejecting, so cross-provider
-        // handoffs (e.g. a now-claude sender → codex peer) still reach it.
         let target = resolve_agent_handoff_turn_target(
             &bindings(None, Some("222")),
             "from",
@@ -976,11 +904,6 @@ mod tests {
 
     #[test]
     fn handoff_turn_target_keeps_codex_for_primary_only_binding() {
-        // Regression (#3556 P1): a Codex agent bound ONLY via discord_channel_id
-        // (no cdx/alt mailbox) must still resolve to the Codex provider. The
-        // earlier fallback derived Claude — codex_channel() found nothing, so
-        // resolution slid to the Claude counterpart aliasing the same primary
-        // channel — reserving a Claude turn on a Codex mailbox.
         let codex = AgentChannelBindings {
             provider: Some("codex".to_string()),
             discord_channel_id: Some("1496250000080000001".to_string()),
@@ -1003,8 +926,6 @@ mod tests {
 
     #[test]
     fn handoff_turn_target_keeps_codex_cc_only_binding_on_claude() {
-        // A Codex-configured row with only an explicit cc binding is Claude-owned;
-        // a missing cdx request must not reserve a Codex turn on that mailbox.
         let codex_cc_only = AgentChannelBindings {
             provider: Some("codex".to_string()),
             discord_channel_id: Some("1496250000080000002".to_string()),
@@ -1028,9 +949,6 @@ mod tests {
 
     #[test]
     fn handoff_turn_target_reaches_antigravity_mailbox() {
-        // Antigravity agents expose neither cc nor cdx; their mailbox
-        // is discord_channel_id. Any requested kind must resolve there with the
-        // agent's real provider so monitoring (antigravity) stays reachable.
         let antigravity = AgentChannelBindings {
             provider: Some("antigravity".to_string()),
             discord_channel_id: Some("1496250000080000000".to_string()),
@@ -1053,7 +971,6 @@ mod tests {
 
     #[test]
     fn handoff_turn_target_rejects_when_no_channel_at_all() {
-        // A genuinely unbound agent (no cc/cdx/primary channel) still errors.
         let error = resolve_agent_handoff_turn_target(
             &AgentChannelBindings::default(),
             "from",
@@ -1150,8 +1067,6 @@ mod tests {
         );
     }
 
-    /// A delegation records the channel the handoff picked before its turn starts, so the result
-    /// card checks that very run, not the worker's channels as read earlier or later.
     #[tokio::test(flavor = "current_thread")]
     async fn delegation_records_the_picked_channel_before_its_turn_starts_pg() {
         use crate::db::agents::insert_agent_channels_for_tests as seed_agent;

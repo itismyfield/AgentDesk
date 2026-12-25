@@ -1,4 +1,3 @@
-//! Bounded transcript evidence, including the terminal and activity before a completed compact.
 use crate::services::agent_protocol::claude_record::{
     ClaudeKind as Kind, ClaudeRecord, LocalCommand,
 };
@@ -58,12 +57,9 @@ pub(super) struct Tail {
     pub activity_at: Option<chrono::DateTime<chrono::Utc>>,
     pub empty: bool,
     pub native: Option<String>,
-    /// Where the read began, and the end of the newest `permission-mode` record.
     pub from: u64,
     pub barrier: u64,
-    /// The newest record that cleared an end, logged when an unproven wait retains its input.
     pub cleared_by: Option<String>,
-    /// The newest Stop summary handed the turn more context: Claude continues it.
     continues: bool,
 }
 impl Tail {
@@ -74,8 +70,6 @@ impl Tail {
         }
     }
 
-    /// A resumed start stays open while nothing after `floor` is a turn record or a barrier:
-    /// exit and resume metadata is not activity, and history older than `launched` is not ours.
     pub(super) fn quiet_from(&self, floor: u64, launched: chrono::DateTime<chrono::Utc>) -> bool {
         self.from <= floor
             && self.activity <= floor
@@ -83,8 +77,6 @@ impl Tail {
             && self.activity_at.is_none_or(|seen| seen < launched)
     }
 
-    /// The transcript ends on a Stop summary that continues its turn, even when no hook latch
-    /// survived to say so.
     pub(super) fn continuing(&self) -> bool {
         self.end == End::Summary && self.continues
     }
@@ -144,7 +136,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         if local_command.pending() && tail.end == End::None && (tail.activity > 0 || start > 0) {
             local_command = LocalCommand::default();
         }
-        if local_end || local_output(row) {
+        if local_end || row.local_output() {
             control_end = offset;
         }
         let step = compaction.step(row);
@@ -163,6 +155,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 let native = tail.native.take();
                 tail = before.take()?;
                 tail.native = native;
+                tail.empty |= start == 0 && tail.activity == 0 && tail.terminal == 0;
                 after_mode = false;
                 line.clear();
                 continue;
@@ -239,8 +232,6 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                     tail.assistant = text;
                 }
             }
-            // Claude writes it right after `mode` in its session-state block; only a resume start
-            // reads that as a turn starting. Alone it is unread and ends what came before.
             Kind::PermissionMode => {
                 let completed = tail.end == End::Reply
                     || (tail.end == End::Hard && tail.completed_reply)
@@ -269,16 +260,6 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
     Some(tail)
 }
 
-fn local_output(row: ClaudeRecord<'_>) -> bool {
-    row.kind == Kind::User
-        && row.content.as_str().is_some_and(|text| {
-            let text = text.trim_start();
-            ["<local-command-stdout>", "<local-command-stderr>"]
-                .iter()
-                .any(|tag| text.starts_with(tag))
-        })
-}
-
 pub(super) fn turn_failed(path: &Path, opener: u64, terminal: u64, native: &str) -> Option<bool> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).ok()?;
@@ -299,7 +280,6 @@ pub(super) fn turn_failed(path: &Path, opener: u64, terminal: u64, native: &str)
 
 type Activity = (u64, u64, Option<chrono::DateTime<chrono::Utc>>);
 
-/// A large assistant row may displace the input from the tail; inspect the turn's prefix too.
 pub(super) fn activity_after(
     path: &Path,
     floor: u64,

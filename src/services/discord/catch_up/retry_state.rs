@@ -1,5 +1,3 @@
-//! Retry budgets, exhausted holds, and per-channel sweep ownership.
-
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -82,7 +80,6 @@ pub(super) fn consume_catch_up_retry_state_for_scan(
         .catch_up_retry_pending
         .remove_if(&channel_id, |_, state| !state.is_exhausted_hold())
     else {
-        // A drain may take the map entry first; preserve any retry handed to this scan.
         return match retry_state {
             Some(state) => CatchUpRetryScanDecision::Proceed(Some(state)),
             None => CatchUpRetryScanDecision::SkipConsumed,
@@ -123,7 +120,6 @@ pub(super) fn rearm_catch_up_retry_after_fetch_failure(
     Some(rearmed)
 }
 
-// Exhaustion retains the origin for periodic recovery without arming queue-drain retries.
 pub(super) fn rearm_catch_up_retry_after_defer(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -189,7 +185,6 @@ pub(super) fn merge_catch_up_retry_state(
             Some(existing.checkpoint),
             retry_state.checkpoint,
         ),
-        // An older cursor inherits the exhausted budget rather than gaining fresh retries.
         fetch_failures: existing.fetch_failures.max(retry_state.fetch_failures),
         deferred_rearms: existing.deferred_rearms.max(retry_state.deferred_rearms),
         armed_at: existing.armed_at.min(retry_state.armed_at),
@@ -236,7 +231,6 @@ pub(super) fn catch_up_retry_prior(
     }
 }
 
-// Capacity and membership waits retain the origin without spending Deferred budget.
 pub(super) fn arm_catch_up_retry_preserving_prior(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -261,7 +255,6 @@ pub(super) fn merge_catch_up_retry_checkpoint(existing: Option<u64>, retry_after
 }
 
 const HOLD_IDLE: u8 = CATCH_UP_RETRY_DEFERRED_REARM_LIMIT + 1;
-// Every sweep holds the channel lease before consuming retry state or changing its hold.
 pub(super) struct CatchUpChannelScan<'a> {
     shared: &'a SharedData,
     channel_id: ChannelId,
@@ -280,7 +273,6 @@ impl CatchUpChannelScan<'_> {
         provider: &ProviderKind,
         retry: impl FnOnce(Option<u64>) -> Option<CatchUpRetryState>,
     ) {
-        // /clear holds the same slot through dropping retries and advancing the cursor.
         let _slot = self.shared.catch_up_scan_in_progress.get(&self.channel_id);
         if let Some(state) = retry(super::scan_progress::read(provider, self.channel_id)) {
             rearm_catch_up_retry_after_fetch_failure(self.shared, self.channel_id, state);
@@ -412,7 +404,6 @@ pub(super) fn finish_hold_scan(
                 if entry.armed_at != prior.armed_at || entry.deferred_rearms != HOLD_IDLE {
                     return false;
                 }
-                // Partial progress transfers the same origin to the remaining frontier.
                 if remaining.is_some()
                     && let Some(durable) = durable
                 {
@@ -423,7 +414,6 @@ pub(super) fn finish_hold_scan(
     }
 }
 
-// TTL ends identity uncertainty; resolved identities and sender authorization still filter DLQ.
 pub(super) fn hold_utility_resolution(
     expired: bool,
     resolution: super::super::health::UtilityBotUserIdResolution,
@@ -481,8 +471,6 @@ pub(super) async fn record_exhausted_hold_expiry<A: super::api::CatchUpDiscordAp
     Some(recorded)
 }
 
-/// `/clear` also drops the pending retry and lifts the checkpoint past the cleared ids,
-/// so no sweep reruns them; teardown clears keep `mailbox_clear_channel` so their loss recovers.
 pub(in crate::services::discord) async fn clear_channel_discarding_catch_up_backlog(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -504,13 +492,11 @@ pub(in crate::services::discord) fn discard_cleared_backlog(
     channel_id: ChannelId,
     discarded: impl Iterator<Item = u64>,
 ) {
-    // The clear discarded these ids whatever its writes did, so no sweep may run them again.
     let mut scan = shared.catch_up_scan_in_progress.entry(channel_id);
     shared.catch_up_retry_pending.remove(&channel_id);
     if let dashmap::mapref::entry::Entry::Occupied(slot) = &mut scan {
         slot.get_mut().1 = None;
     }
-    // Only real Discord ids are cursors: a synthetic headless id would hide every later message.
     let real = |id: &u64| {
         is_real_discord_message_id_value(*id) && !is_synthetic_headless_message_id_raw(*id)
     };

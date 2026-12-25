@@ -4,7 +4,6 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 static READY_PANES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
-/// Live probes read this tmux session's pane as passing the final send check while it lives.
 pub struct ReadyPane(String);
 
 impl ReadyPane {

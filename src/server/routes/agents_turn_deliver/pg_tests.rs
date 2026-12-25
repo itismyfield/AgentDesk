@@ -1074,7 +1074,6 @@ async fn target_and_author_gates_run_at_the_route_boundary_pg() {
     seed(&pool, "unbound-agent", None, None).await;
     let registry = Arc::new(HealthRegistry::new());
     register_bot_auth_for_tests(&registry, "claude", cc, Some(100), vec![200], false).await;
-    // A second bot that opens itself to everyone must not widen who may inject.
     register_bot_auth_for_tests(&registry, "codex", cdx, None, vec![200], true).await;
     let app = router(Some(pool.clone()), Some(registry));
     let with = |extra: Value| {
@@ -1509,7 +1508,6 @@ mod s1a {
                 .0,
             StatusCode::OK
         );
-        // Reject only INSERT so the live authorized route proves storage failure precedes delivery.
         sqlx::raw_sql("CREATE FUNCTION s1a_fail_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 's1a INSERT fault'; END $$; CREATE TRIGGER s1a_insert_fault BEFORE INSERT ON imsg_reply_obligations FOR EACH ROW EXECUTE FUNCTION s1a_fail_insert()")
             .execute(&f.pool).await.unwrap();
         let failed = f
@@ -1532,8 +1530,6 @@ mod s1a {
     async fn s1a_settlement_failure_keeps_admitting_without_success_or_redelivery() {
         let f = Fixture::create(8_624_514).await;
         let _busy = f.busy().await;
-        // Reject only the settlement UPDATE: delivery binds and occurs once, while failed settlement
-        // cannot invent success.
         sqlx::raw_sql("CREATE FUNCTION s1a_fail_settlement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 's1a settlement fault'; END $$; CREATE TRIGGER s1a_settlement_fault BEFORE UPDATE ON imsg_reply_obligations FOR EACH ROW WHEN (NEW.admission IS DISTINCT FROM OLD.admission) EXECUTE FUNCTION s1a_fail_settlement()")
             .execute(&f.pool).await.unwrap();
         let body = input(Some("settlement-failure"), "delivered once", 200);
@@ -1554,7 +1550,6 @@ mod s1a {
         f.close().await;
     }
 
-    /// S1b: each delivery binds the admitted GUID before its own effect and carries the contract.
     mod s1b {
         use poise::serenity_prelude::ChannelId;
 
@@ -1577,7 +1572,6 @@ mod s1a {
                 .intervention_queue
         }
 
-        /// Records the end of `episode` the way the terminal observer will: by its exact key.
         async fn episode_ended(f: &Fixture, episode: &str) -> u64 {
             sqlx::query(
                 "UPDATE imsg_reply_obligations SET terminal_seen_at = NOW()

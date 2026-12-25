@@ -70,9 +70,6 @@ impl TuiReadyState {
     }
 }
 
-// #4353: a plain `i64`. `destructive_cancel_gate`, `manual_rebind_output_path`
-// and `dispatched_sessions` all read it unguarded, so `cfg(unix)` broke non-unix
-// builds without gating anything platform-specific.
 pub const STALE_USER_SUBMITTED_RECLAIM_SECS: i64 = 600;
 
 pub fn observe_provider_jsonl_turn_state(provider: &ProviderKind, path: &Path) -> TuiTurnState {
@@ -83,7 +80,6 @@ pub fn observe_provider_jsonl_turn_state(provider: &ProviderKind, path: &Path) -
     }
 }
 
-/// The newest stamped conversation record among `lines`.
 fn latest_record_in(provider: &ProviderKind, lines: &[String]) -> Option<i64> {
     lines
         .iter()
@@ -99,8 +95,6 @@ fn latest_record_in(provider: &ProviderKind, lines: &[String]) -> Option<i64> {
         })
 }
 
-/// Conversation and turn-lifecycle records only; housekeeping (`cost-state`, `mode`,
-/// `session_meta`, `token_count`, `thread_settings_applied`, ...) is not output.
 fn provider_record_is_conversation(provider: &ProviderKind, json: &Value) -> bool {
     match provider {
         ProviderKind::Claude => matches!(
@@ -120,7 +114,6 @@ fn provider_record_is_conversation(provider: &ProviderKind, json: &Value) -> boo
     }
 }
 
-/// Codex `event_msg` payload types that carry a turn, message, reasoning or tool event.
 fn codex_event_is_conversation(payload_type: &str) -> bool {
     matches!(
         payload_type,
@@ -157,10 +150,7 @@ pub fn provider_runtime_has_structured_jsonl_turn_state(
     if !provider_has_jsonl {
         return false;
     }
-    !matches!(
-        runtime_kind,
-        Some(RuntimeHandoffKind::LegacyTmuxWrapper | RuntimeHandoffKind::ProcessBackend)
-    )
+    runtime_kind != Some(RuntimeHandoffKind::LegacyTmuxWrapper)
 }
 
 pub fn jsonl_ready_for_input(
@@ -179,28 +169,6 @@ pub fn jsonl_ready_for_input(
         return Some(TuiReadyState::Unknown);
     }
     let offset_behind = consumed_offset.is_some_and(|offset| metadata.len() > offset);
-    // When the relay has not yet consumed the full transcript we keep the
-    // session marked Busy by default — a partially-relayed assistant stream
-    // must not be mistaken for an idle turn. The exception is a fully
-    // written terminator envelope (`result`, `turn.completed`, or
-    // `system/turn_duration|stop_hook_summary|init`): the turn is over and
-    // the remaining bytes are just trailing terminator metadata the relay
-    // will deliver shortly. Holding Busy in that case strands the idle-queue
-    // drain even though the next input can safely be sent (#2790 /
-    // quick-exit + #2789 regression).
-    //
-    // The override must inspect the **latest complete JSON line only**. The
-    // standard classifier `observe_provider_jsonl_turn_state` falls back
-    // through partial trailing fragments (e.g. an early `{"ty` slice of a
-    // new `user` envelope) to the previous complete line — so it would
-    // misreport a turn that has *just been re-started* as still Idle. The
-    // strict check below refuses to fall through partial lines and so
-    // protects against the in-progress-new-turn race.
-    //
-    // When `offset_behind` is true we trust the strict predicate as the sole
-    // source of truth and skip the regular observer pass; running observer
-    // again would re-read the file and could fall through a partial line
-    // written between the two reads, undoing the guarantee we just made.
     if offset_behind {
         return if jsonl_strict_terminator_idle(provider, path) {
             Some(TuiReadyState::Ready)
@@ -217,7 +185,6 @@ pub fn observe_claude_jsonl_turn_state(path: &Path) -> TuiTurnState {
     crate::services::claude::herdr_unanswered_stop::or_idle(path, claude_meta::observe)
 }
 
-/// The busy writer's reading of the same transcript; see [`claude_meta::observe_running`].
 pub fn observe_claude_jsonl_running_turn_state(path: &Path) -> TuiTurnState {
     crate::services::claude::herdr_unanswered_stop::or_idle(path, claude_meta::observe_running)
 }
@@ -254,8 +221,6 @@ pub fn observe_codex_jsonl_turn_state(path: &Path) -> TuiTurnState {
                 Some("item.started" | "item.completed") => Some(json),
                 _ => None,
             };
-            // Late items from a completed turn cannot prove another turn is busy.
-            // Only a matching completion in this same read window permits skipping.
             if item
                 .and_then(codex_payload_turn_id)
                 .is_some_and(|turn_id| completed_turns.contains(turn_id))
@@ -283,9 +248,7 @@ fn observe_jsonl_window_turn_state(
     malformed_policy: MalformedJsonlLinePolicy,
     conservative_truncated: bool,
 ) -> TuiTurnState {
-    // Nonempty, evidence-free truncated tails are conservative only for Codex.
     let truncated = conservative_truncated && !window.window_covers_file;
-    // Empty truncated windows cannot prove idle for either provider.
     if window.lines.is_empty() {
         return if !window.window_covers_file {
             TuiTurnState::Streaming
@@ -321,8 +284,6 @@ fn observe_jsonl_window_turn_state(
     }
 }
 
-/// Bounded tail read: parsed lines, and `window_covers_file` = false when bytes
-/// precede the window (an older terminator may be unread).
 struct JsonlTailWindow {
     lines: Vec<String>,
     window_covers_file: bool,
@@ -349,8 +310,6 @@ fn read_recent_jsonl_window(
     }
     let mut buf = Vec::new();
     file.read_to_end(&mut buf)?;
-    // Discard the partial first line before decoding: seek may split UTF-8.
-    // Retained lines must still be valid UTF-8; never repair them lossily.
     let retained = if start > 0 && !buf.starts_with(b"\n") {
         &buf[buf
             .iter()
@@ -457,7 +416,6 @@ fn codex_event_msg_turn_state(json: &Value) -> Option<TuiTurnState> {
     let payload = json.get("payload")?;
     match payload.get("type").and_then(Value::as_str)? {
         "task_complete" => Some(TuiTurnState::Idle),
-        // Housekeeping carries no turn boundary; keep scanning for lifecycle evidence.
         "token_count" | "thread_settings_applied" => None,
         "task_started" | "item_completed" | "agent_reasoning" => Some(TuiTurnState::Streaming),
         _ => Some(TuiTurnState::Streaming),
@@ -679,7 +637,6 @@ mod tests {
             observe_codex_jsonl_turn_state(file.path()),
             TuiTurnState::Streaming
         );
-        // An empty truncated window cannot prove either provider idle.
         assert_eq!(
             observe_claude_jsonl_turn_state(file.path()),
             TuiTurnState::Streaming
@@ -782,13 +739,6 @@ mod tests {
         );
     }
 
-    // #3981 (classifier invariant): a turn stopped immediately — before claude
-    // could write a terminator (`result`) or the `[Request interrupted by user]`
-    // marker — leaves an `assistant` envelope followed by a trailing *bare*
-    // `type=user` envelope. Structurally this is indistinguishable from a fresh
-    // submission, so the PURE classifier MUST still report `UserSubmitted`.
-    // This test pins the separation of responsibilities: the #3981 fix must not
-    // be pushed down into the classifier.
     #[test]
     fn claude_trailing_bare_user_after_assistant_remains_user_submitted() {
         let file = write_jsonl(&[
@@ -803,12 +753,6 @@ mod tests {
         );
     }
 
-    // #3221: a turn aborted via a session-preserving interrupt (ESC / wrapper
-    // control_request{interrupt}, #3207) leaves a trailing
-    // `[Request interrupted by user]` user envelope. That marks the turn ENDED,
-    // not a fresh submission, so the JSONL-authoritative busy gate (#3208) must
-    // see Idle — otherwise the stopped turn looks in-flight forever and the next
-    // message is wrongly queued as `*_tui_busy_pre_submit`.
     #[test]
     fn claude_interrupt_marker_marks_idle() {
         let file = write_jsonl(&[
@@ -823,7 +767,6 @@ mod tests {
         );
     }
 
-    // The `… for tool use` interrupt variant must be recognized too.
     #[test]
     fn claude_interrupt_marker_for_tool_use_marks_idle() {
         let file = write_jsonl(&[
@@ -837,9 +780,6 @@ mod tests {
         );
     }
 
-    // Realistic tail: claude appends a `file-history-snapshot` after the
-    // interrupt marker. The observer walks past the snapshot (no turn-state
-    // signal) and still reads the marker as Idle.
     #[test]
     fn claude_interrupt_marker_then_file_history_snapshot_marks_idle() {
         let file = write_jsonl(&[
@@ -854,8 +794,6 @@ mod tests {
         );
     }
 
-    // Suppression must be one-shot: once the user submits a NEW prompt after the
-    // interrupt marker, the turn is genuinely busy again.
     #[test]
     fn claude_new_prompt_after_interrupt_marker_is_user_submitted() {
         let file = write_jsonl(&[
@@ -869,9 +807,6 @@ mod tests {
         );
     }
 
-    // Precision guard: a real user prompt that merely *mentions* the word
-    // interrupted (or a tool_result echoing it) must NOT be mistaken for the
-    // turn-end marker.
     #[test]
     fn claude_user_text_mentioning_interrupted_stays_user_submitted() {
         let file = write_jsonl(&[
@@ -884,10 +819,6 @@ mod tests {
         );
     }
 
-    // Precision guard (#3222 codex follow-up): a user-TYPED prompt that merely
-    // *starts with* the marker prefix (`[Request interrupted by user story…]`)
-    // must NOT match. Exact-equality matching keeps it `UserSubmitted` and not a
-    // terminator, so a real in-flight turn is never dropped.
     #[test]
     fn claude_interrupt_marker_prefixed_prose_stays_user_submitted() {
         let prose: Value = serde_json::from_str(
@@ -912,10 +843,6 @@ mod tests {
         );
     }
 
-    // Precision guard (#3222 codex follow-up): a multi-block user message where
-    // one block equals the marker but another carries real user content must NOT
-    // match. Single-block-only matching keeps it `UserSubmitted` and not a
-    // terminator, so the in-flight turn is preserved.
     #[test]
     fn claude_interrupt_marker_with_extra_block_stays_user_submitted() {
         let multi_block: Value = serde_json::from_str(
@@ -940,8 +867,6 @@ mod tests {
         );
     }
 
-    // The turn-END-only strict scan (finalize `Done` decision) must agree with
-    // the standard observer that the interrupt marker is a genuine terminator.
     #[test]
     fn claude_interrupt_marker_is_turn_end_terminator() {
         let marker: Value = serde_json::from_str(
@@ -989,10 +914,6 @@ mod tests {
         );
     }
 
-    // #2712 / #2716: a trailing `permission-mode` envelope from a freshly
-    // spawned Claude session must NOT cause the classifier to fall back to
-    // the previous turn's `result` and report Idle. Otherwise the watcher
-    // tears down before the new turn's assistant output is written.
     #[test]
     fn claude_permission_mode_trailing_does_not_fall_back_to_previous_result() {
         let file = write_jsonl(&[
@@ -1008,9 +929,6 @@ mod tests {
         );
     }
 
-    // #2712 / #2716: once the new turn actually begins (a `user` envelope
-    // follows the permission-mode marker) the classifier should reflect that
-    // — the permission-mode line stays a no-op but the user envelope wins.
     #[test]
     fn claude_user_after_permission_mode_is_user_submitted() {
         let file = write_jsonl(&[
@@ -1025,8 +943,6 @@ mod tests {
         );
     }
 
-    // #2712 / #2716: once the new turn actually streams, the assistant
-    // envelope wins over the earlier permission-mode marker.
     #[test]
     fn claude_assistant_after_permission_mode_is_streaming() {
         let file = write_jsonl(&[
@@ -1041,9 +957,6 @@ mod tests {
         );
     }
 
-    // Partial / unterminated JSON line for the same permission-mode envelope
-    // (writer crashed mid-flush) is treated the same way — Unknown, never a
-    // fallback to the previous result.
     #[test]
     fn claude_permission_mode_partial_line_classified_as_unknown() {
         let file = write_jsonl(&[
@@ -1179,15 +1092,6 @@ mod tests {
         );
     }
 
-    // The relay's consumed offset gates input readiness: when the relay has
-    // not finished consuming the transcript, we cannot assume the next prompt
-    // marker has been delivered. But a confirmed terminator envelope
-    // (`system/turn_duration`, `result`, `turn.completed`) means the turn is
-    // over regardless of the offset — the remaining bytes are just trailing
-    // terminator metadata. Holding Busy in that window strands the idle-queue
-    // drain (`hosted TUI structured turn state is busy` loop after #2789
-    // preserved inflight across quick-exit restarts but left the relay's
-    // last_offset frozen behind the trailing `result` envelope).
     #[test]
     fn structured_jsonl_ready_idle_terminator_overrides_offset_behind() {
         let file =
@@ -1216,16 +1120,6 @@ mod tests {
         );
     }
 
-    // Recurring "no active turn but queue stuck" bug: the user opens `/model`
-    // (or `/compact`) in the remote TUI and returns to the prompt. Claude
-    // writes post-turn housekeeping envelopes *after* the turn terminator —
-    // `last-prompt`, `ai-title`, `mode`, `permission-mode`, `pr-link`. With
-    // the relay's consumed offset behind the file, #2790's single-latest-line
-    // strict check saw `pr-link` (a non-turn-state envelope), failed to prove
-    // a terminator, and reported Busy forever — so the deferred idle-queue
-    // drain looped to its 150-attempt ceiling and abandoned the queued
-    // message. The strict probe must walk back across the housekeeping lines
-    // to the real `turn_duration` terminator and report Ready.
     #[test]
     fn structured_jsonl_ready_terminator_with_trailing_housekeeping_is_ready() {
         let file = write_jsonl(&[
@@ -1246,8 +1140,6 @@ mod tests {
                 &ProviderKind::Claude,
                 Some(RuntimeHandoffKind::ClaudeTui),
                 file.path(),
-                // Relay consumed only through the terminator; the trailing
-                // `/model` housekeeping bytes are still unconsumed.
                 Some(len / 2),
             ),
             Some(TuiReadyState::Ready),
@@ -1256,9 +1148,6 @@ mod tests {
         );
     }
 
-    // The walk-back must not cross a genuine in-flight signal: if a new turn's
-    // `user`/`assistant` envelope sits after the last terminator (e.g. a
-    // trailing housekeeping line was appended mid-turn), the session is busy.
     #[test]
     fn structured_jsonl_ready_inflight_user_after_terminator_stays_busy() {
         let file = write_jsonl(&[
@@ -1281,10 +1170,6 @@ mod tests {
         );
     }
 
-    // Defense-in-depth: when the trailing envelope is still streaming
-    // assistant content (no terminator yet) and the relay has not consumed
-    // the full file, the session is genuinely mid-turn — must report Busy
-    // so we do not send the next input on top of an in-progress response.
     #[test]
     fn structured_jsonl_ready_streaming_with_offset_behind_stays_busy() {
         let file = write_jsonl(&[
@@ -1304,10 +1189,6 @@ mod tests {
         );
     }
 
-    // Quick-exit restart regression (#2789 follow-up): inflight binding's
-    // `last_offset` is preserved at the pre-restart value while the Claude
-    // TUI continues writing the turn's terminal `result` envelope. The new
-    // bytes past `last_offset` must not make us miss the Idle classification.
     #[test]
     fn structured_jsonl_ready_result_envelope_after_quick_exit_offset_is_ready() {
         let file = write_jsonl(&[
@@ -1316,8 +1197,6 @@ mod tests {
             r#"{"type":"result","result":"done","session_id":"s"}"#,
         ]);
         let len = std::fs::metadata(file.path()).unwrap().len();
-        // Simulate quick-exit restart that froze the binding offset before
-        // the `result` envelope was written.
         let stale_offset = len / 2;
 
         assert_eq!(
@@ -1331,14 +1210,6 @@ mod tests {
         );
     }
 
-    // Race guard: a `result` envelope is complete on disk, but the *next*
-    // turn has begun and a partial `{"ty` fragment of the new `user`
-    // envelope was just appended. The standard tail walker falls back
-    // through the partial to the prior `result` — that would let the
-    // strict-classifier mistakenly mark this as Ready and dispatch a
-    // racing input onto a session that already has a new user prompt
-    // in-flight. The strict terminator predicate must refuse to fall
-    // through and keep the state Busy until the new envelope completes.
     #[test]
     fn structured_jsonl_ready_partial_new_user_after_result_stays_busy() {
         let file = write_jsonl(&[
@@ -1360,8 +1231,6 @@ mod tests {
         );
     }
 
-    // Codex parity for the same race: partial fragment after `turn.completed`
-    // must keep state Busy.
     #[test]
     fn structured_jsonl_ready_codex_partial_after_turn_completed_stays_busy() {
         let file = write_jsonl(&[
@@ -1381,8 +1250,6 @@ mod tests {
         );
     }
 
-    // Codex parity: `turn.completed` is Codex's terminator and must follow
-    // the same override semantics.
     #[test]
     fn structured_jsonl_ready_codex_turn_completed_overrides_offset_behind() {
         let file = write_jsonl(&[
@@ -1431,11 +1298,6 @@ mod tests {
         );
     }
 
-    // U-6 Policy clause 3: an assistant envelope whose content array carries
-    // only a `thinking` block (no terminal `result` after it) keeps the turn
-    // in `Streaming` — thinking must never on its own be treated as
-    // turn-completion. If this regresses, the relay could close the inflight
-    // panel mid-reasoning.
     #[test]
     fn claude_assistant_with_only_thinking_content_stays_streaming() {
         let file = write_jsonl(&[
@@ -1449,10 +1311,6 @@ mod tests {
         );
     }
 
-    // U-7 system/turn_duration and system/stop_hook_summary are metadata
-    // envelopes that mark the end of a turn — they must classify as Idle
-    // so cold-start probes do not mistake the trailing metadata for a
-    // mid-stream assistant response.
     #[test]
     fn claude_system_turn_duration_marks_idle() {
         let file = write_jsonl(&[
@@ -1480,9 +1338,6 @@ mod tests {
         );
     }
 
-    // U-7 An unknown `system` subtype must not be silently classified as
-    // Idle — that would let novel metadata envelopes spuriously close
-    // turns. The classifier walks back to the previous envelope instead.
     #[test]
     fn claude_unknown_system_subtype_falls_back_to_previous_envelope() {
         let file = write_jsonl(&[
@@ -1509,19 +1364,12 @@ mod tests {
         );
     }
 
-    // ----------------------------------------------------------------------
-    // #3030 — torn trailing write: a single truncated *housekeeping* trailing
-    // line (writer mid-flush) must not pin the strict probe Busy forever. The
-    // probe skips just that one trailing partial and reads the prior complete
-    // terminator → Ready.
-    // ----------------------------------------------------------------------
     #[test]
     fn structured_jsonl_ready_torn_trailing_housekeeping_partial_is_ready() {
         let file = write_jsonl(&[
             r#"{"type":"user","message":{"content":"hi"}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#,
             r#"{"type":"result","result":"done","session_id":"s"}"#,
-            // Torn trailing housekeeping write (no closing brace).
             r#"{"type":"permission-mode","mode":"def"#,
         ]);
         let len = std::fs::metadata(file.path()).unwrap().len();
@@ -1539,10 +1387,6 @@ mod tests {
         );
     }
 
-    // #3030 false-idle guard: a torn trailing fragment that is too short to
-    // identify (could be the start of a new `user`/`assistant` envelope) must
-    // NOT be skipped — stay Busy. This is the same race the #2790 guard
-    // protected, re-verified under the torn-write skip logic.
     #[test]
     fn structured_jsonl_ready_torn_trailing_unidentifiable_partial_stays_busy() {
         let file = write_jsonl(&[
@@ -1564,9 +1408,6 @@ mod tests {
         );
     }
 
-    // #3030 false-idle guard: a torn trailing fragment that *does* identify as
-    // an active envelope (a partial new `user`) must keep the session Busy even
-    // though its line is truncated — never skip an active-looking partial.
     #[test]
     fn structured_jsonl_ready_torn_trailing_active_user_partial_stays_busy() {
         let file = write_jsonl(&[
@@ -1588,9 +1429,6 @@ mod tests {
         );
     }
 
-    // #3030 false-idle guard: only ONE trailing partial may be skipped. A torn
-    // housekeeping partial followed (above) by a *second* unparseable interior
-    // line must stay Busy — we never skip multiple/interior partials.
     #[test]
     fn structured_jsonl_ready_torn_trailing_then_interior_partial_stays_busy() {
         let file = write_jsonl(&[
@@ -1613,9 +1451,6 @@ mod tests {
         );
     }
 
-    // #3030 false-idle guard: a torn trailing partial sitting above a still
-    // *streaming* assistant envelope must stay Busy — skipping the housekeeping
-    // partial must reveal the streaming signal, not an idle one.
     #[test]
     fn structured_jsonl_ready_torn_trailing_above_streaming_stays_busy() {
         let file = write_jsonl(&[
@@ -1638,19 +1473,10 @@ mod tests {
         );
     }
 
-    // ----------------------------------------------------------------------
-    // #3030 — unknown-envelope-hiding-terminator: a renamed `/model`-view mode
-    // envelope (structurally recognized as housekeeping) must be skipped to
-    // reveal the real terminator beneath it. The structural match maps it to
-    // Unknown, NOT Idle — so it can only *uncover* a terminator, never create
-    // one.
-    // ----------------------------------------------------------------------
     #[test]
     fn structured_jsonl_ready_renamed_mode_housekeeping_uncovers_terminator() {
         let file = write_jsonl(&[
             r#"{"type":"result","result":"done","session_id":"s"}"#,
-            // Hypothetical future rename of the interactive-view housekeeping
-            // envelope; structurally still a mode marker.
             r#"{"type":"model-mode","model":"opus"}"#,
             r#"{"type":"permission_mode","permissionMode":"default"}"#,
         ]);
@@ -1669,9 +1495,6 @@ mod tests {
         );
     }
 
-    // #3030 false-idle guard: a renamed mode housekeeping envelope must NOT
-    // itself be treated as idle when there is no terminator beneath it — the
-    // session stays Busy (Unknown, not Idle).
     #[test]
     fn structured_jsonl_ready_renamed_mode_without_terminator_stays_busy() {
         let file = write_jsonl(&[
@@ -1693,9 +1516,6 @@ mod tests {
         );
     }
 
-    // #3030 false-idle guard: a genuinely unknown (non-mode) envelope after a
-    // streaming assistant must NOT count as idle — it is skipped, the streaming
-    // signal beneath wins → Busy. Confirms unknowns are never upgraded to idle.
     #[test]
     fn structured_jsonl_ready_unknown_envelope_above_streaming_stays_busy() {
         let file = write_jsonl(&[
@@ -1717,15 +1537,6 @@ mod tests {
         );
     }
 
-    // #3030 / reviewer P2: the broader mode-family hardening is intentionally
-    // NOT wired into the standard observer's classifier. A completed turn that
-    // trails a renamed `/model` housekeeping envelope (`model-mode`) must walk
-    // back across it to the real `result` terminator and report Idle — NOT stop
-    // at the housekeeping line and report not-ready. (Mapping the whole family
-    // to Unknown here would regress completion/readiness paths that pass no
-    // consumed offset and rely on this walk-back.) `permission-mode` keeps its
-    // narrow Unknown special case for the fresh-restart race (#2712); see the
-    // dedicated test above.
     #[test]
     fn claude_trailing_renamed_mode_walks_back_to_terminator() {
         let file = write_jsonl(&[
@@ -1739,11 +1550,6 @@ mod tests {
         );
     }
 
-    // ----------------------------------------------------------------------
-    // #3030 — tail window: a terminator older than the default 64KB window
-    // (pushed out by a large post-terminator housekeeping burst) must still be
-    // found by the bounded widened re-scan → Ready, instead of being stuck Busy.
-    // ----------------------------------------------------------------------
     #[test]
     fn structured_jsonl_ready_terminator_beyond_default_window_is_ready() {
         let mut lines: Vec<String> = vec![
@@ -1752,8 +1558,6 @@ mod tests {
                 .to_string(),
             r#"{"type":"result","result":"done","session_id":"s"}"#.to_string(),
         ];
-        // Append > 64KB of post-terminator housekeeping to push the terminator
-        // out of the default tail window.
         let filler = r#"{"type":"pr-link","url":"https://example.com/pr/very-long-path-padding-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
         let mut bytes = 0usize;
         while bytes < (TURN_STATE_TAIL_BYTES as usize) + 4096 {
@@ -1781,9 +1585,6 @@ mod tests {
         );
     }
 
-    // #3030 false-idle guard for the tail window: if neither the default nor
-    // the widened window contains a terminator (only streaming/housekeeping)
-    // the session must stay Busy — widening must never manufacture an idle.
     #[test]
     fn structured_jsonl_ready_no_terminator_in_large_file_stays_busy() {
         let mut lines: Vec<String> = vec![
@@ -1813,9 +1614,6 @@ mod tests {
         );
     }
 
-    // #3030 Codex parity: the torn-trailing skip must NOT apply to Codex (it has
-    // no safe-to-skip post-turn housekeeping family) — a torn trailing Codex
-    // line stays Busy.
     #[test]
     fn structured_jsonl_ready_codex_torn_trailing_partial_stays_busy() {
         let file = write_jsonl(&[
@@ -1837,8 +1635,6 @@ mod tests {
         );
     }
 
-    // #3030 unit coverage for the structural mode-type matcher: it must catch
-    // the mode/permission family and never catch a real turn-state type.
     #[test]
     fn interactive_mode_housekeeping_type_matches_only_mode_family() {
         assert!(is_interactive_mode_housekeeping_type("mode"));
@@ -1901,12 +1697,9 @@ mod tests {
         }
     }
 
-    // The turn-END terminator classifier directly: only the narrow per-provider
-    // subset returns true.
     #[test]
     fn envelope_is_turn_end_terminator_narrow_subset() {
         let p = |s: &str| serde_json::from_str::<Value>(s).unwrap();
-        // Codex: only turn.completed.
         assert!(envelope_is_turn_end_terminator(
             &ProviderKind::Codex,
             &p(r#"{"type":"turn.completed"}"#)
@@ -1919,7 +1712,6 @@ mod tests {
             &ProviderKind::Codex,
             &p(r#"{"type":"item.completed","item":{"type":"agent_message"}}"#)
         ));
-        // Claude: result + turn_duration/stop_hook_summary, NOT init.
         assert!(envelope_is_turn_end_terminator(
             &ProviderKind::Claude,
             &p(r#"{"type":"result"}"#)

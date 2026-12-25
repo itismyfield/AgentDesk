@@ -12,7 +12,6 @@ pub(super) fn ingress(reply: Option<String>, queued: bool, worker: bool) -> Retr
     if queued || worker {
         RetryPromptContext::restore(reply)
     } else {
-        // Fresh user bytes are always raw, including text resembling our wire envelope.
         RetryPromptContext::raw(reply)
     }
 }

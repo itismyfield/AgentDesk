@@ -21,7 +21,7 @@ impl Settlement {
     }
 
     #[cfg(unix)]
-    pub(super) fn validate_closed_episode(&self, namespace: &str) -> Result<(), String> {
+    pub(in super::super) fn validate_closed_episode(&self, namespace: &str) -> Result<(), String> {
         let Some(proof) = self.closed_episode_proof() else {
             return if self.extra.contains_key(ACK) {
                 Err("closed episode acknowledgement lacks proof".into())
@@ -71,24 +71,6 @@ impl Settlement {
             return Err("closed episode proof does not own this settlement".into());
         }
         Ok(())
-    }
-}
-
-#[cfg(all(unix, any(test, feature = "test-support")))]
-impl Registry {
-    pub fn ack_closed_episode_for_tests(
-        &self,
-        namespace: &str,
-        ticket: &Ticket,
-        proof: Value,
-    ) -> Result<(), String> {
-        self.fixture_settlement_mut(namespace, ticket, "fixture missing", |saved| {
-            let ack = digest(&saved.ticket, &proof)?;
-            saved.extra.insert(PROOF.into(), proof);
-            saved.extra.insert(ACK.into(), ack);
-            saved.cleanup_complete = true;
-            saved.validate_closed_episode(namespace)
-        })
     }
 }
 

@@ -1,6 +1,3 @@
-//! Herdr launch preparation for one channel's canonical row.
-//! Durable Pending and user-default grants precede create; retries only probe.
-
 mod child_permit;
 pub use child_permit::ChildLaunchPermit;
 use child_permit::{Ready, WriterPolicy, writer_kind};
@@ -60,10 +57,8 @@ pub(crate) const ENDPOINT_MISSING: &str = "endpoint_missing";
 #[cfg(any(test, feature = "test-support"))]
 pub const ENDPOINT_MISSING_FOR_TEST: &str = ENDPOINT_MISSING;
 pub const RELAY_PLAN_DIFFERS: &str = "relay plan names another owner, kind or endpoint";
-/// The row kind of a channel's canonical owner: every launch but a planned relay's.
 const CHANNEL_OWNER: SessionIdentityKind = SessionIdentityKind::DiscordChannel;
 
-/// The recorded relay a launch starts in its pane; none on a host without recorded stdio.
 #[cfg(unix)]
 pub type RecordedRelay = Option<Arc<crate::services::agy_acp::relay::launch::RelayLaunch>>;
 #[cfg(not(unix))]
@@ -79,7 +74,6 @@ fn relay_plan(relay: &RecordedRelay) -> Option<&RecordedStdio> {
     relay.as_ref().map(|never| match *never {})
 }
 const HOST_KIND_TEMP_EXT: &str = "host_kind";
-/// What Herdr gives every pane process, with identity keys first.
 pub const HERDR_PANE_ENV: [&str; 8] = [
     "HERDR_ENV",
     "HERDR_PANE_ID",
@@ -93,26 +87,19 @@ pub const HERDR_PANE_ENV: [&str; 8] = [
 
 pub(crate) const HERDR_PROVIDER_ENV: (&[&str], &[&str]) = HERDR_PANE_ENV.split_at(2);
 
-/// Whether `channel` is the Codex canary and configured for Herdr: the one channel whose retired
-/// execution a blocked writer may bootstrap.
 pub(crate) fn herdr_canary(channel: u64) -> bool {
     channel == crate::services::codex_tui::canary::CANARY_CHANNEL
         && crate::config::session_hosts::has_herdr_endpoint(channel)
 }
 
-/// Whether the channel's O writer could take a Herdr turn of `kind`'s provider now.
 pub fn o_writer_ready(channel: u64, kind: RuntimeHandoffKind) -> bool {
     o_ready_at(runtime_root().as_deref(), channel, kind)
 }
 
-/// O owns the channel's output, its writer accepts work, and its store holds a binding
-/// checkpoint, which only a found baseline or an applied binding writes; the store is not opened.
 fn o_ready_at(runtime_root: Option<&Path>, channel: u64, kind: RuntimeHandoffKind) -> bool {
     o_owns_seeded(runtime_root, channel, kind, || writer_accepts(channel))
 }
 
-/// O ownership and the binding checkpoint without the writer's acceptance, which a blocked writer
-/// gains only from the launch it waits for.
 pub(crate) fn o_bootstrap_base(channel: u64, kind: RuntimeHandoffKind) -> bool {
     o_owns_seeded(runtime_root().as_deref(), channel, kind, || true)
 }
@@ -141,29 +128,13 @@ fn writer_accepts(channel: u64) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HerdrCreateOutcome {
-    Created {
-        pane_id: String,
-    },
-    /// Nothing reached the server.
+    Created { pane_id: String },
     NotSent(String),
-    /// The server may have acted without a usable reply: lost ACK, wrong id, remote error.
     Indeterminate(String),
-    /// Workspace setup failed before provider input. Keep the Pending unplaced so recovery can
-    /// find the shell by its launch marker or token and dispose of it before retrying.
-    CreatedWithoutCommand {
-        pane_id: String,
-        detail: String,
-    },
-    /// The pane exists but its command was not confirmed to start (cwd mismatch, policy lost,
-    /// unclear input reply). The pane is recorded; nothing is resent or killed.
-    CreatedUnconfirmed {
-        pane_id: String,
-        detail: String,
-    },
+    CreatedWithoutCommand { pane_id: String, detail: String },
+    CreatedUnconfirmed { pane_id: String, detail: String },
 }
 
-/// What launch evidence must tie together: the pane, the execution, and the server the
-/// launch was sent to, after which the provider started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceProbe {
     pub location: HostedLocation,
@@ -173,7 +144,6 @@ pub struct EvidenceProbe {
     pub witness: ServerWitness,
 }
 
-/// Herdr calls of one launch. They run on a blocking thread with no DB transaction open.
 pub trait HerdrLaunchHost: Send + Sync {
     fn create_permit<'a>(&'a self, _: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
         Box::pin(async { Err("user-default policy source unavailable".into()) })
@@ -205,10 +175,7 @@ pub trait HerdrLaunchHost: Send + Sync {
         HerdrCreateOutcome::NotSent("user-default create adapter unavailable".into())
     }
 
-    /// Root shell and provider of the pane as launch evidence, from reads only, or why not.
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap>;
-    /// The server an unplaced launch's panes are read and removed on, under that endpoint's write
-    /// policy for execution `nonce`.
     fn unplaced_witness(
         &self,
         _: &HerdrLaunchEndpoint,
@@ -216,7 +183,6 @@ pub trait HerdrLaunchHost: Send + Sync {
     ) -> Result<ServerWitness, String> {
         Err("unplaced resolution unsupported".into())
     }
-    /// Every pane of `logical_key`'s workspaces on `endpoint`, each answer from `witness`'s server.
     fn channel_panes(
         &self,
         _: &HerdrLaunchEndpoint,
@@ -225,8 +191,6 @@ pub trait HerdrLaunchHost: Send + Sync {
     ) -> Result<Vec<unplaced::ChannelPane>, String> {
         Err("channel pane listing unsupported".into())
     }
-    /// Closes execution `nonce`'s create residue under that endpoint's write policy, then confirms
-    /// the pane and its root shell are gone.
     fn dispose_residue(
         &self,
         _: &HerdrLaunchEndpoint,
@@ -246,7 +210,6 @@ pub struct HerdrLaunch {
     pub expected_native_session_id: Option<String>,
     pub resume: bool,
     pub resume_start: Option<crate::services::tui_prompt_dedupe::binding_context::ResumeStart>,
-    /// Where the provider's hooks may name a transcript; a Claude launch reads its own setting.
     pub provider_root: Option<PathBuf>,
 }
 
@@ -266,14 +229,11 @@ impl HerdrLaunchCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HerdrLaunchOutcome {
-    /// The pane location is stored; `evidence` tells whether its process stamps are too.
     Launched {
         execution_nonce: String,
         location: HostedLocation,
         evidence: Result<(), EvidenceGap>,
     },
-    /// The pane may exist unrecorded. Pending stays and nothing is resent; a later turn or
-    /// restart pass resolves it ([`unplaced`]).
     Indeterminate {
         execution_nonce: String,
         detail: String,
@@ -282,26 +242,16 @@ pub enum HerdrLaunchOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HerdrLaunchError {
-    /// Refused before any I/O.
     Unsupported(&'static str),
-    /// The prepared cwd or command cannot run in a pane; refused before Pending.
     Ineligible(String),
-    /// The canonical row is missing, unreadable or conflicting.
     Row(String),
-    /// The row holds a Pending, Bound or unreadable record (`None`).
     Occupied(Option<HostedState>),
-    /// The retired predecessor's input hold is not confirmed durably absent.
     RetiredHold(String),
     Prepare(String),
-    /// The grant store cannot establish whether authority was recorded.
     GrantUnavailable(String),
-    /// Pending did not commit; nothing was created.
     Pending(String),
-    /// Pending committed without its markers; nothing was created, so its Pending is retired.
     Marker(String),
-    /// The create request never left, so no pane can exist and its Pending is retired.
     NotSent(String),
-    /// The Pending pane still has no launch evidence; nothing was created, typed or removed.
     Evidence(EvidenceGap),
 }
 
@@ -310,7 +260,6 @@ thread_local! {
     static WRITER_ACCEPTS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// Stands in for the writer's readiness on this thread until dropped.
 #[cfg(any(test, feature = "test-support"))]
 pub struct WriterAcceptsGuard(Option<bool>);
 
@@ -350,7 +299,6 @@ pub async fn retire_unsent_for_test(
     retire_unsent(pool, (owner, CHANNEL_OWNER), nonce, error).await
 }
 
-/// An O store sealed over `channels` with no checkpoint yet, as a writer's first start leaves it.
 #[cfg(any(test, feature = "test-support"))]
 pub fn o_store_for_test(
     runtime_root: &Path,
@@ -378,7 +326,6 @@ pub fn o_store_for_test(
     (store, era)
 }
 
-/// First step of every Herdr launch; it reads nothing and refuses an incomplete endpoint.
 fn admit(endpoint: Option<&HerdrLaunchEndpoint>) -> Result<&HerdrLaunchEndpoint, HerdrLaunchError> {
     let filled = |values: [&str; 3]| values.iter().all(|value| !value.trim().is_empty());
     endpoint
@@ -387,13 +334,10 @@ fn admit(endpoint: Option<&HerdrLaunchEndpoint>) -> Result<&HerdrLaunchEndpoint,
         .ok_or(HerdrLaunchError::Unsupported(ENDPOINT_MISSING))
 }
 
-/// The initial create label and the legacy label for workspaces that predate launch metadata.
 pub fn workspace_marker(logical_key: &str, nonce: &str) -> String {
     format!("{logical_key}#{nonce}")
 }
 
-/// An existing absolute cwd and one line of command, since the command is typed into the
-/// pane followed by Enter. Herdr opens a missing cwd in HOME without an error.
 pub(crate) fn launch_command_eligible(cwd: &Path, command: &str) -> Result<(), String> {
     if !cwd.is_absolute() || cwd.to_str().is_none() {
         return Err(format!("cwd {} is not an absolute path", cwd.display()));
@@ -433,7 +377,6 @@ pub fn unset_herdr_env_before_exec(script: &str) -> Result<String, String> {
     Ok(format!("{setup}{} &&\n{command}", unset_herdr_env(true)))
 }
 
-/// Prepares and starts one Herdr execution for `launch.owner`'s canonical channel row.
 pub async fn launch_herdr_session(
     pool: &PgPool,
     launch: HerdrLaunch,
@@ -534,8 +477,6 @@ pub mod test_support {
     }
 }
 
-/// Like [`launch_herdr_session`] for the destination's canonical row of kind `identity`.
-/// A `relay` plan must match the owner, kind and endpoint. It sets the nonce and validates create.
 pub async fn launch_herdr_session_as(
     pool: &PgPool,
     launch: HerdrLaunch,
@@ -773,10 +714,8 @@ async fn reserve(
         }
         Err(error) => return Err(HerdrLaunchError::Pending(error)),
     }
-    // The new execution is held until a reconcile admits it; an earlier admission ends here.
     crate::services::tui_prompt_dedupe::install_herdr_execution(&owner.logical_key, &nonce);
     let markers = record_host_marker(&owner.logical_key, &host).map_err(HerdrLaunchError::Marker);
-    // Hooks and binding events name an execution by its spawn nonce marker, as on tmux.
     #[cfg(unix)]
     let markers = markers.and_then(|()| {
         crate::services::tmux_common::spawn_markers::stamp_spawn_markers(
@@ -953,7 +892,6 @@ async fn launch_as(
     let location = pane_location(&endpoint, pane_id);
     #[cfg(any(test, feature = "test-support"))]
     clear_epoch::test_support::before_projection(&owner);
-    // The row is read again after the socket call: only this nonce's Pending takes the pane.
     let recorded = match load_row(pool, &owner, identity).await {
         Ok(current) => {
             record_pane_location_pg(pool, &current, &owner, &nonce, location.clone()).await
@@ -966,7 +904,6 @@ async fn launch_as(
             location.pane_id
         )));
     }
-    // The pane is recorded where reconcile finds it; its unconfirmed command is never retried.
     if let Some(detail) = unconfirmed {
         return Ok(indeterminate(format!(
             "pane {}: {detail}",
@@ -988,8 +925,6 @@ async fn launch_as(
     })
 }
 
-/// Retires this launch's own Pending, then its runtime hint, once no create left for it; a row that
-/// moved on or names a pane is kept. Returns `error`, the failure that proved nothing was sent.
 pub(crate) async fn retire_unsent(
     pool: &PgPool,
     (owner, kind): (&HostedOwner, SessionIdentityKind),
@@ -1005,8 +940,6 @@ pub(crate) async fn retire_unsent(
     error
 }
 
-/// Retires Pending `nonce` with no launch evidence whose recorded pane is `placed` (`None`: no
-/// pane), by a CAS on the row read here.
 pub async fn retire_own_pending(
     pool: &PgPool,
     owner: &HostedOwner,
@@ -1071,8 +1004,6 @@ async fn retire_own_pending_as(
     }
 }
 
-/// The pane of a Pending that has one on this endpoint but no evidence: its provider was
-/// not confirmed when it was launched.
 fn awaiting_evidence<'a>(
     record: &'a HostedExecution,
     endpoint: &HerdrLaunchEndpoint,
@@ -1085,8 +1016,6 @@ fn awaiting_evidence<'a>(
     (record.state == HostedState::Pending && record.expected.is_none() && here).then_some(location)
 }
 
-/// Probes the recorded pane under the selected policy's exact witness. No process that started
-/// before the execution's binding context existed can carry its nonce.
 async fn probe_again(
     pool: &PgPool,
     (owner, kind): (&HostedOwner, SessionIdentityKind),
@@ -1115,8 +1044,6 @@ async fn probe_again(
     })
 }
 
-/// Stores the probed evidence on this nonce's Pending; a stored value that differs is left
-/// in place.
 async fn record_evidence(
     pool: &PgPool,
     (owner, kind): (&HostedOwner, SessionIdentityKind),
@@ -1137,7 +1064,6 @@ async fn record_evidence(
     }
 }
 
-/// `None` when the call panicked: the request may already have reached the server.
 async fn on_blocking_thread<R: Send + 'static>(
     host: &Arc<dyn HerdrLaunchHost>,
     call: impl FnOnce(&dyn HerdrLaunchHost) -> R + Send + 'static,

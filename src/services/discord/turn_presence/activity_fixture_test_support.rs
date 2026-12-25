@@ -40,9 +40,7 @@ pub struct Fake {
     folds: AtomicUsize,
     pub jobs: Mutex<Vec<Job>>,
     pub spawns: AtomicUsize,
-    /// The next pane read reports it started, then waits until released.
     pub pause: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
-    /// A host read pauses independently from the pane readiness read.
     pub host_pause: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
@@ -67,7 +65,6 @@ impl Ports for Fake {
         self.present.load(Ordering::SeqCst)
     }
     fn final_ready(&self, _: &str) -> bool {
-        // Taken before waiting, so another read meanwhile does not block on this lock.
         let pause = lock(&self.pause).take();
         if let Some((started, release)) = pause {
             started.send(()).unwrap();
@@ -85,7 +82,6 @@ impl Ports for Fake {
     }
 }
 
-/// One channel's watch with scripted ports; workers run only when the test says so.
 pub struct Probe {
     pub watch: Arc<Mutex<Watch>>,
     pub fake: Arc<Fake>,
@@ -149,7 +145,6 @@ impl Probe {
         ran
     }
 
-    /// Asks until no worker is left to finish; a probe that keeps rebuilding stays `catching_up`.
     pub fn settle(&self) -> (Activity, &'static str) {
         let mut answer = self.ask();
         for _ in 0..8 {
@@ -244,7 +239,6 @@ pub fn codex(kind: &str, id: &str) -> serde_json::Value {
     json!({"type":"event_msg","payload":{"type":kind,"turn_id":id}})
 }
 
-/// A Claude probe bound to one transcript holding `rows`.
 pub fn claude(root: &Path, rows: &[serde_json::Value]) -> (Probe, std::path::PathBuf) {
     std::fs::create_dir_all(root).unwrap();
     let path = root.join("parent.jsonl");
@@ -292,7 +286,6 @@ pub fn strict_reading(probe: &Probe) -> Reading {
     Reading::bound(observed, stamp, Some(probe.watch.clone()), Some(SESSION))
 }
 
-/// A paused probe, its transcript, what overtakes its pane read and what the overtaking ask reads.
 pub type Overtaken<'a> = (
     Probe,
     std::path::PathBuf,
@@ -300,7 +293,6 @@ pub type Overtaken<'a> = (
     (Activity, &'static str),
 );
 
-/// Keeps this thread's binding-log root for the life of a fixture.
 pub struct BindingRoot(Option<std::path::PathBuf>);
 
 impl BindingRoot {
@@ -318,7 +310,6 @@ impl Drop for BindingRoot {
     }
 }
 
-/// The channel's binding log as one record of execution `nonce` naming `path` as `session`'s source.
 pub fn log_turn_source(
     provider: &ProviderKind,
     channel: u64,
@@ -351,7 +342,6 @@ pub fn log_turn_source(
     std::fs::write(root.join(format!("{channel}.log")), line).unwrap();
 }
 
-/// The reason effect points read once the channel's rebuild finished.
 pub async fn settled_reason(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -367,7 +357,6 @@ pub async fn settled_reason(
     panic!("channel {channel} never finished catching up");
 }
 
-/// Waits for the live binding-log worker, then returns a fresh effect-point reading.
 pub async fn companion_settled_activity(shared: &Arc<SharedData>, channel: u64) -> Observed {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -383,7 +372,6 @@ pub async fn companion_settled_activity(shared: &Arc<SharedData>, channel: u64) 
     .expect("actual Codex binding-log worker did not finish")
 }
 
-/// Advances the production watch's monotonic age without a ten-minute wall-clock sleep.
 pub fn companion_age_open_watch(channel: u64, age: Duration) {
     let watch = lock(&WATCHES)
         .get(&channel)
@@ -397,7 +385,6 @@ pub fn companion_age_open_watch(channel: u64, age: Duration) {
     watch.grew_at = Instant::now() - age;
 }
 
-/// The actual Unbound collector's verdict before its public reason is aggregated.
 pub async fn unbound_verdict_for_tests(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -516,7 +503,6 @@ impl HandoffMutation {
     }
 }
 
-/// Runs the production judge/rebuild/install path while the test owns worker completion.
 pub struct NoticeReaderProbe {
     probe: Probe,
     channel: u64,
@@ -574,10 +560,6 @@ impl NoticeReaderProbe {
         *lock(&self.probe.fake.seq) = Ok(1);
     }
 }
-
-#[cfg(test)]
-#[path = "activity_tests/native_input_tests.rs"]
-mod native_input_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use super::observation_hook_test_support::ReadTrace;

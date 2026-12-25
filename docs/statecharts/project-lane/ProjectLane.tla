@@ -6,22 +6,38 @@ vars == <<lane>>
 Accounts == {1, 2}
 Terminal == {"Fallback", "Passed", "Failed", "Errored", "Cancelled"}
 
-Init == lane = [phase |-> "Reserved", seat |-> FALSE, live |-> 0,
+Init == \E review \in BOOLEAN :
+        lane = [review |-> review, changed |-> FALSE, phase |-> "Reserved", seat |-> FALSE, live |-> 0,
                 session |-> 0, node |-> 0, account |-> 0, blocked |-> {},
                 turns |-> 0, asks |-> 0, quotaFailures |-> 0,
-                cancel |-> FALSE, cancelProof |-> FALSE]
+                cancel |-> FALSE, cancelProof |-> FALSE, finish |-> FALSE, turnsAtFinish |-> 0]
+
+Refused == lane.review /\ lane.changed /\ Mutation # "accept-changed"
+
+ChangeTarget ==
+    /\ lane.phase = "Running" /\ ~lane.changed
+    /\ lane' = [lane EXCEPT !.changed = TRUE]
+
+RefuseChanged ==
+    /\ lane.phase \in {"Ready", "Review"} /\ Refused
+    /\ lane' = [lane EXCEPT !.phase = "Errored", !.seat = FALSE]
 
 Acquire ==
-    /\ lane.phase \in {"Reserved", "Deferred"}
+    /\ lane.phase \in {"Reserved", "Deferred"} /\ ~lane.finish
     /\ lane' = [lane EXCEPT !.phase = "Ready", !.seat = TRUE, !.node = 1]
 
 NoAccount ==
+    /\ lane.phase = "Ready"
+    /\ lane' = [lane EXCEPT !.phase = "Fallback", !.seat = FALSE]
+
+NoSeat ==
     /\ lane.phase = "Ready"
     /\ lane' = [lane EXCEPT !.phase = IF lane.session = 0 THEN "Fallback" ELSE "Deferred",
                  !.seat = FALSE]
 
 Launch(account) ==
-    /\ lane.phase = "Ready" /\ lane.live = 0 /\ lane.turns < 3
+    /\ lane.phase = "Ready" /\ lane.live = 0 /\ lane.turns < 3 /\ ~Refused
+    /\ (~lane.finish \/ Mutation = "start-after-finish")
     /\ account \in Accounts \ lane.blocked
     /\ lane' = [lane EXCEPT !.phase = "Running", !.live = 1, !.session = 1,
                  !.account = account, !.turns = @ + 1]
@@ -58,16 +74,27 @@ ProcessExit ==
 
 Orphan ==
     /\ lane.phase = "Running"
-    /\ lane' = [lane EXCEPT !.phase = "Errored", !.seat = FALSE, !.live = 0]
+    /\ \/ lane' = [lane EXCEPT !.phase = "Errored", !.seat = FALSE, !.live = 0]
+       \/ /\ lane.asks = 0 /\ ~lane.finish
+          /\ lane' = [lane EXCEPT !.phase = "Ready", !.live = 0, !.asks = 1]
 
 ValidReport ==
-    /\ lane.phase = "Review"
+    /\ lane.phase = "Review" /\ ~Refused
     /\ lane' = [lane EXCEPT !.phase = "Passed", !.seat = FALSE]
 
 InvalidReport ==
-    /\ lane.phase = "Review"
-    /\ IF lane.asks = 0 THEN lane' = [lane EXCEPT !.phase = "Ready", !.asks = 1]
+    /\ lane.phase = "Review" /\ ~Refused
+    /\ IF lane.asks = 0 /\ ~lane.finish THEN lane' = [lane EXCEPT !.phase = "Ready", !.asks = 1]
        ELSE lane' = [lane EXCEPT !.phase = "Errored", !.seat = FALSE]
+
+FinishAssigned ==
+    /\ lane.phase \notin Terminal /\ ~lane.cancel /\ ~lane.finish
+    /\ lane' = [lane EXCEPT !.finish = TRUE, !.turnsAtFinish = lane.turns]
+
+FinishSettled ==
+    /\ lane.finish /\ ~lane.cancel /\ lane.live = 0
+    /\ lane.phase \in {"Reserved", "Ready", "Deferred"}
+    /\ lane' = [lane EXCEPT !.phase = "Cancelled", !.seat = FALSE, !.cancelProof = TRUE]
 
 Cancel ==
     /\ lane.phase \notin Terminal \cup {"Stopping"} /\ ~lane.cancel
@@ -90,18 +117,85 @@ Wait ==
 
 Done == lane.phase \in Terminal /\ UNCHANGED vars
 
-Next == Acquire \/ NoAccount \/ (\E account \in Accounts : Launch(account))
+Next == ChangeTarget \/ RefuseChanged \/ Acquire \/ NoAccount \/ NoSeat \/ (\E account \in Accounts : Launch(account))
     \/ RepeatPoll \/ LostContact \/ RecoverContact \/ QuotaExit \/ QuotaReset
-    \/ ProcessExit \/ Orphan \/ ValidReport \/ InvalidReport \/ Cancel \/ StopExit \/ Wait \/ Done
+    \/ ProcessExit \/ Orphan \/ ValidReport \/ InvalidReport \/ FinishAssigned \/ FinishSettled \/ Cancel \/ StopExit \/ Wait \/ Done
 
 OneLiveProcess == lane.live <= 1
 LiveOwnerHasSeat == lane.live > 0 => lane.seat /\ lane.session = 1 /\ lane.node = 1
 UnknownKeepsOwner == lane.phase = "Unknown" => lane.live = 1 /\ lane.seat /\ lane.node = 1 /\ lane.session = 1
-FallbackNoSession == lane.phase = "Fallback" => lane.session = 0 /\ lane.turns = 0 /\ ~lane.seat /\ lane.live = 0
+FallbackNotLive == lane.phase = "Fallback" => ~lane.seat /\ lane.live = 0
 DeferredSameSession == lane.phase = "Deferred" => lane.session = 1 /\ lane.turns > 0 /\ ~lane.seat /\ lane.live = 0
+PassedReviewSawOneTarget == lane.phase = "Passed" /\ lane.review => ~lane.changed
 QuotaDoesNotCountFailure == lane.quotaFailures = 0
 AskAtMostOnce == lane.asks <= 1
+FinishStartsNothing == lane.finish => lane.turns = lane.turnsAtFinish
 NoLaunchAfterCancel == lane.cancel => lane.phase \in {"Stopping", "Unknown", "Cancelled"}
 CancelNeedsProof == lane.phase = "Cancelled" => lane.cancelProof /\ lane.live = 0
 TerminalReleasesSeat == lane.phase \in Terminal => ~lane.seat /\ lane.live = 0
+GateItems == {1, 2}
+GateConditions == {"after", "item_released", "deployment", "decision"}
+GateInit == \E overlap \in BOOLEAN :
+    lane = [overlap |-> overlap, held |-> [i \in GateItems |-> "none"],
+            ready |-> [i \in GateItems |-> FALSE],
+            open |-> [i \in GateItems |-> FALSE]]
+
+GateHold(i, condition) ==
+    /\ ~lane.open[i] /\ lane.held[i] = "none"
+    /\ lane' = [lane EXCEPT !.held[i] = condition, !.ready[i] = FALSE]
+
+GateProof(i) ==
+    /\ lane.held[i] \in GateConditions /\ ~lane.ready[i]
+    /\ lane' = [lane EXCEPT !.ready[i] = TRUE]
+
+GateRelease(i) ==
+    /\ lane.held[i] # "none" /\ lane.ready[i]
+    /\ lane' = [lane EXCEPT !.held[i] = "none", !.ready[i] = FALSE]
+
+GateManualClear(i) ==
+    /\ lane.held[i] # "none"
+    /\ lane' = [lane EXCEPT !.held[i] = "none", !.ready[i] = FALSE]
+
+GateReserve(i) ==
+    /\ ~lane.open[i] /\ (Mutation = "planner-no-hold" \/ lane.held[i] = "none")
+    /\ (Mutation = "planner-no-exclusion" \/ ~lane.overlap \/ ~lane.open[3-i])
+    /\ lane' = [lane EXCEPT !.open[i] = TRUE]
+
+GateSettle(i) ==
+    /\ lane.open[i]
+    /\ lane' = [lane EXCEPT !.open[i] = FALSE]
+
+GateNext == \E i \in GateItems :
+    (\E condition \in GateConditions : GateHold(i, condition))
+    \/ GateProof(i) \/ GateRelease(i) \/ GateManualClear(i)
+    \/ GateReserve(i) \/ GateSettle(i)
+
+GateOneWriter == lane.overlap => ~(lane.open[1] /\ lane.open[2])
+GateNoWorkDuringHold == \A i \in GateItems : lane.held[i] # "none" => ~lane.open[i]
+
+PauseItems == {1, 2}
+PauseInit == lane = [paused |-> TRUE, reserved |-> {}, accepted |-> {}]
+PauseResting == IF lane.paused THEN lane.reserved \cap {1} ELSE {}
+PausePlanned == lane.accepted \cup (lane.reserved \ PauseResting)
+
+PauseReserve(i) ==
+    /\ i \notin lane.accepted \cup lane.reserved
+    /\ Cardinality(PausePlanned) < 1
+    /\ lane' = [lane EXCEPT !.reserved = @ \cup {i}]
+
+PauseAccept(i) ==
+    /\ i \in lane.reserved
+    /\ ~(lane.paused /\ i = 1)
+    /\ (Mutation = "pause-overbook" \/ Cardinality(lane.accepted) < 1)
+    /\ lane' = [lane EXCEPT !.reserved = @ \ {i}, !.accepted = @ \cup {i}]
+
+PauseFinish(i) ==
+    /\ i \in lane.accepted
+    /\ lane' = [lane EXCEPT !.accepted = @ \ {i}]
+
+PauseToggle ==
+    lane' = [lane EXCEPT !.paused = ~@]
+
+PauseNext == PauseToggle \/ (\E i \in PauseItems : PauseReserve(i) \/ PauseAccept(i) \/ PauseFinish(i))
+PauseCapacity == Cardinality(lane.accepted) <= 1
 =======================================================================

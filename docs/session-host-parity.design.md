@@ -115,7 +115,7 @@ Discord의 실제 Public/Private/NewsThread만 parent로 인정한다. category 
 
    **site 전수표 요약(b3 1레그).** body site(`BodySite` 39개)마다 gate 안에서 기다렸다 한 번 보내는 안을 확인했다. 불가 7곳: W13(전역 `outbox_worker` custody drain 루프, 기다리면 전 채널 outbox 정지), W33(전 채널 공유 watchdog 안의 sync raw claim `health/recovery.rs:599`), W30·W30a·W31·W32·W35(부팅 restore 순차 루프). 나머지 async site도 같은 흐름의 sync peek가 claim보다 먼저 `ChildHeld`를 받아 대부분 건너뛰거나([pre-T3 tmux watcher L944](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs#L944)의 `unwrap_or(true)` 등) 버린다. 그래서 부팅 보류의 소유자를 gate로 둘 수 없고, 보류 지점을 본문이 생기기 전인 placement로 옮긴다.
 6. **late adoption의 시점**을 고정한다. 이미 committed init이면 own Committed/Held 복원이며 새 reservation을 만들지 않는다. init 없는 child를 BOOT 공개 전 **또는 watcher·turn_bridge 개방 전 child 분류 단계**에 발견했고 `late_adopt_capable`이면 `Candidate::reserved_late()`를 쓴다(`adoption.rs:137`, `host/first_init.rs:68`). 이후 처음 보는 child는 생산 경계가 **과거 legacy 실행·부채 없음까지 확인한 runtime fresh**일 때 Pending이며 등록 전 legacy send0이다(조회 실패는 placement 보류). 늦게 발견한 기존/불명 child는 late 분류를 유지한다. 부팅에서 late 예약된 child는 다음 placement가 기록해도 reserved_late로 이어진다. **인계는 진행 중 Legacy 전송과 late 턴이 끝난 뒤**다: placement가 late 턴 도중에 기록하더라도 child init 확정은 그 Legacy 전송의 정산을 기다리고, 다음 턴부터 O가 한 번 보낸다(상태 차트 `WriterThreadActive` `NoWait`). fresh Pending도 init/adoption 결정 전에 gate·placement·body에 노출해 take()가 Released로 바꾸는 통로를 열지 않고 §2-7의 완전 활성 경계와 묶는다. `channel_policy.rs:35` 불변식 범위를 이 두 초기 단계로 명시 확장한다. 일반 Pending의 body claim은 Released로 넘어갈 수 있어(`adoption.rs:286-294`) boot late child에 쓰면 안 된다. 같은 Candidate Arc·LateBoundary/send counter를 writer 재spawn에도 유지한다. 기존 late fence/custody·진행 중 legacy body claim이 끝난 경계에서 O가 인수하며 legacy/O 동시 body0이다. RED는 legacy 이력+재시작을 가로지르는 inflight tmux thread→O body1회, 일반 Pending·Candidate 재생성 뮤턴트 RED다.
-7. O-b 활성화는 parent 판정·child membership만 열지 않는다. `cutover.rs:30` boot_ownership, `owner_execution.rs:70,233` prepare/refresh, `o_writer_host.rs:429,796,868`, `writer/host.rs:530,684` start_managed, child source binding·checkpoint·ready wake를 한 계약으로 연결한다. parent ready는 child ready가 아니다. **현역 O gate 소비 지점 × child ID fixture에서 실제 판정=O**를 확인한다. [과거 census 목록](https://github.com/itismyfield/AgentDesk/blob/05998258db65ea9bd609f1bdd1ec6638d1eba0fe/scripts/check_tui_o_writer_census.py)은 역사 자료다. O snapshot.channels() 직접 소비 5파일은 아래 표대로 shared view를 읽는다. Discord intake뿐 아니라 dispatch·routine TUI·terminal thread 등록을 RED에 포함한다. source-not-bound는 O 전환만으로 해결됐다고 보지 않고 각 생산자의 child history watermark/native source 선등록을 검증한다(`history/v2.rs:395,545`).
+7. O-b 활성화는 parent 판정·child membership만 열지 않는다. `cutover.rs:30` boot_ownership, `owner_execution.rs:70,233` prepare/refresh, `o_writer_host.rs:429,796,868`, `writer/host.rs:530,684` start_managed, child source binding·checkpoint·ready wake를 한 계약으로 연결한다. parent ready는 child ready가 아니다. **현역 O gate 소비 지점 × child ID fixture에서 실제 판정=O**를 확인한다. [과거 census 목록](https://github.com/itismyfield/AgentDesk/blob/05998258db65ea9bd609f1bdd1ec6638d1eba0fe/scripts/check_tui_o_writer_census.py)은 역사 자료다. O snapshot.channels() 직접 소비 5파일은 아래 표대로 shared view를 읽는다. Discord intake뿐 아니라 dispatch·routine TUI·terminal thread 등록을 RED에 포함한다. source-not-bound는 O 전환만으로 해결됐다고 보지 않고 각 생산자의 child history watermark/native source 선등록을 검증한다(`history/v2.rs`).
 8. 종료/clear/restart는 actual child execution·nonce에만 I/O하며 parent·sibling을 건드리지 않는다. 설정 H지만 live T인 child도 actual-target operation을 쓴다. child store 은퇴는 아래 existing thread_gc 성공 경계에만 연결하며 host cleanup 권한·TTL을 넓히지 않는다.
 
 ### O-b 활성화 분할(b3a·b3b)
@@ -614,7 +614,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 
 ## #7583 잔존 경로 실측: 호스트 우회와 Process 표식
 
-기준: **`f7730305c88e98c3e8879ed352bd9e93346e7056`**. 아래 표는 이 커밋의 소스 좌표다. **운영 코드에서 trait를 통하지 않는 세션 호출이 남는다.** 예를 들어 유휴 복구는 [pre-T3 idle tmux readiness L38](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/destructive_cancel_gate/idle_tmux_readiness.rs#L38)에서 직접 화면을 얻는다. Process spawner가 없어졌어도 저장된 Process 종류는 여전히 `ProcessHost`를 선택한다. 계약 기준은 [당시 InteractiveSessionHost](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/session_host/traits.rs#L9-L80)의 create/submit/send_text/send_keys, presence/liveness/capture_screen, interrupt/terminate/recover다. Windows CI 통과·전환은 이 조사에서 확인하지 않았다. 두 DoD 모두 완료가 아니다.
+기준: **`f7730305c88e98c3e8879ed352bd9e93346e7056`**. 아래 표는 이 커밋의 소스 좌표다. **운영 코드에서 trait를 통하지 않는 세션 호출이 남는다.** 예를 들어 유휴 복구는 [pre-T3 idle tmux readiness L38](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/destructive_cancel_gate/idle_tmux_readiness.rs#L38)에서 직접 화면을 얻는다. Process 종류와 `ProcessHost`는 그 뒤 삭제됐다. 계약 기준은 [당시 InteractiveSessionHost](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/session_host/traits.rs#L9-L80)의 create/submit/send_text/send_keys, presence/liveness/capture_screen, interrupt/terminate/recover다. Windows CI 통과·전환은 이 조사에서 확인하지 않았다. 두 DoD 모두 완료가 아니다.
 
 **우회**는 해당 동작이 `InteractiveSessionHost`를 지나지 않는다는 뜻이다. 권한 검사가 없다는 뜻도, 배포 중에 실제 실행됐다는 뜻도 아니다. **T**는 #8118의 모든 provider 스레드 전환 후 #8709 tmux 은퇴, **H**는 소유권·동일 서버/실행 증거를 유지한 Herdr 경계 이관, **P**는 Process 소비자와 Windows 전환 확인, **운영도구**는 provider 세션과 별도인 서버·인증·배포 경로를 뜻한다. hc 인수는 #7438 실측 전까지 미확인이다.
 
@@ -624,7 +624,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | tmux 추가 직접 호출 | 제품 15 | 시험 1 |
 | 구체 TmuxHost 수신자 | trait 밖 51, trait 통과 30(직접 16·위임 13·내부 cleanup 1) | 시험 7 |
 | 구체 Herdr 관찰·인가 | trait 밖 53 (키 전송/종료 횟수 아님) | 시험·로컬 lookup·trait 경유는 이 수에서 제외 |
-| Process 정확 문자열 | 제품 47 (어댑터·값·분기 포함) | 시험 10, 주석 5 |
+| Process 정확 문자열 | 0 (기준 SHA에서는 47) | 0 (기준 SHA에서는 시험 10, 주석 5) |
 
 ### 1. 자동 결과: 여섯 tmux 경계 범주의 좌표
 
@@ -676,7 +676,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:107` | `read_as` | 관찰 → `pane_liveness` | 아니오 · T |
 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:1173` | `native_read` | 관찰 → `pane_liveness` | 아니오 · T |
 | `src/services/discord/router/message_handler/tui_followup.rs` (T3 이전 276행) | `claude_session_launch_mtime_cutoff` | 관찰 → `pane_pid` | 아니오 · T |
-| `src/services/discord/router/turn_start.rs:439` | `log_session_strategy_diagnostic` | 관찰 → `has_session` | 아니오 · T |
+| `src/services/discord/router/turn_start.rs` | `log_session_strategy_diagnostic` | 관찰 → `has_session` | 아니오 · T |
 | [pre-T3 session runtime L231](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/session_runtime.rs#L231) | `auto_restore_session_force` | 관찰 → `pane_current_path` | 아니오 · T |
 | [pre-T3 liveness L313](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/liveness.rs#L313) | `pane_streaming` | 관찰 → `capture_pane` | 아니오 · T |
 | [pre-T3 post stream exit L197](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/post_stream_exit.rs#L197) | `run_post_stream_exit` | 관찰 → `capture_pane` | 아니오 · T |
@@ -685,7 +685,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/discord/turn_stop/process_table.rs`(삭제됨; 당시 45행) | `pane_foreground_is_provider_wrapper` | 관찰 → `pane_pid` | 아니오 · T |
 | [pre-T3 codex tui restore L409](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/codex_tui_restore.rs#L409) | `codex_resume_session_id_from_tmux_pane` | 관찰 → `pane_pid` | 아니오 · T |
 | `src/services/herdr_launch/runtime_marker.rs:102` | `clear_owned` | 관찰 → `session_presence` | 아니오 · T |
-| `src/services/provider.rs:807` | `tmux_session_fallback_ready_for_input` | 관찰 → `capture_pane` | 아니오 · T |
+| [pre-T3 provider L803](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/provider.rs#L803) | `tmux_session_fallback_ready_for_input` | 관찰 → `capture_pane` | 아니오 · T |
 | [pre-T3 termination audit L183](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/termination_audit.rs#L183) | `record_termination_for_tmux` | 관찰 → `capture_pane` | 아니오 · T |
 | [당시 tmux common L347](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/tmux_common.rs#L347) | `sniff_background_agent_pending` | 관찰 → `capture_pane` | 아니오 · T |
 | [pre-T3 tmux turn liveness L106](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tmux_turn_liveness.rs#L106) | `provider_session_is_proven_idle_under_authority` | 관찰 → `capture_pane_timeout` | 아니오 · T |
@@ -702,7 +702,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/turn_lifecycle.rs:421` | `stop_turn_with_policy` | 관찰 → `has_session` | 아니오 · T |
 | `src/services/turn_lifecycle.rs:511` | `stop_turn_with_policy` | 관찰 → `has_session` | 아니오 · T |
 | `src/services/turn_lifecycle.rs:515` | `stop_turn_with_policy` | 관찰 → `has_session` | 아니오 · T |
-| `src/services/turn_lifecycle.rs:546` | `stop_turn_with_policy` | 관찰 → `has_session` | 아니오 · T |
+| [pre-T3 turn lifecycle L546](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/turn_lifecycle.rs#L546) | `stop_turn_with_policy` | 관찰 → `has_session` | 아니오 · T |
 
 ### 2. tmux 수동 대조: 어댑터·별칭·제어 스트림·실행 도구
 
@@ -761,7 +761,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | [pre-T3 tmux L83](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/tmux.rs#L83) | `loads` | 입력 → `load_busy_text` | 예 · create/submit 위임 |
 | [pre-T3 tmux L85](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/tmux.rs#L85) | `loads` | 버퍼 정리 → `discard_busy_buffer` | 아니오 · T |
 | [당시 작업 공간 신뢰 메뉴 판독](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/input/draft_hold.rs#L170) | `confirm_workspace_trust` | 관찰 → `capture_bounded` | 아니오 · T |
-| `src/services/codex.rs:946` | `cleanup_existing_codex_tui_session` | 종료 → `kill` | 아니오 · T |
+| [pre-T3 codex L944](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex.rs#L944) | `cleanup_existing_codex_tui_session` | 종료 → `kill` | 아니오 · T |
 | `src/services/codex.rs` | `resolve_codex_tui_tail_result` | 종료 → `kill` | 아니오 · T |
 | [pre-T3 first input L110](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch/first_input.rs#L110) | `create` | 생성 → `create_session` | 예 · create/submit 위임 |
 | [pre-T3 first input L186](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch/first_input.rs#L186) | `spawn_owned` | 생성 → `create_session` | 예 · create/submit 위임 |
@@ -781,7 +781,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | [pre-T3 managed reset L138](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/managed_reset.rs#L138) | `end_process` | 종료 → `kill` | 아니오 · T |
 | `src/services/discord/commands/restart/herdr.rs:537` | `resume_inner` | 관찰 → `presence` | 예 · 직접 trait |
 | [pre-T3 tmux recreate L57](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/tmux_recreate.rs#L57) | `kill_and_clean` | 종료 → `kill` | 아니오 · T |
-| `src/services/discord/host_liveness.rs:30` | `observe_liveness` | 관찰 → `liveness` | 예 · 직접 trait |
+| `src/services/discord/host_liveness.rs:29` | `observe_liveness` | 관찰 → `liveness` | 예 · 직접 trait |
 | `src/services/discord/host_liveness.rs` | `observe_presence` | 관찰 → `presence` | 예 · 직접 trait |
 | [pre-T3 codex L206](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/queue_io/input_owner/effect/codex.rs#L206) | `idle_codex` | 입력 → `load_busy_text` | 예 · create/submit 위임 |
 | [pre-T3 codex L211](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/queue_io/input_owner/effect/codex.rs#L211) | `idle_codex` | 버퍼 정리 → `discard_busy_buffer` | 아니오 · T |
@@ -933,95 +933,23 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 
 ### 4. Process의 이름·레지스트리·실제 PID를 분리
 
-세 심벌의 **고유 파일:줄**을 센다. 타입/정의·저장 형식·분기를 포함하므로 47은 운영 우회 횟수가 아니다. 아래 표는 각 분류 결과 및 삭제 선행을 구별한다.
+삭제 전 `9830ec7d9c`와 삭제 뒤의 **고유 파일:줄**을 `src`·`crates`에서 센다. 기준 SHA의 제품 47·시험 10·주석 5줄은 앞선 착지와 이 삭제로 모두 없어졌다.
 
-| 정확 문자열 | 제품 줄 | 시험 전용 줄 | 주석 줄 |
+| 정확 문자열 | 삭제 전 제품 줄 | 삭제 전 시험 줄 | 현재 |
 |---|---:|---:|---:|
-| `ProcessBackend` | 20 | 8 | 5 |
-| `ProcessHost` | 5 | 0 | 0 |
-| `HostKind::Process` | 23 | 2 | 0 |
-| 합집합(중복 제거) | 47 | 10 | 5 |
+| `ProcessBackend` | 7 | 0 | 0 |
+| `ProcessHost` | 0 | 0 | 0 |
+| `HostKind::Process` | 2 | 2 | 0 |
 
-`resolve.rs:60`은 두 문자열을 포함한다. 동일 줄의 반복까지 세면 제품 `ProcessBackend` 21회, `ProcessHost` 6회(각각 선언/표시 이름, static 타입/값 중복). 시험 10줄은 `src/cli/args.rs:945`, `turn_bridge/status_panel_tests.rs:465`, `delivery_epilogue_tests.rs:154,163,167`, `rowless_receipt_tests.rs:197,552,562`, [pre-T3 pane state L80](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/session_host/pane_state.rs#L80), `resolve.rs`이다. `"process"` 및 `"process_backend"`만 쓰는 호환 코드는 정확 문자열 집계에서 빠진다. 아래는 그 보완이며 행 수를 우회 건수로 해석하지 않는다. 아래 요약표의 상대경로는 별도 표시가 없으면 `src/services/` 아래다.
+저장된 `process`·`process_backend` 표지는 모르는 표지와 똑같이 읽어 보류하거나 거절한다. `"process"`를 호스트 값으로 비교하는 제품 코드는 옛 정리 원장을 처리하는 `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs:29,89`뿐이다. 아래는 이름이 비슷해도 남는 코드다.
 
 | 분류 | 근거 | 실제 역할 / 삭제 전 남는 계약 |
 |---|---|---|
-| 어댑터: trait 구현 1개 | [#7583 이전 process host L17–L80](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L17-L80); `session_host/resolve.rs` | `InteractiveSessionHost for ProcessHost`. 정상 키도 Missing/DeadOrAbsent, 입력은 transport 오류, 키·interrupt·capture는 거부, cwd/PID 없음. 프로세스를 띄우거나 레지스트리를 보지 않는다. 예전 식별자가 이 구현으로 가는 정적 선택과 함께 정리할 대상이다. |
 | 레지스트리: fixture / no-op | `session_backend.rs:44–97,127–134`; `[pre-T3 session probe L181–200](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/provider/session_probe.rs#L181-L200),241–261` | 기록·삭제·가짜 alive 변경은 `test/test-support` 전용. 일반 제품의 PID/생존값은 None/false, stopped-by-PID는 빌드 종류와 무관하게 빈 Vec. ProbeTarget 변환과 probe closure를 공급하지만 호스트 trait 구현은 아니다. 일반 파일 판독·스트림 파서는 이 레지스트리가 아니다. |
 | 제품: 레지스트리 읽는 정책 | `[pre-T3 first writer end L35](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude/tui_session_launch/first_writer_end.rs#L35),157`; [pre-T3 confirm L26–30](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/confirm.rs#L26-L30); [pre-T3 admin host guard L347–359](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/admin_host_guard.rs#L347-L359); `discord/commands/tui_passthrough.rs:214–238`; `discord/commands/control/clear_teardown/{[pre-T3 clear end record L133–136](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/clear_teardown/clear_end_record.rs#L133-L136),execution_cleanup.rs:163,321}`; `herdr_launch/runtime_marker.rs:72,101`; `tui_prompt_dedupe/runtime_binding/codex_policy/{[pre-T3 absent open L93–95](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/absent_open.rs#L93-L95),[pre-T3 clear relaunch L120–122](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs#L120-L122)}` | 종료/부재 판정, 레거시 판정, passthrough·marker 정리·재개를 막는 가짜 PID 증거. trait 호출이 아닌 직접 조회. fixture를 없앨 때 실제 Herdr/tmux 증거와 부재·해결 불능의 구분은 유지한다. |
-| 제품: 호스트 수거/관찰 | `discord/health/recovery/live_agent_recovery.rs:170,186–205`; `discord/turn_presence/activity/unbound/{live.rs:35,67,../unbound.rs:261,520}`; `session_host/{idle_cleanup.rs:77,96–109,140,resolve.rs:28–60,379–424}`; `dispatched_sessions/hosted_cleanup/thread_gc.rs:19,43–44` | 복구 fence, host 증거 및 충돌 투표, idle/GC 판정. 레지스트리 투표만 없는 운영 빌드와 달리 명시적 durable Process 증거는 남으므로, Process를 단순히 Tmux로 떨어뜨리면 안 된다. |
-| 제품: 저장 형식과 복구/분리 | `src/domain/host_observation.rs:5–20`; `agent_protocol.rs:65–96`; `discord/inflight/{model/serde_adapters.rs:25,finalizer_identity.rs:22,model.rs,host_recovery_guard.rs (T3 이전 30행)}`; `discord/recovery_engine.rs`; `discord/recovery_engine/{rebind_runtime.rs:36,restore_inflight.rs:203,manual_rebind/mod.rs:199}`; `[pre-T3 restore L260](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore.rs#L260),451`; [pre-T3 provider isolation L595](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/provider_isolation.rs#L595); [pre-T3 completion gate L97](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/completion_gate.rs#L97); `discord/turn_presence/activity/unbound/live_scope.rs:91,221`; `tui_turn_state.rs:245,328,348` | 예전 wire 식별자 해석, 레거시 정책, 복구 거절/배제, 종료 신호의 범위. trait가 아닌 값과 분기. 기록이 없는 레거시 row에도 `runtime_kind_for_recovery`가 ProcessBackend를 만들어내므로 과거 데이터 해석/거절을 보존한 뒤 제거 여부를 결정한다. |
-| 제품: 현재 replay·headless·thread | [pre-T3 replay scope L10–48](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/provider_dispatch/replay_scope.rs#L10-L48); `discord/replay_policy/live/tap.rs:39–58`; `discord/inflight/{process_driver_start.rs:17–43,host_locator.rs:100–154,191–208}`; `tui_o/cutover/channel_gate.rs,623–651` | replay scope는 tmux 키가 있지만 capability가 없을 때 현재도 문자열을 붙인다(래퍼 실행 아님); 파일 tap은 claim 가능성을 따진다. headless/capability 없는 agy는 배너와 drain 정책에 영향. ProcessThread는 저장 payload로 복구될 수 있어 setter 직접 호출 0만으로 죽었다고 단정하지 않는다. trait 구현 아님. |
+| 제품: 호스트 수거/관찰 | `discord/health/recovery/live_agent_recovery.rs:170,186–205`; `discord/turn_presence/activity/unbound/{live.rs:35,67,../unbound.rs:261,520}`; `session_host/{idle_cleanup.rs:77,96–109,140,resolve.rs:28–60,379–424}`; `dispatched_sessions/hosted_cleanup/thread_gc.rs:19,43–44` | 복구 fence, host 증거 및 충돌 투표, idle/GC 판정. 옛 `process` 표지는 모르는 표지로 읽혀 보류한다. |
 | 제품: 실제 PID 정리 별도 유지 | `provider/cancel_token_cleanup/executor.rs`의 `kill_pid_tree_guarded`; `session_backend.rs`의 `owned_cli_groups` | 소유권과 신원을 확인한 PID·CLI 그룹 정리는 그대로 둔다. 별도 /stop SIGINT 경로는 등록 조회가 늘 비어 있었으므로 삭제했다. |
 | 시험: fixture 소비자 | `src/server/routes/agents_crud.rs`; `discord/admin_host_guard_tests.rs:142,226,665`; `discord/commands/control/{clear_end_tests.rs:118,150,clear_persist_failure_tests.rs:387,462,codex_clear_relaunch_tests.rs}`; `discord/turn_presence/activity/unbound/live_review_tests.rs:233,245`; `discord/turn_stop/stop_host_tests.rs:52,71`; [pre-T3 managed reset L121–125](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/managed_reset.rs#L121-L125) | 가짜 PID로 수거·보호·재기동·stop 범위를 시험한다. managed_reset은 제품 함수 안의 시험 지원 분기만 해당. fixture를 걷더라도 외부 계약/회귀 테스트를 같은 근거로 없애지 않는다. |
-
-
-**정확 문자열 좌표 전수(합집합).** 같은 줄에 두 심벌이 있으면 한 행이다. 함수 밖 이름은 선언·재수출이며, 아래 “제품”은 소스 범위이지 런타임에 실행한 횟수가 아니다.
-
-| 호출 좌표 | 함수 | 동작 → 대상 | trait / 구분·선행 |
-|---|---|---|---|
-| `src/cli/args.rs:945` | `provider_wrappers_accept_process_backend_pipe_arguments` | `ProcessBackend` | 시험 전용 |
-| `src/services/agent_protocol.rs:70` | `선언` | `ProcessBackend` | 제품 · P |
-| `src/services/agent_protocol.rs:81` | `from_label` | `ProcessBackend` | 제품 · P |
-| `src/services/agent_protocol.rs:91` | `label` | `ProcessBackend` | 제품 · P |
-| `src/services/agent_protocol.rs:96` | `is_retired_pipe` | `ProcessBackend` | 제품 · P |
-| `src/services/discord/inflight/host_locator.rs:105` | `pin_process_thread` | `ProcessBackend` | 제품 · P |
-| `src/services/discord/inflight/host_locator.rs:122` | `process_thread_scope` | `ProcessBackend` | 제품 · P |
-| `src/services/discord/inflight/host_recovery_guard.rs` (T3 이전 30행) | `locator_witness` | `HostKind::Process` | 제품 · P |
-| `src/services/discord/inflight/model.rs:1049` | `runtime_kind_for_recovery` | `ProcessBackend` | 제품 · P |
-| `src/services/discord/inflight/model/serde_adapters.rs:25` | `deserialize_runtime_kind_tolerant` | `ProcessBackend` | 제품 · P |
-| `src/services/discord/inflight/process_driver_start.rs:27` | `stamp_process_driver_start` | `ProcessBackend` | 제품 · P |
-| `src/services/discord/recovery_engine.rs` | `runtime_handoff_for_recovery` | `ProcessBackend` | 제품 · P |
-| `src/services/discord/replay_policy/live/tap.rs:44` | `for_file` | `ProcessBackend` | 제품 · P |
-| [pre-T3 provider isolation L591](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/provider_isolation.rs#L591) | `apply_prelaunch_runtime_kind` | `ProcessBackend` | 주석 (미실행) |
-| [pre-T3 provider isolation L595](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/provider_isolation.rs#L595) | `apply_prelaunch_runtime_kind` | `ProcessBackend` | 제품 · P |
-| [pre-T3 completion gate L97](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/completion_gate.rs#L97) | `jsonl_terminal_can_confirm_completion` | `ProcessBackend` | 제품 · P |
-| `src/services/discord/turn_bridge/status_panel_tests.rs:465` | `confirmed_tui_footer_refresh_leaves_existing_body_alone` | `ProcessBackend` | 시험 전용 |
-| `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs:154` | `o_delegated_cancelled_partial_body_is_not_replaced` | `ProcessBackend` | 시험 전용 |
-| `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs:163` | `o_delegated_cancelled_partial_body_is_not_replaced` | `ProcessBackend` | 시험 전용 |
-| `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs:167` | `o_delegated_cancelled_partial_body_is_not_replaced` | `ProcessBackend` | 시험 전용 |
-| `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/rowless_receipt_tests.rs:197` | `exact_receipt_rowless_terminal_custody_long_partial_ack_survives_retry_5521` | `ProcessBackend` | 시험 전용 |
-| `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/rowless_receipt_tests.rs:552` | `o_delegated_foreign_custody_follows_destination_membership` | `ProcessBackend` | 시험 전용 |
-| `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/rowless_receipt_tests.rs:562` | `o_delegated_foreign_custody_follows_destination_membership` | `ProcessBackend` | 시험 전용 |
-| `src/services/discord/turn_finalizer/completion_signal.rs:18` | `선언` | `ProcessBackend` | 주석 (미실행) |
-| `src/services/discord/turn_presence/activity/unbound/live_scope.rs:91` | `historical_scope` | `ProcessBackend` | 제품 · P |
-| `src/services/discord/turn_presence/activity/unbound/live_scope.rs:221` | `scope` | `ProcessBackend` | 제품 · P |
-| `src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:43` | `gc_stale_fixed_working_sessions_filtered_pg` | `HostKind::Process` | 제품 · P |
-| `src/services/platform/tmux/availability.rs:6` (삭제됨) | `선언` | `ProcessBackend` | 주석 (미실행) |
-| [pre-T3 session probe L181](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/provider/session_probe.rs#L181) | `from_resolution` | `HostKind::Process` | 제품 · P |
-| [pre-T3 session probe L191](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/provider/session_probe.rs#L191) | `host_kind` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host.rs:127` | `선언` | `ProcessHost` | 제품 · P |
-| `src/services/session_host/idle_cleanup.rs:99` | `idle_cleanup_support` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/idle_cleanup.rs:108` | `idle_cleanup_support` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/idle_cleanup.rs:109` | `idle_cleanup_support` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/model.rs:23` | `process` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/model.rs:38` | `legacy_name` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/operation_policy.rs:23` | `historical_execution_liveness` | `HostKind::Process` | 제품 · P |
-| [pre-T3 pane state L80](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/session_host/pane_state.rs#L80) | `host_kind_marker_reports_every_on_disk_state_without_a_tmux_default` | `HostKind::Process` | 시험 전용 |
-| [#7583 이전 process host L8](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L8) | `선언` | `ProcessHost` | 제품 · P |
-| [#7583 이전 process host L12](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L12) | `refused` | `HostKind::Process` | 제품 · P |
-| [#7583 이전 process host L17](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L17) | `선언` | `ProcessHost` | 제품 · P |
-| [#7583 이전 process host L19](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L19) | `kind` | `HostKind::Process` | 제품 · P |
-| [#7583 이전 process host L68](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L68) | `capture_screen` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/recover.rs:297` | `recover` | `HostKind::Process` | 제품 · P |
-| [조사 당시 resolve L6](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/session_host/resolve.rs#L6) | `선언` | `ProcessHost` | 제품 · P |
-| [조사 당시 resolve L43](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/session_host/resolve.rs#L43) | `resolve_host_kind` | `HostKind::Process` | 제품 · P |
-| [조사 당시 resolve L60](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/session_host/resolve.rs#L60) | `kind_hint` | `ProcessBackend`, `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs` | `with_host_marker` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs` | `legacy_ref` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs` | `resolve_session_target` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs` | `witnessed_host` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs` | `witnessed_host` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs` | `host_votes` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs` | `선언` | `ProcessHost` | 제품 · P |
-| `src/services/session_host/resolve.rs` | `host_for` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs` | `durable_tmux_with_registry_hit_is_a_conflict` | `HostKind::Process` | 시험 전용 |
-| `src/services/tmux_wrapper.rs:10`(삭제됨) | `선언` | `ProcessBackend` | 주석 (미실행) |
-| `src/services/tmux_wrapper.rs:72`(삭제됨) | `선언` | `ProcessBackend` | 주석 (미실행) |
-| `src/services/tui_o/cutover/channel_gate.rs` | `runtime_kind` | `ProcessBackend` | 제품 · P |
-| `src/services/tui_turn_state.rs:245` | `provider_runtime_has_structured_jsonl_turn_state` | `ProcessBackend` | 제품 · P |
-| `src/services/tui_turn_state.rs:328` | `runtime_binding_ready_for_input` | `ProcessBackend` | 제품 · P |
-| `src/services/tui_turn_state.rs:348` | `runtime_binding_turn_state` | `ProcessBackend` | 제품 · P |
 
 이 중 삭제하면 안 되는 운영 종료 경로는 `src/services/provider/cancel_token_cleanup/executor.rs`의 `kill_pid_tree_guarded`다. 익명 턴의 보조 SIGINT·대기 경로인 `src/services/discord/turn_stop/process_backend_cancel.rs`(삭제됨), `src/services/discord/turn_stop/process_table.rs`(삭제됨), `src/services/discord/turn_stop/pid_exit.rs`(삭제됨)는 실제 PID 정리를 맡지 않았다. `src/services/stream_json_cli/runner.rs:118`, `src/services/codex_tmux_wrapper.rs:245`(삭제됨), `src/services/agy_acp/child.rs` 및 `src/services/agy_acp/relay/mod.rs:251–255`는 각 provider 자식 프로세스의 실행/관리다. 단어 process나 신호 이름만 보고 운영 우회에 더하지 않는다.
 

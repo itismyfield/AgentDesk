@@ -1,6 +1,3 @@
-//! The gate itself keeps a message under a Decision forum out of agent intake: such a message
-//! leaves no dedup entry, while the same message under any other parent goes on into intake.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +19,6 @@ const ELSEWHERE: u64 = 940_821_100_000_002;
 const UNDER_FORUM: u64 = 940_821_100_000_003;
 const UNDER_ELSEWHERE: u64 = 940_821_100_000_004;
 
-/// Both test channels are threads that name their parent; every other channel is plain text.
 async fn discord_http(request: Request<Body>) -> Response {
     let path = request.uri().path();
     let id = (path.strip_prefix("/api/v10/channels/")).and_then(|id| id.parse::<u64>().ok());
@@ -356,7 +352,11 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let mut events=listener.into_stream();
         let outbox_pool=Arc::new(pool.clone());
         drop(replies);
-        let worker=tokio::spawn(mailbox::run(outbox_pool.clone()));
+        let worker=tokio::spawn(mailbox::run(
+            outbox_pool.clone(),
+            crate::services::discord::pg_wakeup::subscribe_intake(&pool, mailbox::WAKE_TARGET, "").into_stream(),
+            crate::services::discord::pg_wakeup::FALLBACK,
+        ));
         await_within(async {
             loop {
                 let settled: i64=sqlx::query_scalar("SELECT count(*) FROM remote_agent_requests WHERE outbox_id IS NOT NULL").fetch_one(&pool).await.unwrap();

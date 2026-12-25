@@ -1,4 +1,3 @@
-//! Native registration identity and transcript validation.
 use super::*;
 
 impl Source {
@@ -52,16 +51,10 @@ impl Source {
 }
 
 impl Settlement {
-    /// Reads the snapshot alone unless a barrier is stored, which stats its transcript;
-    /// `read_stamp` keeps the result on that.
-    pub(in super::super) fn validate(&self, registration: &Registration) -> Result<(), String> {
-        self.validate_registration(registration)?;
-        #[cfg(unix)]
-        self.barrier(&registration.namespace)?;
-        Ok(())
-    }
-
-    pub(super) fn validate_registration(&self, registration: &Registration) -> Result<(), String> {
+    pub(in super::super) fn validate_registration(
+        &self,
+        registration: &Registration,
+    ) -> Result<(), String> {
         let ticket = &self.ticket;
         if ticket.key != registration.key
             || ticket.source != registration.source

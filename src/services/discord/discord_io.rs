@@ -7,8 +7,6 @@ use crate::services::discord::outbound::{
 use poise::serenity_prelude::{CreateAttachment, CreateMessage};
 use std::sync::Arc;
 
-/// Check user authorization through `user_is_authorized` and log rejection.
-/// Allow-all mode still requires an explicitly configured owner.
 pub async fn check_auth(
     user_id: UserId,
     user_name: &str,
@@ -16,8 +14,6 @@ pub async fn check_auth(
     _token: &str,
 ) -> bool {
     let uid = user_id.get();
-    // One read lock yields both the decision and its diagnostic flag from the
-    // same settings; the guard drops before logging.
     let (authorized, owner_missing) = {
         let settings =
             crate::logging::intake_stage::lock_wait("auth_settings_lock", shared.settings.read())
@@ -28,7 +24,6 @@ pub async fn check_auth(
         )
     };
 
-    // This branch selects diagnostics only; the shared predicate decides auth.
     if !authorized {
         let ts = chrono::Local::now().format("%H:%M:%S");
         if owner_missing {
@@ -44,8 +39,6 @@ pub async fn check_auth(
     authorized
 }
 
-/// Shared user-authorization predicate for live intake and catch-up.
-/// An explicitly configured owner is required, including in allow-all mode.
 pub(super) fn user_is_authorized(settings: &DiscordBotSettings, user_id: u64) -> bool {
     settings.owner_user_id.is_some()
         && (settings.allow_all_users
@@ -53,20 +46,16 @@ pub(super) fn user_is_authorized(settings: &DiscordBotSettings, user_id: u64) ->
             || settings.allowed_user_ids.contains(&user_id))
 }
 
-/// Recovered-author authorization through the shared predicate; a separately
-/// timed read may observe different settings than live intake did.
 pub async fn author_authorized(shared: &Arc<SharedData>, user_id: u64) -> bool {
     let settings = shared.settings.read().await;
     user_is_authorized(&settings, user_id)
 }
 
-/// Check if a user is the owner (not just allowed)
 pub async fn check_owner(user_id: UserId, shared: &Arc<SharedData>) -> bool {
     let settings = shared.settings.read().await;
     settings.owner_user_id == Some(user_id.get())
 }
 
-/// Rate limit helper — ensures minimum 1s gap between API calls per channel
 pub async fn rate_limit_wait(shared: &SharedData, channel_id: ChannelId) {
     static GC_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = tokio::time::Instant::now();
@@ -97,7 +86,6 @@ fn forget_idle_api_slots(slots: &ApiSlots, now: tokio::time::Instant) {
     slots.retain(|_, last| now.saturating_duration_since(*last) < idle_after);
 }
 
-/// Send a file to a Discord channel (called from CLI --discord-sendfile)
 pub async fn send_file_to_channel(
     token: &str,
     channel_id: u64,
@@ -128,7 +116,6 @@ pub async fn send_file_to_channel(
     Ok(())
 }
 
-/// Send a text message to a Discord channel (called from CLI --discord-sendmessage)
 pub async fn send_message_to_channel(
     token: &str,
     channel_id: u64,
@@ -199,8 +186,6 @@ mod tests {
         }
     }
 
-    /// Every owner / allow-all / allow-list combination with a hand-written
-    /// expected answer, never recomputed from the predicate.
     const POLICY_MATRIX: [PolicyCase; 12] = [
         case("C01", None, false, false, false),
         case("C02", None, false, true, false),
@@ -271,7 +256,6 @@ mod tests {
             let mut settings = DiscordBotSettings::default();
             apply_case(&mut settings, case);
             let requester_id = if case.id == "C05" {
-                // Keep the owner-only request independent of the fixture constant.
                 100_000_000_000_000_072
             } else {
                 USER_ID

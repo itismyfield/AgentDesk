@@ -1,4 +1,3 @@
-//! Missing and unreadable panes through the restart reader and the durable row.
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
 use crate::services::provider::ProviderKind;

@@ -1,29 +1,115 @@
-//! The domain half of a raw EOF proof: exact custody and lineage, one bounded tail read, and the
-//! execution's own end. It only reads; nothing here closes, retires or deletes.
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
+use crate::domain::human_input::native_source::Ticket;
 use crate::services::discord::SharedData;
 use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
 use crate::services::discord::recovery_engine::host_reconcile::claude_row;
 use crate::services::tui_input::human_frame::history::v2::Source;
-use crate::services::tui_o::shadow::SourceId;
-use crate::services::tui_o::shadow::capture::{Fingerprint, MAX_PARTIAL_BYTES};
-use crate::services::tui_o::writer::input_facts::native::Observation;
+use crate::services::tui_o::shadow::capture::{Fingerprint, MAX_PARTIAL_BYTES, SourceCapture};
+use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, SourceId, SourceRange};
 use crate::services::tui_o::writer::input_facts::native::terminal::{RawWitness, Tail, raw_closer};
+use crate::services::tui_o::writer::input_facts::native::{Observation, Projection};
+use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Take};
 
-/// The opened file's stamp, only while the source path still names that same file.
-pub(in crate::services::discord::turn_finalizer) fn stamp(
-    source: &Source,
-    file: &std::fs::File,
-) -> Result<Fingerprint, String> {
-    let id = SourceId {
+fn source_id(source: &Source) -> SourceId {
+    SourceId {
         session_id: source.session_id.clone(),
         path: source.transcript.clone(),
         dev: source.file[0],
         ino: source.file[1],
+    }
+}
+
+pub(crate) fn ended_rows(
+    ticket: &Ticket,
+    binding_seq: u64,
+    generation: u64,
+) -> Option<(Projection, Observation, NoticeOrigin)> {
+    let source = ticket.source.as_ref()?;
+    let binding = SourceBinding {
+        channel_id: ticket.channel_id,
+        provider: ShadowProvider::parse(&source.provider)?,
+        source: source_id(source),
     };
-    let path = Fingerprint::path(&id).map_err(|(_, detail)| detail)?;
+    let end = std::fs::metadata(&source.transcript).ok()?.len();
+    let prefix = SourceCapture::open(source_id(source), end).ok()?;
+    let (_, read) = Projection::reopen(binding.clone(), end, &prefix.prefix_hash()).ok()?;
+    let origin = NoticeOrigin {
+        record: SourceRange {
+            source: source_id(source),
+            start: 0,
+            end,
+        },
+        logical_session: ticket.key.owner()?.into(),
+        binding_seq,
+        execution_nonce: ticket.key.execution_nonce()?.into(),
+    };
+    let seen = Observation {
+        binding,
+        generation,
+        binding_seq,
+        revision: 0,
+        through: end,
+        registrations_fingerprint: String::new(),
+        devices: Vec::new(),
+        terminal: None,
+        evidence: Vec::new(),
+        running: Vec::new(),
+        receipts: Vec::new(),
+    };
+    Some((read.ok()?, seen, origin))
+}
+
+pub(crate) fn unanswered(source: Option<Source>, hash: &str) -> Option<bool> {
+    use crate::services::tui_input::human_frame::history::v2::native::frame_hashes;
+    use crate::services::tui_o::shadow::{
+        CaptureOutcome, CaptureSource, MAX_READ_BYTES,
+        UnitKind::{Body, Tool},
+        identity::{RecordFact::*, classify},
+    };
+    use crate::services::tui_o::writer::input_facts::native::{self, QueueRecord};
+    let source = source?;
+    let mut capture = SourceCapture::open(source_id(&source), source.offset).ok()?;
+    let end = capture.file_len().ok()?;
+    let provider = ShadowProvider::parse(&source.provider)?;
+    let (mut found, mut output) = (false, false);
+    while capture.read_through() < end {
+        let before = capture.read_through();
+        let records = match capture.poll(MAX_READ_BYTES) {
+            CaptureOutcome::Batch(b) if capture.read_through() > before => b.records,
+            _ => return None,
+        };
+        for row in records {
+            let value: serde_json::Value = serde_json::from_slice(&row.line).ok()?;
+            let input = match native::classify(&value) {
+                Some(QueueRecord::Absorbed(body) | QueueRecord::Prompt(body)) => Some(body),
+                Some(QueueRecord::Enqueue(_) | QueueRecord::Withdraw(_)) => None,
+                _ => native::receipt_input(&value),
+            };
+            found |= input.is_some_and(|body| frame_hashes(&body).iter().any(|h| h == hash));
+            let model = |fact| {
+                matches!(
+                    fact,
+                    Assistant | Announced(..) | Blocked(_) | Unit(_, Body | Tool, _)
+                )
+            };
+            let reasoning = matches!(
+                value["payload"]["type"].as_str(),
+                Some("reasoning" | "agent_reasoning" | "agent_message")
+            );
+            output |= found && (reasoning || classify(provider, &value).into_iter().any(model));
+        }
+    }
+    capture.verify_eof(end, &capture.prefix_hash()).ok()?;
+    Some(!output)
+}
+
+pub(in crate::services::discord::turn_finalizer) fn stamp(
+    source: &Source,
+    file: &std::fs::File,
+) -> Result<Fingerprint, String> {
+    let path = Fingerprint::path(&source_id(source)).map_err(|(_, detail)| detail)?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
     let open = Fingerprint::of(&meta).map_err(|e| e.to_string())?;
     if (path.dev, path.ino) != (open.dev, open.ino) {
@@ -43,7 +129,6 @@ pub(in crate::services::discord::turn_finalizer) fn still_holds(
     Ok(now == *before || now.len > before.len)
 }
 
-/// Reads exactly `through..EOF` once; a stamp or byte that differs from the capture discards it.
 fn read_tail(source: &Source, tail: &Tail) -> Result<(Vec<u8>, std::fs::File), String> {
     read_tail_with(source, tail, |reader, bytes| {
         let count = reader.read_to_end(bytes)?;

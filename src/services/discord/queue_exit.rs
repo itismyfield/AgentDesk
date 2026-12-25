@@ -5,7 +5,6 @@ use super::{
 pub fn queue_exit_feedback_emoji(kind: QueueExitKind) -> char {
     match kind {
         QueueExitKind::Cancelled => '🚫',
-        // #4260 dual r1: `Overflow` inherits the pre-split ⏏ feedback.
         QueueExitKind::Superseded | QueueExitKind::Overflow => '⏏',
     }
 }
@@ -25,11 +24,6 @@ pub async fn apply_queue_exit_feedback(
 
     super::queue_io::clear_exited_early(shared, channel_id, &queue_exit_events).await;
 
-    // #4260 dual r1: dead-letter + notice for capacity-`Overflow` evicts only
-    // (benign Superseded producers pass through untouched). Fire-and-forget —
-    // detached spawns inside — and sited before the Http guard below because
-    // neither call needs an Http source nor may stall feedback on a pool
-    // acquire.
     queue_overflow_dlq::record_queue_overflow_dead_letters(shared, channel_id, &queue_exit_events);
     queue_overflow_dlq::maybe_notify_queue_overflow(shared, channel_id, &queue_exit_events);
 

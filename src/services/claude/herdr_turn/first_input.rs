@@ -1,4 +1,3 @@
-//! The gated content write returns before Source and provider completion observation.
 use super::*;
 use crate::services::claude::host_poll_probe;
 use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
@@ -24,7 +23,6 @@ pub(crate) type Written<T> = Result<Option<Submitted<T>>, SubmissionError>;
 
 #[cfg(any(test, feature = "test-support"))]
 impl Submitted {
-    /// The transcript length before the write, for tests outside this module.
     pub fn before_for_test(&self) -> u64 {
         self.before
     }
@@ -32,7 +30,6 @@ impl Submitted {
 
 #[cfg(any(test, feature = "test-support"))]
 impl Attached {
-    /// An attached source built field by field, for tests outside `herdr_turn`.
     pub fn for_test(
         nonce: String,
         session_id: String,
@@ -101,7 +98,6 @@ pub(super) fn first_record(path: &Path, native: &str, identity: Option<(u64, u64
             if session == native && identity.is_none_or(|id| id == (dev, ino)))
 }
 
-/// Posts the hold's one notice row; keyed by execution and hold, so a repeat returns the row.
 mod notice {
     pub type Notice = dyn Fn(&str) -> Result<i64, String> + Send + Sync;
 }
@@ -120,8 +116,6 @@ pub(super) fn submit<T: Seat>(
     T::write(input, to, turn.prompt, sender, None).map_err(SubmissionError::into_legacy)
 }
 
-/// What a Pending row's turn hands the owner: the source its attach returned, and the lineage
-/// read from that source, which may name a fresh launch after an unplaced Pending was retired.
 pub(super) fn pending_handover(
     record: &HostedExecution,
     source: impl FnOnce(&HostedExecution) -> Result<Attached, String>,
@@ -132,8 +126,6 @@ pub(super) fn pending_handover(
     Ok((attached, lineage))
 }
 
-/// A test's Pending turn handed to the owner hook on this thread: the snapshot `record` the turn
-/// read, the execution `attached` its attach returned, and the execution `target` the hook names.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn owned_pending_prompt_for_tests(
     turn: &HerdrTurn<'_>,
@@ -160,8 +152,6 @@ pub fn owned_pending_prompt_for_tests(
     submit_owned(turn, hook, (lineage, None), to, &sender).map(drop)
 }
 
-/// The prompt through the owner waiting on this thread: it reserves the frame on the execution
-/// the driver observed, binds its pane, and runs this write as its effect; its settlement is final.
 pub(super) fn submit_owned<T: Seat>(
     turn: &HerdrTurn<'_>,
     hook: crate::services::claude_tui::owner_input::LaunchHook,
@@ -212,7 +202,6 @@ pub(super) fn submit_owned<T: Seat>(
     )
 }
 
-/// The direct submit, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn submit_for_test(
     turn: &HerdrTurn<'_>,
@@ -222,7 +211,6 @@ pub fn submit_for_test(
     submit(turn, (attached, false), sender)
 }
 
-/// The owned submit, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn submit_owned_for_test(
     turn: &HerdrTurn<'_>,
@@ -237,7 +225,6 @@ pub fn submit_owned_for_test(
     submit_owned(turn, hook, lineage, (attached, false), sender)
 }
 
-/// The gated content write, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn write_for_test(
     logical: &str,
@@ -250,7 +237,6 @@ pub fn write_for_test(
     write(logical, cancel, attached, prompt, sender, notice)
 }
 
-/// The v2 hold record a write leaves before its first key, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn held_record_for_test(
     logical: &str,
@@ -262,7 +248,6 @@ pub fn held_record_for_test(
     held_record(logical, attached, prompt, before, started_at)
 }
 
-/// The hold's final outcome write, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn record_outcome_for_test(record: hold_record::HoldRecord, run: &InputRun) {
     record_outcome(record, run)
@@ -344,6 +329,37 @@ pub(crate) fn run_input<T>(
     Ok(Some((run, submitted)))
 }
 
+pub(crate) fn ready_write<T>(
+    logical: &str,
+    attached: &Attached<T>,
+    cancel: Option<&CancelToken>,
+    send: impl FnOnce() -> InputRun,
+) -> InputRun {
+    let path = attached.transcript.as_path();
+    let clear = attached
+        .awaiting_clear
+        .then(|| composer::wait_for_clear(logical, &attached.nonce, path, cancel))
+        .transpose();
+    clear.map_or_else(std::convert::identity, |_| {
+        let _ = composer::take_touched();
+        if attached.bound && !attached.awaiting_clear {
+            composer::run_followup(logical, path, cancel, send)
+        } else {
+            composer::when_idle(logical, path, cancel, send)
+        }
+    })
+}
+
+pub(crate) fn watch_retry<T>(logical: &str, attached: &Attached<T>) {
+    let session = logical.to_owned();
+    let (clearing, bound) = (attached.awaiting_clear, attached.bound);
+    let epoch = attached.nonce.clone();
+    let path = attached.transcript.clone();
+    crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(move || {
+        composer::retry_screen(&session, &path, clearing.then_some(epoch.as_str()), bound)
+    }));
+}
+
 pub(super) fn write(
     logical: &str,
     cancel: Option<&CancelToken>,
@@ -360,7 +376,6 @@ pub(super) fn write(
     let seen = std::cell::RefCell::new(None);
     let input = (logical, cancel);
     let ran = run_input(input, attached, sender, |attached, before, started_at| {
-        let path = attached.transcript.as_path();
         let record = held_record(logical, attached, prompt, before, started_at);
         let ports = hold_resolve::LivePorts {
             target: &attached.target,
@@ -385,18 +400,8 @@ pub(super) fn write(
                 crate::services::claude_tui::host_input::InputRefusal::Unknown,
             );
         }
-        let clear = attached
-            .awaiting_clear
-            .then(|| composer::wait_for_clear(logical, &attached.nonce, path, cancel))
-            .transpose();
-        let run = clear.map_or_else(std::convert::identity, |_| {
-            let _ = composer::take_touched();
-            let submit = if attached.bound && !attached.awaiting_clear {
-                composer::run_followup
-            } else {
-                composer::run_ready
-            };
-            submit(logical, path, &attached.target, &plan, cancel)
+        let run = ready_write(logical, attached, cancel, || {
+            crate::services::claude_tui::host_input::run_herdr(&attached.target, &plan, cancel)
         });
         record_outcome(record.clone(), &run);
         run
@@ -420,16 +425,7 @@ pub(super) fn write(
         }
         stopped @ (InputRun::Refused(_) | InputRun::Cancelled { confirmed: 0 }) => {
             use crate::services::claude_tui::host_input::InputRefusal;
-            let session = logical.to_owned();
-            let (clearing, bound) = (attached.awaiting_clear, attached.bound);
-            let epoch = attached.nonce.clone();
-            let path = attached.transcript.clone();
-            crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(
-                move || {
-                    let clearing = clearing.then_some(epoch.as_str());
-                    composer::retry_screen(&session, &path, clearing, bound)
-                },
-            ));
+            watch_retry(logical, attached);
             let unproven = match stopped {
                 InputRun::Refused(InputRefusal::Unproven(end)) => Some(end),
                 _ => None,
@@ -442,7 +438,6 @@ pub(super) fn write(
     Ok(Some(submitted))
 }
 
-/// The v2 hold this write records before its first key: `in_flight`, no proof, no text.
 fn held_record(
     logical: &str,
     attached: &Attached,
@@ -500,8 +495,6 @@ pub(crate) fn input_record(
     }
 }
 
-/// Ends the hold of an untouched or submitted composer; otherwise rewrites `in_flight` once with
-/// the final outcome and entrusts the touched reservation to the hold.
 fn record_outcome(mut record: hold_record::HoldRecord, run: &InputRun) {
     let touched = composer::take_touched();
     let Some((outcome, proof)) = hold_record::outcome(run) else {
@@ -536,8 +529,6 @@ pub(crate) fn before_payload(
     })
 }
 
-/// Runs `publish` under the pane's source authority unless a termination chose execution `nonce`:
-/// the input it already sent stays settled, but nothing more of it is published or bound.
 fn publishes(
     logical: &str,
     nonce: &str,
@@ -662,7 +653,6 @@ pub(super) fn observe<T: Seat>(
             last_offset,
         )
     };
-    // Resolve and verify the launch source before the first read exposes the busy turn.
     let mut bound = attached.bound;
     if !bound {
         let live = publishes(logical, &attached.nonce, |authority| {
@@ -712,7 +702,6 @@ pub(super) fn observe<T: Seat>(
         )
         .map_err(|failure| failure.error)?;
     }
-    // A read the row pass woke after settling the turn elsewhere binds nothing to its execution.
     let woken = turn
         .cancel
         .as_deref()
@@ -720,10 +709,8 @@ pub(super) fn observe<T: Seat>(
     if unconfirmed && woken {
         return Ok(());
     }
-    // A Herdr turn hands off exactly where its terminal record ends, never past it.
     let terminal_end = terminal.as_ref().map(|(read, ..)| read.end);
     let handoff_end = || terminal_end.unwrap_or_else(length);
-    // Registered again at the handoff offset, before any terminal of this turn reaches admission.
     let live = publishes(logical, &attached.nonce, |authority| {
         let handoff = binding(handoff_end());
         dedupe::register_launched_tmux_runtime_binding_under_source_authority(authority, handoff);
@@ -763,7 +750,6 @@ pub(super) fn observe<T: Seat>(
 
         let _ = sender.send(read.frame(&transcript, logical, &token));
     }
-    // A read that ended without this turn's terminal hands no runtime to a watcher to finish.
     if unconfirmed {
         return Ok(());
     }

@@ -2,9 +2,6 @@
 use std::process::Command;
 use std::sync::OnceLock;
 
-/// Get the short hostname of the current machine.
-///
-/// Equivalent to `hostname -s` on Unix. Falls back to "localhost" on failure.
 pub fn hostname_short() -> String {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(host) = TEST_HOSTNAME.with(|slot| slot.borrow().clone()) {
@@ -39,8 +36,6 @@ thread_local! {
     static HOSTNAME_NATIVE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The short hostname for `/health/detail`: `gethostname` instead of a `hostname -s` process per
-/// request, with the same short-name parsing and "localhost" fallback.
 #[cfg(unix)]
 pub fn health_hostname_short() -> String {
     #[cfg(test)]
@@ -57,8 +52,6 @@ pub fn health_hostname_short() -> String {
     hostname_short()
 }
 
-/// A name that filled the buffer may have been cut without a NUL, so only a NUL-terminated
-/// name counts.
 #[cfg(unix)]
 fn health_hostname_from(rc: i32, buffer: &[u8]) -> String {
     buffer
@@ -112,7 +105,6 @@ mod hostname_tests {
         }
     }
 
-    /// The health detail's native read must name this machine exactly as `hostname -s` does.
     #[cfg(unix)]
     #[test]
     fn health_hostname_native_matches_command() {
@@ -139,8 +131,6 @@ mod hostname_tests {
         assert_eq!(HOSTNAME_NATIVE_READS.with(|count| count.get()), 0);
     }
 
-    /// Counted from the first call in a fresh process, before the cache holds a name: filling it
-    /// reads the name natively once and starts no `hostname` process.
     #[cfg(unix)]
     #[test]
     fn first_short_hostname_call_in_a_fresh_process_spawns_no_child() {

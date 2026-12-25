@@ -37,8 +37,6 @@ impl ProviderCredentialStatus {
     }
 }
 
-/// Operator-facing hint for verifying provider auth. Falls back to env/settings
-/// guidance for CLIs that have no auth subcommand.
 pub fn auth_check_hint(auth_check_argv: Option<&[&str]>, binary_name: &str) -> String {
     auth_check_argv
         .map(|argv| argv.join(" "))
@@ -201,15 +199,18 @@ fn detect_json_token_source(path: &str, keys: &[&str]) -> Option<String> {
     }
 }
 
-fn claude_keychain_command() -> std::process::Command {
-    let mut command = std::process::Command::new("security");
+fn claude_keychain_command() -> Option<std::process::Command> {
+    let user = crate::utils::home_path::env_first_login_user()?;
+    let mut command = std::process::Command::new("/usr/bin/security");
     command.args([
         "find-generic-password",
         "-s",
         "Claude Code-credentials",
+        "-a",
+        &user,
         "-w",
     ]);
-    command
+    Some(command)
 }
 
 pub(crate) fn readiness_credential_present(
@@ -218,7 +219,7 @@ pub(crate) fn readiness_credential_present(
     capture: impl FnOnce(std::process::Command) -> Result<Option<Vec<u8>>, ()>,
 ) -> Result<bool, ()> {
     let mut failed = false;
-    let file = detect_provider_file_auth(provider, || match capture(claude_keychain_command()) {
+    let file = detect_provider_file_auth(provider, || match capture(claude_keychain_command()?) {
         Ok(bytes) => bytes.and_then(parse_claude_keychain_token),
         Err(()) => {
             failed = true;
@@ -235,7 +236,7 @@ pub(crate) fn readiness_credential_present(
 }
 
 fn read_claude_keychain_token() -> Option<String> {
-    let output = claude_keychain_command().output().ok()?;
+    let output = claude_keychain_command()?.output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -294,6 +295,63 @@ mod tests {
 
     fn env_guard() -> MutexGuard<'static, ()> {
         ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_keychain_lookup_reads_the_user_env_account_or_the_os_one() {
+        use crate::config::{TestEnvVarGuard, test_env_lock};
+        use std::process::Command;
+
+        const FAKE_SECURITY: &str = r#"
+            account= print=no
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    -a) shift; account="$1" ;;
+                    -w) print=yes ;;
+                esac
+                shift
+            done
+            [ "$print" = yes ] || { echo 'keychain: "metadata"'; exit 0; }
+            [ -n "$account" ] || { echo; exit 0; }
+            [ "$account" = "$LOGIN" ] || exit 44
+            printf '{"claudeAiOauth":{"accessToken":"%s"}}' synthetic-fixture
+        "#;
+        let _lock = test_env_lock::acquire_shared_test_env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let _home = TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", home.path());
+        let _user = TestEnvVarGuard::capture_after_shared_test_env_lock("USER");
+        let spec = ProviderAuthSpec {
+            credential_paths: &[],
+            env_keys: &[],
+            auth_check_argv: None,
+        };
+        let id = Command::new("/usr/bin/id").arg("-un").output().unwrap();
+        let os_user = String::from_utf8(id.stdout).unwrap().trim().to_owned();
+        let env_user = format!("not-{os_user}");
+        for (env, login) in [
+            (Some(env_user.as_str()), &env_user),
+            (Some(""), &os_user),
+            (None, &os_user),
+        ] {
+            unsafe {
+                match env {
+                    Some(user) => std::env::set_var("USER", user),
+                    None => std::env::remove_var("USER"),
+                }
+            }
+            let present = readiness_credential_present("claude", &spec, |command| {
+                let output = Command::new("/bin/sh")
+                    .args(["-c", FAKE_SECURITY, "fake-security"])
+                    .args(command.get_args())
+                    .env_clear()
+                    .env("LOGIN", login)
+                    .output()
+                    .unwrap();
+                Ok(output.status.success().then_some(output.stdout))
+            });
+            assert_eq!(present, Ok(true), "USER={env:?}");
+        }
     }
 
     #[test]

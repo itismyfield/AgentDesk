@@ -1,5 +1,3 @@
-//! Runtime mailbox ownership lookup and attributed turn cleanup.
-
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,8 +38,6 @@ async fn local_mailbox_ownership(shared: &SharedData, channel_id: ChannelId) -> 
     };
 
     let snapshot = handle.snapshot().await;
-    // Snapshot/observation paths can materialize empty per-runtime mailboxes as
-    // a side effect, so bare local-handle existence is not ownership evidence.
     if snapshot.cancel_token.is_some() {
         MailboxOwnership::ActiveTurn
     } else if snapshot.queue_depth() > 0 {
@@ -96,9 +92,6 @@ pub(super) async fn find_runtime_channel_match(
                 }
                 _ => {}
             }
-            // Same-provider runtimes are explicitly supported by HealthRegistry::register.
-            // Session/watcher rows may be stale, so retain them only as a fallback after
-            // every sibling has been scanned for a live token or pending queue owner.
             if runtime_evidence.is_none() {
                 let has_session = {
                     let data = shared.core.lock().await;
@@ -151,8 +144,6 @@ pub async fn provider_channel_mailbox_state(
     let provider = ProviderKind::from_str(provider_name)?;
     let channel = ChannelId::new(channel_id);
     let shared = shared_for_provider(registry, &provider, channel).await?;
-    // #3293 (c): peek, never create — the previous `shared.mailbox()` probe
-    // minted a permanent registry entry for every queried channel id.
     Some(super::super::mailbox::peeked_provider_mailbox_state(&shared, channel_id).await)
 }
 
@@ -175,8 +166,6 @@ pub async fn stop_providerless_runtime_turn_preserving_watcher_strict_ownership(
     runtime_turn_cleanup_by_lookup(registry, None, Some(channel_id), None, stop_source).await
 }
 
-/// `expected_actor` binds the finish to the mailbox incarnation that accepted
-/// the caller's earlier request (#5951); `None` finishes whichever is live.
 pub async fn finish_cancelled_provider_channel_mailbox(
     registry: Option<&HealthRegistry>,
     provider_name: Option<&str>,
@@ -252,7 +241,6 @@ async fn runtime_turn_cleanup_by_lookup(
         && let Some(runtime) =
             find_runtime_channel_match(registry, provider_name, channel_id, tmux_name).await
     {
-        // A preserve stop leaves a turn whose host is not legacy tmux running.
         let (shared, provider, channel) = (&runtime.shared, &runtime.provider, runtime.channel_id);
         let judged = discord::turn_stop::ChannelStop::judge(shared, provider, channel, None);
         let judged = judged.await;
@@ -295,11 +283,6 @@ async fn runtime_turn_cleanup_by_lookup(
     if let Some(channel_id) = channel_id
         && let Some(handle) = discord::ChannelMailboxRegistry::global_handle(channel_id)
     {
-        // The process-global mirror carries no runtime identity. Reaching this
-        // branch means the instance-local lookup above could not resolve an
-        // owning runtime, so mutating the mirrored actor could finish a
-        // different sibling's mailbox. Observe only; an attributed finish must
-        // go through the ownership-gated runtime path above.
         let snapshot = handle.snapshot().await;
         if snapshot.queue_depth() > 0 {
             discord::turn_completion_events::warn_unresolvable_hard_stop_pending_backlog(

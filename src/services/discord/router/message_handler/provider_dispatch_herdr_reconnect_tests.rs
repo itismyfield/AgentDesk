@@ -1,6 +1,3 @@
-//! A dcserver restart between two turns of a launched Herdr pane: the restart pass reconnects the
-//! execution only through a matched read of its pane, and the next turn takes its prompt once.
-
 use super::*;
 use crate::services::discord::recovery_engine::herdr_reader::{
     ATTACHES, ReconnectCounts, reconnect_counts, reconnect_restarted_herdr_with_shared,
@@ -36,8 +33,6 @@ fn restart_thread_hosts(
     (config, thread)
 }
 
-/// A first turn launches the pane and binds it, as T-E1 does; returns the launched nonce and
-/// session.
 pub(super) fn launch(fx: &Fixture, launcher: &Arc<Launcher>) -> (String, Started) {
     launch_with(fx, launcher, || {
         let started = fx.start_provider(launcher, true)?;
@@ -46,7 +41,6 @@ pub(super) fn launch(fx: &Fixture, launcher: &Arc<Launcher>) -> (String, Started
     })
 }
 
-/// A provider start with composer readiness and no timestamped source evidence to replay.
 pub(super) fn launch_pinless(fx: &Fixture, launcher: &Arc<Launcher>) -> (String, Started) {
     launch_with(fx, launcher, || {
         let started = fx.start_provider(launcher, false)?;
@@ -106,7 +100,6 @@ fn restarted_runtime(fx: &Fixture) -> Arc<crate::services::discord::SharedData> 
     shared
 }
 
-/// What a dcserver restart forgets, then its rehydrate pass on this node's endpoint.
 fn restart_and_reconnect(fx: &Fixture, nonce: &str, queue_first: bool) -> ReconnectCounts {
     use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
     use crate::services::discord::session_transition::SessionTransitionLease;
@@ -280,6 +273,7 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         record_discord_channel_read, record_thread_child, test_override::force_channels,
     };
     use crate::services::tui_prompt_dedupe::herdr_listing;
+    use crate::services::turn_orchestrator::queued_head::v2::actor::InputLocation;
 
     for unresolved in [false, true] {
         let tag = if unresolved {
@@ -383,7 +377,10 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         );
         assert_eq!(herdr_listing(fx.logical()), Some((nonce, true)));
         assert_eq!(wakes::owner_wakes(channel), woke + 1);
-        assert!(fx.rt.block_on(mailbox.v2_holds_source(input)).unwrap());
+        assert!(matches!(
+            fx.rt.block_on(mailbox.v2_input_location(input)),
+            Ok(InputLocation::Queued | InputLocation::Held)
+        ));
         reconnect_restarted_herdr_with_shared(&shared, &provider);
         assert_eq!(wakes::owner_wakes(channel), woke + 1);
         fx.rt.block_on(crate::services::turn_host::for_turn(
@@ -403,7 +400,10 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
                 .is_some()
         );
         assert_eq!(wakes::owner_wakes(channel), woke + 2);
-        assert!(fx.rt.block_on(mailbox.v2_holds_source(input)).unwrap());
+        assert!(matches!(
+            fx.rt.block_on(mailbox.v2_input_location(input)),
+            Ok(InputLocation::Queued | InputLocation::Held)
+        ));
         thread_host::record_judged(CHANNEL, &provider, None);
         assert_eq!(fx.rig.sends(), prompt_sends());
     }
@@ -562,7 +562,6 @@ fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
     assert!(runtime_binding_for_tmux_session(fx.logical()).is_none());
 }
 
-/// The second turn's provider answers its prompt once paste and Enter arrived.
 fn second_turn(fx: &Fixture, launcher: &Arc<Launcher>, started: &Started) -> Result<(), String> {
     let row = fx.record();
     let (result, _) = fx.turn(&row, &fx.ports(launcher), || {
@@ -656,8 +655,6 @@ fn missing_o_cursor_starts_fresh_and_delivers_two_turns_without_reposting_pg() {
     );
 }
 
-// T-R1: the restart forgets the attached source; the pass reads the pane as the Bound execution,
-// restores the logged source, and the next turn takes exactly one paste and Enter.
 #[test]
 fn t_r1_a_restart_reconnects_a_matched_bound_pane_and_its_next_turn_prompts_once_pg() {
     for queue_first in [true, false] {
@@ -817,8 +814,6 @@ fn the_running_relay_reconnects_a_pane_its_first_pass_could_not_read_pg() {
     assert!(dedupe::herdr_execution_listed(fx.logical()));
 }
 
-/// The launched execution's own SessionStart(clear) Pending of `cleared`, as its hook logs it
-/// before the cleared session's transcript exists; returns where that transcript goes.
 pub(super) fn clear_pending(fx: &Fixture, cleared: &str) -> std::path::PathBuf {
     use crate::services::tui_prompt_dedupe::binding_events::{
         self, BindingCause, CauseSource, HookSignal, Proposal,

@@ -8,22 +8,11 @@ use super::gateway_lease_recovery::{
 };
 use crate::services::discord::ProviderKind;
 
-/// #5254 S1 fixture: age a restart artifact well past any plausible process
-/// start so a reintroduced mtime "current lifetime" conjunction would reject it.
 fn age_artifact(path: &std::path::Path) {
     filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(1_700_000_000, 0))
         .expect("age restart artifact");
 }
 
-/// Serialise only the tests that touch the flag, against each other. The rest
-/// of the library suite still runs in parallel, so this costs no wall-clock
-/// time and does not hide anything: a real regression in promotion recovery
-/// still fails, deterministically.
-///
-/// A `tokio::sync::Mutex` rather than `std::sync::Mutex` because the guard is
-/// held across `.await`, which the crate-wide `clippy::await_holding_lock` deny
-/// forbids for std guards. It also cannot be poisoned, so a panicking holder
-/// leaves no cascade behind it.
 static PROMOTION_FLAG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct PromotionFixture {
@@ -350,7 +339,6 @@ async fn committed_owned_handoff_returns_true_and_preserves_every_runtime_fence_
         Some(nonce.as_str())
     );
     fixture.assert_fenced();
-    // The owned Committed arm intentionally keeps this pre-S1 process owner latched.
     assert_eq!(
         *STANDBY_PROMOTION.borrow(),
         StandbyPromotionState::InProgress
@@ -426,8 +414,6 @@ async fn promotion_owner_recovers_all_runtimes_when_cancel_precedes_first_poll_t
         format!("nonce={nonce}\nreason=gateway_standby_promotion\n"),
     )
     .expect("promotion marker");
-    // clear_restart_drain_mode publishes cancellation then removes the marker;
-    // model that entire handoff before a provider poller gets its first tick.
     std::fs::write(
         root.path().join("restart_cancelled"),
         format!("nonce={nonce}\n"),
@@ -570,9 +556,6 @@ async fn existing_marker_cancel_restores_promotion_fence_for_retry() {
     assert_eq!(*STANDBY_PROMOTION.borrow(), StandbyPromotionState::Idle);
 }
 
-/// #5254 [r2]-4 / M12: a terminal artifact carrying somebody else's nonce is
-/// not evidence about our request, however fresh its mtime is — and the retired
-/// lifetime gate answered "current" for exactly these files.
 #[tokio::test]
 async fn foreign_nonce_terminal_artifact_does_not_mask_our_cancellation() {
     let root = tempfile::tempdir().expect("runtime root");
@@ -592,9 +575,6 @@ async fn foreign_nonce_terminal_artifact_does_not_mask_our_cancellation() {
     );
 }
 
-/// #5254 D8 / M14: nonce equality does not consult the wall clock, so an
-/// identity proof whose mtime predates this process is still the point of no
-/// return. Restoring the lifetime conjunction turns this commit into a cancel.
 #[tokio::test]
 async fn identity_terminal_proof_commits_handoff_despite_clock_regression() {
     let root = tempfile::tempdir().expect("runtime root");
@@ -616,10 +596,6 @@ async fn identity_terminal_proof_commits_handoff_despite_clock_regression() {
     );
 }
 
-/// #5254 D8 / M12: the `existing_nonce == None` arm fails closed. A marker we
-/// lost the race to that carries no nonce cannot attribute any terminal
-/// artifact to itself, so the promotion restores its preflight fence (already
-/// covered by the recovery tests above) rather than claiming success.
 #[test]
 fn nonce_free_existing_marker_fails_closed_instead_of_claiming_promotion() {
     let root = tempfile::tempdir().expect("runtime root");
@@ -639,9 +615,6 @@ fn nonce_free_existing_marker_fails_closed_instead_of_claiming_promotion() {
     );
 }
 
-/// #5254 D8 / M12: the supersession arm has no nonce-free shortcut left. A
-/// marker without a `nonce=` line supersedes us and yields no next nonce, and a
-/// fresh foreign terminal artifact must not turn that into a commit.
 #[tokio::test]
 async fn nonce_free_supersession_folds_to_cancelled_despite_fresh_terminal_artifact() {
     let root = tempfile::tempdir().expect("runtime root");
@@ -659,8 +632,6 @@ async fn nonce_free_supersession_folds_to_cancelled_despite_fresh_terminal_artif
     );
 }
 
-/// #5254 D1 + D11-1 / M13: both reachable names are hard links to a body that
-/// was complete before either existed, and the dot-prefixed stage is gone.
 #[test]
 fn marker_creation_links_a_complete_body_under_both_names() {
     let root = tempfile::tempdir().expect("runtime root");
@@ -694,9 +665,6 @@ fn marker_creation_links_a_complete_body_under_both_names() {
     );
 }
 
-/// #5254 D1 / M-N9: EEXIST on the identity name is nonce reuse, which is
-/// refused. Crucially the canonical lease is never published without its
-/// identity name — an index-only marker is a shape this runtime cannot make.
 #[test]
 fn nonce_reuse_is_refused_without_publishing_an_index_only_marker() {
     let root = tempfile::tempdir().expect("runtime root");
@@ -718,10 +686,6 @@ fn nonce_reuse_is_refused_without_publishing_an_index_only_marker() {
     );
 }
 
-/// #5254 §2-3 / [r3]-4 / M-N3: the charset gate is not line-anchored. Both
-/// `x\n../escape` and the charset-clean-per-line `x\nescape` must be refused; a
-/// `grep -Eqx`-shaped gate passes both of them, because it succeeds on any one
-/// matching line and the leading `x` line matches on its own.
 #[test]
 fn nonce_charset_gate_refuses_smuggled_newlines_and_builds_no_path() {
     let root = tempfile::tempdir().expect("runtime root");
@@ -764,9 +728,6 @@ fn nonce_charset_gate_refuses_smuggled_newlines_and_builds_no_path() {
     }
 }
 
-/// ERRATUM §E5.4 / M-N9: an unsafe nonce yields `Absent`. There is no fallback
-/// read to promote, so a nonce that cannot name an identity file cannot be
-/// proven by the index either.
 #[test]
 fn unsafe_nonce_terminal_read_is_absent_and_never_promotes_the_index() {
     let root = tempfile::tempdir().expect("runtime root");
@@ -784,12 +745,6 @@ fn unsafe_nonce_terminal_read_is_absent_and_never_promotes_the_index() {
     );
 }
 
-/// ERRATUM §E5.2: the terminal read is three-valued and only the identity name
-/// is a durability authority. R2's disposition for a demoted index observation
-/// is unchanged from main — it commits the handoff, which keeps the shared fence
-/// closed and stops the standby lease retry loop — and R2 asserts no durability
-/// of its own. The shell deploy gate does still promote a fixed-name index
-/// observation to a green verdict in this tree; S4/S5 close that, not this arm.
 #[tokio::test]
 async fn terminal_proof_is_three_valued_and_only_identity_is_green() {
     let root = tempfile::tempdir().expect("runtime root");
@@ -811,15 +766,11 @@ async fn terminal_proof_is_three_valued_and_only_identity_is_green() {
     std::fs::write(&identity, "nonce=n2\n").expect("identity publish");
     assert_eq!(terminal_proof(root.path(), "n2"), TerminalProof::Proven);
 
-    // Name/body disagreement is ignored rather than trusted (D11-1).
     std::fs::write(root.path().join("restart_persisted.n3"), "nonce=n2\n")
         .expect("hand-made identity file");
     assert_eq!(terminal_proof(root.path(), "n3"), TerminalProof::Absent);
 }
 
-/// ERRATUM §E5.2 priority order: a legacy index observation suppresses a
-/// `cancelled` verdict, because the rename that carried our nonce necessarily
-/// happened after the cancellation record.
 #[tokio::test]
 async fn legacy_index_persisted_suppresses_a_matching_cancellation() {
     let root = tempfile::tempdir().expect("runtime root");
@@ -964,13 +915,10 @@ async fn gateway_lease_keeps_live_session_despite_stale_worker_record_pg() {
 
 const O_WRITER_CHILD: &str = "ADK_TEST_O_WRITER_SELF_ID";
 
-/// The published self id is set once per process, so the case runs in a child where nothing has
-/// published it yet and no instance id comes from the environment.
 fn in_unpublished_child(name: &str) -> bool {
     if std::env::var_os(O_WRITER_CHILD).is_some() {
         return true;
     }
-    // Without PostgreSQL the child cannot run; fail here with the reason every PG test gives.
     crate::db::postgres::postgres_test_database_url_base()
         .expect("POSTGRES_TEST_DATABASE_URL_BASE required for db::auto_queue tests");
     let root = tempfile::tempdir().unwrap();
@@ -1089,8 +1037,6 @@ async fn activation_facts_use_the_configured_home_id_and_local_starts_hold_pg() 
     fixture.drop().await;
 }
 
-/// A cancelled promotion's preflight and a deferred rollback leave the runtime's writer as it was:
-/// the same generation runs and still takes work.
 #[tokio::test]
 async fn promotion_cancel_keeps_the_writer_incarnation_pg() {
     use super::shutdown::home_lifecycle_tests::{eventually, hosted};

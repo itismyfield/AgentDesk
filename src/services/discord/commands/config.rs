@@ -14,8 +14,7 @@ use super::super::settings::{
 };
 use super::super::{Context, Error, SharedData, check_auth, check_owner};
 use super::model_ui::{
-    build_model_picker_options, build_model_picker_summary_lines, has_pending_model_change,
-    provider_card_color,
+    build_model_picker_options, build_model_picker_summary_lines, provider_card_color,
 };
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
 use crate::services::provider::ProviderKind;
@@ -43,6 +42,20 @@ pub(in crate::services::discord) fn same_model_override(
     }
 }
 
+fn model_grade<'a>(provider: &ProviderKind, model: Option<&'a str>) -> Option<&'a str> {
+    model
+        .filter(|_| *provider == ProviderKind::Antigravity)
+        .and_then(crate::services::agy_acp::effort_suffix)
+}
+
+fn replaces_own_effort(
+    provider: &ProviderKind,
+    next_override: Option<&str>,
+    has_own_effort: bool,
+) -> bool {
+    has_own_effort && model_grade(provider, next_override).is_some()
+}
+
 fn session_reset_required_for_model_change(
     provider: &ProviderKind,
     current_override: Option<&str>,
@@ -66,6 +79,20 @@ pub(in crate::services::discord) struct EffectiveModelSnapshot {
     pub(in crate::services::discord) source: &'static str,
     pub(in crate::services::discord) default_model: String,
     pub(in crate::services::discord) default_source: &'static str,
+    has_own_effort: bool,
+}
+
+impl EffectiveModelSnapshot {
+    fn replaces_own_effort(&self, provider: &ProviderKind, pending_model: Option<&str>) -> bool {
+        replaces_own_effort(provider, pending_model, self.has_own_effort)
+    }
+
+    fn can_save(&self, provider: &ProviderKind, pending_model: Option<&str>) -> bool {
+        model_picker_pending_to_override(pending_model).is_some_and(|next| {
+            self.replaces_own_effort(provider, next.as_deref())
+                || !same_model_override(self.override_model.as_deref(), next.as_deref())
+        })
+    }
 }
 
 fn resolve_effective_model(
@@ -147,6 +174,7 @@ pub(in crate::services::discord) struct ChannelLaunchSettings {
     model: EffectiveModelSnapshot,
     saved_effort: Option<String>,
     yaml_effort: Option<String>,
+    model_outranks_effort: bool,
 }
 
 impl ChannelLaunchSettings {
@@ -155,6 +183,10 @@ impl ChannelLaunchSettings {
         provider: &ProviderKind,
     ) -> Option<String> {
         runtime_model_for_turn(provider, &self.model.effective, self.model.source)
+    }
+
+    fn model_grade_wins(&self, provider: &ProviderKind, model: Option<&str>) -> bool {
+        self.model_outranks_effort && model_grade(provider, model).is_some()
     }
 
     pub(in crate::services::discord) async fn model_and_effort(
@@ -174,6 +206,16 @@ async fn channel_launch_settings(
     let (name, _) = effort::session_facts(shared, channel).await;
     let binding = resolve_role_binding(&SettingsChannel::of(channel, name.as_deref()));
     launch_settings(shared, channel, binding.as_ref()).await
+}
+
+pub(in crate::services::discord) async fn model_grade_replaces_configured_effort(
+    shared: &Arc<SharedData>,
+    channel: serenity::ChannelId,
+    provider: &ProviderKind,
+) -> bool {
+    let launch = channel_launch_settings(shared, channel).await;
+    let configured = launch.saved_effort.is_some() || launch.yaml_effort.is_some();
+    configured && launch.model_grade_wins(provider, launch.model_for_turn(provider).as_deref())
 }
 
 pub(in crate::services::discord) async fn turn_launch_settings(
@@ -199,9 +241,8 @@ async fn launch_settings(
     let role_model = binding.and_then(|role| role.model.clone());
     let yaml_effort = binding.and_then(|role| role.reasoning_effort.clone());
     let parent = inherited_settings_parent(channel).map(|(parent, _)| parent);
-    let (override_model, inherited_model, saved_effort) = if ignores_saved_settings(channel, parent)
-    {
-        (None, None, None)
+    let saved = if ignores_saved_settings(channel, parent) {
+        Default::default()
     } else {
         let settings = shared.settings.read().await;
         let models = &shared.overrides.model_overrides;
@@ -211,24 +252,30 @@ async fn launch_settings(
         (
             model(channel),
             parent.and_then(model),
-            level(channel).or_else(|| parent.and_then(level)),
+            level(channel),
+            parent.and_then(level),
         )
     };
+    let (override_model, inherited_model, own_effort, inherited_effort) = saved;
     let resolve = |saved: Option<&str>| resolve_effective_model(saved, role_model.as_deref());
     let (effective, source) = resolve(override_model.as_deref().or(inherited_model.as_deref()));
     let (default_model, default_source) = resolve(inherited_model.as_deref());
 
+    let model_outranks_effort = own_effort.is_none()
+        && (override_model.is_some() || inherited_model.is_some() && inherited_effort.is_none());
     let model = EffectiveModelSnapshot {
         override_model,
         effective,
         source,
         default_model,
         default_source,
+        has_own_effort: own_effort.is_some(),
     };
     ChannelLaunchSettings {
         model,
-        saved_effort,
+        saved_effort: own_effort.or(inherited_effort),
         yaml_effort,
+        model_outranks_effort,
         channel,
     }
 }
@@ -399,6 +446,7 @@ pub(in crate::services::discord) fn build_model_picker_embed_from_snapshot(
         snapshot.source,
         pending_model,
         snapshot.override_model.as_deref(),
+        snapshot.replaces_own_effort(provider, pending_model),
         notice,
     );
     serenity::CreateEmbed::new()
@@ -407,13 +455,11 @@ pub(in crate::services::discord) fn build_model_picker_embed_from_snapshot(
         .color(provider_card_color(provider))
 }
 
-pub(in crate::services::discord) fn build_model_picker_action_rows(
+fn build_model_picker_action_rows(
     target_channel_id: serenity::ChannelId,
     provider: &ProviderKind,
     pending_model: Option<&str>,
-    override_model: Option<&str>,
-    default_model: &str,
-    default_source: &'static str,
+    snapshot: &EffectiveModelSnapshot,
 ) -> Vec<serenity::CreateActionRow> {
     let menu = serenity::CreateSelectMenu::new(
         ModelPickerAction::Select.custom_id(target_channel_id),
@@ -421,9 +467,9 @@ pub(in crate::services::discord) fn build_model_picker_action_rows(
             options: build_model_picker_options(
                 provider,
                 pending_model,
-                override_model,
-                default_model,
-                default_source,
+                snapshot.override_model.as_deref(),
+                &snapshot.default_model,
+                snapshot.default_source,
             ),
         },
     )
@@ -431,7 +477,7 @@ pub(in crate::services::discord) fn build_model_picker_action_rows(
     .min_values(1)
     .max_values(1);
 
-    let can_submit = has_pending_model_change(pending_model, override_model);
+    let can_submit = snapshot.can_save(provider, pending_model);
 
     let submit_button =
         serenity::CreateButton::new(ModelPickerAction::Submit.custom_id(target_channel_id))
@@ -439,7 +485,7 @@ pub(in crate::services::discord) fn build_model_picker_action_rows(
             .style(serenity::ButtonStyle::Primary)
             .disabled(!can_submit);
 
-    let can_reset = override_model.is_some()
+    let can_reset = snapshot.override_model.is_some()
         || pending_model.is_some_and(|pending| !is_default_picker_value(pending));
     let reset_button =
         serenity::CreateButton::new(ModelPickerAction::Reset.custom_id(target_channel_id))
@@ -469,15 +515,12 @@ pub(in crate::services::discord) async fn build_model_picker_components_from_sna
             target_channel_id,
             &provider,
             pending_model.as_deref(),
-            snapshot.override_model.as_deref(),
-            &snapshot.default_model,
-            snapshot.default_source,
+            &snapshot,
         )
     })
     .await
 }
 
-/// `/allowall` action; `status` reports the setting without changing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, poise::ChoiceParameter)]
 enum AllowAllAction {
     #[name = "on"]
@@ -559,8 +602,6 @@ pub(in crate::services::discord) async fn cmd_allowall(
     Ok(())
 }
 
-/// Note appended to `/allowall` replies: what public access really grants, and
-/// that it covers only this bot on this node.
 fn build_allowall_policy_note() -> &'static str {
     "**Note:** this setting applies only to this bot on this node. Agents run with \
      permission prompts bypassed, so anyone who can chat here can make the agent run \
@@ -590,9 +631,6 @@ mod session_override_cluster_characterization_tests {
         }
     }
 
-    /// Pin BOTH the runtime root AND the explicit config path to the temp dir
-    /// so `save_bot_settings` (called by the `update_channel_*` helpers under
-    /// test) can never fall back to the developer's real cwd/home config.
     pub(super) fn isolate_persistence(tmp: &std::path::Path) -> EnvGuard {
         unsafe {
             std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.to_str().unwrap());
@@ -604,10 +642,6 @@ mod session_override_cluster_characterization_tests {
         EnvGuard
     }
 
-    // Current-thread runtime so the async update helpers can be driven from a
-    // synchronous `#[test]`: the `test_support` env-lock guard is then never
-    // held across an `.await`, keeping the await_holding_lock ratchet flat
-    // (same pattern as the S1/S0 queued-placeholder characterization tests).
     pub(in crate::services::discord::commands) fn test_rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()

@@ -8,7 +8,7 @@ use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
 use crate::services::discord::queue_io::input_owner::held_watch;
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 use crate::services::discord::queue_io::input_owner::refusal::{
-    Attempt, Cause, Failure as EffectFailure, Refusal,
+    Attempt, Cause, Failure as EffectFailure, NoKey, Refusal,
 };
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
@@ -54,7 +54,6 @@ pub(super) async fn confirmed_front(
     (!core.sessions.contains_key(&channel)).then_some(Kind::ThreadSessionMissing)
 }
 
-/// A start whose recorded execution this owner can never recover: nothing was sent.
 pub(super) const RECOVERY_REFUSED: &str = "hosted_recovery_refused";
 
 #[derive(Clone, Default)]
@@ -66,28 +65,6 @@ impl MissingRecovery {
     pub(super) fn mark(&self) {
         self.0.store(true, std::sync::atomic::Ordering::Release);
     }
-}
-
-/// A restart's greeting starts only under its permit; a refusal retains it with its notice.
-pub(super) async fn greeting_permit(
-    shared: &Shared,
-    channel: poise::serenity_prelude::ChannelId,
-    kept: Option<&serde_json::Value>,
-    failed: Failure,
-) -> Result<Failure, EffectFailure> {
-    let Some(context) =
-        kept.filter(|kept| InputOrigin::from_context(Some(kept)) == InputOrigin::RestartSeed)
-    else {
-        return Ok(failed);
-    };
-    let permit = crate::services::discord::commands::herdr_seed_permit;
-    let Err(reason) = permit(shared, channel, context).await else {
-        return Ok(failed);
-    };
-    let detail = format!("restart greeting refused: {reason}");
-    let (kind, shared) = (Kind::ExecutorNotWired, Some(shared.clone()));
-    failed.commit(kind, detail, shared, channel, None).await?;
-    Err(EffectFailure::start_failed())
 }
 
 #[derive(Clone)]
@@ -120,6 +97,30 @@ impl Failure {
         self
     }
 
+    pub(super) async fn greeting_permit(
+        &self,
+        shared: &Shared,
+        channel: poise::serenity_prelude::ChannelId,
+        context: &serde_json::Value,
+    ) -> Attempt {
+        use crate::services::discord::commands::{SeedBlocked, herdr_seed_permit};
+        let reason = match herdr_seed_permit(shared, channel, context).await {
+            Ok(()) => return Ok(()),
+            Err(SeedBlocked::Unsettled(reason)) => {
+                super::owner_input::hold_start(&self.mailbox, channel, &self.front).await;
+                let held = NoKey::new(Cause::RestartRecovery, reason);
+                return Err(EffectFailure::veto(held));
+            }
+            Err(SeedBlocked::Refused(reason)) => reason,
+        };
+        let detail = format!("restart greeting refused: {reason}");
+        let (kind, shared) = (Kind::ExecutorNotWired, Some(shared.clone()));
+        self.clone()
+            .commit(kind, detail, shared, channel, None)
+            .await?;
+        Err(EffectFailure::start_failed())
+    }
+
     pub(super) async fn discard_recovered(
         &self,
         shared: &Shared,
@@ -137,7 +138,6 @@ impl Failure {
         Ok(false)
     }
 
-    /// Only the still unreserved exact claim is disposed; a reserve owns its own settlement.
     pub(super) async fn discard(
         self,
         shared: Option<Shared>,
@@ -148,7 +148,6 @@ impl Failure {
             .await
     }
 
-    /// As `discard`, for an input refused before any provider write: its origin is owed `Failed`.
     pub(super) async fn fail(
         self,
         shared: Option<Shared>,
@@ -231,8 +230,6 @@ impl Failure {
         let (mailbox, front, number) = (self.mailbox.clone(), self.front.clone(), self.number);
         Arc::new(move |result| {
             let front = front.clone();
-            // An unreserved exact claim waits for the failure commit, and a refusal no key followed
-            // for its row's rewind even after a reserve spent the claim; EffectOwned settles now.
             let unsent = result.as_ref().is_err_and(|error| error.proof().no_key());
             let rewinding = unsent
                 && crate::services::provider::herdr_before_start::awaits_unsent_rewind(&token);
@@ -367,7 +364,6 @@ impl Failure {
             }
             return Err(error);
         }
-        // A refusal typed by a cause a later look may clear waits; it counts no failed start.
         if unsent
             && !stopped
             && let Some((cause, read)) = pending
@@ -406,8 +402,6 @@ impl Failure {
     }
 }
 impl Failure {
-    /// A Herdr user stop before the reserve cancels the claimed restart greeting instead of its
-    /// retry or failure; another front, or no stop, keeps its failure path.
     fn herdr_seed_stopped(&self, cancel: &crate::services::provider::CancelToken) -> bool {
         let stop = cancel.herdr_interrupt_state();
         if !stop.is_some_and(|s| s.user_stop.load(std::sync::atomic::Ordering::Acquire)) {
@@ -425,7 +419,6 @@ impl Failure {
             .is_ok()
     }
 
-    /// The exact claim waits as `cause`; `read` then watches that cause for the drive.
     fn wait_for_retry(&self, channel: u64, cause: RetryWaitCause, read: Option<CauseRead>) {
         let (front, number) = (self.front.clone(), self.number);
         let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
@@ -446,8 +439,6 @@ impl Failure {
     }
 }
 
-/// Ends wait `wait_seq` of front `message` once `read` sees its cause cleared; a wait that moved
-/// on since ends the watch instead.
 fn released(
     mailbox: ChannelMailboxHandle,
     message: u64,

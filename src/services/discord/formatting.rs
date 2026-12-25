@@ -9,8 +9,6 @@ type Context<'a> = poise::Context<'a, super::Data, Error>;
 #[path = "formatting/tool_markdown.rs"]
 mod tool_markdown;
 
-// These facade exports preserve the pre-split module paths even when a given
-// build target has no in-crate consumer.
 pub(crate) use crate::domain::tool_text::{
     normalize_allowed_tools, redact_sensitive_for_placeholder,
 };

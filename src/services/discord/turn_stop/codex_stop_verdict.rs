@@ -258,11 +258,9 @@ impl HerdrStop {
             Identity => "요청한 턴·출력 파일의 식별이 맞지 않아 중지 키를 보내지 않았어요.",
             Holder => "이 노드가 현재 채널 holder가 아니어서 중지 키를 보내지 않았어요.",
             Gate => "입력 gate가 요청을 거절해 중지 키를 보내지 않았어요.",
-            SwitchOff => "Herdr 중지 키 설정이 꺼져 있어 키를 보내지 않았어요.",
-            NotAdmitted => "이 종류의 요청으로는 Herdr 중지 키를 보낼 수 없어요.",
-            SettlementUnavailable => {
-                "Herdr 종료 기록 정산이 아직 활성화되지 않아 키를 보내지 않았어요."
-            }
+            SwitchOff => "중지 키 설정이 꺼져 있어 키를 보내지 않았어요.",
+            NotAdmitted => "이 종류의 요청으로는 중지 키를 보낼 수 없어요.",
+            SettlementUnavailable => "종료 기록 정산이 아직 활성화되지 않아 키를 보내지 않았어요.",
             Duplicate => "이미 중지 요청을 받았어요. 키를 추가로 보내지 않아요.",
         }
     }

@@ -60,7 +60,6 @@ fn association_and_attempt_fence() {
 #[test]
 fn committed_row_requires_full_pin_revision_and_required_evidence() {
     let expected = report(Association::RowEpisode(binding()));
-    // Every scalar axis represents an axis of the existing full episode pin, including id-0 offset.
     for axis in 0..8 {
         let mut changed = binding();
         changed.full_pin[axis] += 1;

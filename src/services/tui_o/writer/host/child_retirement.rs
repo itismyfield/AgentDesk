@@ -117,7 +117,7 @@ async fn retire_child(
         return Err("another writer generation hosts the child".into());
     }
     // An absent actor or a stale poll is no proof that nothing is owed.
-    no_debt(channel, None).await?;
+    no_debt(channel, &[]).await?;
     let kept = {
         let mut kept = locked(&KEPT);
         match kept.get(&channel) {
@@ -141,7 +141,7 @@ async fn retire_child(
 
 pub async fn no_debt(
     channel: u64,
-    exited: Option<&crate::domain::human_input::native_source::Source>,
+    exited: &[crate::domain::human_input::native_source::Source],
 ) -> Result<(), String> {
     let owed = process_readiness()
         .undelivered_after(channel, OWED_READ_LIMIT)
@@ -151,7 +151,7 @@ pub async fn no_debt(
         .torn_tails
         .iter()
         .filter(|tail| {
-            exited.is_some_and(|source| {
+            exited.iter().any(|source| {
                 tail.path == source.transcript
                     && [tail.dev, tail.ino] == source.file
                     && tail.session_id == source.session_id
@@ -176,7 +176,7 @@ pub async fn no_debt(
 pub async fn drained(channel: u64, limit: Duration) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
-        match no_debt(channel, None).await {
+        match no_debt(channel, &[]).await {
             Err(_) if tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }

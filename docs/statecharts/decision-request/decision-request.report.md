@@ -79,15 +79,15 @@ producer가 없어 운영 경로에서는 실행되지 않는다(`agentdesk::dec
 | ResolvePresent(busy→queued) | `decision_target.rs:103`(owner가 원본 수용), `:154`(mailbox enqueue) | normal_wait, 원본 1개 |
 | ResolvePresent(idle→prepared) → BeginSend | `decision_target.rs:127` | non-owner 시작은 호출 안에서 쓰므로 may_have_sent를 먼저 기록 |
 | Observe(같은 시도의 증거) | `decision_target.rs:132` | 시작이 첫 prompt로 전달 → delivered. 두 번째 deliver 없음 |
-| QueueRefused → RefusalNormalize | `decision_target.rs:160`, `:208` | enqueue 거절은 미전송 확정 |
-| NormalizeAbsent | `decision_target.rs:204`, `:208` | 채널을 가진 runtime 없음 → resolving→normalizing. PG가 두 번째 정상화를 거절(`src/db/decisions.rs:148`) |
-| NormalizeSuccess | `decision_target.rs:218` | normalizing→resolving, 다시 현재 대상 해석 |
-| NormalizeSuccess(첫 prompt 전달) | `decision_target.rs:212` | delivered로 끝, 뒤의 start 0 |
-| NormalizeFailure | `decision_target.rs:223` | failed(사유) |
-| AbsentAfterNormalize·RefusalFinal | `decision_target.rs:208` | 정상화를 이미 썼으면 failed |
-| Uncertain(정상화 결과 불명) | `decision_target.rs:224` | may_have_sent로 남기고 재전송 0. 닫기는 2b |
+| QueueRefused → RefusalNormalize | `decision_target.rs:134`, `:182` | enqueue 거절은 미전송 확정 |
+| NormalizeAbsent | `decision_target.rs:178`, `:182` | 채널을 가진 runtime 없음 → resolving→normalizing. PG가 두 번째 정상화를 거절(`src/db/decisions.rs:148`) |
+| NormalizeSuccess | `decision_target.rs:192` | normalizing→resolving, 다시 현재 대상 해석 |
+| NormalizeSuccess(첫 prompt 전달) | `decision_target.rs:186` | delivered로 끝, 뒤의 start 0 |
+| NormalizeFailure | `decision_target.rs:197` | failed(사유) |
+| AbsentAfterNormalize·RefusalFinal | `decision_target.rs:182` | 정상화를 이미 썼으면 failed |
+| Uncertain(정상화 결과 불명) | `decision_target.rs:198` | may_have_sent로 남기고 재전송 0. 닫기는 2b |
 | HandoffDecision(대조) | `src/services/discord/queue_io/decision_drain.rs:22`, 호출 `src/services/discord/agent_handoff.rs:541`·`agent_handoff` (`src/server/routes/agents.rs`) | service·HTTP 모두 backend 전에 거절 |
-| SelfDeclared(대조, 신규) | `src/services/discord/queue_io/decision_drain.rs:7`, 호출 `src/server/routes/agents.rs:676`·`src/server/routes/agents_turn_deliver.rs:161`; 보존 planner 입구 `src/services/tui_input/human_frame.rs:120` | 본문이 source=decision을 자기 선언하면 400. 보존 frame은 승인 event가 그 바이트를 승인했을 때만 만들어짐 |
+| SelfDeclared(대조, 신규) | `src/services/discord/queue_io/decision_drain.rs:7`, 호출 `src/server/routes/agents.rs:676`·`src/server/routes/agents_turn_deliver.rs:161`; 보존 planner 입구 `src/services/tui_input/human_frame.rs` | 본문이 source=decision을 자기 선언하면 400. 보존 frame은 승인 event가 그 바이트를 승인했을 때만 만들어짐 |
 
 모델에 없는 종료(코드가 더 보수적인 곳): owner 수용의 pending/거절과 owner 시작 오류는 미전송 증거로 쓰지 않고
 정상화 없이 failed로 닫는다(`decision_target.rs:116`). InvalidTarget도 정상화 없이 failed다.
@@ -97,7 +97,7 @@ producer가 없어 운영 경로에서는 실행되지 않는다(`agentdesk::dec
 - `NoClaimCas.cfg`: 예약 UPDATE의 상태 조건을 뺀 대조. `AttemptOnce`를 깬다.
 
 2a 리뷰 반영: Observe 좌표는 2b에서 바뀌었다. 시작 응답(`Started`/`Accepted`)은 전달 증거가 아니라
-`may_have_sent`에 turn만 기록한다(`decision_target.rs:129`, `:151`, `:231`). Observe는 아래 2b 절의 receipt 정산이다.
+`may_have_sent`에 turn만 기록한다(`decision_target.rs:107`, `:125`, `:205`). Observe는 아래 2b 절의 receipt 정산이다.
 
 ## 조각 2b — 정산·실패 폐기·부팅 복구 (코드 좌표)
 
@@ -117,7 +117,7 @@ owner의 쓰기·drain 안내·재시작 requeue·부팅이 모두 그 함수를
 | NoFailureQueue 유지(재시작 requeue·안내) | `input_owner/recovery.rs:21`, `input_owner/notice.rs:15`, `:116` → settle_channel `decision_drain.rs:264` | requeue_known_not_sent·안내 drain 전에 실패 원본 제거 |
 | WakeFailed(대조) | `decision_drain.rs:236` begin_write 거절 → 원본 제거, 쓰기 0 | 닫힌 event는 wake·재시작 뒤에도 쓰지 않음 |
 | CancelClear | 기존 owner cancel·clear 경로(`v2/control.rs:192`, `:365`) | 원본 제거는 기존 경로. 그 뒤 settle이 `Held::Gone`으로 normal_wait를 `original_removed` failed로 닫음(`decision_drain.rs:184`) |
-| PreserveApproved(신규, P2-4) | `src/services/tui_input/human_frame.rs:120` preserved_decision_body | 승인된 opinion의 같은 바이트일 때만 보존 frame |
+| PreserveApproved(신규, P2-4) | `src/services/tui_input/human_frame.rs` preserved_decision_body | 승인된 opinion의 같은 바이트일 때만 보존 frame |
 
 P2-4 수정(정상 보존 경로):
 - `preserved`를 `"none" | "approved" | "unapproved" | "altered"`로 바꾸고 정상 행동 `PreserveApproved`를 더했다.
@@ -146,7 +146,7 @@ message id와 source origin_id로 하며, 그 밖의 id로 들어간 원본은 �
 | 모델 전이·변수 | 코드 | 메모 |
 |---|---|---|
 | PeerRecover(신규, `tookLive`) · CloseUnknown · CloseAbandoned의 종결 조건 | `src/db/decisions.rs` `end_abandoned`(:265), 판정 `unsettled`(:319), holder 기록 `holder`(:158)·`Run`(:164). 호출 `src/services/discord/queue_io/decision_drain.rs` `settle_as`(:239)의 `row.stale` 분기 | 행을 옮길 때마다 holder(worker_nodes instance id)를 적는다. 종결 UPDATE가 "같은 노드가 이번 실행 시작 전에 옮긴 행" 또는 "holder 노드가 online이 아님"을 다시 확인한다. 시각만으로는 닫지 않는다 |
-| Crash/Boot의 실행 경계 | `decision_drain.rs` `run`(:54). 묻는 곳: `recover_boot`(:450), `hand_front`(:307), `decision_target.rs:208`(예약 전), `decision_drain/queued.rs` `begin`(:35) | 실행 시작 시각은 먼저 묻는 쪽이 한 번 고정한다. 이 process가 옮긴 행은 그 뒤 시각이라 자기 부팅 복구가 닫지 않는다 |
+| Crash/Boot의 실행 경계 | `decision_drain.rs` `run`(:54). 묻는 곳: `recover_boot`(:450), `hand_front`(:307), `decision_target.rs:182`(예약 전), `decision_drain/queued.rs` `begin`(:35) | 실행 시작 시각은 먼저 묻는 쪽이 한 번 고정한다. 이 process가 옮긴 행은 그 뒤 시각이라 자기 부팅 복구가 닫지 않는다 |
 | `kept`(신규) · CloseUnknown·Finalize의 `done` 선택 | `decision_drain.rs` `discard`(:136) — owner가 없거나 snapshot commit이 실패하면 원본이 남는다 | PG 종결(실행권)과 owner 원본 제거(정리)는 두 단계다 |
 | Sweep(신규) | `decision_drain.rs` `settle_channel`(:386) → `queued_head/v2/decision.rs` `decision_tickets`(:56) → `src/db/decisions.rs` `closed_under`(:358) → `discard_decision`(:70) | owner가 아직 든 Decision ticket을 종결 event와 대조해 requeue·안내 전에 그 원본만 지운다. ticket이 없고 승인 event도 만난 적 없으면 PG를 읽지 않는다 |
 | Notice(대조) · OtherNotice | `input_owner/notice.rs` `owed`의 `withheld`(:44), 호출 `:16`·`:128` | 정리가 실패한 Decision 원본의 안내만 보류한다. 다른 입력의 안내는 그대로 나간다 |
@@ -244,6 +244,7 @@ producer가 이 조각부터 있다. 위 절들의 "producer 없음", "비활성
 |---|---|---|
 | PostBegin → PostFinish / PostRejected | `src/services/discord/decisions/publication.rs` `publish` | INSERT에 이긴 호출만 POST한다. 응답 유실은 `posting`으로 남는다 |
 | Reconcile | `publication.rs` `reconcile` | 포럼의 활성·보관 글에서 request marker와 작성 봇이 같은 starter만 편입한다. 새 POST는 없다 |
+| WithdrawUnposted → `new` | `publication.rs` `reconcile` → `requests::withdraw_unposted` | 활성·보관 글을 질문 시각까지 모두 읽었는데 marker가 없고 앞서 끝까지 읽은 대조에서도 없었을 때만 게시 원장 행을 지운다. 닫힌 질문과 다 읽지 못한 회차는 `posting`에 남는다. 다음 점검이 PostBegin으로 다시 게시한다 |
 | ChoiceCommit · ChoiceOne | `decisions/discussion.rs` `select`, `src/db/decisions/discussion.rs` `admit` | 요청 행을 잠그고 event를 INSERT한다. 첫 선택만 남는다 |
 | Opinion · NoDuplicateOpinion · NoClosedAdmission | `decisions/discussion.rs` `record`·`classify`·`admit` | source message ID의 UNIQUE가 재관측을 한 입력으로 묶는다 |
 | Scan · CursorCoversAll | `decisions/discussion.rs` `catch_up`, `src/db/decisions/discussion.rs` `scanned` | 읽은 글을 모두 기록한 뒤에만 cursor를 올린다 |

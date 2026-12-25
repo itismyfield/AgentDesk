@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
-use crate::domain::host_observation::HostKind;
+use crate::domain::host_observation::hosts_sessions;
 
 mod extra;
 mod key;
@@ -65,9 +65,7 @@ impl<'a> Execution<'a> {
                 owner: owner.filter(|name| !name.trim().is_empty())?,
                 nonce,
             }),
-            _ => HostKind::from_persisted(host)
-                .filter(|kind| kind.is_hosted())
-                .map(|_| Self::Hosted(nonce)),
+            _ => hosts_sessions(host).then_some(Self::Hosted(nonce)),
         }
     }
 

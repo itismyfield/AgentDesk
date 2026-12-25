@@ -507,7 +507,6 @@ impl TuiInputAction {
     }
 }
 
-/// A plan on a Herdr pane: its own gate admits each write and pins the server for it.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn run_herdr(
     target: &HerdrTarget,
@@ -605,7 +604,6 @@ mod tests {
     use super::*;
     use crate::services::session_host::{HostError, HostMutation, herdr_written};
 
-    /// Only a refusal or an unsent transport error proves a failed first Herdr write left nothing.
     #[test]
     fn herdr_write_reads_unsent_only_when_no_byte_left() {
         use crate::services::session_host::HostRefusal;

@@ -33,8 +33,6 @@ pub struct CommandPostIntent<'a> {
     intent: PrePostIntent,
 }
 
-/// Persists a pre-post intent before Discord delivery so a crash after posting
-/// cannot lose the verified actor and target channel.
 pub async fn begin_post<'a>(
     pool: &'a PgPool,
     actor: CommandActor,
@@ -85,7 +83,6 @@ impl CommandPostIntent<'_> {
     }
 
     pub async fn finish_post(self, message_id: &str, delivery: Option<&str>) {
-        // Duplicate receipts also carry a message ID, so require a fresh delivery outcome.
         if message_id.is_empty()
             || !matches!(
                 delivery,
@@ -122,7 +119,6 @@ impl CommandPostIntent<'_> {
                 );
             }
             Err(error) => {
-                // Keep the pre-post intent on disk so recovery still restores the attempt.
                 tracing::error!(
                     channel_id = self.channel_id,
                     message_id,

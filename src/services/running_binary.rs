@@ -37,14 +37,12 @@ pub fn initialize() {
     }
 }
 
-/// Preserve a verified package record when `init` copies this running executable.
 pub fn copy_current_to(source: &Path, destination: &Path) -> io::Result<()> {
     let record = running_source(source);
     let metadata = sidecar(destination);
     let directory = destination.parent().unwrap_or(Path::new("."));
     match fs::symlink_metadata(&metadata) {
         Ok(_) => {
-            // Invalidate an orphaned record before publishing any executable bytes.
             tempfile::NamedTempFile::new_in(directory)?.persist(&metadata)?;
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}

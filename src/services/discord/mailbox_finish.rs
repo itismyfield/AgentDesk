@@ -26,28 +26,17 @@ pub fn unavailable_finish_turn_result() -> FinishTurnResult {
 
 pub async fn mailbox_clear_recovery_marker(shared: &SharedData, channel_id: ChannelId) {
     let handle = shared.mailbox(channel_id);
-    // A closed actor held no marker; nothing to announce.
     if handle.clear_recovery_marker_or_refused().await.is_err() {
         return;
     }
-    // #2443 — graduate the 60s `recovery_started_at < 60s` skip via a
-    // deterministic wake-up. Every exit path of the recovery engine
-    // (success / failure / cancel / stale-cleanup) funnels through this
-    // helper, so a single `mark_done()` here covers all of them. Watchers
-    // selecting on `recovery_done.wait()` proceed immediately; the 60s
-    // timeout remains as a hook-miss safety net.
     handle.recovery_done().mark_done();
 }
 
-/// Where a judged finish finds the channel's actor.
 pub enum MailboxLookup {
     Create,
-    /// Recovery's non-creating lookup: an instance-local actor, never the process-global mirror.
     Peek,
 }
 
-/// Finishes the channel's turn only while `expected` still keys it: the judged token, or `None`
-/// for a judged empty slot. Only a finish that ran marks recovery done and announces completion.
 pub async fn mailbox_finish_judged_turn(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -64,8 +53,6 @@ pub async fn mailbox_finish_judged_turn(
     finish
 }
 
-/// A stop's judged finish: its token release is only observed, never a queue wake, because the
-/// stop itself resumes the queue once its own cleanup is done.
 pub async fn mailbox_finish_stopped_turn(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -92,8 +79,6 @@ async fn finish_judged(
 ) -> TokenFinish {
     let handle = match lookup {
         MailboxLookup::Create => shared.mailbox(channel_id),
-        // No actor is registered in this instance; an entry is removed only on an idle or closed
-        // verdict or a dead actor's fallback. A successor admitted after this read is not seen.
         MailboxLookup::Peek => match shared.mailbox_peek(channel_id) {
             Some(handle) => handle,
             None => return TokenFinish::NoMailbox,
@@ -117,9 +102,6 @@ pub async fn mailbox_finish_cancelled_turn(
     mailbox_finish_cancelled_turn_on(shared, channel_id, None).await
 }
 
-/// #5951 — `expected` binds the finish to the actor incarnation that accepted
-/// an earlier request (the force purge). A registered actor that is not that
-/// incarnation is a successor, and its turn is not this caller's to finish.
 pub async fn mailbox_finish_cancelled_turn_on(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -155,17 +137,10 @@ pub async fn mailbox_finish_turn(
     let result = handle
         .finish_turn(queue_persistence_context(shared, provider, channel_id))
         .await;
-    // Offline: a purge-closed or dead actor finished nothing.
     if !result.mailbox_online {
         return result;
     }
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
-    // #2443 — finish_turn is the success-path exit for the recovery engine
-    // (recovery_engine.rs L648). Marking `recovery_done` here covers the
-    // "recovery completed normally" branch so the watcher waiting on
-    // `recovery_done.wait()` can proceed without waiting for the 60s timeout
-    // that the legacy heuristic depended on. The latch is idempotent — if
-    // `mailbox_clear_recovery_marker` already ran, this is a no-op.
     handle.recovery_done().mark_done();
     turn_completion_events::publish_mailbox_release_completion_event(
         shared, channel_id, None, &result,
@@ -191,10 +166,6 @@ pub async fn mailbox_finish_turn_if_matches(
         return result;
     }
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
-    // Mirror `mailbox_finish_turn`: a successful guarded finish is also a
-    // recovery-engine success exit. Only mark `recovery_done` when this call
-    // actually finalized (removed a token); a mismatch no-op must not free a
-    // watcher waiting on a turn that is still live.
     if result.removed_token.is_some() {
         handle.recovery_done().mark_done();
     }
@@ -210,8 +181,6 @@ pub async fn mailbox_finish_turn_if_matches(
     result
 }
 
-/// Releases only the admitted token when setup ends before bridge guards exist, with no row
-/// cleanup or terminal completion. True when this unwind released that token itself.
 pub async fn unwind_unstarted_turn(
     shared: &std::sync::Arc<SharedData>,
     channel_id: ChannelId,
@@ -258,7 +227,7 @@ pub async fn release_unstarted_turn(
     Some(finish.has_pending)
 }
 
-async fn mailbox_finish_turn_if_matches_episode_started_before_inner(
+pub async fn mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -267,7 +236,9 @@ async fn mailbox_finish_turn_if_matches_episode_started_before_inner(
     active_started_before: std::time::Instant,
     expected_actor: Option<std::sync::Arc<crate::services::provider::CancelToken>>,
 ) -> FinishTurnResult {
-    let handle = shared.mailbox(channel_id);
+    let Some(handle) = shared.mailbox_peek(channel_id) else {
+        return unavailable_finish_turn_result();
+    };
     let result = handle
         .finish_turn_if_matches_episode_and_actor_started_before(
             expected_user_message_id,
@@ -285,27 +256,6 @@ async fn mailbox_finish_turn_if_matches_episode_started_before_inner(
         handle.recovery_done().mark_done();
     }
     result
-}
-
-pub async fn mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    expected_user_message_id: serenity::model::id::MessageId,
-    expected_turn_nonce: Option<String>,
-    active_started_before: std::time::Instant,
-    expected_actor: Option<std::sync::Arc<crate::services::provider::CancelToken>>,
-) -> FinishTurnResult {
-    mailbox_finish_turn_if_matches_episode_started_before_inner(
-        shared,
-        provider,
-        channel_id,
-        expected_user_message_id,
-        expected_turn_nonce,
-        active_started_before,
-        expected_actor,
-    )
-    .await
 }
 
 pub async fn mailbox_clear_channel(
@@ -336,7 +286,6 @@ async fn settle_clear(
     channel_id: ChannelId,
     cleared: Result<(ClearChannelResult, Option<ChannelMailboxHandle>), MailboxRefusal>,
 ) -> ClearChannelResult {
-    // A purge-closed actor held nothing to clear; an unreachable one may have held anything.
     let (result, handle) = match cleared {
         Ok(cleared) => cleared,
         Err(refusal) => {
@@ -350,9 +299,6 @@ async fn settle_clear(
     if result.persistence.failed.contains(&"native_input") {
         return result;
     }
-    // #2443 — `Clear` is the cancel/teardown exit path. Mark recovery_done so
-    // a watcher that subscribed to the recovery latch is freed even when
-    // recovery is aborted rather than completed. An absent actor has no latch.
     if let Some(handle) = handle {
         handle.recovery_done().mark_done();
     }

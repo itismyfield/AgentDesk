@@ -1,4 +1,3 @@
-//! Local control work is independent of provider execution and the gateway role.
 use super::owner_execution::Settled;
 use super::*;
 use crate::logging::pg_census;
@@ -183,7 +182,6 @@ impl ControlCadence {
             .map(|state| (Instant::now() + pg_wakeup::FALLBACK, state));
     }
 
-    /// Returns whether the pass should stay active, or skips the control reads for this tick.
     async fn advance_control(
         &mut self,
         pool: &sqlx::PgPool,
@@ -223,7 +221,6 @@ pub(super) async fn refresh_writers(
     settled
 }
 
-/// This runtime vouches only for itself: control is this loop, REST is its own prepared client.
 pub(super) async fn publish_routing_owner(shared: &SharedData, provider: &ProviderKind) {
     let rest = super::o_writer_host::prepare_owner_rest(shared).await;
     crate::services::cluster::intake_worker_capabilities::publish_routing_owner(

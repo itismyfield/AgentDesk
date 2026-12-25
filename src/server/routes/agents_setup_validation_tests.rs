@@ -207,7 +207,6 @@ async fn setup_failures_report_created_skipped_and_rollback_order_pg() {
     let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
     let state = pg_route_state(pool.clone(), None);
 
-    // Change the fixture after preflight so each failure reaches the executor.
     let cases: [(usize, &[usize], &[usize], &[usize]); 5] = [
         (0, &[], &[], &[]),
         (2, &[0, 1], &[], &[1, 0]),
@@ -412,6 +411,10 @@ async fn agents_read_omits_retired_departments_pg() {
     assert_eq!(
         fields.remove("prompt_content"),
         Some(json!("Dept Agent prompt"))
+    );
+    assert_eq!(
+        fields.remove("secretary_answers"),
+        Some(json!(["", "", "", "", ""]))
     );
     assert_eq!(agent, &detail["agent"]);
     assert_eq!(agent["cli_provider"], agent["provider"]);

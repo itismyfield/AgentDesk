@@ -389,7 +389,6 @@ async fn tailnet_read_and_control_route_matrix_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let reads = ["/api/health/detail", "/api/doctor/startup/latest"];
-    // Valid extractor bodies let each request reach the handler's access gate.
     let controls = [
         (
             "/api/doctor/stale-mailbox/repair",
@@ -432,7 +431,6 @@ async fn tailnet_read_and_control_route_matrix_pg() {
                     }))
                 {
                     let mut req = request(method, path, peer, body);
-                    // Spoofed forwarding headers must never turn a LAN/scoped peer into tailnet.
                     req.headers_mut()
                         .insert("x-forwarded-for", "100.64.0.7".parse().unwrap());
                     req.headers_mut()
@@ -458,7 +456,6 @@ async fn tailnet_read_and_control_route_matrix_pg() {
             }
         }
     }
-    // A loopback bind retains the pre-existing read-access exception.
     let app = app(root.path(), pool.clone(), None, "127.0.0.1");
     for path in reads {
         let response = app
@@ -570,7 +567,6 @@ async fn api_gzip_sse_and_conditional_response_matrix_pg() {
             }
         }
     }
-    // No API handler currently emits SSE; exercise its streaming body with the same default layer.
     let stream = Router::new()
         .route(
             "/sse",
@@ -592,7 +588,6 @@ async fn api_gzip_sse_and_conditional_response_matrix_pg() {
     fixture.drop().await;
 }
 
-/// `GET /api/telemetry/latency-range` aggregation contract.
 mod telemetry_latency_range {
     use chrono::{DateTime, Duration, Utc};
     use serde_json::Value;
@@ -683,7 +678,6 @@ mod telemetry_latency_range {
                     let as_of: DateTime<Utc> =
                         serde_json::from_value(body["as_of"].clone()).unwrap();
                     let end = as_of.duration_trunc(hour).unwrap();
-                    // The requests may cross into the next hour after the rows are seeded.
                     assert!(end == anchor || end == anchor + hour);
                     let start = end - hour * hours;
                     assert_eq!(body["window_start"], serde_json::json!(start));
@@ -1054,7 +1048,6 @@ mod agent_telemetry {
     }
 }
 
-/// Route contract without Postgres: every case pins the status and the whole JSON body.
 mod pg_less_contracts {
     use super::*;
     use serde_json::Value;
@@ -1096,6 +1089,81 @@ mod pg_less_contracts {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
+    }
+
+    #[tokio::test]
+    async fn continuous_e2e_latest_copies_results_and_names_missing_or_broken_files() {
+        let base = tempfile::tempdir().unwrap();
+        let release = base.path().join("release");
+        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", &release);
+        let state = base.path().join("e2e-continuous/state");
+        std::fs::create_dir_all(state.join("agy")).unwrap();
+        let write = |file: &str, body: String| std::fs::write(state.join(file), body).unwrap();
+        let app = pg_less();
+        let path = "/api/e2e/continuous/latest";
+        let head = "9a1ad474dcacce2f8acdf3e9850c185a11211417";
+        write(
+            "status.json",
+            json!({"schema_version": 1, "enabled": true, "tick_interval_s": 300}).to_string(),
+        );
+        let mut summary = json!({
+            "schema_version": 1, "run_id": "run-1", "head": head, "lease_key": "lease-1",
+            "started_at": 100.5, "completed_at": 167.5, "result": "PARTIAL",
+            "reason": "codex/herdr: capability missing",
+            "occurrences": [{
+                "scenario": "E-50", "status": "PASS", "elapsed_s": 64.5, "tokens": null,
+                "driver_report_path": "/Users/x/report.json",
+            }],
+        });
+        write("summary.json", summary.to_string());
+        let (status, body) = call(&app.router, "GET", path, "").await;
+        assert_eq!(status, StatusCode::OK);
+        let deploy = json!({
+            "data": "ok", "data_reason": null, "enabled": true,
+            "run": {
+                "run_id": "run-1", "head": head, "started_at": 100.5, "completed_at": 167.5,
+                "result": "PARTIAL", "reason": "codex/herdr: capability missing",
+                "scenarios": [{
+                    "scenario": "E-50", "status": "PASS", "answers": null,
+                    "elapsed_s": 64.5, "tokens": null,
+                }],
+            },
+        });
+        let agy = json!({
+            "data": "no_data", "data_reason": "status_missing", "enabled": null, "run": null,
+        });
+        assert_eq!(body, json!({"deploy": deploy, "agy": agy}));
+
+        for reason in ["no /Users/x/report.json", "channel 1500000000000000000"] {
+            summary["reason"] = json!(reason);
+            write("summary.json", summary.to_string());
+            let (_, body) = call(&app.router, "GET", path, "").await;
+            assert_eq!(body["deploy"]["run"]["reason"], "redacted");
+        }
+        for (broken, reason) in [
+            ("{".to_string(), "summary_malformed"),
+            ("[]".into(), "summary_malformed"),
+            (
+                r#"{"schema_version":1,"occurrences":[1]}"#.into(),
+                "summary_malformed",
+            ),
+            (
+                r#"{"schema_version":2}"#.into(),
+                "summary_unsupported_schema",
+            ),
+            (" ".repeat(1024 * 1024 + 1), "summary_too_large"),
+        ] {
+            write("summary.json", broken);
+            let (status, body) = call(&app.router, "GET", path, "").await;
+            let unknown = json!({
+                "data": "unknown", "data_reason": reason, "enabled": true, "run": null,
+            });
+            assert_eq!((status, &body["deploy"]), (StatusCode::OK, &unknown));
+        }
+        std::fs::create_dir(state.join("agy/summary.json")).unwrap();
+        let (_, body) = call(&app.router, "GET", path, "").await;
+        assert_eq!(body["agy"]["data"], "unknown");
+        assert_eq!(body["agy"]["data_reason"], "summary_unreadable");
     }
 
     #[tokio::test]

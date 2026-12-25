@@ -23,7 +23,6 @@ pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitne
 pub enum ReceiptReply {
     Recorded,
     Contested,
-    Unbound,
 }
 
 #[cfg(unix)]
@@ -51,7 +50,7 @@ pub trait EvidencePort: Send + Sync {
         _input_uuid: &str,
         _command_uuid: Option<&str>,
     ) -> Result<NoticeOwner, String> {
-        Ok(NoticeOwner::Other)
+        Ok(NoticeOwner::Unowned)
     }
 
     fn work_stamp(&self) -> std::task::Poll<Option<u64>> {

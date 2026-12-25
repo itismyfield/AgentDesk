@@ -38,14 +38,10 @@ pub async fn serve_recording_rest(app: axum::Router) -> (String, tokio::task::Jo
     (base, server)
 }
 
-/// Status and JSON body for one request; `None` falls back to 204 for DELETE and an
-/// empty-content message otherwise.
 pub type Answer = Arc<dyn Fn(&Method, &str) -> Option<(u16, serde_json::Value)> + Send + Sync>;
 
-/// Local Discord stand-in that logs each request as `METHOD path`.
 pub struct MockDiscord {
     pub http: Arc<Http>,
-    /// Also serves the runtime API, for fixtures that point it here.
     pub port: u16,
     calls: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<Vec<String>>>,
@@ -62,7 +58,6 @@ impl MockDiscord {
         Self::start_answering(answer, false).await
     }
 
-    /// [`Self::start_with`], but `answer` sees the query string after the path.
     pub async fn start_with_query(answer: Answer) -> Self {
         Self::start_answering(answer, true).await
     }
@@ -135,7 +130,6 @@ impl MockDiscord {
         }
     }
 
-    /// Requests whose path names `channel_id`.
     pub fn calls_for(&self, channel_id: u64) -> Vec<String> {
         let needle = format!("/channels/{channel_id}/");
         self.calls
@@ -149,7 +143,6 @@ impl MockDiscord {
 }
 
 impl MockDiscord {
-    /// Requests whose path names `channel_id`, in arrival order, each with its body.
     pub fn requests_for(&self, channel_id: u64) -> Vec<String> {
         let needle = format!("/channels/{channel_id}/");
         let requests = self.requests.lock().unwrap();
@@ -162,7 +155,6 @@ impl MockDiscord {
 }
 
 impl MockDiscord {
-    /// Requests answered with a successful HTTP status, each with its inbound body.
     pub fn successful_requests_for(&self, channel_id: u64) -> Vec<String> {
         let needle = format!("/channels/{channel_id}/");
         self.successful_requests

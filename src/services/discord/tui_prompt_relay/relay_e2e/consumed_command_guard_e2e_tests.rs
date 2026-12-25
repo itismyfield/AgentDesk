@@ -1,6 +1,3 @@
-//! The live record lands before the handler, catch-up re-reads it under the record lock
-//! right before the enqueue commit, and a broken record never settles anything.
-
 use std::time::Duration;
 
 use super::discord_mock::{BOT_ID, HistoryQuery};
@@ -17,7 +14,6 @@ enum Phase {
     Two,
 }
 
-/// Keep the scanner before the incoming scenario while the live cursor tracks the active turn.
 fn leave_the_scan_to_phase2(harness: &RelayE2eHarness, active: u64, frontier: u64, newest: u64) {
     runtime_store::save_last_message_id(PROVIDER_KEY, super::CHANNEL_ID, newest);
     harness.seed_scanner_checkpoint(frontier);
@@ -63,8 +59,6 @@ async fn reveal_to_phase2(harness: &RelayE2eHarness, history: &[(u64, &str, bool
     harness.release_held_history();
 }
 
-/// A command consumed after classification is refused at the commit in either phase, with or
-/// without a leading mention, while an unconsumed command of the same spelling recovers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_command_consumed_after_classification_is_refused_at_the_commit() {
     let mention = format!("<@{BOT_ID}> ");
@@ -114,7 +108,6 @@ async fn a_command_consumed_after_classification_is_refused_at_the_commit() {
             }
 
             assert_eq!(queued_ids(&harness).await, vec![dropped, missed], "{case}");
-            // The refusal leaves a retry; the next sweep settles the stop from the record.
             harness.run_catch_up().await;
             assert_eq!(
                 queued_ids(&harness).await,

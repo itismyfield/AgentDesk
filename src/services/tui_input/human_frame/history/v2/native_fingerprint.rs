@@ -1,4 +1,3 @@
-//! The registrations fingerprint a barrier and an observation carry, counted for the cost tests.
 use super::EvidenceRegistration;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -17,7 +16,6 @@ pub fn registrations_fingerprint(registrations: &[Shared]) -> Result<String, Str
         .map_err(|e| e.to_string())
 }
 
-/// Fingerprints computed on this thread so far.
 #[cfg(any(test, feature = "test-support"))]
 pub fn fingerprints_on_thread() -> usize {
     FINGERPRINTS.with(std::cell::Cell::get)

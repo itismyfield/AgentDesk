@@ -1,5 +1,3 @@
-//! A held native boot restore is retried instead of dropping the Claude runtime, and a
-//! SIGTERM during the gate stops it before any runtime starts.
 use super::{NativeBoot, await_native_boot};
 use crate::services::discord::SharedData;
 use crate::services::discord::health::boot_hold;
@@ -12,7 +10,6 @@ use tokio::sync::watch;
 const BUSY: &str = "native control history busy";
 const TICK: Duration = Duration::from_millis(1);
 
-/// A runtime whose process-wide shutdown barrier starts with `slots` slots.
 fn barrier(slots: usize) -> Arc<SharedData> {
     crate::services::discord::make_shared_data_for_tests_with_barrier(
         None,
@@ -56,7 +53,6 @@ fn shared_boot_hold_is_visible_and_released_across_threads() {
     join_within(read, WAIT_CAP);
 }
 
-/// Fails `busy` times with the observed restore error, then succeeds.
 async fn run_busy_then_ready(
     busy: usize,
     shared: &Arc<SharedData>,
@@ -167,7 +163,6 @@ async fn refused_preparation_stops_is_visible_and_gives_up_its_slot() {
             )),
         "{json}"
     );
-    // Like a failed lease, the refused runtime leaves run_bot and its slot with it.
     assert!(claude.restart.shutdown_counted.load(Ordering::Acquire));
     assert!(!claude.restart.shutting_down.load(Ordering::Acquire));
     assert_eq!(remaining(&claude), 2);
@@ -211,7 +206,6 @@ async fn persistent_restore_hold_exhausts_budget_and_releases_only_its_boot_slot
     assert_eq!(evidence.matches("RetryCapReached").count(), 1, "{evidence}");
 }
 
-/// The retry sleep is an hour: only the signal can end it.
 #[tokio::test]
 async fn sigterm_during_the_retry_wait_stops_and_gives_up_the_slot_once() {
     let claude = barrier(3);
@@ -239,7 +233,6 @@ async fn sigterm_during_the_retry_wait_stops_and_gives_up_the_slot_once() {
     assert!(stopped(&claude));
     assert!(claude.restart.restart_pending.load(Ordering::Acquire));
     assert_eq!(remaining(&claude), 2);
-    // A second stop path for the same runtime finds the slot already given up.
     let (ready, _) = run_busy_then_ready(0, &claude, sigterm).await;
     assert!(!ready, "a ready attempt after the request starts nothing");
     assert_eq!(remaining(&claude), 2, "decremented once");
@@ -295,7 +288,6 @@ async fn register_preferred_node(pool: &sqlx::PgPool, instance: &str) {
         .unwrap();
 }
 
-/// Preferred-poll waits for as long as the competing connection keeps its lease.
 async fn preferred_fixture(
     root: &std::path::Path,
 ) -> (
@@ -309,7 +301,6 @@ async fn preferred_fixture(
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     register_preferred_node(&pool, &instance).await;
-    // The non-preferred node holds the lease, as on 11-23.
     let held = crate::services::discord::runtime_bootstrap::gateway_lease::try_acquire_discord_gateway_lease(
         &pool,
         TOKEN,
@@ -325,19 +316,13 @@ const TOKEN: &str = "discord_7465737467617465";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Child {
-    /// Codex serves with its real SIGTERM handler; Claude is held in its gate.
     Pair,
-    /// As `Pair`, but Codex already gave up its slot, so Claude holds the last one.
     PairClaudeLast,
-    /// Claude alone, held in its gate.
     AloneWait,
-    /// Claude alone, ready, then out of run_bot through the failed-lease slot release.
     AloneLeaseFailed,
-    /// Claude alone, ready, then in preferred-poll behind a held lease.
     AlonePreferred,
 }
 
-/// Child process body; it prints its markers and ends only by exit or by signal.
 fn sigterm_child(dir: std::path::PathBuf, mode: Child) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -363,7 +348,6 @@ fn sigterm_child(dir: std::path::PathBuf, mode: Child) {
             super::super::super::shutdown::run_bot_spawn_sigterm_handler(&codex, ProviderKind::Codex)
         });
         let ready = if matches!(mode, Child::AloneLeaseFailed | Child::AlonePreferred) {
-            // The production gate over an empty runtime root: nothing to restore, so Ready.
             let root = crate::services::discord::runtime_store::agentdesk_root().unwrap();
             std::fs::create_dir_all(root.join("runtime")).unwrap();
             let seal = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
@@ -427,12 +411,10 @@ fn sigterm_child(dir: std::path::PathBuf, mode: Child) {
             _ if ready => println!("RUNTIME_START"),
             _ => {}
         }
-        // Only an exit(0) or the signal's default action ends this process.
         std::future::pending::<()>().await
     });
 }
 
-/// Runs `test` as the child, waits for `marker`, then sends one real SIGTERM.
 fn run_sigterm_child(test: &str, marker: &str) -> (Option<std::process::ExitStatus>, Vec<String>) {
     let dir = tempfile::tempdir().unwrap();
     run_sigterm_child_in(test, marker, dir.path())
@@ -503,8 +485,6 @@ fn run_sigterm_child_in(
     (status, seen)
 }
 
-/// The child started nothing after SIGTERM and ended: by exit(0) or, with `default`, also by
-/// the signal's default action.
 fn assert_ended(test: &str, marker: &str, default: bool) -> Vec<String> {
     use std::os::unix::process::ExitStatusExt;
     let (status, seen) = run_sigterm_child(test, marker);
@@ -574,7 +554,6 @@ async fn real_sigterm_ends_process_after_lease_failure_in_either_release_order()
     }
 }
 
-/// (나) Codex already serves: Claude in its retry wait starts nothing, both slots go, exit 0.
 #[test]
 fn real_sigterm_while_restore_is_held_stops_claude_and_ends_the_barrier() {
     if let Some(dir) = child_mode() {
@@ -587,7 +566,6 @@ fn real_sigterm_while_restore_is_held_stops_claude_and_ends_the_barrier() {
     );
 }
 
-/// (나) Claude holds the last slot, so its gate ends the process itself.
 #[test]
 fn real_sigterm_with_claude_holding_the_last_slot_exits() {
     if let Some(dir) = child_mode() {
@@ -600,7 +578,6 @@ fn real_sigterm_with_claude_holding_the_last_slot_exits() {
     );
 }
 
-/// (가) A lone Claude registers no SIGTERM handler before its own, so the default action ends it.
 #[test]
 fn real_sigterm_in_the_retry_wait_of_a_lone_claude_ends_the_process() {
     if let Some(dir) = child_mode() {
@@ -613,7 +590,6 @@ fn real_sigterm_in_the_retry_wait_of_a_lone_claude_ends_the_process() {
     );
 }
 
-/// (가) After the failed-lease return the slot is gone once, and SIGTERM still ends the process.
 #[test]
 fn real_sigterm_after_a_lone_claude_lease_failure_ends_the_process() {
     if let Some(dir) = child_mode() {
@@ -635,7 +611,6 @@ fn real_sigterm_after_a_lone_claude_lease_failure_ends_the_process() {
     );
 }
 
-/// (가) A lone Claude in preferred-poll behind a held lease ends on SIGTERM.
 #[test]
 fn real_sigterm_in_preferred_wait_of_a_lone_claude_ends_the_process_pg() {
     if let Some(dir) = child_mode() {
@@ -715,8 +690,6 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
     .await
     .unwrap();
     register_preferred_node(&pool, &instance).await;
-    // Keep one more slot until the test has observed Claude's cleanup. Its late
-    // handler can finish the barrier using the same SIGTERM mark.
     let slots = Arc::new(AtomicUsize::new(3));
     let make_shared = |pool| {
         crate::services::discord::make_shared_data_for_tests_with_barrier(pool, slots.clone())
@@ -779,8 +752,6 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
     panic!("the final provider returned without exiting the process");
 }
 
-/// The production path after a ready gate: the preferred node reaches preferred-poll
-/// and advertises its Claude gateway waiter, which is what makes a holder yield.
 #[tokio::test]
 async fn held_restore_then_ready_reaches_preferred_waiter_pg() {
     use crate::services::discord::runtime_bootstrap::gateway_handback_breaker::GatewayHandbackBreaker;
@@ -969,11 +940,6 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         drop(current);
         drop(active.open(92).unwrap());
         drop(active);
-        std::fs::write(
-            runtime.join("runtime/injected_frames.json"),
-            b"legacy no longer owned",
-        )
-        .unwrap();
         let resumed = ActivationRoot::activate(&root, runtime, namespace, || {
             panic!("a durable activation never reopens the legacy backend")
         })
@@ -1042,54 +1008,6 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
             assert!(matches!(reopened, Err(StoreError::Corrupt(_))));
         }
     }
-}
-
-#[test]
-fn a_released_closed_episode_left_by_the_previous_build_does_not_hold_activation() {
-    use super::settlement_boot;
-    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
-    let guard = crate::config::TestRuntimeRootGuard::new();
-    let runtime = guard.path().canonicalize().unwrap();
-    let root = crate::services::dcserver_singleton::acquire_for_tests(&runtime).unwrap();
-    let namespace = "claude/closed-legacy";
-    let fixture = Fixture::at_namespace(
-        runtime.join("runtime/injected_frames.json"),
-        9_054_710,
-        9_054_711,
-        true,
-        serde_json::json!({"host":"herdr","owner":"pane","execution_nonce":"execution"}),
-        namespace,
-    );
-    let ticket = &fixture.ticket;
-    fixture
-        .history
-        .note_native_any_key(namespace, ticket)
-        .unwrap();
-    let source = ticket.source.as_ref().unwrap();
-    let episode = ticket.owning_episode.as_ref().unwrap();
-    let proof = serde_json::json!({
-        "row": {
-            "provider": "claude", "channel_id": ticket.channel_id,
-            "user_msg_id": episode.user_message_id, "born_generation": episode.generation,
-            "turn_nonce": episode.turn_nonce, "session_id": source.session_id,
-            "output_path": source.transcript, "started_at": "2026-12-15T08:41:55Z",
-            "hosted_execution_nonce": source.target["execution_nonce"]
-        },
-        "file": source.file, "start": source.offset, "end": source.offset + 8
-    });
-    fixture
-        .history
-        .ack_closed_episode_for_tests(namespace, ticket, proof)
-        .unwrap();
-    let active =
-        crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot::activate_with(
-            &root,
-            &runtime,
-            namespace,
-            settlement_boot::adopt_legacy,
-        )
-        .unwrap();
-    assert!(active.channels().unwrap().is_empty());
 }
 
 #[tokio::test]

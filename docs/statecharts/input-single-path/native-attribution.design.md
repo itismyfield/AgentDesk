@@ -1,4 +1,5 @@
 # Claude TUI 입력 귀속과 native 종결 확정 — #8148 d1
+<!-- doc-path-refs: removed src/services/tui_input/human_frame/history/compat.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/recovery_engine/restore_inflight.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/save_store/identity_gate/guarded_read.rs src/services/discord/inflight/save_store/identity_gate/stream_loop_patch.rs -->
 <!-- doc-path-refs: removed src/services/discord/turn_bridge/bridge_entry_persist.rs src/services/discord/turn_bridge/post_loop_finalize.rs -->
@@ -38,8 +39,8 @@ main에서 재사용할 보장:
 | Claude 내부 큐 Waiting/Dequeued/Attached/Running, remove 이유별 구분 | `src/services/tui_o/writer/input_facts/queued.rs:9`, `:60`; `src/services/tui_o/writer/input_facts/native.rs:13`, `:33` (B1에서 기존 classifier만 이동) | 현재 aggregate owed를 입력 ticket별 실행/철회 증거로 내보내기 |
 | native Open/Idle와 record 순서·범위 | `src/services/tui_o/writer/input_facts.rs:39`, `:355`, `:552` | 해당 입력이 속한 run의 종료와 결합 |
 | assistant end_turn 단독은 strict idle이 아님 | `src/services/tui_turn_state/completion_scan.rs:196` | `stop_hook_summary`·`turn_duration` 중복을 같은 close로 처리; end_turn부터 닫지 않기 |
-| 원본/attempt·source inode·실행 nonce 검증 | `src/services/tui_input/human_frame/history/v2.rs:12`, `:23`, `:323`, `:395` | episode nonce와 input settlement의 영속 연결 |
-| 같은 episode/actor만 lease 해제 | `src/services/discord/turn_finalizer/episode.rs:47`, `:79`, `:89` | native ticket 전용 admission 및 완료 결과 기록 |
+| 원본/attempt·source inode·실행 nonce 검증 | `src/services/tui_input/human_frame/history/v2.rs:12`, `:23` | episode nonce와 input settlement의 영속 연결 |
+| 같은 episode/actor만 lease 해제 | `src/services/discord/turn_finalizer/episode.rs`의 옛 `claim_normal_episode`, `claim_episode` | native ticket 전용 admission 및 완료 결과 기록 |
 | 늦은 stream write는 행 부활 불가 | `src/services/discord/inflight/save_store/identity_gate/guarded_read.rs:7` (RowAbsent 반환), `stream_loop_patch.rs:34` | 실제 TB tick·handoff·postloop 경합 시험으로 재확인 |
 | 운영자 release는 CAS, 큐·provider 보존, 성공 배송을 주장하지 않음 | `src/services/discord/turn_finalizer/operator_release.rs`의 `OperatorRelease::claim` | 새 경로와 같은 episode 결과 경쟁만 연결; 명령 추가 없음 |
 
@@ -64,7 +65,7 @@ main에서 재사용할 보장:
 
 1. **주입 전에 등록.** 기존 V2 prepare/bind 흐름에서 원본 집합·attempt nonce, provider/channel, mailbox episode nonce/actor, 실행 locator와 execution nonce, native session, SourceId(dev/ino/path), binding watermark, 완전한 줄 기준 pre-write offset을 묶은 `NativeInputTicket`을 보존한다. 새 전역 소유 registry나 운영 설정을 만들지 않는다. pre-source면 RuntimeReady/검증된 binding이 채울 때까지 미확정이며 재주입하지 않는다.
 2. **O 판독 하나를 재사용.** `InputFacts::events()`와 `queued::classify`를 사용하는 작은 입력 귀속 fold를 O leaf에 둔다. 기존 presence 읽기 worker의 source/binding 검증과 재개 경로를 재사용하고 채널당 두 번째 무한 full scan을 만들지 않는다. 현재 `QueuedInputs`의 body 기반 aggregate 상태를 그대로 완료 권한으로 쓰지 않는다.
-3. **native FIFO 전체를 읽는다.** AgentDesk enqueue뿐 아니라 예약·알림·직접 입력의 enqueue도 source 순서로 세어 dequeue를 대응시킨다. queue receipt는 수신 증거뿐이다. 유일한 등록 attempt/source 범위·실제 native user/command row·기존 `history.rs:316` `row_owner`의 owner 판정을 결합한다. 같은 본문 twin/여러 후보는 Pending이지 임의 첫 후보 성공이 아니다. dequeue만 있는 구형 record는 FIFO 순서가 완전히 보존됐을 때만 연결한다.
+3. **native FIFO 전체를 읽는다.** AgentDesk enqueue뿐 아니라 예약·알림·직접 입력의 enqueue도 source 순서로 세어 dequeue를 대응시킨다. queue receipt는 수신 증거뿐이다. 유일한 등록 attempt/source 범위·실제 native user/command row·기존 `history.rs` `row_owner`의 owner 판정을 결합한다. 같은 본문 twin/여러 후보는 Pending이지 임의 첫 후보 성공이 아니다. dequeue만 있는 구형 record는 FIFO 순서가 완전히 보존됐을 때만 연결한다.
 4. **run membership.** enqueue→dequeue→user면 그 user가 연 run, `remove(absorbed_mid_turn)` 또는 대응 human queued_command면 **이미 열려 있는 run**에 입력을 가입시킨다. 두 record의 선후·중복·command 생략을 처리한다. 입력 하나는 run 하나에만 가입하며 native turn 하나에 여러 입력이 가입할 수 있다. ticket에는 `owning_episode: Option<CapturedEpisode>`를 둔다. intake가 새 lease를 claim한 primary만 Some이고, `hand_busy`로 합류한 follower는 None이다. 현재 mailbox를 읽었다는 사실은 소유권이 아니다. merged 원본 집합에서도 lease를 만든 primary 하나만 그 권한을 갖는다. 외부 run의 이름을 자기 turn_id로 바꾸지 않는다.
 5. **종료 증거.** 같은 source·run membership 뒤의 strict closer만 `Executed` 후보를 만든다. assistant end_turn은 본문 봉인일 뿐이다. 현재 strict parser의 result/stop_hook_summary/turn_duration·interrupt 의미를 유지하고 연속 closer는 한 close다. prefix가 바뀌거나 source가 교체되면 저장된 offset을 새 파일에 쓰지 않는다. 입력별 응답 범위는 membership 이후 native unit이고 앞 외부 턴 본문은 자기 full_response에 합치지 않는다. mid-turn에서 가입 이전 부분은 자기 응답으로 소급하지 않는다. O가 외부 턴 자체를 게시하는 것은 정상이다.
 6. **withdraw는 별도 결과.** 일반 remove/popAll은 정확한 대기 attempt만 `WithdrawnNotExecuted`로 확정해 기존 retained 안내로 알린다. 자동 재큐·재실행은 하지 않는다. `absorbed_mid_turn`은 철회가 아니고 `delivered_to_agent`는 `TransferredUnverified`다. command/remove가 짝을 이룬 뒤 늦은 dequeue가 다음 입력을 훔치지 않도록 existing removed accounting을 보존한다.
@@ -77,7 +78,7 @@ main에서 재사용할 보장:
 
 기존 frame registry의 `Registration`에 optional `native_settlement`(ticket, outcome, proof range, cleanup state, warned episode)을 두고 기존 저장/lock 경계 안에서 갱신한다. root에 알 수 없는 JSON 필드만 붙이는 안은 사용하지 않는다. **별도 DB·전역 tombstone·무제한 새 journal을 추가하지 않는다.** 완료 원본의 기존 보존/compaction 주기에서 이 표식도 함께 보존하고, 해당 원본이 소거된 뒤 과거 event가 살아 있는 프로세스는 source/actor CAS로 거절한다. bounded 최근-N 캐시를 exactly-once 근거로 삼지 않는다.
 
-**스키마·투영 보존:** `history/v2.rs:113`의 Registration, `:166`의 Snapshot, `:434`의 `Registry::project`와 `:135`의 `Passive::compact`가 같은 표식을 보존해야 한다(접두사 `src/services/tui_input/human_frame/`). passive 표식 변경 때 `encoded=None`으로 기존 encoding cache를 무효화한다. 결과 commit은 lock 아래 **기존 registration과 전체 ticket(owning_episode None 포함)이 정확히 일치할 때만** 가능하며, 미등록/GC된 옛 증거에서 등록·완료를 새로 만들지 않는다. terminal_identities의 24시간 prune(`src/services/turn_orchestrator/queued_head/v2/retained.rs:78`)를 native exactly-once 기억으로 사용하지 않는다.
+**스키마·투영 보존:** `history/v2.rs:113`의 Registration, `:166`의 Snapshot, `Registry::project`와 `:135`의 `Passive::compact`가 같은 표식을 보존해야 한다(접두사 `src/services/tui_input/human_frame/`). passive 표식 변경 때 `encoded=None`으로 기존 encoding cache를 무효화한다. 결과 commit은 lock 아래 **기존 registration과 전체 ticket(owning_episode None 포함)이 정확히 일치할 때만** 가능하며, 미등록/GC된 옛 증거에서 등록·완료를 새로 만들지 않는다. terminal_identities의 24시간 prune(`src/services/turn_orchestrator/queued_head/v2/retained.rs:78`)를 native exactly-once 기억으로 사용하지 않는다.
 
 현재 writer는 알 수 없는 optional 필드를 typed round-trip에서 잃을 수 있다. 따라서 **frame registry envelope만 v3**로 쓴다(입력 queue SnapshotV2는 version2 유지). main의 `history/compat.rs:42`는 2 외 envelope를 쓰기 없이 거절하므로 구 writer가 v3 결과를 지울 수 없다. A에서 compat full/prefix reader·`v2/migration.rs::restore`와 typed encode가 v1/v2/v3를 읽고 표식을 보존하게 하되 새 표식이 없으면 v2를 계속 쓴다. B의 첫 native ticket 준비 저장(첫 key 전, outcome은 아직 None)부터 v3로 올리고 뒤의 모든 rewrite는 v3 유지다. ticket을 v2에 먼저 쓴 뒤 결과 때만 올리는 간격은 허용하지 않는다. 활성화 뒤 rollback 가능한 reader 하한은 **A**이며, 33d1f4b5로의 직접 rollback은 registry를 읽지 못하므로 지원하지 않는다. 운영자 변환 명령이나 수동 복구 절차를 새로 만들지 않는다. 실제 배포·rollback 결정은 이 설계 레그에서 수행하지 않는다.
 
@@ -114,11 +115,11 @@ WARN은 `(ticket, episode, source incarnation)`에 대해 native idle 관측이 
 | `src/services/turn_orchestrator.rs:2393`, `:2400`, `:2408`, `:2435` Finish/IfToken/IfMatches/HardStop | Settle/AdjacentEnd. Complete는 O 증거 필요; Cancel은 별도 결과 |
 | `src/services/turn_orchestrator/clear_channel.rs:161`, `checked_purge.rs:32`, `queued_head/v2/control.rs:111`, `policy_close.rs:348` | 명시적 clear/취소·정책 결과를 기존 원본에 기록. drop/clear를 native 성공으로 바꾸지 않음 |
 | `src/services/discord/turn_finalizer/operator_release.rs`의 `OperatorRelease::claim` 운영자 release | OperatorRelease. 먼저 이긴 결과 유지; 늦은 O Complete는 결과 덮기/재완료 0 |
-| `src/services/discord/turn_finalizer/episode.rs:89`, `:136` | Settle/ProjectionClear. actor CAS와 row CAS 사이 crash/debt 보존 |
+| `src/services/discord/turn_finalizer/episode.rs`의 옛 `claim_episode` | Settle/ProjectionClear. actor CAS와 row CAS 사이 crash/debt 보존 |
 | `src/services/discord/turn_finalizer/completion_admission.rs:61`, `:89` | Kick. 입력 projection 정리·result 기록을 확인한 뒤 exactly-once wake claim |
 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:602`, `queue_io/input_owner/drive.rs:88` | Kick/InjectHead. wake 병합 후 실제 head와 lease 재검증 |
 | Cancel/stop: `src/services/discord/mailbox_finish.rs:54`, `:72`, `:126`; native stop [T3 이전 owned input stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/owned_input_stop.rs#L102) | AdjacentEnd. 실제 stop receipt/권한을 기존 경로가 확인; native proof와 경쟁해 한 결과만 채택 |
-| Terminate: `src/services/discord/turn_finalizer.rs:276` HostTerminated; `turn_finalizer/episode/row_retirement.rs:55` | AdjacentEnd. exact 물리 실행의 사망 증거는 native 성공과 다름. 새 kill 동작 추가 0 |
+| Terminate: `src/services/discord/turn_finalizer.rs`의 옛 `TerminalEvent::HostTerminated`; `turn_finalizer/episode/row_retirement.rs:55` | AdjacentEnd. exact 물리 실행의 사망 증거는 native 성공과 다름. 새 kill 동작 추가 0 |
 | `/clear`, `!clear`: `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs` | source/end 검증·기존 teardown 순서 유지. 늦은 input proof는 successor에 무효 |
 | carried boot close: `src/services/discord/health/recovery/carried_turn_close.rs:146`, `:205`, `:240` | BootRestore. 현 세대 제한은 유지, 공통 귀속 leaf만 재사용. 옛 unverified 입력을 성공 처리하지 않음 |
 | TB entry·tick·postloop: `bridge_entry_persist.rs:14`, `stream_loop.rs:815`, `post_loop_finalize.rs:95` (discord/turn_bridge 아래) | ProjectionSave/compatibility refusal. O ticket은 연결·거절·중립 종료만, late write는 기존 row fence |

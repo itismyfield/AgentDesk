@@ -88,7 +88,6 @@ async fn status_uses_the_bound_runtime_session_and_transcript() {
     assert!(text.contains(&transcript.display().to_string()));
 }
 
-/// A Herdr server whose session snapshot lists `pane-1`, or that cannot be reached.
 #[cfg(unix)]
 struct PaneSnapshot {
     reachable: bool,
@@ -175,8 +174,6 @@ impl crate::services::session_host::herdr::contract::HerdrTransport for PaneSnap
     }
 }
 
-// A bound Herdr pane reads its own state in /status and /health, never `unsupported-host`; an
-// unanswered probe never reads `missing`, and no tmux command runs.
 #[cfg(unix)]
 #[tokio::test]
 async fn diagnostic_reports_show_herdr_presence_pg() {

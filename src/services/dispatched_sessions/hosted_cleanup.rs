@@ -1,4 +1,3 @@
-//! Marker observations around the existing hosted cleanup database boundaries.
 pub mod thread_gc;
 
 use sqlx::PgPool;
@@ -17,7 +16,6 @@ pub async fn delete_session_by_key_pg(
     apply_session_delete_pg(pool, session_key, judged.as_ref()).await
 }
 
-/// Judges markers unlocked, including those written while the first row lock was held.
 async fn judge_session_delete_pg(
     pool: &PgPool,
     session_key: &str,

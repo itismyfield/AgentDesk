@@ -1,17 +1,13 @@
-//! Admission by a stable ticket: the caller fixes the ticket before recording its own intent, asks
-//! again with it after Pending or a restart, and looks it up without admitting.
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdmissionTicket(String);
 
 impl AdmissionTicket {
-    /// A fresh ticket, stored with the caller's intent before the owner is asked.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// The ticket a caller stored earlier; the owner refuses one it cannot use.
     pub fn stored(raw: &str) -> Self {
         Self(raw.to_string())
     }
@@ -29,12 +25,8 @@ impl Default for AdmissionTicket {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Admission {
-    /// The original is in the owner's durable custody under this ticket.
     Accepted(AdmissionTicket),
-    /// Publication is unconfirmed. Not accepted, not consumed and not a refusal: the caller keeps
-    /// its original and asks again with the same ticket.
     Pending(AdmissionTicket),
-    /// Refused; the caller still holds its original.
     Rejected(String),
 }
 
@@ -45,7 +37,6 @@ pub enum AdmissionState {
     Absent,
 }
 
-/// Where a committed ticket's original stands in the owner: the owner's own single definition.
 pub use crate::services::turn_orchestrator::TurnBind;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -64,7 +55,6 @@ pub async fn admit(
     }
 }
 
-/// Reads where the ticket stands; it never recovers, commits or admits.
 pub async fn status(
     handle: &ChannelMailboxHandle,
     ticket: &AdmissionTicket,
@@ -77,7 +67,6 @@ pub async fn status(
     })
 }
 
-/// A ticket that names another original is an error, never one of the states.
 pub async fn exact_turn(
     handle: &ChannelMailboxHandle,
     ticket: &AdmissionTicket,
@@ -94,14 +83,12 @@ pub async fn admit_with_context(
     ticket: AdmissionTicket,
     context: serde_json::Value,
 ) -> Admission {
-    // Only the restart command admits its greeting; no other ingress may borrow that source.
     if ChannelMailboxHandle::restart_seed_input(Some(&context)) {
         return Admission::Rejected("restart_seed_source_reserved".into());
     }
     admit_reserved(handle, original, ticket, context).await
 }
 
-/// The admission itself, for the one caller allowed a reserved source.
 pub(super) async fn admit_reserved(
     handle: &ChannelMailboxHandle,
     original: &PendingQueueItem,
@@ -120,7 +107,6 @@ pub(super) async fn admit_reserved(
 
 #[cfg(test)]
 mod tests {
-    // Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit.
     #![cfg(unix)]
 
     use super::*;
@@ -138,7 +124,6 @@ mod tests {
         .unwrap()
     }
 
-    /// An actor whose V2 owner adopted the channel's queue file.
     async fn owner(
         registry: &ChannelMailboxRegistry,
         channel: u64,
@@ -200,7 +185,6 @@ mod tests {
             admit(&handle, &first, ticket.clone()).await,
             Admission::Accepted(ticket.clone())
         );
-        // The same ticket with another body, and with another source, is refused without a write.
         for other in [
             input(8_000_000_000_000_001_920, "edited body"),
             input(8_000_000_000_000_001_921, "another input"),
@@ -221,7 +205,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(queued, (1, 1));
-        // Another channel's owner keeps its own receipts: the same ticket there is a separate admission.
         let (elsewhere, _) = owner(&registry, 727_393).await;
         assert_eq!(
             admit(&elsewhere, &first, ticket.clone()).await,
@@ -229,8 +212,6 @@ mod tests {
         );
     }
 
-    /// Only an armed attempt is the ticket's turn: before admission it is absent, and queued or
-    /// reserved it is held but not armed.
     #[tokio::test]
     async fn the_exact_turn_is_the_attempt_armed_for_the_ticket_original() {
         let _root = TestRuntimeRootGuard::new();

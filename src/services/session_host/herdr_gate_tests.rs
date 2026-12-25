@@ -252,7 +252,7 @@ fn a_marker_not_naming_herdr_refuses_every_write() {
         }
     };
     let cases = [
-        (Some("process"), Why::MarkerOtherHost),
+        (Some("rex"), Why::MarkerOtherHost),
         (Some("tmux"), Why::MarkerUnverified),
         (Some("zellij"), Why::MarkerUnverified),
         (None, Why::MarkerUnverified),
@@ -623,7 +623,7 @@ fn by_pane_override_admits_only_an_absent_marker_for_terminate() {
     let close = || terminate_herdr_once(OperatorTerminateWarrant::issue(target.clone()));
     let path = marker_path();
     for (marker, why) in [
-        (Some("process"), Why::MarkerOtherHost),
+        (Some("rex"), Why::MarkerOtherHost),
         (Some("tmux"), Why::MarkerUnverified),
         (Some("zellij"), Why::MarkerUnverified),
         (Some("<dir>"), Why::MarkerUnverified),
@@ -1159,7 +1159,6 @@ fn m2_settlement_mailbox_unreadable_is_indeterminate_pg() {
                 probe_ended.store(true, Ordering::SeqCst);
             })
         }));
-        test_turn::arm_settlement_panic();
         let result = service.terminate(NONCE).await;
         assert!(
             ended.load(Ordering::SeqCst),

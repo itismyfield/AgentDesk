@@ -1,4 +1,7 @@
 # Catch-up cursor over a V2 queue channel
+<!-- doc-path-refs: removed src/services/tui_input/human_frame/history/v2/retention.rs -->
+
+<!-- doc-path-refs: removed turn_orchestrator/queued_head/v2/claude_handoff.rs -->
 
 Code SHA `1f61b76313ebc6219a0c4cb6117e25582aa57a1d` is the before snapshot. Code SHA `e2381c0c157411c8cf12e32d3e783fa33b607fd7` implements the fixed `v2_held_sources` partition.
 
@@ -44,7 +47,7 @@ The inventory uses `git grep` on `retained_inputs`, `RetainedInput`, `notice.enq
 | `turn_orchestrator/queued_head/v2/effort_continue.rs:253–277`, `turn_orchestrator/queued_head/v2/readiness_hold.rs:264–273`, `discord/queue_io/input_owner/routine.rs` | Effort continuation barrier, readiness hold cleanup, routine notice projection consume the record. | Preserve state |
 | `turn_orchestrator/queued_head/v2/readiness_hold.rs:220–224`, `turn_orchestrator/queued_head/v2/refused.rs:56–77` | Refused attempt/front notices belong to separate persisted lists, already classified as settled evidence. | Settled evidence |
 | `discord/commands/control.rs:597,739,794–806`, `discord/catch_up/retry_state.rs:448–491`, `turn_orchestrator/queued_head/v2/clear.rs:39–141,185–245` | Explicit session clear removes retained records, reports discarded sources and fences backlog outside the snapshot. | Clear models waiting control. Physical clear uses a separate fence |
-| `discord/commands/stop.rs:84–92,180–213`, `turn_orchestrator/queued_head/v2/control.rs:31–68`, `turn_orchestrator/queued_head/v2/projection.rs:178–214`, `discord/herdr_terminate/retired_wake.rs:46-52` | Stop routes active-turn controls or wakes the owner later; checked terminate purge matches the snapshot and drops only untried waiting items. | Retention remains available |
+| `discord/commands/stop.rs:84–92,180–213`, `turn_orchestrator/queued_head/v2/control.rs:31–68`, `turn_orchestrator/queued_head/v2/projection.rs:178–214`, `discord/herdr_terminate/retired_wake.rs:39-45` | Stop routes active-turn controls or wakes the owner later; checked terminate purge matches the snapshot and drops only untried waiting items. | Retention remains available |
 | `turn_orchestrator/pending_queue_persistence/queued_recovery.rs:113–152`, `discord/recovery_known_ids.rs:149–173`, `discord/catch_up/recovery.rs:189–201` (`recover_messages`), `discord/catch_up/phase1_sweep.rs:243–253` (`scan_channel`) | Both phases merge disk evidence into known IDs in `recover_messages`; phase 1 writes the contiguous frontier. | Arm, Scan |
 
 ## Counterexamples and check results
@@ -63,7 +66,7 @@ The inventory uses `git grep` on `retained_inputs`, `RetainedInput`, `notice.enq
 2. **Before, acknowledge.** The outbox enqueue succeeds. The actor sets the flag (`notice.rs:90–110`, `start_failure.rs:175–189`), so `retained.rs:307–317` now says the owner owes no send. TLC reaches `toldUnsent` and fails the safety rule.
 3. **Before, scan.** The old reader at `queued_recovery.rs:129–142` still emits `Queued` for the now-told ID. `classification.rs:126–127` selects Duplicate even beyond the age cutoff. `frontier_evidence.rs:23,56–58` makes it Open. `settled_frontier.rs:18–30,47–50` seals before it and ignores later settlements. The isolated liveness run reaches an equivalent closed-unconfirmed oldest record via Clear with two settled successors, then stutters at cursor 0.
 4. **Filter only, scan.** The same told-unsent original has no terminal identity by `retained.rs:287–300` and `origin.rs:61–72`. Omitting it from both arms loses membership. `classification.rs:154–160` reaches Recover within the window. TLC records input 1 in the reinjection set on the first scan.
-5. **Fixed, scan.** The told record is still a known ID and has `V2Delivered`. `frontier_evidence.rs:49–55` passes it. Owed source copies still win in the disk reader and pre-existing mailbox arms still win at merge.
+5. **Fixed, scan.** The told record is still a known ID and has `V2Delivered`. `frontier_evidence.rs:42–47` passes it. Owed source copies still win in the disk reader and pre-existing mailbox arms still win at merge.
 
 The WSL host has Java and `tla2tools-1.7.4.jar`. The `~/.claude/skills/statechart/scripts/statechart` launcher is absent. Raw Java TLC returned 12 for invariant counterexamples and 13 for the isolated liveness counterexample. The before/fixed lane check maps a verified counterexample to status 1. The repository `scripts/ci/statecharts_tlc.py` checked the original five configs with their expected verdicts in 11.8 seconds; all seven configs match their expected verdicts. The Mermaid chart shows the complete one-ID projection from TLC's DOT graph (15 distinct states), with labels from the view and stuttering edges omitted.
 

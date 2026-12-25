@@ -1,5 +1,3 @@
-//! A request's own claim of the Decision source is refused at every entry that takes a source,
-//! and an approved event settles once: after its write, after a failure and after a restart.
 use crate::db::decisions::{self, AttemptState, SOURCE, Unsettled};
 use crate::services::discord::queue_io::decision_drain::{
     fail_for_test as fail, settle_for_test as settle, *,
@@ -25,8 +23,6 @@ use std::sync::atomic::AtomicUsize;
 #[cfg(unix)]
 const CLOSED: &str = "NotSent(\"decision_closed\")";
 
-/// The service entry refuses before it reads the agent, so a caller that skips the HTTP route
-/// reaches no backend either: the lazy pool below would fail any query.
 #[tokio::test]
 async fn decision_handoff_service_entry_refuses_before_any_backend() {
     use crate::domain::agent_handoff::AgentHandoffChannelKind;
@@ -75,7 +71,6 @@ struct Rig {
 }
 
 impl Rig {
-    /// An isolated PG and a channel whose input owner holds an empty queue file.
     async fn new() -> Self {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let db = TestPostgresDb::create().await;
@@ -95,7 +90,6 @@ impl Rig {
         }
     }
 
-    /// A new owner over the same queue file, as a restarted process adopts it.
     async fn adopt(file: &std::path::Path) -> ChannelMailboxHandle {
         let registry = ChannelMailboxRegistry::default();
         let mailbox = registry.handle(ChannelId::new(CHANNEL));
@@ -104,7 +98,6 @@ impl Rig {
         mailbox
     }
 
-    /// An approved event in `state` and, when `queued`, its original admitted under its ticket.
     async fn event(&self, state: &str, queued: bool) -> Unsettled {
         let event = (EventKind::Selection, CHANNEL, 7);
         let event_id = insert_event(&self.pool, event, TEXT, state).await;
@@ -116,7 +109,6 @@ impl Rig {
             let original = json!({"author_id":7,"message_id":message,"channel_id":CHANNEL,
                 "source_message_ids":[message],"queued_generation":5,"text":TEXT});
             let original = serde_json::from_value(original).unwrap();
-            // The first attempt stored this ticket when it reserved the event.
             sqlx::query(
                 "UPDATE decision_delivery_attempts SET workflow_ticket = $2 WHERE event_id = $1",
             )
@@ -140,7 +132,6 @@ impl Rig {
         }
     }
 
-    /// Another user's ordinary input behind whatever the queue holds.
     async fn other_input(&self, n: u64) -> u64 {
         let message = 1_490_000_000_000_008_000 + n;
         let original = json!({"author_id":9,"message_id":message,"channel_id":CHANNEL,
@@ -182,7 +173,6 @@ impl Rig {
         read.await.unwrap().expect("a front")
     }
 
-    /// Reserves and arms the queue front; `true` lets its confirmation window lapse unconfirmed.
     async fn attempt_front(&self, nonce: &str, lapse: bool) {
         let attempt = json!({"nonce":nonce,"provider":"claude",
             "target":{"host":"tmux","owner":"decision-pane","root":"/test","execution_nonce":"e"},
@@ -228,7 +218,6 @@ impl Rig {
             .unwrap();
     }
 
-    /// The ids of the originals `owner` keeps, and whether its file still stores the Decision text.
     async fn kept(owner: &ChannelMailboxHandle) -> (Vec<u64>, bool) {
         let queue = owner.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
         let queue = queue.await.unwrap();
@@ -249,7 +238,6 @@ fn context(row: &Unsettled) -> serde_json::Value {
         "metadata":{"human_input":{"origin_id":row.origin}}})
 }
 
-/// An idle handoff that answers `result` and counts its calls; it reads the journal it runs under.
 #[cfg(unix)]
 fn idle(
     pool: &PgPool,
@@ -281,8 +269,6 @@ fn idle(
     (handoff, calls, seen)
 }
 
-/// A Decision front is written under the PG journal taken just before it and never twice; an
-/// input box in use only makes the same original wait for its one later write.
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn decision_front_is_journaled_before_its_one_write_pg() {
@@ -317,13 +303,11 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
         assert_eq!(rig.state(&row).await.0, "normal_wait", "{error}");
         assert_eq!(rig.queued_ids().await, [front.1.message_id], "{error}");
     }
-    // The input is ready: the same original is written once and the event ends delivered.
     let (ready, ready_calls, journal) = idle(&rig.pool, &row, Ok(()));
     let sent = select(&rig, &row, &front, &ready).await;
     assert_eq!(sent, Ok(()));
     assert_eq!(*journal.lock().unwrap(), ["may_have_sent"]);
     assert_eq!(rig.state(&row).await.0, "delivered");
-    // The same selection arrives again: nothing is written and the leftover original leaves.
     let again = select(&rig, &row, &front, &ready).await;
     assert_eq!(again, Err(CLOSED.to_string()));
     assert_eq!(ready_calls.load(Ordering::SeqCst), 1);
@@ -354,7 +338,6 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
         assert_eq!(rig.state(&row).await.0, "unknown_closed", "{error}");
         assert!(rig.queued_ids().await.is_empty(), "{error}");
     }
-    // An ordinary input passes straight through and reads no PG.
     let other = rig.other_input(1).await;
     let front = rig.front().await;
     assert_eq!(front.1.message_id, other);
@@ -367,8 +350,6 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
     rig.close().await;
 }
 
-/// The owner writes a Decision front only as PG approved it: the event's own origin, channel,
-/// actor and body. Any other claim of the source writes nothing and moves no event.
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn decision_front_is_written_only_as_its_event_approved_it_pg() {
@@ -445,8 +426,6 @@ async fn decision_front_is_written_only_as_its_event_approved_it_pg() {
     rig.close().await;
 }
 
-/// A closed event's original never runs: whichever closed state PG holds, the front is removed
-/// unrun, another user's input behind it stays, and no notice asks anyone to send it again.
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn decision_closed_event_is_removed_unrun_and_never_asks_for_a_resend_pg() {
@@ -491,7 +470,6 @@ async fn decision_closed_event_is_removed_unrun_and_never_asks_for_a_resend_pg()
         );
         assert_eq!(rig.state(&row).await.0, ends, "{state}");
     }
-    // A wake and a restart later, nothing of the closed events is queued, kept or announced.
     settle_channel(&rig.pool, &rig.mailbox, CHANNEL).await;
     let restarted = Rig::adopt(&rig.file).await;
     let requeued = restarted.v2_request(|slot| {
@@ -513,13 +491,10 @@ async fn decision_closed_event_is_removed_unrun_and_never_asks_for_a_resend_pg()
     rig.close().await;
 }
 
-/// A failed event is fenced and exactly its original removed, an unconfirmed Decision write
-/// announces nothing, and another user's input keeps its own notice.
 #[tokio::test(flavor = "current_thread")]
 async fn decision_failure_discards_its_original_and_keeps_other_inputs_pg() {
     let rig = Rig::new().await;
     let drain = crate::services::discord::queue_io::input_owner::notice::drain;
-    // The first attempt saw the owner answer pending while the owner had committed the original.
     let pending = rig.event("resolving", true).await;
     let other = rig.other_input(1).await;
     fail(
@@ -536,7 +511,6 @@ async fn decision_failure_discards_its_original_and_keeps_other_inputs_pg() {
         ("failed".into(), Some("owner_admission_pending".into()))
     );
     assert_eq!(rig.queued_ids().await, [other]);
-    // The other user's input ends unconfirmed and gets its notice, as it always did.
     note_open();
     rig.attempt_front("other", true).await;
     assert_eq!(
@@ -544,7 +518,6 @@ async fn decision_failure_discards_its_original_and_keeps_other_inputs_pg() {
         Ok(1)
     );
     assert_eq!(rig.notices().await, 1);
-    // A Decision write whose confirmation never came is closed unknown and announces nothing.
     let unknown = rig.event("may_have_sent", true).await;
     rig.attempt_front("decision", true).await;
     assert_eq!(
@@ -558,8 +531,6 @@ async fn decision_failure_discards_its_original_and_keeps_other_inputs_pg() {
         "no resend notice for a decision input"
     );
     assert_eq!(rig.queued_ids().await, [0u64; 0]);
-    // Its kept original left the owner, body included, and stays gone after a restart; the other
-    // user's unconfirmed original is still kept.
     for owner in [rig.mailbox.clone(), Rig::adopt(&rig.file).await] {
         assert_eq!(
             drain(&rig.pool, &owner, "claude", CHANNEL, None).await,
@@ -573,7 +544,6 @@ async fn decision_failure_discards_its_original_and_keeps_other_inputs_pg() {
         assert_eq!(kept, [other], "only the decision original left: {queue}");
         assert!(!queue.to_string().contains(TEXT), "{queue}");
     }
-    // The crash window: the fence is written and the process dies before the removal.
     let fenced = rig.event("normal_wait", true).await;
     assert!(
         decisions::close(&rig.pool, fenced.event_id, "start_refused")
@@ -593,8 +563,6 @@ async fn decision_failure_discards_its_original_and_keeps_other_inputs_pg() {
     rig.close().await;
 }
 
-/// Boot recovery settles each row an earlier process left mid-flight exactly once and writes
-/// nothing: only a completed receipt delivers, and a waiting original keeps waiting.
 #[tokio::test(flavor = "current_thread")]
 async fn decision_boot_recovery_settles_each_interrupted_event_exactly_once_pg() {
     let rig = Rig::new().await;
@@ -611,7 +579,6 @@ async fn decision_boot_recovery_settles_each_interrupted_event_exactly_once_pg()
     let unstarted = rig.event("not_started", false).await;
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let boot = decisions::clock(&rig.pool).await.unwrap();
-    // This process's own first attempt, started after boot, is not an interrupted one.
     let live = rig.event("resolving", false).await;
     let restarted = Rig::adopt(&rig.file).await;
     let expected = [
@@ -627,7 +594,6 @@ async fn decision_boot_recovery_settles_each_interrupted_event_exactly_once_pg()
     let mut stamps = Vec::new();
     for round in 0..2 {
         let read = recover_before(&rig.pool, boot, |_| Some(restarted.clone())).await;
-        // The second run finds only the rows that are still open.
         assert_eq!(read.unwrap(), [7, 2][round], "round {round}");
         for (row, state, detail) in expected {
             let (now, reason) = rig.state(row).await;
@@ -653,13 +619,10 @@ async fn decision_boot_recovery_settles_each_interrupted_event_exactly_once_pg()
     rig.close().await;
 }
 
-/// Boot recovery closed the event before any owner held the channel. The owner that adopts the
-/// queue file later still removes the closed event's kept original, before any notice.
 #[tokio::test(flavor = "current_thread")]
 async fn decision_original_closed_before_its_owner_adopted_leaves_at_adoption_pg() {
     let rig = Rig::new().await;
     let drain = crate::services::discord::queue_io::input_owner::notice::drain;
-    // The earlier process journaled a write it never confirmed, and another user's as well.
     let unknown = rig.event("may_have_sent", true).await;
     rig.attempt_front("decision", true).await;
     let other = rig.other_input(1).await;
@@ -680,8 +643,6 @@ async fn decision_original_closed_before_its_owner_adopted_leaves_at_adoption_pg
     rig.close().await;
 }
 
-/// The close is recorded and the removal of the original fails. The next drains find the closed
-/// event's original again: its notice waits meanwhile and another user's is still posted.
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn decision_cleanup_that_failed_after_its_close_is_found_again_pg() {
@@ -704,13 +665,11 @@ async fn decision_cleanup_that_failed_after_its_close_is_found_again_pg() {
     let first = drain(&rig.pool, &rig.mailbox, "claude", CHANNEL, None).await;
     assert_eq!(rig.state(&unknown).await.0, "unknown_closed");
     assert_eq!(rig.notices().await, 0, "its notice did not wait: {first:?}");
-    // Another user's write goes unconfirmed while the removal still fails.
     rig.mailbox = Rig::adopt(&rig.file).await;
     rig.attempt_front("other", true).await;
     fail_commits(&rig.mailbox).await.unwrap();
     let _ = drain(&rig.pool, &rig.mailbox, "claude", CHANNEL, None).await;
     assert_eq!(rig.notices().await, 1, "the other user's notice is posted");
-    // The storage works again.
     rig.mailbox = Rig::adopt(&rig.file).await;
     for owed in [1, 0] {
         let drained = drain(&rig.pool, &rig.mailbox, "claude", CHANNEL, None).await;
@@ -721,8 +680,6 @@ async fn decision_cleanup_that_failed_after_its_close_is_found_again_pg() {
     rig.close().await;
 }
 
-/// A booting node ends only attempts whose holder's run is over. Another node that is still
-/// online keeps its attempts whatever their age, and they settle once it is listed offline.
 #[tokio::test(flavor = "current_thread")]
 async fn decision_boot_recovery_leaves_a_live_nodes_attempts_alone_pg() {
     const NODE_A: &str = "decision-node-a";
@@ -735,7 +692,6 @@ async fn decision_boot_recovery_leaves_a_live_nodes_attempts_alone_pg() {
     .execute(&rig.pool)
     .await
     .unwrap();
-    // Node A journaled these long ago and is still running them.
     let rows = [
         rig.event("resolving", false).await,
         rig.event("normalizing", false).await,
@@ -759,7 +715,6 @@ async fn decision_boot_recovery_leaves_a_live_nodes_attempts_alone_pg() {
         .unwrap()
     }
     let before = read(&rig.pool).await;
-    // Node B boots: its own mailbox registry holds none of A's originals.
     recover_boot(&rig.pool).await.unwrap();
     let boot = decisions::clock(&rig.pool).await.unwrap();
     for _ in 0..2 {
@@ -770,7 +725,6 @@ async fn decision_boot_recovery_leaves_a_live_nodes_attempts_alone_pg() {
         before,
         "a live node's attempts were ended"
     );
-    // A row read as abandoned just before its holder moved it is not ended either.
     for row in &rows {
         let judged = Unsettled {
             stale: true,
@@ -783,7 +737,6 @@ async fn decision_boot_recovery_leaves_a_live_nodes_attempts_alone_pg() {
         before,
         "the closing update ignored the holder"
     );
-    // A's run is over: the cluster lists it offline.
     sqlx::query("UPDATE worker_nodes SET status = 'offline' WHERE instance_id = $1")
         .bind(NODE_A)
         .execute(&rig.pool)
@@ -802,8 +755,6 @@ async fn decision_boot_recovery_leaves_a_live_nodes_attempts_alone_pg() {
     rig.close().await;
 }
 
-/// A start is no delivery: without an owner the journaled row waits for the receipt of the turn
-/// that consumed its origin. A completed one delivers it; any other end closes it unknown.
 #[tokio::test(flavor = "current_thread")]
 async fn decision_started_event_settles_only_on_the_receipt_of_its_turn_pg() {
     use crate::db::turns::TerminalOutcome;

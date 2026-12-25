@@ -29,6 +29,9 @@ fn known_token_prefixes_respect_word_boundary() {
             ("\"", "\""),
             ("token=", ""),
             ("auth:", ""),
+            (r"key\n", r"\n"),
+            (r"key\t", ""),
+            ("\x1b[31m", "\x1b[0m"),
         ] {
             let input = format!("{prefix}{token}{suffix}");
             let masked = redact_token_prefixes(&input);
@@ -132,6 +135,78 @@ fn secrets_with_slashes_stay_masked() {
         assert!(
             shown.contains("***") && !shown.contains("Mn2pQr5t"),
             "{shown}"
+        );
+    }
+}
+
+#[test]
+fn read_paths_are_masked_before_separators_are_normalized() {
+    for (path, expected) in [
+        (
+            concat!(r"/tmp/line\nsk-", "ant-fixture0001abc"),
+            r"…/line/n\*\*\*",
+        ),
+        (
+            concat!(r"/tmp/color\u001b[31msk-", "ant-fixture0001abc"),
+            r"…/color/u001b\[31m\*\*\*",
+        ),
+        (
+            concat!(r"/tmp/line\nBearer ", "fixture0001abc"),
+            r"…/line/nBearer \*\*\*",
+        ),
+        (
+            r"C:\risk-assessment\task-notification",
+            "…/risk-assessment/task-notification",
+        ),
+    ] {
+        let input = serde_json::json!({"file_path":path}).to_string();
+        assert_eq!(
+            super::safe_tool_summary("Read", &input, None).as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn webfetch_urls_are_masked_before_url_normalization() {
+    for (url, expected) in [
+        (
+            concat!(r"https://example.com/line\nsk-", "ant-fixture0001abc"),
+            r"example.com/line/n\*\*\*",
+        ),
+        (
+            concat!(
+                r"https://example.com/color\u001b[31msk-",
+                "ant-fixture0001abc"
+            ),
+            r"example.com/color/u001b\[31m\*\*\*",
+        ),
+        (
+            concat!("https://example.com/line\nsk-", "ant-fixture0001abc"),
+            r"example.com/line\*\*\*",
+        ),
+    ] {
+        let input = serde_json::json!({"url":url}).to_string();
+        assert_eq!(
+            super::safe_tool_summary("WebFetch", &input, None).as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn parent_relative_reads_do_not_reveal_private_or_secret_cwd() {
+    for (cwd, expected) in [
+        ("/work/secret-docs", "[비공개 파일]"),
+        (
+            concat!(r"/work/line\nsk-", "ant-fixture0001abc/sub"),
+            r"…/n\*\*\*/README.md",
+        ),
+    ] {
+        let input = serde_json::json!({"file_path":"../README.md"}).to_string();
+        assert_eq!(
+            super::safe_tool_summary("Read", &input, Some(cwd)).as_deref(),
+            Some(expected)
         );
     }
 }

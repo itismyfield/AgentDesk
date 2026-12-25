@@ -1,5 +1,3 @@
-//! The Discord bot's shared runtime state and its test fixtures.
-
 #[cfg(any(test, feature = "test-support"))]
 pub(super) mod test_fixture;
 
@@ -9,73 +7,33 @@ use super::shared_state::health_ports::{RuntimeHealth, WeakRuntimeHealth};
 use super::{
     Arc, CHANNEL_ROSTER_MAX_USERS, ChannelId, ChannelMailboxHandle, DiscordBotSettings,
     DispatchRoutingState, EngineRuntime, RestartLifecycle, RuntimeHttpCache, SessionOverrideState,
-    UserId, UserRecord, shared_state, turn_completion_events, turn_finalizer, turn_view_reconciler,
+    UserId, UserRecord, shared_state, turn_completion_events, turn_view_reconciler,
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{ChannelMailboxRegistry, CoreState, ProviderKind};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxUnreachable};
 
-/// Shared state for the Discord bot — split into independently-lockable groups.
-///
-/// Phase 2-pre.3 of intake-node-routing: widened from `pub(super)` to
-/// `pub(crate)` so the public worker entry point `execute_intake_turn_core`
-/// can accept `&Arc<SharedData>` from a non-`services::discord` caller
-/// (Phase 3 worker polling loop).
 pub struct SharedData {
     pub engine: Arc<EngineRuntime>,
     pub prior_selector_cwds: shared_state::selector_cwd::PriorSelectorCwds,
-    /// Bot settings — mostly reads, rare writes
     pub settings: tokio::sync::RwLock<DiscordBotSettings>,
-    /// Per-channel timestamps of the last Discord API call (for rate limiting)
     pub api_timestamps: dashmap::DashMap<ChannelId, tokio::time::Instant>,
     pub tmux_relay_coords: Arc<dashmap::DashMap<ChannelId, Arc<RelayState>>>,
-    /// #3038 cluster E — restart-lifecycle state (the per-channel recovery
-    /// markers and reconcile bookkeeping for the current boot, the
-    /// restart/shutdown drain flags and restart generation, and the
-    /// process-global active/finalizing/shutdown counters shared across all
-    /// providers as injected `Arc` handles). Field declarations and docs live
-    /// on `shared_state::RestartLifecycle`; call sites access the members via
-    /// `shared.restart.<original field name>`.
     pub restart: RestartLifecycle,
-    pub turn_finalizer: Arc<turn_finalizer::TurnFinalizer>,
     pub dispatch: DispatchRoutingState,
-    /// Set to true after Discord gateway ready event fires.
     pub bot_connected: std::sync::atomic::AtomicBool,
     pub overrides: SessionOverrideState,
-    /// Per-channel last processed message ID — used for startup catch-up polling.
     pub last_message_ids: dashmap::DashMap<ChannelId, u64>,
-    /// Channels where catch-up stopped because the intervention queue was at
-    /// capacity. Carries the pinned `after` checkpoint + bounded fetch-failure
-    /// count for the next in-process pass, independent of live message
-    /// checkpoints that may advance while the queued backlog drains.
     pub catch_up_retry_pending: dashmap::DashMap<ChannelId, CatchUpRetryState>,
-    /// Serializes sweeps and retains retries handed to a busy channel.
     pub catch_up_scan_in_progress: dashmap::DashMap<ChannelId, (bool, Option<CatchUpRetryState>)>,
-    /// This bot's non-preferred gateway tenure, which holds back history catch-up.
     pub tenure_gate: super::gateway_tenure::TenureCell,
-    /// Per-channel known speakers collected lazily from incoming messages.
     pub channel_rosters: dashmap::DashMap<ChannelId, Vec<UserRecord>>,
-    /// #3038 cluster G — cached Discord HTTP runtime state: the gateway
-    /// serenity context plus the bot-token fallback for standby REST sends.
-    /// Field docs live on `shared_state::RuntimeHttpCache`; call sites use
-    /// `shared.http.*` for direct cache reads and keep
-    /// `shared.serenity_http_or_token_fallback()` for the accessor.
     pub http: RuntimeHttpCache,
-    /// SHA-256 hash of the bot token — used to namespace the pending-queue directory
-    /// so that multiple bots sharing the same runtime root cannot steal each other's queues.
     pub token_hash: String,
-    /// Weak reference to the process-wide health registry so turn handlers can
-    /// reach dedicated Discord bot HTTP clients without creating an Arc cycle.
     pub health_registry: WeakRuntimeHealth,
-    /// Set of registered slash command names (populated at framework setup).
-    /// Used by the router to distinguish known slash commands from arbitrary
-    /// `/`-prefixed user text that should fall through to the AI provider.
     pub known_slash_commands: tokio::sync::OnceCell<std::collections::HashSet<String>>,
     pub recorded_prompt_ends:
         tokio::sync::broadcast::Sender<crate::services::tui_o::store::agy_delivery::TurnKey>,
-    /// #4048 S3: canonical finalize-completion edge bus for idle-queue drain.
-    /// The TurnFinalizer publishes after the mailbox token release point, so this
-    /// is not coupled to visible status-panel/footer rendering.
     pub turn_completion_events:
         tokio::sync::broadcast::Sender<turn_completion_events::TurnCompletionEvent>,
     pub turn_view_reconciler: turn_view_reconciler::TurnViewReconciler,
@@ -108,7 +66,6 @@ impl crate::services::tui_prompt_dedupe::hosted_source::AdoptionRuntime for Shar
     }
 }
 
-// Fixtures customize immutable inputs before sharing their sole runtime owner.
 #[cfg(any(test, feature = "test-support"))]
 impl std::ops::DerefMut for SharedData {
     fn deref_mut(&mut self) -> &mut Self::Target {
@@ -116,7 +73,6 @@ impl std::ops::DerefMut for SharedData {
     }
 }
 
-/// Test accessors for callers outside `services`.
 #[cfg(any(test, feature = "test-support"))]
 impl SharedData {
     pub fn queue_fixture_parts(&self) -> (&ChannelMailboxRegistry, &str) {
@@ -156,7 +112,6 @@ impl SharedData {
         self.mailboxes.handle(channel_id)
     }
 
-    /// Non-creating lookup for probes and operator recovery.
     pub fn mailbox_peek(&self, channel_id: ChannelId) -> Option<ChannelMailboxHandle> {
         self.mailboxes.peek(channel_id)
     }
@@ -274,7 +229,6 @@ impl SharedData {
     }
 }
 
-/// The layer above owns the ports, so a fixture's caller passes them in.
 #[cfg(any(test, feature = "test-support"))]
 pub fn make_shared_data_for_tests_with_ports(
     pg_pool: Option<sqlx::PgPool>,
@@ -302,9 +256,6 @@ pub fn make_shared_data_for_tests_with_ports(
         settings,
         api_timestamps,
         tmux_relay_coords,
-        // #3038 S3: wrapped at the first-member position (evaluation-order
-        // preserved — the three members hoisted above the spawn calls are
-        // side-effect-free constructors; see run_bot_build_shared_data).
         restart: RestartLifecycle {
             timer_woken: Default::default(),
             channel_recovery: Default::default(),
@@ -336,7 +287,6 @@ pub fn make_shared_data_for_tests_with_ports(
             gateway_lease_diagnostics: Default::default(),
             gateway_handback_health: Arc::default(),
         },
-        turn_finalizer: turn_finalizer::TurnFinalizer::spawn(),
         dispatch: DispatchRoutingState {
             intake_dedup: dashmap::DashMap::new(),
         },
@@ -373,7 +323,7 @@ pub fn make_shared_data_for_tests_with_ports(
 impl SharedData {
     pub(in crate::services::discord) async fn native_episode(
         &self,
-        key: turn_finalizer::TurnKey,
+        key: super::turn_finalizer::TurnKey,
     ) -> Result<Option<bool>, String> {
         let Some(owners) = self.restart.native_channel_owners.get() else {
             return Ok(None);
@@ -386,24 +336,5 @@ impl SharedData {
                 |nonce| key.matches_episode_nonce(Some(nonce)),
             )
             .await
-    }
-
-    pub(in crate::services::discord) fn holds_native_finalizer(
-        &self,
-        provider: &crate::domain::provider::ProviderKind,
-        key: turn_finalizer::TurnKey,
-    ) -> bool {
-        if *provider != self.provider {
-            return false;
-        }
-        let Some(owners) = self.restart.native_channel_owners.get() else {
-            return false;
-        };
-        owners.holds_episode(
-            key.channel_id.get(),
-            key.generation,
-            key.user_msg_id,
-            |nonce| key.matches_episode_nonce(Some(nonce)),
-        )
     }
 }

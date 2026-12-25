@@ -30,7 +30,6 @@ pub(super) fn is_allowed_discord_attachment_url(raw_url: &str) -> bool {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    /// Bytes a test serves for an attachment URL in place of the CDN.
     pub(in crate::services::discord) static TEST_DOWNLOADS:
         std::cell::RefCell<std::collections::HashMap<String, Vec<u8>>> = Default::default();
 }
@@ -141,7 +140,6 @@ async fn download_all(
     Ok(entries)
 }
 
-/// Side-effect-free attachment metadata captured at Discord intake.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::services::discord::router) struct AttachmentDescriptor {
     pub(in crate::services::discord::router) filename: String,
@@ -163,10 +161,6 @@ pub(in crate::services::discord::router) fn describe_attachments(
     msg.attachments.iter().map(Into::into).collect()
 }
 
-/// Opaque capability for the local attachment materialization boundary.
-///
-/// The intake coordinator issues this capability only after central admission
-/// has granted local execution.
 #[derive(Debug)]
 pub(in crate::services::discord::router) struct LocalAttachmentPreparationPermit(());
 
@@ -197,7 +191,6 @@ fn persist_attachment(
     Ok((dest, upload_record))
 }
 
-/// Download and save attachments at the admitted-local side-effect boundary.
 pub(in crate::services::discord::router) async fn prepare_admitted_local_attachment(
     http: &Arc<serenity::http::Http>,
     channel_id: serenity::ChannelId,
@@ -205,7 +198,6 @@ pub(in crate::services::discord::router) async fn prepare_admitted_local_attachm
     shared: &Arc<SharedData>,
     _permit: &LocalAttachmentPreparationPermit,
 ) -> Result<PendingUploads, Error> {
-    // Always use the runtime uploads directory (works without session)
     let Some(save_dir) = channel_upload_dir(channel_id) else {
         rate_limit_wait(shared, channel_id).await;
         let _ = crate::services::discord::http::dispatch_channel_message(
@@ -229,7 +221,6 @@ pub(in crate::services::discord::router) async fn prepare_admitted_local_attachm
         return Err(e.into());
     }
 
-    // Download every member before writing or returning any upload record.
     let downloaded =
         tokio::time::timeout(BUNDLE_DOWNLOAD_TIMEOUT, download_all(attachments)).await??;
     let mut upload_records = Vec::new();

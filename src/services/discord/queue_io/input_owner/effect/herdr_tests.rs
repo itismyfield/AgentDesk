@@ -1,5 +1,3 @@
-//! The owner's busy Claude effect on a real Herdr socket rig: the logical session names the
-//! history, only the bound physical pane takes the paste and Enter, and a failure reports once.
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
@@ -30,7 +28,6 @@ fn read(text: &str) -> Value {
     }})
 }
 
-/// A Bound Claude execution `nonce` on the rig's pane, owned by the logical session `logical`.
 fn bound(rig: &HerdrRig, channel: u64, logical: &str, nonce: &str) -> HostedExecution {
     let owner = HostedOwner {
         provider: "claude".into(),
@@ -68,8 +65,6 @@ fn bound(rig: &HerdrRig, channel: u64, logical: &str, nonce: &str) -> HostedExec
     }
 }
 
-/// What one owner attempt left: the rig, the completion, the owner's snapshot, the nonce, and
-/// the head as it stood when ctrl+s reached the pane.
 type Attempted = (HerdrRig, Completion, Value, String);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -85,8 +80,6 @@ struct SafetyAttempt {
     retry_leaves: usize,
 }
 
-/// One owner attempt on a Herdr pane showing `screen` whose logical session is not its pane id;
-/// `logged` makes Claude record the pasted frame on Enter, and `writer` is the pane the owner binds.
 fn attempt(channel: u64, logged: bool, writer: Option<&str>, screen: Value) -> Attempted {
     attempt_case(channel, logged, writer, screen, FaultCase::None).first
 }
@@ -112,7 +105,6 @@ fn attempt_case(
         crate::services::claude::herdr_turn::gate(&bound(&rig, channel, &logical, &execution))
             .unwrap();
     rig.answer("pane.read", screen);
-    // A complete snapshot shows the bound pane, so a failed read is the screen's alone.
     rig.show_panes(&[PANE]);
     let dir = tempfile::tempdir().unwrap();
     let transcript = dir.path().join("busy.jsonl");
@@ -144,7 +136,6 @@ fn attempt_case(
             writeln!(file, "{record}").unwrap();
         });
     }
-    // Every thread admits Herdr input, as an unstopped node does.
     let open = || {
         let stop = std::env::temp_dir().join(format!("adk-oh-none-{}", uuid::Uuid::new_v4()));
         std::mem::forget(force_for_test(Admission::new(true, Some(stop))));
@@ -315,8 +306,6 @@ fn owner_herdr_enter_without_receipt_stays_unknown_without_resending() {
     assert_eq!(retry_leaves, 0);
 }
 
-/// An owner bound to another pane gets no byte in: the fence's refusal after the payload started
-/// is a failed paste, so the head stays Unknown with one alert and nothing is sent again.
 #[test]
 fn owner_herdr_foreign_pane_gets_no_content() {
     let foreign = Some("/elsewhere#w1-9");

@@ -1,4 +1,3 @@
-//! Publication validates external observations before taking the owner and watch fences.
 use crate::services::discord::pg_wakeup::{FALLBACK, Hub, Subscription};
 use std::collections::HashMap;
 use std::sync::LazyLock;

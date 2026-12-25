@@ -57,3 +57,20 @@ TLC 재현 명령은 이 디렉터리에서 실행한다.
 statechart ClaudeReadiness.tla --config ClaudeReadinessDiscordCompact.cfg --out "$(mktemp -d)"
 statechart InputPath.tla --config InputPathReadyCompactCompletion.cfg --out "$(mktemp -d)"
 ```
+
+## #10926 Core 호스트의 동일한 준비 경계
+
+| 모델 전이 | 현재 코드 좌표 |
+| --- | --- |
+| `CompactWriteText`, `CompactSubmit` | `src/services/claude_tui/input/compact.rs:22-61`에서 두 경로의 시한·현재 실행·준비를 composer 잠금 안에서 다시 관측한다. `src/services/claude_tui/input/compact.rs:84`는 Herdr 키별 게이트, `src/services/session_host/hosted_run.rs:183`는 Core 단일 제출을 사용한다. |
+| `CompactSubmit`, `FinishSelfCompactFence` | `src/services/claude_tui/readiness/mod.rs:488-520`은 확인된 제출에서 시작한 현재 소스의 경계를 기록하고 실제 후속 증거로 해제한다. |
+| `CompactReplaceExecution` | 준비 판정의 소스가 실행 nonce에 귀속된다. `src/services/claude_tui/readiness/mod.rs:203-208,507-520`의 새 실행은 이전 소스의 경계를 계승하지 않는다. |
+
+| 현행 진입점 | 경계 |
+| --- | --- |
+| Discord `/compact`, 채널 및 스레드 | `src/services/discord/commands/tui_passthrough/compact.rs:77-97` → 각 호스트의 공용 `submit`. |
+| Claude 기존 실행의 입력, Herdr 및 HerdrCore/Rex | `src/services/claude/herdr_turn/first_input.rs:347-375,418`, `src/services/session_host/hosted_turn_launch.rs:519-546` → 동일한 소스 예약과 후속 관측. |
+| Core 실행의 모델·ultra 변경에 따른 퇴역 | `src/services/session_host/hosted_turn_launch.rs:254-282` → `src/services/session_host/hosted_run.rs:375`의 준비 판정, 현재 저장 행 확인 후 다시 판정. |
+| Claude live effort/fast 설정 | `src/services/session_host/hosted_run.rs:240-310`의 기존 동일 준비 판정을 유지한다. fast를 끌 때 지금 모델이 채널 모델과 다르면 명령을 보내지 않고 `/restart`와 같은 경로로 다시 띄우고, 옛 실행이 끝난 것을 확인한 뒤에만 끔으로 저장한다. |
+
+성공한 compact 출력은 `tests/fixtures/claude_compact/local-command-2.1.322.jsonl:4-5`와 `tests/fixtures/claude_compact/local-command-2.1.333.jsonl:5-6`에 있다. 취소 후 종료 증거 없이 기록이 끝나는 실제 transcript는 확인하지 못했다. 종료 추측으로 경계를 풀지 않는다. Core의 합성 회귀 시험과 해당 TLC 설정은 착지 검증 대상으로 남긴다.

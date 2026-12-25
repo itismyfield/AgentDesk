@@ -4,6 +4,7 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::test_support::{TOKEN, owner, record, wire};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
+use crate::services::session_host::HostKind;
 use serde_json::json;
 
 const CHANNEL: u64 = 69_180_001;
@@ -42,7 +43,6 @@ fn scope(
     evidence: Result<SessionTargetEvidence, String>,
     marker: HostKindMarker,
 ) -> Scope {
-    // Hosting is read from the boot section, so boot with this config's.
     let _hosts = crate::config::session_hosts::force_config_for_test(config);
     host_scope(HostReads {
         channel: owner.channel_id.parse().unwrap(),
@@ -215,8 +215,6 @@ async fn u_local_row_identity_pg() {
     ));
 }
 
-// A disconnected pre-hosting row on a Herdr channel is no execution; a live status or a host
-// marker keeps the same row held.
 #[tokio::test]
 async fn u_host_scope_herdr_legacy_disconnected_quiet_row_is_absent_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -237,7 +235,6 @@ async fn u_host_scope_herdr_legacy_disconnected_quiet_row_is_absent_pg() {
         let set = sqlx::query("UPDATE sessions SET status = $1 WHERE session_key = $2");
         set.bind(status).bind(&key).execute(&pool).await.unwrap();
         let found = lookup(&pool, &key).await;
-        // A status flip between the two snapshot reads must break their equality (rv P1).
         let first = disconnected.get_or_insert_with(|| found.clone());
         assert_eq!(*first == found, status == "disconnected", "{status}");
         let absent = status == "disconnected" && marker == HostKindMarker::Absent;
@@ -256,8 +253,6 @@ async fn u_host_scope_herdr_legacy_disconnected_quiet_row_is_absent_pg() {
     }
 }
 
-// A thread has no agent binding, so its scope ends before the boot entry read whatever its
-// parent's policy or its own judged execution is; the absence read stays the configured channel's.
 #[test]
 fn u_thread_scope_ends_at_the_binding_gate() {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
@@ -290,7 +285,6 @@ fn u_thread_scope_ends_at_the_binding_gate() {
         &crate::services::provider::ProviderKind::Claude,
         None,
     );
-    // The configured channel itself, with nothing judged in this process, still starts.
     let own = test_owner(CHANNEL);
     let first = scope(
         &config,

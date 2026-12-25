@@ -1,42 +1,16 @@
-//! #5188 (R5/R6): make a transcript binding that points at a DEAD file visible.
-//!
-//! ## Why this needs its own signal
-//! When `/clear` rotated the Claude session and delivery stayed bound to the
-//! frozen transcript, the relay ran for 31 minutes and exited reporting
-//! `RelayMetricsSnapshot { frames_received: 0, frames_delivered: 0,
-//! terminal_commits: 0, terminal_skips: 0, dropped_frames: 0, sink_errors: 0 }`.
-//!
-//! Every failure counter was zero. Nothing had failed — the relay simply never
-//! looked at a file that was growing, so there was nothing to fail at. That
-//! snapshot is **byte-identical to a healthy idle channel**, which is exactly why
-//! the incident was silent: no `ERROR`, and the only clue was a `WARN` whose
-//! wording read like success.
-//!
-//! So "zero frames" alone must never raise an alarm — it would fire on every idle
-//! channel and be tuned out. It only becomes evidence when CROSSED with proof
-//! that the pane should be producing output right now. This module is that
-//! cross-check, and it deliberately returns [`TranscriptBindingStall::None`] for
-//! the ambiguous cases rather than guessing.
-
-/// How long the bound transcript may stand still before it counts as frozen.
-///
-/// Comfortably longer than a slow tool call so an ordinary long turn never trips
-/// it, and far shorter than the ~31 minutes the observed incident stayed silent.
 pub(in crate::services::discord) const BOUND_TRANSCRIPT_FROZEN_ALERT_SECS: u64 = 5 * 60;
 
-/// How long an alerting state stays in health after its last read; a few watchdog ticks.
 const ALERT_REASON_FRESH: std::time::Duration = std::time::Duration::from_secs(120);
 
 mod o_witness;
 mod transition_log;
 
-pub(in crate::services::discord) use o_witness::{OWitness, classify_relay_stall, o_owns};
+pub(in crate::services::discord) use o_witness::{OWitness, classify_relay_stall};
 pub(in crate::services::discord) use transition_log::{Transition, TransitionLog};
 
 #[cfg(not(test))]
 static STALL_LOG: std::sync::LazyLock<TransitionLog> =
     std::sync::LazyLock::new(TransitionLog::default);
-// Tests keep one log per thread so one fixture's alert never reaches another's health.
 #[cfg(test)]
 thread_local! {
     static STALL_LOG: TransitionLog = TransitionLog::default();
@@ -49,78 +23,36 @@ fn with_stall_log<R>(read: impl FnOnce(&TransitionLog) -> R) -> R {
     STALL_LOG.with(read)
 }
 
-/// Health reasons for the O channels whose delivery verdict is alerting now.
 pub(in crate::services::discord) fn health_reasons() -> Vec<String> {
     with_stall_log(|log| log.reasons(ALERT_REASON_FRESH, tokio::time::Instant::now()))
 }
 
-/// Evidence for the cross-check, captured by the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(in crate::services::discord) struct TranscriptBindingStallView {
-    /// A relay is attached for this session.
     pub relay_attached: bool,
-    /// The tmux pane is alive — the TUI still exists to produce output.
     pub tmux_alive: bool,
-    /// Seconds since the transcript the binding points at last grew. `None` when
-    /// no bound transcript could be resolved or stat'ed, which is a different
-    /// (already-reported) problem and never this verdict.
     pub bound_transcript_idle_secs: Option<u64>,
-    /// An inflight turn is waiting on that transcript. A turn in flight is a
-    /// promise that bytes are owed.
     pub turn_open: bool,
-    /// A Claude session rotation for this pane is on record and not yet fully
-    /// propagated (`tui_prompt_dedupe::claude_session_rotation_for_tmux`).
-    ///
-    /// SHORT-LIVED: the settle pass retires that record within a poll or two of
-    /// the rotation, which is orders of magnitude sooner than the 5-minute
-    /// freeze threshold below. It is therefore almost never the field that
-    /// catches a real incident — see `binding_session_is_superseded`.
     pub rotation_pending: bool,
-    /// Delivery is bound to a session id that is NOT the one the running Claude
-    /// process last reported for this pane
-    /// (`tui_prompt_dedupe::hook_adopted_claude_session_id`).
-    ///
-    /// This is the field that makes the verdict reachable. It is derived from
-    /// the pane-lifetime adoption store, so unlike `rotation_pending` it is still
-    /// true five minutes later — which is exactly when a frozen transcript
-    /// becomes reportable. It is also positive proof rather than a guess: the
-    /// process itself named a different session, so the file this binding points
-    /// at cannot grow again.
     pub binding_session_is_superseded: bool,
-    /// Seconds since the turn now waiting began. A turn younger than the freeze threshold cannot
-    /// have waited that long, whatever an older transcript's mtime says.
     pub turn_age_secs: Option<u64>,
-    /// Set when O posts this channel's body; the verdict is then O's, not the transcript's.
     pub o: Option<OWitness>,
 }
 
 enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(in crate::services::discord) enum TranscriptBindingStall {
-        /// Nothing to report, INCLUDING the genuinely ambiguous "quiet channel with a
-        /// quiet transcript" — reporting that would be crying wolf on every idle pane.
         None => "none",
-        /// Confirmed #5188 shape: the pane is alive, the bound transcript has stopped
-        /// growing, and a session rotation is on record — delivery is reading a file
-        /// Claude has abandoned.
         FrozenAfterSessionRotation => "frozen_after_session_rotation",
-        /// The pane is alive with a turn in flight, but the transcript that turn is
-        /// waiting on has not grown for minutes. Bytes are owed and nothing is
-        /// arriving, whatever the cause.
         FrozenWithLiveTurn => "frozen_with_live_turn",
-        /// O owns the body and still owes pieces, but its ledger has not moved for minutes.
         ODeliveryStalled => "o_delivery_stalled",
-        /// O delivered the turn and moved no further, the native turn shows no open unit and its
-        /// transcript stopped, yet the mailbox still holds the turn open.
         ODrainedTurnOpen => "o_drained_turn_open",
-        /// O owns the body but no running actor reports a position for a turn open for minutes.
         OUnwitnessed => "o_unwitnessed",
     }
     pub(in crate::services::discord) const fn as_str(self) -> &'static str
 );
 
 impl TranscriptBindingStall {
-    /// What the alert means, for the one WARN that opens it.
     const fn describe(self) -> &'static str {
         match self {
             Self::None => "delivery binding stall cleared",
@@ -146,7 +78,6 @@ impl TranscriptBindingStall {
     }
 }
 
-/// Classify a bound transcript that has stopped growing. Pure.
 pub(in crate::services::discord) fn classify_transcript_binding_stall(
     view: TranscriptBindingStallView,
 ) -> TranscriptBindingStall {
@@ -173,29 +104,15 @@ pub(in crate::services::discord) fn classify_transcript_binding_stall(
     if idle_secs < BOUND_TRANSCRIPT_FROZEN_ALERT_SECS {
         return TranscriptBindingStall::None;
     }
-    // Positive proof that Claude moved on: the file this binding names cannot
-    // ever grow again.
-    //
-    // Two independent witnesses, because the obvious one is nearly always gone
-    // by the time this check can fire. `rotation_pending` lives for a poll or
-    // two; `binding_session_is_superseded` lives as long as the pane does. The
-    // residual shape that matters in production — rotation record already
-    // retired, no inflight left, binding still naming the frozen transcript — is
-    // reachable ONLY through the second witness, and it is the shape the #5188
-    // incident actually sat in for 31 minutes.
     if view.rotation_pending || view.binding_session_is_superseded {
         return TranscriptBindingStall::FrozenAfterSessionRotation;
     }
     if view.turn_open {
         return TranscriptBindingStall::FrozenWithLiveTurn;
     }
-    // Alive pane, quiet transcript, nothing owed: an idle channel. This is the
-    // case that makes a bare `frames_received == 0` alarm useless, so it stays
-    // silent here on purpose.
     TranscriptBindingStall::None
 }
 
-/// An O-owned channel: only an open mailbox turn is owed anything, and O's ledger is the progress.
 fn classify_o_turn(
     witness: OWitness,
     turn_open: bool,
@@ -211,9 +128,7 @@ fn classify_o_turn(
         OWitness::Unwitnessed => TranscriptBindingStall::OUnwitnessed,
         OWitness::Seen { still_secs, .. } if still_secs < threshold => TranscriptBindingStall::None,
         OWitness::Seen { debt: 1.., .. } => TranscriptBindingStall::ODeliveryStalled,
-        // An open unit is the native turn still at work; that pace is not a delivery stall.
         OWitness::Seen { unsealed: true, .. } => TranscriptBindingStall::None,
-        // O posted for this turn and then stopped: the native turn ended, the mailbox did not.
         OWitness::Seen { still_secs, .. }
             if still_secs < turn_age
                 && transcript_idle_secs.is_some_and(|idle| idle >= threshold) =>
@@ -224,8 +139,6 @@ fn classify_o_turn(
     }
 }
 
-/// The verdict on an open O turn `turn_age_secs` old whose transcript stopped, from the position
-/// `channel`'s actor last published, read the way the health snapshot reads it.
 #[cfg(all(test, unix))]
 pub(crate) fn o_verdict_for_tests(channel: u64, turn_age_secs: u64) -> &'static str {
     let position = crate::services::tui_o::writer::progress::read(channel);
@@ -233,11 +146,6 @@ pub(crate) fn o_verdict_for_tests(channel: u64, turn_age_secs: u64) -> &'static 
     classify_o_turn(witness, true, Some(turn_age_secs), Some(u64::MAX)).as_str()
 }
 
-/// #4408 phase-2 (I1): resolve the transcript path / provider session the relay
-/// tail is bound to, surfaced on `watcher-state` so the out-of-band watchdog can
-/// compare the server's asserted selector (B) against its own growth-aware
-/// transcript pick (F).
-///
 pub(in crate::services::discord) fn resolve_bound_selector(
     watcher_output_path: Option<&str>,
     binding: Option<&crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
@@ -255,12 +163,10 @@ pub(in crate::services::discord) fn resolve_bound_selector(
     (bound_output_path, bound_session_id)
 }
 
-/// The turn the verdict judges, as the snapshot builder saw it.
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::services::discord) struct TurnFacts {
     pub channel_id: u64,
     pub relay_attached: bool,
-    /// The mailbox holds an active turn.
     pub turn_open: bool,
     pub turn_age_secs: Option<u64>,
 }
@@ -292,13 +198,6 @@ pub(in crate::services::discord) fn turn_age_secs(
     )
 }
 
-/// Lives here rather than inline in the snapshot builder because it is the same
-/// concern as [`resolve_bound_selector`] above — what transcript is delivery
-/// bound to, and is that transcript still alive — and because `snapshot.rs` sits
-/// against the 1000-line giant-file threshold.
-///
-/// Costs one `stat` of a path the caller already resolved plus in-memory
-/// lookups, so it is safe on the health-endpoint path.
 pub(in crate::services::discord) fn resolve_transcript_binding_stall(
     provider_name: &str,
     tmux_session: Option<&str>,
@@ -314,10 +213,6 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
         .and_then(|metadata| metadata.modified().ok())
         .and_then(|modified| modified.elapsed().ok())
         .map(|elapsed| elapsed.as_secs());
-    // Compare what delivery is bound to against what the running Claude process
-    // last told us it is writing. Both sides must be known: an unknown bound
-    // session, or a pane that never reported an adoption, is not evidence of
-    // anything and must fail closed to `None`.
     let hook_adopted_session_id =
         tmux_session.and_then(crate::services::tui_prompt_dedupe::hook_adopted_claude_session_id);
     let binding_session_is_superseded = match (
@@ -330,8 +225,6 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
     let o = o_witness::observe(turn.channel_id);
     let stall = classify_transcript_binding_stall(TranscriptBindingStallView {
         relay_attached: turn.relay_attached,
-        // Unknown liveness must not alert: an unprobed pane is not evidence that
-        // a live TUI is being starved.
         tmux_alive: tmux_session_alive == Some(true),
         bound_transcript_idle_secs,
         turn_open: turn.turn_open,
@@ -423,17 +316,6 @@ mod tests {
         }
     }
 
-    /// The shape the #5188 incident actually sat in, and the one the first cut of
-    /// this classifier returned `None` for.
-    ///
-    /// By the time a transcript has been frozen for five minutes the rotation
-    /// record is long gone (the settle pass retires it within a poll or two) and
-    /// the stranded inflight has been settled, so BOTH of the original witnesses
-    /// are false. What remains true — and stays true for the life of the pane —
-    /// is that delivery is bound to a session the running Claude process has
-    /// moved off. Without that witness this verdict was reachable only through
-    /// the narrow window where an unresolved owner channel kept the rotation
-    /// record alive.
     #[test]
     fn a_binding_left_on_a_superseded_session_alerts_after_the_rotation_record_is_gone() {
         let residual = TranscriptBindingStallView {

@@ -1,5 +1,3 @@
-//! Source-aware entries keep the existing observation fold and publication path.
-
 use chrono::{DateTime, Utc};
 
 use super::capture_hook;

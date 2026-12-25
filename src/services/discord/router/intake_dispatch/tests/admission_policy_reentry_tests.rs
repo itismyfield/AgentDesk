@@ -1,4 +1,3 @@
-//! A live admission followed by the owner's real idle start must reload changed policy.
 use super::*;
 use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::services::discord::queue_io::input_admission::Admission;

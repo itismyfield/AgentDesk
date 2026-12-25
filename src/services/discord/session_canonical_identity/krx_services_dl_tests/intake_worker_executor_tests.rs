@@ -1,10 +1,6 @@
-//! Stand-in for the discord intake executor while a `Recorder` lives; moved here from the worker's
-//! test rig because it runs the discord-layer executor.
-
 use crate::services::cluster::intake_turn::IntakeRequest;
 use crate::services::cluster::intake_worker::test_executor;
 
-/// The production admission check and runtime resolver; only the executor is stood in.
 pub(crate) const PORT: crate::services::cluster::intake_worker::IntakeTurnPort<
     crate::services::discord::SharedData,
 > = crate::services::cluster::intake_worker::IntakeTurnPort {
@@ -34,7 +30,6 @@ fn boxed_execute<'a>(
     ))
 }
 
-/// Stands in for the executor while a `Recorder` lives, otherwise runs the real one.
 pub(crate) async fn execute_intake_turn_core(
     http: &std::sync::Arc<serenity::http::Http>,
     shared: &std::sync::Arc<crate::services::discord::SharedData>,

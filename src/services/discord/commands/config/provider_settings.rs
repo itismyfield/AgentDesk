@@ -14,6 +14,17 @@ pub(in crate::services::discord::commands) fn feature_settings_parent(
     known_thread_parent(channel).map(serenity::ChannelId::new)
 }
 
+pub(in crate::services::discord::commands) async fn settings_store_channel(
+    channel: serenity::ChannelId,
+    settings_channel: impl std::future::Future<Output = serenity::ChannelId>,
+) -> serenity::ChannelId {
+    use crate::services::session_host::surface_policy::{Relation, relation};
+    match relation(channel.get()) {
+        Relation::Child { .. } => settings_channel.await,
+        Relation::NotChild | Relation::Unresolved => channel,
+    }
+}
+
 type ResumeParent = (serenity::ChannelId, Option<String>);
 
 pub(in crate::services::discord::commands) fn inherited_launch_role(
@@ -179,8 +190,6 @@ impl ProviderSettingsExt for SharedData {
     ) -> io::Result<()> {
         let local =
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-        // The node of the execution this channel's setting reaches: a thread's own execution,
-        // never its parent's policy alone.
         use crate::services::session_host::host_decision::{HoldReason, HostDecision};
         let host = super::super::super::admin_host_guard::host_decision_of;
         match host(self, provider, channel_id.get()).await {
@@ -228,7 +237,10 @@ pub(in crate::services::discord) async fn update_channel_model_override(
         .model_overrides
         .get(&channel_id)
         .map(|v| v.clone());
-    if same_model_override(current.as_deref(), next_override.as_deref()) {
+    let key = channel_id.get().to_string();
+    let has_own_effort = settings.channel_effort_levels.contains_key(&key);
+    let regraded = replaces_own_effort(provider, next_override.as_deref(), has_own_effort);
+    if !regraded && same_model_override(current.as_deref(), next_override.as_deref()) {
         return Ok(None);
     }
     let model = super::effort::model_for_write(
@@ -239,13 +251,9 @@ pub(in crate::services::discord) async fn update_channel_model_override(
         next_override.as_deref(),
     );
     let next = (model.as_deref(), cwd.as_deref());
-    let effort_reset = super::effort::check_saved_model(
-        &settings,
-        channel_id,
-        provider,
-        next,
-        next_override.is_none(),
-    )?;
+    let resetting = next_override.is_none();
+    let effort_reset = regraded
+        || super::effort::check_saved_model(&settings, channel_id, provider, next, resetting)?;
     let reset = endpoint.is_none()
         && session_reset_required_for_model_change(
             provider,
@@ -253,7 +261,6 @@ pub(in crate::services::discord) async fn update_channel_model_override(
             next_override.as_deref(),
         );
     let mut candidate = settings.clone();
-    let key = channel_id.get().to_string();
     if effort_reset {
         candidate.channel_effort_levels.remove(&key);
     }
@@ -307,18 +314,15 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
     let mut _held = None;
     if matches!(provider, ProviderKind::Claude) && endpoint.is_some() {
         use super::super::tui_passthrough::herdr_settings;
-        channel_id = super::super::fast_mode::settings_store_channel(runtime_channel_id, async {
-            channel_id
-        })
-        .await;
+        channel_id = settings_store_channel(runtime_channel_id, async { channel_id }).await;
         transition = shared.session_transition_locks.lock(runtime_channel_id);
         let held = transition.lock().await;
         if !herdr_settings::dormant(shared, runtime_channel_id).await {
             drop(held);
             let command = herdr_settings::Command::begin(shared, runtime_channel_id).await;
-            let applied = command.fast(token, channel_id, Some(enabled)).await;
+            let applied = command.fast(token, channel_id, Some(enabled), None).await;
             return applied
-                .map(|(_, changed)| changed)
+                .map(|(_, applied)| applied.changed)
                 .map_err(io::Error::other);
         }
         _held = Some(held);

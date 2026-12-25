@@ -110,8 +110,6 @@ pub async fn list_nodes(
                     "cluster": {
                         "enabled": state.config.cluster.enabled,
                         "local_instance_id": state.cluster_instance_id,
-                        // Configuration authority only; registry advertisements must
-                        // never supply a missing trusted forwarding origin (#5714).
                         "configured_forward_owner_ids": configured_forward_owner_ids(&state.config.cluster),
                         "configured_role": state.config.cluster.role,
                         "lease_ttl_secs": lease_ttl_secs,
@@ -181,7 +179,6 @@ pub struct GatewayReleaseRequest {
     pub provider: String,
 }
 
-/// Operator one-shot handback: this node's serving gateway yields to the waiting preferred node.
 pub async fn release_gateway(
     Json(body): Json<GatewayReleaseRequest>,
 ) -> AppResult<Json<serde_json::Value>> {

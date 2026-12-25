@@ -113,7 +113,6 @@ impl Scope {
             .provider(&self.provider)
             .token_hash(&self.token_hash)
             .channel_id(self.channel);
-        // Flushes the parent and its ancestors; only a failure before the rename is an error.
         runtime_store::critical_publish(&path, &json, context)
     }
 }

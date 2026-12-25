@@ -1,4 +1,3 @@
-//! Physical create is independent of the subsequent pane/evidence projection.
 use super::*;
 use crate::services::session_host::{HostCreate, create_herdr};
 
@@ -18,7 +17,6 @@ pub(super) async fn create(
     (in_flight, checked): (&Arc<unplaced::LaunchInFlight>, clear_epoch::Checked),
 ) -> Result<Created, HerdrLaunchError> {
     let nonce = in_flight.nonce();
-    // The worker keeps the launch in flight even if this call's awaiter is dropped.
     let held = Arc::clone(in_flight);
     let grant = permit.grant(nonce);
     if let Err(detail) = host.grants().save(grant.clone()).await {
@@ -59,7 +57,6 @@ pub(super) async fn create(
     })
 }
 
-/// The create carries the relay so the host admits it against its plan.
 #[cfg(unix)]
 fn recorded<'a>(
     create: HostCreate<'a>,

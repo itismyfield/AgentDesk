@@ -625,6 +625,10 @@ async fn isolated(kind: &str) {
             .unwrap();
     }
     let (key, actor) = prepare_actor(&shared, channel, first).await;
+    use crate::services::discord::herdr_terminate::{capture_turn, settle_captured};
+    let captured = capture_turn(&shared, &ProviderKind::Claude, channel)
+        .await
+        .unwrap();
     let producer = primary(&shared, key, actor.clone()).await;
     let input = input_leaf(
         server.host(),
@@ -643,7 +647,6 @@ async fn isolated(kind: &str) {
         .await
         .unwrap();
     assert_eq!(result, Completion::Submitted);
-    // The event listener reaches the real owner wake; only the provider handoff is a fixture.
     let (rest, _rest_guard) =
         crate::services::discord::shared_state::test_rest::recording_mock(900, channel.get()).await;
     shared
@@ -841,15 +844,7 @@ async fn isolated(kind: &str) {
             .await
             .unwrap();
         let (new_key, new_actor) = prepare_actor(&shared, channel, third).await;
-        shared
-            .turn_finalizer
-            .submit_host_terminated(
-                key,
-                ProviderKind::Claude,
-                Arc::downgrade(&actor),
-                shared.clone(),
-            )
-            .await;
+        let _ = settle_captured(&shared, &ProviderKind::Claude, captured).await;
         assert!(Arc::ptr_eq(
             mailbox.snapshot().await.cancel_token.as_ref().unwrap(),
             &new_actor

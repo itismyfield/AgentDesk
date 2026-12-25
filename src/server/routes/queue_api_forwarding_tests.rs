@@ -1,4 +1,3 @@
-//! Direct cancel rejects legacy home-stop envelopes before reaching the ordinary cancel service.
 use std::sync::Arc;
 
 use axum::Router;
@@ -101,7 +100,6 @@ async fn f1_direct_cancel_refuses_the_envelope_before_the_service_and_keeps_lega
         );
     }
     assert_eq!(super::CANCEL_SERVICE_ENTRIES.with(|count| count.get()), 0);
-    // Legacy bodies reach the service, which here has no pool: never the envelope refusal.
     for legacy in [
         "",
         "{\"force\":true}",
@@ -179,7 +177,6 @@ async fn channel_routes_reject_invalid_ids_before_registry_lookup() {
     );
 }
 
-/// Both endpoints are mounted on the protected runtime API and listed under `/api/docs` queue.
 #[tokio::test]
 async fn queued_input_routes_are_mounted_and_documented() {
     let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
@@ -231,7 +228,6 @@ async fn queued_input_routes_are_mounted_and_documented() {
     }
 }
 
-// The inject runtime helpers are unix-only (health::turn_deliver::inject_tests).
 #[cfg(unix)]
 #[tokio::test]
 async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {

@@ -13,7 +13,6 @@ thread_local! {
     static LANE_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-/// A Claude transcript's first line, which names its session.
 fn first_row(session: &str) -> String {
     format!(
         "{}\n",
@@ -21,7 +20,6 @@ fn first_row(session: &str) -> String {
     )
 }
 
-/// Claude names the continuation's transcript in the payload; here it is in the lane directory.
 fn named(payload: &str, hook: &HookSignal) -> HookSignal {
     let dir = LANE_DIR.with_borrow(Clone::clone).expect("a lane is open");
     let path = dir.join(format!("{payload}.jsonl")).display().to_string();
@@ -32,7 +30,6 @@ fn named(payload: &str, hook: &HookSignal) -> HookSignal {
     }
 }
 
-/// Serialises the dedupe state and points the log at a scratch root for one test.
 struct Lane {
     root: tempfile::TempDir,
     dir: tempfile::TempDir,
@@ -43,7 +40,6 @@ struct Lane {
 
 impl Lane {
     fn new() -> Self {
-        // Source-authority keys include the runtime root; keep it stable across worker threads.
         let env = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let state = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let rotations = lock_claude_session_rotations_for_tests();
@@ -192,7 +188,6 @@ fn crash_leaves_log_and_memory_on_the_same_source() {
         register_rehydrated_tmux_runtime_binding("claude", tmux, channel, binding);
     };
 
-    // Crash in the middle of the next append: the torn line was never published.
     let mut torn = OpenOptions::new()
         .append(true)
         .open(lane.log(channel))
@@ -206,7 +201,6 @@ fn crash_leaves_log_and_memory_on_the_same_source() {
         Some(PathBuf::from(bound(tmux).0))
     );
 
-    // A failed fsync publishes nothing and leaves no line for a reader or a reload.
     let size = fs::metadata(lane.log(channel)).unwrap().len();
     let rx = subscribe_binding_events(channel).unwrap();
     let held = || {
@@ -240,7 +234,6 @@ fn crash_leaves_log_and_memory_on_the_same_source() {
         "seq stays contiguous"
     );
 
-    // Crash after an append but before its publish: the restart binding is logged on top of it.
     let d = uuid();
     let d_path = lane.transcript(&d);
     let unpublished = claude(&d_path, &d);

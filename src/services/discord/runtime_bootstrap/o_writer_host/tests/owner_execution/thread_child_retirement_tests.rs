@@ -1,5 +1,3 @@
-//! A thread child's store retirement from the real thread GC boundary to its next input.
-
 use super::thread_child_tests::{booted, install, stored};
 use super::*;
 use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_retiring_pg;
@@ -40,7 +38,6 @@ async fn refresh(shared: &Arc<SharedData>) {
     .await;
 }
 
-/// Runs the refresh step, then waits for the child's writer to take work.
 async fn hosted(shared: &Arc<SharedData>, child: u64) -> bool {
     refresh(shared).await;
     let accepts = async {
@@ -92,7 +89,6 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
     stale_thread_row(&pool, &key, child).await;
     let children = host::ChildStores;
 
-    // A delete the SQL recheck refuses asks for nothing, though the probe read Missing.
     let heartbeat = |hours: i32| {
         let pool = pool.clone();
         let sql = "UPDATE sessions SET last_heartbeat = NOW() - make_interval(hours => $1)";
@@ -107,7 +103,6 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
     assert_eq!((ready.hosted_by(child), mark()), (Some(first), None));
     heartbeat(2).await;
 
-    // A request pinned before an input is refused after it: the writer and the store stay.
     let pinned = children.pin(child).expect("an active hosted child pins");
     assert_eq!(
         for_input_placement("claude", child).await,
@@ -118,7 +113,6 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
     assert_eq!((ready.hosted_by(child), mark()), (Some(first), None));
     assert!(host::channel_accepts(child));
 
-    // A successor row, or no answer about one, keeps the store; its writer is hosted again.
     for answer in [Ok(true), Err("unreadable".to_owned())] {
         let pinned = children.pin(child).unwrap();
         let refused = children.retire(pinned, Box::pin(async { answer })).await;
@@ -129,7 +123,6 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
         first = ready.hosted_by(child).unwrap();
     }
 
-    // The exact delete retires the store: that writer generation settled, then the durable mark.
     let deleted = gc_stale_thread_sessions_retiring_pg(
         &pool,
         |_| async { SessionPresence::Missing },
@@ -153,7 +146,6 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
             .join("child_lifecycle")
             .exists()
     );
-    // Retired is neither hosted again nor handed to Legacy.
     refresh(&shared).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!ready.is_hosted(child));
@@ -173,7 +165,6 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
     };
     assert!(!candidate());
 
-    // The next input supersedes the mark over the same store and a new writer takes it.
     assert!(matches!(
         for_input_placement("claude", child).await,
         IntakeRoute::Hold(_)
@@ -218,7 +209,6 @@ async fn thread_child_retired_before_a_restart_boots_with_no_writer_candidate_un
         let found = owned.into_iter().find(|(id, _, _)| *id == channel);
         found.map(|(_, _, candidate)| candidate.is_some())
     };
-    // The child is still known to the boot, but only the parent gets a writer.
     assert_eq!(
         (candidate(parent), candidate(child)),
         (Some(true), Some(false))
@@ -263,7 +253,6 @@ async fn thread_child_writer_owing_output_refuses_retirement_and_keeps_writer_an
     let mark = || std::fs::read(child_dir.join("child_lifecycle")).ok();
     let children = host::ChildStores;
 
-    // The child's fresh owed read answers one unposted item for every ask after it.
     let real = ready
         .undelivered(child)
         .expect("the child writer publishes what it owes");
@@ -299,7 +288,6 @@ async fn thread_child_writer_owing_output_refuses_retirement_and_keeps_writer_an
         "the refused store stays a writer candidate"
     );
 
-    // With nothing owed the same request retires that writer generation.
     ready.track_owed_for_test(child, real);
     let pinned = children
         .pin(child)

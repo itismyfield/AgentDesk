@@ -25,34 +25,14 @@ pub struct TurnLifecycleStopResult {
     pub tmux_killed: bool,
     pub inflight_cleared: bool,
     pub queue_depth: Option<usize>,
-    /// Measured queue preservation; absent if either memory or disk could not be observed.
     pub queue_preserved: Option<bool>,
     pub termination_recorded: bool,
-    /// #1672: best-effort tmux session name resolved at cancel time.
     pub tmux_session_observed: Option<String>,
-    /// #1672: in-memory mailbox queue depth captured *before* the cancel
-    /// ran (`None` when the registry had no shared runtime for this
-    /// provider/channel pair).
     pub queue_depth_before: Option<usize>,
-    /// #1672: same as `queue_depth_before` but captured after the cancel
-    /// completed. Drives the post-fact `queue_preserved` invariant.
     pub queue_depth_after: Option<usize>,
-    /// File presence immediately before cancel; absent when unmeasured.
     pub queue_disk_present_before: Option<bool>,
-    /// File presence after cancel; only measured true-to-false proves disk loss.
     pub queue_disk_present_after: Option<bool>,
-    /// #5176: whether the channel mailbox actually gave up its foreground
-    /// turn anchor. THIS is what "the turn was cancelled" has to mean — a
-    /// `turn_status: cancelled` stamp on a mailbox that still owns the
-    /// foreground slot leaves the channel permanently unusable, which is the
-    /// exact incident this field exists to make visible in the API response.
-    /// `None` when no runtime could be resolved to probe (direct-fallback).
     pub mailbox_foreground_free: Option<bool>,
-    /// #5176: the primary Discord message ids that were in the pending queue
-    /// before the cancel and are gone after it. `queue_preserved=false` told an
-    /// operator that something was lost; this tells them WHAT, so a violation of
-    /// the user-message-lossless contract can be traced to a specific
-    /// instruction instead of a decremented counter.
     pub queue_dropped_message_ids: Vec<u64>,
 }
 
@@ -74,7 +54,6 @@ pub async fn stop_turn_preserving_queue_without_cancel_event<R: TurnStopPort>(
     .await
 }
 
-/// The sessions row a force-kill caller read its target from, with its raw provider.
 #[derive(Clone, Copy)]
 pub struct ForceKillRow<'a> {
     pub pool: &'a sqlx::PgPool,
@@ -245,13 +224,6 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
     cleanup_policy: TmuxCleanupPolicy,
     emit_cancel_observability: bool,
 ) -> TurnLifecycleStopResult {
-    // #1672: capture the *observed* tmux session name and the disk/memory
-    // pending-queue snapshot before we touch anything. The cancel-API
-    // response and the cancel observability event both want
-    // post-fact-accurate fields, not the hardcoded "queue_preserved=true"
-    // contract that masked the 2026-05-04 ch-dd queue-loss incident.
-    // A force-kill runs on the verdict taken before it, so nothing here judges the host again.
-    // A preserve stop judges the channel's turn before its first write and keeps a refused host.
     let keys = (health_registry, target.provider.as_ref(), target.channel_id);
     let idle = verdict.as_ref().is_some_and(|verdict| verdict.idle);
     let judges = idle || (verdict.is_none() && !cleanup_policy.should_cleanup_tmux());
@@ -353,7 +325,6 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
     if lifecycle_path == DIRECT_FALLBACK_PATH {
         return kept_by_host_guard(tmux_session_observed);
     }
-    // A turn whose finish went unobserved is kept; a force-kill never kills a superseded turn's host.
     match lifecycle_path {
         HOST_GUARD_KEPT_PATH | FINISH_UNOBSERVED_PATH => {
             return kept_by_host_guard(tmux_session_observed);
@@ -364,11 +335,6 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
 
     let tmux_killed = false;
 
-    // #1672: assert the queue-preservation invariant by observation, not
-    // by hardcoded contract. A canonical/runtime cancel that quietly
-    // drained the pending_queue (the very bug this issue is about) now
-    // produces `queue_preserved=false` so operators can spot it from the
-    // API response or the cancel observability event.
     let post_snapshot = pending_queue_post_snapshot(health_registry, target).await;
     let queue_preserved = compute_queue_preserved(
         cleanup_policy,
@@ -397,9 +363,6 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
         queue_dropped_message_ids,
     };
 
-    // #5176: a cancel that silently ate a queued user instruction violates the
-    // user-message-lossless contract. Name the casualties at ERROR — a
-    // decremented `queued_remaining` in an INFO line is not a report.
     if !result.queue_dropped_message_ids.is_empty() {
         tracing::error!(
             provider = target
@@ -417,9 +380,6 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
         );
     }
 
-    // #5176: a cancel that stamped the turn `cancelled` while the mailbox kept
-    // its foreground anchor is not a successful cancel — it is the incident.
-    // Say so at ERROR so it can never again be read as success from the logs.
     if mailbox_foreground_free == Some(false) {
         tracing::error!(
             provider = target
@@ -498,8 +458,6 @@ mod policy_observability_tests {
     }
 }
 
-/// A stop the host guard kept: nothing was stopped, cleared or killed, and the caller must
-/// change nothing more.
 fn kept_by_host_guard(tmux_session_observed: Option<String>) -> TurnLifecycleStopResult {
     TurnLifecycleStopResult {
         lifecycle_path: HOST_GUARD_KEPT_PATH,
@@ -536,19 +494,6 @@ pub async fn pending_queue_post_snapshot<R: TurnStopPort>(
     pending_queue_pre_snapshot(health_registry, target).await
 }
 
-/// #5176: the queued primary message ids that were present before the cancel
-/// and absent after it.
-///
-/// Deliberately identity-based rather than depth-based. `queue_preserved` is an
-/// OBSERVATION (that is the whole point of the #1672 fix — it used to be
-/// hardcoded `true`), so "flipping the default back to preserve" would only
-/// re-hide the loss it was built to expose. The actionable half of a lossless
-/// contract is naming what went missing, which a depth comparison cannot do: a
-/// queue that lost item A and gained item B has the same depth and is still a
-/// lost user instruction.
-///
-/// Returns empty when either side is unobservable — an unknown queue is not
-/// evidence of a drop.
 pub fn dropped_queue_message_ids<Q: PendingQueueView>(
     pre: Option<&Q>,
     post: Option<&Q>,
@@ -563,7 +508,6 @@ pub fn dropped_queue_message_ids<Q: PendingQueueView>(
         .collect()
 }
 
-/// Preservation requires measured memory and disk state on both sides of the cancel.
 pub fn compute_queue_preserved<Q: PendingQueueView>(
     cleanup_policy: TmuxCleanupPolicy,
     pre: Option<&Q>,

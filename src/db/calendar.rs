@@ -4,6 +4,8 @@ use serde_json::json;
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, sqlx::FromRow)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "CalendarEntryFields"))]
 pub struct Fields {
     pub title: String,
     pub description: String,
@@ -18,10 +20,23 @@ pub struct Fields {
     pub url: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "CalendarSourceName"))]
+pub enum EntrySource {
+    Manual,
+    Google,
+    ReleaseNote,
+}
+
 #[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "CalendarEntry"))]
 pub struct Entry {
     pub id: String,
-    pub source: String,
+    pub source: EntrySource,
     pub editable: bool,
     pub revision: Option<i64>,
     #[serde(flatten)]

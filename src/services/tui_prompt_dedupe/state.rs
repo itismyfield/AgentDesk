@@ -38,9 +38,6 @@ impl TuiPromptDedupeState {
         }
         self.native_turn_by_tmux
             .retain(|_, entry| now.duration_since(entry.recorded_at) <= PROMPT_ANCHOR_SUBMIT_TTL);
-        // #3540: relayed-entry-id ledger — purge ids older than PROMPT_ANCHOR_TTL
-        // (30min), long enough to span a watermark-reset / jsonl-rotation +
-        // self-loop window while bounding memory growth.
         self.relayed_entry_ids_by_tmux.retain(|_, queue| {
             while queue
                 .front()
@@ -82,7 +79,6 @@ impl TuiPromptDedupeState {
 
 #[cfg(test)]
 thread_local! {
-    // Binding publications open on this thread; other test threads may hold STATE meanwhile.
     static BINDING_PUBLICATION_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -113,7 +109,6 @@ pub(crate) fn assert_marker_publication_unlocked_for_tests() {
     crate::services::cluster::stream_relay::source_read_proof::assert_revision_unlocked_for_tests();
 }
 
-/// Test-only raw view of one tmux session's runtime-binding and channel entries; nothing is purged.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn with_tmux_entries_for_tests<R>(
     tmux_session_name: &str,
@@ -137,7 +132,6 @@ pub fn with_tmux_entries_for_tests<R>(
     result
 }
 
-/// Test-only: ages every stamp past the session-mapping TTL and returns an already expired stamp.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn expired_session_mapping_stamp_for_tests() -> Instant {
     let past_ttl = SESSION_MAPPING_TTL + Duration::from_secs(1);

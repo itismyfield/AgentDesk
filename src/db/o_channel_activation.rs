@@ -1,12 +1,8 @@
-//! Read-only rows that keep a channel out of its first O activation: open intake routes and
-//! sessions owned by another node.
-
 pub mod owner;
 
 use super::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
 use sqlx::{AssertSqlSafe, PgConnection, PgPool, Postgres, Transaction};
 
-/// Keeps intake writers behind the facts until the channel's init has been published.
 pub struct IntakeFence {
     _transaction: Option<Transaction<'static, Postgres>>,
 }
@@ -81,8 +77,6 @@ async fn count_foreign_sessions<'e>(
     .await
 }
 
-/// Counts the channel's open intake rows and its live sessions owned by any instance other than
-/// `local_instance`, using the owner predicate the intake router resolves owners with.
 pub async fn activation_rows(
     pool: &PgPool,
     channel_id: &str,
@@ -92,8 +86,6 @@ pub async fn activation_rows(
     read_activation_rows(&mut connection, channel_id, local_instance, None).await
 }
 
-/// A prelaunch read skips an unclaimed Claude input row for this instance no other owner stamped:
-/// its worker holds it for the launch. Another provider's row blocks until its worker settles it.
 async fn read_activation_rows(
     connection: &mut PgConnection,
     channel_id: &str,
@@ -118,8 +110,6 @@ async fn read_activation_rows(
     })
 }
 
-/// SHARE conflicts with every intake DML path, including writes made by another node. For a
-/// `prelaunch` init this instance's unclaimed pending input rows do not block.
 pub async fn fenced_activation_rows(
     pool: &PgPool,
     channel_id: &str,

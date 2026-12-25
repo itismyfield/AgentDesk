@@ -52,7 +52,6 @@ impl LiveSupervisor {
         self.tick_at(Instant::now()).await;
     }
 
-    /// Ticks as of `at`, so an Unknown first seen then is already past the notice grace now.
     pub async fn tick_at(&self, at: Instant) {
         let kicks = || lock(&self.inner.channels[&self.channel]).kickoffs_total;
         let before = kicks();
@@ -116,7 +115,6 @@ pub mod recovery {
 
     impl RecoveryDriver {
         pub fn start(supervisor: Arc<LiveSupervisor>, periodic_only: bool) -> Self {
-            // The first recovery tick has already completed with the same Idle generation.
             let mut driver = Self {
                 task: None,
                 ticks: Arc::new(AtomicUsize::new(1)),
@@ -254,7 +252,6 @@ pub mod recovery {
     }
 }
 
-/// Scripted reads and recorded sends, timed from the test's start on tokio's paused clock.
 type Reader = Arc<dyn Fn(u64) -> Reading + Send + Sync>;
 
 pub struct Fake {
@@ -278,7 +275,6 @@ pub struct Fake {
     notice_error: AtomicBool,
     notice_ok: Mutex<Vec<u64>>,
     pub gate_blocked: AtomicBool,
-    /// When set, the mailbox answer comes from this runtime's real mailbox and disk markers.
     pub live_mailbox: Mutex<Option<Arc<SharedData>>>,
 }
 
@@ -443,7 +439,6 @@ mod deadline_tests;
 #[path = "supervisor_injected_tests.rs"]
 mod injected_tests;
 
-/// Publishes a presence for `channel` as a running supervisor would.
 pub fn seed_presence_for_tests(channel: u64, busy: bool) {
     let mut presence = Presence::new();
     presence.activity = if busy {
@@ -492,12 +487,10 @@ mod worker_tests;
 #[path = "supervisor_notice_tests.rs"]
 mod notice_tests;
 
-// Uses the unix-only activity test probe (`activity::tests`).
 #[cfg(all(test, unix))]
 #[path = "supervisor_reader_notice_tests.rs"]
 mod reader_notice_tests;
 
-/// Runs the supervisor over `fake` for the life of the returned handle.
 pub fn supervise(fake: &Arc<Fake>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(Supervisor::new(fake.clone()).run())
 }
@@ -513,7 +506,6 @@ pub fn typing_counts(channel: u64) -> (u64, u64) {
     (count("sent_ok_total"), count("late_ok_total"))
 }
 
-/// Ticks once and waits for the channel's notice drive, which loads and posts off the tick.
 pub async fn tick_settled(supervisor: &Supervisor<Fake>, channel: u64) {
     supervisor.tick(Instant::now()).await;
     let owner = lock(&supervisor.channels[&channel]).notice.clone().unwrap();

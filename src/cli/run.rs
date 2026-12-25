@@ -38,30 +38,18 @@ fn exit_for_json_cli(result: std::result::Result<(), String>) -> Result<()> {
     match result {
         Ok(()) => Ok(()),
         Err(error) => {
-            // stdout stays pure so piped JSON consumers see clean output; the
-            // failure is reported as one line of error JSON on stderr instead.
             eprintln!("{}", json_cli_error_line(&error));
             std::process::exit(1);
         }
     }
 }
 
-/// Build the single-line `{"error":"…"}` string emitted to stderr when a
-/// JSON-mode CLI command fails. Pure (the caller then does `process::exit`,
-/// which is not directly testable) and serde-serialized so quotes/newlines in
-/// the message — e.g. the multi-line connection hint — are escaped into one
-/// physical line.
 fn json_cli_error_line(message: &str) -> String {
     serde_json::json!({ "error": message }).to_string()
 }
 
-/// The match is intentionally exhaustive with **no wildcard**: adding a new
-/// `Commands` variant will fail to compile here until it is classified, so the
-/// flag's acceptance can never silently drift out of sync with its support.
 fn command_supports_json(command: &Commands) -> bool {
     match command {
-        // JSON emitters (always print structured JSON) + dual-mode commands
-        // that honour a `--json` toggle.
         Commands::Send(_)
         | Commands::DiscordSendcard(_)
         | Commands::SendToAgent(_)
@@ -82,7 +70,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Health
         | Commands::BuildInfo => true,
 
-        // Text-only / operational commands — no JSON output path.
         Commands::Dcserver(_)
         | Commands::DevInstance(_)
         | Commands::Init
@@ -108,11 +95,6 @@ pub(crate) fn execute(
     #[cfg(unix)]
     native_clear_ports: fn() -> adk_discord::services::discord::shared_state::NativeClearPorts,
 ) -> Result<()> {
-    // Global `--json` is accepted by clap on every command, so reject it up
-    // front for commands that have no JSON output path — otherwise a script
-    // passing `--json` would get plain text and exit 0 with no signal (#4372
-    // r2). Reported as `{"error":…}` on stderr + nonzero exit, matching the
-    // JSON-mode failure contract.
     if json && !command_supports_json(&command) {
         return exit_for_json_cli(Err(
             "--json is not supported by this command: it has no JSON output path. \
@@ -480,11 +462,9 @@ mod exit_json_tests {
     fn json_cli_error_line_escapes_newlines_and_quotes() {
         let raw = "Request failed: refused\n  힌트: \"x\"";
         let line = json_cli_error_line(raw);
-        // Embedded newline is escaped — the payload stays one physical line.
         assert_eq!(line.lines().count(), 1);
         assert!(line.contains("\\n"));
         assert!(line.contains("\\\""));
-        // Round-trips back to the original message.
         let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(parsed["error"], raw);
     }
@@ -492,7 +472,6 @@ mod exit_json_tests {
     #[test]
     fn command_supports_json_accepts_json_commands() {
         assert!(command_supports_json(&Commands::Status));
-        // A representative always-JSON command.
         assert!(command_supports_json(&Commands::Agents));
     }
 

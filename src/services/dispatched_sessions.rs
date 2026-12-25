@@ -45,8 +45,6 @@ mod hook;
 mod termination;
 pub use hook::{HookSessionQuery, hook_session_with_query};
 
-// ── Query / Body types ────────────────────────────────────────
-
 #[derive(Debug, Deserialize, Serialize)]
 #[allow(dead_code)]
 pub struct HookSessionBody {
@@ -63,25 +61,16 @@ pub struct HookSessionBody {
     pub thread_channel_id: Option<String>,
     pub claude_session_id: Option<String>,
     pub session_id: Option<String>,
-    /// Numeric Discord channel id of the originating channel (#2097). Lets
-    /// the upsert resolve `sessions.agent_id` by matching `agents.discord_channel_*`
-    /// directly, which the session_key-derived channel *name* path can never
-    /// satisfy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_id: Option<String>,
-    /// Numeric parent channel of a thread session, as the runtime confirmed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_channel_id: Option<String>,
-    /// Explicit semantic owner kind. Omitted by old binaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_kind: Option<String>,
-    /// Existing SHA-256-derived Discord bot namespace; never a raw token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discord_token_hash: Option<String>,
-    /// Durable turn-start identity. Present only for an authoritative new turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_start_nonce: Option<String>,
-    /// Whether the turn start was initiated by a dispatch. Paired with nonce.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatched_origin: Option<bool>,
 }
@@ -126,9 +115,6 @@ async fn resolve_forwarded_session(
     }
 }
 
-// ── Handlers ──────────────────────────────────────────────────
-
-/// DELETE /api/dispatched-sessions/webhook — delete a session by session_key
 pub async fn delete_session<R>(
     State(state): State<AppState<R>>,
     Query(params): Query<DeleteSessionQuery>,
@@ -150,8 +136,6 @@ pub async fn delete_session<R>(
     ))
 }
 
-/// GET /api/dispatched-sessions/claude-session-id?session_key=...
-/// Returns the stored provider session_id for the given session_key.
 pub async fn get_claude_session_id<R>(
     State(state): State<AppState<R>>,
     Query(params): Query<DeleteSessionQuery>,
@@ -197,8 +181,6 @@ pub async fn get_claude_session_id<R>(
     ))
 }
 
-/// POST /api/dispatched-sessions/clear-stale-session-id
-/// Clears the stale ID from every legacy row holding it outside the Herdr-configured channels.
 pub async fn clear_stale_session_id<R>(
     State(state): State<AppState<R>>,
     Json(body): Json<serde_json::Value>,
@@ -221,10 +203,6 @@ pub use crate::services::cluster::node_registry::force_kill::ForceKillOptions;
 pub use termination::{ForceKillResponse, force_kill_cli, stop_agent_process};
 
 fn classify_session_termination_reason(reason: &str) -> &'static str {
-    // #2045 Finding 16 (P3): honor an explicit `auto:` / `manual:` prefix
-    // from callers that know their own intent. Substring matching alone
-    // mis-classifies user-supplied reasons such as "user idle for 5 min"
-    // as `auto_cleanup`, which downstream metrics treat as a system event.
     let trimmed = reason.trim();
     let lower_trimmed = trimmed.to_ascii_lowercase();
     if lower_trimmed.starts_with("auto:") || lower_trimmed.starts_with("system:") {
@@ -267,7 +245,6 @@ pub async fn force_kill_session<R: crate::services::queue::CancelRegistry + 'sta
 
 #[derive(Deserialize)]
 pub struct IdleCleanupOptions {
-    /// Human-readable reason for the kill (e.g. "idle 15시간 초과").
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]

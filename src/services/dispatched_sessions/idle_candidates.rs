@@ -142,7 +142,6 @@ async fn classify_page(
             remote.insert(owner, rows);
         }
     }
-    // A slow owner must leave time for the eligible rows on healthy owners.
     let deadline = tokio::time::sleep(Duration::from_secs(2));
     tokio::pin!(deadline);
     let pending = stream::iter(remote)
@@ -446,8 +445,6 @@ impl IdleCleanupScan {
                     tracing::debug!(session_key = %key, reason = ?decision.reason, "[idle-kill] candidate preserved");
                     continue;
                 }
-                // Let the executing owner finish an admitted request even if this scan times out.
-                // Its rechecks and cleanup remain the same ones used for HTTP requests.
                 let elapsed_seconds = (chrono::Utc::now() - seen).num_seconds().max(0) as u64;
                 let idle_minutes = ((elapsed_seconds + 30) / 60).max(minimum_idle_minutes);
                 let (unit_minutes, unit) = if idle_minutes >= 1_440 {
@@ -519,8 +516,6 @@ async fn eligible_owners(
     Ok(owners)
 }
 
-// A raw page only bounds owner classification work. Its refused rows consume no
-// supported-candidate or kill slots, so scanning can continue beyond that page.
 async fn read_scan_page(
     pool: &PgPool,
     local_id: Option<&str>,

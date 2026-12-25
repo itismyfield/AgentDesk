@@ -82,7 +82,7 @@ def _live_target(root, nonce, deadline):
 def _source_spec(path):
     source = read_json(safe_absolute(path))
     required = {"host", "port", "database", "role", "runtime", "local_instance",
-                "provider", "channel", "generation", "sessions", "origins"}
+                "provider", "channel", "generation", "origins"}
     if type(source) is not dict or not required <= source.keys() <= required | {"passfile", "sslrootcert"}:
         raise InstanceError("invalid state-copy source fields")
     if (type(source["port"]) is not int or not 1 <= source["port"] <= 65535
@@ -90,9 +90,9 @@ def _source_spec(path):
         raise InstanceError("invalid state-copy source port, database or role")
     if (not re.fullmatch("[a-z][a-z0-9_-]*", source["provider"])
             or type(source["generation"]) is not int or source["generation"] < 0
-            or any(type(source[k]) is not list or not source[k] for k in ("sessions", "origins"))
+            or type(source["origins"]) is not list or not source["origins"]
             or any(not isinstance(item, str) or not item.strip() for item in
-                   (source["channel"], source["local_instance"], *source["sessions"], *source["origins"]))):
+                   (source["channel"], source["local_instance"], *source["origins"]))):
         raise InstanceError("invalid scenario")
     host = source["host"]
     if host.startswith("/"):
@@ -233,7 +233,7 @@ class Measurement:
     def measure(self):
         args = self.args
         self.result["phase"] = "request"
-        if (args.scenario != "activation-history-queue" or args.cache not in ("cold", "warm")
+        if (args.scenario != "activation-queue" or args.cache not in ("cold", "warm")
                 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", args.key)):
             raise InstanceError("unsupported measurement")
         source = _source_spec(args.source)
@@ -246,7 +246,7 @@ class Measurement:
         self.result.update(key=args.key, cache=args.cache, scenario=args.scenario)
         inputs = dict(channel=int(channel_alias(source["channel"])), local=alias(source["local_instance"]),
                       provider=source["provider"], generation=source["generation"],
-                      sessions=list(map(alias, source["sessions"])), origins=list(map(_origin, source["origins"])))
+                      origins=list(map(_origin, source["origins"])))
         target, data = self.verify()
         with (tempfile.TemporaryDirectory(dir=self.root / "tmp") as temporary,
               _copy_budget(self.deadline), self.cancellable()):
@@ -285,7 +285,7 @@ class Measurement:
                                  head=args.head, sha256=args.binary_sha256))
         self.verify()
         metrics = sample["metrics"]
-        if (type(metrics) is not dict or set(metrics) != {"activation_ns", "decode_ns", "owned_ns", "notice_ns", "queue_ns"}
+        if (type(metrics) is not dict or set(metrics) != {"activation_ns", "queue_ns"}
                 or any(type(value) is not int or value < 0 for value in metrics.values())):
             raise InstanceError("invalid sample")
         lines = []
@@ -543,7 +543,7 @@ def _queue(value, path=()):
         return _queue_context(value)
     field = path[-1] if path else None
     if (field in ("attribution", "resolved_source", "preparation_hold", "metadata")
-            or path in (("admission_binds", "at", "source"), ("unfinished_handoff", "pin"))):
+            or path == ("admission_binds", "at", "source")):
         return None
     if isinstance(value, list):
         return [_queue(item, path) for item in value]
@@ -571,120 +571,11 @@ def _queue(value, path=()):
     return alias(value)
 
 
-def _journal_uint(value, *, positive=False):
-    return type(value) is int and int(positive) <= value < (1 << 64)
-
-
-def _journal_layout(pointer):
-    partitions = pointer.get("partitions")
-    next_ids = pointer.get("next")
-    if (type(pointer.get("snapshot_version")) is not int or pointer["snapshot_version"] not in (2, 3)
-            or not _journal_uint(pointer.get("sequence"), positive=True)
-            or type(next_ids) is not list or len(next_ids) != 3
-            or not all(_journal_uint(value) for value in next_ids)
-            or type(partitions) is not dict or len(partitions) > 64):
-        raise InstanceError("invalid frame journal manifest")
-    for shard, extent in partitions.items():
-        if (not re.fullmatch(r"0|[1-9][0-9]?", shard) or int(shard) >= 64
-                or type(extent) is not dict or type(extent.get("generation")) is not str
-                or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", extent["generation"])
-                or not all(_journal_uint(extent.get(key)) for key in ("bytes", "records", "checkpoint_bytes"))
-                or extent["checkpoint_bytes"] > extent["bytes"] or not extent["records"]):
-            raise InstanceError("invalid frame journal extent")
-    return partitions
-
-
-def _journal_block(line):
-    digest, separator, raw = line.partition(b",")
-    if (separator != b"," or not re.fullmatch(rb'\["[a-f0-9]{64}"', digest)
-            or not raw.endswith(b"]\n") or hashlib.sha256(raw[:-2]).hexdigest().encode() != digest[2:-1]):
-        raise InstanceError("invalid frame journal checksum")
-    block = json.loads(raw[:-2])
-    if (type(block) is not dict or not _journal_uint(block.get("sequence"), positive=True)
-            or type(block.get("rows")) is not list or not block["rows"]):
-        raise InstanceError("invalid frame journal block")
-    return block
-
-
-def _journal_partition(folder, shard, extent, pointer, slots, owners, deadline):
-    generation = extent["generation"].replace("-", "")
-    name = f"{int(shard):02x}-{generation}.jsonl"
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
-    with os.fdopen(fd, "rb") as contents:
-        before = os.fstat(fd)
-        limit = extent["bytes"]
-        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size < limit:
-            raise InstanceError("invalid frame journal partition")
-        offset = 0
-        previous = None
-        records = 0
-        reached_checkpoint = extent["checkpoint_bytes"] == 0
-        while offset < limit:
-            remaining(deadline)
-            line = contents.readline(min(limit - offset, 64 * 1024 * 1024))
-            block = _journal_block(line)
-            sequence = block["sequence"]
-            if sequence > pointer["sequence"] or previous is not None and sequence < previous:
-                raise InstanceError("out-of-order frame journal block")
-            previous = sequence
-            offset += len(line)
-            records += 1
-            reached_checkpoint |= offset == extent["checkpoint_bytes"]
-            for row in block["rows"]:
-                if type(row) is not dict or len(row) != 1:
-                    raise InstanceError("invalid frame journal row")
-                kind, change = next(iter(row.items()))
-                if (kind not in slots or type(change) is not list or len(change) != 2
-                        or not _journal_uint(change[0])
-                        or change[0] >= pointer["next"][("live", "planned", "passive").index(kind)]):
-                    raise InstanceError("invalid frame journal slot")
-                key, value = change
-                if owners.setdefault((kind, key), shard) != shard:
-                    raise InstanceError("conflicting frame journal slot")
-                if value is None:
-                    if key not in slots[kind]:
-                        raise InstanceError("frame journal deletes an unknown slot")
-                    del slots[kind][key]
-                elif type(value) is dict:
-                    slots[kind][key] = value
-                else:
-                    raise InstanceError("invalid frame journal value")
-        after = os.stat(name, dir_fd=folder, follow_symlinks=False)
-        if (records != extent["records"] or not reached_checkpoint or not os.path.samestat(before, after)
-                or after.st_nlink != 1 or after.st_size < limit):
-            raise InstanceError("unstable frame journal partition")
-
-
-def _journal_history(runtime, pointer, manifest, deadline):
-    partitions = _journal_layout(pointer)
-    slots = {kind: {} for kind in ("live", "planned", "passive")}
-    owners = {}
-    try:
-        if partitions:
-            folder = os.open("injected_frames", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=runtime)
-            try:
-                for shard, extent in partitions.items():
-                    _journal_partition(folder, shard, extent, pointer, slots, owners, deadline)
-                current = os.stat("injected_frames", dir_fd=runtime, follow_symlinks=False)
-                if not os.path.samestat(os.fstat(folder), current):
-                    raise InstanceError("replaced frame journal directory")
-            finally:
-                os.close(folder)
-        after = os.stat("injected_frames.json", dir_fd=runtime, follow_symlinks=False)
-    except (OSError, ValueError, OverflowError, RecursionError):
-        raise InstanceError("invalid frame journal export") from None
-    if (not os.path.samestat(manifest, after) or after.st_mtime_ns != manifest.st_mtime_ns
-            or after.st_size != manifest.st_size or after.st_nlink != 1):
-        raise InstanceError("frame journal committed during export")
-    return dict(version=pointer["snapshot_version"],
-                passive=[value for _, value in sorted(slots["passive"].items())])
-
-
 def _copy_runtime(source, destination, deadline, channels, depth=0):
     destination.mkdir(mode=0o700)
     fd = _open_dir(source)
     try:
-        for name in os.listdir(fd) if depth else ("discord_pending_queue", "injected_frames.json"):
+        for name in os.listdir(fd) if depth else ("discord_pending_queue",):
             remaining(deadline)
             metadata = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if name.casefold() in {"credential", "credentials", "settings.json", "o_store"}:
@@ -706,11 +597,7 @@ def _copy_runtime(source, destination, deadline, channels, depth=0):
                 after = os.fstat(leaf)
                 if after.st_mtime_ns != metadata.st_mtime_ns or after.st_size != metadata.st_size or after.st_nlink != 1:
                     raise InstanceError("unstable runtime export")
-            if not depth and name == "injected_frames.json":
-                if type(value) is dict and value.get("version") == 4:
-                    value = _journal_history(fd, value, metadata, deadline)
-                projected = _history(value, deadline)
-            elif depth in (2, 3) and re.fullmatch(r"[1-9][0-9]{0,19}\.json", name):
+            if depth in (2, 3) and re.fullmatch(r"[1-9][0-9]{0,19}\.json", name):
                 channel = name[:-5]
                 channels.add(channel)
                 name = channel_alias(channel) + ".json"
@@ -723,81 +610,8 @@ def _copy_runtime(source, destination, deadline, channels, depth=0):
         os.close(fd)
 
 
-def _frame(value):
-    result = {}
-    for field in ("author", "hash", "body_hash", "class_hash", "header", "screen_prefix"):
-        raw = value.get(field, "")
-        result[field] = raw if not raw or field.endswith("hash") and re.fullmatch("[a-f0-9]{64}", raw) else alias(raw)
-    return result
-
-
-def _entry(value):
-    if value is None:
-        return None
-    events = [dict(key=alias(event["key"]), row=alias(event.get("row")), kind=event["kind"])
-              for event in value["events"]]
-    entry = dict(_frame(value), id=alias(value["id"]), provider=value["provider"], session=alias(value["session"]),
-                 path="", file=[0, 0], offset=0, events=events)
-    item = value.get("append")
-    if item is not None:
-        receipt = item.get("receipt")
-        if receipt is not None:
-            receipt = dict(row=alias(receipt["row"]), start=receipt["start"],
-                           prompt_hash=alias(receipt["prompt_hash"]), turn=alias(receipt.get("turn")))
-        owner = item["incarnation"]
-        entry["append"] = dict(frame_bytes=item["frame_bytes"], separator=item["separator"],
-                               target_turn=alias(item["target_turn"]), admission=item["admission"],
-                               decision=item.get("decision"), receipt=receipt,
-                               message_id=_number(item.get("message_id")),
-                               incarnation=dict(nonce=alias(owner.get("nonce")), session=alias(owner.get("session"))))
-    return entry
-
-
 def _number(value):
     return None if value is None else int(channel_alias(str(value)))
-
-
-def _registration(value):
-    if value is None:
-        return None
-    key = value["key"]
-    attempt = key["attempt"]
-    target = attempt["target"]
-    owner = dict(owner=alias(target["owner"]), host=target.get("host"), root="",
-                 execution_nonce=alias(target.get("execution_nonce")))
-    expected = attempt["source"]
-    if expected["kind"] == "existing":
-        origin = dict(kind="existing", session_id=alias(expected["session_id"]), transcript="", file=[0, 0], offset=0)
-    elif expected["kind"] == "pre_source":
-        origin = dict(kind="pre_source", expected_session_id=alias(expected.get("expected_session_id")),
-                      expected_transcript="" if expected.get("expected_transcript") is not None else None,
-                      binding_watermark=alias(expected.get("binding_watermark")))
-    else:
-        raise InstanceError("unsupported history source")
-    masked = dict(attempt=dict(provider=attempt["provider"], target=owner, nonce=alias(attempt["nonce"]), source=origin))
-    if "identity" in key:
-        identity = key["identity"]
-        masked["identity"] = dict(primary=_number(identity["primary"]), queued_generation=identity.get("queued_generation"),
-                                  sources=[dict(message_id=_number(s["message_id"]), queued_generation=s.get("queued_generation"))
-                                           for s in identity["sources"]])
-    source = value.get("source")
-    if source is not None:
-        if source["target"] != target:
-            raise InstanceError("inconsistent registration")
-        source = dict(provider=source["provider"], target=owner, session_id=alias(source["session_id"]),
-                      transcript="", file=[0, 0], offset=0, binding_watermark=alias(source.get("binding_watermark")))
-    return dict(namespace=alias(value["namespace"]), key=masked, frame=_frame(value["frame"]), source=source)
-
-
-def _history(source, deadline):
-    if source["version"] not in (2, 3) or type(source["passive"]) is not list:
-        raise InstanceError("unsupported passive history")
-    passive = []
-    for item in source["passive"]:
-        remaining(deadline)
-        passive.append(dict(state=item["state"], entry=_entry(item.get("entry")),
-                            registration=_registration(item.get("registration")), retired_at=item.get("retired_at")))
-    return dict(version=source["version"], live=[], planned=[], passive=passive)
 
 
 def _install_once(source, directory, name):
@@ -819,18 +633,9 @@ def _install_runtime(root, files):
         metadata = os.fstat(directory)
         if metadata.st_uid != os.geteuid() or metadata.st_mode & 0o022:
             raise InstanceError("runtime ownership changed")
-        flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
-        lock = os.open("injected_frames.lock", flags, 0o600, dir_fd=directory)
-        with os.fdopen(lock, "rb+") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            leaf = os.stat("injected_frames.lock", dir_fd=directory, follow_symlinks=False)
-            if not keeper._private(leaf) or not os.path.samestat(leaf, os.fstat(lock)):
-                raise InstanceError("foreign history lock")
-            for name in ("injected_frames.json", "discord_pending_queue"):
-                if os.path.lexists(root / "runtime" / name):
-                    raise InstanceError("runtime already populated")
-            for name in ("injected_frames.json", "discord_pending_queue"):
-                _install_once(files / "runtime" / name, directory, name)
-            yield
+        if os.path.lexists(root / "runtime/discord_pending_queue"):
+            raise InstanceError("runtime already populated")
+        _install_once(files / "runtime/discord_pending_queue", directory, "discord_pending_queue")
+        yield
     finally:
         os.close(directory)

@@ -1,5 +1,3 @@
-//! CLI client subcommands that call the AgentDesk HTTP API.
-
 use crate::config;
 use serde_json::Value;
 
@@ -13,7 +11,6 @@ pub(crate) use transport::{post_full, post_json_local_at};
 mod runtime_config;
 pub(crate) use runtime_config::payload as runtime_config_payload;
 
-/// Resolve the API base URL from config or environment.
 pub fn api_base() -> String {
     if let Ok(url) = std::env::var("AGENTDESK_API_URL") {
         return url.trim_end_matches('/').to_string();
@@ -22,12 +19,10 @@ pub fn api_base() -> String {
     cfg.server.local_base_url()
 }
 
-/// Build a ureq agent (shared across calls).
 fn agent() -> ureq::Agent {
     ureq::Agent::new()
 }
 
-/// Get the auth token from config.
 fn auth_token() -> Option<String> {
     let cfg = config::runtime_config();
     cfg.server.auth_token.clone()
@@ -54,16 +49,12 @@ fn parse_error_message(body: &str) -> Option<String> {
         })
 }
 
-/// Assemble the error message for an HTTP *status* failure — the server
-/// answered with a non-2xx code. Deliberately hint-free: the server is
-/// reachable, so a "dcserver not running" hint would only mislead.
 fn status_error_message(code: u16, body: &str) -> String {
     parse_error_message(body)
         .map(|msg| format!("Request failed ({code}): {msg}"))
         .unwrap_or_else(|| format!("Request failed ({code})"))
 }
 
-/// Append an advisory connection hint to a raw transport-error message.
 pub(crate) fn connection_error_hint(raw: &str, effective_url: &str, env_hint: &str) -> String {
     format!(
         "{raw}\n  힌트: dcserver가 실행 중이 아닐 수 있습니다 — `agentdesk doctor`로 진단하고, \
@@ -77,22 +68,16 @@ mod connection_hint_tests {
 
     #[test]
     fn transport_error_gets_connection_hint() {
-        // client.rs path — api_base() honors AGENTDESK_API_URL only.
         let msg = connection_error_hint(
             "Request failed: Network Error: Connection refused (os error 61)",
             "http://127.0.0.1:8791",
             "AGENTDESK_API_URL",
         );
-        // Raw error is preserved verbatim …
         assert!(msg.contains("Connection refused"));
-        // … then the advisory hint is appended.
         assert!(msg.contains("agentdesk doctor"));
         assert!(msg.contains("AGENTDESK_API_URL"));
         assert!(msg.contains("http://127.0.0.1:8791"));
-        // Advisory, not a flat "server is down" assertion.
         assert!(msg.contains("아닐 수 있습니다"));
-        // The client path must not mention ADK_API_URL — its api_base()
-        // never reads it.
         assert!(!msg.contains("ADK_API_URL(우선)"));
     }
 
@@ -101,7 +86,6 @@ mod connection_hint_tests {
         let msg = status_error_message(404, r#"{"error":"card not found"}"#);
         assert!(msg.contains("404"));
         assert!(msg.contains("card not found"));
-        // Server answered — no connection hint.
         assert!(!msg.contains("agentdesk doctor"));
         assert!(!msg.contains("AGENTDESK_API_URL"));
     }
@@ -168,10 +152,6 @@ fn summarize_discord_health(health: &Value) -> String {
     }
 }
 
-/// Ensure a `status` API response carries the arrays both the text and JSON
-/// renderers depend on. Shared by both modes so a malformed/missing payload
-/// fails identically (#4372 r1) instead of the JSON path silently masking
-/// server garbage as zero counts and exiting 0.
 fn validate_status_payload(sessions: &Value) -> Result<(), String> {
     if sessions.get("sessions").and_then(Value::as_array).is_none() {
         return Err("invalid /api/dispatched-sessions response".to_string());
@@ -183,8 +163,6 @@ pub fn cmd_status(json: bool) -> Result<(), String> {
     let health = get_json("/api/health")?;
     let sessions = get_json("/api/dispatched-sessions?include_merged=1")?;
 
-    // Validate shape up front so `--json` fails on a malformed payload exactly
-    // as text mode does — never mask it as an all-zero success (#4372 r1).
     validate_status_payload(&sessions)?;
 
     if json {
@@ -265,11 +243,8 @@ fn iso_age(timestamp: Option<&str>) -> String {
 
 fn cmd_health_collect() -> Result<Value, String> {
     let health = get_json("/api/health")?;
-    // Best-effort: cluster endpoint may be unavailable when PG is offline;
-    // we surface that as a warning rather than aborting the whole command.
     let cluster = get_json("/api/cluster/nodes").ok();
 
-    // Pick out the local node from cluster — best effort match on hostname.
     let local_node = cluster
         .as_ref()
         .and_then(|value| value.get("nodes"))
@@ -371,7 +346,6 @@ pub fn cmd_health(json_output: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Display canonical roles while accepting both registry generations.
 fn node_role_name(node: &Value) -> &str {
     let raw = node
         .get("effective_role")
@@ -383,14 +357,12 @@ fn node_role_name(node: &Value) -> &str {
         .unwrap_or(raw)
 }
 
-/// `agentdesk agents`
 pub fn cmd_agents() -> Result<(), String> {
     let value = get_json("/api/agents")?;
     print_json(&value);
     Ok(())
 }
 
-/// `agentdesk diag <agent_id_or_channel_id>`
 pub fn cmd_diag(identifier: &str, json_output: bool) -> Result<(), String> {
     let identifier = identifier.trim();
     if identifier.is_empty() {
@@ -422,8 +394,6 @@ pub fn cmd_diag(identifier: &str, json_output: bool) -> Result<(), String> {
         "last_tool_elapsed_secs",
         "active_children",
         "oldest_child_spawned_at",
-        // #1671 — observability fields lifted from the watcher-state
-        // endpoint so a single `diag` call surfaces stall fingerprints.
         "relay_stall_state",
         "pending_queue_depth",
     ] {
@@ -442,7 +412,6 @@ fn render_diag_value(value: &Value) -> String {
         .unwrap_or_else(|| value.to_string())
 }
 
-/// `agentdesk config get`
 pub fn cmd_config_get() -> Result<(), String> {
     let value = get_json("/api/settings/runtime-config")?;
     let effective = runtime_config_payload(value)?;
@@ -450,7 +419,6 @@ pub fn cmd_config_get() -> Result<(), String> {
     Ok(())
 }
 
-/// `agentdesk config set <json>`
 pub fn cmd_config_set(json_str: &str) -> Result<(), String> {
     let body: Value = serde_json::from_str(json_str).map_err(|e| format!("Invalid JSON: {e}"))?;
     let normalized = runtime_config_payload(body)?;
@@ -460,7 +428,6 @@ pub fn cmd_config_set(json_str: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `agentdesk config audit [--dry-run]`
 pub async fn cmd_config_audit(dry_run: bool) -> Result<(), String> {
     let root = crate::config::runtime_root()
         .ok_or_else(|| "Failed to resolve AGENTDESK_ROOT_DIR".to_string())?;
@@ -476,7 +443,6 @@ pub async fn cmd_config_audit(dry_run: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// `agentdesk config sync-mcp`
 pub fn cmd_config_sync_mcp() -> Result<(), String> {
     let root = crate::config::runtime_root()
         .ok_or_else(|| "Failed to resolve AGENTDESK_ROOT_DIR".to_string())?;
@@ -525,9 +491,6 @@ pub fn cmd_config_sync_mcp() -> Result<(), String> {
     }
 }
 
-/// `agentdesk deploy`
-///
-/// Build the workspace for release and promote directly to release.
 pub fn cmd_deploy() -> Result<(), String> {
     let workspace = crate::config::runtime_root()
         .and_then(|r| {
@@ -570,10 +533,7 @@ mod health_compare_tests {
     #[test]
     fn validate_status_payload_rejects_missing_arrays() {
         let sessions = json!({"sessions": []});
-        // Well-formed payload passes in both modes.
         assert!(validate_status_payload(&sessions).is_ok());
-        // Missing `sessions` array → error (so `status --json` fails, exits
-        // nonzero via exit_for_json_cli, instead of masking it as zero counts).
         let err = validate_status_payload(&json!({})).unwrap_err();
         assert!(err.contains("dispatched-sessions"), "got: {err}");
     }

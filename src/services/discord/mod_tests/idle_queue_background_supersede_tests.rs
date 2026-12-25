@@ -90,12 +90,6 @@ async fn session_transition_preserves_queued_head_order_until_release() {
     );
 }
 
-// SAFETY (await_holding_lock): the test-env Mutex is held across awaits to
-// serialize the process-global `AGENTDESK_ROOT_DIR` env mutation against
-// other tests in this crate. #3167 B3: this MUST be the single crate-wide
-// `test_support` lock shared with the turn_orchestrator env tests — a local
-// per-module Mutex would not serialize against them and would recreate the
-// parallel env-race. Test-only.
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn queued_user_message_is_kickable_under_background_turn_and_cancels_token() {
@@ -108,7 +102,6 @@ async fn queued_user_message_is_kickable_under_background_turn_and_cancels_token
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(3_167_900);
 
-    // A background turn (monitor relay / TUI loop) holds the slot.
     let background_token = Arc::new(CancelToken::new());
     assert!(
         mailbox_ops::mailbox_try_start_turn_kinded(
@@ -122,7 +115,6 @@ async fn queued_user_message_is_kickable_under_background_turn_and_cancels_token
         .await
     );
 
-    // Queue an external user intervention behind it.
     shared
         .mailbox(channel_id)
         .replace_queue(
@@ -131,16 +123,12 @@ async fn queued_user_message_is_kickable_under_background_turn_and_cancels_token
         )
         .await;
 
-    // #3167 — the kickoff gate must treat the background turn as
-    // non-blocking and report a kickable backlog.
     let snapshot = mailbox_snapshot(&shared, channel_id).await;
     assert!(
         idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot),
         "#3167: a queued user message must be kickable under a background turn"
     );
 
-    // The dequeue gate detects the background turn still holding the slot,
-    // cancels its token, and defers (returns no intervention this pass).
     let outcome = idle_queue_take_next_soft_if_ready(&shared, &provider, channel_id).await;
     assert!(
         outcome.intervention.is_none(),

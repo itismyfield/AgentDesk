@@ -1,4 +1,3 @@
-//! Isolated idle discovery, production HTTP transport and durable writer fixture.
 use crate::services::discord::outbound::o_writer_io::GatewayPort;
 use crate::services::discord::tui_prompt_relay::relay_e2e::{AbortOnDrop, discord_mock};
 use crate::services::session_host;

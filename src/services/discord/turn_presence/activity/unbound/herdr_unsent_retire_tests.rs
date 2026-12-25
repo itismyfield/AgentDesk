@@ -1,9 +1,6 @@
-//! A turn-mode Herdr channel whose create was proven unsent is not left waiting on presence.
 use super::*;
 use crate::services::herdr_launch::{HerdrLaunchError, retire_unsent_for_test as retire_unsent};
 
-// The launch listed its execution, then retired it with no pane; presence reads no session and
-// the input that waited on it is taken, as a routine waiting on that presence proceeds.
 #[tokio::test(flavor = "current_thread")]
 async fn presence_waiting_routine_proceeds_after_unsent_retire_pg() {
     let id = 71_340_190;

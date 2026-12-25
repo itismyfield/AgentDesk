@@ -3,7 +3,6 @@ use super::*;
 
 pub(super) const RECENT_LIMIT: u8 = 20;
 
-// Run unanswered-message recovery after phase one has retained its barriers.
 pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     context: &SweepContext<'_, A>,
     candidate: &CatchUpChannelCandidate,
@@ -27,6 +26,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         ttl_retired_channels,
         open_barriers,
         phase1_read_through,
+        fully_read_channels,
     } = state;
     let channel_id = candidate.channel_id;
     if unowned_channels.contains(&channel_id)
@@ -50,7 +50,6 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         RuntimeChannelBindingStatus::Unknown => return 0,
     }
 
-    // Fetch last 20 messages (newest first — default Discord order)
     let recent = match reusable_recent {
         Some(messages) => messages,
         None => match api
@@ -59,6 +58,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         {
             Ok(msgs) => msgs,
             Err(e) => {
+                fully_read_channels.remove(&channel_id);
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::warn!(target: "agentdesk::services::discord::catch_up",
                     "  [{ts}] ⚠ catch-up phase2: failed to fetch recent messages for channel {channel_id}: {e}"
@@ -74,6 +74,10 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         },
     };
 
+    let newest = recent.first().map(|message| message.id.get());
+    if newest > scan_progress::read(provider, channel_id) {
+        fully_read_channels.remove(&channel_id);
+    }
     if recent.is_empty() {
         return 0;
     }

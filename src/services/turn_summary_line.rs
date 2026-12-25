@@ -1,5 +1,3 @@
-//! The same bounded terminal summary is shared by O and Legacy delivery.
-
 use crate::domain::provider_error::{FailureCause, FailureEvidence};
 use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;

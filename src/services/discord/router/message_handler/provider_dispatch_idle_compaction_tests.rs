@@ -63,7 +63,6 @@ fn a_verified_pane_accepts_one_front_with_an_undecided_compaction_tail_pg() {
                     "content":[{"type":"text","text":"working"}]}}),
         ],
     );
-    // Compaction metadata alone leaves this verified source unsettled.
     append(&started.path, &compaction_tail());
     assert!(readiness::observe(fx.logical(), Some(&started.path)).is_none());
     assert_eq!(

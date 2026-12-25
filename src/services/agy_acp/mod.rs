@@ -9,7 +9,7 @@ mod idle;
 pub mod retention;
 pub use idle::{IdleRelay, poll_idle_relay};
 mod model;
-pub use model::ModelOptions;
+pub use model::{ModelOptions, effort_suffix};
 pub mod plan;
 pub mod protocol;
 pub mod relay;
@@ -49,7 +49,6 @@ impl AgyAcpConfig {
     }
 }
 
-/// Set once per boot: a config reload never moves running sessions between paths.
 pub use boot_switch::ENABLED;
 
 mod boot_switch {
@@ -75,7 +74,6 @@ pub fn install(config: &crate::config::Config) {
     ENABLED.store(config.agy_acp.enabled, Ordering::Relaxed);
 }
 
-/// How a destination's child is started.
 #[derive(Clone, Debug)]
 pub struct Launch {
     pub program: PathBuf,
@@ -90,7 +88,6 @@ fn state_dir(destination: u64) -> Option<PathBuf> {
     crate::config::runtime_root().map(|root| root.join("agy_acp").join(destination.to_string()))
 }
 
-/// The destination's provider launch; a recorded relay starts `agy acp` with this same value.
 pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Launch, String> {
     let dialect = Dialect::named(request.provider.as_str())
         .ok_or("this provider has no recorded ACP launch")?;

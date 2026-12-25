@@ -1,5 +1,3 @@
-//! Channel-owned credentials for automatic inline session notices.
-
 use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, Http};
@@ -45,7 +43,6 @@ pub(crate) async fn channel_provider(
         ));
     }
     let provider = owners.remove(0);
-    // The shared formatter's owner contract also rejects ambiguous runtimes within a provider.
     session_notice::provider_http(registry, &provider, channel).await?;
     Ok(provider)
 }

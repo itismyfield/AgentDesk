@@ -1,5 +1,3 @@
-//! A committed clear's writes and teardown: each failure is reported, none undoes the clear.
-
 pub(in crate::services::discord) mod execution_cleanup;
 
 use std::sync::Arc;
@@ -64,7 +62,6 @@ pub(super) async fn finish(
     Ok(report)
 }
 
-/// Advances the channel's transcript clear boundary, retried once.
 pub(super) async fn write_boundary(
     shared: &SharedData,
     channel_id: serenity::ChannelId,
@@ -134,7 +131,6 @@ pub(super) async fn end_session(
         .await
         {
             HerdrEnd::NoExecution if endpoint.is_some() => {}
-            // Held: a legacy row or none does not confirm tmux either, so nothing is ended.
             HerdrEnd::NoExecution => {
                 report.end_unconfirmed = true;
                 return;
@@ -242,20 +238,14 @@ pub(super) async fn close_agy_journal(
         .await
 }
 
-/// What a clear's end found stored for a Herdr execution.
 #[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum HerdrEnd {
-    /// The execution was ended or its retired selector handled (its result is reported).
     Ended,
-    /// A legacy row or none: no Herdr execution is stored (it grants no tmux end by itself).
     NoExecution,
-    /// The row could not be read; nothing is ended and the clear warns.
     Unconfirmed,
 }
 
-/// Terminates the channel's stored Herdr execution; an execution it cannot read warns and ends
-/// nothing.
 #[cfg(unix)]
 pub(super) async fn end_herdr(
     shared: &Arc<SharedData>,
@@ -380,8 +370,6 @@ pub(super) async fn end_herdr(
     }
     let execution_nonce = record.execution_nonce.clone();
     let child = parent.map(|_| (key.to_owned(), record.clone()));
-    // The keyed selector clear skips hosted rows: the retired execution's own is forgotten here,
-    // inside the terminate's exclusion, so no successor can start in between.
     let (answer, forgotten) = tokio::sync::oneshot::channel();
     let selector_pool = pool.clone();
     let clear_shared = shared.clone();
@@ -429,7 +417,6 @@ pub(super) async fn end_herdr(
         return unconfirmed(report);
     }
     if result == TerminationResult::Retired {
-        // A retired execution's reply then names what its cleanup left behind, not a fresh session.
         report.execution = Some(super::clear_report::ExecutionCleanup::Retired);
     } else {
         let (outcome, detail) = result.outcome();
@@ -439,7 +426,6 @@ pub(super) async fn end_herdr(
     HerdrEnd::Ended
 }
 
-/// Records a retired execution's selector the exact clear could not forget.
 #[cfg(unix)]
 pub(super) fn note_retired_selector(
     cleared: Result<bool, String>,
@@ -456,7 +442,6 @@ pub(super) fn note_retired_selector(
     false
 }
 
-/// Stops a released turn. Herdr execution cleanup is reported by the clear's session teardown.
 pub(super) async fn stop_released_turn(
     provider: &ProviderKind,
     token: Option<Arc<CancelToken>>,
@@ -467,7 +452,6 @@ pub(super) async fn stop_released_turn(
         return true;
     };
     let target = StopTarget::for_token(provider, &token);
-    // Herdr markers exist only on unix hosts; elsewhere no Herdr turn can be refused.
     #[cfg(unix)]
     let herdr = {
         use super::super::super::turn_stop::{herdr_marked, stop_host::StopRefusal};

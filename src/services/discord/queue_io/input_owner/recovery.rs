@@ -33,11 +33,9 @@ pub async fn prepare_owner(
     handle
         .v2_request(move |slot| slot.as_mut().ok_or("no input owner")?.boot_tick(now))
         .await?;
-    // A Decision original whose event failed leaves before the requeue could put it back.
     if let Some(pool) = pool {
         crate::services::discord::decision_drain::settle_channel(pool, handle, channel).await;
     }
-    // Settle retained custody before the notice drain.
     handle
         .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("no input owner")?;

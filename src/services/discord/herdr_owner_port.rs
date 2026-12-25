@@ -1,5 +1,3 @@
-//! The Discord runtime's side of a Herdr launch and of an unplaced Pending's resolution.
-
 use futures::future::BoxFuture;
 
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
@@ -72,7 +70,6 @@ fn retire_bound<'a>(
     })
 }
 
-/// The terminate service is Unix only; elsewhere an orphan is never closed and the row holds.
 #[cfg(not(unix))]
 fn close_unrecorded<'a>(
     _: &'a HostedExecution,

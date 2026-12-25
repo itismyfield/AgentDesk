@@ -5,8 +5,6 @@ use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude as serenity;
 
-/// A channel bound with a workspace but no name, alias or live session has no
-/// session key; `/resume` says so without blaming a missing workspace.
 #[test]
 fn resume_without_a_channel_name_does_not_blame_the_workspace() {
     let (root, workspace) = workspace_fixture();

@@ -10,8 +10,9 @@ pub struct ProviderPressureSnapshot {
     direct_fallback: Option<Box<Self>>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct PressureBucket {
+    name: String,
     utilization_pct: u64,
     reset_at: Option<i64>,
 }
@@ -39,6 +40,7 @@ impl PressureBucket {
             _ => return None,
         };
         Some(Self {
+            name: bucket["name"].as_str().unwrap_or_default().to_owned(),
             utilization_pct,
             reset_at: count("reset").filter(|reset| *reset > 0),
         })
@@ -47,27 +49,41 @@ impl PressureBucket {
     fn elapsed(&self, now: i64) -> bool {
         self.reset_at.is_some_and(|reset| reset <= now)
     }
+
+    fn at_work_line(&self, pct: u64, free_sec: i64, now: i64) -> bool {
+        let frees_soon = |reset: i64| reset.saturating_sub(now) <= free_sec;
+        self.name == "7d" && self.utilization_pct >= pct && !self.reset_at.is_some_and(frees_soon)
+    }
 }
 
 impl ProviderPressureSnapshot {
-    pub fn defers(&self, danger_pct: u64, stale_sec: i64, now: i64) -> bool {
+    fn current(&self, stale_sec: i64, now: i64) -> Option<&Self> {
         if let Some(deadline) = self.external_deadline_millis {
             if !self.available
                 || now.saturating_mul(1000) >= deadline
                 || self.fetched_at.saturating_sub(now) > 30
                 || self.buckets.iter().all(|bucket| bucket.elapsed(now))
             {
-                return self
-                    .direct_fallback
-                    .as_ref()
-                    .is_some_and(|direct| direct.defers(danger_pct, stale_sec, now));
+                return self.direct_fallback.as_ref()?.current(stale_sec, now);
             }
         } else if now.saturating_sub(self.fetched_at) > stale_sec {
-            return false;
+            return None;
         }
-        self.buckets
-            .iter()
-            .any(|bucket| bucket.utilization_pct >= danger_pct && !bucket.elapsed(now))
+        Some(self)
+    }
+
+    pub fn defers(&self, danger_pct: u64, stale_sec: i64, now: i64) -> bool {
+        self.current(stale_sec, now).is_some_and(|current| {
+            let mut buckets = current.buckets.iter();
+            buckets.any(|bucket| bucket.utilization_pct >= danger_pct && !bucket.elapsed(now))
+        })
+    }
+
+    pub fn at_work_line(&self, pct: u64, free_sec: i64, stale_sec: i64, now: i64) -> bool {
+        self.current(stale_sec, now).is_some_and(|current| {
+            let mut buckets = current.buckets.iter();
+            buckets.any(|bucket| bucket.at_work_line(pct, free_sec, now))
+        })
     }
 }
 

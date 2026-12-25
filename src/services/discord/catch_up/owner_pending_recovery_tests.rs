@@ -1,5 +1,3 @@
-//! A live arrival the input owner left Pending is recovered by the real catch-up sweep under the
-//! same ticket and the same stored original, though catch-up renders the message differently.
 use super::*;
 use crate::services::cluster::intake_turn::IntakeRequest;
 use crate::services::discord::TurnKind;
@@ -156,10 +154,8 @@ async fn boot_live_pending_auto_reset_catch_up_commits_once_and_preserves_metada
         &fx.provider,
     )
     .await;
-    // A terminal identity is delivered history: boot leaves the file to the next input's owner.
     assert!(!adopted(&fx, channel).await, "boot adopted settled history");
     assert_eq!(std::fs::read(&path).unwrap(), seeded);
-    // The untouched file is adopted on demand, as ingress does for the channel's next input.
     let namespace = format!("claude/{}", fx.shared.token_hash);
     let handle = fx.shared.mailbox(channel);
     handle.v2_ensure(path.clone(), namespace).await.unwrap();
@@ -256,12 +252,10 @@ with ResetServer(sys.argv[2], herdr=True) as api:
     );
 }
 
-/// A V2 queue file as a forward binary leaves it, holding `held` queued for a V2-capable binary.
 fn write_v2_queue(fx: &Fixture, channel_id: ChannelId, held: MessageId) -> std::path::PathBuf {
     write_v2_file(fx, channel_id, [held], [], [])
 }
 
-/// A V2 queue file with queued and retained (owed) inputs and a settled (delivered) history.
 fn write_v2_file<const Q: usize, const R: usize, const S: usize>(
     fx: &Fixture,
     channel_id: ChannelId,
@@ -300,8 +294,6 @@ fn write_v2_file<const Q: usize, const R: usize, const S: usize>(
     path
 }
 
-/// A message a V2 queue holds is known to the real catch-up sweep: it is not taken again, and the
-/// frontier stays before it, as for any queued input this binary did not run.
 #[tokio::test(flavor = "current_thread")]
 async fn catch_up_never_retakes_a_message_a_v2_queue_holds() {
     for held_visible_at in [0, 1] {
@@ -332,8 +324,6 @@ async fn catch_up_never_retakes_a_message_a_v2_queue_holds() {
     }
 }
 
-/// An input the V2 file's settled history holds was delivered: the real sweep does not take it
-/// again, and its frontier moves past it rather than rereading it on every sweep.
 #[tokio::test(flavor = "current_thread")]
 async fn catch_up_frontier_passes_an_input_the_v2_file_settled() {
     let fx = Fixture::new().await;
@@ -418,7 +408,6 @@ async fn catch_up_does_not_reinject_told_retained_input_at_300_seconds() {
     assert_eq!(std::fs::read(path).unwrap(), saved);
 }
 
-/// The owner's retention of a terminal identity, as `tick` drops it.
 const TERMINAL_RETENTION_MS: u64 = 86_400_000;
 
 #[test]
@@ -491,7 +480,6 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
             std::fs::write(path, state.to_string()).unwrap();
         }
     }
-    // The bytes each file held before the first recovery, which an unowned file keeps through it.
     let seeded: Vec<Option<Vec<u8>>> = (0..cases.len())
         .map(|index| {
             let root = crate::services::discord::runtime_store::discord_pending_queue_root();
@@ -507,7 +495,6 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
         .collect();
     let http = Arc::new(serenity::Http::new("Bot test-token"));
     for boot in 1..=2 {
-        // Past the retention the boot rightly drops the terminal identity: that is no restore.
         let age = clock().saturating_sub(settled);
         assert!(
             age < TERMINAL_RETENTION_MS,
@@ -520,8 +507,6 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
         for (index, case) in cases.iter().enumerate() {
             let channel = ChannelId::new(7_676_510 + index as u64);
             let handle = fx.shared.mailbox(channel);
-            // A told unconfirmed retention or a terminal identity is owed to no owner: boot
-            // leaves it to the next input.
             let unowned = boot == 1 && matches!(*case, "retained" | "terminal");
             assert_eq!(adopted(&fx, channel).await, !unowned, "boot {boot} adopted {case}");
             let before = if unowned { None } else { Some(snapshot(&fx, channel).await) };
@@ -573,7 +558,6 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
                 let seeded = seeded[index].as_ref();
                 assert_eq!(Some(&expected), seeded, "the first recovery rewrote the {case} file");
             }
-            // Repeating recovery in the same process must keep the actor already adopted.
             crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
                 &http, &fx.shared, &fx.provider,
             ).await;
@@ -584,7 +568,6 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
             assert!(handle.same_actor(&fx.shared.mailbox(channel)));
             let actual = std::fs::read(&path).unwrap();
             assert_eq!(actual, expected);
-            // The untouched file is adopted on demand, as ingress does for the channel's next input.
             let before = match before {
                 Some(before) => before,
                 None => {
@@ -626,7 +609,6 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
             fx.shared.mailboxes.remove_fixture_for_test(ChannelId::new(7_676_510 + index as u64));
         }
         });
-        // End the first process's actors and drives before the second boot adopts their files.
         drop(runtime);
         runtime = new_runtime();
         runtime.block_on(fx.restart());

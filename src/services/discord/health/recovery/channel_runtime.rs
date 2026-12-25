@@ -1,5 +1,3 @@
-//! Channel runtime ownership, pending queue observations, and recovery API entry points.
-
 use super::*;
 
 use crate::services::turn_orchestrator::HydratePendingQueueResult;
@@ -11,12 +9,10 @@ pub struct ProviderMailboxState {
     pub has_cancel_token: bool,
     pub queue_depth: usize,
     pub recovery_started: bool,
-    /// Waiting input, or a V2 attempt, owed retained input or receipt the waiting depth leaves out.
     pub holds_input: bool,
 }
 
 impl ProviderMailboxState {
-    /// A live mailbox's probe; its depth counts the waiting input of the queue that owns the channel.
     pub(crate) fn from_snapshot(
         channel_id: u64,
         snapshot: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
@@ -30,7 +26,6 @@ impl ProviderMailboxState {
         }
     }
 
-    /// The idle, empty state reported for a channel no mailbox answers for.
     pub(crate) fn empty(channel_id: u64) -> Self {
         Self {
             channel_id,
@@ -42,10 +37,6 @@ impl ProviderMailboxState {
     }
 }
 
-/// Resolve the runtime that owns `channel_id` for `provider`. Channel-aware
-/// so multi-bot deployments (several runtimes under one provider name) stop,
-/// drain, and snapshot the runtime that actually handles the channel rather
-/// than whichever registered first. Single-bot deployments are unaffected.
 pub(super) async fn shared_for_provider(
     registry: &HealthRegistry,
     provider: &ProviderKind,
@@ -64,11 +55,6 @@ pub(crate) async fn resume_runtime_for_channel(
     shared_for_provider(registry, provider, channel_id).await
 }
 
-/// #4790 `/resume` guard: report whether `channel_id` has an active or
-/// recovery-blocking turn for `provider_name`. The rebind path refuses to
-/// repoint a channel that is mid-turn (its running tmux/provider process would
-/// keep writing to the OLD transcript). Returns `false` when no runtime owns the
-/// channel (nothing in flight here).
 pub(crate) async fn channel_has_active_turn(
     registry: &HealthRegistry,
     provider_name: &str,
@@ -84,7 +70,6 @@ pub(crate) async fn channel_has_active_turn(
         || discord::settlement_holds_turn_or_unreadable(&shared, channel_id).await
 }
 
-/// Observe the mailbox and its disk queue; an unanswered mailbox has no snapshot.
 pub async fn snapshot_pending_queue_state(
     registry: &HealthRegistry,
     provider_name: &str,
@@ -118,8 +103,6 @@ async fn snapshot_pending_queue_state_for_shared(
     })
 }
 
-/// Hydrate the disk queue when needed, then schedule the surviving work for an idle channel.
-/// No queue depth is published without an actor observation after the attempted hydration.
 pub async fn schedule_pending_queue_drain_after_cancel(
     registry: &HealthRegistry,
     provider_name: &str,
@@ -137,13 +120,6 @@ pub async fn schedule_pending_queue_drain_after_cancel(
     else {
         return PostCancelDrainOutcome::skipped();
     };
-    // codex review round-4 P2-1 (#1672): hydrate from disk *whenever*
-    // the disk file is present, not just when the in-memory queue is
-    // empty. If a concurrent `mailbox_enqueue_intervention` slipped a
-    // fresh message in between the cancel and this helper running, we
-    // still need to merge whatever the disk holds. Actor-local hydrate
-    // dedupes by `message_id` and prepends disk items so neither the
-    // surviving disk payload nor the live racer is dropped.
     let post_depth = if snapshot.disk_present != Some(false) {
         match hydrate_pending_queue_from_disk(&shared, &provider, channel_id).await {
             Ok(result) => result.queue_len_after,

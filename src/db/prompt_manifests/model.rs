@@ -94,13 +94,8 @@ pub struct PromptManifestLayer {
     pub content_visibility: PromptContentVisibility,
     pub full_content: Option<String>,
     pub redacted_preview: Option<String>,
-    /// True when stored body was clipped at write time by the per-layer cap.
-    /// `content_sha256` always reflects the *original* content, never the
-    /// truncated body.
     #[serde(default)]
     pub is_truncated: bool,
-    /// Byte length of the original content. Lets the dashboard report the true
-    /// storage cost of a manifest even after retention trim.
     pub original_bytes: i64,
 }
 
@@ -124,9 +119,6 @@ impl PromptManifestLayer {
         )
     }
 
-    /// Variant of [`Self::from_content`] that consults a retention config to
-    /// apply per-layer write-time truncation. The `content_sha256` is always
-    /// computed against the *original* content so audit hashes survive trims.
     pub fn from_content_with_retention(
         layer_name: impl Into<String>,
         enabled: bool,
@@ -153,9 +145,6 @@ impl PromptManifestLayer {
             }
             PromptContentVisibility::UserDerived => {
                 let preview = redacted_preview(&content);
-                // The redacted preview is already clamped by character count;
-                // additionally clamp it by byte cap so a wide-char preview can't
-                // blow past the user-derived budget.
                 let (preview, truncated) = match preview {
                     Some(text) => {
                         let (body, t) = apply_byte_cap(text, cap);

@@ -16,13 +16,11 @@ use crate::services::session_host::ServerWitness;
 use crate::services::session_host::autostart::spawn::{Context, scoped_context};
 
 thread_local! {
-    /// Runs once where a request takes its claim, as a recovery ending there would.
     pub(super) static BEFORE_CLAIM: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
 pub const CHANNEL: u64 = 7_638_200_001;
-/// Hex, as launch contexts name their executions.
 pub(super) const NONCE: &str = "7638b2000000000000000000000000aa";
 pub(super) const LOGICAL: &str = "replaced-server-session";
 
@@ -45,7 +43,6 @@ impl Fx {
         Self::on_host(true, make_shared).await
     }
 
-    /// `new` on a host that may start servers (`supported`) or one that never does.
     pub(super) async fn on_host(
         supported: bool,
         make_shared: fn(Option<sqlx::PgPool>) -> Arc<SharedData>,
@@ -53,7 +50,6 @@ impl Fx {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         std::fs::create_dir_all(home.join(".config/herdr")).unwrap();
-        // No binary is found, so a start this test asks for is refused before any spawn.
         let context = Context {
             env: crate::services::session_host::autostart::Environment {
                 home: Some(home.clone()),
@@ -72,7 +68,6 @@ impl Fx {
         fx
     }
 
-    /// The user_default endpoint of `home`'s default socket, with `context` for any start.
     pub(super) async fn from_home(
         home: PathBuf,
         context: Context,
@@ -142,12 +137,10 @@ impl Fx {
         PathBuf::from(&self.launch.socket_addr)
     }
 
-    /// The channel's Bound row on the endpoint's pane.
     pub async fn bound(&self) {
         self.insert(|_| {}).await;
     }
 
-    /// The channel's row: Bound on pane `w1-1` of the endpoint, as `edit` leaves it.
     pub(super) async fn insert(&self, edit: impl FnOnce(&mut HostedExecution)) {
         let channel = CHANNEL.to_string();
         let owner = HostedOwner {
@@ -198,7 +191,6 @@ impl Fx {
             .execute(&self.pool).await.unwrap();
     }
 
-    /// The server this test answers as, read by the launch host against a grant naming another.
     pub fn current(&self) -> ServerWitness {
         self.grant(ServerWitness {
             socket: self.socket(),

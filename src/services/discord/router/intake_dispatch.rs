@@ -71,7 +71,6 @@ pub(crate) use skill::dispatch_skill_intake;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IntakeOrigin {
     LiveMessage,
-    /// A queue item, carrying the route it resolved before it was queued.
     QueuedDrain(
         (
             std::time::Instant,
@@ -107,7 +106,6 @@ pub(crate) struct IntakeSubmission {
         Vec<message_handler::AttachmentDescriptor>,
     pub(crate) preloaded_uploads:
         crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-    /// The owner's claimed front this queued start runs; such a start is never admitted again.
     pub(in crate::services::discord) owner: Option<message_handler::OwnerTurn>,
 }
 
@@ -136,7 +134,6 @@ impl LocalAdmissionPermit {
 #[derive(Debug)]
 pub(crate) enum IntakeAdmission {
     Local(LocalAdmissionPermit),
-    /// A local gateway retains an input while its execution writer is held.
     DeferredWriterBoot(
         String,
         Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String>,
@@ -145,7 +142,6 @@ pub(crate) enum IntakeAdmission {
         TransientIntake,
         crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     ),
-    /// An O Hold without local custody authority; it never settles a live checkpoint.
     WriterBlocked {
         cause: &'static str,
         reason: IntakeBlockedReason,
@@ -156,7 +152,6 @@ pub(crate) enum IntakeAdmission {
     },
     SkippedDuplicate,
     ConsumedToHold,
-    /// The replay check could not decide; the input waits in durable custody instead of starting.
     ReplayDeferred(replay_admission::ReplayDefer),
     DeferredOpenRoute {
         target_instance_id: String,
@@ -167,9 +162,6 @@ pub(crate) enum IntakeAdmission {
     },
 }
 
-/// Common convenience path for producers that do not already own a durable
-/// queued Intervention. Queue drains call `admit_text_intake` first so they can
-/// preserve the original item before any marker/card teardown.
 pub(crate) async fn dispatch_text_intake(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,
@@ -186,8 +178,6 @@ pub(crate) fn live_checkpoint_waits(
         && crate::services::tui_o::cutover::turn_selected(channel_id.get())
 }
 
-/// Advances the checkpoint before any effect, except that a deferred input advances it only once
-/// the queue holds it. Boxed so the caller's frame stays the size of a plain dispatch.
 pub(crate) fn dispatch_live_text_intake<'a>(
     deps: &'a IntakeDeps<'_>,
     submission: IntakeSubmission,
@@ -198,7 +188,6 @@ pub(crate) fn dispatch_live_text_intake<'a>(
         #[cfg(all(any(test, feature = "test-support"), unix))]
         boot_probe::after_preflight(&submission).await;
         let waits = admission_waits_for_custody(&admission);
-        // An owner admission moves the checkpoint only once it is Accepted.
         let waits = waits
             || super::super::queue_io::input_owner::ingress::adopt(
                 deps.shared,
@@ -216,8 +205,6 @@ pub(crate) fn dispatch_live_text_intake<'a>(
     })
 }
 
-/// The gate's O-only pre-checkpoint path: only the new Hold outcomes defer its checkpoint.
-/// Other admissions keep that gate's existing pre-effect checkpoint policy.
 pub(crate) fn dispatch_o_hold_intake<'a>(
     deps: &'a IntakeDeps<'_>,
     submission: IntakeSubmission,
@@ -240,8 +227,6 @@ pub(crate) fn dispatch_o_hold_intake<'a>(
     })
 }
 
-/// An attachment the gateway did not admit locally. Only a turn-mode deferral moves the checkpoint,
-/// once the queue holds it; every other outcome leaves the checkpoint where it was.
 pub(crate) async fn finish_nonlocal_attachment_admission(
     deps: &IntakeDeps<'_>,
     admission: IntakeAdmission,
@@ -287,7 +272,6 @@ pub(crate) enum SourceDisposition {
     LeaveUnread,
 }
 
-/// A deferred input advances its checkpoint only after the queue durably holds it.
 async fn finish_deferred(
     deps: &IntakeDeps<'_>,
     admission: IntakeAdmission,
@@ -336,7 +320,6 @@ async fn finish_admission(
                 let (http, shared) = (deps.http, deps.shared);
                 let verdict =
                     super::enqueue_loss::notify_if_lost(http, shared, ids, &outcome, site);
-                // A pending owner admission is not done: an Err keeps the checkpoint unread.
                 if verdict.await == super::enqueue_loss::EnqueueVerdict::Pending {
                     return Err(format!("open-route input {} awaits owner admission", ids.1).into());
                 }
@@ -419,14 +402,12 @@ type BoxedIntake<'a, T = ()> = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<T, super::super::Error>> + Send + 'a>,
 >;
 
-/// Queues a deferred input with every absorbed source; an Err leaves its checkpoint unread.
 async fn hold_in_custody(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,
     why: String,
 ) -> Result<(), super::super::Error> {
     let channel_id = submission.request.channel_id.get();
-    // Unprepared Discord attachments cannot ride the queue item; refuse rather than keep text only.
     let unprepared = !submission.attachments.is_empty();
     if unprepared || !defer_with_all_sources(deps, submission).await {
         return Err(format!("{why}; channel {channel_id} refused custody").into());
@@ -434,7 +415,6 @@ async fn hold_in_custody(
     Ok(())
 }
 
-/// Boxed inside a plain function: a second inline enqueue future would grow the caller's stack frame.
 fn defer_with_all_sources<'a>(
     deps: &'a IntakeDeps<'_>,
     submission: IntakeSubmission,
@@ -464,7 +444,6 @@ fn live_enqueue_committed(outcome: &super::super::MailboxEnqueueOutcome) -> bool
     (outcome.enqueued || outcome.merged || duplicate) && outcome.persistence_error.is_none()
 }
 
-/// The live enqueue behind [`defer_live_submission`]; `None` for a queued drain the queue holds.
 async fn enqueue_live_submission(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,

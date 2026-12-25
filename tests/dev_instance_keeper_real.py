@@ -56,22 +56,8 @@ def queue_fixture(runtime, bindings=False):
             dict(ticket=ticket, pin=pin, selected=selected),
             dict(ticket=dict(ticket, key=dict(identity=identity, attempt=dict(attempt, nonce="private-other"))),
                  pin=dict(pin, file=None), selected=None)]
-        snapshot["unfinished_handoff"] = dict(id="private-id", logical="private-logical", session_key="private-key",
-                                              original=identity, pin=dict(secret_pin=777888333), ended=False,
-                                              failures=0, notice_acked=False)
     (token / "7.json").write_text(json.dumps(snapshot))
     (provider / "7.json").write_text(json.dumps(dict(empty, owed_drop_receipts=[owed])))
-
-
-def install_history_fixture():
-    from scripts.dev_instance import state_copy
-    root, stage = map(Path, sys.argv[1:])
-    queue_fixture(stage / "runtime")
-    files = stage / "files"
-    files.mkdir()
-    state_copy._copy_runtime(stage / "runtime", files / "runtime", time.monotonic()+30, set())
-    with state_copy._install_runtime(root, files):
-        print(json.dumps(dict(sessions=[state_copy.alias(f"private-session-{i}") for i in range(5)])))
 
 
 def import_activation_fixture():
@@ -196,7 +182,7 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
     def report(self, scenario, result):
         print("KEEPER_ACTUAL " + json.dumps({"scenario": scenario, "result": result}, sort_keys=True), flush=True)
 
-    def measurement_source(self, rows, *, bindings=False):
+    def measurement_source(self, *, bindings=False):
         source = self.scratch / "private-source"
         source.mkdir(mode=0o700)
         binary = REPO / "target/debug/agentdesk"
@@ -228,27 +214,11 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
         """)
         runtime = source / "runtime"
         queue_fixture(runtime, bindings)
-        frame = dict(author="private-author", hash="hash", body_hash="body", class_hash="class",
-                     header="private-header", screen_prefix="private-prefix")
-        passive = []
-        for i in range(rows):
-            nonce = f"private-{i}"
-            owner = "private-session"
-            attempt = dict(nonce=nonce, provider="claude", target=dict(owner=owner), source=dict(kind="pre_source"))
-            registration = dict(namespace="private-space", frame=frame, key=dict(attempt=attempt))
-            receipt = dict(row=nonce, start=0, prompt_hash="hash") if i % 4 == 1 else None
-            append = dict(frame_bytes=42, separator=False, target_turn=nonce, incarnation={},
-                          admission="admitted", receipt=receipt)
-            entry = dict(frame, id=nonce, provider="codex", session=owner, file=[1, 2], offset=0,
-                         path="/private-transcript", append=append, events=[dict(key=nonce, kind="receipt")])
-            passive.append(dict(state="retained", registration=None if i % 2 else registration,
-                                entry=entry if i % 2 else None))
-        (runtime / "injected_frames.json").write_text(json.dumps(dict(version=2, live=[], planned=[], passive=passive)))
         return dict(connection, runtime=str(runtime), local_instance="gateway", provider="claude", channel="7",
-                    generation=4, sessions=["private-session"],
+                    generation=4,
                     origins=["private-accepted", "private-owed", "missing", "dlg:ref:" + "a"*64])
 
-    def measure(self, source, *, failure=None, cache="cold", scenario="activation-history-queue", before=None,
+    def measure(self, source, *, failure=None, cache="cold", scenario="activation-queue", before=None,
                 interrupt_ack=None, inspect_queue=False):
         self.instance_id = str(uuid.uuid4())
         invalid_build = failure in ("unproven", "stale", "seal")
@@ -421,7 +391,7 @@ raise SystemExit(main())
         return result, run.stdout
 
     def test_measurement_resources_close_before_and_after_probe_start(self):
-        source = self.measurement_source(2)
+        source = self.measurement_source()
         baseline, output = self.measure(source)
         self.assertEqual(baseline["status"], "MEASURED", output)
         self.assertEqual(baseline["probe"], "reaped")
@@ -450,7 +420,7 @@ raise SystemExit(main())
                 self.assertEqual("STATE_COPY " in output, not early)
 
     def test_measurement_reads_product_state_and_pairs_matching_inputs_only(self):
-        source = self.measurement_source(6816, bindings=True)
+        source = self.measurement_source(bindings=True)
         result, output = self.measure(source, inspect_queue=True)
         snapshot = json.loads(self.projected)
         bound, pending = snapshot["source_bindings"]
@@ -463,7 +433,6 @@ raise SystemExit(main())
             self.assertEqual(bound["selected"]["session_id"], bound["pin"]["session_id"])
             self.assertIsNone(pending["pin"]["file"])
             self.assertIsNone(pending["selected"])
-            self.assertIsNone(snapshot["unfinished_handoff"].get("pin"))
             self.assertNotRegex(self.projected, r"private-|secret_|\b(111222(333|444|555)|777888\d+)\b")
             item, = snapshot["items"]
             ticket = bound["ticket"]
@@ -476,10 +445,8 @@ raise SystemExit(main())
         self.assertRegex(output, r"^STATE_COPY rows=4 tables=5 source_at=\d{4}-")
         self.assertEqual(result["head"], self.manifest["head"])
         self.assertEqual(result["facts"]["activation"], [[1, 1], [1, 1, 1], [0, 1, 1], [1, 0, 1]])
-        self.assertEqual(result["facts"]["history"], [6816, 3408, 1704, 3408, [3408]])
         self.assertEqual(result["facts"]["queue"], ["Accepted", "Owed", "None", "Accepted"])
-        self.assertEqual(set(result["metrics"]), {"activation_ns", "decode_ns", "owned_ns", "notice_ns",
-                                                   "queue_ns"})
+        self.assertEqual(set(result["metrics"]), {"activation_ns", "queue_ns"})
         after, paired = self.measure(source, before=result)
         self.assertEqual(after["status"], "MEASURED", paired)
         print(paired, end="", flush=True)

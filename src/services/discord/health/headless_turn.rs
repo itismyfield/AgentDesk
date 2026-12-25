@@ -1,7 +1,3 @@
-//! Extracted from `services::discord::health` (#3038 Phase A) — verbatim
-//! move; behavior unchanged. Headless agent-turn reserve/start API
-//! (reservation channel/turn-id invariants).
-
 use std::{future::Future, sync::Arc};
 
 use poise::serenity_prelude as serenity;

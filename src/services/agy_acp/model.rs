@@ -1,5 +1,3 @@
-//! Model selection adapted from T3 Code (MIT), AntigravityAcpSupport.ts.
-
 use serde_json::{Value, json};
 
 const MODEL_CONFIG: &str = "model";
@@ -14,7 +12,6 @@ pub struct ModelOptions {
 }
 
 impl ModelOptions {
-    /// Setup, config updates and successful writes can each replace the advertised options.
     pub(super) fn update(&mut self, payload: &Value) -> bool {
         if let Some(models) = payload["models"]["availableModels"].as_array() {
             let entry = |model: &Value| {
@@ -48,7 +45,6 @@ impl ModelOptions {
                 "Antigravity model '{model}' is unavailable for this Google account. Select an available model."
             ));
         }
-        // An advertised current value already confirms the selection.
         if self.current() == Some(model) {
             return Ok(None);
         }
@@ -74,7 +70,6 @@ impl ModelOptions {
             .then(|| config_write(session, EFFORT_CONFIG, level))
     }
 
-    /// Whether the advertised current value is the requested model or the listed value it names.
     pub(super) fn applied(&self, model: &str) -> bool {
         self.current()
             .is_some_and(|current| current == model || self.resolve(model) == Some(current))
@@ -88,8 +83,6 @@ impl ModelOptions {
         current(&self.advertised, MODEL_CONFIG)
     }
 
-    /// The listed value a request names: an exact value first, else the longest listed family
-    /// the request extends with a thinking level (legacy IDs such as `<family>-high`).
     fn resolve(&self, model: &str) -> Option<&str> {
         let values = || self.values();
         values().find(|value| *value == model).or_else(|| {
@@ -179,7 +172,7 @@ fn config_write(session: &str, id: &str, value: &str) -> Value {
     json!({"sessionId": session, "configId": id, "value": value})
 }
 
-fn effort_suffix(model: &str) -> Option<&str> {
+pub fn effort_suffix(model: &str) -> Option<&str> {
     let (_, level) = model.rsplit_once('-')?;
     matches!(level, "low" | "medium" | "high" | "xhigh" | "max").then_some(level)
 }

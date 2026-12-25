@@ -1,4 +1,3 @@
-//! The HTTP wake-watch start through a dead Bound Herdr execution.
 use super::missing_input::{append_terminal, recording_runtime, seed_resume_cursor};
 use super::*;
 use crate::test_support::wait::poll_within;
@@ -11,7 +10,6 @@ enum Pane {
     Missing,
 }
 
-/// The recorded execution's pane as every later read sees it.
 fn show(fx: &Fixture, pane: Pane) {
     match pane {
         Pane::Missing => {

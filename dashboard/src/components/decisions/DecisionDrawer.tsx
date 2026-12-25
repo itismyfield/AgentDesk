@@ -1,7 +1,7 @@
-import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, ExternalLink } from "lucide-react";
 import { useId, useRef, useState } from "react";
-import { answeredFirst, getUserSession, refusalReason, selectOptions, sendOpinion, type Answered, type Decision } from "../../api/decisions";
+import { answeredFirst, refusalReason, selectOptions, sendOpinion, type Answered, type Decision } from "../../api/decisions";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { Button } from "../../kit/free/button-clean";
 import { TextArea } from "../../kit/free/text-area-clean";
@@ -10,6 +10,7 @@ import type { Agent } from "../../types";
 import { SectionErrorRetry, SectionLoading } from "../agent-manager/AgentInfoCardSections";
 import AgentPersona from "../AgentPersona";
 import { Cap, StatusDot, cn } from "../common/KitPrimitives";
+import { SESSION_KEY, useDeviceSession } from "../common/personalData";
 import { DiscordText } from "../common/DiscordText";
 import { Drawer } from "../common/overlay/Drawer";
 import { agentName } from "../home/homeModel";
@@ -20,7 +21,6 @@ type Tr = (ko: string, en: string) => string;
 type Answer = { ordinals: number[] } | { text: string; key: string };
 
 const OPINION_LIMIT = 1_800;
-const SESSION_KEY = ["user-session"];
 const HEADING = "m-0 text-[13.5px] leading-5 font-semibold";
 
 function Options({ decision, picked, onPick, busy, tr }: {
@@ -95,12 +95,7 @@ function Opinions({ decision, tr, isKo }: { decision: Decision; tr: Tr; isKo: bo
 
 function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent?: Agent; isKo: boolean; tr: Tr }) {
   const client = useQueryClient();
-  const session = useQuery({
-    queryKey: SESSION_KEY,
-    queryFn: ({ signal }) => getUserSession(signal),
-    refetchOnWindowFocus: true,
-    retry: false,
-  });
+  const session = useDeviceSession();
   const [picked, setPicked] = useState<number[]>([]);
   const [opinion, setOpinion] = useState("");
   const [connecting, setConnecting] = useState<Answer | null>(null);
@@ -238,7 +233,7 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
       {connecting ? (
         <ConnectDeviceDialog
           tr={tr}
-          next={tr("누르면 고른 답이 이어서 전달돼요.", "Your answer is sent right after that.")}
+          followUp={tr("누르면 고른 답이 이어서 전달돼요.", "Your answer is sent right after that.")}
           onClose={() => setConnecting(null)}
           onConnected={() => {
             setConnecting(null);

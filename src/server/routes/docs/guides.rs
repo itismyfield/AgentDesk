@@ -1,10 +1,8 @@
 use serde_json::{Value, json};
 
-/// #1549 — marker contract guide for structured API-friction reporting.
 pub(crate) const API_FRICTION_MARKERS_LAST_REFRESHED: &str =
     "Last refreshed: 2026-05-03 against main @ 91bc116a (#1549)";
 
-/// #1443 list of long-form guide pages exposed under `/api/docs/...`.
 pub(super) fn guide_index() -> Vec<Value> {
     vec![json!({
         "name": "api-friction-markers",

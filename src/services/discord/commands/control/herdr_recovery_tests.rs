@@ -1,4 +1,3 @@
-//! The Herdr recovery clear's discard settles the inputs it removes, as the plain clear does.
 use super::*;
 use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
 
@@ -79,7 +78,6 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
     .await;
 }
 
-/// An origin the recovery discard removes gets its cancelled receipt and is owed no longer.
 #[tokio::test(flavor = "current_thread")]
 async fn the_recovery_discard_settles_each_removed_origin_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -117,7 +115,6 @@ async fn the_recovery_discard_settles_each_removed_origin_pg() {
     db.drop().await;
 }
 
-/// A Herdr clear forgets the provider selector only of an execution it saw retired, field by field.
 mod retired_selector {
     use super::*;
     use crate::db::dispatched_sessions::hosted_execution::http_force::clear_retired_selector_pg;
@@ -156,7 +153,6 @@ mod retired_selector {
         _switches: herdr::LiveSwitches,
     }
 
-    /// The channel's execution in `state` under this runtime's root, its row holding `SELECTOR`.
     async fn seeded(
         rig: &herdr::P11TerminationRig,
         channel: u64,
@@ -266,7 +262,6 @@ mod retired_selector {
             }
         }
 
-        /// The selector the provider-session route hands a turn whose clear flag is gone.
         async fn selected(&self) -> Option<String> {
             let load = crate::db::dispatched_sessions::load_provider_session_ids_pg;
             let ids = load(&self.pool, &self.key, None).await.unwrap().unwrap();
@@ -283,7 +278,6 @@ mod retired_selector {
                 .expect("a clear always commits")
         }
 
-        /// Takes the one-shot clear flag as an intake does, handing back whether it was set.
         async fn take_clear_flag(&self) -> bool {
             let mut core = self.shared.core.lock().await;
             let session = core
@@ -319,8 +313,6 @@ mod retired_selector {
         Some((herdr::HostedState::Retired, herdr::EXECUTION.to_string()))
     }
 
-    // The clear of a live execution terminates it; a later input that lost the clear flag to a
-    // requeue still finds no selector to resume, so the cleared reply holds.
     #[test]
     fn live_clear_forgets_the_retired_selector_pg() {
         let path = concat!(
@@ -345,8 +337,6 @@ mod retired_selector {
         });
     }
 
-    // A retired execution whose selector the database refuses to forget keeps it, and the reply
-    // neither says the session was cleared nor claims a retry it never made.
     #[test]
     fn live_clear_whose_selector_write_fails_says_so_pg() {
         let path = concat!(
@@ -379,7 +369,6 @@ mod retired_selector {
         });
     }
 
-    // A replaced root's clear retires the execution without a close and forgets its selector.
     #[test]
     fn replaced_root_clear_forgets_the_retired_selector_pg() {
         let path = concat!(
@@ -430,7 +419,6 @@ mod retired_selector {
         });
     }
 
-    // The conversation resets even when the old execution is still admitted and cleanup is held.
     #[test]
     fn held_clear_keeps_the_selector_and_says_so_pg() {
         let path = concat!(
@@ -466,7 +454,7 @@ mod retired_selector {
                 .reply();
 
             assert!(
-                reply.starts_with("대화는 초기화했어요.\n이전 Herdr 실행"),
+                reply.starts_with("대화는 초기화했어요.\n이전 실행"),
                 "{reply}"
             );
             assert!(!reply.contains("Herdr execution is admitted"), "{reply}");
@@ -507,7 +495,6 @@ mod retired_selector {
                 .is_some()
             );
 
-            // Held clear finish must stay non-blocking and keep session/partial while sessions is locked.
             let HostedLookup::Found(obs) =
                 load_hosted_execution_pg(&seeded.pool, HostedLookupKey::SessionKey(&seeded.key))
                     .await
@@ -636,8 +623,6 @@ mod retired_selector {
         });
     }
 
-    // Only the exact retired record clears: another nonce or owner, or a row not retired, keeps the
-    // selector and the clear reports it as not landed.
     #[test]
     fn retired_selector_clear_requires_the_exact_retired_record_pg() {
         let path = concat!(

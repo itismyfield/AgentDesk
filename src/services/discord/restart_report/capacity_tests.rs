@@ -20,7 +20,6 @@ impl Capacity {
             .saturating_add(self.invalid)
     }
 
-    // Reservation includes both a new attempt and any archive required before replacement.
     pub(super) fn new_attempt(&self, additional_files: usize) -> Admission {
         let total = self.total();
         if !self.complete || total >= REPORT_LIMIT || additional_files > REPORT_LIMIT - total {

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -145,7 +146,11 @@ class GitIntegrationTests(unittest.TestCase):
         self.root = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
         (self.root / "scripts").mkdir()
-        for name in ("check_comment_only_change.py", "rust_lex.py"):
+        for name in (
+            "check_comment_only_change.py", "env_descriptions.py", "generate_cli_reference.py",
+            "generate_env_reference.py", "generate_inventory_docs.py", "rust_cfg.py", "rust_lex.py",
+            "strip_comments.py",
+        ):
             (self.root / "scripts" / name).write_bytes(
                 (REPO_ROOT / "scripts" / name).read_bytes()
             )
@@ -205,6 +210,23 @@ class GitIntegrationTests(unittest.TestCase):
         result = self.run_checker(base, "HEAD")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("changed Rust files: 1", result.stdout)
+
+    def test_docs_read_by_command_macros_are_not_comment_only(self) -> None:
+        for name, source in {
+            "poise": '/// /stop: cancel the request\n#[poise::command(slash_command)]\nasync fn stop() {}\n',
+            "clap": "#[derive(clap::Parser)]\nstruct Args {\n    /// Input file\n    input: String,\n}\n",
+        }.items():
+            with self.subTest(macro=name):
+                self.write("src/lib.rs", source + "/// ordinary doc\nfn helper() {}\n")
+                base = self.commit(f"seed {name}")
+                self.write("src/lib.rs", source + "fn helper() {}\n")
+                self.commit(f"drop the ordinary {name} doc")
+                kept = self.run_checker(base, "HEAD")
+                self.assertEqual(kept.returncode, 0, kept.stdout + kept.stderr)
+                self.write("src/lib.rs", re.sub(r" *///.*\n", "", source) + "fn helper() {}\n")
+                self.commit(f"drop the {name} help")
+                dropped = self.run_checker(base, "HEAD")
+                self.assertEqual(dropped.returncode, 1, dropped.stdout + dropped.stderr)
 
     def test_code_change_fails_and_names_the_file_and_lines(self) -> None:
         base = self.seed()

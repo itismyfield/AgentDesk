@@ -13,7 +13,6 @@ use crate::services::tui_o::store::{OStore, StoreConfig};
 use crate::services::tui_o::writer::activation::{activate_codex_takeover, activate_with};
 use crate::services::tui_o::writer::host::{FencedFacts, HostIo};
 
-/// One open intake row through the production insert, as an accepted Discord message leaves it.
 async fn open_intake(pool: &PgPool, channel: u64, provider: &str) -> i64 {
     let payload = InsertPendingPayload {
         target_instance_id: "worker".into(),
@@ -42,7 +41,6 @@ async fn open_intake(pool: &PgPool, channel: u64, provider: &str) -> i64 {
     insert_pending(pool, &payload, 1, None).await.unwrap()
 }
 
-/// Fenced facts through the gateway's own intake fence, released before the caller acts.
 async fn fenced(host: &impl HostIo, channel: u64, provider: ShadowProvider) -> FencedFacts {
     tokio::time::timeout(Duration::from_secs(5), host.intake_fence(channel, provider))
         .await

@@ -17,7 +17,6 @@ impl IdleCleanupThreshold {
     }
 }
 
-/// Use the startup setting even if endpoint admission falls back to an older approval.
 pub fn idle_cleanup_threshold() -> IdleCleanupThreshold {
     fn configured_minutes(hosts: &BootSessionHosts) -> Option<u64> {
         hosts.config().herdr.idle_workspace_minutes

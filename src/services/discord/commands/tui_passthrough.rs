@@ -48,10 +48,12 @@ pub(super) async fn effort_save_notice(
         && !matches!(level, DEFAULT_EFFORT | "ultra")
     {
         return match save_dormant_effort(shared, token, channel_id, level).await {
-            Some(Ok(_)) => format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다."),
+            Some(Ok(_)) => {
+                format!("effort 설정을 저장했습니다: `{level}`. 다음 글부터 적용됩니다.")
+            }
             Some(Err(error)) => format!("effort 설정을 저장하지 못했습니다: {error}"),
             None => match command.effort(token, level).await {
-                Ok(()) => format!("effort를 `{level}`로 적용했습니다."),
+                Ok(note) => format!("effort 설정을 적용했습니다: `{level}`.{note}"),
                 Err(error) => format!("effort 적용 미확인: {error}"),
             },
         };
@@ -62,8 +64,8 @@ pub(super) async fn effort_save_notice(
         Hosted(_) => "다음 Claude TUI 기동부터 적용합니다.",
     };
     match super::config::update_channel_effort(shared, token, channel_id, provider, level).await {
-        Ok(true) => format!("effort를 `{level}`로 저장했습니다. {applies}"),
-        Ok(false) => format!("effort는 이미 `{level}`로 저장돼 있습니다. 바꾼 설정이 없습니다."),
+        Ok(true) => format!("effort 설정을 저장했습니다: `{level}`. {applies}"),
+        Ok(false) => format!("effort 설정이 이미 `{level}`입니다. 바꾼 설정이 없습니다."),
         Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
     }
 }
@@ -85,7 +87,6 @@ async fn save_dormant_effort(
     Some(save(shared, token, channel, &ProviderKind::Claude, level).await)
 }
 
-/// What the saved level does next where no immediate restart runs.
 fn next_launch_notice(provider: &ProviderKind) -> &'static str {
     match provider {
         ProviderKind::Codex => "다음 Codex TUI 기동부터 적용합니다.",
@@ -93,7 +94,6 @@ fn next_launch_notice(provider: &ProviderKind) -> &'static str {
     }
 }
 
-/// What a restart after the saved level did, said after `saved`.
 #[cfg(unix)]
 pub(super) fn restart_notice(
     saved: &str,
@@ -225,7 +225,6 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
     Ok(())
 }
 
-/// The levels this channel's provider and model take that start with what was typed.
 async fn autocomplete_effort(
     ctx: Context<'_>,
     partial: &str,
@@ -244,6 +243,7 @@ async fn autocomplete_effort(
     .add_string_choice(DEFAULT_EFFORT, DEFAULT_EFFORT)
 }
 
+#[doc = "이 채널의 추론 강도(effort)를 저장하거나 기본값으로 되돌립니다"]
 #[poise::command(slash_command, rename = "effort")]
 pub(in crate::services::discord) async fn cmd_effort(
     ctx: Context<'_>,
@@ -346,14 +346,10 @@ mod tests {
             "LOCAL_ONLY_SLASH_COMMANDS must equal the local-completing command set; \
              a new pass-through needs an explicit local-vs-model-turn lifecycle decision",
         );
-        // Sanity: the kind predicate agrees with the const for both members and
-        // a non-member (e.g. /loop is a model-turn command and must be excluded).
         for name in &whitelist {
             assert!(is_local_only_slash_command_kind(name));
         }
         assert!(!is_local_only_slash_command_kind("/loop"));
-        // Claude-native /model skips the turn lifecycle, so it cannot strand
-        // a synthetic inflight turn. Native settings also complete locally on Herdr.
         for name in ["/effort", "/fast", "/model"] {
             assert!(is_local_only_slash_command_kind(name));
             assert!(OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS.contains(&name));
@@ -565,7 +561,6 @@ mod host_guard_tests {
             assert_eq!(observed_parent, Some((parent, Some("compact-parent".into()))));
             shared.http.cached_serenity_ctx.set(ctx).unwrap();
 
-            // The idle relay uses the turn host's judgment when a Herdr thread has no watcher.
             crate::services::turn_host::for_turn(Some(&pool), &provider, thread.get(), Some(&key)).await;
             assert!(crate::services::session_host::thread_host::current_execution_cached(thread.get()).endpoint().is_some());
 

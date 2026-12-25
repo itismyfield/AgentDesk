@@ -67,7 +67,6 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
                 .unwrap_or_default();
             assert_eq!(held.len(), holds, "row {row}: {state}");
             if reason == MODAL {
-                // A person's screen ended the episode: no delay notice is due or claimed after it.
                 let claimed = mailbox.v2_request(|slot| {
                     let owner = slot.as_mut().ok_or("owner absent")?;
                     let due = owner.hold_notice_due();

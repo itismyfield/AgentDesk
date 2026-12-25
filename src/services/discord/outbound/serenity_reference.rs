@@ -44,8 +44,6 @@ pub async fn send_referenced_lifecycle_notice(
     delivery_message_id(deliver_outbound(&client, shared_outbound_deduper(), msg).await)
 }
 
-/// A lifecycle notice for an input with no Discord message to reply to, under the same fixed
-/// nonce rule: a repeat of one request returns the message the first one made.
 pub(in crate::services::discord) async fn send_unreferenced_lifecycle_notice(
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,

@@ -1,5 +1,3 @@
-//! Per-channel binding event log: each record is appended and fsynced before the binding it names is published.
-//! Readers use `binding_events_since` and `subscribe_binding_events`; nothing here deletes a record.
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
@@ -20,7 +18,7 @@ use crate::services::claude_tui::source_verify::{
     Observation, PinJudgment, SourceHistory, judge_pin, observe_transcript,
 };
 pub use crate::services::tui_o::shadow::SourceId;
-use crate::services::tui_o::shadow::capture::{file_identity, stat};
+use crate::services::tui_o::shadow::capture::{Fingerprint, file_identity, stat};
 pub(crate) use herdr_resume::herdr_launch;
 use herdr_resume::resumes_under_new_execution;
 pub use herdr_resume::{latest_logged_read, start_log_read};
@@ -36,6 +34,9 @@ mod environment;
 mod log_record;
 mod read_cache;
 pub use environment::log_path;
+pub(crate) fn log_stamp(channel_id: u64) -> Option<Fingerprint> {
+    read_cache::stamp(&log_path(channel_id).ok()??).ok()?
+}
 #[cfg(any(test, feature = "test-support"))]
 pub use environment::{APPEND_FAULT, set_test_root, test_root};
 use environment::{events_dir, fault};
@@ -52,8 +53,6 @@ pub enum BindingCause {
     SameSessionVerified,
     Unknown,
 }
-/// `Resolved` completes the named Pending; bare `Rejected` is audit only.
-/// Codex typed ownership can name the exact Pending a rejection closes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BindingTarget {
@@ -77,7 +76,6 @@ pub struct BindingEvidence {
     pub hook_event: Option<String>,
     pub received_at: DateTime<Utc>,
 }
-/// `seq` rises by exactly one per record of a channel, so a gap means a skipped line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingEvent {
     pub seq: u64,
@@ -97,20 +95,17 @@ pub(crate) fn codex_supersedes_pending(later: &str, pending: &str) -> bool {
     !later.trim().is_empty() && !pending.trim().is_empty() && later != pending
 }
 
-/// A binding change whose event could not be persisted; the binding was not published.
 #[derive(Debug)]
 pub struct BindingPersistError {
     pub tmux_session: String,
     pub error: io::Error,
 }
-/// What one hook said about a session switch; `source` is the SessionStart reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookSignal {
     pub event: String,
     pub source: Option<String>,
     pub transcript_path: Option<String>,
     pub received_at: DateTime<Utc>,
-    /// The relay's publish time; publish times of one host are what order a pane's transitions.
     pub published_at: Option<DateTime<Utc>>,
 }
 pub(crate) fn refreshes_source(event: &str) -> bool {
@@ -137,7 +132,6 @@ impl HookSignal {
         self.cause()
     }
 
-    /// Only SessionStart names why the session changed.
     pub(crate) fn cause(&self) -> BindingCause {
         if self.event != "session_start" {
             return BindingCause::Unknown;
@@ -152,14 +146,12 @@ impl HookSignal {
         }
     }
 }
-/// Launch reads the execution's context, but only for the first record of that execution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CauseSource {
     Hook(BindingCause),
     Launch,
     Observed,
 }
-/// A source proposed for one pane of a channel; `replaced` is the binding it would overwrite.
 #[derive(Clone, Copy, Debug)]
 pub struct Proposal<'a> {
     pub channel_id: u64,
@@ -183,7 +175,6 @@ impl<'a> Proposal<'a> {
         Self::for_binding(channel_id, tmux_session, binding, replaced, cause)
     }
 
-    /// `None` for runtimes O does not read and for panes without a known channel.
     pub(crate) fn for_binding(
         channel_id: Option<u64>,
         tmux_session: &'a str,
@@ -215,30 +206,25 @@ impl<'a> Proposal<'a> {
         hook.or_else(|| Some(self.path.to_owned()))
     }
 }
-/// `verified` pins `current`'s (dev, ino): a hook naming it on another file is an anomaly.
 #[derive(Default)]
 struct PaneState {
     current: Option<SourceId>,
     refreshed: Option<SourceId>,
     verified: bool,
-    /// Commit time of the record that set `current`, which is when a verified one was pinned.
     pinned_at: Option<DateTime<Utc>>,
     pending: Option<BindingEvent>,
     pending_published: Option<DateTime<Utc>>,
-    /// `(session, reason)` of the latest refusal, so only a repeat of the same judgment is dropped.
     rejected: Option<(String, String)>,
     nonce: Option<String>,
     claude: claude_fold::ClaudeFold,
 }
 
-/// How a proposal is written. Only `Stat` reads the file; the others record the caller's judgment.
 #[derive(Clone, Copy)]
 enum Plan<'a> {
     Stat(Option<&'a SourceId>),
     ForcePending,
     Verified(&'a SourceId),
     Rejected(&'a str),
-    /// The bound source again, logged only when it reclaims the pane from a waiting Pending.
     Reclaim(&'a SourceId),
 }
 
@@ -248,7 +234,6 @@ struct Writer {
     panes: HashMap<String, PaneState>,
     parents_synced: bool,
     poisoned: bool,
-    /// An unreadable line or seq gap came after the last record applied.
     tainted: bool,
 }
 
@@ -285,7 +270,6 @@ fn channel_files(dir: &Path, extension: &str) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-/// Collects pending and reserved resume sources without taking a writer lock.
 pub(crate) fn resume_transcript_paths() -> io::Result<Vec<PathBuf>> {
     let mut paths = claude_fold::thread_resume_transcript_paths()?;
     if let Some(dir) = events_dir()? {
@@ -323,7 +307,6 @@ struct LogRead<T = BindingEvent> {
     total_len: u64,
 }
 
-/// Complete lines only: a torn tail is left out, and a corrupt line is skipped with a warning.
 fn read_log<T: DeserializeOwned + Send + Sync + 'static>(
     path: &Path,
 ) -> io::Result<std::sync::Arc<LogRead<T>>> {
@@ -362,14 +345,11 @@ fn parse_log<T: DeserializeOwned>(path: &Path) -> io::Result<LogRead<T>> {
     })
 }
 
-/// Records of `channel_id` with `seq > after_seq`, in log order. Read-only; a corrupt line fails
-/// the read, since skipping it would hide a binding from the reader.
 pub fn binding_events_since(channel_id: u64, after_seq: u64) -> io::Result<Vec<BindingEvent>> {
     let events = binding_events_judged_since(channel_id, after_seq)?;
     Ok(events.into_iter().map(|(event, _)| event).collect())
 }
 
-/// Why a strict read refused a log; `line` counts complete non-empty lines from 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Corrupt {
     pub line: u64,
@@ -379,16 +359,10 @@ pub struct Corrupt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CorruptKind {
     Unparseable,
-    SeqGap {
-        expected: u64,
-        found: u64,
-    },
-    /// A Pending names a transcript other than the one its session would have next to the launch.
+    SeqGap { expected: u64, found: u64 },
     PathMismatch,
 }
 
-/// Every record of `channel_id`, or the first line that is unreadable or out of `seq` order.
-/// A torn tail is not corruption: it was never published and the writer cuts it off on load.
 pub fn records_strict(channel_id: u64) -> io::Result<Result<Vec<BindingEvent>, Corrupt>> {
     let Some(path) = log_path(channel_id)? else {
         return Ok(Ok(Vec::new()));
@@ -428,7 +402,6 @@ fn strict_records(bytes: &[u8]) -> Result<Vec<BindingEvent>, Corrupt> {
     Ok(records)
 }
 
-/// The latest committed `seq` of `channel_id`, updated after every append. Read-only.
 pub fn subscribe_binding_events(channel_id: u64) -> io::Result<watch::Receiver<u64>> {
     let Some(path) = log_path(channel_id)? else {
         return Ok(watch::channel(0).1);
@@ -450,7 +423,6 @@ pub fn subscribe_binding_events(channel_id: u64) -> io::Result<watch::Receiver<u
     Ok(log.notify.subscribe())
 }
 
-/// Runs the hand-off under the append/apply mutex only while the healthy committed seq matches.
 pub(crate) fn admit_committed_seq<R>(
     channel_id: u64,
     expected: u64,
@@ -472,28 +444,20 @@ pub fn admission_mutex_held_for_tests() -> bool {
     matches!(LOGS.try_lock(), Err(std::sync::TryLockError::WouldBlock))
 }
 
-/// What a commit left in the log for its proposal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Committed {
     Appended,
-    /// The log already says what the proposal says.
     Unchanged,
-    /// The path no longer names the file its check read, and no pin holds it: nothing was logged.
     Stale,
-    /// The pinned file was replaced or is gone: nothing was logged and nothing may be bound.
     Anomaly,
-    /// The pinned file could not be looked at: nothing was logged, and it is judged again.
     Recheck,
 }
 
-/// What a plan does to the log: append a record, whether its source was verified and its hook's
-/// publish time, or keep it.
 enum Planned {
     Append(BindingEvent, bool, Option<DateTime<Utc>>),
     Keep(Committed),
 }
 
-/// Appends what `proposal`'s stat changes for its pane, if anything, as the pane's pin admits it.
 pub fn record_source(proposal: &Proposal) -> io::Result<Committed> {
     commit(proposal, Plan::Stat(None))
 }
@@ -518,16 +482,12 @@ pub(crate) fn record_claude_launch(proposal: &Proposal) -> io::Result<Committed>
     }
 }
 
-/// How a Pending judgment stands in the log once `record_pending` returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PendingRecord {
     Recorded,
-    /// A Pending for the same candidate was already logged.
     AlreadyPending,
 }
 
-/// A candidate that has no verified transcript yet waits as a Pending, whether or not a file exists.
-/// Only a matching Pending stands in for the record; a current source naming the candidate does not.
 pub fn record_pending(proposal: &Proposal) -> io::Result<PendingRecord> {
     match commit(proposal, Plan::ForcePending)? {
         Committed::Appended => Ok(PendingRecord::Recorded),
@@ -535,14 +495,10 @@ pub fn record_pending(proposal: &Proposal) -> io::Result<PendingRecord> {
     }
 }
 
-/// Records exactly `source`, the identity the check read, unless the pane's pin holds another file;
-/// the path is not looked at again.
 pub fn record_verified(proposal: &Proposal, source: &SourceId) -> io::Result<Committed> {
     commit(proposal, Plan::Verified(source))
 }
 
-/// Judges a path that no longer names the file its check read: under the pane's pin that is an
-/// anomaly, or a recheck while unreadable; otherwise the check is stale and waits.
 pub(crate) fn judge_moved(proposal: &Proposal) -> io::Result<Committed> {
     let committed = commit_with(proposal.channel_id, |writer| {
         let stat = stat::path(proposal.path).map(|meta| file_identity(&meta));
@@ -560,18 +516,14 @@ pub(crate) fn judge_moved(proposal: &Proposal) -> io::Result<Committed> {
     })
 }
 
-/// Logs the bound `source` again when the prompt behind `proposal` outlived the pane's waiting
-/// Pending, which the record then supersedes; `true` when it was appended.
 pub(crate) fn record_reclaim(proposal: &Proposal, source: &SourceId) -> io::Result<bool> {
     commit(proposal, Plan::Reclaim(source)).map(|committed| committed == Committed::Appended)
 }
 
-/// Audits a candidate the binding judgment refused; `true` when this judgment was newly logged.
 pub(crate) fn record_rejected(proposal: &Proposal, reason: &str) -> io::Result<bool> {
     commit(proposal, Plan::Rejected(reason)).map(|c| c == Committed::Appended)
 }
 
-/// Reads the existing writer's Pending identity without loading, appending, or publishing a record.
 pub fn pending_seq(channel_id: u64, tmux_session: &str, session: &str) -> Option<u64> {
     let path = log_path(channel_id).ok().flatten()?;
     let logs = lock_logs();
@@ -581,15 +533,12 @@ pub fn pending_seq(channel_id: u64, tmux_session: &str, session: &str) -> Option
     same.then_some(pending.seq)
 }
 
-/// The pane's current source, when a verified record pinned it.
 pub fn pinned_source(channel_id: u64, tmux_session: &str) -> io::Result<Option<SourceId>> {
     Ok(pinned_source_at(channel_id, tmux_session)?.map(|(pin, _)| pin))
 }
 
-/// A verified pin and the commit time of the record that pinned it.
 pub(crate) type PinnedAt = (SourceId, Option<DateTime<Utc>>);
 
-/// The pane's verified pin with the commit time of the record that pinned it.
 pub(crate) fn pinned_source_at(
     channel_id: u64,
     tmux_session: &str,
@@ -597,8 +546,6 @@ pub(crate) fn pinned_source_at(
     Ok(claude_history_at(channel_id, tmux_session, None)?.0)
 }
 
-/// The pane's pinned source and its Claude history in execution `nonce`, read from the writer that
-/// records them.
 pub fn claude_history(
     channel_id: u64,
     tmux_session: &str,
@@ -608,7 +555,6 @@ pub fn claude_history(
     Ok((pin.map(|(pin, _)| pin), history))
 }
 
-/// `claude_history` with the commit time of the record that pinned the pane's source.
 pub fn claude_history_at(
     channel_id: u64,
     tmux_session: &str,
@@ -651,7 +597,6 @@ fn ensure_writer_loaded<'a>(log: &'a mut ChannelLog, path: &Path) -> io::Result<
         .ok_or_else(|| io::Error::other("binding writer was not loaded"))
 }
 
-/// Runs `plan` on the channel's writer and appends the record it returns.
 fn commit_with(
     channel_id: u64,
     plan: impl FnOnce(&mut Writer) -> Planned,
@@ -670,7 +615,6 @@ fn commit_with(
         Planned::Keep(committed) => return Ok(committed),
     };
     if let Err(error) = writer.append(&path, &record, verified, published_at) {
-        // A line that could not be cut back off is re-read from disk before the next append.
         if writer.poisoned {
             log.writer = None;
         }
@@ -690,7 +634,6 @@ fn source_id(session: Option<&str>, path: &str, (dev, ino): (u64, u64)) -> Sourc
     }
 }
 
-/// A session filled in later is still the same source; a replaced file on the same path is not.
 fn same_source(
     current: &SourceId,
     session: Option<&str>,
@@ -729,11 +672,9 @@ impl Writer {
         if read.total_len > 0 {
             let file = OpenOptions::new().write(true).open(path)?;
             if read.complete_len < read.total_len {
-                // A crash mid-append left a line that was never published; drop it before appending.
                 read_cache::invalidate(path);
                 file.set_len(read.complete_len)?;
             }
-            // Lines read back after a restart may predate their fsync, so make them durable before use.
             fault("reload")?;
             file.sync_all()?;
             fsync_parent_dir(path)?;
@@ -752,7 +693,6 @@ impl Writer {
         };
         let mut next = 1;
         for logged in &read.records {
-            // A skipped line holds its seq, so a gap is where an unreadable record was.
             writer.tainted |= logged.event.seq != next;
             next = logged.event.seq + 1;
             writer.apply(&logged.event, logged.verified, logged.published_at);
@@ -817,7 +757,6 @@ impl Writer {
                 payload_session_id, ..
             } => {
                 (pane.pending, pane.pending_published) = (Some(record.clone()), published_at);
-                // The refused session is a candidate again, so its next refusal must reach the log.
                 if pane
                     .rejected
                     .as_ref()
@@ -851,7 +790,6 @@ impl Writer {
         reclaimed
     }
 
-    /// What the pane's pin makes of `seen`, an observation of the proposal's path.
     fn pin_judgment(&self, p: &Proposal, seen: Observation) -> PinJudgment {
         let pane = self.panes.get(p.tmux_session).filter(|pane| pane.verified);
         let pin = pane.and_then(|pane| pane.current.as_ref());
@@ -866,8 +804,6 @@ impl Writer {
         )
     }
 
-    /// Opens a pinned path a stat found renumbered and keeps it only if its first record still names
-    /// the pinned session and the path still names that file: the identity to re-pin, or what to keep.
     fn renumbered_source(&self, p: &Proposal) -> Result<SourceId, Committed> {
         let opened = observe_transcript(Path::new(p.path));
         #[cfg(test)]
@@ -878,14 +814,12 @@ impl Writer {
             _ => return Err(Committed::Anomaly),
         };
         let replaced = !codex::source_file_matches(&source);
-        // A file swapped in after the check is judged again on the next hook, as a checked one is.
         match replaced {
             true => Err(Committed::Recheck),
             false => Ok(source),
         }
     }
 
-    /// Whether `p`'s prompt outlived the Pending its pane waits on.
     fn reclaims(&self, p: &Proposal) -> bool {
         let pane = self.panes.get(p.tmux_session);
         let (event, published_at) = (
@@ -907,7 +841,6 @@ impl Writer {
         };
         let stat =
             matches!(mode, Plan::Stat(_)).then(|| stat::path(p.path).map(|m| file_identity(&m)));
-        // Only a stat reads the file; a Pending judgment has none and a verified one brings its own.
         let file = match mode {
             Plan::Stat(_) => stat.as_ref().and_then(|stat| stat.as_ref().ok().copied()),
             Plan::Verified(source) | Plan::Reclaim(source) => Some((source.dev, source.ino)),
@@ -923,7 +856,6 @@ impl Writer {
             (_, Some(stat)) => Some(Observation::Stat(stat)),
             _ => None,
         };
-        // Every source a registration or a check logs is held to the pane's pin first.
         let repin = match seen.map(|seen| self.pin_judgment(p, seen)) {
             Some(PinJudgment::Anomaly) => return Planned::Keep(Committed::Anomaly),
             Some(PinJudgment::Recheck) => return Planned::Keep(Committed::Recheck),
@@ -933,7 +865,6 @@ impl Writer {
             },
             _ => None,
         };
-        // A renumbered pin is logged as the verified identity its first record proved.
         let (mode, file) = match &repin {
             Some(source) => (Plan::Verified(source), Some((source.dev, source.ino))),
             None => (mode, file),
@@ -952,7 +883,6 @@ impl Writer {
         let payload_session_id = session.unwrap_or_default().to_owned();
         let pending = pane.pending.as_ref();
         let pending = pending.filter(|e| pending_matches(e, session, p.path));
-        // A verified source is no change only once its record is pinned and no Pending waits on it.
         let refresh = matches!(
             p.cause,
             CauseSource::Hook(BindingCause::SameSessionVerified)
@@ -1024,9 +954,7 @@ impl Writer {
             }
         };
         let verified = matches!(mode, Plan::Verified(_));
-        // Pinning the source it already names is not a new source, so it has no parent.
         let repinned = matches!(&new, BindingTarget::Source(s) if pane.current.as_ref() == Some(s));
-        // As the fold judges it: only a re-pin of the source the pane holds verified reclaims.
         let pinned = pane.verified;
         if reclaim && !(repinned && pinned) {
             return Planned::Keep(Committed::Unchanged);
@@ -1042,7 +970,6 @@ impl Writer {
                 let cause = match p.cause {
                     CauseSource::Hook(cause) => cause,
                     CauseSource::Observed => BindingCause::Unknown,
-                    // A later record of an execution already in the log is not its launch.
                     CauseSource::Launch if nonce.is_none() || pane.nonce == nonce => {
                         BindingCause::Unknown
                     }
@@ -1086,7 +1013,6 @@ impl Writer {
         Planned::Append(event, verified, published_at)
     }
 
-    /// Append and fsync one line; on failure the line is cut back off so no reader sees it.
     fn append(
         &mut self,
         path: &Path,
@@ -1111,7 +1037,6 @@ impl Writer {
             fault("sync")?;
             file.sync_all()?;
             if !parents_synced {
-                // The first append of this process also makes the file and directory entries durable.
                 fsync_parent_dir(path)?;
                 path.parent().map_or(Ok(()), fsync_parent_dir)?;
             }
@@ -1128,7 +1053,6 @@ impl Writer {
     }
 }
 
-/// Drops what this process remembers about `channel_id`, as a restart would.
 #[cfg(any(test, feature = "test-support"))]
 pub fn forget_channel_for_tests(channel_id: u64) {
     if let Ok(Some(path)) = log_path(channel_id) {

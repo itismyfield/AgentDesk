@@ -1,4 +1,3 @@
-//! Busy input's host boundary; the owner keeps framing, notices and settlement.
 mod herdr;
 pub use herdr::observe as observe_herdr;
 pub(crate) use herdr::resolve_prior_hold;
@@ -94,7 +93,6 @@ impl BusyReport {
 
 type BusySubmit = Box<dyn Fn(&Request<'_>) -> BusyReport + Send>;
 
-/// One already-resolved host's busy transaction, ending at Enter without a resend.
 pub struct BusyOperation {
     submit: BusySubmit,
     host_tag: Option<&'static str>,
@@ -180,7 +178,6 @@ enum_labels!(
     pub(crate) fn as_str(self) -> &'static str
 );
 
-/// The immutable target read for this front and the source its later key must still name.
 #[derive(Clone)]
 pub struct BusyObservation {
     context: Option<Arc<herdr::Context>>,
@@ -191,7 +188,6 @@ pub struct BusyObservation {
 
 #[cfg(any(test, feature = "test-support"))]
 impl BusyObservation {
-    /// The Herdr read this observation captured, for tests outside this module.
     pub fn context_for_test(&self) -> Option<&herdr::Context> {
         self.context.as_deref()
     }
@@ -215,7 +211,6 @@ impl BusyObservation {
         self.state
     }
 
-    /// A stable diagnostic from the captured observation, for the intake disposition log.
     pub fn held_reason(&self) -> Option<&'static str> {
         self.held_reason.map(HeldReason::as_str)
     }

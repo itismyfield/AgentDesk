@@ -1,6 +1,3 @@
-//! Whole-`Config` disk rendering: `Serialize` omits `server.auth_token` and
-//! `discord.bots.*.token`, so writes to the YAML file that holds them put them back.
-
 use super::{Config, McpServerConfig};
 
 #[cfg(test)]
@@ -10,8 +7,6 @@ use anyhow::{Context, Result, bail};
 use serde_yaml::Value;
 use std::path::{Path, PathBuf};
 
-/// Mutable entry for `key` under `parent`, created as null when absent.
-/// A `parent` that is not a mapping is replaced with an empty one.
 pub fn yaml_child<'a>(parent: &'a mut Value, key: &str) -> &'a mut Value {
     if !parent.is_mapping() {
         *parent = Value::Mapping(serde_yaml::Mapping::new());
@@ -30,8 +25,6 @@ pub fn yaml_set(parent: &mut Value, key: &str, value: Value) {
     *yaml_child(parent, key) = value;
 }
 
-// Local comparison only: include the two secrets deliberately omitted by Serialize.
-// Never log this projection or differences containing its values.
 pub fn typed_document(config: &Config) -> Result<Value, serde_yaml::Error> {
     let mut value = serde_yaml::to_value(config)?;
     yaml_set(
@@ -50,7 +43,6 @@ pub fn typed_document(config: &Config) -> Result<Value, serde_yaml::Error> {
     Ok(value)
 }
 
-/// The serialized config plus the secrets it holds; absent secrets add no keys.
 fn disk_document(config: &Config) -> Result<Value, serde_yaml::Error> {
     let mut value = serde_yaml::to_value(config)?;
     if let Some(token) = &config.server.auth_token {
@@ -73,8 +65,6 @@ fn disk_document(config: &Config) -> Result<Value, serde_yaml::Error> {
     Ok(value)
 }
 
-/// Settings write-back gate: the patched document must serialize like `expected`,
-/// secrets included. The error names the section only, never a value.
 pub fn check_round_trip(expected: &Config, rendered: &str) -> Result<()> {
     let actual: Config = serde_yaml::from_str(rendered)?;
     let expected = typed_document(expected)?;
@@ -94,8 +84,6 @@ pub fn check_round_trip(expected: &Config, rendered: &str) -> Result<()> {
     bail!("config write would change typed section {section}")
 }
 
-/// Refuse a render that would not read back as exactly `expected`, including values
-/// a `skip_serializing_if` omits. The error names the top-level field only.
 fn check_reads_back(expected: &Config, rendered: &str) -> Result<()> {
     let mut actual: Config = serde_yaml::from_str(rendered)?;
     actual.runtime_source = expected.runtime_source.clone();
@@ -106,7 +94,6 @@ fn check_reads_back(expected: &Config, rendered: &str) -> Result<()> {
     bail!("config write would change typed section {section}")
 }
 
-/// First differing top-level field; the destructure stops compiling when one is added.
 fn differing_section(expected: &Config, actual: &Config) -> &'static str {
     macro_rules! first_difference {
         ($($field:ident),+) => {{
@@ -153,7 +140,6 @@ fn has_secret(token: &Option<String>) -> bool {
         .is_some_and(|token| !token.trim().is_empty())
 }
 
-/// The file's own `Config`, before `load` adds runtime defaults; `None` when absent.
 fn read_config_on_disk(path: &Path) -> Result<Option<Config>> {
     let existing = match std::fs::read_to_string(path) {
         Ok(existing) => existing,
@@ -167,7 +153,6 @@ fn read_config_on_disk(path: &Path) -> Result<Option<Config>> {
         .with_context(|| format!("Failed to parse existing config {}", path.display()))
 }
 
-/// Drops the MCP server `load` injected: the file never named it and it is unchanged.
 fn drop_injected_mcp_server(
     config: &mut Config,
     on_disk: Option<&Config>,
@@ -181,8 +166,6 @@ fn drop_injected_mcp_server(
     }
 }
 
-/// `config` without what `load` derived at runtime, so a save writes the file's own form
-/// back and later default changes still apply.
 fn without_runtime_derivations(path: &Path, config: &Config, on_disk: Option<&Config>) -> Config {
     let mut config = config.clone();
     drop_injected_mcp_server(&mut config, on_disk, super::default_memento_mcp_server());
@@ -215,8 +198,6 @@ fn without_runtime_derivations(path: &Path, config: &Config, on_disk: Option<&Co
     config
 }
 
-/// Refuse to drop a secret the file holds while its owner (the server, or the same
-/// bot name) is still written: that `Config` came from a source that lost it.
 fn check_disk_secrets_kept(path: &Path, config: &Config, on_disk: Option<&Config>) -> Result<()> {
     let Some(on_disk) = on_disk else {
         return Ok(());
@@ -244,7 +225,6 @@ fn check_disk_secrets_kept(path: &Path, config: &Config, on_disk: Option<&Config
     Ok(())
 }
 
-/// YAML text for writing `config` to `path`, checked before anything is written.
 pub fn render_config_for_path(path: &Path, config: &Config) -> Result<String> {
     let on_disk = read_config_on_disk(path)?;
     let config = &without_runtime_derivations(path, config, on_disk.as_ref());
@@ -271,8 +251,6 @@ pub fn save_to_path(path: &Path, config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Renames a fully written sibling over `path` (through a symlink), keeping its mode,
-/// so a crash leaves the old file or the new one, never a truncated one.
 fn replace_file(path: &Path, contents: &str) -> std::io::Result<()> {
     let target = crate::utils::secret_file::replacement_target(path)?;
     let dir = target
@@ -305,7 +283,6 @@ pub mod test_support {
     pub(crate) const SERVER_TOKEN: &str = "server-secret-token";
     pub(crate) const BOT_TOKEN: &str = "keeper-bot-secret-token";
 
-    /// Writes a config holding both secrets, followed by `extra` top-level YAML.
     pub fn write_secret_config(path: &Path, extra: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let yaml = format!(

@@ -139,7 +139,7 @@ export default function PipelineEditor({ projectId, isKo, tr }: { projectId: str
       {connecting ? (
         <ConnectDeviceDialog
           tr={tr}
-          next={tr("누르면 바꾼 단계가 이어서 저장돼요.", "Your stage changes are saved right after that.")}
+          followUp={tr("누르면 바꾼 단계가 이어서 저장돼요.", "Your stage changes are saved right after that.")}
           onClose={() => setConnecting(null)}
           onConnected={() => { setConnecting(null); save.mutate(connecting); }}
         />

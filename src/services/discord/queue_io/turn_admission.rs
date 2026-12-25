@@ -1,4 +1,4 @@
-//! One mailbox/token admission boundary shared by chat, headless and routine turns.
+use super::input_owner::ingress::Arrival;
 use super::*;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::turn_orchestrator::RecoveryKickoffResult;
@@ -26,9 +26,6 @@ pub async fn mailbox_try_start_turn_kinded_with_feedback(
     .started
 }
 
-/// #5937 — the Discord text-intake claim. Unlike recovery, reaper and healing
-/// claims, this one is inbound traffic, so it waits behind anything already
-/// queued for the channel instead of taking an idle slot ahead of it.
 pub async fn mailbox_try_start_turn_behind_queue(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -55,11 +52,9 @@ pub async fn mailbox_try_start_turn_behind_queue(
     .started
 }
 
-/// The mailbox claim an admitted turn issues.
 #[derive(Clone)]
 enum AdmissionClaim {
     Kinded(ActiveTurnKind, TurnAdmissionOrder),
-    /// The owner's claimed front, which only that exact front passes.
     Owner(crate::services::turn_orchestrator::OwnerFront),
 }
 
@@ -116,8 +111,6 @@ async fn mailbox_try_start_turn_ordered(
     {
         tracing::warn!(channel_id = channel_id.get(), %error, "dispatch evidence not preserved; catch-up may rescan input");
     }
-    // The alias lands before the claim is reported, hence before any delivery
-    // of this episode can append `(user_message_id, turn_nonce)`.
     if result.started
         && !result.absorbed_source_ids.is_empty()
         && let Some(turn_nonce) = turn_nonce.as_deref()
@@ -181,8 +174,6 @@ pub async fn mailbox_recovery_kickoff(
 #[path = "turn_admission_tests.rs"]
 mod tests;
 
-/// `observed` is the claim observation of the snapshot that
-/// classified `intervention` (catch-up); `None` for live intake.
 pub async fn mailbox_enqueue_observed_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -218,12 +209,18 @@ async fn enqueue_intervention(
     mut custody: Option<EnqueueCustody>,
 ) -> MailboxEnqueueOutcome {
     let history = observed.is_some() && shared.channel_restart_recovery_pending(channel_id);
+    let arrival = match observed {
+        Some(_) => Arrival::Recovered {
+            restarting: history,
+        },
+        None => Arrival::Queued,
+    };
     if let Some(outcome) = super::input_owner::ingress::enqueue_ordered(
         shared,
         provider,
         channel_id,
         &intervention,
-        history,
+        arrival,
         &mut custody,
     )
     .await

@@ -1,8 +1,5 @@
 // Ported from pingdotgg/t3code (MIT): apps/server/src/provider/acp/AntigravityProtocol.ts
 
-//! ACP request/reply codecs and how agy's native tool calls, questions and exit codes read.
-//! Subagent, swarm and plan mapping go with the child-work port; T3's UI shaping is not ported.
-
 use serde_json::{Value, json};
 
 use super::dialect::Dialect;
@@ -13,23 +10,19 @@ pub const TOOL_TEXT_TRUNCATED: &str = "[Earlier output truncated]\n\n";
 const COMMAND_LINE_TRUNCATED: &str = "\n\n[Command truncated]";
 
 pub const AUTH_REQUIRED: i64 = super::rpc::AUTH_REQUIRED;
-/// `agy acp` 1.5.23+ answers an unknown `sessionId` with this instead of `INVALID_PARAMS`.
 pub const RESOURCE_NOT_FOUND: i64 = super::rpc::RESOURCE_NOT_FOUND;
 pub const METHOD_NOT_FOUND: i64 = super::rpc::METHOD_NOT_FOUND;
 pub const INVALID_PARAMS: i64 = -32602;
 
-/// What an error response says about the request; any error response means agy did not run it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorClass {
     AuthRequired,
-    /// The session id is gone: the input was not delivered and a new session is needed.
     SessionNotFound,
     InvalidParams,
     MethodNotFound,
     Other,
 }
 
-/// -32002 names a lost session only for a method that addresses an existing session.
 pub fn names_session(method: &str) -> bool {
     method.starts_with("session/") && method != "session/new"
 }
@@ -67,7 +60,6 @@ pub(super) fn resume_rejected(
         }
 }
 
-/// `session/resume` reattaches a session a previous child created, without replaying history.
 pub fn resume_session_params(
     dialect: Dialect,
     session: &str,
@@ -79,7 +71,6 @@ pub fn resume_session_params(
     params
 }
 
-/// The `session/resume` reply carries no fields AgentDesk needs, but it must be an object.
 pub fn parse_resume(result: &Value) -> Result<(), String> {
     match result {
         Value::Object(_) => Ok(()),
@@ -113,7 +104,6 @@ pub(crate) fn tool_ended(status: Option<&str>) -> bool {
     matches!(status, Some("completed" | "failed" | "cancelled"))
 }
 
-/// One `tool_call` / `tool_call_update` as merged so far.
 #[derive(Clone, Copy, Debug)]
 pub struct ToolCall<'a> {
     pub id: &'a str,
@@ -139,7 +129,6 @@ impl<'a> ToolCall<'a> {
     }
 }
 
-/// JSON has one number type, so an integral `1.0` is the integer 1.
 fn json_int(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| {
         let number = value.as_f64()?;
@@ -153,7 +142,6 @@ fn char_len(text: &str) -> usize {
     text.chars().count()
 }
 
-/// Keeps the tail of long tool text.
 pub fn bound_text(text: &str, limit: usize) -> String {
     let len = char_len(text);
     if len <= limit {
@@ -163,7 +151,6 @@ pub fn bound_text(text: &str, limit: usize) -> String {
     format!("{TOOL_TEXT_TRUNCATED}{tail}")
 }
 
-/// A command line's program and target are at its start, so it keeps its head.
 pub fn bound_command_line(text: &str, limit: usize) -> String {
     let len = char_len(text);
     let marker = char_len(COMMAND_LINE_TRUNCATED);
@@ -174,13 +161,11 @@ pub fn bound_command_line(text: &str, limit: usize) -> String {
     format!("{head}{COMMAND_LINE_TRUNCATED}")
 }
 
-/// What agy's native run_command reported, under any of its field spellings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeCommand {
     pub command: Option<String>,
     pub cwd: Option<String>,
     pub exit_code: Option<i64>,
-    /// `completed` becomes `failed` for a non-zero exit, which agy reports as completed.
     pub status: Option<String>,
     pub kind: Option<String>,
 }
@@ -346,7 +331,6 @@ mod tests {
             None
         ));
         assert!(rpc::rpc_message(&new_agy, prompt).contains("not delivered"));
-        // -32002 to a request that names no existing session is not a lost session.
         assert_eq!(
             classify_error("initialize", new_agy.code),
             ErrorClass::Other
@@ -363,7 +347,6 @@ mod tests {
             invalid.code,
             Some("v1.5.22")
         ));
-        // From 1.5.23, or from an agy that reported no version, -32602 is a malformed request.
         assert!(!support::session_missing(
             prompt,
             invalid.code,
@@ -376,7 +359,6 @@ mod tests {
             Some("dev-build")
         ));
         assert!(!support::session_missing(prompt, -32603, Some("1.5.22")));
-        // `session/new` names no existing session, whatever the agy version.
         assert!(!support::session_missing(
             "session/new",
             invalid.code,

@@ -1,10 +1,6 @@
-//! A Pending execution from an earlier turn: attached once its own start is logged, or refused
-//! with a typed cause the owner waits on.
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
 
-/// A Pending execution from an earlier turn, attached once the log holds its own start; a pane
-/// without evidence is proven first, and each refusal is typed by its cause for the owner's wait.
 pub(super) fn pending_source(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
@@ -98,7 +94,6 @@ pub(super) fn pending_source(
     attach(turn, runtime, ports, nonce, (&session_id, resumed))
 }
 
-/// Pending execution `nonce` read again once its probe recorded the evidence it lacked.
 fn reloaded(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
@@ -108,7 +103,6 @@ fn reloaded(
         record.state == HostedState::Pending
     })
 }
-/// The turn's resolution of its unplaced Pending `nonce`: adopted, or retired for a fresh launch.
 fn unplaced_resolved(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,

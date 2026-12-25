@@ -1,5 +1,3 @@
-//! Tui session launch.
-
 pub mod launch_policy;
 mod project_trust;
 #[cfg(unix)]
@@ -8,14 +6,11 @@ pub use launch_policy::{prepare_codex_herdr_launch, validate_herdr_fresh_argv};
 use super::*;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
-/// Why a Codex Herdr launch is refused, judged from reads before its Pending row.
 #[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CodexHerdrLaunchRefused {
     CliMissing,
-    /// Without hooks no Source of the launch is ever recorded, so its first prompt has no commit.
     HooksUnavailable,
-    /// Without `--no-daemon` a shared app-server keeps the first launch's binding context.
     DaemonIsolationUnavailable,
 }
 
@@ -27,7 +22,6 @@ pub struct CodexHerdrLaunchable {
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 impl CodexHerdrLaunchable {
-    /// A launchable built field by field, for tests outside this module.
     pub fn from_parts_for_test(
         codex_bin: String,
         resolution: crate::services::platform::BinaryResolution,
@@ -79,8 +73,6 @@ pub(super) fn codex_herdr_launch_admissible()
     })
 }
 
-/// The Codex home a Herdr launch exports and its hooks verify sources under: the auth
-/// profile's, else this host's.
 #[cfg(unix)]
 pub(super) fn codex_herdr_home(
     auth_overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
@@ -98,7 +90,6 @@ pub(super) fn codex_herdr_home(
     }
 }
 
-/// `codex resume --help` within two seconds, when it exits successfully.
 fn codex_resume_help(
     codex_bin: &str,
     resolution: &crate::services::platform::BinaryResolution,

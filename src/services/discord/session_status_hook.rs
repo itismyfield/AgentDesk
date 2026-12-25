@@ -74,8 +74,6 @@ pub(super) async fn post_status(
         dispatched_origin: None,
     };
 
-    // The whole block (including the failure `warn!`) is instrumented, not just
-    // the request future, so the failure log also carries the span's fields.
     let span = crate::logging::session_span(
         "session_status_hook_post",
         agent_id,
@@ -225,8 +223,6 @@ mod tests {
         const CHILD: &str = "ADK_SESSION_STATUS_HOOK_SPAN_CHILD";
         const TEST: &str = "services::discord::session_status_hook::tests::post_status_span_carries_channel_and_session_identity";
         if std::env::var_os(CHILD).is_none() {
-            // internal_api's context is process-global; isolate in a fresh process so
-            // this never races a sibling test's context or reaches a live API.
             let result = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST, "--nocapture"])
                 .env(CHILD, "1")
@@ -244,8 +240,6 @@ mod tests {
 
         let logs = Arc::new(Mutex::new(Vec::new()));
         let writer = LogWriter(logs.clone());
-        // Same directive dcserver ships with, so this proves the span survives
-        // the production filter, not just a debug-level test filter.
         let subscriber = tracing_subscriber::fmt()
             .without_time()
             .with_ansi(false)
@@ -278,8 +272,6 @@ mod tests {
         });
 
         let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
-        // No context installed in this fresh child process, so `load_context()`
-        // errs and this failure line is reached deterministically, no socket.
         let line = logs
             .lines()
             .find(|line| line.contains("ADK session POST failed"))

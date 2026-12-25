@@ -1,4 +1,3 @@
-//! Runs a reserved cold attempt under the owner's writer and input scope.
 use super::drive::during_grant;
 use crate::services::claude_tui::owner_input;
 use crate::services::discord::grant_fence::GrantFence;

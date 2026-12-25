@@ -24,7 +24,7 @@ use crate::domain::host_observation::EffortResume;
 use crate::domain::retry_wait::RetryCause;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::claude::herdr_turn::first_input::{
-    Notice, Written, before_payload, run_input,
+    Notice, Written, before_payload, ready_write, run_input, watch_retry,
 };
 use crate::services::claude::herdr_turn::{
     Attached, HerdrTurn, HerdrTurnPorts, Seat, attach, bound_source, dispatch, handoff, load,
@@ -266,11 +266,18 @@ impl<'a> Place<'a> {
         }
         with_composer_mutation_lock(&self.owner.logical_key, || {
             let core = <CoreExecution as Seat>::of(record)?;
-            if !core.rests() || cancel_requested(turn.cancel.as_deref()) {
+            if cancel_requested(turn.cancel.as_deref())
+                || super::hosted_run::ready_pane(&core, &self.owner.logical_key).is_err()
+            {
                 return Ok(false);
             }
             not_held(nonce)?;
             self.row(record)?;
+            if cancel_requested(turn.cancel.as_deref())
+                || super::hosted_run::ready_pane(&core, &self.owner.logical_key).is_err()
+            {
+                return Ok(false);
+            }
             core.close().map_err(|why| format!("{nonce}: {why:?}"))?;
             self.retire(record).map(|()| true)
         })
@@ -509,7 +516,9 @@ impl Seat for CoreExecution {
             |attached, before, _| {
                 let core = &attached.target;
                 if !first {
-                    return typed(core.submit(prompt));
+                    let run = ready_write(logical, attached, cancel, || typed(core.submit(prompt)));
+                    let _ = crate::services::claude::herdr_turn::composer::take_touched();
+                    return run;
                 }
                 let recorded = || {
                     prompt_recorded(&attached.transcript, before).map_err(|error| error.to_string())
@@ -533,8 +542,15 @@ impl Seat for CoreExecution {
             }
             InputRun::Indeterminate { .. } => Err(SubmissionError::Guarded(run)),
             _ => {
+                if !first {
+                    watch_retry(logical, &submitted.attached);
+                }
                 let detail = format!("session took no key: {run:?}");
-                Err(before_payload(logical, &detail, None))
+                let unproven = match run {
+                    InputRun::Refused(InputRefusal::Unproven(end)) => Some(end),
+                    _ => None,
+                };
+                Err(before_payload(logical, &detail, unproven))
             }
         }
     }

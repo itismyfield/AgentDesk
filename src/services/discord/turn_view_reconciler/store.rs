@@ -233,7 +233,6 @@ impl TurnViewReconciler {
             return None;
         }
         let identity = self.resolve_persisted_identity(&record, shared, source)?;
-        // Old display versions retain their original letters after the pending marker changes.
         let mut legacy_queue_reactions = Vec::new();
         if record.version <= QUEUED_MARKER_ONLY_STATE_VERSION && recorded_applied.is_queue_marker()
         {

@@ -9,7 +9,6 @@ use super::deferred_restart::{
 };
 #[cfg(test)]
 use super::gateway_lease_recovery::{TerminalProof, terminal_proof};
-/// Background work each turn-executing runtime (gateway, confirmed standby, REST runner) starts
 pub(in crate::services::discord) fn run_bot_spawn_execution_runtime_tasks(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -60,9 +59,6 @@ fn run_bot_spawn_orphan_delete_retry(shared: &Arc<SharedData>, provider: &Provid
     });
 }
 
-/// Background: poll for the deferred restart marker for gateway and standby
-/// runtimes. The marker first fences admissions and cancels intake polling;
-/// health counters then provide the drain proof before the wrapper boots out.
 pub(super) fn run_bot_spawn_deferred_restart_poller(
     shared_for_tmux: &Arc<SharedData>,
     provider_for_setup: &ProviderKind,
@@ -73,11 +69,6 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
     crate::services::resident_loops::spawn_resident(name, async move {
         loop {
             tokio::time::sleep(DEFERRED_RESTART_POLL_INTERVAL).await;
-            // Quick-exit restart (#2713): dcserver no longer waits
-            // for all active turns to drain. The marker is a deploy
-            // request to persist cheap local state and exit; managed
-            // TUI/tmux sessions survive and the next process
-            // rehydrates transcript tailing from runtime state.
             if let Some(root) = crate::config::runtime_root() {
                 let marker = root.join("restart_pending");
                 if marker.exists() {
@@ -88,8 +79,6 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
                         continue;
                     };
                     if restart_request_matches(&root, "restart_cancelled", &nonce) {
-                        // #5254 §E8.1/§E8.5: the second rollback site owes the
-                        // same check — an absent latch proves nothing.
                         if !restart_commit_is_proven(&root, &nonce) {
                             rollback_deferred_restart(&shared_for_deferred);
                             tracing::info!(
@@ -157,23 +146,13 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
                             }
                             Ok(true) => {}
                         }
-                        // #5254 D4③: past the rename there is exactly one path
-                        // out. Supersession is not re-checked — exit is what a
-                        // newer request wants, the next process reads its
-                        // marker, and disposal is identity-scoped.
                         cancellation_guard.disarm();
                         identity_safe_dispose_restart_marker(&root, &nonce);
                         std::process::exit(0);
                     }
 
-                    // A non-final provider must keep its guard alive until the
-                    // final provider publishes the sentinel or cancellation
-                    // arrives. Returning here would strand its consumed slot.
                     loop {
                         tokio::time::sleep(DEFERRED_RESTART_POLL_INTERVAL).await;
-                        // #5254 D4④: the latch first. Once the final provider
-                        // commits, a cancellation published afterwards is late
-                        // for the whole process (§11-4).
                         if committed_nonce().as_deref() == Some(nonce.as_str()) {
                             cancellation_guard.disarm();
                             break;
@@ -196,9 +175,6 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
     });
 }
 
-/// Background: hot-reload skills on file changes (30s polling). Scans
-/// home-level AND all active project-level skill directories. Behavior-
-/// preserving extraction; JoinHandle discarded as inline.
 pub(super) fn run_bot_spawn_skills_hot_reload(
     shared_for_tmux: &Arc<SharedData>,
     provider_for_setup: &ProviderKind,
@@ -226,8 +202,6 @@ pub(super) fn run_bot_spawn_skills_hot_reload(
     });
 }
 
-/// Background: periodic cleanup for stale Discord upload files. No captures;
-/// behavior-preserving extraction.
 pub(super) fn run_bot_spawn_upload_cleanup(provider: &ProviderKind) {
     let name = format!("{}:discord_upload_cleanup", provider.as_str());
     crate::services::resident_loops::spawn_resident(name, async move {
@@ -260,9 +234,6 @@ fn periodic_catch_up_interval() -> std::time::Duration {
     std::time::Duration::from_secs(secs)
 }
 
-/// Background: bounded REST backstop for gateway message gaps. Startup
-/// recovery covers restart windows; this loop covers the rarer case where the
-/// gateway stays connected but a provider channel misses a MessageCreate event.
 pub(super) fn run_bot_spawn_periodic_catch_up(
     http: Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -292,8 +263,6 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
                     {
                         crate::services::discord::outbound::o_writer_io::agy::recovery::recover_pending(&http, &shared, None).await;
                         super::super::session_idle_cleanup::cleanup_idle_agy(&shared).await;
-                        super::super::turn_finalizer::active_supply::retry_channels(&shared)
-                            .await;
                     }
                 },
             )
@@ -309,7 +278,6 @@ pub(super) fn run_bot_spawn_stale_session_gc(
     let shared_for_session_gc = shared_clone.clone();
     let name = format!("{}:discord_stale_session_gc", provider.as_str());
     crate::services::resident_loops::spawn_resident(name, async move {
-        // Run every 10 minutes, initial delay 2 minutes
         tokio::time::sleep(tokio::time::Duration::from_secs(120)).await;
         loop {
             gc_stale_thread_sessions(&shared_for_session_gc).await;

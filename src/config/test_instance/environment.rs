@@ -27,7 +27,6 @@ pub struct Environment {
     pub(super) flags: BTreeMap<String, String>,
 }
 
-/// Loads the environment for the instance tests mounted in the root test host.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn load_for_test(root: &Path, manifest: &Value, config: &Value) -> Result<(), String> {
     Environment::load(root, manifest, config).map(drop)
@@ -647,18 +646,28 @@ impl LoginRelay {
 pub fn claude_login_presence() -> Option<bool> {
     Some(match &claude_login().ok().flatten()?.slot {
         Some(slot) => slots::claude_logged_in(slot),
-        None => metadata_command_present(&mut claude_login_metadata_command()),
+        None => claude_login_metadata_command()
+            .is_some_and(|mut command| metadata_command_present(&mut command)),
     })
 }
 
-pub fn claude_login_metadata_command() -> Command {
+pub fn claude_login_metadata_command() -> Option<Command> {
+    let user = crate::utils::home_path::effective_login_user()?;
     let mut command = Command::new(metadata_program());
-    // No -w/-g: inspect existence, never request the secret value.
-    command.args(["find-generic-password", "-s", "Claude Code-credentials"]);
+    command
+        .args([
+            "find-generic-password",
+            "-s",
+            "Claude Code-credentials",
+            "-a",
+            &user,
+        ])
+        .env("USER", &user)
+        .env("LOGNAME", &user);
     if let Ok(Some(login)) = claude_login() {
         command.env("HOME", &login.home);
     }
-    command
+    Some(command)
 }
 
 pub(crate) fn metadata_command_present(command: &mut Command) -> bool {
@@ -740,14 +749,14 @@ def run(argv, timeout, capture=False, env=None):
     return child.returncode, output
 
 try:
-    home, declared, metadata = sys.argv[1:]
+    home, declared, metadata, user = sys.argv[1:]
     code, output = run([home+'/.local/bin/cswap', 'list', '--json'], 30, True,
         {'HOME': home, 'PATH': '/opt/homebrew/bin:/usr/bin:/bin'})
     slot = json.loads(output)['activeAccountNumber']
     if code or type(slot) is not int or slot not in (2, 3) or slot != int(declared):
         sys.exit(1)
-    code, _ = run([metadata, 'find-generic-password', '-s', 'Claude Code-credentials'], 2,
-        env={**os.environ, 'HOME': home})
+    code, _ = run([metadata, 'find-generic-password', '-s', 'Claude Code-credentials', '-a', user], 2,
+        env={**os.environ, 'HOME': home, 'USER': user, 'LOGNAME': user})
     if code: sys.exit(1)
 except Exception:
     sys.exit(1)
@@ -759,7 +768,8 @@ fn admission_command(login: &ClaudeLogin) -> Command {
         .args(["-I", "-c", CLAUDE_ADMISSION])
         .arg(&login.home)
         .arg(login.account_slot.to_string())
-        .arg(metadata_program());
+        .arg(metadata_program())
+        .arg(&login.user);
     command
 }
 
@@ -849,14 +859,7 @@ impl ClaudeLogin {
         for p in [&home, &config_dir, &cli].into_iter().chain(&slot) {
             checked_path(p)?;
         }
-        let user = Command::new("/usr/bin/id")
-            .arg("-un")
-            .env_clear()
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .and_then(|output| String::from_utf8(output.stdout).ok())
-            .filter(|name| !name.trim().is_empty())
+        let user = crate::utils::home_path::effective_login_user()
             .ok_or_else(|| rejected("claude_login.user"))?;
         Ok(Some(Self {
             home,
@@ -864,7 +867,7 @@ impl ClaudeLogin {
             cli,
             account_slot,
             slot,
-            user: user.trim().to_owned(),
+            user,
         }))
     }
 

@@ -15,7 +15,6 @@ pub enum RetiredHoldOutcome {
     Failed(String),
 }
 
-/// Rechecks the retired execution's own hold before preparing or committing its successor.
 #[cfg(unix)]
 pub(super) async fn before_fresh(
     owner: &HostedOwner,
@@ -73,7 +72,6 @@ async fn checked_before_fresh(
     }
 }
 
-/// Removes only this nonce's hold; even an earlier unlink needs a directory flush.
 #[cfg(unix)]
 pub fn release(nonce: &str) -> RetiredHoldOutcome {
     let (path, _) = match crate::services::claude::herdr_turn::unlink_hold(nonce) {
@@ -83,7 +81,6 @@ pub fn release(nonce: &str) -> RetiredHoldOutcome {
     let Some(parent) = path.parent() else {
         return RetiredHoldOutcome::Failed("hold has no parent directory".into());
     };
-    // Path-resolution NotFound includes missing ancestors, which also establish namespace absence.
     match std::fs::symlink_metadata(parent) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return RetiredHoldOutcome::Durable;
@@ -94,7 +91,6 @@ pub fn release(nonce: &str) -> RetiredHoldOutcome {
     match sync_parent(&path) {
         Ok(()) => RetiredHoldOutcome::Durable,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            // Reconfirm path-resolution absence, including ancestors; read failures prove nothing.
             match std::fs::symlink_metadata(parent) {
                 Err(missing) if missing.kind() == io::ErrorKind::NotFound => {
                     RetiredHoldOutcome::Durable
@@ -107,7 +103,6 @@ pub fn release(nonce: &str) -> RetiredHoldOutcome {
     }
 }
 
-/// No supported directory flush: refuse before resolving or touching any hold.
 #[cfg(not(unix))]
 pub(crate) fn release(_nonce: &str) -> RetiredHoldOutcome {
     RetiredHoldOutcome::NotDurable("retired hold durability is unavailable on this platform".into())

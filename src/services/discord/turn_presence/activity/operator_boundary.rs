@@ -1,4 +1,3 @@
-//! An operator close may retire only the open transcript it observed before releasing its lease.
 use super::*;
 use crate::services::tui_o::shadow::{SourceId, capture::Fingerprint};
 use crate::services::tui_o::writer::input_facts::ChannelFact;

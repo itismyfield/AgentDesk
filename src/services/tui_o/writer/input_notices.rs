@@ -1,8 +1,6 @@
 //! Native input identity and provenance; the writer owns Claude terminal-input notices.
 
 // Test builds open it to the admission tests mounted in the discord-layer test host.
-#[cfg(unix)]
-pub(super) mod absorption;
 #[cfg(not(any(test, feature = "test-support")))]
 pub(super) mod admission;
 #[cfg(any(test, feature = "test-support"))]
@@ -12,13 +10,13 @@ pub(super) mod ownership;
 
 pub(super) type NativeNoticeLookup = ownership::Lookup<NoticeOrigin>;
 
+use ownership::NoticeOwner;
 use std::collections::HashMap;
 
 use sha2::{Digest, Sha256};
 
 use super::pieces::PieceWork;
 use crate::services::discord::session_notice::input_notice;
-use crate::services::tui_input::human_frame::history::{self, ObservedAttempt};
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
 pub use crate::services::tui_o::store::ledger::input_notices::NoticeOrigin;
 use crate::services::tui_o::store::ledger::input_notices::RecordId;
@@ -96,63 +94,15 @@ pub(crate) fn needs_origin(record: &CapturedRecord) -> bool {
             .is_some_and(|input| !discord_input(&input.prompt) && input.notice().is_some())
 }
 
-enum NoticeOwnership {
-    Known,
-    KnownCommand,
-    Pending,
-    Unowned,
-}
-
-fn exact_notice_owner(
+fn notice_owner(
     native: Option<&NativeNoticeLookup>,
     origin: &NoticeOrigin,
     prompt: &str,
     input_uuid: &str,
     command_uuid: Option<&str>,
-    absorbed: bool,
-) -> Result<NoticeOwnership, String> {
-    if let Some(lookup) = native {
-        use ownership::NoticeOwner;
-        match lookup(origin, prompt, input_uuid, command_uuid)? {
-            NoticeOwner::Injected => return Ok(NoticeOwnership::Known),
-            NoticeOwner::Pending | NoticeOwner::Busy => return Ok(NoticeOwnership::Pending),
-            NoticeOwner::Unowned => return Ok(NoticeOwnership::Unowned),
-            NoticeOwner::Other => {}
-        }
-    }
-    observed_notice_attempt(
-        &origin.logical_session,
-        std::slice::from_ref(&prompt.to_owned()),
-        input_uuid,
-        command_uuid,
-        absorbed,
-    )
-}
-
-fn observed_notice_attempt(
-    session: &str,
-    prompts: &[String],
-    input_uuid: &str,
-    command_row_uuid: Option<&str>,
-    absorbed: bool,
-) -> Result<NoticeOwnership, String> {
-    let row = command_row_uuid.unwrap_or(input_uuid);
-    let observed = |uuid| history::observed_attempt_checked("claude", session, prompts, Some(uuid));
-    let attempt = if absorbed {
-        history::observed_attempt_checked("claude", session, prompts, None)?
-    } else {
-        observed(row)?
-    };
-    Ok(match attempt {
-        ObservedAttempt::Known(_) if command_row_uuid.is_some() => NoticeOwnership::KnownCommand,
-        ObservedAttempt::Known(_) => NoticeOwnership::Known,
-        ObservedAttempt::Pending
-            if row != input_uuid && matches!(observed(input_uuid)?, ObservedAttempt::Known(_)) =>
-        {
-            NoticeOwnership::Known
-        }
-        ObservedAttempt::Pending => NoticeOwnership::Pending,
-        ObservedAttempt::None => NoticeOwnership::Unowned,
+) -> Result<NoticeOwner, String> {
+    native.map_or(Ok(NoticeOwner::Unowned), |lookup| {
+        lookup(origin, prompt, input_uuid, command_uuid)
     })
 }
 
@@ -221,23 +171,18 @@ impl Projection {
         {
             return Err("input notice has incomplete original provenance".into());
         }
-        match exact_notice_owner(
+        match notice_owner(
             self.native.as_ref(),
             &origin,
             &prompt,
             &native_key,
             command_row_uuid.as_deref(),
-            tui_prompt_dedupe::is_claude_absorbed_remove(&value),
         )? {
-            NoticeOwnership::Known => return Ok(None),
-            // Keep the physical receipt row until ownership settles the original input key.
-            NoticeOwnership::KnownCommand => {
-                return Err("input notice awaiting ownership settlement".into());
-            }
-            NoticeOwnership::Pending => {
+            NoticeOwner::Injected => return Ok(None),
+            NoticeOwner::Pending | NoticeOwner::Busy => {
                 return Err("input notice injection ownership pending".into());
             }
-            NoticeOwnership::Unowned => {}
+            NoticeOwner::Unowned => {}
         }
         let unit_key = UnitKey {
             channel_id: channel,

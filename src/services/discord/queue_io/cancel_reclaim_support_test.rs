@@ -233,7 +233,6 @@ pub(super) fn listener_event_completed(channel: ChannelId) {
     }
 }
 
-/// Observes completed processing, including requests coalesced while an earlier request runs.
 pub struct KickoffCompletion {
     channel: ChannelId,
     completion: Arc<Completion>,
@@ -327,7 +326,6 @@ impl Drop for KickoffCompletion {
     }
 }
 
-/// Records the initial snapshot only after its real generic kick task finished.
 pub(super) fn post_enqueue_snapshot_finished(channel: ChannelId, queue_len: usize) {
     if let Some(state) = completion_state(channel) {
         state.lock().unwrap().post_enqueue_snapshots.push(queue_len);

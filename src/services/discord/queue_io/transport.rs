@@ -3,8 +3,6 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-/// Discord dependencies shared by leader and worker intake paths.
-/// Workers pass no cache or live Context; leaders supply both for chained dispatch.
 #[derive(Clone, Copy)]
 pub struct IntakeDeps<'a> {
     pub http: &'a Arc<serenity::http::Http>,
@@ -14,8 +12,6 @@ pub struct IntakeDeps<'a> {
     pub token: &'a str,
 }
 
-/// Owned HTTP handle plus borrowed runtime credentials. Gateway cache is an
-/// optional optimization; workers use the same intake and policy checks over REST.
 pub struct QueueTransport<'a> {
     http: Arc<serenity::Http>,
     ctx: Option<&'a serenity::Context>,

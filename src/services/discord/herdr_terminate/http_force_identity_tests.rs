@@ -1,6 +1,3 @@
-//! The execution an HTTP force cancel or force-kill first selected binds its run to the end: a
-//! successor execution published on the same row after that read is refused before any close.
-
 use crate::db::dispatched_sessions::hosted_execution::{
     self as hosted, ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLookup,
     HostedLookupKey, HostedObservation, HostedOwner, HostedRecord,
@@ -20,18 +17,14 @@ const IDENTITY: &str = "execution identity differs";
 const SUCCESSOR_NONCE: &str = "successor-execution";
 const MOVED_ROOT: &str = "/moved-runtime-root";
 
-/// The row's record as another execution of it: a new nonce throughout, on the launched pane.
 const NONCE_SWAP: &str = "UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(jsonb_set(jsonb_set(hosted_execution, '{execution_nonce}', '\"successor-execution\"'), '{source_ref,execution_nonce}', '\"successor-execution\"'), '{expected,binding_nonce}', '\"successor-execution\"'), '{location,pane_id}', '\"w2-1\"') WHERE session_key = $1";
-/// The row's record under another owner field, one the service's own checks never read.
 const OWNER_MOVE: &str = "UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,runtime_root}', '\"/moved-runtime-root\"'), '{source_ref,runtime_root}', '\"/moved-runtime-root\"') WHERE session_key = $1";
 
-/// Each edit with the nonce and owner root the row records once it applied.
 const EDITS: [(&str, &str, &str); 2] = [
     (NONCE_SWAP, SUCCESSOR_NONCE, ""),
     (OWNER_MOVE, herdr::EXECUTION, MOVED_ROOT),
 ];
 
-/// A probe applying `edit` to the selected row right after the selection read.
 fn rewrite(node: &Node, edit: &'static str, flag: Arc<AtomicBool>) -> SettlementWindowProbe {
     let (pool, key) = (node.pool.clone(), node.key.clone());
     Box::new(move || {
@@ -43,7 +36,6 @@ fn rewrite(node: &Node, edit: &'static str, flag: Arc<AtomicBool>) -> Settlement
     })
 }
 
-/// The record's owner root, asserting the row still decodes as a known record of `nonce`.
 async fn recorded_root(node: &Node, nonce: &str) -> String {
     let row = herdr::row(&node.pool, &node.key).await;
     assert_eq!(row, Some((herdr::HostedState::Bound, nonce.to_string())));
@@ -57,7 +49,6 @@ async fn recorded_root(node: &Node, nonce: &str) -> String {
     root
 }
 
-/// The turn holding the channel is `nonce`'s and nothing cancelled it.
 async fn runs(node: &Node, nonce: &str) {
     let turn = test_turn::active(&node.shared, channel()).await;
     let turn = turn.expect("the turn still runs");
@@ -65,13 +56,11 @@ async fn runs(node: &Node, nonce: &str) {
     assert!(!turn.cancelled.load(Ordering::SeqCst));
 }
 
-/// A fresh database and runtime with the row active on `dispatch`.
 async fn rebind(previous: Node, rig: &herdr::P11TerminationRig, dispatch: Option<&str>) -> Node {
     previous.finish().await;
     Node::bind(rig, herdr::HostedState::Bound, dispatch).await
 }
 
-/// `request` as the owner receives it forwarded from another node.
 async fn forwarded(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, Value) {
     let bearer = format!("Bearer {AUTH}");
     let headers = [
@@ -84,8 +73,6 @@ async fn forwarded(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, V
     crate::server::routes::cancel_route_test_post(app, uri, &headers, &body).await
 }
 
-// A forced cancel retires only the execution its own read selected: any later execution on the row
-// is refused before any close, and the running turn, session, dispatches and queue stay.
 #[test]
 fn e07_initial_execution_identity_is_immutable_pg() {
     let name = "e07_initial_execution_identity_is_immutable_pg";
@@ -115,7 +102,6 @@ fn e07_initial_execution_identity_is_immutable_pg() {
             }
         }
 
-        // A forwarded cancel: the receiver's own selection read is where the identity starts.
         node = rebind(node, &rig, Some(DISPATCH)).await;
         let owner = Some(herdr::NODE);
         node.sql(
@@ -139,7 +125,6 @@ fn e07_initial_execution_identity_is_immutable_pg() {
         assert_eq!(node.effects(&rig).await, Effects { row, ..untouched });
         runs(&node, "turn-a").await;
 
-        // No dispatch selected is an expectation too: a dispatched successor turn is refused.
         node = rebind(node, &rig, None).await;
         node.start(51, "turn-a").await;
         let untouched = node.effects(&rig).await;
@@ -163,7 +148,6 @@ fn e07_initial_execution_identity_is_immutable_pg() {
         );
         runs(&node, "turn-b").await;
 
-        // The production order: A's turn ends, A retires, B launches fresh and runs a turn.
         node = rebind(node, &rig, None).await;
         node.start(51, "turn-a").await;
         let untouched = node.effects(&rig).await;
@@ -177,7 +161,6 @@ fn e07_initial_execution_identity_is_immutable_pg() {
         assert_eq!(termination(status, &reply), refused, "{reply}");
         let row = Some((herdr::HostedState::Bound, b));
         let after = node.effects(&rig).await;
-        // Only the launch released A's hold; B's pane got no close and its row is still Bound.
         let kept = Effects {
             row,
             held: false,
@@ -189,8 +172,6 @@ fn e07_initial_execution_identity_is_immutable_pg() {
     });
 }
 
-// A force-kill retires only the execution its own read selected, retry on: any later execution on
-// the row is refused before any close, with no retry and the running turn kept.
 #[test]
 fn e08_initial_execution_identity_is_immutable_pg() {
     let name = "e08_initial_execution_identity_is_immutable_pg";
@@ -222,7 +203,6 @@ fn e08_initial_execution_identity_is_immutable_pg() {
             }
         }
 
-        // A forwarded force-kill: the receiver's own read is where the identity starts.
         node = Node::again_e08(node, &rig).await;
         let owner = Some(herdr::NODE);
         node.sql(
@@ -246,7 +226,6 @@ fn e08_initial_execution_identity_is_immutable_pg() {
         assert_eq!(node.killed(&rig).await, Killed { row, ..untouched });
         runs(&node, "turn-a").await;
 
-        // No dispatch selected is an expectation too: a dispatched successor turn is refused.
         node = Node::again_e08(node, &rig).await;
         node.sql(undispatched, None).await;
         node.start(51, "turn-a").await;
@@ -328,7 +307,6 @@ fn agy_http_force(name: &str, kill: bool) {
     });
 }
 
-/// An HTTP expectation of the rig's own owner and no dispatch.
 pub(crate) fn unbound(rig: &herdr::P11TerminationRig, node: &Node) -> Expected {
     let owner = rig.record(&node.shared.token_hash, &node.key).owner;
     Expected {
@@ -338,7 +316,6 @@ pub(crate) fn unbound(rig: &herdr::P11TerminationRig, node: &Node) -> Expected {
     }
 }
 
-/// The selected row read as a known record.
 async fn observed(pool: &sqlx::PgPool, key: &str) -> (HostedObservation, HostedExecution) {
     let lookup = hosted::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await;
     let HostedLookup::Found(observed) = lookup else {
@@ -350,8 +327,6 @@ async fn observed(pool: &sqlx::PgPool, key: &str) -> (HostedObservation, HostedE
     (observed, *record)
 }
 
-/// A probe in which A's turn ends, its execution retires, B launches fresh on the row through the
-/// production launch and binds, and B's turn starts with no dispatch; `launched` gets B's nonce.
 fn successor_launched(
     node: &Node,
     flag: Arc<AtomicBool>,
@@ -390,7 +365,6 @@ fn successor_launched(
     })
 }
 
-/// B's fresh launch over `a`'s retired row on `a`'s endpoint, for the same owner.
 async fn launch_successor(pool: &sqlx::PgPool, a: &HostedExecution) -> String {
     let location = a.location.as_ref().expect("a recorded pane");
     let endpoint = HerdrLaunchEndpoint {
@@ -408,7 +382,6 @@ async fn launch_successor(pool: &sqlx::PgPool, a: &HostedExecution) -> String {
     .await
 }
 
-/// A fresh production launch of `owner`'s row on `endpoint` through `host`; its nonce.
 async fn launch_fresh(
     pool: &sqlx::PgPool,
     endpoint: HerdrLaunchEndpoint,
@@ -460,7 +433,6 @@ async fn launch_fresh(
     execution_nonce
 }
 
-/// B's launch host: resume-on-restore off, one created pane and its evidence.
 struct Successor(crate::services::herdr_launch::policy::fixture::Grants);
 
 impl HerdrLaunchHost for Successor {

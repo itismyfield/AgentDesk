@@ -1,5 +1,3 @@
-//! `POST /api/agents/{id}/turn/deliver`: human input that starts or queues a turn.
-
 use axum::{
     Json,
     body::Bytes,
@@ -106,7 +104,6 @@ fn bad_request(error: &str) -> RouteResponse {
     failure(StatusCode::BAD_REQUEST, error)
 }
 
-/// A request cannot name the Decision source itself: only an approved PG event delivers under it.
 pub(super) fn refuse_decision_source(
     source: Option<&str>,
     metadata: Option<&Value>,
@@ -115,8 +112,6 @@ pub(super) fn refuse_decision_source(
     self_declared(source, metadata).then(|| bad_request(SOURCE_REFUSED))
 }
 
-/// Only a canonical positive decimal snowflake is accepted, so no alternate
-/// spelling can alias an allowed id.
 fn parse_author_id(raw: &str) -> Option<u64> {
     let canonical = !raw.starts_with('0') && raw.len() <= 20;
     let digits = !raw.is_empty() && raw.bytes().all(|byte| byte.is_ascii_digit());
@@ -131,8 +126,6 @@ fn non_empty(value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// The caller extractor comes first: a caller the server did not authenticate is refused
-/// before the path or the body is read, so a body author alone never admits input.
 pub async fn deliver_turn_input(
     caller: HumanInputCaller,
     State(state): State<AppState>,
@@ -191,7 +184,6 @@ pub async fn deliver_turn_input(
         super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "deliver", "invalid_origin");
         return bad_request("origin_id_too_long");
     }
-    // The input as the delivery stores it; the Decision source is refused on exactly these fields.
     let human_input = json!({"human_input": {
         "source": source,
         "origin_id": origin_id,
@@ -810,7 +802,6 @@ mod tests {
         );
     }
 
-    /// A delivery from `peer` (none: no socket) with extra headers.
     fn delivery_from(peer: Option<&str>, headers: &[(&str, &str)], body: Body) -> Request<Body> {
         let mut request = Request::builder()
             .method(Method::POST)
@@ -847,7 +838,6 @@ mod tests {
         ] {
             let polls = Arc::new(AtomicUsize::new(0));
             let counter = polls.clone();
-            // Read, this body would fail as invalid JSON; a refusal must come without reading it.
             let body = Body::from_stream(futures::stream::once(async move {
                 counter.fetch_add(1, Ordering::SeqCst);
                 Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"not json"))

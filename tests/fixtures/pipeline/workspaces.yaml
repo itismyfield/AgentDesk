@@ -9,17 +9,19 @@ workspaces:
     decision_agent: project-agentdesk
     tools_dir: ~/tools/agentdesk
     nodes: [release-node]
+    pause_safe_tools: [review_skip, ci_status]
+    landing_rules: {tools: [merge_pr], verifier: devverify, input: land.pr}
     tools:
       lane_mac: {argv: [lane_run.sh, mac], lane: [claude, codex, antigravity], resource: lane_mac}
       lane_wsl: {argv: [lane_run.sh, wsl], lane: [claude, codex], resource: lane_wsl}
       lane_dots: {argv: [lane_run.sh, dots], lane: [codex], resource: lane_dots}
       code_ready_check: {argv: [code_ready_check.sh], resource: heavy_static, measures: [pushed, prod_net, static_failures, added_tests_not_run]}
-      devverify: {params: {paths: [lifecycle, high]}, argv: [devverify.sh], measures: [providers_failed, providers_unverified]}
+      devverify: {params: {paths: [lifecycle, high]}, argv: [devverify.sh], measures: [providers_failed, providers_unverified, production_scale, workload_size, before_after]}
       review_skip: {params: {kind: [design, code]}, argv: [review_skip.sh], measures: [skip]}
       paid_skip: {argv: [paid_skip.sh], measures: [skip], paid: {usd: 0.01}}
       land_pr: {argv: [land_pr.sh], resource: land, fail_classes: [conflict]}
       land_pr_batch: {argv: [land_pr.sh, --batch], resource: land, batch_max: 8, batch_wait_s: 600, fail_classes: [conflict]}
-      ci_status: {argv: [ci_status.sh], measures: [required_failed, required_missing], fail_classes: [rebuild, runner, common]}
+      ci_status: {argv: [ci_status.sh], measures: [required_failed, required_missing, required_skipped, tests_executed, ci_failure_evidence], fail_classes: [rebuild, runner, common]}
       merge_pr: {argv: [merge_pr.sh], resource: land, fail_classes: [conflict]}
       deploy_release: {argv: [deploy_release.sh], resource: release_deploy, fail_classes: [main_red]}
       close_issue: {argv: [close_issue.sh]}

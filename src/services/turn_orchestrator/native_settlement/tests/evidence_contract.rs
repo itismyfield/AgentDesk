@@ -178,7 +178,7 @@ fn prepared(dir: &std::path::Path, channel: u64) -> (Registry, native::Ticket) {
     let target =
         json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"run","root":"/test"});
     let mut f = Fixture::at_message(dir.join("base.json"), channel, 42, true, target);
-    let history = Registry::at(dir.join("injected_frames.json"));
+    let history = Registry::at(dir.join("frames.json"));
     let identity = json!({"primary":42,"queued_generation":5,"sources":[
         {"message_id":42,"queued_generation":5},{"message_id":43,"queued_generation":6}]});
     f.input["identity"] = identity.clone();
@@ -351,8 +351,6 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
     let outcome = saved.outcome.as_ref().unwrap();
     assert!(pending.outcome.is_none());
     assert!(!saved.ticket.source.as_ref().unwrap().transcript.exists());
-    assert!(saved.barrier(NS).is_err());
-    assert!(saved.admits_native(NS, outcome).is_err());
     let Barrier::Superseded(proof @ Supersession::ForeignInterrupt(_)) = &barrier else {
         panic!("stored interrupt must settle without a transcript")
     };

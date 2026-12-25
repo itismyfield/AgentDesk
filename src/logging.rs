@@ -16,7 +16,6 @@ pub mod pg_census;
 const DEFAULT_DCSERVER_LOG_MAX_BYTES: u64 = 100 * 1024 * 1024;
 const DEFAULT_DCSERVER_LOG_MAX_FILES: usize = 10;
 
-/// The directive every shipped dcserver process adds on top of `RUST_LOG`.
 pub const DEFAULT_TRACING_DIRECTIVE: &str =
     "agentdesk=info,adk_discord=info,adk_engine=info,adk_runtime=info,maintenance=info";
 
@@ -196,8 +195,6 @@ fn init_dcserver_tracing_once() -> Result<()> {
     use tracing_subscriber::Layer as _;
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;
-    // The fmt layer keeps its own filter; the intake timing layer sees only SQLx events under an
-    // intake trace, and `log` keeps the fmt layer's max level.
     let filter = tracing_env_filter()?;
     let log_max = log_level(filter.max_level_hint());
     tracing_subscriber::registry()
@@ -311,10 +308,6 @@ struct RedactingIoGuard<W> {
     inner: W,
 }
 
-/// Redacts bytes written through tracing stdout and the dcserver rotating log
-/// writer. The tmux wrapper also redacts dynamic stderr messages by explicitly
-/// calling `redact_log_text`; arbitrary `println!`/`eprintln!` calls are not
-/// globally intercepted.
 impl<'a> MakeWriter<'a> for RedactingStdout {
     type Writer = RedactingIoGuard<io::Stdout>;
 
@@ -540,8 +533,6 @@ mod rotation_tests {
     }
 }
 
-/// Test log capture: tracing-core's JustOne fast path caches the first hitting thread's
-/// interest, so a subscriber-less test thread can cache `never` under a live capture.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_capture {
     use std::sync::OnceLock;
@@ -556,8 +547,6 @@ pub mod test_capture {
         tracing_subscriber::registry().with(super::intake_timing::layer())
     }
 
-    /// Registered but never installed as any thread's default, so it receives no
-    /// events. `sometimes` keeps every callsite's cached interest off `never`.
     struct InterestPin;
 
     impl Subscriber for InterestPin {
@@ -565,8 +554,6 @@ pub mod test_capture {
             Interest::sometimes()
         }
 
-        // OFF is the identity for the global max level, which stays the max over
-        // the real dispatchers.
         fn max_level_hint(&self) -> Option<LevelFilter> {
             Some(LevelFilter::OFF)
         }
@@ -590,8 +577,6 @@ pub mod test_capture {
         fn exit(&self, _: &span::Id) {}
     }
 
-    /// Call before installing a capture subscriber. Two permanent registrations
-    /// keep tracing-core off its single-dispatcher path for the whole process.
     pub fn pin_callsite_interest() {
         static PINS: OnceLock<[Dispatch; 2]> = OnceLock::new();
         PINS.get_or_init(|| [Dispatch::new(InterestPin), Dispatch::new(InterestPin)]);
@@ -637,8 +622,6 @@ pub mod test_capture {
 
         const CHILD_MODE: &str = "ADK_INTEREST_PIN_CHILD_MODE";
 
-        /// Runs the scenario in a fresh test process so no other registrar or earlier pin
-        /// masks the defect: unpinned it must lose probes, pinned it must lose none.
         #[test]
         fn a_callsite_first_hit_without_a_subscriber_still_reaches_a_live_capture() {
             let Ok(mode) = std::env::var(CHILD_MODE) else {

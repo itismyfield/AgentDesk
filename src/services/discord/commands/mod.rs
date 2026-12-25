@@ -61,17 +61,17 @@ pub(in crate::services::discord) use command_policy::{
 pub(in crate::services::discord) use super::model_catalog::{
     provider_supports_model_override, validate_model_input,
 };
-#[cfg(test)]
-pub(in crate::services::discord) use config::channel_model_and_effort;
 pub(super) use config::cmd_allowall;
 pub(in crate::services::discord) use config::provider_settings::ProviderSettingsExt;
 pub(in crate::services::discord) use config::{
     ModelPickerAction, build_model_picker_components_from_snapshot,
     build_model_picker_embed_from_snapshot, channel_effort_level, channel_fast_mode_setting,
     clear_model_picker_pending, current_working_dir, effective_model_snapshot,
-    model_picker_pending_to_override, parse_model_picker_custom_id, turn_launch_settings,
-    update_channel_model_override,
+    model_grade_replaces_configured_effort, model_picker_pending_to_override,
+    parse_model_picker_custom_id, turn_launch_settings, update_channel_model_override,
 };
+#[cfg(test)]
+pub(in crate::services::discord) use config::{channel_model_and_effort, update_channel_effort};
 pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 #[cfg(test)]
 pub(in crate::services::discord) use control::clear_channel_session_state;
@@ -108,10 +108,10 @@ pub(in crate::services::discord) mod effort_restart;
 
 #[cfg(unix)]
 pub(in crate::services::discord) use restart::herdr::resume as resume_herdr;
-#[cfg(unix)]
-pub(in crate::services::discord) use restart::herdr_seed_permit;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use restart::{SayProbe, restart_channel_probed_for_tests};
+#[cfg(unix)]
+pub(in crate::services::discord) use restart::{SeedBlocked, herdr_seed_permit};
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use restart::{
     probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests,

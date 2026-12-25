@@ -63,9 +63,6 @@ fn yaml_remove(parent: &mut serde_yaml::Value, key: &str) {
     }
 }
 
-// Promote existing scalar values/keys using the typed interpretation, without
-// inserting defaults or removing unknown document fields. Unsupported shapes
-// are caught by the typed equivalence gate before any write.
 fn preserve_string_scalars(raw: &mut serde_yaml::Value, typed: &serde_yaml::Value) {
     use serde_yaml::Value;
     match (raw, typed) {
@@ -112,8 +109,6 @@ fn preserve_string_scalars(raw: &mut serde_yaml::Value, typed: &serde_yaml::Valu
     }
 }
 
-/// Replace the owned bot provider/agent/auth block, preserving other typed values
-/// and unknown fields outside auth. Comments and scalar presentation may change.
 fn patch_bot_settings_yaml(
     original: &str,
     mut expected: crate::config::Config,
@@ -174,8 +169,6 @@ fn persist_bot_auth_to_yaml_checked(
         return Ok(());
     };
     if !path.is_file() {
-        // No file means no configured bot this write-back could own; the old
-        // `Config::default()` branch reached the same early return below.
         return Ok(());
     }
 
@@ -185,14 +178,9 @@ fn persist_bot_auth_to_yaml_checked(
     crate::config::validate_config(&config).map_err(|err| config_io_error(&path, err))?;
 
     let Some(bot_name) = super::resolved_config_bot_name(&config, token) else {
-        // Do not mutate YAML for tokens that are not managed by agentdesk.yaml.
-        // This prevents owner imprinting from an unconfigured bot from overwriting
-        // the shared discord.owner_id used by configured bots.
         return Ok(());
     };
 
-    // Keep the onboarding-configured owner stable; runtime settings should only
-    // fill the owner when the YAML is still unset.
     let owner_id_to_set = match config.discord.owner_id {
         Some(_) => None,
         None => settings.owner_user_id,
@@ -393,8 +381,6 @@ fn save_runtime_bot_settings_checked(
     write_bytes_atomically(&path, &rendered)
 }
 
-/// Writes the local Claude TUI launch settings, the pending relaunches and effort levels, into the
-/// bot's entry the runtime save just wrote, adding the entry when the save left none.
 fn save_tui_launch_settings(token: &str, settings: &DiscordBotSettings) -> std::io::Result<()> {
     let Some(path) = bot_settings_path() else {
         return Ok(());
@@ -623,9 +609,6 @@ mod runtime_settings_tests {
 mod yaml_write_back_secret_tests {
     use super::*;
 
-    /// A settings YAML that carries both `#[serde(skip_serializing)]` secrets in
-    /// the tree: `server.auth_token` (`config.rs:125`) and `discord.bots.*.token`
-    /// (`config.rs:242`).
     const FIXTURE: &str = concat!(
         "server:\n",
         "  host: 0.0.0.0\n",
@@ -648,10 +631,6 @@ mod yaml_write_back_secret_tests {
         }
     }
 
-    /// #5750 — a Discord settings write-back must not delete secrets it never
-    /// read back. The whole-`Config` re-serialization it replaced dropped every
-    /// `skip_serializing` field, which silently disarmed the `/ws` auth gate
-    /// (`src/server/ws.rs:33`) without a restart.
     #[test]
     fn bot_settings_write_back_keeps_skip_serializing_secrets_on_disk() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -686,7 +665,6 @@ mod yaml_write_back_secret_tests {
         );
     }
 
-    /// Unmodelled keys survive, though YAML presentation may change.
     #[test]
     fn bot_settings_write_back_preserves_unowned_document_keys() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -708,23 +686,6 @@ mod yaml_write_back_secret_tests {
         );
     }
 
-    /// #5071 T5 A6 — the mixed-version half of the same contract, pinned at the
-    /// shape that actually threatens the #5464 relay-authority rollout dial.
-    ///
-    /// The test above covers a whole top-level section this binary does not
-    /// model. The downgrade case is narrower and is NOT implied by it: a key a
-    /// newer binary wrote inside a section this one DOES model, which this
-    /// binary's typed `Config` parses past and drops (`RuntimeSettingsConfig`
-    /// carries no `deny_unknown_fields`). Were the write-back rendering the
-    /// typed tree, that key would vanish on the first Discord settings command
-    /// an older binary served — silently returning the dial to `Legacy/0` with
-    /// no config edit and no restart to point at. That is the loss #5464 T5 S1
-    /// review follow-up 2 booked as "mixed-version whole-config rewrite loses
-    /// the new dial keys", and PR #5803 (#5750) closed it by patching the
-    /// parsed document instead of re-rendering it. This asserts that closure at
-    /// the dial's own shape rather than inferring it from the top-level case.
-    ///
-    /// The fixture MUST carry a modelled `runtime` key beside the unknown one.
     #[test]
     fn bot_settings_write_back_preserves_unknown_keys_inside_modelled_sections() {
         let dir = tempfile::tempdir().expect("tempdir");

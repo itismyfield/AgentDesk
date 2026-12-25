@@ -1,4 +1,3 @@
-//! Shared ordering for user context; attachment lifetime remains with the provider invocation.
 use super::*;
 use crate::services::discord::prompt_builder::ChannelRecentContextManifestInput;
 

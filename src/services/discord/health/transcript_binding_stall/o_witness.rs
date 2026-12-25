@@ -8,13 +8,9 @@ use crate::services::discord::relay_health::{
 };
 use crate::services::tui_o::writer::progress::{self, ChannelProgress};
 
-/// What health can see of the actor that posts an O-owned channel's body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::services::discord) enum OWitness {
-    /// O owns the channel, but no running actor published a position.
     Unwitnessed,
-    /// The actor's latest position, and how long its ledger serial has stood still as this
-    /// process saw it. A position first seen now has stood still for zero seconds.
     Seen {
         debt: usize,
         unsealed: bool,
@@ -22,32 +18,26 @@ pub(in crate::services::discord) enum OWitness {
     },
 }
 
-/// The serial each channel last showed and when this process first saw it there.
 static STILL_SINCE: Mutex<Option<HashMap<u64, (u64, Instant)>>> = Mutex::new(None);
 
-/// Whether this process's O writer owns the body of `channel`; reads ownership without claiming.
-pub(in crate::services::discord) fn o_owns(channel: u64) -> bool {
+fn o_owns(channel: u64) -> bool {
     crate::services::tui_o::cutover::boot_ownership()
         .into_iter()
         .any(|(id, _, candidate)| id == channel && candidate.is_some_and(|c| c.peek().owned()))
 }
 
-/// The relay stall state recovery acts on. O posts an owned channel's body while the watcher
-/// frontier stays put, so that lag is no dead relay; O's own stall verdict judges the turn.
 pub(in crate::services::discord) fn classify_relay_stall(
     relay_health: &RelayHealthSnapshot,
 ) -> RelayStallState {
     if !o_owns(relay_health.channel_id) {
         return RelayStallClassifier::classify(relay_health);
     }
-    // `desynced` feeds only the watcher-relay branch; every other state classifies as it would.
     RelayStallClassifier::classify(&RelayHealthSnapshot {
         desynced: false,
         ..relay_health.clone()
     })
 }
 
-/// O's witness for `channel`, or `None` when O does not own its body.
 pub(in crate::services::discord) fn observe(channel: u64) -> Option<OWitness> {
     if !o_owns(channel) {
         return None;

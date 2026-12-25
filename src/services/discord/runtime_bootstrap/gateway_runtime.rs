@@ -6,10 +6,6 @@ mod command_guard;
 #[cfg(all(test, unix))]
 mod slash_command_tests;
 
-/// Start the leader gateway runtime after health registration, restart-marker
-/// fencing, and optional intake-worker startup. This final `run_bot` tail owns
-/// framework/client construction, gateway-lease keepalive and the gateway
-/// backend event loop, in that order.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_bot_start_gateway_runtime(
     token: &str,
@@ -113,7 +109,6 @@ pub(super) async fn run_bot_start_gateway_runtime(
     .await;
 }
 
-/// The production framework options: slash commands, their channel guard and the event handler.
 pub(in crate::services::discord) fn run_bot_framework_options(
     commands: Vec<poise::Command<Data, Error>>,
 ) -> poise::FrameworkOptions<Data, Error> {
@@ -132,7 +127,6 @@ pub(in crate::services::discord) fn run_bot_framework_options(
     }
 }
 
-/// The id of a message event not authored by this bot, which the intake stage lines follow.
 fn inbound_message_id(ctx: &serenity::Context, event: &serenity::FullEvent) -> Option<u64> {
     match event {
         serenity::FullEvent::Message { new_message }

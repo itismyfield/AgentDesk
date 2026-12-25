@@ -1,4 +1,3 @@
-//! Boot-time module selection, independent from cluster lease ownership.
 use serde::{Deserialize, Serialize};
 
 use super::*;
@@ -55,7 +54,6 @@ impl RuntimeProfile {
         Ok(())
     }
 
-    /// Schema-1 probes are also consumed by nodes that have not upgraded yet.
     pub(crate) fn serialize_registry<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -134,18 +132,9 @@ pub struct ClusterConfig {
     pub lease_ttl_secs: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_base_url: Option<String>,
-    /// #4351: instance that should own the Discord gateway singleton lease — in
-    /// practice, the node every conversational tmux session runs on. `None` keeps
-    /// the pre-#4351 first-come behavior. Yield protocol and failover semantics:
-    /// `discord::runtime_bootstrap::gateway_lease`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gateway_preferred_instance_id: Option<String>,
-    /// #4351: how long a non-preferred node stands by for the preferred node
-    /// before taking the lease itself. Only consulted while the preferred node is
-    /// online and advertising gateway intent.
     pub gateway_yield_grace_secs: u64,
-    /// Seconds a gateway lease session may sit idle before PostgreSQL ends it and
-    /// frees the lock; `0` disables the expiry. Keep it well above the 15s keepalive.
     pub gateway_lease_idle_expiry_secs: u64,
     pub gateway_handback_breaker: GatewayHandbackBreakerConfig,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -186,23 +175,17 @@ pub struct ClusterIntakeRoutingConfig {
     pub enabled: bool,
     #[serde(skip_serializing_if = "is_default")]
     pub mode: ClusterIntakeRoutingMode,
-    /// Raw top-level Discord channel IDs opted into owner-authority planning.
-    /// A valid loaded config with an empty list is an explicit known-empty
-    /// opt-out scope; a config that failed to load is represented as unknown by
-    /// the effective routing snapshot instead of by this field.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub owner_authority_channel_ids: Vec<String>,
     pub forward_pre_claim_timeout_secs: u64,
     pub stale_claim_recovery_secs: u64,
     pub max_attempts_per_message: u32,
     pub retry_authorization_secs: u64,
-    /// Global kill switch for new home/peer fallback selection.
     pub input_fallback_enabled: bool,
     #[serde(skip_serializing_if = "is_default")]
     pub input_fallback_scope: InputFallbackScope,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub input_fallback_pilot_channel_ids: Vec<String>,
-    /// The two approved Mac instance IDs; anything else leaves fallback off.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub input_fallback_pair_instance_ids: Vec<String>,
 }

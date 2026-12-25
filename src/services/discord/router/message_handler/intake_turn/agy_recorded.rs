@@ -1540,7 +1540,31 @@ mod tests {
             );
         }
         assert!(idle_clear(root.path(), channel.get(), execution));
-        crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
+        let expected = std::iter::once(original.get())
+            .chain(bot)
+            .filter(|id| {
+                answered && *id < crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE
+            })
+            .map(|id| (channel.get(), id))
+            .collect::<std::collections::BTreeSet<_>>();
+        adk_test_support::test_support::wait::poll_within(
+            async || {
+                let completed = shared
+                    .turn_view_reconciler
+                    .ops()
+                    .into_iter()
+                    .filter(|op| op.add && op.emoji == '✅')
+                    .map(|op| (op.target.channel_id.get(), op.target.message_id.get()))
+                    .collect::<std::collections::BTreeSet<_>>();
+                (completed == expected)
+                    .then_some(())
+                    .ok_or_else(|| format!("completed marks: {completed:?}"))
+            },
+            adk_test_support::test_support::wait::WAIT_CAP,
+            "the committed receipt marks its own inputs",
+        )
+        .await
+        .unwrap();
         let joined = shared
             .turn_view_reconciler
             .ops()
@@ -1556,21 +1580,6 @@ mod tests {
                 .into_iter()
                 .collect::<Vec<_>>()
         );
-        let completed = shared
-            .turn_view_reconciler
-            .ops()
-            .into_iter()
-            .filter(|op| op.add && op.emoji == '✅')
-            .map(|op| (op.target.channel_id.get(), op.target.message_id.get()))
-            .collect::<std::collections::BTreeSet<_>>();
-        let expected = std::iter::once(original.get())
-            .chain(bot)
-            .filter(|id| {
-                answered && *id < crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE
-            })
-            .map(|id| (channel.get(), id))
-            .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(completed, expected);
         assert!(typing_ended(turn));
         let settled = shared.mailbox(channel).snapshot().await;
         assert!(settled.cancel_token.is_none());
@@ -2748,7 +2757,7 @@ mod tests {
             } else {
                 assert_eq!(
                     clear.await.unwrap().reply(),
-                    "이전 Herdr 실행을 정리했어요.\n⚠️ 일부 정리를 완료하지 못했어요. 재시작 후 대기 메시지나 이전 세션이 복원될 수 있어요."
+                    "이전 실행을 정리했어요.\n⚠️ 일부 정리를 완료하지 못했어요. 재시작 후 대기 메시지나 이전 세션이 복원될 수 있어요."
                 );
             }
             pool.close().await;

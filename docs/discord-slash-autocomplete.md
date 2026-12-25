@@ -7,12 +7,12 @@
 
 | 명령 | 인자 | 처리 | 코드 좌표 | 소유 레인 |
 |---|---|---|---|---|
-| `/resume` | `session_id` | 기존 autocomplete: 현재 채널 worktree 계보의 Claude 세션, 표시 제목·시각·worktree / 값 UUID. 현재·live-bound·SDK 세션 제외. 비Claude는 기존 catalog API가 없어 수동 입력 예외(`../session_resume.rs:414`); 새 provider catalog는 이 조각 범위 밖 | `commands/session.rs:14`, `commands/session/autocomplete.rs:10` | #7678-1 |
+| `/resume` | `session_id` | 기존 autocomplete: 현재 채널 worktree 계보의 Claude 세션, 표시 제목·시각·worktree / 값 UUID. 현재·live-bound·SDK 세션 제외. 비Claude는 기존 catalog API가 없어 수동 입력 예외([당시 session_resume L414](https://github.com/itismyfield/AgentDesk/blob/7c218b2538cd669e8964ed1a249da31d505d9b21/src/services/session_resume.rs#L414)); 새 provider catalog는 이 조각 범위 밖 | `commands/session.rs:14`, `commands/session/autocomplete.rs:10` | #7678-1 |
 | `/resume` | `cwd` | autocomplete: 현재 채널에 열린 작업 경로. 임의 경로 직접 입력도 유지; 경로가 없으면 빈 결과. session_id 선택 시 transcript 위치 자동 탐색은 기존 기능 | `commands/session.rs:21` | #7678-1 |
 | `/status` | 없음 | 대상 인자 없음 | `commands/diagnostics/mod.rs:30` | #7678-1 |
 | `/clear` | 없음 | 대상 인자 없음, 소유 레인 착지 뒤 | `commands/control.rs:529` | #6486 |
 | `/stop` | 없음 | 대상 인자 없음, 소유 레인 착지 뒤 | `commands/control.rs:387` | #6486 |
-| `/cancel-queued` | `message_id` | 선택 문자열. 현재 actor가 가진 취소 가능한 대기·보관 입력을 autocomplete로 표시하며, 생략하면 실행 중 턴과 전달 중 head를 남기고 비운다 | `commands/control.rs:715` | #7678-2 |
+| `/cancel-queued` | `message_id` | 선택 문자열. 현재 actor가 가진 취소 가능한 대기·보관 입력을 autocomplete로 표시하며, 생략하면 실행 중 턴과 전달 중 head를 남기고 비운다 | `commands/control.rs:703` | #7678-2 |
 | `/skill` | `skill` | 기존 autocomplete 재사용: builtin·runtime cache 이름 / 값 skill 식별자. 권한·25개·이름 100자·값 100자·중복·응답 시간 제한 적용 | `commands/skill.rs` (`autocomplete_skill`) | #7678-1 |
 | `/skill` | `args` | 임의 프롬프트 문자열, ID·이름 목록이 아님. 선택지 제외 | `commands/skill.rs` (`args`) | #7678-1 |
 | `/model` | 없음 | 이미 실행 후 런타임 모델 선택 UI 제공. 문자열 인자 추가 불필요 | `commands/model_picker.rs` (`cmd_model`), `commands/model_ui.rs:220` | #7678-1; 설정 저장 #6486 |

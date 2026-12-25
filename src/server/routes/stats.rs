@@ -128,7 +128,6 @@ async fn get_stats_pg(pool: &PgPool) -> Result<DashboardStats, String> {
     })
 }
 
-/// GET /api/stats
 pub async fn get_stats(State(state): State<AppState>) -> AppResult<Json<DashboardStats>> {
     let pool = require_config_pool(state.pg_pool_ref())?;
     let body = get_stats_pg(pool).await.map_err(AppError::database)?;

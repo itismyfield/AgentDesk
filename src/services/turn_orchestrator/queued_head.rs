@@ -70,18 +70,26 @@ pub struct NativeQueueClear {
 
 impl NativeQueueClear {
     pub fn waiting(&self) -> std::collections::BTreeSet<u64> {
-        self.originals
-            .iter()
-            .chain(self.marker.iter().map(|marker| &marker.identity))
-            .flat_map(|item| item.sources.iter().map(|source| source.message_id))
+        self.sources(false)
+            .map(|source| source.message_id)
             .collect()
     }
 
     pub fn originals(&self) -> std::collections::BTreeSet<u64> {
-        let retained = (self.retained.iter().flat_map(|(_, items)| items))
-            .chain(self.unattempted.iter().flat_map(|(_, items)| items))
-            .flat_map(|item| item.sources.iter().map(|source| source.message_id));
-        self.waiting().into_iter().chain(retained).collect()
+        self.sources(true).map(|source| source.message_id).collect()
+    }
+
+    pub fn sources(&self, include_retained: bool) -> impl Iterator<Item = &SourceIdentity> {
+        let retained = self
+            .retained
+            .iter()
+            .flat_map(|(_, items)| items)
+            .chain(self.unattempted.iter().flat_map(|(_, items)| items));
+        self.originals
+            .iter()
+            .chain(self.marker.iter().map(|marker| &marker.identity))
+            .chain(retained.filter(move |_| include_retained))
+            .flat_map(|item| &item.sources)
     }
 
     pub fn reservation(&self) -> Option<&v2_types::AttemptRef> {
@@ -141,8 +149,6 @@ pub(crate) struct QueueEntry {
 pub mod compat;
 pub mod v2;
 pub use v2::actor::v2_queue;
-#[cfg(unix)]
-pub use v2::claude_handoff::Held as HandoffHeld;
 pub(super) use v2::clear::clear_channel as clear_v2_channel;
 pub use v2::decision::Held as DecisionHeld;
 pub use v2::origin::{Waiting, live_origins, waiting_origin};

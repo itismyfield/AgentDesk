@@ -58,7 +58,6 @@ fn dashboard_tickets_are_origin_bound_expiring_single_use_and_bounded() {
         access.issue(&same_origin).unwrap_err(),
         StatusCode::TOO_MANY_REQUESTS
     );
-    // Restart/token rotation has a new ticket store, even for the same origin.
     assert!(!DashboardAccess::new(&config()).authorize_ws(&same_origin, Some(&bound)));
 }
 
@@ -87,8 +86,6 @@ async fn dashboard_session_probe_and_ticket_route_require_real_credentials_for_r
         )
         .with_state(state)
         .layer(Extension(access));
-    // An Upgrade header alone must not turn a regular API request into a
-    // bearer-authenticated call through the old query-token fallback.
     let response = app
         .clone()
         .oneshot(

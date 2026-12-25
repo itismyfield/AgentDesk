@@ -47,6 +47,7 @@ pub(super) async fn input(pool: &PgPool, open: &Open, run: &Run) -> Result<Value
     .await?;
     let mode = match &run.evidence["say"] {
         _ if run.evidence["cancel"] == true => "cancel",
+        _ if !open.admits(run) => "finish",
         Value::Null => "run",
         _ => "ask",
     };
@@ -58,7 +59,8 @@ pub(super) async fn input(pool: &PgPool, open: &Open, run: &Run) -> Result<Value
     let previous = work::past(case, run)
         .rev()
         .filter(|old| old.kind == run.kind && old.agent() == by)
-        .filter(|old| !old.voided() && !old.ended(Outcome::Errored))
+        .filter(|old| !old.voided() || old.ended(Outcome::NotStarted))
+        .filter(|old| !old.ended(Outcome::Errored))
         .find(|old| {
             old.handle
                 .as_ref()
@@ -92,10 +94,12 @@ pub(super) async fn settle(
         false,
         ACTOR,
         |latest| {
-            let case = &mut latest.case;
-            let Some(index) = case.runs.iter().position(|by| by.id == run.id && by.open()) else {
+            let mut runs = latest.case.runs.iter();
+            let Some(index) = runs.position(|by| by.id == run.id && by.open()) else {
                 return Ok(());
             };
+            let running = latest.admits(&latest.case.runs[index]);
+            let case = &mut latest.case;
             let heard = work::feedback(case, &case.runs[index]).len();
             let now = case.now;
             let current = &mut case.runs[index];
@@ -155,11 +159,11 @@ pub(super) async fn settle(
                 case.end(run.id, outcome, reason)?;
                 return Ok(());
             }
-            if (cancel || say_pending && !ack) && status != "pending" {
+            if (cancel || running && say_pending && !ack) && status != "pending" {
                 unknown(current);
                 return Ok(());
             }
-            if told < heard as u64 && !cancel && status != "pending" {
+            if running && told < heard as u64 && !cancel && status != "pending" {
                 say(
                     current,
                     "늦게 도착한 이유가 더 있습니다. 함께 고치세요.",
@@ -184,7 +188,7 @@ pub(super) async fn settle(
                 let why = safe_prefix(&why, WHY_LIMIT);
                 if cancel || status == "pending" {
                     unknown(current);
-                } else if asked {
+                } else if asked || !running {
                     case.end(run.id, Outcome::Errored, why)?;
                 } else {
                     say(current, why, true);

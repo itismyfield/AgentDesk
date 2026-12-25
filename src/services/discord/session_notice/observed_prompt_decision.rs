@@ -1,8 +1,3 @@
-//! Pure observed-prompt lifecycle decisions.
-//!
-//! Local-only command classification belongs to the service-level observation
-//! policy because it must run before the dedupe layer records any relay state.
-
 use super::injected_prompt_policy::{InjectedPromptClass, classify_injected_prompt};
 use crate::services::tui_prompt_control::{
     LocalOnlySlashControl, classify_local_only_slash_control,
@@ -16,7 +11,6 @@ pub struct RelayObservedPromptInjectionDecision {
     pub local_only_control: Option<LocalOnlySlashControl>,
 }
 
-/// Pure classification used before relay lease/ownership side effects.
 pub fn relay_observed_prompt_injected_prompt_decision(
     prompt: &str,
 ) -> RelayObservedPromptInjectionDecision {
@@ -47,7 +41,6 @@ pub(super) fn observed_prompt_decision_with(
     }
 }
 
-/// Local-completing slash-control prompts skip synthetic turn ownership.
 #[cfg(any(test, feature = "test-support"))]
 pub fn is_local_only_slash_command_prompt(prompt: &str) -> bool {
     classify_local_only_slash_control(prompt).is_some()

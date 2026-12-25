@@ -1,5 +1,3 @@
-//! A synthetic start on an owned channel: the caller's preflight runs first, then the owner admits
-//! the original under the caller's ticket with its provenance, and an acceptance wakes the drive.
 #![cfg(unix)]
 use std::sync::Arc;
 
@@ -9,7 +7,6 @@ use super::ingress::{Intake, OwnerPending, owner_will_take};
 use super::origin::{Execution, InputOrigin};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
-/// Builds the start once, then resumes that ticket's stored original on a retry or restart.
 pub async fn original(
     mailbox: &ChannelMailboxHandle,
     (turn, channel, text): (&str, u64, &str),
@@ -51,8 +48,6 @@ pub async fn original(
     Ok((original, ticket))
 }
 
-/// `None` leaves the start to its legacy path. Otherwise the preflight refuses before any
-/// admission, and Pending stays its own non-success answer with the caller's ticket.
 pub async fn admit_synthetic(
     drive: Arc<Drive>,
     (execution, origin): (Execution, InputOrigin),
@@ -80,7 +75,6 @@ pub async fn admit_synthetic(
     )
 }
 
-/// What a headless start's caller resolved before it, kept with the original it admits.
 pub struct HeadlessProvenance<'a> {
     pub owner: (u64, &'a str),
     pub source: Option<&'a str>,

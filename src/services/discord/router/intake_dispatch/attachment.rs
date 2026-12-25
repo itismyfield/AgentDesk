@@ -14,7 +14,6 @@ pub(crate) fn resolve_attachment_admission(admission: IntakeAdmission) -> Attach
     }
 }
 
-/// A non-local attachment is received here once its outbox row hands it to the owning node.
 pub(super) fn mark_forwarded_recv(
     admission: &IntakeAdmission,
     submission: &super::IntakeSubmission,

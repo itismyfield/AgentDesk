@@ -14,10 +14,10 @@ import subprocess
 import sys
 
 if __package__:
-    from .generate_cli_reference import CLAP_DERIVES, ParseError, clap_doc_lines
+    from .generate_cli_reference import CLAP_DERIVES, ParseError, clap_doc_lines, poise_doc_lines
     from .rust_lex import COMMENT, StripState, lex_segments
 else:
-    from generate_cli_reference import CLAP_DERIVES, ParseError, clap_doc_lines
+    from generate_cli_reference import CLAP_DERIVES, ParseError, clap_doc_lines, poise_doc_lines
     from rust_lex import COMMENT, StripState, lex_segments
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -78,14 +78,19 @@ def blank_block_comments(text: str, spans: list[Comment]) -> str:
     return "".join(parts)
 
 
+def runtime_doc_lines(text: str, path: str) -> dict[str, set[int]]:
+    clap = any(derive in text for derive in CLAP_DERIVES)
+    if "///" not in text or not (clap or "poise" in text):
+        return {"clap": set(), "poise": set()}
+    code = blank_block_comments(text, list(comments(text)))
+    return {"clap": clap_doc_lines(code, path), "poise": poise_doc_lines(code)}
+
+
 def removable_comments(text: str, path: str, markers) -> Iterator[Comment]:
     rules = [(marker, context) for scope, marker, context in markers if scope.fullmatch(path)]
-    spans = list(comments(text))
-    docs = set()
-    if any(context == "clap" for _, context in rules) and "///" in text and any(derive in text for derive in CLAP_DERIVES):
-        docs = clap_doc_lines(blank_block_comments(text, spans), path)
+    docs = runtime_doc_lines(text, path)
     safety_line, safety_indent = 0, None
-    for comment in spans:
+    for comment in comments(text):
         value = text[comment.start:comment.end]
         line_start = text.rfind("\n", 0, comment.start) + 1
         prefix = text[line_start:comment.start]
@@ -99,7 +104,8 @@ def removable_comments(text: str, path: str, markers) -> Iterator[Comment]:
             continue
         contexts = {
             "": True,
-            "clap": comment.first_line in docs,
+            "clap": comment.first_line in docs["clap"],
+            "poise": comment.first_line in docs["poise"],
             "port": any(port in prefix or port in value for port in ("8791", "8799")),
         }
         if not any(rule.match(value) and contexts[context] for rule, context in rules):

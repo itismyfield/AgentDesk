@@ -1,4 +1,3 @@
-//! Complete runtime membership evidence for read-only Unbound judgments.
 use std::sync::Arc;
 
 use super::{HealthRegistry, UnboundRuntimeSnapshot};
@@ -17,7 +16,6 @@ impl HealthRegistry {
         }
     }
 
-    /// Keep registration and its generation update outside the synchronous publication.
     pub(in crate::services::discord) fn with_unbound_membership<R>(
         &self,
         expected_generation: u64,

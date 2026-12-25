@@ -1,4 +1,3 @@
-//! Concrete Unbound reads and their publication identity; no start or cleanup authority.
 use super::super::{Activity, LivePorts, Observed, Watch, lock, observed};
 use super::hold_leaf::{self, HoldLeaf};
 use super::*;
@@ -49,14 +48,9 @@ pub fn local_trace(name: &str) -> LocalTrace {
             Err(error) => Err(error.to_string()),
         }
     };
-    let marker = match std::fs::read_to_string(marker_path(name, "host_kind")) {
-        Ok(raw) => match HostKind::from_persisted(raw.trim()) {
-            Some(kind) => HostKindMarker::Known(kind),
-            None if raw.trim() == "tmux" => HostKindMarker::Absent,
-            None => HostKindMarker::Unrecognized(raw),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => HostKindMarker::Absent,
-        Err(error) => HostKindMarker::ReadFailed(error.to_string()),
+    let marker = match session_host::stored_host_kind(name) {
+        HostKindMarker::Unrecognized(raw) if raw.trim() == "tmux" => HostKindMarker::Absent,
+        stored => stored,
     };
     LocalTrace {
         marker,
@@ -64,7 +58,6 @@ pub fn local_trace(name: &str) -> LocalTrace {
         process: crate::services::session_backend::process_session_pid(name),
     }
 }
-// Preserve registration precedence without config hardening or recovery-catalog mutation.
 pub fn registrations() -> Result<Arc<[RegisteredChannelBinding]>, String> {
     let org_path = runtime_store::org_schema_path().ok_or("runtime path unavailable")?;
     let bytes = read_optional(Some(org_path.clone()))?;

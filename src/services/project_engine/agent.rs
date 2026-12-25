@@ -28,12 +28,6 @@ fn origin(run: &Run) -> String {
     }
 }
 
-fn seated(slots: &mut usize) -> bool {
-    let free = *slots > 0;
-    *slots -= usize::from(free);
-    free
-}
-
 fn thread_of(run: &Run) -> Option<u64> {
     run.evidence["thread_id"].as_str()?.parse().ok()
 }
@@ -107,7 +101,7 @@ impl Engine {
         if excused(run) {
             return Ok(());
         }
-        if run.state == State::Reserved && !seated(slots) {
+        if run.state == State::Reserved && *slots == 0 {
             return Ok(());
         }
         let running = open.project.control == Control::Running;
@@ -117,7 +111,7 @@ impl Engine {
                 let why = "턴을 시작하기 전에 조건이 바뀌었습니다.";
                 return end(&self.pool, config, run, Outcome::Cancelled, why).await;
             }
-            return match self.speak(config, open, run, by).await {
+            return match self.speak(config, open, run, by, slots).await {
                 Err(error) => self.refused(config, run, error).await,
                 spoken => spoken,
             };
@@ -140,9 +134,11 @@ impl Engine {
         } else {
             ("결과를 받지 못했습니다. 지금 결과를 내세요.", true)
         };
-        if !working(run) && !seated(slots) {
+        let fresh = !working(run);
+        if fresh && *slots == 0 {
             return Ok(());
         }
+        *slots -= usize::from(fresh);
         mark(&self.pool, config, run, |run, _| {
             run.evidence["turn"] = json!(run.evidence["turn"].as_u64().unwrap_or_default() + 1);
             run.evidence["turn_id"] = Value::Null;
@@ -174,7 +170,14 @@ impl Engine {
         }
     }
 
-    async fn speak(&self, config: &Config, open: &Open, run: &Run, by: &Candidate) -> Result<()> {
+    async fn speak(
+        &self,
+        config: &Config,
+        open: &Open,
+        run: &Run,
+        by: &Candidate,
+        slots: &mut usize,
+    ) -> Result<()> {
         let (Some(bots), Some(agent)) = (&self.bots, by.agent.as_deref()) else {
             return Ok(());
         };
@@ -184,7 +187,11 @@ impl Engine {
         if run.state == State::Reserved {
             let (workspaces, seats) = (&config.workspaces, &config.projects.resources);
             let taken = runs::consume(&self.pool, workspaces, seats, run.id, THREADS).await?;
-            run = taken.into_iter().next().unwrap_or(run);
+            let Some(taken) = taken.into_iter().next() else {
+                return Ok(());
+            };
+            *slots -= 1;
+            run = taken;
         }
         let mine = |old: &&Run| {
             let watched = (old.kind == Kind::Triage) == (run.kind == Kind::Triage);

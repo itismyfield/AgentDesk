@@ -7,7 +7,6 @@ enum_labels!(
         LegacyTmuxWrapper => "legacy_tmux_wrapper",
         ClaudeTui => "claude_tui",
         CodexTui => "codex_tui",
-        ProcessBackend => "process_backend",
     }
     pub fn as_str(self) -> &'static str
 );
@@ -18,7 +17,6 @@ impl RuntimeHandoffKind {
             "legacy_tmux_wrapper" => Some(Self::LegacyTmuxWrapper),
             "claude_tui" => Some(Self::ClaudeTui),
             "codex_tui" => Some(Self::CodexTui),
-            "process_backend" => Some(Self::ProcessBackend),
             _ => None,
         }
     }
@@ -28,7 +26,6 @@ impl RuntimeHandoffKind {
             Self::LegacyTmuxWrapper => "legacy tmux wrapper",
             Self::ClaudeTui => "Claude TUI",
             Self::CodexTui => "Codex TUI",
-            Self::ProcessBackend => "ProcessBackend",
         }
     }
 }

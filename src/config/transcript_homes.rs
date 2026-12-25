@@ -1,8 +1,5 @@
-//! `providers.claude.transcript_homes` entries as declared, and the validation warning for unusable ones.
-
 use std::path::PathBuf;
 
-/// Each declared Claude transcript home with its tilde-expanded path.
 pub fn declared(config: &super::Config) -> impl Iterator<Item = (&str, PathBuf)> {
     let entries = config
         .providers
@@ -14,7 +11,6 @@ pub fn declared(config: &super::Config) -> impl Iterator<Item = (&str, PathBuf)>
     })
 }
 
-/// Name each declared transcript home `/resume` can never read when the config is validated.
 pub(crate) fn warn_unusable_transcript_homes(config: &super::Config) {
     for (entry, home) in declared(config) {
         let problem = match () {

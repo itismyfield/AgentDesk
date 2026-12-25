@@ -1,6 +1,7 @@
 mod channel;
 pub mod init;
 mod provider;
+pub mod secretary;
 
 use init::{
     OnboardingAgentKind, load_onboarding_config, onboarding_agent, onboarding_agent_index,
@@ -31,6 +32,7 @@ use sha2::{Digest, Sha256};
 use crate::app_state::AppState;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::error::{AppError, AppResult};
+use crate::services::channel_roles::config_projection::role_projection_from_channel;
 use crate::services::provider::ProviderKind;
 use crate::utils::discord::parse_owner_id;
 
@@ -96,6 +98,9 @@ struct OnboardingDraftAgent {
     #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<OnboardingAgentKind>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    secretary_answers: Option<Vec<Option<String>>>,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -597,6 +602,7 @@ pub struct ChannelMapping {
     pub kind: Option<OnboardingAgentKind>,
     pub description: Option<String>,
     pub system_prompt: Option<String>,
+    pub secretary_answers: Option<Vec<Option<String>>>,
     pub category: Option<String>,
 }
 
@@ -619,6 +625,7 @@ struct ResolvedChannelMapping {
     kind: Option<OnboardingAgentKind>,
     description: Option<String>,
     system_prompt: Option<String>,
+    secretary_answers: Option<Vec<Option<String>>>,
     created: bool,
     resolution: ChannelResolutionKind,
 }
@@ -1114,6 +1121,7 @@ async fn resolve_channel_mapping(
             kind: mapping.kind,
             description: mapping.description.clone(),
             system_prompt: mapping.system_prompt.clone(),
+            secretary_answers: mapping.secretary_answers.clone(),
             created,
             resolution,
         };
@@ -1555,6 +1563,13 @@ fn write_agentdesk_config(
         channel.name = Some(mapping.channel_name.clone());
         channel.workspace = Some(workspace);
         channel.provider = Some(provider.to_string());
+        if let (Some(OnboardingAgentKind::Secretary), Some(answers)) =
+            (mapping.kind, &mapping.secretary_answers)
+        {
+            let role = role_projection_from_channel(agent, provider, &channel);
+            let prompt = mapping.system_prompt.as_deref().unwrap_or_default();
+            secretary::save(Path::new(&role.prompt_file), prompt, answers)?;
+        }
         agent.channels.insert(provider, channel);
         if ProviderKind::from_str(provider) == Some(ProviderKind::Antigravity) {
             connect_agy_channel(&mut config, &mapping.channel_id);
@@ -2153,12 +2168,54 @@ mod role_map_retirement_tests {
         let client = reqwest::Client::new();
         let mut channel =
             json!({"role_id": "assistant", "channel_id": "237", "channel_name": "help"});
-        for (choice, expected) in [
-            (None, None),
-            (Some("secretary"), Some(AgentKind::Secretary)),
-            (None, Some(AgentKind::Secretary)),
-            (Some("general"), None),
+        let with_answers = |head: &str, name: &str, tail: &str| {
+            let answers = [name, "", "한국어", "", ""].map(str::to_owned);
+            format!("{head}{}{tail}", secretary::render(&answers))
+        };
+        let role_prompt = root.path().join("config/agents/assistant/IDENTITY.md");
+        let edited = with_answers("사람이 고친 역할", "대장", "\n\n구역 아래 글\n");
+        let by_hand = edited.replace("입니다.\n", "이다.\n");
+        let chosen = (Some("secretary"), Some(AgentKind::Secretary));
+        let named = |name| json!([name, "", "한국어", "", ""]);
+        for ((choice, expected), answers, before, after) in [
+            ((None, None), named("대장"), None, None),
+            (
+                chosen,
+                named("대장"),
+                None,
+                Some(with_answers("새 역할", "대장", "")),
+            ),
+            (
+                chosen,
+                named("보스"),
+                Some(&edited),
+                Some(edited.replace("“대장”", "“보스”")),
+            ),
+            (
+                chosen,
+                json!([null, null, null, null, null]),
+                Some(&edited),
+                Some(edited.clone()),
+            ),
+            (chosen, named("보스"), Some(&by_hand), Some(by_hand.clone())),
+            (
+                (None, Some(AgentKind::Secretary)),
+                named("보스"),
+                Some(&edited),
+                Some(edited.clone()),
+            ),
+            (
+                (Some("general"), None),
+                named("보스"),
+                Some(&edited),
+                Some(edited.clone()),
+            ),
         ] {
+            channel["system_prompt"] = json!("새 역할");
+            channel["secretary_answers"] = answers;
+            if let Some(before) = before {
+                std::fs::write(&role_prompt, before).unwrap();
+            }
             if let Some(kind) = choice {
                 channel["kind"] = json!(kind);
             } else {
@@ -2187,6 +2244,7 @@ mod role_map_retirement_tests {
                 Some(SecretaryScope::LegacyChannel)
             );
             assert_eq!(reloaded.secretary_scope(912, None), None);
+            assert_eq!(std::fs::read_to_string(&role_prompt).ok(), after);
         }
 
         let duplicate: CompleteBody = serde_json::from_value(json!({
@@ -2232,6 +2290,7 @@ mod role_map_retirement_tests {
             kind: None,
             description: None,
             system_prompt: None,
+            secretary_answers: None,
             created: false,
             resolution: ChannelResolutionKind::ProvidedId,
         }];
@@ -2287,6 +2346,7 @@ mod role_map_retirement_tests {
             kind: None,
             description: None,
             system_prompt: None,
+            secretary_answers: None,
             created: false,
             resolution: ChannelResolutionKind::ProvidedId,
         }];
@@ -2349,6 +2409,7 @@ mod role_map_retirement_tests {
             kind: None,
             description: None,
             system_prompt: None,
+            secretary_answers: None,
             created: false,
             resolution: ChannelResolutionKind::ProvidedId,
         }];
@@ -2384,6 +2445,7 @@ mod role_map_retirement_tests {
                 channel_id: "73490002".to_string(),
                 description: Some("old description".to_string()),
                 system_prompt: Some("old prompt".to_string()),
+                secretary_answers: None,
                 ..channels[0].clone()
             },
             ResolvedChannelMapping {
@@ -2398,6 +2460,7 @@ mod role_map_retirement_tests {
             kind: Some(OnboardingAgentKind::Secretary),
             description: Some("new description".to_string()),
             system_prompt: Some("new prompt".to_string()),
+            secretary_answers: None,
             ..channels[0].clone()
         }];
         let reused = collect_onboarding_conflicts_pg(

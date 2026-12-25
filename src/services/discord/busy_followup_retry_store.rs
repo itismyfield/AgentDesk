@@ -1,4 +1,3 @@
-//! Durable per-input busy-notice binding and aggregate retry budget.
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -23,7 +22,6 @@ const BUSY_RETRY_STORE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 static STORE_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-/// The persisted record: count, real attempt cost, cap latch and notice binding.
 pub type BusyFollowupRetryState = policy::RetryBudget;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,7 +47,6 @@ fn input_file_path_in_root(
         .join(format!("{user_msg_id}.json"))
 }
 
-/// `input_file_path_in_root` for retry-store tests declared outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn input_file_path_in_root_for_tests(
     root: &Path,
@@ -67,7 +64,6 @@ thread_local! {
         const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
 }
 
-/// Pins this thread's store clock; `None` returns it to the wall clock.
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_clock_for_tests(now_ms: Option<u64>) {
     TEST_CLOCK_MS.with(|clock| clock.set(now_ms));
@@ -164,8 +160,6 @@ fn sweep_expired_in_root_at(root: &Path, now_ms: u64) -> usize {
     removed
 }
 
-/// The age a record may expire by: only a readable binding with no retry spent. A budget, even a
-/// spent one, or a record that cannot be read never ages out.
 fn expiry_stamp_ms(path: &Path, bytes: &[u8]) -> Result<Option<u64>, String> {
     let Ok(budget) = decode_checked(bytes) else {
         return Ok(None);
@@ -221,7 +215,6 @@ fn save_in_root(
     user_msg_id: u64,
     state: &BusyFollowupRetryState,
 ) -> Result<(), String> {
-    // A budget may exist without a card; only a bound card needs its real id.
     if channel_id == 0 || user_msg_id == 0 || (state.notice_bound && state.notice_message_id == 0) {
         return Err("busy follow-up retry ids must be non-zero".to_string());
     }
@@ -241,7 +234,6 @@ pub fn load(
     load_in_root(&root, provider, channel_id, user_msg_id)
 }
 
-/// The id whose record carries this input's budget: the most spent one, the primary on a tie.
 pub fn resolve_identity(
     provider: &ProviderKind,
     channel_id: u64,
@@ -271,7 +263,6 @@ pub fn resolve_identity(
     }
 }
 
-/// How the automatic paths may treat one queued input, read from every id it carries.
 pub fn input_class(
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -287,8 +278,6 @@ pub fn input_class(
     .classify()
 }
 
-/// Whether any id of this input has spent retries, or cannot be read; such an input never
-/// absorbs a later one.
 pub(crate) fn carries_retry_budget(
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -318,8 +307,6 @@ pub fn is_capped(provider: &ProviderKind, channel_id: u64, user_msg_id: u64) -> 
     state_is_capped(load(provider, channel_id, user_msg_id))
 }
 
-/// Binds the first posted card; a live binding is returned so callers edit it. A card answered or
-/// lost is replaced by this one, and the input keeps its retry budget.
 pub fn bind_notice_if_absent(
     provider: &ProviderKind,
     channel_id: u64,
@@ -374,7 +361,6 @@ pub fn record_busy_retry(
     record_attempt(provider, ids, &[], Duration::ZERO)
 }
 
-/// `(channel, user message, notice message)`; `(attempt cost, now)` in milliseconds.
 fn record_retry_at(
     provider: &ProviderKind,
     (channel_id, user_msg_id, notice_message_id): (u64, u64, u64),
@@ -410,8 +396,6 @@ fn record_retry_at(
     Ok(BusyRetryDecision { state, capped })
 }
 
-/// Remove bindings that spent no retry once the retention window passes. The placeholder
-/// sweeper calls this periodically; a budget is kept however old, so age never re-arms a retry.
 pub fn sweep_expired() -> usize {
     let Some(root) = runtime_store::discord_busy_followup_retries_root() else {
         return 0;
@@ -422,8 +406,6 @@ pub fn sweep_expired() -> usize {
     sweep_expired_in_root_at(&root, now_ms())
 }
 
-/// Marks the card `notice_message_id` as no longer this input's, keeping every spent retry; the
-/// next posted placeholder binds in its place.
 pub fn unbind_notice_if_current(
     provider: &ProviderKind,
     channel_id: u64,

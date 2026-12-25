@@ -1,17 +1,3 @@
-//! Shared fixture for the in-process Discord relay e2e scenarios.
-//!
-//! A scenario boots [`RelayE2eHarness`], injects through a production entry
-//! point — Discord `FullEvent` intake or a tmux-direct prompt observation — and
-//! reads mailbox, durable queue, dispatch witnesses, relay leases and turn
-//! completion edges back out.
-//!
-//! Every wait here is state- or event-driven under a deadline. Scenarios run on
-//! a `multi_thread` runtime, where `tokio`'s clock cannot be paused, so a fixed
-//! sleep is wall-clock flake. Scenarios must not add one.
-//!
-//! CI pins these to `env -u AGENTDESK_ROOT_DIR ... -- --test-threads=1`; a new
-//! scenario module inherits that only once it is named in the same invocation.
-
 #[cfg(unix)]
 #[path = "agent_text_command_e2e_tests.rs"]
 mod agent_text_command_e2e;
@@ -195,7 +181,6 @@ use crate::services::turn_orchestrator as orchestrator;
 pub(super) use discord_mock::CHANNEL_ID;
 use discord_mock::{HistoryQuery, USER_ID, history_message_json, user_message};
 
-/// Dedupe and lease tables key on the provider's wire name, not [`ProviderKind`].
 pub(super) const PROVIDER_KEY: &str = "claude";
 const SESSION_UUID: &str = "48740000-0000-0000-0000-000000000001";
 
@@ -209,7 +194,6 @@ impl<T> Drop for AbortOnDrop<T> {
     }
 }
 
-/// Polls `predicate` until it holds or `timeout` expires; reports whether it held.
 pub(super) async fn wait_until(
     timeout: Duration,
     mut predicate: impl FnMut() -> BoxFuture<'static, bool>,
@@ -227,7 +211,6 @@ pub(super) async fn wait_until(
     .is_ok()
 }
 
-// Construct intake before polling it so its temporary state leaves the caller's stack.
 #[inline(never)]
 pub(super) fn boxed_intake<'a>(
     ctx: &'a serenity::Context,
@@ -248,12 +231,6 @@ fn write_provider_stub(root: &std::path::Path) -> PathBuf {
     path
 }
 
-/// An isolated AgentDesk root, a mock Discord transport, a real
-/// `serenity::Context` over it, and a channel already bound to a session.
-///
-/// Field order is drop order and is load-bearing: the mock server and the
-/// workers holding `shared` must stop before the guards unset
-/// `AGENTDESK_ROOT_DIR` and before `root` deletes the tree they write into.
 pub(super) struct RelayE2eHarness {
     pub(super) data: Data,
     pub(super) shared: Arc<SharedData>,
@@ -261,7 +238,6 @@ pub(super) struct RelayE2eHarness {
     pub(super) channel_id: ChannelId,
     mock: discord_mock::DiscordMockState,
     proxy: String,
-    /// Only set by [`Self::start_with_health_registry`]; `shared` holds it weakly.
     health_registry: Option<Arc<crate::services::discord::health::HealthRegistry>>,
     _server: AbortOnDrop<()>,
     _dedupe_guard: std::sync::MutexGuard<'static, ()>,
@@ -279,11 +255,9 @@ impl RelayE2eHarness {
         Self::start_inner(ProviderKind::Claude, false, std::future::ready(None), false).await
     }
 
-    /// A runtime on the pool `storage` opens once the env lock is held; no session is bound.
     pub(super) fn start_unbound_on(
         storage: impl std::future::Future<Output = sqlx::PgPool>,
     ) -> impl std::future::Future<Output = Self> {
-        // Heap-pin bootstrap before an async caller captures its storage state.
         let storage = Box::pin(async { Some(storage.await) });
         Box::pin(Self::start_inner(
             ProviderKind::Claude,
@@ -293,7 +267,6 @@ impl RelayE2eHarness {
         ))
     }
 
-    /// [`Self::start_unbound_on`] with the channel bound to its session.
     pub(super) fn start_bound_on(
         storage: impl std::future::Future<Output = sqlx::PgPool>,
     ) -> impl std::future::Future<Output = Self> {
@@ -306,8 +279,6 @@ impl RelayE2eHarness {
         ))
     }
 
-    /// Adds a health registry, the source of the utility bots SSH-direct
-    /// announcements post through.
     pub(super) async fn start_with_health_registry() -> Self {
         Self::start_inner(ProviderKind::Claude, true, std::future::ready(None), false).await
     }
@@ -361,7 +332,6 @@ impl RelayE2eHarness {
         let mock = discord_mock::DiscordMockState::new();
         let (proxy, gateway_url, server) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy.clone(), gateway_url).await;
-        // Storage opens after the shared test-env lock, the canonical lock order.
         let pool = storage.await;
         let unbound = pool.is_some() && !bind_with_pool;
         let hosting = (!unbound).then(|| {
@@ -408,7 +378,6 @@ impl RelayE2eHarness {
             rebind(&shared, channel_id, &cwd, SESSION_UUID).await;
         }
 
-        // Async setup touches only this fixture; guard global dedupe before exposing it.
         let dedupe_guard = dedupe::TEST_LOCK
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
@@ -442,7 +411,6 @@ impl RelayE2eHarness {
         crate::services::discord::health::HerdrReadyChannel::claude(CHANNEL_ID)
     }
 
-    /// `Data` is not `Clone`; production handlers take it by reference per task.
     fn clone_data(&self) -> Data {
         Data {
             shared: self.data.shared.clone(),
@@ -451,8 +419,6 @@ impl RelayE2eHarness {
         }
     }
 
-    /// The Discord-API injection path: production `FullEvent` intake, run to completion on
-    /// its own task so the test thread never polls the debug-sized intake future.
     pub(super) async fn deliver_user_message(&self, id: u64, text: &str) -> Result<(), Error> {
         let mut intake = AbortOnDrop(Some(self.spawn_user_message(id, text)));
         match intake.0.as_mut().expect("intake task").await {
@@ -462,7 +428,6 @@ impl RelayE2eHarness {
         }
     }
 
-    /// Production intake of any inbound message, run on its own task.
     pub(super) fn spawn_message(
         &self,
         new_message: serenity::Message,
@@ -472,8 +437,6 @@ impl RelayE2eHarness {
         tokio::spawn(async move { boxed_intake(&ctx, &event, &data).await })
     }
 
-    /// Production intake of a user message on its own task, for scenarios that act
-    /// while it runs; [`Self::deliver_user_message`] awaits it.
     pub(super) fn spawn_user_message(
         &self,
         id: u64,
@@ -486,7 +449,6 @@ impl RelayE2eHarness {
         tokio::spawn(async move { boxed_intake(&ctx, &event, &data).await })
     }
 
-    /// [`Self::run_catch_up`] on its own task.
     pub(super) fn spawn_catch_up(&self) -> tokio::task::JoinHandle<()> {
         let (http, shared) = (self.ctx.http.clone(), self.shared.clone());
         let provider = self.data.provider.clone();
@@ -517,7 +479,6 @@ impl RelayE2eHarness {
         mailbox_snapshot(&self.shared, self.channel_id).await
     }
 
-    /// Queue rows that survive a restart, read straight from durable storage.
     pub(super) fn durable_queue(&self) -> Vec<orchestrator::Intervention> {
         orchestrator::load_channel_pending_queue_for_tests(
             &self.data.provider,
@@ -527,8 +488,6 @@ impl RelayE2eHarness {
         .0
     }
 
-    /// The channel's catch-up checkpoint. A queued message that is checkpointed
-    /// away instead of dispatched is the #5997 queue-reclaim failure shape.
     pub(super) fn checkpoint(&self) -> Option<u64> {
         self.shared
             .last_message_ids
@@ -559,12 +518,10 @@ impl RelayE2eHarness {
         self.mock.placeholder_posts.load(Ordering::SeqCst)
     }
 
-    /// Non-placeholder POSTs, which carry local-only control notes.
     pub(super) fn local_note_posts(&self) -> usize {
         self.mock.local_note_posts.load(Ordering::SeqCst)
     }
 
-    /// Every message the mock minted, oldest first, as `(reply_to, latest content)`.
     pub(super) fn messages(&self) -> Vec<(Option<u64>, String)> {
         let messages = self.mock.messages.lock().expect("mock messages");
         messages
@@ -573,14 +530,10 @@ impl RelayE2eHarness {
             .collect()
     }
 
-    /// Requests the mock could not answer. A non-empty list means production
-    /// took a failure path the scenario never asserted on.
     pub(super) fn unhandled_requests(&self) -> Vec<String> {
         self.mock.unhandled.lock().expect("unhandled log").clone()
     }
 
-    /// Seeds the history `catch_up` reads, in any order, as
-    /// `(message_id, content, is_bot)`.
     pub(super) fn seed_channel_history(&self, entries: &[(u64, &str, bool)]) {
         *self.mock.history.lock().expect("mock history") = entries
             .iter()
@@ -588,7 +541,6 @@ impl RelayE2eHarness {
             .collect();
     }
 
-    /// Every `GET /messages` query the mock answered, in arrival order.
     pub(super) fn history_queries(&self) -> Vec<HistoryQuery> {
         self.mock
             .history_queries
@@ -597,8 +549,6 @@ impl RelayE2eHarness {
             .clone()
     }
 
-    /// Registers the channel in the role map with no checkpoint, which is what
-    /// makes `catch_up` scan it in `Recent` mode.
     pub(super) fn register_channel_in_role_map(&self) {
         self.mock.unname_channel(CHANNEL_ID);
         crate::services::discord::agentdesk_config::write_bindings_for_test(
@@ -608,7 +558,6 @@ impl RelayE2eHarness {
         );
     }
 
-    /// One production catch-up sweep, both phases, over the mock transport.
     pub(super) async fn run_catch_up(&self) {
         crate::services::discord::catch_up::catch_up_missed_messages(
             &self.ctx.http,
@@ -618,8 +567,6 @@ impl RelayE2eHarness {
         .await;
     }
 
-    /// Publishes this fixture's context and token on the shared HTTP cache, which
-    /// is how relay workers reach Discord without a live gateway.
     pub(super) fn cache_relay_transport(&self) {
         self.shared
             .http
@@ -633,7 +580,6 @@ impl RelayE2eHarness {
             .expect("cache test bot token");
     }
 
-    /// Holds the next history `GET` open until [`Self::release_held_history`].
     pub(super) fn hold_next_history(&self) {
         self.mock.hold_next_history.store(true, Ordering::SeqCst);
     }
@@ -648,7 +594,6 @@ impl RelayE2eHarness {
         self.mock.release_held_history.notify_one();
     }
 
-    /// Registers a provider notice bot at the mock with the requested HTTP timeout.
     pub(super) async fn use_mock_provider_bot(&self, timeout: Duration) {
         let client = reqwest::Client::builder()
             .timeout(timeout)

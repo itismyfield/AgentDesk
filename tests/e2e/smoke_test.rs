@@ -1382,6 +1382,7 @@ mod fake_discord {
                 let first = t.send("open9284");
                 t.visible("working9284").await;
                 let follow = t.send("follow9284");
+                t.joined_while_working(&follow, "follow9284").await;
                 t.visible("joined9284").await;
                 let id = follow["d"]["id"].as_str().unwrap();
                 t.until("follow-up handoff", || {
@@ -1403,7 +1404,6 @@ mod fake_discord {
                 t.visible("merged9284").await;
                 t.completed(&first).await;
                 t.assert_inputs(&["open9284", "follow9284"]);
-                t.assert_injection_delay(&follow, "follow9284");
             },
             WAIT_CAP,
         )
@@ -1465,21 +1465,31 @@ mod fake_discord {
         .await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_restart_during_first_reply_post_pg() {
+    async fn restart_during_first_reply_post(provider: &'static str) {
         await_within(
             async {
-                let mut t = Scenario::start(
+                let mut events = vec![
+                    json!("user"),
+                    json!({"hook":"UserPromptSubmit"}),
+                    json!({"answer":true,"wait_after_body":"release"}),
+                    json!({"hook":"Stop"}),
+                    json!("ready"),
+                ];
+                if provider == "claude" {
+                    events.push(json!({"record":{"type":"system","subtype":"init"}}));
+                }
+                events.push(json!({"mark":"idle.json"}));
+                let mut t = Scenario::start_for(
+                    provider,
                     "midpost-restart",
                     json!({
-                        "warm9997":{"answer":"first-body9997","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"ready",{"wait":"release"},{"record":{"type":"system","subtype":"init"}},{"mark":"idle.json"}]},
+                        "warm9997":{"answer":"first-body9997","events":events},
                         "next9997":{"answer":"next-body9997"}
                     }),
                 )
                 .await;
                 t.mock.hold_next_note.store(true, Ordering::SeqCst);
                 let warm = t.send("warm9997");
-                t.completed(&warm).await;
                 t.until("first reply held before publication", || {
                     !t.mock.hold_next_note.load(Ordering::SeqCst)
                         && t.mock
@@ -1490,6 +1500,7 @@ mod fake_discord {
                             .any(|(_, body)| body.contains("first-body9997"))
                 })
                 .await;
+                assert!(!t.reactions(&warm).contains("✅"));
                 t.release();
                 t.until("idle provider", || t.evidence.join("idle.json").is_file())
                     .await;
@@ -1503,7 +1514,8 @@ mod fake_discord {
                 let next = t.send("next9997");
                 t.visible("next-body9997").await;
                 let delay = start.elapsed();
-                eprintln!("midpost next reply {delay:?}");
+                eprintln!("midpost next reply {delay:?} provider={provider}");
+                t.completed(&warm).await;
                 t.completed(&next).await;
                 t.until("reply summary", || t.summaries() > 0).await;
                 t.assert_inputs(&["warm9997", "next9997"]);
@@ -1517,6 +1529,16 @@ mod fake_discord {
             WAIT_CAP,
         )
         .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_restart_during_first_reply_post_pg() {
+        restart_during_first_reply_post("claude").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_restart_during_first_reply_post_pg() {
+        restart_during_first_reply_post("codex").await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2013,6 +2035,85 @@ mod fake_discord {
             },
             WAIT_CAP,
         ).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_quota_notice_and_footer_once_across_restart_pg() {
+        await_within(
+            async {
+                const LIMIT: &str = "Antigravity 계정 사용량 한도에 도달했어요.";
+                const RESET: &str = "재설정 시각은 ";
+                const ERROR: &str = "-# ⚠️ 오류";
+                let mut t = Scenario::start_for(
+                    "antigravity",
+                    "agy-quota",
+                    json!({
+                        "quota8651":{"events":["quota"]},
+                        "next8651":{"answer":"normal8651"}
+                    }),
+                )
+                .await;
+                let assert_notice = |t: &Scenario| {
+                    let visible = t
+                        .mock
+                        .visible_texts(crate::discord_mock::CHANNEL_ID)
+                        .join("\n");
+                    for text in [LIMIT, RESET, ERROR] {
+                        assert_eq!(visible.matches(text).count(), 1, "{visible}");
+                    }
+                    assert!(
+                        !visible.contains("!clear") && !visible.contains("/clear"),
+                        "{visible}"
+                    );
+                    assert!(!visible.contains("다시 시도"), "{visible}");
+                    let reset = visible
+                        .lines()
+                        .find_map(|line| line.strip_prefix(RESET)?.strip_suffix(" KST입니다."))
+                        .expect("quota reset time in KST");
+                    chrono::NaiveDateTime::parse_from_str(reset, "%Y-%m-%d %H:%M:%S").unwrap()
+                };
+                let before = chrono::Utc::now();
+                let start = std::time::Instant::now();
+                let exhausted = t.send("quota8651");
+                t.until("agy quota notice and error footer", || {
+                    [LIMIT, RESET, ERROR]
+                        .into_iter()
+                        .all(|text| t.count(text) > 0)
+                })
+                .await;
+                let elapsed = start.elapsed();
+                assert!(
+                    elapsed <= Duration::from_secs(60),
+                    "quota notice took {elapsed:?}"
+                );
+                let after = chrono::Utc::now();
+                let reset = assert_notice(&t);
+                eprintln!("agy quota notice and error footer {elapsed:?}, reset {reset} KST");
+                let delay = chrono::Duration::seconds(523_000) + chrono::Duration::hours(9);
+                assert!((before + delay - chrono::Duration::seconds(1)).naive_utc() <= reset);
+                assert!(reset <= (after + delay).naive_utc());
+                t.until("quota turn settled", || {
+                    t.agy_journal(&exhausted)
+                        .is_some_and(|state| state["ended"] == "Complete")
+                })
+                .await;
+
+                t.restart().await;
+                assert_eq!(assert_notice(&t), reset);
+                let next = t.send("next8651");
+                t.visible("normal8651").await;
+                t.until("normal turn settled", || {
+                    t.agy_journal(&next)
+                        .is_some_and(|state| state["ended"] == "Complete")
+                })
+                .await;
+                assert_eq!(t.count("normal8651"), 1);
+                assert_eq!(assert_notice(&t), reset);
+                t.assert_inputs(&["quota8651", "next8651"]);
+            },
+            WAIT_CAP,
+        )
+        .await;
     }
 
     async fn completed_agy_turn() -> Scenario {
@@ -2567,5 +2668,10 @@ mod fake_discord {
                 .unwrap()
                 .contains("/api/v10/unregistered")
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_default_node_new_thread_pg() {
+        await_within(Scenario::default_node_new_thread(), WAIT_CAP).await;
     }
 }

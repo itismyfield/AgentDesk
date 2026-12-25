@@ -61,7 +61,7 @@ retire가 되면 같은 판독이 Ready를 내고, start는 claim한 뒤 새 실
 | H2 | owner_input.rs:197-220, 1078-1092 | writer boot held → bootstrap_probe watch + hold | 재시작 경로(4절) |
 | H3 | owner_input.rs:1107-1113 | canary bootstrap → BOOTSTRAP_WAITS hold | 재시작 경로 |
 | H4 | owner_input/preclaim_wait.rs:27-40 (start_idle:961) | root recovery 보류 → retry wait(due 있음) | 모델 밖(due로 깨움) |
-| H5 | claude_handoff.rs:85-95, 344-358 | handoff journal `retry_after` → `hold_front` + schedule | 모델 밖(schedule이 :470-478에서 깨움) |
+| H5 | claude_handoff.rs (삭제된 장부) | handoff journal `retry_after` → `hold_front` + schedule | 모델 밖(schedule이 :470-478에서 깨움) |
 | H6 | turn_orchestrator/queued_head/v2.rs:554-561 | `hold_front`: 원장에 held 표시 | 모든 hold의 공통 기록 |
 | H7 | held_watch.rs:99-160 | watch 루프, `verdict`(:60-66) | WatchLook |
 
@@ -76,7 +76,7 @@ START_WAITS를 돌려주는 곳은 R1·R2·R3·R4·R5 다섯 곳이다(정의 ow
 | B2 | owned_busy.rs:208-301 | **#8212** 사람 입력 `recover_or_discard` | 소유자·endpoint 9항 일치 + `root_replaced::current` + B1(Scope::Missing) + hold 해제 + 재판정 | 호출 전 `has_active_turn()==Ok(false)`(owned_busy.rs:161) |
 | B3 | herdr_reader.rs:449-458 | 부팅 재연결 Missing | `HostReconcile::Missing` + B1(Scope::Missing) | 부팅 전 |
 | B4 | cli/herdr.rs:224 | CLI `agentdesk herdr retire` | B1(Scope::Ended) | 운영자 판단 |
-| B5 | herdr_terminate.rs:414-441, 229-250 | `terminate_explicit_herdr` → `terminate_scoped` → `retire_confirmed` | close 전송 + `read_end` + CAS. 끝에 RetiredWake(retired_wake.rs:46-52) | `capture_turn`(herdr_terminate.rs:151-190)으로 잡아 정산 |
+| B5 | herdr_terminate.rs:414-441, 229-250 | `terminate_explicit_herdr` → `terminate_scoped` → `retire_confirmed` | close 전송 + `read_end` + CAS. 끝에 RetiredWake(retired_wake.rs:39-45) | `capture_turn`(herdr_terminate.rs:151-190)으로 잡아 정산 |
 | B6 | herdr_terminate.rs:710, server/routes/herdr_terminate.rs:92-94 | 운영자 terminate 라우트 | B5 | B5 |
 | B7 | commands/control/clear_teardown.rs:210, clear_teardown/execution_cleanup.rs:123 | `/clear`·`!clear` | B5 | B5 |
 | B8 | herdr_terminate/http_force.rs:18 | HTTP force cancel | B5 경유 | B5 |
@@ -96,7 +96,7 @@ inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로
 |---|---|---|---|
 | C1 | held_watch.rs:65-71, 149 | watch 판독 Ready → `wake` | **안 온다**(Unknown Keep) |
 | C2 | held_watch.rs:67 | Gone → End(**wake 없음**) | 와도 깨우지 않는다 → 후보 ① 단독은 무효 |
-| C3 | herdr_terminate/retired_wake.rs:46-52 | B5 계열이 행을 바꾸고 queue가 남았을 때 owner_wake | 운영자·clear·HTTP force가 있을 때만(수동) |
+| C3 | herdr_terminate/retired_wake.rs:39-45 | B5 계열이 행을 바꾸고 queue가 남았을 때 owner_wake | 운영자·clear·HTTP force가 있을 때만(수동) |
 | C4 | turn_presence/supervisor.rs:691-701, 873-877 | owned 채널의 busy→idle(`turned_idle`) → WakeOwner | herdr 죽은 Bound는 idle 전환이 없다 |
 | C5 | queue_io/input_owner/ingress.rs:463-466 | 새 입력 Accepted → owner_wake | 새 입력이 오면 다시 같은 판정(정체 반복) |
 | C6 | queue_dispatch/kickoff.rs:120-127; queue_io.rs:381-384; backstop.rs `schedule_deferred_idle_queue_kickoff_inner`·`spawn_turn_completion_idle_queue_listener` | idle kickoff·writer ready·backstop | 같은 판정 반복 |

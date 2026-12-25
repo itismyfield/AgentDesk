@@ -1,4 +1,3 @@
-//! Test seam: runs a probe inside the Pending PG lookup to prove no synchronous guard is held.
 use crate::services::session_host;
 use std::cell::RefCell;
 use std::io::Write;

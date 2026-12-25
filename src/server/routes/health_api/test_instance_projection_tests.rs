@@ -51,7 +51,6 @@ fn test_instance_projection_allows_only_the_nine_and_seven_public_fields() {
     let mut invalid = witness();
     invalid["live_ready"] = json!(true);
     assert!(project_test_instance(&json!({"test_instance":invalid}), Some(4)).is_none());
-    // The identity count follows the admitted profile: three bots for agy, four for TUI live.
     let mut three = witness();
     three["identities"].as_array_mut().unwrap().pop();
     assert!(project_test_instance(&json!({"test_instance":three}), Some(3)).is_some());

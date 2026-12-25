@@ -1,4 +1,3 @@
-//! The restart command consumes the existing exact termination and preserves waiting input.
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -28,6 +27,7 @@ use crate::services::discord::queue_io::input_owner::restart_seed::{
     self as seed, Admitted, Seed, SeedStatus,
 };
 use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
+use crate::services::discord::turn_finalizer::active_supply::restart_ended;
 use crate::services::herdr_launch::clear_epoch::{self, Epoch};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::terminal_switch::Switch;
@@ -41,7 +41,7 @@ const UNSAVED: &str =
     "터미널 엔진을 바꾸지 않았습니다. 전환 기록을 저장하지 못해 현재 세션을 그대로 둡니다.";
 const REFUSED: &str = "세션을 재시작하지 않았습니다. 현재 세션을 안전하게 확인할 수 없습니다.";
 
-pub(super) async fn run<Warn, WarnFut, Say, SayFut>(
+pub(in crate::services::discord::commands) async fn run<Warn, WarnFut, Say, SayFut>(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel: ChannelId,
@@ -58,7 +58,7 @@ where
 {
     let operation = match Operation::new(provider.as_str(), &shared.token_hash, channel.get(), id) {
         Ok(operation) => operation,
-        Err(_) => return say(REFUSED.into()).await,
+        Err(_) => return say(refused(switch.is_some(), REFUSED.into())).await,
     };
     if let Some(response) = restart_gate::completed(&operation) {
         return say(response).await;
@@ -77,11 +77,10 @@ where
     }
     let epoch = clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get());
     let mailbox = shared.mailbox(channel);
-    // The operation's own ticket is read before the current row gives it any new context, and
-    // a request that ends nothing is answered without the loss warning.
     let settled = match Seed::prior(&mailbox, &operation).await {
         Ok(SeedStatus::Absent) | Err(_) => match select(&shared, &provider, channel).await {
             Selected::Refused(response) => Err(response),
+            Selected::Unread => Err(REFUSED.into()),
             Selected::Vacant => Ok(None),
             Selected::Target(target) => Ok(Some(target)),
         },
@@ -93,6 +92,7 @@ where
     let target = match settled {
         Ok(target) => target,
         Err(response) => {
+            let response = refused(switch.is_some(), response);
             restart_gate::remember(&operation, response.clone());
             report(&provider, channel, (command, requester, ""), "refused");
             drop(gate);
@@ -108,6 +108,7 @@ where
     let (answer, answered) = tokio::sync::oneshot::channel::<()>();
     let (result, finished) = tokio::sync::oneshot::channel();
     let outcome = switch.as_ref().map(|switch| switch.outcome.clone());
+    let switching = outcome.is_some();
     tokio::spawn(async move {
         let request = Request {
             shared,
@@ -121,8 +122,7 @@ where
         let (response, failed) = std::panic::AssertUnwindSafe(restart(request))
             .catch_unwind()
             .await
-            .unwrap_or_else(|_| (FAILED.into(), None));
-        // The detached worker remembers the result before delivery can resume.
+            .unwrap_or_else(|_| (refused(switching, FAILED.into()), None));
         restart_gate::remember(&operation, response.clone());
         let ended = if failed.is_some() {
             "failed"
@@ -137,15 +137,14 @@ where
             outcome.waiting.store(waiting, Ordering::Release);
         }
         let _ = result.send(response);
-        // A failed restart answers first and withdraws its greeting after: a crash in between
-        // leaves the greeting to its permit's refusal, never to a silent end.
         if let Some(seed) = failed {
             let _ = answered.await;
             seed.withdraw(&mailbox).await;
         }
         drop(gate);
     });
-    let said = say(finished.await.unwrap_or_else(|_| FAILED.into())).await;
+    let response = finished.await;
+    let said = say(response.unwrap_or_else(|_| refused(switching, FAILED.into()))).await;
     drop(answer);
     said
 }
@@ -182,9 +181,8 @@ struct Request {
     switch: Option<Switch>,
 }
 
-/// The canonical row a restart acts on.
 pub(in crate::services::discord::commands) enum Selected {
-    /// No execution to end: the greeting's own turn launches the session.
+    Unread,
     Vacant,
     Refused(String),
     Target(Box<Target>),
@@ -199,7 +197,6 @@ pub(in crate::services::discord::commands) struct Target {
 }
 
 impl Target {
-    /// Whether an execution is still to be ended; a retired row only gets the greeting.
     fn live(&self) -> bool {
         self.record.state != HostedState::Retired
     }
@@ -231,14 +228,14 @@ pub(in crate::services::discord::commands) async fn select(
     {
         HostedLookup::Found(row) => row,
         HostedLookup::Missing => return Selected::Vacant,
-        _ => return Selected::Refused(REFUSED.into()),
+        HostedLookup::Unknown(_) => return Selected::Unread,
+        HostedLookup::Conflict(_) => return Selected::Refused(REFUSED.into()),
     };
     let record = match &row.record {
         HostedRecord::Known(record) if record.external().is_some() => {
             return Selected::Refused(EXTERNAL_OWNED_NOTICE.into());
         }
         HostedRecord::Known(record) => record,
-        // A row no Herdr execution ever held: the greeting's own turn launches or migrates it.
         HostedRecord::Legacy => return Selected::Vacant,
         _ => return Selected::Refused(REFUSED.into()),
     };
@@ -251,7 +248,6 @@ pub(in crate::services::discord::commands) async fn select(
     if record.location.is_none() && record.state != HostedState::Retired {
         return Selected::Refused(UNPLACED.into());
     }
-    // Another node's execution is refused here, before any warning or greeting.
     let local = crate::config::session_hosts::local_node();
     let foreign = Some(record.owner.owner_node.as_str()) != local.as_deref()
         || (record.location.as_ref())
@@ -266,12 +262,12 @@ pub(in crate::services::discord::commands) async fn select(
             .await
         {
             Ok(key) => key,
-            Err(_) => return Selected::Refused(REFUSED.into()),
+            Err(_) => return Selected::Unread,
         };
     let dispatch =
         match hosted_execution::http_force::active_dispatch_pg(&pool, row.session_id()).await {
             Ok(dispatch) => dispatch,
-            Err(_) => return Selected::Refused(REFUSED.into()),
+            Err(_) => return Selected::Unread,
         };
     let record = record.clone();
     Selected::Target(Box::new(Target {
@@ -283,7 +279,6 @@ pub(in crate::services::discord::commands) async fn select(
     }))
 }
 
-/// The response, and the greeting this request must withdraw once that response was said.
 async fn restart(request: Request) -> (String, Option<Seed>) {
     let Request {
         shared,
@@ -296,18 +291,17 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     } = request;
     let epoch = Arc::new(epoch);
     let mailbox = shared.mailbox(channel);
-    // The turn captured now decides whether the row's dispatch is this restart's to detach.
+    let switching = switch.is_some();
     let expected = match target.as_deref().filter(|target| target.live()) {
         Some(target) => {
             let expect = herdr_terminate::restart_recovery::expected_for_restart;
             match expect(&shared, &target.record, target.dispatch.clone()).await {
                 Ok(expected) => Some(expected),
-                Err(result) => return (failure(result), None),
+                Err(result) => return (refused(switching, failure(result)), None),
             }
         }
         None => None,
     };
-    let switching = switch.is_some();
     let mut seed = match switching {
         true => Err("a terminal switch needs no greeting".into()),
         false => Seed::of(&mailbox, &operation).await,
@@ -364,13 +358,11 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     };
     let ended = match target {
         None => Ok(Applied::Vacant),
-        // Already retired: nothing is ended again; the greeting's permit detaches what is left.
         Some(target) => match expected {
             Some(expected) => terminate(&shared, *target, expected, Arc::clone(&epoch)).await,
             None => Ok(Applied::Retired),
         },
     };
-    // An unconfirmed commit is settled under the same ticket once the old execution is decided.
     if absent == Some(true)
         && let Some(seed) = seed.as_mut()
     {
@@ -391,7 +383,6 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     if let Some(probe) = PROBES.with(|slot| slot.borrow_mut().seed_admitted.take()) {
         probe().await;
     }
-    // Include no-close requests and admission retries: clear may finish before either commit.
     let ended = ended.map(|applied| {
         if epoch.unchanged() {
             applied
@@ -402,14 +393,13 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     if let Some(moving) = moving {
         let ended = matches!(
             &ended,
-            Ok(Applied::Vacant | Applied::Retired | Applied::Ended)
+            Ok(Applied::Vacant | Applied::Retired | Applied::Ended | Applied::Pending)
         );
         moving.settle(ended).await;
     }
     match ended {
         Ok(Applied::Cleared) => {
             if let Some(seed) = seed.take().filter(|_| own) {
-                // A vacant row cannot refuse a late greeting; keep delivery gated until removal.
                 while let Err(error) = seed.withdraw_confirmed(&mailbox).await {
                     tracing::warn!(%error, channel_id = channel.get(), "clear waits for restart greeting withdrawal");
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -426,7 +416,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             };
             (format!("{}\n{greeting}", applied.response()), None)
         }
-        Err(response) => (response, seed.filter(|_| own)),
+        Err(response) => (refused(switching, response), seed.filter(|_| own)),
     }
 }
 
@@ -439,7 +429,6 @@ fn greeting(status: SeedStatus) -> &'static str {
     }
 }
 
-/// Ends the exact old execution, or finishes one that already ended, and runs the postlude.
 async fn terminate(
     shared: &Arc<SharedData>,
     target: Target,
@@ -448,8 +437,9 @@ async fn terminate(
 ) -> Result<Applied, String> {
     let id = target.row.session_id();
     let pool = target.pool.clone();
+    let runtime = shared.clone();
     let applied = end_exact(shared, target, expected, ("restart", None), move |held| {
-        async move { apply(held, &pool, id, &epoch).await }.boxed()
+        async move { apply(&runtime, held, &pool, id, &epoch).await }.boxed()
     })
     .await
     .map_err(failure)?;
@@ -1068,17 +1058,22 @@ fn verify_resume_target(target: &OperatorTarget) -> Result<(), HostedResumeError
     observed.map_err(HostedResumeError::TargetTranscriptMissing)
 }
 
-/// The greeting starts only once the execution it was queued against is retired and detached;
-/// after a daemon death the permit finishes that itself and never sends a close.
+pub(in crate::services::discord) enum SeedBlocked {
+    Refused(String),
+    Unsettled(String),
+}
+
 pub(in crate::services::discord) async fn seed_permit(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     context: &serde_json::Value,
-) -> Result<(), String> {
+) -> Result<(), SeedBlocked> {
+    use SeedBlocked::{Refused, Unsettled};
     let against = seed::target(context);
     let target = match select(shared, &shared.provider, channel).await {
         Selected::Vacant => return Ok(()),
-        Selected::Refused(_) => return Err("현재 세션을 확인할 수 없습니다".into()),
+        Selected::Unread => return Err(Unsettled("현재 세션을 읽지 못했습니다".into())),
+        Selected::Refused(_) => return Err(Refused("현재 세션을 확인할 수 없습니다".into())),
         Selected::Target(target) => target,
     };
     let retired = target.record.state == HostedState::Retired;
@@ -1086,11 +1081,15 @@ pub(in crate::services::discord) async fn seed_permit(
     if Some(nonce) != against.nonce {
         return match other_execution_admits(context, nonce, retired) {
             true => Ok(()),
-            false => Err("재시작 대상이 아닌 세션이 실행 중입니다".into()),
+            false => Err(Refused("재시작 대상이 아닌 세션이 실행 중입니다".into())),
         };
     }
-    if retired && (target.dispatch.is_none() || target.dispatch.as_deref() != against.dispatch) {
-        return Ok(());
+    if retired {
+        let settled = restart_ended(shared, channel, nonce).await;
+        settled.map_err(Unsettled)?;
+        if target.dispatch.is_none() || target.dispatch.as_deref() != against.dispatch {
+            return Ok(());
+        }
     }
     let epoch = clear_epoch::snapshot(shared.provider.as_str(), &shared.token_hash, channel.get());
     let Target {
@@ -1100,7 +1099,6 @@ pub(in crate::services::discord) async fn seed_permit(
         key,
         dispatch,
     } = *target;
-    // The greeting's durable context is the evidence of which dispatch its restart captured.
     let expected = http_force::Expected {
         owner: record.owner.clone(),
         captured_dispatch: dispatch.is_some() && dispatch.as_deref() == against.dispatch,
@@ -1122,20 +1120,21 @@ pub(in crate::services::discord) async fn seed_permit(
         "restart greeting permit recovery"
     );
     match recovered {
-        Ok(Some(held)) => match apply(&held, &pool, row.session_id(), &epoch).await {
-            Applied::Failed => Err("기존 세션 정리를 마치지 못했습니다".into()),
+        Ok(Some(held)) => match apply(shared, &held, &pool, row.session_id(), &epoch).await {
+            Applied::Pending => Err(Unsettled("답변 중 받은 글을 정리하고 있습니다".into())),
+            Applied::Failed => Err(Refused("기존 세션 정리를 마치지 못했습니다".into())),
             _ => Ok(()),
         },
-        Ok(None) => Err("재시작이 끝나지 않아 기존 세션이 계속 실행 중입니다".into()),
-        Err(result) => Err(format!(
+        Ok(None) => Err(Refused(
+            "재시작이 끝나지 않아 기존 세션이 계속 실행 중입니다".into(),
+        )),
+        Err(result) => Err(Refused(format!(
             "기존 세션의 종료를 확인하지 못했습니다: {}",
             result.outcome().1
-        )),
+        ))),
     }
 }
 
-/// Another execution's row lets the greeting start when it is retired, or when it is the successor
-/// the greeting's own launch recorded before creating it; its next turn recovers it by its form.
 fn other_execution_admits(context: &serde_json::Value, nonce: &str, retired: bool) -> bool {
     retired || seed::successor_nonce(context) == Some(nonce)
 }
@@ -1148,6 +1147,7 @@ enum Applied {
     Vacant,
     Retired,
     Ended,
+    Pending,
     Cleared,
     Failed,
 }
@@ -1157,6 +1157,7 @@ impl Applied {
             Self::Vacant => "종료할 활성 세션이 없어 새 세션으로 시작합니다.",
             Self::Retired => "기존 세션은 이미 종료되어 있습니다.",
             Self::Ended => "기존 세션 종료를 확인했습니다.",
+            Self::Pending => "기존 세션을 종료했습니다. 답변 중 받은 글을 정리하고 있습니다.",
             Self::Cleared => "겹친 비우기 요청으로 재시작을 중단했습니다.",
             Self::Failed => {
                 "기존 세션 종료를 확인했습니다.\n세션 정리를 마치지 못했습니다. 인사말 turn은 시작하지 못했습니다."
@@ -1185,17 +1186,34 @@ pub(in crate::services::discord) fn probe_restart_seed_admitted_for_tests(probe:
 pub(in crate::services::discord) fn probe_restart_seed_for_tests(probe: DisconnectProbe) {
     PROBES.with(|slot| slot.borrow_mut().before_seed = Some(probe));
 }
-async fn apply(held: &RetiredExclusion, pool: &PgPool, id: i64, epoch: &Epoch) -> Applied {
+async fn apply(
+    shared: &Arc<SharedData>,
+    held: &RetiredExclusion,
+    pool: &PgPool,
+    id: i64,
+    epoch: &Epoch,
+) -> Applied {
     if !epoch.unchanged() {
         return clear_selector(held, pool, id).await;
     }
-    match held.disconnect_session_keeping_provider(pool).await {
-        Ok(_) if epoch.unchanged() => Applied::Ended,
-        Ok(_) => clear_selector(held, pool, id).await,
+    let settled = match held.execution() {
+        Some(record) => restart_ended(shared, held.channel(), &record.execution_nonce).await,
+        None => Ok(()),
+    };
+    let disconnected = held.disconnect_session_keeping_provider(pool).await;
+    let disconnected = disconnected
+        .inspect_err(|error| tracing::warn!(%error, "restart disconnect failed"))
+        .is_ok();
+    if disconnected && !epoch.unchanged() {
+        return clear_selector(held, pool, id).await;
+    }
+    match settled {
         Err(error) => {
-            tracing::warn!(%error, "restart disconnect failed");
-            Applied::Failed
+            tracing::warn!(%error, "restart input settlement pending");
+            Applied::Pending
         }
+        Ok(()) if disconnected => Applied::Ended,
+        Ok(()) => Applied::Failed,
     }
 }
 async fn clear_selector(held: &RetiredExclusion, pool: &PgPool, id: i64) -> Applied {
@@ -1208,6 +1226,17 @@ async fn clear_selector(held: &RetiredExclusion, pool: &PgPool, id: i64) -> Appl
         Ok(true) => Applied::Cleared,
         Ok(false) | Err(_) => Applied::Failed,
     }
+}
+
+fn refused(switching: bool, response: String) -> String {
+    if !switching {
+        return response;
+    }
+    let mut said = response.replace("인사말 turn은 시작하지 못했습니다.", "");
+    if !said.starts_with(Applied::Ended.response()) {
+        said.insert_str(0, "지금 세션이 이어집니다.\n");
+    }
+    format!("터미널 엔진을 바꾸지 않았습니다.\n{}", said.trim_end())
 }
 
 fn failure(result: TerminationResult) -> String {

@@ -1,4 +1,3 @@
-//! Recovery compares the recorded owner with the provider asking to recover the turn.
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLocation, HostedObservation, HostedOwner, SourceRef,

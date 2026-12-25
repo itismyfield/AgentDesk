@@ -13,7 +13,6 @@ pub(crate) struct AgentTurnStopResponse {
     status: &'static str,
 }
 
-/// POST /api/agents/:id/turn/stop
 pub async fn stop_agent_turn(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -79,7 +78,6 @@ pub async fn stop_agent_turn(
         }
     }
 
-    // A session the host check refuses, working or idle, is neither stopped nor marked.
     if let Some(session) = session.as_ref() {
         let reason = session.host_unsupported.as_deref();
         #[cfg(unix)]

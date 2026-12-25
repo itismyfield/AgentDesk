@@ -4,7 +4,6 @@ use crate::services::discord::runtime_bootstrap::run_bot_build_slash_commands;
 use crate::services::provider::ProviderKind;
 use std::collections::BTreeSet;
 
-/// Command names at the start of help lines (`` `/name ...` ``).
 fn help_command_names(messages: &[String]) -> BTreeSet<String> {
     messages
         .iter()
@@ -17,8 +16,6 @@ fn help_command_names(messages: &[String]) -> BTreeSet<String> {
         .collect()
 }
 
-/// The registered slash commands, the `/help` list and the risk table name the
-/// same commands, and every help message fits a Discord message.
 #[test]
 fn slash_registration_help_and_risk_table_name_the_same_commands() {
     let commands = run_bot_build_slash_commands();
@@ -50,9 +47,13 @@ fn slash_registration_help_and_risk_table_name_the_same_commands() {
                 .flat_map(|message| message.lines())
                 .any(|line| line.starts_with("`/fast`") && line.contains("Claude·Codex만"))
         );
+        let mut expected = registered_set.clone();
+        if provider == ProviderKind::Antigravity {
+            expected.remove("/terminal");
+        }
         assert_eq!(
             help_command_names(&messages),
-            registered_set,
+            expected,
             "/help vs registration ({provider:?})"
         );
         assert!(
@@ -64,6 +65,8 @@ fn slash_registration_help_and_risk_table_name_the_same_commands() {
             let body = messages.join("\n");
             assert!(body.contains("`/cancel-queued [message_id]`"));
             assert!(body.contains("omit the ID"));
+            assert!(body.contains("`/effort` — "));
+            assert!(body.contains("`/terminal` — "));
             assert!(!body.contains("reaction remove"));
             let listed: BTreeSet<&str> = body
                 .lines()
@@ -88,7 +91,6 @@ fn slash_registration_help_and_risk_table_name_the_same_commands() {
         );
     }
 
-    // A boot-time guild overwrite removes retired slash commands.
     for retired in [
         "start",
         "receipt",
@@ -159,7 +161,6 @@ fn slash_registration_help_and_risk_table_name_the_same_commands() {
         .expect("session_id parameter");
     assert!(session_id.autocomplete_callback.is_some());
 
-    // Discord enforces the two registered period choices.
     let command = registered("usage");
     let period = command
         .parameters

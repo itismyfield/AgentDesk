@@ -1,7 +1,5 @@
 use serde_json::Value;
 
-/// Convert either raw values or the runtime-config GET envelope into a PUT body.
-/// GET metadata is copied to the reserved field so CLI GET-to-SET keeps authority exact.
 pub(crate) fn payload(value: Value) -> Result<Value, String> {
     let explicit_keys = value.get("explicit_keys").cloned();
     let mut normalized = match value.get("current") {

@@ -1,4 +1,3 @@
-//! HTTP ingress supplies original envelope evidence after source admission and local Stop handling.
 use super::{Ledger, SOURCE_LIMIT, Source, entry, fold, installable, ledger, read_source};
 use crate::services::claude_tui::hook_server::HookEventKind;
 #[cfg(any(test, feature = "test-support"))]

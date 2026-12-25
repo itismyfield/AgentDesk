@@ -1,5 +1,3 @@
-//! Default tracing filter test that logs on the KE api-caller target, moved out of KRX logging.
-
 use crate::logging::tests::capture_logs_with_default_filter;
 
 #[test]

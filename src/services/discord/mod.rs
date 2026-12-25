@@ -11,10 +11,9 @@ pub(crate) use adk_discord::services::discord::herdr_terminate;
 use adk_discord::services::discord::previous_provider_session;
 pub(crate) use adk_discord::services::discord::session_locator;
 pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
+mod catch_up;
 #[cfg(all(test, unix))]
 pub(crate) mod session_locator_fixture_test_support;
-// #3479 item-2: restart-gap message recovery extracted to its catch-up sibling.
-mod catch_up;
 use adk_discord::services::discord::thread_api;
 pub(crate) mod commands;
 #[cfg(unix)]
@@ -62,13 +61,11 @@ use adk_discord::services::discord::relay_health;
 use adk_engine::services::discord::recovery_known_ids;
 pub(crate) use adk_runtime::services::discord::response_sanitizer;
 mod sidecar_interaction;
-use adk_discord::services::discord::recovery_engine;
-// Execution receipts of every row-removing ending, and settlement of rows kept marked.
+pub(crate) use adk_discord::services::discord::pg_wakeup;
 use adk_discord::services::discord::receipt_settle;
+use adk_discord::services::discord::recovery_engine;
 #[cfg(test)]
 pub(crate) use receipt_settle::settle_v2_drops;
-// #1074: session identity parsing SSoT (legacy + namespaced session_key forms).
-pub(crate) use adk_discord::services::discord::pg_wakeup;
 mod gateway_holder;
 pub(crate) mod restart_report;
 mod router;
@@ -148,13 +145,11 @@ use adk_discord::services::discord::turn_retirement;
 #[cfg(any(unix, test))]
 pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
 mod tui_prompt_relay;
+pub(crate) use crate::services::turn_orchestrator::HeadlessTurnStartError;
 use adk_discord::services::discord::turn_finalizer;
 use adk_discord::services::discord::turn_stop;
 use adk_discord::services::discord::turn_view_reconciler;
 pub(crate) use adk_discord::services::discord::zombie_foreground_release;
-#[cfg(unix)]
-pub(crate) use recovery_engine::herdr_reader::local_reconnect_health as herdr_reconnect_health;
-// Bootstrap uses this entry point for the startup sweep.
 pub(in crate::services::discord) use catch_up::catch_up_missed_messages;
 #[cfg(test)]
 pub(in crate::services::discord) use mailbox_finish::mailbox_finish_cancelled_turn;
@@ -171,10 +166,6 @@ pub(in crate::services::discord) use mailbox_probe::{
     mailbox_has_blocking_active_turn_or_unreachable, observed_channel_turn, settled_turn_channels,
     settled_turn_channels_by, settlement_holds_turn_or_unreadable,
 };
-// #3038 S1: re-export the extracted cluster type so the `SharedData` field
-// declaration and constructor literals reference it without a module-qualified
-// path (surface freeze, #3294/#3295 pattern).
-pub(crate) use crate::services::turn_orchestrator::HeadlessTurnStartError;
 pub(crate) use queue_io::decision_drain;
 pub(crate) use queue_io::input_owner::ingress::takes_start as owner_takes_start;
 #[cfg(all(test, unix))]
@@ -189,20 +180,16 @@ pub(crate) use queue_io::input_owner::{
     drive as owner_drive_for_test, effect as owner_effect_for_test,
     held_watch as owner_held_watch_for_test,
 };
+#[cfg(unix)]
+pub(crate) use recovery_engine::herdr_reader::local_reconnect_health as herdr_reconnect_health;
 #[cfg(all(test, unix))]
 pub(crate) use router::TurnKind;
 #[cfg(test)]
 pub(crate) use router::execute_intake_turn_core;
-pub(in crate::services::discord) use shared_state::RuntimeHttpCache;
-// #3038 S2: the cluster-D members were `pub(super)` on `SharedData` (visible up
-// to `crate::services`), so the group type is re-exported with that same scope.
-pub(in crate::services) use shared_state::SessionOverrideState;
-// #3479 Item 3: the cluster members were `pub(super)` on `SharedData` (visible
-// up to `crate::services`), so the group type is re-exported with that scope.
 pub(in crate::services) use shared_state::DispatchRoutingState;
-// #3038 S3: same scope rationale as S2 — the cluster-E members were
-// `pub(super)` on `SharedData` (visible up to `crate::services`).
 pub(in crate::services) use shared_state::RestartLifecycle;
+pub(in crate::services::discord) use shared_state::RuntimeHttpCache;
+pub(in crate::services) use shared_state::SessionOverrideState;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -232,10 +219,7 @@ use queue_dispatch::{
 };
 use restart_report::flush_restart_reports;
 use serenity::{ChannelId, MessageId, UserId};
-use session_status_hook::{
-    post_canonical as post_adk_session_status_with_canonical_identity,
-    post_channel_turn as post_adk_session_status_for_channel,
-};
+use session_status_hook::post_channel_turn as post_adk_session_status_for_channel;
 use settings::{channel_upload_dir, cleanup_old_uploads, direct_role_binding, load_bot_settings};
 pub(super) use skills_scan::scan_skills;
 
@@ -253,15 +237,13 @@ use crate::services::turn_orchestrator::{
     warn_legacy_pending_queue_files,
 };
 pub use discord_io::{send_file_to_channel, send_message_to_channel};
+pub(crate) use settings::direct_role_binding as direct_channel_role_binding;
 pub use settings::{
     load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
 };
 pub(in crate::services::discord) use turn_admission::{
     is_allowed_turn_sender, resolve_command_bot_user_id, strip_monitor_auto_turn_origin,
 };
-// #2047 Finding 5 — expose the role-map resolver so HTTP channel lookups can deny channels that are
-// not registered with this AgentDesk instance.
-pub(crate) use settings::direct_role_binding as direct_channel_role_binding;
 
 use adk_discord::services::discord::bot_runtime;
 pub(super) use bot_runtime::Context;
@@ -281,7 +263,6 @@ pub(super) use bot_runtime::mark_reconcile_complete;
 pub(crate) use bot_runtime::mark_reconcile_complete_for_test;
 pub(in crate::services::discord) use bot_runtime::saturating_decrement_global_active;
 pub(in crate::services::discord) use synthetic_headless_message_id::is_internal_message_id;
-/// Discord message length limit
 pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
 
 pub(in crate::services::discord) use recovery_known_ids::recovery_known_arms_and_ids;

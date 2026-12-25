@@ -1,6 +1,3 @@
-//! The health request's database reads under one absolute deadline: reads that need only the
-//! pool start together, and the reads that need the provider snapshot get only the time left.
-
 use std::future::Future;
 use std::time::Duration;
 
@@ -11,14 +8,12 @@ use crate::services::health_diagnostics::{self, HealthKvMeta, MailboxSessions, S
 use super::AppState;
 use super::runtime_profile::cluster_standby_without_gateway;
 
-/// Every database read of one health request ends by the request start plus this.
 pub(super) const HEALTH_DB_BUDGET: Duration = Duration::from_millis(1_500);
 
 pub(super) fn deadline() -> Instant {
     Instant::now() + HEALTH_DB_BUDGET
 }
 
-/// A read that waits on the snapshot: never started once the deadline has passed.
 enum Late<T> {
     Done(T),
     Elapsed,
@@ -35,20 +30,17 @@ async fn late<T>(deadline: Instant, read: impl Future<Output = T>) -> Late<T> {
     }
 }
 
-/// The reads that need only the pool, each cut at the shared deadline.
 pub(super) struct Initial {
     pub(super) server_up: Result<bool, Elapsed>,
     pub(super) kv: Result<Option<HealthKvMeta>, Elapsed>,
 }
 
 impl Initial {
-    /// Whether any read was still pending when the deadline passed.
     pub(super) fn timed_out(&self) -> bool {
         self.server_up.is_err() || self.kv.is_err()
     }
 }
 
-/// Runs the initial reads concurrently with `alongside`, the snapshot and its late reads.
 pub(super) async fn read_initial_alongside<T>(
     state: &AppState,
     deadline: Instant,
@@ -64,11 +56,8 @@ pub(super) async fn read_initial_alongside<T>(
     (initial, alongside)
 }
 
-/// The reads that need the snapshot body.
 pub(super) struct LateReads {
-    /// Detail only: one lookup result per mailbox channel.
     pub(super) sessions: Option<MailboxSessions>,
-    /// Whether this node is a gateway standby, before the `server_up` check.
     pub(super) standby_without_gateway: bool,
     timed_out: bool,
 }
@@ -79,8 +68,6 @@ impl LateReads {
     }
 }
 
-/// The bulk session lookup and the standby worker lookup, in the time left before `deadline`.
-/// A lookup cut or never started marks every mailbox row unmeasured, never absent.
 pub(super) async fn read_late(
     state: &AppState,
     detailed: bool,
@@ -107,7 +94,6 @@ pub(super) async fn read_late(
         )
         .await
     };
-    // `server_up` is applied by the caller, so this lookup need not wait on SELECT 1.
     let standby = late(
         deadline,
         cluster_standby_without_gateway(state, true, &reasons),
@@ -120,7 +106,6 @@ pub(super) async fn read_late(
             .collect::<SessionLookups>()
     };
     let timed_out = matches!(&sessions, Late::Elapsed) || matches!(&standby, Late::Elapsed);
-    // Only a lookup that never started is marked: one cut after it started stays a failure.
     let not_started = matches!(sessions, Late::NotStarted);
     let lookups = match sessions {
         Late::Done(lookups) => lookups,

@@ -39,9 +39,7 @@ pub enum Cause {
     StartFailed,
     TargetChanged,
     RootRecoveryHeld,
-    ClaudeHandoffHeld,
     EffortContinuationBarrier,
-    HandoffNotReady,
     DecisionClosed,
     DecisionNotApproved,
     DecisionStoreUnavailable,
@@ -167,7 +165,6 @@ impl Failure {
         let cause = match &refusal {
             BeforeEffect::FrontChanged => Cause::FrontChanged,
             BeforeEffect::EffortContinuationBarrier => Cause::EffortContinuationBarrier,
-            BeforeEffect::HandoffNotReady => Cause::HandoffNotReady,
             BeforeEffect::WriterBusy => {
                 return Self::veto(NoKey::new(
                     Cause::PhysicalWriterBusy,

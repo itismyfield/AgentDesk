@@ -191,7 +191,7 @@ files are under `native_settlement/`.
 
 | Model (Before) | Code (at the Before SHA) |
 |---|---|
-| `Lock` / `Publish` | `Registry::locked` (`history/v2.rs:347–421`): cache Mutex, flock, pending, `refresh`, apply, `prune_due`, `publish` |
+| `Lock` / `Publish` | `Registry::locked` (`history/v2.rs`): cache Mutex, flock, pending, `refresh`, apply, `prune_due`, `publish` |
 | `StallIo` | the publication's parent-directory fsync (`durable_publish::flush_dir`); harness latch `flush_probe::Plan::block` |
 | `ClearBusy` | `/clear` native custody admission refused as `native control cache busy` for its retry window (`queue_io.rs` `count_unknown`) |
 | `Take` / `DbDone` | `handle_native` awaits `NativeCleanup::drive` (historical `handle_native`) |
@@ -210,7 +210,7 @@ not evidence of a Rust run at the cutover.
 | R1 + `/clear` | `r1_shared_history_publish_latch_of_one_channel_holds_no_other_channel` |
 | R2 | `r2_finalizer_db_wait_of_one_channel_holds_no_other_native_settlement_pg` |
 | R3 | `r3_not_sent_sibling_never_contests_the_absorbed_attempt_across_restart_pg` |
-| cost | `handler_cost_and_latch_are_independent_of_another_channels_passive` |
+| cost | 공용 기록과 그 잠금을 #9054에서 지워 채널끼리 나눠 쓰는 비용이 없다. |
 
 ## P4 S2–S4 input ownership and history replay
 
@@ -252,7 +252,7 @@ Paths are relative to `src/services/`. The settlement module is
 | Model action or entry point | Code and observable contract |
 |---|---|
 | Init, Arrive, FollowArrive | native_settlement.rs:164–185,187–203 and store.rs:68–119 open one channel, read the epoch and accept an event. |
-| Lock, FollowLock, StallIo, Publish, FollowPublish | tui_input/human_frame/history/v2.rs:337–427 holds the legacy lock. native_settlement.rs:187–250 and store.rs:118–183,194–221 admit one pending candidate per channel and wait for its own worker. |
+| Lock, FollowLock, StallIo, Publish, FollowPublish | tui_input/human_frame/history/v2.rs holds the legacy lock. native_settlement.rs:187–250 and store.rs:118–183,194–221 admit one pending candidate per channel and wait for its own worker. |
 | ClearTry, ClearAdmit, ClearBusy | discord/queue_io.rs:149–276 handles the existing clear result. P6 owns live cutover. |
 | Submit, Take, StallDb, DbDone | The historical actor awaited `handle_native` and `record_native_terminal` in sequence. The channel driver below replaces this ordering. |
 | Plan, FirstKeyForPlan, FirstKey, ReplaceReservation | native_settlement/state.rs, native_settlement.rs:297–325,454–488, turn_orchestrator/queued_head/v2.rs:332–374,471–498,839–845, turn_orchestrator/queued_head/v2/actor.rs:100–112, turn_orchestrator/queued_head/v2/attempt.rs:83–116 and turn_orchestrator/queued_head/v2/readiness_hold.rs:508–530 check the head and ordered followers, every source ID, input fence, prior send, reservation stamp and durable intent before the callback. |
@@ -550,3 +550,24 @@ Non-vacuity probes on temporary copies of the same model:
 
 These probes are not added to CI configurations. Rust regression and E2E
 execution are separate evidence from TLC and were not run in this lane.
+
+## Confirmed restart with retained followers (#7583)
+
+The held case covers a follower and its successor. A confirmed restart owns the
+decision for the old execution. A primary, an already committed outcome, a live
+successor and an explicit stop or clear keep their existing settlement paths.
+The queue model starts its recovery case at the durable return decision.
+
+| Transition | Entrances and code locations under `src/services/` |
+|---|---|
+| HeldEnter | `discord/commands/restart.rs:306,346,367,392,405,448` handles slash and text restart and terminal moves. `discord/commands/restart/herdr.rs:352,434,478,490,1173` runs the same postlude on recovered and newly confirmed ends. |
+| HeldEnter on greeting recovery | `discord/router/message_handler/provider_dispatch/start_failure.rs:83` enters `discord/commands/restart/herdr.rs:1056,1076,1108` for detached or still attached retired executions. |
+| HeldRecover | `discord/turn_finalizer/active_supply.rs` (`restart_ended`, `settle_switched`, `recover_channel`), driven by the channel writer's one-second check while an attempt is unfinished, and `turn_orchestrator/native_settlement/state.rs:2032` select untold followers by execution nonce before ordinary cleanup. The live gate and `turn_orchestrator/queued_head/v2/source_admission/restart_seed.rs:53` protect the handoff during recovery. Explicit clear still owns its cancellation. |
+| Returning, answered or posted | `discord/turn_finalizer/native_terminal.rs:24` reads through verified EOF. Absence or silence permits return. When the same transcript shows that the turn holding the follower ended with an answer, `settle_answered` in `discord/turn_finalizer/active_supply.rs` commits that outcome and nothing is posted. Any other output or failed verification leads to a referenced reply and `discord/turn_finalizer/native_control.rs:15` cancels the old attempt. |
+| BootRequeues | `turn_orchestrator/native_settlement.rs:333` records the return before moving the original. `turn_orchestrator/native_settlement/state.rs:2046,2060,2183` finishes it immediately, after worker failure at `discord/queue_io/input_owner/effect.rs:93`, or at boot from `discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:321`. `turn_orchestrator/queued_head/v2/retained.rs:589,856` preserves the protected unit and greeting and recognizes an already queued copy. |
+
+`ChannelSettlementHeldAfter.cfg` checks that only a silent restart can queue once
+that an answered follower neither queues nor posts, and that only the remaining
+restart cases post. Eventual cleanup requires one of
+these outcomes for every eligible follower. `InputOwnershipC.cfg` checks the
+returned original with the existing duplicate and silent loss invariants.

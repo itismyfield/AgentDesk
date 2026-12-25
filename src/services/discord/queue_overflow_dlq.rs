@@ -1,26 +1,8 @@
-//! #4260: dead-letter + operator notice for intervention-queue capacity
-//! overflow evicts (silent-loss vector 2), split out of the giant `discord`
-//! root so the `apply_queue_exit_feedback` sink keeps thin call sites.
-//!
-//! Dual-review r1 (codex#2 = opus#1): only `QueueExitKind::Overflow` — the
-//! genuine capacity drop-oldest evict — is dead-lettered and notified.
-//! `Superseded` also flows through the same sink from BENIGN producers (the
-//! Clear full drain on !clear / teardown, and the active-source
-//! purge where the message already started processing); treating those as
-//! losses produced false DLQ rows and false ⏏ notices.
-//!
-//! Dual-review r1 (codex#1): both the DLQ insert and the notice enqueue are
-//! fire-and-forget `tokio::spawn`s — a PG pool at its acquire-timeout must not
-//! stall queue-exit feedback.
-
 use poise::serenity_prelude::ChannelId;
 
 use super::SharedData;
 use crate::services::turn_orchestrator::{QueueExitEvent, QueueExitKind};
 
-/// The subset of exit events that represent genuine input loss (capacity
-/// eviction). Pure so the "clear/purge must not dead-letter" contract is unit
-/// testable without a DB.
 fn overflow_events<'a>(queue_exit_events: &[&'a QueueExitEvent]) -> Vec<&'a QueueExitEvent> {
     queue_exit_events
         .iter()
@@ -29,9 +11,6 @@ fn overflow_events<'a>(queue_exit_events: &[&'a QueueExitEvent]) -> Vec<&'a Queu
         .collect()
 }
 
-/// Dead-letter every capacity-overflow eviction so the dropped user input is
-/// durably recoverable. Fire-and-forget: recording rides detached tasks and
-/// never blocks queue-exit feedback.
 pub(super) fn record_queue_overflow_dead_letters(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -122,10 +101,6 @@ mod tests {
         }
     }
 
-    /// #4260 dual r1 (codex#2 = opus#1): only `Overflow` is loss. `Superseded`
-    /// (Clear full drain / active-source purge) and `Cancelled` must yield ZERO
-    /// dead-letter candidates and ZERO notices — the pre-rework conflation
-    /// false-DLQ'd every `!clear`.
     #[test]
     fn clear_and_purge_superseded_events_are_never_dead_lettered() {
         let clear_drain = event(1, QueueExitKind::Superseded);

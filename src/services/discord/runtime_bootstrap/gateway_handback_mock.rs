@@ -8,7 +8,6 @@ use std::task::Poll;
 use crate::services::discord::shared_state::gateway_lease_diagnostics::LeaseResult;
 
 pub(super) async fn advance_lease_keepalive() {
-    // The lease interval is 15s.
     advance_clock(Duration::from_secs(15)).await;
 }
 
@@ -20,7 +19,6 @@ async fn advance_clock(by: Duration) {
         }
     }
 
-    // Resume before observing real PostgreSQL or gateway I/O.
     tokio::time::pause();
     let _resume = ResumeClock;
     tokio::time::advance(by).await;
@@ -50,7 +48,6 @@ pub(super) async fn backup_after_handback_grace(fixture: &Fixture) -> Running {
                     "backup must first yield"
                 );
                 let status = diagnostics.projection();
-                // The first holder snapshot completes in the same poll that parks at the grace timer.
                 if status.results.contains_key(&LeaseResult::Waiting)
                     && status.snapshot_at.is_some()
                 {
@@ -63,7 +60,6 @@ pub(super) async fn backup_after_handback_grace(fixture: &Fixture) -> Running {
         )
         .await;
 
-        // The grace deadline falls between these two observations plus the configured duration.
         let before = started + grace - Duration::from_millis(100);
         advance_clock(before.saturating_duration_since(tokio::time::Instant::now())).await;
         assert!(

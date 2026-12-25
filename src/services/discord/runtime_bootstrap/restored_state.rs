@@ -1,6 +1,5 @@
 use super::super::*;
 
-/// The channel model overrides saved in `bot_settings`, as boot restores them.
 pub(in crate::services::discord) fn restored_model_overrides(
     bot_settings: &DiscordBotSettings,
 ) -> Vec<(ChannelId, String)> {
@@ -16,7 +15,6 @@ pub(in crate::services::discord) fn restored_model_overrides(
         .collect()
 }
 
-/// Puts restored model overrides into the map a turn reads its model from.
 pub(in crate::services::discord) fn restore_model_overrides(
     into: &dashmap::DashMap<ChannelId, String>,
     restored: &[(ChannelId, String)],

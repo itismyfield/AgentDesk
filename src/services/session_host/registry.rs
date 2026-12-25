@@ -416,18 +416,15 @@ pub fn local_hosts(herdr_on: bool) -> Vec<HostKind> {
     cores.chain(herdr).collect()
 }
 
-pub fn live_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> bool + Send>> {
-    Some(match execution_host(record)? {
-        Execution::Core(core) => Box::new(move || core.liveness() == HostLiveness::Live),
-        Execution::Herdr(target) => Box::new(move || target.execution_alive()),
-    })
-}
-
 pub async fn execution_alive(record: &HostedExecution) -> bool {
-    let Some(read) = live_reader(record) else {
+    let Some(execution) = execution_host(record) else {
         return false;
     };
-    tokio::task::spawn_blocking(read).await.unwrap_or(false)
+    let read = tokio::task::spawn_blocking(move || match execution {
+        Execution::Core(core) => core.liveness() == HostLiveness::Live,
+        Execution::Herdr(target) => target.execution_alive(),
+    });
+    read.await.unwrap_or(false)
 }
 
 #[cfg(unix)]

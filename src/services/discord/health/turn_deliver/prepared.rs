@@ -26,7 +26,6 @@ impl HealthRegistry {
         Ok((ctx.clone(), token))
     }
 
-    /// Captures delivery state before admission; only awaiting the returned future can deliver.
     pub(crate) async fn prepare_external_human_input_on(
         &self,
         request: HumanInputRequest,
@@ -56,7 +55,6 @@ impl HealthRegistry {
         Ok(Self::deliver_prepared(ports))
     }
 
-    /// The live ports of the runtime that owns the request's channel now, after its preflight.
     pub(super) async fn live_ports(
         &self,
         mut request: HumanInputRequest,

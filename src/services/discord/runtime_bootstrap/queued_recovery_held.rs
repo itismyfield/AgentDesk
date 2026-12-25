@@ -4,12 +4,9 @@ use super::*;
 #[path = "queued_recovery_held_tests.rs"]
 mod tests;
 
-/// Why a boot merge left a channel unsettled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum HoldReason {
-    /// The channel's pending queue file could not be read or parsed.
     QueueRead,
-    /// A write, a refusing actor, or anything else.
     Other(String),
 }
 
@@ -42,7 +39,6 @@ pub(super) fn hold<'a>(
     })
 }
 
-/// Seconds before each retry; the last repeats.
 const BACKOFF_SECS: [u64; 5] = [5, 15, 60, 300, 900];
 
 pub(super) fn backoff(attempt: usize) -> std::time::Duration {
@@ -158,7 +154,6 @@ pub(super) fn spawn_retries(
     }
 }
 
-/// What one settle attempt did.
 #[derive(Debug, Default)]
 pub(super) struct SettleReport {
     pub(super) settled: bool,

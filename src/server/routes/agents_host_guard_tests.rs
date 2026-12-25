@@ -1,5 +1,3 @@
-//! HTTP diagnostics and provider-auth routes on every stored host case, through their handlers.
-
 use crate::services::session_host;
 use std::sync::Arc;
 
@@ -25,7 +23,6 @@ fn state(pool: sqlx::PgPool) -> AppState {
     }
 }
 
-/// Seeds `case` as a working turn of `agent` on `host`, with a fresh heartbeat.
 async fn seed_turn(
     pool: &sqlx::PgPool,
     case: Case,
@@ -59,14 +56,11 @@ async fn row_status(pool: &sqlx::PgPool, id: i64) -> String {
     status.fetch_one(pool).await.expect("session status")
 }
 
-// A provider-auth login target another host's marker claims is refused before the profile
-// home or org.yaml changes and before any tmux call.
 #[tokio::test]
 async fn auth_login_routes_refuse_a_target_another_host_claims() {
     use super::super::provider_auth_profiles::{LoginStartBody, login_start, remove_profile};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = ScriptedTmux::install();
-    // A regression must not reach the real profile root under the user's home.
     let scratch_home = tempfile::tempdir().expect("scratch home");
     let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
     let _home = set("HOME", scratch_home.path());
@@ -112,7 +106,6 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
     let mut state = state(pool.clone());
     state.health_registry = Some(registry.clone());
     let provider = crate::services::provider::ProviderKind::Claude;
-    // A remote row reads working by its heartbeat, so no tmux probe decides the route.
     let remote = "p6asb-remote";
     for (n, other_host) in [true, false].into_iter().enumerate() {
         let (agent, name) = (
@@ -130,7 +123,6 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
         let channel_id = poise::serenity_prelude::ChannelId::new(channel);
         let token = nameless_turn(&shared, channel_id).await;
         if other_host {
-            // The runtime's turn moved to a session whose marker names another host.
             let moved = format!("{name}-moved");
             let marker = session_host::session_temp_path(&moved, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
@@ -149,18 +141,14 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
     db.drop().await;
 }
 
-/// A synthetic Discord thread id; no real channel carries it.
 const THREAD_ID: &str = "1489000000000000001";
 
-/// A thread session is listed under its parent channel's agent, also when the thread name
-/// truncates the parent name or the thread row was stored with no agent.
 #[tokio::test(flavor = "current_thread")]
 async fn thread_session_hook_lists_under_parent_session_agent_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _tmux = ScriptedTmux::install();
     let (pg_db, pool) = postgres().await;
     let agent = "thread-parent-agent";
-    // Synthetic parent channel ids the agent binds; no real channel carries them.
     let (long_parent, korean_parent) = ("1489000000000000002", "1489000000000000003");
     crate::db::agents::insert_agent_channels_for_tests(
         &pool,
@@ -171,7 +159,6 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
     .await;
     let host = crate::services::platform::hostname_short();
     let claude = crate::services::provider::ProviderKind::Claude;
-    // (parent channel name, parent channel id sent by the runtime, thread id, seed agentless thread row)
     let cases = [
         ("adk-cc", None, THREAD_ID, false),
         (
@@ -197,13 +184,11 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
                       VALUES ($1, $2, 'claude', 'idle', NOW())";
         let parent = sqlx::query(insert).bind(&parent_key).bind(agent);
         parent.execute(&pool).await.unwrap();
-        // The agent FK admits no empty string, so an unattributed thread row holds NULL.
         if seed_agentless_thread {
             let thread = sqlx::query(insert).bind(&thread_key).bind(None::<&str>);
             thread.execute(&pool).await.unwrap();
         }
 
-        // The runtime reports a thread turn with the thread's own channel id, which no agent binds.
         let body = serde_json::json!({"session_key": thread_key, "provider": "claude",
             "status": "turn_active", "channel_id": thread_id,
             "parent_channel_id": parent_channel});
@@ -347,7 +332,6 @@ async fn turn_status_preserves_the_current_session_with_stale_history_pg() {
     assert_eq!(with_history, single);
 }
 
-/// The turn status lists every working session, so concurrent channel and thread turns all show.
 #[tokio::test(flavor = "current_thread")]
 async fn concurrent_channel_and_thread_turns_both_listed_pg() {
     let status = turn_status(&[
@@ -371,7 +355,6 @@ async fn concurrent_channel_and_thread_turns_both_listed_pg() {
     assert_eq!(listed, [(MAIN, "-"), (THREAD, THREAD_ID)], "{status}");
 }
 
-/// The turn status keeps its single-session top-level fields.
 #[tokio::test(flavor = "current_thread")]
 async fn turn_status_top_level_fields_unchanged_pg() {
     let idle = turn_status(&[]).await;

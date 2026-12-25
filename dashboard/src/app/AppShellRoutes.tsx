@@ -58,6 +58,7 @@ export default function AppShellRoutes({ ctx }: { ctx: AppShellRoutesContext }) 
     stats,
     visibleDispatchedSessions,
     refreshAgents,
+    wsConnected,
   } = ctx;
 
   const agentManager = (autoOpenCreate: boolean) => (
@@ -101,8 +102,8 @@ export default function AppShellRoutes({ ctx }: { ctx: AppShellRoutesContext }) 
       />
       <Route path="/routines" element={<RoutinesPageView />} />
       <Route path="/decisions" element={<DecisionsPage isKo={isKo} agents={agents} />} />
-      <Route path="/my-tasks" element={<MyTasksPage isKo={isKo} />} />
-      <Route path="/calendar" element={<CalendarPage isKo={isKo} isMobileViewport={isMobileViewport} />} />
+      <Route path="/my-tasks" element={<MyTasksPage isKo={isKo} wsConnected={wsConnected} />} />
+      <Route path="/calendar" element={<CalendarPage isKo={isKo} isMobileViewport={isMobileViewport} wsConnected={wsConnected} />} />
       <Route path="/members" element={<MembersPage isKo={isKo} />} />
       <Route path="/projects" element={<ProjectsPage language={settings.language} />} />
       <Route path="/agents/prompts" element={<AuditPageView isKo={isKo} agents={agents} isMobileViewport={isMobileViewport} />} />

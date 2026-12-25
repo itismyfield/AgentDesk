@@ -607,37 +607,6 @@ impl NativeSources {
     }
 }
 
-#[cfg(unix)]
-impl<B: BindingEvents> Sources<B> {
-    pub(in crate::services::tui_o::writer) fn native_failed_openers(
-        &self,
-        source: &SourceId,
-    ) -> Vec<u64> {
-        (self.native.as_ref()).map_or_else(Vec::new, |n| failed_openers(&n.failed_openers, source))
-    }
-
-    pub(in crate::services::tui_o::writer) fn notice_projection(
-        &self,
-        cursor: &crate::services::tui_o::store::spool::Cursor,
-        stamp: &crate::services::tui_o::shadow::capture::Fingerprint,
-    ) -> Option<&super::super::input_facts::native::Projection> {
-        let reader = self.readers.iter().find(|r| r.source == cursor.source)?;
-        let capture = reader.capture.as_ref()?;
-        let seed = self
-            .native
-            .as_ref()?
-            .seeds
-            .get(&cursor.source)?
-            .projection()
-            .ok()?;
-        (seed.through() == cursor.captured_through
-            && capture.captured_through() == cursor.captured_through
-            && capture.prefix_hash() == cursor.prefix_hash
-            && capture.fingerprint().ok().as_ref() == Some(stamp))
-        .then_some(seed)
-    }
-}
-
 impl<B: BindingEvents> Sources<B> {
     /// The reply anchors this channel's native sources settle, when native inputs are read.
     pub(crate) fn reply_anchors(&self) -> Option<super::super::reply_anchor::Anchors> {
@@ -1013,7 +982,7 @@ impl<B: BindingEvents> Sources<B> {
                 };
                 let seq = origin.binding_seq;
                 observed.binding_seq = seq;
-                let newly_unsettled = unsettled.insert(source.clone());
+                unsettled.insert(source.clone());
                 let Ok((mut current, _)) = port
                     .inner
                     .snapshot(origin.clone())
@@ -1037,17 +1006,6 @@ impl<B: BindingEvents> Sources<B> {
                     Ok(ReceiptReply::Recorded) => {}
                     Ok(ReceiptReply::Contested) => {
                         note(seq, "receipt_submit")(&"native receipt ownership unresolved".into());
-                        index += 1;
-                        continue;
-                    }
-                    Ok(ReceiptReply::Unbound) => {
-                        note(seq, "receipt_submit")(&"Refused(Unbound)".into());
-                        if !self.current.historical(&source) {
-                            continue 'sources;
-                        }
-                        if newly_unsettled {
-                            unsettled.remove(&source);
-                        }
                         index += 1;
                         continue;
                     }

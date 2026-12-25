@@ -70,7 +70,6 @@ impl HerdrReadyChannel {
     }
 }
 
-/// A Claude bot on `channels`, owner 100 and allowed author 200, with `pool` for the host guard.
 pub(crate) async fn register_inject_runtime(
     registry: &HealthRegistry,
     channels: &[u64],
@@ -100,7 +99,6 @@ pub(crate) async fn register_inject_runtime_for_provider(
     shared
 }
 
-/// Ends the turn holding the channel's mailbox slot.
 pub(crate) async fn end_turn(shared: &SharedData, channel: u64) {
     shared
         .mailboxes
@@ -116,7 +114,6 @@ pub(crate) async fn queue_texts(shared: &SharedData, channel: u64) -> Vec<String
     queue.map(|item| item.text.clone()).collect()
 }
 
-/// A claim of `kind` on message `channel + 10`, as intake, a TUI-direct relay or a monitor takes it.
 pub(crate) async fn claim_kinded(
     shared: &SharedData,
     channel: u64,

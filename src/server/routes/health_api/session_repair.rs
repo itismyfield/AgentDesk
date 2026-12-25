@@ -21,7 +21,6 @@ pub(super) async fn with_session<E, F: Future<Output = Response>>(
     repair: impl FnOnce(Option<ChannelSessionState>, E) -> F,
 ) -> Response {
     let lookup = lookup.await;
-    // Measured refusals keep their reason and audit record even if session lookup failed.
     let evidence = match measured_gate() {
         Ok(evidence) => evidence,
         Err(refusal) => return refusal.into_response(),

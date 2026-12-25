@@ -257,6 +257,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
         <Step3AgentSelection
           actionRow=""
           addCustomAgent={noop}
+          chooseAgentKind={asyncNoop}
           agents={[
             {
               id: "reviewer",

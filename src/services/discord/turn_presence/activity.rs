@@ -1,6 +1,3 @@
-//! Fresh read of a confirmed turn-mode channel's own transcript: idle, busy or unknown.
-//! Effect points only poll within a chunk budget; binding folds and prefix hashes run on a worker.
-
 use crate::services::session_host::with_tmux_source_authority;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -25,14 +22,10 @@ mod effort_restart;
 pub mod native_input;
 pub mod operator_boundary;
 
-/// New bytes one effect-point poll may read before it answers `catching_up`.
 pub const CHUNK_BUDGET: u64 = 4 * 1024 * 1024;
-/// Cold sources above this boundary use bounded observation when enabled.
 pub const MAX_TRANSCRIPT_BYTES: u64 = 256 * 1024 * 1024;
-/// An open turn quiet this long needs current provider activity to supplement its transcript.
 pub const STALE_OPEN_AFTER: Duration = Duration::from_secs(600);
 const UNREADABLE_RETRY_AFTER: Duration = Duration::from_secs(30);
-/// A worker poll this large either completes a record or stops at a trailing partial line.
 const WORKER_BUDGET: u64 = MAX_PARTIAL_BYTES as u64 + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +45,6 @@ pub const fn observed(activity: Activity, reason: &'static str) -> Observed {
     Observed { activity, reason }
 }
 
-/// Which tmux session the channel's watcher names, or the one a start would create.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Bound(String),
@@ -60,7 +52,6 @@ pub enum Target {
     Unbound(Option<String>),
 }
 
-/// A rebuild is valid only for the provider, session and binding seq it read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Key {
     channel: u64,
@@ -88,7 +79,6 @@ pub enum Outcome {
 pub struct Watch {
     pub key: Option<Key>,
     pub generation: u64,
-    /// Moves whenever an effect-point poll reads new records, halts or finds bytes left unread.
     pub revision: u64,
     pub outcome: Outcome,
     notice: NoticeObservation,
@@ -116,7 +106,6 @@ impl Default for Watch {
 
 pub(in crate::services::discord) type Job = Box<dyn FnOnce() + Send>;
 
-/// Everything the probe reads outside its own state; tests script it.
 pub trait Ports: Send + Sync + 'static {
     fn binding_seq(&self, channel: u64) -> Result<u64, String>;
     fn binding_events(
@@ -124,13 +113,11 @@ pub trait Ports: Send + Sync + 'static {
         channel: u64,
         provider: ShadowProvider,
     ) -> Result<Vec<BindingEvent>, String>;
-    /// Present unless tmux confirms the session is missing.
     #[cfg(all(unix, any(test, feature = "test-support")))]
     fn session_present(&self, session: &str) -> bool;
     fn final_ready(&self, session: &str) -> bool;
     fn claude_busy(&self, session: &str) -> claude_activity::Busy;
     fn liveness(&self, provider: ShadowProvider, channel: u64, session: &str) -> SessionLiveness;
-    /// False when the worker could not start.
     fn spawn(&self, job: Job) -> bool;
     fn restart_version(&self, _channel: u64) -> u64 {
         0
@@ -155,7 +142,6 @@ fn supersede_unstamped(watch: &Mutex<Watch>) {
     lock(watch).revision += 1;
 }
 
-/// Judged fresh for an effect point; callers ask only for confirmed turn-mode channels.
 pub async fn activity_now(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -165,7 +151,6 @@ pub async fn activity_now(
     reading_now(shared, provider, channel).await.observed
 }
 
-/// What a judgment was made on, so a later publisher can tell whether it still holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stamp {
     pub key: Key,
@@ -181,7 +166,6 @@ pub struct Stamp {
 mod closed_boundary;
 pub use closed_boundary::{ClosedBoundary, NoBoundary};
 
-/// One fresh judgment and the watch state it read.
 pub struct Reading {
     pub observed: Observed,
     notice: NoticeObservation,
@@ -220,8 +204,6 @@ impl Reading {
         self.stamp.as_ref().map(|stamp| stamp.key.session.as_str())
     }
 
-    /// The native end a `closed` judgment read, only when the reader read that turn from its
-    /// opener and no queued input's receipt has arrived since without a turn opening for it.
     pub fn closed_boundary(&self) -> Result<&ClosedBoundary, NoBoundary> {
         let stamp = self
             .stamp
@@ -236,8 +218,6 @@ impl Reading {
             .and_then(|stamp| stamp.source.as_deref())
     }
 
-    /// Runs `publish` inside the watch's lock only while its key, generation and revision are
-    /// still the ones this judgment read; a reading made before any lock holds nothing to check.
     pub async fn publish_if_current<R>(&self, publish: impl FnOnce() -> R) -> Option<R> {
         #[cfg(unix)]
         if let (Some(stamp), Some(watch)) = (&self.unbound, &self.watch) {
@@ -266,7 +246,6 @@ impl Reading {
 
 #[cfg(any(test, feature = "test-support"))]
 impl Reading {
-    /// A judgment with no watch behind it, published unconditionally.
     pub fn unwatched_for_tests(
         observed: Observed,
         session: Option<&str>,
@@ -292,7 +271,6 @@ impl Reading {
         reading
     }
 
-    /// A judgment whose watch has since moved one revision on under the same key and generation.
     pub(in crate::services::discord) fn overtaken_for_tests(observed: Observed) -> Self {
         let key = Key {
             channel: 0,
@@ -327,7 +305,6 @@ impl Reading {
 
 pub(in crate::services::discord) type Answer = (Observed, Option<Stamp>);
 
-/// The answer and the state it was decided on, read under the same lock.
 fn at(guard: &Watch, answer: Observed) -> Answer {
     let source = match &guard.outcome {
         Outcome::Source { facts, .. } => Some(facts.binding().source.path.display().to_string()),
@@ -352,7 +329,6 @@ fn at(guard: &Watch, answer: Observed) -> Answer {
     }
 }
 
-/// Publishes a current source's Busy witness before an older Idle reading can pass it.
 #[cfg(unix)]
 pub(super) fn with_busy_source(
     provider: &ProviderKind,
@@ -433,7 +409,6 @@ pub(super) fn with_busy_source(
     })
 }
 
-/// A fresh judgment with the state it read, for publishers outside the effect points.
 pub async fn reading_now(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -454,7 +429,6 @@ pub(super) async fn reading_now_supervised(
     let label = crate::logging::pg_census::PRESENCE_READER
         .try_with(|&name| name)
         .unwrap_or("turn_presence.read");
-    // Bound callers' future sizes as the observation's database paths grow.
     Box::pin(read_now(shared, provider, channel, quiet))
         .instrument(crate::logging::pg_census::path(label))
         .await
@@ -662,7 +636,6 @@ fn judge_with_policy(
     if advanced {
         (guard.through, guard.grew_at) = (fact.through, Instant::now());
     }
-    // New records, or bytes this poll saw but has not finished, both supersede an earlier pane read.
     if advanced || !caught_up {
         guard.revision += 1;
     }
@@ -756,8 +729,6 @@ pub(in crate::services::discord) fn judge_presence(
     (answer, Some(stamp))
 }
 
-/// Reads the pane outside the channel's lock; if the key, generation or read moved on meanwhile the
-/// answer reads unknown, so a superseded read never grants a start.
 fn ask_pane(
     watch: &Mutex<Watch>,
     guard: MutexGuard<'_, Watch>,
@@ -776,7 +747,6 @@ fn ask_pane(
     }
 }
 
-/// A session with no turn evidence is idle only for a Claude pane that passes the final send check.
 fn no_turn_evidence(ports: &dyn Ports, key: &Key) -> Observed {
     match key.provider == ShadowProvider::Claude && ports.final_ready(&key.session) {
         true => observed(Activity::Idle, "no_turn_evidence_ready"),
@@ -790,7 +760,6 @@ enum Reload {
     Tail(Box<tail::TailReader>),
 }
 
-/// Starts a new generation and its worker after releasing the channel's lock.
 fn rebuild(
     watch: &Arc<Mutex<Watch>>,
     mut guard: MutexGuard<'_, Watch>,
@@ -851,7 +820,6 @@ fn rebuild(
     answer
 }
 
-/// Only the generation that asked may install, checked in the same critical section.
 fn install(watch: &Mutex<Watch>, key: &Key, generation: u64, outcome: Outcome, grown: Grown) {
     let mut guard = lock(watch);
     if guard.key.as_ref() == Some(key) && guard.generation == generation {
@@ -881,7 +849,6 @@ fn locate(ports: &dyn Ports, channel: u64, key: &Key) -> (Outcome, Grown) {
         Err(refused) if refused.hold == Hold::Final => return (Outcome::NoSource, None),
         Err(_) => None,
     };
-    // Only a log that binds nothing reads as no source; a bound file gone missing may come back.
     let Some(source) = source else {
         return (unreadable(), None);
     };
@@ -934,7 +901,6 @@ pub(super) fn initialize_tail() {
     let _ = tail::enabled();
 }
 
-/// Reads native records to the end, resuming typed blocks; native parse errors halt.
 fn read_from(
     facts: Result<InputFacts, String>,
     mut from_start: bool,
@@ -962,7 +928,6 @@ fn read_from(
                 }
             }
             Ok(fact) if fact.through > through => through = fact.through,
-            // A trailing partial line stays for the effect point to finish.
             Ok(_) => break,
         }
         if facts.caught_up().unwrap_or(false) {
@@ -991,12 +956,8 @@ impl Ports for LivePorts {
     ) -> Result<Vec<crate::services::tui_o::store::restart_end::RestartEnd>, String> {
         self.scoped(|| effort_restart::read(self, channel))
     }
-    fn liveness(&self, _provider: ShadowProvider, _channel: u64, session: &str) -> SessionLiveness {
-        self.scoped(|| {
-            crate::services::session_host::operation_policy::historical_execution_liveness(session)
-                .map(SessionLiveness::from)
-                .unwrap_or(SessionLiveness::Unknown)
-        })
+    fn liveness(&self, _: ShadowProvider, _: u64, _: &str) -> SessionLiveness {
+        SessionLiveness::Unknown
     }
     fn binding_seq(&self, channel: u64) -> Result<u64, String> {
         use crate::services::tui_prompt_dedupe::binding_events::subscribe_binding_events;
@@ -1015,11 +976,8 @@ impl Ports for LivePorts {
     }
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    fn session_present(&self, session: &str) -> bool {
-        use crate::services::session_host::{
-            HostLiveness, operation_policy::historical_execution_liveness,
-        };
-        historical_execution_liveness(session) != Some(HostLiveness::DeadOrAbsent)
+    fn session_present(&self, _: &str) -> bool {
+        true
     }
 
     fn final_ready(&self, session: &str) -> bool {

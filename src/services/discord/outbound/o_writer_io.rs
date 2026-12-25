@@ -1,6 +1,3 @@
-//! Discord side of the O writer: POSTs and history reads through the gateway's shared HTTP client,
-//! and one hold on the channel's shared delivery lease per piece.
-
 pub mod agy;
 mod attachment;
 
@@ -24,14 +21,12 @@ use crate::services::tui_o::writer::{
     DeliveryLease, DiscordPort, PostOutcome, SeenMessage, confirm,
 };
 
-/// Covers a POST and its settlement, each under its own timeout.
 const O_LEASE_TTL: Duration = Duration::from_secs(180);
 const _: () = assert!(UNSENT_LIMIT.as_millis() < POST_TIMEOUT.as_millis());
 const _: () = assert!(
     POST_TIMEOUT.as_millis() + confirm::SETTLE_DEADLINE.as_millis() < O_LEASE_TTL.as_millis()
 );
 
-/// Uses the gateway's cached client, so O shares Legacy's rate limiter and route buckets.
 #[derive(Clone)]
 pub struct GatewayPort {
     http: Arc<serenity::Http>,
@@ -39,7 +34,6 @@ pub struct GatewayPort {
     owner: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
     agy_correlation: Option<agy::Correlation>,
     preview_source: Option<ChannelId>,
-    /// The message a POST replies to; set only on a per-unit copy of the port.
     reply_to: Option<u64>,
     nonce: Option<String>,
     client: Arc<OnceLock<reqwest::Client>>,
@@ -109,7 +103,6 @@ impl GatewayPort {
         self
     }
 
-    /// The re-post transport over this port's client, so both share its route buckets.
     pub fn repost_http(&self) -> Result<RepostHttp, Unsupported> {
         let configure = |port: RepostHttp| {
             port.with_owner_scope(self.owner.clone())
@@ -139,7 +132,6 @@ impl GatewayPort {
         Ok(self.client.get_or_init(|| built).clone())
     }
 
-    /// The credentials that transport reads with, named without building it.
     pub fn repost_credentials(&self) -> String {
         RepostHttp::credentials_of(&self.http)
     }
@@ -161,12 +153,10 @@ fn http_status(error: &serenity::Error) -> Option<u16> {
     Some(http.status_code()?.as_u16())
 }
 
-/// 400, 403 and 404 mean the channel refuses this bot; any other failure may still have posted.
 fn refusal(status: Option<u16>) -> Option<u16> {
     status.filter(|status| matches!(status, 400 | 403 | 404))
 }
 
-/// Starts `request` only under the execution owner's guard for `content`.
 async fn owner_guarded(
     scope: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
     channel: u64,
@@ -272,7 +262,6 @@ impl DiscordPort for GatewayPort {
                 .allowed_mentions(
                     crate::services::message_outbox::mentions::relay_allowed_mentions(),
                 );
-            // A deleted anchor still posts, without the reference.
             let message = match reply_to {
                 Some(id) => message.reference_message(
                     serenity::MessageReference::from((ChannelId::new(channel), MessageId::new(id)))
@@ -359,7 +348,6 @@ impl DiscordPort for GatewayPort {
         nonce: Option<String>,
         body: bool,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
-        // A copy carries the reply, so `post` stays the sole request and Created response.
         let port = Self {
             reply_to,
             nonce,
@@ -382,7 +370,6 @@ impl DiscordPort for GatewayPort {
         let port = self.clone();
         let payload = caption.clone();
         let request = async move {
-            // Antigravity receipts are matched on correlated text posts only.
             if port.agy_correlation.is_some() {
                 return PostOutcome::Withheld("agy output has no attachment receipt".into());
             }
@@ -448,7 +435,6 @@ impl ChannelLeases {
     }
 }
 
-/// Releases the lease when the piece's result is recorded or the writer gives up on it.
 pub struct OLeaseHold {
     cell: Arc<DeliveryLeaseCell>,
     token: LeaseToken,
@@ -566,7 +552,6 @@ mod tests {
         use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 
         let mock = Mock::start(vec![route_429("0.01"), reply("200 OK", &[], "{}")]).await;
-        // Keep the Serenity client offline if this code ever bypasses the loopback transport.
         let client = reqwest::Client::builder()
             .no_proxy()
             .resolve("discord.com", "127.0.0.1:1".parse().unwrap())

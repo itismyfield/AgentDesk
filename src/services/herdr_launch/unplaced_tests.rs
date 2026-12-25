@@ -1,4 +1,3 @@
-//! The unplaced judgment over scripted pane readings, and the in-flight registry's lifetime.
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::UNIX_EPOCH;
@@ -27,7 +26,6 @@ fn at(seconds: u64, millis: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds) + Duration::from_millis(millis)
 }
 
-/// Execution N's context was written at 1000s.
 fn created() -> SystemTime {
     at(1_000, 0)
 }
@@ -61,7 +59,6 @@ fn shell(started: SystemTime) -> PaneOccupant {
     }
 }
 
-/// A provider whose environment names context file `name`.
 fn provider(name: &str) -> PaneOccupant {
     PaneOccupant::Provider {
         root: stamp(10),
@@ -70,8 +67,6 @@ fn provider(name: &str) -> PaneOccupant {
     }
 }
 
-/// Contexts by file name: N and M of this channel, `foreign` of another runtime, `broken` unreadable,
-/// `elsewhere` of another channel.
 fn context_of(path: &Path) -> Result<Option<BindingContext>, String> {
     let name = path.file_stem().and_then(|stem| stem.to_str()).unwrap();
     let ctx = |nonce: &str, channel: u64| BindingContext {
@@ -122,8 +117,6 @@ fn a_verified_provider_of_the_launch_is_adopted_under_its_marker_or_a_pre_marker
             pane_id: "p1".into()
         }
     );
-    // A provider under another launch's marker, or another execution under the bare label, is not
-    // where its own create put it: neither adopted nor closed.
     let misplaced = [
         pane("p1", &marked(M), provider(N)),
         pane("p1", &marked(N), provider(M)),
@@ -187,7 +180,6 @@ fn the_untouched_shell_of_the_launch_is_removed_and_other_shells_are_left_alone(
             root: stamp(10),
         }
     );
-    // Only explicit launch identity attributes a shell to N.
     let others = [
         pane("p1", &marked(M), shell(at(1_001, 0))),
         pane("p2", KEY, shell(at(1_001, 0))),

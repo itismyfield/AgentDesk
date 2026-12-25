@@ -1,4 +1,3 @@
-//! The first attempt of an approved Decision event against fake ports and a real PG row.
 use super::super::decision_ports::deliver_once;
 use super::super::{HealthRegistry, MailboxHolder};
 use super::*;
@@ -12,7 +11,6 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 const TEXT: &str = "[사용자 결정 ref=r1] 질문 → 선택: A";
 
-/// Scripted ports: each start answers the next scripted attempt, and every call is counted.
 #[derive(Default)]
 struct Ports {
     owner: bool,
@@ -86,7 +84,6 @@ impl Pg {
             .unwrap()
     }
 
-    /// The workflow row: state, whether normalization was used, the stored ticket and turn.
     async fn row(&self, event: Uuid) -> (String, bool, Option<String>, Option<String>) {
         let row = crate::db::decisions::test_support::row(&self.pool, event).await;
         (row.0, row.1, row.2, row.3)
@@ -126,15 +123,12 @@ async fn decision_event_resubmitted_is_reserved_once_and_injected_once_pg() {
     let (state, normalized, ticket, turn) = pg.row(event).await;
     assert_eq!((state.as_str(), normalized), ("may_have_sent", false));
     assert_eq!(turn.as_deref(), Some("discord:7:1"));
-    // The ticket comes from the channel and the event origin alone, so a retry names the same one.
     let metadata = serde_json::json!({"human_input": {"origin_id": format!("decision:{event}")}});
     let identity = InputOrigin::decision_identity(7, Some("decision"), Some(&metadata)).unwrap();
     assert_eq!(ticket, Some(identity.1));
     pg.close().await;
 }
 
-/// A start answers once its worker is spawned, so its answer is never the delivery: the row keeps
-/// `may_have_sent` under the started turn, and nothing is started or delivered a second time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn decision_start_answer_is_not_a_delivery_and_is_never_repeated_pg() {
     let pg = Pg::new().await;
@@ -154,8 +148,6 @@ async fn decision_start_answer_is_not_a_delivery_and_is_never_repeated_pg() {
         let (state, _, _, turn) = pg.row(event).await;
         assert_eq!(state, "may_have_sent", "a start alone proves no delivery");
         assert_eq!(turn.as_deref(), Some("discord:7:1"));
-        // A provider that failed before its first payload leaves this row as it is; the event
-        // is already past its one start, so a later call neither starts nor delivers again.
         assert_eq!(
             pg.attempt(&idle, event).await,
             FirstAttempt::AlreadyReserved

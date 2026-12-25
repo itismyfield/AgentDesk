@@ -29,7 +29,6 @@ impl<'a> DeliveryAudit<'a> {
         }
     }
 
-    /// Called only with the result of a fresh delivery, inside any origin claim.
     pub(super) async fn delivered(
         &self,
         identity: &str,

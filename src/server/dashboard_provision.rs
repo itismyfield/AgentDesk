@@ -154,9 +154,7 @@ mod tests {
     }
 }
 
-/// Locate and provision assets only for profiles exposing the dashboard.
 pub(super) async fn prepare_dashboard(enabled: bool) -> std::path::PathBuf {
-    // Resolve dashboard dist path relative to runtime root or binary location
     let dashboard_dir = crate::config::runtime_root()
         .map(|r| r.join("dashboard/dist"))
         .unwrap_or_else(|| std::path::PathBuf::from("dashboard/dist"));
@@ -169,7 +167,6 @@ pub(super) async fn prepare_dashboard(enabled: bool) -> std::path::PathBuf {
     dashboard_dir
 }
 
-/// Attach the SPA fallback only when this profile serves dashboard requests.
 pub(super) fn serve_dashboard(app: Router, directory: &Path, enabled: bool) -> Router {
     if !enabled {
         return app;
@@ -196,7 +193,6 @@ fn no_cache_index(mut response: Response) -> Response {
 }
 
 async fn dashboard_cache_control(request: Request, next: Next) -> Response {
-    // Vite's default filename suffix is a dash followed by an eight-character hash.
     static HASHED_ASSET: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^/assets/(?:[^/]+/)*[^/]+-[A-Za-z0-9_-]{8}(?:\.[A-Za-z0-9]+)+$")
             .expect("valid dashboard asset pattern")

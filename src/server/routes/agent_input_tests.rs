@@ -593,7 +593,6 @@ pub(super) fn run_decision_http_contract() {
             });
         return;
     }
-    // Each case gets its own installed gate, just as on server startup.
     for mode in ["configured", "missing_key"] {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .env(PROBE, mode)
@@ -1895,6 +1894,9 @@ mod dashboard_response_types {
         bindings.response::<super::super::discord::DiscordBindingsResponse>();
         bindings.response::<super::super::discord::DiscordChannelInfo>();
         bindings.response::<super::super::stats::DashboardStats>();
+        bindings.response::<super::super::telemetry_latency::LatencyRangeResponse>();
+        bindings.response::<super::super::agent_telemetry::AgentTimeSplitResponse>();
+        bindings.response::<super::super::agent_telemetry::ToolActivityResponse>();
         bindings.response::<crate::services::dispatched_sessions::ForceKillResponse>();
         bindings.response::<super::super::provider_auth_profiles::ProviderLoginStartResponse>();
         bindings.response::<super::super::provider_auth_profiles::ProviderLoginCompleteResponse>();
@@ -1956,6 +1958,11 @@ mod dashboard_response_types {
         bindings.response::<super::super::user_session::UserSessionResponse<'static>>();
         bindings.response::<super::super::user_session::PairingResponse>();
         bindings.response::<super::super::user_session::SessionRevokedResponse>();
+        bindings.response::<super::super::calendar::CalendarEntryPage>();
+        bindings.response::<super::super::calendar::CalendarEntryResponse>();
+        bindings.response::<super::super::calendar::CalendarEntryDeleted>();
+        bindings.response::<super::super::my_tasks::MyTaskPage>();
+        bindings.response::<super::super::my_tasks::MyTaskResponse>();
         bindings.response::<super::super::users::UserListResponse>();
         bindings.response::<super::super::users::UserResponse>();
         bindings.optional_flatten::<handlers::RoutineListItem, ExecutionProjection>();

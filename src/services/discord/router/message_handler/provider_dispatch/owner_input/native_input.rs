@@ -1,4 +1,3 @@
-//! Explicit producer intent survives cold launch; the scope observes keys before it unwinds.
 use super::super::super::writer_turn;
 use super::*;
 use crate::services::discord::queue_io::input_owner::refusal::NoKey;
@@ -218,6 +217,9 @@ async fn settle_restart_notices(
     use crate::services::discord::turn_finalizer::active_supply::recover_ended;
     if let Err(detail) = Box::pin(recover_ended(shared, channel, owner, None)).await {
         tracing::warn!(channel_id = channel.get(), %detail, "native execution recovery pending");
+        if crate::services::session_host::thread_host::switching(channel.get()).is_some() {
+            return owes_restart_notice(mailbox).await;
+        }
     }
     owner
         .lock()

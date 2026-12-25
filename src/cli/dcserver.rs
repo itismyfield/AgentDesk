@@ -137,8 +137,6 @@ pub fn kickstart_launchd_job(_label: &str) -> bool {
     false
 }
 
-// ── systemd helpers (Linux) ─────────────────────────────────────
-
 const SYSTEMD_SERVICE_NAME: &str = "agentdesk-dcserver";
 
 fn systemctl_user(args: &[&str]) -> bool {
@@ -189,8 +187,6 @@ fn restart_and_verify(
     verify_dcserver_ready_since(start_offset, timeout)
 }
 
-// ── Windows service helpers ─────────────────────────────────────
-
 const WINDOWS_SERVICE_NAME: &str = "AgentDeskDcserver";
 
 fn windows_service_query() -> Option<std::process::Output> {
@@ -222,14 +218,12 @@ pub fn restart_windows_service() -> bool {
     {
         return false;
     }
-    // Try NSSM first, fall back to sc.exe
     let nssm = std::process::Command::new("nssm")
         .args(["restart", WINDOWS_SERVICE_NAME])
         .status();
     if matches!(nssm, Ok(s) if s.success()) {
         return true;
     }
-    // Fallback: sc stop + sc start
     let _ = std::process::Command::new("sc")
         .args(["stop", WINDOWS_SERVICE_NAME])
         .status();
@@ -337,7 +331,7 @@ pub fn update_release_link(link_path: &Path, target: &Path) -> Result<(), String
     use std::os::unix::fs::symlink;
 
     match fs::remove_file(link_path) {
-        Ok(()) | Err(_) => {} // ignore NotFound or any pre-existing state
+        Ok(()) | Err(_) => {}
     }
     symlink(target, link_path).map_err(|e| format!("create symlink failed: {e}"))
 }
@@ -441,7 +435,6 @@ pub(super) fn with_fresh_runner_start(start: impl FnOnce()) {
     });
 }
 
-/// Kill all existing dcserver processes (prevents duplicates from different paths).
 pub fn kill_existing_dcserver_processes() {
     if FRESH_RUNNER_START.get() {
         return;
@@ -500,12 +493,8 @@ pub fn handle_restart_dcserver(
         );
     }
 
-    // Preview the epoch the replacement process will allocate at boot. The old
-    // process keeps its immutable epoch throughout the quiesce window so turns
-    // born after this request remain distinguishable from the replacement.
     let new_generation = services::discord::runtime_store::next_process_generation();
 
-    // Show version transition if available
     if let Some(root) = crate::config::runtime_root() {
         let version_file = root.join("runtime").join("dcserver.version");
         if let Ok(running_version) = std::fs::read_to_string(&version_file) {
@@ -541,8 +530,6 @@ pub fn handle_restart_dcserver(
         return termination.into_result();
     }
 
-    // The supervisor fallback is reachable only when there is no runtime root;
-    // restart reports use that same root, so there is no report store to update here.
     if report_context.is_some() {
         eprintln!("ℹ restart follow-up report unavailable: no runtime root/report store");
     }
@@ -622,15 +609,10 @@ pub fn handle_dcserver(
         std::process::exit(1);
     }
 
-    // Raise the file-descriptor soft limit before anything opens fds: a tmux-launched
-    // dcserver otherwise inherits tmux's low default (256 on macOS) and hits "Too many open files".
     raise_fd_soft_limit(16_384);
 
-    // The schema-ahead hold ends when this install path holds a new file, so
-    // record what it held at startup.
     let exe_watch = crate::cli::dcserver_pg_bootstrap::BinaryWatch::capture_current_exe();
 
-    // Ensure directory structure exists first (needed for lock file)
     if let Some(root) = crate::config::runtime_root() {
         for subdir in ["config", "credential", "runtime", "logs", "scripts"] {
             let _ = std::fs::create_dir_all(root.join(subdir));
@@ -655,7 +637,6 @@ pub fn handle_dcserver(
     #[cfg(not(unix))]
     let replay_restart = None;
 
-    // Also kill any stale processes (e.g. orphaned without lock)
     crate::config::test_instance::lifecycle::legacy_cleanup_if_unscoped(
         kill_existing_dcserver_processes,
     );
@@ -668,7 +649,6 @@ pub fn handle_dcserver(
         std::process::exit(1);
     }
 
-    // Write PID/version files
     if let Some(root) = crate::config::runtime_root() {
         let runtime_dir = root.join("runtime");
         let _ = std::fs::write(
@@ -678,19 +658,14 @@ pub fn handle_dcserver(
         let _ = std::fs::write(runtime_dir.join("dcserver.version"), VERSION);
     }
 
-    // Ensure the persistent session temp-file directory exists so wrappers
-    // spawned after this point write into the canonical location rather
-    // than falling back into /tmp. See issue #892.
     if let Err(e) = ensure_sessions_dir_on_startup() {
         eprintln!("  ⚠ Failed to prepare sessions dir: {e}");
     }
 
-    // Prevent CLAUDECODE from leaking into child tmux sessions
     // SAFETY: We're single-threaded at this point (before tokio runtime starts).
     unsafe {
         std::env::remove_var("CLAUDECODE");
     }
-    // Before any launch or recovery worker: an incarnation created after this instant is new.
     crate::services::claude_tui::readiness::initialize();
 
     let rt = match tokio::runtime::Runtime::new() {
@@ -715,8 +690,6 @@ pub fn handle_dcserver(
         crate::services::process_boot::schedule_memory_sample();
         println!();
 
-        // ── AgentDesk HTTP server ──────────────────────────────────
-        // Load agentdesk.yaml (graceful: use defaults if missing)
         let loaded = if let Some(root) = runtime_root.as_ref() {
             match crate::services::discord_config_audit::load_runtime_config(root) {
                 Ok(loaded) => loaded,
@@ -737,12 +710,9 @@ pub fn handle_dcserver(
 
         startup::recover_worktree_branch_workspaces();
 
-        // ── Discord bot setup (before HTTP server so registry is available) ──
-        // Process-global counters shared across all providers for deferred restart barrier
         let global_active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let global_finalizing = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
-        // Health registry (shared across all providers, passed to axum server)
         let health_registry = std::sync::Arc::new(services::discord::health::HealthRegistry::new());
         health_registry.init_bot_tokens().await;
         let launch_configs = services::discord::load_discord_bot_launch_configs();
@@ -775,15 +745,6 @@ pub fn handle_dcserver(
             }
         }
 
-        // #4379: bounded exponential backoff around the boot PG connect. Before
-        // this, a single `connect()` failure hit `exit(1)` immediately; under
-        // launchd (KeepAlive + ThrottleInterval=5) a transient DB blip became a
-        // ~8s tight crash loop that flooded the log and left Discord relay
-        // silently dead. We now retry (1 + MAX_RETRIES attempts, 1→2→4→8→16s).
-        // Both startup initialization and runtime pool activation remain inside
-        // that envelope before any exit. #5993: exhaustion is reported by the
-        // stderr exit line below (the Discord DB-down alert is retired). A
-        // schema-ahead database instead holds until the binary is replaced.
         let discord_pg_pool = {
             let connect_cfg = ad_config.clone();
             let bootstrap = crate::cli::dcserver_pg_bootstrap::connect_with_backoff(
@@ -860,14 +821,11 @@ pub fn handle_dcserver(
                     "  ▸ HTTP    : listening on {}:{} (unified API + health)",
                     ad_config.server.host, http_port
                 );
-        // HTTP API port for self-referencing requests (dcserver → own HTTP server)
         let api_port = ad_config.server.port;
         let reconcile = services::discord::ReconcileBarrier::new(
             startup_provider_count, health_registry.clone(), api_port,
         );
 
-        // The watchdog probes /api/health and arms the runtime liveness beacon.
-        // Start it inside Tokio so the beacon can distinguish a runtime stall from a blocked handler.
         services::discord::health::spawn_watchdog(api_port);
 
         let disk_probe_path = crate::config::runtime_root()

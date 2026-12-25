@@ -942,7 +942,6 @@ impl Rig {
         self.writes.lock().unwrap().clear();
     }
 
-    /// What the registered `/effort` autocomplete handler suggests for `typed`.
     async fn effort_choices(&self, data: &Data, typed: &str) -> Vec<String> {
         self.forget();
         let found = self.invoke(data, "effort", Some(("level", typed))).await;
@@ -955,7 +954,6 @@ impl Rig {
             .collect()
     }
 
-    /// What the registered `/effort` command says for `level`, typed or picked.
     async fn effort(&self, data: &Data, level: &str) -> String {
         self.forget();
         let focused = Some(("level", level));
@@ -989,8 +987,6 @@ fn effort_model(data: &Data, model: &str) {
     models.insert(channel, model.into());
 }
 
-// The suggestions are the channel model's levels, and the command accepts a level exactly when
-// it is suggested; a refused level changes nothing, in memory or on disk.
 #[test]
 fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
     effort_fixture(async {
@@ -1008,7 +1004,7 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
         let said = rig.effort(&data, "ultra").await;
         assert_eq!(
             said,
-            "effort를 바꾸지 않았습니다: 현재 채널 모델은 effort `ultra`를 지원하지 않습니다. 모델은 그대로 유지됩니다."
+            "effort를 바꾸지 않았습니다: 현재 채널 모델이 지원하지 않는 effort입니다: `ultra`. 모델은 그대로 유지됩니다."
         );
         assert_eq!(effort_state(&data).await, (None, None));
         let model = data
@@ -1023,7 +1019,10 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
 
         effort_model(&data, "gpt-6-astra");
         let said = rig.effort(&data, "ultra").await;
-        assert!(said.contains("effort를 `ultra`로 저장했습니다"), "{said}");
+        assert!(
+            said.contains("effort 설정을 저장했습니다: `ultra`"),
+            "{said}"
+        );
         assert!(said.contains("다음 기동부터 적용"), "{said}");
         let ultra = Some("ultra".to_string());
         assert_eq!(effort_state(&data).await, (ultra.clone(), ultra));
@@ -1070,7 +1069,6 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
                 }
             }
         }
-        // The channel still holds the last level its listed models took.
         let held = Some("xhigh".to_string());
         assert_eq!(effort_state(&data).await, (held.clone(), held));
         effort_model(&data, "gpt-6-luna");
@@ -1088,7 +1086,6 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
             rig.effort_choices(&data, "u").await,
             with_default(&["ultra"])
         );
-        // Typed text that is no level is refused without being echoed.
         let before = effort_state(&data).await;
         for typed in ["ultracode", "@everyone", "HIGH!", ""] {
             let said = rig.effort(&data, typed).await;
@@ -1103,8 +1100,6 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
     });
 }
 
-// Claude ultra is suggested and saved only while the launch's own CLI answers that ultracode can
-// turn on; an answer of no, or no answer, keeps the five levels and refuses ultra with no change.
 #[cfg(unix)]
 #[test]
 fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
@@ -1119,7 +1114,6 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
         let _bin = set("AGENTDESK_CLAUDE_PATH", &claude);
         let five = with_default(&EFFORT_LEVELS[..5]);
 
-        // No session yet, so no launch folder: ultra is unknown, the five levels still work.
         effort_model(&data, "claude-opus-4-8");
         assert_eq!(rig.effort_choices(&data, "").await, five);
         let said = rig.effort(&data, "ultra").await;
@@ -1147,13 +1141,15 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
             with_default(&["ultra"])
         );
         let said = rig.effort(&data, "ultra").await;
-        assert!(said.contains("effort를 `ultra`로 저장했습니다"), "{said}");
+        assert!(
+            said.contains("effort 설정을 저장했습니다: `ultra`"),
+            "{said}"
+        );
         let ultra = Some("ultra".to_string());
         assert_eq!(effort_state(&data).await, (ultra.clone(), ultra.clone()));
         let runs = std::fs::read_to_string(dir.path().join("runs")).unwrap();
         assert!(runs.contains("--model\nclaude-opus-4-8\n"), "{runs}");
 
-        // Another model on the same channel is asked about on its own.
         std::fs::write(dir.path().join("answer"), answer(true, false, false)).unwrap();
         effort_model(&data, "claude-haiku-4-5");
         assert_eq!(rig.effort_choices(&data, "").await, five);
@@ -1296,6 +1292,114 @@ fn agy_model_and_effort_choices_come_from_the_recorded_opening() {
         assert_eq!(effort_state(&data).await, before);
         let (_, launched) = read(&data.shared, &provider, channel).await;
         assert_eq!(launched, None);
+    });
+}
+
+const NEON_MEDIUM: &str = "gemini-4-neon-medium";
+
+async fn agy_launch_after_effort_low(data: &Data, channel: ChannelId) -> [Option<String>; 2] {
+    use crate::services::discord::commands::{channel_model_and_effort, update_channel_effort};
+    let (shared, provider) = (&data.shared, &data.provider);
+    update_channel_effort(shared, &data.token, channel, provider, "low")
+        .await
+        .unwrap();
+    channel_model_and_effort(shared, provider, channel)
+        .await
+        .into()
+}
+
+#[test]
+fn agy_graded_model_chosen_after_effort_wins_over_saved_and_parent_effort() {
+    use crate::services::discord::commands::channel_model_and_effort;
+    use crate::services::discord::model_picker_interaction::persist_model_picker_notice;
+
+    effort_fixture(async {
+        let data = data(ProviderKind::Antigravity);
+        let ids = ["gemini-4-neon-low", NEON_MEDIUM];
+        record_agy_models(41, "gemini-4-neon", &["gemini-4-neon"], &ids);
+        let [parent, thread] = [8109120, 8109121].map(ChannelId::new);
+        crate::services::channel_roles::config_projection::remember_thread_parent(thread, parent);
+        let low = Some("low".to_string());
+        assert_eq!(agy_launch_after_effort_low(&data, parent).await[1], low);
+        let inheriting = ChannelId::new(8109123);
+        crate::services::channel_roles::config_projection::remember_thread_parent(
+            inheriting, parent,
+        );
+        let notice = persist_model_picker_notice(
+            &data.shared,
+            &data.token,
+            inheriting,
+            &data.provider,
+            Some(Some(NEON_MEDIUM.to_string())),
+        )
+        .await
+        .unwrap();
+        assert!(notice.contains("effort 대신 모델 이름의 등급"), "{notice}");
+        for _ in ["first pick", "same model again"] {
+            assert_eq!(agy_launch_after_effort_low(&data, thread).await[1], low);
+            let (shared, provider) = (&data.shared, &data.provider);
+            let model = Some(Some(NEON_MEDIUM.to_string()));
+            let notice = persist_model_picker_notice(shared, &data.token, thread, provider, model)
+                .await
+                .unwrap();
+            assert!(notice.contains("effort도 모델 이름의 등급"), "{notice}");
+            assert_eq!(
+                channel_model_and_effort(shared, provider, thread).await,
+                (Some(NEON_MEDIUM.into()), None)
+            );
+        }
+        let saved = crate::services::discord::settings::load_bot_settings(&data.token);
+        let levels = saved.channel_effort_levels;
+        assert_eq!(levels.get(&parent.to_string()), low.as_ref());
+        assert_eq!(levels.get(&thread.to_string()), None);
+    });
+}
+
+#[test]
+fn agy_saved_model_can_be_saved_again_from_the_picker_after_effort() {
+    use crate::services::discord::commands::update_channel_model_override;
+
+    effort_fixture(async {
+        let rig = Rig::new_for_channel("example-ag").await;
+        let data = data(ProviderKind::Antigravity);
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        let ids = ["gemini-4-neon-low", NEON_MEDIUM];
+        record_agy_models(41, "gemini-4-neon", &["gemini-4-neon"], &ids);
+        let channel = ChannelId::new(discord_mock::CHANNEL_ID);
+        let model = Some(NEON_MEDIUM.to_string());
+        update_channel_model_override(&data.shared, &data.token, channel, &data.provider, model)
+            .await
+            .unwrap()
+            .unwrap();
+        let save_disabled = || async {
+            rig.forget();
+            let picker = rig.invoke(&data, "model", None).await;
+            picker["replies"][0]["data"]["components"][1]["components"][0]["disabled"].clone()
+        };
+        assert_eq!(save_disabled().await, json!(true), "nothing to save");
+        agy_launch_after_effort_low(&data, channel).await;
+        assert_eq!(save_disabled().await, json!(false), "effort to replace");
+    });
+}
+
+#[test]
+fn agy_effort_chosen_after_a_graded_model_wins() {
+    use crate::services::discord::commands::update_channel_model_override;
+
+    effort_fixture(async {
+        let data = data(ProviderKind::Antigravity);
+        let ids = ["gemini-4-neon-low", NEON_MEDIUM];
+        record_agy_models(41, "gemini-4-neon", &["gemini-4-neon"], &ids);
+        let channel = ChannelId::new(8109122);
+        let model = Some(NEON_MEDIUM.to_string());
+        update_channel_model_override(&data.shared, &data.token, channel, &data.provider, model)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            agy_launch_after_effort_low(&data, channel).await,
+            [NEON_MEDIUM, "low"].map(|value| Some(value.to_string()))
+        );
     });
 }
 

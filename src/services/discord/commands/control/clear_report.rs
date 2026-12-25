@@ -1,6 +1,3 @@
-//! What a committed user clear reports: the cleared notice, the waiting messages it discarded, and
-//! one warning line naming every write, kept file, wait, stop or session end it could not confirm.
-
 use std::collections::BTreeSet;
 use std::future::Future;
 
@@ -33,20 +30,15 @@ pub(super) enum ExecutionCleanup {
 pub(in crate::services::discord) struct ClearReport {
     pub(super) channel_id: u64,
     pub(super) execution: Option<ExecutionCleanup>,
-    /// The durable next-launch fence was stored, independently of the old process cleanup.
     pub(super) conversation_reset: bool,
-    /// Writes whose retry landed.
     pub(super) retried: Vec<&'static str>,
-    /// Writes that never landed; a restart may restore what they would have removed.
     pub(super) failed: Vec<&'static str>,
-    /// The session transition stayed held past its wait, so the clear went ahead without it.
     pub(super) transition_busy: bool,
     pub(super) turn_removed: bool,
     pub(super) turn_continues: bool,
     pub(super) stop_unconfirmed: bool,
     pub(super) end_unconfirmed: bool,
     pub(super) previous_session_unconfirmed: bool,
-    /// The waiting messages the clear discarded; `None` when the mailbox could not say.
     pub(super) discarded: Option<BTreeSet<MessageId>>,
     pub(super) native_completion: Option<bool>,
 }
@@ -96,7 +88,6 @@ impl ClearReport {
             && matches!(self.execution, None | Some(ExecutionCleanup::Retired))
     }
 
-    /// One line naming every cause, or none when the clear left nothing behind.
     pub(in crate::services::discord) fn warning(&self) -> Option<String> {
         let kept = self
             .failed
@@ -132,7 +123,6 @@ impl ClearReport {
         self.previous_session_unconfirmed = true;
     }
 
-    /// The cleared notice, the discarded count, and the warning line under them.
     pub(in crate::services::discord) fn reply(&self) -> String {
         if self.failed.contains(&"queue_read_only") {
             return self.warning().unwrap_or_default();
@@ -156,16 +146,16 @@ impl ClearReport {
             Some(ExecutionCleanup::Superseded) => {
                 lines.push("현재 세션은 이미 바뀌어 초기화하지 않았어요.".into());
             }
-            Some(ExecutionCleanup::Held(_)) => lines.push(
-                "이전 Herdr 실행을 정리하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요.".into(),
-            ),
+            Some(ExecutionCleanup::Held(_)) => lines
+                .push("이전 실행을 정리하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요.".into()),
             Some(ExecutionCleanup::Pending(_)) => lines.push(
-                "이전 Herdr 실행은 끝났지만 정리가 남아 있어요. 잠시 후 /clear를 다시 실행해 주세요.".into(),
+                "이전 실행은 끝났지만 정리가 남아 있어요. 잠시 후 /clear를 다시 실행해 주세요."
+                    .into(),
             ),
             Some(ExecutionCleanup::Retired)
                 if !self.failed.is_empty() || self.discarded.is_none() =>
             {
-                lines.push("이전 Herdr 실행을 정리했어요.".into());
+                lines.push("이전 실행을 정리했어요.".into());
             }
             None if self.discarded.is_none() => {
                 lines.push("세션 정리를 아직 확인하지 못했어요.".into());
@@ -187,8 +177,6 @@ impl ClearReport {
         lines.join("\n")
     }
 
-    /// Takes the mailbox clear's write outcome and the queued and marker ids it discarded, each
-    /// source id once, without the active or starting turn's.
     pub(super) fn absorb(&mut self, cleared: &ClearChannelResult) {
         self.turn_removed = cleared.removed_token.is_some();
         self.retried.extend_from_slice(&cleared.persistence.retried);
@@ -206,7 +194,6 @@ impl ClearReport {
         });
     }
 
-    /// The command message that asked for this clear was never waiting input.
     pub(in crate::services::discord) fn excluding(mut self, command: MessageId) -> Self {
         if let Some(ids) = self.discarded.as_mut() {
             ids.remove(&command);
@@ -214,13 +201,11 @@ impl ClearReport {
         self
     }
 
-    /// A write the clear skipped or could not land; logged under `what`.
     pub(super) fn fail(&mut self, what: &'static str, error: &str) {
         tracing::error!(channel_id = self.channel_id, what, %error, "clear write not landed; a restart may restore discarded state");
         self.failed.push(what);
     }
 
-    /// Runs `write`, and once more if it fails; the outcome is recorded under `what`.
     pub(super) async fn attempt<T, F, Fut>(&mut self, what: &'static str, mut write: F) -> Option<T>
     where
         F: FnMut() -> Fut,

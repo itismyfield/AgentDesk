@@ -7,8 +7,6 @@ use super::super::{
     ApiRouter, AppState, auth, health_api, protected_api_domain, public_api_domain,
 };
 
-// Category: ops and integrations
-
 pub(crate) fn router(state: AppState) -> ApiRouter {
     public_api_domain(
         Router::new()

@@ -1,6 +1,3 @@
-//! Startup and restart-gap recovery from Discord history.
-//! Sweep phases preserve retry origins and unresolved message frontiers.
-
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -242,34 +239,10 @@ fn collect_catch_up_channel_candidates_with_bindings(
     (candidates, configured_added)
 }
 
-/// #1227: page size for catch-up REST fetch. Bumped from 10 → 50 because the
-/// previous size was overrun by bursty bot output and silently dropped buried
-/// user messages.
 const CATCH_UP_FETCH_LIMIT: u8 = 50;
 
-/// #3668 F3: max backward-pagination pages for the no-checkpoint `Recent` scan.
-///
-/// `Recent` mode (channels with no disk/live/retry checkpoint, e.g. after
-/// `/clear` or stale-checkpoint pruning) previously fetched exactly one
-/// `limit=50` page. Discord applies `limit` BEFORE author filtering and returns
-/// newest-first, so a burst of newer bot/system noise can fill that single page
-/// and push an age-window-eligible user message off the end — it is never
-/// fetched, so catch-up silently fails to recover it. In `Recent` mode we now
-/// page backward with `.before(cursor)` up to this budget, stopping early as
-/// soon as a page's oldest message exceeds the age window (nothing older can
-/// qualify). 4 pages × 50 = 200 messages of reach; well inside the Discord
-/// per-channel rate limit (5 req / 5 s). The `After` (checkpoint) path is
-/// unchanged — it already has a precise lower bound.
 const CATCH_UP_RECENT_MAX_PAGES: u8 = 4;
 
-/// #3668 F3: decide whether to fetch another backward page in `Recent` mode.
-///
-/// Pure so the budget / age-window early-exit contract is unit-testable without
-/// a Discord runtime. Returns `true` only when (a) the page budget has room and
-/// (b) the just-fetched page's oldest message is still within the age window
-/// (i.e. an older page could still hold an eligible message). `oldest_age_secs`
-/// is the age of the oldest message in the page just fetched; `None` means the
-/// page was empty (no cursor to page before → stop).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecentPageDecision {
     FetchOlder,
@@ -298,23 +271,8 @@ enum CatchUpFetchCompleteness {
     Incomplete,
 }
 
-/// Inter-channel pacing for the catch-up REST sweep.
-///
-/// Startup recovery and the periodic backstop scan every configured channel
-/// back-to-back (two REST round-trips each — binding-status + message fetch).
-/// On a fresh restart, dozens of channels are scanned with no checkpoint at
-/// once, and that tight, un-paced burst monopolises the async executor and
-/// Discord REST budget right as every background DB consumer is also spinning
-/// up — starving DB-bound tasks of the time they need to acquire a pooled
-/// connection within `acquire_timeout`. Spacing the per-channel scans by a
-/// small delay spreads the burst so the rest of the runtime keeps making
-/// progress. `AGENTDESK_CATCH_UP_SCAN_PACE_MS` overrides the gap (0 disables —
-/// used by tests and by operators who want the old unthrottled behaviour).
 const CATCH_UP_SCAN_PACE_DEFAULT_MS: u64 = 100;
 
-/// Pure parse of the pacing override. Missing or unparseable values fall back
-/// to the default; `0` is honoured and yields a zero (no-op) gap. Kept env-free
-/// so it is deterministically unit-testable without touching process globals.
 fn parse_catch_up_scan_pace(raw: Option<&str>) -> std::time::Duration {
     let ms = raw
         .and_then(|raw| raw.trim().parse::<u64>().ok())
@@ -330,16 +288,10 @@ fn catch_up_scan_pace() -> std::time::Duration {
     )
 }
 
-/// Whether to wait the pacing gap before the next per-channel scan. The first
-/// scan in a sweep runs immediately (`already_scanned == false`); every later
-/// scan is paced. Extracted as a named predicate so the first-immediate /
-/// subsequent-paced contract is covered by a unit test.
 fn should_pace_before_scan(already_scanned: bool) -> bool {
     already_scanned
 }
 
-/// Sleep the configured catch-up pacing gap before the next per-channel scan.
-/// No-op when pacing is disabled (0 ms) so test runs stay fast.
 async fn catch_up_scan_pace_gap() {
     let pace = catch_up_scan_pace();
     if !pace.is_zero() {
@@ -362,9 +314,6 @@ fn catch_up_intervention_created_at(
     }
 }
 
-/// Startup catch-up polling: fetch messages that arrived during the catch-up
-/// gap. Uses saved last_message_ids to query Discord REST API, classifies
-/// sender eligibility/age/duplicates, and enqueues only safe recoveries.
 pub(in crate::services::discord) async fn catch_up_missed_messages(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -496,9 +445,6 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
     restore.await
 }
 
-/// #4165 queue-drain retry entry: the same sweep as [`catch_up_missed_messages`]
-/// but seeded with caller-owned retry checkpoints (and no pending-channel
-/// collection) so a single channel can be re-scanned after its queue drains.
 pub(in crate::services::discord) fn catch_up_missed_messages_for_retry<'a>(
     http: &'a Arc<serenity::Http>,
     shared: &'a Arc<SharedData>,
@@ -562,14 +508,12 @@ async fn resolve_scan_binding<A: CatchUpDiscordApi + ?Sized>(
 #[derive(Default)]
 struct SweepState {
     unowned_channels: HashSet<ChannelId>,
-    // Phase two reuses retry budgets consumed in phase one.
     consumed_retry_states_this_cycle: HashMap<ChannelId, CatchUpRetryState>,
-    // An incomplete Recent scan blocks later settlement across the unread gap.
     incomplete_recent_channels: HashSet<ChannelId>,
     ttl_retired_channels: HashSet<ChannelId>,
-    // Open barriers bound phase 2's durable write and every retry cursor.
     open_barriers: HashMap<ChannelId, RetainedBarrier>,
     phase1_read_through: HashMap<ChannelId, u64>,
+    fully_read_channels: HashSet<ChannelId>,
 }
 
 fn insert_retry_candidates<A: CatchUpDiscordApi + ?Sized>(
@@ -655,10 +599,10 @@ async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
     deps: &CatchUpDeps<'_, A>,
     candidates: BTreeMap<u64, CatchUpChannelCandidate>,
     active: &HashSet<ChannelId>,
-) -> VecDeque<CatchUpChannelCandidate> {
+) -> (usize, VecDeque<CatchUpChannelCandidate>) {
     use std::cmp::Reverse;
     if deps.boot.is_none() {
-        return candidates.into_values().collect();
+        return (0, candidates.into_values().collect());
     }
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
     let mut ranked =
@@ -680,10 +624,14 @@ async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
             } else {
                 false
             };
+            let announced = deps.announced(channel);
+            let read_through = scan_progress::read(deps.provider, channel);
+            let unread = boot_scan::holds_unread(announced, read_through, channel);
             let recent = [
+                announced,
+                read_through,
                 deps.shared.last_message_ids.get(&channel).map(|id| *id),
                 candidate.disk_checkpoint,
-                scan_progress::read(deps.provider, channel),
                 deps.shared
                     .catch_up_retry_pending
                     .get(&channel)
@@ -699,11 +647,14 @@ async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
             .into_iter()
             .flatten()
             .max();
-            ((Reverse(busy), Reverse(recent), channel), candidate)
+            let rank = (Reverse(unread), Reverse(busy), Reverse(recent), channel);
+            (rank, candidate)
         }))
         .await;
     ranked.sort_unstable_by_key(|(key, _)| *key);
-    ranked.into_iter().map(|(_, candidate)| candidate).collect()
+    let dirty = ranked.partition_point(|((Reverse(unread), ..), _)| *unread);
+    let pending = ranked.into_iter().map(|(_, candidate)| candidate).collect();
+    (dirty, pending)
 }
 
 async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_, A>) {
@@ -735,7 +686,7 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
     let dir = root.join(provider.as_str());
 
     let max_age = std::time::Duration::from_secs(300);
-    let max_checkpoint_age = std::time::Duration::from_secs(600); // 10 minutes
+    let max_checkpoint_age = std::time::Duration::from_secs(600);
     let (bindings, complete) = crate::services::channel_roles::registered_channel_snapshot();
     let pruned = prune_stale_checkpoint_files(
         &dir,
@@ -790,24 +741,24 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         .await;
     }
     let restored = restore.await;
-    if boot.is_some()
-        && (boot_tenure != super::gateway_tenure::tenure_sequence(shared)
-            || !tenure_gate::sweep_allowed_at(shared, provider, clock.sample()).await)
-    {
-        return restored;
-    }
-    let current_bot_user_id = match api.current_user_id().await {
-        Ok(user_id) => user_id,
-        Err(err) => {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!("  [{ts}] ⚠ catch-up: failed to resolve current bot user id: {err}");
-            None
-        }
+    let boot_allowed = async || {
+        boot_tenure == super::gateway_tenure::tenure_sequence(shared)
+            && tenure_gate::sweep_allowed_at(shared, provider, clock.sample()).await
     };
-
-    if candidates.is_empty() {
+    if boot.is_some() && !boot_allowed().await || candidates.is_empty() {
         return restored;
     }
+    let current_bot_user_id = match deps.gateway.filter(|cache| cache.current_user().bot) {
+        Some(cache) => Some(cache.current_user().id.get()),
+        _ => match api.current_user_id().await {
+            Ok(user_id) => user_id,
+            Err(err) => {
+                let ts = chrono::Local::now().format("%H:%M:%S");
+                tracing::warn!("  [{ts}] ⚠ catch-up: failed to resolve current bot user id: {err}");
+                None
+            }
+        },
+    };
 
     let context = SweepContext {
         deps,
@@ -823,19 +774,36 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
     let mut scanned = false;
     let mut boot_scans = boot_scan::BootScans::default();
     let sweep_started = Instant::now();
-    let mut pending = prioritize_candidates(&context.deps, candidates, &active).await;
-    while !pending.is_empty() {
-        let mut next = 0;
-        if boot.is_some() && should_pace_before_scan(scanned) {
+    let (mut dirty, mut pending) = prioritize_candidates(&context.deps, candidates, &active).await;
+    let mut deferred = VecDeque::<(CatchUpChannelCandidate, _, _, _)>::new();
+    while !pending.is_empty() || !deferred.is_empty() {
+        let paced = boot.is_some() && should_pace_before_scan(scanned);
+        if paced {
             catch_up_scan_pace_gap().await;
             scanned = false;
-            let mut hints = shared.restart.live_history_waiters();
-            next = std::iter::from_fn(|| hints.pop_front())
-                .find_map(|id| pending.iter().position(|c| c.channel_id == id))
-                .unwrap_or(0);
         }
-        let Some(candidate) = pending.remove(next) else {
-            break;
+        let live = if paced {
+            let mut hints = shared.restart.live_history_waiters();
+            std::iter::from_fn(|| hints.pop_front()).find_map(|id| {
+                let held = deferred.iter().position(|(c, ..)| c.channel_id == id);
+                let unread = pending.iter().position(|c| c.channel_id == id);
+                held.or(unread).map(|_| (held, unread))
+            })
+        } else {
+            None
+        };
+        let (held, unread) = live.unwrap_or(((dirty == 0).then_some(0), None));
+        let (candidate, prior, announced, _finished) = if let Some(work) =
+            held.and_then(|at| deferred.remove(at))
+        {
+            work
+        } else {
+            let next = unread.unwrap_or(0);
+            let candidate = pending.remove(next).unwrap();
+            dirty -= usize::from(next < dirty);
+            let channel = candidate.channel_id;
+            let finished = boot.map(|_| shared.finishing_restart(channel, RestartWork::History));
+            (candidate, None, context.deps.announced(channel), finished)
         };
         let channel = candidate.channel_id;
         if boot.is_none()
@@ -844,23 +812,20 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         {
             continue;
         }
-        let _finished = boot
-            .is_some()
-            .then(|| shared.finishing_restart(channel, RestartWork::History));
-        if !o_threads::candidate_allowed(
-            &*shared.settings.read().await,
-            provider,
-            &candidate,
-            &context.foreign_channels,
-        ) {
+        if prior.is_some() && !boot_allowed().await
+            || !o_threads::candidate_allowed(
+                &*shared.settings.read().await,
+                provider,
+                &candidate,
+                &context.foreign_channels,
+            )
+        {
             continue;
         }
-        if boot.is_some()
+        if prior.is_none()
+            && boot.is_some()
             && boot_scans.skips(
-                context
-                    .deps
-                    .gateway
-                    .and_then(|cache| boot_scan::gateway_last_message_id(cache, channel)),
+                announced,
                 scan_progress::read(provider, channel),
                 context.deps.retry_owed(channel),
             )
@@ -871,20 +836,46 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
             catch_up_scan_pace_gap().await;
         }
         scanned = true;
-        let mut state = SweepState::default();
-        let mut binding = None;
-        let first =
-            phase1_sweep::scan_channel(&context, &candidate, &mut state, &mut binding, &bots).await;
-        total_recovered += first.recovered;
+        let (mut state, recent, mut binding) = if let Some(prior) = prior {
+            prior
+        } else {
+            let mut binding = None;
+            let mut state = SweepState::default();
+            let first =
+                phase1_sweep::scan_channel(&context, &candidate, &mut state, &mut binding, &bots)
+                    .await;
+            total_recovered += first.recovered;
+            if live.is_none()
+                && dirty != 0
+                && state.open_barriers.is_empty()
+                && state.consumed_retry_states_this_cycle.is_empty()
+                && !context.deps.retry_owed(channel)
+            {
+                let prior = Some((state, first.recent, binding));
+                deferred.push_back((candidate, prior, announced, _finished));
+                continue;
+            }
+            (state, first.recent, binding)
+        };
         phase2_recovered += phase2_sweep::scan_channel(
             &context,
             &candidate,
             &mut state,
             &mut binding,
             &bots,
-            first.recent,
+            recent,
         )
         .await;
+        if let Some(announced) = announced
+            && state.fully_read_channels.contains(&channel)
+        {
+            scan_progress::advance(
+                provider,
+                channel,
+                announced,
+                scan_progress::Origin::ObservedFrontier,
+            );
+        }
         if let Some(retained) = state.open_barriers.get(&channel)
             && !retained.exhausted
         {
@@ -950,8 +941,6 @@ mod catch_up_recovery_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    /// Satisfies the owner requirement without being any author, so fixtures
-    /// stay authorized through `allow_all_users`.
     const OTHER_OWNER_ID: u64 = 990_000_000_000_000_103;
 
     type CleanupHook =
@@ -1048,20 +1037,16 @@ mod catch_up_recovery_tests {
 
     #[test]
     fn scan_pace_parses_valid_zero_invalid_and_missing() {
-        // Explicit value is honoured.
         assert_eq!(
             parse_catch_up_scan_pace(Some("250")).as_millis(),
             250,
             "valid value should be used verbatim"
         );
-        // 0 is honoured and yields a no-op (zero) gap — the documented disable.
         assert!(
             parse_catch_up_scan_pace(Some("0")).is_zero(),
             "0 must disable pacing"
         );
-        // Surrounding whitespace is tolerated.
         assert_eq!(parse_catch_up_scan_pace(Some("  75 ")).as_millis(), 75);
-        // Unparseable and missing both fall back to the default.
         assert_eq!(
             parse_catch_up_scan_pace(Some("abc")).as_millis(),
             CATCH_UP_SCAN_PACE_DEFAULT_MS as u128,
@@ -1076,8 +1061,6 @@ mod catch_up_recovery_tests {
 
     #[test]
     fn first_scan_runs_immediately_then_subsequent_scans_pace() {
-        // 7ebeb06100: an unpaced post-restart sweep exhausted the PG pool. The
-        // first eligible channel scans with no delay; every later one is paced.
         assert!(!should_pace_before_scan(false), "first scan must not wait");
         assert!(
             should_pace_before_scan(true),
@@ -1245,7 +1228,6 @@ mod catch_up_recovery_tests {
 
     #[test]
     fn restart_gap_notice_from_allowed_bot_is_never_recollected() {
-        // Historical notices from allowed bots remain terminal at every age.
         let notice_bot_id = 1481946848290000000;
         let notice_text = "⚠️ 재시작 공백으로 1건이 5분 초과로 미처리되었습니다. 필요하면 다시 보내주세요:\n• `42`: 예전 요청".to_string();
         let mut view = CatchUpMessageView {
@@ -1253,7 +1235,7 @@ mod catch_up_recovery_tests {
             author_id: notice_bot_id,
             author_is_bot: true,
             deferred_human_rejection: Default::default(),
-            age_secs: 3600, // far beyond max_age — would be TooOld without the guard
+            age_secs: 3600,
             trimmed_text: notice_text,
         };
         let existing = HashSet::new();
@@ -1287,8 +1269,6 @@ mod catch_up_recovery_tests {
         );
 
         assert!(is_restart_gap_notice(&view.trimmed_text));
-        // A human message that merely mentions the marker mid-text still
-        // recovers — the guard is prefix + bot-author scoped.
         let human = CatchUpMessageView {
             message_id: 1509769655180000001,
             author_id: 990000000000000102,
@@ -1316,8 +1296,6 @@ mod catch_up_recovery_tests {
 
     #[test]
     fn announce_bot_message_recovers_without_dispatch_marker() {
-        // #3576: a catch-up scan must recover announce-authored trigger
-        // traffic even without the DISPATCH:/monitor marker.
         let command_id = 7777;
         let view = CatchUpMessageView {
             message_id: 1509118344830000001,
@@ -1349,8 +1327,6 @@ mod catch_up_recovery_tests {
 
     #[test]
     fn recent_pagination_stops_when_oldest_exceeds_age_window() {
-        // The oldest message in the page is already older than the window —
-        // nothing older can qualify, so stop without another fetch.
         assert_eq!(
             recent_page_decision(1, Some(301), 300),
             RecentPageDecision::Complete,
@@ -1360,14 +1336,11 @@ mod catch_up_recovery_tests {
 
     #[test]
     fn recent_pagination_budget_is_incomplete_not_checkpoint_safe() {
-        // The REST budget still caps backward reach, but it cannot claim that
-        // an unbounded gap is complete while the oldest row remains in-window.
         assert_eq!(
             recent_page_decision(CATCH_UP_RECENT_MAX_PAGES, Some(10), 300),
             RecentPageDecision::IncompleteBudget,
             "page budget exhaustion must preserve the unknown older gap",
         );
-        // One below the budget still pages.
         assert_eq!(
             recent_page_decision(CATCH_UP_RECENT_MAX_PAGES - 1, Some(10), 300),
             RecentPageDecision::FetchOlder,
@@ -1437,7 +1410,6 @@ mod catch_up_recovery_tests {
     async fn phase1_deferred_commit_arms_retry_and_stops_before_later_message() {
         let root = scoped_runtime_root();
         let shared = super::super::make_shared_data_for_tests();
-        // Default settings reject fresh messages before the sweep reaches queue persistence.
         {
             let mut settings = shared.settings.write().await;
             settings.owner_user_id = Some(OTHER_OWNER_ID);
@@ -1457,8 +1429,6 @@ mod catch_up_recovery_tests {
             .join("discord_pending_queue")
             .join(provider.as_str())
             .join(&shared.token_hash);
-        // Replace the queue directory with a file after the first commit so later
-        // persistence fails on every platform, preserving the committed contents.
         std::fs::create_dir_all(&pending_queue_dir).expect("pre-create pending queue dir");
         let blocked_dir = pending_queue_dir.clone();
         let saved_dir = pending_queue_dir.with_extension("saved");
@@ -1536,11 +1506,6 @@ mod catch_up_recovery_tests {
     async fn phase1_recent_queue_cap_arms_retry_without_checkpoint() {
         let root = scoped_runtime_root();
         let shared = super::super::make_shared_data_for_tests();
-        // #6042: phase 1 now gates on `author_is_authorized`, and
-        // `user_is_authorized` is false for every id under default test
-        // settings. Without this the fresh human message classifies
-        // `NotAllowed` and the sweep never reaches the behaviour this test
-        // exists to pin.
         {
             let mut settings = shared.settings.write().await;
             settings.owner_user_id = Some(OTHER_OWNER_ID);
@@ -1624,11 +1589,6 @@ mod catch_up_recovery_tests {
         {
             let root = scoped_runtime_root();
             let shared = super::super::make_shared_data_for_tests();
-            // #6042: phase 1 now gates on `author_is_authorized`, and
-            // `user_is_authorized` is false for every id under default test
-            // settings. Without this the fresh human message classifies
-            // `NotAllowed` and the sweep never reaches the behaviour this test
-            // exists to pin.
             {
                 let mut settings = shared.settings.write().await;
                 settings.owner_user_id = Some(OTHER_OWNER_ID);
@@ -1741,8 +1701,6 @@ mod catch_up_recovery_tests {
         }
     }
 
-    // #4156: a channel whose fetch keeps succeeding but whose messages keep
-    // being Deferred must not re-arm the catch-up retry forever.
     #[test]
     fn deferred_rearm_gives_up_after_bounded_attempts_and_preserves_arm_time() {
         let shared = super::super::make_shared_data_for_tests();
@@ -1750,7 +1708,6 @@ mod catch_up_recovery_tests {
         let checkpoint = 1505861793104000000;
         let armed_at = Instant::now();
 
-        // At the cap, the original arm remains held but cannot trigger a retry.
         let exhausted = CatchUpRetryState {
             checkpoint,
             fetch_failures: 0,
@@ -1779,8 +1736,6 @@ mod catch_up_recovery_tests {
         assert!(take_catch_up_retry_checkpoint_after_queue_drain(&shared, channel_id, 0).is_none());
         shared.catch_up_retry_pending.remove(&channel_id);
 
-        // One below the cap ⇒ re-arms, carrying the incremented Deferred budget
-        // and the ORIGINAL arm time forward (the age window must not reset).
         let almost = CatchUpRetryState {
             checkpoint,
             fetch_failures: 0,

@@ -162,12 +162,13 @@ fn secretary_channel_replaces_peer_directory() {
                 );
                 let before = format!(
                     "[Secretary Delegation]\n\
-                     Answer questions, opinions, and design discussions directly in any agent's area, and delegate only when execution is needed, such as code changes, issue registration, or incident repair. For work that needs another specialist, choose the best fit using the agents' roles and keywords, even when the user leaves the recipient unspecified. Delegate without asking the user to select or approve the recipient. If no agent with a handoff mailbox clearly fits, delegate to yourself: put your own agent ID in the path, and the server runs the work in a new thread under your identity while you stay free here.\n\
-                     To delegate, call `POST /api/agents/{{id}}/handoff` with the selected agent ID in the path. Send JSON such as `{{\"from_agent_id\": \"<your agent ID>\", \"prompt\": \"<task and necessary context>\", \"channel_kind\": \"cc\", \"delegation\": true, \"requester_channel_id\": \"7378902\"}}`.\n\
-                     Use the target's configured handoff mailbox (`cc` for Claude or `cdx` for Codex; either value works for agy). Include the requested result and relevant constraints in `prompt`. The server handles delegation cards. Report a failed handoff to the user.\n\
-                     The server always posts one result card. Choose who reports the details with `report_by`: `server_card` (default, the card carries them), `secretary` (you are woken once to report them), or `worker_direct` (the worker reports them). Do not repeat details that another reporter owns.\n\
-                     Set `next_check_at` (RFC 3339) when a late result matters; you are woken once if the work has not ended by then. To hand the same work to another worker, stop the earlier delegation first and pass its origin as `supersedes_origin_id`; if the server cannot confirm the stop, do not start a replacement and tell the user.\n\
-                     When a person must act, first try the connected tools and stored credentials. Only if that fails, ask for exactly one action and list the methods already tried. Never reveal secret values, and keep payment and sending approvals with the user.\n\
+                     Answer questions, opinions, and design discussions directly in any agent's area, and delegate only when execution is needed, such as code changes or incident repair. For work that needs another specialist, choose the best fit by role and keywords without asking the user to name or approve one. If no agent with a mailbox clearly fits, delegate to yourself: put your own agent ID in the path, and the server runs it in a new thread under your identity.\n\
+                     Delegate with `POST /api/agents/{{id}}/handoff` with JSON such as `{{\"from_agent_id\": \"<your agent ID>\", \"prompt\": \"<task, context, limits, wanted result>\", \"channel_kind\": \"cc\", \"delegation\": true, \"requester_channel_id\": \"7378902\"}}`.\n\
+                     `channel_kind` is the target's mailbox: `cc` for Claude, `cdx` for Codex, either for agy. Report a failed handoff.\n\
+                     The server posts both cards. `report_by` sets who reports the details: `server_card` (default, on the card), `secretary` (you are woken once), or `worker_direct`. Do not repeat details another reporter owns.\n\
+                     Set `next_check_at` (RFC 3339) when a late result matters; you are woken once if work is still open. To reassign work, stop the earlier delegation first and pass its origin as `supersedes_origin_id`; if the stop is unconfirmed, start no replacement and tell the user.\n\
+                     \"멈춰\" alone means all you started here: current work, schedules, watches, and delegations. Without asking, list them with `GET /api/automations?requester=me&caller_channel_id=7378902`, stop each with `POST /api/automations/control` `{{\"action\": \"stop\", \"scope\": \"item\", \"id\": \"<item id>\"}}`, then report.\n\
+                     When a person must act, first try connected tools and stored credentials. If that fails, ask for exactly one action and list your attempts. If a service such as mail is not connected, always say how: add its MCP server under `mcp_servers` in `agentdesk.yaml`, then run `agentdesk config sync-mcp`. Never reveal secret values, and keep payment and sending approvals with the user.\n\
                      Use `triage` as `from_agent_id`.\n\
                      Available peer agents:\n\
                      - {} (Build Specialist) [id: build-specialist] — best for: build-failures",
@@ -746,12 +747,6 @@ fn issue_4313_agentdesk_prompt_has_single_policy_owner() {
 
 #[test]
 fn prompt_manifest_log_records_hash_metadata_without_full_content() {
-    // The `info!("recorded prompt manifest", ...)` call logs the manifest's
-    // `turn_id`/`channel_id`/`layer_count` plus the `?layer_hashes` field whose
-    // value is the Debug render of `prompt_manifest_layer_hashes(...)`. Asserting
-    // on that pure value (instead of capturing subscriber output) is
-    // deterministic — a global tracing callsite-interest race in the 3k-test
-    // binary otherwise leaves a captured buffer empty under parallel execution.
     let _runtime = runtime_with_tool_output_template();
     let built = build_prompt_with_optional_manifest_for();
 
@@ -763,7 +758,6 @@ fn prompt_manifest_log_records_hash_metadata_without_full_content() {
         .expect("context_compression manifest layer");
     let full_content = compression_layer.full_content.as_deref().unwrap();
 
-    // Exactly the metadata logged at info level — no full_content field exists.
     let layer_hashes = format!("{:?}", prompt_manifest_layer_hashes(&manifest));
     assert_eq!(manifest.layers.len(), 5);
     assert_eq!(manifest.layer_count, 4);
@@ -790,7 +784,6 @@ fn prompt_manifest_log_records_hash_metadata_without_full_content() {
         assert!(layer_hashes.contains(layer.layer_name.as_str()));
         assert!(layer_hashes.contains(layer.content_sha256.as_str()));
     }
-    // The logged hash list must never carry the body or any sensitive fragment.
     assert!(!layer_hashes.contains("full_content"));
     assert!(!layer_hashes.contains(full_content));
 }
@@ -881,8 +874,6 @@ fn build_codex_memento_prompt_for_issue_4309() -> BuiltSystemPrompt {
 fn review_lite_prompt_keeps_review_contract_while_trimming_full_sections() {
     use super::super::settings::RoleBinding;
 
-    // Keep this Full-only section-size contract independent from the ambient
-    // file-backed shared prompt; profile routing has its own fixture matrix.
     let _runtime = runtime_with_prompt_templates();
     let binding = RoleBinding {
         role_id: "project-agentdesk".to_string(),
@@ -973,12 +964,6 @@ fn fresh_codex_turn_receives_provider_portable_memento_contract() {
 #[test]
 fn review_lite_and_lite_prompts_omit_tool_feedback_contract() {
     let _runtime = runtime_with_prompt_templates();
-    // #4306: the tool_feedback contract lives inside the Full-only Proactive
-    // Memory Guidance block. ReviewLite/Lite must show zero output change — the
-    // whole block (and thus the contract) stays absent even with the memento
-    // backend selected and the MCP available. #5168: the compact
-    // recall-ownership override that used to survive on these profiles is gone
-    // with path A, so these profiles now carry no memory block at all.
     let settings = ResolvedMemorySettings {
         backend: MemoryBackendKind::Memento,
         ..ResolvedMemorySettings::default()
@@ -1536,7 +1521,7 @@ fn foreign_workspace_full_prompt_omits_repo_relative_doc_paths() {
     let prompt = build_system_prompt(
         "ctx",
         &[],
-        "/nonexistent-foreign-workspace-4314", // no docs/*.md rooted here
+        "/nonexistent-foreign-workspace-4314",
         ChannelId::new(1),
         "tok",
         Some(&binding),

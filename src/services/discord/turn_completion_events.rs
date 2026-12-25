@@ -5,12 +5,6 @@ use crate::services::turn_orchestrator::FinishTurnResult;
 
 use super::SharedData;
 
-/// Small bounded in-process bus for canonical turn-finalize completion edges.
-///
-/// Capacity 64 is deliberately modest: normal traffic is consumed immediately by
-/// one idle-queue listener, while a burst that exceeds the buffer trips
-/// `RecvError::Lagged`; the listener treats that as lost events and reconciles
-/// every queued channel from mailbox snapshots.
 pub const TURN_COMPLETION_EVENT_BUS_CAPACITY: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +93,7 @@ pub fn subscribe_turn_completion_events(
     shared.turn_completion_events.subscribe()
 }
 
+#[cfg(unix)]
 pub(in crate::services::discord) fn publish_queue_eligible_completion_event(
     shared: &SharedData,
     channel_id: ChannelId,

@@ -21,6 +21,9 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             use crate::services::discord::outbound::o_writer_io::agy::recovery;
             let adopted = recovery::adopt_restarted_turns(&shared_for_tmux2).await;
             recovery::resume_adopted_turns(&http_for_tmux, &shared_for_tmux2, adopted);
+            crate::services::discord::turn_finalizer::active_supply::drain_agy_at_boot(
+                &shared_for_tmux2,
+            );
         }
         let is_utility_bot = shared_for_tmux2.settings.read().await.agent.is_some();
         if is_utility_bot {
@@ -41,13 +44,8 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             )
             .await;
 
-            // Remove retired durable handoffs so stale legacy JSON cannot
-            // influence startup.
             purge_legacy_durable_handoffs();
 
-            // Kick off turns for channels that have queued messages but no
-            // active turn. Without this, restored pending queues and handoff
-            // injections sit idle until the next user message arrives.
             kickoff_idle_queues(
                 &ctx_for_kickoff,
                 &shared_for_restart_reports,
@@ -56,7 +54,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             )
             .await;
 
-            // #122: Reconcile phase complete — open intake
             crate::services::discord::runtime_bootstrap::complete_active_reconcile(
                 &shared_for_restart_reports,
             )
@@ -73,17 +70,12 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
         if is_utility_bot {
             tracing::info!("  [{ts}] ✓ Utility bot reconcile — skipped catch-up");
         } else {
-            // #5462 S5 §7.2-4: every provider bot prints this line, so untagged
-            // it cannot say WHICH intake opened — and the reconcile-window
-            // incidents are diagnosed by lining this moment up against one
-            // provider's own destructive log entries.
             tracing::info!(
                 provider = %provider_for_restore.as_str(),
                 "  [{ts}] ✓ Reconcile complete — intake open"
             );
         }
 
-        // Kick off again to drain messages queued during reconcile window
         kickoff_idle_queues(
             &ctx_for_kickoff,
             &shared_for_restart_reports,
@@ -92,10 +84,8 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
         )
         .await;
 
-        // §7.2-4: the one arrival that IS a provider reconcile completing.
         reconcile.arrive(Some(&provider_for_restore)).await;
 
-        // NOW flush restart reports (recovery is done, safe to delete them)
         loop {
             flush_restart_reports(
                 &http_for_restart_reports,

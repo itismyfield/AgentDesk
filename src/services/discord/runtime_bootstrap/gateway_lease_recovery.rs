@@ -35,8 +35,6 @@ pub(super) fn gateway_lease_application_name(provider: &ProviderKind) -> String 
     gateway_lease_application_name_for(&instance_id, std::process::id(), provider.as_str())
 }
 
-/// The waiter advertisement survives acquisition. Match the actual lock to the registered
-/// process so an older boot of the same instance cannot end the current waiter's grace.
 pub(super) async fn preferred_gateway_holds_lease(
     pool: &sqlx::PgPool,
     lock_id: i64,
@@ -111,14 +109,6 @@ pub(super) fn terminal_proof(root: &std::path::Path, nonce: &str) -> TerminalPro
     crate::cli::restart_terminal_proof::persisted_proof(root, nonce)
 }
 
-/// #5254 D1 + D11-1: stage-then-link, twice. The body lands in a dot-prefixed
-/// stage that no reader resolves, so both reachable names — the identity name
-/// and the canonical lease — are hard links to an already complete inode and I1
-/// has no partial-creation window on either.
-///
-/// `Ok(true)` acquired the lease; `Ok(false)` is the honest "another request
-/// holds it". Every `Err` is a fail-closed refusal (unsafe nonce, reused nonce,
-/// I/O), and no path publishes the canonical lease without its identity name.
 pub(super) fn try_create_restart_marker(
     root: &std::path::Path,
     nonce: &str,
@@ -148,7 +138,6 @@ pub(super) fn try_create_restart_marker(
         return Err(error);
     }
 
-    // (1) identity link. EEXIST on this name means the nonce was reused.
     let linked = std::fs::hard_link(&stage, &identity);
     let _ = std::fs::remove_file(&stage);
     if let Err(error) = linked {
@@ -162,9 +151,6 @@ pub(super) fn try_create_restart_marker(
         });
     }
 
-    // (2) lease link. EEXIST on this name is the honest refusal. Drop our own
-    // identity name on the way out — I2d makes that unlink safe because no
-    // other request can name it — so a refusal leaves no orphan behind.
     match std::fs::hard_link(&identity, root.join("restart_pending")) {
         Ok(()) => Ok(true),
         Err(error) => {
@@ -178,31 +164,6 @@ pub(super) fn try_create_restart_marker(
     }
 }
 
-/// #5254 D11-2 + ERRATUM §E5.2/§E8.2: publish the terminal artifact
-/// identity-first.
-///
-/// The identity name is the only green authority; the fixed-name index is a
-/// hard link *derived* from it. Within the current request's terminal-proof
-/// judging window — before this identity can become trailing-cleanup or
-/// retention-sweep material — that derivation is what lets
-/// `restart_artifact_proof` attribute an identity-less index to a pre-I2c
-/// publisher. Outside that window the same state is reachable from our own
-/// publish, and R3-E5 correction 1 already disposes of it as non-green
-/// fail-forward. So a nonce that cannot spell an identity name refuses the
-/// commit outright (E5.2 corollary), and §E8.2 gates the index on the first
-/// `fsync_parent_dir`: while the identity's directory entry is not known to be
-/// durable, a second pathname would *manufacture* that identity-less shape
-/// inside the judging window rather than inherit it.
-///
-/// The `atomic_write` rename is the point of no return: the latch takes it
-/// before any other call can fail, and everything after it is log-only or
-/// skipped, because the outcome is already decided and I2c owes the caller an
-/// exit.
-///
-/// `parent_dir_flushes` is `PARENT_DIR_FSYNC_FLUSHES` in production. On targets
-/// where `PARENT_DIR_FSYNC_FLUSHES` is false the entry is never known durable, so
-/// the index is never derived there; readers get `Proven` from the identity name
-/// alone.
 pub(super) fn publish_restart_terminal(
     root: &std::path::Path,
     nonce: &str,
@@ -222,7 +183,6 @@ pub(super) fn publish_restart_terminal(
             tracing::warn!(%error, "restart persisted parent dir fsync failed; commit proceeds");
             return Ok(());
         }
-        // Without a parent flush the identity entry is never known to be durable.
         Ok(()) if !parent_dir_flushes => return Ok(()),
         Ok(()) => {}
     }
@@ -251,15 +211,6 @@ pub(super) async fn wait_for_promotion_handoff(
     nonce: &str,
 ) -> PromotionHandoffOutcome {
     loop {
-        // A matching persisted acknowledgement is the point of no return. Check
-        // it before cancellation because clear may arrive after durable commit,
-        // and because a rename that carried our nonce necessarily happened
-        // after that cancellation (ERRATUM §E5.2 priority order).
-        //
-        // #5254 D8: nonce equality is the sole authority here. The retired
-        // mtime lifetime conjunction was a wall-clock comparison, so a clock
-        // regression made an honest commit look non-current and folded a real
-        // handoff into a cancellation.
         match terminal_proof(root, nonce) {
             TerminalProof::Proven => return PromotionHandoffOutcome::Committed,
             TerminalProof::LegacyIndexOnly => {
@@ -421,17 +372,7 @@ pub(super) async fn attempt_clean_standby_promotion(
     let (nonce, joined_existing) = match try_create_restart_marker(&root, &nonce, &request) {
         Ok(true) => (nonce, false),
         Ok(false) => {
-            // A deploy/restart request already owns the marker. Monitor that
-            // nonce as the process-wide handoff owner: if it commits, the shared
-            // fence stays closed; if it is cancelled/removed before commit, this
-            // promotion must restore its preflight fence and resume lease retry.
             let Some(existing_nonce) = restart_file_nonce(&root, "restart_pending") else {
-                // #5254 D8: fail closed. "Some persisted acknowledgement is
-                // present" is not proof that the marker we lost the race to was
-                // committed — a nonce-free read cannot attribute a terminal
-                // artifact to a request, and the mtime lifetime gate that used
-                // to stand in for attribution is retired. Restore the preflight
-                // fence and let the retry loop take another lease attempt.
                 recover_cancelled_promotion(&runtimes);
                 return StandbyPromotionAttempt::Retry;
             };
@@ -443,9 +384,6 @@ pub(super) async fn attempt_clean_standby_promotion(
             return StandbyPromotionAttempt::Retry;
         }
     };
-    // Keep every runtime fenced while the process-wide owner watches the nonce.
-    // A cancellation may remove the marker before any 10s provider poller sees
-    // it; this owner still restores every runtime and permits lease retries.
     match follow_promotion_handoff_chain(&root, nonce).await {
         PromotionHandoffOutcome::Committed => {
             if joined_existing {
@@ -467,10 +405,6 @@ pub(super) async fn attempt_clean_standby_promotion(
     }
 }
 
-/// Retry a confirmed standby lease until it becomes available. The provider's
-/// `SharedData` and intake workers are already live, so promotion uses the
-/// existing fenced deferred-restart path rather than constructing a second
-/// gateway in place.
 pub(super) async fn spawn_standby_gateway_retry(
     shared: Arc<SharedData>,
     token_hash: String,

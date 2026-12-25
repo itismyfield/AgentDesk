@@ -1,5 +1,3 @@
-//! A restarted owner keeps its front's retry wait: the drive grants nothing before the due, and
-//! the deadline that pass arms is the wake that hands the front on.
 use super::*;
 use crate::services::discord::queue_io::input_owner::delay_notice::{DelayNotice, Request, Sender};
 use crate::services::discord::queue_io::input_owner::{held_watch, ingress::Hold};
@@ -9,8 +7,6 @@ use poise::serenity_prelude::MessageId;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
 
-/// One hold, whatever its error's detail, logs once and keeps its watch, whose end hands on to the
-/// newest probe; a gone watch takes the next one, and A→B→A or a new original is a new hold.
 #[tokio::test]
 async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_changes() {
     use crate::services::provider::ProviderKind;
@@ -70,7 +66,6 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
         let probe = scripted.load(Ordering::Relaxed);
         let (index, cause, reason) = holds[probe];
         let (mailbox, read) = (held_mailbox.clone(), read.clone());
-        // Every refusal leaves its pane's probe, as the real handoff does; each read ends its watch.
         if last_armed.swap(probe, Ordering::Relaxed) != probe {
             held_watch::arm(
                 channel,
@@ -123,7 +118,6 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
             );
             let first = await_within(reads.recv(), WAIT_CAP).await;
             assert_eq!(first, Some(0), "the same hold keeps its first watch");
-            // That watch ended while the repeats ran: the newest repeat's probe is not lost.
             let spare = await_within(reads.recv(), WAIT_CAP).await;
             assert_eq!(
                 spare,
@@ -283,7 +277,6 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
             assert!(owner.grant_front(&front)?);
             let grant = owner.grant_number_of(&front).ok_or("no grant")?;
             let cause = RetryWaitCause::PendingUnstarted { nonce: "n".into() };
-            // The first wait is 30 s: entered 25 s ago, it falls due 5 s from now.
             owner.enter_retry_wait_granted((&front, grant), cause, now() - 25_000)
         });
         assert!(entered.await.unwrap().is_some());
@@ -409,7 +402,6 @@ async fn held_front_rechecks_without_wake_or_arm() {
     assert!(sends.try_recv().is_err(), "the original was submitted once");
 }
 
-/// Sleeps until `ms` after `start` on the channel's pinned owner clock.
 async fn at(channel: u64, start: u64, ms: u64) {
     let now = test_clock::now(channel).unwrap();
     tokio::time::sleep(Duration::from_millis((start + ms).saturating_sub(now))).await;
@@ -467,8 +459,6 @@ async fn idle_observer_retry_exhaustion_releases_the_front_and_owes_notice() {
     );
 }
 
-/// A person's screen pauses the front's delay clock, even across one failed watch read.
-/// Consecutive failures restart the clock and retain the front unsent after ten minutes.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
     use crate::services::claude_tui::busy_inject::Screen;
@@ -525,7 +515,6 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
 
 type Answer = Pin<Box<dyn Future<Output = Result<Option<MessageId>, String>> + Send>>;
 
-/// A delay notice sender that records each request and answers the `n`-th one from `answer`.
 fn recorded(
     answer: impl Fn(usize) -> Answer + Send + Sync + 'static,
 ) -> (DelayNotice, Arc<Mutex<Vec<Request>>>) {
@@ -553,7 +542,6 @@ fn answered(answer: Result<Option<u64>, String>) -> Answer {
     Box::pin(async move { answer.map(|id| id.map(MessageId::new)) })
 }
 
-/// A drive whose granted front stays in its first leaf, the owner clock pinned at `start`.
 async fn waiting_drive(
     registry: &ChannelMailboxRegistry,
     channel: u64,
@@ -591,15 +579,12 @@ fn patches(calls: &Mutex<Vec<Request>>) -> Vec<u64> {
     ids.collect()
 }
 
-/// One reply at 30 s, one edit at 2 min on the owner's due during the leaf; passes, skips,
-/// failures and a slow first post never repeat a stage or post twice.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     let start = NOTICE_START;
 
-    // A cold leaf re-entered for an episode that began 10 s before this grant.
     let channel = 7_272_791;
     let _on = owner_input::force_pre_key_hold_for_test(channel);
     let (notice, calls) = recorded(|_| answered(Ok(Some(900))));
@@ -652,7 +637,6 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     assert_eq!(posts(&calls), [format!("{episode}:1")]);
     assert_eq!(patches(&calls), [900]);
 
-    // The first post is slow: its retries are skipped in flight and stage 2 waits for its answer.
     let channel = 7_272_792;
     let _on = owner_input::force_pre_key_hold_for_test(channel);
     let (release, slow) = tokio::sync::oneshot::channel::<()>();
@@ -690,7 +674,6 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     assert_eq!(posts(&calls), vec![first; 5]);
     assert_eq!(patches(&calls), [901]);
 
-    // A failed post and a failed edit are each sent again, the same request, at their retry due.
     let channel = 7_272_793;
     let _on = owner_input::force_pre_key_hold_for_test(channel);
     let (notice, calls) = recorded(|n| match n {
@@ -711,7 +694,6 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     assert_eq!(posts(&calls), vec![format!("{start}:1"); 2]);
     assert_eq!(patches(&calls), [902, 902]);
 
-    // A tick whose commit fails is tried again 5 s later, not at once for its past due.
     let channel = 7_272_794;
     let _on = owner_input::force_pre_key_hold_for_test(channel);
     let (notice, calls) = recorded(|_| answered(Ok(Some(903))));

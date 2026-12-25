@@ -1,10 +1,10 @@
-//! Restore execution authority before any local watcher or actor can resume.
 use super::*;
 use crate::logging::pg_census;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
 use crate::services::tui_o::{cutover, ownership::execution};
+use futures::StreamExt as _;
 use std::future::Future;
 use std::time::Instant;
 use tracing::Instrument as _;
@@ -16,7 +16,6 @@ struct RefreshDiagnostic {
     retirement: Option<&'static str>,
 }
 
-// Diagnostic history never authorizes admission or changes a refresh decision.
 static REFRESH_DIAGNOSTICS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::BTreeMap<(String, u64), RefreshDiagnostic>>,
 > = std::sync::LazyLock::new(Default::default);
@@ -112,8 +111,10 @@ pub(in crate::services::discord) async fn prepare(
     }
     let local =
         super::o_writer_host::local_id(snapshot.configured_id(), Duration::from_secs(10)).await;
-    for channel in channels {
-        let result = match (pool, &local) {
+    let local = &local;
+    let limit = pool.map_or(1, |pool| pool.options().get_max_connections() / 2);
+    let read = |channel| async move {
+        let result = match (pool, local) {
             (Some(pool), Ok(local)) => {
                 let read =
                     execution::read_observation(pool, provider.as_str(), channel, local, || {
@@ -131,6 +132,12 @@ pub(in crate::services::discord) async fn prepare(
             )),
             (_, Err(reason)) => Err(execution::ReadError::temporary(reason)),
         };
+        (channel, result)
+    };
+    let mut reads = futures::stream::iter(channels)
+        .map(read)
+        .buffer_unordered(limit.clamp(1, 8) as usize);
+    while let Some((channel, result)) = reads.next().await {
         if let Err(error) = &result {
             record_hold(provider.as_str(), channel);
             tracing::warn!(provider=provider.as_str(),channel_id=channel,reason=%error.reason,"execution restore held");
@@ -188,7 +195,6 @@ mod child_view_tests;
 #[cfg(test)]
 mod tests;
 
-/// Transport restart fences Legacy; PG execution owners and their native sessions stay intact.
 pub(super) fn gateway_transport_lost(shared: &SharedData) {
     shared.restart.legacy_lease_lost();
 }
@@ -210,7 +216,6 @@ fn legacy_present(
     }
 }
 
-/// Every PG input of one channel's observation, read for all channels in one statement.
 #[derive(PartialEq)]
 struct Authority {
     managed: bool,
@@ -294,7 +299,6 @@ type Installed = (
     std::sync::Weak<execution::OwnerPermit>,
     Option<serde_json::Value>,
 );
-// The permit a full read left installed, with the binding it was read against.
 static INSTALLED: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<(String, u64), Installed>>,
 > = std::sync::LazyLock::new(Default::default);
@@ -336,7 +340,6 @@ async fn proven_external(channels: &[u64]) -> std::collections::HashSet<u64> {
     proven
 }
 
-/// true when a full read would reproduce the installed view, so idle ticks skip its tx.
 fn settled(
     snapshot: &crate::services::tui_o::channel_policy::BootChannels,
     provider: &ProviderKind,
@@ -360,7 +363,6 @@ fn settled(
         return false;
     };
     if executor != local {
-        // Only the remote-owner read yields this reason (never temporary, owner recorded).
         let remote = format!("channel execution owner is {executor}");
         return !executor.trim().is_empty() && view.permit.as_ref().err() == Some(&remote);
     }
@@ -571,7 +573,6 @@ pub(super) async fn refresh(
             }
             snapshot.suspend_execution(channel, CHANGED.into(), false);
             let readiness = crate::services::tui_o::writer::host::process_readiness();
-            // A writer hosted under the gateway lease never retires on an execution gate close.
             let lease = crate::services::tui_o::ownership::gate(provider.as_str());
             if readiness.hosted_under(channel, &lease) {
                 record_retirement(provider.as_str(), channel, "lease_host_install");

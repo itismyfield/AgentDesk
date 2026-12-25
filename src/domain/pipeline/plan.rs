@@ -15,12 +15,14 @@ const RETRY_MINUTES: [i64; 3] = [1, 5, 15];
 const REPOST_MINUTES: i64 = 60;
 const RECENT_ROUNDS: usize = 3;
 const NO_CANDIDATE: &str = "no_candidate";
+const ONLY_MAKERS_LEFT: &str = "only_makers_left";
 
 pub struct Desk<'a> {
     pub owner: Owner,
     pub owners: &'a BTreeMap<String, Owner>,
     pub only: Option<(&'a str, &'a str)>,
     pub seat: bool,
+    pub files_available: bool,
     pub load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, &'static str>,
 }
 
@@ -59,6 +61,7 @@ pub(super) struct Step {
     pub kind: Kind,
     pub ask: Option<Ask>,
     pub target: Option<Uuid>,
+    pub digest: Option<String>,
     pub people: bool,
 }
 
@@ -327,9 +330,17 @@ impl Case {
         if let Some(stage) = left.filter(|_| quiet) {
             plan.wait((&stage.id, ""), "stuck", None);
         }
-        let idle = |run: &&Run| run.state == State::Reserved && run.evidence["idle"] == true;
-        for run in self.runs.iter().filter(idle) {
-            plan.wait((&run.stage_id, &run.instance_key), "no_node", None);
+        for run in self.runs.iter().filter(|run| run.state == State::Reserved) {
+            let reason = if run.evidence["paused_build"] == true {
+                Some("paused_build_nodes")
+            } else if run.evidence["idle"] == true {
+                Some("no_node")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                plan.wait((&run.stage_id, &run.instance_key), reason, None);
+            }
         }
     }
 
@@ -369,7 +380,9 @@ impl Case {
         let asks = |run: &Run| run.kind == Kind::Ask || run.ended(Outcome::NeedsDecision);
         let asked = history.iter().rev().find(|run| asks(run));
         if let Some(asked) = asked.filter(|run| !run.ended(Outcome::Granted)) {
-            return self.pace(place, &history, Kind::Ask, asked.input.ask.clone(), plan);
+            let step = self.pace(place, &history, Kind::Ask, asked.input.ask.clone(), plan);
+            let digest = Some(asked.input_digest.clone());
+            return step.map(|step| Step { digest, ..step });
         }
         let last = history.iter().rev().find(|run| run.worked());
         if judging && last.is_some_and(|run| run.ended(Outcome::Rejected)) {
@@ -434,6 +447,7 @@ impl Case {
             kind,
             ask,
             target,
+            digest: None,
             people: streak > RETRY_MINUTES.len(),
         })
     }
@@ -450,6 +464,9 @@ impl Case {
         let executor = match (step.kind, &stage.run, skip_if) {
             _ if step.ask.is_some() || step.people => Executor::Decision,
             _ if !desk.seat => return Err("seat"),
+            (Kind::Work, _, _) if stage.maker().is_some() && !desk.files_available => {
+                return Err("file_conflict");
+            }
             (Kind::Skip, _, Some(call)) => Executor::Tool(call.clone()),
             (Kind::Work, Work::Tool(call), _) => Executor::Tool(call.clone()),
             (Kind::Work, Work::Agent { agent, .. }, _) => {
@@ -465,7 +482,8 @@ impl Case {
             step.ask.get_or_insert_with(|| triage_ask(stage));
         }
         let input = slot.input.clone().unwrap_or_default();
-        let mut run = self.reserve((&stage.id, key), step, &slot.digest, input, executor);
+        let digest = step.digest.take().unwrap_or_else(|| slot.digest.clone());
+        let mut run = self.reserve((&stage.id, key), step, &digest, input, executor);
         run.owner = desk.owner;
         Ok(run)
     }
@@ -483,7 +501,14 @@ impl Case {
         let seen = slot.input.iter().flat_map(|input| self.ancestors(input));
         let seen = seen.map(|index| &self.runs[index]);
         let seen = seen.filter(|run| works && blamed.contains(&*run.stage_id));
-        let makers: Vec<_> = seen.filter_map(Run::agent).collect();
+        let handed_over = |made: &Run, old: &Run| {
+            old.beside(made) && old.attempt < made.attempt && old.withdrew_at_limit()
+        };
+        let makers = seen.flat_map(|made| {
+            let before = self.runs.iter().filter(move |old| handed_over(made, old));
+            before.chain([made])
+        });
+        let makers: Vec<_> = makers.filter_map(Run::agent).collect();
         let past = || self.runs.iter().rev().filter(|run| run.at(&stage.id, key));
         let mut rounds = past().filter(|run| works && run.worked());
         let previous = rounds.find(|run| !run.ended(Outcome::Errored));
@@ -493,8 +518,12 @@ impl Case {
         for by in self.definition.pool(role, self.level.as_deref()) {
             let mine = || past().filter(|run| run.agent() == Some(by));
             let full =
-                |run: &Run| run.ended(Outcome::NotStarted) && run.check_after > Some(self.now);
+                |run: &&Run| run.ended(Outcome::NotStarted) && run.check_after > Some(self.now);
+            let full = mine().find(full);
             let own = makers.iter().any(|maker| maker.subject() == by.subject());
+            if own && reason == NO_CANDIDATE {
+                reason = ONLY_MAKERS_LEFT;
+            }
             if own || previous.is_some() && by.rework == Some(false) {
                 continue;
             }
@@ -502,7 +531,8 @@ impl Case {
             let other = previous.is_some_and(|previous| previous != by);
             let near = makers.iter().any(|maker| maker.provider == by.provider);
             match (desk.load)(stage, role, by) {
-                _ if mine().any(full) => reason = "lane_full",
+                _ if full.is_some_and(Run::limited) => reason = "provider_limited",
+                _ if full.is_some() => reason = "lane_full",
                 Ok(load) => ranked.push(((mine().any(failed), other, near, load), by)),
                 Err(blocked) => reason = blocked,
             }

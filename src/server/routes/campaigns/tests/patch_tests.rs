@@ -244,7 +244,6 @@ async fn postgres_campaign_node_patch_rejects_future_revision_before_competing_p
                 let put_finished = put_finished.clone();
                 let block = first_release.swap(false, Ordering::SeqCst);
                 Box::pin(async move {
-                    // Hold PATCH's GET connection until the competing PUT commits.
                     if block {
                         read_finished.notify_one();
                         put_finished.notified().await;

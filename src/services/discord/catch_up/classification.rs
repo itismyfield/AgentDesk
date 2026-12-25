@@ -30,8 +30,6 @@ pub(super) fn catch_up_turn_rejection(
     }
 }
 
-/// Messages this bot already answered with a queue-hold notice reply in the scanned history,
-/// possibly from another node on the same bot account; recovering them owes no second notice.
 pub(super) fn noticed_messages(
     scanned: &[poise::serenity_prelude::Message],
     bot_user_id: Option<u64>,
@@ -49,31 +47,18 @@ pub(super) fn noticed_messages(
         .collect()
 }
 
-/// Eligible/rejection buckets for catch-up scans. These are logged separately so
-/// "no recovery" is distinguishable from filter, dedupe, and age-window skips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::discord) enum CatchUpClassification {
-    /// Eligible user/allowed-bot message that should be enqueued.
     Recover,
-    /// System message kind (thread-created / slash-command etc.) - silently dropped.
     SystemKind,
-    /// Authored by this bot (self) - must not re-enqueue our own output.
     SelfAuthored,
-    /// Already present in the live mailbox / known set - duplicate.
     Duplicate,
-    /// Older than the catch-up max-age window - too late to safely replay.
     TooOld,
-    /// Confirmed terminal delivery or an answered text command; prevents replay and DLQ.
     Settled,
-    /// Empty content (whitespace only).
     Empty,
-    /// Authored by a non-allowed bot or an allowed bot without DISPATCH prefix.
     NotAllowed,
 }
 
-/// Per-channel running tally of [`CatchUpClassification`] outcomes - fed into
-/// the always-on breakdown log. Keeping this separate from the recovery loop
-/// keeps the filter-stats accounting honest and unit-testable.
 #[derive(Debug, Default, Clone, Copy)]
 pub(in crate::services::discord) struct CatchUpScanStats {
     pub returned: usize,
@@ -82,9 +67,6 @@ pub(in crate::services::discord) struct CatchUpScanStats {
     pub self_authored: usize,
     pub duplicate: usize,
     pub too_old: usize,
-    /// #4564: aged messages suppressed by the durable completed-turn ledger.
-    /// Tallied separately from `duplicate` so ledger suppression is observable
-    /// and never conflated with live-mailbox dedup.
     pub settled: usize,
     pub empty: usize,
     pub not_allowed: usize,
@@ -105,8 +87,6 @@ impl CatchUpScanStats {
     }
 }
 
-/// Plain inputs to the catch-up filter, decoupled from `serenity::Message` so
-/// the classification order can be tested without a Discord runtime.
 #[derive(Debug, Clone)]
 pub(in crate::services::discord) struct CatchUpMessageView {
     pub message_id: u64,
@@ -136,9 +116,6 @@ struct CatchUpDisposition {
     actionable_too_old: bool,
 }
 
-/// Recovery policy for Discord messages that passed the intake gate. Sender eligibility
-/// is decided before the age gate so non-input automation cannot
-/// become recovery work or TooOld/DLQ evidence.
 pub(in crate::services::discord) fn classify_catch_up_message(
     msg: &CatchUpMessageView,
     existing_ids: &std::collections::HashSet<u64>,
@@ -169,13 +146,6 @@ pub(in crate::services::discord) fn classify_catch_up_message(
     ) {
         return CatchUpClassification::NotAllowed;
     }
-    // #4564: a confirmed terminal delivery on the durable ledger settles this
-    // inbound message. Placed AFTER every sender-eligibility gate
-    // (Duplicate/is_restart_gap_notice/Empty/NotAllowed)
-    // so ledger consult can never override them (#4443/#4453 invariant), and
-    // BEFORE the age gate so an already-answered aged message is Settled rather
-    // than TooOld — the #4564 fix. Membership is keyed strictly by `message_id`,
-    // so a message NOT on the ledger falls straight through to the age gate.
     if settled_ids.contains(&msg.message_id) {
         return CatchUpClassification::Settled;
     }
@@ -211,7 +181,6 @@ fn disposition_for_utility_ids(
         command_bot_id,
         notify_bot_id,
     );
-    // TooOld also persists content to the DLQ, so unauthorized humans are excluded.
     if matches!(
         outcome,
         CatchUpClassification::Recover | CatchUpClassification::TooOld
@@ -262,8 +231,6 @@ fn decision_for_utility_resolution(
     }
 }
 
-/// Defer unavailable utility identities only when they change classification or human warnings.
-/// This avoids settling unknown automation while letting stable rejections retire.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::services::discord) fn classify_catch_up_message_with_utility_resolution(
     msg: &CatchUpMessageView,

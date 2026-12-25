@@ -15,7 +15,6 @@ use crate::error::{AppError, AppResult, ErrorCode};
 
 pub(super) mod assets;
 
-/// The whole PUT body, A2UI messages included, must fit in this many bytes.
 pub const BODY_LIMIT_BYTES: usize = 1024 * 1024;
 
 const DEFAULT_PAGE_LIMIT: i64 = 50;
@@ -70,15 +69,12 @@ fn database(error: sqlx::Error) -> AppError {
 }
 
 fn parse_date(field: &str, value: &str) -> AppResult<NaiveDate> {
-    // chrono accepts short, space-padded and signed extended-year fields: 10 bytes that round-trip.
     let parsed = NaiveDate::parse_from_str(value, "%Y-%m-%d")
         .ok()
         .filter(|date| value.len() == 10 && date.format("%Y-%m-%d").to_string() == value);
     parsed.ok_or_else(|| AppError::bad_request(format!("{field} must be a YYYY-MM-DD date")))
 }
 
-/// The one entry check: the body size, the JSON shape, the dates and their order. The A2UI
-/// content itself is the renderer's concern and is stored as given.
 fn validate(
     body: Result<Json<PutReleaseNote>, JsonRejection>,
 ) -> AppResult<(PutReleaseNote, NaiveDate, NaiveDate)> {
@@ -113,7 +109,6 @@ fn validate(
     Ok((body, start, end))
 }
 
-/// `PUT /api/release-notes` — stores one issue; the same period replaces the stored issue.
 pub async fn put(
     State(state): State<AppState>,
     body: Result<Json<PutReleaseNote>, JsonRejection>,
@@ -228,7 +223,6 @@ pub async fn get(
 
 #[cfg(test)]
 mod tests {
-    // HTTP contract of `/api/release-notes` against a throwaway PG database.
 
     use super::*;
     use axum::{
@@ -349,7 +343,6 @@ mod tests {
         let date = |days_ago| (today - Days::new(days_ago)).to_string();
         let (start, end) = (date(7), date(6));
 
-        // Upload, then the same period again: the second PUT replaces the first.
         let (status, first) = put_note(&app, note(&start, &end, "first")).await;
         assert_eq!(status, StatusCode::OK, "{first}");
         assert_eq!(first["replaced"], json!(false));
@@ -362,11 +355,9 @@ mod tests {
         assert_eq!(replaced["id"], first["id"]);
         assert!(replaced.get("messages").is_none(), "PUT answers a summary");
 
-        // The list is ordered by period_end, newest first.
         put_note(&app, note(&date(2), &date(1), "newest")).await;
         assert_eq!(listed_titles(&app).await, ["newest", "second"]);
 
-        // One issue in full; unknown ids are 404.
         let path = format!("/release-notes/{}", first["id"]);
         let (status, full) = send(&app, Method::GET, &path, None).await;
         assert_eq!(status, StatusCode::OK);
@@ -906,7 +897,7 @@ mod tests {
                         .await
                         .unwrap()
                         .0;
-                    assert_eq!(status["status"], "stale");
+                    assert_eq!(status.status, store::SourceStatus::Stale);
                     let held: Vec<String> = sqlx::query_scalar(
                         "SELECT event_id FROM google_calendar_events WHERE owner_id='owner' AND calendar_id='calendar' ORDER BY event_id",
                     ).fetch_all(&self.pool).await.unwrap();
@@ -971,7 +962,7 @@ mod tests {
             .await
             .unwrap();
         assert!(ready);
-        assert_eq!(initial_status["status"], "unavailable");
+        assert_eq!(initial_status.status, store::SourceStatus::Unavailable);
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM google_calendar_sync")
                 .fetch_one(&pool)
@@ -1104,8 +1095,9 @@ mod tests {
             store::inspect_source(&pool, "owner", "calendar")
                 .await
                 .unwrap()
-                .0["status"],
-            "stale"
+                .0
+                .status,
+            store::SourceStatus::Stale
         );
 
         let lease = due().await;
@@ -1127,8 +1119,9 @@ mod tests {
             store::inspect_source(&pool, "owner", "calendar")
                 .await
                 .unwrap()
-                .0["status"],
-            "ok"
+                .0
+                .status,
+            store::SourceStatus::Ok
         );
 
         let lease = due().await;
@@ -1209,8 +1202,9 @@ mod tests {
             store::inspect_source(&pool, "other", "calendar")
                 .await
                 .unwrap()
-                .0["status"],
-            "unavailable"
+                .0
+                .status,
+            store::SourceStatus::Unavailable
         );
         assert!(script.steps.lock().unwrap().is_empty());
         sqlx::query("UPDATE user_sessions SET revoked_at=now() WHERE token_hash=$1")
@@ -2115,7 +2109,6 @@ mod tests {
                 "title": "t", "messages": messages, "data_model": data_model})
             .to_string()
         };
-        // Ten bytes but not YYYY-MM-DD: chrono alone accepts a short field and a leading space.
         for bad in [
             note("2026-12-1", "2026-12-02", "t"),
             note("2026-1- 02", "2026-01-03", "t"),

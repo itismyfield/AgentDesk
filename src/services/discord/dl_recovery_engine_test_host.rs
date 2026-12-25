@@ -1,5 +1,3 @@
-//! DL `recovery_engine`·`inflight`·`outbound`·placeholder 시험 가운데 ROOT 항목을 쓰는 것을 ROOT binary에서 돌리는 host. `#[path]` 선언만 둔다.
-
 #[path = "outbound/confirmation/terminal_notice_tests.rs"]
 mod terminal_notice_tests;
 
@@ -22,8 +20,6 @@ mod herdr_server_replaced_dequeue_tests {
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::ServerWitness;
 
-    /// The automatic dequeue keeps the input queued behind a replaced server and dequeues as before
-    /// behind the granted one.
     #[tokio::test(flavor = "current_thread")]
     async fn the_dequeue_holds_only_behind_a_replaced_server_pg() {
         let fx = Fx::new(make_shared_data_for_tests_with_storage).await;

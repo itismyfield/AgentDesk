@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::board::Case;
-use super::definition::{ChoiceResult, Work, refused};
+use super::definition::{ChoiceResult, Work, option, refused, stop};
 use super::plan::Step;
-use super::run::{Ask, Executor, Failure, Input, Kind, Outcome, Run, State, Verdict};
+use super::run::{Ask, Executor, Failure, Input, Kind, Outcome, Run, State, TOOL_INTENT, Verdict};
 use super::verdict::{Refusal, Report, Status};
 use crate::domain::decision_options::AskOption;
 
@@ -72,6 +72,10 @@ impl Case {
             }
             _ => Some(self.read(&mut run, &report)?),
         };
+        let declined = outcome.is_none() && report.started == Some(false);
+        if declined && run.agent().is_none() && run.evidence[TOOL_INTENT] == true {
+            run.evidence[TOOL_INTENT] = json!(false);
+        }
         run.verdict.get_or_insert_default().report = written.clone();
         self.runs[index] = run;
         if let Some(outcome) = outcome {
@@ -125,8 +129,8 @@ impl Case {
                 run.state = State::Started;
             }
             let leaves = lane || run.evidence["released"] == true;
-            return (leaves && !(lane && stopping) && run.started_at.is_none())
-                .then_some(Outcome::NotStarted);
+            let idle = run.started_at.is_none() || lane && report.limited;
+            return (leaves && !(lane && stopping) && idle).then_some(Outcome::NotStarted);
         }
         run.state = State::Started;
         None
@@ -268,15 +272,39 @@ impl Case {
         if !known || !listed || self.runs.iter().any(begun) {
             return Err(Refusal::new("stage_not_waiting", stage));
         }
+        Ok(self.question((stage, key), Ask::new(question, options)))
+    }
+
+    pub fn ask_next(&mut self, question: String) -> Result<Uuid, Refusal> {
+        let board = self.apply();
+        let waiting = self.definition.stages.iter().find_map(|stage| {
+            let mut slots = board.slots(&stage.id)?.iter();
+            let (key, _) = slots.find(|(key, slot)| {
+                let open = |run: &Run| run.at(&stage.id, key) && run.open();
+                slot.input.is_some() && slot.made.is_none() && !self.runs.iter().any(open)
+            })?;
+            Some((stage.id.clone(), key.clone()))
+        });
+        let (stage, key) = waiting.ok_or_else(|| Refusal::new("stage_not_waiting", &*question))?;
+        let go = option(
+            "go",
+            "계속 진행",
+            "막힌 것이 풀렸습니다. 이 단계를 시작합니다.",
+        );
+        let ask = Ask::new(question, vec![go, stop()]);
+        Ok(self.question((&stage, &key), ask))
+    }
+
+    fn question(&mut self, place: (&str, &str), ask: Ask) -> Uuid {
         let step = Step {
             kind: Kind::Ask,
-            ask: Some(Ask::new(question, options)),
+            ask: Some(ask),
             ..Step::default()
         };
-        let run = self.reserve((stage, key), step, "", Input::default(), Executor::Decision);
+        let run = self.reserve(place, step, "", Input::default(), Executor::Decision);
         let id = run.id;
         self.runs.push(run);
-        Ok(id)
+        id
     }
 
     pub fn reopen(&mut self) -> Result<(), Refusal> {
@@ -310,7 +338,10 @@ impl Case {
             let run = &self.runs[index];
             let uncertain_lane = (run.state == State::Unknown || run.evidence["cancel"] == true)
                 && run.agent().is_some_and(|by| by.lane.is_some());
-            let deferred = run.check_after.is_some() && !run.resource_held && !uncertain_lane;
+            let deferred = run.check_after.is_some()
+                && !run.resource_held
+                && !uncertain_lane
+                && !run.external_action();
             if !run.open() {
                 continue;
             } else if run.executor == Executor::Decision || deferred {

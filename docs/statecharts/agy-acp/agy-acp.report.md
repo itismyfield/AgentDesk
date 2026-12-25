@@ -151,8 +151,8 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 | `AgyDies` | `actor.rs:208-212` (`Eof`/`Exited` → `lost`) |
 | `WatchdogKill` | Historical slice 1 transition and coordinates. S3b maps its replacement below. |
 | `ZombieResponse` | incarnation fence `actor.rs:181`, `:223` `owns` |
-| `UserStop`, `SendCancel` | `src/services/discord/health/recovery/runtime_stop.rs:120` → `turn.rs:26` `drive` → `actor.rs:421` (`session/cancel` `:431`) |
-| `ForceStop` | `runtime_stop.rs:118`, `turn_stop/judged_stop.rs:156`, `provider/cancel_token_cleanup/executor.rs:88` |
+| `UserStop`, `SendCancel` | `src/services/discord/health/recovery/runtime_stop.rs:106` → `turn.rs:26` `drive` → `actor.rs:421` (`session/cancel` `:431`) |
+| `ForceStop` | `runtime_stop.rs:104`, `turn_stop/judged_stop.rs:156`, `provider/cancel_token_cleanup/executor.rs:88` |
 | `ForceIntent` | Mutant only (`ForceOrder = "cancel_first"`) |
 | `SendTerminate` | `turn.rs:45`, `:62` → `actor.rs:192`, `:196` → `actor.rs:440` `stop_child` → `child.rs:31` |
 | `ExitReported` | `actor.rs:181` → `child.rs:122` `forget` |
@@ -352,7 +352,7 @@ The Rust regression `only_the_current_acp_prompt_error_step_fails_its_turn` (①
 
 | Action | Runtime boundary |
 |---|---|
-| `LegacyPost` / `Prepare` | `discord/router/message_handler/intake_turn.rs` transfers only an opted-in, original foreground human Discord turn before the bridge can start. `intake_turn/agy_recorded.rs::Candidate::prepare` requires the selected scope, settled legacy output, current gateway epoch, canonical PG placement and matching create witness. The saved marker rules out a later legacy bridge even if no relay exists yet. |
+| `LegacyPost` / `Prepare` | `discord/router/message_handler/intake_turn.rs` transfers only an opted-in, original foreground human Discord turn before the bridge can start. `intake_turn/agy_recorded.rs::Candidate::prepare` is called from `intake_turn.rs::TurnStart::launch` for Discord and headless starts alike and requires the selected scope, settled legacy output, current gateway epoch, canonical PG placement and matching create witness. The saved marker rules out a later legacy bridge even if no relay exists yet. |
 | `Reserve` / `PromptHandoff` / `ProviderWrote` | `tui_o/writer/agy_delivery/producer.rs::produce_recorded` reserves the original in `agy-delivery` before the physical launch. `agy_acp/relay/recorded_turn.rs::prompt_recorded` binds the raw selector and crosses into possibly sent immediately before the first authorized poll of relay prompt acceptance, not when the acknowledgement comes back. |
 | `Bind` | `producer.rs::launch_bound` verifies the approved nonce, pane and source before `bind_pg` compares the Pending row and commits Bound under the ownership gate. Prompt handoff requires a fresh read of that Bound execution. |
 | `Launch` / `Fail` / `Observe` | A failed bind leaves the hosted nonce Pending across boot. A live process or uncertain observation holds the channel. An empty location alone cannot prove absence. |

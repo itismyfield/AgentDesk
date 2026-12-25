@@ -56,12 +56,10 @@ fn load_fixture(
              {writer}\n"
         ),
     )?;
-    // Loading resolves paths against AGENTDESK_ROOT_DIR, which parallel tests set under this lock.
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     load_from_path(&path)
 }
 
-// The disk loader rejects malformed membership and targets without one valid TUI identity.
 #[test]
 fn writer_channels_disk_loader_rejects_invalid_membership_and_identity() {
     let root = tempfile::tempdir_in(crate::runtime_layout::REPO_ROOT).unwrap();
@@ -139,14 +137,11 @@ fn writer_channels_disk_loader_rejects_invalid_membership_and_identity() {
     );
 }
 
-// `all_tui` selects the TUI bindings and skips the rest, never sits beside a non-empty list, and
-// applies at restart; the list mode serializes as before.
 #[test]
 fn writer_all_tui_selects_only_tui_bindings_and_applies_on_restart() {
     use crate::config_live_reload::restart_required_changes;
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
     use crate::services::tui_o::channel_policy::BootChannels;
-    // Loading resolves paths against AGENTDESK_ROOT_DIR, which parallel tests set under this lock.
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let root = tempfile::tempdir_in(crate::runtime_layout::REPO_ROOT).unwrap();
     let path = root.path().join("agentdesk.yaml");
@@ -263,8 +258,6 @@ fn readers_s1b_dormant_disk_loader_validates_actual_all_tui_selection() {
     }
 }
 
-/// What the boot selection hands the writer and turn mode: selected channels, late adoption, and
-/// the owned channels turn confirmation would offer to retirement.
 fn boot_selection(config: &Config) -> (Vec<u64>, bool, Vec<u64>) {
     use crate::services::tui_o::channel_policy::BootChannels;
     let boot = BootChannels::validate(config).unwrap();
@@ -281,7 +274,6 @@ fn boot_selection(config: &Config) -> (Vec<u64>, bool, Vec<u64>) {
     (channels, boot.late_adopt_capable(), offered)
 }
 
-// Unset writer and turn flags select every TUI binding; a list or an explicit false keeps its mode.
 #[test]
 fn tui_o_defaults_select_every_tui_binding_unless_a_list_or_false_says_otherwise() {
     let root = tempfile::tempdir_in(crate::runtime_layout::REPO_ROOT).unwrap();
@@ -321,8 +313,6 @@ fn tui_o_defaults_select_every_tui_binding_unless_a_list_or_false_says_otherwise
     }
 }
 
-// A cluster node without both ids keeps booting with the default selection off; an explicit
-// selection still refuses the boot.
 #[test]
 fn tui_o_default_selection_turns_off_on_a_cluster_node_without_ids() {
     let root = tempfile::tempdir_in(crate::runtime_layout::REPO_ROOT).unwrap();

@@ -55,7 +55,6 @@ fn compact_summary_idle_tail_preserves_closed_activity() {
     }
 }
 
-/// Each row of the judgment table, read the way an effect point asks once its worker finished.
 #[test]
 fn every_observation_maps_to_its_activity_and_reason() {
     use Activity::{Busy, Idle, Unknown};
@@ -198,7 +197,6 @@ fn every_observation_maps_to_its_activity_and_reason() {
     assert_eq!(observed, expected);
 }
 
-/// A transcript last written long ago reads stale after a restart, not freshly busy.
 #[test]
 fn a_rebuilt_open_turn_takes_its_age_from_the_file() {
     let root = tempfile::tempdir().unwrap();
@@ -219,8 +217,6 @@ fn a_rebuilt_open_turn_takes_its_age_from_the_file() {
     assert_eq!(probe.ask(), (Activity::Busy, "open"));
 }
 
-/// Unread bytes past the chunk budget read `catching_up` ahead of every other answer, and the
-/// next ask continues from where the last one stopped.
 #[test]
 fn bytes_past_the_chunk_budget_read_catching_up_before_any_judgment() {
     let root = tempfile::tempdir().unwrap();
@@ -236,7 +232,6 @@ fn bytes_past_the_chunk_budget_read_catching_up_before_any_judgment() {
     assert_eq!(probe.counts(), (1, 1), "reading on never rebuilds");
 }
 
-/// Presence requires a live host; the dormant observer preserves the existing input judgments.
 #[test]
 fn presence_requires_live_host_without_changing_existing_open_or_closed_judgments() {
     let root = tempfile::tempdir().unwrap();
@@ -276,7 +271,6 @@ fn presence_requires_live_host_without_changing_existing_open_or_closed_judgment
     }
 }
 
-/// Foreign completions and aborts cannot finish the bound parent turn.
 #[test]
 fn presence_keeps_codex_parent_busy_until_its_own_closer() {
     let root = tempfile::tempdir().unwrap();
@@ -290,7 +284,6 @@ fn presence_keeps_codex_parent_busy_until_its_own_closer() {
     assert_eq!(probe.ask_presence(), (Activity::Idle, "closed"));
 }
 
-/// A slow host answer cannot publish a judgment that a newer poll or binding superseded.
 #[test]
 fn presence_host_read_overtaken_by_a_poll_or_rebind_answers_unknown() {
     let root = tempfile::tempdir().unwrap();
@@ -303,7 +296,6 @@ fn presence_host_read_overtaken_by_a_poll_or_rebind_answers_unknown() {
         let (overtook, overtaking) = mpsc::channel();
         *lock(&probe.fake.host_pause) = Some((started, released));
         let (later, paused) = std::thread::scope(|scope| {
-            // Dropping the sender on any failed assertion releases the paused host read.
             let release = release;
             scope.spawn(|| finished.send(probe.ask_presence()).unwrap());
             entered.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -412,8 +404,6 @@ fn b2_superseded_host_read_cannot_borrow_successor_stamp() {
     }
 }
 
-/// The watcher's session is part of the key even when the log did not move, and records of
-/// another session never name this one's source.
 #[test]
 fn a_watcher_session_change_rebuilds_from_that_session_s_records() {
     let root = tempfile::tempdir().unwrap();
@@ -440,8 +430,6 @@ fn a_watcher_session_change_rebuilds_from_that_session_s_records() {
     assert_eq!(moved.counts(), (2, 2));
 }
 
-/// A bind still pending holds the channel through a rejected late bind, and its resolution
-/// installs the named source.
 #[test]
 fn pending_rejected_and_resolved_binds_are_read_one_seq_at_a_time() {
     let root = tempfile::tempdir().unwrap();
@@ -492,7 +480,6 @@ fn pending_rejected_and_resolved_binds_are_read_one_seq_at_a_time() {
     );
 }
 
-/// A worker finishing after its key moved on installs nothing; the newer one does.
 #[test]
 fn a_superseded_worker_installs_nothing() {
     let root = tempfile::tempdir().unwrap();
@@ -513,8 +500,6 @@ fn a_superseded_worker_installs_nothing() {
     assert_eq!(probe.ask(), (Activity::Busy, "open"));
 }
 
-/// A pane read that a newer generation, a halt, newly read records or bytes still unread overtake
-/// answers unknown, never the idle it saw.
 #[test]
 fn a_pane_read_overtaken_by_a_new_generation_or_read_answers_unknown() {
     let root = tempfile::tempdir().unwrap();
@@ -580,7 +565,6 @@ fn a_pane_read_overtaken_by_a_new_generation_or_read_answers_unknown() {
         let (release, released) = mpsc::channel();
         *lock(&probe.fake.pause) = Some((started, released));
         let (overtaking, paused) = std::thread::scope(|scope| {
-            // Owned here so a failed step drops it and frees the paused read.
             let release = release;
             let first = scope.spawn(|| probe.ask());
             entered.recv().unwrap();
@@ -600,8 +584,6 @@ fn a_pane_read_overtaken_by_a_new_generation_or_read_answers_unknown() {
     assert_eq!(observed, expected);
 }
 
-/// A supervisor publishes a judgment only while the watch still holds what it read: a later poll
-/// that read new records, or one that only found bytes left unread, voids it.
 #[test]
 fn a_reading_publishes_only_while_its_watch_is_unmoved() {
     let root = tempfile::tempdir().unwrap();
@@ -636,8 +618,6 @@ fn a_reading_publishes_only_while_its_watch_is_unmoved() {
     assert_eq!(publish(&stale, || "published"), None);
 }
 
-/// A bound transcript gone missing reads unknown beside a ready pane, and the same file put back
-/// is read again on the unreadable retry.
 #[test]
 fn a_bound_transcript_gone_missing_reads_unknown_until_it_is_back() {
     let root = tempfile::tempdir().unwrap();
@@ -655,8 +635,6 @@ fn a_bound_transcript_gone_missing_reads_unknown_until_it_is_back() {
     assert_eq!(probe.counts(), (2, 2), "one retry reads the file again");
 }
 
-/// An untyped output block at an effect point resumes on a worker and keeps the carried turn; a
-/// broken record halts for good.
 #[test]
 fn effect_point_errors_resume_typed_blocks_and_halt_broken_json() {
     let root = tempfile::tempdir().unwrap();
@@ -724,7 +702,6 @@ async fn boot_routing_refusal_keeps_both_queues_without_timer_retries() {
             .replace_queue(vec![queued], context)
             .await;
     }
-    // Neither channel routes, so no step inside the kickoff arms either one.
     shared.settings.write().await.allowed_channel_ids = vec![6_100_019];
     let mock = discord_mock::DiscordMockState::new();
     let (proxy, gateway, _server) = discord_mock::start(mock).await;
@@ -750,7 +727,6 @@ async fn boot_routing_refusal_keeps_both_queues_without_timer_retries() {
     }
 }
 
-/// A replaced or shrunk transcript halts the installed reader for good.
 #[test]
 fn a_replaced_or_shrunk_transcript_reads_facts_halted() {
     for replace in [false, true] {
@@ -774,8 +750,6 @@ fn a_replaced_or_shrunk_transcript_reads_facts_halted() {
     }
 }
 
-/// A cut-short record may hide an opener: on a first read, a restart's reread and after an earlier
-/// closed turn, the channel reads `facts_halted` and never rebuilds for the same key.
 #[test]
 fn broken_records_read_facts_halted_on_first_read_restart_and_after_a_closed_turn() {
     let cut = |row: serde_json::Value| {
@@ -846,8 +820,6 @@ fn broken_records_read_facts_halted_on_first_read_restart_and_after_a_closed_tur
     );
 }
 
-/// A channel outside turn mode never reaches the probe from a deliver, a start check or an
-/// automatic dequeue, even with a watcher and a bound transcript.
 #[tokio::test(flavor = "current_thread")]
 async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
     use crate::domain::human_input::HumanInputDelivery;

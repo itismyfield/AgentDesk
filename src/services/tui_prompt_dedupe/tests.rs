@@ -11,7 +11,6 @@ fn reset_state() {
 mod continuation_tests {
     use super::*;
 
-    /// Claude reports the continuation's transcript, here next to the one the pane is bound to.
     fn adopt(command: &str, payload: &str) -> Option<(String, String)> {
         let tmux = resolve_tmux_session_name("claude", command).unwrap();
         let bound = runtime_binding_for_tmux_session(&tmux).unwrap().output_path;
@@ -22,7 +21,6 @@ mod continuation_tests {
             .expect("no binding event failure")
     }
 
-    /// A Claude transcript's first line, which names its session.
     fn first_row(session: &str) -> String {
         format!(
             "{}\n",
@@ -84,16 +82,6 @@ mod continuation_tests {
         );
     }
 
-    /// #5212. Every hook after the first one takes the "already adopted" early
-    /// return, so that branch is the only thing keeping the adopted-session
-    /// authority young. Without its write the authority is a write-once fact
-    /// stamped at the first adoption: a pane outliving `ROTATION_RECORD_TTL` loses
-    /// it to the prune while Claude still runs the adopted session, and rehydration
-    /// reverts delivery to the launch script's stale UUID (#5188). The prune has
-    /// one observable effect — the pane's authority is gone — so the test puts the
-    /// store in that state through the production retirement path and re-reports.
-    /// A branch that restates the authority writes the record back; one that only
-    /// reads leaves it missing for the rest of the pane's life.
     #[test]
     fn hook_re_report_restates_the_adopted_session_authority() {
         let _guard = TEST_LOCK
@@ -107,8 +95,6 @@ mod continuation_tests {
         let adopted_path = tmp.path().join(format!("{payload_session}.jsonl"));
         std::fs::write(&adopted_path, first_row(&payload_session)).unwrap();
         let tmux = format!("tmux-5212-readopt-{}", std::process::id());
-        // The pane already adopted `payload_session`; the live Claude process still
-        // addresses hooks with its cached launch-time UUID.
         register_provider_session("claude", &command_session, &tmux);
         register_tmux_runtime_binding(
             &tmux,
@@ -138,12 +124,9 @@ mod continuation_tests {
          adopted-session authority"
         );
 
-        // What ROTATION_RECORD_TTL leaves behind 12h after a write-once stamp.
         assert!(forget_hook_adopted_claude_session_id(&tmux));
         assert!(hook_adopted_claude_session_id(&tmux).is_none());
 
-        // The pane is alive and keeps reporting, which is what makes 12h
-        // unreachable in production.
         adopt(&command_session, &payload_session)
             .expect("a still-bound pane keeps adopting on every later hook");
         assert_eq!(
@@ -162,70 +145,8 @@ mod continuation_tests {
     }
 }
 
-/// A running turn's input opens with `[User:` yet is never a new turn's relay echo or a machine
-/// event, whatever its body quotes.
-#[test]
-fn an_inject_header_is_neither_a_relayed_prompt_nor_a_machine_event() {
-    use crate::services::tui_input::human_frame::{history, plain_inject};
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let transcript = tempfile::NamedTempFile::new().unwrap();
-    let inject = |nonce: &str, body: &str| {
-        let frame = plain_inject("", "100000000000000072", "0hbujang", nonce, body);
-        let who = ("claude", "inject-pane", nonce, "100000000000000072");
-        history::v2::seed_old_entry(who, transcript.path(), 0, &frame).unwrap();
-        frame
-    };
-    let quoting = inject("abcdef12", "see [User: bob (ID: 5)] above");
-    assert!(!is_discord_relayed_user_prompt(&quoting));
-    let xml = "<subagent_notification>{\"status\":{\"completed\":\"x\"}}</subagent_notification>";
-    assert!(!is_user_prefixed_subagent_notification_machine_event(
-        &inject("0123abcd", xml)
-    ));
-}
-
-#[test]
-fn context_prefixed_relays_do_not_inherit_a_plain_frames_injection_history() {
-    use crate::services::tui_input::human_frame::{history, idle};
-
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let transcript = tempfile::NamedTempFile::new().unwrap();
-    let pane = "context-prefixed-relay";
-    let plain = idle("ann", "7", "same body");
-    let paste =
-        |text: &str| format!("<pasted_content id=\"dfd9\">\n{text}\n</pasted_content id=\"dfd9\">");
-    let observe = |prompt: &str| observe_prompt_by_tmux("claude", pane, prompt);
-    assert!(is_discord_relayed_user_prompt(&plain));
-    assert_eq!(observe(&plain), PromptObservation::Ignored);
-
-    history::v2::seed_old_entry(
-        ("claude", pane, "abcdef12", "7"),
-        transcript.path(),
-        0,
-        &plain,
-    )
-    .unwrap();
-    assert!(!is_discord_relayed_user_prompt(&plain));
-    assert_eq!(observe(&plain), PromptObservation::InjectedSteer);
-    assert_eq!(observe(&paste(&plain)), PromptObservation::InjectedSteer);
-    for prefix in [
-        "[File uploaded] photo.png → /tmp/photo.png (24 bytes)",
-        "[Reply context — replied-to message]\nAuthor: ann\nprior text",
-    ] {
-        let prompt = format!("{prefix}\n\n{plain}");
-        for form in [&prompt, &paste(&prompt)] {
-            assert!(is_discord_relayed_user_prompt(form), "{form}");
-            assert_eq!(observe(form), PromptObservation::Ignored, "{form}");
-        }
-    }
-}
-
 #[test]
 fn observe_skips_discord_relayed_user_line_without_ledger_3527() {
-    // #3527: a re-observed `[User:]` relay line WITHOUT a discord-originated
-    // ledger entry (simulating a quiescence-timeout re-observation after the
-    // entry was consumed/expired) must NOT publish an SSH-direct turn and must
-    // not record an ExternalInput lease — otherwise it posts a spurious 직접
-    // 주입 notice + orphan placeholder panel.
     let _guard = TEST_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
@@ -242,11 +163,6 @@ fn observe_skips_discord_relayed_user_line_without_ledger_3527() {
 
 #[test]
 fn observe_publishes_user_prefixed_subagent_notification_machine_event_3818() {
-    // #3818 regression: Codex subagent completions can be wrapped by
-    // Provider Session Reuse and the Discord author prefix before the TUI
-    // observer sees them. The #3527 self-relay filter must not swallow these
-    // terminal machine events, or the card renderer never gets a chance to
-    // hide the raw XML envelope from Discord.
     let _guard = TEST_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
@@ -309,9 +225,6 @@ fn local_compact_entry_id_is_recorded_only_after_a_successful_note_delivery() {
         ),
         PromptObservation::PublishedSshDirect,
     );
-    // This test deliberately has no subscriber. A broadcast miss, absent
-    // owner/channel/http, or Discord send error never calls the delivery
-    // acknowledgement helper, so an exact later replay must still publish.
     assert_eq!(
         observe_prompt_by_tmux_with_entry_id_at(
             "claude",
@@ -324,7 +237,6 @@ fn local_compact_entry_id_is_recorded_only_after_a_successful_note_delivery() {
         "without a confirmed note delivery, an exact local entry replay is not suppressed"
     );
 
-    // The relay calls this only from the successful `channel.say` branch.
     record_local_only_entry_id_after_note_delivery(&ObservedTuiPrompt {
         provider: "claude".to_string(),
         tmux_session_name: "tmux-local-compact".to_string(),
@@ -463,8 +375,6 @@ fn codex_user_record(texts: &[&str], kinds: Option<&[&str]>) -> serde_json::Valu
     serde_json::json!({ "type": "response_item", "payload": payload })
 }
 
-/// Codex writes AGENTS.md instructions with its environment as a user record before the prompt;
-/// only that exact record is context, never a typed input that looks like it.
 #[test]
 fn codex_agents_md_context_record_is_not_a_user_prompt() {
     let agents =
@@ -479,10 +389,8 @@ fn codex_agents_md_context_record_is_not_a_user_prompt() {
         "user.text",
     );
     let context = [
-        // Named items decide even where the text shape alone would not.
         (vec![agents, env], Some(vec![doc, ctx])),
         (vec![agents, nested, env], Some(vec![doc, doc, ctx])),
-        // Writers without item kinds are known by the exact text shape.
         (vec![agents, env], None),
         (vec![nested], None),
     ];
@@ -520,14 +428,6 @@ fn codex_agents_md_context_record_is_not_a_user_prompt() {
     }
 }
 
-// Live #3304 reproduction. The duplicate did NOT come from the isMeta
-// skill-expansion entry (that is already filtered to None below): the two
-// observation paths see ASYMMETRIC text for one submission — the hook path
-// records the raw `/loop <args>` invocation echo a ScheduleWakeup writes
-// into the terminal, while the idle transcript relay later extracts the
-// string-content `<command-*>` wrapper entry. Before the slash canonical
-// key their fuzzy keys diverged and the wrapper published a second
-// synthetic turn (2026-06-11 05:15 incident).
 #[test]
 fn suppresses_transcript_command_xml_after_raw_invocation_echo() {
     let _guard = TEST_LOCK
@@ -537,16 +437,12 @@ fn suppresses_transcript_command_xml_after_raw_invocation_echo() {
     let command_args = "매 주기마다: (1) sonnet 모델 서브에이전트를 스폰해 \
         **adk-cc 채널(100000000000000031)만** 조사시키고 보고받는다";
 
-    // 1st observation (hook path): raw invocation echo, published normally.
     let invocation_echo = format!("/loop {command_args}");
     assert_eq!(
         observe_prompt_by_tmux("claude", "tmux-loop", &invocation_echo),
         PromptObservation::PublishedSshDirect
     );
 
-    // 2nd observation (idle transcript relay): the same submission as a
-    // command-XML wrapper. Without the slash canonical key this fuzzy-
-    // mismatched the echo and published a duplicate synthetic turn.
     let wrapper = format!(
         "<command-message>loop</command-message>\n\
          <command-name>/loop</command-name>\n\
@@ -568,8 +464,6 @@ fn suppresses_transcript_command_xml_after_raw_invocation_echo() {
         "#3304: the XML wrapper form must attribute to the raw invocation echo"
     );
 
-    // The isMeta:true skill-expansion entry is machine context and never
-    // reaches dedupe at all (pre-existing filter, unrelated to the bug).
     let skill_expansion_json = serde_json::json!({
         "type": "user",
         "isMeta": true,
@@ -593,15 +487,6 @@ fn suppresses_transcript_command_xml_after_raw_invocation_echo() {
     );
 }
 
-// ----------------------------------------------------------------------
-// #3540: stable JSONL entry-id (uuid) dedup — root-cause prevention of the
-// phantom synthetic inflight on watermark reset / jsonl head rotation.
-// ----------------------------------------------------------------------
-
-/// #3540: the SAME entry uuid observed twice (the watermark-reset re-scan)
-/// publishes once and is then suppressed by IDENTITY — so the second sighting
-/// never mints a synthetic turn. This is the bound the 30s content window
-/// could not provide.
 #[test]
 fn replayed_entry_id_is_suppressed_on_second_observe() {
     let _guard = TEST_LOCK

@@ -1,5 +1,3 @@
-//! The Codex Herdr turn from its entries: both switches at intake and dispatch, then the cold
-//! start over an in-process Herdr socket, a PG row, the hook receiver and the production attach.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -35,16 +33,13 @@ use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 const CHANNEL: u64 = O_CHANNEL;
 const TOKEN: &str = "discord_0123456789abcdef";
 const LIMIT: Duration = Duration::from_secs(30);
-/// An empty compact composer as Codex 0.160 draws it: a bare `›` with the status row below.
 const READY: &str = "earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace";
-/// The launch's Herdr side: E7 off, one created pane, its evidence; it reports each nonce.
 struct Launcher {
     fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
     rig: Arc<HerdrRig>,
     parent: Option<u64>,
     creates: AtomicUsize,
     nonces: Mutex<Vec<String>>,
-    /// The next create never reaches the server.
     unsent: AtomicBool,
 }
 
@@ -116,8 +111,6 @@ impl HerdrLaunchHost for Launcher {
     }
 }
 
-/// The production attach, with this test's launch host; each attach logs the pane writes and
-/// whether SessionStart was sent as it began, and may first let O post what it owes.
 struct Ports<'a> {
     boot: BootPorts<'a>,
     endpoint: HerdrLaunchEndpoint,
@@ -204,8 +197,6 @@ impl CodexHerdrPorts for Ports<'_> {
     }
 }
 
-/// A Codex channel's canonical row on PG, its Herdr endpoint, hook receiver, Codex home and a
-/// Codex CLI that advertises hooks and daemon isolation unless `help` says otherwise.
 struct Fixture {
     ingress: Ingress,
     rt: tokio::runtime::Runtime,
@@ -218,7 +209,6 @@ struct Fixture {
     started: AtomicBool,
     finished: AtomicBool,
     cancel: Mutex<Arc<CancelToken>>,
-    /// The next turns are the retired canary's bootstrap launch.
     bootstrap: AtomicBool,
     _dirs: (tempfile::TempDir, tempfile::TempDir),
     _endpoint: crate::services::claude_tui::hook_server::HookEndpointGuard,
@@ -434,7 +424,6 @@ impl Fixture {
         Some(nonce)
     }
 
-    /// A new rollout of `session` under the Codex home, holding only its header.
     fn rollout(&self, session: &str) -> PathBuf {
         let path = self.home.join(format!(
             "sessions/2026/10/07/rollout-2026-10-07T07-00-00-{session}.jsonl"
@@ -446,7 +435,6 @@ impl Fixture {
         path
     }
 
-    /// SessionStart(startup) of `session`, relayed with the launch context at `context`.
     fn session_start(&self, context: &Path, session: &str, path: &Path) -> u16 {
         self.session_hook(context, session, path, "startup")
     }
@@ -465,7 +453,6 @@ impl Fixture {
             .0
     }
 
-    /// The pane's provider takes the one prompt, logs its start, then answers it in full.
     fn answer(&self, nonce: &str) -> Option<(String, PathBuf)> {
         if !wait_for(&self.finished, "the prompt", || self.rig.sends().len() == 2) {
             return None;
@@ -477,8 +464,6 @@ impl Fixture {
         Some((session, path))
     }
 
-    /// Runs one turn on its own thread, as provider dispatch does on a blocking thread, while
-    /// `codex` plays the pane's provider on this one.
     fn turn(
         &self,
         row: &HostedRecord,
@@ -595,7 +580,6 @@ fn open_admission() -> ForcedAdmission {
     force_for_test(Admission::new(true, Some(stop)))
 }
 
-/// `false` once the executor ended first; its result then tells why.
 fn wait_for(finished: &AtomicBool, what: &str, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + LIMIT;
     while !done() {
@@ -625,7 +609,6 @@ fn answer_lines() -> Vec<Value> {
     turn_lines("t1", "답")
 }
 
-/// Turn `turn` of the rollout: its start, one assistant message `text` and its completion.
 fn turn_lines(turn: &str, text: &str) -> Vec<Value> {
     let mut lines = started_lines(turn, text);
     lines.push(
@@ -635,7 +618,6 @@ fn turn_lines(turn: &str, text: &str) -> Vec<Value> {
     lines
 }
 
-/// Turn `turn` started with one assistant message `text`, not complete yet.
 fn started_lines(turn: &str, text: &str) -> Vec<Value> {
     vec![
         json!({"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}}),
@@ -676,7 +658,6 @@ fn codex_herdr_bound_session_restores_lost_selector_pg() {
     assert_eq!(recovered.map(|(id, _)| id), Some(sid));
 }
 
-/// The pane's provider answers turn `turn` with `text` once `sends` pane writes arrived.
 fn reply(fx: &Fixture, path: &Path, sends: usize, turn: &str, text: &str) {
     if wait_for(&fx.finished, "the follow-up", || {
         fx.rig.sends().len() == sends
@@ -719,8 +700,6 @@ fn hold_of(nonce: &str) -> PathBuf {
     root.join("runtime/herdr_input_holds").join(nonce)
 }
 
-// N1: a first write that may have landed although its reply never came keeps the hold, though no
-// write was confirmed and no Enter tried; the next turn writes nothing.
 #[test]
 fn an_unclear_first_write_keeps_the_hold_and_the_next_prompt_writes_nothing_pg() {
     let fx = Fixture::admitted("unclear");
@@ -839,10 +818,8 @@ fn an_input_codex_dropped_before_a_restart_is_settled_once_and_the_next_input_is
 #[path = "provider_dispatch_codex_herdr_followup_tests.rs"]
 mod followup;
 
-/// Codex at work, as a stop delivery reads its pane.
 const WORKING: &str = "• Working (1s • esc to interrupt)";
 
-/// A runtime whose user stops this fixture's channel: its token hash, the pane's Herdr marker.
 fn stop_runtime(fx: &Fixture) -> Arc<crate::services::discord::SharedData> {
     let pool = Some(fx.pool.clone());
     let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
@@ -877,7 +854,6 @@ fn escapes(fx: &Fixture) -> usize {
         .count()
 }
 
-/// Waits up to five seconds for `n` Escapes, then a moment more for any extra one.
 fn settle_escapes(fx: &Fixture, n: usize) -> usize {
     let deadline = Instant::now() + Duration::from_secs(5);
     while escapes(fx) < n.max(1) && Instant::now() < deadline {

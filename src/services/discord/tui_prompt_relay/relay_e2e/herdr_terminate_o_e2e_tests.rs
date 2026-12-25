@@ -1,6 +1,3 @@
-//! Shared O writer host harness for the Herdr termination acceptance runner (X1 in
-//! `scripts/test_p11_m2_activation.py`); the scenario itself lives in `real`.
-
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -21,18 +18,14 @@ use crate::services::tui_o::writer::host::test_io::BindingLogHost;
 use crate::services::tui_o::writer::host::{self, HostParts, OwedView, Readiness};
 use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding, binding_events};
 
-/// Hang guard only: a wait that runs out fails the test without deciding it.
 const WAIT: Duration = Duration::from_secs(30);
-/// How many actor polls a positive wait observes before its assertion decides.
 const POLLS: usize = 30;
 const TAIL: &str = "the sealed tail written just before the termination";
 const RESTART_OUTPUT: &str = "the restarted writer's own new output";
 
-// X1 runs this writer harness against real Herdr servers; ignored outside its runner.
 #[path = "herdr_terminate_o_real_tests.rs"]
 mod real;
 
-/// The channel's O writer host as the gateway runs it, started and stopped whole.
 struct OHost {
     gateway: Arc<BindingLogHost>,
     gate: Arc<OwnershipGate>,
@@ -69,7 +62,6 @@ impl OHost {
         assert_eq!(self.running.len(), 1, "the writer hosts the channel");
     }
 
-    /// Stops the host, its actor and any admitted POST, and waits until all ended.
     async fn stop(&mut self) {
         for handle in self.running.drain(..) {
             handle
@@ -83,7 +75,6 @@ impl OHost {
         self.gateway.posts.to(CHANNEL_ID)
     }
 
-    /// The running actor's poll view, once the host started it.
     async fn view(&self) -> OwedView {
         let readiness = Arc::clone(&self.readiness);
         let started = wait_until(WAIT, || {
@@ -97,13 +88,11 @@ impl OHost {
             .expect("a running actor")
     }
 
-    /// Polls of the running actor until `done` holds of its posts, at most `POLLS` of them.
     async fn until(&self, done: impl Fn(&[String]) -> bool) -> bool {
         let view = self.view().await;
         polls_until(&view, || done(&self.posts())).await
     }
 
-    /// Polls until `expected` many posts arrived; then they are exactly `expected`.
     async fn posted(&self, expected: &[&str]) {
         let reached = self.until(|posts| posts.len() >= expected.len()).await;
         assert!(reached, "{:?} {:?}", self.posts(), self.halts());
@@ -122,8 +111,6 @@ impl OHost {
     }
 }
 
-/// What the last of `n` polls published after this call asked, or `None` once the actor ended;
-/// an unreadable store publishes `Some(None)`. The first poll may have begun before the ask.
 async fn polled(view: &OwedView, n: usize) -> Option<Option<Undelivered>> {
     let mut published = view.published.clone();
     let wanting = view.demand.want();
@@ -146,7 +133,6 @@ async fn polled(view: &OwedView, n: usize) -> Option<Option<Undelivered>> {
     last
 }
 
-/// Polls of the actor behind `view` until `done` holds or it ends, at most `POLLS` of them.
 async fn polls_until(view: &OwedView, done: impl Fn() -> bool) -> bool {
     for _ in 0..POLLS {
         if done() || polled(view, 1).await.is_none() {
@@ -160,7 +146,6 @@ fn root() -> PathBuf {
     crate::config::runtime_root().expect("the harness root")
 }
 
-/// Every file under `dir` with its bytes; a missing dir is empty.
 fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -177,7 +162,6 @@ fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
-/// O's state as the writer recovers it: its store and the binding log it follows.
 fn o_state(events: &Path) -> (BTreeMap<PathBuf, Vec<u8>>, BTreeMap<PathBuf, Vec<u8>>) {
     let store = tree(&root().join(STORE_DIR_NAME));
     assert!(!store.is_empty(), "the writer created its store");
@@ -221,7 +205,6 @@ fn bind_source(logical: &str, session: &str, transcript: &Path) {
     assert!(!logged.is_empty(), "the source bind is logged");
 }
 
-/// How many times a piece with `payload` was posted, as the channel's ledger records it.
 fn posted_in_ledger(payload: &str) -> usize {
     let store = OStore::existing(&root()).expect("the store");
     let era = store.read_era().unwrap().expect("the era");
@@ -239,7 +222,6 @@ fn posted_in_ledger(payload: &str) -> usize {
         .count()
 }
 
-/// The channel's store as the switch leaves it, with `source` bound from its empty start.
 fn begin_era(source: &SourceId, build: &str) -> (OStore, crate::services::tui_o::store::OEra) {
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, &root())
         .unwrap()

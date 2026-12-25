@@ -1,6 +1,3 @@
-//! The real `/api/health` answers a stalled database or a stalled mailbox actor with a degraded
-//! or 503 body in time, and the watchdog reducer reads that body as a response.
-
 use std::time::{Duration, Instant};
 
 use super::super::policy::{
@@ -23,7 +20,6 @@ fn db_slow_http_response_resets_watchdog_streak() {
         .unwrap();
     let registry = std::sync::Arc::new(HealthRegistry::new());
     let shared = main.block_on(gateway(&registry));
-    // Nothing drives `parked`, so this actor never answers.
     parked.block_on(nameless_turn(
         &shared,
         poise::serenity_prelude::ChannelId::new(6_871_370_001),

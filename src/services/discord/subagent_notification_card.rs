@@ -1,5 +1,3 @@
-//! Shared renderer/sanitizer for Codex `<subagent_notification>` envelopes.
-
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -100,11 +98,8 @@ fn fingerprint(parts: &[&str]) -> String {
         .collect()
 }
 
-pub(in crate::services::discord) fn is_subagent_notification_with(
-    prompt: &str,
-    opens_inject: impl FnMut(&str) -> bool,
-) -> bool {
-    let normalized = normalized_start_anchored_injection(prompt, opens_inject);
+pub(in crate::services::discord) fn is_subagent_notification(prompt: &str) -> bool {
+    let normalized = normalized_start_anchored_injection(prompt);
     starts_with_xmlish_tag(&normalized, "subagent_notification")
 }
 
@@ -142,10 +137,7 @@ fn extract_payload(prompt: &str) -> Result<String, ()> {
     const OPEN: &str = "<subagent_notification";
     const CLOSE: &str = "</subagent_notification>";
 
-    let normalized = normalized_start_anchored_injection(
-        prompt,
-        crate::services::tui_input::human_frame::opens_inject,
-    );
+    let normalized = normalized_start_anchored_injection(prompt);
     if !normalized.starts_with(OPEN) {
         return Err(());
     }
@@ -162,10 +154,7 @@ fn extract_payload(prompt: &str) -> Result<String, ()> {
     Ok(after_open[..close_start].trim().to_string())
 }
 
-fn normalized_start_anchored_injection(
-    prompt: &str,
-    mut opens_inject: impl FnMut(&str) -> bool,
-) -> String {
+fn normalized_start_anchored_injection(prompt: &str) -> String {
     let normalized = strip_terminal_controls(prompt);
     let mut current = normalized.trim_start().to_string();
 
@@ -189,7 +178,7 @@ fn normalized_start_anchored_injection(
             continue;
         }
 
-        if let Some(tail) = strip_leading_user_author_prefix(&current, &mut opens_inject) {
+        if let Some(tail) = strip_leading_user_author_prefix(&current) {
             current = tail.trim_start().to_string();
             continue;
         }
@@ -233,16 +222,12 @@ fn provider_reuse_tail<'a>(rest: &'a str, prologue: &str) -> Option<&'a str> {
         .and_then(|tail| tail.strip_prefix("\n\n"))
 }
 
-/// A running turn's input keeps its header, so its body is never rendered as a card.
-fn strip_leading_user_author_prefix(
-    text: &str,
-    opens_inject: impl FnOnce(&str) -> bool,
-) -> Option<String> {
+fn strip_leading_user_author_prefix(text: &str) -> Option<String> {
     let rest = text.strip_prefix("[User: ")?;
     let close = rest.find(']')?;
     let tail = rest[close + 1..].trim_start();
     let tail = super::strip_leading_tui_response_chrome(tail);
-    (starts_with_xmlish_tag(&tail, "subagent_notification") && !opens_inject(text)).then_some(tail)
+    (starts_with_xmlish_tag(&tail, "subagent_notification")).then_some(tail)
 }
 
 fn format_report(

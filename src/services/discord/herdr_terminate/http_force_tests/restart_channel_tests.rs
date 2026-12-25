@@ -34,7 +34,7 @@ fn data(node: &Node) -> crate::services::discord::Data {
     crate::services::discord::Data {
         shared: node.shared.clone(),
         token: "restart-common-fixture".into(),
-        provider: ProviderKind::Claude,
+        provider: node.shared.provider.clone(),
     }
 }
 
@@ -81,11 +81,10 @@ async fn selectors(node: &Node) -> (Option<String>, Option<String>) {
 }
 
 async fn install_owner(node: &Node) {
-    // A greeting is a queued original: it needs the process generation every boot allocates.
     assert_ne!(runtime_store::allocate_process_generation(), 0);
     let persistence = crate::services::discord::queue_persistence_context(
         &node.shared,
-        &ProviderKind::Claude,
+        &node.shared.provider,
         channel(),
     );
     node.shared
@@ -114,7 +113,8 @@ impl Wakes {
                     .lock(channel())
                     .try_lock_owned()
                     .is_ok();
-                let gated = restart_gate::inflight("claude", &shared.token_hash, CHANNEL);
+                let gated =
+                    restart_gate::inflight(shared.provider.as_str(), &shared.token_hash, CHANNEL);
                 saved.lock().unwrap().push((free, gated));
             })),
         );
@@ -599,7 +599,6 @@ fn restart_common_full_queue_still_terminates_and_preserves_waiting_originals_pg
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         seed_selector(&node).await;
         install_owner(&node).await;
-        // Observe wakes before admission; this fixture deliberately never auto-drains originals.
         let wakes = Wakes::observe(&node.shared);
         let mailbox = node.shared.mailbox(channel());
         let candidate = |index: usize| -> PendingQueueItem {
@@ -678,7 +677,6 @@ fn restart_common_full_queue_still_terminates_and_preserves_waiting_originals_pg
             .v2_request(|slot| slot.as_ref().ok_or("owner missing")?.json())
             .await
             .unwrap();
-        // The greeting takes the queue's one spare slot in front; every original keeps its bytes.
         let waiting = |snapshot: &Value| {
             let items = snapshot["items"].as_array().unwrap();
             assert_eq!(items[0]["text"], GREETING, "the greeting runs first");
@@ -723,10 +721,10 @@ async fn prior_of(node: &Node, id: u64) -> Result<SeedStatus, String> {
 }
 
 fn operation(node: &Node, id: u64) -> Operation {
-    Operation::new("claude", &node.shared.token_hash, CHANNEL, &id.to_string()).unwrap()
+    let provider = node.shared.provider.as_str();
+    Operation::new(provider, &node.shared.token_hash, CHANNEL, &id.to_string()).unwrap()
 }
 
-/// The texts the owner holds queued, in order.
 async fn items(node: &Node) -> Vec<String> {
     queued_texts(&node.shared.mailbox(channel())).await
 }
@@ -743,7 +741,6 @@ async fn queued_texts(
         .collect()
 }
 
-/// Why the owner retained each input it could not start.
 async fn retained(node: &Node) -> Vec<(String, String)> {
     let snapshot = node
         .shared
@@ -783,8 +780,6 @@ async fn waiting_id(node: &Node, id: u64) {
     assert!(matches!(admitted.await, Admission::Accepted(_)));
 }
 
-/// The durable record a restart leaves once its greeting is committed: nothing else survives
-/// the daemon.
 async fn crashed_after_commit(node: &Node, id: u64) {
     crashed_after_commit_owning(node, id, None).await;
 }
@@ -804,7 +799,7 @@ async fn crashed_after_commit_owning(node: &Node, id: u64, dispatch: Option<&str
 async fn gateway(node: &Node) -> impl Sized + use<> {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let (proxy, gateway, server) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
-    let context = discord_mock::serenity_context(proxy, gateway).await;
+    let context = crate::services::discord::test_fixtures::serenity_context(proxy, gateway).await;
     crate::services::discord::ready_gateway_for_test(&node.shared, context);
     server
 }
@@ -818,8 +813,6 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
     waited.await.unwrap_or_else(|_| panic!("{what}"));
 }
 
-// The greeting's commit is the acceptance: it is durable and in front before the old execution
-// is closed, and a replay of the operation after the process forgot it ends nothing again.
 #[test]
 fn restart_common_commits_the_greeting_before_the_close_and_answers_a_replay_from_its_ticket_pg() {
     let Some((rig, runtime)) = rig_child(
@@ -870,7 +863,6 @@ fn restart_common_commits_the_greeting_before_the_close_and_answers_a_replay_fro
         assert_eq!(items(&node).await, [GREETING, WAITING]);
         wakes.after_reopen().await;
 
-        // A new process holds no result cache; the owner's ticket still names the operation.
         restart_gate::forget_for_tests(&operation(&node, 900_812_811));
         let writes = rig.writes();
         let replay = invoke(&node, 900_812_811).await;
@@ -890,8 +882,6 @@ fn restart_common_commits_the_greeting_before_the_close_and_answers_a_replay_fro
     });
 }
 
-// A restart whose close fails says so first and takes its greeting back after: the old session
-// stays, the waiting original stays, and no greeting is left to run against it.
 #[test]
 fn restart_common_failed_close_answers_first_then_withdraws_its_greeting_pg() {
     let Some((rig, runtime)) = rig_child(
@@ -959,8 +949,6 @@ fn restart_common_failed_close_answers_first_then_withdraws_its_greeting_pg() {
     });
 }
 
-// A daemon death after the greeting's commit and before the close: at boot the permit finds the
-// old execution running, retains the greeting with a notice, launches nothing and closes nothing.
 #[test]
 fn restart_seed_left_before_the_close_is_refused_at_boot_and_never_reaches_the_live_session_pg() {
     let Some((rig, runtime)) = rig_child_with(
@@ -1042,7 +1030,6 @@ async fn text_clear(node: &Node) -> Vec<String> {
     replies
 }
 
-/// Waits for one real owner pass to finish, including its no-front path.
 async fn owner_pass(node: &Node) {
     let shared = node.shared.clone();
     let idle: Handoff = Arc::new(move |front| {
@@ -1051,7 +1038,7 @@ async fn owner_pass(node: &Node) {
     });
     let mut drive = owner_drive_for_test(
         (node.shared.mailbox(channel()), Some(node.pool.clone())),
-        (ProviderKind::Claude, CHANNEL),
+        (node.shared.provider.clone(), CHANNEL),
         idle,
         Some(node.shared.clone()),
     );
@@ -1319,8 +1306,6 @@ fn restart_common_clear_keeps_the_gate_until_seed_withdrawal_is_confirmed_pg() {
     });
 }
 
-// A daemon death after the retirement and before the disconnect: the greeting's context names
-// the dispatch its restart captured, and the permit detaches exactly that before the launch.
 #[test]
 fn restart_seed_left_after_the_retirement_detaches_its_captured_dispatch_at_boot_pg() {
     let Some((rig, runtime)) = rig_child(
@@ -1366,8 +1351,6 @@ fn restart_seed_left_after_the_retirement_detaches_its_captured_dispatch_at_boot
     });
 }
 
-// A live execution the greeting was not queued against is no successor of this restart: the
-// greeting is retained with a notice and that session receives nothing.
 #[test]
 fn restart_seed_never_joins_a_live_execution_it_was_not_queued_against_pg() {
     let Some((rig, runtime)) = rig_child_with(
@@ -1408,8 +1391,6 @@ fn restart_seed_never_joins_a_live_execution_it_was_not_queued_against_pg() {
     });
 }
 
-// The greeting is the one headless start a Herdr channel runs: from the owner's drive it passes
-// its permit and the headless entry and installs its successor's Pending row on Herdr.
 #[test]
 fn restart_seed_reaches_the_herdr_launch_through_the_headless_start_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
@@ -1429,7 +1410,6 @@ fn restart_seed_reaches_the_herdr_launch_through_the_headless_start_pg() {
         install_owner(&node).await;
         crashed_after_commit(&node, 900_812_822).await;
         let workdir = tempfile::tempdir().unwrap();
-        // The scripted host does not run the provider, but command preparation resolves it.
         let cli = workdir.path().join("claude");
         std::fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -1456,7 +1436,6 @@ fn restart_seed_reaches_the_herdr_launch_through_the_headless_start_pg() {
         )]);
         let _writer = force_writer_accepts(Some(true));
         let _gateway = gateway(&node).await;
-        // This test owns its child process, so no other test publishes an endpoint beside it.
         let _endpoint = crate::services::claude_tui::hook_server::publish_hook_endpoint(
             "http://127.0.0.1:9".into(),
         );
@@ -1535,7 +1514,7 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         mock.add_thread(CHANNEL, parent.get());
         mock.name_channel(parent.get(), parent_name);
         let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
-        let context = discord_mock::serenity_context(proxy, gateway).await;
+        let context = crate::services::discord::test_fixtures::serenity_context(proxy, gateway).await;
         crate::services::discord::ready_gateway_for_test(&node.shared, context);
         let logical = node.key.rsplit_once(':').unwrap().1;
         let held_opts = ResumePreviousOptions::default();
@@ -1957,6 +1936,424 @@ fn restart_closes_a_rowless_active_herdr_turn_pg() {
         );
         ended(&node, &rig, 1, true).await;
         assert!(test_turn::active(&node.shared, channel()).await.is_none());
+        node.finish().await;
+    });
+}
+
+#[test]
+fn restart_keeps_claude_inputs_until_a_failed_settlement_recovers_pg() {
+    failed_settlement_recovers(
+        "restart_channel_tests::restart_keeps_claude_inputs_until_a_failed_settlement_recovers_pg",
+        ProviderKind::Claude,
+        false,
+    );
+}
+
+#[test]
+fn restart_keeps_codex_inputs_until_a_failed_settlement_recovers_pg() {
+    failed_settlement_recovers(
+        "restart_channel_tests::restart_keeps_codex_inputs_until_a_failed_settlement_recovers_pg",
+        ProviderKind::Codex,
+        false,
+    );
+}
+
+#[test]
+fn restart_keeps_unanswered_input_when_disconnect_also_fails_pg() {
+    failed_settlement_recovers(
+        "restart_channel_tests::restart_keeps_unanswered_input_when_disconnect_also_fails_pg",
+        ProviderKind::Codex,
+        true,
+    );
+}
+
+use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+use crate::services::turn_orchestrator::queued_head::v2::Fault;
+
+use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
+use crate::services::discord::turn_finalizer::active_supply;
+
+async fn steer_inputs(node: &Node, root: &std::path::Path, answered: &str) -> StoredRuntime {
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::steered_pair;
+    node.shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(serenity::Http::new("")));
+    let stored = StoredRuntime::at(root);
+    stored.attach(&node.shared);
+    let target = json!({"host":"herdr", "root":crate::config::runtime_root().unwrap(),
+        "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":herdr::EXECUTION});
+    steered_pair(&node.shared, root, CHANNEL, target, answered).await;
+    stored
+}
+
+fn fail_the_queue_after_the_close(node: &Node) {
+    let mailbox = node.shared.mailbox(channel());
+    probe_before_postlude(Box::new(move || {
+        Box::pin(async move { queue_fault(&mailbox, Fault::Before).await })
+    }));
+}
+
+async fn refusing_gateway(
+    node: &Node,
+) -> (discord_mock::DiscordMockState, tokio::task::JoinHandle<()>) {
+    let discord = discord_mock::DiscordMockState::new();
+    let (proxy, gateway, server) = discord_mock::start(discord.clone()).await;
+    let context = crate::services::discord::test_fixtures::serenity_context(proxy, gateway).await;
+    crate::services::discord::ready_gateway_for_test(&node.shared, context);
+    (discord, server)
+}
+
+fn told_once(discord: &discord_mock::DiscordMockState) {
+    let posts = discord.channel_posts.lock().unwrap();
+    let told = posts
+        .iter()
+        .filter(|(_, text)| text.contains("이 글의 답을 받지 못했어요"));
+    assert_eq!(
+        told.count(),
+        1,
+        "only the answered input is told to resend: {posts:?}"
+    );
+}
+
+async fn writer_check(node: &Node) -> bool {
+    use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
+    let provider = match node.shared.provider {
+        ProviderKind::Codex => ShadowProvider::Codex,
+        _ => ShadowProvider::Claude,
+    };
+    let bindings = Arc::new(ChannelBindingLog::new(CHANNEL, provider));
+    let port = active_supply::port(CHANNEL, node.shared.clone(), bindings);
+    let owed = port.inner.retry_pending();
+    if owed {
+        port.inner.retry().await;
+    }
+    owed
+}
+
+async fn writer_settles(node: &Node) {
+    until("the writer's own check leaves nothing owed", async || {
+        !writer_check(node).await
+    })
+    .await;
+}
+
+async fn queue_fault(
+    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    fault: Fault,
+) {
+    mailbox
+        .v2_request(move |slot| {
+            slot.as_mut().ok_or("owner missing")?.fault = fault;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+fn complete_launches(launched: Arc<Mutex<Vec<String>>>) {
+    let guard = install_root_recovery_launch(
+        channel(),
+        Box::new(move |owner, text| {
+            launched.lock().unwrap().push(text.to_owned());
+            complete_launches(launched);
+            tokio::spawn(owner.complete_locally());
+            Ok(())
+        }),
+    );
+    std::mem::forget(guard);
+}
+
+fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fails: bool) {
+    let Some((rig, runtime)) = rig_child(test) else {
+        return;
+    };
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().canonicalize().unwrap();
+    runtime.block_on(async {
+        let node = Node::bind_for(&rig, Some(herdr::HostedState::Bound), None, &provider).await;
+        install_owner(&node).await;
+        let _stored = steer_inputs(&node, &root, "earlier").await;
+        if disconnect_fails {
+            refuse_disconnect(&node).await;
+        }
+        fail_the_queue_after_the_close(&node);
+        let wakes = Wakes::observe(&node.shared);
+        let response = invoke_command(&node, 900_812_830, "/restart").await;
+        if disconnect_fails {
+            allow_disconnect(&node).await;
+        }
+        wakes.after_reopen().await;
+        queue_fault(&node.shared.mailbox(channel()), Fault::None).await;
+        let (discord, server) = refusing_gateway(&node).await;
+        let launched = Arc::new(Mutex::new(Vec::new()));
+        complete_launches(launched.clone());
+        owner_pass(&node).await;
+        assert!(writer_check(&node).await);
+        assert_eq!(
+            prior_of(&node, 900_812_830).await,
+            Ok(SeedStatus::Queued),
+            "an unfinished settlement keeps the greeting: {:?}",
+            retained(&node).await
+        );
+        assert_eq!(items(&node).await, [GREETING, "later"]);
+        assert!(launched.lock().unwrap().is_empty());
+
+        discord.allow_channel(CHANNEL);
+        wake_drive_for_test(&node.shared, channel());
+        until("the greeting and the waiting input start", async || {
+            launched.lock().unwrap().len() >= 2 && items(&node).await.is_empty()
+        })
+        .await;
+        writer_settles(&node).await;
+        assert_eq!(*launched.lock().unwrap(), [GREETING, "later"]);
+        told_once(&discord);
+        assert!(
+            response
+                .last()
+                .is_some_and(|text| text.contains("답변 중 받은 글을 정리하고 있습니다")),
+            "{response:?}"
+        );
+        drop(wakes);
+        server.abort();
+        node.finish().await;
+    });
+}
+
+async fn switch_with_pending_inputs(node: &Node) -> Vec<String> {
+    fail_the_queue_after_the_close(node);
+    let wakes = Wakes::observe(&node.shared);
+    let data = data(node);
+    let asked = switch_terminal_for_tests(&data, channel(), "rex", "900812831");
+    let told = tokio::time::timeout(WAIT, asked).await.unwrap().unwrap();
+    wakes.after_reopen().await;
+    told
+}
+
+#[test]
+fn terminal_keeps_claude_inputs_until_a_failed_settlement_recovers_pg() {
+    recover_terminal(
+        "restart_channel_tests::terminal_keeps_claude_inputs_until_a_failed_settlement_recovers_pg",
+        Recovery::Periodic,
+    );
+}
+
+#[test]
+fn terminal_returns_older_input_before_a_new_arrival_pg() {
+    recover_terminal(
+        "restart_channel_tests::terminal_returns_older_input_before_a_new_arrival_pg",
+        Recovery::Arrival,
+    );
+}
+
+#[test]
+fn terminal_replays_unanswered_input_after_boot_without_discord_pg() {
+    recover_terminal(
+        "restart_channel_tests::terminal_replays_unanswered_input_after_boot_without_discord_pg",
+        Recovery::Boot,
+    );
+}
+
+#[test]
+fn terminal_replays_unanswered_input_when_disconnect_also_fails_pg() {
+    recover_terminal(
+        "restart_channel_tests::terminal_replays_unanswered_input_when_disconnect_also_fails_pg",
+        Recovery::Disconnect,
+    );
+}
+
+#[derive(PartialEq)]
+enum Recovery {
+    Periodic,
+    Arrival,
+    Boot,
+    Disconnect,
+}
+
+async fn refuse_disconnect(node: &Node) {
+    sqlx::query("ALTER TABLE sessions ADD CONSTRAINT refuse_disconnect CHECK (status <> 'disconnected') NOT VALID")
+        .execute(&node.pool)
+        .await
+        .unwrap();
+}
+
+async fn allow_disconnect(node: &Node) {
+    sqlx::query("ALTER TABLE sessions DROP CONSTRAINT refuse_disconnect")
+        .execute(&node.pool)
+        .await
+        .unwrap();
+}
+
+fn recover_terminal(test: &str, recovery: Recovery) {
+    let Some((rig, cores, runtime, root)) = terminal_child(test, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (mut node, _hosts) = terminal_node(&rig, &cores, None).await;
+        let root = root.path().canonicalize().unwrap();
+        let answered = if matches!(recovery, Recovery::Boot | Recovery::Disconnect) {
+            "later"
+        } else {
+            "earlier"
+        };
+        let stored = steer_inputs(&node, &root, answered).await;
+        if recovery == Recovery::Disconnect {
+            refuse_disconnect(&node).await;
+        }
+        let told = switch_with_pending_inputs(&node).await;
+        if recovery == Recovery::Disconnect {
+            allow_disconnect(&node).await;
+        }
+        if recovery == Recovery::Boot {
+            use crate::services::discord::router::message_handler::owner_recover;
+            use crate::services::session_host::terminal_switch::restore_choices;
+            end_switch(CHANNEL, false);
+            node.registry = Arc::new(HealthRegistry::new());
+            node.shared = stored.restart(node.shared);
+            assert_ne!(runtime_store::allocate_process_generation(), 0);
+            restore_choices(&node.pool).await.unwrap();
+            assert!(owner_recover(&node.shared, channel()).await);
+        } else {
+            queue_fault(&node.shared.mailbox(channel()), Fault::None).await;
+        }
+        let (discord, server) = refusing_gateway(&node).await;
+        let launched = Arc::new(Mutex::new(Vec::new()));
+        complete_launches(launched.clone());
+        let expected = match recovery {
+            Recovery::Periodic => {
+                assert!(writer_check(&node).await);
+                assert_eq!(items(&node).await, ["later"]);
+                assert!(launched.lock().unwrap().is_empty());
+                discord.allow_channel(CHANNEL);
+                vec!["later"]
+            }
+            Recovery::Arrival => {
+                discord.allow_channel(CHANNEL);
+                waiting(&node).await;
+                (node.shared.router_ports.owner_wake)(&node.shared, channel());
+                vec!["later", WAITING]
+            }
+            Recovery::Boot | Recovery::Disconnect => {
+                discord.allow_channel(CHANNEL);
+                writer_settles(&node).await;
+                vec!["earlier"]
+            }
+        };
+        until("the waiting inputs start", async || {
+            launched.lock().unwrap().len() >= expected.len() && items(&node).await.is_empty()
+        })
+        .await;
+        writer_settles(&node).await;
+        assert_eq!(*launched.lock().unwrap(), expected);
+        told_once(&discord);
+        assert!(
+            told.iter()
+                .any(|text| text.contains("답변 중 받은 글을 정리하고 있습니다")),
+            "{told:?}"
+        );
+        end_switch(CHANNEL, false);
+        server.abort();
+        node.finish().await;
+    });
+}
+
+async fn rex_node(rig: &herdr::P11TerminationRig, [hc, rex]: &Cores) -> (Node, impl Drop) {
+    let bound = Some(herdr::HostedState::Bound);
+    let node = Node::bind_booted(rig, bound, None, &ProviderKind::Claude, 1).await;
+    seed_selector(&node).await;
+    let row = (&*node.shared.token_hash, &*node.key);
+    let mut record = rig.record_as(row, herdr::HostedState::Bound, "claude");
+    let hosts = rex.take_over_stored(&node.pool, &mut record, &[hc]).await;
+    begin_switch(CHANNEL, HostKind::Rex, None);
+    end_switch(CHANNEL, true);
+    install_owner(&node).await;
+    {
+        let session = &mut rex.world().sessions[0];
+        session.conversation = SELECTOR.into();
+        session.resumes = ["claude", "--resume"];
+        session.report_task("working");
+    }
+    (node, hosts)
+}
+
+async fn ask_hc(node: &Node, id: &str) -> Vec<String> {
+    let data = data(node);
+    let asked = switch_terminal_for_tests(&data, channel(), "hc", id);
+    tokio::time::timeout(WAIT, asked).await.unwrap().unwrap()
+}
+
+async fn left_rex(node: &Node, [_, rex]: &Cores, told: &[String]) {
+    let moved = [
+        "기존 세션 종료를 확인했습니다.",
+        "다음 입력부터 hc에서 이어 가요.",
+    ];
+    assert!(told.ends_with(&moved.map(String::from)), "{told:?}");
+    assert_eq!(switching(CHANNEL), Some(HostKind::HerdrCore));
+    assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
+    assert!(!rex.world().sessions[0].live);
+    assert!(test_turn::active(&node.shared, channel()).await.is_none());
+    end_switch(CHANNEL, false);
+}
+
+#[test]
+fn terminal_leaves_rex_when_its_turn_ends_during_the_close_pg() {
+    let name = "restart_channel_tests::terminal_leaves_rex_when_its_turn_ends_during_the_close_pg";
+    leaves_rex_as_its_turn_ends(name, true);
+}
+
+#[test]
+fn terminal_leaves_rex_while_its_ended_turn_still_settles_pg() {
+    let name = "restart_channel_tests::terminal_leaves_rex_while_its_ended_turn_still_settles_pg";
+    leaves_rex_as_its_turn_ends(name, false);
+}
+
+fn leaves_rex_as_its_turn_ends(name: &str, during_close: bool) {
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::RunningTurn;
+    let Some((rig, cores, runtime, root)) = terminal_child(name, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = rex_node(&rig, &cores).await;
+        node.shared
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(serenity::Http::new("")));
+        let root = root.path().canonicalize().unwrap();
+        let stored = StoredRuntime::at(&root);
+        stored.attach(&node.shared);
+        let target = json!({"host":"herdr", "root":crate::config::runtime_root().unwrap(),
+            "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":herdr::EXECUTION});
+        let turn = RunningTurn::start(&node.shared, &root, CHANNEL, target).await;
+        if during_close {
+            let shared = node.shared.clone();
+            probe_after_close(Box::new(move || {
+                Box::pin(async move { turn.end(&shared).await })
+            }));
+        } else {
+            turn.settling(&node.shared).await;
+        }
+        let told = ask_hc(&node, "900812842").await;
+        left_rex(&node, &cores, &told).await;
+        node.finish().await;
+    });
+}
+
+#[test]
+fn a_refused_terminal_says_the_engine_stays_and_moves_when_asked_again_pg() {
+    let name = "restart_channel_tests::a_refused_terminal_says_the_engine_stays_and_moves_when_asked_again_pg";
+    let Some((rig, cores, runtime, _root)) = terminal_child(name, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = rex_node(&rig, &cores).await;
+        cores[1].reachable(false);
+        let told = ask_hc(&node, "900812843").await;
+        let last = told.last().unwrap();
+        assert!(last.contains("터미널 엔진을 바꾸지 않았습니다"), "{told:?}");
+        assert!(told.iter().all(|text| !text.contains("인사말")), "{told:?}");
+        assert_eq!(switching(CHANNEL), None);
+        cores[1].reachable(true);
+        assert!(cores[1].world().sessions[0].live);
+        let told = ask_hc(&node, "900812844").await;
+        left_rex(&node, &cores, &told).await;
         node.finish().await;
     });
 }

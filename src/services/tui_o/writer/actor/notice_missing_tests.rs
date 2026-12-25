@@ -36,7 +36,7 @@ async fn missing_evidence_waits_across_polls_and_a_fresh_writer_until_a_real_cha
         assert_eq!(calls(), (1, 1), "boot observes the debt once");
         for poll in 0..20 {
             tokio::time::advance(std::time::Duration::from_secs(1)).await;
-            actor.prepare_notices_for_test(&[]).await;
+            actor.prepare_notices_for_test().await;
             actor.deliver_owed_for_test(&progress).await;
             assert_eq!(
                 calls(),
@@ -146,7 +146,7 @@ async fn missing_evidence_arrival_wakes_and_posts_exactly_once() {
             }),
         })
         .unwrap();
-    actor.prepare_notices_for_test(&[]).await;
+    actor.prepare_notices_for_test().await;
     actor.deliver_owed_for_test(&progress).await;
     assert_eq!(
         *port.posts.lock().unwrap(),
@@ -155,15 +155,15 @@ async fn missing_evidence_arrival_wakes_and_posts_exactly_once() {
     assert!(actor.owed_for_test().is_empty());
     for _ in 0..10 {
         tokio::time::advance(std::time::Duration::from_secs(1)).await;
-        actor.prepare_notices_for_test(&[]).await;
+        actor.prepare_notices_for_test().await;
         actor.deliver_owed_for_test(&progress).await;
     }
     assert_eq!(port.posts.lock().unwrap().len(), 1);
     drop(actor);
     let mut actor = host(&o, port.clone(), Alarms::default(), u64::MAX);
     resume(&mut actor);
-    let fresh = actor.read_sources_for_test();
-    actor.prepare_notices_for_test(&fresh).await;
+    actor.read_sources_for_test();
+    actor.prepare_notices_for_test().await;
     actor.deliver_owed_for_test(&progress).await;
     assert!(actor.owed_for_test().is_empty());
     assert_eq!(
@@ -244,7 +244,7 @@ async fn proven_floor_replay_without_a_live_session_closes_and_clears_health() {
         assert!(crate::services::tui_o::alarm::health_reasons().contains(&waiting_reason));
         resume(&mut actor);
         actor.read_sources_for_test();
-        actor.prepare_notices_for_test(&[]).await;
+        actor.prepare_notices_for_test().await;
         actor.deliver_owed_for_test(&progress).await;
         assert_eq!(
             actor

@@ -51,7 +51,6 @@ pub(crate) fn admit_child_thread(
 
 pub(in crate::services::discord) use crate::services::discord::test_fixtures::fingerprint;
 
-/// Fingerprints of every file under `dir`, keyed by path.
 pub(in crate::services::discord) fn tree_fingerprint(
     dir: &Path,
 ) -> std::collections::BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
@@ -131,7 +130,6 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
     }
 }
 
-/// Unhooks the channel's owner wake when the case ends.
 pub(super) struct WakeHook(pub(super) poise::serenity_prelude::ChannelId);
 
 impl Drop for WakeHook {
@@ -142,12 +140,6 @@ impl Drop for WakeHook {
     }
 }
 
-/// `AGENTDESK_ROOT_DIR` is process-global, so we hold the shared test env lock
-/// (same as the sibling `recovery.rs` tests) for the whole test — otherwise a
-/// parallel test's `Drop` could restore the live root mid-run. Hold the
-/// returned tuple for the whole test. Tuple drop order is first-to-last, so it
-/// restores the env, deletes the temp dir, then releases the lock — all while
-/// still holding the lock.
 #[must_use]
 pub(in crate::services::discord) fn isolated_runtime_root() -> (
     crate::config::TestEnvVarGuard,

@@ -1,6 +1,3 @@
-//! The probe against an in-process socket fixture whose pong speaks an older protocol, so the
-//! check refuses before it reads or hashes any file.
-
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -15,7 +12,6 @@ use super::super::{HerdrArgs, run as herdr_run};
 use crate::config::TestEnvVarGuard;
 use crate::config::test_env_lock::acquire_shared_test_env_lock;
 
-/// Every request line the fixture read, one per connection that sent one.
 struct Fixture {
     requests: Arc<Mutex<Vec<Value>>>,
     stop: Arc<AtomicBool>,
@@ -77,7 +73,6 @@ impl Drop for Fixture {
     }
 }
 
-/// Everything under `dir`, so a probe that wrote anything shows up.
 fn tree(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -112,7 +107,6 @@ fn parse(args: &[&str]) -> HerdrArgs {
 #[test]
 fn probe_user_default_reports_the_reason_without_config_database_or_writes() {
     let _lock = acquire_shared_test_env_lock();
-    // Short enough for a Unix socket path on every runner.
     let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
     let root = dir.path().join("agentdesk-root");
     std::fs::create_dir(&root).unwrap();
@@ -154,7 +148,6 @@ fn probe_user_default_reports_the_reason_without_config_database_or_writes() {
         ),
         "probe_default_socket_reports_the_policy_reason_contract: {report}"
     );
-    // The fixture answers a readable pong of protocol 21: an unsupported server, named as seen.
     assert_eq!(report["server"], "herdr 0.9.3 / protocol 21", "{report}");
     assert!(
         report["action"]
@@ -163,7 +156,6 @@ fn probe_user_default_reports_the_reason_without_config_database_or_writes() {
         "probe_reports_the_same_action_as_health_contract: {report}"
     );
 
-    // Presence is reported apart from the policy reason: this socket answers, so nothing would start.
     assert_eq!(
         (
             &report["autostart"]["presence"],

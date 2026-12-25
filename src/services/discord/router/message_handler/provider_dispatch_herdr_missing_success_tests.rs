@@ -1,4 +1,3 @@
-//! The repaired front continues through production create, attach and the owner's first write.
 use super::*;
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig::SINGLE_PANE_TERMINATION;
 use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};

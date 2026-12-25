@@ -255,7 +255,6 @@ fn run_admission_rejects_foreign_old_duplicate_and_unsupported_inputs() {
             "zero-id" => run["identities"][0]["application_id"] = json!("0"),
             "unknown" => run["extra"] = json!(true),
             "writable" => {
-                // The FD is valid and names a regular file, but grants writes.
                 writable = OpenOptions::new()
                     .read(true)
                     .write(true)
@@ -381,7 +380,6 @@ fn run_admission_rejects_a_path_retargeted_after_exec() {
         expected["binary"]["device"] = json!(metadata.dev());
         expected["binary"]["inode"] = json!(metadata.ino());
         std::mem::forget(replacement);
-        // Path and inherited bytes agree; only the mapped-image proof distinguishes the run.
         unsafe {
             std::env::set_var("AGENTDESK_TEST_RUN", expected.to_string());
         }

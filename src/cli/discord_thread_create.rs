@@ -6,8 +6,8 @@ use std::{fs, path::PathBuf};
 #[cfg(all(test, unix))]
 use super::discord_thread_create_lock::ensure_secure_lock_directory;
 
+use crate::services::discord::http::ArchivedPublicPage;
 use poise::serenity_prelude as serenity;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
@@ -25,8 +25,6 @@ impl ParentMode {
             serenity::ChannelType::Text => Ok(Self::Text),
             serenity::ChannelType::News => Ok(Self::News),
             serenity::ChannelType::Forum => Ok(Self::Forum),
-            // Discord media channels use type 16. Serenity 0.12 represents
-            // that newer type through the non-exhaustive Unknown variant.
             serenity::ChannelType::Unknown(16) => Ok(Self::Media),
             other => Err(format!(
                 "unsupported parent channel type {} ({}); expected text, news, forum, or media",
@@ -144,8 +142,6 @@ async fn resolve_parent(
     http: &serenity::Http,
     parent_id: serenity::ChannelId,
 ) -> Result<ParentInfo, String> {
-    // Use the raw endpoint because Serenity 0.12's Channel deserializer
-    // rejects Discord's newer media channel type (16).
     let request = serenity::http::Request::new(
         serenity::http::Route::Channel {
             channel_id: parent_id,
@@ -235,16 +231,6 @@ async fn archived_public_page(
             "decode archived public threads under {parent_id}: {err}; creation was not attempted"
         )
     })
-}
-
-/// Archived-list responses require `has_more`. Serenity's shared
-/// `ThreadsData` model defaults that field because the active-thread endpoint
-/// omits it; using that model here would turn a malformed/partial archived
-/// response into a conclusive miss and permit a duplicate create.
-#[derive(Debug, Deserialize)]
-struct ArchivedPublicPage {
-    threads: Vec<serenity::GuildChannel>,
-    has_more: bool,
 }
 
 async fn find_existing_thread(
@@ -358,9 +344,6 @@ pub(super) async fn create(
     let normalized = normalized_name(request_name);
     let starter = message.filter(|message| !message.trim().is_empty());
 
-    // The OS file lock spans parent resolution, every lookup page, and the
-    // create request. Retries from separate AgentDesk processes therefore
-    // cannot both observe a miss and create the same logical thread.
     let _lock = acquire_thread_create_lock_async(parent_id, normalized.clone()).await?;
     let parent = resolve_parent(http, parent_id).await?;
     if let Some(thread) =
@@ -1166,8 +1149,6 @@ mod tests {
                 async move { create(&second_http, "100", "same-name", None, &[], 1440).await },
             );
 
-        // Mutation tooth: without the file flock the second invocation reaches
-        // the active-thread snapshot while the first is deliberately paused.
         let crossed_lock =
             tokio::time::timeout(Duration::from_millis(150), second_started.notified())
                 .await
@@ -1190,9 +1171,6 @@ mod tests {
             return;
         };
         let name = name.to_string_lossy();
-        // Keep the runtime alive until after the guard drops. This mirrors the
-        // one-shot CLI and catches a Windows mutex acquired on a Tokio
-        // blocking worker but incorrectly released from the caller thread.
         let runtime = std::env::var_os("ADK_THREAD_LOCK_USE_ASYNC")
             .map(|_| tokio::runtime::Runtime::new().expect("child Tokio runtime"));
         let lock = match runtime.as_ref() {
@@ -1276,9 +1254,6 @@ mod tests {
         )
         .unwrap();
 
-        // Keep the runtime (and, in the old broken implementation, its mutex-
-        // owning blocking worker) alive until the parent has observed whether
-        // cancellation really released the named mutex.
         let exit = PathBuf::from(
             std::env::var_os("ADK_THREAD_LOCK_EXIT").expect("runtime exit marker path"),
         );

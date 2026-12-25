@@ -1,4 +1,3 @@
-//! Exact registered-runtime receipts; an invalid historical row never proves foreign ownership.
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::services::discord::adk_session;
@@ -47,7 +46,6 @@ impl KeyReceipts {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoutineEvidence {
-    /// Empty row vectors preserve that an exact registered key was queried and had no receipt.
     pub keys: BTreeMap<String, KeyReceipts>,
     pub thread_running: bool,
 }

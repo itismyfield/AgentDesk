@@ -54,27 +54,6 @@ pub(in crate::services::discord::router) async fn original_still_queued(
         .any(|item| item.message_id == message || item.source_message_ids.contains(&message))
 }
 
-/// #3182: add the queue-pending reaction (📬 standalone / ➕ merged) and
-/// self-heal the late-add race.
-///
-/// Every `intake_gate` enqueue path adds this reaction AFTER one or more
-/// Discord `await`s (placeholder POST, queued-card render, dispatch-guard
-/// bookkeeping). During that await the active turn can finish and the
-/// queued-dispatch entrypoints (`DiscordGateway::dispatch_queued_turn` /
-/// `kickoff_idle_queues`) can dequeue THIS message and run their 📬/➕ reaction
-/// drain BEFORE the add lands — stranding the reaction on an
-/// already-promoted/processed message (the gate-path analog of the
-/// `intake_turn.rs` Surface-3 self-heal, #2036). So after the add await
-/// resolves, re-snapshot the mailbox and strip the reaction if the message is
-/// no longer queued.
-///
-/// Validity uses SOURCE MEMBERSHIP — head id OR any `source_message_ids`
-/// entry — for BOTH standalone and merged. The head-only rule is correct only
-/// for placeholder-card OWNERSHIP (one card per active turn); a merged source
-/// `B` that is still queued under a newer head `C` keeps a valid `➕`, so a
-/// head-only check would wrongly remove it. Reconciled queue-marker removal is
-/// best-effort (no-op when already cleared), and only the calling provider bot's
-/// own @me reaction is removed.
 pub(super) async fn add_queue_pending_reaction_self_healing(
     ctx: &serenity::Context,
     data: &Data,
@@ -130,12 +109,6 @@ async fn notify_pending_reaction_failure_http(
     ensure_queue_reaction_or_fallback_http(http, channel_id, shared, message_id, false).await;
 }
 
-/// #3903/#4024 — pure verdict for whether a post-enqueue deferred idle-queue
-/// drain must run after an intervention actually landed in the mailbox queue.
-///
-/// Schedule when the enqueue was accepted and no REAL (blocking) turn currently
-/// owns the slot. A background/system-injection turn is intentionally treated as
-/// non-blocking so queued user work does not strand behind it.
 pub(in crate::services::discord::router) fn should_schedule_post_enqueue_idle_drain(
     enqueued: bool,
     has_blocking_active_turn: bool,
