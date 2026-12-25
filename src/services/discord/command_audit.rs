@@ -1,6 +1,7 @@
 use std::io;
 
-use adk_engine::api_caller_observability::{AuthStrength, unverified_actor};
+use adk_engine::api_caller_observability::AuthStrength;
+use adk_runtime::services::session_forwarding::unverified_actor;
 use serde_json::json;
 use sqlx::PgPool;
 

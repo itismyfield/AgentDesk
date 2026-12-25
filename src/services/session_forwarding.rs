@@ -5,7 +5,6 @@ use reqwest::header::HeaderValue;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use crate::api_caller_observability::{AuthStrength, RequestPrincipal, unverified_actor};
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
 
 pub mod acp_cancel;
@@ -44,7 +43,8 @@ impl AuditCaller {
     }
 
     pub fn direct(verified: bool, headers: &HeaderMap) -> Self {
-        let claimed = RequestPrincipal::from_headers(headers, AuthStrength::None).claimed_caller();
+        let claimed = trimmed_header_value(headers, "x-agent-id")
+            .or_else(|| trimmed_header_value(headers, "x-channel-id"));
         Self { verified, claimed }
     }
 
@@ -64,6 +64,22 @@ impl AuditCaller {
             unverified_actor(self.claimed.as_deref())
         }
     }
+}
+
+pub fn unverified_actor(claimed: Option<&str>) -> String {
+    claimed.map_or_else(
+        || "api:unauthenticated".into(),
+        |name| format!("api:unverified:{}", name.escape_debug()),
+    )
+}
+
+pub fn trimmed_header_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }
 
 #[derive(Clone, Debug, PartialEq)]

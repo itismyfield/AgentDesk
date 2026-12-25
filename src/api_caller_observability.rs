@@ -1,5 +1,7 @@
 use axum::http::HeaderMap;
 
+use crate::services::session_forwarding::trimmed_header_value;
+
 pub const LOG_TARGET: &str = "agentdesk::api_caller_observability";
 
 enum_labels!(
@@ -42,22 +44,6 @@ impl RequestPrincipal {
             claimed_channel_id: trimmed_header_value(headers, "x-channel-id"),
         }
     }
-}
-
-pub fn unverified_actor(claimed: Option<&str>) -> String {
-    claimed.map_or_else(
-        || "api:unauthenticated".into(),
-        |name| format!("api:unverified:{}", name.escape_debug()),
-    )
-}
-
-fn trimmed_header_value(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
 }
 
 #[cfg(test)]
