@@ -1563,11 +1563,13 @@ fn write_agentdesk_config(
         channel.name = Some(mapping.channel_name.clone());
         channel.workspace = Some(workspace);
         channel.provider = Some(provider.to_string());
-        if let (Some(OnboardingAgentKind::Secretary), Some(answers)) =
-            (mapping.kind, &mapping.secretary_answers)
-        {
+        let prompt = mapping.system_prompt.as_deref().unwrap_or_default();
+        let answers = match (mapping.kind, &mapping.secretary_answers) {
+            (Some(OnboardingAgentKind::Secretary), Some(answers)) => answers.as_slice(),
+            _ => &[],
+        };
+        if !prompt.trim().is_empty() || !answers.is_empty() {
             let role = role_projection_from_channel(agent, provider, &channel);
-            let prompt = mapping.system_prompt.as_deref().unwrap_or_default();
             secretary::save(Path::new(&role.prompt_file), prompt, answers)?;
         }
         agent.channels.insert(provider, channel);
@@ -2178,7 +2180,24 @@ mod role_map_retirement_tests {
         let chosen = (Some("secretary"), Some(AgentKind::Secretary));
         let named = |name| json!([name, "", "한국어", "", ""]);
         for ((choice, expected), answers, before, after) in [
-            ((None, None), named("대장"), None, None),
+            (
+                (None, None),
+                named("대장"),
+                None,
+                Some("새 역할".to_owned()),
+            ),
+            (
+                (Some("general"), None),
+                named("대장"),
+                None,
+                Some("새 역할".to_owned()),
+            ),
+            (
+                chosen,
+                json!(["", "", "", "", ""]),
+                None,
+                Some("새 역할".to_owned()),
+            ),
             (
                 chosen,
                 named("대장"),
@@ -2215,6 +2234,8 @@ mod role_map_retirement_tests {
             channel["secretary_answers"] = answers;
             if let Some(before) = before {
                 std::fs::write(&role_prompt, before).unwrap();
+            } else if role_prompt.exists() {
+                std::fs::remove_file(&role_prompt).unwrap();
             }
             if let Some(kind) = choice {
                 channel["kind"] = json!(kind);

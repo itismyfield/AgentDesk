@@ -39,23 +39,33 @@ pub fn read(prompt: &str) -> Option<(Range<usize>, [String; 5])> {
 
 pub fn save(path: &Path, base: &str, changes: &[Option<String>]) -> Result<(), String> {
     let failed = |error: io::Error| format!("role prompt {}: {error}", path.display());
-    let saved = match fs::read_to_string(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => base.to_owned(),
-        saved => saved.map_err(failed)?,
+    let (saved, exists) = match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (base.to_owned(), false),
+        saved => (saved.map_err(failed)?, true),
     };
-    let Some((old, mut answers)) = read(&saved) else {
-        return Ok(());
-    };
-    for (answer, change) in answers.iter_mut().zip(changes) {
-        if let Some(change) = change {
-            answer.clone_from(change);
+    let mut next = saved.clone();
+    if let Some((old, mut answers)) = read(&saved) {
+        for (answer, change) in answers.iter_mut().zip(changes) {
+            if let Some(change) = change {
+                answer.clone_from(change);
+            }
         }
+        next.replace_range(old, &render(&answers));
     }
-    let section = render(&answers);
-    if section == saved[old.clone()] {
+    if next == saved && (exists || saved.trim().is_empty()) {
         return Ok(());
     }
-    fs::create_dir_all(path.parent().unwrap_or(path)).map_err(failed)?;
-    let next = [&saved[..old.start], &section, &saved[old.end..]].concat();
-    fs::write(path, next).map_err(failed)
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).map_err(failed)?;
+    if exists {
+        return fs::write(path, next).map_err(failed);
+    }
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(failed)?;
+    io::Write::write_all(&mut file, next.as_bytes()).map_err(failed)?;
+    file.persist_noclobber(path)
+        .map(drop)
+        .map_err(|error| failed(error.error))
 }
