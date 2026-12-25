@@ -489,14 +489,18 @@ pub async fn record_receipt(
 }
 
 pub(super) async fn exclude(pool: &PgPool, key: &PieceKey) -> Result<(), LedgerError> {
+    let mut tx = pool.begin().await?;
+    select(&mut *tx, key, " FOR UPDATE").await?;
     let sql = format!(
         "UPDATE o_piece_delivery SET failure = $6, revision = revision + 1, updated_at = NOW() \
-         WHERE {KEY_MATCH} AND failure IS DISTINCT FROM $6"
+         WHERE {KEY_MATCH} AND failure IS NULL \
+         AND NOT EXISTS (SELECT 1 FROM o_piece_receipts WHERE {KEY_MATCH})"
     );
     key.bind(sqlx::query(AssertSqlSafe(sql)))
         .bind(Failure::Excluded.as_str())
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(())
 }
 

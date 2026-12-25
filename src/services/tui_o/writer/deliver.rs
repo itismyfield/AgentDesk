@@ -182,14 +182,23 @@ impl<H> Drop for LeaseReturn<H> {
     }
 }
 
-pub(super) type PhysicalEnds = HashMap<SourceId, std::collections::BTreeSet<u64>>;
-
 #[derive(Default)]
 pub(super) struct StaleProgress {
     pub(super) suspension: super::suspension::Suspension,
     pub(super) closed_through: HashMap<SourceId, u64>,
     pub(super) progress: [HashMap<String, Option<SettledCoord>>; 4],
 }
+
+pub(super) type StaleJudge = Box<
+    dyn Fn(
+            &mut ChannelStore,
+            ShadowProvider,
+            super::suspension::Suspension,
+            &dyn Fn(&SourceId) -> bool,
+        ) -> Result<StaleProgress, WriterAlarm>
+        + Send
+        + Sync,
+>;
 
 pub struct ChannelWriter<P, L, A> {
     pub(super) native_notices: Option<super::input_notices::NativeNoticeLookup>,
@@ -201,7 +210,7 @@ pub struct ChannelWriter<P, L, A> {
     pub(super) boot: super::boot::Trace,
     pub(super) stale_backlog: Option<StaleProgress>,
     pub(super) confirmation_released: bool,
-    pub(super) physical_ends: PhysicalEnds,
+    pub(super) stale_judge: Option<StaleJudge>,
     pub(super) undecided: std::collections::HashSet<UnitKey>,
     pub(super) suspension: super::suspension::Suspension,
     channel: u64,
@@ -268,7 +277,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             boot: super::boot::Trace::new(channel, None, 0, 0),
             stale_backlog: None,
             confirmation_released: false,
-            physical_ends: Default::default(),
+            stale_judge: None,
             undecided: Default::default(),
             suspension: super::suspension::Suspension::default(),
             channel,

@@ -1,13 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 
-use super::binding::{BindingEvents, bound_source};
-use super::deliver::{ChannelWriter, PhysicalEnds, StaleProgress};
+use super::binding::{BindingEvent, BindingEvents, bound_source};
+use super::deliver::{ChannelWriter, StaleProgress};
 use super::pieces::PieceWork;
 use super::reply_anchor::ReplyRef;
-use super::restart_end::{BacklogScan, BootBacklog, ProgressKind};
+use super::restart_end::{BacklogScan, BootBacklog, ProgressKind, Projection, verified_now};
 use super::suspension::Suspension;
 use super::turn_summary::{claude_resume_chrome_row, timestamp};
 use super::{AlarmSink, DeliveryLease, DiscordPort, WriterAlarm};
@@ -119,7 +120,7 @@ impl BacklogScan {
 
     fn read_line(
         &mut self,
-        provider: ShadowProvider,
+        (channel, provider): (u64, ShadowProvider),
         source: &SourceId,
         record: &CapturedRecord,
         legacy_thinking: bool,
@@ -128,7 +129,14 @@ impl BacklogScan {
             let facts = classify(provider, &value);
             (value, facts)
         });
-        self.read(provider, source, record, parsed.as_ref(), legacy_thinking);
+        let parsed = parsed.as_ref();
+        self.read(provider, source, record, parsed, legacy_thinking);
+        let ended = self
+            .ends
+            .end_after((channel, provider), source, record, parsed);
+        if let Some(through) = ended {
+            self.close(through, None);
+        }
     }
 
     fn read_spool(
@@ -136,22 +144,18 @@ impl BacklogScan {
         store: &mut ChannelStore,
         provider: ShadowProvider,
         source: &SourceId,
-        ends: &PhysicalEnds,
     ) -> Result<(), StoreError> {
-        let ends = ends.get(source);
+        let scope = (store.init().channel, provider);
         store.for_each_frame(source, |frame, version| {
             if let SpoolFrame::Record(record) = frame {
-                self.read_line(provider, source, &record, version < THINKING_LABEL_VERSION);
-                if ends.is_some_and(|ends| ends.contains(&record.end)) {
-                    self.close(record.end, None);
-                }
+                self.read_line(scope, source, &record, version < THINKING_LABEL_VERSION);
             }
         })
     }
 
     fn read_tail(
         &mut self,
-        provider: ShadowProvider,
+        scope: (u64, ShadowProvider),
         source: &SourceId,
         at: u64,
         end: u64,
@@ -167,7 +171,7 @@ impl BacklogScan {
                 return None;
             }
             for record in batch.records {
-                self.read_line(provider, source, &record, false);
+                self.read_line(scope, source, &record, false);
             }
         }
         capture.validate_handoff().ok()
@@ -205,7 +209,8 @@ impl BootBacklog {
                 );
             }
         }
-        Self::over(store, provider, suspension, sources)
+        let history = bindings.binding_history(channel).unwrap_or_default();
+        Self::over(store, provider, suspension, sources, &history)
     }
 
     fn over(
@@ -213,6 +218,7 @@ impl BootBacklog {
         provider: ShadowProvider,
         suspension: &Suspension,
         sources: HashSet<SourceId>,
+        history: &[BindingEvent],
     ) -> Self {
         let mut scan = HashMap::new();
         for source in sources {
@@ -233,25 +239,37 @@ impl BootBacklog {
                 },
             );
         }
-        Self { provider, scan }
+        let bound = history
+            .iter()
+            .filter_map(|event| Some((bound_source(event)?.clone(), event.seq)));
+        Self {
+            provider,
+            scan,
+            bound_at: bound.collect(),
+        }
     }
 
-    pub(super) fn released(
+    fn released(
         store: &mut ChannelStore,
         provider: ShadowProvider,
         suspension: Suspension,
-        ends: &PhysicalEnds,
-        wanted: impl Fn(&SourceId) -> bool,
-    ) -> Result<StaleProgress, StoreError> {
+        history: &[BindingEvent],
+        wanted: &dyn Fn(&SourceId) -> bool,
+    ) -> Result<StaleProgress, WriterAlarm> {
+        let ends = verified_now(store, provider, history)?;
         let attached = store.cursors().map(|cursor| cursor.source.clone());
         let attached = attached.collect();
-        let mut backlog = Self::over(store, provider, &suspension, attached);
+        let mut backlog = Self::over(store, provider, &suspension, attached, history);
         backlog.scan.retain(|source, scan| {
             let unread = |stamp: &Fingerprint| stamp.len > scan.spool_through;
             wanted(source) || scan.native.as_ref().is_some_and(unread)
         });
         for (source, scan) in &mut backlog.scan {
-            scan.read_spool(store, provider, source, ends)?;
+            scan.ends = Projection::over(&ends, source);
+            scan.read_spool(store, provider, source)
+                .map_err(|error| WriterAlarm::Halted {
+                    detail: format!("released backlog: {error:?}"),
+                })?;
         }
         Ok(backlog.finish(store, suspension))
     }
@@ -317,7 +335,12 @@ impl BootBacklog {
             {
                 let before = (scan.closed.len(), scan.last_footer.clone());
                 if scan
-                    .read_tail(self.provider, &source, at, stamp.len)
+                    .read_tail(
+                        (store.init().channel, self.provider),
+                        &source,
+                        at,
+                        stamp.len,
+                    )
                     .is_none()
                     || !unchanged(&stamp)
                 {
@@ -327,7 +350,8 @@ impl BootBacklog {
             }
             answers.extend(scan.answers);
             if parent_of(store.init().channel, &source).is_none() {
-                last_footer = last_footer.max(scan.last_footer);
+                let bound_at = self.bound_at.get(&source).copied().unwrap_or(0);
+                last_footer = last_footer.max(scan.last_footer.map(|last| (bound_at, last)));
             }
             scan.closed
                 .sort_unstable_by_key(|span| (span.end, span.start));
@@ -351,7 +375,7 @@ impl BootBacklog {
             result.progress[ProgressKind::Thinking as usize].remove(&key);
             result.progress[ProgressKind::LegacyThinking as usize].remove(&key);
         }
-        if let Some((_, first)) = last_footer {
+        if let Some((_, (_, first))) = last_footer {
             result.progress[ProgressKind::Footer as usize].remove(&first);
         }
         result
@@ -359,24 +383,37 @@ impl BootBacklog {
 }
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
+    pub(super) fn judge_stale_with(&mut self, bindings: Arc<impl BindingEvents>) {
+        self.stale_judge = Some(Box::new(move |store, provider, suspension, wanted| {
+            let history = bindings
+                .binding_history(store.init().channel)
+                .map_err(|detail| WriterAlarm::Halted { detail })?;
+            BootBacklog::released(store, provider, suspension, &history, wanted)
+        }));
+    }
+
+    pub(super) fn released_backlog(
+        &mut self,
+        provider: ShadowProvider,
+        wanted: &dyn Fn(&SourceId) -> bool,
+    ) -> Option<StaleProgress> {
+        let suspension = self.suspension.clone();
+        let judge = self.stale_judge.take();
+        let judged = match &judge {
+            Some(judge) => judge(self.store(), provider, suspension, wanted),
+            None => BootBacklog::released(self.store(), provider, suspension, &[], wanted),
+        };
+        self.stale_judge = judge;
+        judged.map_err(|alarm| self.stop(alarm)).ok()
+    }
+
     pub(super) fn exclude_ended_thought(&mut self, unit: &UnitKey) -> bool {
         if unit.kind != UnitKind::Body {
             return false;
         }
-        let suspension = self.suspension.clone();
-        let ends = std::mem::take(&mut self.physical_ends);
-        let judged =
-            BootBacklog::released(self.store(), unit.provider, suspension, &ends, |_| true);
-        self.physical_ends = ends;
-        let ended = match judged {
-            Ok(stale) => stale.thought(&unit.native_key).is_some(),
-            Err(error) => {
-                self.stop(WriterAlarm::Halted {
-                    detail: format!("ended thought: {error:?}"),
-                });
-                false
-            }
-        };
+        let ended = self
+            .released_backlog(unit.provider, &|_| true)
+            .is_some_and(|stale| stale.thought(&unit.native_key).is_some());
         if ended {
             self.stale_backlog.get_or_insert_default();
             let _ = self.record(LedgerEntry::Excluded {
