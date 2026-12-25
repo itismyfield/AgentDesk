@@ -60,21 +60,14 @@ fn model_name(raw: &str) -> Option<&str> {
     .then_some(name)
 }
 
-fn cause_and_action(outcome: Outcome) -> Option<(&'static str, &'static str)> {
-    match outcome {
-        Outcome::AccountLimited => Some((
-            "계정 사용량 한도에 도달했어요.",
-            provider_error_presentation::ACCOUNT_LIMIT_ACTION,
-        )),
-        Outcome::ModelUnavailable => Some((
-            "잠시 모델을 부르지 못했어요.",
-            "같은 글을 다시 보내 주세요. 계속되면 `/model`에서 모델을 확인해 주세요.",
-        )),
-        Outcome::AuthenticationFailed => Some((
-            "계정 인증에 실패했어요.",
-            "계정에 다시 로그인한 뒤 같은 요청을 보내 주세요.",
-        )),
-        Outcome::Completed | Outcome::Cancelled | Outcome::Failed => None,
+impl Outcome {
+    fn cause(self) -> FailureCause {
+        match self {
+            Self::AccountLimited => FailureCause::Limit,
+            Self::ModelUnavailable => FailureCause::Model,
+            Self::AuthenticationFailed => FailureCause::Authentication,
+            Self::Completed | Self::Cancelled | Self::Failed => FailureCause::Other,
+        }
     }
 }
 
@@ -143,7 +136,7 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
     {
         quota.append(&mut line);
     }
-    if let Some((cause, action)) = cause_and_action(outcome) {
+    if let Some((cause, action)) = provider_error_presentation::cause_and_action(outcome.cause()) {
         line.push_str(&format!("\n{cause} {action}"));
     }
     line
