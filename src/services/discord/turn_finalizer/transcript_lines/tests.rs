@@ -257,7 +257,38 @@ fn native_claude_request_blobs_keep_tool_times_and_agent_usage() {
         [
             (Some("agent"), Some(415), Some(23)),
             (Some("before"), Some(150), None),
-            (Some("after"), Some(400), None),
+            (Some("after"), Some(260), None),
+        ]
+    );
+}
+
+#[test]
+fn native_claude_calls_queued_behind_a_bash_are_timed_from_its_end() {
+    use serde_json::json;
+
+    let call = |id: &str, name| json!({"type":"tool_use","id":id,"name":name,"input":{}});
+    let done = |id: &str| json!({"type":"tool_result","tool_use_id":id,"content":"done"});
+    let events = native_claude_events(&[
+        native_claude_row("assistant", 100, call("sleep-3", "Bash")),
+        native_claude_row("assistant", 110, call("sleep-1", "Bash")),
+        native_claude_row("user", 415, done("sleep-3")),
+        native_claude_row("user", 533, done("sleep-1")),
+        native_claude_row("assistant", 600, call("short", "Read")),
+        native_claude_row("assistant", 610, call("long", "Read")),
+        native_claude_row("user", 700, done("short")),
+        native_claude_row("user", 800, done("long")),
+    ]);
+    let timed: Vec<_> = events
+        .iter()
+        .map(|event| (event.span_id.as_deref(), event.offset_ms, event.exec_ms))
+        .collect();
+    assert_eq!(
+        timed,
+        [
+            (Some("sleep-3"), Some(100), Some(315)),
+            (Some("sleep-1"), Some(110), Some(118)),
+            (Some("short"), Some(600), Some(100)),
+            (Some("long"), Some(610), Some(190)),
         ]
     );
 }

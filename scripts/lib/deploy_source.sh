@@ -185,15 +185,33 @@ PY
     echo "▸ Release source manifest: $manifest_path"
 }
 
+_remote_freshness_required() {
+    [ "${AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS:-0}" != "1" ] \
+        && [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" != "1" ] \
+        && [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] \
+        && git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1
+}
+
+_fetch_deploy_source_sha() {
+    local remote_name="$1" remote_branch="$2" deploy_ref=refs/agentdesk-deploy/source
+    if ! git -C "$REPO" fetch --quiet --no-tags --no-write-fetch-head --refmap= \
+        "$remote_name" "+refs/heads/${remote_branch}:${deploy_ref}"; then
+        echo "✗ Could not refresh ${remote_name}/${remote_branch}; refusing release deploy from unverifiable source"
+        echo "  Set AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS=1 only for an intentional offline deploy."
+        exit 1
+    fi
+    DEPLOY_FETCHED_SHA="$(git -C "$REPO" rev-parse --verify "$deploy_ref")"
+}
+
 _verify_deploy_target_sha() {
-    local head_sha
+    local main_ref="$1" head_sha
     head_sha="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || true)"
     if [ "$head_sha" != "$DEPLOY_TARGET_SHA" ]; then
         echo "✗ Refusing release deploy: HEAD (${head_sha}) does not match AGENTDESK_DEPLOY_TARGET_SHA (${DEPLOY_TARGET_SHA})"
         echo "  Check out the target commit first (for example: git reset --hard ${DEPLOY_TARGET_SHA} on main)."
         exit 1
     fi
-    if ! git -C "$REPO" merge-base --is-ancestor "$DEPLOY_TARGET_SHA" origin/main 2>/dev/null; then
+    if ! git -C "$REPO" merge-base --is-ancestor "$DEPLOY_TARGET_SHA" "$main_ref" 2>/dev/null; then
         echo "✗ Refusing release deploy: AGENTDESK_DEPLOY_TARGET_SHA (${DEPLOY_TARGET_SHA}) is not an ancestor of origin/main"
         echo "  Only commits already merged to origin/main may be deployed as a pinned target."
         exit 1
@@ -217,24 +235,17 @@ _verify_deploy_target_ci_green() {
 }
 
 _check_repo_remote_freshness() {
-    [ "${AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS:-0}" != "1" ] || return 0
-    [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" != "1" ] || return 0
-    [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] || return 0
-    git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+    _remote_freshness_required || return 0
 
     if [ -n "${DEPLOY_TARGET_SHA:-}" ]; then
         echo "▸ Checking git freshness against origin/main (pinned target)..."
-        if ! git -C "$REPO" fetch --quiet origin main; then
-            echo "✗ Could not refresh origin/main; refusing release deploy from unverifiable source"
-            echo "  Set AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS=1 only for an intentional offline deploy."
-            exit 1
-        fi
-        _verify_deploy_target_sha
+        _fetch_deploy_source_sha origin main
+        _verify_deploy_target_sha "$DEPLOY_FETCHED_SHA"
         [ "$DEPLOY_PEER_INVOCATION" = "1" ] || _verify_deploy_target_ci_green
         return 0
     fi
 
-    local upstream_ref remote_name remote_branch head_sha upstream_sha behind_count
+    local upstream_ref remote_name remote_branch head_sha behind_count
     upstream_ref="$(git -C "$REPO" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
     if [ -z "$upstream_ref" ]; then
         echo "⚠ No git upstream configured for $(git -C "$REPO" branch --show-current 2>/dev/null || echo HEAD); skipping remote freshness check"
@@ -244,17 +255,12 @@ _check_repo_remote_freshness() {
     remote_name="${upstream_ref%%/*}"
     remote_branch="${upstream_ref#*/}"
     echo "▸ Checking git freshness against ${upstream_ref}..."
-    if ! git -C "$REPO" fetch --quiet "$remote_name" "$remote_branch"; then
-        echo "✗ Could not refresh ${upstream_ref}; refusing release deploy from unverifiable source"
-        echo "  Set AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS=1 only for an intentional offline deploy."
-        exit 1
-    fi
+    _fetch_deploy_source_sha "$remote_name" "$remote_branch"
 
     head_sha="$(git -C "$REPO" rev-parse HEAD)"
-    upstream_sha="$(git -C "$REPO" rev-parse "$upstream_ref")"
-    [ "$head_sha" != "$upstream_sha" ] || return 0
+    [ "$head_sha" != "$DEPLOY_FETCHED_SHA" ] || return 0
 
-    behind_count="$(git -C "$REPO" rev-list --count "HEAD..$upstream_ref" 2>/dev/null || echo 0)"
+    behind_count="$(git -C "$REPO" rev-list --count "HEAD..$DEPLOY_FETCHED_SHA" 2>/dev/null || echo 0)"
     if [ "$behind_count" != "0" ]; then
         echo "✗ Repo HEAD is behind ${upstream_ref} by ${behind_count} commit(s); refusing stale release deploy"
         echo "  Pull/rebase before deploy, or set AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS=1 only when intentional."
@@ -263,10 +269,12 @@ _check_repo_remote_freshness() {
 }
 
 _check_repo_source_identity() {
-    if [ -n "${DEPLOY_TARGET_SHA:-}" ]; then
-        _verify_deploy_target_sha
-        [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" != "1" ] || return 0
+    local main_ref=origin/main
+    if _remote_freshness_required; then
+        _fetch_deploy_source_sha origin main
+        main_ref="$DEPLOY_FETCHED_SHA"
     fi
+    [ -z "${DEPLOY_TARGET_SHA:-}" ] || _verify_deploy_target_sha "$main_ref"
     [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" != "1" ] || return 0
     [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] || return 0
     git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
@@ -282,17 +290,10 @@ _check_repo_source_identity() {
         dirty_flag=false
     fi
 
-    if [ "${AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS:-0}" != "1" ]; then
-        if ! git -C "$REPO" fetch --quiet origin main; then
-            echo "✗ Could not refresh origin/main; refusing release deploy from unverifiable source"
-            echo "  Set AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS=1 only for an intentional offline deploy."
-            exit 1
-        fi
-    fi
-    main_sha="$(git -C "$REPO" rev-parse origin/main 2>/dev/null || true)"
+    main_sha="$(git -C "$REPO" rev-parse "$main_ref" 2>/dev/null || true)"
     main_short=""
     if [ -n "$main_sha" ]; then
-        main_short="$(git -C "$REPO" rev-parse --short=12 origin/main 2>/dev/null || true)"
+        main_short="$(git -C "$REPO" rev-parse --short=12 "$main_ref" 2>/dev/null || true)"
     fi
 
     echo "▸ Build source: branch=${branch} head=${head_short} origin/main=${main_short:-unknown} dirty=${dirty_flag}"
