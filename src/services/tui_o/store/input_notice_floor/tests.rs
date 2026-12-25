@@ -27,25 +27,31 @@ fn a_floor_symlink_is_never_followed_or_replaced() {
 #[test]
 fn writers_booting_together_on_an_empty_root_all_raise_the_floor() {
     use crate::services::tui_o::store::{OStore, STORE_DIR_NAME, StoreConfig};
+    use crate::test_support::wait::{WAIT_CAP, join_within};
+    use std::sync::{Arc, Barrier};
     const WRITERS: usize = 40;
     let (mut failed, mut leftover) = (Vec::new(), Vec::new());
     for _ in 0..10 {
         let runtime = tempfile::tempdir().unwrap();
         let root = runtime.path().join(STORE_DIR_NAME);
-        let start = std::sync::Barrier::new(WRITERS);
-        let boot = || {
-            start.wait();
-            let open = || OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime.path());
-            open()?;
-            before_append(&root, true)?;
-            open()?;
-            before_scheduled_append(&root)
+        let start = Arc::new(Barrier::new(WRITERS));
+        let boot = |_| {
+            let (start, runtime, root) =
+                (start.clone(), runtime.path().to_path_buf(), root.clone());
+            std::thread::spawn(move || {
+                start.wait();
+                let open = || OStore::open_if_enabled(&StoreConfig { enabled: true }, &runtime);
+                open()?;
+                before_append(&root, true)?;
+                open()?;
+                before_scheduled_append(&root)
+            })
         };
-        std::thread::scope(|scope| {
-            let writers: Vec<_> = (0..WRITERS).map(|_| scope.spawn(&boot)).collect();
-            let results = writers.into_iter().map(|writer| writer.join().unwrap());
-            failed.extend(results.filter_map(Result::err));
-        });
+        let writers: Vec<_> = (0..WRITERS).map(boot).collect();
+        let results = writers
+            .into_iter()
+            .map(|writer| join_within(writer, WAIT_CAP));
+        failed.extend(results.filter_map(Result::err));
         let names = fs::read_dir(&root)
             .unwrap()
             .map(|entry| entry.unwrap().file_name());
