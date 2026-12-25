@@ -365,3 +365,47 @@ async fn assert_retired_child_holds(id: u64, named: bool) {
         Some("herdr_owner_mismatch")
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_live_pane_whose_row_is_gone_holds_until_only_its_shell_is_left_pg() {
+    use crate::services::session_host::herdr::pane_probe::test_support::{FakeOs, env_naming};
+    use crate::services::session_host::herdr_socket_rig_tests::SHELL;
+    let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+    let id = 71_340_450;
+    let rig = Rig::new_on(make, id, true, false).await;
+    rig.shared.core.lock().await.sessions.remove(&rig.channel);
+    unname(&rig, id);
+    let herdr = HerdrRig::start();
+    let context = herdr.context(NONCE);
+    let mut launch: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&context).unwrap()).unwrap();
+    launch["channel_id"] = id.into();
+    std::fs::write(&context, serde_json::to_vec(&launch).unwrap()).unwrap();
+    let snapshot = serde_json::json!({"version": "0.9.3", "protocol": 22, "layouts": [], "agents": [],
+        "workspaces": [{"workspace_id": "w1", "label": format!("before-rename#{NONCE}"),
+            "pane_count": 1, "tab_count": 1}],
+        "tabs": [{"workspace_id": "w1", "tab_id": "w1:1", "label": "1", "pane_count": 1}],
+        "panes": [{"pane_id": PANE, "terminal_id": "t1", "workspace_id": "w1", "tab_id": "w1:1",
+            "focused": false, "agent_status": "idle", "revision": 7}]});
+    herdr.answer(
+        "session.snapshot",
+        serde_json::json!({"type": "session_snapshot", "snapshot": snapshot}),
+    );
+    let at = crate::config::session_hosts::herdr_endpoint(id).unwrap();
+    let endpoint = session_host::HerdrEndpoint::new_for_test(
+        &at.execution_node,
+        &at.key,
+        herdr.socket(),
+        &at.herdr_session,
+    )
+    .unwrap();
+    let _registry = herdr.policy_registry_on_this_thread(endpoint, |mut host| {
+        let os = FakeOs::launched(env_naming(&context));
+        host.set_process_os_for_test(Box::new(os), std::time::Duration::ZERO);
+        host
+    });
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    assert_eq!(tick(&rig).await.reason, "session_identity_unresolved");
+    herdr.foreground(&[SHELL]);
+    assert_eq!(settle_and_take(&rig, "shell").await, ("no_session", true));
+}

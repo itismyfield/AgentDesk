@@ -573,6 +573,45 @@ impl SocketHerdrLaunchHost {
         (read.map_err(|error| format!("{error:?}")), witness)
     }
 
+    pub fn launch_may_run(&self, owns: impl Fn(&str) -> bool) -> bool {
+        self.endpoints
+            .iter()
+            .any(|(_, transport)| self.runs_launch(transport, &owns).unwrap_or(true))
+    }
+
+    fn runs_launch(
+        &self,
+        transport: &HerdrSocketTransport,
+        owns: &impl Fn(&str) -> bool,
+    ) -> Result<bool, String> {
+        let witness = transport
+            .server_witness()
+            .map_err(|why| format!("{why:?}"))?;
+        let snapshot = residue::snapshot_on(transport, &witness, &self.next_id)?;
+        let marked = |label: &str| Some(label.rsplit_once('#')?.1.to_owned());
+        for tab in snapshot.checked_tabs()? {
+            let mut workspaces = snapshot.workspaces.iter().flatten();
+            let workspace = workspaces.find(|held| held.workspace_id == tab.workspace_id);
+            let nonce = marked(&tab.label).or_else(|| {
+                let workspace = workspace?;
+                let token = workspace.launch_token().map(str::to_owned);
+                token.or_else(|| marked(&workspace.label))
+            });
+            let launched = nonce.is_some_and(|nonce| owns(&nonce));
+            let mut panes = snapshot.panes.iter().filter(|pane| {
+                launched && pane.workspace_id == tab.workspace_id && pane.tab_id == tab.tab_id
+            });
+            if panes.any(|pane| {
+                let reading = self.read_processes(transport, &pane.pane_id);
+                let occupant = pane_probe::occupant(reading, self.os.as_ref(), &witness);
+                !matches!(occupant, pane_probe::PaneOccupant::LoneShell { .. })
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Both policies authorize each mutation against the same server witness.
     fn create_checked(
         &self,
