@@ -26,8 +26,9 @@ pub const SAFETY_REFUSAL_VERSION: u32 = 13;
 pub const CODEX_ASYNC_MESSAGE_VERSION: u32 = 14;
 pub const CODEX_REASONING_SUMMARY_VERSION: u32 = 15;
 pub(crate) const CODEX_BODYLESS_ABORT_VERSION: u32 = 16;
+pub(crate) const CODEX_ERROR_FOOTER_VERSION: u32 = 17;
 /// Raised when unit identity, turn extraction or historical rules change; old samples do not mix.
-pub const IDENTITY_VERSION: u32 = CODEX_BODYLESS_ABORT_VERSION;
+pub const IDENTITY_VERSION: u32 = CODEX_ERROR_FOOTER_VERSION;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

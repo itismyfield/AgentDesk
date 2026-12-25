@@ -2067,6 +2067,7 @@ adk-runtime services::tui_o::writer::tests::codex_launch_cause::unproven_context
 adk-runtime services::tui_o::writer::tests::tool_result_tests::tool_image_post_skips_current_user_upload_and_settles_results | removed | i8964-reupload-by-path-fx (landing train): test removed by the item, justification row restored at assembly
 adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
 adk-runtime services::tui_o::writer::tool_images::turns_tests::late_image_call_turn_survives_closed_opener_gc_and_restart | removed | #10161: 제품 호출 0인 tool image 의무·늦은 확인 함수 삭제에 따른 전용 시험
+adk-runtime services::tui_o::writer::turn_summary_tests::bodyless_codex_quota_terminal_yields_only_its_own_guidance | removed | i8651-codex-limit-footer (landing train): test removed by the item, justification row restored at assembly
 adk-runtime services::tui_prompt_dedupe::binding_events::codex_claim_tests::failed_durable_append_never_publishes_proof_or_watch_notification | removed | #9307: 폐기한 verified 소유권 요청의 기록 및 증명 발급만 검사했다.
 adk-runtime services::tui_prompt_dedupe::binding_events::codex_claim_tests::pending_survives_restart_and_child_rejection_unblocks_the_parent | removed | #9307: 폐기한 verified 소유권 요청의 기록 및 증명 발급만 검사했다.
 adk-runtime services::tui_prompt_dedupe::handoff::tests::a_held_input_is_observed_once_when_its_handoff_ends_unbound | removed | #7651: 쓰는 곳이 없는 Codex 인계 보관과 함께 지웠다.
