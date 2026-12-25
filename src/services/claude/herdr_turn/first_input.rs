@@ -632,6 +632,8 @@ pub(super) fn observe<T: Seat>(
         )
     };
     if !transcript_ready() {
+        #[cfg(any(test, feature = "test-support"))]
+        start_offset::test_hooks::poll(path);
         let started = Instant::now();
         let timeout = Duration::from_secs(120);
         let mut interval = Duration::from_millis(10);

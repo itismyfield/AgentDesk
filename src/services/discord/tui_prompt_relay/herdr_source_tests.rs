@@ -992,6 +992,92 @@ impl Herdr {
 }
 
 #[test]
+fn a_split_first_record_without_a_start_hook_survives_exit_before_turn_end_pg() {
+    use crate::services::claude::herdr_turn::{observe_cold_prompt_for_tests, start_offset};
+    use crate::services::provider::{CancelToken, cancel_token_claude_interrupt::HerdrTurnStart};
+    use crate::services::session_host::herdr_socket_rig_tests::HerdrRig;
+    use std::io::Write;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let herdr = &mut Herdr::with_runtime("split-first", rt);
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_as_on_this_thread("test-node", "herdr.default", "agentdesk");
+    let endpoint = HerdrLaunchEndpoint {
+        execution_node: "test-node".into(),
+        config_key: "herdr.default".into(),
+        socket_addr: rig.socket().display().to_string(),
+        herdr_session: "agentdesk".into(),
+    };
+    let session = uuid();
+    let nonce = herdr.launch_on(
+        &session,
+        endpoint.clone(),
+        Launcher {
+            fixture_grants: Default::default(),
+            pane_id: PANE,
+            evidence: expected("unused", 100),
+        },
+        None,
+    );
+    let reader = herdr.pane(&nonce, |_| {});
+    assert!(matches!(
+        herdr.launched(&nonce, &session, &reader),
+        HerdrSourceAttach::Published { bound: false, .. }
+    ));
+    let HostedLookup::Found(row) = herdr.rt.block_on(load(&herdr.pool, &herdr.owner)) else {
+        panic!("missing launch");
+    };
+    let HostedRecord::Known(record) = &row.record else {
+        panic!("missing execution")
+    };
+    let path = herdr.ingress.path(&session);
+    let token = Arc::new(CancelToken::new());
+    token
+        .prepare_herdr_interrupt(ProviderKind::Claude, &herdr.owner)
+        .record_turn_start(HerdrTurnStart::at_end_of(
+            &nonce,
+            &path,
+            Some(chrono::Utc::now()),
+        ));
+    let turn = HerdrTurn {
+        pool: &herdr.pool,
+        owner: herdr.owner.clone(),
+        channel_id: herdr.channel,
+        endpoint,
+        row: Some(&row.record),
+        prompt: "first input",
+        working_dir: path.parent().unwrap().to_str().unwrap(),
+        session_id: None,
+        force_fresh: false,
+        system_prompt: None,
+        model: None,
+        effort: None,
+        fast_mode: None,
+        hook_endpoint: None,
+        cancel: Some(token.clone()),
+    };
+    let mut file = std::fs::File::create(&path).unwrap();
+    write!(file, "{}", json!({"type":"mode","sessionId":session})).unwrap();
+    start_offset::test_hooks::on_poll_once(
+        &path,
+        Box::new(move || {
+            writeln!(file).unwrap();
+            token.mark_completion_cleanup();
+        }),
+    );
+    let (sender, _receiver) = std::sync::mpsc::channel();
+    let entered = herdr.rt.enter();
+    observe_cold_prompt_for_tests(&turn, record, (&session, path.clone()), sender).unwrap();
+    drop(entered);
+    herdr.exit_first_turn(&nonce);
+    assert_eq!(herdr.saved_session().as_deref(), Some(session.as_str()));
+}
+
+#[test]
 fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
     let unfinished = r#"{"type":"user","message":{"role":"user","content":"first message"}}"#;
     let started = format!("{}\n{unfinished}", json!({"type": "mode"}));
