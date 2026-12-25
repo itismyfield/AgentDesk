@@ -16,6 +16,7 @@ import { DetailDockPane, useDetailDock } from "./detailDock";
 import PipelineEditor from "./PipelineEditor";
 import { PipelineHistory } from "./PipelineHistory";
 import ProjectBoard from "./ProjectBoard";
+import ProjectControls from "./ProjectControls";
 import { ProjectItemPanel } from "./ProjectItemPanel";
 import ProjectList from "./ProjectList";
 import ProjectTaskList from "./ProjectTaskList";
@@ -90,7 +91,7 @@ function ProjectWork({ projectId, view, selectedId, onOpen, onClose, language, t
   );
 }
 
-function ProjectDetail({ id, language, tr }: { id: string; language: string; tr: Tr }) {
+function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnected: boolean; language: string; tr: Tr }) {
   const isKo = language === "ko";
   const phone = useIsMobile();
   const [params, setParams] = useSearchParams();
@@ -148,6 +149,9 @@ function ProjectDetail({ id, language, tr }: { id: string; language: string; tr:
               </div>
               {project.description ? <Cap className="max-w-[72ch] whitespace-pre-wrap">{project.description}</Cap> : null}
               {project.sources.github.status !== "ok" ? <Cap>{tr("GitHub 정보가 최신이 아닐 수 있어요.", "GitHub details may be out of date.")}</Cap> : null}
+              {project.controls && project.status !== "archived" ? (
+                <ProjectControls project={project} tr={tr} observed={query.dataUpdatedAt} connected={wsConnected} stale={query.isError || query.isStale || query.isFetching} />
+              ) : null}
             </header>
             <div className="w-full border-b border-[var(--line-soft)]">
               <div className="w-full sm:w-80">
@@ -181,10 +185,10 @@ function ProjectDetail({ id, language, tr }: { id: string; language: string; tr:
   );
 }
 
-export default function ProjectsPage({ language }: { language: string }) {
+export default function ProjectsPage({ language, wsConnected = false }: { language: string; wsConnected?: boolean }) {
   const isKo = language === "ko";
   const tr = useCallback<Tr>((ko, en) => (isKo ? ko : en), [isKo]);
   const [params] = useSearchParams();
   const id = params.get("id");
-  return id ? <ProjectDetail key={id} id={id} language={language} tr={tr} /> : <ProjectIndex isKo={isKo} tr={tr} />;
+  return id ? <ProjectDetail wsConnected={wsConnected} key={id} id={id} language={language} tr={tr} /> : <ProjectIndex isKo={isKo} tr={tr} />;
 }

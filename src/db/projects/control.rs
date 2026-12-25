@@ -15,18 +15,57 @@ use super::{
 };
 use crate::domain::pipeline::{ItemStatus, Owner, Plan, Run};
 
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Command {
+    pub reason: String,
+    pub expected_control_epoch: Option<i64>,
+    pub expected_pipeline_revision: Option<i64>,
+    pub expected_revision: Option<i64>,
+}
+
+impl From<&str> for Command {
+    fn from(reason: &str) -> Self {
+        Self {
+            reason: reason.into(),
+            ..Self::default()
+        }
+    }
+}
+
+impl Command {
+    fn check(self, project: &Project) -> Result<String> {
+        if self
+            .expected_control_epoch
+            .is_some_and(|epoch| project.control_epoch != epoch)
+        {
+            return Err(conflict(
+                "control_epoch_conflict",
+                "제어 세대가 바뀌었습니다.",
+            ));
+        }
+        if let Some(expected) = self.expected_pipeline_revision {
+            fresh("pipeline", expected, project.pipeline_revision)?;
+        }
+        if let Some(expected) = self.expected_revision {
+            fresh("project", expected, project.revision)?;
+        }
+        Ok(self.reason)
+    }
+}
+
 pub async fn stop(
     pool: &PgPool,
     workspaces: &Workspaces,
     id: &str,
     mode: StopMode,
     actor: &str,
-    reason: &str,
+    command: impl Into<Command>,
 ) -> Result<(Project, Vec<Uuid>)> {
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, id).await?;
-    let hurried = (project.stop_mode, mode) == (Some(StopMode::Finish), StopMode::Immediate);
-    if project.control != Control::Running && !(hurried && project.control == Control::Stopping) {
+    let reason = command.into().check(&project)?;
+    if !project.allows_stop(mode) {
         return Err(conflict(
             "already_stopping",
             "이미 멈추는 중이거나 멈췄습니다.",
@@ -49,12 +88,19 @@ pub async fn stop(
     Ok((find(&mut *pool.acquire().await?, id).await?, cancel))
 }
 
-pub async fn resume(pool: &PgPool, id: &str, actor: &str, reason: &str) -> Result<Project> {
+pub async fn resume(
+    pool: &PgPool,
+    id: &str,
+    actor: &str,
+    command: impl Into<Command>,
+) -> Result<Project> {
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, id).await?;
     if project.control != Control::Stopped {
         return Err(conflict("not_stopped", "멈춘 프로젝트만 다시 시작합니다."));
     }
+    let reason = command.into().check(&project)?;
+    project.edit_at(&mut tx).await?;
     project.control = Control::Running;
     project.stop_mode = None;
     project.control_epoch += 1;
@@ -116,7 +162,7 @@ pub async fn patch<'a>(
 ) -> Result<Item> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, project).await?;
-    project.editable()?;
+    project.edit_at(&mut tx).await?;
     let uid = items::uid(&mut tx, &project.id, id).await?;
     let item = items::locked(&mut tx, &project.id, &[uid]).await?.remove(0);
     fresh("item", expected, item.revision)?;
@@ -209,12 +255,55 @@ pub async fn act<'a>(
     action: &Action,
     actor: &str,
 ) -> Result<Vec<Uuid>> {
+    act_at(pool, workspaces, (project, item), action, actor, None).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemVersion {
+    control_epoch: i64,
+    pipeline_revision: i64,
+    revision: i64,
+}
+
+pub async fn act_at<'a>(
+    pool: impl Acquire<'a, Database = Postgres>,
+    workspaces: &Workspaces,
+    (project, item): (&str, &str),
+    action: &Action,
+    actor: &str,
+    expected: Option<ItemVersion>,
+) -> Result<Vec<Uuid>> {
     if action.reason().trim().is_empty() {
         return Err(invalid("reason_missing", "이유를 적으세요."));
     }
     let mut tx = pool.begin().await?;
     let uid = items::uid(&mut tx, project, item).await?;
     let mut opened = open(&mut tx, uid, false, workspaces).await?;
+    opened.project.edit_at(&mut tx).await?;
+    if let Some(version) = expected {
+        fresh("item", version.revision, opened.item.revision)?;
+        fresh(
+            "pipeline",
+            version.pipeline_revision,
+            opened.project.pipeline_revision,
+        )?;
+        if opened.project.control_epoch != version.control_epoch || opened.project.id != project {
+            return Err(conflict(
+                "control_epoch_conflict",
+                "제어 세대가 바뀌었습니다.",
+            ));
+        }
+        if matches!(action, Action::Reopen { .. })
+            && (opened.project.control != Control::Stopped
+                || opened.item.status != ItemStatus::Failed)
+        {
+            return Err(conflict(
+                "not_stopped",
+                "멈춘 뒤 실패한 작업의 재시도를 준비하세요.",
+            ));
+        }
+    }
     let apply = |open: &mut Open| {
         open.notes.push(("item_action", json!(action)));
         action.apply(open)

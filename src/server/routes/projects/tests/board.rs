@@ -1451,3 +1451,68 @@ async fn late_pull_request_response_cannot_reopen_a_merge_pg() {
     );
     site.close().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn project_controls_track_only_related_live_sessions_through_both_stops_pg() {
+    use super::world::{SOON, World, thread};
+    for mode in ["finish", "immediate"] {
+        let mut world = World::open().await;
+        world.project("code", thread()).await;
+        world.add("code", "a", "초안").await;
+        let server = world.serve(SOON);
+        let turn = world.turn().await;
+        world
+            .until(&turn.run(), "run", |r| r["state"] == "started")
+            .await;
+        drop(server);
+        for (key, agent, status) in [
+            ("work", "lab-agent", "idle"),
+            ("management", "loose", "idle"),
+            ("past", "lab-agent", "disconnected"),
+        ] {
+            sqlx::query("INSERT INTO sessions (session_key, agent_id, status, thread_channel_id) VALUES ($1,$2,$3,$4)")
+                .bind(key).bind(agent).bind(status).bind(turn.channel.to_string()).execute(&world.site.pool).await.unwrap();
+        }
+        let site = &world.site;
+        let read = site.get("/projects/code").await;
+        let facts = &read["project"]["controls"];
+        assert_eq!(facts["sessions"], 1);
+        assert_eq!(facts["graph_denied"], "project_session_live");
+        assert!(facts["edit_denied"].is_null());
+        site.add("c").await;
+        let patch =
+            json!({"expected_revision":site.item("a").await["revision"],"title":"바꾼 제목"});
+        site.done("PATCH", "/projects/code/items/a", patch).await;
+        let edge = json!({"expected_revision":site.item("c").await["revision"],"depends_on":["a"]});
+        site.send("PATCH", "/projects/code/items/c", edge.clone())
+            .await
+            .refused(409, "project_session_live");
+        let stop = json!({"mode":mode,"reason":"중단","expected_control_epoch":read["project"]["control_epoch"]});
+        let reply = site.done("POST", "/projects/code/stop", stop.clone()).await;
+        assert_eq!(reply["project"]["control"], "stopping");
+        assert_eq!(reply["project"]["controls"]["can_resume"], false);
+        site.send("PATCH", "/projects/code/items/c", edge.clone())
+            .await
+            .refused(409, "project_stopping");
+        site.send("POST", "/projects/code/resume", json!({"reason":"계속"}))
+            .await
+            .refused(409, "not_stopped");
+        if mode == "finish" {
+            world.write(&turn).await;
+        }
+        let server = world.serve(SOON);
+        let settled = world
+            .until("/projects/code", "project", |p| p["control"] == "stopped")
+            .await;
+        assert_eq!(settled["controls"]["sessions"], 0);
+        assert_eq!(settled["controls"]["can_resume"], true);
+        site.done("PATCH", "/projects/code/items/c", edge).await;
+        site.done("POST", "/projects/code/resume", json!({"reason":"계속"}))
+            .await;
+        site.send("POST", "/projects/code/stop", stop)
+            .await
+            .refused(409, "control_epoch_conflict");
+        world.close(server).await;
+    }
+}
