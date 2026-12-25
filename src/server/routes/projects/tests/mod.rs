@@ -346,21 +346,15 @@ async fn rules_turned_on_mid_run_still_collect_started_runs_pg() {
     world.answers("lane-ship", &world::built());
     world.answers("land-ship", &world::pending(json!("merging")));
     world.answers("lane-live", &world::pending(json!({"session": "live"})));
-    let ship = json!({
-        "id": "ship", "title": "초안", "priority": "1",
-        "acceptance": [{"id": "done", "text": "된다"}],
-        "input": {"landing_metrics": ["latency_ms"]}});
-    world.site.done("POST", "/projects/code/items", ship).await;
+    let path = "/projects/code/items";
+    world.site.done("POST", path, measured("ship")).await;
     let landing = reached("land", "state", "started");
     world.until("/project-runs", "runs", landing).await;
     world.add("code", "live", "초안").await;
     let building = reached("make", "state", "started");
     world.until("/project-runs", "runs", building).await;
 
-    let mut config = (*world.site.config).clone();
-    let rules = json!({"tools": ["land"], "verifier": "check", "input": "make.doc"});
-    let lab = config.workspaces.get_mut("lab").unwrap();
-    lab.landing_rules = serde_json::from_value(rules).unwrap();
+    let mut config = ruled(&world);
     config.projects.paused_build_nodes.insert("here".to_owned());
     crate::config_live_reload::install(config);
     world.lift("land-ship.answer");
@@ -373,6 +367,110 @@ async fn rules_turned_on_mid_run_still_collect_started_runs_pg() {
         made.count() == 2
     };
     world.until("/project-runs", "runs", made).await;
+    world.close(server).await;
+}
+
+#[cfg(unix)]
+fn measured(id: &str) -> Value {
+    json!({
+        "id": id, "title": "초안", "priority": "1",
+        "acceptance": [{"id": "done", "text": "된다"}],
+        "input": {"landing_metrics": ["latency_ms"]}})
+}
+
+#[cfg(unix)]
+fn ruled(world: &world::World) -> Config {
+    let mut config = (*world.site.config).clone();
+    let rules = json!({"tools": ["land"], "verifier": "check", "input": "make.doc"});
+    let lab = config.workspaces.get_mut("lab").unwrap();
+    lab.landing_rules = serde_json::from_value(rules).unwrap();
+    config
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn landings_begun_before_the_rules_survive_a_lost_node_and_a_restart_pg() {
+    let mut world = world::World::open().await;
+    let seen = "INSERT INTO worker_nodes (instance_id, last_heartbeat_at) VALUES ('there', NOW())
+                ON CONFLICT (instance_id) DO UPDATE SET last_heartbeat_at = NOW()";
+    let gone = "UPDATE worker_nodes SET last_heartbeat_at = NOW() - INTERVAL '1 hour'";
+    let pool = world.site.pool.clone();
+    sqlx::query(seen).execute(&pool).await.unwrap();
+    world.answers("land-polled", &world::pending(json!("merging")));
+    world.flag("land-called.hold");
+    world.project("code", world::headless()).await;
+    for id in ["polled", "called"] {
+        let path = "/projects/code/items";
+        world.site.done("POST", path, measured(id)).await;
+    }
+    world.node = "there";
+    let lost = world.serve(world::SOON);
+    world.called("land-called", 1).await;
+    let polled = |runs: &Value| {
+        let mut runs = runs.as_array().unwrap().iter();
+        runs.any(|run| run["stage_id"] == "land" && run["state"] == "started")
+    };
+    world.until("/project-runs", "runs", polled).await;
+    drop(lost);
+    sqlx::query(gone).execute(&pool).await.unwrap();
+
+    crate::config_live_reload::install(ruled(&world));
+    world.node = "here";
+    let other = world.serve(world::SOON);
+    let doubted = |runs: &Value| {
+        let runs = runs.as_array().unwrap().iter();
+        runs.filter(|run| run["state"] == "unknown").count() == 2
+    };
+    world.until("/project-runs", "runs", doubted).await;
+    drop(other);
+
+    world.lift("land-polled.answer");
+    world.lift("land-called.hold");
+    sqlx::query(seen).execute(&pool).await.unwrap();
+    world.node = "there";
+    let back = world.serve(world::SOON);
+    for id in ["polled", "called"] {
+        assert_eq!(world.steps("code", id).await, world::PASSED);
+    }
+    world.close(back).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_landing_that_never_started_still_obeys_the_pause_and_the_rules_pg() {
+    let world = world::World::open().await;
+    let server = world.serve(world::SOON);
+    let deferred = json!({"status": "pending", "started": false, "check_after_s": 3_600});
+    world.answers("land-wait", &deferred);
+    world.project("code", world::headless()).await;
+    let path = "/projects/code/items";
+    world.site.done("POST", path, measured("wait")).await;
+    let landing = "/project-runs?stage=land";
+    let waits = |runs: &Value| !runs[0]["check_after"].is_null();
+    let runs = world.until(landing, "runs", waits).await;
+
+    let mut config = ruled(&world);
+    config.projects.paused_build_nodes.insert("here".to_owned());
+    let lab = config.workspaces.get_mut("lab").unwrap();
+    lab.pause_safe_tools.insert("check".to_owned());
+    crate::config_live_reload::install(config);
+    world.lift("land-wait.answer");
+    let due = "UPDATE stage_runs SET check_after = NOW() WHERE id = $1";
+    world.sql(due, &runs[0]).await;
+    let checked = |body: &mut Value| {
+        let stages = body["pipeline"]["stages"].as_array_mut();
+        stages.unwrap().truncate(2);
+    };
+    world.shaped("read", world::headless(), checked).await;
+    world.add("read", "read", "초안").await;
+    let steps = world.steps("read", "read").await;
+    assert_eq!(steps, ["make passed", "check passed"]);
+    world.called("land-wait", 1).await;
+
+    crate::config_live_reload::install(ruled(&world));
+    let refused = |runs: &Value| runs[0]["outcome"] == "errored";
+    world.until(landing, "runs", refused).await;
+    world.called("land-wait", 1).await;
     world.close(server).await;
 }
 
