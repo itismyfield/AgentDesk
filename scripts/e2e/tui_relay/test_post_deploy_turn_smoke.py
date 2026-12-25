@@ -680,7 +680,7 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
         self.cleared = set()
         self.calls = []
         self.lock_observations = []
-        self.clear_content = "세션을 초기화했어요. 대기 메시지 0건을 비웠어요."
+        self.clear_content = "세션을 초기화했어요."
         self.claude_writer = {"provider": "claude", "channel_id": "222", "accepts": True}
         self.codex_writer = {"provider": "codex", "channel_id": "333", "accepts": True}
         self.writers = [self.claude_writer, self.codex_writer]

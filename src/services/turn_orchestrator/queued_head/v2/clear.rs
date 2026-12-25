@@ -16,8 +16,11 @@ use crate::services::turn_orchestrator::{
 use poise::serenity_prelude::{ChannelId, MessageId};
 use std::collections::BTreeSet;
 
-/// Source IDs a clear discarded and the inputs that carried them.
-type Cleared = (Vec<MessageId>, Vec<PendingQueueItem>);
+struct Cleared {
+    waiting: Vec<MessageId>,
+    retained: Vec<MessageId>,
+    inputs: Vec<PendingQueueItem>,
+}
 
 /// Legacy and unreadable files keep their existing replacement path. A parsed V2 file always
 /// clears through its owner, including the scratch state used when no mailbox is registered.
@@ -93,9 +96,13 @@ fn clear_with_owner(
         Ok::<Cleared, String>(discarded)
     });
     match cleared {
-        Ok((mut discarded, items)) => {
+        Ok(Cleared {
+            waiting: mut discarded,
+            mut retained,
+            inputs,
+        }) => {
             let (now, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
-            let mut removed: Vec<_> = (items.into_iter())
+            let mut removed: Vec<_> = (inputs.into_iter())
                 .map(|item| pending_queue_item_to_intervention(item, now, instant))
                 .collect();
             let (provider, token) = (&persistence.provider, persistence.token_hash.as_str());
@@ -118,6 +125,8 @@ fn clear_with_owner(
             }
             discarded.extend(state.pending_user_dispatch);
             discarded.extend(state.pending_user_dispatch_source_ids.iter().copied());
+            retained.retain(|id| !discarded.contains(id));
+            discarded.extend(&retained);
             discarded.sort_unstable();
             discarded.dedup();
             if active == ActivePolicy::Preserve {
@@ -143,6 +152,7 @@ fn clear_with_owner(
             });
             result.removed_inputs = removed;
             result.discarded_message_ids = discarded;
+            result.retained_message_ids = retained;
             state.begin_queue_clear(persistence);
             let namespace =
                 crate::services::turn_orchestrator::remint_fence::namespace(persistence);
@@ -248,15 +258,11 @@ impl Owner {
         for input in inputs {
             next.owe_attempt(&input, TerminalOutcome::Cancelled, at);
         }
-        let mut removed: Vec<PendingQueueItem> = next
-            .items
+        let mut waiting: Vec<PendingQueueItem> = next.items.iter().skip(kept).cloned().collect();
+        let retained: Vec<PendingQueueItem> = next
+            .retained_inputs
             .iter()
-            .skip(kept)
-            .chain(
-                next.retained_inputs
-                    .iter()
-                    .flat_map(|entry| entry.input.members()),
-            )
+            .flat_map(|entry| entry.input.members())
             .cloned()
             .collect();
         if let Some(pending) = next
@@ -264,7 +270,7 @@ impl Owner {
             .as_ref()
             .and_then(|intent| intent.pending())
         {
-            removed.push(pending.original.clone());
+            waiting.push(pending.original.clone());
         }
         // An armed, protected input keeps all members and their exact attempt for late settlement.
         if active == ActivePolicy::Release {
@@ -298,11 +304,17 @@ impl Owner {
         self.held = None;
         self.unacknowledged.clear();
         self.project_slots();
-        let ids = (removed.iter().map(sources::identity))
-            .flat_map(|identity| identity.sources)
-            .map(|source| MessageId::new(source.message_id))
-            .collect();
-        Ok((ids, removed))
+        let ids = |items: &[PendingQueueItem]| {
+            (items.iter().map(sources::identity))
+                .flat_map(|identity| identity.sources)
+                .map(|source| MessageId::new(source.message_id))
+                .collect()
+        };
+        Ok(Cleared {
+            waiting: ids(&waiting),
+            retained: ids(&retained),
+            inputs: [waiting, retained].concat(),
+        })
     }
 }
 

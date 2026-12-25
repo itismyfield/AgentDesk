@@ -1,11 +1,14 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::services::tui_prompt_dedupe::extract_codex_rollout_user_prompt;
+
 const WINDOW: usize = 64 * 1024;
+const CODEX_PROMPT_PREFIX: u64 = 4 * 1024 * 1024;
 const CACHE_TTL: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Default)]
@@ -52,6 +55,19 @@ pub fn delay_previews_for_tests(root: PathBuf, delay: Duration) -> PreviewDelay 
 }
 
 pub(super) fn preview(path: &Path, modified: SystemTime, len: u64) -> Preview {
+    cached_preview(path, modified, len, read_preview)
+}
+
+pub(super) fn codex_preview(path: &Path, modified: SystemTime, len: u64) -> Preview {
+    cached_preview(path, modified, len, read_codex_preview)
+}
+
+fn cached_preview(
+    path: &Path,
+    modified: SystemTime,
+    len: u64,
+    read: fn(File) -> std::io::Result<Preview>,
+) -> Preview {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(delays) = PREVIEW_DELAYS.get() {
         let delay = delays
@@ -72,7 +88,7 @@ pub(super) fn preview(path: &Path, modified: SystemTime, len: u64) -> Preview {
     {
         return cached.preview.clone();
     }
-    let result = File::open(path).and_then(read_preview).unwrap_or_default();
+    let result = File::open(path).and_then(read).unwrap_or_default();
     if let Ok(mut guard) = cache.lock() {
         guard.retain(|_, entry| entry.cached_at.elapsed() < CACHE_TTL);
         if guard.len() >= 128 {
@@ -141,6 +157,32 @@ pub(super) fn read_preview(mut reader: impl Read + Seek) -> std::io::Result<Prev
         title: title.or(prompt).unwrap_or_default(),
         tui: entrypoint.map_or(len <= WINDOW as u64, |value| !value.starts_with("sdk-")),
     })
+}
+
+fn read_codex_preview(file: File) -> std::io::Result<Preview> {
+    let mut reader = BufReader::new(file.take(CODEX_PROMPT_PREFIX));
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? > 0 {
+        let prompt = serde_json::from_slice(&line)
+            .ok()
+            .and_then(|record| extract_codex_rollout_user_prompt(&record));
+        if let Some(prompt) = prompt {
+            return Ok(Preview {
+                title: short_title(without_author(&prompt)),
+                tui: true,
+            });
+        }
+        line.clear();
+    }
+    Ok(Preview::default())
+}
+
+fn without_author(prompt: &str) -> &str {
+    prompt
+        .split_once("[User: ")
+        .and_then(|(_, framed)| framed.split_once(']'))
+        .filter(|(author, _)| author.contains(" (ID: "))
+        .map_or(prompt, |(_, body)| body.trim_start())
 }
 
 fn short_title(value: &str) -> String {

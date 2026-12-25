@@ -365,7 +365,7 @@ class DriverTests(unittest.TestCase):
         return Fake()
 
     def observe_lifecycle(self, fault=None, *, provider='claude', stop_text='중지할 활성 턴이 없어요.',
-                          clear_text='세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.', request_seconds=0,
+                          clear_text='세션을 초기화했어요.', request_seconds=0,
                           timeout=10, evidence_delays=None, followup_key='original', post_clear_key='fresh', failed_reads=None,
                           boot_log=b'', archived=None):
         from types import SimpleNamespace
@@ -536,7 +536,7 @@ class DriverTests(unittest.TestCase):
         cases = (
             ('claude', '중지하고 있어요...', '세션을 초기화했어요.'),
             ('claude', '이미 중지 중이에요.', '대화는 초기화했어요.'),
-            ('codex', '중지할 활성 턴이 없어요.', '세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.'),
+            ('codex', '중지할 활성 턴이 없어요.', '세션을 초기화했어요.'),
             ('codex', 'holder 노드가 중지 키를 보냈어요. 작업 종료 기록을 기다려요.', '대화는 초기화했어요.'),
         )
         for provider, stop, clear in cases:
