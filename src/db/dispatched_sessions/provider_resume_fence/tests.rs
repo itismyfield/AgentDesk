@@ -157,7 +157,7 @@ async fn held_clear_requires_exact_execution_and_preserves_successor_pg() {
     let (id, key) = seed(&pool, &owner, Some(wire(&old))).await;
     let mut wrong = old.clone();
     wrong.owner.owner_node = "other-owner".into();
-    assert!(!set_for_execution_pg(&pool, id, &wrong).await.unwrap());
+    assert!(!set_for_execution_pg(&pool, id, &wrong, None).await.unwrap());
     let successor = record(&owner, "new-execution", HostedState::Bound);
     sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE id = $1")
         .bind(id)
@@ -165,13 +165,17 @@ async fn held_clear_requires_exact_execution_and_preserves_successor_pg() {
         .execute(&pool)
         .await
         .unwrap();
-    assert!(!set_for_execution_pg(&pool, id, &old).await.unwrap());
+    assert!(!set_for_execution_pg(&pool, id, &old, None).await.unwrap());
     assert_eq!(
         selectors(&pool, id).await,
         (Some("old-selector".into()), Some("old-selector".into()))
     );
     assert_eq!(load_by_resolved_key_pg(&pool, &key).await.unwrap(), None);
-    assert!(set_for_execution_pg(&pool, id, &successor).await.unwrap());
+    assert!(
+        set_for_execution_pg(&pool, id, &successor, None)
+            .await
+            .unwrap()
+    );
     assert_eq!(selectors(&pool, id).await, (None, None));
     assert!(
         load_by_resolved_key_pg(&pool, &key)
@@ -291,7 +295,7 @@ async fn codex_selector_clear_does_not_install_an_unreleasable_claude_fence_pg()
     owner.provider = "codex".into();
     let bound = record(&owner, "codex-execution", HostedState::Bound);
     let (id, key) = seed(&pool, &owner, Some(wire(&bound))).await;
-    assert!(set_for_execution_pg(&pool, id, &bound).await.unwrap());
+    assert!(set_for_execution_pg(&pool, id, &bound, None).await.unwrap());
     assert_eq!(selectors(&pool, id).await, (None, None));
     assert_eq!(load_by_resolved_key_pg(&pool, &key).await.unwrap(), None);
     let mut retired = bound.clone();

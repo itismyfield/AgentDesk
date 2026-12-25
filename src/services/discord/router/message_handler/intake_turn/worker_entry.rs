@@ -32,12 +32,8 @@ pub(crate) async fn execute_intake_turn_core(
     let replay =
         crate::logging::intake_stage::Span::start(request.user_msg_id.get(), "worker_source_proof");
     let stopped = worker_replay_admission(shared, &request).await;
-    replay.finish(match &stopped {
-        Some(IntakeExecution::ConsumedProtected) => "protected",
-        Some(_) => "deferred",
-        None => "eligible",
-    });
-    if let Some(stopped) = stopped {
+    replay.finish(stopped.map_or("eligible", |(_, reason)| reason));
+    if let Some((stopped, _)) = stopped {
         return Ok(stopped);
     }
     if ingress::adopt(shared, &shared.provider, request.channel_id).await != Ok(false) {
@@ -73,7 +69,7 @@ pub(crate) async fn execute_intake_turn_core(
 async fn worker_replay_admission(
     shared: &Arc<SharedData>,
     request: &IntakeRequest,
-) -> Option<IntakeExecution> {
+) -> Option<(IntakeExecution, &'static str)> {
     use crate::services::cluster::intake_router_hook::owner_record::input_start;
     use crate::services::discord::router::intake_dispatch::replay_admission::{
         self as admission, ReplayPreflight,
@@ -82,7 +78,7 @@ async fn worker_replay_admission(
         return None;
     }
     let Some(pool) = shared.pg_pool.as_ref() else {
-        return Some(IntakeExecution::Deferred);
+        return Some((IntakeExecution::Deferred, "deferred_no_pool"));
     };
     let input = admission::discord_input(
         shared.provider.as_str(),
@@ -91,14 +87,15 @@ async fn worker_replay_admission(
         request.source_message_ids.iter().map(|source| source.get()),
         &request.user_text,
     );
-    // Physical adapters must consume the owner permit before this producer can be enabled.
     if input_start::has_custody(pool, &input).await.unwrap_or(true) {
-        return Some(IntakeExecution::Deferred);
+        return Some((IntakeExecution::Deferred, "deferred_custody"));
     }
     match admission::preflight_source(pool, &input).await {
         ReplayPreflight::LegacyUnprotected => None,
-        ReplayPreflight::ConsumeProtected => Some(IntakeExecution::ConsumedProtected),
-        ReplayPreflight::Defer(_) => Some(IntakeExecution::Deferred),
+        ReplayPreflight::ConsumeProtected => {
+            Some((IntakeExecution::ConsumedProtected, "protected"))
+        }
+        ReplayPreflight::Defer(_) => Some((IntakeExecution::Deferred, "deferred_preflight")),
     }
 }
 

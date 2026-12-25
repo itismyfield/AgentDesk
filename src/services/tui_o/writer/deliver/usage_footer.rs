@@ -63,6 +63,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             {
                 return self.record_stale_piece(piece, settled_coord);
             }
+            PieceDisposition::Fresh | PieceDisposition::Authorized { .. }
+                if ledger
+                    .unsent_original(&piece.unit_key, piece.index)
+                    .is_some_and(super::resend_waits) =>
+            {
+                return Step::LeaseBusy;
+            }
             PieceDisposition::Authorized { rejected_serial } => {
                 let Some(original) = ledger.piece(rejected_serial) else {
                     return self.stop(WriterAlarm::LedgerViolation {
@@ -104,6 +111,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 nonce: None,
                 local_retry: None,
                 outcome_at: None,
+                retry_at: None,
                 unit_key: piece.unit_key.clone(),
                 piece_index: piece.index,
                 payload: piece.payload.clone(),

@@ -2,7 +2,7 @@
 
 Code: S2a head `b2284eeebf87b956349e114b9ccc8b084d95fa30` (before) and the w3 turn repair
 (after) on branch `wt/i8397-s2a`. Model: `ToolImage.tla`, 20 configs, TLC 1.7.4 through
-`scripts/ci/statecharts_tlc.py` (PASS 20/20, about 61 s; slowest `ToolImageDesignC` 59 s).
+`scripts/ci/statecharts_tlc.py` (PASS 20/20, 134 s on a shared host).
 
 ## What it models
 
@@ -62,6 +62,15 @@ Counterexamples checked against the w2 code:
   collected and the writer restarted, the result fell to the edge turn and a new key.
 - Foreign idle: `observe` mapped every `Idle(_)` to `end`, closing the parent on a child's
   `turn_aborted`.
+
+## #7651 PostgreSQL outage and revoked authority
+
+`Post` keeps two outcomes apart. PostgreSQL unavailable before the request records `NotSent`:
+the attempt does not count and the image is sent again after 30 seconds, also after a restart.
+An exclusion such as `output_expired` recorded while it waits ends it. A revoked output
+owner (`Withheld`) records `Unresolved` and the image is not sent again. Before #7651 the code
+reported both as `Withheld` (`o_writer_io.rs`, `deliver/prepared.rs`). An upload answered with
+429 still ends as `Unresolved`. All 20 configs pass with the added `Withheld` branch.
 
 ## Limits
 

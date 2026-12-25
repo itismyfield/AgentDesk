@@ -396,6 +396,53 @@ async fn tool_image_post_restart_never_reposts_an_attempted_or_committed_image()
 }
 
 #[tokio::test]
+async fn an_unsent_image_is_uploaded_after_a_restart_unless_it_was_excluded() {
+    let mut uploads = Vec::new();
+    for excluded in [false, true] {
+        let harness = Harness::new();
+        harness.gate.acquired();
+        (harness.port.replies.lock().unwrap()).push_back(Reply::NotSent);
+        let row = image_row("outage", &[PNG]);
+        let mut writer = harness.writer();
+        let work = image_work(&mut writer, &row);
+        let image = work.first().expect("the row owes an image");
+        assert_eq!(writer.deliver(image).await, Step::LeaseBusy);
+        if excluded {
+            let Derived::Image(piece, _) = image else {
+                unreachable!()
+            };
+            writer
+                .store()
+                .append_ledger(LedgerEntry::Excluded {
+                    unit_key: piece.unit_key.clone(),
+                    reason: "output_expired".into(),
+                    settled_coord: None,
+                })
+                .unwrap();
+        }
+        drop(writer);
+        age_ledger_past_resend_wait(&harness);
+
+        let mut writer = harness.writer();
+        let mut owed = image_work(&mut writer, &row);
+        if !excluded {
+            super::super::replay::filter(writer.store().ledger(), |keep| {
+                owed.retain(|item| keep(item))
+            });
+        }
+        for _ in 0..2 {
+            for item in &owed {
+                assert_eq!(writer.deliver(item).await, Step::Done);
+            }
+        }
+        let attempts = harness.port.attachments.lock().unwrap().len();
+        let shown = harness.port.history.lock().unwrap().len();
+        uploads.push((attempts, shown));
+    }
+    assert_eq!(uploads, [(2, 1), (1, 0)]);
+}
+
+#[tokio::test]
 async fn tool_image_post_same_hash_is_sent_once_across_calls_and_restart() {
     let harness = Harness::new();
     harness.gate.acquired();

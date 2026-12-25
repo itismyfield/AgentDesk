@@ -210,6 +210,7 @@ pub(super) fn clear_channel_state(
         removed_token,
         queue_exit_events,
         discarded_message_ids,
+        retained_message_ids: Vec::new(),
         persistence,
         removed_inputs,
     }

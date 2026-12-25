@@ -63,18 +63,15 @@ pub(crate) fn policy_proven(prompt: &str) -> bool {
 
 impl LedgerState {
     pub(crate) fn input_notice_settled(&self, key: &UnitKey) -> bool {
-        self.latest_piece(key, 0).is_some_and(|(_, piece)| {
-            use super::super::{LocalRetryMark, PieceOutcome};
+        self.latest_piece(key, 0).is_some_and(|(serial, piece)| {
+            use super::super::PieceOutcome;
             match piece.outcome {
                 Some(
                     PieceOutcome::Posted(_)
-                    | PieceOutcome::NotSent
                     | PieceOutcome::Ambiguous(_)
                     | PieceOutcome::Unresolved(_),
                 ) => true,
-                Some(PieceOutcome::NotFound) => {
-                    piece.local_retry != Some(LocalRetryMark::Budget) || piece.outcome_at.is_none()
-                }
+                Some(PieceOutcome::NotFound | PieceOutcome::NotSent) => !self.awaits_send(serial),
                 None | Some(PieceOutcome::Rejected(_)) => false,
             }
         }) || self.excluded(key).is_some()
