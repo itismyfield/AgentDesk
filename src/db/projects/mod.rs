@@ -191,7 +191,7 @@ impl Project {
         .bind(&self.id)
         .fetch_one(&mut *conn)
         .await?;
-        if working || !runs::sessions(conn, &self.id).await?.is_empty() {
+        if working || !sessions(conn, &self.id).await?.is_empty() {
             return Err(conflict(
                 "project_session_live",
                 "작업이나 리뷰 세션을 끝낸 뒤에 의존 관계를 고치세요.",
@@ -211,6 +211,16 @@ impl Project {
             run: None,
         }
     }
+}
+
+pub async fn sessions(conn: &mut PgConnection, project: &str) -> Result<Vec<String>> {
+    let rows = sqlx::query_scalar(
+        "SELECT DISTINCT s.session_key FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
+         JOIN sessions s ON s.agent_id = r.executor->>'agent'
+             AND r.evidence->>'thread_id' = COALESCE(NULLIF(s.thread_channel_id, ''), s.channel_id)
+         WHERE i.project_id = $1 AND r.kind = 'work' AND r.executor->>'type' = 'agent' AND s.status NOT IN ('disconnected', 'aborted')",
+    );
+    Ok(rows.bind(project).fetch_all(conn).await?)
 }
 
 async fn one<T>(conn: &mut PgConnection, sql: &'static str, id: &str) -> Result<Option<T>>

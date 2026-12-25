@@ -11,7 +11,8 @@ use super::error::{ProjectError, Result};
 use super::events::{Place, record};
 use super::items::{self, Item};
 use super::{
-    Control, Project, Workspaces, conflict, find, invalid, lock, missing, pipelines, share, write,
+    Control, Project, Workspaces, conflict, find, invalid, lock, missing, pipelines, sessions,
+    share, write,
 };
 use crate::config::WorkspaceConfig;
 use crate::domain::decision_options::AskOption;
@@ -612,16 +613,6 @@ pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> Result<Vec<U
         "SELECT uid FROM project_items i WHERE project_id = $1 AND EXISTS (
              SELECT 1 FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled')
          ORDER BY uid",
-    );
-    Ok(rows.bind(project).fetch_all(conn).await?)
-}
-
-pub async fn sessions(conn: &mut PgConnection, project: &str) -> Result<Vec<String>> {
-    let rows = sqlx::query_scalar(
-        "SELECT DISTINCT s.session_key FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
-         JOIN sessions s ON s.agent_id = r.executor->>'agent'
-             AND r.evidence->>'thread_id' = COALESCE(NULLIF(s.thread_channel_id, ''), s.channel_id)
-         WHERE i.project_id = $1 AND r.kind = 'work' AND r.executor->>'type' = 'agent' AND s.status NOT IN ('disconnected', 'aborted')",
     );
     Ok(rows.bind(project).fetch_all(conn).await?)
 }
