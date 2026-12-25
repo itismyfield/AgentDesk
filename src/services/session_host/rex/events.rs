@@ -79,25 +79,21 @@ impl Connector {
 
 impl OscRawConnector for Connector {
     fn connect(&mut self, deadline: Instant) -> Result<OscConnection, HostError> {
-        let connection = match self.opening.take() {
+        let mut connection = match self.opening.take() {
             Some(opening) => opening,
             None => Box::new(self.open()?),
         };
-        loop {
-            match connection.next(deadline) {
-                Ok(Heard::Line(_)) => {}
-                Ok(Heard::Status(status)) => {
-                    return Ok(match status? {
-                        Some(status) => OscConnection::Open(status, connection),
-                        None => OscConnection::Gone,
-                    });
-                }
-                Err(HostError::Timeout) => {
-                    self.opening = Some(connection);
-                    return Err(HostError::Timeout);
-                }
-                Err(ended) => return Err(ended),
+        match connection.next_raw(deadline) {
+            Ok(Some(HostOscEvent::Status7501(status))) => {
+                Ok(OscConnection::Open(Some(status), connection))
             }
+            Ok(Some(HostOscEvent::Exited { .. })) => Ok(OscConnection::Gone),
+            Ok(None) => Ok(OscConnection::Open(None, connection)),
+            Err(HostError::Timeout) => {
+                self.opening = Some(connection);
+                Err(HostError::Timeout)
+            }
+            Err(ended) => Err(ended),
         }
     }
 }
