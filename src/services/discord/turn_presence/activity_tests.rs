@@ -1116,6 +1116,12 @@ fn osc7501_supervisor_reads_quiet_work_and_completion_without_settling_input_pg(
                 seen.push(json!([state["activity"], state["reason"]]));
                 now += LiveSupervisor::SUPERVISOR_TICK;
             }
+            core.world().pid = Some(u32::MAX);
+            core.world().sessions[0].report("working");
+            supervisor.tick_at(now).await;
+            assert_eq!(supervisor.state()["reason"], fallback);
+            now += LiveSupervisor::SUPERVISOR_TICK;
+            core.world().pid = Some(std::process::id());
             core.reachable(false);
             supervisor.tick_at(now).await;
             assert_eq!(supervisor.state()["reason"], fallback);

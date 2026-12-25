@@ -596,12 +596,15 @@ fn osc7501_blocked_windows_survive_root_stream_deduplication() {
         writeln!(peer, "{}", json!({"id":1,"result":{"terminals":[root]}})).unwrap();
         for status in [
             first,
+            json!({"id":"task-1","state":"done"}),
             blocked("question", "private text"),
             blocked("question", "second prompt"),
             blocked("auth", "second prompt"),
             json!({"state":"working"}),
         ] {
-            writeln!(peer, "{}", json!({"method":"event","params":{"type":"status","data":{"status":status,"turn":4}}})).unwrap();
+            let data = json!({"status":status,"turn":4});
+            let event = json!({"method":"event","params":{"type":"status","data":data}});
+            writeln!(peer, "{event}").unwrap();
         }
     });
     let mut read = || {
@@ -617,7 +620,53 @@ fn osc7501_blocked_windows_survive_root_stream_deduplication() {
     assert_ne!(permission, question);
     let replacement = read();
     assert_ne!(question, replacement);
-    assert_ne!(replacement, read());
+    use super::super::model::BlockedKind;
+    assert_eq!(permission.kind, Some(BlockedKind::Permission));
+    assert_eq!(question.kind, Some(BlockedKind::Question));
+    assert_eq!(replacement.kind, Some(BlockedKind::Question));
+    assert_eq!(read().kind, Some(BlockedKind::Auth));
     assert_eq!(state(next(&mut stream)), Osc7501State::Working);
     join_within(server, WAIT_CAP);
+}
+
+#[test]
+fn rex_root_status_preserves_the_prompt_across_repeated_reports() {
+    use super::super::model::BlockedKind;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let rex = dir.path().join("rex");
+    let reply = dir.path().join("reply");
+    std::fs::write(
+        &rex,
+        format!("#!/bin/sh\ncat >/dev/null\ncat '{}'\n", reply.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&rex, PermissionsExt::from_mode(0o755)).unwrap();
+    let host = RexHost::new(rex, dir.path().join("rex.sock"));
+    let session = HostSessionRef {
+        kind: host.kind(),
+        name: "session:0|block:0",
+    };
+    let read = |kind: Option<&str>, title: &str, time: u64| {
+        let result = serde_json::json!({"records":[
+            {"id":"child", "record":{"state":"done"}},
+            {"id":"", "record":{"state":"blocked", "kind":kind, "title":title, "updated_at":time}}
+        ]});
+        std::fs::write(&reply, result.to_string()).unwrap();
+        let HostStatusObservation::Reported(status) = host.observe_status(session) else {
+            panic!("no status")
+        };
+        assert_eq!(status.state, Osc7501State::Blocked);
+        status
+    };
+    let first = read(Some("permission"), "one", 1);
+    assert_eq!(first.kind, Some(BlockedKind::Permission));
+    assert_eq!(first, read(Some("permission"), "one", 2));
+    assert_ne!(first, read(Some("permission"), "two", 2));
+    assert_eq!(
+        read(Some("question"), "one", 3).kind,
+        Some(BlockedKind::Question)
+    );
+    assert_eq!(read(Some("auth"), "one", 4).kind, Some(BlockedKind::Auth));
+    assert_eq!(read(None, "one", 5).kind, None);
 }

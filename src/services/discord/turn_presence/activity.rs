@@ -266,6 +266,13 @@ impl Reading {
 
 #[cfg(any(test, feature = "test-support"))]
 impl Reading {
+    #[cfg(unix)]
+    pub async fn supervised_for_tests(shared: &Arc<SharedData>, channel: ChannelId) -> Self {
+        let quiet = unbound::live::Quiet::new(None);
+        let tick = Some((&quiet, tokio::time::Instant::now()));
+        reading_now_supervised(shared, &ProviderKind::Claude, channel, tick).await
+    }
+
     pub fn unwatched_for_tests(
         observed: Observed,
         session: Option<&str>,
