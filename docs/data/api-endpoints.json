@@ -245,6 +245,91 @@
   },
   {
     "category": "ops",
+    "curl_example": "curl http://localhost:8791/api/e2e/continuous/latest",
+    "description": "Latest continuous E2E run of this host, copied from the runner's status.json and summary.json without a new verdict. deploy holds the post-deploy smoke (E-50, E-51) and agy the daily E-66 run. data is ok, no_data when a file does not exist, or unknown when a file is unreadable, malformed, too large, or not schema 1; data_reason names the file. Values the runner did not measure are null. A reason that contains a file path or channel id is returned as redacted.",
+    "error_example": {
+      "request": {},
+      "response": {
+        "deploy": {
+          "data": "unknown",
+          "data_reason": "summary_malformed",
+          "enabled": true,
+          "run": null
+        },
+        "agy": {
+          "data": "no_data",
+          "data_reason": "status_missing",
+          "enabled": null,
+          "run": null
+        }
+      },
+      "scenario": "error",
+      "status": 200
+    },
+    "example": {
+      "request": {},
+      "response": {
+        "deploy": {
+          "data": "ok",
+          "data_reason": null,
+          "enabled": true,
+          "run": {
+            "run_id": "82097ecd-abc2-4ed5-bb47-5c338d34a9e8",
+            "head": "9a1ad474dcacce2f8acdf3e9850c185a11211417",
+            "started_at": 1798185101.5,
+            "completed_at": 1798185168.9,
+            "result": "UNEVALUABLE",
+            "reason": "USAGE_UNKNOWN",
+            "scenarios": [
+              {
+                "scenario": "E-50",
+                "status": "UNEVALUABLE",
+                "answers": null,
+                "elapsed_s": 1.388,
+                "tokens": 0
+              },
+              {
+                "scenario": "E-51",
+                "status": "PASS",
+                "answers": null,
+                "elapsed_s": 63.686,
+                "tokens": 2475
+              }
+            ]
+          }
+        },
+        "agy": {
+          "data": "ok",
+          "data_reason": null,
+          "enabled": true,
+          "run": {
+            "run_id": "338e5f27-c41d-493e-bd98-5c039dfe10ba",
+            "head": "951a8f2120a04ee7c6a149a23078229ef48fc791",
+            "started_at": 1798189421.6,
+            "completed_at": 1798189426.4,
+            "result": "FAIL",
+            "reason": "FUNCTIONAL_FAILURE",
+            "scenarios": [
+              {
+                "scenario": "E-66",
+                "status": "UNEVALUABLE",
+                "answers": 0,
+                "elapsed_s": 2.851,
+                "tokens": null
+              }
+            ]
+          }
+        }
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "path": "/api/e2e/continuous/latest",
+    "subcategory": "monitoring"
+  },
+  {
+    "category": "ops",
     "curl_example": "curl http://localhost:8791/api/cluster/nodes",
     "description": "Protected multinode worker registry view with configured/effective role, heartbeat, labels, and capabilities.",
     "error_example": {
