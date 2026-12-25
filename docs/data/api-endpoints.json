@@ -7520,6 +7520,12 @@
         "required": true,
         "type": "string"
       },
+      "input": {
+        "description": "Free-form input for the stages. `target_files` lists repository-relative paths; items of one repository whose paths overlap do not start making stages together.",
+        "location": "body",
+        "required": false,
+        "type": "object"
+      },
       "priority": {
         "description": "0, 0', 1 or 2.",
         "location": "body",
@@ -7586,7 +7592,7 @@
   },
   {
     "category": "queue",
-    "description": "Say why an item is blocked or failed, or clear it with `waiting: null`. The reason goes away when the item changes stage or its issue closes. Repeating the stored value answers 200 and writes nothing. 422 `waiting_reason_invalid` (also for approval, which comes from the open decision) or `waiting_text_length`; 409 `item_finished` or `item_revision_conflict`. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Hold an item until a condition is met, or clear the hold with `waiting: null`. No new work starts while it holds; the server clears it when the condition is met, and it also goes away when the item finishes or its issue closes. Without a condition nothing is stored: the operator is asked with `text`, the item moves to `needs_decision`, and the answer is 422 `waiting_condition_required`. Repeating the stored value answers 200 and writes nothing. 422 `waiting_reason_invalid` (also for approval, which comes from the open decision), `waiting_text_length` or `waiting_condition_invalid`; 409 `item_finished`, `item_running` while a run is open, `stage_not_ready` when an item that cannot start is held without a condition, or `item_revision_conflict`. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PUT",
     "params": {
       "id": {
@@ -7608,7 +7614,7 @@
         "type": "integer"
       },
       "waiting": {
-        "description": "`{reason: blocked|failed, text: 1-300 characters}` or null.",
+        "description": "`{reason: blocked|failed, text: 1-300 characters, condition}` or null. `condition` is `{kind: after, at}`, `{kind: item_released, uid}`, `{kind: deployment, run_id}` or `{kind: decision, request_id, option}`; ids belong to other items of the same project.",
         "location": "body",
         "required": true,
         "type": "object"
@@ -7781,7 +7787,7 @@
   },
   {
     "category": "queue",
-    "description": "Ask the operator before a stage starts; the stage waits for the answer. 409 `stage_not_ready` unless the project runs and the item can start; 422 `stage_not_waiting` once the stage has begun. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Ask the operator before a stage starts; the stage waits for the answer. 409 `stage_not_ready` unless the project runs and the item can start without a hold; 422 `stage_not_waiting` once the stage has begun. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "id": {

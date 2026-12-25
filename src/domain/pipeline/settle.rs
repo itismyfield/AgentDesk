@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::board::Case;
-use super::definition::{ChoiceResult, Work, refused};
+use super::definition::{ChoiceResult, Work, option, refused, stop};
 use super::plan::Step;
 use super::run::{Ask, Executor, Failure, Input, Kind, Outcome, Run, State, Verdict};
 use super::verdict::{Refusal, Report, Status};
@@ -268,15 +268,39 @@ impl Case {
         if !known || !listed || self.runs.iter().any(begun) {
             return Err(Refusal::new("stage_not_waiting", stage));
         }
+        Ok(self.question((stage, key), Ask::new(question, options)))
+    }
+
+    pub fn ask_next(&mut self, question: String) -> Result<Uuid, Refusal> {
+        let board = self.apply();
+        let waiting = self.definition.stages.iter().find_map(|stage| {
+            let mut slots = board.slots(&stage.id)?.iter();
+            let (key, slot) = slots.find(|(key, slot)| {
+                let open = |run: &Run| run.at(&stage.id, key) && run.open();
+                slot.input.is_some() && slot.made.is_none() && !self.runs.iter().any(open)
+            })?;
+            Some((stage.id.clone(), key.clone()))
+        });
+        let (stage, key) = waiting.ok_or_else(|| Refusal::new("stage_not_waiting", &*question))?;
+        let go = option(
+            "go",
+            "계속 진행",
+            "막힌 것이 풀렸습니다. 이 단계를 시작합니다.",
+        );
+        let ask = Ask::new(question, vec![go, stop()]);
+        Ok(self.question((&stage, &key), ask))
+    }
+
+    fn question(&mut self, place: (&str, &str), ask: Ask) -> Uuid {
         let step = Step {
             kind: Kind::Ask,
-            ask: Some(Ask::new(question, options)),
+            ask: Some(ask),
             ..Step::default()
         };
-        let run = self.reserve((stage, key), step, "", Input::default(), Executor::Decision);
+        let run = self.reserve(place, step, "", Input::default(), Executor::Decision);
         let id = run.id;
         self.runs.push(run);
-        Ok(id)
+        id
     }
 
     pub fn reopen(&mut self) -> Result<(), Refusal> {
