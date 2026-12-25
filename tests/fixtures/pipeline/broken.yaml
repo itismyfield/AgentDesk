@@ -49,6 +49,7 @@
 - [concept_art, evaluate, {judges: sheet}, stages.draw.candidates, not_allowed_here]
 - [concept_art, evaluate, {skip_if: {tool: image_inspect}}, stages.evaluate.skip_if, unknown_name]
 - [youtube_video, frame, {each: script.script}, stages.frame.each, not_allowed_here]
+- [youtube_video, clip, {on_limit: worst}, stages.clip, malformed]
 - [youtube_video, voice, {each: frame.frame}, stages.voice.each, not_allowed_here]
 - [youtube_video, compose, {run: {tool: video_generate}}, stages.compose.run.tool, not_allowed_here]
 - [youtube_video, approve, {on_fail: {default: edit, clip: clip}}, stages.approve.on_fail, not_allowed_here]

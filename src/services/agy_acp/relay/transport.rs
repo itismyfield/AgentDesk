@@ -9,13 +9,26 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
+#[cfg(unix)]
+use tokio::net::UnixStream as Client;
+#[cfg(unix)]
+pub(super) use tokio::net::UnixStream as Server;
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::NamedPipeClient as Client;
+#[cfg(windows)]
+pub(super) use tokio::net::windows::named_pipe::NamedPipeServer as Server;
 
 use super::cancel::{PromptStop, PromptStopProgress};
-use super::journal::{check_socket, invalid, socket_address};
+use super::journal::invalid;
+#[cfg(windows)]
+use super::journal::{self, windows};
+#[cfg(unix)]
+use super::journal::{check_socket, socket_address};
 use super::steering::SteerRequest;
 use super::{Action, CancelExecution, Grant, Header, Prefix, Record, Shared, Span};
 
+#[cfg(windows)]
+use crate::services::platform::private_file::windows::owner_only;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
 const MAX_FRAME: usize = 64 << 20;
@@ -61,7 +74,9 @@ enum Reply {
     Held,
 }
 
-async fn read<T: DeserializeOwned>(socket: &mut UnixStream) -> io::Result<T> {
+async fn read<T: DeserializeOwned>(
+    socket: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> io::Result<T> {
     let len = socket.read_u32().await? as usize;
     if len > MAX_FRAME {
         return Err(invalid("relay frame too large"));
@@ -77,7 +92,10 @@ async fn read<T: DeserializeOwned>(socket: &mut UnixStream) -> io::Result<T> {
     serde_json::from_slice(&bytes).map_err(|_| invalid("invalid relay frame"))
 }
 
-async fn write(socket: &mut UnixStream, value: &impl Serialize) -> io::Result<()> {
+async fn write(
+    socket: &mut (impl tokio::io::AsyncWrite + Unpin),
+    value: &impl Serialize,
+) -> io::Result<()> {
     let bytes = serde_json::to_vec(value)?;
     if bytes.len() > MAX_FRAME {
         return Err(invalid("relay frame too large"));
@@ -86,7 +104,8 @@ async fn write(socket: &mut UnixStream, value: &impl Serialize) -> io::Result<()
     socket.write_all(&bytes).await
 }
 
-fn same_user(socket: &UnixStream) -> io::Result<()> {
+#[cfg(unix)]
+fn same_user(socket: &Client) -> io::Result<()> {
     if socket.peer_cred()?.uid() != unsafe { libc::geteuid() } {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -96,14 +115,81 @@ fn same_user(socket: &UnixStream) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) async fn connect(dir: &Path) -> io::Result<UnixStream> {
+#[cfg(unix)]
+pub(super) async fn connect(dir: &Path) -> io::Result<Client> {
     check_socket(dir)?;
-    let socket = UnixStream::connect(socket_address(dir)?).await?;
+    let socket = Client::connect(socket_address(dir)?).await?;
     same_user(&socket)?;
     Ok(socket)
 }
 
-pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<()> {
+#[cfg(windows)]
+fn pipe_name(id: uuid::Uuid) -> String {
+    format!(r"\\.\pipe\agentdesk-agy-{id}")
+}
+
+#[cfg(windows)]
+pub(super) struct Listener {
+    name: String,
+    pending: Server,
+}
+
+#[cfg(windows)]
+impl Listener {
+    fn create(name: &str, first: bool) -> io::Result<Server> {
+        use tokio::net::windows::named_pipe::ServerOptions;
+        owner_only(|attrs| {
+            // SAFETY: attrs and its descriptor remain valid until CreateNamedPipe returns.
+            unsafe {
+                ServerOptions::new()
+                    .first_pipe_instance(first)
+                    .reject_remote_clients(true)
+                    .create_with_security_attributes_raw(name, std::ptr::from_mut(attrs).cast())
+            }
+        })
+    }
+
+    pub(super) fn bind(dir: &Path) -> io::Result<Self> {
+        let id = uuid::Uuid::new_v4();
+        let name = pipe_name(id);
+        let pending = Self::create(&name, true)?;
+        journal::publish_pipe(dir, id)?;
+        Ok(Self { name, pending })
+    }
+
+    pub(super) async fn accept(&mut self) -> io::Result<Server> {
+        self.pending.connect().await?;
+        let next = Self::create(&self.name, false)?;
+        Ok(std::mem::replace(&mut self.pending, next))
+    }
+}
+
+#[cfg(windows)]
+pub(super) async fn connect(dir: &Path) -> io::Result<Client> {
+    use tokio::net::windows::named_pipe::ClientOptions;
+    use windows_sys::Win32::{Foundation::ERROR_PIPE_BUSY, System::Pipes::WaitNamedPipeW};
+    let name = pipe_name(journal::pipe_id(dir)?);
+    let socket = match ClientOptions::new().open(&name) {
+        Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+            let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
+            tokio::task::spawn_blocking(move || {
+                // SAFETY: wide is a terminated pipe name owned by the blocking task.
+                if unsafe { WaitNamedPipeW(wide.as_ptr(), 0) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            })
+            .await??;
+            ClientOptions::new().open(name)?
+        }
+        result => result?,
+    };
+    windows::verify(&socket)?;
+    Ok(socket)
+}
+
+pub(super) async fn serve(mut socket: Server, shared: Shared) -> io::Result<()> {
+    #[cfg(unix)]
     same_user(&socket)?;
     let first = tokio::time::timeout(Duration::from_secs(10), read(&mut socket)).await??;
     if let Request::Cancel(execution) = first {
@@ -234,7 +320,7 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
     result
 }
 
-async fn wait_disconnected(socket: &UnixStream) -> io::Result<()> {
+async fn wait_disconnected(socket: &Server) -> io::Result<()> {
     let mut bytes = [0];
     loop {
         socket.readable().await?;
@@ -381,7 +467,7 @@ async fn retire(dir: &Path, request: Request) -> io::Result<bool> {
 }
 
 pub struct Controller {
-    socket: Option<UnixStream>,
+    socket: Option<Client>,
     barrier: Span,
     epoch: u64,
     steering: bool,

@@ -857,14 +857,20 @@ pub fn running_input(
     channel: u64,
     origin: &str,
 ) -> Result<Option<NonZeroU64>, StoreError> {
-    Ok(survey(root, channel)?
-        .iter()
-        .filter(|state| !state.is_terminal())
-        .find(|state| {
-            let mut inputs = state.live.iter().flat_map(|live| &live.inputs);
-            inputs.any(|input| input == origin)
-        })
-        .map(|state| state.lease().key.id))
+    Ok(running_origins(root, channel)?
+        .into_iter()
+        .find(|(_, input)| input == origin)
+        .map(|(message, _)| message))
+}
+
+#[cfg(unix)]
+pub fn running_origins(root: &Path, channel: u64) -> Result<Vec<(NonZeroU64, String)>, StoreError> {
+    let mut found = Vec::new();
+    for state in survey(root, channel)?.iter().filter(|s| !s.is_terminal()) {
+        let inputs = state.live.iter().flat_map(|live| &live.inputs);
+        found.extend(inputs.map(|input| (state.lease().key.id, input.clone())));
+    }
+    Ok(found)
 }
 
 impl TurnLease {

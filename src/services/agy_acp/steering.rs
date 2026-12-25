@@ -1,12 +1,8 @@
 use sqlx::PgConnection;
-#[cfg(unix)]
 use sqlx::PgPool;
-#[cfg(unix)]
 use uuid::Uuid;
 
-#[cfg(unix)]
 use crate::db::turns::{TurnReceipt, discord_delivery_origin, discord_turn_id};
-#[cfg(unix)]
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
 pub async fn input_fence(tx: &mut PgConnection, channel_id: &str) -> Result<(), sqlx::Error> {
@@ -17,7 +13,6 @@ pub async fn input_fence(tx: &mut PgConnection, channel_id: &str) -> Result<(), 
     Ok(())
 }
 
-#[cfg(unix)]
 mod recorded {
     use super::*;
     use crate::services::agy_acp::relay::Header;
@@ -204,7 +199,5 @@ mod recorded {
     }
 }
 
-#[cfg(unix)]
 pub(crate) use recorded::{Joined, join, retract};
-#[cfg(unix)]
 pub use recorded::{delivered, members, owns_message};

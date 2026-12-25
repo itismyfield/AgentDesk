@@ -370,7 +370,7 @@ impl BindingEvents for ChannelBindingLog {
 
     #[cfg(unix)]
     fn native_bindings(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
-        if channel != self.channel || self.provider == ShadowProvider::Antigravity {
+        if channel != self.channel {
             return Err("native bindings requested outside the owning channel".into());
         }
         let index = self.binding_events_snapshot(channel)?;
@@ -512,11 +512,10 @@ impl NativeBindings {
 
     fn foreign(&self, provider: ShadowProvider) -> Option<&BindingEvent> {
         let index = match provider {
-            ShadowProvider::Claude => self.foreign[0]?,
-            ShadowProvider::Codex => self.foreign[1]?,
-            ShadowProvider::Antigravity => 0,
+            ShadowProvider::Claude => self.foreign[0],
+            ShadowProvider::Codex => self.foreign[1],
         };
-        self.events.get(index)
+        self.events.get(index?)
     }
 
     pub fn events(&self) -> &[BindingEvent] {
