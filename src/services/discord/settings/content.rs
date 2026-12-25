@@ -206,7 +206,7 @@ mod role_prompt_cache_tests {
 /// Profile-aware loader for the shared agent rules.
 ///
 /// `_shared.prompt.md` may be partitioned with HTML-comment markers so that
-/// review/headless dispatches strip out heavy "full" sections at load time:
+/// review dispatches strip out heavy "full" sections at load time:
 ///
 /// ```text
 /// <!-- profile: all -->          # always included (omit marker for same effect)
@@ -216,9 +216,6 @@ mod role_prompt_cache_tests {
 /// ...
 /// <!-- /profile -->
 /// <!-- profile: review-lite -->  # only when profile == "review-lite"
-/// ...
-/// <!-- /profile -->
-/// <!-- profile: headless -->     # only when profile == "headless"
 /// ...
 /// <!-- /profile -->
 /// ```
