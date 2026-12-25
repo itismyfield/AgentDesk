@@ -3335,20 +3335,52 @@ impl RunningTurn {
 
 #[tokio::test]
 async fn a_switch_tells_a_joined_input_only_when_its_turn_ended_without_an_answer_pg() {
-    for codex in [false, true] {
-        for answered in [true, false] {
-            for received in [true, false] {
-                switch_after_the_turn_ended(codex, answered, received).await;
-            }
+    for (codex, end) in [
+        (false, "answered"),
+        (false, "interrupted"),
+        (false, "refused"),
+        (true, "answered"),
+        (true, "interrupted"),
+    ] {
+        for received in [true, false] {
+            switch_after_the_turn_ended(codex, end, received).await;
         }
     }
 }
 
-async fn switch_after_the_turn_ended(codex: bool, answered: bool, received: bool) {
+fn bound_in_log(channel: u64, source: &crate::domain::human_input::native_source::Source) {
+    let logical = source.target["owner"].as_str().unwrap();
+    let marker = crate::services::session_host::session_temp_path(logical, "spawn_nonce");
+    std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(marker, source.target["execution_nonce"].as_str().unwrap()).unwrap();
+    binding_events::record_verified(
+        &binding_events::Proposal {
+            channel_id: channel,
+            provider: &source.provider,
+            tmux_session: logical,
+            session_id: Some(&source.session_id),
+            path: source.transcript.to_str().unwrap(),
+            replaced: None,
+            cause: binding_events::CauseSource::Hook(binding_events::BindingCause::Startup),
+            hook: None,
+        },
+        &SourceId {
+            session_id: source.session_id.clone(),
+            path: source.transcript.clone(),
+            dev: source.file[0],
+            ino: source.file[1],
+        },
+    )
+    .unwrap();
+}
+
+async fn switch_after_the_turn_ended(codex: bool, end: &str, received: bool) {
     use crate::services::discord::turn_finalizer::active_supply::settle_restart;
-    let case = format!("codex={codex} answered={answered} received={received}");
+    let answered = end == "answered";
+    let case = format!("codex={codex} end={end} received={received}");
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
+    let _log = super::terminal::BindingLogRoot::enter(&root);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 940_000_000_017_583;
@@ -3378,6 +3410,7 @@ async fn switch_after_the_turn_ended(codex: bool, answered: bool, received: bool
         .open(&source.transcript)
         .unwrap();
     source.offset = file.metadata().unwrap().len();
+    bound_in_log(channel, &source);
     let joined = channel + 2;
     let (id, key) = reserve_receipt(&shared, channel, joined, &source, "earlier", false).await;
     r3_keyed(&shared, channel, &id, &key).await;
@@ -3386,19 +3419,23 @@ async fn switch_after_the_turn_ended(codex: bool, answered: bool, received: bool
     if received {
         native_poll(&mut capture, &shared).await;
     }
-    let receipts = owned_receipts(&owner, &id).await;
-    assert_eq!(receipts.is_empty(), !received, "{case}");
+    let known = owned_receipts(&owner, &id).await;
+    assert_eq!(known.is_empty(), !received, "{case}");
 
-    let last = match (codex, answered) {
-        (false, true) => serde_json::from_str(CLOSE).unwrap(),
-        (false, false) => user("interrupt", "[Request interrupted by user]"),
-        (true, true) => {
+    let last = match (codex, end) {
+        (false, "answered") => serde_json::from_str(CLOSE).unwrap(),
+        (false, "refused") => {
+            writeln!(file, "{}", refusal("own")).unwrap();
+            serde_json::from_str(CLOSE).unwrap()
+        }
+        (false, _) => user("interrupt", "[Request interrupted by user]"),
+        (true, "answered") => {
             for row in codex_reply("one", "the joined answer", "final_answer") {
                 writeln!(file, "{row}").unwrap();
             }
             codex_event("task_complete", "one")
         }
-        (true, false) => codex_event("turn_aborted", "one"),
+        (true, _) => codex_event("turn_aborted", "one"),
     };
     writeln!(file, "{last}").unwrap();
     let told = std::sync::Mutex::new(Vec::<u64>::new());
@@ -3416,8 +3453,12 @@ async fn switch_after_the_turn_ended(codex: bool, answered: bool, received: bool
     assert_eq!(told.into_inner().unwrap(), expected, "{case}");
     if answered {
         retired(&owner, &id, ResultKind::Executed).await;
-        native_poll(&mut capture, &shared).await;
         retired(&owner, &primary, ResultKind::Executed).await;
+        let turn = TurnKey::new(ChannelId::new(channel), channel + 1, 1);
+        let saved = receipts(&pool, turn).await;
+        let origin = crate::db::turns::discord_delivery_origin(channel, joined);
+        assert_eq!(saved.len(), 1, "{case}");
+        assert!(saved[0].0.contains(&origin), "{case} {saved:?}");
         reactions_drained(&owner).await;
         let ops = shared.turn_view_reconciler.ops();
         for message in [channel + 1, joined] {
