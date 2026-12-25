@@ -36,7 +36,6 @@ mod imessage_input_notice;
 #[cfg(all(test, unix))]
 mod imessage_input_notice_tests;
 pub mod memory_api;
-pub mod monitoring;
 mod my_tasks;
 pub mod onboarding;
 mod personal_site;
@@ -293,11 +292,6 @@ pub(super) fn api_router_with_dashboard_access(
     state: AppState,
     access: super::dashboard_auth::DashboardAccess,
 ) -> Router {
-    crate::services::discord::monitoring_status::spawn_expiry_sweeper(
-        crate::services::monitoring_store::global_monitoring_store(),
-        state.health_registry.clone(),
-    );
-
     let rule = access.clone();
     let origin = request_actor::OriginRule::new(move |headers| rule.request_origin(headers).ok());
     compose_api_router(state.clone())

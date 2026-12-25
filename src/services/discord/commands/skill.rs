@@ -73,7 +73,6 @@ async fn autocomplete_skill<'a>(
         let builtins = [
             ("health", "Show runtime health summary"),
             ("status", "Show this channel session status"),
-            ("pwd", "Show current working directory"),
             ("stop", "Stop current AI request"),
             ("help", "Show command help"),
         ];
@@ -117,7 +116,6 @@ async fn run_skill_slash_command(
         "stop" => {
             return super::control::run_stop(ctx).await;
         }
-        "pwd" => return super::pwd::run_pwd(ctx).await,
         "health" => return super::diagnostics::run_health(ctx).await,
         "status" => return super::diagnostics::run_status(ctx).await,
         "help" => {

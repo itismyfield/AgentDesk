@@ -1168,20 +1168,6 @@ mod pg_less_contracts {
             ),
             (
                 "POST",
-                "/api/channels/870000000000000001/monitoring",
-                r#"{"key":" ","description":"d"}"#,
-                S::BAD_REQUEST,
-                json!({"status": "error", "error": "key is required"}),
-            ),
-            (
-                "POST",
-                "/api/channels/870000000000000001/monitoring",
-                r#"{"key":"k","description":" "}"#,
-                S::BAD_REQUEST,
-                json!({"status": "error", "error": "description is required"}),
-            ),
-            (
-                "POST",
                 "/api/decision",
                 "{",
                 S::BAD_REQUEST,

@@ -50,14 +50,6 @@ pub(crate) async fn channel_provider(
     Ok(provider)
 }
 
-pub(crate) async fn channel_http(
-    registry: &HealthRegistry,
-    channel: ChannelId,
-) -> Result<Arc<Http>, String> {
-    let provider = channel_provider(registry, channel, None).await?;
-    session_notice::provider_http(registry, &provider, channel).await
-}
-
 impl session_notice::ChannelRuntimeHttp for HealthRegistry {
     async fn channel_runtime_http(
         &self,

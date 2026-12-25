@@ -169,7 +169,7 @@ class InstanceEnvironmentCliTests(unittest.TestCase):
             finally:
                 config_path.write_text(original)
 
-    def test_monitoring_posts_and_deletes_only_at_the_declared_api(self):
+    def test_api_writes_go_only_to_the_declared_api(self):
         received = []
 
         class Receiver(BaseHTTPRequestHandler):
@@ -199,17 +199,17 @@ class InstanceEnvironmentCliTests(unittest.TestCase):
 
         self.addCleanup(close_receiver)
         for arguments in (
-            ("api", "POST", "/api/channels/900004/monitoring",
-             json.dumps({"key": "private-test", "description": "private monitor"})),
-            ("api", "DELETE", "/api/channels/900004/monitoring/private-test"),
+            ("api", "POST", "/api/instance-fixture",
+             json.dumps({"key": "private-test", "description": "private write"})),
+            ("api", "DELETE", "/api/instance-fixture/private-test"),
         ):
             result = self.run_cli(*arguments)
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([(method, path) for method, path, _ in received], [
-            ("POST", "/api/channels/900004/monitoring"),
-            ("DELETE", "/api/channels/900004/monitoring/private-test"),
+            ("POST", "/api/instance-fixture"),
+            ("DELETE", "/api/instance-fixture/private-test"),
         ])
-        self.assertEqual(json.loads(received[0][2]), {"key": "private-test", "description": "private monitor"})
+        self.assertEqual(json.loads(received[0][2]), {"key": "private-test", "description": "private write"})
 
 
 if __name__ == "__main__":
