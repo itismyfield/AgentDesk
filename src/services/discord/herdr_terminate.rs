@@ -744,14 +744,11 @@ async fn terminate_with_scope(
     #[cfg(unix)]
     let native_claim = if native_provider && proof != ExplicitProof::Clear && !clearing {
         use super::native_owners::control::{self, Authority};
-        use super::turn_finalizer::native_effects::NativeEffectPorts;
+        let owners = shared.restart.native_channel_owners.get();
         match turn.as_ref() {
-            Some(live) => match control::begin_end(
-                shared.restart.native_channel_owners.get(),
-                channel.get(),
-                &live.token,
-                || shared.mailbox_peek(channel),
-            )
+            Some(live) => match control::begin_end(owners, channel.get(), &live.token, || {
+                shared.mailbox_peek(channel)
+            })
             .await
             {
                 Ok(Authority::Claimed(claim)) => {
@@ -766,8 +763,8 @@ async fn terminate_with_scope(
                 }
                 Ok(Authority::Ordinary) => None,
                 Ok(Authority::Settled(owner, id)) => {
-                    let effects = NativeEffectPorts::new(&shared);
-                    if effects.drive(&owner, &id).await != Ok(true) {
+                    let owners = owners.ok_or(Refused("native owners missing".into()))?;
+                    if (owners.effects().drive)(&shared, &owner, &id).await != Ok(true) {
                         return Err(Refused("native turn is still settling".into()));
                     }
                     turn = None;
