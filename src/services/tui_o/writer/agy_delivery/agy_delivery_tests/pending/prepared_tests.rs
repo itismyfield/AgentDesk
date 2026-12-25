@@ -60,7 +60,7 @@ impl Rig {
             prompt.into(),
             None,
             ToolPolicy::default(),
-            (None, None),
+            (None, None, None),
             self.root.clone(),
             WAIT_CAP,
             Some(CHANNEL),
