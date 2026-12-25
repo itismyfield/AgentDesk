@@ -1,4 +1,4 @@
-use crate::utils::redact::ESCAPE_END;
+use crate::utils::redact::{BEARER, ESCAPE_END};
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -11,7 +11,7 @@ pub fn redact_sensitive_for_placeholder(input: &str) -> String {
         .expect("valid key regex")
     });
     static BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(r"(?i)(\b|{ESCAPE_END})Bearer\s+(?:Bearer\s+|\S)+"))
+        Regex::new(&format!(r"(?i)(\b|{ESCAPE_END}){BEARER}(?:{BEARER}|\S)+"))
             .expect("valid bearer token regex")
     });
     static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {

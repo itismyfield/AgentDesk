@@ -4,6 +4,8 @@ use std::sync::{LazyLock, RwLock};
 use url::Url;
 
 pub const ESCAPE_END: &str = r"(?-i:\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;]*m)";
+pub const BEARER: &str = r"Bearer\s+(?:\x1b\[[0-9;]*m\s*)*";
+const VALUE_GAP: &str = r"[ \t]*(?:\r?\n[ \t]*)?";
 const SECRET_KEY: &str =
     r"[A-Z0-9_-]*(?:TOKEN|SECRET|PASSWORD|DATABASE_URL|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Z0-9_-]*";
 const QUOTED: &str = r#""(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'"#;
@@ -95,7 +97,7 @@ static SENSITIVE_HEADER_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r#"(?i)\b(?:['"]?{SECRET_KEY}[_-]ID['"]?[ \t]*[:=]|(['"]?{SECRET_KEY}['"]?[ \t]*[:=]\s*)(?:{QUOTED}|(?:{SECRET_KEY}['"]?[ \t]*[:=]\s*(?:{QUOTED})?|Bearer\s+|\S)+))"#))
+    Regex::new(&format!(r#"(?i)\b(?:['"]?{SECRET_KEY}[_-]ID['"]?[ \t]*[:=]|['"]?{SECRET_KEY}['"]?[ \t]*[:=][ \t]*\r?\n[ \t]*[-|#*>+]+(?:\s|$)|(['"]?{SECRET_KEY}['"]?[ \t]*[:=]{VALUE_GAP})(?:{QUOTED}|(?:{SECRET_KEY}['"]?[ \t]*[:=]{VALUE_GAP}(?:{QUOTED})?|{BEARER}|\S)+))"#))
         .unwrap()
 });
 static SECRET_KEY_NAME_RE: LazyLock<Regex> =
@@ -105,7 +107,7 @@ static PRIVATE_KEY_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 static POSTGRES_DSN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(postgres(?:ql)?://[^\s:@/?#]*:)[^\s/?#]+@").unwrap());
+    LazyLock::new(|| Regex::new(r"(postgres(?:ql)?://[^\s:/?#]*:)[^\s/?#]+@").unwrap());
 static KNOWN_SECRETS: LazyLock<RwLock<Vec<String>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
 const MIN_REGISTERED_SECRET_LEN: usize = 6;
