@@ -478,7 +478,11 @@ async fn route_to_instance(
     if target != ctx.leader_instance_id
         && !intake_route::is_unselected_for_placement(ctx.provider, ctx.channel_id)
     {
-        if ctx.mode.is_observe() {
+        let returns_alone = matches!(
+            basis,
+            IntakeRoutingBasis::LiveForeignOwner | IntakeRoutingBasis::PreferredLabels
+        );
+        if !returns_alone || ctx.mode.is_observe() {
             return apply_observe_mode(
                 ctx.mode,
                 required_block(format!("O channel runs only on its gateway, not {target}")),
