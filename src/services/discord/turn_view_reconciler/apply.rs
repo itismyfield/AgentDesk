@@ -265,9 +265,11 @@ impl TurnViewReconciler {
         source: &'static str,
     ) -> TurnViewDelivery {
         let mut delivery = TurnViewDelivery::Delivered;
-        for emoji in TURN_VIEW_REACTIONS {
+        let joined = (source == "native_clear_cancelled").then_some('➕');
+        for emoji in TURN_VIEW_REACTIONS.into_iter().chain(joined) {
             if target.kind == TurnViewTargetKind::IntakeUserMessage
-                && FINAL_INTAKE_REACTIONS.contains(&emoji)
+                && (FINAL_INTAKE_REACTIONS.contains(&emoji)
+                    || source == "native_clear_cancelled" && emoji == '⚠')
             {
                 continue;
             }

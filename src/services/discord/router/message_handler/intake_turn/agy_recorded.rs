@@ -2856,7 +2856,7 @@ mod tests {
                 let started = tokio::time::Instant::now();
                 assert_eq!(
                     clear.await.unwrap().reply(),
-                    "이전 Herdr 실행을 정리했어요.\n⚠️ 일부 정리를 완료하지 못했어요. 재시작 후 대기 메시지나 이전 세션이 복원될 수 있어요."
+                    "이전 실행을 정리했어요.\n⚠️ 일부 정리를 완료하지 못했어요. 재시작 후 대기 메시지나 이전 세션이 복원될 수 있어요."
                 );
                 assert!(started.elapsed() >= crate::services::discord::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT);
             }

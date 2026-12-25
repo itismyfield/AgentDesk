@@ -12,11 +12,7 @@ struct ReactionCleanupRequest {
     source: &'static str,
 }
 
-pub(super) fn schedule_input_reaction(
-    shared: &Arc<SharedData>,
-    key: TurnKey,
-    source: &'static str,
-) {
+pub fn schedule_input_reaction(shared: &Arc<SharedData>, key: TurnKey, source: &'static str) {
     if super::super::reaction_lifecycle::is_real_discord_message_id_value(key.user_msg_id) {
         schedule_reaction_cleanup(
             shared.clone(),
