@@ -1141,7 +1141,7 @@ mod pg_less_contracts {
         });
         assert_eq!(body, json!({"deploy": deploy, "agy": agy}));
 
-        for reason in ["no /Users/x/report.json", "channel 1574019150232420352"] {
+        for reason in ["no /Users/x/report.json", "channel 1500000000000000000"] {
             summary["reason"] = json!(reason);
             write("summary.json", summary.to_string());
             let (_, body) = call(&app.router, "GET", path, "").await;
