@@ -3,8 +3,16 @@ use sqlx::{AssertSqlSafe, Postgres, Transaction};
 
 use super::{FailedPreAcceptSweepOutcome, IntakeOutboxRow, IntakeOutboxStatus};
 use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
+use crate::db::turns::input_recorded_sql;
 
 const SOURCE_HOME_STAMP_SQL: &str = "parent.home_epoch IS NULL";
+const LATEST_ATTEMPT_SQL: &str = "parent.attempt_no = (
+                SELECT MAX(family.attempt_no)
+                  FROM intake_outbox family
+                 WHERE family.channel_id = parent.channel_id
+                   AND family.user_msg_id = parent.user_msg_id
+           )";
+const SOURCES_UNBLOCKED_SQL: &str = "NOT replay_sources_blocked(parent.provider, parent.channel_id, COALESCE(parent.replay_source_message_ids, ARRAY[parent.user_msg_id]))";
 
 pub(crate) enum Preparation<'a> {
     Early {
@@ -149,6 +157,13 @@ pub(crate) async fn prepare_locked(
     })))
 }
 
+fn unrecorded_sql() -> String {
+    format!(
+        "NOT {}",
+        input_recorded_sql("('discord:' || parent.channel_id || ':' || parent.user_msg_id)")
+    )
+}
+
 fn source_candidate_sql(retry_after: &str, capability: &str) -> String {
     format!(
         "SELECT parent.*
@@ -156,24 +171,63 @@ fn source_candidate_sql(retry_after: &str, capability: &str) -> String {
          WHERE parent.status = 'failed_pre_accept'
            AND btrim(parent.provider) <> ''
            AND ({retry_after}::BIGINT IS NULL OR parent.completed_at >= NOW() - ({retry_after} * INTERVAL '1 second'))
-           AND parent.attempt_no = (
-                SELECT MAX(family.attempt_no)
-                  FROM intake_outbox family
-                 WHERE family.channel_id = parent.channel_id
-                   AND family.user_msg_id = parent.user_msg_id
-           )
+           AND parent.exhausted_notice_outbox_id IS NULL
+           AND {LATEST_ATTEMPT_SQL}
            AND NOT EXISTS (
                 SELECT 1 FROM intake_outbox open_row
                  WHERE open_row.channel_id = parent.channel_id
                    AND open_row.status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})
            )
-           AND NOT replay_sources_blocked(parent.provider, parent.channel_id, COALESCE(parent.replay_source_message_ids, ARRAY[parent.user_msg_id]))
+           AND {SOURCES_UNBLOCKED_SQL}
            AND {SOURCE_HOME_STAMP_SQL}
+           AND {}
            {capability}
          ORDER BY parent.updated_at ASC, parent.id ASC
          LIMIT 1
-         FOR UPDATE OF parent SKIP LOCKED"
+         FOR UPDATE OF parent SKIP LOCKED",
+        unrecorded_sql(),
     )
+}
+
+pub(crate) async fn lock_exhausted(
+    tx: &mut Transaction<'_, Postgres>,
+    retry: Option<(u32, u64)>,
+) -> Result<Option<IntakeOutboxRow>, sqlx::Error> {
+    let (max_attempts, retry_after_secs) = retry.unzip();
+    sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT parent.*
+          FROM intake_outbox parent
+         WHERE parent.status = 'failed_pre_accept'
+           AND btrim(parent.provider) <> ''
+           AND parent.exhausted_notice_outbox_id IS NULL
+           AND ($1::INTEGER IS NULL
+                OR parent.attempt_no >= $1
+                OR parent.completed_at < NOW() - ($2::BIGINT * INTERVAL '1 second'))
+           AND {LATEST_ATTEMPT_SQL}
+           AND {SOURCES_UNBLOCKED_SQL}
+           AND {}
+         ORDER BY parent.updated_at ASC, parent.id ASC
+         LIMIT 1
+         FOR UPDATE OF parent SKIP LOCKED",
+        unrecorded_sql(),
+    )))
+    .bind(max_attempts.map(|value| value.clamp(1, i32::MAX as u32) as i32))
+    .bind(retry_after_secs.map(|value| value.max(1) as i64))
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+pub(crate) async fn record_exhausted_notice(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    notice: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE intake_outbox SET exhausted_notice_outbox_id = $2 WHERE id = $1")
+        .bind(id)
+        .bind(notice)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 fn capable_worker_sql(provider: &str, preserve_on_cancel: &str, labels: &str) -> String {
