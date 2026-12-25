@@ -448,3 +448,52 @@ async fn recover_retained_fronts(cases: &[(u64, bool, bool)]) {
         }
     }
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn an_input_waiting_in_a_channel_is_not_answered_by_its_threads_receipt_pg() {
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_native_turn_receipt};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (channel, thread) = (7_340_521_u64, 7_340_522_u64);
+    let origins = ["G-dup".to_string()];
+    let finished = TurnReceipt {
+        turn_id: "discord:7340522:1",
+        channel_id: "7340521",
+        agent_id: None,
+        provider: "claude",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &origins,
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: Utc::now(),
+    };
+    record_native_turn_receipt(&pool, &finished, Some(thread))
+        .await
+        .unwrap();
+    let ask = async |channel_id| {
+        let target = OriginChannel {
+            provider: "claude".into(),
+            channel_id,
+        };
+        lookup(&pool, "", "G-dup", &[target]).await.unwrap()
+    };
+    assert_eq!(ask(channel).await, None);
+    assert_eq!(terminal(ask(thread).await).0, finished.turn_id);
+
+    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "owed", None);
+    let (path, namespace) = v2_queue(&persistence, ChannelId::new(channel)).unwrap();
+    let registry = ChannelMailboxRegistry::default();
+    let handle = registry.handle(ChannelId::new(channel));
+    handle.v2_adopt(path, namespace).await.unwrap();
+    admit(&handle, channel, 8_000_000_000_000_340_521, "G-dup").await;
+    assert_eq!(
+        ask(channel).await,
+        Some(InputResult::Accepted {
+            channel_id: channel
+        })
+    );
+    pool.close().await;
+    db.drop().await;
+}

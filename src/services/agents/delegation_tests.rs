@@ -819,6 +819,12 @@ async fn a_thread_worker_is_reused_and_cannot_delegate_pg() {
         confirmed_at: chrono::Utc::now(),
     };
     record_turn_receipt(&pool, &ended).await.unwrap();
+    sqlx::query("UPDATE turns SET agent_id = NULL, channel_id = $1, thread_id = $2")
+        .bind(parent.to_string())
+        .bind(thread.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(publish_result_cards(&pool, None).await.unwrap(), 1);
     assert_eq!(publish_result_cards(&pool, None).await.unwrap(), 0);
     let cards: Vec<String> = sqlx::query_scalar("SELECT target FROM message_outbox")

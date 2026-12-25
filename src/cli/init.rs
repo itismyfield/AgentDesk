@@ -300,11 +300,6 @@ fn default_shared_prompt() -> &'static str {
 ## Review 모드
 - 한국어로 소통. 코드/문서 검증 후 평가. raw 로그 덤프 금지.
 <!-- /profile -->
-
-<!-- profile: headless -->
-## Headless 모드
-- 결과·다음 액션을 1~2줄로. 중간 서술 최소.
-<!-- /profile -->
 "#
 }
 
