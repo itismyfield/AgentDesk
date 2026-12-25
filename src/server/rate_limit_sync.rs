@@ -261,8 +261,7 @@ fn parse_antigravity_usage(stdout: &[u8]) -> anyhow::Result<Buckets> {
             };
             let fraction = bucket["remaining_fraction"]
                 .as_f64()
-                .filter(|fraction| (0.0..=1.0).contains(fraction))
-                .context("invalid agy usage remaining fraction")?;
+                .filter(|fraction| (0.0..=1.0).contains(fraction));
             let reset = match &bucket["reset_time"] {
                 serde_json::Value::String(text) if !text.is_empty() => Some(
                     chrono::DateTime::parse_from_rfc3339(text)
@@ -273,12 +272,12 @@ fn parse_antigravity_usage(stdout: &[u8]) -> anyhow::Result<Buckets> {
                 serde_json::Value::Null | serde_json::Value::String(_) => None,
                 _ => bail!("agy usage reset missing"),
             };
-            let used = ((1.0 - fraction) * 100.0).round() as i64;
+            let used = fraction.map(|value| ((1.0 - value) * 100.0).round() as i64);
             buckets.push(serde_json::json!({
                 "name": name,
                 "limit": 100,
                 "used": used,
-                "remaining": 100 - used,
+                "remaining": used.map(|value| 100 - value),
                 "reset": reset,
             }));
         }
