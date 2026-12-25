@@ -951,6 +951,16 @@ pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<S
     }
 }
 
+pub(crate) fn plain_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<String> {
+    let escaped = safe_tool_summary(name, input, cwd)?;
+    let mut chars = escaped.chars().filter(|ch| *ch != '\u{200b}');
+    let plain = std::iter::from_fn(|| match chars.next()? {
+        '\\' => chars.next(),
+        ch => Some(ch),
+    });
+    Some(plain.take(120).collect())
+}
+
 const CARD_EXECUTABLES: &[&str] = &[
     "cargo", "curl", "gh", "git", "grep", "ls", "make", "npm", "python3", "rg", "sed", "wc",
 ];
