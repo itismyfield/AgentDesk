@@ -104,18 +104,21 @@ fn file_id(meta: &stat::Metadata) -> [u64; 2] {
     file_identity(meta).into()
 }
 
-pub fn register(
-    owner: (&str, &str, &str, &str),
-    transcript: &Path,
+pub fn validate_prepared_frame(
+    owner: (&str, &str, &str),
+    path: &Path,
     offset: u64,
     frame: &str,
 ) -> Result<(), String> {
-    v2::scoped_register(owner, transcript, offset, frame)
-        .unwrap_or_else(|| Err("frame registration outside a channel attempt".into()))
+    v2::validate_prepared_frame(owner, path, offset, frame)
 }
 
-pub fn registered(id: &str, transcript: &Path, frame: &str) -> bool {
-    v2::scoped_registered(id, transcript, frame).unwrap_or(false)
+pub fn matches_prepared_frame(id: &str, path: &Path, frame: &str) -> bool {
+    v2::matches_prepared_frame(id, path, frame)
+}
+
+pub fn matches_prepared_frame_at(id: &str, path: &Path, offset: u64, frame: &str) -> bool {
+    v2::matches_prepared_frame_at(id, path, offset, frame)
 }
 
 pub(crate) fn known(frame: &str) -> bool {
@@ -131,10 +134,6 @@ pub(crate) fn known(frame: &str) -> bool {
         .entries
         .iter()
         .any(|entry| hashes.contains(&entry.class_hash))
-}
-
-pub fn receipt(id: &str, transcript: &Path, offset: u64, frame: &str) -> bool {
-    v2::scoped_receipt(id, transcript, offset, frame).unwrap_or(false)
 }
 
 pub enum ObservedAttempt {
