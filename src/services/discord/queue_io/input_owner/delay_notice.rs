@@ -38,19 +38,21 @@ pub(crate) type Sender = Arc<
 #[derive(Clone)]
 pub struct DelayNotice {
     send: Sender,
+    pool: Option<sqlx::PgPool>,
 }
 
 impl DelayNotice {
-    pub(crate) fn new(send: Sender) -> Self {
-        Self { send }
+    pub(crate) fn new(send: Sender, pool: Option<sqlx::PgPool>) -> Self {
+        Self { send, pool }
     }
 
-    /// Posts and edits through Discord HTTP only; no database is needed.
     pub fn discord(shared: Arc<SharedData>) -> Self {
-        Self::new(Arc::new(move |request| {
+        let pool = shared.pg_pool.clone();
+        let send: Sender = Arc::new(move |request| {
             let shared = shared.clone();
             Box::pin(async move { discord(shared, request).await })
-        }))
+        });
+        Self::new(send, pool)
     }
 }
 
@@ -154,6 +156,20 @@ pub(super) fn spawn(drive: Arc<Drive>, claimed: HoldNoticeRequest) {
         return;
     };
     tokio::spawn(async move {
+        if !claimed.delivered
+            && let Some(input) = claimed.reply_to.filter(|id| *id != 0)
+            && let Some(pool) = &notice.pool
+            && matches!(
+                crate::db::turns::turn_completed(
+                    pool,
+                    &crate::db::turns::discord_turn_id(drive.channel, input),
+                )
+                .await,
+                Ok(true)
+            )
+        {
+            return;
+        }
         let content = if claimed.delivered {
             crate::domain::outbound::alert_origin::prepend_operational_alert_origin(
                 "✅ 대기 중이던 입력을 세션에 전달했습니다.",

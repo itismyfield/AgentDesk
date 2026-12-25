@@ -253,10 +253,8 @@ mod retry {
             intake_route::classify_input_placement(provider.as_str(), channel.get())
                 .await
                 .is_ok_and(|route| {
-                    matches!(
-                        route,
-                        super::IntakeRoute::Gateway | super::IntakeRoute::Unselected
-                    )
+                    !matches!(route, super::IntakeRoute::Hold(_))
+                        || intake_route::routed_home(provider.as_str(), channel.get()).is_some()
                 })
         })
         .await

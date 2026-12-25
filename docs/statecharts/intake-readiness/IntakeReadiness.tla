@@ -2,10 +2,10 @@
 \* Code base: b20a366c8812348f14a9e08a7439cb8df6cfb09a.
 \* Current DB orchestration and proposed service orchestration share each
 \* observable step; only the holder of the same locked transaction changes.
-EXTENDS Naturals, FiniteSets
+EXTENDS Naturals, FiniteSets, Sequences
 CONSTANTS Boundary, Mutation, Cases
 ASSUME Boundary \in {"current", "proposed"}
-ASSUME Mutation \in {"none", "stale-snapshot", "early-tx-end", "resumed-is-ready"}
+ASSUME Mutation \in {"none", "stale-snapshot", "early-tx-end", "resumed-is-ready", "owner-not-read"}
 AllScenarios == {"ready", "empty", "budget", "parse-error", "offline", "unknown", "malformed-id", "legacy"}
 ASSUME Cases \subseteq AllScenarios /\ Cases # {}
 Scenarios == Cases
@@ -139,4 +139,29 @@ OwnerNeverPermanentlyBlocked == s.owned => s.input # "blocked"
 RefusalPreservesIsolation == ~s.owned => (s.deliveries = 0 /\ s.input # "retained")
 AtMostOneDelivery == s.deliveries \in 0..1
 LocalWriterEventuallyDelivers == s.owned ~> (s.input = "delivered")
+
+AdoptInit == s = [bound |-> FALSE, known |-> FALSE,
+                  input |-> [i \in 1..2 |-> "new"], forwarded |-> <<>>]
+Bind == ~s.bound /\ s' = [s EXCEPT !.bound = TRUE]
+LearnOwner == s.bound /\ ~s.known /\ s' = [s EXCEPT !.known = TRUE]
+Forward(i) == s' = [s EXCEPT !.input[i] = "forwarded", !.forwarded = Append(@, i),
+                             !.known = TRUE]
+PlaceAdopted(i) ==
+    /\ s.input[i] = "new" /\ (i = 2 => s.input[1] # "new")
+    /\ IF (i = 2 /\ s.input[1] = "held") \/ ~s.bound
+       THEN s' = [s EXCEPT !.input[i] = "held"]
+       ELSE IF s.known \/ Mutation # "owner-not-read"
+            THEN Forward(i)
+            ELSE s' = [s EXCEPT !.input[i] = "unread"]
+RejudgeHeld(i) == /\ s.input[i] = "held" /\ s.known
+                  /\ (i = 2 => s.input[1] = "forwarded")
+                  /\ Forward(i)
+CatchUpUnread(i) == s.input[i] = "unread" /\ s.known /\ Forward(i)
+AdoptDone == (\A i \in 1..2: s.input[i] = "forwarded") /\ UNCHANGED vars
+AdoptNext == Bind \/ LearnOwner \/ AdoptDone
+             \/ \E i \in 1..2: PlaceAdopted(i) \/ RejudgeHeld(i) \/ CatchUpUnread(i)
+AdoptSpec == AdoptInit /\ [][AdoptNext]_vars /\ WF_vars(AdoptNext)
+AdoptedInputsKeepOrder == s.forwarded \in {<<>>, <<1>>, <<1, 2>>}
+AdoptedInputNeverUnread == \A i \in 1..2: s.input[i] # "unread"
+AdoptedInputsForwarded == <>(s.forwarded = <<1, 2>>)
 =============================================================================

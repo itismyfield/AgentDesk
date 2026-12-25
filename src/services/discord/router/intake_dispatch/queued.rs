@@ -420,6 +420,12 @@ pub(crate) async fn start_owner_front(
             super::boot_custody::watch_transient(deps, &submission, reason);
             Err(held(Cause::CustodyRetry, "intake_transient_held"))
         }
+        IntakeAdmission::Forwarded { .. }
+        | IntakeAdmission::SkippedDuplicate
+        | IntakeAdmission::ConsumedToHold => {
+            owner.complete_locally().await;
+            Ok(super::super::IntakeExecution::Executed)
+        }
         _ => Err(held(Cause::FrontChanged, "owner_front_not_admitted")),
     }
 }

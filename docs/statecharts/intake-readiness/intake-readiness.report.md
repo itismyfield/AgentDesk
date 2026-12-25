@@ -23,6 +23,25 @@
 
 모델의 lost/stopping/failed/foreign/mismatch는 이미 권한이 없는 입력을 나타낸다. 무기한 외부 장애 복구나 wall clock 만료를 증명하지 않는다. 실제 커밋 시점의 PG·게이트 재검문, 만료 및 알림의 기한은 변경하지 않는다. 독립 도식은 [writer-boot.chart.mmd](writer-boot.chart.mmd)다.
 
+## #8265: 다른 노드 세션을 묶은 직후의 입력
+
+`AdoptSpec`은 입력 두 개, PG의 주인 기록(`bound`), 게이트웨이가 읽은 주인(`known`)을 따로 스케줄한다.
+
+| 전이 | 코드 진입점 | 결과 |
+|---|---|---|
+| Bind | `hosted_execution/external.rs::adopt_external_pg` | 묶기 커밋이 PG에 주인을 기록한다. |
+| LearnOwner | `runtime_bootstrap/owner_execution.rs::refresh` | 게이트웨이가 주인을 읽는다. |
+| PlaceAdopted | `intake_dispatch/writer_hold.rs::admit` | 주인을 모르면 PG에서 읽고 바로 전달한다. 기록이 아직 없으면 로컬 큐에 보관하고 뒤 입력은 그 뒤에 선다. |
+| RejudgeHeld | `intake_dispatch/boot_custody.rs::retry` → `intake_dispatch/queued.rs::start_owner_front` | 주인을 알게 되면 기존 2초 재검문이 앞 입력부터 다시 판정하고, 전달한 원본은 로컬 큐를 떠난다. |
+| CatchUpUnread | `catch_up/o_threads.rs` | 읽지 않은 입력을 주기적 회수가 전달한다. 수정 뒤 이 모델에서는 도달하지 않는다. |
+
+| cfg | TLC 결과 (1 worker) |
+|---|---|
+| IntakeReadinessAdoptGap: 주인을 읽지 않고 보류 | exit 13. 읽지 않은 입력, 뒤 입력의 앞지르기, `<<1, 2>>` 전달 실패 반례. |
+| IntakeReadinessAdopt: 수정 | exit 0, 18개 상태 생성·12개 고유 상태. |
+
+PG 읽기 실패와 다른 노드의 실행 결과는 모델 범위 밖이다. PG를 읽지 못한 입력은 전과 같이 주기적 회수가 맡는다.
+
 ## 진입점 전수표와 모델 값 범위
 
 좌표는 위 고정 SHA의 소스다. 실제 유일 production sweep 호출을 `rg -n sweep_failed_pre_accept_once src -g '*.rs'`로 확인했다. 나머지는 cfg(test) 호출이며 기존 이름의 시험 전용 재수출로 보존한다.

@@ -1,5 +1,5 @@
 use super::{IntakeAdmission, IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission};
-use crate::services::tui_o::cutover::intake_route;
+use crate::services::tui_o::{cutover, cutover::intake_route, ownership::execution};
 
 pub(crate) async fn admit_text_intake(
     deps: &IntakeDeps<'_>,
@@ -78,10 +78,16 @@ pub(super) async fn admit(
     if intake_route::routed_home(provider, channel).is_some() {
         return None;
     }
-    let observed = intake_route::observe_input_placement(provider, channel).await;
-    if let Ok(route) = &observed
-        && let Some(reason) = intake_route::transient_placement(provider, channel, route)
+    let mut observed = intake_route::observe_input_placement(provider, channel).await;
+    let transient = |observed: &Result<IntakeRoute, _>| {
+        intake_route::transient_placement(provider, channel, observed.as_ref().ok()?)
+    };
+    if transient(&observed) == Some(super::TransientIntake::WriterStarting)
+        && learned_remote_owner(deps, provider, channel).await
     {
+        observed = intake_route::observe_input_placement(provider, channel).await;
+    }
+    if let Some(reason) = transient(&observed) {
         return Some(IntakeAdmission::Transient(reason, Vec::new()));
     }
     match observed {
@@ -101,6 +107,21 @@ pub(super) async fn admit(
         }
         Ok(IntakeRoute::Unselected | IntakeRoute::Gateway) => None,
     }
+}
+
+async fn learned_remote_owner(deps: &IntakeDeps<'_>, provider: &str, channel: u64) -> bool {
+    let Some(snapshot) = cutover::boot_snapshot().filter(|s| s.execution(channel).is_none()) else {
+        return false;
+    };
+    let (Some(pool), Some(local)) = (deps.shared.pg_pool.as_ref(), snapshot.configured_id()) else {
+        return false;
+    };
+    let read = execution::read_observation(pool, provider, channel, local, || Ok(false)).await;
+    let Some(error) = read.err().filter(|error| error.remote_owner.is_some()) else {
+        return false;
+    };
+    snapshot.suspend_execution_observation(channel, error);
+    true
 }
 
 fn leave_unread(remote: intake_route::RemoteWriter) -> IntakeAdmission {

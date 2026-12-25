@@ -135,7 +135,7 @@ impl View {
 pub struct ReadError {
     pub reason: String,
     pub temporary: bool,
-    pub(crate) remote_owner: Option<(String, bool)>,
+    pub remote_owner: Option<(String, bool)>,
 }
 impl ReadError {
     pub fn temporary(reason: impl ToString) -> Self {
