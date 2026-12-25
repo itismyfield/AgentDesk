@@ -107,6 +107,7 @@ impl Runner {
         let mut calls = Vec::new();
         let mut called = BTreeSet::new();
         let mut cancelled = BTreeSet::new();
+        tokio::time::sleep(Duration::from_secs(1)).await;
         let stopped = crate::db::global_stop::current(&self.pool).await?.is_some();
         for (run, workspace) in runs::callable(&self.pool, &self.node).await? {
             if run.evidence["cancel"] == true {
