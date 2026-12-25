@@ -64,6 +64,30 @@ pub fn transcript_path(profile: &Path, session: &str) -> Option<PathBuf> {
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn record_conversation_for_tests(profile: &Path, id: &str, cwd: &Path, title: &str) -> PathBuf {
+    let transcript = transcript_path(profile, id).unwrap();
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let db = Connection::open(profile.join("antigravity-acp/conversation_summaries.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id text PRIMARY KEY,
+             title text NOT NULL DEFAULT '', preview text NOT NULL DEFAULT '',
+             last_modified_time datetime NOT NULL, workspace_uris text NOT NULL,
+             parent_conversation_id text NOT NULL DEFAULT '')",
+    )
+    .unwrap();
+    let folders = serde_json::json!([url::Url::from_file_path(cwd).unwrap()]).to_string();
+    db.execute(
+        "INSERT INTO conversation_summaries
+             (conversation_id, title, last_modified_time, workspace_uris)
+         VALUES (?1, ?2, '2026-12-24 23:45:27.851877654+00:00', ?3)",
+        [id, title, &folders],
+    )
+    .unwrap();
+    transcript
+}
+
 pub fn is_native_session_id(id: &str) -> bool {
     Uuid::parse_str(id).is_ok_and(|uuid| uuid.get_version_num() == 4 && id.len() == 36)
 }
