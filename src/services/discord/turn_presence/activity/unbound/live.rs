@@ -315,44 +315,28 @@ pub struct Snapshot {
     ports: Arc<LivePorts>,
 }
 #[cfg(unix)]
-fn server_absent(socket: &std::path::Path) -> bool {
-    use session_host::autostart::presence::{HostOs, Presence, classify};
-    const SHARED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
-    static READINGS: std::sync::LazyLock<Mutex<HashMap<std::path::PathBuf, (Instant, bool)>>> =
-        std::sync::LazyLock::new(Default::default);
-    let mut readings = lock(&READINGS);
-    if let Some((read_at, absent)) = readings.get(socket)
-        && read_at.elapsed() < SHARED_FOR
-    {
-        return *absent;
-    }
-    let absent = matches!(classify(socket, &HostOs), Presence::Absent(_));
-    readings.insert(socket.to_path_buf(), (Instant::now(), absent));
-    absent
-}
 async fn unrecorded_pane(provider: &ProviderKind, channel: u64) -> bool {
-    #[cfg(unix)]
     use crate::services::tui_prompt_dedupe::binding_context::{
         BindingContext, context_of_env_path, execution_context,
     };
-    #[cfg(unix)]
-    if let Some(host) = session_host::herdr_endpoints().launch_host() {
-        let provider = provider.clone();
-        let read = move || {
-            let ours = |context: BindingContext| {
-                context.provider == provider.as_str() && context.channel_id == Some(channel)
-            };
-            host.launch_may_run(
-                |nonce| execution_context(provider.as_str(), nonce).is_ok_and(ours),
-                |context| {
-                    context_of_env_path(context).map_or(true, |context| context.is_some_and(ours))
-                },
-                server_absent,
-            )
-        };
-        return tokio::task::spawn_blocking(read).await.unwrap_or(true);
-    }
-    let _ = (provider, channel);
+    use session_host::autostart::presence::{HostOs, Presence, classify};
+    let provider = provider.clone();
+    let named = provider.clone();
+    let ours = move |context: BindingContext| {
+        context.provider == named.as_str() && context.channel_id == Some(channel)
+    };
+    let owner = ours.clone();
+    session_host::unrecorded_launch_may_run(
+        move |nonce| execution_context(provider.as_str(), nonce).is_ok_and(&owner),
+        move |context| {
+            context_of_env_path(context).map_or(true, |context| context.is_some_and(&ours))
+        },
+        |socket| matches!(classify(socket, &HostOs), Presence::Absent(_)),
+    )
+    .await
+}
+#[cfg(not(unix))]
+async fn unrecorded_pane(_: &ProviderKind, _: u64) -> bool {
     false
 }
 impl Snapshot {
@@ -405,11 +389,10 @@ impl Snapshot {
             )
             .await
             .is_ok_and(|saved| !saved);
-        let herdr_trace =
-            |trace: &LocalTrace| trace.marker == HostKindMarker::Known(HostKind::Herdr);
+        let hosted_trace = |trace: &LocalTrace| trace.marker.names_a_session_host();
         let rowless = matches!(canonical, HostedLookup::Missing)
             && files.pristine_child.is_none()
-            && (nameless_session_free || files.traces.values().any(herdr_trace));
+            && (nameless_session_free || files.traces.values().any(hosted_trace));
         let pane_may_run = match rowless {
             true => Some(unrecorded_pane(provider, channel.get()).await),
             false => None,
