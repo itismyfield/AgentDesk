@@ -74,11 +74,11 @@ pub use dispatch_reservation::{
 use dispatch_reservation::{
     abandon_pending_dispatch_reservation, absorb_disk_queue, absorb_disk_queue_error,
     clear_pending_user_dispatch, clear_stale_pending_dispatch_reservation,
-    consume_pending_dispatch_marker_if_matches, delete_pending_dispatch_marker_with_persistence,
-    hydrate_pending_queue_from_disk_if_present, merge_pending_dispatch_marker_into_state,
-    merge_restored_queue_items, pending_dispatch_lease_is_orphaned,
-    reconcile_pending_dispatch_marker_before_take_next, record_valve_cleared_pending_dispatch,
-    set_pending_user_dispatch, settle_pending_dispatch_on_claim,
+    consume_pending_dispatch_marker_if_matches, hydrate_pending_queue_from_disk_if_present,
+    merge_pending_dispatch_marker_into_state, merge_restored_queue_items,
+    pending_dispatch_lease_is_orphaned, reconcile_pending_dispatch_marker_before_take_next,
+    record_valve_cleared_pending_dispatch, set_pending_user_dispatch,
+    settle_pending_dispatch_on_claim,
 };
 pub use episode_identity::TokenFinish;
 use episode_identity::{matching_cancel_token, persist_queue_or_restore};
@@ -1466,7 +1466,13 @@ fn purge_queue(
     let drained = if purge_persisted { drained } else { 0 };
     if purge_persisted {
         state.discard_dispatch();
-        delete_pending_dispatch_marker_with_persistence(&persistence, channel_id, "purge_queue");
+        if let Err(error) = pending_queue_persistence::remove_channel_pending_dispatch_marker(
+            &persistence.provider,
+            &persistence.token_hash,
+            channel_id,
+        ) {
+            tracing::warn!(%channel_id, %error, "cannot purge pending dispatch marker");
+        }
     }
     if cleared_active_anchor {
         mark_turn_finished_signal_done(channel_id);
@@ -1584,6 +1590,10 @@ fn input_mailbox_step(
                 {
                     queue_exit_events.clear();
                     persistence_error = Some(error);
+                } else {
+                    persistence_error =
+                        settle_pending_dispatch_on_claim(&mut state, channel_id, user_message_id)
+                            .err();
                 }
             }
             let _ = reply.send(TryStartTurnResult {
@@ -1603,10 +1613,6 @@ fn input_mailbox_step(
                     // dequeue gates can treat a background turn as
                     // non-blocking.
                     state.active_turn_kind = turn_kind;
-                    // Retire only this claim's reservation; a claim is not drain progress.
-                    if turn_kind == ActiveTurnKind::UserOrAgent {
-                        settle_pending_dispatch_on_claim(&mut state, channel_id, user_message_id);
-                    }
                     state.record_claim();
                     state.recovery_started_at = None;
                     state.turn_started_at = Some(Utc::now());
@@ -1918,6 +1924,7 @@ fn input_mailbox_step(
                         user_message_id,
                         "abandon_pending_dispatch",
                     )
+                    .is_ok()
                 });
             let _ = reply.send(released);
         }
@@ -2111,7 +2118,6 @@ fn input_mailbox_step(
                 effective_persistence,
                 restored_override,
                 "merge_restored_dispatch_marker",
-                true,
             );
             let _ = reply.send(result);
         }

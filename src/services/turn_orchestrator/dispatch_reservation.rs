@@ -10,7 +10,7 @@ use super::active_source_dedup::{
 };
 use super::pending_queue_persistence::{
     load_channel_pending_dispatch_marker, load_channel_pending_queue_checked,
-    pending_queue_file_path, remove_channel_pending_dispatch_marker,
+    pending_queue_file_path, retire_pending_dispatch_marker,
 };
 use super::{
     ChannelMailboxState, DispatchLease, HydratePendingQueueResult, Intervention, InterventionMode,
@@ -101,39 +101,29 @@ pub(super) fn settle_pending_dispatch_on_claim(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
     user_message_id: MessageId,
-) {
-    if state.pending_user_dispatch == Some(user_message_id)
-        || state
-            .pending_user_dispatch_source_ids
-            .contains(&user_message_id)
-    {
-        // #6035: the reservation's other ids now run inside this turn.
-        let reserved = state.pending_user_dispatch.into_iter();
-        state.active_absorbed_source_ids = reserved
+) -> Result<(), String> {
+    let reserved = state.pending_user_dispatch.filter(|id| {
+        *id == user_message_id
+            || state
+                .pending_user_dispatch_source_ids
+                .contains(&user_message_id)
+    });
+    let absorbed = reserved.map(|id| {
+        std::iter::once(id)
             .chain(state.pending_user_dispatch_source_ids.iter().copied())
             .filter(|id| *id != user_message_id)
-            .collect();
-        let reserved = state.pending_user_dispatch.unwrap_or(user_message_id);
-        settle_pending_dispatch(state, channel_id, reserved, "try_start_turn");
-    } else {
-        let _ = consume_pending_dispatch_marker_if_matches(
-            state,
-            channel_id,
-            user_message_id,
-            "try_start_turn",
-        );
+            .collect()
+    });
+    settle_pending_dispatch(
+        state,
+        channel_id,
+        reserved.unwrap_or(user_message_id),
+        "try_start_turn",
+    )?;
+    if let Some(ids) = absorbed {
+        state.active_absorbed_source_ids = ids;
     }
-}
-
-fn clear_pending_user_dispatch_if_matches(
-    state: &mut ChannelMailboxState,
-    message_id: MessageId,
-) -> bool {
-    if state.pending_user_dispatch != Some(message_id) {
-        return false;
-    }
-    clear_pending_user_dispatch(state);
-    true
+    Ok(())
 }
 
 pub(super) fn record_valve_cleared_pending_dispatch(
@@ -172,60 +162,6 @@ fn queued_intervention_contains_message_id(queue: &[Intervention], message_id: M
         .any(|item| intervention_dedup_ids(item).contains(&message_id))
 }
 
-pub(super) fn delete_pending_dispatch_marker_with_persistence(
-    persistence: &QueuePersistenceContext,
-    channel_id: ChannelId,
-    operation: &str,
-) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if take_marker_removal_fault(channel_id) {
-        tracing::warn!(
-            operation,
-            "injected pending dispatch marker removal failure"
-        );
-        return false;
-    }
-    if let Err(error) = remove_channel_pending_dispatch_marker(
-        &persistence.provider,
-        &persistence.token_hash,
-        channel_id,
-    ) {
-        tracing::warn!(
-            operation,
-            provider = persistence.provider.as_str(),
-            token_hash = %persistence.token_hash,
-            channel_id = channel_id.get(),
-            error = %error,
-            "failed to remove pending dispatch marker"
-        );
-        return false;
-    }
-    true
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static MARKER_REMOVAL_FAULTS: std::sync::Mutex<Vec<ChannelId>> = std::sync::Mutex::new(Vec::new());
-
-#[cfg(any(test, feature = "test-support"))]
-fn take_marker_removal_fault(channel: ChannelId) -> bool {
-    let mut armed = MARKER_REMOVAL_FAULTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let index = armed.iter().position(|armed| *armed == channel);
-    index.map(|index| armed.remove(index)).is_some()
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl super::ChannelMailboxRegistry {
-    /// Test-only: the channel's next settled-marker removal fails and leaves the marker on disk.
-    pub fn fail_next_marker_settle(channel: ChannelId) {
-        let mut armed = MARKER_REMOVAL_FAULTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        armed.push(channel);
-    }
-}
-
 pub(super) fn consume_pending_dispatch_marker_if_matches(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -247,8 +183,7 @@ pub(super) fn consume_pending_dispatch_marker_if_matches(
         channel_id,
     ) {
         Ok(Some((marker, _))) if marker.message_id == user_message_id => {
-            if !delete_pending_dispatch_marker_with_persistence(persistence, channel_id, operation)
-            {
+            if !retire_pending_dispatch_marker(persistence, channel_id, operation) {
                 return false;
             }
             clear_recently_valve_cleared_dispatch_if_matches(state, user_message_id);
@@ -262,14 +197,21 @@ pub(super) fn consume_pending_dispatch_marker_if_matches(
     }
 }
 
-pub(super) fn settle_pending_dispatch(
+fn settle_pending_dispatch(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
     reserved: MessageId,
     operation: &str,
-) {
-    let _ = consume_pending_dispatch_marker_if_matches(state, channel_id, reserved, operation);
-    clear_pending_user_dispatch(state);
+) -> Result<(), String> {
+    if !consume_pending_dispatch_marker_if_matches(state, channel_id, reserved, operation) {
+        return Err(format!(
+            "{operation}: cannot retire dispatch marker for {reserved}"
+        ));
+    }
+    if state.pending_user_dispatch == Some(reserved) {
+        clear_pending_user_dispatch(state);
+    }
+    Ok(())
 }
 
 pub(super) fn abandon_pending_dispatch_reservation(
@@ -277,15 +219,11 @@ pub(super) fn abandon_pending_dispatch_reservation(
     channel_id: ChannelId,
     user_message_id: MessageId,
     operation: &str,
-) -> bool {
+) -> Result<(), String> {
     if state.pending_user_dispatch == Some(user_message_id) {
         state.pending_user_dispatch_original = None;
     }
-    if !consume_pending_dispatch_marker_if_matches(state, channel_id, user_message_id, operation) {
-        return false;
-    }
-    clear_pending_user_dispatch_if_matches(state, user_message_id);
-    true
+    settle_pending_dispatch(state, channel_id, user_message_id, operation)
 }
 
 impl ChannelMailboxState {
@@ -310,7 +248,7 @@ pub(super) fn release_unclaimed(state: &mut ChannelMailboxState, channel_id: Cha
     };
     let operation = "dispatch_lease_dropped";
     let Some(original) = state.pending_user_dispatch_original.clone() else {
-        return abandon_pending_dispatch_reservation(state, channel_id, message, operation);
+        return settle_pending_dispatch(state, channel_id, message, operation).is_ok();
     };
     let Some(persistence) = state.pending_user_dispatch_persistence.clone() else {
         return false;
@@ -332,7 +270,6 @@ pub(super) fn release_unclaimed(state: &mut ChannelMailboxState, channel_id: Cha
                 persistence,
                 over,
                 operation,
-                false,
             );
             if restored.persistence_error.is_some() {
                 return false;
@@ -344,7 +281,7 @@ pub(super) fn release_unclaimed(state: &mut ChannelMailboxState, channel_id: Cha
             return false;
         }
     }
-    settle_pending_dispatch(state, channel_id, message, operation);
+    clear_pending_user_dispatch(state);
     true
 }
 
@@ -387,7 +324,6 @@ pub(super) fn merge_pending_dispatch_marker_into_state(
     persistence: QueuePersistenceContext,
     restored_override: Option<ChannelId>,
     operation: &'static str,
-    retire: bool,
 ) -> HydratePendingQueueResult {
     state.last_persistence = Some(persistence.clone());
     if !marker_trusted(state, &persistence) || super::clear_fence::refuses(state, &marker) {
@@ -404,49 +340,34 @@ pub(super) fn merge_pending_dispatch_marker_into_state(
         queued_intervention_contains_message_id(&state.intervention_queue, *id)
             || state.active_user_message_id == Some(*id)
     });
-    if marker_already_present {
-        if retire {
-            delete_pending_dispatch_marker_with_persistence(&persistence, channel_id, operation);
-            clear_recently_valve_cleared_dispatch_if_matches(state, marker_id);
-        }
-        return HydratePendingQueueResult {
-            absorbed: 0,
-            queue_len_after: state.intervention_queue.len(),
-            restored_override,
-            persistence_error: None,
-        };
-    }
-    if marker_recently_valve_cleared(state, marker_id) {
-        return HydratePendingQueueResult {
-            absorbed: 0,
-            queue_len_after: state.intervention_queue.len(),
-            restored_override,
-            persistence_error: None,
-        };
-    }
-
-    let previous_queue = state.intervention_queue.clone();
-    state.intervention_queue.insert(0, marker);
-    if let Err(error) =
-        persist_queue_or_restore(state, channel_id, &persistence, previous_queue, operation)
-    {
-        return HydratePendingQueueResult {
-            absorbed: 0,
-            queue_len_after: state.intervention_queue.len(),
-            restored_override,
-            persistence_error: Some(error),
-        };
-    }
-    if retire {
-        delete_pending_dispatch_marker_with_persistence(&persistence, channel_id, operation);
-        clear_recently_valve_cleared_dispatch_if_matches(state, marker_id);
-    }
-    HydratePendingQueueResult {
-        absorbed: 1,
+    let mut result = HydratePendingQueueResult {
         queue_len_after: state.intervention_queue.len(),
         restored_override,
-        persistence_error: None,
+        ..Default::default()
+    };
+    if !marker_already_present {
+        if marker_recently_valve_cleared(state, marker_id) {
+            return result;
+        }
+        let previous_queue = state.intervention_queue.clone();
+        state.intervention_queue.insert(0, marker);
+        if let Err(error) =
+            persist_queue_or_restore(state, channel_id, &persistence, previous_queue, operation)
+        {
+            result.persistence_error = Some(error);
+            return result;
+        }
+        result.absorbed = 1;
+        result.queue_len_after = state.intervention_queue.len();
     }
+    if retire_pending_dispatch_marker(&persistence, channel_id, operation) {
+        clear_recently_valve_cleared_dispatch_if_matches(state, marker_id);
+    } else {
+        result.persistence_error = Some(format!(
+            "{operation}: cannot retire dispatch marker for {marker_id}"
+        ));
+    }
+    result
 }
 
 /// Absorbs the disk queue before an arm rewrites the whole file, so a disk-only backlog is kept;
@@ -567,8 +488,7 @@ pub(super) fn restart_drain_legacy(
 }
 
 impl RequeueInterventionResult {
-    /// The requeue was refused because the disk queue could not be read first.
-    pub(super) fn absorb_failed(error: String) -> Self {
+    pub(super) fn persistence_failed(error: String) -> Self {
         Self {
             enqueued: false,
             refusal_reason: None,
@@ -645,7 +565,6 @@ pub(super) fn hydrate_pending_queue_from_disk_if_present(
         effective_persistence,
         restored_override,
         "hydrate_pending_dispatch_marker",
-        true,
     );
     result.absorbed += marker_result.absorbed;
     result.queue_len_after = marker_result.queue_len_after;
@@ -659,22 +578,23 @@ pub(super) fn reconcile_pending_dispatch_marker_before_take_next(
     channel_id: ChannelId,
     persistence: &QueuePersistenceContext,
 ) -> Option<TakeNextSoftResult> {
-    let absorb_error = (state.pending_user_dispatch.is_none())
-        .then(|| absorb_disk_queue(state, channel_id, persistence).persistence_error)
-        .flatten();
-    if state.pending_user_dispatch.is_some() || absorb_error.is_some() {
-        return Some(TakeNextSoftResult {
-            selection_stale: false,
-            intervention: None,
-            dispatch_lease: None,
-            has_more: state
-                .intervention_queue
-                .iter()
-                .any(|item| item.mode == InterventionMode::Soft),
-            queue_len_after: state.intervention_queue.len(),
-            queue_exit_events: Vec::new(),
-            persistence_error: absorb_error,
-        });
+    let withheld = |state: &ChannelMailboxState, persistence_error| TakeNextSoftResult {
+        selection_stale: false,
+        intervention: None,
+        dispatch_lease: None,
+        has_more: state
+            .intervention_queue
+            .iter()
+            .any(|item| item.mode == InterventionMode::Soft),
+        queue_len_after: state.intervention_queue.len(),
+        queue_exit_events: Vec::new(),
+        persistence_error,
+    };
+    if state.pending_user_dispatch.is_some() {
+        return Some(withheld(state, None));
+    }
+    if let Some(error) = absorb_disk_queue_error(state, channel_id, persistence) {
+        return Some(withheld(state, Some(error)));
     }
 
     let marker = marker_trusted(state, persistence).then(|| {
@@ -692,39 +612,32 @@ pub(super) fn reconcile_pending_dispatch_marker_before_take_next(
     }
     let marker_id = marker.message_id;
     let marker_ids = intervention_dedup_ids(&marker);
-    let stale_duplicate = marker_ids.iter().all(|id| {
+    let present = |id: &MessageId| {
         queued_intervention_contains_message_id(&state.intervention_queue, *id)
             || state.active_user_message_id == Some(*id)
-    });
-    if stale_duplicate {
-        delete_pending_dispatch_marker_with_persistence(
-            persistence,
-            channel_id,
-            "take_next_soft_stale_marker",
-        );
-        clear_recently_valve_cleared_dispatch_if_matches(state, marker_id);
-        return None;
+    };
+    let stale_duplicate = marker_ids.iter().all(present);
+    let mut stripped = false;
+    if !stale_duplicate {
+        if marker_recently_valve_cleared(state, marker_id) {
+            return None;
+        }
+        for id in marker_ids.into_iter().filter(present) {
+            strip_source_message_id_from_intervention(&mut marker, id);
+            stripped = true;
+        }
     }
-    if marker_recently_valve_cleared(state, marker_id) {
-        return None;
-    }
-    let mut stripped_existing_source = false;
-    for present_id in marker_ids.iter().copied().filter(|id| {
-        queued_intervention_contains_message_id(&state.intervention_queue, *id)
-            || state.active_user_message_id == Some(*id)
-    }) {
-        strip_source_message_id_from_intervention(&mut marker, present_id);
-        stripped_existing_source = true;
-    }
-    if stripped_existing_source
-        && (marker.source_message_ids.is_empty()
-            || (marker.text.trim().is_empty() && marker.pending_uploads.is_empty()))
+    if stale_duplicate
+        || stripped
+            && (marker.source_message_ids.is_empty()
+                || (marker.text.trim().is_empty() && marker.pending_uploads.is_empty()))
     {
-        delete_pending_dispatch_marker_with_persistence(
-            persistence,
-            channel_id,
-            "take_next_soft_stale_marker",
-        );
+        if !retire_pending_dispatch_marker(persistence, channel_id, "take_next_soft_stale_marker") {
+            return Some(withheld(
+                state,
+                Some(format!("cannot retire dispatch marker for {marker_id}")),
+            ));
+        }
         clear_recently_valve_cleared_dispatch_if_matches(state, marker_id);
         return None;
     }
@@ -740,23 +653,10 @@ pub(super) fn reconcile_pending_dispatch_marker_before_take_next(
         effective_persistence,
         marker_override,
         "take_next_soft_restore_marker",
-        true,
     );
-    if let Some(error) = marker_result.persistence_error {
-        return Some(TakeNextSoftResult {
-            selection_stale: false,
-            intervention: None,
-            dispatch_lease: None,
-            has_more: state
-                .intervention_queue
-                .iter()
-                .any(|item| item.mode == InterventionMode::Soft),
-            queue_len_after: state.intervention_queue.len(),
-            queue_exit_events: Vec::new(),
-            persistence_error: Some(error),
-        });
-    }
-    None
+    marker_result
+        .persistence_error
+        .map(|error| withheld(state, Some(error)))
 }
 
 #[cfg(test)]

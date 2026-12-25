@@ -273,11 +273,6 @@ thread_local! {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn real_pid_kill_enabled_for_test() -> bool {
-    REAL_PID_KILL.with(std::cell::Cell::get)
-}
-
-#[cfg(any(test, feature = "test-support"))]
 pub fn with_real_pid_kill<T>(test: impl FnOnce() -> T) -> T {
     struct Restore(bool);
     impl Drop for Restore {
