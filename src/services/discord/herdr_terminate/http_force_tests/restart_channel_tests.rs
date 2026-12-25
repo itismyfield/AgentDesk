@@ -2295,23 +2295,19 @@ async fn left_rex(node: &Node, [_, rex]: &Cores, told: &[String]) {
 }
 
 #[test]
-fn terminal_leaves_rex_while_only_a_background_command_runs_pg() {
-    let name = "restart_channel_tests::terminal_leaves_rex_while_only_a_background_command_runs_pg";
-    let Some((rig, cores, runtime, _root)) = terminal_child(name, None) else {
-        return;
-    };
-    runtime.block_on(async {
-        let (node, _hosts) = rex_node(&rig, &cores).await;
-        let told = ask_hc(&node, "900812841").await;
-        left_rex(&node, &cores, &told).await;
-        node.finish().await;
-    });
+fn terminal_leaves_rex_when_its_turn_ends_during_the_close_pg() {
+    let name = "restart_channel_tests::terminal_leaves_rex_when_its_turn_ends_during_the_close_pg";
+    leaves_rex_as_its_turn_ends(name, true);
 }
 
 #[test]
-fn terminal_leaves_rex_when_its_turn_ends_during_the_close_pg() {
+fn terminal_leaves_rex_while_its_ended_turn_still_settles_pg() {
+    let name = "restart_channel_tests::terminal_leaves_rex_while_its_ended_turn_still_settles_pg";
+    leaves_rex_as_its_turn_ends(name, false);
+}
+
+fn leaves_rex_as_its_turn_ends(name: &str, during_close: bool) {
     use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::RunningTurn;
-    let name = "restart_channel_tests::terminal_leaves_rex_when_its_turn_ends_during_the_close_pg";
     let Some((rig, cores, runtime, root)) = terminal_child(name, None) else {
         return;
     };
@@ -2326,10 +2322,14 @@ fn terminal_leaves_rex_when_its_turn_ends_during_the_close_pg() {
         let target = json!({"host":"herdr", "root":crate::config::runtime_root().unwrap(),
             "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":herdr::EXECUTION});
         let turn = RunningTurn::start(&node.shared, &root, CHANNEL, target).await;
-        let shared = node.shared.clone();
-        probe_after_close(Box::new(move || {
-            Box::pin(async move { turn.end(&shared).await })
-        }));
+        if during_close {
+            let shared = node.shared.clone();
+            probe_after_close(Box::new(move || {
+                Box::pin(async move { turn.end(&shared).await })
+            }));
+        } else {
+            turn.settling(&node.shared).await;
+        }
         let told = ask_hc(&node, "900812842").await;
         left_rex(&node, &cores, &told).await;
         node.finish().await;

@@ -3326,6 +3326,27 @@ impl RunningTurn {
         }
     }
 
+    pub(in crate::services::discord) async fn settling(mut self, shared: &Arc<SharedData>) {
+        writeln!(self.transcript, "{CLOSE}").unwrap();
+        let (owner, id) = (&self.owner, &self.id);
+        let committed = async {
+            loop {
+                let store = owner.lock().await;
+                let phase = &store.settlement().attempt(id).unwrap().phase;
+                if matches!(phase, AttemptPhase::OutcomeCommitted { .. }) {
+                    return;
+                }
+                drop(store);
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = committed => {}
+            () = native_poll(&mut self.capture, shared) => panic!("the turn closed at once"),
+        }
+    }
+
     pub(in crate::services::discord) async fn end(mut self, shared: &Arc<SharedData>) {
         writeln!(self.transcript, "{CLOSE}").unwrap();
         native_poll(&mut self.capture, shared).await;
