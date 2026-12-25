@@ -24,15 +24,17 @@ const SAVED = [
 
 it("asks only a secretary, shows the saved answers again and changes just the edited line", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const fetchMock = vi.fn(async (url: string) => url === "/api/agents/assistant"
-    ? { ok: true, status: 200, json: async () => ({ agent: { prompt_content: SAVED } }) }
+  const byHand = SAVED.replace("입니다.\n", "이다.\n");
+  const prompts: Record<string, string> = { "/api/agents/assistant": SAVED, "/api/agents/edited": byHand };
+  const fetchMock = vi.fn(async (url: string) => prompts[url]
+    ? { ok: true, status: 200, json: async () => ({ agent: { prompt_content: prompts[url] } }) }
     : { ok: false, status: 404, json: async () => ({ error: "agent not found" }) });
   vi.stubGlobal("fetch", fetchMock);
   let agents: AgentDef[] = [];
   let choose!: ReturnType<typeof useOnboardingWizardActions>["chooseAgentKind"];
   const setError = vi.fn();
   function Probe() {
-    const [current, setAgents] = useState<AgentDef[]>(["assistant", "fresh", "worker"].map((id) =>
+    const [current, setAgents] = useState<AgentDef[]>(["assistant", "fresh", "worker", "edited"].map((id) =>
       ({ id, name: id, description: "", prompt: `Prompt of ${id}` })));
     agents = current;
     const tr = (_ko: string, en: string) => en;
@@ -56,6 +58,14 @@ it("asks only a secretary, shows the saved answers again and changes just the ed
   expect(fields().map((field) => field.value)).toEqual(["", "", "", "", ""]);
   expect(agents[1].prompt).toBe("Prompt of fresh");
   await act(() => choose("fresh", undefined));
+
+  await act(async () => { await Promise.all([choose("worker", "secretary"), choose("worker", "general")]); });
+  expect(agents[2].kind).toBe("general");
+
+  await act(() => choose("edited", "secretary"));
+  expect(agents[3].prompt).toBe(byHand);
+  expect(container.querySelector("fieldset")?.disabled).toBe(true);
+  await act(() => choose("edited", undefined));
 
   await act(() => choose("assistant", "secretary"));
   expect(fields().map((field) => field.value)).toEqual(["대장", "", "한국어", "", ""]);

@@ -1062,8 +1062,13 @@ mod tests {
             let settings = SettingsChannel::of(channel, Some("help"));
             let binding = crate::services::discord::settings::resolve_role_binding(&settings);
             let binding = binding.expect("the new channel is bound");
-            let path = Path::new(&binding.prompt_file);
-            write_prompt_if_missing(path, &default_agent_prompt("assistant")).unwrap();
+            let path = crate::services::agent_prompt::resolve_agent_prompt_path(
+                "assistant",
+                Some("claude"),
+            )
+            .unwrap();
+            assert_eq!(Path::new(&binding.prompt_file), path);
+            write_prompt_if_missing(&path, &default_agent_prompt("assistant")).unwrap();
             let assembled = || {
                 build_system_prompt(
                     "ctx",
@@ -1083,7 +1088,7 @@ mod tests {
             let before = assembled();
             assert!(before.contains("- role: assistant"), "{before}");
             let answers = answers.map(str::to_owned);
-            secretary::save(path, &secretary::render(&answers)).unwrap();
+            secretary::save(&path, &secretary::render(&answers)).unwrap();
             let after = assembled();
             assert_eq!(after == before, lines.is_empty());
             assert!(after.contains(&lines.join("\n")), "{after}");

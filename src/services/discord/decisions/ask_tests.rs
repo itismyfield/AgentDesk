@@ -1016,9 +1016,10 @@ mod forum {
             worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
                 .await
                 .unwrap();
-            let forum = rig.mock.lock().unwrap();
-            seen.push((forum.post_attempts.len(), forum.posts));
-            drop(forum);
+            seen.push({
+                let forum = rig.mock.lock().unwrap();
+                (forum.post_attempts.len(), forum.posts)
+            });
             sqlx::query(
                 "UPDATE decision_publications SET scanned_at = scanned_at - INTERVAL '61 seconds'",
             )
