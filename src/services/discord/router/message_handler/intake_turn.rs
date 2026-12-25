@@ -940,7 +940,7 @@ pub(super) enum Unprepared {
 
 pub(super) enum Running {
     #[cfg(unix)]
-    Recorded(RecordedTurn),
+    Recorded(Box<RecordedTurn>),
     Streaming(tokio::task::JoinHandle<Result<(), String>>),
 }
 
@@ -1309,12 +1309,12 @@ impl TurnStart<'_> {
         }
         #[cfg(unix)]
         if let Some(handoff) = recorded {
-            return Ok(Running::Recorded(RecordedTurn {
+            return Ok(Running::Recorded(Box::new(RecordedTurn {
                 channel,
                 handoff,
                 uploads,
                 shared: shared.clone(),
-            }));
+            })));
         }
         let fast_mode = native_fast_mode_override_for_turn(
             provider,
