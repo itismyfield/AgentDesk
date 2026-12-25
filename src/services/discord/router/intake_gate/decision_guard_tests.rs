@@ -356,7 +356,11 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let mut events=listener.into_stream();
         let outbox_pool=Arc::new(pool.clone());
         drop(replies);
-        let worker=tokio::spawn(mailbox::run(outbox_pool.clone()));
+        let worker=tokio::spawn(mailbox::run(
+            outbox_pool.clone(),
+            crate::services::discord::pg_wakeup::subscribe_intake(&pool, mailbox::WAKE_TARGET, "").into_stream(),
+            crate::services::discord::pg_wakeup::FALLBACK,
+        ));
         await_within(async {
             loop {
                 let settled: i64=sqlx::query_scalar("SELECT count(*) FROM remote_agent_requests WHERE outbox_id IS NOT NULL").fetch_one(&pool).await.unwrap();

@@ -62,6 +62,7 @@ enum ServerWorkerId {
     MaintenanceScheduler,
     MessageOutbox,
     RemoteAgentMailbox,
+    RemoteAgentMailboxSweep,
     Reminders,
     DelegationResultCards,
     SessionRotation,
@@ -211,7 +212,7 @@ macro_rules! worker_spec {
     };
 }
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
+pub(crate) const WORKER_SPECS: [WorkerSpec; 16] = [
     worker_spec!(
         GithubSync => "github_sync_loop", "github_sync_loop", 10;
         "Periodically sync enabled GitHub repos into the local tracker";
@@ -248,9 +249,9 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
     ),
     worker_spec!(
         RemoteAgentMailbox => "remote_agent_mailbox_loop", "adk_runtime::services::remote_agent_mailbox::run", 41;
-        "Serve home-node loopback replies, register requests and settle abandoned handoffs";
+        "Serve home-node loopback replies and register requests";
         "remote_agent_requests and tracing logs";
-        "Disabled without a mailbox configuration or existing requests";
+        "Runs only on the mailbox home node; wakes on PostgreSQL notification with a 60-second fallback";
         execution_scope: WorkerExecutionScope::WorkerLocal,
     ),
     worker_spec!(
@@ -265,6 +266,12 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
         "kv_meta rows keyed session-rotation:<channel>:<origin> and tracing logs";
         "Reads this node's kept handoffs at boot, on each deferred request and every two seconds while one waits";
         execution_scope: WorkerExecutionScope::WorkerLocal,
+    ),
+    worker_spec!(
+        RemoteAgentMailboxSweep => "remote_agent_mailbox_sweep_loop", "adk_runtime::services::remote_agent_mailbox::sweep", 44;
+        "Settle expired external agent requests and prune their content after seven days";
+        "remote_agent_requests and tracing logs";
+        "Wakes at the nearest expiry and on PostgreSQL notification, with a 60-second fallback";
     ),
     worker_spec!(
         RoutineRuntime => "routine-runtime", "routine_upkeep_loop", 55;
@@ -560,6 +567,121 @@ mod leader_takeover_tests {
                 .is_some()
         );
         assert_eq!(registry.running.len(), 1);
+    }
+
+    #[test]
+    fn an_idle_mailbox_sleeps_until_a_request_or_its_expiry_pg() {
+        use crate::services::discord::herdr_terminate::route_tests;
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use adk_runtime::services::remote_agent_mailbox::{NewRequest, accept, install};
+        use axum::{Router, http::StatusCode, routing::post};
+        use tokio::{net::TcpListener, sync::mpsc, time::timeout};
+
+        if !route_tests::in_child(concat!(
+            module_path!(),
+            "::an_idle_mailbox_sleeps_until_a_request_or_its_expiry_pg"
+        )) {
+            return;
+        }
+        route_tests::current_thread().block_on(async {
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            let (read, mut reads) = mpsc::unbounded_channel();
+            let measured = sqlx::postgres::PgPoolOptions::new()
+                .before_acquire(move |_, _| {
+                    let _ = read.send(());
+                    Box::pin(async { Ok(true) })
+                })
+                .connect_with((*pool.connect_options()).clone())
+                .await
+                .unwrap();
+            let register = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let replies = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut config = crate::config::Config::default();
+            config.remote_agents = serde_json::from_value(serde_json::json!({"mailbox": {
+                "home_node": "single-node",
+                "register": register.local_addr().unwrap(),
+                "replies": replies.local_addr().unwrap(),
+            }}))
+            .unwrap();
+            drop(replies);
+            install(&config, true, true);
+            let (sent, mut requests) = mpsc::unbounded_channel();
+            let driver = Router::new().route(
+                "/requests",
+                post(move || {
+                    let _ = sent.send(());
+                    async { StatusCode::ACCEPTED }
+                }),
+            );
+            let driver = tokio::spawn(async move { axum::serve(register, driver).await.unwrap() });
+            let mut registry = SupervisedWorkerRegistry::new(
+                config.clone(),
+                None,
+                Some(Arc::new(measured.clone())),
+                ClusterRuntime::for_test_with_leader(Arc::new(AtomicBool::new(true))),
+            );
+            for spec in WORKER_SPECS
+                .into_iter()
+                .filter(|spec| spec.name.starts_with("remote_agent_mailbox"))
+            {
+                registry.start_worker(spec, None).unwrap();
+            }
+            let quiet = Duration::from_secs(4);
+            await_within(reads.recv(), WAIT_CAP).await.unwrap();
+            await_within(
+                async { while timeout(quiet, reads.recv()).await.is_ok() {} },
+                WAIT_CAP,
+            )
+            .await;
+
+            let mailbox = config.remote_agents.mailbox.as_ref().unwrap();
+            let request = NewRequest {
+                discord_message_id: 1_500_000_000_000_000_001,
+                origin_guild_id: 10,
+                origin_channel_id: 20,
+                reply_bot_identity: 30,
+                service: "pilot",
+                mailbox,
+                text: "which day?",
+                timeout_secs: 2,
+            };
+            let expiry = tokio::time::Instant::now() + Duration::from_secs(3);
+            accept(&pool, request).await.unwrap();
+            await_within(requests.recv(), Duration::from_secs(1))
+                .await
+                .unwrap();
+            let notices = async || {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM message_outbox WHERE reason_code='remote_agent.timeout'",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            crate::test_support::wait::poll_within(
+                async || match notices().await {
+                    0 => Err("no expiry notice".to_owned()),
+                    _ => Ok(()),
+                },
+                expiry.saturating_duration_since(tokio::time::Instant::now()),
+                "the expiry notice goes out when the request expires",
+            )
+            .await
+            .unwrap();
+            await_within(
+                async { while timeout(quiet, reads.recv()).await.is_ok() {} },
+                WAIT_CAP,
+            )
+            .await;
+            assert_eq!(notices().await, 1);
+            assert!(requests.try_recv().is_err());
+            driver.abort();
+            drop(registry);
+            measured.close().await;
+            pool.close().await;
+            db.drop().await;
+        });
     }
 
     /// Without leadership only a worker-local maintenance loop reaches the record store.
@@ -966,6 +1088,17 @@ mod leader_takeover_tests {
                 WorkerRestartPolicy::LoopOwned,
                 WorkerShutdownPolicy::RuntimeShutdown,
                 WorkerExecutionScope::WorkerLocal,
+            ),
+            (
+                ServerWorkerId::RemoteAgentMailboxSweep,
+                "remote_agent_mailbox_sweep_loop",
+                "adk_runtime::services::remote_agent_mailbox::sweep",
+                44,
+                WorkerStartStage::AfterBootReconcile,
+                WorkerKind::TokioTask,
+                WorkerRestartPolicy::LoopOwned,
+                WorkerShutdownPolicy::RuntimeShutdown,
+                WorkerExecutionScope::LeaderOnly,
             ),
             (
                 ServerWorkerId::RoutineRuntime,
