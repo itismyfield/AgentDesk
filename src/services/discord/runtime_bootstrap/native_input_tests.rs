@@ -969,11 +969,6 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         drop(current);
         drop(active.open(92).unwrap());
         drop(active);
-        std::fs::write(
-            runtime.join("runtime/injected_frames.json"),
-            b"legacy no longer owned",
-        )
-        .unwrap();
         let resumed = ActivationRoot::activate(&root, runtime, namespace, || {
             panic!("a durable activation never reopens the legacy backend")
         })
@@ -1042,54 +1037,6 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
             assert!(matches!(reopened, Err(StoreError::Corrupt(_))));
         }
     }
-}
-
-#[test]
-fn a_released_closed_episode_left_by_the_previous_build_does_not_hold_activation() {
-    use super::settlement_boot;
-    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
-    let guard = crate::config::TestRuntimeRootGuard::new();
-    let runtime = guard.path().canonicalize().unwrap();
-    let root = crate::services::dcserver_singleton::acquire_for_tests(&runtime).unwrap();
-    let namespace = "claude/closed-legacy";
-    let fixture = Fixture::at_namespace(
-        runtime.join("runtime/injected_frames.json"),
-        9_054_710,
-        9_054_711,
-        true,
-        serde_json::json!({"host":"herdr","owner":"pane","execution_nonce":"execution"}),
-        namespace,
-    );
-    let ticket = &fixture.ticket;
-    fixture
-        .history
-        .note_native_any_key(namespace, ticket)
-        .unwrap();
-    let source = ticket.source.as_ref().unwrap();
-    let episode = ticket.owning_episode.as_ref().unwrap();
-    let proof = serde_json::json!({
-        "row": {
-            "provider": "claude", "channel_id": ticket.channel_id,
-            "user_msg_id": episode.user_message_id, "born_generation": episode.generation,
-            "turn_nonce": episode.turn_nonce, "session_id": source.session_id,
-            "output_path": source.transcript, "started_at": "2026-12-15T08:41:55Z",
-            "hosted_execution_nonce": source.target["execution_nonce"]
-        },
-        "file": source.file, "start": source.offset, "end": source.offset + 8
-    });
-    fixture
-        .history
-        .ack_closed_episode_for_tests(namespace, ticket, proof)
-        .unwrap();
-    let active =
-        crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot::activate_with(
-            &root,
-            &runtime,
-            namespace,
-            settlement_boot::adopt_legacy,
-        )
-        .unwrap();
-    assert!(active.channels().unwrap().is_empty());
 }
 
 #[tokio::test]

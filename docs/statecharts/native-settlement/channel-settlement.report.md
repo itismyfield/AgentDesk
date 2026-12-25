@@ -191,7 +191,7 @@ files are under `native_settlement/`.
 
 | Model (Before) | Code (at the Before SHA) |
 |---|---|
-| `Lock` / `Publish` | `Registry::locked` (`history/v2.rs:347–421`): cache Mutex, flock, pending, `refresh`, apply, `prune_due`, `publish` |
+| `Lock` / `Publish` | `Registry::locked` (`history/v2.rs`): cache Mutex, flock, pending, `refresh`, apply, `prune_due`, `publish` |
 | `StallIo` | the publication's parent-directory fsync (`durable_publish::flush_dir`); harness latch `flush_probe::Plan::block` |
 | `ClearBusy` | `/clear` native custody admission refused as `native control cache busy` for its retry window (`queue_io.rs` `count_unknown`) |
 | `Take` / `DbDone` | `handle_native` awaits `NativeCleanup::drive` (historical `handle_native`) |
@@ -210,7 +210,7 @@ not evidence of a Rust run at the cutover.
 | R1 + `/clear` | `r1_shared_history_publish_latch_of_one_channel_holds_no_other_channel` |
 | R2 | `r2_finalizer_db_wait_of_one_channel_holds_no_other_native_settlement_pg` |
 | R3 | `r3_not_sent_sibling_never_contests_the_absorbed_attempt_across_restart_pg` |
-| cost | `handler_cost_and_latch_are_independent_of_another_channels_passive` |
+| cost | 공용 기록과 그 잠금을 #9054에서 지워 채널끼리 나눠 쓰는 비용이 없다. |
 
 ## P4 S2–S4 input ownership and history replay
 
@@ -252,7 +252,7 @@ Paths are relative to `src/services/`. The settlement module is
 | Model action or entry point | Code and observable contract |
 |---|---|
 | Init, Arrive, FollowArrive | native_settlement.rs:164–185,187–203 and store.rs:68–119 open one channel, read the epoch and accept an event. |
-| Lock, FollowLock, StallIo, Publish, FollowPublish | tui_input/human_frame/history/v2.rs:337–427 holds the legacy lock. native_settlement.rs:187–250 and store.rs:118–183,194–221 admit one pending candidate per channel and wait for its own worker. |
+| Lock, FollowLock, StallIo, Publish, FollowPublish | tui_input/human_frame/history/v2.rs holds the legacy lock. native_settlement.rs:187–250 and store.rs:118–183,194–221 admit one pending candidate per channel and wait for its own worker. |
 | ClearTry, ClearAdmit, ClearBusy | discord/queue_io.rs:149–276 handles the existing clear result. P6 owns live cutover. |
 | Submit, Take, StallDb, DbDone | The historical actor awaited `handle_native` and `record_native_terminal` in sequence. The channel driver below replaces this ordering. |
 | Plan, FirstKeyForPlan, FirstKey, ReplaceReservation | native_settlement/state.rs, native_settlement.rs:297–325,454–488, turn_orchestrator/queued_head/v2.rs:332–374,471–498,839–845, turn_orchestrator/queued_head/v2/actor.rs:100–112, turn_orchestrator/queued_head/v2/attempt.rs:83–116 and turn_orchestrator/queued_head/v2/readiness_hold.rs:508–530 check the head and ordered followers, every source ID, input fence, prior send, reservation stamp and durable intent before the callback. |

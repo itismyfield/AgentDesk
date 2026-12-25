@@ -50,7 +50,7 @@ pub trait EvidencePort: Send + Sync {
         _input_uuid: &str,
         _command_uuid: Option<&str>,
     ) -> Result<NoticeOwner, String> {
-        Ok(NoticeOwner::Other)
+        Ok(NoticeOwner::Unowned)
     }
 
     fn work_stamp(&self) -> std::task::Poll<Option<u64>> {

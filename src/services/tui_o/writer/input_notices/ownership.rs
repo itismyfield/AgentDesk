@@ -1,6 +1,5 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NoticeOwner {
-    Other,
     Unowned,
     Busy,
     Pending,

@@ -7,7 +7,6 @@
   {"file": "src/services/session_host/herdr_registry.rs", "item": "fn registry", "reason": "not_test_twin", "cfg": ["not(test)", "test"]},
   {"file": "src/services/tui_o/cutover.rs", "item": "mod test_override", "reason": "not_test_twin", "also": "test_module", "cfg": ["not(test)", "test"]},
   {"file": "src/services/session_host/herdr_registry.rs", "item": "thread_local!{FORCED}", "reason": "fixture_reader", "cfg": ["test"]},
-  {"file": "src/services/tui_input/human_frame/history/notice_owner.rs", "item": "impl Batch > fn prepare", "reason": "scan_false_positive", "cfg": ["test"]},
   {"file": "src/config.rs", "item": "mod snapshot_reader_tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/config/runtime_validation.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/config/test_instance.rs", "item": "mod tests", "reason": "test_module", "cfg": ["all(test, unix)"]},

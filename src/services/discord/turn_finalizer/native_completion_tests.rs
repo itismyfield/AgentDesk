@@ -747,7 +747,7 @@ mod work_dispatch {
             let owner = owners.channel(channel).await.unwrap();
             let entry = Fixture {
                 ticket: owner.lock().await.native_ticket(&attempt).unwrap(),
-                history: Registry::at(fixture.root.join("injected_frames.json")),
+                history: Registry::at(fixture.root.join("frames.json")),
                 input: serde_json::Value::Null,
             };
             let (key, actor) = b2b_active(&entry, &shared).await;
@@ -793,7 +793,7 @@ mod work_dispatch {
             let owner = owners.channel(channel).await.unwrap();
             let entry = Fixture {
                 ticket: owner.lock().await.native_ticket(&attempt).unwrap(),
-                history: Registry::at(fixture.root.join("injected_frames.json")),
+                history: Registry::at(fixture.root.join("frames.json")),
                 input: serde_json::Value::Null,
             };
             let (key, actor) = b2b_active(&entry, &shared).await;
@@ -918,7 +918,7 @@ mod work_dispatch {
             let mut store = owner.lock().await;
             let entry = Fixture {
                 ticket: store.native_ticket(&attempt).unwrap(),
-                history: Registry::at(fixture.root.join("injected_frames.json")),
+                history: Registry::at(fixture.root.join("frames.json")),
                 input: serde_json::Value::Null,
             };
             let proof = proof_in(
@@ -1239,7 +1239,7 @@ mod work_dispatch {
         let owner = owners.channel(channel).await.unwrap();
         let input = Fixture {
             ticket: owner.lock().await.native_ticket(&attempt).unwrap(),
-            history: Registry::at(fixture.root.join("injected_frames.json")),
+            history: Registry::at(fixture.root.join("frames.json")),
             input: serde_json::Value::Null,
         };
         let (key, _) = b2b_active(&input, &shared).await;

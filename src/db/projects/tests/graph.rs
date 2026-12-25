@@ -199,6 +199,36 @@ async fn a_started_item_keeps_what_it_started_with_until_repinned_pg() {
     let makes = lab.runs(uid).await;
     let makes = makes.iter().filter(|run| run.stage_id == "make");
     assert_eq!(makes.count(), 1);
+    for revision in [2, 3] {
+        edited["stages"][1]["pass"][0]["value"] = json!(revision + 10);
+        pipelines::save(&lab.pool, "doc", (revision, false), &edited, ME, "갱신")
+            .await
+            .unwrap();
+    }
+    let drop_rev =
+        "DELETE FROM project_pipeline_revisions WHERE project_id = 'doc' AND revision = $1";
+    let pruned = sqlx::query(drop_rev)
+        .bind(3_i64)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(pruned.rows_affected(), 1);
+    let protected = sqlx::query(drop_rev)
+        .bind(1_i64)
+        .execute(&lab.pool)
+        .await
+        .unwrap_err();
+    assert!(
+        protected
+            .as_database_error()
+            .is_some_and(|e| e.is_foreign_key_violation())
+    );
+    let history = lab.runs(uid).await;
+    assert!(
+        history
+            .iter()
+            .any(|r| r.id == run.id && r.pipeline_revision_id == old.pipeline_revision_id.unwrap())
+    );
     lab.close().await;
 }
 

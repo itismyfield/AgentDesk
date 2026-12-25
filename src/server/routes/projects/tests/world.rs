@@ -1,6 +1,7 @@
 use std::fs::Permissions;
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -11,6 +12,7 @@ use chrono::{DateTime, Utc};
 use clap::Parser;
 use futures::future::BoxFuture;
 use poise::serenity_prelude::Http;
+use sqlx::PgPool;
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -286,6 +288,18 @@ pub(super) struct World {
     _live: TestLiveGuard,
 }
 
+fn runner_at(pool: PgPool, node: String, dir: PathBuf, port: u16) -> Arc<Runner> {
+    Arc::new(Runner {
+        pool,
+        node,
+        dir,
+        api: format!("http://127.0.0.1:{port}"),
+        cancelled: Default::default(),
+        called: Default::default(),
+        launching: Default::default(),
+    })
+}
+
 pub(super) fn thread() -> Value {
     json!({"agent": "lab-agent", "provider": "claude"})
 }
@@ -549,6 +563,11 @@ impl World {
         })
     }
 
+    pub fn runner(&self) -> Arc<Runner> {
+        let (node, dir) = (self.node.to_owned(), self.tools.path().join("runs"));
+        runner_at(self.site.pool.clone(), node, dir, self.port)
+    }
+
     pub fn serve(&self, most: Duration) -> Server {
         let mut runtime = Builder::new_multi_thread();
         let runtime = runtime.worker_threads(2).enable_all().build().unwrap();
@@ -568,15 +587,8 @@ impl World {
                     Box::pin(async move { ask_for_run(&pool, question).await })
                 }),
             };
-            let runner = Runner {
-                pool: pool.clone(),
-                node,
-                dir,
-                api: format!("http://127.0.0.1:{port}"),
-                cancelled: Default::default(),
-                called: Default::default(),
-            };
-            let runner = runner_loop(Arc::new(runner), woken(), most);
+            let runner = runner_at(pool.clone(), node, dir, port);
+            let runner = runner_loop(runner, woken(), most);
             tokio::join!(planner_loop(engine, woken(), most), runner);
         };
         runtime.spawn(with_scoped_for_tests(port, None, loops));

@@ -575,10 +575,6 @@ impl NoticeReaderProbe {
     }
 }
 
-#[cfg(test)]
-#[path = "activity_tests/native_input_tests.rs"]
-mod native_input_tests;
-
 #[cfg(any(test, feature = "test-support"))]
 pub use super::observation_hook_test_support::ReadTrace;
 pub use super::observation_hook_test_support::ReadyPane;

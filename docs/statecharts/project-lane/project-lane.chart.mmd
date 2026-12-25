@@ -23,21 +23,22 @@ stateDiagram-v2
     Running --> Ready: quota exit, block account
     Running --> Unknown: host stops answering
     Unknown --> Running: observe owner again
+    Running --> Running: finish requested, no new turn
     Running --> Review: process exits, or lingers after its submission
     Review --> Passed: valid result
     Review --> Ready: first invalid result, ask once
-    Review --> Errored: second invalid result
+    Review --> Errored: second invalid result, or any while finishing
     Review --> Errored: review target changed, no result
     Ready --> Errored: review target changed, no result
     Running --> Ready: session vanished without a signal, ask once
-    Running --> Errored: session vanished again or cannot be asked
+    Running --> Errored: session vanished again, cannot be asked, or is finishing
     Running --> Stopping: cancel requested
     Stopping --> Unknown: host stops answering
     Unknown --> Stopping: observe owner after cancel
     Stopping --> Cancelled: lock proves process stopped
-    Reserved --> Cancelled: cancel without live process
-    Ready --> Cancelled: cancel without live process
-    Deferred --> Cancelled: cancel without live process
+    Reserved --> Cancelled: cancel or finish without live process
+    Ready --> Cancelled: cancel or finish without live process
+    Deferred --> Cancelled: cancel or finish without live process
     Review --> Cancelled: cancel without live process
     class Reserved,Ready,Deferred blue
     class Running,Unknown,Review,Stopping tan

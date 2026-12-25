@@ -83,6 +83,20 @@ GREEN은 필요한 귀속 증거가 결국 복구되고, 기존 actor/권한/전
 재시작이 유한하다는 환경 전제를 둔다. 정상 정착에는 source 교체의 공정성 전제가 없다.
 Prepared/history confirmation은 기존 계약의 추상화이며 네트워크 전체를 다시 증명하지 않는다.
 
+## 소유 근거를 읽는 곳 (#9054)
+
+기록의 정본은 채널 기록 하나다. 공용 입력 기록(`history/v2`의 `Registry`)과 그 census를 지웠다.
+모델의 `owned`·`direct`는 판정 결과만 다루므로 전이와 cfg 결과는 바뀌지 않는다.
+
+| 모델 동작 | 수정 전 | 수정 후 |
+|---|---|---|
+| 소유 판정 | 채널 기록을 먼저 묻고, 답이 `Other`이면 공용 기록의 `Batch`를 읽었다. 운영 응답에는 `Other`가 없었다. | `writer/input_notices.rs`의 `notice_owner`가 채널 기록(`discord/turn_finalizer/active_supply.rs`의 `notice_owner`)만 묻는다. |
+| `Settle`의 소유 정산 | `notice_settlement.rs`가 공용 기록의 `Owned` 증명으로 닫았다. | `writer/input_notices/admission.rs`의 `admit_notice`가 `Injected`를 받아 `input_notice_source`로 제외한다. |
+| 재시도 기상 | 공용 기록·context 파일의 변경도 다시 보게 했다. | `admission.rs`의 `WorkCache`가 원본·바인딩 로그·커서의 변경과 5초에서 60초까지의 재시도만 본다. |
+
+채널 기록이 아직 답하지 못하면 `Pending`이고 안내는 나가지 않는다. 채널 기록 연결이 없는 실행에서는 `Unowned`다.
+[흡수 입력 모델](absorbed-notice.report.md)의 `ReviewAbsorption`·`SettleOwned`·`ReviewNext`도 같은 곳에서 채널 기록을 읽는다.
+
 ## 재현과 원문
 
 TLA2TOOLS `/home/example/.cache/tla2tools/tla2tools.jar`, SHA256
