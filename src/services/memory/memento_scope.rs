@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::channel_roles::{SettingsChannel, resolve_role_binding, resolve_workspace};
 
 pub fn resolve_memento_workspace(
     role_id: &str,
@@ -22,20 +23,17 @@ pub fn resolve_memento_workspace_for_channel(
     }
 
     if channel_id != 0 {
-        if let Some(group) = crate::services::channel_roles::resolve_role_binding(
-            ChannelId::new(channel_id),
-            channel_name,
-        )
-        .filter(|binding| role_id == UNBOUND_MEMORY_ROLE_ID || binding.role_id == role_id)
-        .and_then(|binding| binding.memory.memory_group)
-        {
+        let settings = SettingsChannel::of(ChannelId::new(channel_id), channel_name);
+        let binding = resolve_role_binding(&settings)
+            .filter(|binding| role_id == UNBOUND_MEMORY_ROLE_ID || binding.role_id == role_id);
+        let own_scope = settings.inherited_parent().is_none() || binding.is_some();
+        if let Some(group) = binding.and_then(|binding| binding.memory.memory_group) {
             return group;
         }
-        if let Some(workspace) = crate::services::channel_roles::resolve_workspace(
-            ChannelId::new(channel_id),
-            channel_name,
-        )
-        .and_then(|workspace| memento_workspace_from_channel_workspace(&workspace))
+        let (channel, name) = settings.key();
+        if let Some(workspace) = resolve_workspace(channel, name)
+            .filter(|_| own_scope)
+            .and_then(|workspace| memento_workspace_from_channel_workspace(&workspace))
         {
             return workspace;
         }
@@ -88,9 +86,12 @@ pub(super) fn resolve_remember_agent_id(
         return agent_id;
     }
     let channel_id = channel_id.filter(|id| *id != 0)?;
-    crate::services::channel_roles::resolve_role_binding(ChannelId::new(channel_id), channel_name)
-        .filter(|binding| binding.memory.memory_group.is_some())
-        .map(|binding| resolve_memento_agent_id(&binding.role_id, channel_id))
+    resolve_role_binding(&SettingsChannel::of(
+        ChannelId::new(channel_id),
+        channel_name,
+    ))
+    .filter(|binding| binding.memory.memory_group.is_some())
+    .map(|binding| resolve_memento_agent_id(&binding.role_id, channel_id))
 }
 
 pub fn resolve_memento_agent_id(role_id: &str, channel_id: u64) -> String {

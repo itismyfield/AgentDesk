@@ -159,3 +159,43 @@ fn node_pg_conflict_response_is_uncertain_never_success() {
     assert!(home_write_note(&outcome).contains("미확정"));
     assert!(!home_write_note(&outcome).contains("저장했습니다"));
 }
+
+#[tokio::test]
+async fn a_thread_shows_the_node_it_inherits_from_its_parent_pg() {
+    use crate::services::channel_roles::config_projection::remember_thread_parent;
+
+    let _runtime = RuntimeRoot::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let provider = ProviderKind::Claude;
+    let parent = serenity::ChannelId::new(1_489_000_000_010_926_380);
+    let thread = serenity::ChannelId::new(1_489_000_000_010_926_381);
+    remember_thread_parent(thread, parent);
+    let id = OwnerIdentity::new("claude", &parent.get().to_string());
+    update_channel_node_override(&pool, &id, 0, Uuid::new_v4(), Some("desk-A"))
+        .await
+        .unwrap();
+    let inherited = inherited_node_override(&pool, &provider, thread)
+        .await
+        .unwrap();
+    assert!(
+        node_summary(&[], None, inherited.as_deref()).starts_with("부모에서 이어받음: `desk-A`")
+    );
+    assert!(
+        node_summary(&[], Some("desk-B"), inherited.as_deref()).starts_with("현재 선택: `desk-B`")
+    );
+
+    let mut config = crate::config::Config::default();
+    config.agents = serde_json::from_value(serde_json::json!([{
+        "id": "parent-agent", "name": "Parent", "provider": "claude",
+        "channels": {"claude": {"id": parent.to_string(), "thread_inherit": false}}
+    }]))
+    .unwrap();
+    crate::config_live_reload::install(config);
+    let stopped = inherited_node_override(&pool, &provider, thread)
+        .await
+        .unwrap();
+    assert_eq!(stopped, None);
+    pool.close().await;
+    db.drop().await;
+}
