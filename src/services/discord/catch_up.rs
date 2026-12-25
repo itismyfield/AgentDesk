@@ -656,10 +656,10 @@ async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
     deps: &CatchUpDeps<'_, A>,
     candidates: BTreeMap<u64, CatchUpChannelCandidate>,
     active: &HashSet<ChannelId>,
-) -> VecDeque<CatchUpChannelCandidate> {
+) -> (usize, VecDeque<CatchUpChannelCandidate>) {
     use std::cmp::Reverse;
     if deps.boot.is_none() {
-        return candidates.into_values().collect();
+        return (0, candidates.into_values().collect());
     }
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
     let mut ranked =
@@ -709,7 +709,9 @@ async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
         }))
         .await;
     ranked.sort_unstable_by_key(|(key, _)| *key);
-    ranked.into_iter().map(|(_, candidate)| candidate).collect()
+    let dirty = ranked.partition_point(|((Reverse(unread), ..), _)| *unread);
+    let pending = ranked.into_iter().map(|(_, candidate)| candidate).collect();
+    (dirty, pending)
 }
 
 async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_, A>) {
@@ -796,24 +798,24 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         .await;
     }
     let restored = restore.await;
-    if boot.is_some()
-        && (boot_tenure != super::gateway_tenure::tenure_sequence(shared)
-            || !tenure_gate::sweep_allowed_at(shared, provider, clock.sample()).await)
-    {
-        return restored;
-    }
-    let current_bot_user_id = match api.current_user_id().await {
-        Ok(user_id) => user_id,
-        Err(err) => {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!("  [{ts}] ⚠ catch-up: failed to resolve current bot user id: {err}");
-            None
-        }
+    let boot_allowed = async || {
+        boot_tenure == super::gateway_tenure::tenure_sequence(shared)
+            && tenure_gate::sweep_allowed_at(shared, provider, clock.sample()).await
     };
-
-    if candidates.is_empty() {
+    if boot.is_some() && !boot_allowed().await || candidates.is_empty() {
         return restored;
     }
+    let current_bot_user_id = match deps.gateway.filter(|cache| cache.current_user().bot) {
+        Some(cache) => Some(cache.current_user().id.get()),
+        _ => match api.current_user_id().await {
+            Ok(user_id) => user_id,
+            Err(err) => {
+                let ts = chrono::Local::now().format("%H:%M:%S");
+                tracing::warn!("  [{ts}] ⚠ catch-up: failed to resolve current bot user id: {err}");
+                None
+            }
+        },
+    };
 
     let context = SweepContext {
         deps,
@@ -829,19 +831,32 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
     let mut scanned = false;
     let mut boot_scans = boot_scan::BootScans::default();
     let sweep_started = Instant::now();
-    let mut pending = prioritize_candidates(&context.deps, candidates, &active).await;
-    while !pending.is_empty() {
-        let mut next = 0;
-        if boot.is_some() && should_pace_before_scan(scanned) {
+    let (mut dirty, mut pending) = prioritize_candidates(&context.deps, candidates, &active).await;
+    let mut deferred = VecDeque::new();
+    while !pending.is_empty() || !deferred.is_empty() {
+        let paced = boot.is_some() && should_pace_before_scan(scanned);
+        if paced {
             catch_up_scan_pace_gap().await;
             scanned = false;
-            let mut hints = shared.restart.live_history_waiters();
-            next = std::iter::from_fn(|| hints.pop_front())
-                .find_map(|id| pending.iter().position(|c| c.channel_id == id))
-                .unwrap_or(0);
         }
-        let Some(candidate) = pending.remove(next) else {
-            break;
+        let (candidate, prior, announced, _finished) = if dirty == 0
+            && let Some(work) = deferred.pop_front()
+        {
+            work
+        } else {
+            let next = if paced {
+                let mut hints = shared.restart.live_history_waiters();
+                std::iter::from_fn(|| hints.pop_front())
+                    .find_map(|id| pending.iter().position(|c| c.channel_id == id))
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            let candidate = pending.remove(next).unwrap();
+            dirty -= usize::from(next < dirty);
+            let channel = candidate.channel_id;
+            let finished = boot.map(|_| shared.finishing_restart(channel, RestartWork::History));
+            (candidate, None, context.deps.announced(channel), finished)
         };
         let channel = candidate.channel_id;
         if boot.is_none()
@@ -850,19 +865,18 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         {
             continue;
         }
-        let _finished = boot
-            .is_some()
-            .then(|| shared.finishing_restart(channel, RestartWork::History));
-        if !o_threads::candidate_allowed(
-            &*shared.settings.read().await,
-            provider,
-            &candidate,
-            &context.foreign_channels,
-        ) {
+        if prior.is_some() && !boot_allowed().await
+            || !o_threads::candidate_allowed(
+                &*shared.settings.read().await,
+                provider,
+                &candidate,
+                &context.foreign_channels,
+            )
+        {
             continue;
         }
-        let announced = context.deps.announced(channel);
-        if boot.is_some()
+        if prior.is_none()
+            && boot.is_some()
             && boot_scans.skips(
                 announced,
                 scan_progress::read(provider, channel),
@@ -875,18 +889,32 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
             catch_up_scan_pace_gap().await;
         }
         scanned = true;
-        let mut state = SweepState::default();
         let mut binding = None;
-        let first =
-            phase1_sweep::scan_channel(&context, &candidate, &mut state, &mut binding, &bots).await;
-        total_recovered += first.recovered;
+        let (mut state, recent) = if let Some(prior) = prior {
+            prior
+        } else {
+            let mut state = SweepState::default();
+            let first =
+                phase1_sweep::scan_channel(&context, &candidate, &mut state, &mut binding, &bots)
+                    .await;
+            total_recovered += first.recovered;
+            if dirty != 0
+                && state.open_barriers.is_empty()
+                && state.consumed_retry_states_this_cycle.is_empty()
+                && !context.deps.retry_owed(channel)
+            {
+                deferred.push_back((candidate, Some((state, first.recent)), announced, _finished));
+                continue;
+            }
+            (state, first.recent)
+        };
         phase2_recovered += phase2_sweep::scan_channel(
             &context,
             &candidate,
             &mut state,
             &mut binding,
             &bots,
-            first.recent,
+            recent,
         )
         .await;
         if let Some(announced) = announced

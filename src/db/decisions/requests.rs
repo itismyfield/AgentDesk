@@ -254,7 +254,7 @@ pub async fn settle_publication(
     };
     let updated = sqlx::query(
         "WITH receipt AS (UPDATE decision_publications SET state = $2, forum_thread_id = $3,
-             forum_message_id = $4, error = $5 WHERE request_id = $1 AND state = 'posting'
+             forum_message_id = $4, error = $5, scan_cursor = NULL WHERE request_id = $1 AND state = 'posting'
          RETURNING request_id)
          UPDATE decision_requests SET uploads = '{}' WHERE request_id IN (SELECT request_id FROM receipt)",
     )
@@ -266,6 +266,19 @@ pub async fn settle_publication(
     .execute(pool)
     .await?;
     Ok(updated.rows_affected() == 1)
+}
+
+pub async fn withdraw_unposted(pool: &PgPool, request_id: Uuid) -> Result<bool, sqlx::Error> {
+    let withdrawn = sqlx::query(
+        "WITH absent_once AS (UPDATE decision_publications SET scan_cursor = forum_id
+             WHERE request_id = $1 AND state = 'posting' AND scan_cursor IS NULL)
+         DELETE FROM decision_publications p USING decision_requests r WHERE p.request_id = $1
+           AND p.state = 'posting' AND p.scan_cursor IS NOT NULL AND r.request_id = $1 AND r.closed_at IS NULL",
+    )
+    .bind(request_id)
+    .execute(pool)
+    .await?;
+    Ok(withdrawn.rows_affected() == 1)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, sqlx::Type)]
