@@ -1,10 +1,6 @@
-//! `/restart` on a thread whose host is not decided restarts nothing.
-
 use super::*;
 use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
 
-// An undecided thread's restart is refused with its reason: no Herdr or tmux restart and no
-// greeting seed, which the test entry would panic on.
 #[tokio::test]
 async fn an_undecided_threads_restart_is_refused_and_runs_no_host() {
     let (parent, child, unresolved) = (8_118_430, 8_118_431, 8_118_432);

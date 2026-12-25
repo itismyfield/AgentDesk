@@ -6,7 +6,6 @@ use super::e2e_cells::E2eCells;
 
 mod provider_status;
 
-// The per-channel assembly lives in a child so this registered giant does not grow.
 pub(super) mod health_observation;
 
 use super::HealthRegistry;
@@ -24,55 +23,30 @@ use crate::services::provider::ProviderKind;
 mod status;
 pub use status::HealthStatus;
 
-/// #964 / #1133: per-channel watcher + relay state surfaced via
-/// `GET /api/channels/:id/watcher-state`.
 #[derive(Clone, Serialize)]
 pub struct WatcherStateSnapshot {
     pub provider: String,
     pub attached: bool,
     pub tmux_session: Option<String>,
-    /// #1170: Channel that owns the tmux-keyed watcher slot. Usually this is
-    /// the requested channel; when a duplicate attach reuses an existing
-    /// watcher, diagnostics can still show which channel owns the live relay.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watcher_owner_channel_id: Option<u64>,
     pub last_relay_offset: u64,
     pub last_relay_ts_ms: i64,
     pub last_capture_offset: Option<u64>,
-    /// Bytes present in the capture file but not yet confirmed as relayed.
-    /// `null` when `last_capture_offset` is unknown.
     pub unread_bytes: Option<u64>,
     pub desynced: bool,
-    /// Process-local watcher reattach/reconnect count for this channel.
     pub reconnect_count: u64,
-    /// #1133: `true` when `tmux::has_session` confirms the tmux session in
-    /// `tmux_session` is alive, `false` when the session is gone, `None`
-    /// when no `tmux_session` was known to probe. Backed by a
-    /// `tmux has-session` shell-out so the check reflects real PID liveness.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tmux_session_alive: Option<bool>,
-    /// #1133: `true` when the per-channel mailbox has at least one queued
-    /// intervention waiting for the active turn to finish.
     pub has_pending_queue: bool,
-    /// #1133: Discord message ID currently held by the mailbox as the
-    /// active-turn anchor (`active_user_message_id`). `None` when the
-    /// mailbox is idle (no active turn).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mailbox_active_user_msg_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bound_output_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bound_session_id: Option<String>,
-    /// `"none"`, or why delivery looks stalled: a binding on a transcript that stopped growing,
-    /// or for an O-owned channel O's own verdict. See
-    /// [`super::transcript_binding_stall::TranscriptBindingStall`].
     pub transcript_binding_stall: &'static str,
-    /// #1455: Pure relay-stall classifier output derived from the nested
-    /// relay-health snapshot. Read-only diagnostic; no recovery behavior is
-    /// triggered from this value.
     pub(in crate::services::discord) relay_stall_state: RelayStallState,
-    /// #1455: Focused relay-health model shared with the detailed health
-    /// endpoint and future recovery/UI code.
     pub(in crate::services::discord) relay_health: RelayHealthSnapshot,
 }
 
@@ -113,8 +87,6 @@ pub struct DiscordHealthSnapshot {
     providers: Vec<ProviderHealthSnapshot>,
     #[cfg_attr(test, ts(skip))]
     mailboxes: Vec<MailboxHealthSnapshot>,
-    /// Mailbox reads that did not answer by the deadline; their channels are not in `mailboxes`
-    /// as idle.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, ts(skip))]
     mailbox_observation_failures: Vec<health_observation::MailboxReadFailure>,
@@ -173,20 +145,10 @@ fn authoritative_tmux_session(
 }
 
 impl HealthRegistry {
-    /// #964 / #1133: Snapshot per-channel watcher/relay state for
-    /// observability.
     pub async fn snapshot_watcher_state(&self, channel_id: u64) -> Option<WatcherStateSnapshot> {
         self.snapshot_watcher_state_filtered(channel_id, None).await
     }
 
-    /// #1446 — provider-scoped variant of `snapshot_watcher_state`. Used by
-    /// the stall watchdog so a multi-provider deployment that shares a
-    /// single Discord channel never has provider B's pass skip cleanup
-    /// because provider A happened to be the first registered entry that
-    /// "knew" the channel.
-    ///
-    /// `provider_filter == None` preserves the legacy behaviour
-    /// (first-match across all providers).
     pub(crate) async fn snapshot_watcher_state_for_provider(
         &self,
         provider: &ProviderKind,
@@ -300,10 +262,6 @@ async fn watcher_state_snapshot_for_shared(
     );
     let relay_stall_state = transcript_binding_stall::classify_relay_stall(&relay_health);
     trace_relay_health_classification(&relay_health, relay_stall_state);
-    // #4408 phase-2 (I1): resolve the relay tail's bound transcript/session. The
-    // runtime binding is a sync single-shot lookup (its Mutex guard is released
-    // inside the call and never held across the awaits above/below), so this adds
-    // no `await_holding_lock` allow.
     let tmux_runtime_binding = authoritative_tmux_session
         .as_deref()
         .and_then(crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session);
@@ -342,12 +300,10 @@ async fn watcher_state_snapshot_for_shared(
     })
 }
 
-/// Build the detailed health check snapshot for authenticated/local diagnostics.
 pub async fn build_health_snapshot(registry: &HealthRegistry) -> DiscordHealthSnapshot {
     build_health_snapshot_inner(registry, true).await
 }
 
-/// Build the public health check snapshot without the detail-only payload.
 pub async fn build_public_health_snapshot(registry: &HealthRegistry) -> DiscordHealthSnapshot {
     build_health_snapshot_inner(registry, false).await
 }
@@ -438,15 +394,6 @@ async fn build_health_snapshot_inner(
     let (global_active, global_counter_degraded_reason) =
         observe_global_active_invariant(global_active, provider_active_turns, global_finalizing);
     if let Some(reason) = global_counter_degraded_reason {
-        // The ONLY degraded reason this can produce now is a pathological
-        // wraparound/out-of-bounds read (`global_active_counter_out_of_bounds`).
-        // Routine in-band drift between the (non-atomic, sequentially collected)
-        // mailbox snapshot and the atomic read is OBSERVE-ONLY — it is reported
-        // via a debug-level trace inside the detector but never degrades health
-        // and never panics, because that drift is reachable in normal operation
-        // (see the detector docs). A wraparound, by contrast, is genuinely
-        // unreachable under the saturating-decrement floor (#2934), so we still
-        // surface it as degraded for operator visibility.
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(reason);
     }
@@ -485,64 +432,14 @@ fn count_active_turns(provider_probe: &provider_probe::ProviderProbe) -> usize {
     provider_probe.snapshot.active_turns
 }
 
-/// Observe the `global_active` invariant instead of silently papering over it
-/// (#3019, sub-issue of #3016).
-///
-/// HISTORY: this used to be `normalize_global_active_counter`, a SILENT
-/// post-hoc band-aid that, on any wrapped/out-of-bounds reading, quietly
-/// substituted the snapshot-observed `provider_active_turns` for the real
-/// atomic so health snapshots never surfaced the drift. That clamp existed
-/// precisely because there was no single authoritative writer: multiple
-/// `fetch_add`/`fetch_sub` sites drifted (#2934) and the clamp hid it.
-///
-/// NOW the counter has a single increment authority
-/// ([`increment_global_active`](crate::services::discord::increment_global_active))
-/// and a single saturating decrement authority
-/// ([`saturating_decrement_global_active`](crate::services::discord::saturating_decrement_global_active)),
-/// each fired +1/-1 IFF the matching mailbox slot actually
-/// activated/finished. The #3019 deliverable is that we now report the REAL
-/// atomic `global_active` instead of the masked-over observed count.
-///
-/// WHY IN-BAND DRIFT IS OBSERVE-ONLY (codex review): the health snapshot is NOT
-/// an atomic view. It reads each mailbox actor SEQUENTIALLY to derive
-/// `provider_active_turns`, then reads the `global_active` atomic afterward.
-/// Nothing serializes channel transitions against that collection, so multiple
-/// channels can legitimately start/finish in the window between those reads.
-/// Worse, the turn dispatchers (`headless_turn.rs`, `intake_turn.rs`) acquire
-/// the mailbox slot BEFORE they increment `global_active`, so within that window
-/// two concurrent normal starts produce a drift greater than 1. A fixed
-/// tolerance therefore cannot distinguish a real counter bug from a benign,
-/// reachable-in-normal-operation snapshot race. Treating such drift as a
-/// `degraded` reason — or, worse, a `debug_assert` panic — produced FALSE
-/// POSITIVES and flaky CI on a perfectly healthy relay.
-///
-/// So in-band drift is now OBSERVE-ONLY: we always report the real atomic value
-/// and, when it disagrees with the (non-atomic) observed count, emit at most a
-/// debug-level trace as a metric. No degraded health, no panic.
-///
-/// The wraparound floor still matters for DISPLAY safety: although the
-/// saturating decrement floor (#2934) prevents a writer from wrapping 0 →
-/// `usize::MAX`, if a wrapped value is ever observed we clamp the DISPLAY to
-/// `provider_active_turns` so a single garbage reading does not poison the
-/// snapshot. That path is genuinely unreachable under the single-authority
-/// invariant, so — unlike in-band drift — it still surfaces a degraded reason
-/// for operator visibility. It is a clamp for display safety, never a silent
-/// drift-masking path.
-///
-/// This is the PURE detector (return value is easily unit-testable).
 pub(super) fn observe_global_active_invariant(
     raw_global_active: usize,
     provider_active_turns: usize,
     global_finalizing: usize,
 ) -> (usize, Option<String>) {
-    // A reading at/above this threshold can only be a wraparound/garbage value;
-    // the single-authority saturating decrement floor (#2934) means a healthy
-    // writer can never produce it.
     const WRAPPED_COUNTER_THRESHOLD: usize = usize::MAX / 2;
 
     if raw_global_active >= WRAPPED_COUNTER_THRESHOLD {
-        // Pathological: should be unreachable now that decrement saturates at 0.
-        // Make it LOUD and clamp the DISPLAY only (never silently).
         tracing::error!(
             target: "agentdesk::global_active",
             raw = raw_global_active,
@@ -558,11 +455,6 @@ pub(super) fn observe_global_active_invariant(
         );
     }
 
-    // In-band reading: always report the REAL atomic. Any disagreement with the
-    // observed mailbox count is a benign, reachable snapshot race (the snapshot
-    // is non-atomic and slots are acquired before the counter is incremented),
-    // so it is OBSERVE-ONLY: at most a debug-level metric trace, never a
-    // degraded reason and never a panic.
     let drift = raw_global_active.abs_diff(provider_active_turns);
     if drift > 0 {
         tracing::debug!(
@@ -622,7 +514,6 @@ mod tests {
         assert!(omitted.get("bound_output_path").is_none());
         assert!(omitted.get("bound_session_id").is_none());
 
-        // A resolved value IS emitted under the same attribute (blank-guarded).
         let (bound_output_path, bound_session_id) =
             resolve_bound_selector(Some("/tmp/live.jsonl"), None);
         let emitted = serde_json::to_value(BoundFieldsProbe {
@@ -634,7 +525,6 @@ mod tests {
             emitted.get("bound_output_path").and_then(|v| v.as_str()),
             Some("/tmp/live.jsonl")
         );
-        // A whitespace-only session id is treated as absent, not an empty bind.
         assert!(emitted.get("bound_session_id").is_none());
     }
 

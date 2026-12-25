@@ -1,4 +1,3 @@
-//! Finds and publishes Claude sources without changing a running body reader.
 use super::*;
 use crate::services::session_host::resolve_session_temp_path;
 
@@ -9,7 +8,6 @@ pub(super) fn transcript_mtime(path: &Path) -> std::time::SystemTime {
         .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
 }
 
-/// The launch cwd locates transcripts; its mtime excludes older sessions sharing that cwd.
 #[cfg(unix)]
 pub(in crate::services::discord) fn claude_tui_launch_context(
     tmux_session_name: &str,
@@ -23,8 +21,6 @@ pub(in crate::services::discord) fn claude_tui_launch_context(
     Some((launch.working_dir, launch_mtime))
 }
 
-/// #2843 multi-session fix: transcripts that authoritatively belong to OTHER
-/// live Claude TUI tmux sessions (so the freshest scan never steals them).
 #[cfg(unix)]
 pub(in crate::services::discord) fn other_session_claimed_transcripts(
     _: &Arc<SharedData>,

@@ -1,6 +1,3 @@
-//! The mailbox half of the health snapshot. Every actor read ends by the request's deadline,
-//! and a read that did not answer is reported, never taken as an idle mailbox.
-
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -27,29 +24,23 @@ use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::persisted_holds_input;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
-/// One provider's first mailbox reads, keyed by channel.
 pub(super) type Observations =
     HashMap<ChannelId, Result<ChannelMailboxSnapshot, MailboxObservationFailure>>;
 
-/// The mailbox-read deadline of a snapshot built outside `health_snapshot_by`.
 const UNBOUNDED_CALLER_BUDGET: Duration = Duration::from_millis(1_500);
 
-/// The degraded reason for a snapshot in which some actor read did not answer.
 const MAILBOX_SNAPSHOT_UNAVAILABLE: &str = "mailbox_snapshot_unavailable";
 
 tokio::task_local! {
-    /// The deadline of the `/api/health` request whose snapshot this task is building.
     static REQUEST_DEADLINE: Instant;
 }
 
-/// The request's deadline inside `health_snapshot_by`; any other build gets its own budget.
 pub(super) fn snapshot_deadline() -> Instant {
     REQUEST_DEADLINE
         .try_with(|deadline| *deadline)
         .unwrap_or_else(|_| Instant::now() + UNBOUNDED_CALLER_BUDGET)
 }
 
-/// A mailbox read that did not answer; its channel gets no idle snapshot or proof from it.
 #[derive(Debug, Serialize)]
 pub(super) struct MailboxReadFailure {
     provider: String,
@@ -70,7 +61,6 @@ impl MailboxReadFailure {
 }
 
 impl HealthRegistry {
-    /// The health snapshot whose mailbox reads all end by `deadline`, the request's own.
     pub(crate) async fn health_snapshot_by(
         &self,
         include_details: bool,
@@ -101,7 +91,6 @@ pub(super) async fn first_reads(
     .await
 }
 
-/// Names each channel whose first read did not answer.
 pub(super) fn record_first_read_failures(
     provider: &str,
     observations: &Observations,
@@ -114,7 +103,6 @@ pub(super) fn record_first_read_failures(
     }
 }
 
-/// Any unanswered read degrades the snapshot once; the failures list names the channels.
 pub(super) fn degrade_on_read_failures(
     failures: &mut [MailboxReadFailure],
     status: &mut HealthStatus,
@@ -129,14 +117,12 @@ pub(super) fn degrade_on_read_failures(
     }
 }
 
-/// What one provider's channel pass reads besides the mailbox snapshots.
 pub(super) struct ChannelPass<'a> {
     pub(super) entry: &'a ProviderEntry,
     pub(super) provider_kind: &'a Option<ProviderKind>,
     pub(super) deadline: Instant,
 }
 
-/// The snapshot-wide values the channel pass adds to.
 pub(super) struct Sinks<'a> {
     pub(super) mailbox_entries: &'a mut Vec<MailboxHealthSnapshot>,
     pub(super) persisted_queues: &'a mut PersistedQueues,

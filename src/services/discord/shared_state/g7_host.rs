@@ -1,6 +1,3 @@
-//! `SharedData` as the host the lower layers ask for: the session-transition leases and the intake
-//! worker reach this runtime through these two traits only.
-
 use std::sync::atomic::Ordering;
 
 use super::SharedData;

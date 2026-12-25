@@ -942,7 +942,6 @@ impl Rig {
         self.writes.lock().unwrap().clear();
     }
 
-    /// What the registered `/effort` autocomplete handler suggests for `typed`.
     async fn effort_choices(&self, data: &Data, typed: &str) -> Vec<String> {
         self.forget();
         let found = self.invoke(data, "effort", Some(("level", typed))).await;
@@ -955,7 +954,6 @@ impl Rig {
             .collect()
     }
 
-    /// What the registered `/effort` command says for `level`, typed or picked.
     async fn effort(&self, data: &Data, level: &str) -> String {
         self.forget();
         let focused = Some(("level", level));
@@ -989,8 +987,6 @@ fn effort_model(data: &Data, model: &str) {
     models.insert(channel, model.into());
 }
 
-// The suggestions are the channel model's levels, and the command accepts a level exactly when
-// it is suggested; a refused level changes nothing, in memory or on disk.
 #[test]
 fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
     effort_fixture(async {
@@ -1073,7 +1069,6 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
                 }
             }
         }
-        // The channel still holds the last level its listed models took.
         let held = Some("xhigh".to_string());
         assert_eq!(effort_state(&data).await, (held.clone(), held));
         effort_model(&data, "gpt-6-luna");
@@ -1091,7 +1086,6 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
             rig.effort_choices(&data, "u").await,
             with_default(&["ultra"])
         );
-        // Typed text that is no level is refused without being echoed.
         let before = effort_state(&data).await;
         for typed in ["ultracode", "@everyone", "HIGH!", ""] {
             let said = rig.effort(&data, typed).await;
@@ -1106,8 +1100,6 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
     });
 }
 
-// Claude ultra is suggested and saved only while the launch's own CLI answers that ultracode can
-// turn on; an answer of no, or no answer, keeps the five levels and refuses ultra with no change.
 #[cfg(unix)]
 #[test]
 fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
@@ -1122,7 +1114,6 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
         let _bin = set("AGENTDESK_CLAUDE_PATH", &claude);
         let five = with_default(&EFFORT_LEVELS[..5]);
 
-        // No session yet, so no launch folder: ultra is unknown, the five levels still work.
         effort_model(&data, "claude-opus-4-8");
         assert_eq!(rig.effort_choices(&data, "").await, five);
         let said = rig.effort(&data, "ultra").await;
@@ -1159,7 +1150,6 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
         let runs = std::fs::read_to_string(dir.path().join("runs")).unwrap();
         assert!(runs.contains("--model\nclaude-opus-4-8\n"), "{runs}");
 
-        // Another model on the same channel is asked about on its own.
         std::fs::write(dir.path().join("answer"), answer(true, false, false)).unwrap();
         effort_model(&data, "claude-haiku-4-5");
         assert_eq!(rig.effort_choices(&data, "").await, five);

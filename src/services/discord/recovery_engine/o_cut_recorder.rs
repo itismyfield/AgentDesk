@@ -1,7 +1,3 @@
-//! Test-only Discord REST recorder for the O-owned body cuts: records every request and its
-//! `content`, answers POST/PATCH with a message, DELETE with 204 and, if asked, GET or PATCH
-//! with 404 Unknown Message.
-
 use std::sync::{Arc, Mutex};
 
 use poise::serenity_prelude as serenity;
@@ -17,10 +13,8 @@ use axum::{
 #[derive(Clone, Debug)]
 pub struct Call {
     pub content: Option<String>,
-    /// The request's method and path, so a test can tell which channel a call wrote.
     #[cfg(unix)]
     pub route: String,
-    /// The message a send replied to, from its `message_reference`.
     pub reply_to: Option<String>,
 }
 
@@ -35,7 +29,6 @@ impl DiscordRecorder {
         self.calls.lock().unwrap().clone()
     }
 
-    /// Every body text the code under test tried to show.
     pub fn contents(&self) -> Vec<String> {
         self.calls()
             .into_iter()
@@ -60,7 +53,6 @@ const UNKNOWN_MESSAGE: Rejection = (
     r#"{"message":"Unknown Message","code":10008}"#,
 );
 
-/// `gone_messages` answers every GET with 404, so a probed anchor reads as deleted.
 pub(in crate::services::discord) async fn start_with(
     channel_id: u64,
     gone_messages: bool,

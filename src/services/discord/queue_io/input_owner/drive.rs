@@ -1,5 +1,3 @@
-//! The owner's execution entry: one drive per channel grants the owner's unattempted front, hands
-//! it to a turn and, once that local transaction settled, takes the next front.
 #![cfg(unix)]
 use std::collections::HashMap;
 use std::future::{Future, pending};
@@ -18,10 +16,7 @@ use crate::services::turn_orchestrator::queued_head::v2_types::{DriveBlock, Fron
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
 
-/// The owner's granted front: its slot's ticket and the original.
 pub type Front = (Option<String>, PendingQueueItem);
-/// The right to reserve one front with the originals merged behind it when it was claimed, spent
-/// from its grant by the owner's turn claim; it moves, never copies, from that claim to the reserve.
 pub struct FrontClaim(Front, Vec<PendingQueueItem>, u64);
 
 impl FrontClaim {
@@ -29,18 +24,15 @@ impl FrontClaim {
         &self.0
     }
 
-    /// The queued originals behind the front that its one prompt carries, in arrival order.
     pub fn followers(&self) -> &[PendingQueueItem] {
         &self.1
     }
 
-    /// The owner's number for this claim; only the current claim of that owner reserves.
     pub fn number(&self) -> u64 {
         self.2
     }
 }
 
-/// The owner's turn claim on a front the drive granted; `None` when the owner refuses it.
 pub async fn claim_turn(
     mailbox: &ChannelMailboxHandle,
     message: u64,
@@ -55,11 +47,9 @@ pub async fn claim_turn(
     claimed.await
 }
 
-/// Runs one granted front to its local settlement; the AI's completion is not awaited.
 pub type Handoff =
     Arc<dyn Fn(Front) -> Pin<Box<dyn Future<Output = Attempt> + Send>> + Send + Sync>;
 
-/// Runs once a pass found no front left to hand; the notices the owner owes post here.
 pub type Settled = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 pub struct Drive {
@@ -68,20 +58,16 @@ pub struct Drive {
     pub channel: u64,
     pub handoff: Handoff,
     pub settled: Option<Settled>,
-    /// Sends a held front's delay notices; without it the drive claims none.
     pub notice: Option<super::delay_notice::DelayNotice>,
 }
 
-/// A failed tick is tried again this long after it, never at once for a due already past.
 const TICK_RETRY_MS: u64 = 5_000;
 const TICK_FAILURE_CAP: u32 = 12;
 
-/// Whether the staged pre-key hold policy governs this drive's channel.
 fn staged(drive: &Drive) -> bool {
     crate::services::claude_tui::owner_input::pre_key_hold_enabled(drive.channel)
 }
 
-/// The owner's wall clock in milliseconds; a test pins it to its paused Tokio clock.
 pub(super) fn wall_ms(channel: u64) -> u64 {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(now) = test_clock::now(channel) {
@@ -133,13 +119,11 @@ pub fn running_for_test(channel: u64) -> bool {
     lane(channel).passing.load(Ordering::Relaxed)
 }
 
-/// Wakes the channel's drive and restarts its recheck backoff.
 pub fn wake(drive: Arc<Drive>) {
     crate::services::tui_o::store::wake_writer(drive.channel);
     request(drive, true);
 }
 
-/// Refreshes the exact deadline, including while a handoff is pending.
 pub(crate) fn arm_deadline(drive: Arc<Drive>) {
     request(drive, false);
 }
@@ -370,7 +354,6 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 .as_ref()
                 .is_some_and(|(front, _)| Some(*front) == source);
             if !current_hold {
-                // The old watch may still owe one wake for the moved front.
                 hold_once::record(drive.channel, None);
                 held = None;
             }
@@ -437,7 +420,6 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             };
             recheck.warn_at(drive.channel, source, reason)
         });
-        // An in-flight handoff owns its new head until it asks the drive to time it.
         let due_ms = state
             .as_ref()
             .filter(|_| pass.is_none() || armed_during_pass)
@@ -612,7 +594,6 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
         if let Some((source, _)) = &held_front {
             let source = *source;
             let watched = drive.clone();
-            // Register the probe in the same actor turn that checks the held front.
             let _ =
                 drive
                     .mailbox
@@ -687,7 +668,6 @@ async fn settle_due(drive: &Arc<Drive>, notices: bool) -> Result<bool, String> {
     Ok(regrant)
 }
 
-/// Whether the owner held `message` at the front after its handoff refused before any key.
 async fn held(drive: &Drive, message: u64) -> bool {
     let held = drive.mailbox.v2_request(move |slot| {
         let owner = slot.as_mut().ok_or("V2 not adopted")?;
@@ -711,7 +691,6 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
     if shutting_down(drive.shutdown.as_ref()) {
         return None;
     }
-    // The staged pre-key hold policy times a front's wait from its grant; off, no clock is read.
     let episode = staged(drive).then(|| wall_ms(drive.channel));
     let recheck = pass == Pass::Recheck;
     let running = drive.mailbox.has_active_turn().await.unwrap_or(true);
@@ -828,7 +807,6 @@ pub async fn grant_stalled_for_tests(mailbox: ChannelMailboxHandle, channel: u64
     .map(|(front, _)| front)
 }
 
-/// Channel-scoped clocks for owner deadlines in tests.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_clock {
     use std::collections::HashMap;
@@ -837,7 +815,6 @@ pub mod test_clock {
     static CLOCKS: LazyLock<Mutex<HashMap<u64, (u64, tokio::time::Instant)>>> =
         LazyLock::new(Mutex::default);
 
-    /// Pins this channel's owner wall clock to the paused Tokio clock.
     pub fn pin(channel: u64, start_ms: u64) {
         CLOCKS
             .lock()

@@ -81,7 +81,6 @@ async fn selectors(node: &Node) -> (Option<String>, Option<String>) {
 }
 
 async fn install_owner(node: &Node) {
-    // A greeting is a queued original: it needs the process generation every boot allocates.
     assert_ne!(runtime_store::allocate_process_generation(), 0);
     let persistence = crate::services::discord::queue_persistence_context(
         &node.shared,
@@ -600,7 +599,6 @@ fn restart_common_full_queue_still_terminates_and_preserves_waiting_originals_pg
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         seed_selector(&node).await;
         install_owner(&node).await;
-        // Observe wakes before admission; this fixture deliberately never auto-drains originals.
         let wakes = Wakes::observe(&node.shared);
         let mailbox = node.shared.mailbox(channel());
         let candidate = |index: usize| -> PendingQueueItem {
@@ -679,7 +677,6 @@ fn restart_common_full_queue_still_terminates_and_preserves_waiting_originals_pg
             .v2_request(|slot| slot.as_ref().ok_or("owner missing")?.json())
             .await
             .unwrap();
-        // The greeting takes the queue's one spare slot in front; every original keeps its bytes.
         let waiting = |snapshot: &Value| {
             let items = snapshot["items"].as_array().unwrap();
             assert_eq!(items[0]["text"], GREETING, "the greeting runs first");
@@ -728,7 +725,6 @@ fn operation(node: &Node, id: u64) -> Operation {
     Operation::new(provider, &node.shared.token_hash, CHANNEL, &id.to_string()).unwrap()
 }
 
-/// The texts the owner holds queued, in order.
 async fn items(node: &Node) -> Vec<String> {
     queued_texts(&node.shared.mailbox(channel())).await
 }
@@ -745,7 +741,6 @@ async fn queued_texts(
         .collect()
 }
 
-/// Why the owner retained each input it could not start.
 async fn retained(node: &Node) -> Vec<(String, String)> {
     let snapshot = node
         .shared
@@ -785,8 +780,6 @@ async fn waiting_id(node: &Node, id: u64) {
     assert!(matches!(admitted.await, Admission::Accepted(_)));
 }
 
-/// The durable record a restart leaves once its greeting is committed: nothing else survives
-/// the daemon.
 async fn crashed_after_commit(node: &Node, id: u64) {
     crashed_after_commit_owning(node, id, None).await;
 }
@@ -820,8 +813,6 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
     waited.await.unwrap_or_else(|_| panic!("{what}"));
 }
 
-// The greeting's commit is the acceptance: it is durable and in front before the old execution
-// is closed, and a replay of the operation after the process forgot it ends nothing again.
 #[test]
 fn restart_common_commits_the_greeting_before_the_close_and_answers_a_replay_from_its_ticket_pg() {
     let Some((rig, runtime)) = rig_child(
@@ -872,7 +863,6 @@ fn restart_common_commits_the_greeting_before_the_close_and_answers_a_replay_fro
         assert_eq!(items(&node).await, [GREETING, WAITING]);
         wakes.after_reopen().await;
 
-        // A new process holds no result cache; the owner's ticket still names the operation.
         restart_gate::forget_for_tests(&operation(&node, 900_812_811));
         let writes = rig.writes();
         let replay = invoke(&node, 900_812_811).await;
@@ -892,8 +882,6 @@ fn restart_common_commits_the_greeting_before_the_close_and_answers_a_replay_fro
     });
 }
 
-// A restart whose close fails says so first and takes its greeting back after: the old session
-// stays, the waiting original stays, and no greeting is left to run against it.
 #[test]
 fn restart_common_failed_close_answers_first_then_withdraws_its_greeting_pg() {
     let Some((rig, runtime)) = rig_child(
@@ -961,8 +949,6 @@ fn restart_common_failed_close_answers_first_then_withdraws_its_greeting_pg() {
     });
 }
 
-// A daemon death after the greeting's commit and before the close: at boot the permit finds the
-// old execution running, retains the greeting with a notice, launches nothing and closes nothing.
 #[test]
 fn restart_seed_left_before_the_close_is_refused_at_boot_and_never_reaches_the_live_session_pg() {
     let Some((rig, runtime)) = rig_child_with(
@@ -1044,7 +1030,6 @@ async fn text_clear(node: &Node) -> Vec<String> {
     replies
 }
 
-/// Waits for one real owner pass to finish, including its no-front path.
 async fn owner_pass(node: &Node) {
     let shared = node.shared.clone();
     let idle: Handoff = Arc::new(move |front| {
@@ -1321,8 +1306,6 @@ fn restart_common_clear_keeps_the_gate_until_seed_withdrawal_is_confirmed_pg() {
     });
 }
 
-// A daemon death after the retirement and before the disconnect: the greeting's context names
-// the dispatch its restart captured, and the permit detaches exactly that before the launch.
 #[test]
 fn restart_seed_left_after_the_retirement_detaches_its_captured_dispatch_at_boot_pg() {
     let Some((rig, runtime)) = rig_child(
@@ -1368,8 +1351,6 @@ fn restart_seed_left_after_the_retirement_detaches_its_captured_dispatch_at_boot
     });
 }
 
-// A live execution the greeting was not queued against is no successor of this restart: the
-// greeting is retained with a notice and that session receives nothing.
 #[test]
 fn restart_seed_never_joins_a_live_execution_it_was_not_queued_against_pg() {
     let Some((rig, runtime)) = rig_child_with(
@@ -1410,8 +1391,6 @@ fn restart_seed_never_joins_a_live_execution_it_was_not_queued_against_pg() {
     });
 }
 
-// The greeting is the one headless start a Herdr channel runs: from the owner's drive it passes
-// its permit and the headless entry and installs its successor's Pending row on Herdr.
 #[test]
 fn restart_seed_reaches_the_herdr_launch_through_the_headless_start_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
@@ -1431,7 +1410,6 @@ fn restart_seed_reaches_the_herdr_launch_through_the_headless_start_pg() {
         install_owner(&node).await;
         crashed_after_commit(&node, 900_812_822).await;
         let workdir = tempfile::tempdir().unwrap();
-        // The scripted host does not run the provider, but command preparation resolves it.
         let cli = workdir.path().join("claude");
         std::fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -1458,7 +1436,6 @@ fn restart_seed_reaches_the_herdr_launch_through_the_headless_start_pg() {
         )]);
         let _writer = force_writer_accepts(Some(true));
         let _gateway = gateway(&node).await;
-        // This test owns its child process, so no other test publishes an endpoint beside it.
         let _endpoint = crate::services::claude_tui::hook_server::publish_hook_endpoint(
             "http://127.0.0.1:9".into(),
         );

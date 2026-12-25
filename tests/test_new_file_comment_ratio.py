@@ -114,6 +114,22 @@ fn main() {
                 "#[derive(clap::Parser)]\nstruct Args {\n    /// Input file\n    input: String,\n}\n",
             )
 
+    def test_poise_command_docs_are_preserved(self) -> None:
+        expected = (
+            "/// /stop — Cancel the request\n///\n/// Keeps the session.\n"
+            '#[poise::command(slash_command, rename = "stop")]\nasync fn cmd_stop() {}\n\n'
+            '#[poise::command(slash_command)]\n/// /health — Show health\nasync fn cmd_health() {}\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "probe.rs"
+            path.write_text(expected + "\n/// ordinary doc\nfn helper() {}\n")
+            result = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts" / "strip_comments.py"), str(path)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(path.read_text(), expected + "\nfn helper() {}\n")
+
 
 class GitGateTests(unittest.TestCase):
     def setUp(self) -> None:

@@ -1,9 +1,5 @@
-//! Phase 2's newest-bot-post boundary against the live intake checkpoint, through the real sweep.
-
 use super::*;
 
-/// An input received but never recorded by intake (lost across a restart) is recovered even
-/// when a later bot post, such as a queued placeholder for an earlier input, follows it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_bot_post_does_not_hide_an_input_intake_never_recorded() {
     for (channel, unrecorded) in [(4_608_005, true), (4_608_006, false)] {

@@ -6,8 +6,6 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::HookSessionUpsert;
 
-/// Writes the sessions row `key` the way a turn's status hook does, with the canonical
-/// `(provider, hash, channel)` tuple if a hash is given. `raw` is its hosted record.
 pub async fn seed_row(
     pool: &PgPool,
     provider: &str,

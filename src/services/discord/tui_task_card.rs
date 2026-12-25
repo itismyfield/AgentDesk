@@ -1,23 +1,3 @@
-//! Structured Discord card rendering for Claude/Codex TUI
-//! `<task-notification>` auto-turn events (#3075/#4055).
-//!
-//! Background: Claude Code / Codex inject a `<task-notification>` XML-ish block
-//! into their own TUI session when a subagent / background task / dynamic
-//! workflow reaches a terminal state. AgentDesk observes that injected text via
-//! the SSH-direct TUI prompt relay. Before #3075 the text was mirrored verbatim
-//! as a `터미널에 직접 주입된 입력` code block — a noisy machine event masquerading
-//! as human input.
-//!
-//! This module turns a `<task-notification>` payload into a compact, scannable
-//! card. `task_notification_delivery` dedupes repeated completions and edits the
-//! durable message rather than posting N cards. Parsing stays deliberately
-//! defensive: the payload is XML-ish with embedded free-form Markdown/JSON, so
-//! only stable structured fields are extracted and generated prose is never
-//! used as a control signal.
-//!
-//! Durable card identity/delivery now lives in `task_notification_delivery`;
-//! this module owns parsing, sanitization, and rendering only.
-
 use serde_json::Value;
 
 use crate::domain::message_split::{byte_index_at_discord_message_units, discord_message_units};
@@ -26,29 +6,16 @@ use crate::domain::message_split::{byte_index_at_discord_message_units, discord_
 #[path = "tui_task_card/completion_card_tests.rs"]
 mod completion_card_tests;
 
-/// Preview budget for a free-form Markdown `result` body rendered into a card.
-/// Long subagent reports are truncated to keep the card scannable on mobile; the
-/// full payload remains available via the existing output/log path.
 const RESULT_PREVIEW_BUDGET: usize = 1400;
 
-/// Number of leading non-blank `result` lines surfaced as the card body preview
-/// for a free-form Markdown completion report.
 const RESULT_PREVIEW_LINES: usize = 10;
 
 const DISCORD_MESSAGE_LIMIT_UNITS: usize = crate::domain::message_split::DISCORD_MSG_LIMIT;
 const RESULT_PREVIEW_TRUNCATED_MARKER: &str = "… (truncated)";
 
-/// Structured fields extracted from a `<task-notification>` payload (#3075).
-///
-/// All fields are optional/defensive: a real payload is XML-ish with embedded
-/// content and the exact tag set varies (some repeats omit `<tool-use-id>`,
-/// `<output-file>` is hidden by default, `result` may be Markdown or JSON).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaskNotification {
     pub task_id: Option<String>,
-    /// The launching tool's `tool_use_id` (e.g. `toolu_…`). Hyphenated child tag
-    /// in live payloads; the panel slot key the #3393 terminal bridge pairs on.
-    /// Some repeats / lost-process notifications omit it (then no slot flips).
     pub tool_use_id: Option<String>,
     pub status: Option<String>,
     pub summary: Option<String>,
@@ -56,33 +23,14 @@ pub struct TaskNotification {
     pub usage: Option<String>,
     pub duration: Option<String>,
     pub tool_uses: Option<String>,
-    /// #3169: the workflow/agent `<usage>` block nests `<subagent-tokens>`,
-    /// `<agent-count>`, `<duration-ms>` tags. Parsed individually so the footer
-    /// renders the tool count and human-readable duration instead of
-    /// leaking the raw nested XML of `usage`.
     pub subagent_tokens: Option<String>,
     pub agent_count: Option<String>,
     pub duration_ms: Option<String>,
 }
 
-/// Parse a `<task-notification>` payload into its structured fields (#3075).
-///
-/// Defensive XML-ish extraction: we read the inner text of the first occurrence
-/// of each known tag, accepting both hyphen and underscore spellings of the
-/// id/use tags (`task-id`/`task_id`, `tool-use-id`/`tool_use_id`,
-/// `output-file`/`output_file`) because the observed payloads use both. Terminal
-/// control sequences a TUI injector may prepend are stripped first. Unknown tags
-/// and attributes are ignored. Returns the parsed fields; callers decide how to
-/// render. `output-file` is intentionally NOT surfaced (hidden by default per
-/// the issue) so it is not stored here.
 pub fn parse_task_notification(raw: &str) -> TaskNotification {
     let text = strip_terminal_controls(raw);
     let trimmed = text.trim();
-    // #3169 (codex R3/R5): the real `<usage>`/`<duration>` are top-level children
-    // that follow BOTH the `<summary>` and `<result>` prose fields. Restrict the
-    // search to the tail after the LATER of the two real prose-field closes (max,
-    // not first-found) so a literal `</result>`/`</summary>` or `<usage>…</usage>`
-    // written inside the prose cannot be mistaken for the real block.
     let usage_search_from = trimmed
         .rfind("</result>")
         .into_iter()
@@ -90,28 +38,14 @@ pub fn parse_task_notification(raw: &str) -> TaskNotification {
         .max()
         .unwrap_or(0);
     let usage = extract_tag(&trimmed[usage_search_from..], &["usage"]);
-    // #3169 (codex): parse the nested usage sub-fields from WITHIN the already-
-    // extracted `<usage>` block ONLY. Scanning the whole payload would let a
-    // literal `<subagent_tokens>`/`<agent_count>`/`<duration_ms>` appearing inside
-    // `<summary>`/`<result>` prose poison the footer metadata.
     let usage_inner = usage.as_deref().unwrap_or("");
     TaskNotification {
         task_id: extract_tag(trimmed, &["task-id", "task_id"]),
-        // #3393: the launching tool's id is a distinct top-level child tag (both
-        // hyphen and underscore spellings observed); scoped to the whole payload
-        // like task-id, never the <usage> tail.
         tool_use_id: extract_tag(trimmed, &["tool-use-id", "tool_use_id"]),
         status: extract_tag(trimmed, &["status"]),
         summary: extract_tag(trimmed, &["summary"]),
         result: extract_tag(trimmed, &["result"]),
-        // #3169 (codex R4): the footer-fallback `<duration>` is also a top-level
-        // metadata child after the prose fields — scope it to the same tail so a
-        // prose-literal `<duration>` can't poison the footer for legacy payloads.
         duration: extract_tag(&trimmed[usage_search_from..], &["duration"]),
-        // #3169 (codex R2): scope the tool-use COUNT to the <usage> block too, so a
-        // prose-literal `<tool_uses>` before the real usage cannot poison the
-        // footer count (the count is always nested inside <usage>). `<tool-use-id>`
-        // is a distinct top-level tag and is unaffected.
         tool_uses: extract_tag(usage_inner, &["tool-uses", "tool_uses", "tool-use-count"]),
         subagent_tokens: extract_tag(usage_inner, &["subagent-tokens", "subagent_tokens"]),
         agent_count: extract_tag(usage_inner, &["agent-count", "agent_count"]),
@@ -141,9 +75,6 @@ impl TaskNotification {
     }
 }
 
-/// #3169: format a raw millisecond duration as a human-readable string
-/// (`504983` → `8m 25s`, `45000` → `45s`, `900` → `900ms`).
-/// Returns `None` if the input is not a parseable non-negative integer.
 fn format_duration_ms(raw: &str) -> Option<String> {
     let ms: u64 = raw.trim().parse().ok()?;
     Some(if ms < 1_000 {
@@ -163,11 +94,6 @@ fn format_duration_ms(raw: &str) -> Option<String> {
     })
 }
 
-/// Extract the inner text of the first `<name>…</name>` for any of `names`.
-///
-/// Tolerates attributes on the open tag (`<name attr="x">`). Returns the trimmed
-/// inner text, or `None` if absent/empty. Used only for the stable structured
-/// fields; never for prose pattern-matching.
 fn extract_tag(haystack: &str, names: &[&str]) -> Option<String> {
     for name in names {
         if let Some(value) = extract_one_tag(haystack, name) {
@@ -181,12 +107,8 @@ fn extract_one_tag(haystack: &str, name: &str) -> Option<String> {
     let open_prefix = format!("<{name}");
     let close = format!("</{name}>");
     let open_at = haystack.find(&open_prefix)?;
-    // Find the '>' that closes the (possibly attributed) open tag.
     let after_prefix = open_at + open_prefix.len();
     let rest = &haystack[after_prefix..];
-    // The char right after the tag name must be '>' or whitespace (so `<status>`
-    // is not matched by a hypothetical `<status-bar>` request). If it is `>` the
-    // tag has no attributes; otherwise scan to the next `>`.
     let first = rest.chars().next()?;
     if first != '>' && !first.is_whitespace() {
         return None;
@@ -206,7 +128,6 @@ fn extract_one_tag(haystack: &str, name: &str) -> Option<String> {
 mod completion_card;
 pub use completion_card::{format_task_notification_card, notice_title};
 
-/// Quoted reports retain a completion card; Monitor events keep their legacy card bytes.
 pub(super) fn has_completion_body(note: &TaskNotification) -> bool {
     !note
         .summary
@@ -230,8 +151,6 @@ pub fn status_icon(status: &str) -> &'static str {
     }
 }
 
-/// Render the `result` body: a JSON aggregate is summarized by shape; otherwise
-/// a free-form Markdown body is reduced to a short preview.
 fn render_result_preview(result: &str, prefix: &str) -> String {
     if let Some(summary) = summarize_json_result(result) {
         return format!("{prefix}{summary}");
@@ -244,9 +163,6 @@ fn render_result_preview(result: &str, prefix: &str) -> String {
     }
 }
 
-/// If `result` parses as JSON, render a compact aggregate by top-level shape
-/// (#3075 §3): `results[]` / `reviews[]` / `plans[]` counts + a short list,
-/// never the raw JSON. Returns `None` for non-JSON bodies.
 fn summarize_json_result(result: &str) -> Option<String> {
     let value: Value = serde_json::from_str(result.trim()).ok()?;
     let obj = value.as_object()?;
@@ -261,8 +177,6 @@ fn summarize_json_result(result: &str) -> Option<String> {
         }
     }
     if parts.is_empty() {
-        // A JSON object/array we don't have a specific shape for: report that it
-        // is a structured result without dumping it.
         let kind = if value.is_array() {
             "JSON array"
         } else {
@@ -273,7 +187,6 @@ fn summarize_json_result(result: &str) -> Option<String> {
     Some(format!("aggregate: {}", parts.join(", ")))
 }
 
-/// Short Markdown preview: first few content lines, char-capped.
 fn markdown_preview(result: &str) -> String {
     let mut collected: Vec<String> = Vec::new();
     let mut counted_lines = 0usize;
@@ -525,8 +438,6 @@ fn preview_boundary(value: &str) -> usize {
     value.len()
 }
 
-/// Extract up to a few distinct GitHub PR/issue URLs from a result body so they
-/// are clickable in the card. Order-preserving, deduped, bounded.
 fn extract_pr_urls(result: &str) -> Vec<String> {
     let mut seen: Vec<String> = Vec::new();
     for token in result.split(|c: char| {
@@ -546,12 +457,6 @@ fn extract_pr_urls(result: &str) -> Vec<String> {
     seen
 }
 
-/// Collapse a value to a single line and strip Discord-fence/markup hazards for
-/// inline rendering.
-///
-/// NOTE: does NOT decode entities — that is a per-field concern applied once at
-/// the point each prose field enters the card (#4338). This helper runs per
-/// preview LINE, so decoding here would double-decode an already-decoded result.
 pub fn sanitize_oneline(value: &str) -> String {
     value
         .replace('\r', " ")
@@ -559,10 +464,6 @@ pub fn sanitize_oneline(value: &str) -> String {
         .replace("```", "` ` `")
 }
 
-/// #3477 item 1: like `sanitize_oneline` but PRESERVES newlines so multi-line
-/// task summaries render readably (Discord renders multi-line bold fine). Still
-/// neutralizes the ``` code-fence hazard and normalizes lone `\r` to `\n` so the
-/// platform never sees a bare carriage return.
 fn sanitize_multiline(value: &str) -> String {
     value
         .replace("\r\n", "\n")
@@ -570,31 +471,7 @@ fn sanitize_multiline(value: &str) -> String {
         .replace("```", "` ` `")
 }
 
-/// #4338: decode EXACTLY ONE layer of XML/HTML entity escaping from a
-/// task-notification prose field before it is rendered into a Discord card.
-///
-/// Background: Claude Code / Codex XML-escape the free-form `<summary>`/`<result>`
-/// prose when they inject the `<task-notification>` envelope, so a subagent
-/// report's literal `&`, `<`, `>` arrives as `&amp;`, `&lt;`, `&gt;`. Discord does
-/// not decode HTML entities, so without this the entities leak as literal text
-/// (`&provider` shown as `&amp;provider`). AgentDesk never re-escapes on the card
-/// path — both the first post and every streaming edit rebuild the card from the
-/// raw payload — so the fix is a single decode at render, the inverse of the
-/// harness's single escape pass. Shared with the #3393 footer/status-panel bridge
-/// (`status_events_from_task_notification_xml_for_footer_mode`), which renders
-/// the same XML `<summary>` when the card is footer-suppressed — the two surfaces
-/// each decode their own fresh parse of the raw payload, never each other's
-/// output, so each applies exactly one layer.
-///
-/// We remove EXACTLY one layer: a source that was already escaped once (an agent
-/// quoting an already-broken card) keeps its remaining literal `&amp;`, and a
-/// re-render of the same payload is byte-identical (idempotent per payload). A
-/// single left-to-right scan that never re-examines emitted output guarantees the
-/// single-layer property independent of entity ordering (`&amp;lt;` → `&lt;`, not
-/// `<`). Unrecognized `&…;` sequences and bare `&` pass through verbatim.
 pub fn decode_entities_once(input: &str) -> String {
-    // Fast path: nothing to decode (also preserves exact bytes for the common
-    // no-entity case).
     if !input.contains('&') {
         return input.to_string();
     }
@@ -603,12 +480,6 @@ pub fn decode_entities_once(input: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         let after = &rest[amp + 1..];
-        // #4338 rework (codex r1): bound the `;` search to the longest decodable
-        // body + 1 byte so a failed candidate costs O(1) — an unbounded
-        // `after.find(';')` re-scans the remaining tail per bare `&`, going
-        // quadratic on `&`-dense prose (`a && b` repeated). `;` is ASCII, so the
-        // byte position is always a char boundary and the body slice below stays
-        // UTF-8-safe; a window hit also implies `body.len() <= MAX_ENTITY_BODY_LEN`.
         let semi = after
             .bytes()
             .take(MAX_ENTITY_BODY_LEN + 1)
@@ -623,7 +494,6 @@ pub fn decode_entities_once(input: &str) -> String {
                 }
             }
         }
-        // Not a recognized entity: emit the literal '&' and advance past it.
         out.push('&');
         rest = after;
     }
@@ -631,13 +501,8 @@ pub fn decode_entities_once(input: &str) -> String {
     out
 }
 
-/// Longest entity body we decode (between `&` and `;`). Covers the named refs
-/// (`quot`/`apos`, 4 chars) and the widest numeric ref (`#x10FFFF`, 8 chars) with
-/// slack for zero-padded decimals; anything longer is treated as literal text.
 const MAX_ENTITY_BODY_LEN: usize = 10;
 
-/// Decode a single entity body (the text between `&` and `;`) to its character,
-/// or `None` if it is not a recognized named/numeric reference.
 fn decode_entity_body(body: &str) -> Option<char> {
     match body {
         "amp" => Some('&'),
@@ -657,9 +522,6 @@ fn decode_entity_body(body: &str) -> Option<char> {
     }
 }
 
-/// Char-bounded truncation appending `...` (ASCII) on overflow. Shared with the
-/// SSH-direct / continuation formatters in `tui_prompt_relay` (#3075 consolidated
-/// the duplicate helper here).
 pub fn truncate_chars_ascii(value: &str, limit: usize) -> String {
     let mut chars = value.chars();
     let truncated = chars.by_ref().take(limit).collect::<String>();
@@ -670,10 +532,6 @@ pub fn truncate_chars_ascii(value: &str, limit: usize) -> String {
     }
 }
 
-/// Strip ANSI/terminal control sequences a TUI injector may prepend before the
-/// `<task-notification>` tag, preserving newlines/tabs. Shared sanitizer so the
-/// relay's classifier, the SSH-direct/continuation formatters, and this card
-/// parser all see the same clean text (#3075 consolidated the duplicate).
 pub fn strip_terminal_controls(value: &str) -> String {
     crate::services::tui_prompt_control::strip_terminal_controls(value)
 }
@@ -714,8 +572,6 @@ mod tests {
 
     #[test]
     fn parses_tool_use_id_and_derives_kind_from_summary_prefix() {
-        // #3393: real-shape background Bash notification — hyphenated tool-use-id
-        // child tag, `Background command "…"` summary → `background` kind.
         let bg = "<task-notification><task-id>b5gr0v9xj</task-id>\
             <tool-use-id>toolu_01Ls2svfdnzcn9uGwA7aHjHW</tool-use-id>\
             <status>completed</status>\
@@ -728,7 +584,6 @@ mod tests {
         );
         assert_eq!(parsed.kind(), "background");
 
-        // Subagent (`Agent "…"`) and workflow (`Dynamic workflow "…"`) prefixes.
         let subagent = payload(&[
             ("tool-use-id", "toolu_018F3HtbweDDNEbi44HKAhhi"),
             ("status", "completed"),
@@ -747,8 +602,6 @@ mod tests {
         ]);
         assert_eq!(parse_task_notification(&workflow).kind(), "workflow");
 
-        // A lost-process `Background agent "…"` notification omits tool-use-id;
-        // it still classifies as `subagent` (the safe default) with `None` id.
         let bg_agent = payload(&[
             ("status", "failed"),
             (
@@ -817,8 +670,6 @@ mod tests {
         assert!(clamped.ends_with(RESULT_PREVIEW_TRUNCATED_MARKER));
     }
 
-    // #4338: unit-level guarantees for the entity decoder — single layer,
-    // order-independent, numeric refs, and bare/unknown `&` passthrough.
     #[test]
     fn decode_entities_once_is_single_layer_and_order_independent() {
         assert_eq!(decode_entities_once("&amp;provider"), "&provider");
@@ -827,44 +678,28 @@ mod tests {
             decode_entities_once("&quot;q&quot; &apos;a&apos;"),
             "\"q\" 'a'"
         );
-        // `&amp;lt;` is an escaped `&lt;`; one decode yields `&lt;`, NOT `<`.
         assert_eq!(decode_entities_once("&amp;lt;"), "&lt;");
         assert_eq!(decode_entities_once("&amp;amp;x"), "&amp;x");
-        // Numeric (decimal + hex) references.
         assert_eq!(decode_entities_once("&#38;&#60;&#62;"), "&<>");
         assert_eq!(decode_entities_once("&#x26;&#x3c;&#X3E;"), "&<>");
-        // Bare `&`, unknown entities, and entity-free text pass through untouched.
         assert_eq!(decode_entities_once("Tom & Jerry"), "Tom & Jerry");
         assert_eq!(decode_entities_once("a &nope; b"), "a &nope; b");
         assert_eq!(decode_entities_once("100% & <ok>"), "100% & <ok>");
         assert_eq!(decode_entities_once("no entities here"), "no entities here");
-        // A `&` whose nearest `;` is far away with an invalid body stays literal,
-        // and a real entity later in the string still decodes.
         assert_eq!(decode_entities_once("A & B; C &amp; D"), "A & B; C & D");
     }
 
-    // #4338 rework (codex r1): the `;` search is bounded to the entity-body
-    // window, so `&`-dense long prose scans linearly. This guards the bounded
-    // window's CORRECTNESS (no timing assert): bare-`&` runs pass through, an
-    // entity after the dense run still decodes, window-edge bodies behave, and
-    // a multi-byte body slices UTF-8-safely.
     #[test]
     fn decode_entities_once_stays_correct_on_ampersand_dense_long_text() {
         let dense = "a && b &&& c & d ".repeat(20_000);
         assert_eq!(decode_entities_once(&dense), dense);
         let tail_entity = format!("{dense}&amp;end");
         assert_eq!(decode_entities_once(&tail_entity), format!("{dense}&end"));
-        // A valid body at the window edge (9 chars ≤ MAX_ENTITY_BODY_LEN) decodes…
         assert_eq!(decode_entities_once("&#x0000026;"), "&");
-        // …an 11-char candidate body lies beyond the window and stays literal…
         assert_eq!(decode_entities_once("&abcdefghijk;"), "&abcdefghijk;");
-        // …and a multi-byte candidate body inside the window is sliced safely.
         assert_eq!(decode_entities_once("&한글;"), "&한글;");
     }
 
-    // #4338: the completion card must render a subagent report's literal
-    // `&`/`<`/`>` — XML-escaped by the harness into the `<task-notification>`
-    // envelope — as the ORIGINAL characters, not as leaked entities.
     #[test]
     fn card_decodes_harness_xml_escaped_prose_once() {
         let note = parse_task_notification(&payload(&[
@@ -877,7 +712,6 @@ mod tests {
             ),
         ]));
         let card = format_task_notification_card(&note, 1);
-        // Decoded original characters are present …
         assert!(
             card.contains("use <expr>"),
             "summary must decode <>: {card}"
@@ -887,16 +721,11 @@ mod tests {
             card.contains("<T>"),
             "result must decode generic bound: {card}"
         );
-        // … and no escaped literal leaks (the visible #4338 bug).
         assert!(!card.contains("&amp;"), "must not leak &amp;: {card}");
         assert!(!card.contains("&lt;"), "must not leak &lt;: {card}");
         assert!(!card.contains("&gt;"), "must not leak &gt;: {card}");
     }
 
-    // #4338: removing EXACTLY one layer. A source escaped twice (an agent quoting
-    // an already-broken card, re-escaped by the harness) keeps its own literal
-    // `&amp;` — we invert only the harness's single pass, never over-decode text
-    // an agent genuinely wrote about entities.
     #[test]
     fn card_decode_removes_exactly_one_escape_layer() {
         let note = parse_task_notification(&payload(&[
@@ -915,9 +744,6 @@ mod tests {
         );
     }
 
-    // #4338: the edit path re-parses the SAME payload and re-renders; decoding one
-    // layer per render keeps the card byte-identical no matter how many times a
-    // streaming update re-fires — no per-edit escape accumulation.
     #[test]
     fn card_render_is_invariant_across_streaming_edits() {
         let raw = payload(&[
@@ -938,8 +764,6 @@ mod tests {
         assert!(first.contains("&provider"), "decoded once: {first}");
     }
 
-    // #3075 class 1: single subagent completion → card with summary title +
-    // PREVIEWED result, NOT the full dump, and PR URL surfaced.
     #[test]
     fn single_subagent_completion_card_previews_not_dumps() {
         let long_result = format!(
@@ -958,7 +782,6 @@ mod tests {
         assert!(card.contains("✅"));
         assert!(card.contains("Implement #3034 part 2"));
         assert!(card.contains("First useful line about the change."));
-        // The 5000-char filler line must NOT be dumped wholesale.
         assert!(!card.contains(&"x".repeat(5000)));
         assert!(
             card.chars().count() <= DISCORD_MESSAGE_LIMIT_UNITS,
@@ -973,7 +796,6 @@ mod tests {
             card.contains(RESULT_PREVIEW_TRUNCATED_MARKER),
             "oversized preview should use an explicit truncation marker: {card}"
         );
-        // PR URL surfaced + compact footer without token usage.
         assert!(card.contains("https://github.com/itismyfield/AgentDesk/pull/3034"));
         assert!(!card.contains("194k tok"));
         assert!(card.contains("⏱ 4.1s"));
@@ -1227,7 +1049,6 @@ fn main() {}
         );
     }
 
-    // #3075 class 2: JSON aggregate result → summarized counts, NO raw JSON.
     #[test]
     fn json_aggregate_result_is_summarized_not_dumped() {
         let json = r#"{"results":[{"issue":1},{"issue":2},{"issue":3}],"reviews":[{"pr":9}]}"#;
@@ -1240,7 +1061,6 @@ fn main() {}
         let card = format_task_notification_card(&note, 1);
         assert!(card.contains("3 results"));
         assert!(card.contains("1 reviews"));
-        // No raw JSON braces dumped.
         assert!(!card.contains("\"issue\""));
         assert!(!card.contains("[{"));
     }
@@ -1270,9 +1090,6 @@ fn main() {}
 
     #[test]
     fn footer_renders_nested_usage_readably_not_raw_xml() {
-        // #3169: a real agent payload nests `<subagent_tokens>`/`<tool_uses>`/
-        // `<duration_ms>` inside `<usage>`. The footer keeps the tool count and
-        // human duration without leaking the raw nested XML or token usage.
         let raw = "<task-notification><task-id>a24eb9898b9662840</task-id>\
             <status>completed</status><summary>done</summary>\
             <usage><agent_count>1</agent_count><subagent_tokens>66013</subagent_tokens>\
@@ -1296,7 +1113,6 @@ fn main() {}
             card.contains("⏱ 8m 24s"),
             "duration should be human-readable: {card}"
         );
-        // multi-agent count only shown when > 1
         assert!(
             !card.contains("1 agents"),
             "single-agent count is suppressed: {card}"
@@ -1305,9 +1121,6 @@ fn main() {}
 
     #[test]
     fn footer_ignores_prose_wrapped_usage_block() {
-        // #3169 (codex R3): a literal `<usage>...</usage>` written inside
-        // <summary>/<result> prose must NOT be mistaken for the real top-level
-        // usage block. The real block follows the prose fields.
         let raw = "<task-notification><task-id>tp</task-id><status>completed</status>\
             <summary>example: <usage><tool_uses>999</tool_uses>\
             <subagent_tokens>888888</subagent_tokens></usage></summary>\
@@ -1335,16 +1148,12 @@ fn main() {}
 
     #[test]
     fn footer_ignores_usage_subfield_tags_in_prose() {
-        // #3169 (codex): a literal <subagent_tokens> inside <summary>/<result>
-        // prose must NOT be picked up as footer metadata — only the real value
-        // inside the <usage> block counts.
         let raw = "<task-notification><task-id>t9</task-id><status>completed</status>\
             <summary>note about <subagent_tokens>999999</subagent_tokens> in text</summary>\
             <result>also <duration_ms>1</duration_ms> mentioned</result>\
             <usage><subagent_tokens>66013</subagent_tokens><tool_uses>5</tool_uses>\
             <duration_ms>504983</duration_ms></usage></task-notification>";
         let note = parse_task_notification(raw);
-        // The scoped parse takes the <usage> value, not the prose-literal one.
         assert_eq!(note.subagent_tokens.as_deref(), Some("66013"));
         assert_eq!(note.duration_ms.as_deref(), Some("504983"));
         let card = format_task_notification_card(&note, 0);

@@ -1,11 +1,8 @@
-//! Input notice text the writer renders for a human prompt it observed.
-
 use super::injected_prompt_policy::{
     self, InjectedPromptClass, format_ssh_direct_prompt_notification,
 };
 use super::observed_prompt_decision::observed_prompt_decision_with;
 
-/// Shares the live human-only policy and renderer with transcript projections.
 pub fn input_notice_content(prompt: &str) -> Option<String> {
     let class = injected_prompt_policy::classify_injected_prompt(prompt);
     let decision = observed_prompt_decision_with(prompt, class);
@@ -15,7 +12,6 @@ pub fn input_notice_content(prompt: &str) -> Option<String> {
     .then(|| input_notice_line(prompt))
 }
 
-/// The same notice for a scheduled-task fire the writer read off its own row.
 pub(crate) fn scheduled_input_notice_content(prompt: &str) -> Option<String> {
     input_notice_content(prompt).map(|_| {
         injected_prompt_policy::format_direct_prompt_notification(

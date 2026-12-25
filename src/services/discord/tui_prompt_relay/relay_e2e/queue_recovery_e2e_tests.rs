@@ -1,6 +1,3 @@
-//! Phase-2 `catch_up` over the relay e2e mock: a message that is only queued is
-//! not recovered yet, so the checkpoint stays before it until a turn takes it.
-
 use super::RelayE2eHarness;
 use super::stop_command_catch_up_e2e::{queued_ids, recent_snowflake_base};
 
@@ -20,8 +17,6 @@ async fn a_queued_message_holds_the_checkpoint_while_it_waits() {
     harness.register_channel_in_role_map();
     harness.cache_relay_transport();
 
-    // Bot posts, then two user messages after the last bot reply: `queued` reaches
-    // the mailbox through intake, `fresh` is only in history.
     let base = recent_snowflake_base();
     let ids: Vec<u64> = (1..=120).map(|sequence| base | sequence).collect();
     let (queued, fresh) = (ids[118], ids[119]);
@@ -41,8 +36,6 @@ async fn a_queued_message_holds_the_checkpoint_while_it_waits() {
         .await
         .expect("intake queues behind the active turn");
     assert_eq!(queued_ids(&harness).await, vec![queued]);
-    // A live cursor lagging the durable queue: phase 1 resumes past the newest
-    // intake and reads nothing, so phase 2 alone meets both messages.
     harness
         .shared
         .last_message_ids

@@ -1,6 +1,3 @@
-//! Discord and mailbox I/O performed by one catch-up sweep. Sweep tests swap
-//! the whole trait to script fetch pages and enqueue outcomes.
-
 use adk_runtime::services::discord_http::admitted;
 use std::sync::Arc;
 
@@ -16,8 +13,6 @@ use super::super::{
     reaction_cleanup, resolve_runtime_channel_binding_status,
 };
 
-/// Page request as the sweep builds it; the adapter turns it into the REST
-/// builder, which has no public accessors for tests to read back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct CatchUpFetchRequest {
     pub(super) limit: u8,
@@ -93,7 +88,6 @@ pub(super) trait CatchUpDiscordApi: Sync {
         }
     }
 
-    /// Both phases commit recoveries through this one call.
     fn enqueue_intervention<'a>(
         &'a self,
         shared: &'a Arc<SharedData>,

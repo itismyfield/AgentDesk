@@ -25,7 +25,6 @@ pub(crate) struct Target {
     pub channel_id: String,
 }
 
-/// The body of an ask. It cannot name a category, a forum, an operator or a result.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Ask {
     pub agent_id: String,
@@ -71,7 +70,6 @@ impl Ask {
         decision_options::fits(texts, &self.options)
     }
 
-    /// The options as they are stored, or the first rule the ask breaks.
     fn stored_options(&self) -> Result<Vec<OptionRow>, &'static str> {
         if self.request_ref.trim().is_empty() || self.title.trim().is_empty() {
             return Err("ref_and_title_required");
@@ -104,13 +102,10 @@ impl Ask {
 #[derive(Debug)]
 pub(crate) enum AskError {
     Invalid(&'static str),
-    /// The idempotency key is held by another payload or another capability.
     Conflict,
     Storage(sqlx::Error),
 }
 
-/// Stores an ask for the target the caller resolved, under the hash of its capability. The same
-/// key, payload and capability answers the request already stored with its publication state.
 pub(crate) async fn store(
     pool: &PgPool,
     ask: &Ask,

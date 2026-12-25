@@ -87,7 +87,6 @@ async fn save_dormant_effort(
     Some(save(shared, token, channel, &ProviderKind::Claude, level).await)
 }
 
-/// What the saved level does next where no immediate restart runs.
 fn next_launch_notice(provider: &ProviderKind) -> &'static str {
     match provider {
         ProviderKind::Codex => "다음 Codex TUI 기동부터 적용합니다.",
@@ -95,7 +94,6 @@ fn next_launch_notice(provider: &ProviderKind) -> &'static str {
     }
 }
 
-/// What a restart after the saved level did, said after `saved`.
 #[cfg(unix)]
 pub(super) fn restart_notice(
     saved: &str,
@@ -227,7 +225,6 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
     Ok(())
 }
 
-/// The levels this channel's provider and model take that start with what was typed.
 async fn autocomplete_effort(
     ctx: Context<'_>,
     partial: &str,
@@ -349,14 +346,10 @@ mod tests {
             "LOCAL_ONLY_SLASH_COMMANDS must equal the local-completing command set; \
              a new pass-through needs an explicit local-vs-model-turn lifecycle decision",
         );
-        // Sanity: the kind predicate agrees with the const for both members and
-        // a non-member (e.g. /loop is a model-turn command and must be excluded).
         for name in &whitelist {
             assert!(is_local_only_slash_command_kind(name));
         }
         assert!(!is_local_only_slash_command_kind("/loop"));
-        // Claude-native /model skips the turn lifecycle, so it cannot strand
-        // a synthetic inflight turn. Native settings also complete locally on Herdr.
         for name in ["/effort", "/fast", "/model"] {
             assert!(is_local_only_slash_command_kind(name));
             assert!(OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS.contains(&name));
@@ -568,7 +561,6 @@ mod host_guard_tests {
             assert_eq!(observed_parent, Some((parent, Some("compact-parent".into()))));
             shared.http.cached_serenity_ctx.set(ctx).unwrap();
 
-            // The idle relay uses the turn host's judgment when a Herdr thread has no watcher.
             crate::services::turn_host::for_turn(Some(&pool), &provider, thread.get(), Some(&key)).await;
             assert!(crate::services::session_host::thread_host::current_execution_cached(thread.get()).endpoint().is_some());
 

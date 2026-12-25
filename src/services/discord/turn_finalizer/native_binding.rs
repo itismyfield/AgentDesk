@@ -1,4 +1,3 @@
-//! O refines cold source tickets using pre-key custody and that execution's immutable binding.
 use super::*;
 use crate::domain::provider::ProviderKind;
 use crate::services::claude_tui::source_verify::{

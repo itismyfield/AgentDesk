@@ -30,8 +30,6 @@ pub(in crate::services::discord) async fn clear_from_component(
     }
 }
 
-/// Runs `!clear`, `!restart` and `!stop` and answers a removed command name with its
-/// replacement. `Ok(false)` means the text is not a command and is ordinary chat.
 pub(in crate::services::discord) async fn handle_text_command(
     ctx: &serenity::Context,
     msg: &serenity::Message,

@@ -1,5 +1,3 @@
-//! Discord scan retirement, independent of intake checkpoints and turn completion.
-
 use std::{fs, path::PathBuf};
 
 use poise::serenity_prelude::ChannelId;
@@ -70,7 +68,6 @@ pub(super) fn advance(provider: &ProviderKind, channel: ChannelId, after: u64, o
         return;
     };
     let result = (|| -> Result<(), String> {
-        // Lock the whole read/merge/publish so an older scan cannot undo a clear.
         let guard = CheckpointLock::acquire(&path.with_extension("json.lock"), true)
             .map_err(|error| error.to_string())?;
         if read_at(&path, provider, channel).is_some_and(|(prior, _)| prior >= after) {

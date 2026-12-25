@@ -43,7 +43,6 @@ use crate::logging::intake_stage::{self, Span};
 use crate::services::discord::health::state::session::EngineSession;
 pub use crate::services::discord::health::state::session::EngineSession as DiscordSession;
 
-/// Return the usable path, or log and clear the stale path and worktree.
 pub fn validated_path(
     session: &mut EngineSession,
     channel_id: impl std::fmt::Display,
@@ -63,15 +62,6 @@ pub fn validated_path(
     None
 }
 
-/// #4790 `/resume` rebind: repoint a channel's in-memory session at a previous
-/// provider session so the next turn resumes that conversation from the target
-/// worktree. Mirrors the DB rebind (`rebind_session_provider_pg`) into memory so
-/// the change takes effect immediately, without waiting for a restart or relying
-/// on `auto_restore_session_force` (which early-returns when the in-memory
-/// `current_path` is already set — a stale value would otherwise shadow the DB
-/// rebind). Creates the session entry when the channel has none yet.
-///
-/// Returns the previously-bound `(current_path, session_id)` for logging.
 pub async fn rebind_channel_session(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -103,8 +93,6 @@ pub async fn rebind_channel_session(
     session.channel_id = Some(channel_id.get());
     session.last_active = tokio::time::Instant::now();
     session.current_path = Some(cwd.to_string());
-    // Drop stale worktree metadata so `reconstruct_managed_worktree_metadata`
-    // (which no-ops when `worktree.is_some()`) re-derives it for the target path.
     session.worktree = None;
     session.restore_provider_session(Some(session_id.to_string()));
     reconstruct_managed_worktree_metadata(session, cwd);
@@ -121,7 +109,6 @@ pub async fn resume_launch_state_for_tests(
     Some((session_id, cwd))
 }
 
-/// Auto-restore session from bot_settings.json if not in memory
 pub async fn auto_restore_session(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
@@ -151,7 +138,6 @@ pub async fn auto_restore_session_force(
     let deadline = crate::utils::bridge_deadline::current();
     intake_stage::mark_current("restore_start");
     let restore = Span::current("restore");
-    // Resolve channel/category before taking the lock for mutation
     let (live_ch_name, cat_name) =
         resolve_channel_category(&serenity_ctx.http, Some(&serenity_ctx.cache), channel_id).await;
     let (existing_channel_name, current_path, snapshot) = {
@@ -174,15 +160,9 @@ pub async fn auto_restore_session_force(
         resolve_thread_parent(&serenity_ctx.http, channel_id).await,
         channel_id,
     );
-    // Read settings first to get provider and runtime restore metadata.
     let (last_path, provider, hosted_reconciled) = {
         let provider = shared.settings.read().await.provider.clone();
         let configured_path = settings::resolve_workspace(channel_id, restore_ch_name.as_deref());
-        // Use the effective tmux channel name here so restart recovery keeps
-        // looking up the same session key for thread sessions that intentionally
-        // use a synthetic "{parent}-t{thread_id}" channel name.
-        // #3207 (part 2) P0-a: the DB cwd resolve is channel-scoped (see
-        // `restore_session_cwd_from_db`).
         let restored_cwd = if let Some(ch) = restore_ch_name.as_ref() {
             let timing = Span::current("restore_pg_cwd");
             let cwd = restore_session_cwd_from_db(
@@ -244,10 +224,6 @@ pub async fn auto_restore_session_force(
             path
         };
 
-        // #3219: validate whether the restored DB cwd is the channel's own
-        // reusable managed worktree BEFORE selecting, so the log below reflects
-        // the actual decision (we only "ignore" it when it is NOT reused). Only a
-        // channel-scoped cwd is eligible — never a NULL-fallback cwd.
         let reusable_worktree = if db_cwd_channel_scoped {
             let timing = Span::current("restore_worktree_validation");
             let reusable =
@@ -303,12 +279,6 @@ pub async fn auto_restore_session_force(
             } else {
                 "no_path"
             };
-            // A pre-existing session (e.g. inserted by restart watcher
-            // registration with `current_path` from `sessions.cwd` but
-            // `worktree: None`) hits this early return before the insertion
-            // block below. Reconstruct the managed-worktree metadata here too so
-            // restarted thread sessions regain `WorktreeInfo` / inflight worktree
-            // context and a correct cleanup root (#3011).
             if let Some(current_path) = session.current_path.clone() {
                 reconstruct_managed_worktree_metadata(session, &current_path);
             }
@@ -324,8 +294,6 @@ pub async fn auto_restore_session_force(
     if let Some(last_path) = last_path
         && session_path_is_usable(&last_path)
     {
-        // Session ID is restored from DB (sessions.claude_session_id column)
-        // which is already loaded into DiscordSession.session_id at startup.
         let session = data.session_entry(channel_id);
         session.channel_id = Some(channel_id.get());
         session.last_active = tokio::time::Instant::now();
@@ -339,7 +307,6 @@ pub async fn auto_restore_session_force(
         })
         .await;
 
-        // Rescan skills with project path
         let skills = Span::current("restore_skills");
         super::skills_scan::merge_restored_project_skills(shared, &provider, &last_path).await;
         skills.finish("completed");
@@ -354,9 +321,6 @@ pub async fn auto_restore_session_force(
     }
 }
 
-/// Create a lightweight session for a thread, bootstrapped from the parent channel's path.
-/// The session's `channel_name` uses `{parent_channel}-t{thread_id}` so the derived
-/// tmux session name stays short and unique instead of using the full thread title.
 pub async fn bootstrap_thread_session(
     shared: &Arc<SharedData>,
     thread_channel_id: ChannelId,
@@ -399,13 +363,6 @@ pub async fn bootstrap_thread_session(
         restore.finish("already_present");
         return false;
     }
-    // Prefer restoring the worktree persisted for this thread session across a
-    // dcserver restart. The in-memory `sessions` map is cleared on restart, so
-    // without this lookup a new thread message would create a brand-new worktree
-    // and drop the provider session fingerprint / recovery context tied to the
-    // previous worktree path (#3011). Mirror the DB cwd lookup used by
-    // `auto_restore_session_force`, and only create a fresh worktree when the
-    // stored path is absent or no longer a usable git worktree on disk.
     let lookup = Span::current("restore_thread_worktree_lookup");
     let restored_worktree = resolve_reusable_worktree(
         shared.pg_pool.as_ref(),
@@ -453,9 +410,6 @@ async fn apply_thread_bootstrap(
     let session = data.session_entry(thread_channel_id);
     session.channel_name = ch_name;
     session.category_name = cat_name;
-    // Only honor the restore when a branch is recoverable. A detached / unknown
-    // branch would yield no `WorktreeInfo`, so in that case fall through to
-    // create a fresh, well-formed worktree instead.
     if let Some(wt_info) = restored_worktree {
         let restored_path = wt_info.worktree_path.clone();
         let ts = chrono::Local::now().format("%H:%M:%S");
@@ -472,11 +426,8 @@ async fn apply_thread_bootstrap(
         return true;
     }
 
-    // Always create a worktree for thread sessions to isolate concurrent work.
     let effective_path = {
         let provider_str = provider_kind.as_str().to_string();
-        // `git worktree add` can block up to the git runner timeout; a burst of thread
-        // bootstraps must not stall the runtime workers.
         let (repo, channel) = (parent_path.to_string(), ch.clone());
         let git = Span::current("restore_git_worktree");
         let created = tokio::task::spawn_blocking(move || {
@@ -553,13 +504,6 @@ async fn apply_thread_bootstrap(
 
 #[cfg(test)]
 mod select_restored_session_path_tests {
-    //! #3219: `select_restored_session_path` must prefer the channel's own
-    //! reusable managed worktree (the channel-scoped DB cwd) over the configured
-    //! *base* workspace, or crash/kill recovery re-derives a fresh worktree and
-    //! `--resume` breaks. The reusable-worktree decision is made by the caller
-    //! (`db_cwd_is_reusable_worktree`, git-validated against the configured parent
-    //! repo); here we verify the selector honors that decision and otherwise
-    //! preserves the configured→db_cwd→yaml fallback order unchanged.
     use super::{
         db_cwd_is_reusable_worktree, select_restored_session_path, session_path_is_usable,
     };
@@ -602,8 +546,6 @@ mod select_restored_session_path_tests {
     #[test]
     fn non_reusable_db_cwd_keeps_configured_priority() {
         let paths = fixture_paths();
-        // When the caller's git validation says the worktree is NOT reusable
-        // (stale/foreign/relocated/remote), configured base wins as before.
         let selected = select_restored_session_path(
             Some(paths.base.clone()),
             Some(paths.wt.clone()),
@@ -616,8 +558,6 @@ mod select_restored_session_path_tests {
     #[test]
     fn falls_back_to_db_cwd_then_yaml_when_no_configured() {
         let paths = fixture_paths();
-        // No configured path: existing fallback order is unchanged regardless of
-        // the reusable flag.
         let selected = select_restored_session_path(
             None,
             Some(paths.wt.clone()),
@@ -651,8 +591,6 @@ mod select_restored_session_path_tests {
 
     #[test]
     fn reusable_predicate_requires_configured_and_db_cwd() {
-        // No git work here: a missing configured parent or missing db_cwd can
-        // never be "reusable" (the full git validation only runs when both exist).
         let paths = fixture_paths();
         assert!(!db_cwd_is_reusable_worktree(None, Some(paths.wt.as_str())));
         assert!(!db_cwd_is_reusable_worktree(
@@ -665,16 +603,6 @@ mod select_restored_session_path_tests {
 
 #[cfg(test)]
 mod worktree_reuse_channel_isolation_tests {
-    //! #3207 (part 2) P0: the worktree-reuse DB lookup
-    //! (`restore_thread_worktree_path_from_db`) must be scoped by the unique
-    //! channel id. Two channels whose sanitized/truncated names collide produce
-    //! the SAME `session_key`; without the channel-id predicate the second
-    //! channel would resolve the first channel's persisted cwd and resume into
-    //! its working tree (silent corruption). These tests are RED before the
-    //! `channel_id = $2` predicate was added and GREEN after.
-    //!
-    //! #3216 extends this with the safe legacy NULL-channel_id fallback (GAP 1)
-    //! and the live-tmux recovery-cwd reconcile policy (GAP 2).
     use super::{restore_session_cwd_from_db, restore_thread_worktree_path_from_db};
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::adk_session::build_namespaced_session_key;
@@ -705,8 +633,6 @@ mod worktree_reuse_channel_isolation_tests {
 
         let provider = ProviderKind::Claude;
         let token_hash = "tok-3207";
-        // Two distinct channels that sanitize/truncate to the SAME channel name
-        // therefore share one session_key. Channel A is the persisted owner.
         let collide_name = "shared-name";
         let tmux_name = provider.build_tmux_session_name(collide_name);
         let session_key = build_namespaced_session_key(token_hash, &provider, &tmux_name);
@@ -716,7 +642,6 @@ mod worktree_reuse_channel_isolation_tests {
 
         seed_session(&pool, &session_key, Some(&channel_a.to_string()), owner_cwd).await;
 
-        // Owner channel resolves its own persisted worktree.
         let owner = restore_thread_worktree_path_from_db(
             Some(&pool),
             token_hash,
@@ -733,8 +658,6 @@ mod worktree_reuse_channel_isolation_tests {
             "the owning channel must resolve its own persisted worktree"
         );
 
-        // The colliding (different-id) channel must NOT resolve channel A's cwd.
-        // This is the cross-channel corruption guard (RED before the P0 fix).
         let cross = restore_thread_worktree_path_from_db(
             Some(&pool),
             token_hash,
@@ -755,10 +678,6 @@ mod worktree_reuse_channel_isolation_tests {
         pg_db.drop().await;
     }
 
-    // #3216 GAP 1: a SINGLE legacy NULL-channel_id row IS now reused via the
-    // safe fallback (it cannot be cross-channel because it is the only row for
-    // that session_key). Previously (#3207) this returned None and forced a
-    // worktree rotation that divorced the live session from its transcript.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn legacy_null_channel_id_single_row_is_reused() {
         let pg_db = TestPostgresDb::create().await;
@@ -772,7 +691,6 @@ mod worktree_reuse_channel_isolation_tests {
         let channel_id: u64 = 333_333_333_333_333_333;
         let cwd = "/home/u/.adk/release/worktrees/claude-legacy-chan-20260101-000000";
 
-        // A row written before the channel_id column existed has NULL channel_id.
         seed_session(&pool, &session_key, None, cwd).await;
 
         let resolved = restore_thread_worktree_path_from_db(
@@ -796,8 +714,6 @@ mod worktree_reuse_channel_isolation_tests {
         pg_db.drop().await;
     }
 
-    // #3216 GAP 1 guard: a SINGLE row that carries a DIFFERENT non-null
-    // channel_id must NOT be reused by another channel (cross-channel hazard).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fallback_refused_when_single_row_has_different_channel() {
         let pg_db = TestPostgresDb::create().await;
@@ -811,7 +727,6 @@ mod worktree_reuse_channel_isolation_tests {
         let owner_channel: u64 = 121_212_121_212_121_212;
         let requester_channel: u64 = 343_434_343_434_343_434;
 
-        // Single row, but stamped with a different (non-null) channel.
         seed_session(
             &pool,
             &session_key,
@@ -840,13 +755,6 @@ mod worktree_reuse_channel_isolation_tests {
         pg_db.drop().await;
     }
 
-    // ---- P0-a: `auto_restore_session_force` restart restore (db_cwd) ----
-    //
-    // `restore_session_cwd_from_db` backs the restart-restore `db_cwd` lookup
-    // that installs into `session.current_path`. It must be channel-scoped for
-    // the same reason as the thread worktree reuse: a colliding session_key
-    // must not let one channel install another channel's persisted cwd.
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restart_restore_cwd_does_not_cross_channels() {
         let pg_db = TestPostgresDb::create().await;
@@ -863,7 +771,6 @@ mod worktree_reuse_channel_isolation_tests {
 
         seed_session(&pool, &session_key, Some(&channel_a.to_string()), owner_cwd).await;
 
-        // Owner channel resolves its own persisted cwd for restart restore.
         let owner = restore_session_cwd_from_db(
             Some(&pool),
             token_hash,
@@ -883,8 +790,6 @@ mod worktree_reuse_channel_isolation_tests {
             "an exact channel-id match must be marked channel_scoped (#3219)"
         );
 
-        // The colliding (different-id) channel must NOT install channel A's cwd
-        // into its restored runtime (RED before the P0-a `channel_id = $2` fix).
         let cross = restore_session_cwd_from_db(
             Some(&pool),
             token_hash,
@@ -904,8 +809,6 @@ mod worktree_reuse_channel_isolation_tests {
         pg_db.drop().await;
     }
 
-    // #3216 GAP 1: restart-restore resolves a single legacy NULL row via the
-    // safe fallback too (mirrors the worktree-reuse path).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restart_restore_cwd_legacy_null_single_row_is_reused() {
         let pg_db = TestPostgresDb::create().await;
@@ -946,11 +849,6 @@ mod worktree_reuse_channel_isolation_tests {
         pg_db.drop().await;
     }
 
-    // #3219: an EXACT channel-owned row whose `cwd` is NULL must still report
-    // ownership (channel_scoped=true) with an empty path, so an owned channel
-    // whose persisted cwd went stale/missing can still elevate the valid worktree
-    // the tmux reconcile later supplies. Ownership comes from row EXISTENCE, not
-    // the cwd value.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn exact_owned_row_with_null_cwd_is_channel_scoped_empty_path() {
         let pg_db = TestPostgresDb::create().await;
@@ -963,7 +861,6 @@ mod worktree_reuse_channel_isolation_tests {
         let session_key = build_namespaced_session_key(token_hash, &provider, &tmux_name);
         let channel_id: u64 = 777_777_777_777_777_777;
 
-        // Seed an exact channel-owned row with a NULL cwd.
         sqlx::query(
             "INSERT INTO sessions (session_key, provider, status, cwd, channel_id, last_heartbeat)
              VALUES ($1, 'claude', 'idle', NULL, $2, NOW())",
@@ -999,14 +896,10 @@ mod worktree_reuse_channel_isolation_tests {
         pg_db.drop().await;
     }
 
-    // #3216 GAP 2: reconcile policy is a pure decision function; verify it picks
-    // the live tmux cwd over a divergent DB cwd only when the tmux cwd is a real
-    // managed/usable worktree, and is a no-op otherwise.
     #[test]
     fn reconcile_prefers_live_tmux_over_divergent_db_cwd() {
         let db = "/home/u/.adk/release/worktrees/claude-chan-PHANTOM-212437";
         let live = "/home/u/.adk/release/worktrees/claude-chan-LIVE-113822";
-        // Divergent DB cwd, live tmux is managed + usable → adopt live.
         assert_eq!(
             super::restore_cwd::reconcile_recovery_cwd(Some(db), Some(live), true, true).as_deref(),
             Some(live),
@@ -1028,19 +921,16 @@ mod worktree_reuse_channel_isolation_tests {
     fn reconcile_refused_when_tmux_cwd_not_managed_or_unusable() {
         let db = "/home/u/.adk/release/worktrees/claude-chan-DB";
         let transient = "/tmp/some-transient-path";
-        // Not managed → refuse even though it differs.
         assert_eq!(
             super::restore_cwd::reconcile_recovery_cwd(Some(db), Some(transient), false, true),
             None,
             "an unmanaged tmux cwd must never override the DB cwd"
         );
-        // Managed but not usable on disk → refuse.
         assert_eq!(
             super::restore_cwd::reconcile_recovery_cwd(Some(db), Some(transient), true, false),
             None,
             "an unusable tmux cwd must never override the DB cwd"
         );
-        // No live tmux pane → refuse.
         assert_eq!(
             super::restore_cwd::reconcile_recovery_cwd(Some(db), None, false, false),
             None,

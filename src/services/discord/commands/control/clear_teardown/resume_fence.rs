@@ -1,5 +1,3 @@
-//! A clear commits its next-launch intent independently of transcript-boundary persistence.
-
 use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;

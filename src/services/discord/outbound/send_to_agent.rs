@@ -1,15 +1,3 @@
-//! Send-to-agent dispatch (#3038).
-//!
-//! Extracted from `services::discord::health`: parses an announce-bot
-//! send-to-agent request body and routes the message to a peer agent via
-//! the `agent:<role_id>` outbound target. This is the agent-to-agent
-//! relay entry point; it is intentionally separate from the health-check
-//! logic it used to be fused with.
-//!
-//! Behavior is unchanged from the prior in-`health` implementation: this
-//! is a pure move/regroup. Delivery still flows through
-//! `outbound::send_gate::send_message_with_backends_and_delivery_options`.
-
 use sqlx::PgPool;
 
 use super::send_gate::{ManualOutboundOptions, send_message_with_backends_and_delivery_options};

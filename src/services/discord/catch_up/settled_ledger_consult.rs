@@ -1,6 +1,3 @@
-//! Catch-up settlement evidence from local and shared Discord delivery records.
-//! Checkpoints and scan frontiers alone do not prove completion.
-
 use std::collections::{HashMap, HashSet};
 
 use poise::serenity_prelude::{ChannelId, Message};
@@ -12,7 +9,6 @@ use crate::services::discord::recovery_known_ids::RecoveryKnownIdArm;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_input::input_key::is_discord_key;
 
-/// Read shared receipts for this batch before accepting any of its inputs.
 pub(super) async fn shared_delivered_ids(
     pool: Option<&sqlx::PgPool>,
     channel: ChannelId,
@@ -46,8 +42,6 @@ pub(super) async fn shared_delivered_ids(
     }
 }
 
-/// One channel's completed-turn ledger, read once per scan. Absent or
-/// malformed reads as `None`, which settles nothing.
 pub(in crate::services::discord) struct ScanLedger(Option<CompletedTurnLedger>);
 
 pub(in crate::services::discord) fn read(
@@ -58,8 +52,6 @@ pub(in crate::services::discord) fn read(
 }
 
 impl ScanLedger {
-    /// Settled ids from this one read. After `snapshot` is read, the active episode's durable
-    /// absorbed ids also join `known`/`arms` as `AbsorbedActiveTurn` (a restored actor has none).
     pub(in crate::services::discord) fn settle(
         &self,
         snapshot: &ChannelMailboxSnapshot,

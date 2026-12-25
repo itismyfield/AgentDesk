@@ -53,7 +53,6 @@ mod a0_characterization_tests {
 
     #[test]
     fn a0_split_message_leading_newline_does_not_emit_an_empty_chunk() {
-        // Issue #1043 guard.
         let body = format!("\n{}", "a".repeat(2200));
         let chunks = split_message(&body);
         assert!(
@@ -85,8 +84,6 @@ mod a0_characterization_tests {
         let first = first["content"].as_str().expect("first content");
         let second = second["content"].as_str().expect("second content");
 
-        // Continuation markers ([n/m]) were removed per operator request:
-        // the relay must not prepend chunk-index prefixes.
         assert!(!first.starts_with('['));
         assert!(!second.starts_with('['));
         assert!(char_count(first) <= DISCORD_MSG_LIMIT);

@@ -11,7 +11,6 @@ struct InvocationBudget {
     routed: bool,
 }
 
-// Parent command checks and the completion callback share the interaction's original budget.
 pub(in crate::services::discord) async fn query_deadline(ctx: Context<'_>) -> Instant {
     if let Some(budget) = ctx.invocation_data::<InvocationBudget>().await {
         return budget.deadline;

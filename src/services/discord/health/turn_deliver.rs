@@ -1,6 +1,3 @@
-//! Human input entry: start a turn when the mailbox is idle, otherwise queue
-//! the input on the channel mailbox with the reason it could not start.
-
 mod decision_ports;
 mod decision_target;
 #[cfg(test)]
@@ -39,7 +36,6 @@ use crate::services::turn_orchestrator::{
     Intervention, InterventionMode, SourceMessageQueuedGeneration,
 };
 
-/// Applies the existing remote-author rule before reply-obligation admission.
 pub(crate) async fn preflight_human_input(
     registry: &HealthRegistry,
     channel_id: ChannelId,
@@ -111,7 +107,6 @@ impl From<Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartErro
                 if outcome.status.is_accepted() {
                     Self::Accepted(outcome.turn_id)
                 } else {
-                    // Command consumption keeps the legacy delivery response.
                     Self::Started(outcome.turn_id)
                 }
             }
@@ -125,7 +120,6 @@ impl From<Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartErro
     }
 }
 
-/// What holds the mailbox slot when a start was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MailboxHolder {
     Nothing,
@@ -182,8 +176,6 @@ async fn deliver_with_ports<P: DeliveryPorts>(
         (MailboxHolder::Turn, _) => "turn_active",
         (MailboxHolder::BackgroundTurn, _) => "background_turn",
         (MailboxHolder::Nothing, Some(hold)) => hold.reason(),
-        // A refused start with an empty slot is a session transition or a turn
-        // that just ended; one more start attempt avoids queueing behind nothing.
         (MailboxHolder::Nothing, None) => {
             if let Some(delivery) = ports.try_start().await.delivery() {
                 return delivery;
@@ -203,11 +195,9 @@ async fn deliver_with_ports<P: DeliveryPorts>(
 
 struct LivePorts {
     shared: Arc<SharedData>,
-    /// Gateway context and bot token; only a start needs them, a queued delivery does not.
     runtime: Result<(serenity::Context, String), String>,
     request: HumanInputRequest,
     reply: Option<ReplyObligation>,
-    /// Host admission completed before this delivery future acquired origin custody.
     prepared_herdr: bool,
 }
 
@@ -292,7 +282,6 @@ impl DeliveryPorts for LivePorts {
         Box::pin(async move {
             let request = &self.request;
             let (intervention, turn_id) = queue_entry(request, self.reply.as_ref());
-            // The GUID names its queue entry before the entry exists.
             let agy = ADMITTED_DELIVERY.try_with(Clone::clone).ok();
             if let Some(reply) = self
                 .reply
@@ -374,7 +363,6 @@ impl LivePorts {
     }
 }
 
-/// The queue entry this input becomes, under a fresh headless message id, and its turn id.
 fn queue_entry(
     request: &HumanInputRequest,
     reply: Option<&ReplyObligation>,
@@ -440,7 +428,6 @@ pub async fn deliver_human_input(
     deliver_logged(registry, request, None).await
 }
 
-/// An admitted iMessage binds its GUID to the delivery it takes before that delivery's effect.
 pub(crate) async fn deliver_with_reply(
     registry: &HealthRegistry,
     request: HumanInputRequest,
@@ -539,7 +526,6 @@ async fn deliver_resolved(
     deliver_with_ports(&ports).await
 }
 
-/// Registers a bot runtime bound to `channel_id` with the given auth settings.
 #[cfg(test)]
 pub(crate) async fn register_bot_auth_for_tests(
     registry: &HealthRegistry,
@@ -560,7 +546,6 @@ pub(crate) async fn register_bot_auth_for_tests(
     registry.register(provider.to_string(), shared).await;
 }
 
-/// Changes fixture authorization without opening the runtime settings lock to route tests.
 #[cfg(test)]
 pub(crate) async fn set_human_input_auth_for_tests(
     shared: &SharedData,
@@ -600,7 +585,6 @@ mod tests {
         register_bot_auth_for_tests(&open_bot, "claude", 6_245_001, Some(100), vec![200], true)
             .await;
         register_bot_auth_for_tests(&ownerless, "claude", 6_245_001, None, vec![200], true).await;
-        // Allowed authors stop only at the missing gateway context.
         #[rustfmt::skip]
         let cases = [(&open_bot, 300, "Err(AuthorNotAllowed)"), (&ownerless, 200, "Err(AuthorNotAllowed)"),
             (&open_bot, 100, "past auth"), (&open_bot, 200, "past auth")];

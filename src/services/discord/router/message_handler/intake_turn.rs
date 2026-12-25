@@ -43,7 +43,6 @@ pub(super) async fn handle_text_message(
     preloaded_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     durable_reply_context: bool,
 ) -> Result<IntakeExecution, Error> {
-    // Keep the intake body on the heap so worker and local caller frames stay small.
     Box::pin(async move {
         let _queued_drain = queued_at.is_some();
         let created_at = queued_at.unwrap_or_else(std::time::Instant::now);
@@ -143,7 +142,6 @@ pub(super) async fn handle_text_message(
         let Some(preloaded_uploads) = admitted.await? else {
             return Ok(IntakeExecution::Executed);
         };
-        // #5660 [R1]: ordinary inputs own their session state before later awaits.
         let session_info = {
             let mut data = shared.core.lock().await;
             load_session_runtime_state(&mut data.sessions, channel_id)
@@ -165,7 +163,6 @@ pub(super) async fn handle_text_message(
             match session_info {
                 Some(info) => (info.0, info.1, info.2, false),
                 None => 'auto_start: {
-                    // Try auto-start from role_map workspace
                     let ch_name = {
                         let data = shared.core.lock().await;
                         data.sessions
@@ -202,8 +199,6 @@ pub(super) async fn handle_text_message(
                                 .canonicalize()
                                 .map(|p| p.display().to_string())
                                 .unwrap_or_else(|_| ws_path.clone());
-                            // Resolve channel name from Discord API before worktree
-                            // creation so the path uses the real name, not "unknown".
                             let (ch_name_api, cat_name) =
                                 resolve_channel_category(http, cache, channel_id).await;
                             let ch_name = match super::super::super::resolve_thread_parent(
@@ -254,15 +249,6 @@ pub(super) async fn handle_text_message(
                                         "conflict"
                                     };
                                     let ch = ch_name.as_deref().unwrap_or("unknown");
-                                    // #3207 (part 2): reuse this channel's EXISTING managed
-                                    // worktree when one is persisted, instead of rotating a new
-                                    // timestamped worktree every cold start. A rotated worktree
-                                    // moves the cwd's claude project dir, so the prior session's
-                                    // transcript is gone and `--resume` is structurally impossible
-                                    // → fresh session + lost conversation. Reusing the worktree
-                                    // keeps the sid's jsonl discoverable so the launch genuinely
-                                    // resumes. Same persisted mapping + safety filters as the
-                                    // #3011 thread-bootstrap reuse.
                                     let reused = resolve_reusable_worktree(
                                         shared.pg_pool.as_ref(),
                                         &shared.token_hash,
@@ -450,7 +436,6 @@ pub(super) async fn handle_text_message(
         else {
             return pre_admission_control::handled_locally(owner).await;
         };
-        // #5660 [R2]: classification passed; the mailbox claim still follows below.
         let (taken_upload_count, taken_cleared) = if let Some(taken) = taken {
             taken
         } else {
@@ -532,8 +517,6 @@ pub(super) async fn handle_text_message(
         if session.expired {
             session.mark_expired();
         }
-        // #3813 Phase 1a: intake latency span anchor (turn claimed; observation-only
-        // — see latency_spans.rs). Never `.log()`'d on the early returns below.
         let mut intake_latency = super::latency_spans::IntakeLatencySpans::turn_claimed();
 
         claim_bootstrap::bootstrap_claimed_turn(
@@ -545,7 +528,6 @@ pub(super) async fn handle_text_message(
         )
         .await;
 
-        // A refused claim owns no start attempt; publish only its durable queue view.
         if !started {
             super::super::intake_dispatch::hand_back_race_lost(
                 _queued_drain && owner.is_none(), &mut pending_uploads, None,

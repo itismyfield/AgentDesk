@@ -1,5 +1,3 @@
-//! Text `!clear` through the real dispatcher into a recording Discord: the clear runs whatever
-//! host the channel's session has, and answers its notice once, with a warning line at most.
 #![cfg(unix)]
 
 use crate::services::discord::health::test_support::queued_for_process;
@@ -25,7 +23,6 @@ use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
 
 const NODE: &str = "mac-mini";
 
-/// A Claude runtime on PostgreSQL whose Discord REST calls land in a recorder, over a scripted tmux.
 struct Rig {
     api: Recorder,
     ctx: serenity::Context,
@@ -38,7 +35,6 @@ struct Rig {
     _root: crate::config::TestRuntimeRootGuard,
 }
 
-/// One channel of the rig: its session, its queued input, its process and its transcript fence.
 struct Channel {
     id: ChannelId,
     tmux_name: String,
@@ -77,8 +73,6 @@ impl Rig {
         }
     }
 
-    /// Maps `id` to a session with a provider selector, one queued input, a live process and the
-    /// `stored` sessions row.
     async fn channel(&self, id: u64, stored: Stored) -> Channel {
         let id = ChannelId::new(id);
         let name = format!("adk-text-clear-{}", uuid::Uuid::new_v4().simple());
@@ -108,12 +102,10 @@ impl Rig {
         }
     }
 
-    /// The channel's transcript clear generation as PostgreSQL holds it now.
     async fn clear_fence(&self, channel: ChannelId) -> ChannelClearFence {
         capture_channel_clear_fence_for_test(Some(&self.pool), &channel.get().to_string()).await
     }
 
-    /// Sends `!clear` on `channel` through the dispatcher: its result and the replies it posted,
     async fn text_clear(&self, channel: &Channel) -> (Result<bool, Error>, Vec<(u64, String)>) {
         let mut message = serenity::Message::default();
         message.id = MessageId::new(channel.id.get() + 2);
@@ -162,11 +154,8 @@ fn input(id: MessageId) -> Intervention {
     }
 }
 
-/// The fixture's one queued input.
 const WAITING: &str = "대기 메시지 1건을 비웠어요.";
 
-/// The clear ran: one reply, the notice with `warning` under it, and the session, its queue and
-/// its transcript boundary are reset.
 async fn assert_cleared(
     rig: &Rig,
     channel: &Channel,
@@ -199,8 +188,6 @@ async fn assert_cleared(
     );
 }
 
-// A Herdr-configured channel whose O still reads rotated-away sources used to refuse `!clear`;
-// the clear now runs, leaves tmux alone and warns that its Herdr end was not confirmed.
 #[tokio::test]
 async fn a_text_clear_of_an_unsettled_herdr_channel_runs_and_warns_pg() {
     let rig = Rig::start().await;
@@ -248,7 +235,6 @@ async fn a_text_clear_of_an_unconfigured_channel_runs_and_warns_pg() {
     rig.finish(&[&channel]).await;
 }
 
-// A clear that runs still answers the cleared notice exactly once and nothing else.
 #[tokio::test]
 async fn a_text_clear_that_runs_answers_only_the_cleared_notice_pg() {
     let rig = Rig::start().await;

@@ -141,11 +141,6 @@ fn queued_intervention(
         message_id: MessageId::new(message_id),
         queued_generation,
         source_message_ids: vec![MessageId::new(message_id)],
-        // A genuine human-authored queued message always carries a
-        // `user_instruction` source marker from the enqueue path (see
-        // intake_gate/queue_effects.rs), so `preserve_on_cancel()` is true.
-        // Mirror that here instead of an empty vec so the forwarded outbox
-        // row records `Some(true)` for the multinode preserve tri-state (#4550).
         source_message_queued_generations: vec![
             crate::services::turn_orchestrator::SourceMessageQueuedGeneration::user_instruction(
                 MessageId::new(message_id),

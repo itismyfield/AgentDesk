@@ -1,6 +1,3 @@
-//! Claude TUI launch-script parsing, and the launch transcript and binding a rehydrate derives
-//! from it.
-
 use super::*;
 #[cfg(test)]
 use crate::services::session_host::session_temp_path;
@@ -17,7 +14,6 @@ pub(super) struct ClaudeTuiLaunchInfo {
 pub(super) fn parse_claude_tui_launch_script(path: &Path) -> Result<ClaudeTuiLaunchInfo, String> {
     let script = std::fs::read(path)
         .map_err(|error| format!("read Claude TUI launch script {}: {error}", path.display()))?;
-    // Unchanged script bytes keep their parse; any other bytes are parsed again.
     let parsed = crate::utils::parsed_bytes::reuse(path, script, |script| {
         let script = std::str::from_utf8(script).map_err(|error| error.to_string())?;
         Ok(parse_claude_tui_launch_script_content(script))
@@ -28,7 +24,6 @@ pub(super) fn parse_claude_tui_launch_script(path: &Path) -> Result<ClaudeTuiLau
         .ok_or_else(|| format!("parse Claude TUI launch script {}", path.display()))
 }
 
-/// The binding a rehydrate registers for `session_id`, read from the transcript's current end.
 #[cfg(unix)]
 pub(super) fn claude_tui_rehydrated_binding(
     session_id: &str,

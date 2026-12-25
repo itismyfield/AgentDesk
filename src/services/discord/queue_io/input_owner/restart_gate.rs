@@ -1,4 +1,3 @@
-//! A detached restart keeps owner delivery excluded until its result is remembered.
 #![cfg(unix)]
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -9,7 +8,6 @@ use crate::services::turn_orchestrator::restart_operation::Operation;
 type Key = (String, u64);
 static ACTIVE: LazyLock<Mutex<HashMap<Key, Arc<std::time::Instant>>>> =
     LazyLock::new(Default::default);
-/// A restart holding the channel longer than this is logged; it is never released by force.
 const SLOW: std::time::Duration = std::time::Duration::from_secs(120);
 static COMPLETED: LazyLock<Mutex<HashMap<Operation, String>>> = LazyLock::new(Default::default);
 static CHANGED: LazyLock<tokio::sync::Notify> = LazyLock::new(Default::default);
@@ -30,7 +28,6 @@ pub fn remember(operation: &Operation, response: String) {
         .or_insert(response);
 }
 
-/// A new process remembers nothing: only the owner's durable ticket still names the operation.
 #[cfg(any(test, feature = "test-support"))]
 pub fn forget_for_tests(operation: &Operation) {
     COMPLETED
@@ -41,7 +38,6 @@ pub fn forget_for_tests(operation: &Operation) {
 
 pub async fn wait_completed(operation: &Operation) -> Option<String> {
     let key = (operation.namespace().into(), operation.channel());
-    // Later restarts must not extend a waiter past the gate it first observed.
     let mut observed = None;
     loop {
         let notified = CHANGED.notified();
@@ -114,7 +110,6 @@ impl Gate {
     }
 }
 
-/// How long the channel's running restart has held its gate, logged once it is slow.
 pub fn held(shared: &SharedData, channel: ChannelId) -> Option<std::time::Duration> {
     let key = (
         format!("{}/{}", shared.provider.as_str(), shared.token_hash),

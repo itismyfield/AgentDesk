@@ -15,7 +15,6 @@ use std::time::Duration;
 
 const MARKER: &str = "o:63250101:claude:msg_01:body:0";
 
-/// Outcome kind, wire, counted and throttled.
 type Summary = (&'static str, u32, u32, u32);
 
 fn created_with(footer: Option<&str>, headers: &[(&str, &str)]) -> Reply {
@@ -57,8 +56,6 @@ pub(crate) async fn dispatch(
     send_within(port, &envelope(), live, Duration::from_secs(10)).await
 }
 
-/// A replying re-post sends the reference on the same request, keeping its nonce, and a deleted
-/// anchor does not fail the post.
 #[tokio::test]
 async fn repost_reply_travels_as_the_message_reference() {
     let mock = Mock::start(vec![created(Some(MARKER))]).await;
@@ -306,7 +303,6 @@ async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
     let legacy_message = crate::services::discord::http::text_message(None)
         .content(content.clone())
         .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions());
-    // The mock's reply is not a full Message, so only the request it recorded matters here.
     let _ = ChannelId::new(CHANNEL)
         .send_message(&legacy, legacy_message)
         .await;
@@ -330,7 +326,6 @@ async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
     assert_eq!(repost["components"][0]["components"][0]["disabled"], true);
     assert!(additional.carries_marker_for_test(&created_messages[1]));
 
-    // The first post is Legacy's body plus the nonce, nothing else.
     let mut expected: Value = serde_json::from_slice(&bodies[3]).unwrap();
     expected["nonce"] = json!(ids.nonce());
     expected["enforce_nonce"] = json!(true);
@@ -449,8 +444,6 @@ async fn repost_history_trusts_only_an_intact_piece_button() {
     assert!(result.unreadable.is_empty());
 }
 
-/// A success whose rate header is finite but far too large for the bucket's clock stays a
-/// success with one POST: it never reaches the hook, is never reclassified and never sent again.
 #[tokio::test]
 async fn f6_hookable_overflow_on_success_never_reclassifies_or_reposts() {
     for huge in ["1e19", "18446744073709551615", "9e15"] {
@@ -467,7 +460,6 @@ async fn f6_hookable_overflow_on_success_never_reclassifies_or_reposts() {
     }
 }
 
-/// The writer settling a POST whose reply was lost, through Serenity's client to loopback.
 #[cfg(unix)]
 mod settle_over_http {
     use chrono::Utc;
@@ -509,7 +501,6 @@ mod settle_over_http {
         }
     }
 
-    /// A message as Discord returns it, complete enough for Serenity to decode.
     pub(super) fn message(channel: u64, id: u64, author: u64, content: &str) -> Value {
         json!({
             "id": id.to_string(), "channel_id": channel.to_string(), "content": content,
@@ -546,12 +537,9 @@ mod settle_over_http {
 
     struct Row {
         name: &'static str,
-        /// Ids the ledger already records as this bot's posts, oldest first.
         posted: Vec<u64>,
-        /// Replies after the lost POST's, in request order.
         replies: Vec<Reply>,
         expect: Expect,
-        /// History pages and reads by id the settlement made.
         lists: usize,
         proofs: Vec<u64>,
     }
@@ -563,7 +551,6 @@ mod settle_over_http {
         elapsed: Duration,
     }
 
-    /// Keep Tokio from jumping to a read deadline while loopback HTTP is making progress.
     struct RunningClock(bool);
 
     impl RunningClock {
@@ -618,7 +605,6 @@ mod settle_over_http {
             tokio::select! {
                 reply = &mut request => reply,
                 () = self.stalled.notified() => {
-                    // The server has consumed the request and will never answer it.
                     clock.pause();
                     request.await
                 }
@@ -631,8 +617,6 @@ mod settle_over_http {
         }
     }
 
-    /// Delivers one piece whose POST connection drops, on a channel whose replayed ledger already
-    /// holds `posted`.
     async fn settle_lost_post(channel: u64, posted: &[u64], replies: Vec<Reply>) -> Settled {
         let stalled = Arc::new(Notify::new());
         let replies = std::iter::once(Reply::Drop).chain(replies).collect();
@@ -730,7 +714,6 @@ mod settle_over_http {
         }
     }
 
-    /// Every way `settled` departs from `row`, empty when it matches.
     fn mismatches(row: &Row, channel: u64, settled: &Settled) -> Vec<String> {
         let serial = row.posted.len() as u64;
         let mut wrong = Vec::new();
@@ -768,7 +751,6 @@ mod settle_over_http {
                 "POSTs {posts}, pages {lists}, reads by id {proofs:?}, requests {requests}"
             ));
         }
-        // Two looks of one stalled read each stay well inside the settlement.
         let bound = LAST_LOOK + READ_TIMEOUT * 2 + Duration::from_secs(3);
         if settled.elapsed >= bound {
             wrong.push(format!("took {:?}", settled.elapsed));
@@ -776,8 +758,6 @@ mod settle_over_http {
         wrong
     }
 
-    /// Absence needs a history read Discord could not have answered without permission: a
-    /// non-empty page, or an empty one with a known own message read back by id.
     #[tokio::test]
     async fn a_lost_post_is_absent_only_when_a_real_read_proves_history_readable() {
         let proof = |channel| ok(message(channel, 5000, BOT, "earlier 0"));

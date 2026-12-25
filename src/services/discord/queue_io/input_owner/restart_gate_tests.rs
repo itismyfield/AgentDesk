@@ -14,7 +14,6 @@ impl Drop for WakeHook {
     }
 }
 
-/// A waiter belongs to the gate it observed, not a later operation reusing its channel.
 #[tokio::test]
 async fn a_restart_waiter_finishes_when_its_observed_gate_is_replaced() {
     let _root = TestRuntimeRootGuard::new();
@@ -42,7 +41,6 @@ async fn a_restart_waiter_finishes_when_its_observed_gate_is_replaced() {
     .await;
     assert!(first.is_pending(), "the original gate is active");
 
-    // A failed begin cannot replace A's generation; another channel's drop only wakes a recheck.
     assert!(Gate::begin(&shared, channel).is_err());
     let unrelated = Gate::begin(&shared, unrelated_channel).unwrap();
     drop(unrelated);
@@ -52,7 +50,6 @@ async fn a_restart_waiter_finishes_when_its_observed_gate_is_replaced() {
     .await;
     assert!(same_generation.is_pending(), "A still owns this wait");
 
-    // B enters before the notified waiter polls: it must not inherit B's lifetime.
     drop(gate_a);
     let gate_b = Gate::begin(&shared, channel).unwrap();
     assert!(inflight(

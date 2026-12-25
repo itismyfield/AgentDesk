@@ -1,12 +1,5 @@
 use super::*;
 
-/// Phase 5.1 of intake-node-routing (issue #2007): when intake routing is in
-/// Observe/Enforce mode and a PG pool exists, spawn the REST-only intake_worker
-/// poll loop (resolves `target_instance_id` inside the task to avoid racing
-/// `cluster::bootstrap`). Observe mode keeps the consumer warm so a later
-/// observe→enforce config reload does not strand forwarded rows. The caller
-/// invokes this only after a gateway or confirmed-standby role is registered.
-/// Every role keeps its worker; the worker itself leaves O channels to their gateway row by row.
 pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provider: &ProviderKind) {
     super::owner_cleanup::spawn(shared, provider);
     let intake_routing =
@@ -20,13 +13,6 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
             );
             let intake_worker_shared = shared.clone();
             let intake_worker_provider = provider.as_str().to_string();
-            // The intake_worker spawn runs concurrently with `cluster::bootstrap`
-            // which is the writer of `SELF_INSTANCE_ID`. Resolving
-            // The leader hook (`intake_router_hook::try_route_intake`) resolves
-            // the same function later, by which time bootstrap has populated
-            // the OnceLock — the two ids must match or every claim misses.
-            // Bridge the race by awaiting the OnceLock inside the spawned task
-            // before the worker logs "poll loop started".
             tokio::spawn(async move {
                 let resolved_target_id =
                     crate::services::cluster::node_registry::wait_for_self_instance_id(
@@ -42,7 +28,6 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
                 {
                     tracing::warn!("[intake_worker] runtime capability refresh failed: {error}");
                 }
-                // Distinguish same-provider claimants without storing credentials.
                 let resolved_claim_owner = format!(
                     "{}:{}:{}",
                     resolved_target_id, intake_worker_provider, intake_worker_shared.token_hash
@@ -83,7 +68,6 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
     }
 }
 
-/// The router's admission check and executor, handed to the worker this runtime starts.
 const INTAKE_TURN_PORT: crate::services::cluster::intake_worker::IntakeTurnPort<
     SharedData,
     crate::services::cluster::intake_worker::WorkerTurn,

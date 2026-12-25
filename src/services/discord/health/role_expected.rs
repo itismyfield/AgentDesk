@@ -1,14 +1,9 @@
-//! Standby that is this node's configured `cluster.role`, never inferred from lease ownership:
-//! an Auto or Hub node running standby has failed over, so it stays degraded.
-
 use crate::config::{ClusterConfig, ClusterRole};
 
-/// A runner never contends for the gateway, so its standby is the role and not a failover.
 pub(crate) fn standby_is_role_expected(cluster: &ClusterConfig) -> bool {
     cluster.enabled && cluster.role == ClusterRole::Runner
 }
 
-/// The live configured role; an unreadable config keeps standby degraded.
 pub(crate) fn configured_runner() -> bool {
     #[cfg(test)]
     if let Some(runner) = TEST_OVERRIDE.with(std::cell::Cell::get) {
@@ -18,14 +13,9 @@ pub(crate) fn configured_runner() -> bool {
         .is_some_and(|config| standby_is_role_expected(&config.cluster))
 }
 
-/// Body field that marks a `cluster_standby` node whose standby is its configured role; the
-/// deploy readiness predicate accepts a healthy standby only with it.
 pub(crate) const STANDBY_EXPECTED_FIELD: &str = "standby_expected";
-/// Body field listing the standby reasons the configured role makes normal.
 pub(crate) const ROLE_EXPECTED_REASONS_FIELD: &str = "role_expected_reasons";
 
-/// Publish the role-expected reasons of every provider plus `node_reasons`, and the marker
-/// when the node is a configured-role standby. Nothing is added when there is nothing to say.
 pub(crate) fn attach(
     json: &mut serde_json::Value,
     cluster_standby: bool,
@@ -54,7 +44,6 @@ thread_local! {
     static TEST_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// Restores the previous override on drop; thread-local so concurrent tests keep their own.
 #[cfg(test)]
 pub(crate) struct ConfiguredRunnerOverride(Option<bool>);
 

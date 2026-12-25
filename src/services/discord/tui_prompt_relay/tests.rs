@@ -6,45 +6,30 @@ fn compact_command_name_first_stub() -> &'static str {
     "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>"
 }
 
-// #3153: a MACHINE slash-command control echo must classify as
-// SlashCommandControl — the raw `/loop …` ScheduleWakeup echo (HALF A of the
-// double-post), the Claude Code expanded `<command-*>` wrapper (HALF B), the
-// raw `/compact` echo (whole-token, incl. bare no-arg), and the
-// `<local-command-stdout>Compacted` stdout line. #3178 (codex fix): a machine
-// slash turn is now a FULL active turn (NOT suppressed) so concurrent input
-// queues; it gets a kind-only anchor + ⏳ + synthetic inflight + ✅, and the
-// near-simultaneous duplicate half is collapsed by the 2s dedupe gate.
 #[test]
 fn classify_injected_prompt_slash_command_control() {
-    // HALF A — raw /loop echo.
     assert_eq!(
         classify_injected_prompt("/loop 5m /foo"),
         InjectedPromptClass::SlashCommandControl,
     );
-    // HALF B — Claude Code expanded <command-*> wrapper.
     let wrapper = "<command-message>loop is running…</command-message>\
                        <command-name>/loop</command-name><command-args>5m /foo</command-args>";
     assert_eq!(
         classify_injected_prompt(wrapper),
         InjectedPromptClass::SlashCommandControl,
     );
-    // Raw /compact echo with args.
     assert_eq!(
         classify_injected_prompt("/compact focus on the relay"),
         InjectedPromptClass::SlashCommandControl,
     );
-    // Bare no-arg /compact (whole-token, EOS).
     assert_eq!(
         classify_injected_prompt("/compact"),
         InjectedPromptClass::SlashCommandControl,
     );
-    // /compact command stdout line.
     assert_eq!(
         classify_injected_prompt("<local-command-stdout>Compacted (12.3k tokens)"),
         InjectedPromptClass::SlashCommandControl,
     );
-    // /model command stdout line: local command output is a machine echo, not
-    // a human TUI-direct prompt that should mint a synthetic turn.
     assert_eq!(
         classify_injected_prompt(
             "<local-command-stdout>Set model to Fable 5</local-command-stdout>"
@@ -60,10 +45,6 @@ fn classify_injected_prompt_slash_command_control() {
     assert_eq!(slash_command_control_kind(command_name_first), "/compact");
     assert!(is_local_only_slash_command_prompt(command_name_first));
 
-    // #3178 (codex fix): a machine slash turn is a FULL active turn — NOT
-    // suppressed from the user-turn lifecycle (so concurrent input queues),
-    // yet it is not a HUMAN active turn (no raw render), and it still delivers
-    // assistant output via the bridge tail.
     let ctrl = InjectedPromptClass::SlashCommandControl;
     assert!(
         !ctrl.suppresses_user_turn_lifecycle(),

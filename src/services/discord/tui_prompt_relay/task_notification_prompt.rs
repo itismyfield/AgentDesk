@@ -1,17 +1,8 @@
-//! Prompt-side task-card observation and bot selection (#4055).
-//!
-//! The giant relay root delegates task-specific durable state here. The
-//! terminal sink remains the promotion authority whenever a footer-only event
-//! later produces user-visible assistant text.
-
 use super::super::task_notification_delivery::{
     CardDeliveryClients, CardEnsureError, CardEnsureOutcome, TaskCardEvent,
 };
 use super::*;
 
-/// Capture and bridge task semantics before any Discord bot lookup. A bot
-/// outage therefore cannot erase the durable event/context that the sink can
-/// promote on response delivery.
 pub(super) fn observe(
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,

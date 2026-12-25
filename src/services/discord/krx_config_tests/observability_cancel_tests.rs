@@ -1,6 +1,3 @@
-//! Turn-cancel observability test that builds discord-layer cleanup policies, moved out of KRX
-//! observability.
-
 use crate::services::observability::*;
 use serde_json::json;
 

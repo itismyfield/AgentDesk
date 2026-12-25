@@ -1,4 +1,3 @@
-//! Effort choices share the same capability check as settings mutations.
 use poise::serenity_prelude::ChannelId;
 
 use crate::services::provider::ProviderKind;
@@ -9,7 +8,6 @@ const CLAUDE_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 pub(in crate::services::discord) struct Capability {
     levels: Vec<String>,
     reason: Option<String>,
-    /// Whether Claude ultra can turn on. Asked only when ultra is at stake: asking runs the CLI.
     ultra: Option<Box<dyn Fn() -> Result<bool, String> + Send>>,
 }
 
@@ -38,15 +36,12 @@ impl Capability {
         }
     }
 
-    /// Whether the model is known to lack `level`: its levels are listed and `level` is not one,
-    /// and no answer about ultra is still to be asked. Unknown support is not a refusal.
     pub(in crate::services::discord) fn lacks(&self, level: &str) -> bool {
         !self.levels.is_empty()
             && !self.levels.iter().any(|supported| supported == level)
             && !(level == "ultra" && self.ultra.is_some())
     }
 
-    /// The supported levels that start with `prefix`, the only ones `/effort` suggests.
     pub(in crate::services::discord) fn choices(&self, prefix: &str) -> Vec<String> {
         let mut levels: Vec<String> = self
             .levels
@@ -61,7 +56,6 @@ impl Capability {
     }
 }
 
-/// A channel that takes no level at all, for `reason`.
 fn refused(reason: String) -> Capability {
     Capability {
         levels: Vec::new(),
@@ -70,7 +64,6 @@ fn refused(reason: String) -> Capability {
     }
 }
 
-/// The levels the next launch of `model` on `channel` takes, `cwd` being the folder it starts in.
 pub(in crate::services::discord) fn for_model(
     provider: &ProviderKind,
     model: Option<&str>,

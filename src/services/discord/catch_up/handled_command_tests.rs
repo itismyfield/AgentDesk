@@ -1,6 +1,3 @@
-//! A `!` text command this bot already replied to is never replayed into the
-//! provider queue; unanswered commands and every other input recover as before.
-
 use super::super::handled_command::{TextCommandEvidence, text_command_evidence};
 use super::*;
 use crate::services::discord;
@@ -30,8 +27,6 @@ async fn authorize(shared: &discord::SharedData) {
     settings.allowed_bot_ids = vec![INFO_BOT_ID];
 }
 
-/// Replied `!clear`/`!stop`/mention-led `!pwd` were consumed live; a reply to another
-/// message or from another bot is no evidence for `!status`, and replied `!` chat recovers.
 #[tokio::test(flavor = "current_thread")]
 async fn sweep_skips_replied_commands_and_recovers_everything_else() {
     let root = scoped_runtime_root();
@@ -111,8 +106,6 @@ async fn sweep_skips_replied_commands_and_recovers_everything_else() {
     assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
 }
 
-/// Without this bot's identity a reply cannot be recognized, so the command
-/// is neither replayed nor skipped: the frontier stops before it and retries.
 #[tokio::test(flavor = "current_thread")]
 async fn sweep_defers_a_command_when_own_identity_is_unknown() {
     let root = scoped_runtime_root();

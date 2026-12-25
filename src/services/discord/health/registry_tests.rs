@@ -64,7 +64,6 @@ async fn accept_card_uses_the_requesting_channels_bot() {
     )
     .await;
 
-    // The other bot is first in the provider-name lookup order.
     for (bot, token, allowed_channel) in [
         (&other_bot, "other-bot-token", 102),
         (&owner_bot, "owner-bot-token", channel),

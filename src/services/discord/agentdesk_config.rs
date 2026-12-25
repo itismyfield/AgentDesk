@@ -251,15 +251,6 @@ pub fn find_discord_bot_by_token(token: &str) -> Option<ResolvedDiscordBotConfig
         .find(|bot| bot.token == token)
 }
 
-/// Collect bot names that are actually referenced by agent channel configs.
-/// Only these bots should be launched as full agent bots via `run_bot()`.
-/// Utility bots (e.g. announce, notify) that aren't mapped to any agent channel
-/// are excluded, preventing them from processing agent messages.
-///
-/// Supported launchable shapes:
-/// - legacy provider-named bots (`claude`, `codex`, ...)
-/// - bots explicitly scoped to agent channel IDs
-/// - bots explicitly pinned to a concrete agent id
 pub fn collect_agent_bot_names() -> HashSet<String> {
     load_agentdesk_config()
         .as_ref()
@@ -296,7 +287,6 @@ pub fn agent_bot_names(config: &Config) -> HashSet<String> {
                 .provider
                 .as_deref()
                 .map(|value| value.trim().to_ascii_lowercase());
-            // A retired provider bot stays down rather than launching as the default provider.
             if normalized_provider
                 .as_deref()
                 .and_then(crate::domain::provider::retired_provider_id)

@@ -1,5 +1,3 @@
-//! One real scratch Herdr execution, actual native client input and mock Discord FullEvent ingress.
-//! Only the provider protocol is local and input-driven; hooks and output cross real sockets.
 use super::*;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
@@ -73,7 +71,6 @@ fn codex_actual_client_and_executor_keep_one_live_execution_pg() {
     let config_path = crate::runtime_layout::config_file_path(&root);
     std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
     let _config = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CONFIG", &config_path);
-    // A normal managed empty profile unsets credentials; it never imports an operator auth home.
     let org = serde_yaml::to_string(&json!({"version":1, "agents":{},
         "provider_auth_profiles":{"t14-empty":{"provider":"codex", "home":home, "env":{"OPENAI_API_KEY":""}}},
         "provider_auth_primary_profiles":{"codex":"t14-empty"}})).unwrap();

@@ -10,7 +10,6 @@ fn bound() -> HostedExecution {
     record(&owner("100"), "n1", HostedState::Bound)
 }
 
-/// What a reader would see for the stored execution while it is still running.
 fn unchanged(stored: &HostedExecution) -> HerdrCurrentExecution {
     let evidence = stored.expected.clone().unwrap();
     HerdrCurrentExecution {

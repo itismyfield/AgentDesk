@@ -262,8 +262,6 @@ async fn a2_s2_superseded_collection_preserves_live_presence_pg() {
     );
 }
 
-/// An unbound channel held as Unknown re-collected its PG snapshot on every 3 s tick; an
-/// unchanged hold now waits for the same refresh as an unchanged Idle.
 #[tokio::test(flavor = "current_thread")]
 async fn unchanged_unbound_hold_skips_pg_collection_until_refresh_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{

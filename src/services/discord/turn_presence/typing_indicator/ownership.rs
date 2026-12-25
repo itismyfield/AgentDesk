@@ -1,5 +1,3 @@
-//! Only a channel-scoped provider TUI turn can hand its typing to presence.
-
 use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, Http};

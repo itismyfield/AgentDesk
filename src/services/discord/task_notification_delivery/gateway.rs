@@ -1,5 +1,3 @@
-//! Task-card transport over the canonical Discord outbound v3 path (#4055).
-
 use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;

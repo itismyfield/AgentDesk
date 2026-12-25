@@ -1,5 +1,3 @@
-//! The replaced-server hold and owner against a fresh database, the production registry and launch
-//! host of a local user_default endpoint, and a socket this test listens on as the server.
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -35,8 +33,6 @@ async fn asked_since(before: usize) -> usize {
     ensured_on_this_thread() - before
 }
 
-/// Only witnesses decide: a replaced or absent server holds (an absent one is asked for), the
-/// granted server never holds, and an unjudgeable socket keeps the existing path.
 #[tokio::test(flavor = "current_thread")]
 async fn a_row_is_held_only_while_its_granted_server_is_replaced_or_absent_pg() {
     let fx = Fx::new(make_shared_data_for_tests_with_storage).await;
@@ -49,13 +45,11 @@ async fn a_row_is_held_only_while_its_granted_server_is_replaced_or_absent_pg() 
     };
     fx.grant(other);
     assert_eq!(fx.hold().await, Some(()));
-    // This socket answers no hello, so its policy cannot pass; the granted server still runs.
     fx.grant(current);
     assert_eq!(fx.hold().await, None, "the granted server never holds");
 
     drop(listener);
     std::fs::remove_file(fx.socket()).unwrap();
-    // Only a local APFS socket dir proves nothing else may start the server; elsewhere it is unknown.
     let absent = cfg!(target_os = "macos");
     let before = ensured_on_this_thread();
     let held = absent.then_some(());
@@ -124,7 +118,6 @@ async fn herdr_server_replacement_failure_is_warned_pg() {
         .with_target(false)
         .with_writer(log.reopen().unwrap())
         .finish();
-    // The spawned recovery runs on the thread with this capture and the fixture's host context.
     let capture = tracing::subscriber::set_default(subscriber);
     request(&fx.shared, &ProviderKind::Claude, ChannelId::new(CHANNEL));
     let channel_field = format!("channel_id={CHANNEL} ");
@@ -157,12 +150,9 @@ async fn herdr_server_replacement_failure_is_warned_pg() {
     assert!(events[0].contains("provider=\"claude\""), "{events:?}");
 }
 
-/// Five failed recoveries in a row warn once and stop the channel's requests until the
-/// granted server is observed answering.
 #[tokio::test(flavor = "current_thread")]
 async fn herdr_server_replacement_stops_after_five_failures_until_a_success_pg() {
     let mut fx = Fx::new(make_shared_data_for_tests_with_storage).await;
-    // Its own bot, so other tests' failures on the shared channel never count here.
     Arc::get_mut(&mut fx.shared).unwrap().token_hash = "capped-token".into();
     fx.bound().await;
     let log = tempfile::NamedTempFile::new().unwrap();
@@ -225,8 +215,6 @@ async fn herdr_server_replacement_stops_after_five_failures_until_a_success_pg()
     fx.close().await;
 }
 
-/// A fifth failure that ends between a request's cap check and its claim still
-/// stops that request.
 #[tokio::test(flavor = "current_thread")]
 async fn a_fifth_failure_ending_before_the_claim_stops_the_request_pg() {
     let mut fx = Fx::new(make_shared_data_for_tests_with_storage).await;

@@ -1,6 +1,3 @@
-//! Admitted Discord text offered to a busy Claude TUI pane through production intake: what each
-//! injection result leaves, and what a taken message, the gate and commands keep from the pane.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -42,7 +39,6 @@ async fn runtime() -> Runtime {
         .restart
         .reconcile_done
         .store(true, Ordering::SeqCst);
-    // Notices resolve their HTTP client from the runtime's cached context, as in production.
     h.cache_relay_transport();
     Runtime {
         h,
@@ -51,8 +47,6 @@ async fn runtime() -> Runtime {
 }
 
 impl Runtime {
-    /// Empties the channel's mailbox and disarms leftover save faults, so no task this scenario
-    /// left writes its queue into the next harness's root, which reuses the channel.
     async fn finish(&self) {
         let channel = ChannelId::new(CHANNEL_ID);
         crate::services::turn_orchestrator::test_support::queue_save_faults(channel, true);
@@ -89,8 +83,6 @@ impl Runtime {
     }
 }
 
-/// A message an injection already took ends at the lookup however the channel stands: held
-/// mid-turn, idle, or idle after a restart with only the provider file and no pane to resolve.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_redelivered_injected_message_ends_at_the_lookup_pg() {
     let rt = runtime().await;

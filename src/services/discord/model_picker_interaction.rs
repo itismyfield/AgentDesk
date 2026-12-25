@@ -301,7 +301,6 @@ pub(super) async fn handle_model_picker_interaction(
         }
     };
 
-    // Only Select reaches here — update the picker embed in-place.
     let pending_model = data
         .shared
         .overrides

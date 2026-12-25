@@ -53,12 +53,6 @@ pub(in crate::services::discord) fn classify_zombie_foreground(
     if evidence.tui_structurally_idle != Some(true) {
         return ZombieForegroundVerdict::HoldTuiNotIdle;
     }
-    // Dead by construction. Staying total keeps the P0 relay cancel path free of
-    // a panic point, and the fall-through HOLDS rather than releasing: reaching
-    // it can only mean a conjunct was added above without its negation arm, i.e.
-    // evidence this function cannot account for — and unaccounted evidence is
-    // fail-closed everywhere else in #5068. `debug_assert!` makes that loud in
-    // tests; release builds hold and retry on the next tick.
     debug_assert!(
         false,
         "classify_zombie_foreground negation chain is not exhaustive"
@@ -256,8 +250,6 @@ async fn release_with_evidence(
     }
     let queue_depth_after = handle.snapshot().await.queue_depth();
 
-    // The queued user messages must not merely survive the release — the
-    // channel is idle now, so nothing else will come along to promote them.
     let queue_kickoff_scheduled =
         finished.is_some_and(|result| result.mailbox_online && result.has_pending);
     if queue_kickoff_scheduled {
@@ -339,7 +331,6 @@ mod tests {
             "nobody asked this turn to stop"
         );
 
-        // A turn that is running hard: every gate says live.
         let fully_live = ZombieForegroundEvidence {
             mailbox_holds_active_turn: true,
             active_turn_cancelled: false,

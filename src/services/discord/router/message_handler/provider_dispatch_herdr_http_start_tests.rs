@@ -1,4 +1,3 @@
-//! External HTTP admission over the existing bound Herdr execution and real O writer.
 use super::*;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::tui_o::writer::WriterAlarm;
@@ -383,7 +382,6 @@ fn idle_endpoint(endpoint: &str) {
         );
         first
     });
-    // Connections opened by the first intake cannot outlive its I/O runtime.
     intake.runtime.block_on(fx.pool.close());
     let posts = Arc::clone(&intake.posts);
     drop(intake);

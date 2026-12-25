@@ -31,9 +31,7 @@ async fn start_reserved_headless_turn_admitted(
     channel_name_hint: Option<String>,
     is_dm_hint: Option<bool>,
     reservation: HeadlessTurnReservation,
-    // The owner front this start runs as its input, its claim made under the owner's grant.
     owner: Option<super::OwnerTurn>,
-    // A prepared delivery retains later host changes under its existing input owner.
     prepared_herdr: bool,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
     if is_dm_hint == Some(true) || metadata.as_ref().is_some_and(retired_dm_target) {
@@ -170,7 +168,6 @@ async fn start_reserved_headless_turn_admitted(
     if let Some(outcome) = replay_request.early().await? {
         return Ok(outcome);
     }
-    // Use intake admission before claiming; the driver rechecks the selected host before spawn.
     #[cfg(unix)]
     let local_channel = owner
         .is_none()

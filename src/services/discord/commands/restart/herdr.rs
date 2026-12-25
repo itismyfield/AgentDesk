@@ -1,4 +1,3 @@
-//! The restart command consumes the existing exact termination and preserves waiting input.
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -78,8 +77,6 @@ where
     }
     let epoch = clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get());
     let mailbox = shared.mailbox(channel);
-    // The operation's own ticket is read before the current row gives it any new context, and
-    // a request that ends nothing is answered without the loss warning.
     let settled = match Seed::prior(&mailbox, &operation).await {
         Ok(SeedStatus::Absent) | Err(_) => match select(&shared, &provider, channel).await {
             Selected::Refused(response) => Err(response),
@@ -126,7 +123,6 @@ where
             .catch_unwind()
             .await
             .unwrap_or_else(|_| (refused(switching, FAILED.into()), None));
-        // The detached worker remembers the result before delivery can resume.
         restart_gate::remember(&operation, response.clone());
         let ended = if failed.is_some() {
             "failed"
@@ -141,8 +137,6 @@ where
             outcome.waiting.store(waiting, Ordering::Release);
         }
         let _ = result.send(response);
-        // A failed restart answers first and withdraws its greeting after: a crash in between
-        // leaves the greeting to its permit's refusal, never to a silent end.
         if let Some(seed) = failed {
             let _ = answered.await;
             seed.withdraw(&mailbox).await;
@@ -187,10 +181,8 @@ struct Request {
     switch: Option<Switch>,
 }
 
-/// The canonical row a restart acts on.
 pub(in crate::services::discord::commands) enum Selected {
     Unread,
-    /// No execution to end: the greeting's own turn launches the session.
     Vacant,
     Refused(String),
     Target(Box<Target>),
@@ -205,7 +197,6 @@ pub(in crate::services::discord::commands) struct Target {
 }
 
 impl Target {
-    /// Whether an execution is still to be ended; a retired row only gets the greeting.
     fn live(&self) -> bool {
         self.record.state != HostedState::Retired
     }
@@ -245,7 +236,6 @@ pub(in crate::services::discord::commands) async fn select(
             return Selected::Refused(EXTERNAL_OWNED_NOTICE.into());
         }
         HostedRecord::Known(record) => record,
-        // A row no Herdr execution ever held: the greeting's own turn launches or migrates it.
         HostedRecord::Legacy => return Selected::Vacant,
         _ => return Selected::Refused(REFUSED.into()),
     };
@@ -258,7 +248,6 @@ pub(in crate::services::discord::commands) async fn select(
     if record.location.is_none() && record.state != HostedState::Retired {
         return Selected::Refused(UNPLACED.into());
     }
-    // Another node's execution is refused here, before any warning or greeting.
     let local = crate::config::session_hosts::local_node();
     let foreign = Some(record.owner.owner_node.as_str()) != local.as_deref()
         || (record.location.as_ref())
@@ -290,7 +279,6 @@ pub(in crate::services::discord::commands) async fn select(
     }))
 }
 
-/// The response, and the greeting this request must withdraw once that response was said.
 async fn restart(request: Request) -> (String, Option<Seed>) {
     let Request {
         shared,
@@ -304,7 +292,6 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     let epoch = Arc::new(epoch);
     let mailbox = shared.mailbox(channel);
     let switching = switch.is_some();
-    // The turn captured now decides whether the row's dispatch is this restart's to detach.
     let expected = match target.as_deref().filter(|target| target.live()) {
         Some(target) => {
             let expect = herdr_terminate::restart_recovery::expected_for_restart;
@@ -371,13 +358,11 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     };
     let ended = match target {
         None => Ok(Applied::Vacant),
-        // Already retired: nothing is ended again; the greeting's permit detaches what is left.
         Some(target) => match expected {
             Some(expected) => terminate(&shared, *target, expected, Arc::clone(&epoch)).await,
             None => Ok(Applied::Retired),
         },
     };
-    // An unconfirmed commit is settled under the same ticket once the old execution is decided.
     if absent == Some(true)
         && let Some(seed) = seed.as_mut()
     {
@@ -398,7 +383,6 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     if let Some(probe) = PROBES.with(|slot| slot.borrow_mut().seed_admitted.take()) {
         probe().await;
     }
-    // Include no-close requests and admission retries: clear may finish before either commit.
     let ended = ended.map(|applied| {
         if epoch.unchanged() {
             applied
@@ -416,7 +400,6 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     match ended {
         Ok(Applied::Cleared) => {
             if let Some(seed) = seed.take().filter(|_| own) {
-                // A vacant row cannot refuse a late greeting; keep delivery gated until removal.
                 while let Err(error) = seed.withdraw_confirmed(&mailbox).await {
                     tracing::warn!(%error, channel_id = channel.get(), "clear waits for restart greeting withdrawal");
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -446,7 +429,6 @@ fn greeting(status: SeedStatus) -> &'static str {
     }
 }
 
-/// Ends the exact old execution, or finishes one that already ended, and runs the postlude.
 async fn terminate(
     shared: &Arc<SharedData>,
     target: Target,
@@ -1081,8 +1063,6 @@ pub(in crate::services::discord) enum SeedBlocked {
     Unsettled(String),
 }
 
-/// The greeting starts only once the execution it was queued against is retired and detached;
-/// after a daemon death the permit finishes that itself and never sends a close.
 pub(in crate::services::discord) async fn seed_permit(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -1119,7 +1099,6 @@ pub(in crate::services::discord) async fn seed_permit(
         key,
         dispatch,
     } = *target;
-    // The greeting's durable context is the evidence of which dispatch its restart captured.
     let expected = http_force::Expected {
         owner: record.owner.clone(),
         captured_dispatch: dispatch.is_some() && dispatch.as_deref() == against.dispatch,
@@ -1156,8 +1135,6 @@ pub(in crate::services::discord) async fn seed_permit(
     }
 }
 
-/// Another execution's row lets the greeting start when it is retired, or when it is the successor
-/// the greeting's own launch recorded before creating it; its next turn recovers it by its form.
 fn other_execution_admits(context: &serde_json::Value, nonce: &str, retired: bool) -> bool {
     retired || seed::successor_nonce(context) == Some(nonce)
 }

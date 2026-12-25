@@ -1,6 +1,3 @@
-//! The forced turn cancel through the production router on the fake Herdr rig and a throwaway PG:
-//! its dispatch, session and queue effects happen only once the scoped run retired and settled.
-
 #[path = "http_force_tests/restart_channel_tests.rs"]
 mod restart_channel_tests;
 
@@ -34,7 +31,6 @@ const DISPATCH: &str = "dispatch-e07";
 const SUCCESSOR: &str = "dispatch-e07-successor";
 const JSON: (&str, &str) = ("content-type", "application/json");
 
-/// A postlude with nothing to release.
 #[derive(Debug, PartialEq)]
 struct NoopPostlude;
 
@@ -44,7 +40,6 @@ impl crate::services::discord::herdr_terminate::http_force::Released for NoopPos
     }
 }
 
-/// The rig for test `name` in its own child, on a current-thread runtime so every probe runs.
 fn rig_child(name: &str) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
     rig_child_with(name, false)
 }
@@ -79,7 +74,6 @@ fn channel() -> ChannelId {
     ChannelId::new(CHANNEL)
 }
 
-/// A probe that records it ran; a test asserts the flag so a probe never passes unrun.
 fn ran() -> Arc<AtomicBool> {
     Arc::new(AtomicBool::new(false))
 }
@@ -98,7 +92,6 @@ fn observe_restart_launch() -> (Arc<AtomicBool>, impl Drop) {
     (launched, guard)
 }
 
-/// The bound execution's row on a throwaway PG, its runtime registered and the switch on.
 struct Node {
     db: TestPostgresDb,
     pool: sqlx::PgPool,
@@ -109,7 +102,6 @@ struct Node {
 }
 
 impl Node {
-    /// The execution in `state` on `dispatch`, without the context and queue an earlier bind left.
     async fn bind(
         rig: &herdr::P11TerminationRig,
         state: herdr::HostedState,
@@ -275,7 +267,6 @@ impl Node {
         self.cancel_on(CHANNEL, true).await
     }
 
-    /// The forced cancel as its own task, so the test can drop or outlive its request.
     fn spawn_cancel(&self) -> tokio::task::JoinHandle<(StatusCode, Value)> {
         let app = self.app();
         tokio::spawn(async move {
@@ -339,7 +330,6 @@ impl Node {
         }));
     }
 
-    /// Queues user message `id` behind whatever the channel holds.
     async fn enqueue(shared: &Arc<SharedData>, id: u64, text: &str) {
         let persistence = crate::services::discord::queue_persistence_context(
             shared,
@@ -392,8 +382,6 @@ impl Node {
     }
 }
 
-/// Everything a forced cancel may change: the session row, every dispatch, the dead letters, the
-/// channel queue, the hosted row, the input hold and every write Herdr received.
 #[derive(Debug, Clone, PartialEq)]
 struct Effects {
     session: (String, Option<String>),
@@ -406,7 +394,6 @@ struct Effects {
 }
 
 impl Effects {
-    /// Herdr received closes of the rig's pane only: never a provider input.
     fn closes(&self) -> usize {
         let close =
             |(method, pane): &(String, String)| method.ends_with(".close") && pane == "w1-1";
@@ -458,7 +445,6 @@ fn intervention(id: u64, text: &str) -> Intervention {
     }
 }
 
-/// The termination a refused or failed forced cancel reports, and its status.
 fn termination(status: StatusCode, reply: &Value) -> (StatusCode, Value) {
     (status, reply["context"]["termination"].clone())
 }
@@ -484,8 +470,6 @@ async fn wait_for(what: &str, mut done: impl AsyncFnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
-// The positive control: a forced cancel of a dispatched turn on a row the turn-start writer marked
-// active retires it, then cancels, disconnects, purges and records once, with the existing keys.
 #[test]
 fn e07_force_retires_then_applies_effects_once_pg() {
     let Some((rig, runtime)) = rig_child("e07_force_retires_then_applies_effects_once_pg") else {
@@ -494,7 +478,6 @@ fn e07_force_retires_then_applies_effects_once_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
-        // The turn start's origin marker, as the bridge posts it, is what marks the row active.
         node.sql("UPDATE sessions SET status = 'idle', last_heartbeat = NULL WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
         let marker = json!({"session_key": node.key, "status": "turn_active", "provider": "claude",
             "channel_id": CHANNEL.to_string(), "turn_start_nonce": "turn-a", "dispatched_origin": true});
@@ -541,15 +524,12 @@ fn e07_force_retires_then_applies_effects_once_pg() {
 }
 
 impl Node {
-    /// A fresh database and runtime for the next case, the previous one dropped.
     async fn bind_again(previous: Self, rig: &herdr::P11TerminationRig) -> Self {
         previous.finish().await;
         Self::bind(rig, herdr::HostedState::Bound, None).await
     }
 }
 
-// Every refusal or failure leaves session, dispatches and queue as they were, a 500 past the close;
-// only a retired, settled run reaches the postlude, and with no actor no queue proof is claimed.
 #[test]
 fn force_terminal_failure_matrix_pg() {
     let Some((rig, runtime)) = rig_child("force_terminal_failure_matrix_pg") else {
@@ -568,7 +548,6 @@ fn force_terminal_failure_matrix_pg() {
         let conflict = |name: &str, detail: &str| (StatusCode::CONFLICT, result(name, detail));
         let failed = |detail: &str| (StatusCode::INTERNAL_SERVER_ERROR, result("indeterminate", detail));
 
-        // A stored Retired record is refused: no close and no replay of anything.
         let node = Node::bind(&rig, herdr::HostedState::Retired, None).await;
         test_queue::queue_original(&node.shared, channel()).await;
         refused_case(&node, conflict("refused", "execution identity differs"), 0).await;
@@ -584,20 +563,17 @@ fn force_terminal_failure_matrix_pg() {
         node.start_with_waiting_input().await;
         refused_case(&node, conflict("refused", "execution identity differs"), 0).await;
 
-        // A transition held by someone else past the wait is a refusal.
         let node = Node::bind_again(node, &rig).await;
         node.start_with_waiting_input().await;
         let held = node.shared.session_transition_locks.lock(channel()).lock_owned().await;
         refused_case(&node, conflict("refused", "transition busy"), 0).await;
         drop(held);
 
-        // Herdr asking for a confirmation is a typed refusal after one close; nothing is resent.
         rig.require_confirmation(true);
         let detail = "herdr asks for a confirmation the service never gives";
         refused_case(&node, conflict("confirmation_required", detail), 1).await;
         rig.require_confirmation(false);
 
-        // A close whose endpoint then vanished is a 500 that applies nothing.
         let flag = ran();
         let probe_flag = flag.clone();
         probe_after_close(Box::new(move || {
@@ -610,8 +586,6 @@ fn force_terminal_failure_matrix_pg() {
         assert!(flag.load(Ordering::SeqCst));
         rig.thread_installer()();
 
-        // The pane is gone from here on: a live row over it retires with no close at all.
-        // A successor taking the row before the retire leaves it the successor's.
         let closed = node.effects(&rig).await.closes();
         let node = Node::bind_again(node, &rig).await;
         node.start_with_waiting_input().await;
@@ -632,7 +606,6 @@ fn force_terminal_failure_matrix_pg() {
         assert_eq!(after.dispatches, dispatches("dispatched", "dispatched"));
         assert_eq!((after.queued, after.held), (vec![test_queue::ORIGINAL.to_string()], true));
 
-        // The retire landed but the turn's settlement failed: past the retire, still no postlude.
         let node = Node::bind_again(node, &rig).await;
         node.close_mailbox_during_settlement(true).await;
         let (status, reply) = node.cancel().await;
@@ -652,7 +625,6 @@ fn force_terminal_failure_matrix_pg() {
         assert_eq!(queued.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(), [test_queue::ORIGINAL]);
         assert!(after.dead_lettered.is_empty());
 
-        // An idle execution with one queued input: its actor's queue is purged and recorded.
         node.finish().await;
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         test_queue::queue_original(&node.shared, channel()).await;
@@ -664,7 +636,6 @@ fn force_terminal_failure_matrix_pg() {
         assert_eq!(after.dead_lettered, dead(&[61]));
         node.finish().await;
 
-        // No mailbox at all: the retire stands, with no queue proof claimed.
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         let (status, reply) = node.cancel().await;
         assert_eq!(status, StatusCode::OK, "{reply}");
@@ -674,7 +645,6 @@ fn force_terminal_failure_matrix_pg() {
         assert_eq!(node.effects(&rig).await.session, disconnected());
         node.finish().await;
 
-        // The switch read once more at the adapter: off there answers Disabled and runs nothing.
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         node._switches.set_terminate(None);
         let request = OperatorTerminate { session_key: node.key.clone(), execution_nonce: herdr::EXECUTION.into() };
@@ -689,8 +659,6 @@ fn force_terminal_failure_matrix_pg() {
     });
 }
 
-// A dropped request's run still retires and applies its effects, once. A request repeated after
-// the retire, as a restarted client would send it, replays nothing, and two at once retire once.
 #[test]
 fn force_duplicate_abort_restart_pg() {
     let Some((rig, runtime)) = rig_child("force_duplicate_abort_restart_pg") else {
@@ -717,7 +685,6 @@ fn force_duplicate_abort_restart_pg() {
         assert_eq!(after.dispatches, dispatches("dispatched", "dispatched"));
         assert_eq!((after.dead_lettered.clone(), after.row.clone()), (dead(&[61]), retired()));
 
-        // The row reads active again and new input waits: a repeat neither closes nor purges.
         node.sql("UPDATE sessions SET status = 'turn_active', active_dispatch_id = $2 WHERE session_key = $1", Some(SUCCESSOR)).await;
         Node::enqueue(&node.shared, 63, "after the retire").await;
         let before = node.effects(&rig).await;
@@ -728,10 +695,8 @@ fn force_duplicate_abort_restart_pg() {
         drop(hold);
         node.finish().await;
 
-        // Two requests at once on a live row whose pane already ended: one retire, one refusal.
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         node.start_with_waiting_input().await;
-        // Both requests must capture the live turn before either may retire it.
         let overlap = Arc::new(tokio::sync::Barrier::new(2));
         let first_overlap = overlap.clone();
         let (captured, reached) = tokio::sync::oneshot::channel();
@@ -759,8 +724,6 @@ fn force_duplicate_abort_restart_pg() {
     });
 }
 
-// While a forced cancel waits on its end check, another channel of the same runtime takes its
-// queued input and its own transition: the run waits on nothing outside its channel.
 #[test]
 fn force_o_and_legacy_output_continuity_pg() {
     let Some((rig, runtime)) = rig_child("force_o_and_legacy_output_continuity_pg") else {
@@ -797,8 +760,6 @@ fn force_o_and_legacy_output_continuity_pg() {
     });
 }
 
-// A record a `!clear` retired by RootReplaced recovery is no forced cancel's success: refused, with
-// the dispatch, row and input queued after the clear left as the clear left them.
 #[test]
 fn e07_root_replaced_retired_is_not_http_success_pg() {
     use crate::services::discord::commands::control::clear_channel_session_state;
@@ -848,7 +809,6 @@ fn e07_root_replaced_retired_is_not_http_success_pg() {
         assert_eq!(herdr::row(&pool, &key).await, retired(), "the recovery retired it");
         assert!(!herdr::held());
 
-        // The row reads as the channel's active dispatched turn again, with input waiting.
         sqlx::query("UPDATE sessions SET status = 'turn_active', active_dispatch_id = $2, last_heartbeat = NOW() WHERE session_key = $1")
             .bind(&key).bind(DISPATCH).execute(&pool).await.unwrap();
         Node::enqueue(&shared, 63, "after the clear").await;

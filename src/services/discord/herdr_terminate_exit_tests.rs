@@ -1,6 +1,3 @@
-//! A process ending right after its close keeps the row's nonce and hold for a restarted process
-//! to retire; a clear after a Herdr restart left only another shell retires without a close.
-
 use std::io::Write;
 use std::time::Duration;
 
@@ -92,8 +89,6 @@ fn act_terminate_process_exit_after_close_recovers_pg() {
         });
 }
 
-/// One process of the scenario: `close` starts the run and exits once its close is at Herdr;
-/// `rerun` is the restarted process running the same request again.
 fn child(phase: &str) {
     let rig = herdr::P11TerminationRig::boot(CHANNEL);
     current_thread(&rig).block_on(async {
@@ -131,10 +126,8 @@ fn child(phase: &str) {
             println!("R11_SESSION_KEY {key}");
             println!("{WITNESS} closes={}", rig.writes().len());
             std::io::stdout().flush().unwrap();
-            // The SIGTERM handler's own call: nothing after the close runs in this process.
             std::process::exit(0);
         }
-        // The same Herdr serves the restarted process at this rig's socket; the pane is gone.
         let socket = rig.record(&shared.token_hash, &key).location.unwrap().socket_addr;
         sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, '{location,socket_addr}', to_jsonb($2::text)) WHERE session_key = $1")
             .bind(&key).bind(socket).execute(&pool).await.unwrap();
@@ -153,8 +146,6 @@ fn child(phase: &str) {
 
 const RESTORED_CHANNEL: u64 = 5_340_213;
 
-// A restarted Herdr restored the pane as another shell alone and both recorded processes are
-// gone: the user's clear closes nothing, retires the execution and releases its hold.
 #[test]
 fn clear_root_replaced_retires_without_close_pg() {
     use crate::services::discord::commands::control::clear_channel_session_state;

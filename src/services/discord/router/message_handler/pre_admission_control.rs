@@ -1,15 +1,9 @@
-//! #5660 S3: Discord-side pre-admission control routing.
-//!
-//! Runs before the mailbox turn claim and the inflight record in
-//! `intake_turn::handle_text_message`, so an input that completes locally never
-
 use super::super::super::turn_view_reconciler::note_intake_turn_cleared_current as tv_clear_current;
 use super::*;
 use crate::services::tui_prompt_control::{
     CODEX_LOCAL_CONTROLS, CodexInputClass, classify_codex_input,
 };
 
-/// Where one pre-admission input goes. Pure classification, no I/O.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PreAdmissionRoute {
     Continue,
@@ -17,17 +11,11 @@ pub(super) enum PreAdmissionRoute {
     RejectControl { raw_name: String },
 }
 
-/// What [`resolve`] did with the input, as seen by the caller.
 pub(super) enum PreAdmission {
     HandledLocally,
     Continue,
 }
 
-/// The routing table; the first matching branch wins and the order is the
-/// contract. `has_preloaded_uploads` describes the local `pending_uploads`
-/// vector at the gate, which after `[R1]` holds exactly the uploads this
-/// invocation was handed, plus session uploads for ordinary inputs. Locally
-/// completable inputs leave session state untouched until classification passes.
 pub(super) fn route(
     provider: &ProviderKind,
     has_preloaded_uploads: bool,
@@ -36,7 +24,6 @@ pub(super) fn route(
     if has_preloaded_uploads {
         return PreAdmissionRoute::Continue;
     }
-    // 5/6. Codex control registry, shared verbatim with the wrapper; else continue.
     if !matches!(provider, ProviderKind::Codex) {
         return PreAdmissionRoute::Continue;
     }
@@ -51,7 +38,6 @@ pub(super) fn route(
     }
 }
 
-/// Sound over-approximation of "this text can finish without a provider turn".
 pub(super) fn may_complete_locally(user_text: &str) -> bool {
     matches!(
         classify_codex_input(user_text),
@@ -59,10 +45,6 @@ pub(super) fn may_complete_locally(user_text: &str) -> bool {
     )
 }
 
-/// `[R1]/[R2]`: takes ordinary input state early; locally completable input
-/// state is deferred until classification passes, so a locally completed input
-/// consumes nothing. Must be called with
-/// the ORIGINAL channel id, never a dispatch thread it was redirected to.
 pub(super) async fn take_channel_input_state(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
@@ -81,9 +63,6 @@ pub(super) async fn take_channel_input_state(
         .unwrap_or_default()
 }
 
-/// Reason code and Discord text for a control that produced no provider turn.
-/// `/model` reports and changes nothing, matching the wrapper (#5660); a
-/// command-shaped token outside the registry is refused by its raw spelling.
 fn codex_control_notice(routed: &PreAdmissionRoute) -> Option<(&'static str, String)> {
     match routed {
         PreAdmissionRoute::LocalControl { name, args } => {
@@ -140,8 +119,6 @@ async fn send_pre_admission_notice(
     }
 }
 
-/// A locally handled input that came in as the owner's claimed front leaves the queue before the
-/// caller returns; dropping that claim unsettled would hold every later front behind it.
 pub(super) async fn handled_locally(owner: Option<OwnerTurn>) -> Result<IntakeExecution, Error> {
     if let Some(owner) = owner {
         owner.complete_locally().await;
@@ -149,7 +126,6 @@ pub(super) async fn handled_locally(owner: Option<OwnerTurn>) -> Result<IntakeEx
     Ok(IntakeExecution::Executed)
 }
 
-/// Executes [`route`]'s decision; `HandledLocally` means the caller returns.
 pub(super) async fn resolve(
     runtime: (
         &Arc<serenity::http::Http>,

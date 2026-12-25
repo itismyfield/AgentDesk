@@ -1,5 +1,3 @@
-//! The boot-configured user_default endpoint of a channel.
-
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::session_host::thread_host::{
     PolicyHost, current_execution_cached, parent_policy,

@@ -1,4 +1,3 @@
-//! The actual restart entry refuses unreadable, unplaced and foreign canonical executions.
 use super::*;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
@@ -23,7 +22,6 @@ fn restart_common_refuses_future_unplaced_and_foreign_canonical_rows_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        // A legacy row is no refusal: the greeting's own turn takes it (restart_channel_tests).
         let cases = [(0, "future-schema"), (2, "unplaced-pending"), (3, "foreign-owner")];
         for (index, case) in cases {
             let node = Node::bind(&rig, HostedState::Bound, Some(DISPATCH)).await;

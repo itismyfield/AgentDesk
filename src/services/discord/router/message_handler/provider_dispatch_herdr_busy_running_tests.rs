@@ -1,4 +1,3 @@
-//! Managed Busy input enters early and follows the verified source across session changes.
 use super::*;
 use crate::services::claude_tui::host_input::busy::BusyState;
 use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
@@ -204,7 +203,6 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
                 &[json!({"type":"permission-mode","sessionId":native})],
             );
         } else if case == "prompt" {
-            // What Claude writes after a submitted prompt, before the first reply record.
             let records = [
                 "user",
                 "file-history-snapshot",
@@ -322,7 +320,6 @@ impl Intake {
     }
 
     pub(super) fn with_parked_writer(fx: &Fixture, started: &Started) -> Self {
-        // Drive O to readiness, then leave its runtime parked during the input assertions.
         let writer_runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

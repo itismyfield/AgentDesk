@@ -1,4 +1,3 @@
-//! The steps a restart left unfinished, carried on by a restarted server or the owner's next wake.
 use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
@@ -10,20 +9,15 @@ use crate::services::discord::queue_io::input_owner::ingress::Intake;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::effort_intent::{PROMPT, Request};
 
-/// Carries the channel's unfinished restart on: cancelled when its old TUI still runs, else its end
-/// is recorded and its continuation admitted under the stored ticket, so a repeat adds nothing.
 pub(in crate::services::discord) async fn resume_owed(
     shared: &Arc<SharedData>,
     channel: ChannelId,
 ) {
-    // A cancel opens the queue front; the drive is woken once the transition guard is released.
     if resolve(shared, channel).await {
         crate::services::discord::router::message_handler::owner_wake(shared, channel);
     }
 }
 
-/// One pass over the owed steps; `true` when it opened the queue front, by settling an unconfirmed
-/// commit or by cancelling the intent.
 async fn resolve(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     let (intent, released) = owed(shared, channel).await;
     if intent.is_none() {
@@ -32,7 +26,6 @@ async fn resolve(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     resolve_held(shared, channel).await || released
 }
 
-/// The owed steps proper, re-read once the transition guard is held; `true` when it cancelled.
 async fn resolve_held(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     let Ok(_transition) = shared.session_transition_locks.acquire(channel).await else {
         return false;
@@ -43,7 +36,6 @@ async fn resolve_held(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     };
     let provider = &shared.provider;
     if !intent.ready {
-        // Without the process it was to end, nothing tells whether that end happened.
         let Some(cut) = &intent.cut else {
             return false;
         };
@@ -68,8 +60,6 @@ async fn resolve_held(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     false
 }
 
-/// Starts [`resume_owed`] off the caller's task; the owner drive calls this each time it runs out
-/// of fronts.
 pub(in crate::services::discord) fn kick(shared: &Arc<SharedData>, channel: ChannelId) {
     let shared = shared.clone();
     tokio::spawn(async move { resume_owed(&shared, channel).await });

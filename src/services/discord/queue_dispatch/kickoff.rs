@@ -1,4 +1,3 @@
-//! Shared queue dispatch for Gateway and REST runtimes.
 use super::super::*;
 use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::discord::queue_io::transport::IntakeDeps;
@@ -18,7 +17,6 @@ pub async fn kickoff_idle_queue_channel(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> IdleQueueKickoffChannelOutcome {
-    // Boxed so the futures of callers that await a kickoff stay small.
     Box::pin(kickoff_idle_queue_channel_inner(deps, provider, channel_id)).await
 }
 
@@ -40,7 +38,6 @@ async fn kickoff_idle_queue_channel_inner(
         release.arm("queued_route_policy_released");
         return IdleQueueKickoffChannelOutcome::default();
     }
-    // An owner's queue is driven by its owner after a completion, never dequeued here.
     #[cfg(unix)]
     if queue_io::input_owner::ingress::installed(&shared.mailbox(channel_id)).await == Ok(true) {
         (shared.router_ports.owner_wake)(shared, channel_id);
@@ -49,7 +46,6 @@ async fn kickoff_idle_queue_channel_inner(
     if shared.restart.input_grants.stopped() {
         return IdleQueueKickoffChannelOutcome::default();
     }
-    // No owner drives this queue, so its Decision starts settle here, at each turn boundary.
     let pool = shared.pg_pool.as_ref();
     queue_io::decision_drain::queued::settle_started(pool, channel_id.get()).await;
     let settings_snapshot = shared.settings.read().await.clone();
@@ -183,7 +179,6 @@ async fn kickoff_idle_queue_channel_inner(
                 "  [{ts}]   ⚠ KICKOFF: failed to start turn for channel {}: {e}",
                 channel_id
             );
-            // A Decision start that failed after its journal is closed: it never runs again.
             if queue_io::decision_drain::queued::origin(&intervention).is_some() {
                 if let Some(lease) = dispatch_lease {
                     mailbox_abandon_unclaimed_dispatch_after_success(
@@ -259,11 +254,6 @@ async fn kickoff_idle_queue_channel_inner(
     }
 }
 
-/// Kick off turns for channels that have queued interventions but no active
-/// turn running. This bridges the gap where restored pending queues or
-/// handoff injections sit idle because no turn-completion event triggers
-/// the dequeue chain.
-/// The name a queued turn runs under: its author's Discord name, or a stable stand-in.
 pub async fn queued_owner_name(http: &serenity::Http, author: UserId) -> String {
     match author.get() {
         0 | 1 => "system".to_string(),
@@ -334,8 +324,6 @@ pub async fn kickoff_idle_queues_with_deps(
     started_count
 }
 
-/// A restore refused only because the same source is already pending or active elsewhere
-/// (a direct path won the race) is expected, not an error.
 fn restore_rejection_is_benign(
     reason: Option<crate::services::turn_orchestrator::EnqueueRefusalReason>,
     persistence_error: Option<&str>,

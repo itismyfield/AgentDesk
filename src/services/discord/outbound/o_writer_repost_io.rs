@@ -1,6 +1,3 @@
-//! Bounded create-message transport for re-posts: shares the gateway client's route buckets, sends
-//! through a client that neither follows redirects nor retries, and repeats only a confirmed 429.
-
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,7 +18,6 @@ use crate::services::tui_o::writer::{PostOutcome, SeenMessage};
 use probe::ProbeRead;
 use probe::matcher::ObservedMessage;
 
-// The read-only reader, declared beside its reads so it stays dormant with them.
 #[path = "../../tui_o/repost/probe.rs"]
 pub mod probe;
 
@@ -29,9 +25,7 @@ pub const UNSENT_LIMIT: Duration = Duration::from_secs(55);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unsupported {
-    /// Without the gateway's limiter there are no route buckets to share.
     NoRatelimiter,
-    /// Legacy ignores the proxy while a limiter is set, so the two would reach different hosts.
     Proxy,
     Client(String),
 }
@@ -45,7 +39,6 @@ pub struct RepostHttp {
 }
 
 impl RepostHttp {
-    /// Sends one multipart create-message request through the shared bucket, without retries.
     pub async fn send_message(&self, channel: u64, multipart: Multipart) -> PostOutcome {
         let route = Route::ChannelMessages {
             channel_id: ChannelId::new(channel),
@@ -94,13 +87,11 @@ impl RepostHttp {
         Self::build(http, None)
     }
 
-    /// Sends to `base` in place of `https://discord.com`.
     #[cfg(any(test, feature = "test-support"))]
     pub fn at(http: Arc<serenity::Http>, base: String) -> Result<Self, Unsupported> {
         Self::build(http, Some(base))
     }
 
-    /// Keeps the factory's client and rate authority while directing test requests to loopback.
     #[cfg(any(test, feature = "test-support"))]
     pub fn at_base(mut self, base: String) -> Self {
         self.base = Some(base);
@@ -138,7 +129,6 @@ fn no_callback(_: RatelimitInfo) {}
 fn seconds(response: &reqwest::Response, name: &str) -> Option<Result<Duration, ()>> {
     let value = response.headers().get(name)?.to_str().ok()?;
     let seconds: f64 = value.trim().parse().ok()?;
-    // A day is far past any Discord limit; a longer value would overflow the hook's clock math.
     let bounded = Duration::try_from_secs_f64(seconds)
         .ok()
         .filter(|wait| *wait <= HOOK_LIMIT);
@@ -151,8 +141,6 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
     seconds(response, "retry-after")?.ok()
 }
 
-/// Serenity's bucket hook panics on a negative or overflowing seconds header, so such a response
-/// never reaches it.
 fn hookable(response: &reqwest::Response) -> bool {
     ["retry-after", "x-ratelimit-reset-after"]
         .iter()
@@ -177,7 +165,6 @@ struct Author {
 #[derive(serde::Deserialize)]
 struct Embed {
     footer: Option<Footer>,
-    /// `rich` for a sent embed; Discord's link previews carry another type.
     #[serde(default, rename = "type")]
     kind: Option<String>,
 }
@@ -241,7 +228,6 @@ async fn settle(response: reqwest::Response) -> WireOutcome {
     }
 }
 
-/// After a confirmed 429, waits as Legacy would. `false` means no usable retry time: stop.
 async fn wait_out(
     response: &reqwest::Response,
     bucket: &Mutex<Ratelimit>,
@@ -257,7 +243,6 @@ async fn wait_out(
     if !hookable(response) {
         return false;
     }
-    // The bucket hook records the route limit and sleeps out `retry-after` before saying redo.
     let mut hook = bucket.lock().await;
     let redo = hook.post_hook(response, request, &no_callback, false).await;
     matches!(redo, Ok(true))
@@ -421,7 +406,6 @@ impl BoundedTransport for RepostHttp {
     }
 }
 
-/// A message as history or a single read returns it.
 #[derive(serde::Deserialize)]
 struct Seen {
     id: MessageId,
@@ -435,7 +419,6 @@ struct Seen {
 
 impl Seen {
     fn observed(self) -> ObservedMessage {
-        // A sent embed stays counted even when its footer is gone, so the loss stays visible.
         let (rich_embeds, footers, nonce) = self.evidence.markers(true);
         ObservedMessage {
             id: self.id.get(),
@@ -450,7 +433,6 @@ impl Seen {
 }
 
 impl RepostHttp {
-    /// One GET through the shared route bucket. `Ok(None)` is a 404; a 429 is an error, unretried.
     async fn get(
         &self,
         route: Route<'_>,
@@ -497,7 +479,6 @@ impl RepostHttp {
             .await
             .map_err(|error| error.to_string())?;
         let status = response.status();
-        // Only do bookkeeping. This path never takes the hook's 429 retry.
         if status != StatusCode::TOO_MANY_REQUESTS && hookable(&response) {
             let mut hook = bucket.lock().await;
             let _ = hook
@@ -516,7 +497,6 @@ fn ids(channel: u64, id: Option<u64>) -> Result<(ChannelId, Option<MessageId>), 
 }
 
 impl RepostHttp {
-    /// What reads over `http` name as their credentials; a token change discards every pass.
     pub fn credentials_of(http: &serenity::Http) -> String {
         hex::encode(Sha256::digest(http.token().as_bytes()))[..16].to_owned()
     }

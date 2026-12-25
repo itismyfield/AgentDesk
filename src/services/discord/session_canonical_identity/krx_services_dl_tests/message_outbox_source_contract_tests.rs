@@ -1,5 +1,3 @@
-//! Moved from src/services/message_outbox.rs: checks enqueue acceptance against the discord send-source gate.
-
 use crate::services::message_outbox::*;
 
 #[tokio::test]

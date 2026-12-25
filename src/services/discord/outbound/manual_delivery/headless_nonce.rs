@@ -77,8 +77,6 @@ pub(super) fn durable_outbox_row_id(
     source: &str,
     delivery_id: ManualOutboundDeliveryId<'_>,
 ) -> Option<i64> {
-    // `PendingMessageOutboxRow::delivery_ids` owns both shapes. The caller
-    // authority gate is resolved separately before this shape validation.
     if !delivery_id
         .correlation_id
         .starts_with(&format!("message_outbox:{source}:"))

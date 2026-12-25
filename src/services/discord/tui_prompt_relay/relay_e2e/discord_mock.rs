@@ -1,6 +1,3 @@
-//! Mock Discord transport for the relay e2e harness: a loopback REST + gateway
-//! server, and a real `serenity::Context` pointed at it.
-
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -49,28 +46,19 @@ pub(super) struct SlashExchange {
     pub(super) original: Option<Value>,
 }
 
-/// How the mock answers a non-placeholder POST.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoteAnswer {
     Create,
-    /// 403: Discord refused it, so no message exists.
     Refuse,
-    /// Creates the message but answers after the client's timeout, so the client
-    /// cannot tell whether it was sent.
     Stall,
 }
 
-/// `unhandled` records every request that reached the 404 fallback, so a
-/// production call the mock cannot answer fails an assertion instead of
-/// silently degrading a scenario into a weaker one.
 #[derive(Clone)]
 pub(crate) struct DiscordMockState {
     nonces: Arc<Mutex<NonceMessages>>,
     pub(super) placeholder_posts: Arc<AtomicUsize>,
     pub(crate) local_note_posts: Arc<AtomicUsize>,
     pub(super) note_answer: Arc<Mutex<NoteAnswer>>,
-    /// When set, the next non-placeholder POST waits for `release_held_note`
-    /// after signalling `note_held`, then answers with `note_answer`.
     pub(super) hold_next_note: Arc<AtomicBool>,
     pub(super) note_held: Arc<Notify>,
     pub(super) release_held_note: Arc<Notify>,
@@ -90,36 +78,26 @@ pub(crate) struct DiscordMockState {
     gateway: Option<String>,
     pub(crate) events: Arc<Mutex<Option<std::fs::File>>>,
     transport_probes: Arc<AtomicUsize>,
-    /// Channel history `GET /messages` pages over. Empty until a scenario
-    /// seeds it, which is the "nothing to catch up" answer.
     pub(super) history: Arc<Mutex<Vec<Value>>>,
     pub(super) history_queries: Arc<Mutex<Vec<HistoryQuery>>>,
     pub(super) reject_next_history: Arc<AtomicBool>,
-    /// When set, the next history `GET` waits for `release_held_history`
-    /// after signalling `history_held`, then pages over the history as it is then.
     pub(super) hold_next_history: Arc<AtomicBool>,
     pub(super) history_held: Arc<Notify>,
     pub(super) release_held_history: Arc<Notify>,
-    /// Every message the mock minted, in id order, as `(reply_to, latest content)`.
     pub(super) messages: Arc<Mutex<MintedMessages>>,
     pub(crate) channel_posts: Arc<Mutex<Vec<(u64, String)>>>,
-    /// Every message id a `DELETE` named, in order.
     pub(super) deleted: Arc<Mutex<Vec<u64>>>,
     pub(super) delete_refusals: Arc<AtomicUsize>,
     pub(super) forbid_deletes: Arc<AtomicBool>,
-    /// Messages a single-message `GET` answers until deleted; any other id stays unhandled.
     pub(super) seeded: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
-    /// Guild threads by id, with their parent channel and wire kind.
     threads: Arc<Mutex<std::collections::HashMap<u64, Value>>>,
     pub(crate) accept_started: Arc<Notify>,
     pub(crate) release_accept: Arc<Notify>,
     pub(crate) hold_accept: Arc<AtomicBool>,
     pub(crate) thread_creates: Arc<Mutex<Vec<Value>>>,
     pub(crate) opened_threads: Arc<AtomicUsize>,
-    /// Guild text channels a channel `GET` names, by channel id.
     pub(super) named: Arc<Mutex<std::collections::HashMap<u64, String>>>,
-    /// Channels whose `GET` fails, and how many such `GET`s failed.
     pub(super) failing: Arc<Mutex<std::collections::HashSet<u64>>>,
     pub(super) failed_reads: Arc<AtomicUsize>,
     next_response_id: Arc<AtomicU64>,
@@ -328,13 +306,11 @@ impl DiscordMockState {
         self.name_channel(channel, name);
     }
 
-    /// Answers a channel `GET` for `channel` as a guild text channel named `name`.
     pub(crate) fn name_channel(&self, channel: u64, name: &str) {
         let mut named = self.named.lock().expect("named channels");
         named.insert(channel, name.to_string());
     }
 
-    /// Answers `thread` as a guild thread under `parent`.
     pub(crate) fn add_thread(&self, thread: u64, parent: u64) {
         self.add_thread_kind(thread, parent, 11);
     }
@@ -364,8 +340,6 @@ impl DiscordMockState {
     }
 }
 
-/// A `GET /messages` query. Serenity sends at most one cursor; `around` does
-/// not deserialize, so a query the mock cannot page reaches the 404 fallback.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HistoryQuery {
@@ -449,8 +423,6 @@ pub(super) fn discord_message_json(id: u64, content: &str) -> Value {
     })
 }
 
-/// A history entry as `catch_up` phase 2 sees it: bot posts anchor the "last
-/// answered" boundary, user posts are the unanswered candidates ahead of it.
 pub(crate) fn history_message_json(id: u64, content: &str, bot: bool) -> Value {
     let mut message = discord_message_json(id, content);
     if !bot {
@@ -466,9 +438,6 @@ fn history_message_id(message: &Value) -> u64 {
         .expect("history message id")
 }
 
-/// Discord's page shape: the `limit` messages nearest the cursor (the newest
-/// without one), always newest first. `None` for both cursors or a `limit`
-/// outside Discord's documented 1..=100, whose real answer is unmeasured.
 fn history_page(history: &[Value], query: &HistoryQuery) -> Option<Vec<Value>> {
     let limit = query.limit.unwrap_or(50);
     if (query.before.is_some() && query.after.is_some()) || !(1..=100).contains(&limit) {
@@ -485,7 +454,6 @@ fn history_page(history: &[Value], query: &HistoryQuery) -> Option<Vec<Value>> {
         .collect();
     page.sort_by_key(|message| std::cmp::Reverse(history_message_id(message)));
     let keep = page.len().min(limit);
-    // `after` pages forward from the cursor, so it keeps the oldest end.
     if query.after.is_some() {
         page.drain(..page.len() - keep);
     } else {
@@ -602,8 +570,6 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         return Json(json!({"url":state.gateway})).into_response();
     }
     let path = request.uri().path().to_string();
-    // Host port discovery sends an unauthenticated Go root probe. Reject and
-    // record it separately so authenticated production misses still fail.
     if host_port_probe(&request) {
         let count = state.transport_probes.fetch_add(1, Ordering::SeqCst) + 1;
         eprintln!("DISCORD_MOCK_TRANSPORT_PROBE rejected={count}");
@@ -765,8 +731,6 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         return created;
     }
 
-    // `catch_up` reads this before it can reach its dedup branch; an unseeded
-    // channel answers "nothing to catch up" rather than an error.
     if method == Method::GET
         && let Some(channel_id) = message_channel
         && (channel_id == CHANNEL_ID || channel_allowed)
@@ -915,7 +879,6 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .retain(|m| Some(history_message_id(m)) != message_id);
         return StatusCode::NO_CONTENT.into_response();
     }
-    // A seeded message reads back until it is deleted.
     if method == Method::GET
         && channel_allowed
         && let (Some(channel), Some(id)) = (route_channel, message_id)
@@ -955,8 +918,6 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         let missing = json!({"message": "Unknown Message", "code": 10008});
         return (StatusCode::NOT_FOUND, Json(missing)).into_response();
     }
-    // `catch_up` resolves the bot identity here and skips every candidate whose
-    // author matches it, so `/users/@me` must not answer with the human.
     if method == Method::GET && path == "/api/v10/users/@me" {
         return Json(discord_user_json(bot, "queue-bot", true)).into_response();
     }

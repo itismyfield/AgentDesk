@@ -1,4 +1,3 @@
-//! Presence retains the collector token until its final publication check.
 use super::*;
 use crate::services::claude_tui::activity::{self, Foreground, Snapshot};
 use crate::services::tui_o::shadow::SourceId;

@@ -1,6 +1,3 @@
-//! Discord inputs a busy-turn injection owns or already handed to a pane, keyed by (provider,
-//! message). A bounded in-process table answers intake and the mailbox; a provider file, scans.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -13,18 +10,14 @@ use super::recovery_known_ids::RecoveryKnownIdArm;
 use super::runtime_store;
 use crate::services::provider::ProviderKind;
 
-/// Terminals the process keeps per provider, and for how long.
 pub(crate) const MEMORY_CAP: usize = 512;
 pub const MEMORY_TTL: Duration = Duration::from_secs(15 * 60);
-/// Terminals the provider file keeps, and for how long.
 pub(crate) const DISK_CAP: usize = 2048;
 pub const DISK_TTL_MS: i64 = 24 * 60 * 60 * 1000;
-/// How an injection ended once the pane took the input or may have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InjectionOutcome {
     Observed,
-    /// Delivery unknown; the same message is never sent again on its own.
     Unconfirmed,
 }
 
@@ -40,7 +33,6 @@ impl InjectionOutcome {
 #[derive(Default)]
 struct SourceTable {
     terminal: HashMap<u64, (ChannelId, InjectionOutcome, Instant)>,
-    /// Insertion order for cap and age pruning, one slot per terminal.
     order: VecDeque<(u64, Instant)>,
 }
 
@@ -69,7 +61,6 @@ impl SourceTable {
     }
 }
 
-/// Initialized by the first terminal noted, so a process that never injects never builds it.
 static TABLE: OnceLock<Mutex<HashMap<String, SourceTable>>> = OnceLock::new();
 
 fn lock_table(
@@ -112,8 +103,6 @@ pub async fn record_observed(provider: &ProviderKind, channel: ChannelId, messag
     }
 }
 
-/// `message`'s live terminal. With no provider (an actor that has not seen its persistence yet)
-/// any provider's terminal counts: Discord ids are unique, so this only blocks more.
 pub fn terminal(
     provider: Option<&ProviderKind>,
     message: MessageId,
@@ -190,13 +179,11 @@ struct DiskEntry {
     at_epoch_ms: i64,
 }
 
-/// Beside the provider's checkpoints; the checkpoint scan and stale prune skip this name.
 fn ring_path(provider: &ProviderKind) -> Option<PathBuf> {
     let root = runtime_store::last_message_root()?;
     Some(root.join(provider.as_str()).join("injected_inputs.json"))
 }
 
-/// The ring's entries; missing reads as empty, unreadable or malformed as empty with a warning.
 fn load(path: &Path) -> (Vec<DiskEntry>, bool) {
     #[cfg(any(test, feature = "test-support"))]
     test_support::note_read(path);
@@ -217,7 +204,6 @@ fn load(path: &Path) -> (Vec<DiskEntry>, bool) {
     }
 }
 
-/// Records `message`'s terminal in the provider file under its flock. Blocking.
 pub fn record_terminal(
     provider: &ProviderKind,
     channel: ChannelId,
@@ -231,7 +217,6 @@ pub fn record_terminal(
     let _lock = super::runtime_store::record_lock::lock_record_path(&path)?;
     let (mut entries, readable) = load(&path);
     if !readable {
-        // An unreadable ring is replaced; the terminals it held stop blocking replays.
         tracing::warn!(path = %path.display(), "injected_inputs_corrupt_overwritten");
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -253,7 +238,6 @@ pub fn record_terminal(
     Ok(())
 }
 
-/// One scan's view of the provider's terminals: the process table, then the provider file.
 pub struct InjectedView {
     terminal: HashMap<u64, InjectionOutcome>,
 }
@@ -279,7 +263,6 @@ pub(in crate::services::discord) fn scan_view_at(
 }
 
 impl InjectedView {
-    /// Adds each terminal to the scan's known ids; an arm the mailbox already gave an id stays.
     pub fn merge(&self, arms: &mut HashMap<u64, RecoveryKnownIdArm>, known: &mut HashSet<u64>) {
         for (id, outcome) in &self.terminal {
             arms.entry(*id).or_insert(outcome.arm());
@@ -287,8 +270,6 @@ impl InjectedView {
         }
     }
 
-    /// Logs how many fetched ids this view holds. An observation only: a fetched id the scan
-    /// never reached, or one a mailbox arm already covered, counts too.
     pub fn log_hits(
         &self,
         phase: &'static str,
@@ -324,5 +305,4 @@ pub mod test_support;
 #[path = "inject_disposition_tests.rs"]
 mod tests;
 
-/// Durable claim evidence read only by catch-up scanners.
 pub mod dispatched;

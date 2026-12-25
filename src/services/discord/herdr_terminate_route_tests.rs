@@ -1,6 +1,3 @@
-//! The operator route through the API router on the fake Herdr rig and a throwaway PG, and the
-//! helpers the route's own tests share; a test changing the live config runs in a child process.
-
 use crate::services::session_host;
 use std::sync::Arc;
 
@@ -27,10 +24,8 @@ use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
 
 const CHANNEL: u64 = 5_340_211;
-/// The rig's pane, the only one a close may name.
 const PANE: &str = "w1-1";
 
-/// A row bound to the rig's pane on a throwaway PG, its runtime registered, the switch on.
 struct Node {
     db: TestPostgresDb,
     pool: sqlx::PgPool,
@@ -40,7 +35,6 @@ struct Node {
     _switches: herdr::LiveSwitches,
 }
 
-/// What a `Node` stores: an attached execution, or a Pending one no attach ever took.
 #[derive(Clone, Copy)]
 enum Stored {
     Bound,
@@ -116,7 +110,6 @@ impl Node {
     }
 }
 
-/// The rig for test `name` in its child, with this thread and the runtime's on its registry.
 fn rig_child(name: &str) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
     super::http_force_tests::test_rig(module_path!(), CHANNEL, name, false)
 }
@@ -144,8 +137,6 @@ fn closes(rig: &herdr::P11TerminationRig) -> usize {
     writes.len()
 }
 
-// A lost `.host_kind` marker over a live provider refuses both the plain terminate and the CLI
-// retire; the pane-verified terminate closes that pane, retires the row and releases its hold.
 #[test]
 fn act_route_marker_lost_provider_running_retires_by_pane_pg() {
     let name = "act_route_marker_lost_provider_running_retires_by_pane_pg";
@@ -187,8 +178,6 @@ fn act_route_marker_lost_provider_running_retires_by_pane_pg() {
     });
 }
 
-// The pane-verified terminate never overrides another host's marker, and with the marker absent
-// it still needs the pane to run this execution: either refusal sends no close and keeps the row.
 #[test]
 fn act_route_by_pane_refuses_other_host_or_other_execution_pg() {
     let name = "act_route_by_pane_refuses_other_host_or_other_execution_pg";
@@ -215,8 +204,6 @@ fn act_route_by_pane_refuses_other_host_or_other_execution_pg() {
     });
 }
 
-// A nonce that is not the row's, or a row that does not exist, is refused with no close and no
-// change; each still leaves one result record.
 #[test]
 fn act_route_wrong_nonce_zero_effect_pg() {
     let name = "act_route_wrong_nonce_zero_effect_pg";
@@ -274,8 +261,6 @@ fn act_route_wrong_nonce_zero_effect_pg() {
     });
 }
 
-// Herdr's confirmation answer is a typed refusal that leaves the execution and its input open;
-// the next request closes, retires, releases the hold and is the only 200.
 #[test]
 fn act_route_retired_is_the_only_success_pg() {
     let name = "act_route_retired_is_the_only_success_pg";
@@ -311,8 +296,6 @@ fn act_route_retired_is_the_only_success_pg() {
     });
 }
 
-// The endpoint vanishing once the close was sent is a 500, never a refusal that reads as an
-// untouched pane; the row and hold stay for a rerun and no second close is sent.
 #[test]
 fn act_route_endpoint_lost_after_close_is_indeterminate_pg() {
     let name = "act_route_endpoint_lost_after_close_is_indeterminate_pg";
@@ -332,8 +315,6 @@ fn act_route_endpoint_lost_after_close_is_indeterminate_pg() {
     });
 }
 
-// A Pending execution no attach took, once a later turn's probe recorded its evidence, is ended by
-// an operator terminate as a bound one is: one close of its pane, then Retired.
 #[test]
 fn act_route_never_attached_pending_with_reprobed_evidence_retires_pg() {
     let name = "act_route_never_attached_pending_with_reprobed_evidence_retires_pg";
@@ -351,8 +332,6 @@ fn act_route_never_attached_pending_with_reprobed_evidence_retires_pg() {
     });
 }
 
-// A Pending execution whose provider was never proven is refused for that with the switch on, and
-// for the switch with it off; neither closes anything, changes its row or drops the channel's queue.
 #[test]
 fn act_route_pending_without_launch_evidence_is_refused_for_it_pg() {
     let name = "act_route_pending_without_launch_evidence_is_refused_for_it_pg";

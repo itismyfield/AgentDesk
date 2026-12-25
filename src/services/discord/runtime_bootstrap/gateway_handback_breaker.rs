@@ -127,7 +127,6 @@ impl GatewayHandbackBreaker {
         true
     }
 
-    /// Both holds are degraded: a timed (auto) hold also keeps the gateway from the preferred node.
     fn publish_health(&self, state: &State) {
         if let Some(health) = &self.health {
             let provider = &self.provider;
@@ -182,7 +181,6 @@ impl GatewayHandbackBreaker {
         if self.retry.is_some() || state.suppressed(now) {
             return false;
         }
-        // A holder may have missed settlement while disabled; do not count that handback.
         let replaced_pending = state.pending.replace(now).is_some();
         let written = self.write(&state);
         if written && replaced_pending {

@@ -1,7 +1,3 @@
-//! Memory guidance — the proactive memory prompt block, including the memento
-//! scope hint (channel -> workspace/agentId) the model needs to scope its own
-//! `context`/`recall`/`remember` calls.
-
 use poise::serenity_prelude::ChannelId;
 
 use super::DispatchProfile;
@@ -104,9 +100,6 @@ mod tests {
 
     #[test]
     fn memento_fallback_yields_hold_permanent_writes_guidance() {
-        // #4316 (b): memento configured but degraded → File. Guidance must flag
-        // FALLBACK mode and instruct holding permanent/authoritative writes
-        // rather than committing them to the degraded store.
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         install_prompt_templates(root.path());
         let render = |settings: &ResolvedMemorySettings| {
@@ -129,13 +122,11 @@ mod tests {
         assert!(guidance.contains("memento is configured but unreachable"));
         assert!(guidance.contains("`/api/memory/recall`"));
         assert!(!guidance.contains("memory-read"));
-        // Core semantics: hold permanent writes; record after memento recovers.
         assert!(
             guidance.contains("HOLD permanent writes"),
             "fallback guidance must instruct holding permanent writes, got: {guidance}"
         );
         assert!(guidance.contains("once memento recovers"));
-        // Must not read like the deliberate-file backend guidance.
         assert!(!guidance.contains("`local` memory is available"));
         let input = |text: &str| {
             crate::services::tui_prompt_dedupe::extract_codex_rollout_user_prompt(
@@ -188,8 +179,6 @@ mod tests {
     fn non_full_file_profile_suppresses_guidance() {
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         install_prompt_templates(root.path());
-        // File/fallback guidance stays gated to Full; only an available
-        // Memento backend needs the cross-profile automatic-recall override.
         let settings = file_settings(true);
         assert!(
             proactive_memory_guidance(

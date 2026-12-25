@@ -1,4 +1,3 @@
-//! Resolve policy inheritance without changing the channel used for ownership/delivery.
 use super::*;
 use crate::services::cluster::agent_execution_node;
 
@@ -19,7 +18,6 @@ pub(super) async fn resolve(
     {
         return Ok(id);
     }
-    // Preserve legacy unbound-channel behavior when there is no placement policy to inherit.
     if !agent_execution_node::has_channel_policy(pool)
         .await
         .map_err(|error| IntakeBlockedReason::postgres("channel policy lookup", error))?
@@ -191,7 +189,6 @@ mod tests {
                 if index > 0 {
                     assert!(restart_required.is_empty(), "thread inheritance is live");
                 }
-                // Intake must use the published snapshot even if the disk file changes again.
                 std::fs::write(&path, "invalid: [").unwrap();
                 let enabled = configured.unwrap_or(true);
                 assert_eq!(

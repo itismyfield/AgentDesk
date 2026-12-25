@@ -1,5 +1,3 @@
-//! A read-only Ended watch can only ask the owner to judge the same front again: a pane that is
-//! missing or left to its recorded root shell, with no turn token and no inflight row, wakes it.
 use super::*;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
@@ -81,14 +79,12 @@ pub(in crate::services::discord) fn guard(
                         if current == row
                             || (current.session_id() == row.session_id()
                                 && current.record == HostedRecord::Known(retired)) => {}
-                    // An unavailable database leaves the decision to the existing owner/CAS path.
                     HostedLookup::Unknown(_) => {}
                     HostedLookup::Found(current)
                         if matches!(current.record, HostedRecord::Unknown(_)) => {}
                     _ => return Screen::Gone,
                 }
             }
-            // Ready wakes the existing claim/CAS path; this probe never retires, disposes or writes.
             match (
                 leads(),
                 futures::executor::block_on(mailbox.has_active_turn()),

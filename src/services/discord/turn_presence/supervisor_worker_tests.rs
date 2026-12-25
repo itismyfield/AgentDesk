@@ -1,6 +1,5 @@
 use super::*;
 
-// Yield runnable workers without allowing the paused clock to jump to another tick.
 async fn settle() {
     for _ in 0..20 {
         tokio::task::yield_now().await;

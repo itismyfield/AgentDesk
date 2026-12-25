@@ -1,4 +1,3 @@
-//! A user clear commits in memory whatever its writes do, and reports what did not land.
 use crate::services::discord::health::test_support::queued_for_process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -37,7 +36,6 @@ pub(super) async fn seed_session(shared: &Arc<SharedData>, channel_id: ChannelId
             pending_uploads: Vec::new(),
             cleared: false,
             channel_id: Some(channel_id.get()),
-            // A resolvable channel name keeps session-key lookup off Discord.
             channel_name: Some(CHANNEL_NAME.to_string()),
             category_name: None,
             last_active: tokio::time::Instant::now(),
@@ -110,8 +108,6 @@ fn a_clear_whose_write_fails_stops_the_released_turn_once_and_runs_no_old_backlo
     paused_runtime().block_on(async {
         let shared = make_shared_data_for_tests();
         seed_session(&shared, channel_id).await;
-        // A tmux-bound token parks the stop in its hard-stop grace; the name
-        // is absent, so nothing is signalled or killed.
         let token = Arc::new(CancelToken::new());
         *token.tmux_binding.lock().unwrap() = Some(TmuxBinding::NameOnly {
             name: format!("adk-6233-absent-{}", std::process::id()),
@@ -127,8 +123,6 @@ fn a_clear_whose_write_fails_stops_the_released_turn_once_and_runs_no_old_backlo
             .await,
             "the turn being cleared holds the mailbox"
         );
-        // Another channel's turn keeps one more count, so a missing or a
-        // doubled decrement is visible.
         crate::services::discord::increment_global_active(&shared, "other channel turn");
         crate::services::discord::increment_global_active(&shared, "cleared turn");
         seed_backlog(&shared, &provider, channel_id).await;
@@ -170,7 +164,6 @@ fn a_clear_whose_write_fails_stops_the_released_turn_once_and_runs_no_old_backlo
             "the released turn is counted down once"
         );
 
-        // The late finalizer finds no anchor, and a kickoff finds no backlog.
         let finish =
             crate::services::discord::mailbox_finish_turn(&shared, &provider, channel_id).await;
         assert!(
@@ -288,7 +281,6 @@ fn a_clear_commits_its_transcript_boundary_whatever_its_queue_write_did_pg() {
         fail_queue_saves(channel_id, 2);
         let http = Arc::new(serenity::Http::new(""));
 
-        // `/clear` and `!clear` both call this entry.
         let report = clear_channel_session_state(&http, &shared, &provider, channel_id, "/clear")
             .await
             .expect("a clear always commits");
@@ -317,7 +309,6 @@ async fn soft_clear_notifications(pool: &sqlx::PgPool, channel_id: ChannelId) ->
     .expect("read soft-clear notifications")
 }
 
-/// Rejects the boundary writes: every one, only the first, or none.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Trap {
     Every,

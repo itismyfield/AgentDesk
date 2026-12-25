@@ -1,18 +1,14 @@
-//! Effect reads in flight per channel. The periodic observer skips a channel while one runs,
-//! because its own read would supersede the judgment the effect point is about to act on.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-/// How long one effect read defers the observer; reads that keep overlapping each defer it anew.
 const DEFER_AT_MOST: Duration = Duration::from_secs(30);
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static IN_FLIGHT: LazyLock<Mutex<HashMap<u64, HashMap<u64, Instant>>>> =
     LazyLock::new(Default::default);
 
-/// Registered while the effect read runs; dropping it, also on cancel or unwind, unregisters it.
 #[must_use]
 pub struct EffectRead {
     channel: u64,
@@ -42,7 +38,6 @@ impl Drop for EffectRead {
     }
 }
 
-/// Whether an effect read on `channel` that started less than `DEFER_AT_MOST` ago is still running.
 pub(in crate::services::discord::turn_presence) fn pending(channel: u64) -> bool {
     pending_at(channel, Instant::now())
 }

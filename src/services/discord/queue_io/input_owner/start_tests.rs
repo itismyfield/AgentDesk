@@ -1,4 +1,3 @@
-//! Repeated synthetic starts retain one original and its provenance.
 use super::super::routine::synthetic_original;
 use super::*;
 use crate::config::TestRuntimeRootGuard;
@@ -28,8 +27,6 @@ async fn items(mailbox: &ChannelMailboxHandle) -> usize {
         .map_or(0, Vec::len)
 }
 
-/// A headless start asked again for the same reservation names the same ticket and original, so
-/// the owner holds it once with the provenance its caller resolved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_repeated_headless_start_is_admitted_once_under_its_reservation() {
     let _root = TestRuntimeRootGuard::new();

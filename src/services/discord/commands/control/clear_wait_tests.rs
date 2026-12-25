@@ -1,6 +1,3 @@
-//! A /clear that meets a pane effect holding the session transition waits the usual window, then
-//! goes ahead with a warning and discards the live queued head, never refusing.
-
 use crate::services::discord::health::test_support::queued_at_generation;
 use std::sync::Arc;
 

@@ -1,4 +1,3 @@
-//! Native gateway redelivery and REST catch-up meet the real paused writer and durable queue.
 use super::*;
 use crate::services::discord::router;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
@@ -1348,7 +1347,6 @@ async fn writer_boot_native_gateway_and_inflight_catchup_keep_one_original_pg() 
         73_369_542, "mac-a", |f| Box::pin(async move {
             prepare_gateway(f).await;
             let history = HistoryHttp::start(f).await;
-            // Only a test-root checkpoint is seeded: the real sweep must select this channel.
             crate::services::discord::advance_last_message_checkpoint(
                 &f.shared, &ProviderKind::Claude, serenity::ChannelId::new(f.channel),
                 serenity::MessageId::new(f.message - 1),
@@ -1361,7 +1359,6 @@ async fn writer_boot_native_gateway_and_inflight_catchup_keep_one_original_pg() 
             }));
             tokio::time::timeout(Duration::from_secs(5), history.state.entered.notified())
                 .await.expect("the actual catch-up must request the seeded history");
-            // The real gateway commits while catch-up's same-message fetch is still in flight.
             let event = gateway_message(f);
             deliver_gateway(f, &event).await;
             assert_one_custody(f);
@@ -1396,7 +1393,6 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                     notice_after,
                 );
                 prepare_gateway(f).await;
-                // A definite rejection, followed by an unknown outcome with empty history.
                 f.discord.custody_rejections.lock().unwrap().extend([403, 503]);
                 let ack = Arc::new(tokio::sync::Semaphore::new(0));
                 *f.discord.custody_ack.lock().unwrap() = Some(ack.clone());
@@ -1550,12 +1546,9 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 .await
                 .unwrap();
 
-                // The first POST reached Discord, but the reply never reached the old watch.
                 ack.add_permits(1);
                 f.shared.mailboxes.remove_fixture_for_test(channel);
 
-                // Open the same durable V2 queue with a fresh mailbox and Discord transport.
-                // The transport has no record of the first POST's nonce.
                 let (_registry, restored) =
                     runtime(pool, ProviderKind::Claude, f.channel, "gateway").await;
                 let restart_root = tempfile::tempdir().unwrap();
@@ -1765,7 +1758,6 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                 .unwrap();
                 f.shared.mailboxes.remove_fixture_for_test(channel);
 
-                // Restart image left after reservation publication, before recording an ACK.
                 let path =
                     pending_queue_file_path(&ProviderKind::Claude, &f.shared.token_hash, channel)
                         .unwrap()

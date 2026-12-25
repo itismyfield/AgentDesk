@@ -218,7 +218,6 @@ pub(in crate::services::discord) async fn clear_exited_early(
     channel: ChannelId,
     events: &[&crate::services::turn_orchestrator::QueueExitEvent],
 ) {
-    // Collect the IDs before awaiting to keep callers' spawned futures Send.
     let mut ids = Vec::new();
     for event in events {
         ids.push(event.intervention.message_id);
@@ -258,7 +257,6 @@ pub struct CancelAllReport {
     pub error: Option<String>,
     pub count_unknown: bool,
     pub audit_missing: Vec<u64>,
-    /// Named injection reservations without an original input to confirm or audit yet.
     pub unconfirmed_reservations: Vec<u64>,
     pub continuation_cancelled: bool,
 }
@@ -268,7 +266,6 @@ pub async fn mailbox_cancel_all_waiting(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> CancelAllReport {
-    // An unadopted V2 file is adopted first so its waiting inputs clear like an adopted queue's.
     let (mailbox, _) = match waiting_inputs::adopt_waiting_queue(shared, provider, channel_id).await
     {
         Ok(adopted) => adopted,
@@ -488,7 +485,6 @@ pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
     });
 }
 
-/// A resumed writer wakes its V2 owner even while a foreground turn holds the channel.
 pub fn schedule_writer_ready_queue_kick(
     shared: Arc<SharedData>,
     provider: ProviderKind,
@@ -525,16 +521,6 @@ pub fn schedule_post_enqueue_idle_queue_kick(
         return;
     }
 
-    // #4048 S3 enqueue-then-check closes the lost-wakeup window that remains
-    // after subscribe-then-snapshot on the completion listener: a turn can
-    // publish/release before this enqueue is durable, so the event listener's
-    // snapshot legitimately sees an empty queue. Once persistence succeeds, the
-    // spawned task mirrors the listener by taking a fresh mailbox snapshot and
-    // kicking immediately when no real active turn owns the channel. Spawning
-    // keeps the dispatch future acyclic: the kick path can re-enter
-    // `handle_text_message`, whose race-loss branch can enqueue again. The drain
-    // is idempotent: actor-serialized dequeue plus the foreground guard prevent
-    // double-starts when older race-loss compensation also schedules a kick.
     super::task_supervisor::spawn_observed("post_enqueue_idle_queue_kick", async move {
         let snapshot = super::mailbox_snapshot(&shared, channel_id).await;
         if idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot) {

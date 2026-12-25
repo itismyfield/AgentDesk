@@ -7,14 +7,11 @@ pub const SESSION_TRANSITION_LOCK_WAIT_TIMEOUT: std::time::Duration =
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionTransitionBusy;
 
-/// The runtime whose channel transitions a lease stands for. A lease is told apart by the address
-/// of its host, so only the runtime object itself implements this, never a pointer to one.
 pub trait SessionTransitionHost {
     fn transition_locks(&self) -> &SessionTransitionLocks;
     fn transition_token_hash(&self) -> &str;
 }
 
-/// The exact channel lock held by a claim; a borrowed guard cannot release its caller's lock.
 pub struct SessionTransitionLease<'a, S> {
     shared: &'a S,
     channel: ChannelId,
@@ -72,8 +69,6 @@ impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
     }
 }
 
-/// The channel's transition lock held for one unplaced-launch resolution, by the bot whose rows it
-/// may resolve.
 pub struct UnplacedLease {
     _guard: tokio::sync::OwnedMutexGuard<()>,
     token_hash: String,
@@ -81,7 +76,6 @@ pub struct UnplacedLease {
 }
 
 impl UnplacedLease {
-    /// Waits as long as any transition claim does.
     pub async fn acquire<S: SessionTransitionHost>(
         shared: &S,
         channel: ChannelId,
@@ -114,7 +108,6 @@ impl UnplacedLease {
         }
     }
 
-    /// Whether the row `owner` names is this bot's row of this channel.
     pub(crate) fn covers(
         &self,
         owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
@@ -123,8 +116,6 @@ impl UnplacedLease {
     }
 }
 
-/// One runtime's channel transition locks. An entry is a `Weak`: the lock lives while a guard or a
-/// handle holds it, and dead entries are pruned when a new channel is inserted.
 #[derive(Default)]
 pub struct SessionTransitionLocks(
     dashmap::DashMap<ChannelId, std::sync::Weak<tokio::sync::Mutex<()>>>,
@@ -147,9 +138,6 @@ impl SessionTransitionLocks {
             }
             dashmap::mapref::entry::Entry::Vacant(entry) => {
                 entry.insert(Arc::downgrade(&lock));
-                // Prune only on registry growth. The common existing-channel path
-                // above remains O(1), while dead Weak entries are still bounded by
-                // subsequent vacant insertions.
                 self.0.retain(|_, candidate| candidate.strong_count() > 0);
                 lock
             }
@@ -168,7 +156,6 @@ impl SessionTransitionLocks {
         .map_err(|_| SessionTransitionBusy)
     }
 
-    /// Whether the registry still carries an entry for `channel_id`, live or dead.
     #[cfg(any(test, feature = "test-support"))]
     pub fn has_entry(&self, channel_id: ChannelId) -> bool {
         self.0.contains_key(&channel_id)

@@ -422,6 +422,22 @@ def clap_doc_lines(text: str, path: str) -> set[int]:
     return lines
 
 
+_POISE_COMMAND_RE = re.compile(r"#\s*\[\s*poise\s*::\s*command\b")
+
+
+def poise_doc_lines(text: str) -> set[int]:
+    lines: set[int] = set()
+    if "poise" not in text:
+        return lines
+    (code,) = blank_segments(text, {COMMENT, LITERAL})
+    source = _SourceLines(text)
+    for match in _POISE_COMMAND_RE.finditer(code):
+        _, after = scan_balanced(text, text.index("[", match.start()), "[", "]")
+        Cursor(text, source.line_number(after), lines, start=after).take_docs_and_attrs()
+        _docs_and_attrs_before(source, match.start(), lines)
+    return lines
+
+
 _STR_CONST_RE = re.compile(
     r"const\s+(?P<ident>[A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*\"(?P<value>(?:[^\"\\]|\\.)*)\""
 )

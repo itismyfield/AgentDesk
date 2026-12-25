@@ -1,5 +1,3 @@
-//! Admin commands and diagnostics on every stored host case, through their real entries.
-
 use crate::services::session_host;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,7 +19,6 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::response::IntoResponse;
 use poise::serenity_prelude::{ChannelId, Http, HttpBuilder};
 
-/// A local stand-in for Discord and the runtime API logging each request as `METHOD path body`.
 pub(crate) struct Recorder {
     pub(crate) http: Arc<Http>,
     pub(crate) port: u16,
@@ -29,7 +26,6 @@ pub(crate) struct Recorder {
     server: tokio::task::AbortHandle,
 }
 
-/// A recorder answer for one request, ahead of its default message body.
 type Answer = Arc<dyn Fn(&Method, &str) -> Option<serde_json::Value> + Send + Sync>;
 pub(crate) type StatusAnswer =
     Arc<dyn Fn(&Method, &Uri) -> Option<(StatusCode, serde_json::Value)> + Send + Sync>;
@@ -101,8 +97,6 @@ impl Drop for Recorder {
     }
 }
 
-/// Whether this process runs the test body: the parent re-runs `test` alone in a child, as
-/// the runtime API the body points at its recorder is process-global.
 pub(crate) fn api_child(test: &str) -> bool {
     const CHILD: &str = "ADK_ADMIN_HOST_GUARD_API_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -120,7 +114,6 @@ pub(crate) fn api_child(test: &str) -> bool {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let passed = output.status.success() && stdout.contains("1 passed");
-    // The child's panic leads, so a missing test database reads as such before its summary.
     assert!(passed, "{stderr}\n{stdout}");
     false
 }
@@ -173,7 +166,6 @@ async fn session_id(shared: &crate::services::discord::SharedData, channel: Chan
     core.sessions[&channel].session_id.is_some()
 }
 
-/// A live process session under `name` whose kill the returned flag observes.
 pub(crate) fn process(name: &str, pid: u32) -> Arc<AtomicBool> {
     let alive = Arc::new(AtomicBool::new(true));
     let handle = SessionHandle::TestProcess {
@@ -259,8 +251,6 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
     db.drop().await;
 }
 
-// A channel holding no name is cleared whatever its own row says, without a tmux call: with no
-// name there is no tmux session to end.
 #[tokio::test]
 async fn a_nameless_channel_clears_whatever_its_own_row_says_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -394,7 +384,6 @@ fn assert_untouched(tmux: &ScriptedTmux, name: &str) {
     assert!(std::path::Path::new(&prompt).exists(), "{name}: files kept");
 }
 
-/// A real provider CLI must not start if a regression reaches the launch.
 fn stub_provider_clis() {
     let stubs = std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .next()
@@ -659,8 +648,6 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     db.drop().await;
 }
 
-// A worker turn on a Herdr-configured channel its runtime holds no session for cannot hand the
-// input back, so the row fails with the refusal and keeps its attachments instead of done.
 #[tokio::test]
 async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_pg() {
     use crate::services::cluster::attachment_transfer::*;
@@ -846,8 +833,6 @@ async fn a_configured_thread_refuses_bootstrap_pg() {
     db.drop().await;
 }
 
-// `/clear` on a Herdr-configured channel resets its session and input and never reaches tmux,
-// whatever the runtime's backend: a Herdr channel's process ends through Herdr alone.
 #[tokio::test]
 async fn an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tmux_pg() {
     let test = "services::discord::admin_host_guard::tests::an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tmux_pg";
@@ -890,7 +875,6 @@ async fn an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tm
     db.drop().await;
 }
 
-/// A bounded runtime for the replay kickoff fixtures.
 pub(in crate::services::discord) fn intake_replay_rt() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

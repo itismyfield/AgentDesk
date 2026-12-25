@@ -1,4 +1,3 @@
-//! Raw custody at the existing ingress seams; an installed actor owns admission, never a callback.
 #[cfg(any(test, feature = "test-support"))]
 use super::admission::Admission;
 use super::admission::AdmissionTicket;
@@ -66,7 +65,6 @@ mod ingress_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use ingress_hook_tests::{ADOPTS, BEFORE_RESUME, DEFAULT_ADOPTION};
 
-/// Whether a local TUI channel's seams adopt its queue: always in production.
 fn adopts() -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(enabled) = ingress_hook_tests::adoption_override() {
@@ -75,16 +73,12 @@ fn adopts() -> bool {
     true
 }
 
-/// Admits originals inside `future` with their queue notice already claimed when `claimed`:
-/// this bot's notice reply to the message is already in the channel.
 pub async fn notice_claimed<F: std::future::Future>(claimed: bool, future: F) -> F::Output {
     NOTICE_CLAIMED.scope(claimed, future).await
 }
 
-/// The one Pending contract; code, tests and the report state it in these words.
 const PENDING_CONTRACT: &str = "Pending은 Accepted·Consumed·재접수 가능한 일반 오류가 아니다. 재호출·복구에서 원 입력과 identity를 유지한다.";
 
-/// The owner has not confirmed this ticket's admission; see [`PENDING_CONTRACT`].
 #[derive(Debug, PartialEq, Eq)]
 pub struct OwnerPending(pub AdmissionTicket);
 
@@ -100,7 +94,6 @@ impl std::fmt::Display for OwnerPending {
 
 impl std::error::Error for OwnerPending {}
 
-/// What an ingress seam got from the owner; Pending is its own case, never an acceptance or refusal.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intake {
     Accepted,
@@ -111,8 +104,6 @@ pub enum Intake {
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 impl Intake {
-    /// A live arrival: Pending stays typed and keeps the checkpoint, so catch-up re-enters the
-    /// same message under the same derived ticket.
     pub fn live(self) -> Result<IntakeExecution, Error> {
         match self {
             Self::Accepted => Ok(IntakeExecution::Executed),
@@ -121,7 +112,6 @@ impl Intake {
         }
     }
 
-    /// A claimed worker row: Pending holds the row's custody unsettled; it is not a failure.
     pub fn worker(self) -> Result<IntakeExecution, Error> {
         match self {
             Self::Accepted => Ok(IntakeExecution::Executed),
@@ -131,7 +121,6 @@ impl Intake {
     }
 }
 
-/// Why an arrival waits in the queue instead of joining the running input; only these notify.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Hold {
     #[cfg(any(unix, test, feature = "test-support"))]
@@ -177,12 +166,10 @@ impl Hold {
         false
     }
 
-    /// Whether a posted text is a hold notice, whatever hold posted it.
     pub fn is_notice(text: &str) -> bool {
         text.trim() == QUEUE_NOTICE
     }
 
-    /// Only a refusal proven to precede any content can owe a queue-hold notice.
     #[cfg(unix)]
     pub fn from_refusal(refusal: super::refusal::Refusal) -> Option<Self> {
         use super::refusal::{Cause, Refusal};
@@ -260,7 +247,6 @@ pub fn owed_notice(
     }
 }
 
-/// A real handoff refused this front: notify each still-unattempted original in its merged unit.
 #[cfg(unix)]
 pub async fn handoff_held(
     shared: &SharedData,
@@ -309,7 +295,6 @@ pub async fn handoff_held(
     }
 }
 
-/// Exercises the production notice claim for direct hold checks.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn held(
     shared: &SharedData,
@@ -351,7 +336,6 @@ async fn held_once(
         .is_ok()
 }
 
-/// The caller keeps this exact original and ticket across Pending and restart.
 #[derive(Clone)]
 pub struct Original {
     pub item: PendingQueueItem,
@@ -424,7 +408,6 @@ impl Original {
     }
 }
 
-/// A re-entry of the same message, however its route re-rendered it, against the stored original.
 fn same_input(stored: &PendingQueueItem, offered: &PendingQueueItem) -> bool {
     stored.author_id == offered.author_id
         && stored.message_id == offered.message_id
@@ -436,8 +419,6 @@ pub async fn installed(handle: &ChannelMailboxHandle) -> Result<bool, String> {
     handle.v2_request(|owner| Ok(owner.is_some())).await
 }
 
-/// How this node runs the channel's turns: a Claude or Codex channel whose hosting resolves to
-/// the TUI is a local TUI target; any other runs its own path.
 pub fn execution(provider: &ProviderKind, channel: u64) -> super::origin::Execution {
     use crate::services::provider_hosting::{
         ProviderSessionDriver, resolve_provider_session_selection_with_channel as select,
@@ -448,13 +429,11 @@ pub fn execution(provider: &ProviderKind, channel: u64) -> super::origin::Execut
     }
 }
 
-/// Whether this node's owner takes a start on the channel's target; it reads that target only.
 pub fn takes_start(provider: &ProviderKind, channel: u64) -> bool {
     use super::origin::InputOrigin;
     cfg!(unix) && adopts() && execution(provider, channel).owner_takes(InputOrigin::HttpStart)
 }
 
-/// Adopts a local TUI channel's queue file in one actor turn; whether an owner then holds it.
 pub async fn adopt(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -482,7 +461,6 @@ async fn adopt_on(
     Ok(local && installed(handle).await?)
 }
 
-/// Whether the owner takes a start on this target; it reads only and never adopts or admits.
 pub(crate) async fn owner_will_take(
     handle: &ChannelMailboxHandle,
     execution: super::origin::Execution,
@@ -491,7 +469,6 @@ pub(crate) async fn owner_will_take(
     Ok(execution.owner_takes(origin) && installed(handle).await?)
 }
 
-/// Local arrivals carry raw reply context. Drains and remote deliveries carry encoded context.
 #[derive(Clone, Copy)]
 pub enum IntakeSource {
     Live,
@@ -506,7 +483,6 @@ pub(in crate::services::discord::queue_io) enum Arrival {
     Queued,
 }
 
-/// The live and worker seam: the owner admits the exact original, never a callback.
 pub async fn intake(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
@@ -616,8 +592,6 @@ async fn admit_raw(
     Some(intake)
 }
 
-/// The ticket a Discord original derives from its provider, channel and sources, so every
-/// re-entry of the same message, after Pending or a restart, names the same admission.
 fn discord_ticket(
     provider: &ProviderKind,
     channel: ChannelId,
@@ -629,7 +603,6 @@ fn discord_ticket(
     AdmissionTicket::stored(&format!("discord-{}", hex::encode(&digest[..16])))
 }
 
-/// Copies the queue's provenance, including per-source cancellation and routing rights.
 pub fn original(
     provider: &ProviderKind,
     channel: ChannelId,
@@ -689,8 +662,6 @@ pub fn original(
     Ok(Original::with_ticket(item, ticket))
 }
 
-/// The common queue seam: Pending keeps the [`OwnerPending`] text as its error and sets
-/// `owner_pending`; every caller keeps its custody on it and re-enters the same ticket.
 pub async fn enqueue(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,

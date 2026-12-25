@@ -1,4 +1,3 @@
-//! Only refusal-notice retry metadata enters the existing persistent outbox.
 use super::send_referenced_lifecycle_notice;
 use crate::services::discord::shared_state::health_ports::ChannelRuntimeLookup;
 use crate::services::message_outbox::forward_exhausted;
