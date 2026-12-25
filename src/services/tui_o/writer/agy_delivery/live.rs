@@ -608,6 +608,7 @@ impl<'a> LiveReplay<'a> {
             && (dialect.streams()
                 || cancelled
                 || !prompt.followup
+                    && failure.is_none()
                     && (stripped
                         || *stop == StopReason::EndTurn
                             && prompt
