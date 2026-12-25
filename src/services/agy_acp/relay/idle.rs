@@ -626,7 +626,7 @@ mod tests {
             (Some(false), false, false, true, true, false),
             (None, false, false, false, false, false),
         ] {
-            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let root = tempfile::tempdir().unwrap();
             let dir = root.path().join("relay");
             let header = Header::new(42, uuid::Uuid::new_v4(), "fixture".into());
             let relay = Relay::create(&dir, header.clone()).unwrap();

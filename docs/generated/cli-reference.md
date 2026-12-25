@@ -12,7 +12,7 @@ subcommand starts the server.
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
 - Top-level commands: 34
-- Commands including nested subcommands: 68
+- Commands including nested subcommands: 73
 
 ## Global options
 
@@ -89,8 +89,13 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk decision close`](#agentdesk-decision-close) | Close the request with its conclusion |  |
 | [`agentdesk project`](#agentdesk-project) |  |  |
 | [`agentdesk project run`](#agentdesk-project-run) | Read or submit one run |  |
+| [`agentdesk project run show`](#agentdesk-project-run-show) | Show the work, criteria, inputs, earlier failures and report form |  |
+| [`agentdesk project run submit`](#agentdesk-project-run-submit) | Submit the report |  |
 | [`agentdesk project artifact`](#agentdesk-project-artifact) | Store a file a run made |  |
+| [`agentdesk project artifact put`](#agentdesk-project-artifact-put) | Upload a file and print its hash |  |
 | [`agentdesk project item`](#agentdesk-project-item) | Change one item |  |
+| [`agentdesk project item redo`](#agentdesk-project-item-redo) | Send one finished stage back to be made again |  |
+| [`agentdesk project item wait`](#agentdesk-project-item-wait) | Say why an item is blocked or failed, or clear it |  |
 | [`agentdesk project ask`](#agentdesk-project-ask) | Ask the operator before a stage starts |  |
 | [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
 | [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
@@ -777,19 +782,98 @@ Subcommands:
 
 Read or submit one run
 
-Usage: `agentdesk project run`
+Usage: `agentdesk project run <COMMAND>`
+
+Subcommands:
+
+- `show` — Show the work, criteria, inputs, earlier failures and report form
+- `submit` — Submit the report
+
+#### `agentdesk project run show`
+
+Show the work, criteria, inputs, earlier failures and report form
+
+Usage: `agentdesk project run show <ID>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<ID>` | `Uuid` |  |  |
+
+#### `agentdesk project run submit`
+
+Submit the report
+
+Usage: `agentdesk project run submit [OPTIONS] <ID> <FILE>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<ID>` | `Uuid` |  |  |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+| `--token <TOKEN>` | `String` |  | Token the assignment gave |
+| `<FILE>` | `String` |  | Report JSON path or - for stdin |
 
 ### `agentdesk project artifact`
 
 Store a file a run made
 
-Usage: `agentdesk project artifact`
+Usage: `agentdesk project artifact <COMMAND>`
+
+Subcommands:
+
+- `put` — Upload a file and print its hash
+
+#### `agentdesk project artifact put`
+
+Upload a file and print its hash
+
+Usage: `agentdesk project artifact put [OPTIONS] <FILE>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+| `--media <MEDIA>` | `String` | `application/octet-stream` |  |
+| `<FILE>` | `PathBuf` |  |  |
 
 ### `agentdesk project item`
 
 Change one item
 
-Usage: `agentdesk project item`
+Usage: `agentdesk project item <COMMAND>`
+
+Subcommands:
+
+- `redo` — Send one finished stage back to be made again
+- `wait` — Say why an item is blocked or failed, or clear it
+
+#### `agentdesk project item redo`
+
+Send one finished stage back to be made again
+
+Usage: `agentdesk project item redo [OPTIONS] <PROJECT> <ITEM>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<PROJECT>` | `String` |  |  |
+| `<ITEM>` | `String` |  |  |
+| `--stage <STAGE>` (required) | `String` |  | Stage that made the result |
+| `--key <KEY>` | `String` | `` | Element key of a repeated stage |
+| `--reason <REASON>` (required) | `String` |  | What the next round has to fix |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+
+#### `agentdesk project item wait`
+
+Say why an item is blocked or failed, or clear it
+
+Usage: `agentdesk project item wait [OPTIONS] <PROJECT> <ITEM>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<PROJECT>` | `String` |  |  |
+| `<ITEM>` | `String` |  |  |
+| `--reason <REASON>` | `String` |  | conflicts with `clear` |
+| `--text <TEXT>` | `String` |  | 1 to 300 characters |
+| `--clear` | flag |  | Remove the reason |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
 
 ### `agentdesk project ask`
 

@@ -1,6 +1,3 @@
-//! Admitted Discord input, from a person or a bot, offered to a busy Claude TUI pane before intake
-//! queues or starts it, behind its own channel gate, the message claimed until the injection ends.
-
 use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
@@ -17,7 +14,8 @@ use crate::services::provider::ProviderKind;
 /// once per process: `*` or channel ids split by commas or spaces, threads of a listed channel too.
 const DISCORD_INJECT_ENV: &str = "ADK_BUSY_INJECT_DISCORD_CHANNELS";
 
-const UNCONFIRMED_NOTICE: &str = "❓ 터미널 입력을 확인하지 못했습니다. 중복이면 무시하세요.";
+const UNCONFIRMED_NOTICE: &str =
+    "❓ 보낸 글이 전달됐는지 확인하지 못했습니다. 중복이면 무시하세요.";
 
 enum BusyOffer {
     Joined,
@@ -181,11 +179,19 @@ fn readiness(live: &LiveText<'_>) -> Option<&'static str> {
 }
 
 fn body(live: &LiveText<'_>, uploads: &[String]) -> String {
-    super::super::message_handler::render_input_chunks(
+    let message = live.message;
+    let nick = message.member.as_ref().and_then(|m| m.nick.as_deref());
+    let name = crate::services::tui_input::human_frame::display_name(
+        nick,
+        message.author.global_name.as_deref(),
+        &message.author.name,
+    );
+    let body = super::super::message_handler::render_input_chunks(
         uploads,
         live.reply_context.map(str::to_string),
         live.text.to_string(),
-    )
+    );
+    super::super::input_payload::steering_frame("discord", message.author.id.get(), name, &body)
 }
 
 pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>) -> bool {

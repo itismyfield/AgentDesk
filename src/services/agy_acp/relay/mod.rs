@@ -1,14 +1,11 @@
-//! Unix recorded ACP transport. The host that owns an execution supplies the child
-//! with piped stdio. No admission route starts this service by default.
-
 mod cancel;
 mod idle;
 mod journal;
 pub mod launch;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 #[path = "../lifecycle_tests.rs"]
 pub mod lifecycle_tests;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod normalization_tests;
 pub mod output;
 mod steering;
@@ -17,8 +14,11 @@ mod transport;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixListener as StdListener;
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -28,13 +28,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixListener;
+#[cfg(unix)]
+use tokio::net::UnixListener as Listener;
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
+#[cfg(windows)]
+use transport::Listener;
 
-use crate::services::process::child_group::{EXIT_DRAIN, UnreapedChild};
+use crate::services::process::child_group::EXIT_DRAIN;
+#[cfg(unix)]
+use crate::services::process::child_group::UnreapedChild;
+#[cfg(unix)]
 use crate::services::process::reaping::ReapingChild;
 
 pub(crate) use cancel::CancelExecution;
@@ -241,6 +247,7 @@ impl Shared {
 
 pub struct Relay {
     dir: PathBuf,
+    #[cfg(unix)]
     listener: StdListener,
     header: Header,
     state: Shared,
@@ -249,10 +256,12 @@ pub struct Relay {
 
 enum RelayChild {
     Tokio(Child),
+    #[cfg(unix)]
     Std(ReapingChild),
 }
 
 impl RelayChild {
+    #[cfg(unix)]
     fn pid(&self) -> io::Result<u32> {
         match self {
             Self::Tokio(child) => child.id().ok_or_else(|| invalid("missing relay child")),
@@ -267,6 +276,7 @@ impl RelayChild {
                 child.stdin.take().ok_or_else(missing)?,
                 child.stdout.take().ok_or_else(missing)?,
             )),
+            #[cfg(unix)]
             Self::Std(child) => Ok((
                 ChildStdin::from_std(child.stdin.take().ok_or_else(missing)?)?,
                 ChildStdout::from_std(child.stdout.take().ok_or_else(missing)?)?,
@@ -277,6 +287,7 @@ impl RelayChild {
     fn kill(&mut self) -> io::Result<()> {
         match self {
             Self::Tokio(child) => child.start_kill(),
+            #[cfg(unix)]
             Self::Std(child) => child.kill(),
         }
     }
@@ -284,12 +295,14 @@ impl RelayChild {
     async fn wait(&mut self) -> io::Result<ExitStatus> {
         match self {
             Self::Tokio(child) => child.wait().await,
+            #[cfg(unix)]
             Self::Std(child) => child.wait(),
         }
     }
 }
 
 const SPAWN_FAILED: &str = "spawn_failed";
+#[cfg(unix)]
 const GROUP_EXIT: Duration = Duration::from_secs(10);
 
 fn seal_spawn_failure(log: &mut Journal) -> io::Result<()> {
@@ -356,6 +369,7 @@ impl Relay {
     /// endpoint, partial log, or old pipe is never reused by a new pump.
     pub fn create(dir: &Path, header: Header) -> io::Result<Self> {
         let mut log = Journal::create(dir, &header)?;
+        #[cfg(unix)]
         let listener = match (|| {
             let listener = StdListener::bind(journal::socket_address(dir)?)?;
             listener.set_nonblocking(true)?;
@@ -390,6 +404,7 @@ impl Relay {
         };
         Ok(Self {
             dir: dir.to_path_buf(),
+            #[cfg(unix)]
             listener,
             header,
             state: Shared(Arc::new(Mutex::new(state))),
@@ -401,26 +416,30 @@ impl Relay {
         self.run_child(RelayChild::Tokio(child)).await
     }
 
+    #[cfg(unix)]
     pub(super) async fn run_reaping(self, child: ReapingChild) -> io::Result<()> {
         self.run_child(RelayChild::Std(child)).await
     }
 
     async fn run_child(self, mut child: RelayChild) -> io::Result<()> {
-        let (listener, stdin, mut stdout) =
-            match UnixListener::from_std(self.listener).and_then(|listener| {
-                child
-                    .pipes()
-                    .map(|(stdin, stdout)| (listener, stdin, stdout))
-            }) {
-                Ok(pipes) => pipes,
-                Err(error) => {
-                    let (closed, eof) = tokio::sync::oneshot::channel();
-                    drop(closed);
-                    let exit = reap(&mut child, eof, &self.state, self.progress.clone()).await?;
-                    record_exit(&self.state, exit).await?;
-                    return Err(error);
-                }
-            };
+        #[cfg(unix)]
+        let listener = Listener::from_std(self.listener);
+        #[cfg(windows)]
+        let listener = Listener::bind(&self.dir);
+        let (mut listener, stdin, mut stdout) = match listener.and_then(|listener| {
+            child
+                .pipes()
+                .map(|(stdin, stdout)| (listener, stdin, stdout))
+        }) {
+            Ok(pipes) => pipes,
+            Err(error) => {
+                let (closed, eof) = tokio::sync::oneshot::channel();
+                drop(closed);
+                let exit = reap(&mut child, eof, &self.state, self.progress.clone()).await?;
+                record_exit(&self.state, exit).await?;
+                return Err(error);
+            }
+        };
         let (stdout_closed, stdout_eof) = tokio::sync::oneshot::channel();
         let wait = async {
             let result = reap(&mut child, stdout_eof, &self.state, self.progress.clone()).await;
@@ -460,7 +479,7 @@ impl Relay {
             tokio::select! {
                 result = &mut lifetime => return result,
                 Some(_) = clients.join_next() => {},
-                socket = accept_connection(&listener), if clients.len() < 16 => {
+                socket = accept_connection(&mut listener), if clients.len() < 16 => {
                     clients.spawn(transport::serve(socket, self.state.clone()));
                 }
             }
@@ -513,6 +532,7 @@ async fn wait_retirement(
     }
 }
 
+#[cfg(unix)]
 async fn await_exit(
     child: &UnreapedChild,
     signal: &mut tokio::signal::unix::Signal,
@@ -526,6 +546,35 @@ async fn await_exit(
     Ok(())
 }
 
+#[cfg(windows)]
+async fn reap(
+    child: &mut RelayChild,
+    stdout_eof: tokio::sync::oneshot::Receiver<()>,
+    shared: &Shared,
+    progress: watch::Receiver<Progress>,
+) -> io::Result<(ExitStatus, bool)> {
+    let drain = tokio::select! {
+        biased;
+        result = child.wait() => return Ok((result?, true)),
+        result = wait_retirement(shared, progress) => { result?; false }
+        closed = stdout_eof => closed.is_ok(),
+    };
+    if drain {
+        shared
+            .with(|s| {
+                s.stdout_closed = true;
+                Ok(())
+            })
+            .await?;
+        if let Ok(status) = timeout(Duration::from_millis(200), child.wait()).await {
+            return Ok((status?, true));
+        }
+    }
+    child.kill()?;
+    Ok((child.wait().await?, true))
+}
+
+#[cfg(unix)]
 async fn reap(
     child: &mut RelayChild,
     stdout_eof: tokio::sync::oneshot::Receiver<()>,
@@ -578,6 +627,7 @@ async fn reap(
     Ok((status, vanished(|| group.has_orphans()).await?))
 }
 
+#[cfg(unix)]
 async fn vanished(mut alive: impl FnMut() -> io::Result<bool>) -> io::Result<bool> {
     let deadline = Instant::now() + GROUP_EXIT;
     while alive()? {
@@ -593,7 +643,10 @@ async fn record_exit(shared: &Shared, (status, gone): (ExitStatus, bool)) -> io:
     shared
         .append(Record::Exit {
             code: status.code(),
+            #[cfg(unix)]
             signal: status.signal(),
+            #[cfg(windows)]
+            signal: None,
         })
         .await?;
     if !gone {
@@ -602,10 +655,14 @@ async fn record_exit(shared: &Shared, (status, gone): (ExitStatus, bool)) -> io:
     shared.append(Record::Seal).await.map(drop)
 }
 
-async fn accept_connection(listener: &UnixListener) -> tokio::net::UnixStream {
+async fn accept_connection(listener: &mut Listener) -> transport::Server {
     loop {
-        match listener.accept().await {
-            Ok((socket, _)) => return socket,
+        #[cfg(unix)]
+        let result = listener.accept().await.map(|(socket, _)| socket);
+        #[cfg(windows)]
+        let result = listener.accept().await;
+        match result {
+            Ok(socket) => return socket,
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
         }
     }
@@ -676,7 +733,10 @@ async fn pump(
                 writable = tokio::select! {
                     biased;
                     _ = progress.wait_for(|p| p.retiring || p.exited) => false,
-                    res = stdin.write_all(&raw) => res.is_ok(),
+                    res = async {
+                        stdin.write_all(&raw).await?;
+                        stdin.flush().await
+                    } => res.is_ok(),
                 };
             } else {
                 writable = false;
