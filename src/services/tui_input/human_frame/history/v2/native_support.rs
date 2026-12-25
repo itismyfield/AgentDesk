@@ -90,7 +90,6 @@ fn prepare_ticket(registration: &mut Registration, ticket: &Ticket) -> Result<()
     Ok(())
 }
 
-/// Prepared native registrations held in memory; handles opened at one path share them.
 #[derive(Clone)]
 pub struct Registry(Arc<Mutex<Rows>>);
 
