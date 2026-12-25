@@ -64,7 +64,7 @@ pub struct SocketHerdrLaunchHost {
     grant_store: super::policy::grant_store::FileGrantStore,
     next_id: AtomicU64,
     os: Box<dyn ProcessOs>,
-    absences: Mutex<HashMap<PathBuf, (Instant, bool)>>,
+    unreadable: Mutex<HashMap<PathBuf, Instant>>,
     provider_window: Duration,
 }
 
@@ -228,7 +228,7 @@ impl SocketHerdrLaunchHost {
             grant_store: super::policy::boot_grants::store(),
             next_id: AtomicU64::new(1),
             os: Box::new(HostOs),
-            absences: Mutex::default(),
+            unreadable: Mutex::default(),
             provider_window: PROVIDER_WINDOW,
         }
     }
@@ -583,20 +583,21 @@ impl SocketHerdrLaunchHost {
         runs: impl Fn(&Path) -> bool,
         no_server: impl Fn(&Path) -> bool,
     ) -> bool {
-        const SHARED_FOR: Duration = Duration::from_secs(2);
+        const HOLD_SHARED_FOR: Duration = Duration::from_secs(2);
         self.endpoints.iter().any(|(endpoint, transport)| {
+            let socket = endpoint.socket_path();
+            let unreadable = || self.unreadable.lock().unwrap_or_else(|e| e.into_inner());
+            let held_at = unreadable().get(socket).copied();
+            if held_at.is_some_and(|at| at.elapsed() < HOLD_SHARED_FOR) {
+                return true;
+            }
             self.runs_launch(transport, &owns, &runs)
                 .unwrap_or_else(|_| {
-                    let socket = endpoint.socket_path();
-                    let mut absences = self.absences.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some((read_at, absent)) = absences.get(socket)
-                        && read_at.elapsed() < SHARED_FOR
-                    {
-                        return !*absent;
+                    let held = !no_server(socket);
+                    if held {
+                        unreadable().insert(socket.to_path_buf(), Instant::now());
                     }
-                    let absent = no_server(socket);
-                    absences.insert(socket.to_path_buf(), (Instant::now(), absent));
-                    !absent
+                    held
                 })
         })
     }
