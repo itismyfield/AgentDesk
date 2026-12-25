@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 
 const MODEL_CONFIG: &str = "model";
 const DEFAULT_MODEL: &str = "antigravity-default";
-#[cfg(unix)]
 const EFFORT_CONFIG: &str = "thought_level";
 
 #[derive(Default)]
@@ -70,7 +69,6 @@ impl ModelOptions {
         })
     }
 
-    #[cfg(unix)]
     pub(super) fn selected(&self, requested: Option<&str>) -> Option<SelectedModel> {
         let id = self.current().filter(|s| !s.is_empty())?;
         let name = self
@@ -122,13 +120,11 @@ impl ModelOptions {
     }
 }
 
-#[cfg(unix)]
 fn effort_suffix(model: &str) -> Option<&str> {
     let (_, level) = model.rsplit_once('-')?;
     matches!(level, "low" | "medium" | "high" | "xhigh" | "max").then_some(level)
 }
 
-#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SelectedModel {
     pub id: String,

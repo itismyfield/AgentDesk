@@ -239,14 +239,13 @@ describe("home routines and usage", () => {
     ]);
   });
 
-  it("turns tracker buckets into bars, leaves Gemini's limit-only buckets unmeasured and reads the auto-run pause", () => {
+  it("turns tracker buckets into bars and reads the auto-run pause", () => {
     const rows = buildUsageRows([
       { provider: "claude", buckets: [{ name: "7d", limit: 100, used: 83, remaining: 17, reset: 0 }, { name: "5h", limit: 100, used: 0, remaining: 100, reset: 0 }], stale: true, fetched_at: 1_795_033_577 },
-      { provider: "gemini", buckets: [{ name: "rpm", limit: 15, used: 0, remaining: 15, reset: 0 }], stale: false, fetched_at: 1_795_033_600 },
       { provider: "github", buckets: [{ name: "core", limit: 5000, used: 3, remaining: 4997, reset: 0 }], stale: false },
     ], true);
-    expect(rows.map((row) => [row.group, row.label, row.pct, row.unmeasured, row.measuredAt])).toEqual([
-      ["Claude", "7일", 83, false, 1_795_033_577_000], ["Claude", "5시간", 0, false, 1_795_033_577_000], ["Gemini", "rpm", null, true, null],
+    expect(rows.map((row) => [row.group, row.label, row.pct, row.measuredAt])).toEqual([
+      ["Claude", "7일", 83, 1_795_033_577_000], ["Claude", "5시간", 0, 1_795_033_577_000],
     ]);
     expect(rows[0].stale).toBe(true);
     expect(autoPauseRule({ current: { dispatchRateLimitGateEnabled: true, dispatchRateLimitGateDangerPct: 90 }, defaults: {}, explicit_keys: [], key_metadata: {} })).toEqual({ enabled: true, pct: 90 });

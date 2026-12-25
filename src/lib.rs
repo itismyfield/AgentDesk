@@ -256,7 +256,6 @@ pub fn run_from_args() -> Result<()> {
         return worker_result.map_err(anyhow::Error::msg);
     }
     // A recorded relay pane starts this executable with its spec; the relay outlives AgentDesk.
-    #[cfg(unix)]
     if let Some(relay_result) = services::agy_acp::relay::launch::run_from_env() {
         return relay_result.map_err(anyhow::Error::msg);
     }
