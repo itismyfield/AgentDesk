@@ -758,8 +758,6 @@ impl State {
                 },
             );
             return Ok(true);
-        } else if matches!(event, DeliveryEvent::Receipt(_)) {
-            return Ok(false);
         } else {
             return Err(Refusal::EffectMismatch);
         }
@@ -787,6 +785,14 @@ impl ChannelStore {
         self.commit_event(SettlementEvent::Delivery(event))
             .await
             .map(|_| ())
+    }
+
+    pub fn awaits_receipt(&self, delivery: &Delivery) -> bool {
+        self.settlement()
+            .committed
+            .deliveries
+            .get(&delivery.primary)
+            .is_some_and(|debt| debt.delivery == *delivery && !debt.received)
     }
 
     pub fn has_pending_reactions(&self) -> bool {

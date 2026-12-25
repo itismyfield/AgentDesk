@@ -89,8 +89,9 @@ pub(super) async fn record_metadata(
             }),
         None => Vec::new(),
     };
-    let friction = (friction, pending);
-    record_effects(shared, turn, session, usage, friction, events, Some(ended)).await;
+    announce_completion(shared, turn, ended, chrono::Utc::now());
+    let memory = record_effects(shared, turn, session, (friction, pending), events).await;
+    measure_completion(shared, turn, (usage, memory), duration, chrono::Utc::now());
 }
 
 async fn store_friction(
@@ -138,34 +139,63 @@ pub fn completion_event(
     }
 }
 
+pub fn announce_completion(
+    shared: &SharedData,
+    turn: &ExecutionContext,
+    (outcome, duration): (TerminalOutcome, i64),
+    finished: chrono::DateTime<chrono::Utc>,
+) {
+    if let Ok(mut last) = shared.last_turn_at.lock()
+        && last
+            .as_deref()
+            .and_then(|last| chrono::DateTime::parse_from_rfc3339(last).ok())
+            .is_none_or(|last| last < finished)
+    {
+        *last = Some(finished.with_timezone(&chrono::Local).to_rfc3339());
+    }
+    let turn_id = crate::db::turns::discord_turn_id(turn.channel_id, turn.user_msg_id);
+    crate::services::observability::emit_turn_finished_with_dispatch_kind(
+        shared.provider.as_str(),
+        turn.channel_id,
+        turn.session_key.as_deref(),
+        Some(&turn_id),
+        outcome.as_str(),
+        duration,
+        false,
+        None,
+    );
+}
+
+pub fn measure_completion(
+    shared: &SharedData,
+    turn: &ExecutionContext,
+    (usage, memory): (TurnTokenUsage, TokenUsage),
+    duration: i64,
+    finished: chrono::DateTime<chrono::Utc>,
+) {
+    metrics::record_turn(&metrics::TurnMetric {
+        channel_id: turn.channel_id,
+        provider: shared.provider.as_str().to_owned(),
+        timestamp: finished.with_timezone(&chrono::Local).to_rfc3339(),
+        duration_secs: duration as f64 / 1000.0,
+        model: None,
+        input_tokens: usage.context_tokens(),
+        output_tokens: (usage.output_tokens > 0).then_some(usage.output_tokens),
+        memory_input_tokens: (memory.input_tokens > 0).then_some(memory.input_tokens),
+        memory_output_tokens: (memory.output_tokens > 0).then_some(memory.output_tokens),
+    });
+}
+
 pub async fn record_effects(
     shared: &SharedData,
     turn: &ExecutionContext,
     session: Option<&str>,
-    usage: TurnTokenUsage,
     friction: (ApiFrictionExtraction, Vec<PendingFrictionMemory>),
     events: &[SessionTranscriptEvent],
-    newly_ended: Option<(TerminalOutcome, i64)>,
-) {
-    let provider = &shared.provider;
+) -> TokenUsage {
     let channel = ChannelId::new(turn.channel_id);
     let binding = settings::resolve_role_binding(channel, turn.channel_name.as_deref());
     let turn_id = crate::db::turns::discord_turn_id(turn.channel_id, turn.user_msg_id);
-    if let Ok(mut last) = shared.last_turn_at.lock() {
-        *last = Some(chrono::Local::now().to_rfc3339());
-    }
-    if let Some((outcome, duration)) = newly_ended {
-        crate::services::observability::emit_turn_finished_with_dispatch_kind(
-            provider.as_str(),
-            turn.channel_id,
-            turn.session_key.as_deref(),
-            Some(&turn_id),
-            outcome.as_str(),
-            duration,
-            false,
-            None,
-        );
-    }
     let memory = writer_memory(
         shared,
         turn,
@@ -176,20 +206,8 @@ pub async fn record_effects(
         events,
     )
     .await;
-    if let Some((_, duration)) = newly_ended {
-        metrics::record_turn(&metrics::TurnMetric {
-            channel_id: turn.channel_id,
-            provider: provider.as_str().to_owned(),
-            timestamp: chrono::Local::now().to_rfc3339(),
-            duration_secs: duration as f64 / 1000.0,
-            model: None,
-            input_tokens: usage.context_tokens(),
-            output_tokens: (usage.output_tokens > 0).then_some(usage.output_tokens),
-            memory_input_tokens: (memory.input_tokens > 0).then_some(memory.input_tokens),
-            memory_output_tokens: (memory.output_tokens > 0).then_some(memory.output_tokens),
-        });
-    }
-    store_writer_reminders(shared.pg_pool.as_ref(), provider, turn).await;
+    store_writer_reminders(shared.pg_pool.as_ref(), &shared.provider, turn).await;
+    memory
 }
 
 fn persist_turn(

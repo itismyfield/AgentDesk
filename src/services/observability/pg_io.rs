@@ -56,51 +56,30 @@ pub(super) async fn insert_events_pg_row_isolated(
 }
 
 fn quality_event_insert(event: &QueuedQualityEvent) -> Query<'_, Postgres, PgArguments> {
-    quality_event_query(
-        event,
+    sqlx::query(
         "INSERT INTO agent_quality_event (
             source_event_id, correlation_id, agent_id, provider, channel_id,
             card_id, event_type, payload
          ) VALUES ($1, $2, $3, $4, $5, $6, $7::agent_quality_event_type, CAST($8 AS jsonb))",
     )
+    .bind(&event.source_event_id)
+    .bind(&event.correlation_id)
+    .bind(&event.agent_id)
+    .bind(&event.provider)
+    .bind(&event.channel_id)
+    .bind(&event.card_id)
+    .bind(&event.event_type)
+    .bind(&event.payload_json)
 }
 
-pub(super) async fn insert_quality_event_once(
+pub(super) async fn insert_quality_event(
     conn: &mut PgConnection,
     event: &AgentQualityEvent,
-) -> Result<bool> {
-    let Some(event) = queued_quality_event(event) else {
-        return Ok(false);
-    };
-    let inserted = quality_event_query(
-        &event,
-        "INSERT INTO agent_quality_event (
-            source_event_id, correlation_id, agent_id, provider, channel_id,
-            card_id, event_type, payload
-         ) SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text,
-                  $7::agent_quality_event_type, CAST($8 AS jsonb)
-            WHERE NOT EXISTS (SELECT 1 FROM agent_quality_event
-                WHERE correlation_id = $2 AND source_event_id = $1
-                  AND event_type = $7::agent_quality_event_type)",
-    )
-    .execute(conn)
-    .await?;
-    Ok(inserted.rows_affected() == 1)
-}
-
-fn quality_event_query<'q>(
-    event: &'q QueuedQualityEvent,
-    statement: &'static str,
-) -> Query<'q, Postgres, PgArguments> {
-    sqlx::query(statement)
-        .bind(&event.source_event_id)
-        .bind(&event.correlation_id)
-        .bind(&event.agent_id)
-        .bind(&event.provider)
-        .bind(&event.channel_id)
-        .bind(&event.card_id)
-        .bind(&event.event_type)
-        .bind(&event.payload_json)
+) -> Result<()> {
+    if let Some(event) = queued_quality_event(event) {
+        quality_event_insert(&event).execute(conn).await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn insert_quality_events_pg(

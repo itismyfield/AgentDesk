@@ -376,8 +376,8 @@ pub mod projection {
                 ApiFrictionRecordContext, extract_api_friction_reports, store_api_friction_reports,
             };
             use crate::services::discord::metrics::recovered_turn_duration_ms;
-            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{completion_event, record_effects};
-            use crate::services::observability::{record_agent_quality_event_once, show_recorded_quality_event};
+            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{announce_completion, completion_event, measure_completion, record_effects};
+            use crate::services::observability::{record_agent_quality_event, show_recorded_quality_event};
             let channel = lease.key.destination.get();
             let id = lease.key.id.get();
             let pool = self
@@ -490,7 +490,7 @@ pub mod projection {
             };
             let owners = (self.0.restart.native_channel_owners.get())
                 .ok_or("native delivery owner missing")?;
-            let owner = owners.import_delivery(&self.0, &delivery).await?;
+            let (owner, awaits_receipt) = owners.import_delivery(&self.0, &delivery).await?;
             for &message in &delivery.messages {
                 if message != id {
                     self.0
@@ -500,10 +500,9 @@ pub mod projection {
                 }
             }
             let completed = match source {
-                Some(row) => Some((
-                    completed_turn(pool, &self.0.token_hash, lease, execution, row).await,
-                    recovered_turn_duration_ms(Some(&row.started_at)).unwrap_or_default(),
-                )),
+                Some(row) => {
+                    Some(completed_turn(pool, &self.0.token_hash, lease, execution, row).await)
+                }
                 None => None,
             };
             let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
@@ -512,8 +511,8 @@ pub mod projection {
             )
             .await
             .map_err(|error| error.to_string())?;
-            let (mut pending, mut counted) = (Vec::new(), None);
-            if let Some((ended, duration)) = &completed {
+            let mut pending = Vec::new();
+            if let Some(ended) = &completed {
                 let context = ApiFrictionRecordContext {
                     channel_id: channel,
                     session_key: ended.session_key.as_deref(),
@@ -521,32 +520,38 @@ pub mod projection {
                     turn_id: Some(&turn),
                 };
                 pending = store_api_friction_reports(&mut tx, &context, &friction.reports).await?;
-                if !stopped {
-                    let event =
-                        completion_event(&ProviderKind::Antigravity, ended, (outcome, *duration));
-                    counted = record_agent_quality_event_once(&mut tx, &event)
-                        .await
-                        .map_err(|error| error.to_string())?
-                        .then_some(event);
-                }
             }
             tx.commit().await.map_err(|error| error.to_string())?;
-            let newly_ended = counted.is_some();
-            if let Some(event) = counted {
-                show_recorded_quality_event(event);
-            }
-            let settled = owner.receipt_committed(&self.0, delivery).await;
-            if let Some((ended, duration)) = completed {
-                Box::pin(record_effects(
+            let settled = owner
+                .receipt_committed(&self.0, awaits_receipt.then_some(delivery))
+                .await;
+            if let Some(ended) = completed {
+                let memory = Box::pin(record_effects(
                     &self.0,
                     &ended,
                     None,
-                    usage.unwrap_or_default(),
                     (friction, pending),
                     events.as_deref().unwrap_or_default(),
-                    newly_ended.then_some((outcome, duration)),
                 ))
                 .await;
+                if !stopped {
+                    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+                    let claimed = crate::db::turns::claim_turn_measurement(&mut tx, &turn, outcome)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    if let Some((finished, duration)) = claimed {
+                        let measured = (outcome, duration);
+                        let event = completion_event(&ProviderKind::Antigravity, &ended, measured);
+                        record_agent_quality_event(&mut tx, &event)
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        tx.commit().await.map_err(|error| error.to_string())?;
+                        show_recorded_quality_event(event);
+                        announce_completion(&self.0, &ended, measured, finished);
+                        let tokens = (usage.unwrap_or_default(), memory);
+                        measure_completion(&self.0, &ended, tokens, duration, finished);
+                    }
+                }
             }
             settled
         }

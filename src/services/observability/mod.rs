@@ -34,7 +34,7 @@ pub use relay_signal_alert::idle_cleanup_preserved_count;
 pub use relay_signal_alert::{
     record_idle_cleanup_preserved, report_relay_signal_threshold_crossings_pg,
 };
-pub use worker::record_agent_quality_event_once;
+pub use worker::record_agent_quality_event;
 
 pub fn record_campaign_node_limit_near(campaign_id: &str, node_count: usize) {
     use crate::db::campaigns::{MAX_CAMPAIGN_NODES, NODE_WARN_THRESHOLD};

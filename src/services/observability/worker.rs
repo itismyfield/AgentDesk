@@ -6,7 +6,7 @@ use tracing::Instrument as _;
 
 use super::events;
 use super::pg_io::{
-    insert_events_pg, insert_events_pg_row_isolated, insert_quality_event_once,
+    insert_events_pg, insert_events_pg_row_isolated, insert_quality_event,
     insert_quality_events_pg, insert_quality_events_pg_row_isolated, insert_snapshots_pg,
 };
 use super::retention::spawn_retention_sweep;
@@ -16,11 +16,11 @@ use super::{
     StorageHandles, WorkerMessage, runtime,
 };
 
-pub async fn record_agent_quality_event_once(
+pub async fn record_agent_quality_event(
     conn: &mut sqlx::PgConnection,
     event: &AgentQualityEvent,
-) -> anyhow::Result<bool> {
-    insert_quality_event_once(conn, event).await
+) -> anyhow::Result<()> {
+    insert_quality_event(conn, event).await
 }
 
 pub(super) fn worker_sender() -> Option<mpsc::UnboundedSender<WorkerMessage>> {

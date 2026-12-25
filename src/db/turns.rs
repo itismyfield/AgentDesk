@@ -307,6 +307,25 @@ pub(crate) async fn record_turn_receipt_checked(
     Ok(())
 }
 
+pub async fn claim_turn_measurement(
+    conn: &mut sqlx::PgConnection,
+    turn_id: &str,
+    outcome: TerminalOutcome,
+) -> Result<Option<(chrono::DateTime<chrono::Utc>, i64)>, sqlx::Error> {
+    sqlx::query_as(
+        "UPDATE turns SET duration_ms =
+                GREATEST(0, EXTRACT(EPOCH FROM finished_at - started_at) * 1000)::BIGINT
+          WHERE turn_id = $1 AND terminal_outcome = $2 AND duration_ms IS NULL
+            AND NOT EXISTS (SELECT 1 FROM turns_archive
+                             WHERE turn_id = $1 AND duration_ms IS NOT NULL)
+         RETURNING finished_at, duration_ms",
+    )
+    .bind(turn_id)
+    .bind(outcome.as_str())
+    .fetch_optional(conn)
+    .await
+}
+
 /// A committed terminal receipt naming one origin.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct OriginReceipt {
