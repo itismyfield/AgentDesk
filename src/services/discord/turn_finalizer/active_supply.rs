@@ -220,6 +220,7 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
     nonce: &str,
     reply: impl Fn(u64) -> R,
 ) -> Result<(), String> {
+    use crate::services::discord::turn_view_reconciler::TurnViewState::Queued;
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return Ok(());
     };
@@ -237,49 +238,56 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
             Ok(held.filter_map(|entry| entry.untold_native()).collect())
         })
         .await?;
-    for key in inputs {
-        let mut store = owner.lock().await;
-        let id = AttemptId {
-            namespace: store.namespace().into(),
-            key,
-        };
-        let Some((attr, pending)) = store.restart_group(&id, nonce) else {
-            continue;
-        };
-        let hash = attr.frame_class_hash.clone();
-        let originals: Vec<_> = attr.originals().collect();
-        let ticket = store.native_ticket(&id).ok_or("missing restart input")?;
-        let source = ticket.source.clone();
-        if pending
-            || matches!(
-                store.effect_io(move || unanswered(source, &hash)).await,
-                Ok(Some(true))
-            )
-        {
-            let returned = store.return_ended(&mailbox, id).await;
-            returned.map_err(store_error)?;
-            (shared.router_ports.owner_wake)(shared, channel);
-        } else {
-            let bound = store.settlement().attempt(&id);
-            let seq = bound.and_then(|it| it.phase.source()).map(|it| it.ordinal);
-            drop(store);
-            if let (Some(port), Some(seq)) = (logged_port(shared.clone(), channel.get()), seq)
-                && let Err(detail) = port.settle_answered(&owner, ticket, seq).await
-            {
-                tracing::debug!(channel_id = channel.get(), %detail, "ended input has no answer");
-            }
+    let mut markers = Vec::new();
+    let result = async {
+        for key in inputs {
             let mut store = owner.lock().await;
-            if store.restart_group(&id, nonce).is_some() {
-                for message in originals {
-                    reply(message).await?;
+            let id = AttemptId {
+                namespace: store.namespace().into(),
+                key,
+            };
+            let Some((attr, pending)) = store.restart_group(&id, nonce) else {
+                continue;
+            };
+            let originals: Vec<_> = attr.originals().collect();
+            let ticket = store.native_ticket(&id).ok_or("missing restart input")?;
+            let (hash, source) = (attr.frame_class_hash.clone(), ticket.source.clone());
+            if pending
+                || matches!(
+                    store.effect_io(move || unanswered(source, &hash)).await,
+                    Ok(Some(true))
+                )
+            {
+                store.return_ended(&mailbox, id).await.map_err(store_error)?;
+                markers.extend(originals.into_iter().map(|message| {
+                    shared.turn_view_reconciler.native_marker(shared, channel, message.into(), Queued)
+                }));
+            } else {
+                let bound = store.settlement().attempt(&id);
+                let seq = bound.and_then(|it| it.phase.source()).map(|it| it.ordinal);
+                drop(store);
+                if let (Some(port), Some(seq)) = (logged_port(shared.clone(), channel.get()), seq)
+                    && let Err(detail) = port.settle_answered(&owner, ticket, seq).await
+                {
+                    tracing::debug!(channel_id = channel.get(), %detail, "ended input has no answer");
                 }
-                super::native_control::cancel_attempt(&mut store, &id).await?;
+                let mut store = owner.lock().await;
+                if store.restart_group(&id, nonce).is_some() {
+                    for message in originals {
+                        reply(message).await?;
+                    }
+                    super::native_control::cancel_attempt(&mut store, &id).await?;
+                }
+                drop(store);
+                settle_ended(shared, &owner, &id, false).await?;
             }
-            drop(store);
-            settle_ended(shared, &owner, &id, false).await?;
         }
+        Ok(())
+    }.await;
+    if !futures::future::join_all(markers).await.is_empty() {
+        (shared.router_ports.owner_wake)(shared, channel);
     }
-    Ok(())
+    result
 }
 
 pub async fn recover_ended(
