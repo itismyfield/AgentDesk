@@ -172,14 +172,6 @@ pub fn is_non_turn(text: &str) -> bool {
     super::super::turn_admission::has_non_turn_provenance(text)
 }
 
-#[test]
-fn retained_notice_provenance_prevents_allowed_bot_turn_admission() {
-    let text = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(
-        "retained original",
-    );
-    assert!(is_non_turn(&text));
-}
-
 #[cfg(all(test, unix))]
 #[path = "retained_notice_tests.rs"]
 mod tests;

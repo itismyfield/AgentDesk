@@ -767,10 +767,11 @@ async fn restart_first_enqueue_settles_unfinished_disk_copy() {
             fresh.merge_consecutive = true;
             let result = shared
                 .mailbox(channel)
-                .enqueue_observed(
+                .enqueue_ordered(
                     fresh,
                     queue_persistence_context(&shared, &ProviderKind::Claude, channel),
                     observation,
+                    false,
                 )
                 .await;
             assert!(result.enqueued && result.persistence_error.is_none());

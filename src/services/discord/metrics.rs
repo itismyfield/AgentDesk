@@ -9,7 +9,7 @@ pub(super) struct TurnMetric {
     pub channel_id: u64,
     pub provider: String,
     pub timestamp: String, // ISO 8601
-    pub duration_secs: f64,
+    pub duration_secs: Option<f64>,
     pub model: Option<String>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
