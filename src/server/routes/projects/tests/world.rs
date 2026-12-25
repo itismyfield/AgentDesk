@@ -304,7 +304,8 @@ pub(super) async fn actual_lane_finished(
                 return Ok(run);
             }
             sqlx::query(
-                "UPDATE stage_runs SET check_after = NOW() WHERE id = $1 AND check_after > NOW()",
+                "UPDATE stage_runs SET check_after = NOW()
+                 WHERE id = $1 AND check_after > NOW() AND state <> 'settled'",
             )
             .bind(id)
             .execute(&world.site.pool)
@@ -347,7 +348,7 @@ pub(super) fn actual_lane_kill(call: &Value, field: &str) {
     assert!(status.success(), "{call}");
 }
 
-pub(super) async fn registered_lanes() -> World {
+pub(super) async fn registered_lanes(edit: impl FnOnce(&mut Value)) -> World {
     let world = World::with(|source| {
         let root =
             std::path::PathBuf::from(source["workspaces"]["lab"]["tools_dir"].as_str().unwrap());
@@ -387,6 +388,7 @@ pub(super) async fn registered_lanes() -> World {
         let mut wsl = source["workspaces"]["lab"]["tools"]["lane"].clone();
         wsl["argv"][1] = json!("wsl");
         source["workspaces"]["lab"]["tools"]["lane-wsl"] = wsl;
+        edit(source);
     })
     .await;
     for (mode, expected) in [

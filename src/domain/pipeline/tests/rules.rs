@@ -1083,6 +1083,32 @@ fn repairs_stay_with_the_first_candidate_until_it_errs() {
 }
 
 #[test]
+fn a_review_out_of_quota_never_goes_to_the_model_that_wrote_the_commit() {
+    let mut flow = ready_to_review(|stage, _, by| match (&*stage.id, &*by.provider) {
+        ("review", "antigravity") => Err("provider_paused"),
+        ("implement", "claude") => Err("lane_full"),
+        _ => Ok(0),
+    });
+    flow.plan();
+    let review = flow.only("review");
+    assert_eq!(flow.run(review).agent().unwrap().provider, "claude");
+    flow.load = |_, _, _| Ok(0);
+    let mut limited = full_lane();
+    limited["limited"] = json!(true);
+    limited["handle"] = json!({"session": "already-started"});
+    flow.settle(review, limited.clone()).unwrap();
+    assert_eq!(flow.run(review).outcome, Some(Outcome::NotStarted));
+    flow.plan();
+    let next = flow.only("review");
+    assert_eq!(flow.run(next).agent().unwrap().provider, "antigravity");
+    flow.settle(next, limited).unwrap();
+    let waiting = flow.plan().waiting;
+    let waits = |by: &Waiting| (by.stage == "review").then_some(by.reason);
+    assert_eq!(waiting.iter().find_map(waits), Some("provider_limited"));
+    assert!(flow.at("review", "").iter().all(|run| !run.open()));
+}
+
+#[test]
 fn a_full_lane_gives_the_work_away_and_a_waiting_tool_gives_up_its_resource() {
     let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
     let first = flow.only("implement");

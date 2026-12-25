@@ -17,6 +17,10 @@ Acquire ==
 
 NoAccount ==
     /\ lane.phase = "Ready"
+    /\ lane' = [lane EXCEPT !.phase = "Fallback", !.seat = FALSE]
+
+NoSeat ==
+    /\ lane.phase = "Ready"
     /\ lane' = [lane EXCEPT !.phase = IF lane.session = 0 THEN "Fallback" ELSE "Deferred",
                  !.seat = FALSE]
 
@@ -58,7 +62,9 @@ ProcessExit ==
 
 Orphan ==
     /\ lane.phase = "Running"
-    /\ lane' = [lane EXCEPT !.phase = "Errored", !.seat = FALSE, !.live = 0]
+    /\ \/ lane' = [lane EXCEPT !.phase = "Errored", !.seat = FALSE, !.live = 0]
+       \/ /\ lane.asks = 0
+          /\ lane' = [lane EXCEPT !.phase = "Ready", !.live = 0, !.asks = 1]
 
 ValidReport ==
     /\ lane.phase = "Review"
@@ -90,14 +96,14 @@ Wait ==
 
 Done == lane.phase \in Terminal /\ UNCHANGED vars
 
-Next == Acquire \/ NoAccount \/ (\E account \in Accounts : Launch(account))
+Next == Acquire \/ NoAccount \/ NoSeat \/ (\E account \in Accounts : Launch(account))
     \/ RepeatPoll \/ LostContact \/ RecoverContact \/ QuotaExit \/ QuotaReset
     \/ ProcessExit \/ Orphan \/ ValidReport \/ InvalidReport \/ Cancel \/ StopExit \/ Wait \/ Done
 
 OneLiveProcess == lane.live <= 1
 LiveOwnerHasSeat == lane.live > 0 => lane.seat /\ lane.session = 1 /\ lane.node = 1
 UnknownKeepsOwner == lane.phase = "Unknown" => lane.live = 1 /\ lane.seat /\ lane.node = 1 /\ lane.session = 1
-FallbackNoSession == lane.phase = "Fallback" => lane.session = 0 /\ lane.turns = 0 /\ ~lane.seat /\ lane.live = 0
+FallbackNotLive == lane.phase = "Fallback" => ~lane.seat /\ lane.live = 0
 DeferredSameSession == lane.phase = "Deferred" => lane.session = 1 /\ lane.turns > 0 /\ ~lane.seat /\ lane.live = 0
 QuotaDoesNotCountFailure == lane.quotaFailures = 0
 AskAtMostOnce == lane.asks <= 1
