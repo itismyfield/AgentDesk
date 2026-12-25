@@ -777,16 +777,6 @@ fn release_closed_hold(logical: &str, nonce: &str) {
     warn_release(logical, release_hold(nonce));
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn owned_first_prompt_for_tests(
-    turn: &CodexHerdrTurn<'_>,
-    record: &HostedExecution,
-    lineage: Lineage,
-) -> Result<(), String> {
-    let hook = crate::services::claude_tui::owner_input::launch_hook().ok_or("no owner hook")?;
-    first_input::submit_owned::<HerdrTarget>(turn, hook, lineage, record).map(drop)
-}
-
 fn first_prompt<T: CodexSeat>(
     turn: &CodexHerdrTurn<'_>,
     runtime: &Handle,
@@ -979,8 +969,6 @@ fn write_guarded(
     start: Option<(&Path, u64)>,
 ) -> Result<bool, SubmissionError> {
     let (logical, _, nonce) = at;
-    #[cfg(any(test, feature = "test-support"))]
-    crate::services::provider::herdr_before_start::test_input_boundary(cancel);
     let mut denied = false;
     let run = observed_input(
         cancel,

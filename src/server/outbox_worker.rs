@@ -148,7 +148,7 @@ pub(crate) mod origin_fixture {
         use std::sync::Arc;
         let (_db, pool, _origin) = fixture("72280700").await;
         let mut tx = pool.begin().await.unwrap();
-        let id = message_outbox::enqueue_outbox_pg_on_tx(
+        let id = message_outbox::enqueue_outbox_pg_on_tx_with_ttl(
             &mut tx,
             OutboxMessage {
                 target: "channel:72280700",
@@ -158,8 +158,10 @@ pub(crate) mod origin_fixture {
                 reason_code: Some("headless.delivery"),
                 session_key: None,
             },
+            0,
         )
         .await
+        .unwrap()
         .unwrap();
         tx.commit().await.unwrap();
         let mock = Discord::new().await;

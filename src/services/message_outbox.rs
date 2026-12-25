@@ -10,7 +10,6 @@ pub mod forward_exhausted;
 pub mod routine_incident;
 mod session_notice;
 pub mod source_registry;
-pub use session_notice::enqueue_session_notice_pg_on_tx;
 
 pub use crate::domain::outbound::outbox::identity::{
     ACTIONABLE_OPS_ALERT_BOT, dedupe_key_for_message, delivery_bot_for_target_session,
@@ -329,8 +328,7 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
         reason_code,
         session_key.as_deref(),
     );
-    let notice =
-        session_notice::designation(&mut **tx, message, attachment.is_some(), false).await?;
+    let notice = session_notice::designation(&mut **tx, message, attachment.is_some()).await?;
     let id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO message_outbox
          (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
@@ -393,13 +391,9 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
         return Ok(OutboxEnqueueOutcome::Cancelled);
     }
     let reason_code = normalized_reason_code(message.reason_code);
-    let notice = session_notice::designation(
-        &mut *pool.acquire().await?,
-        message,
-        attachment.is_some(),
-        false,
-    )
-    .await?;
+    let notice =
+        session_notice::designation(&mut *pool.acquire().await?, message, attachment.is_some())
+            .await?;
     let mut tx = pool.begin().await?;
     let id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO message_outbox
@@ -551,8 +545,7 @@ async fn enqueue_outbox_pg_on_tx_with_ttl_origin(
         })
         .flatten();
     release_expired_outbox_dedupe_key_pg(tx, dedupe_key.as_deref()).await?;
-    let notice =
-        session_notice::designation(&mut **tx, message, attachment.is_some(), false).await?;
+    let notice = session_notice::designation(&mut **tx, message, attachment.is_some()).await?;
     let id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO message_outbox
          (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
@@ -653,56 +646,6 @@ pub async fn enqueue_outbox_best_effort(
             error,
         );
     })
-}
-
-pub async fn enqueue_outbox_pg_on_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    message: OutboxMessage<'_>,
-) -> Result<i64, OutboxEnqueueError> {
-    enqueue_plain_on_tx(tx, message, None, false).await
-}
-
-pub async fn enqueue_outbox_pg_on_tx_with_attachment(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    message: OutboxMessage<'_>,
-    attachment: Option<OutboxAttachment<'_>>,
-) -> Result<i64, OutboxEnqueueError> {
-    enqueue_plain_on_tx(tx, message, attachment, false).await
-}
-
-async fn enqueue_plain_on_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    message: OutboxMessage<'_>,
-    attachment: Option<OutboxAttachment<'_>>,
-    explicit_completion: bool,
-) -> Result<i64, OutboxEnqueueError> {
-    validate_outbox_source(message.source)?;
-    let notice = session_notice::designation(
-        &mut **tx,
-        message,
-        attachment.is_some(),
-        explicit_completion,
-    )
-    .await?;
-    let (filename, content_type, data) = attachment_parts(attachment);
-    let session_key = normalized_session_key(message.target, message.session_key);
-    let id = crate::db::message_outbox::notice::insert_plain(
-        &mut **tx,
-        crate::db::message_outbox::notice::PlainRow {
-            target: message.target,
-            content: message.content,
-            bot: message.bot,
-            source: message.source,
-            reason_code: normalized_reason_code(message.reason_code),
-            session_key: session_key.as_deref(),
-            attachment_filename: filename,
-            attachment_content_type: content_type,
-            attachment_data: data,
-            session_notice: notice,
-        },
-    )
-    .await?;
-    Ok(id)
 }
 
 pub async fn enqueue_lifecycle_notification_pg(
@@ -851,7 +794,19 @@ mod postgres_source_contract_tests {
         assert_source_error(enqueue_outbox_best_effort(Some(&pool), forbidden_message()).await);
 
         let mut tx = pool.begin().await.expect("begin outbox source test tx");
-        assert_source_error(enqueue_outbox_pg_on_tx(&mut tx, forbidden_message()).await);
+        assert_source_error(
+            enqueue_outbox_pg_on_tx_with_ttl(&mut tx, forbidden_message(), 0).await,
+        );
+        assert_source_error(
+            enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
+                &mut tx,
+                forbidden_message(),
+            )
+            .await,
+        );
+        assert_source_error(
+            enqueue_outbox_pg_with_attachment_on_tx(&mut tx, forbidden_message(), None).await,
+        );
         tx.rollback().await.expect("rollback outbox source test tx");
         assert_eq!(row_count(&pool).await, 0);
     }

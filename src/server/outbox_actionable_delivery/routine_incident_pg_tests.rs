@@ -40,7 +40,7 @@ async fn incident(pool: &PgPool, name: &str) -> i64 {
 
 async fn input(pool: &PgPool, name: &str) -> i64 {
     let mut tx = pool.begin().await.unwrap();
-    let row = message_outbox::enqueue_outbox_pg_on_tx(
+    let row = message_outbox::enqueue_outbox_pg_on_tx_with_ttl(
         &mut tx,
         OutboxMessage {
             target: "channel:6551001",
@@ -50,8 +50,10 @@ async fn input(pool: &PgPool, name: &str) -> i64 {
             reason_code: Some(INPUT),
             session_key: Some(name),
         },
+        0,
     )
     .await
+    .unwrap()
     .unwrap();
     tx.commit().await.unwrap();
     row
