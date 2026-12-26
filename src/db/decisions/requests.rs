@@ -24,6 +24,7 @@ pub struct CampaignWait {
     pub approve: String,
 }
 
+#[derive(Default)]
 pub struct NewRequest<'a> {
     pub agent_id: &'a str,
     pub logical_channel_id: u64,

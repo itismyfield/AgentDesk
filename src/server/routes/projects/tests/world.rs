@@ -90,6 +90,7 @@ struct Bots {
     pool: PgPool,
     auto_limit: Arc<AtomicBool>,
     started: UnboundedSender<Turn>,
+    reviews: UnboundedSender<Turn>,
     busy: Arc<AtomicBool>,
     held: watch::Sender<bool>,
     stalled: watch::Sender<bool>,
@@ -141,7 +142,11 @@ impl RoutineBotHttpPort for Bots {
                 channel: request.channel_id,
                 prompt: request.prompt,
             };
-            if turn.origin.starts_with("project-limit:") && self.auto_limit.load(Ordering::SeqCst) {
+            if turn.origin.starts_with("project-rule:") {
+                self.reviews.send(turn)?;
+            } else if turn.origin.starts_with("project-limit:")
+                && self.auto_limit.load(Ordering::SeqCst)
+            {
                 answer_limit(&self.pool, &turn, "escalate", "lab-agent").await?;
             } else {
                 self.started.send(turn)?;
@@ -192,6 +197,16 @@ async fn record_choice(
     let reason = "src/a.rs 입력/출력 기준 누락을 보완합니다 file:///srv/demo/note \
         https://example.test/blob?sig=demo-only C:\\drafts\\demo 결과 경로=/Users/example/private_build";
     let text = json!({"run_id": id, "choice": choice, "reason": reason}).to_string();
+    transcript(pool, turn, turn_id, &text, agent).await
+}
+
+pub(super) async fn transcript(
+    pool: &PgPool,
+    turn: &Turn,
+    turn_id: &str,
+    text: &str,
+    agent: &str,
+) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO session_transcripts (turn_id, channel_id, provider, agent_id, events_json)
                  VALUES ($1, $2, $3, $4, $5)",
@@ -344,7 +359,9 @@ pub(super) struct World {
     pub body: &'static str,
     discord: MockDiscord,
     started: UnboundedSender<Turn>,
+    reviews: UnboundedSender<Turn>,
     turns: UnboundedReceiver<Turn>,
+    pub rules: UnboundedReceiver<Turn>,
     port: u16,
     _root: TestEnvVarGuard,
     _gh: TestEnvVarGuard,
@@ -589,6 +606,7 @@ impl World {
             Some((200, channel))
         }));
         let (started, turns) = unbounded_channel();
+        let (reviews, rules) = unbounded_channel();
         Self {
             site,
             tools,
@@ -604,6 +622,8 @@ impl World {
             body: "## DoD\n- [ ] 눌린다",
             discord: discord.await,
             started,
+            reviews,
+            rules,
             turns,
             port,
             _root: root,
@@ -623,6 +643,7 @@ impl World {
             pool: self.site.pool.clone(),
             auto_limit: self.auto_limit.clone(),
             started: self.started.clone(),
+            reviews: self.reviews.clone(),
             busy: self.busy.clone(),
             held: self.held.clone(),
             stalled: self.stalled.clone(),
