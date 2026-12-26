@@ -179,25 +179,21 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             }
             Reply::To {
                 binding,
-                record: false,
+                record,
                 marks,
                 inputs,
-            } => (binding, marks, inputs),
-            Reply::To {
-                binding,
-                marks,
-                inputs,
-                ..
             } => {
-                if let Err(error) = self.store.record_anchor(&binding) {
-                    tracing::warn!(channel = self.channel, %error, "[tui_o] reply anchor held");
-                    return Err(super::super::diagnostics::before_prepare(
-                        piece,
-                        "reply_anchor_write",
-                        Step::LeaseBusy,
-                    ));
+                if record {
+                    self.store.record_anchor(&binding).map_err(|error| {
+                        tracing::warn!(channel = self.channel, %error, "[tui_o] reply anchor held");
+                        super::super::diagnostics::before_prepare(
+                            piece,
+                            "reply_anchor_write",
+                            Step::LeaseBusy,
+                        )
+                    })?;
+                    anchors.pinned([binding.clone()]);
                 }
-                anchors.pinned([binding.clone()]);
                 (binding, marks, inputs)
             }
         };
@@ -214,6 +210,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         tracing::info!(channel = self.channel, run_start = binding.run_start,
             anchor, range = ?coord.range, "[tui_o] reply anchored");
         Ok(Some(anchor))
+    }
+
+    pub(super) fn executed(&self, output: Option<&Artifact>) -> bool {
+        let scope = self.port.output_scope();
+        let executed = scope.is_none_or(|scope| scope.executed(output));
+        if !executed {
+            let channel = self.channel;
+            tracing::warn!(channel, ?output, "[tui_o] other execution's output closed");
+        }
+        executed
     }
 
     pub(super) fn piece_origins(&self, key: &PieceKey) -> (Option<Artifact>, Option<u64>) {

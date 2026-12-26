@@ -228,12 +228,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     rejected,
                     super::pieces::PieceWork {
                         tool_card_members: Vec::new(),
-                        output_origin: self
-                            .writer
-                            .store()
-                            .ledger()
-                            .output_origin(rejected)
-                            .cloned(),
                         unit_key: piece.unit_key.clone(),
                         index: piece.piece_index,
                         payload: piece.payload.clone(),

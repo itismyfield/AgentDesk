@@ -28,6 +28,8 @@ mod headless_turn;
 pub(crate) use headless_turn::replay_start_tests::Host as HeadlessHost;
 pub(in crate::services::discord) mod input_payload;
 mod intake_turn;
+#[cfg(test)]
+pub(in crate::services::discord) use intake_turn::worker_entry::worker_replay_admission;
 use intake_turn::{PromptContext, Running, Selection, TurnStart, Unprepared};
 mod latency_spans;
 mod pre_admission_control;

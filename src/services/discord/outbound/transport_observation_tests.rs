@@ -200,6 +200,7 @@ async fn owner_fence_withholds_changed_or_revoked_output_and_bounds_the_request_
     let scope = output::Scope {
         pool: pool.clone(),
         provider: "claude".into(),
+        execution: None,
     };
     let artifact = origin.seal("body");
     let channel = ChannelId::new(CHANNEL);

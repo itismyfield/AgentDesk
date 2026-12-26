@@ -102,7 +102,8 @@ pub(crate) async fn preflight_source(pool: &PgPool, input: &CanonicalInput) -> R
     }
     let registered = receipts
         .iter()
-        .any(|r| r.disposition == Disposition::RegisteredNotStarted);
+        .filter(|r| r.disposition == Disposition::RegisteredNotStarted)
+        .count();
     let blocking: Vec<_> = receipts
         .into_iter()
         .filter(|r| {
@@ -121,9 +122,9 @@ pub(crate) async fn preflight_source(pool: &PgPool, input: &CanonicalInput) -> R
             false => ReplayPreflight::Defer(ReplayDefer::MixedSources),
         };
     }
-    if registered {
-        ReplayPreflight::Defer(ReplayDefer::UnstartedReceipt)
-    } else {
-        ReplayPreflight::LegacyUnprotected
+    match registered {
+        0 => ReplayPreflight::LegacyUnprotected,
+        1 => ReplayPreflight::Defer(ReplayDefer::UnstartedReceipt),
+        _ => ReplayPreflight::Defer(ReplayDefer::MixedSources),
     }
 }

@@ -688,7 +688,6 @@ mod settle_over_http {
         let payload = PAYLOAD.to_owned();
         let piece = Derived::Piece(PieceWork {
             tool_card_members: Vec::new(),
-            output_origin: None,
             unit_key: unit_key.clone(),
             index: 0,
             payload,

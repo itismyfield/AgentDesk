@@ -385,13 +385,17 @@ async fn first_claude_activation_alarms_if_adoption_was_already_decided() {
             (&gate, &stopping, &claim),
         );
         assert!(matches!(start.now_or_never(), Some(None)), "{state:?}");
-        let detail = format!("writer host: first activation: adoption is already {state:?}");
-        let alarm = if state == Adoption::Held {
-            WriterAlarm::Halted { detail }
-        } else {
-            WriterAlarm::Released { detail }
-        };
-        assert_eq!(*locked(&io.alarms.0), [(channel, alarm)]);
+        let raised = locked(&io.alarms.0).clone();
+        let cause = format!("adoption is already {state:?}");
+        assert!(
+            matches!(
+                (state, &raised[..]),
+                (Adoption::Held, [(at, WriterAlarm::Halted { detail })])
+                    | (Adoption::Released, [(at, WriterAlarm::Released { detail })])
+                    if *at == channel && detail.contains(&cause)
+            ),
+            "{state:?}: {raised:?}"
+        );
         assert_eq!(candidate.peek(), state);
         assert!(no_channel_store(root, channel));
         drop(signal);

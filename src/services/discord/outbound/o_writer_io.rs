@@ -1,6 +1,7 @@
 pub mod agy;
 mod attachment;
 
+use crate::services::cluster::intake_router_hook::owner_record::output;
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -31,7 +32,7 @@ const _: () = assert!(
 pub struct GatewayPort {
     http: Arc<serenity::Http>,
     bot_id: u64,
-    owner: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
+    owner: Option<output::Scope>,
     agy_correlation: Option<agy::Correlation>,
     preview_source: Option<ChannelId>,
     reply_to: Option<u64>,
@@ -61,10 +62,7 @@ impl GatewayPort {
         }
     }
 
-    pub fn with_owner_scope(
-        mut self,
-        scope: crate::services::cluster::intake_router_hook::owner_record::output::Scope,
-    ) -> Self {
+    pub fn with_owner_scope(mut self, scope: output::Scope) -> Self {
         self.owner = Some(scope);
         self
     }
@@ -83,12 +81,13 @@ impl GatewayPort {
         else {
             return None;
         };
-        Some(Self::new(http.clone(), bot.id.get()).with_owner_scope(
-            crate::services::cluster::intake_router_hook::owner_record::output::Scope {
+        Some(
+            Self::new(http.clone(), bot.id.get()).with_owner_scope(output::Scope {
                 pool: pool.clone(),
                 provider: provider.to_owned(),
-            },
-        ))
+                execution: None,
+            }),
+        )
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -158,10 +157,10 @@ fn refusal(status: Option<u16>) -> Option<u16> {
 }
 
 async fn owner_guarded(
-    scope: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
+    scope: Option<output::Scope>,
     channel: u64,
     content: String,
-    origin: Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
+    origin: Option<output::Artifact>,
     request: impl Future<Output = PostOutcome> + Send + 'static,
 ) -> PostOutcome {
     let guard = match acquire_output(scope.as_ref(), channel, &content, origin.as_ref()).await {
@@ -195,8 +194,8 @@ impl DiscordPort for GatewayPort {
         self.settlement_look_delays
     }
 
-    fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
-        self.owner.as_ref().map(|scope| &scope.pool)
+    fn output_scope(&self) -> Option<&output::Scope> {
+        self.owner.as_ref()
     }
 
     fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {
@@ -217,9 +216,7 @@ impl DiscordPort for GatewayPort {
         message: u64,
         content: String,
         original: String,
-        origin: Option<
-            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
-        >,
+        origin: Option<output::Artifact>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let http = Arc::clone(&self.http);
         let request = async move {
@@ -329,9 +326,7 @@ impl DiscordPort for GatewayPort {
         &self,
         channel: u64,
         content: String,
-        origin: Option<
-            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
-        >,
+        origin: Option<output::Artifact>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let request = self.post(channel, content.clone());
         owner_guarded(self.owner.clone(), channel, content, origin, request)
@@ -341,9 +336,7 @@ impl DiscordPort for GatewayPort {
         &self,
         channel: u64,
         content: String,
-        origin: Option<
-            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
-        >,
+        origin: Option<output::Artifact>,
         reply_to: Option<u64>,
         nonce: Option<String>,
         body: bool,
@@ -361,9 +354,7 @@ impl DiscordPort for GatewayPort {
         &self,
         channel: u64,
         caption: String,
-        origin: Option<
-            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
-        >,
+        origin: Option<output::Artifact>,
         bytes: Vec<u8>,
         filename: String,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {

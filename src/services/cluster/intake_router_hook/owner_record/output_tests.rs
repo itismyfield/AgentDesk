@@ -8,6 +8,7 @@ async fn output_origin_withheld_source_never_authorizes_fresh_effect_pg() {
     let scope = Scope {
         pool: pool.clone(),
         provider: "claude".into(),
+        execution: None,
     };
     let artifact = origin.seal("answer");
     let mut tx = pool.begin().await.unwrap();

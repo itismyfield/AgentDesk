@@ -61,7 +61,7 @@ pub(crate) async fn execute_intake_turn_core(
     .await
 }
 
-async fn worker_replay_admission(
+pub(in crate::services::discord) async fn worker_replay_admission(
     shared: &Arc<SharedData>,
     request: &IntakeRequest,
 ) -> Option<(IntakeExecution, &'static str)> {
@@ -69,9 +69,7 @@ async fn worker_replay_admission(
     use crate::services::discord::router::intake_dispatch::replay_admission::{
         self as admission, ReplayPreflight,
     };
-    if request.intake_outbox_id.is_none() {
-        return None;
-    }
+    let delivery = request.intake_outbox_id?;
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Some((IntakeExecution::Deferred, "deferred_no_pool"));
     };
@@ -82,10 +80,13 @@ async fn worker_replay_admission(
         request.source_message_ids.iter().map(|source| source.get()),
         &request.user_text,
     );
-    if input_start::has_custody(pool, &input).await.unwrap_or(true) {
-        return Some((IntakeExecution::Deferred, "deferred_custody"));
-    }
     match admission::preflight_source(pool, &input).await {
+        ReplayPreflight::Defer(admission::ReplayDefer::UnstartedReceipt) => {
+            (!input_start::start_delivery(pool, &input, delivery)
+                .await
+                .unwrap_or(false))
+            .then_some((IntakeExecution::Deferred, "deferred_custody"))
+        }
         ReplayPreflight::LegacyUnprotected => None,
         ReplayPreflight::ConsumeProtected => {
             Some((IntakeExecution::ConsumedProtected, "protected"))
