@@ -49,7 +49,9 @@ pub async fn clear_channel(
     let actor = format!("api:{caller}");
     #[cfg(unix)]
     if let Some(ids) = body.idle_family {
-        use crate::services::{discord::commands::node::movement::family, session_forwarding};
+        use crate::services::{
+            discord::commands::node::movement::verify_family, session_forwarding,
+        };
         use adk_discord::services::discord::shared_state::IdleClear;
         let Some(Extension(axum::extract::ConnectInfo(peer))) = peer else {
             return unavailable();
@@ -66,19 +68,14 @@ pub async fn clear_channel(
             return unavailable();
         };
         let gate = shared.dispatch.admission_gate(channel_id.get());
-        let (Ok(_gate), Some(pool)) = (gate.try_write_owned(), &shared.pg_pool) else {
+        let (Ok(_gate), Some(local)) = (gate.try_write_owned(), local) else {
             return unavailable();
         };
-        let sent: std::collections::HashSet<_> = ids.iter().copied().collect();
-        if sent.len() != ids.len()
-            || sent.contains(&0)
-            || !family(pool, shared.provider.as_str(), channel_id.get())
-                .await
-                .is_ok_and(|known| known.iter().all(|id| sent.contains(id)))
-        {
+        let runtime = IdleClear(&http, &shared);
+        if verify_family(runtime, &ids, local).await.is_err() {
             return refusal(StatusCode::CONFLICT, "unverified idle clear");
         }
-        let result = IdleClear(&http, &shared).run(&ids, &actor).await;
+        let result = runtime.run(&ids, &actor).await;
         return (StatusCode::OK, Json(json!(result)));
     }
     let outcome = registry

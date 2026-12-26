@@ -766,24 +766,6 @@ async fn clear_idle(
             return Err(false);
         }
         drop(state);
-        let mailbox = shared.mailbox(channel);
-        mailbox
-            .v2_ensure_channel(&shared.queue_persistence_context(provider), channel)
-            .await
-            .map_err(|_| false)?;
-        let current = mailbox.try_snapshot().await.map_err(|_| false)?;
-        if current.cancel_token.is_some()
-            || current.pending_user_dispatch.is_some()
-            || current.v2_queue != Some((0, false))
-            || !current.intervention_queue.is_empty()
-            || shared
-                .session_transition_locks
-                .lock(channel)
-                .try_lock()
-                .is_err()
-        {
-            return Err(false);
-        }
         match canonical_host(shared, pool, channel).await {
             HostedLookup::Missing => {}
             HostedLookup::Found(row) => match &row.record {

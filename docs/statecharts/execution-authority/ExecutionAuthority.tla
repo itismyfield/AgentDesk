@@ -278,12 +278,14 @@ UnconditionalAdmissionResumes == <>[]Admitted
 
 
 InputStates == {"idle", "busy", "queued", "unknown"}
-MoveInit(family) ==
+MoveInit(family, childOwner) ==
     /\ BootInit /\ pg = "A"
-    /\ move = [home |-> pg, owner |-> [c \in family |-> pg],
+    /\ move = [home |-> pg, initialChild |-> childOwner,
+               owner |-> [c \in family |-> IF c = "parent" THEN pg ELSE childOwner],
                link |-> [c \in family |-> 0], input |-> [c \in family |-> "idle"],
                frozen |-> FALSE, exact |-> {}, arrived |-> {}, delivered |-> {}]
 
+Targets(family) == {c \in family : move.owner[c] = pg}
 Ready(family) == \A c \in family : move.input[c] = "idle"
 Choose(family) ==
     /\ ~move.frozen /\ Ready(family) /\ changes < MaxChange
@@ -291,15 +293,16 @@ Choose(family) ==
     /\ UNCHANGED <<pg, changes>>
 
 ExactEnd(c) ==
-    /\ move.frozen /\ c \notin move.exact
+    /\ move.frozen /\ move.owner[c] = pg /\ c \notin move.exact
     /\ move' = [move EXCEPT !.exact = @ \cup {c}]
     /\ UNCHANGED <<pg, changes>>
 
 CommitMove(family) ==
-    /\ move.frozen /\ move.exact = family
+    /\ move.frozen /\ move.exact = Targets(family)
     /\ pg' \in Owners \ {pg} /\ changes' = changes + 1
-    /\ move' = [move EXCEPT !.link = [c \in family |-> MaxChange+1],
-                  !.owner = [c \in family |-> pg'], !.home = pg',
+    /\ move' = [move EXCEPT !.link = [c \in family |-> IF c \in move.exact THEN MaxChange+1 ELSE move.link[c]],
+                  !.owner = [c \in family |-> IF c \in move.exact THEN pg' ELSE move.owner[c]],
+                  !.home = pg',
                   !.exact = {}, !.frozen = FALSE]
 
 Rollback ==
@@ -324,9 +327,13 @@ MoveNext(family) ==
 Aligned(family) ==
     /\ move.home = pg /\ (move.frozen => Ready(family))
     /\ move.delivered \subseteq move.arrived
-    /\ \A c \in family : move.owner[c] = pg /\ move.link[c] \in {MaxChange+1, changes}
+    /\ move.exact \subseteq Targets(family)
+    /\ \A c \in family :
+        LET other == c # "parent" /\ move.initialChild # "A"
+        IN /\ move.owner[c] = (IF other /\ changes = 0 THEN move.initialChild ELSE pg)
+           /\ move.link[c] \in (IF other /\ changes = 1 THEN {0, changes} ELSE {MaxChange+1, changes})
 
 Parent == {"parent"}
-MoveSpec == MoveInit(Parent) /\ [][MoveNext(Parent)]_vars
+MoveSpec == MoveInit(Parent, "A") /\ [][MoveNext(Parent)]_vars
 MoveAligned == Aligned(Parent)
 ====
