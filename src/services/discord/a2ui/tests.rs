@@ -433,10 +433,11 @@ fn button_without_picker_defaults_to_empty_context() {
 
 fn choice_card(control: Value) -> (Surface, String) {
     let card = Surface::publication(&json!({"version":"1.0","createSurface":{
-        "surfaceId":"survey","catalogId":super::OPENUI,"dataModel":{"a":["v"],"ab":["v"]},
+        "surfaceId":"survey","catalogId":super::OPENUI,"dataModel":{"a":["v","w"],"ab":["v"]},
         "components":[{"id":"root","component":"Column","children":["a","ab","go"]},
-            {"id":"a","component":"Select","value":{"@path":"/a"},"options":[{"label":"서울","value":"v"}]},
-            {"id":"ab","component":"Select","value":{"@path":"/ab"},"options":[{"label":"부산","value":"v"}]},
+            {"id":"a","component":"Select","variant":"multipleSelection","value":{"@path":"/a"},
+                "options":[{"label":"서울","value":"v"},{"label":"부산","value":"w"}]},
+            {"id":"ab","component":"Select","value":{"@path":"/ab"},"options":[{"label":"대전","value":"v"}]},
             {"id":"label","component":"Text","text":"보내기"},control]}}))
     .unwrap();
     let sent = card.card("t", 1, Phase::Pressed("보냄", 2)).unwrap();
@@ -460,11 +461,11 @@ fn sent_line_names_only_the_choices_the_control_sends() {
     for (control, line) in [
         (
             context_button(json!({"picked":{"@path":"/a"}})),
-            "보냄 · 서울",
+            "보냄 · 서울, 부산",
         ),
         (
             context_button(json!({"all":{"@path":"/"}})),
-            "보냄 · 서울, 부산",
+            "보냄 · 서울, 부산, 대전",
         ),
         (context_button(json!({"kind":"fixed"})), "보냄 · 보내기"),
         (form, "보냄 · 보내기"),
@@ -475,8 +476,11 @@ fn sent_line_names_only_the_choices_the_control_sends() {
 
 #[test]
 fn scalar_selection_context_keeps_the_sent_label() {
-    let (mut card, line) = choice_card(context_button(json!({"city":{"@path":"/a/0"}})));
-    let (action, _) = card.activate(2, None).unwrap();
-    assert_eq!(action.unwrap()["action"]["context"], json!({"city":"v"}));
-    assert_eq!(line, "보냄 · 서울");
+    for (path, value, sent) in [("/a/0", "v", "보냄 · 서울"), ("/a/1", "w", "보냄 · 부산")]
+    {
+        let (mut card, line) = choice_card(context_button(json!({"city":{"@path":path}})));
+        let (action, _) = card.activate(2, None).unwrap();
+        assert_eq!(action.unwrap()["action"]["context"], json!({"city":value}));
+        assert_eq!(line, sent);
+    }
 }

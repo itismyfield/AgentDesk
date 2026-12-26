@@ -196,7 +196,8 @@ impl Fixture {
         self.recover().await.unwrap();
     }
     fn parts(&self) -> Vec<Value> {
-        let card = &self.mock.lock().unwrap().edits.last().unwrap()["components"][0];
+        let mock = self.mock.lock().unwrap();
+        let card = &mock.edits.last().unwrap()["components"][0];
         card["components"].as_array().unwrap().clone()
     }
     async fn check(&self, state: &str, displayed: i64, status: &str) {
