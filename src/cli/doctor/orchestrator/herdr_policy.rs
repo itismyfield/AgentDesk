@@ -3,13 +3,17 @@ use super::runtime_checks::{check_degraded_reasons, check_runtime_root, check_se
 use super::service_manager::check_service_manager;
 use super::*;
 
-pub(super) fn build_core_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
+pub(super) fn build_core_checks(
+    cfg: &config::Config,
+    snapshot: &HealthSnapshot,
+    current_audit: Option<Check>,
+) -> Vec<Check> {
     let mut checks = vec![
         check_server_running(snapshot),
         discord_checks::check_discord_bot(snapshot),
         check_degraded_reasons(snapshot),
         check_health_db_dashboard(snapshot),
-        check_config_audit(snapshot),
+        current_audit.unwrap_or_else(|| check_config_audit(snapshot)),
         api_exposure::check_server_api_exposure(cfg),
         check_runtime_root(),
         config_dir_checks::check_data_dir(cfg),
@@ -146,6 +150,57 @@ fn check_health_db_dashboard(snapshot: &HealthSnapshot) -> Check {
     }
 }
 
+pub(super) fn check_config_file() -> Check {
+    let path = config::resolved_config_path();
+    let base = CheckTemplate::new("config_audit", CheckGroup::Core, "Config Audit")
+        .with_subsystem("config_audit")
+        .with_path(path.display().to_string())
+        .with_security_exposure(SecurityExposure::LocalPath);
+    let report = (|| -> anyhow::Result<_> {
+        let cfg = config::load_from_path(&path)?;
+        config::session_hosts::audit_tui_hosts(&cfg)
+            .map_err(|error| anyhow::anyhow!("Invalid config {}: {error:#}", path.display()))?;
+        let root =
+            config::runtime_root().ok_or_else(|| anyhow::anyhow!("runtime root unavailable"))?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        Ok(runtime.block_on(
+            crate::services::discord_config_audit::audit_config_for_doctor(
+                &root,
+                path.clone(),
+                cfg,
+            ),
+        ))
+    })();
+    match report {
+        Err(error) => base.fail(
+            crate::utils::redact::redact_known_secrets(&format!("{error:#}")),
+            "Fix the configuration file and run agentdesk doctor again.",
+        ),
+        Ok(report) => {
+            let detail = format!(
+                "status={} warnings={} actions={}",
+                report.status,
+                report.warnings_count,
+                report.actions.len()
+            );
+            let base = base.with_evidence(config_audit_evidence(&json!(&report)));
+            if report.warnings.is_empty() {
+                base.ok(detail)
+            } else {
+                base.warn(
+                    crate::utils::redact::redact_known_secrets(&format!(
+                        "{detail}; {}",
+                        report.warnings.join("; ")
+                    )),
+                    "Review the current configuration and stored agent roster.",
+                )
+            }
+        }
+    }
+}
+
 fn check_config_audit(snapshot: &HealthSnapshot) -> Check {
     let base = CheckTemplate::new("config_audit", CheckGroup::Core, "Config Audit")
         .with_subsystem("config_audit");
@@ -180,18 +235,7 @@ fn check_config_audit(snapshot: &HealthSnapshot) -> Check {
         .and_then(Value::as_array)
         .map(Vec::len)
         .unwrap_or(0);
-    let db = report.get("db").cloned().unwrap_or_else(|| json!({}));
-    let evidence = json!({
-        "status": status,
-        "warnings_count": warnings_count,
-        "actions_count": actions_count,
-        "db": {
-            "missing_agents": db.get("missing_agents").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
-            "extra_agents": db.get("extra_agents").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
-            "mismatched_agents": db.get("mismatched_agents").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
-            "synced_agents": db.get("synced_agents").cloned().unwrap_or(Value::Null)
-        }
-    });
+    let evidence = config_audit_evidence(report);
     let detail = format!("status={status} warnings={warnings_count} actions={actions_count}");
     let tmpl = with_path
         .with_evidence(evidence)
@@ -207,6 +251,34 @@ fn check_config_audit(snapshot: &HealthSnapshot) -> Check {
         .with_expected_actual("config audit ok", detail)
         .with_next_steps(vec![format!("curl -s {endpoint}")])
     }
+}
+
+fn config_audit_evidence(report: &Value) -> Value {
+    let status = report
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let warnings_count = report
+        .get("warnings_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let actions_count = report
+        .get("actions")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    let db = report.get("db").cloned().unwrap_or_else(|| json!({}));
+    json!({
+        "status": status,
+        "warnings_count": warnings_count,
+        "actions_count": actions_count,
+        "db": {
+            "missing_agents": db.get("missing_agents").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+            "extra_agents": db.get("extra_agents").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+            "mismatched_agents": db.get("mismatched_agents").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+            "synced_agents": db.get("synced_agents").cloned().unwrap_or(Value::Null)
+        }
+    })
 }
 
 #[cfg(test)]

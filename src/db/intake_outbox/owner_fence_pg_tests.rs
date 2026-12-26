@@ -107,8 +107,7 @@ async fn write(pool: &PgPool, id: i64, action: usize) -> Result<bool, sqlx::Erro
 }
 
 #[tokio::test]
-async fn pending_insert_metadata_and_operator_retry_preserve_payload_pg() {
-    use crate::db::intake_outbox_force_fail::force_fail_and_retry_as_new;
+async fn pending_insert_metadata_and_pre_accept_retry_preserve_payload_pg() {
     use sqlx::{Column, Executor, SqlSafeStr, Statement};
 
     let pg = TestPostgresDb::create().await;
@@ -121,11 +120,19 @@ async fn pending_insert_metadata_and_operator_retry_preserve_payload_pg() {
     assert_eq!(statement.columns().len(), 1);
     assert_eq!(statement.columns()[0].name(), "id");
 
-    let id = seed(&pool, "pending-retry", "accepted", false).await;
+    sqlx::query(
+        "INSERT INTO worker_nodes (instance_id,status,labels,capabilities,last_heartbeat_at)
+         VALUES ('fence-worker','online','[]',$1,NOW())",
+    )
+    .bind(json!({"intake_worker":{"enabled":true,"providers":["claude"],"features":["attachment_bundle_v1"]}}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let id = seed(&pool, "pending-retry", "failed_pre_accept", false).await;
     sqlx::query(
         r#"UPDATE intake_outbox
            SET request_owner_name='Tester', reply_context='previous reply', dm_hint=true,
-               execution_requirements='{"version":1}', attachment_refs='[{"bundle_id":"upload"}]',
+               execution_requirements='{"nodes":[]}', attachment_refs='[{"bundle_id":"upload"}]',
                replay_source_message_ids=ARRAY[user_msg_id, 'earlier']
            WHERE id=$1"#,
     )
@@ -134,10 +141,14 @@ async fn pending_insert_metadata_and_operator_retry_preserve_payload_pg() {
     .await
     .unwrap();
     let source = snapshot(&pool, id).await;
-    let retry = force_fail_and_retry_as_new(&pool, id, "operator retry")
-        .await
-        .unwrap();
-    assert_eq!(snapshot(&pool, id).await["status"], "failed_post_accept");
+    let FailedPreAcceptSweepOutcome::Retried { new_id: retry, .. } =
+        sweep_failed_pre_accept_once(&pool, 4, 60, None)
+            .await
+            .unwrap()
+    else {
+        panic!("pre-accept row should retry");
+    };
+    assert_eq!(snapshot(&pool, id).await, source);
     let child = snapshot(&pool, retry).await;
     assert_eq!(child["status"], "pending");
     assert_eq!(child["parent_outbox_id"], id);

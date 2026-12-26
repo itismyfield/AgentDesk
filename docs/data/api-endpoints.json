@@ -4291,7 +4291,7 @@
   },
   {
     "category": "queue",
-    "description": "Set one channel override on the Full server. Send exactly one of model or effort as a string. Use default to remove that override. The channel binding selects the provider, including a thread's parent binding. Only the target channel changes. Discord validation and the same session policy apply, including automatic effort reset for a model change. A running turn is never interrupted. HTTP 200 reports applied, deferred (saved for a later turn or launch), or unchanged. A refusal returns 409 and an unconfirmed save or application returns 500. The notice explains timing or failure. CLI usage is agentdesk channel-settings --channel <id> --model opus or --effort default.",
+    "description": "Set one channel override on the Full server. Send exactly one of model or effort as a string. Use default to remove that override. The channel binding selects the provider, including a thread's parent binding. Only the target channel changes. Discord validation and the same session policy apply, including automatic effort reset for a model change. A running turn is never interrupted. HTTP 200 reports applied, deferred (saved for a later turn or launch), or unchanged. A refusal returns 409 and an unconfirmed save or application returns 500. The notice explains timing or failure. Use this route with agentdesk api POST or the dashboard.",
     "example": {
       "request": {
         "body": {
