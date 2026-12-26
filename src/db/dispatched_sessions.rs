@@ -12,7 +12,8 @@ mod provider_session_claim;
 pub use provider_session_claim::normalized_provider_session;
 mod provider_session_selector;
 pub use provider_session_selector::{
-    ProviderSessionIds, load_provider_session_ids_pg, rebind_session_provider_by_id_pg,
+    ProviderSessionIds, RecordedTurn, load_provider_session_ids_pg,
+    rebind_session_provider_by_id_pg,
 };
 #[path = "dispatched_sessions/provider_resume_fence.rs"]
 pub mod provider_resume_fence;

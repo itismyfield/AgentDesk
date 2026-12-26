@@ -1524,6 +1524,7 @@ fn write_agentdesk_config(
     for mapping in resolved_channels {
         let workspace = tilde_display_path(&runtime_root.join("workspaces").join(&mapping.role_id));
         let agent = onboarding_agent(&mut config, &mapping.role_id, provider, mapping.kind)?;
+        agent.provider = provider.to_string();
         let mut channel =
             onboarding_channel(agent, provider, &mapping.channel_id, &mapping.channel_name);
         channel.workspace = Some(workspace);
@@ -1611,27 +1612,24 @@ async fn persist_onboarding_pg(
     .map_err(|error| format!("failed to persist postgres onboarding kv_meta: {error}"))?;
 
     for mapping in resolved_channels {
-        sqlx::query(
-            "INSERT INTO agents (id, name, provider, discord_channel_id, description, system_prompt, status)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
-             ON CONFLICT (id) DO UPDATE SET
-               name = COALESCE(EXCLUDED.name, agents.name),
-               provider = COALESCE(EXCLUDED.provider, agents.provider),
-               discord_channel_id = EXCLUDED.discord_channel_id,
-               description = COALESCE(EXCLUDED.description, agents.description),
-               system_prompt = COALESCE(EXCLUDED.system_prompt, agents.system_prompt),
-               updated_at = NOW()",
+        crate::db::agents::store_onboarded_agent_pg(
+            &mut tx,
+            &crate::db::agents::OnboardedAgent {
+                id: &mapping.role_id,
+                provider,
+                channel_id: &mapping.channel_id,
+                description: mapping.description.as_deref(),
+                system_prompt: mapping.system_prompt.as_deref(),
+                new_status: ONBOARDING_NEW_AGENT_STATUS,
+            },
         )
-        .bind(&mapping.role_id)
-        .bind(&mapping.role_id)
-        .bind(provider)
-        .bind(&mapping.channel_id)
-        .bind(&mapping.description)
-        .bind(&mapping.system_prompt)
-        .bind(ONBOARDING_NEW_AGENT_STATUS)
-        .execute(&mut *tx)
         .await
-        .map_err(|error| format!("failed to upsert postgres agent {}: {error}", mapping.role_id))?;
+        .map_err(|error| {
+            format!(
+                "failed to upsert postgres agent {}: {error}",
+                mapping.role_id
+            )
+        })?;
     }
 
     tx.commit()

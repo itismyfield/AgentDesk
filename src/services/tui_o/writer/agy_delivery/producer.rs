@@ -858,18 +858,9 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
     }
 
     async fn discard(&mut self, selector: &str) -> Result<(), String> {
-        let owner = &self.record.owner;
-        let cleared = sqlx::query(
-            "UPDATE sessions SET raw_provider_session_id=NULL
-               WHERE provider='antigravity' AND identity_kind='discord_channel'
-                 AND discord_token_hash=$1 AND channel_id=$2 AND instance_id=$3
-                 AND hosted_execution=$4 AND raw_provider_session_id=$5
-                 AND (active_turn_nonce IS NULL OR active_turn_nonce=$6 OR status IN ('idle','disconnected'))",
-        )
-        .bind(&owner.discord_token_hash).bind(&owner.channel_id).bind(&owner.owner_node)
-        .bind(sqlx::types::Json(&self.record)).bind(selector).bind(self.turn_nonce.to_string())
-        .execute(self.pool).await.map_err(problem)?;
-        if cleared.rows_affected() != 1 {
+        let nonce = self.turn_nonce.to_string();
+        let discard = self.record.discard_selector_pg(self.pool, selector, &nonce);
+        if !discard.await.map_err(problem)? {
             return Err("agy rejected selector no longer belongs to the launch".into());
         }
         self.raw = None;
@@ -877,18 +868,11 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
     }
 
     async fn bind(&mut self, session: &str) -> Result<(), String> {
-        let owner = &self.record.owner;
-        let saved = sqlx::query(
-            "UPDATE sessions SET raw_provider_session_id=$1, status='turn_active',
-                    active_turn_nonce=$7, last_heartbeat=NOW()
-               WHERE provider='antigravity' AND identity_kind='discord_channel'
-                 AND discord_token_hash=$2 AND channel_id=$3 AND instance_id=$4
-                 AND hosted_execution=$5 AND (raw_provider_session_id IS NOT DISTINCT FROM $6 OR raw_provider_session_id=$1)
-                 AND (active_turn_nonce IS NULL OR active_turn_nonce=$7 OR status IN ('idle','disconnected'))",
-        )
-        .bind(session).bind(&owner.discord_token_hash).bind(&owner.channel_id).bind(&owner.owner_node)
-        .bind(sqlx::types::Json(&self.record)).bind(&self.raw).bind(self.turn_nonce.to_string()).execute(self.pool).await.map_err(problem)?;
-        if saved.rows_affected() != 1 {
+        let nonce = self.turn_nonce.to_string();
+        let bind = self
+            .record
+            .bind_selector_pg(self.pool, session, self.raw.as_deref(), &nonce);
+        if !bind.await.map_err(problem)? {
             return Err("agy recorded selector no longer belongs to the launch".into());
         }
         self.raw = Some(session.to_owned());
@@ -900,31 +884,17 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
     }
 
     async fn heartbeat(&mut self) -> Result<(), String> {
-        let owner = &self.record.owner;
-        match sqlx::query(
-            "UPDATE sessions SET last_heartbeat=NOW()
-               WHERE provider='antigravity' AND identity_kind='discord_channel'
-                 AND discord_token_hash=$1 AND channel_id=$2 AND instance_id=$3
-                 AND hosted_execution=$4 AND raw_provider_session_id=$5
-                 AND active_turn_nonce=$6 AND status='turn_active'",
-        )
-        .bind(&owner.discord_token_hash)
-        .bind(&owner.channel_id)
-        .bind(&owner.owner_node)
-        .bind(sqlx::types::Json(&self.record))
-        .bind(&self.raw)
-        .bind(self.turn_nonce.to_string())
-        .execute(self.pool)
-        .await
-        {
-            Ok(result) if result.rows_affected() != 1 => {
-                Err("agy recorded heartbeat ownership changed".into())
-            }
+        let nonce = self.turn_nonce.to_string();
+        let beat = self
+            .record
+            .heartbeat_turn_pg(self.pool, self.raw.as_deref(), &nonce);
+        match beat.await {
+            Ok(false) => Err("agy recorded heartbeat ownership changed".into()),
             Err(error) => {
                 tracing::warn!(channel = self.channel, %error, "agy recorded heartbeat unavailable");
                 Ok(())
             }
-            Ok(_) => Ok(()),
+            Ok(true) => Ok(()),
         }
     }
 

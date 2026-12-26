@@ -13,12 +13,13 @@ use sqlx::postgres::PgRow;
 
 use super::respond::{POOL_UNAVAILABLE, require_db_pool};
 use super::{AppState, agents_setup};
-use crate::db::agent_read::{AgentChannelColumns, AgentColumnValue, NewAgentRow};
+use crate::db::agents::{self, AgentChannelColumns, AgentPatch};
 use crate::db::session_status::presence_status;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::agent_prompt::{resolve_agent_prompt_path, write_prompt_if_changed};
 use crate::services::agents::query::agent_exists_pg;
 use crate::services::cluster::{node_registry, session_routing};
+use crate::services::discord::agentdesk_config::AgentDefinitionEdit;
 use crate::services::discord::health::turn_busy;
 use crate::services::discord::org_schema::api_agent_identity;
 use crate::services::observability::session_inventory::derive_visual_status;
@@ -245,6 +246,17 @@ pub(super) async fn get_agent(
     Ok((StatusCode::OK, Json(AgentResponse { agent })))
 }
 
+async fn save_definition(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    mut edit: AgentDefinitionEdit,
+) -> AppResult<()> {
+    crate::db::postgres::upsert_agent_from_config_pg(&mut tx, edit.agent())
+        .await
+        .map_err(AppError::database)?;
+    edit.save().map_err(config_error)?;
+    tx.commit().await.map_err(database_error)
+}
+
 pub(super) async fn create_agent(
     State(state): State<AppState>,
     Json(body): Json<CreateAgentBody>,
@@ -252,30 +264,36 @@ pub(super) async fn create_agent(
     let id = body.id.trim();
     validate_agent_id(id).map_err(AppError::bad_request)?;
     let pool = require_db_pool(state.pg_pool_ref())?;
-    let row = NewAgentRow {
-        id,
-        name: &body.name,
-        name_ko: body.name_ko.as_deref(),
-        provider: body.provider.as_deref(),
-        avatar_emoji: body.avatar_emoji.as_deref(),
-        channels: AgentChannelColumns::mirrored(
-            body.discord_channel_id,
-            body.discord_channel_alt,
-            body.discord_channel_cc,
-            body.discord_channel_cdx,
-        ),
+    let taken = || {
+        AppError::conflict("agent already_exists; use PATCH to update")
+            .with_context("reason", "already_exists")
+            .with_context("id", id)
     };
-    crate::db::agent_read::insert_agent_row(pool, &row)
+    let mut tx = pool.begin().await.map_err(database_error)?;
+    if !agents::insert_agent_row_pg(&mut tx, id, &body.name)
         .await
-        .map_err(|error| {
-            if crate::db::agent_read::is_duplicate_agent(&error) {
-                AppError::conflict("agent already_exists; use PATCH to update")
-                    .with_context("reason", "already_exists")
-                    .with_context("id", id)
-            } else {
-                database_error(error)
-            }
-        })?;
+        .map_err(database_error)?
+    {
+        return Err(taken());
+    }
+    let mut edit = AgentDefinitionEdit::created(id)
+        .map_err(config_error)?
+        .ok_or_else(taken)?;
+    if let Some(provider) = &body.provider {
+        edit.set_provider(provider).map_err(AppError::bad_request)?;
+    }
+    edit.set_channels([
+        body.discord_channel_id.as_deref(),
+        body.discord_channel_alt.as_deref(),
+        body.discord_channel_cc.as_deref(),
+        body.discord_channel_cdx.as_deref(),
+    ])
+    .map_err(AppError::bad_request)?;
+    let agent = edit.agent();
+    agent.name = body.name;
+    agent.name_ko = body.name_ko;
+    agent.avatar_emoji = body.avatar_emoji;
+    save_definition(tx, edit).await?;
 
     let agent = load_agent_pg(pool, id)
         .await?
@@ -288,6 +306,13 @@ pub(super) async fn create_agent(
     Ok((StatusCode::CREATED, Json(AgentResponse { agent })))
 }
 
+async fn patch_row(tx: &mut sqlx::PgConnection, id: &str, patch: &AgentPatch) -> AppResult<()> {
+    let found = agents::patch_agent_pg(tx, id, patch)
+        .await
+        .map_err(database_error)?;
+    found.then_some(()).ok_or_else(agent_not_found)
+}
+
 pub(super) async fn update_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -295,47 +320,25 @@ pub(super) async fn update_agent(
 ) -> AppResult<(StatusCode, Json<AgentUpdateResponse>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
     let provider = body.provider.or(body.cli_provider);
-    let text = |column: &'static str, value: Option<String>| {
-        value.map(|value| (column, AgentColumnValue::Text(Some(value))))
-    };
-    let mut columns: Vec<_> = [
-        text("name", body.name),
-        text("name_ko", body.name_ko),
-        text("provider", provider.clone()),
-        text("avatar_emoji", body.avatar_emoji),
-        body.sprite_number
-            .map(|value| ("sprite_number", AgentColumnValue::Integer(value))),
-        text("status", body.status),
-        text("description", body.description),
-        text("system_prompt", body.system_prompt.or(body.personality)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let channel_patch = [
-        &body.discord_channel_id,
-        &body.discord_channel_alt,
-        &body.discord_channel_cc,
-        &body.discord_channel_cdx,
+    let channels = [
+        body.discord_channel_id,
+        body.discord_channel_alt,
+        body.discord_channel_cc,
+        body.discord_channel_cdx,
     ];
-    if channel_patch.iter().any(|value| value.is_some()) {
-        let existing = crate::db::agents::load_agent_channel_bindings_pg(pool, &id)
-            .await
-            .map_err(database_error)?
-            .ok_or_else(agent_not_found)?;
-        let channels = AgentChannelColumns::mirrored(
-            body.discord_channel_id.or(existing.discord_channel_id),
-            body.discord_channel_alt.or(existing.discord_channel_alt),
-            body.discord_channel_cc.or(existing.discord_channel_cc),
-            body.discord_channel_cdx.or(existing.discord_channel_cdx),
-        );
-        columns.extend([
-            ("discord_channel_id", AgentColumnValue::Text(channels.id)),
-            ("discord_channel_alt", AgentColumnValue::Text(channels.alt)),
-            ("discord_channel_cc", AgentColumnValue::Text(channels.cc)),
-            ("discord_channel_cdx", AgentColumnValue::Text(channels.cdx)),
-        ]);
-    }
+    let mut patch = AgentPatch {
+        sprite_number: body.sprite_number,
+        status: body.status,
+        description: body.description,
+        system_prompt: body.system_prompt.or(body.personality),
+        ..AgentPatch::default()
+    };
+    let defines = body.name.is_some()
+        || body.name_ko.is_some()
+        || body.avatar_emoji.is_some()
+        || provider.is_some()
+        || channels.iter().any(Option::is_some);
+    let changes_row = defines || patch != AgentPatch::default();
     let mut prompt = None;
     if let Some(content) = &body.prompt_content {
         if !agent_exists_pg(pool, &id).await.map_err(database_error)? {
@@ -355,15 +358,49 @@ pub(super) async fn update_agent(
         );
     }
 
-    if columns.is_empty() && prompt.is_none() && body.auth_profile.is_none() {
+    if !changes_row && prompt.is_none() && body.auth_profile.is_none() {
         return Err(AppError::bad_request("no fields to update"));
     }
-    if !columns.is_empty()
-        && !crate::db::agent_read::update_agent_columns(pool, &id, columns)
-            .await
-            .map_err(database_error)?
-    {
-        return Err(agent_not_found());
+    if changes_row {
+        let edit = if defines {
+            AgentDefinitionEdit::existing(&id).map_err(config_error)?
+        } else {
+            None
+        };
+        let mut tx = pool.begin().await.map_err(database_error)?;
+        if let Some(mut edit) = edit {
+            patch_row(&mut tx, &id, &patch).await?;
+            if let Some(provider) = &provider {
+                edit.set_provider(provider).map_err(AppError::bad_request)?;
+            }
+            edit.set_channels(channels.each_ref().map(Option::as_deref))
+                .map_err(AppError::bad_request)?;
+            let agent = edit.agent();
+            agent.name = body.name.unwrap_or_else(|| std::mem::take(&mut agent.name));
+            agent.name_ko = body.name_ko.or_else(|| agent.name_ko.take());
+            agent.avatar_emoji = body.avatar_emoji.or_else(|| agent.avatar_emoji.take());
+            save_definition(tx, edit).await?;
+        } else {
+            if channels.iter().any(Option::is_some) {
+                let existing = agents::load_agent_channel_bindings_pg(pool, &id)
+                    .await
+                    .map_err(database_error)?
+                    .ok_or_else(agent_not_found)?;
+                let [channel, alt, cc, cdx] = channels;
+                patch.channels = Some(AgentChannelColumns::mirrored(
+                    channel.or(existing.discord_channel_id),
+                    alt.or(existing.discord_channel_alt),
+                    cc.or(existing.discord_channel_cc),
+                    cdx.or(existing.discord_channel_cdx),
+                ));
+            }
+            patch.name = body.name;
+            patch.name_ko = body.name_ko;
+            patch.provider = provider.clone();
+            patch.avatar_emoji = body.avatar_emoji;
+            patch_row(&mut tx, &id, &patch).await?;
+            tx.commit().await.map_err(database_error)?;
+        }
     }
     if let Some(auth_profile) = &body.auth_profile {
         super::provider_auth_profiles::apply_agent_auth_profile_patch(&id, auth_profile)?;
@@ -373,31 +410,6 @@ pub(super) async fn update_agent(
         .await?
         .ok_or_else(|| AppError::database("agent update succeeded but readback failed"))?;
     Ok((StatusCode::OK, Json(AgentUpdateResponse { agent, prompt })))
-}
-
-fn update_duplicate_config_metadata(
-    new_agent_id: &str,
-    name: &str,
-    name_ko: Option<&str>,
-    avatar_emoji: Option<&str>,
-) -> Result<(), String> {
-    let Some(runtime_root) = crate::config::runtime_root() else {
-        return Ok(());
-    };
-    let (mut config, path, _) =
-        crate::services::discord::agentdesk_config::load_agent_setup_config(&runtime_root)?;
-    let Some(agent) = config
-        .agents
-        .iter_mut()
-        .find(|agent| agent.id == new_agent_id)
-    else {
-        return Ok(());
-    };
-    agent.name = name.to_string();
-    agent.name_ko = name_ko.map(str::to_string);
-    agent.avatar_emoji = avatar_emoji.map(str::to_string);
-    crate::config::save_to_path(&path, &config)
-        .map_err(|error| format!("write config '{}': {error}", path.display()))
 }
 
 pub(super) async fn duplicate_agent(
@@ -452,18 +464,15 @@ pub(super) async fn duplicate_agent(
     let name = clean_optional_text(body.name).unwrap_or(source.item.name);
     let name_ko = clean_optional_text(body.name_ko).or(source.item.name_ko);
     let avatar_emoji = clean_optional_text(body.avatar_emoji).or(source.item.avatar_emoji);
-    let (name_ko, avatar_emoji) = (name_ko.as_deref(), avatar_emoji.as_deref());
-    crate::db::agent_read::update_duplicate_agent_metadata(
-        pool,
-        new_agent_id,
-        &name,
-        name_ko,
-        avatar_emoji,
-    )
-    .await
-    .map_err(AppError::database)?;
-    update_duplicate_config_metadata(new_agent_id, &name, name_ko, avatar_emoji)
-        .map_err(config_error)?;
+    let mut edit = AgentDefinitionEdit::existing(new_agent_id)
+        .map_err(config_error)?
+        .ok_or_else(|| config_error("duplicated agent is missing from agentdesk.yaml"))?;
+    let agent = edit.agent();
+    agent.name = name;
+    agent.name_ko = name_ko;
+    agent.avatar_emoji = avatar_emoji;
+    let tx = pool.begin().await.map_err(database_error)?;
+    save_definition(tx, edit).await?;
 
     response.agent = load_agent_pg(pool, new_agent_id).await.ok().flatten();
     Ok((StatusCode::CREATED, Json(response)))
@@ -474,7 +483,8 @@ pub(super) async fn delete_agent(
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<AgentDeleteResponse>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
-    if !crate::db::agent_read::delete_agent_row(pool, &id)
+    let mut connection = pool.acquire().await.map_err(database_error)?;
+    if !agents::delete_agent_row_pg(&mut connection, &id)
         .await
         .map_err(database_error)?
     {
@@ -546,7 +556,11 @@ mod config_secret_tests {
         let path = crate::runtime_layout::config_file_path(root.path());
         write_secret_config(&path, "agents:\n  - id: dup-agent\n    name: Dup\n");
 
-        super::update_duplicate_config_metadata("dup-agent", "Renamed", None, None).unwrap();
+        let mut edit = super::AgentDefinitionEdit::existing("dup-agent")
+            .unwrap()
+            .unwrap();
+        edit.agent().name = "Renamed".into();
+        edit.save().unwrap();
 
         assert_secrets_on_disk(&path);
         let saved = crate::config::load_from_path(&path).unwrap();

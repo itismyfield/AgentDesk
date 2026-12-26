@@ -2,7 +2,7 @@ use sqlx::{PgPool, Row};
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::db::session_status::TURN_ACTIVE;
-use crate::db::session_status::{ABORTED, AWAITING_BG, IDLE};
+use crate::db::session_status::{ABORTED, IDLE};
 
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,39 +131,13 @@ pub async fn close_background_child_pg(
     }
 
     let status = normalized_close_status(status);
-    sqlx::query("UPDATE sessions SET closed_at = NOW(), status = $2 WHERE id = $1")
-        .bind(child_session_id)
-        .bind(status)
-        .execute(&mut *tx)
-        .await?;
-
-    if let Some(parent_session_id) = parent_session_id {
-        sqlx::query("SELECT 1 FROM sessions WHERE id = $1 FOR NO KEY UPDATE")
-            .bind(parent_session_id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "UPDATE sessions
-                SET active_children = GREATEST(active_children - 1, 0),
-                    status = CASE
-                        WHEN GREATEST(active_children - 1, 0) = 0
-                         AND status = $2
-                         AND NOT EXISTS (
-                             SELECT 1 FROM sessions child
-                              WHERE child.parent_session_id = sessions.id
-                                AND child.closed_at IS NULL
-                         )
-                        THEN $3
-                        ELSE status
-                    END
-              WHERE id = $1",
-        )
-        .bind(parent_session_id)
-        .bind(AWAITING_BG)
-        .bind(IDLE)
-        .execute(&mut *tx)
-        .await?;
-    }
+    crate::db::dispatched_sessions::termination::close_background_child_pg(
+        &mut tx,
+        child_session_id,
+        parent_session_id,
+        status,
+    )
+    .await?;
 
     tx.commit().await?;
     Ok(true)

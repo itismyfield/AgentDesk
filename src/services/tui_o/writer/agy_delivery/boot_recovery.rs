@@ -138,17 +138,9 @@ pub(super) async fn check_owner(
     record: &HostedExecution,
     timer: Option<super::TurnLease>,
 ) -> Result<bool, sqlx::Error> {
-    let owner = &record.owner;
-    sqlx::query_scalar(
-        "WITH owned AS (SELECT id FROM sessions WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
-            AND discord_token_hash=$3 AND instance_id=$4 AND hosted_execution=$5 FOR UPDATE),
-         claimed AS (UPDATE sessions s SET status='turn_active',active_turn_nonce=$6,last_heartbeat=NOW()
-            WHERE id=(SELECT id FROM owned) AND $6::text IS NOT NULL
-              AND (active_turn_nonce IS NULL OR active_turn_nonce=$6) AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
-            RETURNING id)
-         SELECT EXISTS(SELECT id FROM claimed UNION ALL SELECT id FROM owned WHERE $6::text IS NULL)",
-    ).bind(&owner.provider).bind(&owner.channel_id).bind(&owner.discord_token_hash).bind(&owner.owner_node)
-       .bind(sqlx::types::Json(record)).bind(timer.map(|t| t.key.nonce.to_string())).fetch_one(pool).await
+    record
+        .claim_turn_pg(pool, timer.map(|turn| turn.key.nonce.to_string()))
+        .await
 }
 
 fn checked<T, E: std::fmt::Debug>(
@@ -638,24 +630,12 @@ where
     {
         return Ok(());
     }
-    let write = sqlx::query(
-        "UPDATE sessions s SET active_turn_nonce=NULL, status='disconnected'
-          WHERE id=$1 AND hosted_execution=$2 AND active_turn_nonce=$3
-            AND provider=$4 AND identity_kind='discord_channel' AND channel_id=$5
-            AND discord_token_hash=$6 AND (instance_id IS NULL OR instance_id=$7)
-            AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
-            AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id<>s.id
-              AND other.provider=s.provider AND other.identity_kind=s.identity_kind
-              AND other.channel_id=s.channel_id)",
-    )
-    .bind(row)
-    .bind(raw)
-    .bind(turn_nonce)
-    .bind(scope.provider.as_str())
-    .bind(channel_key)
-    .bind(scope.token_hash)
-    .bind(node)
-    .execute(scope.pool);
+    let orphan = crate::db::dispatched_sessions::RecordedTurn {
+        channel_id: &channel_key,
+        discord_token_hash: scope.token_hash,
+        turn_nonce: &turn_nonce,
+    };
+    let write = orphan.disconnect_retired_pg(scope.pool, (row, raw), (scope.provider, &node));
     super::guarded(gate, epoch, write, || Ok(()))
         .await
         .map_err(|error| format!("{error:?}"))?

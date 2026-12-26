@@ -36,6 +36,121 @@ pub fn load_agent_setup_config(root: &Path) -> Result<(Config, PathBuf, bool), S
     }
 }
 
+fn new_agent(id: &str, provider: &str) -> AgentDef {
+    AgentDef {
+        id: id.to_string(),
+        kind: None,
+        name: id.to_string(),
+        name_ko: None,
+        provider: provider.to_string(),
+        channels: AgentChannels::default(),
+        peer_keywords: Vec::new(),
+        peer_directory: true,
+        link_previews: false,
+        avatar_emoji: None,
+        preferred_intake_node_labels: None,
+        o_home: None,
+        memory_group: None,
+        claude: Default::default(),
+    }
+}
+
+pub struct AgentDefinitionEdit {
+    config: Config,
+    path: PathBuf,
+    index: usize,
+}
+
+impl AgentDefinitionEdit {
+    pub fn existing(id: &str) -> Result<Option<Self>, String> {
+        let (config, path) = Self::load()?;
+        let index = config.agents.iter().position(|agent| agent.id == id);
+        Ok(index.map(|index| Self {
+            config,
+            path,
+            index,
+        }))
+    }
+
+    pub fn created(id: &str) -> Result<Option<Self>, String> {
+        let (mut config, path) = Self::load()?;
+        if config.agents.iter().any(|agent| agent.id == id) {
+            return Ok(None);
+        }
+        let index = config.agents.len();
+        config.agents.push(new_agent(id, "claude"));
+        Ok(Some(Self {
+            config,
+            path,
+            index,
+        }))
+    }
+
+    fn load() -> Result<(Config, PathBuf), String> {
+        let root = crate::config::runtime_root().ok_or("runtime root is unavailable")?;
+        load_agent_setup_config(&root).map(|(config, path, _)| (config, path))
+    }
+
+    pub fn agent(&mut self) -> &mut AgentDef {
+        &mut self.config.agents[self.index]
+    }
+
+    pub fn set_provider(&mut self, provider: &str) -> Result<(), String> {
+        let provider = ProviderKind::from_str(provider)
+            .ok_or_else(|| format!("unsupported provider '{provider}'"))?;
+        self.agent().provider = provider.as_str().to_string();
+        Ok(())
+    }
+
+    pub fn set_channels(&mut self, [id, alt, cc, cdx]: [Option<&str>; 4]) -> Result<(), String> {
+        let agent = self.agent();
+        let primary = match ProviderKind::from_str(&agent.provider) {
+            Some(ProviderKind::Claude | ProviderKind::Codex) | None => "claude".to_string(),
+            Some(provider) => provider.as_str().to_string(),
+        };
+        let mut wanted = std::collections::BTreeMap::new();
+        for (key, value) in [
+            (primary.as_str(), id),
+            ("codex", alt),
+            ("claude", cc),
+            ("codex", cdx),
+        ] {
+            if let Some(value) = value.map(str::trim) {
+                let slot = wanted.entry(key).or_insert(value);
+                if !value.is_empty() {
+                    *slot = value;
+                }
+            }
+        }
+        for (key, value) in wanted {
+            let current = agent.channels.get(key);
+            if value.is_empty() {
+                if current.is_some() {
+                    return Err(format!("the {key} channel cannot be cleared here"));
+                }
+                continue;
+            }
+            if current.and_then(AgentChannelConfig::target).as_deref() == Some(value) {
+                continue;
+            }
+            let mut channel = current.cloned().unwrap_or_default();
+            if value.parse::<u64>().is_ok() {
+                channel.id = Some(value.to_string());
+            } else {
+                channel.id = None;
+                channel.name = Some(value.to_string());
+            }
+            agent.channels.insert(key, channel);
+        }
+        Ok(())
+    }
+
+    pub fn save(self) -> Result<(), String> {
+        crate::config::save_to_path(&self.path, &self.config)
+            .map_err(|error| format!("write config '{}': {error}", self.path.display()))
+    }
+}
+
 pub fn ensure_agent_setup_config(
     config: &mut Config,
     input: &AgentSetupConfigInput,
@@ -71,20 +186,8 @@ pub fn ensure_agent_setup_config(
     channels.insert(&input.provider, channel);
     let mut next_agents = config.agents.clone();
     next_agents.push(AgentDef {
-        id: input.agent_id.clone(),
-        kind: None,
-        name: input.agent_id.clone(),
-        name_ko: None,
-        provider: input.provider.clone(),
         channels,
-        peer_keywords: Vec::new(),
-        peer_directory: true,
-        link_previews: false,
-        avatar_emoji: None,
-        preferred_intake_node_labels: None,
-        o_home: None,
-        memory_group: None,
-        claude: Default::default(),
+        ..new_agent(&input.agent_id, &input.provider)
     });
 
     config.agents = next_agents;
