@@ -47,8 +47,7 @@ impl Case {
     }
 
     fn frame(&self) -> String {
-        let body = format!("[아이메시지 요청 · 시험]\n{}", self.logical);
-        plain_inject("d", "1", "imessage", "abcdef12", &body)
+        format!("[아이메시지 요청 · 시험]\n{}", self.logical)
     }
 
     fn owned(&self, id: &'static str, owner: NoticeOwner) {
